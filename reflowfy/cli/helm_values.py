@@ -26,7 +26,7 @@ _DEFAULT = "deploy's default"
 
 #: The name of an environment variable that holds a credential.
 _SECRET_NAME = re.compile(
-    r"PASS|PWD|TOKEN|SECRET|CREDENTIAL|(?:API|PRIVATE|ACCESS)[_.-]?KEY", re.IGNORECASE
+    r"PASS|PWD|TOKEN|SECRET|CREDENTIAL|(?:API|PRIVATE|ACCESS)[_.-]?KEY|_KEY\b", re.IGNORECASE
 )
 _SECRET_VARIABLE = re.compile(
     rf"^( *- name: \"?[\w.-]*(?:{_SECRET_NAME.pattern})[\w.-]*\"?\n( *)value: ).*(?:\n(?:\2 +.*| *$))*",
@@ -314,21 +314,23 @@ class HelmValues:
 
     def pipeline_env(self) -> Tuple[Optional[str], Set[str]]:
         """What brings the pipelines' variables to the cluster, after every `put`: the Secrets and
-        ConfigMaps taken whole, and the names given one by one."""
+        ConfigMaps taken whole ("the Secret a"), and the names given one by one."""
         whole: List[str] = []
         names: Set[str] = set()
         for service in ("", "api.", "reflowManager.", "worker."):
             for item in _dicts(self._from_files.get(f"{service}extraEnv")):
                 names.add(str(item.get("name")))
             for item in _dicts(self._from_files.get(f"{service}extraEnvFrom")):
-                for ref in _dicts((list(item.values()), "")):
-                    whole.append(str(ref.get("name")))
+                for kind in ("secret", "configMap"):
+                    for ref in _dicts(([item.get(f"{kind}Ref")], "")):
+                        whole.append(f"the {kind[0].upper()}{kind[1:]} {ref.get('name')}")
         for key, value in [(k, v) for k, (v, _) in self._sent.items()] + self._set:
-            if re.fullmatch(r"(\w+\.)?extraEnvFrom\[\d+\]\.\w+\.name", key):
-                whole.append(str(value))
+            taken = re.fullmatch(r"(?:\w+\.)?extraEnvFrom\[\d+\]\.(secret|configMap)Ref\.name", key)
+            if taken:
+                whole.append(f"the {taken[1][0].upper()}{taken[1][1:]} {value}")
             elif re.fullmatch(r"(\w+\.)?extraEnv\[\d+\]\.name", key):
                 names.add(value)
-        return ", ".join(dict.fromkeys(whole)) or None, names
+        return " and ".join(dict.fromkeys(whole)) or None, names
 
     def helm_args(self) -> Tuple[List[str], Dict[str, Any]]:
         """The ``-f`` and ``--set`` arguments, and the credentials as nested values: a ``--set``

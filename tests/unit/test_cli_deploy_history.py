@@ -87,9 +87,9 @@ def test_what_the_env_says_reaches_the_chart(
 def test_every_value_sent_is_one_the_chart_has(monkeypatch: pytest.MonkeyPatch) -> None:
     """Helm ignores a key the chart does not know: a typo would turn nothing on."""
     _set_env(monkeypatch, **FULL)
-    sent = history_values()
+    sent = history_values(telemetry=True)
     _set_env(monkeypatch, CLICKHOUSE_EXISTING_SECRET="ch", OTLP_TOKEN_SECRET="otlp")
-    sent.update(history_values())
+    sent.update(history_values(telemetry=True))
     chart = yaml.safe_load(VALUES.read_text())
     for key in [*sent, "observability.kibanaUrl"]:
         node: Any = chart
@@ -113,7 +113,7 @@ def test_existing_secrets_are_named_and_no_password_is_sent(
 def test_the_user_is_the_one_analytics_init_connects_as(monkeypatch: pytest.MonkeyPatch) -> None:
     """Not the chart's reflowfy_writer: `analytics init` with the same .env used `default`."""
     _set_env(monkeypatch, ANALYTICS_ENABLED="true", CLICKHOUSE_URL="http://ch:8123")
-    values = history_values()
+    values = history_values(telemetry=False)
     assert values["clickhouse.users.writer"] == AnalyticsSettings.from_env().user == "default"
     assert not [k for k in values if k.startswith("telemetry.") or "assword" in k]
 
@@ -272,16 +272,61 @@ def test_a_history_turned_off_in_the_file_sends_nothing_of_env(
     assert sent["observability.otel.endpoint"] == "http://apm:8200"
 
 
-@pytest.mark.parametrize("how", ["file", "--set"])
-def test_a_password_in_the_address_is_refused_wherever_it_comes_from(
-    calls: List[Dict[str, Any]], how: str
+def test_env_still_counts_when_the_file_turns_history_on(
+    calls: List[Dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    address = "https://u:hunter2@ch:8443"
+    """The password belongs in .env. It was dropped, and the manager signed in without one."""
+    names = ("CLICKHOUSE_USER", "CLICKHOUSE_PASSWORD", "OTLP_TOKEN", "OTEL_COLLECTOR_IMAGE")
+    _set_env(monkeypatch, **{name: FULL[name] for name in names})
+    _values_file(
+        "analytics: {enabled: true}\nclickhouse: {endpoint: 'https://mine:8443'}\n"
+        "telemetry: {enabled: true}\n"
+    )
+    result = deploy(*BASE)
+    assert "https://mine:8443 as writer (telemetry on)" in result.output, result.output
+    sent, hidden = set_map(calls[0]["cmd"]), secrets(calls[0])
+    assert sent["clickhouse.users.writer"] == "writer"
+    assert sent["telemetry.collector.image"] == "mirror/otel:1"
+    assert hidden["clickhouse.writerPassword"] == "w,{pw}"
+    assert hidden["telemetry.token"] == "otlp-t0ken"
+    # What .env does not set stays the chart's.
+    assert "clickhouse.database" not in sent and "analytics.retentionDays" not in sent
+
+
+def test_the_files_address_is_enough_for_a_history_of_env(
+    calls: List[Dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_env(monkeypatch, ANALYTICS_ENABLED="true")
+    _values_file("clickhouse: {endpoint: 'https://mine:8443'}\n")
+    assert "https://mine:8443 as default (telemetry off)" in deploy(*BASE).output
+
+
+def test_telemetry_of_the_file_without_history_is_refused(calls: List[Dict[str, Any]]) -> None:
+    _values_file("telemetry: {enabled: true}\n")
+    result = deploy(*BASE)
+    assert result.exit_code == 1 and calls == []
+    assert "telemetry.enabled needs analytics.enabled" in " ".join(result.output.split())
+
+
+@pytest.mark.parametrize("how", ["file", "--set"])
+@pytest.mark.parametrize(
+    "address, said",
+    [
+        ("https://u:hunter2@ch:8443", "holds a user or password"),
+        ("u:hunter2@ch:8443", "holds a user or password"),
+        ("https://ch:8443/?user=u&password=hunter2", "holds a user or password"),
+        ("https://u:hunter2\u2100@ch", "holds a user or password"),  # urllib quotes this one
+        ("ch:8443", "must be http(s)://host"),
+    ],
+)
+def test_an_address_that_cannot_be_sent_is_refused_wherever_it_comes_from(
+    calls: List[Dict[str, Any]], how: str, address: str, said: str
+) -> None:
     if how == "file":
         _values_file(f"analytics: {{enabled: true}}\nclickhouse: {{endpoint: '{address}'}}\n")
         result = deploy(*BASE)
     else:
         result = deploy(*BASE, "--set", f"analytics.enabled=true,clickhouse.endpoint={address}")
     assert result.exit_code == 1 and calls == []
-    assert "clickhouse.endpoint holds a user or password" in result.output
+    assert f"clickhouse.endpoint {said}" in " ".join(result.output.split())
     assert "hunter2" not in result.output

@@ -4,10 +4,14 @@
               value: {{ .Values.worker.parkChunks | quote }}
             - name: JOB_TIMEOUT_SECONDS
               value: {{ .Values.worker.jobTimeoutSeconds | default 0 | quote }}
+            {{- if not (or (kindIs "invalid" .Values.worker.dbPool.size) (eq (toString .Values.worker.dbPool.size) "")) }}
             - name: DB_POOL_SIZE
               value: {{ .Values.worker.dbPool.size | quote }}
+            {{- end }}
+            {{- if not (or (kindIs "invalid" .Values.worker.dbPool.maxOverflow) (eq (toString .Values.worker.dbPool.maxOverflow) "")) }}
             - name: DB_MAX_OVERFLOW
               value: {{ .Values.worker.dbPool.maxOverflow | quote }}
+            {{- end }}
             {{- include "reflowfy.observability.env" . | nindent 12 }}
             {{- if and .Values.reflowManager.enabled .Values.reflowManager.rateScheduler }}
             - name: REFLOWFY_RATE_SCHEDULER_TOKEN
@@ -117,7 +121,7 @@ spec:
               value: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
       containers:
         - name: worker
-          image: "{{ .Values.worker.image.repository }}:{{ .Values.worker.image.tag }}"
+          image: "{{ .Values.worker.image.repository }}:{{ include "reflowfy.text" .Values.worker.image.tag }}"
           imagePullPolicy: {{ .Values.worker.image.pullPolicy }}
           ports:
             - name: metrics

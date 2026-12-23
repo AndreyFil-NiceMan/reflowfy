@@ -1,9 +1,13 @@
 {{/* The variables the chart itself gives the container; `extraEnv` can replace any of them. */}}
 {{- define "reflowfy.reflow-manager.env" }}
+            {{- if not (or (kindIs "invalid" .Values.reflowManager.dbPool.size) (eq (toString .Values.reflowManager.dbPool.size) "")) }}
             - name: DB_POOL_SIZE
               value: {{ .Values.reflowManager.dbPool.size | quote }}
+            {{- end }}
+            {{- if not (or (kindIs "invalid" .Values.reflowManager.dbPool.maxOverflow) (eq (toString .Values.reflowManager.dbPool.maxOverflow) "")) }}
             - name: DB_MAX_OVERFLOW
               value: {{ .Values.reflowManager.dbPool.maxOverflow | quote }}
+            {{- end }}
             {{- include "reflowfy.observability.env" . | nindent 12 }}
             {{- include "reflowfy.auth.env" . | nindent 12 }}
             {{- include "reflowfy.proxy.env" . | nindent 12 }}
@@ -124,7 +128,7 @@ spec:
               value: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
       containers:
         - name: reflow-manager
-          image: "{{ .Values.reflowManager.image.repository }}:{{ .Values.reflowManager.image.tag }}"
+          image: "{{ .Values.reflowManager.image.repository }}:{{ include "reflowfy.text" .Values.reflowManager.image.tag }}"
           imagePullPolicy: {{ .Values.reflowManager.image.pullPolicy }}
           {{- with .Values.securityContext }}
           securityContext:

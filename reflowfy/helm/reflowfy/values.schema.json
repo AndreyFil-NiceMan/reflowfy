@@ -18,7 +18,7 @@
         "string"
       ],
       "minimum": 0,
-      "pattern": "^[0-9]+$"
+      "pattern": "^(0|[1-9][0-9]*)$"
     },
     "texts": {
       "type": "object",
@@ -75,7 +75,15 @@
         "string"
       ],
       "minimum": 0,
-      "pattern": "^[0-9]*$"
+      "pattern": "^(0|[1-9][0-9]*)?$"
+    },
+    "positive": {
+      "type": [
+        "integer",
+        "string"
+      ],
+      "minimum": 1,
+      "pattern": "^[1-9][0-9]*$"
     }
   },
   "type": "object",
@@ -325,7 +333,7 @@
           "additionalProperties": false,
           "properties": {
             "size": {
-              "$ref": "#/definitions/count"
+              "$ref": "#/definitions/positive"
             },
             "maxOverflow": {
               "$ref": "#/definitions/count"
@@ -416,7 +424,7 @@
           "additionalProperties": false,
           "properties": {
             "size": {
-              "$ref": "#/definitions/count"
+              "$ref": "#/definitions/positive"
             },
             "maxOverflow": {
               "$ref": "#/definitions/count"
@@ -696,22 +704,22 @@
           "$ref": "#/definitions/switch"
         },
         "retentionDays": {
-          "$ref": "#/definitions/count"
+          "$ref": "#/definitions/positive"
         },
         "tracebackMaxChars": {
           "$ref": "#/definitions/count"
         },
         "syncIntervalSeconds": {
-          "$ref": "#/definitions/count"
+          "$ref": "#/definitions/positive"
         },
         "syncBatch": {
-          "$ref": "#/definitions/count"
+          "$ref": "#/definitions/positive"
         },
         "syncOverlapSeconds": {
           "$ref": "#/definitions/count"
         },
         "syncLeaseSeconds": {
-          "$ref": "#/definitions/count"
+          "$ref": "#/definitions/positive"
         },
         "maxHoldHours": {
           "$ref": "#/definitions/count"
@@ -720,10 +728,10 @@
           "$ref": "#/definitions/count"
         },
         "queryTimeoutSeconds": {
-          "$ref": "#/definitions/count"
+          "$ref": "#/definitions/positive"
         },
         "maxResultRows": {
-          "$ref": "#/definitions/count"
+          "$ref": "#/definitions/positive"
         }
       }
     },
@@ -738,7 +746,7 @@
           "$ref": "#/definitions/text"
         },
         "retentionDays": {
-          "$ref": "#/definitions/count"
+          "$ref": "#/definitions/positive"
         },
         "token": {
           "$ref": "#/definitions/text"
@@ -761,7 +769,7 @@
               ]
             },
             "scrapeIntervalSeconds": {
-              "$ref": "#/definitions/count"
+              "$ref": "#/definitions/positive"
             },
             "networkPolicy": {
               "$ref": "#/definitions/switch"

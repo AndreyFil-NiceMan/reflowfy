@@ -246,19 +246,25 @@ service.environment in Kibana. The ES password comes from a Secret, never inline
   value: {{ .index | default "reflowfy-logs" | quote }}
 - name: ELASTIC_LOG_VERIFY_CERTS
   value: {{ .verifyCerts | default false | quote }}
+{{- if not (or (kindIs "invalid" .flushDocs) (eq (toString .flushDocs) "")) }}
 - name: ELASTIC_LOG_FLUSH_DOCS
   value: {{ include "reflowfy.number" .flushDocs | quote }}
+{{- end }}
+{{- if not (or (kindIs "invalid" .flushSeconds) (eq (toString .flushSeconds) "")) }}
 - name: ELASTIC_LOG_FLUSH_SECONDS
   value: {{ .flushSeconds | quote }}
+{{- end }}
+{{- if not (or (kindIs "invalid" .queueMax) (eq (toString .queueMax) "")) }}
 - name: ELASTIC_LOG_QUEUE_MAX
   value: {{ include "reflowfy.number" .queueMax | quote }}
+{{- end }}
 {{- if .caCerts }}
 - name: ELASTIC_LOG_CA_CERTS
   value: {{ .caCerts | quote }}
 {{- end }}
 {{- if .username }}
 - name: ELASTIC_LOG_USERNAME
-  value: {{ .username | quote }}
+  value: {{ include "reflowfy.text" .username | quote }}
 {{- end }}
 {{- if or .password .existingSecret }}
 - name: ELASTIC_LOG_PASSWORD
@@ -440,8 +446,16 @@ lifecycle:
 {{- end -}}
 
 {{/*
+A text that may be written as a number, such as the image tag 20261223: a values file's numbers are
+floats, written 2.0261223e+07 as they are.
+*/}}
+{{- define "reflowfy.text" -}}
+{{- if and (kindIs "float64" .) (eq . (floor .)) }}{{ printf "%.0f" . }}{{ else }}{{ toString . }}{{ end -}}
+{{- end -}}
+
+{{/*
 A whole number as a variable takes it: 2000000 from a values file is a float, written 2e+06 as it
-is. One left blank stays blank, which is the service's own default, not 0.
+is. One left blank stays blank, which history's settings read as their default, not as 0.
 */}}
 {{- define "reflowfy.number" -}}
 {{- if not (or (kindIs "invalid" .) (eq (toString .) "")) }}{{ int64 . }}{{ end -}}

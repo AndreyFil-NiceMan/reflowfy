@@ -477,11 +477,20 @@ def _check_history_and_the_users_own_volumes(tmp_path: Path) -> None:
     blank = _render_file(
         tmp_path,
         "analytics: {enabled: true, retentionDays: , maxHoldHours: 0}\n"
-        "clickhouse: {endpoint: 'https://ch:8443'}\n",
+        "clickhouse: {endpoint: 'https://ch:8443'}\n"
+        "observability: {elasticLog: {url: 'http://es', username: 12345678, flushDocs: ,"
+        " flushSeconds: , queueMax: }}\n"
+        "worker: {dbPool: {size: , maxOverflow: 0}, image: {tag: 20261223}}\n",
     )
     variables = _variables(blank, "reflow-manager")
     assert variables["ANALYTICS_RETENTION_DAYS"] == ""  # the manager's default, not 0 days
     assert variables["ANALYTICS_MAX_HOLD_HOURS"] == "0"
+    variables = _variables(blank, "worker")
+    assert variables["DB_MAX_OVERFLOW"] == "0" and variables["ELASTIC_LOG_USERNAME"] == "12345678"
+    # A blank one of these would stop the service at its start: int("").
+    left_out = {"DB_POOL_SIZE", "ELASTIC_LOG_FLUSH_DOCS", "ELASTIC_LOG_FLUSH_SECONDS"}
+    assert not (left_out | {"ELASTIC_LOG_QUEUE_MAX"}) & set(variables)
+    assert _pod(blank, "worker")["spec"]["containers"][0]["image"].endswith(":20261223")
     assert _pod(objects, "otel-collector")["spec"]["tolerations"] == [{"key": "etl"}]
 
 
@@ -561,6 +570,8 @@ def _check_a_misspelled_setting_is_refused() -> None:
         ("workers.replicaCount=3", "workers"),
         ("worker.keda.enabled=yes", "worker"),
         ("analytics.maxHoldHours=1.5", "maxHoldHours"),  # the manager reads whole numbers
+        ("analytics.retentionDays=0", "retentionDays"),  # and refuses to start with this one
+        ("api.service.nodePort=010", "nodePort"),  # 8 for Helm
     ):
         args = [_helm, "template", "smoke", str(HELM_DIR / "reflowfy"), "--set", wrong]
         done = subprocess.run(args, capture_output=True, text=True, timeout=120)

@@ -98,7 +98,7 @@ spec:
               value: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
       containers:
         - name: api
-          image: "{{ .Values.api.image.repository }}:{{ .Values.api.image.tag }}"
+          image: "{{ .Values.api.image.repository }}:{{ include "reflowfy.text" .Values.api.image.tag }}"
           imagePullPolicy: {{ .Values.api.image.pullPolicy }}
           {{- with .Values.securityContext }}
           securityContext:

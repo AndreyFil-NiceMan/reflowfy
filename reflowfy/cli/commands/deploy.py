@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 import reflowfy
 from reflowfy.cli.deploy_values import CHART_VALUES, chart_values, pipelines_env_note
 from reflowfy.cli.helm_values import HelmValues, env_source, fail, hide_secrets, storage_bytes
-from reflowfy.cli.history_values import check_address, history_notes, history_values
+from reflowfy.cli.history_values import history_notes, history_values, is_on
 from reflowfy.cli.utils import ask_cluster, console, get_helm_chart_path, require_tool
 from reflowfy.cli.project import RELEASE, image_repository, require_registry
 
@@ -117,31 +117,37 @@ def keep_database_disk(values: HelmValues, namespace: str) -> None:
         values.keep(f"{prefix}.storageClass", storage_class, "the existing database")
 
 
-def put_history(values: HelmValues, history: Dict[str, str]) -> bool:
-    """Send the run history settings of .env, and say what the release will do. Returns whether
-    it runs a telemetry collector."""
+def put_history(values: HelmValues) -> bool:
+    """Send the run history settings of .env when the release has history on, whoever turned it
+    on, and say what the release will do. Returns whether it runs a telemetry collector."""
     source = "the run history settings of .env"
-    # Off in deploy/values.yaml: nothing of .env's is left on, telemetry included.
-    history = dict(history) if values.is_on("analytics.enabled", bool(history)) else {}
-    for key, secret in (
-        ("clickhouse.writerPassword", "clickhouse.existingSecret"),
-        ("telemetry.token", "telemetry.existingSecret"),
-    ):
-        values.put_credential(
-            key, history.pop(key, None), None, secret, history.pop(secret, None), source=source
+    asked = is_on("ANALYTICS_ENABLED")
+    on = values.is_on("analytics.enabled", asked)
+    # Turned off in deploy/values.yaml, .env's history takes its telemetry along.
+    telemetry = values.is_on("telemetry.enabled", is_on("TELEMETRY_ENABLED") and (on or not asked))
+    if telemetry and not on:
+        fail(
+            "TELEMETRY_ENABLED needs ANALYTICS_ENABLED (telemetry.enabled needs "
+            "analytics.enabled): the spans go to the same ClickHouse"
         )
-    for key, value in history.items():
-        values.put(key, value, source=source)
-    telemetry = values.is_on("telemetry.enabled", "telemetry.enabled" in history)
     used: Dict[str, str] = {}
-    if values.is_on("analytics.enabled", bool(history)):
-        for key in ("clickhouse.endpoint", "clickhouse.users.writer", "clickhouse.caSecret"):
-            used[key] = str(values.get(key, history.get(key)) or "")
+    if on:
         try:
-            check_address(used["clickhouse.endpoint"], "clickhouse.endpoint")
+            history = history_values(telemetry, str(values.get("clickhouse.endpoint") or ""))
         except ValueError as error:
             fail(str(error))
+        for key in ("clickhouse.endpoint", "clickhouse.users.writer", "clickhouse.caSecret"):
+            used[key] = str(values.get(key, history.get(key)) or "")
         used.update({"telemetry.enabled": "true"} if telemetry else {})
+        for key, secret in (
+            ("clickhouse.writerPassword", "clickhouse.existingSecret"),
+            ("telemetry.token", "telemetry.existingSecret"),
+        ):
+            values.put_credential(
+                key, history.pop(key, None), None, secret, history.pop(secret, None), source=source
+            )
+        for key, value in history.items():
+            values.put(key, value, source=source)
     for note in history_notes(used):
         console.print(note, style="yellow" if note.startswith("⚠️") else "blue", markup=False)
     return telemetry
@@ -536,12 +542,6 @@ def register(app: typer.Typer) -> None:
                 style="red",
             )
             raise typer.Exit(code=1)
-        try:
-            history = history_values()
-        except ValueError as e:
-            console.print(f"❌ {e}", style="red", markup=False)
-            raise typer.Exit(code=1) from None
-
         image_tag = tag or getattr(reflowfy, "__version__", "latest")
 
         console.print(
@@ -736,7 +736,7 @@ def register(app: typer.Typer) -> None:
 
         # Helm starts from the chart's defaults on every deploy, so what is not sent here
         # is reset: a history turned on by hand was off after the next deploy.
-        telemetry = put_history(values, history)
+        telemetry = put_history(values)
         names = {key: name for name, key in CHART_VALUES.items()}
         for key, value in chart_values(telemetry).items():
             values.put(key, value, source=env_source(names[key]))

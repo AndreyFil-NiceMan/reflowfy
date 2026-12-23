@@ -207,20 +207,20 @@ def test_variables_of_the_values_file_are_not_called_missing(
     assert "come from the Secret mine; it must hold ORDERS_DB_URL" in deploy(*BASE).output
     sets = "extraEnvFrom[0].secretRef.name=given,worker.extraEnv[0].name=ORDERS_DB_URL"
     result = deploy(*BASE, "--set", sets)
-    assert "the Secret mine, given; it must hold TRANSFORM_CONCURRENCY." in result.output
+    assert "the Secret mine and the Secret given; it must hold TRANSFORM_CONC" in result.output
     # A typed one is added to the project's list, one from .env gives way to it.
     values.write_text("extraEnvFrom: [{secretRef: {name: mine}}, {configMapRef: {name: c}}]\n")
     result = deploy(*BASE, "--env-from-secret", "pipes")
     assert _last_helm(calls)["extraEnvFrom[2].secretRef.name"] == "pipes"
-    assert "come from the Secret mine, c, pipes;" in result.output
+    assert "come from the Secret mine and the ConfigMap c and the Secret pipes;" in result.output
     monkeypatch.setenv("PIPELINE_ENV_SECRET", "envs")
     result = deploy(*BASE)
     assert not [key for key in _last_helm(calls) if key.startswith("extraEnvFrom")]
-    assert "come from the Secret mine, c;" in result.output
+    assert "come from the Secret mine and the ConfigMap c;" in result.output
 
 
 def test_a_secret_with_no_known_names_is_only_named(tmp_path: Path) -> None:
-    note = pipelines_env_note(tmp_path, "pipes")
+    note = pipelines_env_note(tmp_path, "the Secret pipes")
     assert note == "The pipelines' variables come from the Secret pipes."
 
 
