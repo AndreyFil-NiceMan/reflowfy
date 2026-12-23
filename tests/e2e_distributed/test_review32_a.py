@@ -547,7 +547,7 @@ def test_the_scaffold_compose_and_starter_pipeline_in_the_distributed_project(
         assert services[name].get("extra_hosts") == ["host.docker.internal:host-gateway"], name
     starter = (project.path / "src/pipelines/my_pipeline.py").read_text()
     assert "/test endpoint" not in starter
-    assert re.search(r"POST /pipelines/\w+/run", starter), starter
+    assert "reflowfy test my_pipeline" in starter, starter
     pyproject = (project.path / "pyproject.toml").read_text()
     assert 'asyncio_mode = "auto"' in pyproject, pyproject
 
