@@ -131,7 +131,6 @@ export function Schedules() {
                       {s.paused ? (
                         <button
                           className="btn btn-sm btn-primary"
-                          style={{ background: 'var(--amber)', borderColor: 'var(--amber)', color: 'var(--amber-ink)' }}
                           onClick={() => {
                             resumeSchedules(s.pipeline_name, s.schedule_name).then(
                               () => toast('ok', `${s.pipeline_name} / ${s.schedule_name} resumed. It runs at its next cron time, not at once.`),

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { CircleAlert, CircleCheck, Eye, EyeOff } from 'lucide-react'
+import { ColorPicker } from '../components/ColorPicker'
 import { Crumbs } from '../components/Crumbs'
 import { useToast } from '../components/overlays'
 import { checkApi, refusal, setLevel, signIn, useStore } from '../api/store'
@@ -9,6 +10,7 @@ type Check = { state: 'idle' | 'busy' } | { state: 'ok' | 'fail'; text: string }
 
 const SECTIONS = [
   ['connection', 'Session'],
+  ['appearance', 'Appearance'],
   ['data', 'Data'],
   ['about', 'About'],
 ] as const
@@ -120,7 +122,7 @@ export function Settings() {
       <div className="page-head">
         <div>
           <h1>Settings</h1>
-          <p>Your session, and what this deployment has turned on.</p>
+          <p>Your session, the console’s color, and what this deployment has turned on.</p>
         </div>
       </div>
 
@@ -135,6 +137,15 @@ export function Settings() {
         </nav>
         <div style={{ display: 'grid', gap: 24 }}>
           <Session />
+
+          <section className="panel" id="appearance" aria-labelledby="h-appearance">
+            <div className="panel-head">
+              <h2 id="h-appearance">Appearance</h2>
+            </div>
+            <div className="form-section">
+              <ColorPicker />
+            </div>
+          </section>
 
           <section className="panel" id="data" aria-labelledby="h-data">
             <div className="panel-head">

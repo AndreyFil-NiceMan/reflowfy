@@ -88,3 +88,14 @@ test('sends a run to the DLQ with its parameters and another limit', async ({ pa
   await toast(page).getByRole('link', { name: 'Open DLQ' }).click()
   await expect(page.getByRole('row', { name: /CRM merge is fixed/ })).toContainText('500 records / min')
 })
+
+test('says clearly that a run had no jobs', async ({ page }) => {
+  await open(page, '/executions?state=completed&pipeline=invoice_export')
+  const row = page.getByRole('table').getByRole('row').nth(1)
+  await expect(row).toContainText('No jobs')
+  await row.click()
+  await titled(page, /^invoice_export/)
+  await expect(page.getByRole('note')).toContainText('This run has no jobs.')
+  await page.getByRole('link', { name: 'Change parameters and run again' }).click()
+  await expect(page).toHaveURL(/\/pipelines\/invoice_export\/run\?from=/)
+})

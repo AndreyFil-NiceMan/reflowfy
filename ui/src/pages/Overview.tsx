@@ -12,6 +12,7 @@ import { RunTimeline } from '../components/RunTimeline'
 import { RangePicker, SyncedAgo, useLevel } from '../components/levels'
 import { ThroughputChart } from '../components/ThroughputChart'
 import { ago, clock, countdown, cronText, dayWord, duration, num, rate, short, triggerLabel } from '../lib/format'
+import { jobCount, noJobs } from '../lib/noJobs'
 import { limitText } from '../lib/limits'
 
 export function NowRunningBoard({
@@ -100,9 +101,13 @@ export function NowRunningBoard({
                       <div className="flow-cell">
                         <JobFlow e={e} />
                         <div className="nums num">
-                          <span>
-                            <b><Flap value={num(done)} /></b> / {num(e.total_jobs)}
-                          </span>
+                          {noJobs(e) ? (
+                            <span>{jobCount(e)}</span>
+                          ) : (
+                            <span>
+                              <b><Flap value={num(done)} /></b> / {num(e.total_jobs)}
+                            </span>
+                          )}
                           {e.jobs.failed > 0 && <span className="f">{num(e.jobs.failed)} failed</span>}
                         </div>
                       </div>
@@ -117,7 +122,7 @@ export function NowRunningBoard({
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                           {e.stats_read ? (
                             <>
-                              <Spark values={e.rate_history} width={72} height={20} color="var(--blue)" />
+                              <Spark values={e.rate_history} width={72} height={20} color="var(--main-text)" />
                               <span className="num">
                                 <Flap value={e.state === 'running' ? short(Math.round(rate)) : '0'} />
                               </span>
@@ -527,7 +532,7 @@ export function Overview() {
                       {e.pipeline_name}
                     </Link>
                     <span className="sub num">
-                      {num(e.total_jobs)} jobs{e.records_known && ` · ${short(e.records_out)} records out`}
+                      {jobCount(e)}{e.records_known && !noJobs(e) && ` · ${short(e.records_out)} records out`}
                     </span>
                   </td>
                   <td className="num s-d">{duration(Date.parse(e.completed_at!) - Date.parse(e.created_at))}</td>

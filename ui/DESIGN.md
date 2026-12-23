@@ -2,9 +2,11 @@
 name: Reflowfy console
 description: A light, business-grade operations console for Reflowfy pipelines, executions and jobs.
 colors:
-  action-blue: "#2450b8"
-  action-blue-deep: "#1d439d"
-  action-blue-wash: "#eaf0fb"
+  main: "#1a7340"
+  main-deep: "#166136"
+  main-wash: "#e8f1ec"
+  state-run: "#2450b8"
+  state-run-wash: "#eaf0fb"
   ground: "#f5f6f8"
   surface: "#ffffff"
   surface-sunken: "#f7f8fa"
@@ -90,13 +92,13 @@ spacing:
   s-7: "48px"
 components:
   button-primary:
-    backgroundColor: "{colors.action-blue}"
+    backgroundColor: "{colors.main}"
     textColor: "{colors.surface}"
     rounded: "{rounded.radius}"
     padding: "0 16px"
     height: "34px"
   button-primary-hover:
-    backgroundColor: "{colors.action-blue-deep}"
+    backgroundColor: "{colors.main-deep}"
   button-secondary:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.ink}"
@@ -135,17 +137,17 @@ components:
     textColor: "{colors.ink-muted}"
     typography: "{typography.label}"
   nav-link-active:
-    backgroundColor: "{colors.action-blue-wash}"
-    textColor: "{colors.action-blue}"
+    backgroundColor: "{colors.main-wash}"
+    textColor: "{colors.main}"
     rounded: "{rounded.radius}"
     padding: "7px 12px"
   segmented-active:
-    backgroundColor: "{colors.action-blue}"
+    backgroundColor: "{colors.main}"
     textColor: "{colors.surface}"
     height: "28px"
   badge-running:
-    backgroundColor: "{colors.action-blue-wash}"
-    textColor: "{colors.action-blue}"
+    backgroundColor: "{colors.state-run-wash}"
+    textColor: "{colors.state-run}"
     rounded: "{rounded.radius}"
     height: "22px"
     padding: "0 8px"
@@ -223,30 +225,34 @@ components:
 
 The console reads like a well-kept ledger of work in motion: white cards on a cool grey ground, hairline rules, sentence-case headings and tabular figures, with colour spent only on state. It is a business tool for engineers, on-call and analysts, so every surface is calm by default and loud only where something needs a person. Structure (a run timeline per pipeline, a board of what runs now, status per service) carries the information; decoration carries none.
 
-The world is light and flat. Cards sit on the ground with a one-pixel hairline and a barely-there shadow; the sidebar is the same white as the cards, separated by a rule, not by a dark slab. Blue is the one action colour and also the colour of running work, so "the thing you can act on" and "the thing that is moving" share a hue. Every other hue is a state and means exactly one thing.
+The world is light and flat. Cards sit on the ground with a one-pixel hairline and a barely-there shadow; the sidebar is the same white as the cards, separated by a rule, not by a dark slab. One main color marks what you can act on. It is green, and each reader can pick another in Settings. Every other hue is a state and means exactly one thing, whatever the main color is.
 
 The direction replaced an earlier dark "departure board" world (blue-black boards, amber times, condensed display type, split-flap motion, square station plates). Nothing of that world is part of this system; several CSS custom properties still carry its names and are recorded below as aliases to rename.
 
 **Key Characteristics:**
 - Light shell: white sidebar, white cards (10px corners), grey ground, hairline borders.
 - One typeface family (IBM Plex Sans) for all UI; JetBrains Mono only for machine strings.
-- Colour is state: one hue per state, red only for failure, blue for action and running.
+- Colour is state: one hue per state, red only for failure, blue for running.
 - Sentence case everywhere: table headers, section labels, nav groups.
 - Tabular figures on by default; numbers line up in every table and stat.
 - Panels that need a data level the deployment lacks collapse to one dashed notice.
 
 ## Colors
 
-A cool neutral ground with a single working blue and a fixed set of state hues, each held to one meaning.
+A cool neutral ground with one main color and a fixed set of state hues, each held to one meaning.
 
 ### Primary
-- **Action Blue** (#2450b8): primary buttons, active segmented option, active nav text and icon, links, focus rings, the "now" line, the capacity fill and every running bar, segment and badge. CSS: `--bp`, `--bp-accent`, `--blue`, `--run`, `--amber` (all aliases of this one value).
-- **Action Blue Deep** (#1d439d): primary button hover. CSS: `--bp-raised`.
-- **Action Blue Wash** (#eaf0fb): active nav background, running badge, info callout, focused board row, "due" pill. CSS: `--blue-soft`, `--run-soft`.
+- **Main** (#1a7340, green, by default): fills, such as primary buttons and the active segmented option. CSS: `--main`.
+- **Main Ink** (white, or black on a light main color): what is written on Main. CSS: `--main-ink`.
+- **Main Deep** (Main with 16% black, or 16% white under black ink): primary button hover. CSS: `--main-deep`.
+- **Main Text** (Main, darkened until it reads at 4.5:1 on the ground and on Main Wash): active nav text and icon, the logo, links, focus rings, the "now" line, trace bars, sparklines and "jobs finished" bars. CSS: `--main-text`.
+- **Main Wash** (Main at 10% on white): active nav background, info callout, focused board row, "due" pill. CSS: `--main-soft`.
+
+**The picker.** Settings → Appearance takes any color (`src/components/ColorPicker.tsx`): a saturation and brightness area, a hue slider, a color code and eight quick colors. The choice is kept in the browser. `shades` in `src/lib/mainColor.ts` works out the rest, so every color stays readable (`tests/unit/mainColor.test.tsx`). Never write text or a thin line in `--main`: a reader may have picked yellow.
 
 ### Neutral
 - **Ground** (#f5f6f8): page background and sign-in background. CSS: `--ground` (also `--board-raised`).
-- **Surface** (#ffffff): cards, panels, sidebar, inputs, dialogs. CSS: `--surface` (also `--board`, `--bp-ink`, `--amber-ink`).
+- **Surface** (#ffffff): cards, panels, sidebar, inputs, dialogs. CSS: `--surface` (also `--board`, `--bp-ink`).
 - **Surface Sunken** (#f7f8fa): table headers, waterfall header, code blocks, tags, dialog footers, hover rows in the nav, the dashed level notice. CSS: `--surface-2` (also `--board-row`).
 - **Ink** (#161b24): headings, primary cell text, destructive buttons. CSS: `--ink` (also `--board-ink`).
 - **Ink Secondary** (#3d4552): body copy in dialogs and notices, nav links at rest. CSS: `--ink-2`.
@@ -255,7 +261,7 @@ A cool neutral ground with a single working blue and a fixed set of state hues, 
 - **Hairline Strong** (#c9ced6): input and secondary-button borders, pending segments, skipped waterfall bars, the dashed notice border. CSS: `--line-strong`.
 
 ### State
-- **Running** = Action Blue (#2450b8) on Action Blue Wash.
+- **Running** (#2450b8 on #eaf0fb): running bars, segments and badges, the capacity fill, the current checkpoint. CSS: `--run`, `--run-soft`.
 - **Completed / OK** (#1d7a4c on #e6f4ec): completed bars, segments, badges, healthy service light. CSS: `--ok`, `--ok-soft`.
 - **Failed** (#c4302b on #fdecea): failed bars, segments, badges, field errors, failure counts, the alert nav count, down service light. CSS: `--fail`, `--fail-soft`; `--hatch-fail` is its diagonal hatch used in badge dots, the error-type key and the throughput chart's failed bars.
 - **Warning / Paused** (#a35c00 on #fdf2e1): paused bars and badges, degraded service light, the hot capacity fill, trace events. CSS: `--warn`, `--warn-soft`.
@@ -264,11 +270,11 @@ A cool neutral ground with a single working blue and a fixed set of state hues, 
 - **Dispatched** (#8fa9e0): sent but not yet claimed, a lighter step of the running blue. CSS: `--dispatch`.
 
 ### Named Rules
-**The One Meaning Rule.** Each state hue means one thing on every screen: blue runs, green completed, red failed, amber-brown paused or degraded, teal deduplicated, grey cancelled or idle, light blue dispatched. A hue never doubles as decoration.
+**The One Meaning Rule.** Each state hue means one thing on every screen: blue runs, green completed, red failed, amber-brown paused or degraded, teal deduplicated, grey cancelled or idle, light blue dispatched. A hue never doubles as decoration. The main color is the exception the reader chooses, so a state is never shown by hue alone: it has its label beside it or in the legend.
 
 **The Red Is Failure Rule.** Red appears only where something failed. Destructive actions (cancel, force fail) are ink, not red: outlined ink that fills ink on hover, set apart by a divider and by saying what they stop.
 
-**The Legacy Alias Rule.** `--bp*`, `--board*` and `--amber*` are names from the replaced world that now hold light values. Read them by role (action, surface, ink, hairline), never by name; new code uses `--blue`, `--surface`, `--ink`, `--line` and the state tokens.
+**The Legacy Alias Rule.** `--bp-*` and `--board*` are names from the replaced world that now hold light values. Read them by role (action, surface, ink, hairline), never by name; new code uses `--main`, `--main-text`, `--surface`, `--ink`, `--line` and the state tokens.
 
 ## Typography
 
@@ -311,7 +317,7 @@ Flat with tonal layering: grey ground, white cards, a sunken grey for headers an
 - **Card** (`0 1px 2px rgba(22, 27, 36, 0.05)`, `--shadow-card`): panels, boards, the service strip, stat row, sign-in card, pipeline chain steps.
 - **Dialog** (`0 24px 48px -12px rgba(9, 18, 31, 0.35), 0 2px 6px rgba(9, 18, 31, 0.12)`): modal dialogs, the drawer and the command palette; backdrop `rgba(9, 18, 31, 0.5)`.
 - **Toast** (`0 12px 24px -8px rgba(9, 18, 31, 0.4)`).
-- **Focus halo on inputs** (`0 0 0 3px` Action Blue Wash; Failed Wash when invalid).
+- **Focus halo on inputs** (`0 0 0 3px` Main Wash; Failed Wash when invalid).
 
 ### Named Rules
 **The Hairline First Rule.** A card is defined by its 1px hairline; the card shadow only keeps it from looking printed. Nothing floats above the page except dialogs, drawers, the palette and toasts.
@@ -325,26 +331,26 @@ Borders are 1px hairlines throughout. The two dashed forms carry meaning: a 1.5p
 ## Components
 
 ### App shell
-Quiet and white. The sidebar is `--surface` with a right hairline: the logo of the docs site (`public/logo.svg`, 28px) beside "Reflowfy", an environment box on sunken grey, nav groups labelled in 12px/500 sentence case, nav links 14px/500 Ink Secondary. Hover fills sunken grey; the current page fills Action Blue Wash with blue text, blue icon and 600 weight. Counts are pills (sunken grey, hairline border); an alert count is solid red with white text. The foot, under a hairline, holds only what needs saying: runs failed in the last 6 h, the mock-data flag, the "Not updating" line. With none of them there is no foot. Focus ring: 2px Action Blue, 2px offset everywhere.
+Quiet and white. The sidebar is `--surface` with a right hairline: the logo of the docs site (`public/logo.svg`, 28px) beside "Reflowfy", an environment box on sunken grey, nav groups labelled in 12px/500 sentence case, nav links 14px/500 Ink Secondary. Hover fills sunken grey; the current page fills Main Wash with Main text and icon and 600 weight. Counts are pills (sunken grey, hairline border); an alert count is solid red with white text. The foot, under a hairline, holds only what needs saying: runs failed in the last 6 h, the mock-data flag, the "Not updating" line. With none of them there is no foot. Focus ring: 2px Main, 2px offset everywhere.
 
 ### Buttons
-- **Primary**: Action Blue fill, white 13px/600 text, 34px tall, 6px corners; hover deepens to #1d439d; active nudges down 1px.
+- **Primary**: Main fill, white 13px/600 text, 34px tall, 6px corners; hover deepens to Main Deep; active nudges down 1px.
 - **Secondary**: white, Hairline Strong border, ink text; hover sunken grey with a muted border.
 - **Danger**: outlined ink, 700 weight; hover fills ink with white text. A solid ink variant confirms in dialogs. Placed after a divider (`.danger-zone`, `.danger-sep`).
 - **Ghost**: no border or fill; hover Idle Wash. Kibana links are small ghost buttons with an external-link icon.
 - **Small** 28px, **icon** square. Disabled at 50% opacity, not-allowed cursor.
 
 ### Inputs and segmented control
-Inputs and selects are 36px, white, Hairline Strong border, 6px corners; hover darkens the border, focus turns it blue with a 3px blue-wash halo, invalid turns it red with a red-wash halo. Textareas switch to mono 13px. The segmented control is a 6px-rounded hairline group with 28px buttons; the pressed option fills Action Blue with white text. A disabled option (a time range longer than the deployment keeps) stays visible at 55% opacity with a not-allowed cursor and a title that says why.
+Inputs and selects are 36px, white, Hairline Strong border, 6px corners; hover darkens the border, focus turns it the main color with a 3px Main Wash halo, invalid turns it red with a red-wash halo. Textareas switch to mono 13px. The segmented control is a 6px-rounded hairline group with 28px buttons; the pressed option fills Main with white text. A disabled option (a time range longer than the deployment keeps) stays visible at 55% opacity with a not-allowed cursor and a title that says why.
 
 ### Service strip
 One white 10px card split into equal cells by hairlines, one per service: an 8px status light (green ok, amber-brown degraded, red down), the service name in 600 and a muted detail. On phones it wraps into a loose inline list without the detail.
 
 ### Run timeline (signature)
-The Overview's lead card. One row per pipeline (36px, hairline between) on a shared axis of the last six hours plus the next hour: a 200px label column (pipeline name 13px/600 linking to the pipeline, folder muted), hour ticks with vertical hairline gridlines, and a 2px Action Blue "Now" line at 50% opacity with a blue "Now" label. Each execution is a 16px bar with 4px corners coloured by state (completed green, running or planning blue, failed red, paused amber-brown, cancelled grey); a running execution that already has failed jobs ends in a 6px red tip. Scheduled runs are 10px white ticks with a 1.5px dashed muted outline. Bars are buttons: hover and focus draw a 2px white then 2px muted ring, and click opens the execution. Rows with something running sort first. The legend sits in the card head and hides under 860px.
+The Overview's lead card. One row per pipeline (36px, hairline between) on a shared axis of the last six hours plus the next hour: a 200px label column (pipeline name 13px/600 linking to the pipeline, folder muted), hour ticks with vertical hairline gridlines, and a 2px Main "Now" line at 50% opacity with a "Now" label in the same color. Each execution is a 16px bar with 4px corners coloured by state (completed green, running or planning blue, failed red, paused amber-brown, cancelled grey); a running execution that already has failed jobs ends in a 6px red tip. Scheduled runs are 10px white ticks with a 1.5px dashed muted outline. Bars are buttons: hover and focus draw a 2px white then 2px muted ring, and click opens the execution. Rows with something running sort first. The legend sits in the card head and hides under 860px.
 
 ### Now running board
-A card titled "Now running" with a table: started time (13px/500), pipeline (14px/600 link, with folder, source → destination and trigger beneath in 12px muted), mode as a sunken-grey pill, jobs as a stacked progress bar with "done / total" and a red "N failed", in-flight capacity meter, jobs per minute with a blue sparkline and rate limit, and the state remark. Rows are clickable; a row highlighted from elsewhere gets Action Blue Wash and the others dim to 45%. A footer explains the columns. Under 860px each row becomes a two-line grid.
+A card titled "Now running" with a table: started time (13px/500), pipeline (14px/600 link, with folder, source → destination and trigger beneath in 12px muted), mode as a sunken-grey pill, jobs as a stacked progress bar with "done / total" and a red "N failed", in-flight capacity meter, jobs per minute with a sparkline in the main color and rate limit, and the state remark. Rows are clickable; a row highlighted from elsewhere gets Main Wash and the others dim to 45%. A footer explains the columns. Under 860px each row becomes a two-line grid.
 
 ### Stacked progress bar
 An 8px pill track (12px for the large variant) on Idle Wash, filled left to right by solid state segments: completed green, deduplicated teal, running blue, dispatched light blue, pending Hairline Strong, failed red, cancelled grey. Widths animate over 500ms. On the execution page a state legend under it doubles as a filter: 8px keys with 2px corners, 12px labels, 19px counts.
@@ -362,13 +368,13 @@ White cards, 1px hairline, 10px corners, card shadow, overflow hidden. The head 
 Four equal cells in one 10px card divided by hairlines (2 by 2 on phones): a 12px muted key, a 23px/600 value and a 12px muted sub-line. Failure figures use `.fail-text` (red, 600).
 
 ### Tables
-13px text, 9px 12px cells, hairline row rules. Headers are sticky, sentence case, 12px/500 Ink Muted on sunken grey with no tracking. Clickable rows highlight a pale blue on hover; the primary cell is 600 ink. Numeric columns right-align. `.table.stack-sm` turns each row into a grid of named cells (`s-a` to `s-e`) under 860px.
+13px text, 9px 12px cells, hairline row rules. Headers are sticky, sentence case, 12px/500 Ink Muted on sunken grey with no tracking. Clickable rows highlight a pale tint of the main color on hover; the primary cell is 600 ink. Numeric columns right-align. `.table.stack-sm` turns each row into a grid of named cells (`s-a` to `s-e`) under 860px.
 
 ### Level notices and the synced stamp
 `NeedsLevel` replaces a whole panel the deployment cannot fill: a sunken-grey block with a 1px dashed Hairline Strong border and 10px corners, a database icon, one line of what the panel would show, a muted "Needs analytics (ClickHouse history)" or "Needs telemetry (the collector)", and a link to Settings. `SyncedAgo` is a 12px muted "synced N s ago" with a history icon, shown only when history is on. `RangePicker` is the segmented control with ranges past Postgres retention disabled.
 
 ### Job trace waterfall
-A 10px hairline card. Header row on sunken grey in 12px muted; each row is a two-column grid: span name (600, ellipsis) with mono attributes in 11.5px muted, and a track with a 12px blue bar (3px corners) placed by start and width, its duration in 11px muted at the right. Error spans turn bar and name red; skipped spans use Hairline Strong; span events are 12px amber-brown.
+A 10px hairline card. Header row on sunken grey in 12px muted; each row is a two-column grid: span name (600, ellipsis) with mono attributes in 11.5px muted, and a track with a 12px bar in the main color (3px corners) placed by start and width, its duration in 11px muted at the right. Error spans turn bar and name red; skipped spans use Hairline Strong; span events are 12px amber-brown.
 
 ### Code blocks
 Mono 12px on sunken grey, hairline border, 6px corners, 12px padding, line-height 1.6, preserved whitespace and horizontal scroll. `.code-log` is 11.5px with a 280px max height; `.code-src` drops the border for a top rule inside a card (420px max); `.code-wrap` wraps long lines.
@@ -380,7 +386,7 @@ Centred on the ground: a 400px white card, 10px corners, card shadow, 32px paddi
 Native `<dialog>` with a Hairline Strong border, 6px corners and the dialog shadow; it rises 8px over 200ms. Dialogs are 520px: head with a 19px title, body in Ink Secondary, footer on sunken grey with right-aligned actions. The drawer is a right-side sheet that slides in 32px over 240ms; the reader sets its width.
 
 - **Width**: 720px at first, from 400px to the window less a 64px strip of page. The chosen width is kept for every drawer and the next visit; a smaller window holds it in without forgetting it.
-- **Handle**: the left edge, an 18px hit area (36px for touch) with a 5 by 40px Hairline Strong grip; on hover, focus and drag the grip and the whole edge turn Action Blue. Double-click goes back to 720px; from the keyboard, arrows move it 20px (100px with Shift), Home and End go to the narrowest and widest.
+- **Handle**: the left edge, an 18px hit area (36px for touch) with a 5 by 40px Hairline Strong grip; on hover, focus and drag the grip and the whole edge turn Main. Double-click goes back to 720px; from the keyboard, arrows move it 20px (100px with Shift), Home and End go to the narrowest and widest.
 - **Expand**: a ghost icon button beside Close switches between the widest and the chosen width.
 - **Under 860px** it fills the screen, with no handle and no expand button.
 - **Content** follows the drawer's width, not the window's (container queries on `.drawer-body`): figures go 2 by 2 and form rows stack when it is narrow; key/value lists keep the key column to its text and let code blocks and the trace take the room.
@@ -388,12 +394,12 @@ Native `<dialog>` with a Hairline Strong border, 6px corners and the dialog shad
 The palette is a 640px dialog 12vh from the top with a 52px input, grouped results (8px 12px rows, 6px corners) and a hint footer.
 
 ### Callouts and needs-attention list
-Callouts are 6px hairline boxes with an icon: fail (red wash), warn (amber wash), info (blue wash). The Needs attention list is one dense card of 13px rows with a state icon, a bold subject (red for a failing run), a one-line muted reason and an action button.
+Callouts are 6px hairline boxes with an icon: fail (red wash), warn (amber wash), info (Main Wash). The Needs attention list is one dense card of 13px rows with a state icon, a bold subject (red for a failing run), a one-line muted reason and an action button.
 
 ## Do's and Don'ts
 
 ### Do:
-- **Do** use Action Blue (#2450b8) for the one primary action per view and for running work, nothing else.
+- **Do** use the main color (`--main`) for the one primary action per view, links and the current page; running work is always `--run`.
 - **Do** colour bars, segments and badges by state with the fixed set, and keep red (#c4302b) for failure only.
 - **Do** put cards on the ground as white, 10px-cornered panels with a 1px hairline (#e3e6eb) and `--shadow-card`.
 - **Do** write table headers and labels in sentence case, 12px/500, Ink Muted on sunken grey (#f7f8fa).
@@ -407,6 +413,6 @@ Callouts are 6px hairline boxes with an icon: fail (red wash), warn (amber wash)
 - **Don't** use red for destructive buttons; they are outlined ink (#161b24) set apart by a divider.
 - **Don't** reintroduce the replaced departure-board devices: dark boards, amber times, condensed display type, uppercase tracked micro-labels, split-flap motion or station plates.
 - **Don't** set pipeline names, labels or figures in mono.
-- **Don't** reach for a legacy token name (`--bp`, `--board*`, `--amber*`) in new code; use the role names.
+- **Don't** reach for a legacy token name (`--bp-*`, `--board*`) in new code; use the role names.
 - **Don't** show an unavailable panel as an error or an empty chart; it is one dashed notice.
 - **Don't** add a second accent hue; a new meaning needs a new state, not a decoration.

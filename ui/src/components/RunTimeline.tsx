@@ -1,6 +1,7 @@
 import { Link, useNavigate } from 'react-router-dom'
 import type { Execution, Pipeline, Schedule } from '../api/types'
 import { clock, duration, num } from '../lib/format'
+import { jobCount } from '../lib/noJobs'
 
 /**
  * Runs per pipeline on a shared time axis: the last six hours, then the next hour of
@@ -117,7 +118,7 @@ export function RunTimeline({
                   const left = pct(from)
                   const width = Math.max(pct(to) - left, 0.6)
                   const failedJobs = e.jobs.failed > 0 && e.state === 'running'
-                  const label = `${e.pipeline_name}: ${STATE_LABEL[e.state] ?? e.state}, started ${clock(e.created_at)}, ${duration(to - from)}, ${num(e.total_jobs)} jobs${e.jobs.failed ? `, ${num(e.jobs.failed)} failed` : ''}`
+                  const label = `${e.pipeline_name}: ${STATE_LABEL[e.state] ?? e.state}, started ${clock(e.created_at)}, ${duration(to - from)}, ${jobCount(e)}${e.jobs.failed ? `, ${num(e.jobs.failed)} failed` : ''}`
                   return (
                     <button
                       key={e.execution_id}

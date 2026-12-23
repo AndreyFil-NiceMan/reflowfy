@@ -415,6 +415,8 @@ const RUNS: RunSeed[] = [
   { pipeline: 'returns_backfill', state: 'failed', agoMin: 26 * 60, durationMin: 64, totalJobs: 4820, failed: 4820 - 3100, error: 'The manager stopped while planning this execution; run it again', params: { from_day: '2026-07-01', to_day: '2026-09-30' } },
   { pipeline: 'invoice_export', state: 'completed', agoMin: 36 * 60 + 50, durationMin: 8, totalJobs: 81, trigger: 'schedule', params: { date: '2026-12-14' } },
   { pipeline: 'orders_to_kafka', state: 'completed', agoMin: 37 * 60 + 40, durationMin: 39, totalJobs: 2380, trigger: 'schedule', params: { since: '2026-12-14', filter_status: 'active' } },
+  // Its source had nothing: a whole plan with no jobs
+  { pipeline: 'invoice_export', state: 'completed', agoMin: 25, durationMin: 0, totalJobs: 0, params: { date: '2026-12-20' } },
 ]
 
 function jobCounts(seed: RunSeed): Record<JobState, number> {
@@ -495,8 +497,8 @@ RUNS.forEach((seed, i) => {
     reason: seed.reason ?? null,
     in_flight: seed.state === 'running' ? counts.running + counts.dispatched : 0,
     max_in_flight: 1000,
-    checkpoints_total: Math.max(1, Math.ceil(seed.totalJobs / 500)),
-    checkpoints_done: finished ? Math.max(1, Math.ceil(seed.totalJobs / 500)) : Math.floor((Math.ceil(seed.totalJobs / 500)) * (seed.progress ?? 0)),
+    checkpoints_total: Math.ceil(seed.totalJobs / 500),
+    checkpoints_done: finished ? Math.ceil(seed.totalJobs / 500) : Math.floor((Math.ceil(seed.totalJobs / 500)) * (seed.progress ?? 0)),
     depth: seed.parent !== undefined ? 1 : 0,
     parent_execution_id: seed.parent !== undefined ? EXECUTIONS[seed.parent]?.execution_id ?? null : null,
     children: [],
@@ -504,7 +506,7 @@ RUNS.forEach((seed, i) => {
       ? {
           fired_at: iso(created + seed.durationMin * MIN + 42_000),
           finished_at: iso(created + seed.durationMin * MIN + 44_500),
-          error: seed.pipeline === 'invoice_export' ? 'on_execution_failed raised ConnectError: ledger notify endpoint unreachable' : null,
+          error: seed.pipeline === 'invoice_export' && seed.state === 'failed' ? 'on_execution_failed raised ConnectError: ledger notify endpoint unreachable' : null,
         }
       : null,
     error_message: seed.error ?? null,

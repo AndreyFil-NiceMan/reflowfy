@@ -31,7 +31,7 @@ function Record({ of: h, loading }: { of: PipelineHistory | undefined; loading: 
           p95 {duration(h.job_p95_ms)}
         </span>
       )}
-      {h.daily_jobs.length > 1 && <Spark values={h.daily_jobs.map((d) => d.jobs)} width={56} height={18} color="var(--blue)" />}
+      {h.daily_jobs.length > 1 && <Spark values={h.daily_jobs.map((d) => d.jobs)} width={56} height={18} color="var(--main-text)" />}
     </>
   )
 }
