@@ -159,7 +159,7 @@ def test_a_fast_rate_takes_its_tokens_in_groups(
         written.append(bucket_writes(engine) - before)
         if attempt == 0:
             assert_exactly_once(sink, channel, range(1, jobs + 1))
-        if written[-1] <= 100:
+        if 1 <= written[-1] <= 100:
             return
     raise AssertionError(f"{written} updates of the buckets for {jobs} jobs a run")
 
