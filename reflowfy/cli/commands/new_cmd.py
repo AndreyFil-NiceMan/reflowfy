@@ -129,15 +129,18 @@ class {class_name}(PushPipeline[{class_name}Params]):
     records_per_job = 100  # pushed records per job
 
     # The pushed records are each job's records: nothing is fetched. To use them
-    # as keys instead, implement define_source; the job's share is
-    # runtime_params.get("pushed_records"):
+    # as keys instead, name the field that holds the key ("data.id" for records another
+    # pipeline sends) and implement define_source; the job's keys are
+    # runtime_params.get("pushed_keys"):
+    #
+    # record_key = "id"
     #
     # @override
     # def define_source(self, runtime_params: {class_name}Params) -> BaseSource:
     #     from reflowfy import id_based_api_source
     #     return id_based_api_source(base_url="https://api.example.com",
     #                                endpoint_template="/users/{{id}}",
-    #                                ids=runtime_params.get("pushed_records", []))
+    #                                ids=runtime_params.get("pushed_keys", []))
 
     @override
     def define_transformations(

@@ -312,6 +312,16 @@ Notes:
   copy of the params holding `pushed_records` (that job's share); the job carries that copy minus
   `records`. Keys it adds stay with that job. `id_based_api_source` reads `pushed_records` (else
   its own `ids`).
+- **`record_key = "data.id"`** (with `define_source`) names the field that holds a record's key:
+  `plan_batch` sets `runtime_params["pushed_keys"]`, plain values, so no source has to guess the
+  shape of what was pushed (`pipeline_destination` pushes whole records, `{"data": {...}}`; a
+  plain value is its own key). `validate_parameters` refuses a record without one, at `/run`,
+  `start_pipeline` and the send of `pipeline_destination`: `check_target` validates the target on
+  the real records (a placeholder only while they are unknown, and then without the target's own
+  `validate_parameters`). A source refuses a whole record where it takes a value
+  (`WHOLE_RECORD_HINT`): API ids, and Elasticsearch `terms`, which reads every key and value
+  inside one as a term. `plan_slices` splits a source with its job's own params. Map:
+  `docs/features/push-record-key.toml`.
 - `define_jobs` overridden: owns the planning, reads `params["records"]`; `define_source` is then
   optional.
 - `records` is validated as a non-empty list; declaring it in `define_parameters()` raises.

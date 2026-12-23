@@ -53,6 +53,8 @@ class PipelineDestination(BaseDestination):
     async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
         if not records:
             return
+        # The records are known now: the target's own validate_parameters sees them.
+        check_target(self.pipeline, records=records, params=self.params, owner=self.owner)
         request_start(
             StartRequest(
                 pipeline=self.pipeline,

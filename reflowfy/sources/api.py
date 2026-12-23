@@ -6,10 +6,11 @@ from urllib.parse import quote
 import httpx
 
 from reflowfy.core.http_errors import describe_response, log_response_body
+from reflowfy.core.record_templates import key_names
 from reflowfy.core.types import Records, wrap_as_record
 from reflowfy.http_auth import build_auth_headers, check_auth_type
 from reflowfy.observability.logging import get_logger
-from reflowfy.sources.base import BaseSource, SourceContractError
+from reflowfy.sources.base import WHOLE_RECORD_HINT, BaseSource, SourceContractError
 from reflowfy.sources.step_fetch import shared_client
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
@@ -18,11 +19,18 @@ from reflowfy.core.health import log_unhealthy
 logger = get_logger(__name__)
 
 
-def _key_names(mapping: Dict[str, Any], limit: int = 10) -> str:
-    """The first ``limit`` keys of a response object, for an error message."""
-    names = [str(k) for k in list(mapping)[:limit]]
-    more = f", … +{len(mapping) - limit}" if len(mapping) > limit else ""
-    return (", ".join(names) or "none") + more
+def _refuse_objects(ids: List[Any]) -> None:
+    """An object among the ids: a whole record (``pipeline_destination`` pushes those).
+
+    It was put in the URL as text; the API answered 404, which is skipped, and the job
+    completed with nothing. Names the position and the keys, never a value.
+    """
+    for index, value in enumerate(ids):
+        if isinstance(value, dict):
+            raise SourceContractError(
+                f"id_based_api: id {index + 1} of {len(ids)} is a whole record "
+                f"(keys: {key_names(cast(Dict[str, Any], value))}), not an id. " + WHOLE_RECORD_HINT
+            )
 
 
 def _url_id(id_value: Any) -> Any:
@@ -86,7 +94,8 @@ class IDBasedAPISource(BaseSource):
             endpoint_template: Endpoint path. Include ``{id}`` for per-ID mode
                 (e.g. ``"/users/{id}"``); omit it for batch mode.
             ids: Static list of IDs (``[]``: none). Left out, they come from the runtime
-                params (``pushed_records`` on a PushPipeline job, else ``ids``).
+                params (``pushed_keys`` or ``pushed_records`` on a PushPipeline job, else
+                ``ids``).
             method: HTTP method.
             headers: Custom request headers.
             auth_type: ``"bearer"``, ``"apikey"``, or ``"basic"``.
@@ -157,12 +166,18 @@ class IDBasedAPISource(BaseSource):
     def _get_all_ids(self, runtime_params: Dict[str, Any]) -> List[Union[str, int]]:
         """Get all IDs from config or runtime params.
 
-        ``pushed_records`` is a PushPipeline job's share of its pushed records; ``ids``
-        is what a plain AbstractPipeline names its own list (see api_example_pipeline).
+        ``pushed_records`` is a PushPipeline job's share of its pushed records and
+        ``pushed_keys`` their keys (``record_key``); ``ids`` is what a plain AbstractPipeline names its own list (see api_example_pipeline).
         """
         if self.config["ids"] is not None:  # [] is no ids, not "take the pushed ones"
-            return cast(List[Union[str, int]], self.config["ids"])
-        ids = runtime_params.get("pushed_records") or runtime_params.get("ids", [])
+            ids = self.config["ids"]
+        else:
+            ids = (
+                runtime_params.get("pushed_keys")
+                or runtime_params.get("pushed_records")
+                or runtime_params.get("ids", [])
+            )
+        _refuse_objects(cast(List[Any], ids))
         return cast(List[Union[str, int]], ids)
 
     def _extract_records(self, data: Any) -> List[Any]:
@@ -178,7 +193,7 @@ class IDBasedAPISource(BaseSource):
                 raise SourceContractError(
                     "id_based_api: the response is a JSON object, not a list; set "
                     "response_key to the key that holds the records "
-                    f"(keys: {_key_names(cast(Dict[str, Any], data))})"
+                    f"(keys: {key_names(cast(Dict[str, Any], data))})"
                 )
             return cast(List[Any], data) if isinstance(data, list) else []
         result: Any = data
@@ -193,7 +208,7 @@ class IDBasedAPISource(BaseSource):
             if key not in mapping:
                 raise SourceContractError(
                     f"id_based_api: response_key {response_key!r}: {where} has no key "
-                    f"{key!r} (keys: {_key_names(mapping)})"
+                    f"{key!r} (keys: {key_names(mapping)})"
                 )
             result = mapping[key]
         if result is None:

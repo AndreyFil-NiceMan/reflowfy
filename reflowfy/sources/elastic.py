@@ -11,9 +11,10 @@ from elasticsearch.exceptions import ApiError
 from elastic_transport import TransportError
 
 from reflowfy.core.literal import literal
+from reflowfy.core.record_templates import key_names
 from reflowfy.core.types import Record, Records, wrap_as_record
 from reflowfy.observability.logging import get_logger
-from reflowfy.sources.base import BaseSource
+from reflowfy.sources.base import WHOLE_RECORD_HINT, BaseSource, SourceContractError
 from reflowfy.sources.step_fetch import MAX_THREADS, is_lookup, shared_client
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
@@ -389,6 +390,35 @@ def _check_window_mode(mode: Any) -> None:
         )
 
 
+def _refuse_objects_in_terms(query: Any) -> None:
+    """A whole record in the list of a ``terms`` query, where a value belongs.
+
+    Elasticsearch accepts it and reads every key and value inside as a term, so the query
+    returned the documents of any other id the record holds. Names the field, the position
+    and the record's keys, never a value.
+    """
+    if isinstance(query, list):
+        for item in cast(List[Any], query):
+            _refuse_objects_in_terms(item)
+    if not isinstance(query, dict):
+        return
+    for name, inner in cast(Dict[str, Any], query).items():
+        _refuse_objects_in_terms(inner)
+        if name != "terms" or not isinstance(inner, dict):
+            continue
+        for field, values in cast(Dict[str, Any], inner).items():
+            for index, value in enumerate(
+                cast(List[Any], values) if isinstance(values, list) else []
+            ):
+                if isinstance(value, dict):
+                    raise SourceContractError(
+                        f"elastic_source: terms on {field!r}: value {index + 1} of "
+                        f"{len(cast(List[Any], values))} is a whole record "
+                        f"(keys: {key_names(cast(Dict[str, Any], value))}), not a value. "
+                        + WHOLE_RECORD_HINT
+                    )
+
+
 class ElasticSource(BaseSource):
     """
     Elasticsearch source connector.
@@ -451,6 +481,9 @@ class ElasticSource(BaseSource):
             **kwargs,
         }
         _check_window_mode(config.get("window_mode", WINDOW_SNAPSHOT))
+        # Not the aggs: their "terms" take objects (an order).
+        for part in ("query", "post_filter"):
+            _refuse_objects_in_terms(base_query.get(part))
         for name in ("docs_per_job", "max_slices", "size"):
             _check_positive_int(name, config.get(name))
         super().__init__(config)

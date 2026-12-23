@@ -1,0 +1,89 @@
+feature = "record_key: a push pipeline says which field of a pushed record is its key"
+
+[[cover]]
+what = """A PushPipeline with define_source declares record_key ("data.id"); define_source finds
+the job's keys, plain values, in runtime_params["pushed_keys"]. Another pipeline pushes whole
+records (pipeline_destination), and every source guessed they were ids. A record without the
+key is refused before the run, a plain value is its own key, and the setting is refused where
+nothing would read it. The keys only say which slice a job is, so content dedup leaves them out."""
+source = [
+    "reflowfy/core/push_pipeline.py",
+    "reflowfy/core/record_templates.py",
+    "reflowfy/core/runtime_params.py",
+    "reflowfy/execution/content_dedup.py",
+    "reflowfy/cli/commands/new_cmd.py",
+]
+unit = [
+    "tests/unit/test_push_record_key.py::TestKeys::test_what_another_pipeline_sends_reaches_define_source_as_plain_keys",
+    "tests/unit/test_push_record_key.py::TestKeys::test_a_plain_value_is_its_own_key",
+    "tests/unit/test_push_record_key.py::TestKeys::test_a_record_without_a_key_is_refused_before_the_run",
+    "tests/unit/test_push_record_key.py::TestKeys::test_a_description_has_the_empty_keys",
+    "tests/unit/test_push_record_key.py::TestKeys::test_the_keys_only_say_which_slice_a_job_is",
+    "tests/unit/test_push_record_key.py::TestDeclaration::test_a_record_key_must_name_a_field",
+    "tests/unit/test_push_record_key.py::TestDeclaration::test_a_record_key_without_define_source_is_refused",
+]
+e2e = [
+    "tests/e2e/test_record_key.py::test_the_child_fetches_by_the_key_of_each_record",
+    "tests/e2e/test_record_key.py::test_the_same_pipeline_runs_with_plain_ids",
+    "tests/e2e/test_record_key.py::test_records_without_the_key_are_refused_where_they_are_sent",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_record_key.py::test_every_worker_fetches_by_the_key_of_the_records_it_was_sent",
+    "tests/e2e_distributed/test_record_key.py::test_records_without_the_key_fail_the_job_that_sends_them",
+]
+
+[cover.observability]
+none = "no new outcome: a missing key is a refused request or an ordinary failed job, whose error names the record and the field"
+
+[[cover]]
+what = """A whole record where a source takes a value is refused, naming the position and the
+record's keys: in the ids of id_based_api_source (it was put in the URL, a 404 that is skipped)
+and in a terms query of elastic_source (Elasticsearch read every key and value inside as a term
+and returned other documents). A source is split with its job's own params, so a template naming
+one works and id_based_api_source finds the pushed keys by itself."""
+source = [
+    "reflowfy/sources/base.py",
+    "reflowfy/sources/api.py",
+    "reflowfy/sources/elastic.py",
+    "reflowfy/execution/job_runner.py",
+]
+unit = [
+    "tests/unit/test_push_record_key.py::TestPlanning::test_a_source_is_split_with_its_jobs_own_params",
+    "tests/unit/test_push_record_key.py::TestWholeRecordsWhereAValueBelongs::test_the_api_source_refuses_one",
+    "tests/unit/test_push_record_key.py::TestWholeRecordsWhereAValueBelongs::test_the_api_source_takes_the_keys_by_itself",
+    "tests/unit/test_push_record_key.py::TestWholeRecordsWhereAValueBelongs::test_elasticsearch_terms_refuse_one",
+    "tests/unit/test_push_record_key.py::TestWholeRecordsWhereAValueBelongs::test_other_terms_are_left_alone",
+]
+e2e = [
+    "tests/e2e/test_record_key.py::test_the_child_fetches_by_the_key_of_each_record",
+    "tests/e2e/test_record_key.py::test_a_whole_record_where_an_id_belongs_fails_the_run",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_record_key.py::test_every_worker_fetches_by_the_key_of_the_records_it_was_sent",
+]
+
+[cover.observability]
+none = "no new outcome: the run or the job fails as for any error in define_source, with the reason in its message"
+
+[[cover]]
+what = """start_pipeline and pipeline_destination check the target on the real records. Its
+validate_parameters got a placeholder ([None]), so one that reads the records refused every
+start; pipeline_destination, built before they are known, checks them when it sends."""
+source = [
+    "reflowfy/core/pipeline_starts.py",
+    "reflowfy/destinations/pipeline.py",
+]
+unit = [
+    "tests/unit/test_push_record_key.py::TestStarting::test_start_pipeline_validates_the_real_records",
+    "tests/unit/test_push_record_key.py::TestStarting::test_pipeline_destination_validates_them_when_it_sends",
+]
+e2e = [
+    "tests/e2e/test_record_key.py::test_a_target_that_checks_its_records_can_be_a_destination",
+    "tests/e2e/test_record_key.py::test_records_without_the_key_are_refused_where_they_are_sent",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_record_key.py::test_records_without_the_key_fail_the_job_that_sends_them",
+]
+
+[cover.observability]
+none = "no new outcome: a refused start is the existing PipelineStartError that fails the job"

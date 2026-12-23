@@ -19,7 +19,8 @@ from typing import Any, Callable, Dict, Optional, cast
 
 PLACEHOLDER = re.compile(r"\{(\w+(?:\.\w+)*)\}")
 
-_MISSING = object()
+#: What :func:`lookup` answers for a field the record does not have.
+MISSING = object()
 
 
 class TemplateError(ValueError):
@@ -43,18 +44,25 @@ def has_placeholders(template: object) -> bool:
 
 
 def lookup(record: Any, path: str) -> Any:
-    """``record[path]``, walking dots through nested dicts; ``_MISSING`` when absent."""
+    """``record[path]``, walking dots through nested dicts; ``MISSING`` when absent."""
     if not isinstance(record, dict):
-        return _MISSING
+        return MISSING
     fields = cast(Dict[str, Any], record)
     if path in fields:
         return fields[path]
     value: Any = fields
     for part in path.split("."):
         if not isinstance(value, dict) or part not in value:
-            return _MISSING
+            return MISSING
         value = cast(Dict[str, Any], value)[part]
     return value
+
+
+def key_names(mapping: Dict[str, Any], limit: int = 10) -> str:
+    """The first ``limit`` keys of an object, for an error message (never a value)."""
+    names = [str(k) for k in list(mapping)[:limit]]
+    more = f", … +{len(mapping) - limit}" if len(mapping) > limit else ""
+    return (", ".join(names) or "none") + more
 
 
 def _missing(owner: str, what: str, field: str, index: int, total: int) -> TemplateError:
@@ -85,7 +93,7 @@ def fill(
 
     def substitute(match: "re.Match[str]") -> str:
         value = lookup(record, match.group(1))
-        if value is _MISSING:
+        if value is MISSING:
             raise _missing(owner, what, match.group(1), index, total)
         if encode is None:
             return str(value)
@@ -113,7 +121,7 @@ def fill_value(value: Any, record: Any, *, owner: str, what: str, index: int, to
     whole = PLACEHOLDER.fullmatch(value)
     if whole:
         found = lookup(record, whole.group(1))
-        if found is _MISSING:
+        if found is MISSING:
             raise _missing(owner, what, whole.group(1), index, total)
         return found
     return fill(value, record, owner=owner, what=what, index=index, total=total)

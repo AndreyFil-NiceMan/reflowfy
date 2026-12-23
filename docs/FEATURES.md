@@ -370,7 +370,7 @@ An `AbstractPipeline` pulls records from its source. A `PushPipeline` has them p
 | --- | --- |
 | `records_per_job` | Default 100. Each job gets that many records. |
 | No `define_source` | Each job's records travel as its data (a `StaticSource`). The worker sets `runtime_params["pushed_records"]` to a deep copy of the job's share. |
-| With `define_source` | The pushed records are keys. `define_source` is called once per job with `pushed_records`; `id_based_api_source` reads them. |
+| With `define_source` | The pushed records are keys. `define_source` is called once per job with `pushed_records`. `record_key = "data.id"` names the field that holds a record's key: the job's keys, as plain values, are `pushed_keys`, and a record without one is refused by `/run`, `start_pipeline` and `pipeline_destination`. `id_based_api_source` reads them by itself. |
 | `define_jobs` overridden | You own planning and read `params["records"]`. |
 | Validation | `records` must be a non-empty list. Do not declare it in `define_parameters`. |
 | Hooks that see it | Only `define_jobs` reads `records`. No job receives it. |

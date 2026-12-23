@@ -74,8 +74,11 @@ class RuntimeParams(TypedDict, total=False):
     # records has no use for the other million). `pushed_records` is one job's
     # share of them, as pushed: with `define_source` it travels as the job's param
     # (the keys to fetch with); without, the worker sets it from the job's records.
+    # `pushed_keys` are the keys of that share, plain values, for a pipeline with a
+    # `define_source` that names its `record_key`.
     records: List[Any]
     pushed_records: List[Any]
+    pushed_keys: List[Any]
     # Written by the framework when a hook raises SkipJob: the reason the job
     # was dropped. Lands in the job's stats row and its worker log line.
     skip_reason: str

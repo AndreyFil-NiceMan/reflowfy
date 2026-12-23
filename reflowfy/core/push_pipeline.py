@@ -21,18 +21,23 @@ Each job's records go straight to the transformations; nothing is fetched. Its h
 also find them, as pushed, in ``params["pushed_records"]`` (the worker sets it from the
 job's records: a transformation that changes the records does not change it).
 
-Example (the pushed records are keys to fetch with) — implement ``define_source``; the
-job's share of the records is ``params["pushed_records"]``:
+Example (the pushed records are keys to fetch with) — implement ``define_source``, and
+name with ``record_key`` the field that holds a record's key. The job's keys, as plain
+values, are ``params["pushed_keys"]`` (its records, whole, ``params["pushed_records"]``):
     >>> class UserSync(PushPipeline[RuntimeParams]):
     ...     name = "user_sync"
-    ...     records_per_job = 1
+    ...     record_key = "data.id"
     ...
     ...     def define_source(self, params):
     ...         return id_based_api_source(
     ...             base_url="https://api.example.com",
     ...             endpoint_template="/users/{id}",
-    ...             ids=params["pushed_records"],
+    ...             ids=params["pushed_keys"],
     ...         )
+
+``"data.id"`` fits the records another pipeline sends with ``pipeline_destination``: they
+arrive whole, ``{"data": {"id": 7}}``. A pushed plain value (``7``) is its own key, so the
+same pipeline can also be run with a list of ids.
 
 Example (one pushed record fans out into many jobs) — override ``define_jobs`` to own the
 splitting. It reads the whole list from ``params["records"]``; wrap each job in
@@ -56,6 +61,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, cast
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline, PipelineParameter
 from reflowfy.core.authoring_checks import refuse_none
+from reflowfy.core.record_templates import MISSING, key_names, lookup
 from reflowfy.core.runtime_params import P
 
 if TYPE_CHECKING:
@@ -66,6 +72,8 @@ from reflowfy.core.planning import PlannedJob, chunk
 RECORDS_PARAM = "records"
 #: The job's share of the pushed records, as every hook of that job sees it.
 PUSHED_RECORDS = "pushed_records"
+#: The keys of that share (``record_key`` of each), for ``define_source``.
+PUSHED_KEYS = "pushed_keys"
 
 _RECORDS_PARAMETER = PipelineParameter(
     name=RECORDS_PARAM,
@@ -94,9 +102,14 @@ class PushPipeline(AbstractPipeline[P]):
 
     Attributes:
         records_per_job: How many pushed records one job handles (default 100).
+        record_key: With ``define_source``: the field, dotted for a nested one
+            (``"data.id"``), that holds a pushed record's key. ``define_source`` then
+            finds the job's keys in ``runtime_params["pushed_keys"]``, and a record
+            without one is refused before anything runs.
     """
 
     records_per_job: int = 100
+    record_key: Optional[str] = None
     execution_only_params = (RECORDS_PARAM,)
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
@@ -109,6 +122,20 @@ class PushPipeline(AbstractPipeline[P]):
                 f"{cls.__name__}.records_per_job must be a whole number of 1 or more, "
                 f"got {size!r}"
             )
+        key: object = cls.__dict__.get("record_key")
+        if key is not None and (not isinstance(key, str) or not key):
+            raise TypeError(
+                f"{cls.__name__}.record_key must be the name of a field, such as 'id' or "
+                f"'data.id', got {key!r}"
+            )
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        if self.record_key is not None and not self.fetches_by_key():
+            raise ValueError(
+                f"{type(self).__name__} sets record_key but no define_source: the keys are "
+                "what define_source fetches with. Implement it, or remove record_key."
+            )
+        super().__init__(*args, **kwargs)
 
     # =========================================================================
     # Hooks
@@ -118,7 +145,8 @@ class PushPipeline(AbstractPipeline[P]):
         """
         Optional: the source one job fetches from, given its share of the pushed records.
 
-        Called once per job with ``runtime_params["pushed_records"]`` set. Return a
+        Called once per job with ``runtime_params["pushed_records"]`` set, and with a
+        ``record_key`` also ``runtime_params["pushed_keys"]``. Return a
         ``BaseSource`` (fetched normally) or a list of records (used verbatim).
 
         Not implemented (the default), the pushed records are the job's records.
@@ -165,7 +193,8 @@ class PushPipeline(AbstractPipeline[P]):
         return [_RECORDS_PARAMETER] + user_params
 
     def validate_parameters(self, runtime_params: P) -> List[str]:
-        """The shared parameter rules, plus: ``records`` is a non-empty list."""
+        """The shared parameter rules, plus: ``records`` is a non-empty list, and each
+        record has its ``record_key``."""
         errors = super().validate_parameters(runtime_params)
         records: Any = runtime_params.get(RECORDS_PARAM)
         if records is not None:
@@ -173,16 +202,47 @@ class PushPipeline(AbstractPipeline[P]):
                 errors.append(f"Parameter '{RECORDS_PARAM}' must be a list")
             elif len(cast(List[Any], records)) == 0:
                 errors.append(f"Parameter '{RECORDS_PARAM}' must not be empty")
+            elif self.record_key is not None:
+                try:
+                    self.keys_of(cast(List[Any], records))
+                except ValueError as exc:
+                    errors.append(str(exc))
         return errors
+
+    def keys_of(self, records: List[Any]) -> List[Any]:
+        """The ``record_key`` of each record; a record that is a plain value is its key.
+
+        Raises:
+            ValueError: a record has no such field, or no plain value there. Names the
+                record's position and its keys, never a value.
+        """
+        field = self.record_key or ""
+        keys: List[Any] = []
+        for index, record in enumerate(records):
+            mapping = cast(Dict[str, Any], record) if isinstance(record, dict) else None
+            key = cast(Any, record) if mapping is None else lookup(mapping, field)
+            if key is MISSING or key is None or isinstance(key, (dict, list)):
+                kind = type(cast(object, key)).__name__
+                found = "is missing" if key is MISSING else f"is {kind}"
+                raise ValueError(
+                    f"record {index + 1} of {len(records)}: its record_key {field!r} {found}"
+                    + (f" (keys: {key_names(mapping)})" if mapping is not None else "")
+                )
+            keys.append(key)
+        return keys
 
     # =========================================================================
     # Metadata
     # =========================================================================
 
     def describe_params(self) -> P:
-        """The defaults and an empty ``pushed_records``: every job's hooks get the job's
-        share there, so the steps and the destination are described as an empty job."""
-        return cast(P, {**super().describe_params(), PUSHED_RECORDS: []})
+        """The defaults and an empty ``pushed_records`` (and ``pushed_keys``): every job's
+        hooks get the job's share there, so the steps and the destination are described as
+        an empty job."""
+        share: Dict[str, Any] = {PUSHED_RECORDS: []}
+        if self.record_key is not None:
+            share[PUSHED_KEYS] = []
+        return cast(P, {**super().describe_params(), **share})
 
     def describe_source(self) -> Optional[Dict[str, Any]]:
         """The pushed records, unless ``define_source`` reads them as keys (then the
@@ -223,13 +283,16 @@ class PushPipeline(AbstractPipeline[P]):
         params of its own (the records travel once, as the job's data).
 
         ``define_source`` mode: ``define_source`` gets a copy of the params with
-        ``pushed_records`` set, so keys it adds stay with this job; the job carries that
+        ``pushed_records`` (and with a ``record_key``, ``pushed_keys``) set, so keys it adds
+        stay with this job; the job carries that
         copy, minus the whole ``records`` list (``execution_only_params``).
         """
         if not self.fetches_by_key():
             return PlannedJob(list(batch))
         batch_params = dict(runtime_params)
         batch_params[PUSHED_RECORDS] = list(batch)
+        if self.record_key is not None:
+            batch_params[PUSHED_KEYS] = self.keys_of(batch)
         source = self.resolve_source(batch_params)
         return PlannedJob(
             source, {k: v for k, v in batch_params.items() if k not in self.execution_only_params}

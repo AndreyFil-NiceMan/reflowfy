@@ -104,11 +104,16 @@ def check_target(
 ) -> Dict[str, Any]:
     """Check that ``pipeline`` can be started this way; its params with defaults applied.
 
+    ``records=[]`` stands for records not known yet (``pipeline_destination`` when it is
+    built): only the declared params are checked then, not a ``validate_parameters`` of the
+    pipeline's own, which may read the records.
+
     Raises:
         PipelineStartError: the pipeline is not registered, takes records and got none
             (or the reverse), or its params fail its own validation or are not
             declared by it.
     """
+    from reflowfy.core.abstract_pipeline import AbstractPipeline
     from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
     from reflowfy.core.registry import pipeline_registry
 
@@ -139,10 +144,16 @@ def check_target(
     if undeclared:
         raise PipelineStartError(f"{owner}: invalid params for {pipeline!r}: {undeclared}")
     applied: Dict[str, Any] = dict(target.apply_defaults(dict(given)))
-    # Validated as /run validates them; the records' own check is "a non-empty list",
-    # done by the caller, so a placeholder stands in for them here.
-    checked = {**applied, RECORDS_PARAM: [None]} if pushes else applied
-    errors = target.validate_parameters(checked)
+    # Validated as /run validates them, on the real records: the target's own
+    # validate_parameters got a placeholder ([None]), so one that checks the records
+    # refused every start. Not known yet, a placeholder passes the declared checks.
+    checked = cast(AbstractPipeline[Any], target)
+    if pushes and not records:
+        errors = AbstractPipeline.validate_parameters(checked, {**applied, RECORDS_PARAM: [None]})
+    else:
+        errors = checked.validate_parameters(
+            {**applied, RECORDS_PARAM: records} if pushes else applied
+        )
     if errors:
         raise PipelineStartError(f"{owner}: invalid params for {pipeline!r}: {'; '.join(errors)}")
     return given

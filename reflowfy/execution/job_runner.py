@@ -226,7 +226,9 @@ def plan_slices(jobs: Any, runtime_params: Dict[str, Any]) -> Iterator[PlannedJo
         source: Any = jobs.source
         if isinstance(source, list):
             source = StaticSource(cast(List[Any], source))
-        for planned in plan_slices(source, runtime_params):
+        # Split with the job's own params too, as its fetch gets them: a template naming one
+        # (`{{ pushed_records[0] }}`) failed as undefined, though the worker had it.
+        for planned in plan_slices(source, {**runtime_params, **jobs.params}):
             yield PlannedJob(planned.source, jobs.params)
         return
 
