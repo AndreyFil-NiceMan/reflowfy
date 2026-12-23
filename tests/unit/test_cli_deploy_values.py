@@ -473,6 +473,7 @@ class TestDiskOfAnExistingDatabase:
             ("1Gi fast", "postgresql.primary.persistence.enabled=false", "cannot take it away"),
             ("1Gi fast", "postgresql.architecture=replication", "with an empty one"),
             ("1Gi fast", "postgresql.fullnameOverride=db", "with an empty one"),
+            ("1Gi fast", "global.postgresql.fullnameOverride=db", "with an empty one"),
             ("1Gi fast", "postgresql.primary.persistence.existingClaim=c", "cannot take it away"),
         ],
     )
@@ -541,9 +542,14 @@ def test_credentials_in_lists_and_variables_are_hidden():
         "kind: Pod\nenv:\n  - name: MY_API_KEY\n    value: x1\n"
         "  - name: TLS_SECRET\n    value: |-\n      x2\n\n      x3\n"
         "  - name: B\n    value: http://u:x4@h/y1\n"
+        "  - name: my.api-token\n    value: x5\n  - name: AWS_ACCESS_KEY\n    value: x6\n"
+        'metadata:\n  annotations:\n    lab/vault-token: x7\n    "db.password": "x8"\n'
+        "triggers:\n  - password: |-\n        x9\n    user: y2\n"
+        "automountServiceAccountToken: false\nsecretKeyRef: {key: password}\n"
     )
     shown = helm_values.hide_secrets(manifest)
-    assert not any(f"x{n}" in shown for n in range(1, 5)) and "@h/y1" in shown
+    assert not any(f"x{n}" in shown for n in range(1, 10)) and "@h/y1" in shown
+    assert "user: y2" in shown and "Token: false" in shown and "{key: password}" in shown
 
 
 def test_every_setting_init_writes_is_one_of_the_chart():

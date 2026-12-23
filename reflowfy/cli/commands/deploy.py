@@ -69,10 +69,15 @@ def keep_database_disk(values: HelmValues, namespace: str) -> None:
             f"Remove {prefix}.enabled and {prefix}.existingClaim, or move the data to a new "
             "database."
         )
-    for key in ("nameOverride", "fullnameOverride", "architecture"):
-        if values.get(f"postgresql.{key}") not in (None, "", "standalone"):
+    for key in (
+        "postgresql.nameOverride",
+        "postgresql.fullnameOverride",
+        "global.postgresql.fullnameOverride",
+        "postgresql.architecture",
+    ):
+        if values.get(key) not in (None, "", "standalone"):
             fail(
-                f"postgresql.{key} would replace the existing database with an empty one. Remove "
+                f"{key} would replace the existing database with an empty one. Remove "
                 "it, or move the data to a new database."
             )
     # In the chart's order; its last choice matters only for a disk without a class.

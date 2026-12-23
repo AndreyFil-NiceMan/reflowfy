@@ -40,9 +40,17 @@ ENV_SETTINGS = {
 _DEFAULT = "deploy's default"
 
 #: The name of an environment variable that holds a credential.
-_SECRET_NAME = re.compile(r"PASS|PWD|TOKEN|SECRET|CREDENTIAL|(?:API|PRIVATE)_?KEY", re.IGNORECASE)
+_SECRET_NAME = re.compile(
+    r"PASS|PWD|TOKEN|SECRET|CREDENTIAL|(?:API|PRIVATE|ACCESS)[_.-]?KEY", re.IGNORECASE
+)
 _SECRET_VARIABLE = re.compile(
-    rf"^( *- name: \"?\w*(?:{_SECRET_NAME.pattern})\w*\"?\n( *)value: ).*(?:\n(?:\2 +.*| *$))*",
+    rf"^( *- name: \"?[\w.-]*(?:{_SECRET_NAME.pattern})[\w.-]*\"?\n( *)value: ).*(?:\n(?:\2 +.*| *$))*",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+#: ``password: x`` in an annotation or in the settings of a KEDA trigger, with its further lines.
+_SECRET_LINE = re.compile(
+    r"^( *)(- )?(\"?)([\w./-]*(?:password|token)[\w./-]*)\3: +(\S.*(?:\n(?:\1(?(2)  ) +.*| *$))*)",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -191,7 +199,7 @@ class HelmValues:
             if (
                 is_secret_key(key)
                 and isinstance(value, (int, float))
-                and value not in (True, False)
+                and not isinstance(value, bool)
             ):
                 fail(f"{path}: {key} is a number for Helm. Put 'single quotes' around it.")
         named = {key: value for key, value in self._set if key.endswith(".name")}
@@ -396,4 +404,11 @@ def hide_secrets(manifests: str) -> str:
                     secret[part] = {name: "***" for name in secret[part]}
             document = "\n" + yaml.safe_dump(secret, sort_keys=False)
         shown.append(document)
-    return _without_passwords(_SECRET_VARIABLE.sub(r'\1"***"', "---".join(shown)))
+    hidden = _SECRET_VARIABLE.sub(r'\1"***"', "---".join(shown))
+    return _without_passwords(_SECRET_LINE.sub(_hide_line, hidden))
+
+
+def _hide_line(line: "re.Match[str]") -> str:
+    if not _is_credential(line[4], line[5].strip("\"'")):
+        return line[0]
+    return f'{line[0][: line.start(5) - line.start()]}"***"'
