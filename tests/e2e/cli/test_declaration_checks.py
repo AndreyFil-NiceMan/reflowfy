@@ -28,6 +28,15 @@ TYPED = """class OrderParams(RuntimeParams, total=False):
 
 class Orders(AbstractPipeline[OrderParams])"""
 
+OWN_TEST = """
+from reflowfy.testing import run_pipeline
+
+
+def test_orders():
+    result = run_pipeline("orders")
+    assert result.error is None, str(result.error)
+"""
+
 #: Pipelines that cannot be built: name -> (its file, what `validate` says of it).
 UNBUILDABLE = {
     "rate_text": (
@@ -141,6 +150,11 @@ def test_a_hook_that_returned_something_unusable_is_named(
     failed = project.cli("test", "orders", "--no-input", env=live_env())
     assert failed.code == 1, str(failed)
     assert says in flat(failed), str(failed)
+    if hook == "define_jobs":  # and in the project's own tests, which plan it too
+        project.write("tests/test_orders.py", OWN_TEST)
+        own = project.pytest("tests/test_orders.py")
+        assert own.code == 1, str(own)
+        assert says in flat(own), str(own)
 
 
 def test_a_log_level_that_does_not_exist_is_said(project: Project) -> None:
