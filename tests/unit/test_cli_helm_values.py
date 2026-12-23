@@ -416,6 +416,9 @@ class TestMistakes:
         write("postgresql: {image: mine}\n")
         result = deploy(*NO_SASL, "--postgres-image", "pg:1")
         assert result.exit_code == 1 and "postgresql.image has no settings below" in flat(result)
+        write("extraEnvFrom:\n")  # its items commented out: helm's own error named neither
+        result = deploy(*NO_SASL, "--env-from-secret", "pipes")
+        assert result.exit_code == 1 and "extraEnvFrom has no settings below" in flat(result)
 
     def test_a_password_that_is_the_word_null(self, calls):
         assert deploy(*BASE, "--kafka-password", "null").exit_code == 0

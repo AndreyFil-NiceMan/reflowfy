@@ -252,8 +252,10 @@ class HelmValues:
         """Send ``key=value``, unless a values file has it and ``option`` was not typed."""
         source = source or self._source(option)
         for parent, (held, path) in self._from_files.items():
-            if key.startswith(f"{parent}.") and not isinstance(held, dict):
-                _no_settings_below(path, parent)
+            # `extraEnvFrom[0].secretRef.name` needs a list, `worker.keda.enabled` a section
+            for sign, kind in ((".", dict), ("[", list)):
+                if key.startswith(f"{parent}{sign}") and not isinstance(held, kind):
+                    _no_settings_below(path, parent)
         chosen = self._chosen(key)
         if chosen is None or source.startswith("--"):
             self._sent[key] = (value, source)

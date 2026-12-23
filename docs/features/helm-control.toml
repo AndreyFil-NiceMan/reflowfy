@@ -87,6 +87,7 @@ e2e = [
     "tests/e2e/cli/test_deploy_values.py::test_the_database_route_follows_the_file",
     "tests/e2e/cli/test_deploy_values.py::test_init_writes_the_values_file",
     "tests/e2e/cli/test_deploy_values.py::test_run_history_and_the_pipelines_secret_in_the_file",
+    "tests/e2e/cli/test_deploy_history.py::test_settings_that_cannot_work_stop_the_deploy",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_cli_deploy.py::test_the_projects_values_file_reaches_a_deploy_of_the_running_version",

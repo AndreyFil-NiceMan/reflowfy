@@ -439,7 +439,8 @@
             "number",
             "string"
           ],
-          "minimum": 0
+          "minimum": 0,
+          "pattern": "^([0-9]+([.][0-9]+)?)?$"
         },
         "terminationGracePeriodSeconds": {
           "$ref": "#/definitions/count"
@@ -567,7 +568,8 @@
                 "number",
                 "string"
               ],
-              "minimum": 0
+              "minimum": 0,
+              "pattern": "^([0-9]+([.][0-9]+)?)?$"
             },
             "queueMax": {
               "$ref": "#/definitions/count"

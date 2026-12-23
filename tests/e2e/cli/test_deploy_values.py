@@ -19,6 +19,7 @@ metadata: {name: reflowfy-api}
 env:
   - name: ORDERS_PASSWORD
     value: opw-e2e
+  - usePasswordFiles: true
 """
 
 
@@ -90,7 +91,8 @@ def test_dry_run_shows_everything_and_installs_nothing(project, tmp_path, work):
     assert "kafka.sasl.password = *** (--kafka-password)" in shown, shown
     for secret in ("kpw-e2e", "c2VjcmV0", "opw-e2e", "tok-e2e"):
         assert secret not in shown, shown
-    assert "name: reflowfy-api" in shown and "nothing was changed" in shown, shown
+    assert "usePasswordFiles: true" in shown and "name: reflowfy-api" in shown, shown
+    assert "nothing was changed" in shown, shown
 
     env = _env(tmp_path, helm="echo 'Error: bad chart' >&2; exit 1")
     broken = project.cli(*PLAIN, "--dry-run", cwd=work, env=env)
@@ -155,6 +157,9 @@ def test_mistakes_stop_before_helm(project, tmp_path, work):
     bad = project.cli(*PLAIN, "--no-deploy-postgres", cwd=work, env={**env, **url})
     assert bad.code == 1 and "Failed to parse DATABASE_URL" in flat(bad), str(bad)
     assert "hunt" not in flat(bad), str(bad)
+    (work / "deploy/values.yaml").write_text("extraEnvFrom:\n")
+    blank = project.cli(*PLAIN, "--env-from-secret", "pipes", cwd=work, env=env)
+    assert blank.code == 1 and "extraEnvFrom has no settings" in flat(blank), str(blank)
     assert not (tmp_path / "called").exists()
 
 
@@ -261,12 +266,21 @@ def test_run_history_and_the_pipelines_secret_in_the_file(project, tmp_path, wor
     ), shown
     assert "ch-e2e" not in shown + " ".join(ran), shown
 
-    (work / "deploy/values.yaml").write_text("clickhouse: {endpoint: 'http://u:addr-e2e@ch'}\n")
-    refused = project.cli(
-        *PLAIN, "--set", "extraEnv[0].name=ORDERS_DB", cwd=work, env=_env(tmp_path)
-    )
-    assert refused.code == 1 and "holds a user or password" in flat(refused), str(refused)
-    assert "addr-e2e" not in flat(refused), str(refused)
+    # The file's own password: .env's is not sent beside it.
+    (work / "deploy/values.yaml").write_text("clickhouse: {writerPassword: file-pw}\n")
+    own = project.cli(*PLAIN, cwd=work, env=_env(tmp_path))
+    assert own.code == 0 and "ch-e2e" not in flat(own) + " ".join(_called(tmp_path)), str(own)
+
+    on = "analytics: {enabled: true}\n"
+    for text, answer in (
+        ("clickhouse: {endpoint: 'http://u:addr-e2e@ch'}\n", "holds a user or password"),
+        ("clickhouse: {endpoint: 'http://u:addr-e2e\u2100@ch'}\n", "holds a user or password"),
+        ("clickhouse: {endpoint: 'ch:8123'}\n", "must be http(s)://host"),
+    ):
+        (work / "deploy/values.yaml").write_text(on + text)
+        refused = project.cli(*PLAIN, cwd=work, env=_env(tmp_path))
+        assert refused.code == 1 and answer in flat(refused), str(refused)
+        assert "addr-e2e" not in flat(refused), str(refused)
     (work / "deploy/values.yaml").write_text("analytics: {enabled: false}\n")
     named = "extraEnv[0].name=ORDERS_DB,extraEnvFrom[0].secretRef.name=given"
     off = project.cli(*PLAIN, "--set", named, cwd=work, env=_env(tmp_path))

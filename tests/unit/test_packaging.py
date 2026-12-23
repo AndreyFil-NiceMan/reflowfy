@@ -572,6 +572,7 @@ def _check_a_misspelled_setting_is_refused() -> None:
         ("analytics.maxHoldHours=1.5", "maxHoldHours"),  # the manager reads whole numbers
         ("analytics.retentionDays=0", "retentionDays"),  # and refuses to start with this one
         ("api.service.nodePort=010", "nodePort"),  # 8 for Helm
+        ("worker.jobTimeoutSeconds=1h", "jobTimeoutSeconds"),
     ):
         args = [_helm, "template", "smoke", str(HELM_DIR / "reflowfy"), "--set", wrong]
         done = subprocess.run(args, capture_output=True, text=True, timeout=120)
