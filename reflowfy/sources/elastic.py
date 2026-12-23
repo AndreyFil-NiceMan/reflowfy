@@ -411,7 +411,7 @@ def _refuse_objects_in_terms(query: Any) -> None:
             continue
         for field, values in cast(Dict[str, Any], inner).items():
             for index, value in enumerate(
-                cast(List[Any], values) if isinstance(values, list) else []
+                cast(List[Any], values) if isinstance(values, (list, tuple)) else []
             ):
                 if isinstance(value, dict):
                     raise SourceContractError(

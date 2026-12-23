@@ -160,10 +160,11 @@ class BaseDestination(ABC):
         return None
 
     def check_records(self, records: List[Any]) -> None:
-        """Refuse ``records`` this destination can never take, before the job sends any.
+        """Refuse ``records`` this destination can never take, before any is sent.
 
-        Called once the job's destination is known: failing in ``send`` instead would
-        leave them written to the job's other destinations. Nothing to refuse by default.
+        Asked where a job has several destinations, with exactly the records about to go to
+        this one: failing in ``send`` instead would leave them written to the others.
+        Nothing to refuse by default.
         """
         return None
 

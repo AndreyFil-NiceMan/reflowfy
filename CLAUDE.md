@@ -318,8 +318,10 @@ Notes:
   plain value is its own key). `validate_parameters` refuses a record without one, at `/run`,
   `start_pipeline` and `pipeline_destination`: `check_target` validates the target on the real
   records (while they are unknown, `validate_params_alone`: without the target's own
-  `validate_parameters`), and `BaseDestination.check_records`, called when a job's destination is
-  resolved, does it before any of its destinations sends. A source refuses a whole record where it takes a value
+  `validate_parameters`), and `RecordDestination._send_groups` asks every required group's
+  `BaseDestination.check_records` before it sends to any: on exactly the records about to go,
+  not when the destination is resolved (a rate-limited job resolves it for a trial slice, and
+  dedup drops records later). A source refuses a whole record where it takes a value
   (`WHOLE_RECORD_HINT`): API ids, and Elasticsearch `terms`, which reads every key and value
   inside one as a term. `plan_slices` splits a source with its job's own params. Map:
   `docs/features/push-record-key.toml`.

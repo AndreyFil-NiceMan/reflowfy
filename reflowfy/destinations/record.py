@@ -448,8 +448,10 @@ class RecordDestination(BaseDestination):
         """Send each group its records, ``concurrency`` groups at a time.
 
         A required group's failure fails the job and cancels the sends in flight; an
-        optional group's is logged and recorded in :attr:`failed_optional`.
+        optional group's is logged and recorded in :attr:`failed_optional`. A required
+        group that refuses its records does so before any group is sent to.
         """
+        await run_in_thread(self.check_records, records)
 
         async def send_one(_: int, bucket: Tuple[int, List[Any]]) -> None:
             index, batch = bucket

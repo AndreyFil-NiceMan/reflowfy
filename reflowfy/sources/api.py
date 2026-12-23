@@ -167,7 +167,8 @@ class IDBasedAPISource(BaseSource):
         """Get all IDs from config or runtime params.
 
         ``pushed_records`` is a PushPipeline job's share of its pushed records and
-        ``pushed_keys`` their keys (``record_key``); ``ids`` is what a plain AbstractPipeline names its own list (see api_example_pipeline).
+        ``pushed_keys`` their keys (``record_key``); ``ids`` is what a plain AbstractPipeline names its own
+        list (see api_example_pipeline).
         """
         if self.config["ids"] is not None:  # [] is no ids, not "take the pushed ones"
             ids = self.config["ids"]

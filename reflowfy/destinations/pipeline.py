@@ -57,7 +57,7 @@ class PipelineDestination(BaseDestination):
     async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
         if not records:
             return
-        # Again: an optional one is checked only here, and dedup may have dropped records.
+        # Here too: one that is the job's only destination, or optional, is asked nowhere else.
         self.check_records(records)
         request_start(
             StartRequest(

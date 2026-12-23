@@ -14,6 +14,7 @@ import pytest
 
 from reflowfy import (
     AbstractPipeline,
+    BaseDestination,
     PipelineStartError,
     PushPipeline,
     RuntimeParams,
@@ -25,15 +26,22 @@ from reflowfy import (
     mock_source,
     pipeline_destination,
     start_pipeline,
+    transformation,
 )
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.start_buffer import collect_starts
 from reflowfy.execution.content_dedup import compute_record_hash
-from reflowfy.execution.job_runner import plan_slices, resolve_destination_async
+from reflowfy.execution.job_runner import (
+    plan_slices,
+    resolve_destination_async,
+    run_job_records_async,
+)
 from reflowfy.sources.base import SourceContractError
+from reflowfy.sources.static import StaticSource
 from reflowfy.testing import run_pipeline
 from reflowfy.testing.diff import REDACTED
 from reflowfy.testing.fixtures import record_fixture
+from reflowfy.worker.executor import WorkerExecutor
 
 WHOLE = [{"data": {"id": "a", "friend": "b"}}, {"data": {"id": "c"}}]
 API = "https://api.test"
@@ -81,6 +89,41 @@ class _Checked(_Keyed):
         records = runtime_params.get("records") or []
         bad = [i for i, r in enumerate(records, 1) if not isinstance(r, dict)]
         return errors + [f"record {i}: not an object" for i in bad]
+
+
+class _WithHeader(_Checked):
+    """Its check is about the pushed records together: one of them must be the header."""
+
+    name = "ut_record_key_header"
+
+    def validate_parameters(self, runtime_params: Any) -> List[str]:
+        errors = super().validate_parameters(runtime_params)
+        found = any(r.get("header") for r in runtime_params["records"])
+        return errors if found else [*errors, "no header record"]
+
+
+class _Written(BaseDestination):
+    """Keeps what it is sent."""
+
+    def __init__(self, config: Dict[str, Any]) -> None:
+        super().__init__(config)
+        self.records: List[Any] = []
+
+    async def send(self, records: List[Any], metadata: Any = None) -> None:
+        self.records.extend(records)
+
+    async def health_check(self) -> bool:
+        return True
+
+
+@transformation("ut_record_key_as_is", per_record=True)
+def _as_is(record: Any, runtime_params: Any) -> Any:
+    return record
+
+
+async def _resolved(chosen: Any, records: List[Any]) -> Any:
+    pipeline = SimpleNamespace(name="p", define_destination=lambda records, params: chosen)
+    return (await resolve_destination_async(pipeline, records, {}))[1]
 
 
 def _keyed() -> Any:
@@ -168,23 +211,52 @@ class TestStarting:
                 await destination.send([5])
         assert [r.records for r in buffer.requests] == [[{"id": 1}]]
 
-    @pytest.mark.parametrize("alone", [True, False])
-    async def test_refused_records_reach_no_other_destination(self, alone: bool) -> None:
-        def define_destination(records: Any, runtime_params: Any) -> Any:
-            child = pipeline_destination(_Keyed.name)
-            return child if alone else [console_destination(), child]
-
-        pipeline = SimpleNamespace(name="p", define_destination=define_destination)
+    @pytest.mark.parametrize("retry", [True, False])
+    async def test_refused_records_reach_no_other_destination(self, retry: bool) -> None:
+        written = _Written({})
+        destination = await _resolved([written, pipeline_destination(_Keyed.name)], [{"id": 1}])
+        send = destination.send_with_retry if retry else destination.send
         with pytest.raises(PipelineStartError, match="record 1 of 1: its record_key"):
-            await resolve_destination_async(pipeline, [{"id": 1}], {})
+            await send([{"id": 1}], {})
+        assert written.records == []
+
+    async def test_a_trial_slice_of_a_limited_job_is_not_what_is_checked(self) -> None:
+        """A rate-limited job resolves its destination for its first records, then for all
+        of them once it knows it cannot be sent in slices: only those are its records."""
+        records = [{"id": n, "header": n == 9} for n in range(10)]
+        written = _Written({})
+
+        class _Pipe(_Sender):
+            name = "ut_record_key_limited"
+
+            def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+                return [_as_is]
+
+            def define_destination(self, records: Any, runtime_params: Any) -> Any:
+                return [written, pipeline_destination(_WithHeader.name)]
+
+        slices = WorkerExecutor._slices(10, 30.0, first=True)
+        _, sent, _, destination = await run_job_records_async(
+            StaticSource(records), pipeline_registry.get(_Pipe.name), {}, slices=slices
+        )
+        with collect_starts() as buffer:
+            await destination.send_with_retry(sent, {})
+        assert [r.records for r in buffer.requests] == [records] == [written.records]
+
+    async def test_records_dedup_left_are_checked_before_any_send(self) -> None:
+        records = [{"id": n, "header": n == 1} for n in range(2)]
+        written = _Written({})
+        destination = await _resolved([written, pipeline_destination(_WithHeader.name)], records)
+        with pytest.raises(PipelineStartError, match="no header record"):
+            await destination.send_with_retry(records[:1], {})
+        assert written.records == []
 
     async def test_an_optional_one_that_refuses_does_not_fail_the_job(self) -> None:
-        def define_destination(records: Any, runtime_params: Any) -> Any:
-            child = pipeline_destination(_Keyed.name)
-            return fan_out(console_destination(), child, optional=[child])
-
-        pipeline = SimpleNamespace(name="p", define_destination=define_destination)
-        records, destination, _ = await resolve_destination_async(pipeline, [{"id": 1}], {})
+        child = pipeline_destination(_Keyed.name)
+        records = [{"id": 1}]
+        destination = await _resolved(
+            fan_out(console_destination(), child, optional=[child]), records
+        )
         with collect_starts() as buffer:
             await destination.send_with_retry(records, {})
         assert destination.failed_optional and buffer.requests == []
@@ -230,6 +302,7 @@ class TestWholeRecordsWhereAValueBelongs:
         "wrap",
         [
             lambda terms: terms,
+            lambda terms: {"terms": {"id": tuple(terms["terms"]["id"])}},
             lambda terms: {"bool": {"filter": [{"term": {"x": 1}}, terms]}},
             lambda terms: {"match_all": {}, "aggs": {"c": {"filter": terms}}},
         ],
