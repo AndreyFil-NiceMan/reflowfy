@@ -186,7 +186,8 @@ the resume raises; a run that ends early leaves no job `pending`; with content d
 out the records a destination had acknowledged; a schedule declared again counts from now; text Postgres
 cannot store no longer breaks a run's row; a rate limit lifted or changed as a dispatch loop starts
 neither fails the run nor is undone. (Unit tests only: the schedule, which needs two versions of the
-project's code, and a resume that raises, which needs one that breaks between two starts.)
+project's code; a resume that raises, which needs one that breaks between two starts; and a rate changed in
+the instant a loop starts, whose lock order they check. The e2e tests change one mid-run.)
 `/retry-failed` takes the `error_type` of an error group, and `GET /executions/{id}/jobs/{job_id}`
 answers one job, which the console's retry dialog and job drawer use.
 
