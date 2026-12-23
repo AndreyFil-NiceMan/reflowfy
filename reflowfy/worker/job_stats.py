@@ -54,6 +54,8 @@ class JobStats:
         # The dedup claims of a slice this delivery sent of a job it cannot complete: settled
         # when it parks, or is cancelled because its execution ended.
         self.sent_hashes: List[bytes] = []
+        # Claims of what a destination acknowledged, kept if the job's success is refused.
+        self.delivered_hashes: List[bytes] = []
         self.skip_reason: Optional[str] = None
         # Records dropped with SkipRecord, and why (reason -> count, bounded).
         self.records_skipped = 0

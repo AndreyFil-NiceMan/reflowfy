@@ -1,5 +1,6 @@
 """Base source interface for data fetching and job splitting."""
 
+import copy
 import inspect
 import json
 import logging
@@ -131,6 +132,30 @@ class BaseSource(ABC):
         """
         self._resolved_config = parameter_resolver.resolve(self.config, runtime_params)
         return self._resolved_config
+
+    def connection_settings(self, config: Dict[str, Any]) -> Any:
+        """What this source's connection is built from, out of ``config``.
+
+        A built-in source that keeps a client overrides it, so :meth:`filled` knows
+        whether a template changes the connection.
+        """
+        return None
+
+    def filled(self: _S, resolved: Dict[str, Any]) -> _S:
+        """This source, connecting with ``resolved``, its config with the templates filled.
+
+        Itself unless a connection setting is a template: then a copy with a client of its
+        own, because one source object can be read by jobs whose params differ.
+        """
+        if self.connection_settings(resolved) == self.connection_settings(self.config):
+            return self
+        source = copy.copy(self)
+        source.config = resolved
+        source.disconnect()
+        return source
+
+    def disconnect(self) -> None:
+        """Forget the client this object holds (:meth:`filled` made a copy of a source)."""
 
     def get_runtime_parameters(self) -> List[str]:
         """

@@ -174,8 +174,8 @@ def test_a_worker_whose_clock_runs_behind_stamps_the_database_time(db, db_path, 
     worker = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_path}")
     try:
         stats = JobStats()
-        assert asyncio.run(worker._claim_job("j", stats)) is None
         monkeypatch.setattr(job_store_mod, "datetime", _BehindClock)
+        assert asyncio.run(worker._claim_job("j", stats)) is None
         before = _utc()
         stats.success = True
 
@@ -186,7 +186,7 @@ def test_a_worker_whose_clock_runs_behind_stamps_the_database_time(db, db_path, 
     row = _job_row(db)
     assert row.state == "completed"
     _on_the_database_clock(row.completed_at, before)
-    assert row.updated_at == SKEWED
+    _on_the_database_clock(row.updated_at, before)
 
 
 def test_a_retried_errors_time_is_the_databases_too(db, db_path, monkeypatch):

@@ -238,7 +238,7 @@ def test_batch_mode_http_error_and_connection_error(transport) -> None:
 )
 def test_extract_records_shapes(response_key, payload, expected) -> None:
     src = IDBasedAPISource("https://api.test", "/b", response_key=response_key)
-    assert src._extract_records(payload) == expected
+    assert src._extract_records(payload, response_key) == expected
 
 
 @pytest.mark.parametrize(
@@ -255,7 +255,7 @@ def test_a_response_the_key_does_not_fit_is_an_error(response_key, payload, mess
 
     src = IDBasedAPISource("https://api.test", "/b", response_key=response_key)
     with pytest.raises(SourceContractError, match=message):
-        src._extract_records(payload)
+        src._extract_records(payload, response_key)
 
 
 def test_the_key_list_is_cut_at_ten() -> None:

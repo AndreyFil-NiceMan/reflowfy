@@ -497,11 +497,20 @@ def test_marking_a_send_dispatched_leaves_a_retry_scheduled_after_it_pending(db)
     assert job.state == "dispatched" and job.next_attempt_at is None
 
 
-def test_retry_failed_clears_a_scheduled_time(db):
-    db.query(Job).update({"state": "failed", "next_attempt_at": _now()})
+def test_retry_failed_makes_the_job_due_now(db):
+    """Not NULL: the failed attempt's send, not marked yet, would mark the requeued job
+    dispatched, which nothing has sent again, and it waited an hour."""
+    before = _now()
+    db.query(Job).update({"state": "failed", "next_attempt_at": before + timedelta(hours=1)})
     db.commit()
-    assert JobManager(db).requeue_failed("e") == 1
-    assert _job(db).next_attempt_at is None
+    manager = JobManager(db)
+    assert manager.requeue_failed("e") == 1
+    assert [job.job_id for job in manager.get_pending_jobs("e", 10)] == [_job(db).job_id]
+
+    manager.mark_jobs_dispatched([_job(db).job_id], sent_after=before - timedelta(seconds=1))
+    assert _job(db).state == "pending"
+    manager.mark_jobs_dispatched([_job(db).job_id], sent_after=_now() + timedelta(seconds=1))
+    assert _job(db).state == "dispatched"
 
 
 class _FlakyLocalDispatcher(LocalDispatcher):

@@ -1,8 +1,10 @@
 """Elasticsearch source with scroll-based pagination."""
 
 import inspect
+import re
 import time
 from copy import deepcopy
+from datetime import datetime, timezone
 from math import ceil
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, cast
 
@@ -45,6 +47,7 @@ WINDOW_RANGE = "range"
 HISTOGRAM_FIELD_TYPES = frozenset(
     {"long", "integer", "short", "byte", "date", "double", "float", "half_float", "scaled_float"}
 )
+_DATE_TYPES = frozenset({"date", "date_nanos"})
 INTEGER_FIELD_TYPES = frozenset({"long", "integer", "short", "byte", "date"})
 
 # Buckets per histogram request: under Elasticsearch's default search.max_buckets
@@ -167,14 +170,157 @@ def _first_sort_key(base_query: Dict[str, Any]) -> Tuple[str, str]:
     return field, order
 
 
-def _range_clause(field: str, order: str, after: Any, upto: Any) -> Dict[str, Any]:
+# A date sort value as text. The number is milliseconds or nanoseconds by the field's type,
+# and a range query reads it as milliseconds.
+_DATE_EDGE_FORMAT = "strict_date_optional_time_nanos"
+
+# The largest whole number of each type: a range query refuses a bound past it.
+_INTEGER_MAX = {"byte": 2**7 - 1, "short": 2**15 - 1, "integer": 2**31 - 1, "long": 2**63 - 1}
+
+
+def _fitting_edges(edges: List[Any], types: "frozenset[str]", field: str) -> List[Any]:
+    """``edges`` as a range query on every index's ``field`` takes them."""
+    if types == frozenset({"boolean"}):
+        return [bool(edge) for edge in edges]  # sorted as 0 and 1
+    limits = [_INTEGER_MAX[t] for t in types if t in _INTEGER_MAX]
+    if not limits:
+        return edges
+    if len(limits) == len(types):
+        # An edge past the last value (a histogram's keys are floats) cuts at that value.
+        edges = [max(-max(limits) - 1, min(max(limits), edge)) for edge in edges]
+    if any(not -min(limits) - 1 <= edge <= min(limits) for edge in edges):
+        raise SourceError(
+            "elasticsearch",
+            f'window_mode="range": {field!r} is mapped as {" and ".join(sorted(types))} in '
+            "different indices, and an edge between jobs does not fit the smallest of them; "
+            'use window_mode="snapshot"',
+            None,
+        )
+    return edges
+
+
+# What of the query, beside ``query``, decides which documents match it.
+_MATCHING_KEYS = ("runtime_mappings", "min_score")
+
+
+def _matching(base_query: Dict[str, Any], query: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The part of ``base_query`` that decides what matches, with ``query`` in place of its own."""
+    own: Dict[str, Any] = {k: base_query[k] for k in _MATCHING_KEYS if k in base_query}
+    return {**own, "query": query or base_query.get("query") or {"match_all": {}}}
+
+
+def _and(user_query: Optional[Dict[str, Any]], *clauses: Dict[str, Any]) -> Dict[str, Any]:
+    """``user_query`` narrowed by ``clauses``, its scores kept (``min_score`` reads them:
+    in ``filter`` every document scores 0)."""
+    return {"bool": {"must": [user_query or {"match_all": {}}], "filter": list(clauses)}}
+
+
+_BOUNDS = ("gt", "gte", "lt", "lte", "from", "to")
+_NOW = re.compile(r"\bnow\b")
+_NOW_MATH = re.compile(r"now($|[-+/])")
+#: What a date field reads unless its mapping names a format, and ``now`` once fixed.
+_DATE_FORMAT = "strict_date_optional_time||epoch_millis"
+_DEFAULT_FORMAT_DATE = re.compile(r"\d{4}(-\d\d(-\d\d(T.*)?)?)?")
+
+
+def _fixed_now(value: Any, now: str) -> Any:
+    """``value`` (a query) with the ``now`` of every date range replaced by the time ``now``.
+
+    Each job evaluates ``now`` when it runs, so jobs cut from one plan each read another
+    set of documents: a window of N documents after a cursor skipped some and read others
+    twice, and a value range lost the oldest.
+    """
+    if isinstance(value, list):
+        return [_fixed_now(item, now) for item in cast(List[Any], value)]
+    if not isinstance(value, dict):
+        return value
+    mapping = cast(Dict[str, Any], value)
+    ranges: Any = mapping.get("range")
+    if len(mapping) == 1 and isinstance(ranges, dict) and len(cast(Dict[str, Any], ranges)) == 1:
+        field, spec = next(iter(cast(Dict[str, Any], ranges).items()))
+        if isinstance(spec, dict):
+            return _fixed_range(field, cast(Dict[str, Any], spec), now)
+    return {key: _fixed_now(item, now) for key, item in mapping.items()}
+
+
+def _fixed_range(field: str, spec: Dict[str, Any], now: str) -> Dict[str, Any]:
+    fixed = {
+        key: f"{now}||{bound[3:]}" if len(bound) > 3 else now
+        for key, bound in spec.items()
+        if key in _BOUNDS and isinstance(bound, str) and _NOW_MATH.match(bound)
+    }
+    if not fixed:
+        return {"range": {field: spec}}
+    if "format" in spec:
+        return {"range": {field: {**spec, **fixed, "format": f"{spec['format']}||{_DATE_FORMAT}"}}}
+    others = {k: v for k, v in spec.items() if k in _BOUNDS and k not in fixed and v is not None}
+    if all(
+        isinstance(bound, str) and _DEFAULT_FORMAT_DATE.fullmatch(bound.partition("||")[0])
+        for bound in others.values()
+    ):
+        return {"range": {field: {**spec, **fixed, "format": _DATE_FORMAT}}}
+    # The other bound is written in the mapping's own format, which is not known here
+    # (a number too: seconds with `epoch_second`, milliseconds by default).
+    options = {k: v for k, v in spec.items() if k not in _BOUNDS}
+    return {
+        "bool": {
+            "must": [
+                {"range": {field: {**options, **fixed, "format": _DATE_FORMAT}}},
+                {"range": {field: {**options, **others}}},
+            ]
+        }
+    }
+
+
+def _query_texts(value: Any) -> Iterator[str]:
+    """The text of every ``query_string`` / ``simple_query_string`` in a query."""
+    if isinstance(value, dict):
+        for key, item in cast(Dict[str, Any], value).items():
+            if key in ("query_string", "simple_query_string") and isinstance(item, dict):
+                yield str(cast(Dict[str, Any], item).get("query"))
+            yield from _query_texts(item)
+    elif isinstance(value, list):
+        for item in cast(List[Any], value):
+            yield from _query_texts(item)
+
+
+def _with_fixed_now(resolved: Dict[str, Any]) -> Dict[str, Any]:
+    """``resolved`` as every job of one plan reads it (:func:`_fixed_now`)."""
+    now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    base_query = _fixed_now(resolved["base_query"], now)
+    if any(_NOW.search(text) for text in _query_texts(base_query)):
+        logger.warning(
+            "A query_string holds `now`, which each job evaluates when it runs: documents at "
+            "the edge can be missed or read twice. Use a range query for the dates",
+            extra={"event": "elastic_now_in_query_string"},
+        )
+    return {**resolved, "base_query": base_query}
+
+
+def _range_clause(
+    field: str, order: str, after: Any, upto: Any, date_format: Optional[str] = None
+) -> Dict[str, Any]:
     """The ES ``range`` filter for the window ``(after, upto]`` in sort order."""
-    bounds: Dict[str, Any] = {}
+    bounds: Dict[str, Any] = {"format": date_format} if date_format else {}
     if after is not None:
         bounds["gt" if order == "asc" else "lt"] = after
     if upto is not None:
         bounds["lte" if order == "asc" else "gte"] = upto
     return {"range": {field: bounds}}
+
+
+def _with_sort_options(
+    resolved: Dict[str, Any], field: str, order: str, **options: str
+) -> Dict[str, Any]:
+    """``resolved`` with ``options`` on its query's first sort key (``field``)."""
+    sort: Any = resolved["base_query"]["sort"]
+    keys: List[Any] = list(cast(List[Any], sort)) if isinstance(sort, list) else [sort]
+    first: Any = keys[0]
+    own: Any = cast(Dict[str, Any], first)[field] if isinstance(first, dict) else {}
+    if isinstance(own, str):  # {"field": "desc"}
+        own = {}
+    keys[0] = {field: {"order": order, **own, **options}}
+    return {**resolved, "base_query": {**resolved["base_query"], "sort": keys}}
 
 
 def _windows(count: int, docs_per_job: int, max_slices: int) -> Tuple[int, int]:
@@ -311,7 +457,7 @@ def _histogram_buckets(
 
 def _missing_query(user_query: Dict[str, Any], field: str) -> Dict[str, Any]:
     """The query's documents that have no value for ``field``: no range matches them."""
-    return {"bool": {"filter": [user_query], "must_not": [{"exists": {"field": field}}]}}
+    return {"bool": {"must": [user_query], "must_not": [{"exists": {"field": field}}]}}
 
 
 def _hit_record(hit: Dict[str, Any]) -> Record:
@@ -493,27 +639,35 @@ class ElasticSource(BaseSource):
         super().__init__(config)
         self._client: Optional[Elasticsearch] = None
 
+    def connection_settings(self, config: Dict[str, Any]) -> Dict[str, Any]:
+        """The arguments of the ``Elasticsearch`` client."""
+        auth: Any = config.get("auth")
+        if isinstance(auth, list):
+            auth = tuple(cast(List[Any], auth))
+        url = config["url"]
+        verify_certs = config["verify_certs"]
+        kwargs: Dict[str, Any] = {
+            "hosts": [url],
+            "basic_auth": auth,
+            "verify_certs": verify_certs,
+            **_client_settings(config),
+        }
+        if isinstance(kwargs.get("api_key"), list):  # (id, key), as JSON brought it
+            kwargs["api_key"] = tuple(kwargs["api_key"])
+        # Silence elastic_transport's "verify_certs=False is insecure"
+        # SecurityWarning when cert verification is deliberately disabled on
+        # an https cluster (ssl_show_warn is only valid on https URLs).
+        if url.lower().startswith("https://") and not verify_certs:
+            kwargs.setdefault("ssl_show_warn", False)
+        return kwargs
+
+    def disconnect(self) -> None:
+        self._client = None
+
     def _get_client(self) -> Elasticsearch:
         """Get or create Elasticsearch client."""
         if self._client is None:
-            auth: Any = self.config.get("auth")
-            if isinstance(auth, list):
-                auth = tuple(cast(List[Any], auth))
-            url = self.config["url"]
-            verify_certs = self.config["verify_certs"]
-            kwargs: Dict[str, Any] = {
-                "hosts": [url],
-                "basic_auth": auth,
-                "verify_certs": verify_certs,
-                **_client_settings(self.config),
-            }
-            if isinstance(kwargs.get("api_key"), list):  # (id, key), as JSON brought it
-                kwargs["api_key"] = tuple(kwargs["api_key"])
-            # Silence elastic_transport's "verify_certs=False is insecure"
-            # SecurityWarning when cert verification is deliberately disabled on
-            # an https cluster (ssl_show_warn is only valid on https URLs).
-            if url.lower().startswith("https://") and not verify_certs:
-                kwargs.setdefault("ssl_show_warn", False)
+            kwargs = self.connection_settings(self.config)
 
             def create_shared() -> Elasticsearch:
                 # The client's default is 10: a step's other concurrent fetches would wait.
@@ -542,7 +696,7 @@ class ElasticSource(BaseSource):
         if resolved_config is None:
             raise SourceError("elasticsearch", "No valid configuration resolved", None)
 
-        client = self._get_client()
+        client = self.filled(resolved_config)._get_client()
 
         path = _composite_path(resolved_config["base_query"])
         if path:
@@ -848,12 +1002,18 @@ class ElasticSource(BaseSource):
 
     def _count_documents(self, client: Any, resolved: Dict[str, Any]) -> int:
         """Return how many documents the base query matches (metadata only)."""
-        base_query: Any = resolved.get("base_query") or {}
-        query = (
-            cast(Dict[str, Any], base_query).get("query") if isinstance(base_query, dict) else None
-        )
-        body = {"query": query} if query is not None else None
-        return int(_complete(client.count(index=resolved["index"], body=body)).get("count", 0))
+        return self._count(client, resolved, _matching(resolved.get("base_query") or {}))
+
+    @staticmethod
+    def _count(client: Any, resolved: Dict[str, Any], matching: Dict[str, Any]) -> int:
+        """How many documents match ``matching`` (:func:`_matching`)."""
+        index = resolved["index"]
+        if len(matching) == 1:
+            return int(_complete(client.count(index=index, body=matching)).get("count", 0))
+        # _count takes neither runtime_mappings (a field it does not know matches nothing,
+        # without an error) nor min_score.
+        body = {**matching, "track_total_hits": True}
+        return int(_search(client, index=index, body=body, size=0)["hits"]["total"]["value"])
 
     def _fetch_range_window(
         self,
@@ -876,9 +1036,9 @@ class ElasticSource(BaseSource):
         if window.get("missing"):  # the documents with no value for the sort field
             base["query"] = _missing_query(user_query, field)
         else:
-            clause = _range_clause(field, order, window.get("after"), window.get("upto"))
-            base["query"] = {"bool": {"filter": [user_query, clause]}}
-        base.pop("search_after", None)
+            after, upto = window.get("after"), window.get("upto")
+            clause = _range_clause(field, order, after, upto, window.get("format"))
+            base["query"] = _and(user_query, clause)
         page_size = int(resolved["size"])
         pit_id: Optional[str] = None
         try:
@@ -929,30 +1089,50 @@ class ElasticSource(BaseSource):
         if min(ceil(count / docs_per_job), max_slices) <= 1:
             yield self  # one job, no range: it reads every document
             return
+        if "search_after" in resolved["base_query"]:
+            raise SourceError(
+                "elasticsearch",
+                'window_mode="range" cannot start at base_query["search_after"]: put the '
+                'cursor in the query as a range, or use window_mode="snapshot"',
+                None,
+            )
         started = time.monotonic()
+        self._check_one_value_each(client, resolved, field)
+        types = self._types_of(client, resolved, field)
+        dates = bool(types) and types <= _DATE_TYPES
+        if len(types) > 1 and dates:
+            # One index sorts by milliseconds and the other by nanoseconds.
+            resolved = _with_sort_options(resolved, field, order, numeric_type="date_nanos")
         missing = self._count_missing(client, resolved, field)
         present = count - missing
         if not present:
-            self._check_sort_field_mapped(client, resolved["index"], field)
+            self._check_sort_field_mapped(resolved["index"], field, types)
         num_windows, window_size = _windows(present, docs_per_job, max_slices)
         if num_windows <= 1:
             yield self
             return
         planned = self._histogram_boundaries(
-            client, resolved, field, order, window_size, num_windows
+            client, resolved, field, order, types, window_size, num_windows
         )
+        date_format: Optional[str] = None
         if planned.boundaries is None:
-            boundaries = self._scan_boundaries(client, resolved, field, window_size, num_windows)
+            scanned = resolved
+            if dates:
+                date_format = _DATE_EDGE_FORMAT
+                scanned = _with_sort_options(resolved, field, order, format=date_format)
+            boundaries = self._scan_boundaries(client, scanned, field, window_size, num_windows)
+            boundaries = _fitting_edges(boundaries, types, field)
             method, requests = "scan", planned.requests + ceil(present / int(resolved["size"]))
             if boundaries and not self._count_window(
-                client, resolved, field, order, boundaries[-1]
+                client, resolved, field, order, boundaries[-1], date_format
             ):
                 # The last edge was the field's last value: the window after it was empty.
                 boundaries.pop()
             requests += 1
         else:
-            boundaries, method, requests = planned.boundaries, "histogram", planned.requests
-        requests += 1  # the count of documents without the field
+            boundaries = _fitting_edges(planned.boundaries, types, field)
+            method, requests = "histogram", planned.requests
+        requests += 3  # the field's type, its values, and the documents without it
         took = round(time.monotonic() - started, 3)
         logger.info(
             "Planned %d range windows on %s by %s in %.1fs (%d requests)",
@@ -988,6 +1168,7 @@ class ElasticSource(BaseSource):
                 "order": order,
                 "after": literal(after),
                 "upto": literal(upto),
+                **({"format": date_format} if date_format else {}),
             }
             yield sub
         if missing:
@@ -1000,11 +1181,48 @@ class ElasticSource(BaseSource):
             }
             yield sub
 
-    def _check_sort_field_mapped(self, client: Elasticsearch, index: str, field: str) -> None:
+    @staticmethod
+    def _types_of(client: Elasticsearch, resolved: Dict[str, Any], field: str) -> "frozenset[str]":
+        """The types ``field`` is mapped as in the queried indices."""
+        runtime = resolved["base_query"].get("runtime_mappings")
+        extra: Dict[str, Any] = {"runtime_mappings": runtime} if runtime else {}
+        try:
+            caps = _body(client.field_caps(index=resolved["index"], fields=field, **extra))
+        except ApiError:
+            return frozenset()  # not allowed to ask: planned by the scan
+        return _field_types(caps, field)
+
+    @staticmethod
+    def _check_one_value_each(client: Elasticsearch, resolved: Dict[str, Any], field: str) -> None:
+        """Refuse a sort field that holds arrays: a range matches a document by any of its
+        values, so every window holding one of them read the document."""
+        base_query = resolved["base_query"]
+        body = {
+            **_matching(base_query, _and(base_query.get("query"), {"exists": {"field": field}})),
+            "size": 0,
+            "track_total_hits": True,
+            "aggs": {"values": {"value_count": {"field": field}}},
+        }
+        try:
+            answer = _search(client, index=resolved["index"], body=body)
+        except ApiError:
+            return  # not a field that can be aggregated: its sort fails below, saying so
+        documents, values = answer["hits"]["total"]["value"], answer["aggregations"]["values"]
+        if values["value"] > documents:
+            raise SourceError(
+                "elasticsearch",
+                f'window_mode="range": {field!r} holds more than one value in some documents, '
+                "and a document would be read once per window that holds one of them; sort by "
+                'a field with one value, or use window_mode="snapshot"',
+                None,
+            )
+
+    @staticmethod
+    def _check_sort_field_mapped(index: str, field: str, types: "frozenset[str]") -> None:
         """No document has the sort field: if it is not mapped either, every job would
         fail on its sort ("No mapping found"), so planning fails instead, as snapshot does.
         """
-        if not _field_types(_body(client.field_caps(index=index, fields=field)), field):
+        if not types:
             raise SourceError(
                 "elasticsearch",
                 f'window_mode="range": the sort field {field!r} is not mapped in {index!r}',
@@ -1012,20 +1230,25 @@ class ElasticSource(BaseSource):
             )
 
     def _count_window(
-        self, client: Elasticsearch, resolved: Dict[str, Any], field: str, order: str, after: Any
+        self,
+        client: Elasticsearch,
+        resolved: Dict[str, Any],
+        field: str,
+        order: str,
+        after: Any,
+        date_format: Optional[str],
     ) -> int:
         """How many of the query's documents sort after ``after`` (the last window)."""
-        user_query: Dict[str, Any] = resolved["base_query"].get("query") or {"match_all": {}}
-        query = {"bool": {"filter": [user_query, _range_clause(field, order, after, None)]}}
-        return int(
-            _complete(client.count(index=resolved["index"], body={"query": query})).get("count", 0)
-        )
+        base_query = resolved["base_query"]
+        clause = _range_clause(field, order, after, None, date_format)
+        query = _and(base_query.get("query"), clause)
+        return self._count(client, resolved, _matching(base_query, query))
 
     def _count_missing(self, client: Elasticsearch, resolved: Dict[str, Any], field: str) -> int:
         """How many of the query's documents have no value for ``field``."""
-        user_query: Dict[str, Any] = resolved["base_query"].get("query") or {"match_all": {}}
-        body = {"query": _missing_query(user_query, field)}
-        return int(_complete(client.count(index=resolved["index"], body=body)).get("count", 0))
+        base_query = resolved["base_query"]
+        query = _missing_query(base_query.get("query") or {"match_all": {}}, field)
+        return self._count(client, resolved, _matching(base_query, query))
 
     def _scan_boundaries(
         self,
@@ -1042,8 +1265,7 @@ class ElasticSource(BaseSource):
         have no value to cut at, and their own job reads them. The PIT is closed before
         returning.
         """
-        user_query: Dict[str, Any] = resolved["base_query"].get("query") or {"match_all": {}}
-        with_value = {"bool": {"filter": [user_query, {"exists": {"field": field}}]}}
+        with_value = _and(resolved["base_query"].get("query"), {"exists": {"field": field}})
         resolved = {**resolved, "base_query": {**resolved["base_query"], "query": with_value}}
         pit_id = client.open_point_in_time(
             index=resolved["index"], keep_alive=_pit_keep_alive(resolved)
@@ -1065,6 +1287,7 @@ class ElasticSource(BaseSource):
         resolved: Dict[str, Any],
         field: str,
         order: str,
+        types: "frozenset[str]",
         window_size: int,
         num_windows: int,
     ) -> "_PlannedEdges":
@@ -1073,7 +1296,7 @@ class ElasticSource(BaseSource):
         ``boundaries`` is None (with the ``reason``) when the field is not numeric or a
         date, has no values, or the cluster refuses the aggregation: the caller scans.
 
-        One request finds the field's type, one its min/max, one buckets the range into
+        One request finds the field's min/max, one buckets the range into
         ``HISTOGRAM_BUCKETS`` equal-width buckets; then up to ``HISTOGRAM_REFINE_ROUNDS``
         requests split, all at once, every bucket that alone holds more than a window.
         Walking the buckets in value order, an edge goes after the bucket that brings
@@ -1083,17 +1306,15 @@ class ElasticSource(BaseSource):
         index = resolved["index"]
         planned = _PlannedEdges()
         try:
-            planned.requests += 1
-            types = _field_types(_body(client.field_caps(index=index, fields=field)), field)
             if not types or not types <= HISTOGRAM_FIELD_TYPES:
                 planned.reason = f"field type {'/'.join(sorted(types)) or 'unknown'}"
                 return planned
             integer = types <= INTEGER_FIELD_TYPES
-            query: Dict[str, Any] = resolved["base_query"].get("query") or {"match_all": {}}
+            matching = _matching(resolved["base_query"])
 
             def aggregate(aggs: Dict[str, Any]) -> Dict[str, Any]:
                 planned.requests += 1
-                body = {"size": 0, "track_total_hits": False, "query": query, "aggs": aggs}
+                body = {**matching, "size": 0, "track_total_hits": False, "aggs": aggs}
                 return cast(Dict[str, Any], _search(client, index=index, body=body)["aggregations"])
 
             bounds = aggregate({"lo": {"min": {"field": field}}, "hi": {"max": {"field": field}}})
@@ -1124,7 +1345,11 @@ class ElasticSource(BaseSource):
                     )["r"]["buckets"]
                     for b, r in zip(chunk, sorted(refined, key=lambda r: r["from"])):
                         raw = r["h"]["buckets"]
-                        split[(b.lo, b.hi)] = _histogram_buckets(raw, sub, b.lo, b.hi, integer)
+                        parts = _histogram_buckets(raw, sub, b.lo, b.hi, integer)
+                        # Narrower than a float field's precision, the range that splits a
+                        # bucket finds none of its documents: keep the bucket.
+                        if sum(p.count for p in parts) >= b.count:
+                            split[(b.lo, b.hi)] = parts
                 buckets = [nb for b in buckets for nb in split.get((b.lo, b.hi), [b])]
         except (ApiError, TransportError) as e:
             planned.reason = f"aggregation refused: {type(e).__name__}"
@@ -1163,7 +1388,10 @@ class ElasticSource(BaseSource):
         matching no documents yields no jobs. A single job yields ``self``.
         """
         resolved = self.resolve_parameters(runtime_params) or self.config
+        # Not for `yield self`: one job reads one point in time anyway.
+        resolved = _with_fixed_now(resolved)
         path = _composite_path(resolved["base_query"])
+        source = self.filled(resolved)
         if path:
             if int(resolved.get("num_slices") or 1) > 1:
                 logger.warning(
@@ -1172,7 +1400,7 @@ class ElasticSource(BaseSource):
                 )
             docs_per_job = int(resolved.get("docs_per_job") or 0)
             if docs_per_job:
-                client = self._get_client()
+                client = source._get_client()
                 yield from self._split_on_pit(
                     client,
                     resolved,
@@ -1181,7 +1409,7 @@ class ElasticSource(BaseSource):
             else:
                 yield self  # one job pages the whole aggregation into memory
             return
-        client = self._get_client()
+        client = source._get_client()
         count = self._count_documents(client, resolved)
         if count == 0:
             return
@@ -1253,7 +1481,7 @@ class ElasticSource(BaseSource):
         of the index and the PIT were past the last window, so others were read by no job.
         """
         body: Dict[str, Any] = {
-            "query": resolved["base_query"].get("query") or {"match_all": {}},
+            **_matching(resolved["base_query"]),
             "pit": {"id": resolved["pit_id"], "keep_alive": _pit_keep_alive(resolved)},
             "track_total_hits": True,
         }

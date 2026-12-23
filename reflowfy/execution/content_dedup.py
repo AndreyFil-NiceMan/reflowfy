@@ -10,51 +10,134 @@ PostgreSQL using whatever AsyncSession factory the worker provides.
 
 import hashlib
 import json
-from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Union, cast
+import re
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union, cast
 
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy import delete, select, update
 
+from reflowfy.core.secrets import SecretRef
 from reflowfy.core.serialization import to_json_safe
+from reflowfy.observability.logging import get_logger
+from reflowfy.store.db_clock import utc_in
 from reflowfy.store.leases import JobLeases
 from reflowfy.store.models import Execution, Job, ProcessedRecord
 from reflowfy.store.states import ExecutionState, JobState
 
-# Config keys left out of a destination's identity: rotating a credential must not
-# make already-written content look new. Matched as substrings of the key lowercased
-# with "-" and "_" removed, so api_key, apiKey and an X-API-Key header all match.
-_SECRET_MARKERS = ("password", "secret", "token", "credential", "auth", "apikey")
+logger = get_logger(__name__)
+
+# A credential's key in a destination's config: api_key, apiKey, X-API-Key, authToken…
+_SECRET_KEY = re.compile(r"password|secret|token|credential|api[-_]?key", re.IGNORECASE)
+# Every "auth" (oauth2, X-Authentication, Authorization) but the one of "author".
+_AUTH_WORD = re.compile(r"[Aa]uth(?!or(?!i[sz]))|AUTH(?!OR(?!I[SZ]))")
 
 
 def _is_secret_key(key: Any) -> bool:
-    normalized = str(key).lower().replace("-", "").replace("_", "")
-    return any(m in normalized for m in _SECRET_MARKERS)
-
-
-def _strip_secrets(value: Any, is_secret: Callable[[Any], bool] = _is_secret_key) -> Any:
-    if isinstance(value, dict):
-        mapping = cast(Dict[Any, Any], value)
-        return {k: _strip_secrets(v, is_secret) for k, v in mapping.items() if not is_secret(k)}
-    if isinstance(value, list):
-        return [_strip_secrets(v, is_secret) for v in cast(List[Any], value)]
-    return value
+    name = str(key)
+    return _SECRET_KEY.search(name) is not None or _AUTH_WORD.search(name) is not None
 
 
 def without_secrets(value: Any) -> Any:
     """``value`` with every credential-looking key removed, at any depth.
 
-    The same rule the dedup hash uses, for callers that write a config somewhere a
-    person will read it (``reflowfy.testing`` fixtures).
+    For callers that write a config somewhere a person will read it, or that must not
+    change with a rotated credential (``reflowfy.testing`` fixtures).
     """
-    return _strip_secrets(value)
+    if isinstance(value, dict):
+        mapping = cast(Dict[Any, Any], value)
+        return {k: without_secrets(v) for k, v in mapping.items() if not _is_secret_key(k)}
+    if isinstance(value, list):
+        return [without_secrets(v) for v in cast(List[Any], value)]
+    return value
+
+
+_LITERAL = "literal"
+
+# Settings that name the account; the password beside one says nothing more.
+_ACCOUNT_KEYS = ("sasl_username", "username", "user")
+
+
+def _accounts(value: Any) -> List[Any]:
+    """What tells the accounts in a config apart: its credentials, but for a password
+    beside a user name (the name is in the config already)."""
+    if isinstance(value, list):
+        return [a for item in cast(List[Any], value) for a in _accounts(item)]
+    if not isinstance(value, dict):
+        return []
+    mapping = cast(Dict[Any, Any], value)
+    named = any(mapping.get(k) for k in _ACCOUNT_KEYS)
+    found: List[Any] = []
+    for key in sorted(mapping, key=str):
+        item = mapping[key]
+        if not _is_secret_key(key):
+            found += _accounts(item)
+        elif item and not (named and "password" in str(key).lower()):
+            found.append([str(key), *_account(item, mapping)])
+    return found
+
+
+def _account(credential: Any, beside: Dict[Any, Any]) -> Tuple[str, Any]:
+    if isinstance(credential, SecretRef):
+        return "variable", credential.env_name  # the same whatever it holds today
+    if str(beside.get("auth_type")).lower() == "basic" and isinstance(credential, str):
+        return "user", credential.partition(":")[0]  # "user:password"
+    return _LITERAL, credential
+
+
+# An object without a text of its own shows its address, another one in every process.
+_ADDRESS = re.compile(r" at 0x[0-9a-fA-F]+")
+
+# Destination classes whose credential was already remarked on, one line each per process.
+_REMARKED: Set[Tuple[str, str]] = set()
+
+
+def _remark(destination: str, event: str, message: str) -> None:
+    if (destination, event) not in _REMARKED:
+        _REMARKED.add((destination, event))
+        logger.info(message, destination, extra={"event": event, "destination": destination})
+
+
+def _account_fingerprint(destination: str, config: Dict[str, Any]) -> Dict[str, str]:
+    accounts = _accounts(config)
+    if not accounts:
+        return {}
+
+    def as_text(value: Any) -> str:
+        text = str(value)
+        if _ADDRESS.search(text) is None:
+            return text
+        _remark(
+            destination,
+            "dedup_account_unknown",
+            "%s holds a credential that is an object, which cannot be compared: duplicate "
+            "protection takes every account behind it for the same one. Set dedup_identity= "
+            "to tell them apart",
+        )
+        return type(value).__qualname__
+
+    text = json.dumps(accounts, sort_keys=True, default=as_text)
+    if any(kind == _LITERAL for _key, kind, _value in accounts):
+        _remark(
+            destination,
+            "dedup_literal_credential",
+            "%s holds its credential as a literal value, and duplicate protection tells "
+            "accounts apart by it: when it changes, records already sent are sent again. "
+            "Use secret() or dedup_identity= to keep it stable",
+        )
+    return {"credential": hashlib.sha256(text.encode()).hexdigest()}
 
 
 def destination_identity(destination: Any) -> Dict[str, Any]:
-    """Where a job writes: the destination's class plus its config, minus credentials.
+    """Where a job writes: the destination's class plus its config, credentials hashed.
 
     Part of every record's hash so the same records sent somewhere else (another
     topic, another URL) are new work, not a duplicate of the first write.
+
+    Another account on the same URL is somewhere else too. The credential tells: a user
+    name where there is one (so a changed password is the same account), the variable's
+    name for a ``secret()``, else a hash of the credential itself. A literal token that
+    was rotated therefore looks like a new account: a duplicate write, never a lost one.
 
     The whole config counts, including an ``api_destination``'s request body. That errs
     on the safe side — a body that differs only by a timestamp or request id is treated
@@ -62,19 +145,19 @@ def destination_identity(destination: Any) -> Dict[str, Any]:
     matches such a destination. Declare what actually identifies the destination with
     ``api_destination(..., dedup_identity=...)`` to opt in.
     """
+    name = type(destination).__name__
     explicit = getattr(destination, "dedup_identity", None)
     if explicit is not None:
-        return {
-            "type": type(destination).__name__,
-            "identity": _strip_secrets(explicit),
-        }
+        return {"type": name, "identity": explicit}  # the author's word
     identity_config = getattr(destination, "identity_config", None)
     config = (
         identity_config() if callable(identity_config) else getattr(destination, "config", None)
     )
+    settings = cast(Dict[str, Any], config) if isinstance(config, dict) else {}
     return {
-        "type": type(destination).__name__,
-        "config": _strip_secrets(config) if isinstance(config, dict) else {},
+        "type": name,
+        "config": without_secrets(settings),
+        **_account_fingerprint(name, settings),
     }
 
 
@@ -172,19 +255,16 @@ def _chunks(items: List[bytes], size: int = CLAIM_CHUNK_SIZE) -> List[List[bytes
     return [items[i : i + size] for i in range(0, len(items), size)]
 
 
-def _still_sending(state: str, updated_at: datetime, execution_state: Optional[str]) -> bool:
+def _still_sending(state: str, beating: bool, execution_state: Optional[str]) -> bool:
     """Whether the job holding a claim may still send its records.
 
     Only a running job does. One whose worker died is put back in the queue by its
     execution's lease sweep. Only a running execution has one: in any other (paused, ended)
-    the job stays running for good, and its heartbeat tells.
+    the job stays running for good, and its heartbeat (``beating``) tells.
     """
     if state != JobState.RUNNING:
         return False
-    if execution_state == ExecutionState.RUNNING:
-        return True
-    lease = timedelta(seconds=JobLeases.from_env().running_lease_seconds)
-    return updated_at > datetime.now(timezone.utc).replace(tzinfo=None) - lease
+    return beating or execution_state == ExecutionState.RUNNING
 
 
 async def claim_record_hashes(
@@ -227,7 +307,7 @@ async def claim_record_hashes(
                     ProcessedRecord.record_hash,
                     ProcessedRecord.job_id,
                     Job.state,
-                    Job.updated_at,
+                    Job.updated_at > utc_in(-JobLeases.from_env().running_lease_seconds),
                     Execution.state,
                 )
                 .outerjoin(Job, Job.job_id == ProcessedRecord.job_id)
@@ -237,13 +317,13 @@ async def claim_record_hashes(
             settled = 0
             holders: Set[str] = set()
             abandoned: Dict[bytes, str] = {}
-            for record_hash, holder, state, updated_at, execution_state in held:
+            for record_hash, holder, state, beating, execution_state in held:
                 if holder == job_id:
                     won.add(record_hash)
                     settled += 1
                 elif state in (None, JobState.COMPLETED, JobState.DEDUPLICATED):
                     settled += 1
-                elif _still_sending(state, updated_at, execution_state):
+                elif _still_sending(state, bool(beating), execution_state):
                     holders.add(holder)
                 else:
                     abandoned[record_hash] = holder

@@ -15,7 +15,6 @@ Two separate jobs:
 import os
 import re
 from typing import Any, Collection, Dict, List, Mapping, Optional, Tuple, cast
-from urllib.parse import urlsplit, urlunsplit
 
 from reflowfy.core.literal import LiteralStr, literal
 
@@ -42,11 +41,18 @@ _SENSITIVE_KEY = re.compile(
 # Exact names that are too short to match as a substring safely.
 _SENSITIVE_EXACT = frozenset({"auth", "basic_auth", "http_auth"})
 
-# ``scheme://user:password@host`` — only the password is hidden.
-_URL_WITH_PASSWORD = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://[^/@\s:]*:[^/@\s]*@")
+# ``scheme://user:password@host`` — only the password is hidden. It ends at the ``@``,
+# whatever is before it: a driver takes ``app:pa/ss@h`` and ``app:pa#ss@h`` as they are.
+# (After ``http://h:`` a number up to a ``/``, ``?`` or ``#`` is a port, and a later ``@`` is
+# not the login's.) The length limit bounds the search in a text of many such starts.
+_URL_LOGIN = (
+    r"(?<![A-Za-z0-9+.\-])((?:(?!https?://)[A-Za-z][A-Za-z0-9+.\-]*://[^/@\s:\[]*:"
+    r"|https?://[^/@\s:\[]*:(?!\d+(?:[/?#]|$))))"
+)
+_URL_WITH_PASSWORD = re.compile(rf"^{_URL_LOGIN}[^@]{{0,4096}}(?:@[^/?#@\s]*(?=@))*@")
 _URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://\S*$")
 #: The same ``user:password@`` part anywhere inside free text (an error message).
-_URL_PASSWORD_IN_TEXT = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*://[^/@\s:]*:)[^/@\s]*@")
+_URL_PASSWORD_IN_TEXT = re.compile(rf"{_URL_LOGIN}[^@\s]{{0,4096}}(?:@[^/?#@\s]*(?=@))*@")
 #: A URL with a query inside free text: up to whitespace, a quote or a bracket.
 _URL_QUERY_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s'\"<>()\[\]]*\?[^\s'\"<>()\[\]]*")
 
@@ -192,11 +198,7 @@ def mask_url_password(value: str) -> str:
     query (``https://h/x?api_key=k`` → ``?api_key=***``); other strings unchanged."""
     if "://" not in value:
         return value
-    if _URL_WITH_PASSWORD.match(value):
-        parts = urlsplit(value)
-        userinfo, _, hostinfo = parts.netloc.rpartition("@")
-        user = userinfo.split(":", 1)[0]
-        value = urlunsplit(parts._replace(netloc=f"{user}:{REDACTED}@{hostinfo}"))
+    value = _URL_WITH_PASSWORD.sub(lambda m: f"{m.group(1)}{REDACTED}@", value)
     base, sep, rest = value.partition("?")
     if not sep or not _URL_SCHEME.match(base):
         return value
@@ -213,7 +215,10 @@ def mask_url_passwords_in_text(text: Optional[str]) -> Optional[str]:
     """
     if not text:
         return text
-    text = _URL_PASSWORD_IN_TEXT.sub(lambda m: f"{m.group(1)}{REDACTED}@", text)
+    if "@" in text:
+        text = _URL_PASSWORD_IN_TEXT.sub(lambda m: f"{m.group(1)}{REDACTED}@", text)
+    if "?" not in text:
+        return text
     # httpx's errors quote the request URL, query credentials included.
     return _URL_QUERY_IN_TEXT.sub(lambda m: mask_url_password(m.group(0)), text)
 
@@ -227,6 +232,16 @@ _QUOTED_INPUT = re.compile(
     r"(invalid input (?:syntax|value) for (?:type|enum) [\w ]+?: )\"(?:[^\"]|\"\")*\"",
     re.IGNORECASE,
 )
+# "DETAIL:  Failing row contains (…)", "Key (id)=(7) already exists", "CONTEXT:  JSON data,
+# line 1: {…": the row and the document themselves.
+_ROW_DETAIL = re.compile(
+    r"\n?(?:DETAIL:  (?:Failing row contains|Key \()|CONTEXT:  (?:JSON data|COPY )|"
+    r"CONTEXT:  unnamed portal parameter).*?"
+    # A value can hold line breaks: up to the next part of the message, or its end.
+    r"(?=\n(?:DETAIL|HINT|CONTEXT|QUERY|LOCATION|LINE \d+):|\n\[SQL|\n\(Background|"
+    r"\n\n(?:The above|During handling|Traceback)|\Z)",
+    re.DOTALL,
+)
 _STATEMENT_CONTEXT = re.compile(r"\n?LINE \d+: [^\n]*(?:\n *\^ *(?=\n|$))?")
 
 
@@ -239,6 +254,7 @@ def mask_error_text(text: Optional[str]) -> Optional[str]:
     text = _BOUND_VALUES.sub("", text)
     text = _QUOTED_INPUT.sub(lambda m: m.group(1) + '"…"', text)
     text = _STATEMENT_CONTEXT.sub("", text)
+    text = _ROW_DETAIL.sub("", text)
     return mask_url_passwords_in_text(text)
 
 
@@ -269,7 +285,7 @@ def _redact_secret_value(value: Any) -> Any:
         return encode_secret_refs(value)
     if isinstance(value, str):
         masked = mask_url_password(value)
-        if masked != value or "://" in value:
+        if masked != value or _URL_SCHEME.match(value):
             return masked  # a URL: only its password is secret
         return REDACTED
     if isinstance(value, dict):

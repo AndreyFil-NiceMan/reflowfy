@@ -1,5 +1,6 @@
 """REST API sources."""
 
+import re
 from typing import Any, Dict, Iterator, List, Optional, Union, cast
 from urllib.parse import quote
 
@@ -8,7 +9,7 @@ import httpx
 from reflowfy.core.http_errors import describe_response, log_response_body
 from reflowfy.core.record_templates import key_names
 from reflowfy.core.types import Records, wrap_as_record
-from reflowfy.http_auth import build_auth_headers, check_auth_type
+from reflowfy.http_auth import build_auth_headers, check_auth_type, with_query
 from reflowfy.observability.logging import get_logger
 from reflowfy.sources.base import WHOLE_RECORD_HINT, BaseSource, SourceContractError
 from reflowfy.sources.step_fetch import shared_client
@@ -31,6 +32,15 @@ def _refuse_objects(ids: List[Any]) -> None:
                 f"id_based_api: id {index + 1} of {len(ids)} is a whole record "
                 f"(keys: {key_names(cast(Dict[str, Any], value))}), not an id. " + WHOLE_RECORD_HINT
             )
+
+
+_ID = re.compile(r"\{id(?:[:!][^{}]*)?\}")
+
+
+def _with_id(template: str, id_value: Any) -> str:
+    """``template`` with ``{id}`` (or ``{id:05d}``) filled; any other brace is text, as a
+    value a Jinja template brought may hold one."""
+    return _ID.sub(lambda found: found.group().format(id=id_value), template)
 
 
 def _url_id(id_value: Any) -> Any:
@@ -137,22 +147,28 @@ class IDBasedAPISource(BaseSource):
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _is_per_id_mode(self) -> bool:
-        """True when the endpoint template contains ``{id}``."""
-        return "{id}" in self.config["endpoint_template"]
+    @staticmethod
+    def _is_per_id_mode(config: Dict[str, Any]) -> bool:
+        """True when the endpoint template contains ``{id}`` (not Jinja's ``{{id}}``)."""
+        return "{id}" in config["endpoint_template"].replace("{{id}}", "")
+
+    def connection_settings(self, config: Dict[str, Any]) -> Dict[str, Any]:
+        """The arguments of ``httpx.Client``."""
+        return {
+            "base_url": config["base_url"],
+            "headers": build_auth_headers(
+                config["headers"], config.get("auth_type"), config.get("auth_token")
+            ),
+            "timeout": config["timeout"],
+        }
+
+    def disconnect(self) -> None:
+        self._client = None
 
     def _get_client(self) -> httpx.Client:
         """Get or create HTTP client."""
         if self._client is None:
-            settings: Dict[str, Any] = {
-                "base_url": self.config["base_url"],
-                "headers": build_auth_headers(
-                    self.config["headers"],
-                    self.config.get("auth_type"),
-                    self.config.get("auth_token"),
-                ),
-                "timeout": self.config["timeout"],
-            }
+            settings = self.connection_settings(self.config)
 
             def create() -> httpx.Client:
                 return httpx.Client(**settings)
@@ -163,15 +179,18 @@ class IDBasedAPISource(BaseSource):
             self._client = create()
         return self._client
 
-    def _get_all_ids(self, runtime_params: Dict[str, Any]) -> List[Union[str, int]]:
+    @staticmethod
+    def _get_all_ids(
+        config: Dict[str, Any], runtime_params: Dict[str, Any]
+    ) -> List[Union[str, int]]:
         """Get all IDs from config or runtime params.
 
         ``pushed_records`` is a PushPipeline job's share of its pushed records and
         ``pushed_keys`` their keys (``record_key``); ``ids`` is what a plain AbstractPipeline names its own
         list (see api_example_pipeline).
         """
-        if self.config["ids"] is not None:  # [] is no ids, not "take the pushed ones"
-            ids = self.config["ids"]
+        if config["ids"] is not None:  # [] is no ids, not "take the pushed ones"
+            ids = config["ids"]
         else:
             ids = (
                 runtime_params.get("pushed_keys")
@@ -181,14 +200,14 @@ class IDBasedAPISource(BaseSource):
         _refuse_objects(cast(List[Any], ids))
         return cast(List[Union[str, int]], ids)
 
-    def _extract_records(self, data: Any) -> List[Any]:
+    @staticmethod
+    def _extract_records(data: Any, response_key: Optional[str]) -> List[Any]:
         """Extract records list from a response using ``response_key``.
 
         A JSON object with no ``response_key``, or one that does not hold the key, raises
         :class:`SourceContractError` naming the keys it has (never a value): both used to
         give 0 records and a job that completed with nothing.
         """
-        response_key = self.config.get("response_key")
         if not response_key:
             if isinstance(data, dict):
                 raise SourceContractError(
@@ -216,7 +235,10 @@ class IDBasedAPISource(BaseSource):
             return []
         return cast(List[Any], result) if isinstance(result, list) else [result]
 
-    def _fetch_by_id(self, id_value: Union[str, int]) -> Optional[Any]:
+    @staticmethod
+    def _fetch_by_id(
+        client: httpx.Client, config: Dict[str, Any], id_value: Union[str, int]
+    ) -> Optional[Any]:
         """Fetch a single resource by ID (per-ID mode).
 
         ``None`` only for a 404 — the API says that ID does not exist, so there is nothing
@@ -225,28 +247,27 @@ class IDBasedAPISource(BaseSource):
         can be retried. Returning ``None`` for those, as this once did, completed the job
         with that ID silently missing.
         """
-        client = self._get_client()
-        endpoint = self.config["endpoint_template"].format(id=_url_id(id_value))
-        method = self.config["method"]
+        endpoint = with_query(
+            _with_id(config["endpoint_template"], _url_id(id_value)), config["params"]
+        )
+        method = config["method"]
 
-        body = self.config.get("body")
+        body = config.get("body")
         if method in ("GET", "HEAD"):
             body = None
         elif isinstance(body, dict):
             body = {
-                k: v.format(id=id_value) if isinstance(v, str) else v
+                k: _with_id(v, id_value) if isinstance(v, str) else v
                 for k, v in cast(Dict[str, Any], body).items()
             }
 
-        query = self.config["params"] or None
-
         try:
             if body is None:
-                response = client.request(method, endpoint, params=query)
+                response = client.request(method, endpoint)
             elif isinstance(body, (str, bytes)):
-                response = client.request(method, endpoint, content=body, params=query)
+                response = client.request(method, endpoint, content=body)
             else:
-                response = client.request(method, endpoint, json=body, params=query)
+                response = client.request(method, endpoint, json=body)
             if response.status_code == 404:
                 return None
             response.raise_for_status()
@@ -260,27 +281,26 @@ class IDBasedAPISource(BaseSource):
             error = SourceError("id_based_api", f"Request failed for id {id_value}: {_what(e)}", e)
             raise error from (None if _withheld(e) else e)
 
-    def _fetch_batch(self) -> Records:
+    def _fetch_batch(self, client: httpx.Client, config: Dict[str, Any]) -> Records:
         """Send the batch request and return the extracted records.
 
         The request body is ``config["body"]`` verbatim — the caller is
         expected to have placed any IDs into it.
         """
-        client = self._get_client()
-        method = self.config["method"]
-        endpoint = self.config["endpoint_template"]
-        body = self.config.get("body")
-        query = self.config["params"] or None
+        method = config["method"]
+        endpoint = with_query(config["endpoint_template"], config["params"])
+        body = config.get("body")
 
         try:
             if body is None:
-                response = client.request(method, endpoint, params=query)
+                response = client.request(method, endpoint)
             elif isinstance(body, (str, bytes)):
-                response = client.request(method, endpoint, content=body, params=query)
+                response = client.request(method, endpoint, content=body)
             else:
-                response = client.request(method, endpoint, json=body, params=query)
+                response = client.request(method, endpoint, json=body)
             response.raise_for_status()
-            return [wrap_as_record(item) for item in self._extract_records(response.json())]
+            found = self._extract_records(response.json(), config.get("response_key"))
+            return [wrap_as_record(item) for item in found]
         except httpx.HTTPStatusError as e:
             log_response_body(logger, e.response, "id_based_api")  # never in the message
             raise SourceError("id_based_api", describe_response(e.response), e)
@@ -294,18 +314,19 @@ class IDBasedAPISource(BaseSource):
 
     def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
         """Fetch resources by ID (local/preview mode)."""
-        self.resolve_parameters(runtime_params)
-        if not self._is_per_id_mode():
-            return self._fetch_batch()
+        resolved = self.resolve_parameters(runtime_params) or self.config
+        client = self.filled(resolved)._get_client()
+        if not self._is_per_id_mode(resolved):
+            return self._fetch_batch(client, resolved)
 
-        ids = self._get_all_ids(runtime_params)
+        ids = self._get_all_ids(resolved, runtime_params)
         if limit:
             ids = ids[:limit]
 
         records: Records = []
         not_found = 0
         for id_value in ids:
-            record = self._fetch_by_id(id_value)
+            record = self._fetch_by_id(client, resolved, id_value)
             if record is None:
                 not_found += 1
             elif record:
@@ -331,11 +352,12 @@ class IDBasedAPISource(BaseSource):
         Batch mode (no ``{id}`` in the template) is a single request, so it
         yields one job (self).
         """
-        if not self._is_per_id_mode():
+        # Not resolved: the worker's params hold more (each slice fills its own templates).
+        if not self._is_per_id_mode(self.config):
             yield self
             return
 
-        ids = self._get_all_ids(runtime_params)
+        ids = self._get_all_ids(self.config, runtime_params)
         size = self.config["batch_size"]
         for i in range(0, len(ids), size):
             yield IDBasedAPISource.from_config({**self.config, "ids": ids[i : i + size]})

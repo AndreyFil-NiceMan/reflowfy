@@ -263,9 +263,18 @@ async def gap_endpoint(
     answer = status
     if fail_first and len(log) < fail_first:
         answer = 503
-    log.append({"at": datetime.now(timezone.utc).timestamp(), "status": answer, "body": body})
+    log.append(
+        {
+            "at": datetime.now(timezone.utc).timestamp(),
+            "status": answer,
+            "body": body,
+            "query": dict(request.query_params),
+            "tenant": request.headers.get("x-tenant"),
+        }
+    )
     headers = {"Retry-After": retry_after} if retry_after and answer >= 300 else None
-    return JSONResponse({"status": answer}, status_code=answer, headers=headers)
+    content = {"status": answer, "rows": [{"asked": body}]}  # rows: for a source that asks here
+    return JSONResponse(content, status_code=answer, headers=headers)
 
 
 @app.head("/gaps/{run}/{name}")

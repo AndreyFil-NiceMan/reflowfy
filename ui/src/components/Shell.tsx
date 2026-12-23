@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import {
   Activity,
   CalendarClock,
@@ -41,7 +41,6 @@ function Connecting({ error }: { error: string | null }) {
 }
 
 export function Shell() {
-  const navigate = useNavigate()
   const [palette, setPalette] = useState(false)
   const [navOpen, setNavOpen] = useState(false)
   const [guide, setGuide] = useState<'menu' | Lesson | null>(null)
@@ -181,9 +180,9 @@ export function Shell() {
               <span className="label">Search pipelines, runs…</span>
               <kbd>Ctrl K</kbd>
             </button>
-            <button type="button" className="btn btn-primary" data-guide="run-pipeline" onClick={() => navigate('/pipelines?run=1')}>
+            <Link to="/pipelines" className="btn btn-primary" data-guide="run-pipeline">
               <Play size={14} /> Run pipeline
-            </button>
+            </Link>
           </div>
         </header>
         <main className="page" id="main">

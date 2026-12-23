@@ -15,7 +15,7 @@ import asyncio
 import copy
 import time
 from datetime import date, timedelta
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple, cast
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple, cast
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import await_user_code, call_hook, run_in_thread
@@ -23,7 +23,7 @@ from reflowfy.core.authoring_checks import refuse_none
 from reflowfy.core.exceptions import SkipJob, SkipRecord
 from reflowfy.core.record_steps import count_skip_reason, wrapped_key_hint
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
-from reflowfy.core.retry import RetryConfig, retry_async
+from reflowfy.core.retry import RetryConfig, input_per_attempt, retry_async
 from reflowfy.core.spans import open_step
 from reflowfy.core.start_buffer import (
     ORIGIN_DEFINE_TRANSFORMATIONS,
@@ -177,8 +177,11 @@ def _run_sync_step(transformation: Any, records: List[Any], runtime_params: Dict
 
 
 async def _run_async_step(
-    transformation: AsyncTransformation, records: List[Any], runtime_params: Dict[str, Any]
+    transformation: AsyncTransformation,
+    step_input: Callable[[], List[Any]],
+    runtime_params: Dict[str, Any],
 ) -> RecordResults:
+    records = await run_in_thread(step_input)  # a retry copies the whole batch
     transformation.validate_input(records)
     if isinstance(transformation, RecordTransformation):
         result = await transformation.apply_records(records, runtime_params)
@@ -513,7 +516,7 @@ async def _apply_steps(
             # A per-record step retries each record itself; a batch step is
             # retried here, on the batch it was given.
             retry = None if mode == StepMode.PER_RECORD else _step_retry(transformation)
-            step_input: List[Any] = transformed
+            step_input = await run_in_thread(input_per_attempt, transformed, retry)
             if isinstance(transformation, AsyncTransformation):
                 async_step = transformation
                 result = await retry_async(
@@ -529,7 +532,9 @@ async def _apply_steps(
             else:
                 sync_step = transformation
                 transformed = await retry_async(
-                    lambda: run_in_thread(_run_sync_step, sync_step, step_input, runtime_params),
+                    lambda: run_in_thread(
+                        lambda: _run_sync_step(sync_step, step_input(), runtime_params)
+                    ),
                     retry,
                     step=step_name(transformation),
                 )

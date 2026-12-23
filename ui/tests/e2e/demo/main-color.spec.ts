@@ -6,7 +6,7 @@ const PURPLE = 'rgb(122, 53, 176)'
 
 test('the main color is green, and one dragged in the picker stays after a reload', async ({ page }) => {
   await open(page, '/settings')
-  const button = page.getByRole('button', { name: 'Run pipeline' })
+  const button = page.getByRole('link', { name: 'Run pipeline' })
   await expect(button).toHaveCSS('background-color', GREEN)
   await page.getByRole('button', { name: 'Purple' }).click()
   await expect(button).toHaveCSS('background-color', PURPLE)

@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import uuid
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, cast
 
 from reflowfy.core.exceptions import PipelineError
@@ -59,22 +60,26 @@ def max_depth() -> int:
     return int(os.getenv("PIPELINE_START_MAX_DEPTH", str(DEFAULT_MAX_DEPTH)))
 
 
-def _json_values(owner: str, what: str, values: List[Any]) -> None:
-    """Fail naming the position of the first value that is not JSON (never the value)."""
-    try:
-        json.dumps(values)
-        return
-    except (TypeError, ValueError):
-        pass
+def _json_copy(owner: str, what: str, values: List[Any]) -> List[Any]:
+    """``values`` as they are now, through JSON; fails naming the position of the first one
+    that is not JSON (never the value).
+
+    A copy, because the request is saved when the job ends: a later step that changed the
+    caller's records in place changed what the child got. NaN and Infinity are refused, as
+    PostgreSQL's json refuses them: they failed the write that completes the job, after its
+    records were sent.
+    """
+    copies: List[Any] = []
     for index, value in enumerate(values):
         try:
-            json.dumps(value)
+            copies.append(json.loads(json.dumps(value, allow_nan=False)))
         except (TypeError, ValueError) as exc:
             raise PipelineStartError(
                 f"{owner}: {what} {index + 1} of {len(values)} is not JSON "
                 f"({type(value).__name__}: {exc}). Records travel through the database "
-                "and Kafka: keep only str, numbers, bool, None, lists and dicts."
+                "and Kafka: keep only str, finite numbers, bool, None, lists and dicts."
             ) from None
+    return copies
 
 
 _discovery_ran = False
@@ -139,7 +144,7 @@ def check_target(
     given = dict(params or {})
     if RECORDS_PARAM in given and pushes:
         raise PipelineStartError(f"{owner}: pass the records as records=, not in params")
-    _json_values(owner, "param", list(given.values()))
+    given = dict(zip(given, _json_copy(owner, "param", list(given.values()))))
     # /run only warns, as a request from outside; here it is code, and the child would
     # run on the default with nothing said (`params={"regoin": "eu"}`).
     undeclared = target.undeclared_params(given)
@@ -197,9 +202,10 @@ def request_start(request: StartRequest, owner: str) -> None:
     if request.records is not None:
         if not request.records:
             raise PipelineStartError(f"{owner}: records is empty; nothing to start")
-        _json_values(owner, "record", request.records)
+        records = _json_copy(owner, "record", request.records)
+        request = replace(request, records=records)
         cap = max_records()
-        total = buffer.records_for(request.group_key()) + len(request.records)
+        total = buffer.records_for(request.group_key()) + len(records)
         if total > cap:
             raise PipelineStartError(
                 f"{owner}: this job would hand {total} records to one run, over "

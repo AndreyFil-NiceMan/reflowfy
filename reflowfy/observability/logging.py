@@ -14,7 +14,7 @@ import sys
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple, cast
 
-from reflowfy.core.secrets import mask_url_passwords_in_text
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.observability.context import install_context_filter
 
 # Attributes every LogRecord has. Anything else on a record came from `extra=` or the
@@ -110,10 +110,8 @@ class ECSJSONFormatter(logging.Formatter):
             if exc_type is not None:
                 data["error.type"] = exc_type.__name__
             if exc is not None:
-                data["error.message"] = mask_url_passwords_in_text(str(exc))
-            data["error.stack_trace"] = mask_url_passwords_in_text(
-                self.formatException(record.exc_info)
-            )
+                data["error.message"] = mask_error_text(str(exc))
+            data["error.stack_trace"] = mask_error_text(self.formatException(record.exc_info))
         # default=str: a stray non-serializable extra must not lose the whole line.
         line = json.dumps(data, default=str)
         if "\\ud" not in line:  # no character past the basic plane, whole or cut
@@ -137,8 +135,9 @@ class TextFormatter(logging.Formatter):
         """Context fields not to show: with this value, or (None) with any."""
 
     def formatException(self, ei: Any) -> str:
-        # As in the JSON line: an exception quoting a database URL carries its password.
-        return mask_url_passwords_in_text(super().formatException(ei)) or ""
+        # As in the JSON line: an exception can quote a database URL with its password, or
+        # the values of a statement.
+        return mask_error_text(super().formatException(ei)) or ""
 
     def _left_out(self, key: str, value: object) -> bool:
         return key in self.leave_out and self.leave_out[key] in (None, value)

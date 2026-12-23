@@ -58,7 +58,7 @@ class _FakeEs:
         self.closed.append(id)
         self.pits[id] = False
 
-    def field_caps(self, index=None, fields=None):
+    def field_caps(self, index=None, fields=None, **extra):
         if self.field_type is None:
             return {"fields": {}}
         return {"fields": {fields: {self.field_type: {"type": self.field_type}}}}
@@ -96,7 +96,9 @@ class _FakeEs:
         ]
         out: Dict[str, Any] = {}
         for name, spec in body["aggs"].items():
-            if "min" in spec:
+            if "value_count" in spec:
+                out[name] = {"value": sum(len(v) if isinstance(v, list) else 1 for v in values)}
+            elif "min" in spec:
                 out[name] = {"value": float(min(values)) if values else None}
             elif "max" in spec:
                 out[name] = {"value": float(max(values)) if values else None}
@@ -123,7 +125,7 @@ class _FakeEs:
         )
         if self.max_buckets is not None and made > self.max_buckets:
             raise _api_error()  # too_many_buckets_exception
-        return {"aggregations": out}
+        return {"hits": {"total": {"value": len(values)}}, "aggregations": out}
 
     @staticmethod
     def _histogram(values: List[Any], spec: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -140,7 +142,7 @@ class _FakeEs:
         for clause in query["bool"].get("must_not", []):
             if "exists" in clause and doc["v"] is not None:
                 return False
-        for clause in query["bool"]["filter"]:
+        for clause in [*query["bool"].get("must", []), *query["bool"].get("filter", [])]:
             if "exists" in clause and doc["v"] is None:
                 return False
             if "bool" in clause or "match_all" in clause:
@@ -220,7 +222,7 @@ def test_a_numeric_field_is_planned_from_counts_without_a_pit(monkeypatch):
     subs = list(_source(es, monkeypatch, docs_per_job=10).split({}))
 
     assert es.opened == 0 and len(subs) == 3
-    assert len(es.agg_bodies) == 2  # min/max, then one histogram
+    assert len(es.agg_bodies) == 3  # how many values, min/max, then one histogram
 
 
 def test_a_job_survives_the_planning_pit_being_gone(monkeypatch):
@@ -325,9 +327,9 @@ def test_a_dense_cluster_is_split_again_so_windows_stay_near_docs_per_job(monkey
 
     assert sum(sizes) == len(values)
     assert len(sizes) >= 18 and max(sizes) <= 100  # not one 1000-doc window
-    refine = es.agg_bodies[2]["aggs"]["r"]
+    refine = es.agg_bodies[3]["aggs"]["r"]
     assert refine["range"]["ranges"] == [{"from": 0, "to": 20001}]
-    assert len(es.agg_bodies) == 3  # min/max, histogram, one refining round
+    assert len(es.agg_bodies) == 4  # how many values, min/max, histogram, one refining round
 
 
 def test_refining_stops_after_the_last_round(monkeypatch):
@@ -338,7 +340,7 @@ def test_refining_stops_after_the_last_round(monkeypatch):
     ids = _read_all(_source(es, monkeypatch, docs_per_job=5))
 
     assert sorted(ids) == list(range(len(values)))
-    assert len(es.agg_bodies) == 2 + elastic.HISTOGRAM_REFINE_ROUNDS
+    assert len(es.agg_bodies) == 3 + elastic.HISTOGRAM_REFINE_ROUNDS
 
 
 @pytest.mark.parametrize("order", ["asc", "desc"])
@@ -378,7 +380,14 @@ def _api_error() -> ApiError:
 
 
 def _no_values(es: _FakeEs) -> None:
-    es._aggregate = lambda body: {"aggregations": {"lo": {"value": None}, "hi": {"value": None}}}
+    count = es._aggregate
+
+    def aggregate(body: Any) -> Any:
+        if "values" in body["aggs"]:  # how many values the documents hold: not planning
+            return count(body)
+        return {"aggregations": {"lo": {"value": None}, "hi": {"value": None}}}
+
+    es._aggregate = aggregate
 
 
 @pytest.mark.parametrize(
@@ -414,7 +423,7 @@ def test_the_plan_is_logged_with_its_method_and_cost(monkeypatch, caplog):
     (planned,) = [r for r in caplog.records if getattr(r, "event", "") == "range_windows_planned"]
     assert planned.method == "histogram" and planned.fallback_reason is None
     assert planned.windows == 10 and planned.missing_docs == 0
-    assert planned.requests == 4  # field_caps, 2 aggregations, the count of docs without v
+    assert planned.requests == 5  # type, values each, 2 aggregations, docs without v
     assert "Planned 10 range windows on v by histogram" in planned.getMessage()
 
 
@@ -631,3 +640,92 @@ def test_the_range_sort_error_names_the_rejected_key():
         _first_sort_key({"sort": ["_doc"]})
     with pytest.raises(SourceError, match="no sort"):
         _first_sort_key({})
+
+
+# ----- what a range cannot say, or says differently --------------------------------------------
+
+
+def test_arrays_in_the_sort_field_are_refused(monkeypatch):
+    """A range matches a document by any of its values: each window holding one read it."""
+    es = _FakeEs([1, [2, 40], *range(3, 50)])
+    with pytest.raises(SourceError, match="'v' holds more than one value in some documents"):
+        list(_source(es, monkeypatch, docs_per_job=10).split({}))
+
+
+def test_a_cursor_of_the_query_is_refused(monkeypatch):
+    src = _source(_FakeEs(list(range(50))), monkeypatch, docs_per_job=10)
+    src.config["base_query"]["search_after"] = [12]
+    with pytest.raises(SourceError, match=r'cannot start at base_query\["search_after"\]'):
+        list(src.split({}))
+
+
+def test_a_user_who_may_not_read_the_mapping_is_planned_by_the_scan(monkeypatch):
+    es = _FakeEs(list(range(50)))
+
+    def refused(**kwargs: Any) -> Any:
+        raise _api_error()
+
+    monkeypatch.setattr(es, "field_caps", refused)
+    assert sorted(_read_all(_source(es, monkeypatch, docs_per_job=10))) == list(range(50))
+    assert es.opened > 0  # the scan's
+
+
+def test_min_score_and_runtime_fields_are_counted_with_a_search(monkeypatch):
+    """_count takes neither: it counted documents that no job then read, or none at all."""
+    asked: List[Dict[str, Any]] = []
+
+    class Client:
+        def search(self, **kwargs: Any) -> Dict[str, Any]:
+            asked.append(kwargs)
+            return {"hits": {"total": {"value": 7}, "hits": []}}
+
+    matching = {"query": {"match_all": {}}, "min_score": 1.5, "runtime_mappings": {"r": {}}}
+    assert ElasticSource._count(Client(), {"index": "i"}, matching) == 7
+    assert asked[0]["size"] == 0
+    assert asked[0]["body"] == {**matching, "track_total_hits": True}
+
+
+def test_indices_with_both_kinds_of_date_are_sorted_as_one(monkeypatch):
+    es = _FakeEs(list(range(50)))
+    both = {"fields": {"v": {"date": {"type": "date"}, "date_nanos": {"type": "date_nanos"}}}}
+    monkeypatch.setattr(es, "field_caps", lambda **kwargs: both)
+    es.agg_error = _api_error()  # dates cut by the scan
+    sorts: List[Any] = []
+    search = es.search
+
+    def spy(body: Any = None, **kwargs: Any) -> Any:
+        sorts.append(body.get("sort"))
+        return search(body=body, **kwargs)
+
+    monkeypatch.setattr(es, "search", spy)
+    subs = list(_source(es, monkeypatch, docs_per_job=10).split({}))
+    first = [sort[0]["v"] for sort in sorts if sort]
+    assert first and all(key["numeric_type"] == "date_nanos" for key in first)
+    assert all("format" in s.config["window"] for s in subs)
+
+
+def test_a_bucket_narrower_than_the_fields_precision_is_kept_whole(monkeypatch):
+    """A float's range finds none of the documents its histogram counted there."""
+    es = _FakeEs([1.0] * 30 + [2.0] * 30 + [900.0] * 5, field_type="float")
+    aggregate = es._aggregate
+
+    def nothing_inside(body: Any) -> Any:
+        answer = aggregate(body)
+        for bucket in answer["aggregations"].get("r", {}).get("buckets", []):
+            bucket["doc_count"], bucket["h"] = 0, {"buckets": []}
+        return answer
+
+    monkeypatch.setattr(es, "_aggregate", nothing_inside)
+    assert sorted(_read_all(_source(es, monkeypatch, docs_per_job=5))) == list(range(65))
+
+
+def test_fields_that_are_not_whole_numbers_keep_their_edges() -> None:
+    assert elastic._fitting_edges([1.5], frozenset({"double"}), "v") == [1.5]
+
+
+def test_a_range_whose_bounds_are_no_mapping_is_left_alone() -> None:
+    assert elastic._fixed_now({"range": {"v": "x"}}, "2026-01-01") == {"range": {"v": "x"}}
+
+
+def test_a_whole_number_and_a_decimal_index_share_edges_that_fit_both() -> None:
+    assert elastic._fitting_edges([7], frozenset({"long", "double"}), "v") == [7]

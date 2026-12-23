@@ -264,9 +264,7 @@ class TestRunRouteRequests:
         assert kwargs["rate_limit_override"] is None
         assert kwargs["runtime_params"] == {
             "env": "prod",
-            "limit": 100,
             "tags": ["a", "b"],
-            "options": None,
         }
 
     def test_no_mode_leaves_it_to_the_manager_and_rate_limit_is_forwarded(self, make_pipeline):
@@ -283,7 +281,7 @@ class TestRunRouteRequests:
         kwargs = manager.execute.call_args.kwargs
         assert kwargs["mode"] is None
         assert kwargs["rate_limit_override"] == 120
-        assert kwargs["runtime_params"] == {"env": "dev", "verbose": True}
+        assert kwargs["runtime_params"] == {"verbose": True}  # env: the manager's default
 
     @pytest.mark.parametrize(
         "query, manager_mode, answered",
@@ -450,14 +448,22 @@ class TestRunRouteRequests:
         resp = client.post("/pipelines/routes_optional_body/run")
         assert resp.status_code == 200, resp.text
 
-    def test_a_list_default_applies_when_the_body_is_left_out(self, make_pipeline):
-        # It was dropped: the run saw no tags while reflowfy test saw ["a"].
+    def test_a_run_without_a_body_leaves_the_defaults_to_the_manager(self, make_pipeline):
         manager = _executor()
         pipeline = make_pipeline("routes_body_default", BodyDefaultParams)
         resp = TestClient(_app(pipeline, manager)).post("/pipelines/routes_body_default/run")
         assert resp.status_code == 200, resp.text
-        sent = manager.execute.call_args.kwargs["runtime_params"]
-        assert sent["tags"] == ["a"] and "extra" not in sent
+        assert manager.execute.call_args.kwargs["runtime_params"] == {}
+        assert pipeline.resolve({}).params["tags"] == ["a"]
+
+    def test_an_optional_body_parameter_left_out_is_not_sent_as_null(self, make_pipeline):
+        manager = _executor()
+        pipeline = make_pipeline("routes_body_null", BodyDefaultParams)
+        # `extra` left out is not `extra: null`
+        TestClient(_app(pipeline, manager)).post(
+            "/pipelines/routes_body_null/run", json={"tags": ["b"]}
+        )
+        assert manager.execute.call_args.kwargs["runtime_params"] == {"tags": ["b"]}
 
     def test_a_body_without_the_optional_list_keeps_what_it_sends(self, make_pipeline):
         manager = _executor()
@@ -566,7 +572,6 @@ class TestForwardingToManager:
         assert sent["execution_id"] == resp.json()["execution_id"]
         assert sent["runtime_params"] == {
             "env": "dev",
-            "limit": 100,
             "tags": ["x"],
             "options": {"k": 1},
         }

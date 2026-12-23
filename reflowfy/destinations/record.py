@@ -16,9 +16,9 @@ right after ``define_destination``):
 
 1. The function is called for every record before anything is sent. Building a
    destination is cheap: none connects before its first send.
-2. Records whose destinations have the same class and config share one destination.
-   Anything kept out of ``config`` — a Kafka ``headers`` function, an ``ssl_context`` —
-   is taken from the first record's destination of the group.
+2. Records whose destinations are the same class and hold the same things share one
+   destination: its config, and what is kept out of it (a Kafka ``headers`` function and
+   what it closes over, an ``ssl_context``, a custom destination's own attributes).
 3. Connections are shared wider than groups, through one :class:`ConnectionPool` per
    job: one Kafka producer per cluster and credentials (a producer writes to any
    topic), one HTTP client per host. Health checks run once per cluster or host.
@@ -46,6 +46,8 @@ counted (``failed_optional``, ``destinations_failed_optional`` in the job's stat
 import asyncio
 import inspect
 import json
+import threading
+from types import CellType, CodeType, FunctionType, ModuleType
 from typing import (
     Any,
     Awaitable,
@@ -187,6 +189,10 @@ class RecordDestination(BaseDestination):
         its routed records and its ``failed_optional`` into the next job."""
         self._groups: List[BaseDestination] = []
         self._group_by_key: Dict[str, int] = {}
+        self._named_in_keys: List[List[Any]] = []
+        # A fan-out returns the same destinations for every record: each is looked into once.
+        # The destination is kept with its index, or its address could be another one's.
+        self._index_of: Dict[int, Tuple[BaseDestination, int]] = {}
         # A group is required as soon as one record chose it without optional=.
         self._group_required: List[bool] = []
         self._groups_of_record: Dict[int, List[int]] = {}
@@ -422,17 +428,25 @@ class RecordDestination(BaseDestination):
         )
 
     def _group_index(self, destination: BaseDestination, optional: bool = False) -> int:
-        key = _group_key(destination)
+        seen = self._index_of.get(id(destination))
+        if seen is not None:
+            if not optional:
+                self._group_required[seen[1]] = True
+            return seen[1]
+        named: List[Any] = []
+        key = _group_key(destination, named)
         index = self._group_by_key.get(key)
         if index is None:
             index = len(self._groups)
             destination.connection_pool = self._pool
             destination.send_concurrency = self.effective_concurrency()
             self._groups.append(destination)
+            self._named_in_keys.append(named)
             self._group_required.append(not optional)
             self._group_by_key[key] = index
         elif not optional:
             self._group_required[index] = True
+        self._index_of[id(destination)] = (destination, index)
         return index
 
     def _buckets(self, records: List[Any]) -> List[Tuple[int, List[Any]]]:
@@ -626,19 +640,103 @@ def is_routable(destination: Any) -> bool:
     )
 
 
-def _group_key(destination: BaseDestination) -> str:
-    """Destinations with equal keys are the same place, reached the same way."""
-    cls = type(destination)
-    return json.dumps(
-        {
-            "type": f"{cls.__module__}.{cls.__qualname__}",
-            "config": destination.config,
-            "retry": repr(destination.retry_config),
-            "dedup_identity": destination.dedup_identity,
-        },
-        sort_keys=True,
-        default=repr,
-    )
+def _group_key(destination: BaseDestination, named: Optional[List[Any]] = None) -> str:
+    """Destinations with equal keys are the same place, reached the same way.
+
+    Everything the instance holds counts, not only ``config``: a ``headers=`` function, an
+    ``ssl_context`` or a custom destination's own attribute is where a record goes, or with
+    whose credentials. Merging by ``config`` sent a tenant's records with another's token.
+    ``named`` collects the objects the key names by their address, to be kept with it.
+    """
+    state = {k: v for k, v in vars(destination).items() if k not in _SET_BY_THE_GROUP}
+    state["retry_config"] = repr(destination.retry_config)
+    return json.dumps(_Parts([] if named is None else named).of([type(destination), state]))
+
+
+# What joining a group sets on the destination: not part of what it is.
+_SET_BY_THE_GROUP = frozenset({"connection_pool", "send_concurrency", "_used_pool"})
+
+
+# A shared table a function reads is compared as an object, not by content, from this size:
+# it is the same one for every record.
+_LARGE_TABLE = 100
+# Objects looked into for one destination; from here on they are compared as objects.
+_MOST_OBJECTS = 200
+_LOCKS = (type(threading.Lock()), type(threading.RLock()))
+
+
+class _Parts:
+    """The parts of one group's key: what each value of a destination is, not which object
+    holds it, since a destination built per record holds new objects every time.
+
+    Plain data counts by content, a function by its code and what it closes over, any other
+    object by the state it would be copied with. One that keeps its state to itself (an
+    ``ssl.SSLContext``, a client holding one) is only equal to itself: sending with another
+    record's could be sending with another tenant's credentials.
+    """
+
+    def __init__(self, named: List[Any]) -> None:
+        self._named = named
+        self._open: List[int] = []  # what is being looked into, for a value holding itself
+        self._objects = 0
+
+    def of(self, value: Any) -> Any:
+        if value is None or isinstance(value, (str, int, float)):
+            return value
+        if isinstance(value, bytes):
+            return ["bytes", value.hex()]
+        if isinstance(value, _LOCKS):
+            return ["lock"]
+        if isinstance(value, (type, CodeType, ModuleType)):
+            return self._itself(value)
+        if id(value) in self._open:
+            return ["itself", self._open.index(id(value))]
+        self._open.append(id(value))
+        try:
+            return self._inside(value)
+        finally:
+            self._open.pop()
+
+    def _itself(self, value: Any) -> Any:
+        self._named.append(value)  # freed, its address could be another object's
+        return ["object", id(value)]
+
+    def _inside(self, value: Any) -> Any:
+        if isinstance(value, dict):
+            mapping = cast(Dict[Any, Any], value)
+            pairs = [[self.of(k), self.of(v)] for k, v in mapping.items()]
+            return {"dict": sorted(pairs, key=repr)}
+        if isinstance(value, (list, tuple)):
+            return [self.of(item) for item in cast(Sequence[Any], value)]
+        if isinstance(value, (set, frozenset)):
+            return {"set": sorted((self.of(i) for i in cast(Set[Any], value)), key=repr)}
+        if isinstance(value, FunctionType):
+            held = [*(value.__defaults__ or ()), *(value.__kwdefaults__ or {}).values()]
+            held += [c.cell_contents for c in value.__closure__ or () if c != CellType()]
+            return ["function", id(value.__code__), [self._held(v) for v in held]]
+        return self._state(value)
+
+    def _held(self, value: Any) -> Any:
+        if isinstance(value, (dict, list, tuple, set, frozenset)):
+            if len(cast(Sequence[Any], value)) > _LARGE_TABLE:
+                return self._itself(cast(object, value))
+        return self.of(value)
+
+    def _state(self, value: Any) -> Any:
+        self._objects += 1
+        if self._objects <= _MOST_OBJECTS:
+            try:
+                # What copy() and pickle rebuild the object from: refused by the ones that
+                # hold something Python cannot see. A text is the name of a global.
+                made_of: Any = value.__reduce_ex__(2)
+            except Exception:
+                made_of = None
+            if isinstance(made_of, tuple):
+                parts = cast(Tuple[Any, ...], made_of)
+                # The fourth and fifth part are iterators over a container's items.
+                items = [list(part) for part in parts[3:5] if part is not None]
+                return ["state", self.of([*parts[:3], *items])]
+        return self._itself(value)
 
 
 def make_record_destination(
