@@ -95,6 +95,8 @@ unit = [
     "tests/unit/test_push_define_source.py::TestStarting::test_a_test_that_supplies_the_jobs_is_not_refused_for_a_placeholder",
 ]
 e2e = [
+    "tests/e2e/test_framework_gaps.py::TestDestinations::test_fan_out_with_a_failing_optional_destination",
+    "tests/e2e/test_framework_gaps.py::TestDestinations::test_fan_out_with_a_failing_required_destination_fails_the_job",
     "tests/e2e/test_push_define_source.py::test_the_test_toolkit_runs_the_jobs_it_is_given",
     "tests/e2e/test_transform_per_slice.py::test_a_job_sending_to_a_pipeline_is_not_sliced",
     "tests/e2e/test_push_define_source.py::test_a_target_that_checks_its_records_can_be_a_destination",

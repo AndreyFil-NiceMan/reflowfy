@@ -9,7 +9,8 @@
   ``whole_elastic`` / ``whole_api`` hand the source the whole records, a mistake.
 - ``e2e_key_each``: the same, one record and so one ``define_source`` call per job.
 - ``e2e_key_old``: ``define_source(self, runtime_params)``, the form up to 1.2.0.
-- ``e2e_key_checked``: its own ``validate_parameters`` reads the pushed records.
+- ``e2e_key_checked``: its own ``validate_parameters`` reads the pushed records;
+  its ``define_source`` hands them back as the job's records.
 """
 
 import os
@@ -121,6 +122,9 @@ class E2EKeyChecked(PushPipeline[KeyParams]):
         records = runtime_params.get("records") or []
         bad = [i for i, r in enumerate(records, 1) if not r.get("data", {}).get("id")]
         return errors + [f"record {i}: no id" for i in bad]
+
+    def define_source(self, records: List[Any], runtime_params: KeyParams) -> Any:
+        return super().define_source(records, runtime_params)  # the records as they are
 
     def define_transformations(self, records: List[Any], runtime_params: KeyParams) -> Any:
         return []
