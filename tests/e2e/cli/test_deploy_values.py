@@ -14,8 +14,11 @@ RENDERED = """---
 kind: Secret
 data: {password: c2VjcmV0LWUyZQ==}
 ---
-kind: Service
+kind: Deployment
 metadata: {name: reflowfy-api}
+env:
+  - name: ORDERS_PASSWORD
+    value: opw-e2e
 """
 
 
@@ -70,7 +73,10 @@ def test_the_values_file_beats_env_and_an_option_beats_both(project, tmp_path, w
 
 
 def test_dry_run_shows_everything_and_installs_nothing(project, tmp_path, work):
-    (work / "deploy/prod.yaml").write_text("worker: {keda: {enabled: true}, tolerations: [a]}\n")
+    (work / "deploy/prod.yaml").write_text(
+        "worker: {keda: {enabled: true}, tolerations: [a]}\n"
+        "api: {extra: [{name: MY_TOKEN, value: tok-e2e}]}\n"
+    )
     env = _env(tmp_path, helm=f"cat <<'EOF'\n{RENDERED}EOF")
     dry = project.cli(
         *DEPLOY, "--kafka-password", "kpw-e2e", "--values", "deploy/prod.yaml", "--dry-run",
@@ -82,7 +88,8 @@ def test_dry_run_shows_everything_and_installs_nothing(project, tmp_path, work):
     assert "worker.keda.enabled = true (deploy/prod.yaml)" in shown, shown
     assert f"worker.tolerations = {json.dumps(['a'])} (deploy/prod.yaml)" in shown, shown
     assert "kafka.sasl.password = *** (--kafka-password)" in shown, shown
-    assert "kpw-e2e" not in shown and "c2VjcmV0" not in shown, shown
+    for secret in ("kpw-e2e", "c2VjcmV0", "opw-e2e", "tok-e2e"):
+        assert secret not in shown, shown
     assert "name: reflowfy-api" in shown and "nothing was changed" in shown, shown
 
     env = _env(tmp_path, helm="echo 'Error: bad chart' >&2; exit 1")
@@ -103,10 +110,19 @@ def test_the_disk_of_an_existing_database(project, tmp_path, work):
         (f"{size}=5Gi", "kubectl patch pvc data-reflowfy-postgresql-0"),
         (f"{size}=big", "is not a disk size"),
         (f"{storage}.storageClass=slow", "cannot move it to slow"),
+        (f"{storage}.enabled=false", "cannot take it away"),
     ):
         refused = project.cli(*PLAIN, "--set", asked, cwd=work, env=env)
         assert refused.code == 1 and answer in flat(refused), str(refused)
     assert not (tmp_path / "called").exists()  # helm was never run
+
+    # A blank in the file would give the chart's default.
+    (work / "deploy/values.yaml").write_text(
+        "postgresql: {primary: {persistence: {size: , storageClass: ''}}}\n"
+    )
+    env = _env(tmp_path, disk="1Gi")
+    blank = project.cli(*PLAIN, cwd=work, env=env)
+    assert blank.code == 0 and f"{size}=1Gi" in _called(tmp_path), str(blank)
 
 
 def test_mistakes_stop_before_helm(project, tmp_path, work):
@@ -114,14 +130,53 @@ def test_mistakes_stop_before_helm(project, tmp_path, work):
     for text, answer in (
         ("worker: {\n", "Could not read the values file"),
         ("- a\n", "must hold settings such as"),
+        ("a: \x01\n", "it is not a UTF-8 text file"),
+        ("worker.replicaCount: 3\n", "worker: {replicaCount: ...}"),
+        ("worker:\n", "worker has no settings below it"),
     ):
         (work / "deploy/values.yaml").write_text(text)
         bad = project.cli(*PLAIN, cwd=work, env=env)
         assert bad.code == 1 and answer in flat(bad), str(bad)
     (work / "deploy/values.yaml").write_text("# nothing yet\n")
-    odd = project.cli(*PLAIN, "--set", "worker", cwd=work, env=env)
-    assert odd.code == 1 and "--set takes key=value" in flat(odd), str(odd)
+    for option, answer in (
+        ("worker", "--set takes key=value"),
+        ("a[0].password=x", "put a credential inside a list in a values file"),
+    ):
+        odd = project.cli(*PLAIN, "--set", option, cwd=work, env=env)
+        assert odd.code == 1 and answer in flat(odd), str(odd)
     assert not (tmp_path / "called").exists()
+
+
+def test_a_credential_and_the_secret_that_replaces_it(project, tmp_path, work):
+    """The chart prefers an existing secret, so the weaker of the two is left out."""
+    env = _env(tmp_path)
+    (work / "deploy/values.yaml").write_text("auth: {existingSecret: tok}\n")
+    (work / "deploy/b.yaml").write_text("auth: 1\n")
+    (work / "deploy/c.yaml").write_text("auth: {existingSecret: other}\n")
+    files = ["-f", "deploy/b.yaml", "-f", "deploy/c.yaml"]
+    done = project.cli(*PLAIN, *files, "--api-token", "t-e2e", cwd=work, env=env)
+    assert done.code == 0 and "auth.existingSecret=" in _called(tmp_path), str(done)
+    assert "t-e2e" not in " ".join(_called(tmp_path)), str(done)
+
+    given = project.cli(*PLAIN, "--set", "auth.apiToken=x", cwd=work, env=env)
+    assert given.code == 0 and "auth.existingSecret=" in _called(tmp_path), str(given)
+
+    (work / "deploy/values.yaml").write_text("auth: {apiToken: file}\n")
+    kept = project.cli(*PLAIN, cwd=work, env={**env, "REFLOWFY_API_TOKEN_SECRET": "envs"})
+    assert kept.code == 0 and "envs" not in " ".join(_called(tmp_path)), str(kept)
+    typed = project.cli(*PLAIN, "--api-token-secret", "mine", cwd=work, env=env)
+    assert "auth.existingSecret=mine" in _called(tmp_path), str(typed)
+
+
+def test_the_database_route_follows_the_file(project, tmp_path, work):
+    env = _env(tmp_path)
+    (work / "deploy/values.yaml").write_text(
+        "postgresql: {route: {enabled: true}, auth: {password: file}}\n"
+    )
+    done = project.cli(*PLAIN, cwd=work, env=env)
+    assert done.code == 0 and "postgresql.tls.enabled=true" in _called(tmp_path), str(done)
+    other = project.cli(*PLAIN, "--platform", "kubernetes", cwd=work, env=env)
+    assert other.code == 1 and "creates an OpenShift Route" in flat(other), str(other)
 
 
 def test_init_writes_the_values_file(project, tmp_path):

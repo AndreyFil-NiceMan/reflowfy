@@ -83,6 +83,9 @@ kafka:
 
 ## 4. Deploy
 
+`reflowfy deploy` does all of this from a project: put these settings in its `deploy/values.yaml`
+(`reflowfy init` writes one) and try `reflowfy deploy --dry-run` first. By hand:
+
 ```bash
 # Create project (namespace)
 oc new-project reflowfy

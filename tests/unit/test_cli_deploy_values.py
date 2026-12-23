@@ -9,6 +9,7 @@ import yaml
 
 import reflowfy.cli.helm_values as helm_values
 from reflowfy.cli.commands import deploy as deploy_mod
+from reflowfy.cli.project import template_path as project_template
 import test_cli_deploy_unit as harness
 from test_cli_deploy_unit import BASE, cluster_answers, deploy, secrets, set_map, sets
 
@@ -93,10 +94,13 @@ class TestPrecedence:
         assert deploy(*BASE, "--kafka-password", password).exit_code == 0
         assert secrets(calls[0]) == {"kafka.sasl.password": password}
 
-    def test_a_list_in_the_file_replaces_deploys_item(self, calls):
+    def test_a_list_in_the_file_replaces_deploys_item(self, calls, monkeypatch):
+        monkeypatch.setenv("IMAGE_PULL_SECRET", "envs")
+        assert deploy(*NO_SASL).exit_code == 0
+        assert set_map(calls[0]["cmd"])["global.imagePullSecrets[0].name"] == "envs"
         write("global: {imagePullSecrets: [{name: mine}]}\n")
-        assert deploy(*NO_SASL, "--project", "p").exit_code == 0
-        assert not any("imagePullSecrets" in pair for pair in sets(calls[0]["cmd"]))
+        assert deploy(*NO_SASL).exit_code == 0
+        assert not any("imagePullSecrets" in pair for pair in sets(calls[-1]["cmd"]))
 
     def test_a_typed_registry_or_project_names_the_images(self, calls):
         write("worker: {image: {repository: elsewhere/worker}}\n")
@@ -108,6 +112,74 @@ class TestPrecedence:
         )
         assert result.exit_code == 0, result.output
         assert "worker.image.repository" not in set_map(calls[3]["cmd"])
+
+    @pytest.mark.parametrize(
+        "project, options, replaced",
+        [
+            ("", ["--namespace", "n"], True),  # the namespace names the images
+            ("p", ["--namespace", "n"], False),  # it does not
+            ("p", ["--project", "q"], True),
+        ],
+    )
+    def test_only_an_option_that_names_the_images_replaces_them(
+        self, calls, monkeypatch, project, options, replaced
+    ):
+        write("worker: {image: {repository: mine/w}}\n")
+        monkeypatch.setenv("REGISTRY", "env.local")
+        monkeypatch.setenv("PROJECT", project)
+        assert deploy("--kafka", "k:1", "--no-kafka-sasl", *options).exit_code == 0
+        assert ("worker.image.repository" in set_map(calls[0]["cmd"])) is replaced
+
+
+class TestCredentialOrExistingSecret:
+    """The chart always prefers an existing secret, so the weaker of the two must be left out."""
+
+    @pytest.mark.parametrize(
+        "text, env, options, token, secret",
+        [
+            ("{apiToken: file}", "envs", [], None, ""),
+            ("{existingSecret: file}", "", ["--api-token", "typed"], "typed", ""),
+            ("{existingSecret: file}", "", ["--set", "auth.apiToken=set"], "set", ""),
+            ("{apiToken: a, existingSecret: b}", "", [], None, None),  # the chart decides
+            ("{}", "envs", [], None, "envs"),
+            ("{apiToken: file}", "", ["--api-token-secret", "typed"], None, "typed"),
+        ],
+    )
+    def test_the_stronger_place_wins(self, calls, monkeypatch, text, env, options, token, secret):
+        write(f"auth: {text}\n")
+        monkeypatch.setenv("REFLOWFY_API_TOKEN_SECRET", env)
+        result = deploy(*NO_SASL, *options)
+        assert result.exit_code == 0 and "No API token" not in result.output, result.output
+        assert set_map(calls[0]["cmd"]).get("auth.existingSecret") == secret
+        sent = secrets(calls[0]) if token else {}
+        assert sent.get("auth.apiToken") == token
+
+    def test_a_token_removed_with_set_is_no_token(self, calls):
+        write("auth: {apiToken: file}\n")
+        result = deploy(*NO_SASL, "--set", "auth.apiToken=null")
+        assert "No API token" in flat(result)
+        assert calls[0]["values"] == {"auth": {"apiToken": None}}  # null, not a text
+
+
+class TestDatabaseRoute:
+    ON = "postgresql: {route: {enabled: true}, auth: {password: file-pw}}\n"
+
+    def test_the_file_turns_it_on(self, calls):
+        write(self.ON)
+        result = deploy(*NO_SASL)
+        assert result.exit_code == 0, result.output
+        assert set_map(calls[0]["cmd"])["postgresql.tls.enabled"] == "true"
+
+    def test_and_off(self, calls, monkeypatch):
+        write("postgresql: {route: {enabled: false}}\n")
+        monkeypatch.setenv("POSTGRES_ROUTE_ENABLED", "true")
+        assert deploy(*NO_SASL, "--platform", "kubernetes").exit_code == 0
+        assert "postgresql.tls.enabled" not in set_map(calls[0]["cmd"])
+
+    def test_the_file_cannot_ask_for_it_outside_openshift(self, calls):
+        write(self.ON)
+        result = deploy(*NO_SASL, "--platform", "kubernetes")
+        assert result.exit_code == 1 and "creates an OpenShift Route" in flat(result)
 
 
 class TestWhatTheFileDecides:
@@ -188,15 +260,48 @@ class TestMistakes:
         [
             ("worker: {replicaCount: 3\n", "Could not read the values file deploy/values.yaml"),
             ("- worker\n", "must hold settings such as `worker:`"),
+            ("a: [\n  hunter2\nb: 'x\n", "deploy/values.yaml: line "),  # the line is not quoted
+            ("a: \x01\n", "it is not a UTF-8 text file"),
+            ("worker.keda.enabled: true\n", "nested settings, worker: {keda: {enabled: ...}}"),
+            ("worker:\n", "deploy/values.yaml: worker has no settings below it"),
         ],
     )
     def test_a_broken_file(self, calls, text, reason):
         write(text)
         result = deploy(*NO_SASL)
         assert result.exit_code == 1 and reason in flat(result) and calls == []
+        assert "hunter2" not in result.output
+
+    @pytest.mark.parametrize(
+        "option, reason",
+        [
+            ("kafka.sasl.password=ab,hunter2", "Write a comma inside a value as \\,"),
+            ("x.env[0].password=hunter2", "put a credential inside a list in a values file"),
+        ],
+    )
+    def test_a_credential_in_a_mistaken_set_is_not_shown(self, calls, option, reason):
+        result = deploy(*NO_SASL, "--set", option)
+        assert result.exit_code == 1 and reason in flat(result) and calls == []
+        assert "hunter2" not in result.output
+
+    def test_a_later_file_replaces_a_section_or_fills_a_value(self, calls):
+        write("worker: {keda: {pollingInterval: 9}}\nextra: 1\n")
+        write("worker: {keda: 0}\nextra: {a: 1}\n", "b.yaml")
+        write("worker: {keda: {cooldownPeriod: 7}}\n", "c.yaml")
+        shown = flat(deploy(*NO_SASL, "-f", "b.yaml", "-f", "c.yaml", "--dry-run"))
+        assert "worker.keda.cooldownPeriod = 7 (c.yaml)" in shown and "extra.a = 1" in shown
+        assert "pollingInterval" not in shown and "extra = " not in shown
+
+    def test_a_key_with_a_dot_in_its_name(self, calls):
+        write("ingress: {annotations: {example.com/size: 1}}\n")
+        result = deploy(
+            *NO_SASL, "--set", r"ingress.annotations.example\.com/token-ttl=5", "--dry-run"
+        )
+        assert r"ingress.annotations.example\.com/size = 1" in flat(result)
+        assert calls[0]["values"]["ingress"]["annotations"] == {"example.com/token-ttl": "5"}
 
     def test_the_scaffolded_file_changes_nothing(self, calls):
-        write("# worker: {replicaCount: 3}\n")
+        write(project_template("deploy_values.yaml.template").read_text())
         assert deploy(*NO_SASL).exit_code == 0
         assert set_map(calls[0]["cmd"])["worker.replicaCount"] == "1"
 
@@ -237,8 +342,7 @@ class TestDiskOfAnExistingDatabase:
         self.ask_for(size="1024Mi", storageClass="fast")
         result = deploy(*NO_SASL)
         assert result.exit_code == 0, result.output
-        # Kubernetes compares amounts, and the file has the setting: nothing to send.
-        assert self.SIZE not in set_map(calls[0]["cmd"])
+        assert set_map(calls[0]["cmd"])[self.SIZE] == "1Gi"
 
     def test_not_a_size(self, calls, monkeypatch):
         cluster_answers(monkeypatch, stdout="1Gi ")
@@ -258,6 +362,35 @@ class TestDiskOfAnExistingDatabase:
         result = deploy(*NO_SASL)
         assert result.exit_code == 1 and calls == []
         assert f"is on storage class {shown}, and Kubernetes cannot move it to slow" in flat(result)
+
+    @pytest.mark.parametrize(
+        "now, text",
+        [
+            ("1Gi fast", "{persistence: {size: , storageClass: ''}}"),
+            ("1Gi fast", "{persistence: {enabled: true}}"),
+        ],
+    )
+    def test_a_blank_in_the_file_does_not_undo_it(self, calls, monkeypatch, now, text):
+        cluster_answers(monkeypatch, stdout=now)
+        write(f"postgresql: {{primary: {text}}}\n")
+        assert deploy(*NO_SASL).exit_code == 0
+        values = set_map(calls[0]["cmd"])
+        assert values[self.SIZE] == "1Gi"
+        assert values["postgresql.primary.persistence.storageClass"] == "fast"
+
+    @pytest.mark.parametrize(
+        "now, setting, reason",
+        [
+            ("1Gi fast", "global.storageClass=slow", "cannot move it to slow"),
+            ("1Gi ", "global.defaultStorageClass=slow", "cannot move it to slow"),
+            ("1Gi fast", "postgresql.primary.persistence.enabled=false", "cannot take it away"),
+            ("1Gi fast", "postgresql.primary.persistence.existingClaim=c", "cannot take it away"),
+        ],
+    )
+    def test_other_ways_to_change_it(self, calls, monkeypatch, now, setting, reason):
+        cluster_answers(monkeypatch, stdout=now)
+        result = deploy(*NO_SASL, "--set", setting)
+        assert result.exit_code == 1 and reason in flat(result) and calls == []
 
 
 RENDERED = """---
@@ -308,6 +441,16 @@ class TestDryRun:
         )
         result = deploy(*NO_SASL, "--dry-run")
         assert result.exit_code == 1 and "could not render the chart: Error: bad" in flat(result)
+
+
+def test_credentials_in_lists_and_variables_are_hidden():
+    listed = {"env": [{"name": "DB_PASSWORD", "value": "x"}, {"name": "A", "value": 1}], "on": [2]}
+    assert helm_values._masked([listed]) == [
+        {"env": [{"name": "DB_PASSWORD", "value": "***"}, {"name": "A", "value": 1}], "on": [2]}
+    ]
+    manifest = "kind: Pod\nenv:\n  - name: MY_API_KEY\n    value: x1\n  - name: B\n    value: y1\n"
+    shown = helm_values.hide_secrets(manifest)
+    assert "x1" not in shown and "y1" in shown
 
 
 def test_every_setting_init_writes_is_one_of_the_chart():

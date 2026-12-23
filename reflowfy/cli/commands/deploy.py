@@ -13,7 +13,7 @@ from typing import List, Optional, Tuple
 from urllib.parse import urlparse
 
 import reflowfy
-from reflowfy.cli.helm_values import HelmValues, fail, hide_secrets, storage_bytes
+from reflowfy.cli.helm_values import HelmValues, env_source, fail, hide_secrets, storage_bytes
 from reflowfy.cli.utils import ask_cluster, console, get_helm_chart_path, require_tool
 from reflowfy.cli.project import RELEASE, image_repository, require_registry
 
@@ -63,12 +63,21 @@ def keep_database_disk(values: HelmValues, namespace: str) -> None:
         return
     size, storage_class = disk
     prefix = "postgresql.primary.persistence"
-    asked_class = values.get(f"{prefix}.storageClass")
+    if values.get(f"{prefix}.existingClaim") or not values.is_on(f"{prefix}.enabled", True):
+        fail(
+            f"The database has a disk of its own ({size}), and Kubernetes cannot take it away. "
+            f"Remove {prefix}.enabled and {prefix}.existingClaim, or move the data to a new "
+            "database."
+        )
+    # In the chart's order; its last choice matters only for a disk without a class.
+    asked_class = values.get("global.storageClass") or values.get(f"{prefix}.storageClass")
+    if not storage_class:
+        asked_class = asked_class or values.get("global.defaultStorageClass")
     if asked_class and asked_class not in (storage_class, "" if storage_class else "-"):
         fail(
             f"The database's disk is on storage class {storage_class or '(none)'}, and Kubernetes "
-            f"cannot move it to {asked_class}. Remove {prefix}.storageClass, or move the data to "
-            "a new database."
+            f"cannot move it to {asked_class}. Remove that storageClass from your settings, or "
+            "move the data to a new database."
         )
     asked = str(values.get(f"{prefix}.size") or size)
     wanted, has = storage_bytes(asked), storage_bytes(size)
@@ -89,9 +98,10 @@ def keep_database_disk(values: HelmValues, namespace: str) -> None:
             f"To keep the disk as it is, set {prefix}.size to {size} or remove it."
         )
     console.print(f"💾 Keeping the database's {size} disk", style="blue")
-    values.put(f"{prefix}.size", size)
+    # Also over a blank one in a file, which would give the chart's default.
+    values.keep(f"{prefix}.size", size, "the existing database")
     if storage_class:
-        values.put(f"{prefix}.storageClass", storage_class)
+        values.keep(f"{prefix}.storageClass", storage_class, "the existing database")
 
 
 def show_plan(values: HelmValues, command: List[str]) -> None:
@@ -397,6 +407,7 @@ def register(app: typer.Typer) -> None:
         from rich.panel import Panel
 
         namespace = namespace or "reflowfy"
+        names_images = ["registry", "project"] if project else ["registry", "namespace"]
         project = project or namespace
         kafka_topic = kafka_topic or "reflow.jobs"
         kafka_group_id = kafka_group_id or "reflowfy-workers"
@@ -428,11 +439,12 @@ def register(app: typer.Typer) -> None:
             raise typer.Exit(code=1)
 
         deploy_postgres = values.flag("postgresql.enabled", deploy_postgres, "deploy_postgres")
+        pg_route = values.is_on("postgresql.route.enabled", pg_route, "pg_route")
         if platform is Platform.kubernetes and deploy_postgres and pg_route:
             console.print(
                 "❌ --pg-route creates an OpenShift Route, which this platform does not have. Use "
                 f"kubectl port-forward -n {namespace} svc/reflowfy-postgresql 5432:5432 instead, "
-                "and leave out --pg-route / POSTGRES_ROUTE_ENABLED.",
+                "and leave out --pg-route / POSTGRES_ROUTE_ENABLED / postgresql.route.enabled.",
                 style="red",
             )
             raise typer.Exit(code=1)
@@ -476,7 +488,7 @@ def register(app: typer.Typer) -> None:
             console.print(f"❌ {e}", style="red")
             raise typer.Exit(code=1)
 
-        typed = [name for name in ("registry", "project", "namespace") if values.typed(name)]
+        typed = [name for name in names_images if values.typed(name)]
         images_from = typed[0] if typed else "registry"
         for service, key in (
             ("api", "api"),
@@ -520,12 +532,14 @@ def register(app: typer.Typer) -> None:
         if kafka_sasl:
             if kafka_username:
                 values.put("kafka.sasl.username", kafka_username, "kafka_username")
-            if kafka_existing_secret:
-                values.put(
-                    "kafka.sasl.existingSecret", kafka_existing_secret, "kafka_existing_secret"
-                )
-            elif kafka_password:
-                values.put("kafka.sasl.password", kafka_password, "kafka_password")
+            values.put_credential(
+                "kafka.sasl.password",
+                kafka_password,
+                "kafka_password",
+                "kafka.sasl.existingSecret",
+                kafka_existing_secret,
+                "kafka_existing_secret",
+            )
 
         # PostgreSQL configuration
         if deploy_postgres:
@@ -557,7 +571,9 @@ def register(app: typer.Typer) -> None:
             # reach Postgres. The chart refuses to render this with the default
             # password - it would publish the DB on the public apps domain.
             if pg_route:
-                if not postgres_password:
+                if not values.get(
+                    "postgresql.auth.password", postgres_password, "postgres_password"
+                ):
                     console.print(
                         "❌ --pg-route requires --postgres-password (or POSTGRES_PASSWORD in .env): "
                         "the Route publishes PostgreSQL on the cluster's public apps domain, and the "
@@ -595,7 +611,9 @@ def register(app: typer.Typer) -> None:
                 raise typer.Exit(code=1)
             if db_url:
                 for key, part in external.items():
-                    values.put(f"postgresql.external.{key}", part, source=".env (DATABASE_URL)")
+                    values.put(
+                        f"postgresql.external.{key}", part, source=env_source("DATABASE_URL")
+                    )
             host = values.get("postgresql.external.host", external["host"])
             port = values.get("postgresql.external.port", external["port"])
             console.print(f"🔗 Configuring external PostgreSQL: {host}:{port}", style="blue")
@@ -615,18 +633,26 @@ def register(app: typer.Typer) -> None:
             ("logDestination", log_destination, "log_destination"),
             ("elasticLog.url", elastic_log_url, "elastic_log_url"),
             ("elasticLog.username", elastic_log_username, "elastic_log_username"),
-            ("elasticLog.password", elastic_log_password, "elastic_log_password"),
         ):
             if value:
                 values.put(f"observability.{key}", value, option)
+        values.put_credential(
+            "observability.elasticLog.password",
+            elastic_log_password,
+            "elastic_log_password",
+            "observability.elasticLog.existingSecret",
+        )
 
         # The token is a chart value: without one here, the release's token (if any)
         # was dropped and both Routes below answered anyone.
-        if api_token_secret:
-            values.put("auth.existingSecret", api_token_secret, "api_token_secret")
-        elif api_token and api_token.strip():
-            values.put("auth.apiToken", api_token.strip(), "api_token")
-        elif not (values.get("auth.existingSecret") or values.get("auth.apiToken")):
+        if not values.put_credential(
+            "auth.apiToken",
+            (api_token or "").strip(),
+            "api_token",
+            "auth.existingSecret",
+            api_token_secret,
+            "api_token_secret",
+        ):
             exposure = "is reachable by every pod in the cluster"
             if platform is Platform.openshift:
                 exposure = "exposes both as OpenShift Routes"

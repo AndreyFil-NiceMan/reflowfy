@@ -25,6 +25,12 @@ unit = [
     "tests/unit/test_cli_deploy_values.py::TestPrecedence::test_a_password_keeps_its_commas_and_backslashes",
     "tests/unit/test_cli_deploy_values.py::TestPrecedence::test_a_list_in_the_file_replaces_deploys_item",
     "tests/unit/test_cli_deploy_values.py::TestPrecedence::test_a_typed_registry_or_project_names_the_images",
+    "tests/unit/test_cli_deploy_values.py::TestPrecedence::test_only_an_option_that_names_the_images_replaces_them",
+    "tests/unit/test_cli_deploy_values.py::TestCredentialOrExistingSecret::test_the_stronger_place_wins",
+    "tests/unit/test_cli_deploy_values.py::TestCredentialOrExistingSecret::test_a_token_removed_with_set_is_no_token",
+    "tests/unit/test_cli_deploy_values.py::TestDatabaseRoute::test_the_file_turns_it_on",
+    "tests/unit/test_cli_deploy_values.py::TestDatabaseRoute::test_and_off",
+    "tests/unit/test_cli_deploy_values.py::TestDatabaseRoute::test_the_file_cannot_ask_for_it_outside_openshift",
     "tests/unit/test_cli_deploy_values.py::TestWhatTheFileDecides::test_keda_and_its_settings",
     "tests/unit/test_cli_deploy_values.py::TestWhatTheFileDecides::test_keda_from_set",
     "tests/unit/test_cli_deploy_values.py::TestWhatTheFileDecides::test_kafka",
@@ -35,11 +41,15 @@ unit = [
     "tests/unit/test_cli_deploy_values.py::TestEnvSettings::test_the_scaffolded_local_is_not_production",
     "tests/unit/test_cli_deploy_values.py::TestEnvSettings::test_the_shell_is_not_called_env_file",
     "tests/unit/test_cli_deploy_values.py::TestMistakes::test_a_broken_file",
+    "tests/unit/test_cli_deploy_values.py::TestMistakes::test_a_credential_in_a_mistaken_set_is_not_shown",
+    "tests/unit/test_cli_deploy_values.py::TestMistakes::test_a_later_file_replaces_a_section_or_fills_a_value",
+    "tests/unit/test_cli_deploy_values.py::TestMistakes::test_a_key_with_a_dot_in_its_name",
     "tests/unit/test_cli_deploy_values.py::TestMistakes::test_the_scaffolded_file_changes_nothing",
     "tests/unit/test_cli_deploy_values.py::TestMistakes::test_a_missing_file",
     "tests/unit/test_cli_deploy_values.py::TestMistakes::test_set_without_a_value",
     "tests/unit/test_cli_deploy_values.py::TestDryRun::test_shows_the_settings_and_the_manifests_and_changes_nothing",
     "tests/unit/test_cli_deploy_values.py::TestDryRun::test_a_chart_that_does_not_render",
+    "tests/unit/test_cli_deploy_values.py::test_credentials_in_lists_and_variables_are_hidden",
     "tests/unit/test_cli_deploy_values.py::test_every_setting_init_writes_is_one_of_the_chart",
     "tests/unit/test_cli_deploy_values.py::TestInit::test_writes_the_file_and_never_replaces_it",
     "tests/unit/test_cli_deploy_values.py::TestInit::test_a_file_in_the_way_is_a_warning",
@@ -48,6 +58,8 @@ e2e = [
     "tests/e2e/cli/test_deploy_values.py::test_the_values_file_beats_env_and_an_option_beats_both",
     "tests/e2e/cli/test_deploy_values.py::test_dry_run_shows_everything_and_installs_nothing",
     "tests/e2e/cli/test_deploy_values.py::test_mistakes_stop_before_helm",
+    "tests/e2e/cli/test_deploy_values.py::test_a_credential_and_the_secret_that_replaces_it",
+    "tests/e2e/cli/test_deploy_values.py::test_the_database_route_follows_the_file",
     "tests/e2e/cli/test_deploy_values.py::test_init_writes_the_values_file",
 ]
 e2e_dist = [
@@ -68,6 +80,8 @@ unit = [
     "tests/unit/test_cli_deploy_values.py::TestDiskOfAnExistingDatabase::test_not_a_size",
     "tests/unit/test_cli_deploy_values.py::TestDiskOfAnExistingDatabase::test_its_storage_class_is_kept",
     "tests/unit/test_cli_deploy_values.py::TestDiskOfAnExistingDatabase::test_another_storage_class_is_refused",
+    "tests/unit/test_cli_deploy_values.py::TestDiskOfAnExistingDatabase::test_a_blank_in_the_file_does_not_undo_it",
+    "tests/unit/test_cli_deploy_values.py::TestDiskOfAnExistingDatabase::test_other_ways_to_change_it",
 ]
 e2e = ["tests/e2e/cli/test_deploy_values.py::test_the_disk_of_an_existing_database"]
 e2e_dist = [

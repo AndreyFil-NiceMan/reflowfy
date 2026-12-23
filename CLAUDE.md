@@ -210,10 +210,13 @@ HTTP POST /run → API (FastAPI) ──┐
   commented out), `--values/-f` files, an option typed on the command line, `--set`. Helm ranks every
   `--set` above every `-f`, so `put` leaves a weaker setting out of `--set` when a file has it, and
   prints which one is not used. A check in `deploy.py` (Kafka, SASL, KEDA, token) must ask
-  `values.get`/`values.flag`, never the option alone, or it ignores the file. `.env` settings without
+  `values.get`/`is_on`/`flag`, never the option alone, or it ignores the file. The chart prefers an
+  `existingSecret` over the plain value, so such a pair goes through `put_credential`, which leaves the
+  weaker one out. `.env` settings without
   an option are in `ENV_SETTINGS`; `ENVIRONMENT=local`, which `init` writes, is never sent.
   Credentials (`is_secret_key`) go in a 0600 file passed last, never in `--set`. `--dry-run` runs
-  `helm template` and prints each setting with its source, Secret data hidden. Another disk size or
+  `helm template` and prints each setting with its source; Secret data and variables named like a
+  credential are hidden. No message quotes a value or a line of the file: it can hold a password. Another disk size or
   storage class for an existing database is refused before Helm runs. Map:
   `docs/features/deploy-values-file.toml`.
   `reflowfy deploy --platform openshift|kubernetes` (`DEPLOY_PLATFORM`, default `openshift`): both run the same `helm upgrade --install`; `openshift` then runs `oc expose` for the two Routes, `kubernetes` (Rancher, any cluster) never calls `oc expose`, passes `--api-host`/`--manager-host`/`--ingress-class`/`--ingress-tls-secret` to the chart's `ingress.*` (`templates/ingress.yaml`, rendered only for the hosts given) and turns on `postgresql.primary.podSecurityContext` (fsGroup): without it the Bitnami image cannot create its data directory on a root-owned volume (seen on k3s; OpenShift's SCC supplies the group). Only the pod context: the container one makes the root filesystem read-only, untested with the official `postgres` image `.env` names. Helm stays the installer rather than `helm template | kubectl apply`: the chart's `lookup` keeps the rate-scheduler token across upgrades. Behind the Ingress, the chart sets `FORWARDED_ALLOW_IPS=*` on the API and the manager (uvicorn otherwise ignores `X-Forwarded-Proto` and redirects https clients to http, which costs them the token: 401) and a 5 s `preStop` sleep (without it a redeploy answered 502 for 1-2 s); `NOTES.txt` warns when the TLS secret does not exist. Tried on k3s with nginx and Traefik. Maps: `docs/features/deploy-kubernetes.toml`, `deploy-kubernetes-tls.toml`. The bundled PostgreSQL's disk size cannot change on an existing StatefulSet (the chart's default went 1Gi → 10Gi in 1.1.17 and broke every upgrade half way), so `existing_database_disk` reads it (and its storage class) from the cluster (`cli/utils.ask_cluster`: kubectl, else oc) and passes it on. **Never change a default under `volumeClaimTemplates` or another immutable field without that.** Map: `deploy-keeps-database-disk.toml`. An API server without pods is enough to try upgrades: `k3s server --disable-agent`.
