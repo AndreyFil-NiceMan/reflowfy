@@ -39,6 +39,13 @@ class JobStats:
         self.deduplicated = False
         # Records dropped before the send because another job already sent them.
         self.records_deduplicated = 0
+        # Times the job went back to the queue because a job still running held some of its
+        # records (enable_duplicate_records=False), and whether this delivery did.
+        self.dedup_waits = 0
+        self.dedup_waiting = False
+        # The dedup claims of a slice this delivery sent of a job it cannot complete: settled
+        # when it parks, or is cancelled because its execution ended.
+        self.sent_hashes: List[bytes] = []
         self.skip_reason: Optional[str] = None
         # Records dropped with SkipRecord, and why (reason -> count, bounded).
         self.records_skipped = 0
@@ -140,6 +147,8 @@ class JobStats:
             return JobOutcome.PAUSED
         if self.claim_lost:
             return JobOutcome.SUPERSEDED
+        if self.dedup_waiting:
+            return JobOutcome.DEDUP_WAITING
         if self.parked:
             return JobOutcome.PARKED
         if self.retry_scheduled:
@@ -187,6 +196,8 @@ class JobStats:
             # The exception class of a failed job (never its message): what tells a
             # RecordValidationError or PermanentDestinationError apart from other failures.
             **({"error_type": self.error_type} if self.error_type else {}),
+            # Only for a job that waited for another one's outcome.
+            **({"dedup_waits": self.dedup_waits} if self.dedup_waits else {}),
             # Only for a @destination(per_record=True), so other jobs' stats keep their shape.
             **({"destinations": self.destinations} if self.destinations is not None else {}),
             **(

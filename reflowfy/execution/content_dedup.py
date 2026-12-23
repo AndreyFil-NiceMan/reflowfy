@@ -3,20 +3,23 @@
 Dedup is per record: `compute_record_hash` identifies one record's write (pipeline +
 the record or its `dedup_key` + destination + the job's own params), and the worker
 claims those hashes in `processed_records` before sending, dropping the records
-another job already claimed. The async claim/release helpers run against
+another job already sent. A claim held by a job still running proves nothing yet (that
+job may fail), so it makes this one wait (`RecordsInFlight`). The async claim/release helpers run against
 PostgreSQL using whatever AsyncSession factory the worker provides.
 """
 
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Union, cast
 
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from reflowfy.core.serialization import to_json_safe
-from reflowfy.store.models import ProcessedRecord
+from reflowfy.store.leases import JobLeases
+from reflowfy.store.models import Execution, Job, ProcessedRecord
+from reflowfy.store.states import ExecutionState, JobState
 
 # Config keys left out of a destination's identity: rotating a credential must not
 # make already-written content look new. Matched as substrings of the key lowercased
@@ -81,6 +84,27 @@ _SLICE_PARAMS = ("pushed_records", "records")
 
 # Rows per INSERT/DELETE statement when claiming or releasing record hashes.
 CLAIM_CHUNK_SIZE = 1000
+
+# ``processed_records.job_id`` of a record that a parked job already sent. The job itself is
+# not over and may still fail, but this record needs nobody else. No job has this id, and a
+# claim whose job has no row counts as sent.
+SENT = "sent"
+
+
+class RecordsInFlight(Exception):
+    """Records of this job are claimed by jobs that are still running.
+
+    Raised with nothing claimed: whether those records arrive is known only when their
+    jobs end. Dropping them here lost them when that job then failed.
+    """
+
+    def __init__(self, records: int, job_ids: Sequence[str]):
+        self.records = records
+        self.job_ids = list(job_ids)
+        super().__init__(
+            f"At least {records} record(s) are being sent by {len(self.job_ids)} other job(s)"
+        )
+
 
 DedupKey = Union[str, Callable[[Any, Any], Any]]
 
@@ -148,6 +172,21 @@ def _chunks(items: List[bytes], size: int = CLAIM_CHUNK_SIZE) -> List[List[bytes
     return [items[i : i + size] for i in range(0, len(items), size)]
 
 
+def _still_sending(state: str, updated_at: datetime, execution_state: Optional[str]) -> bool:
+    """Whether the job holding a claim may still send its records.
+
+    Only a running job does. One whose worker died is put back in the queue by its
+    execution's lease sweep. Only a running execution has one: in any other (paused, ended)
+    the job stays running for good, and its heartbeat tells.
+    """
+    if state != JobState.RUNNING:
+        return False
+    if execution_state == ExecutionState.RUNNING:
+        return True
+    lease = timedelta(seconds=JobLeases.from_env().running_lease_seconds)
+    return updated_at > datetime.now(timezone.utc).replace(tzinfo=None) - lease
+
+
 async def claim_record_hashes(
     session_factory: Any, hashes: Sequence[bytes], job_id: str
 ) -> Set[bytes]:
@@ -155,9 +194,17 @@ async def claim_record_hashes(
 
     A hash counts as held when this call inserted it or when this same job_id
     already holds it: a job re-run after its worker died (lease re-dispatch, or a
-    SIGKILL that skipped the release) must not be a duplicate of itself.
+    SIGKILL that skipped the release) must not be a duplicate of itself. For one that
+    another job holds, that job's state decides:
+
+    - completed, deduplicated, or no row any more: the record was sent, so it is not won;
+    - running: unknown until it ends, so :class:`RecordsInFlight` is raised and *nothing* is
+      claimed. A job that waits therefore holds nothing another job could wait for;
+    - anything else (failed, cancelled, back in the queue): its worker went without sending
+      or giving the claim back. This job takes it over.
     """
-    unique = list(dict.fromkeys(hashes))
+    # Sorted: two jobs inserting the same hashes in different orders deadlock.
+    unique = sorted(set(hashes))
     won: Set[bytes] = set()
     if not unique:
         return won
@@ -173,15 +220,65 @@ async def claim_record_hashes(
             inserted = set((await db.execute(stmt)).scalars())
             won |= inserted
             taken = [h for h in part if h not in inserted]
-            if taken:
-                own = await db.execute(
-                    select(ProcessedRecord.record_hash).where(
-                        ProcessedRecord.record_hash.in_(taken), ProcessedRecord.job_id == job_id
-                    )
+            if not taken:
+                continue
+            held = await db.execute(
+                select(
+                    ProcessedRecord.record_hash,
+                    ProcessedRecord.job_id,
+                    Job.state,
+                    Job.updated_at,
+                    Execution.state,
                 )
-                won |= set(own.scalars())
+                .outerjoin(Job, Job.job_id == ProcessedRecord.job_id)
+                .outerjoin(Execution, Execution.execution_id == Job.execution_id)
+                .where(ProcessedRecord.record_hash.in_(taken))
+            )
+            settled = 0
+            holders: Set[str] = set()
+            abandoned: Dict[bytes, str] = {}
+            for record_hash, holder, state, updated_at, execution_state in held:
+                if holder == job_id:
+                    won.add(record_hash)
+                    settled += 1
+                elif state in (None, JobState.COMPLETED, JobState.DEDUPLICATED):
+                    settled += 1
+                elif _still_sending(state, updated_at, execution_state):
+                    holders.add(holder)
+                else:
+                    abandoned[record_hash] = holder
+            if abandoned:
+                # Matched by the job read above: another job may take it over first.
+                taken_over = await db.execute(
+                    update(ProcessedRecord)
+                    .where(
+                        ProcessedRecord.record_hash.in_(list(abandoned)),
+                        ProcessedRecord.job_id.in_(set(abandoned.values())),
+                    )
+                    .values(job_id=job_id, created_at=now)
+                    .returning(ProcessedRecord.record_hash)
+                    .execution_options(synchronize_session=False)
+                )
+                mine = set(taken_over.scalars())
+                won |= mine
+                settled += len(mine)
+            # The rest: held by a running job, or let go since the insert above met it.
+            # Left without a commit, so nothing claimed above stays.
+            if settled < len(taken):
+                raise RecordsInFlight(len(taken) - settled, sorted(holders))
         await db.commit()
     return won
+
+
+async def mark_record_hashes_sent(db: Any, hashes: Sequence[bytes]) -> None:
+    """Settle the claims of a slice a parked job sent, in the transaction that parks it."""
+    for part in _chunks(sorted(set(hashes))):
+        await db.execute(
+            update(ProcessedRecord)
+            .where(ProcessedRecord.record_hash.in_(part))
+            .values(job_id=SENT)
+            .execution_options(synchronize_session=False)
+        )
 
 
 async def release_record_hashes(session_factory: Any, hashes: Sequence[bytes], job_id: str) -> None:
