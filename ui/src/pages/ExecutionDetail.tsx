@@ -20,7 +20,7 @@ import { useHistory } from '../api/useHistory'
 import { JOB_STATES } from '../api/types'
 import type { Execution, Job, JobState } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
-import { Capacity, CopyText, Empty, Flap, JobFlow, Skeleton, StateBadge, stateLabel, useLoaded } from '../components/bits'
+import { Capacity, CopyText, Empty, Flap, JobFlow, NoJobsCallout, NoJobsTag, Skeleton, StateBadge, stateLabel, useLoaded } from '../components/bits'
 import { Dialog, Drawer, useToast } from '../components/overlays'
 import { QueueRun } from '../components/QueueRun'
 import { JobDetail } from '../components/JobDetail'
@@ -28,9 +28,19 @@ import { KibanaLink, SyncedAgo } from '../components/levels'
 import { ExecutionHistory } from './ExecutionHistory'
 import { ago, duration, fullTime, num, short, shortId } from '../lib/format'
 import { limitText } from '../lib/limits'
+import { type NoJobs, noJobs } from '../lib/noJobs'
 
 type Tab = 'jobs' | 'errors' | 'lineage' | 'params' | 'hooks'
 const JOB_PAGE = 20
+
+const NO_JOBS: Record<NoJobs, { title: string; text: string }> = {
+  planning: {
+    title: 'No jobs planned yet',
+    text: 'The manager is running the source to plan this execution. Jobs appear as each checkpoint of 500 is saved.',
+  },
+  none: { title: 'This run has no jobs', text: 'The source had nothing to process, so planning created none.' },
+  unplanned: { title: 'Planning did not finish', text: 'The run ended before all its jobs were created, and none of them ran.' },
+}
 
 export function ExecutionDetail() {
   const { id = '' } = useParams()
@@ -102,6 +112,7 @@ export function ExecutionDetail() {
   const e = execution
   const terminal = ['completed', 'failed', 'cancelled'].includes(e.state)
   const done = e.jobs.completed + e.jobs.failed + e.jobs.deduplicated
+  const empty = noJobs(e)
   const end = e.completed_at ? Date.parse(e.completed_at) : Date.now()
   // When it began: the first move to running (executions.started_at); the creation time for
   // a run still pending, or a row from before the column.
@@ -127,6 +138,7 @@ export function ExecutionDetail() {
         <div className="exec-title">
           <h1>{e.pipeline_name}</h1>
           <StateBadge state={e.state} />
+          {empty === 'none' && <NoJobsTag />}
           {e.depth > 0 && <span className="tag">depth {e.depth}</span>}
         </div>
         <div className="exec-meta">
@@ -210,7 +222,20 @@ export function ExecutionDetail() {
           )}
         </div>
       )}
-      {e.state === 'paused' && (
+      {empty === 'none' && (
+        <NoJobsCallout
+          state={e.state}
+          action={
+            terminal &&
+            pipeline && (
+              <Link className="btn btn-sm" to={`/pipelines/${pipeline.name}/run?from=${e.execution_id}`}>
+                Change parameters and run again
+              </Link>
+            )
+          }
+        />
+      )}
+      {e.state === 'paused' && !empty && (
         <div className="callout callout-warn">
           <Pause size={16} />
           <div>
@@ -223,7 +248,13 @@ export function ExecutionDetail() {
         <div className="panel-head">
           <h2 id="h-jobs-state">Jobs</h2>
           <span className="meta num">
-            <Flap value={num(done)} /> of {num(e.total_jobs)} finished · {e.plan_complete ? 'plan complete' : e.state === 'pending' ? 'planning…' : 'plan incomplete'}
+            {empty === 'none' ? (
+              'none created · plan complete'
+            ) : (
+              <>
+                <Flap value={num(done)} /> of {num(e.total_jobs)} finished · {e.plan_complete ? 'plan complete' : terminal ? 'plan incomplete' : 'planning…'}
+              </>
+            )}
           </span>
           <div className="right" style={{ minWidth: 220 }}>
             {!terminal && <Capacity used={e.in_flight} max={e.max_in_flight} />}
@@ -232,15 +263,17 @@ export function ExecutionDetail() {
         <div className="panel-body" style={{ display: 'grid', gap: 16 }}>
           <JobFlow e={e} large />
           <div style={{ display: 'flex', gap: 32, flexWrap: 'wrap', alignItems: 'center', fontSize: 13 }}>
-            <div>
-              <div className="dim" style={{ fontSize: 12 }}>Checkpoints (planning batches of 500)</div>
-              <div className="checkpoints" style={{ marginTop: 6 }} aria-label={`${e.checkpoints_done} of ${e.checkpoints_total} checkpoints done`}>
-                {Array.from({ length: Math.min(e.checkpoints_total, 40) }, (_, i) => (
-                  <i key={i} className={i < e.checkpoints_done ? 'done' : i === e.checkpoints_done && !terminal ? 'now' : undefined} />
-                ))}
-                {e.checkpoints_total > 40 && <span className="dim">+{e.checkpoints_total - 40}</span>}
+            {empty !== 'none' && (
+              <div>
+                <div className="dim" style={{ fontSize: 12 }}>Checkpoints (planning batches of 500)</div>
+                <div className="checkpoints" style={{ marginTop: 6 }} aria-label={`${e.checkpoints_done} of ${e.checkpoints_total} checkpoints done`}>
+                  {Array.from({ length: Math.min(e.checkpoints_total, 40) }, (_, i) => (
+                    <i key={i} className={i < e.checkpoints_done ? 'done' : i === e.checkpoints_done && !terminal ? 'now' : undefined} />
+                  ))}
+                  {e.checkpoints_total > 40 && <span className="dim">+{e.checkpoints_total - 40}</span>}
+                </div>
               </div>
-            </div>
+            )}
             <div>
               <div className="dim" style={{ fontSize: 12 }}>Job rate limit</div>
               <div style={{ fontWeight: 600, marginTop: 2 }}>{limitText(e.rate_limit, 'jobs')}</div>
@@ -480,6 +513,7 @@ function JobsTab({
   set: (p: Record<string, string | null>) => void
 }) {
   const pages = Math.max(1, Math.ceil(total / JOB_PAGE))
+  const empty = noJobs(e)
   return (
     <>
       <div className="filters">
@@ -495,10 +529,8 @@ function JobsTab({
         </div>
       </div>
       {total === 0 ? (
-        <Empty title={e.total_jobs === 0 ? 'No jobs planned yet' : `No ${filter} jobs`}>
-          {e.total_jobs === 0
-            ? 'The manager is running the source to plan this execution. Jobs appear as each checkpoint of 500 is saved.'
-            : 'Pick another state above.'}
+        <Empty title={empty ? NO_JOBS[empty].title : `No ${filter} jobs`}>
+          {empty ? NO_JOBS[empty].text : 'Pick another state above.'}
         </Empty>
       ) : error ? (
         <Empty title="The jobs could not be read">
@@ -728,7 +760,7 @@ function HooksTab({ e, hasHook }: { e: Execution; hasHook: boolean | null }) {
   const events: { at: string | null; text: string; tone?: 'fail' | 'warn' }[] = [
     { at: e.created_at, text: `Execution created (${e.triggered_by === 'api' ? 'POST /run' : e.triggered_by})` },
     { at: e.started_at, text: 'Planning started: source split into jobs' },
-    ...(e.plan_complete ? [{ at: e.started_at, text: `Plan complete: ${num(e.total_jobs)} jobs in ${e.checkpoints_total} checkpoints` }] : []),
+    ...(e.plan_complete ? [{ at: e.started_at, text: e.total_jobs === 0 ? 'Plan complete: no jobs' : `Plan complete: ${num(e.total_jobs)} jobs in ${e.checkpoints_total} checkpoints` }] : []),
     ...(e.state === 'paused' ? [{ at: null, text: 'Paused by operator', tone: 'warn' as const }] : []),
     ...(e.completed_at ? [{ at: e.completed_at, text: `Execution ${e.state}`, tone: e.state === 'failed' ? ('fail' as const) : undefined }] : []),
     ...(hooks?.fired_at ? [{ at: hooks.fired_at, text: `on_execution_${e.state === 'completed' ? 'complete' : e.state} fired` }] : []),

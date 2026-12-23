@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as live from '../../src/api/live'
 import type { Execution, Pipeline } from '../../src/api/types'
+import { noJobs } from '../../src/lib/noJobs'
 import { PIPELINE, PUSH_PIPELINE, SCHEDULE, archivedRow, dlqRow, errorGroup, execution, fakeApi, jobRow, listedPipeline, stats, systemHealth } from './fakeApi'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -158,6 +159,9 @@ describe('toExecution', () => {
     expect(ended.plan_complete).toBe(true)
     const planning = live.toExecution(execution({ state: 'pending', total_jobs: 0, jobs_completed: 0, plan_complete: undefined }), undefined, none, none)
     expect(planning.plan_complete).toBe(false)
+    // A history row that failed with no job counted ended while planning.
+    const failed = live.toExecution(execution({ state: 'failed', total_jobs: 0, jobs_completed: 0, plan_complete: undefined }), undefined, none, none)
+    expect(failed.plan_complete).toBe(false)
   })
 
   it('counts a deduplicated job once: the row has it among the completed ones too', () => {
@@ -187,6 +191,14 @@ describe('toExecution', () => {
 })
 
 describe('withStats', () => {
+  it('takes the number of jobs with the state: a run listed while planning does not end with none', () => {
+    const listed = live.toExecution(execution({ total_jobs: 0, jobs_completed: 0, plan_complete: false }), undefined, none, none)
+    expect(noJobs(listed)).toBe('planning')
+    const ended = live.withStats(listed, stats(execution({ state: 'completed', jobs_completed: 10 })))
+    expect(ended.total_jobs).toBe(10)
+    expect(noJobs(ended)).toBeNull()
+  })
+
   it('follows a limit changed while the run goes on, and keeps the reason', () => {
     const e = live.toExecution(execution({ rate_limit: 60, reason: 'replay' }), undefined, none, none)
     expect(e).toMatchObject({ rate_limit: 60, record_rate_limit: null, reason: 'replay' })

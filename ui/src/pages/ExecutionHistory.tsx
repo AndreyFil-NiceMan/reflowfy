@@ -5,7 +5,7 @@ import { call } from '../api/client'
 import { jobAttempts } from '../api/history'
 import { useHistory } from '../api/useHistory'
 import { Crumbs } from '../components/Crumbs'
-import { CopyText, Empty, Skeleton, StateBadge } from '../components/bits'
+import { CopyText, Empty, NoJobsCallout, NoJobsTag, Skeleton, StateBadge } from '../components/bits'
 import { JobDetail } from '../components/JobDetail'
 import { KibanaLink, SyncedAgo } from '../components/levels'
 import { Drawer } from '../components/overlays'
@@ -64,6 +64,8 @@ export function ExecutionHistory({ id }: { id: string }) {
 
   const { execution: e, jobs_by_outcome: byOutcome, durations, slowest_jobs: slowest, failures } = run.data
   const begun = e.started_at ?? e.created_at
+  // A run only completes on a whole plan: this one's held no job.
+  const none = e.state === 'completed' && !e.total_jobs
   const pick = (o: (typeof OUTCOMES)[number]) => {
     setOutcome(o)
     setCursors([])
@@ -78,6 +80,7 @@ export function ExecutionHistory({ id }: { id: string }) {
         <div className="exec-title">
           <h1>{e.pipeline_name}</h1>
           <StateBadge state={e.state} />
+          {none && <NoJobsTag />}
           {(e.depth ?? 0) > 0 && <span className="tag">depth {e.depth}</span>}
         </div>
         <div className="exec-meta">
@@ -99,6 +102,7 @@ export function ExecutionHistory({ id }: { id: string }) {
           <strong>Shown from history.</strong> Postgres no longer holds this run, so it cannot be retried or changed.
         </div>
       </div>
+      {none && <NoJobsCallout state={e.state} />}
       {e.error_message && (
         <div className="callout callout-fail">
           <CircleAlert size={16} aria-hidden="true" />
@@ -115,7 +119,7 @@ export function ExecutionHistory({ id }: { id: string }) {
           <span className="s">
             {Object.entries(byOutcome)
               .map(([o, n]) => `${num(n)} ${o}`)
-              .join(' · ') || 'none finished'}
+              .join(' · ') || (none ? 'none created' : 'none finished')}
           </span>
         </div>
         <div className="stat">

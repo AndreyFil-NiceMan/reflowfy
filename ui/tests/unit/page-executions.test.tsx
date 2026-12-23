@@ -89,6 +89,16 @@ describe('Executions on the mock', () => {
     expect(screen.getByText(/reads only the page shown/)).toBeInTheDocument()
   })
 
+  it('says in the list that a run had no jobs, not "0 jobs"', async () => {
+    noApi()
+    await renderAt('/executions?state=completed&pipeline=invoice_export')
+    await onSource('mock')
+    await waitFor(() => expect(bodyRows()).toHaveLength(2))
+    expect(bodyRows()[0]).toHaveTextContent('No jobs')
+    expect(bodyRows()[1]).toHaveTextContent('81 jobs')
+    expect(screen.queryByText(/\b0 jobs/)).not.toBeInTheDocument()
+  })
+
   it('shows active runs and sorts by jobs and time taken', async () => {
     noApi()
     const { user } = await renderAt('/executions?state=active')
@@ -99,7 +109,8 @@ describe('Executions on the mock', () => {
     await user.click(screen.getByRole('button', { name: 'Sort by Jobs' }))
     expect(bodyRows()[0]).toHaveTextContent(`${Math.max(...active.map((e) => e.total_jobs)).toLocaleString('en-GB')} jobs`)
     await user.click(screen.getByRole('button', { name: 'Sort by Jobs' }))
-    expect(bodyRows()[0]).toHaveTextContent(`${Math.min(...active.map((e) => e.total_jobs))} jobs`)
+    // The one with none yet: still being planned, not empty.
+    expect(bodyRows()[0]).toHaveTextContent('Planning jobs…')
     await user.click(screen.getByRole('button', { name: 'Sort by Took' }))
     expect(screen.getByRole('columnheader', { name: /Took/ })).toHaveAttribute('aria-sort', 'descending')
     expect(screen.getByText('Sorted within this page; pages go newest first.')).toBeInTheDocument()

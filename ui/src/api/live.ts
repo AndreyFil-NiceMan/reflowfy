@@ -208,7 +208,9 @@ export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.Executi
     created_at: iso(r.created_at) ?? '',
     started_at: iso(r.started_at),
     completed_at: iso(r.completed_at),
-    plan_complete: r.plan_complete ?? (total > 0 || !open),
+    // History rows do not say. A run only completes on a whole plan; one that failed or was
+    // cancelled with no job counted ended while planning.
+    plan_complete: r.plan_complete ?? (total > 0 || state === 'completed'),
     total_jobs: total,
     jobs,
     jobs_retry_scheduled: prev?.jobs_retry_scheduled ?? 0,
@@ -262,6 +264,8 @@ export function withStats(e: Execution, s: A.ExecutionStats): Execution {
   return {
     ...e,
     state: s.state,
+    // With the state and plan it belongs to: the row this run was opened from may be older.
+    total_jobs: s.total_jobs,
     jobs,
     jobs_retry_scheduled: s.jobs_retry_scheduled,
     in_flight: jobs.dispatched + jobs.running,
