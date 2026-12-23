@@ -573,17 +573,21 @@ def register(app: typer.Typer) -> None:
             # 'reflowfy' in values.yaml. A Route exposes the whole server, so
             # set them together - otherwise closing one leaves the other open.
             if postgres_password:
-                values.put("postgresql.auth.password", postgres_password, "postgres_password")
-                values.put(
-                    "postgresql.auth.postgresPassword", postgres_password, "postgres_password"
-                )
+                for key in ("password", "postgresPassword"):
+                    values.put_credential(
+                        f"postgresql.auth.{key}",
+                        postgres_password,
+                        "postgres_password",
+                        "postgresql.auth.existingSecret",
+                    )
 
             # Passthrough Route so external clients (desktop pgAdmin, psql) can
             # reach Postgres. The chart refuses to render this with the default
             # password - it would publish the DB on the public apps domain.
             if pg_route:
-                if not values.get(
-                    "postgresql.auth.password", postgres_password, "postgres_password"
+                if not (
+                    values.get("postgresql.auth.password", postgres_password, "postgres_password")
+                    or values.get("postgresql.auth.existingSecret")
                 ):
                     console.print(
                         "❌ --pg-route requires --postgres-password (or POSTGRES_PASSWORD in .env): "

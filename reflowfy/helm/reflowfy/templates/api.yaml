@@ -1,3 +1,21 @@
+{{/* The variables the chart itself gives the container; `env` can replace any of them. */}}
+{{- define "reflowfy.api.env" }}
+            {{- include "reflowfy.observability.env" . | nindent 12 }}
+            {{- include "reflowfy.auth.env" . | nindent 12 }}
+            {{- include "reflowfy.proxy.env" . | nindent 12 }}
+            - name: API_HOST
+              value: "0.0.0.0"
+            - name: API_PORT
+              value: "8000"
+            - name: REFLOW_MANAGER_URL
+              value: "http://{{ .Release.Name }}-reflow-manager:{{ .Values.reflowManager.service.port }}"
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
+            - name: KAFKA_TOPIC
+              value: {{ include "reflowfy.kafka.topic" . | quote }}
+            - name: PIPELINE_MODULE
+              value: {{ .Values.reflowManager.pipelineModule | quote }}
+{{- end -}}
 {{- if .Values.api.enabled }}
 apiVersion: apps/v1
 kind: Deployment
@@ -14,15 +32,24 @@ spec:
       app.kubernetes.io/instance: {{ .Release.Name }}
   template:
     metadata:
-      {{- if .Values.deployTimestamp }}
+      {{- if or .Values.deployTimestamp .Values.api.podAnnotations }}
       annotations:
+        {{- if .Values.deployTimestamp }}
         reflowfy.io/restartedAt: {{ .Values.deployTimestamp | quote }}
+        {{- end }}
+        {{- with .Values.api.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- end }}
       labels:
         app: reflowfy-api
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/component: api
+        {{- with omit (.Values.api.podLabels | default dict) "app" "app.kubernetes.io/instance" "app.kubernetes.io/component" }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
     spec:
+      {{- include "reflowfy.placement" .Values.api | nindent 6 }}
       {{- include "reflowfy.drain.podSpec" . | nindent 6 }}
       {{- with .Values.hostAliases }}
       hostAliases:
@@ -76,21 +103,15 @@ spec:
               containerPort: 8000
               protocol: TCP
           env:
-            {{- include "reflowfy.observability.env" . | nindent 12 }}
-            {{- include "reflowfy.auth.env" . | nindent 12 }}
-            {{- include "reflowfy.proxy.env" . | nindent 12 }}
-            - name: API_HOST
-              value: "0.0.0.0"
-            - name: API_PORT
-              value: "8000"
-            - name: REFLOW_MANAGER_URL
-              value: "http://{{ .Release.Name }}-reflow-manager:{{ .Values.reflowManager.service.port }}"
-            - name: KAFKA_BOOTSTRAP_SERVERS
-              value: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
-            - name: KAFKA_TOPIC
-              value: {{ include "reflowfy.kafka.topic" . | quote }}
-            - name: PIPELINE_MODULE
-              value: {{ .Values.reflowManager.pipelineModule | quote }}
+            {{- include "reflowfy.env" (dict "root" . "service" .Values.api "chart" (include "reflowfy.api.env" .)) | nindent 12 }}
+          {{- with concat (.Values.envFrom | default list) (.Values.api.envFrom | default list) }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.api.extraVolumeMounts }}
+          volumeMounts:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           {{- include "reflowfy.drain.lifecycle" . | nindent 10 }}
           livenessProbe:
             httpGet:
@@ -127,6 +148,9 @@ spec:
   ports:
     - port: {{ .Values.api.service.port }}
       targetPort: http
+      {{- with .Values.api.service.nodePort }}
+      nodePort: {{ int . }}
+      {{- end }}
       protocol: TCP
       name: http
   selector:

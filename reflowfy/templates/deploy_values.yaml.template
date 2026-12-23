@@ -7,6 +7,13 @@
 # Commit this file. Passwords belong in .env or in an existing Secret, not here.
 # Every setting: https://github.com/AndreyFil-NiceMan/reflowfy/blob/main/reflowfy/helm/reflowfy/values.yaml
 
+# Environment variables of every service: what your pipelines read with secret("ORDERS_DB") or
+# os.environ. Two items, one plain and one from a Secret of yours:
+# - {name: ORDERS_REGION, value: eu}
+# - {name: ORDERS_DB, valueFrom: {secretKeyRef: {name: orders, key: url}}}
+#env: []
+#envFrom: []                  # a whole Secret at once: - {secretRef: {name: pipelines}}
+
 # The bundled PostgreSQL
 #postgresql:
 #  primary:
@@ -29,6 +36,11 @@
 #    lagThreshold: 10          # waiting jobs per worker
 #    pollingInterval: 10       # seconds between checks
 #    cooldownPeriod: 60        # seconds without work before going to zero workers
+#    activationLagThreshold: 0 # waiting jobs before the first worker starts
+#    fallback: {}              # when Kafka cannot be asked: {failureThreshold: 3, replicas: 5}
+#    behavior: {}              # how fast to scale: {scaleDown: {stabilizationWindowSeconds: 600}}
+#  nodeSelector: {}            # the same settings exist for api and reflowManager
+#  tolerations: []
 
 #reflowManager:
 #  resources:

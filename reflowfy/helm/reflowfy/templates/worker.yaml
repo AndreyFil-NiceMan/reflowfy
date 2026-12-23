@@ -1,3 +1,42 @@
+{{/* The variables the chart itself gives the container; `env` can replace any of them. */}}
+{{- define "reflowfy.worker.env" }}
+            - name: REFLOWFY_PARK_CHUNKS
+              value: {{ .Values.worker.parkChunks | quote }}
+            - name: JOB_TIMEOUT_SECONDS
+              value: {{ .Values.worker.jobTimeoutSeconds | default 0 | quote }}
+            - name: DB_POOL_SIZE
+              value: {{ .Values.worker.dbPool.size | quote }}
+            - name: DB_MAX_OVERFLOW
+              value: {{ .Values.worker.dbPool.maxOverflow | quote }}
+            {{- include "reflowfy.observability.env" . | nindent 12 }}
+            {{- if and .Values.reflowManager.enabled .Values.reflowManager.rateScheduler }}
+            - name: REFLOWFY_RATE_SCHEDULER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.reflowManager.rateSchedulerSecret | default (printf "%s-rate-scheduler" .Release.Name) | quote }}
+                  key: token
+            - name: REFLOWFY_RATE_SCHEDULER_URL
+              value: "http://{{ .Release.Name }}-reflow-manager:{{ .Values.reflowManager.service.port }}"
+            {{- end }}
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
+            - name: KAFKA_TOPIC
+              value: {{ include "reflowfy.kafka.topic" . | quote }}
+            - name: KAFKA_GROUP_ID
+              value: {{ include "reflowfy.kafka.groupId" . | quote }}
+            {{- if .Values.kafka.sasl.enabled }}
+            {{- include "reflowfy.kafka.saslEnv" . | nindent 12 }}
+            {{- end }}
+            - name: DATABASE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "reflowfy.postgresql.secretName" . }}
+                  key: {{ include "reflowfy.postgresql.secretKey" . }}
+            - name: DATABASE_URL
+              value: {{ include "reflowfy.databaseUrl" . | quote }}
+            - name: PIPELINE_MODULE
+              value: {{ .Values.reflowManager.pipelineModule | quote }}
+{{- end -}}
 {{- if .Values.worker.enabled }}
 apiVersion: apps/v1
 kind: Deployment
@@ -16,15 +55,24 @@ spec:
       app.kubernetes.io/instance: {{ .Release.Name }}
   template:
     metadata:
-      {{- if .Values.deployTimestamp }}
+      {{- if or .Values.deployTimestamp .Values.worker.podAnnotations }}
       annotations:
+        {{- if .Values.deployTimestamp }}
         reflowfy.io/restartedAt: {{ .Values.deployTimestamp | quote }}
+        {{- end }}
+        {{- with .Values.worker.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- end }}
       labels:
         app: reflowfy-worker
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/component: worker
+        {{- with omit (.Values.worker.podLabels | default dict) "app" "app.kubernetes.io/instance" "app.kubernetes.io/component" }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
     spec:
+      {{- include "reflowfy.placement" .Values.worker | nindent 6 }}
       {{- with .Values.hostAliases }}
       hostAliases:
         {{- toYaml . | nindent 8 }}
@@ -74,42 +122,15 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           env:
-            - name: REFLOWFY_PARK_CHUNKS
-              value: {{ .Values.worker.parkChunks | quote }}
-            - name: JOB_TIMEOUT_SECONDS
-              value: {{ .Values.worker.jobTimeoutSeconds | default 0 | quote }}
-            - name: DB_POOL_SIZE
-              value: {{ .Values.worker.dbPool.size | quote }}
-            - name: DB_MAX_OVERFLOW
-              value: {{ .Values.worker.dbPool.maxOverflow | quote }}
-            {{- include "reflowfy.observability.env" . | nindent 12 }}
-            {{- if and .Values.reflowManager.enabled .Values.reflowManager.rateScheduler }}
-            - name: REFLOWFY_RATE_SCHEDULER_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.reflowManager.rateSchedulerSecret | default (printf "%s-rate-scheduler" .Release.Name) | quote }}
-                  key: token
-            - name: REFLOWFY_RATE_SCHEDULER_URL
-              value: "http://{{ .Release.Name }}-reflow-manager:{{ .Values.reflowManager.service.port }}"
-            {{- end }}
-            - name: KAFKA_BOOTSTRAP_SERVERS
-              value: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
-            - name: KAFKA_TOPIC
-              value: {{ include "reflowfy.kafka.topic" . | quote }}
-            - name: KAFKA_GROUP_ID
-              value: {{ include "reflowfy.kafka.groupId" . | quote }}
-            {{- if .Values.kafka.sasl.enabled }}
-            {{- include "reflowfy.kafka.saslEnv" . | nindent 12 }}
-            {{- end }}
-            - name: DATABASE_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "reflowfy.postgresql.secretName" . }}
-                  key: {{ include "reflowfy.postgresql.secretKey" . }}
-            - name: DATABASE_URL
-              value: {{ include "reflowfy.databaseUrl" . | quote }}
-            - name: PIPELINE_MODULE
-              value: {{ .Values.reflowManager.pipelineModule | quote }}
+            {{- include "reflowfy.env" (dict "root" . "service" .Values.worker "chart" (include "reflowfy.worker.env" .)) | nindent 12 }}
+          {{- with concat (.Values.envFrom | default list) (.Values.worker.envFrom | default list) }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.worker.extraVolumeMounts }}
+          volumeMounts:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           resources:
             {{- toYaml .Values.worker.resources | nindent 12 }}
       {{- with .Values.global.imagePullSecrets }}
@@ -122,6 +143,10 @@ apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
   name: {{ .Release.Name }}-worker
+  {{- with .Values.worker.keda.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   labels:
     {{- include "reflowfy.labels" . | nindent 4 }}
     app.kubernetes.io/component: worker
@@ -132,21 +157,44 @@ spec:
   maxReplicaCount: {{ .Values.worker.keda.maxReplicaCount }}
   pollingInterval: {{ .Values.worker.keda.pollingInterval }}
   cooldownPeriod: {{ .Values.worker.keda.cooldownPeriod }}
+  {{- with .Values.worker.keda.initialCooldownPeriod }}
+  initialCooldownPeriod: {{ int64 . }}
+  {{- end }}
+  {{- if not (has (toString .Values.worker.keda.idleReplicaCount) (list "" "<nil>")) }}
+  idleReplicaCount: {{ int64 .Values.worker.keda.idleReplicaCount }}
+  {{- end }}
+  {{- with .Values.worker.keda.fallback }}
+  fallback:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.worker.keda.behavior }}
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        {{- toYaml . | nindent 8 }}
+  {{- end }}
   triggers:
     - type: kafka
       metadata:
-        bootstrapServers: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
-        consumerGroup: {{ include "reflowfy.kafka.groupId" . | quote }}
-        topic: {{ include "reflowfy.kafka.topic" . | quote }}
-        lagThreshold: {{ .Values.worker.keda.lagThreshold | quote }}
-        {{- if .Values.kafka.sasl.enabled }}
-        sasl: {{ include "reflowfy.kafka.kedaSaslMechanism" . | quote }}
-        tls: {{ include "reflowfy.kafka.kedaTls" . | quote }}
+        {{- $metadata := dict "bootstrapServers" (include "reflowfy.kafka.bootstrapServers" .) }}
+        {{- $_ := set $metadata "consumerGroup" (include "reflowfy.kafka.groupId" .) }}
+        {{- $_ := set $metadata "topic" (include "reflowfy.kafka.topic" .) }}
+        {{- $_ := set $metadata "lagThreshold" (.Values.worker.keda.lagThreshold | int64 | toString) }}
+        {{- with .Values.worker.keda.activationLagThreshold }}
+        {{- $_ := set $metadata "activationLagThreshold" (. | int64 | toString) }}
         {{- end }}
+        {{- if .Values.kafka.sasl.enabled }}
+        {{- $_ := set $metadata "sasl" (include "reflowfy.kafka.kedaSaslMechanism" .) }}
+        {{- $_ := set $metadata "tls" (include "reflowfy.kafka.kedaTls" .) }}
+        {{- end }}
+        {{- toYaml (mergeOverwrite $metadata (.Values.worker.keda.triggerMetadata | default dict)) | nindent 8 }}
       {{- if .Values.kafka.sasl.enabled }}
       authenticationRef:
         name: {{ .Release.Name }}-kafka-trigger-auth
       {{- end }}
+    {{- with .Values.worker.keda.extraTriggers }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
 {{- if .Values.kafka.sasl.enabled }}
 ---
 apiVersion: keda.sh/v1alpha1

@@ -196,6 +196,36 @@ class TestCredentialOrExistingSecret:
         assert calls[0]["values"] == {"auth": {"apiToken": None}}  # null, not a text
 
 
+class TestDatabasePasswordOrExistingSecret:
+    SECRET = "postgresql.auth.existingSecret"
+
+    @pytest.mark.parametrize(
+        ("options", "used"),
+        [
+            ([], "secret"),  # the file beats POSTGRES_PASSWORD of .env
+            (["--postgres-password", "typed"], "password"),
+            (["--set", f"{SECRET}=other"], "secret"),
+        ],
+    )
+    def test_the_stronger_place_wins(self, calls, monkeypatch, options, used):
+        write("postgresql: {auth: {existingSecret: pg}}\n")
+        monkeypatch.setenv("POSTGRES_PASSWORD", "from-env")
+        assert deploy(*NO_SASL, *options).exit_code == 0
+        sent = secrets(calls[0])
+        if used == "password":
+            auth = "postgresql.auth"
+            assert sent == {f"{auth}.password": "typed", f"{auth}.postgresPassword": "typed"}
+            assert set_map(calls[0]["cmd"])[self.SECRET] == ""
+        else:
+            assert sent == {}
+
+    def test_the_route_accepts_the_secret(self, calls):
+        write("postgresql: {route: {enabled: true}, auth: {existingSecret: pg}}\n")
+        result = deploy(*NO_SASL)
+        assert result.exit_code == 0, result.output
+        assert set_map(calls[0]["cmd"])["postgresql.tls.enabled"] == "true"
+
+
 class TestDatabaseRoute:
     ON = "postgresql: {route: {enabled: true}, auth: {password: file-pw}}\n"
 

@@ -205,10 +205,41 @@ def test_the_database_route_follows_the_file(project, tmp_path, work):
     assert other.code == 1 and "creates an OpenShift Route" in flat(other), str(other)
 
 
+def test_the_database_password_or_the_secret_that_holds_it(project, tmp_path, work):
+    env = {**_env(tmp_path), "POSTGRES_PASSWORD": "env-e2e"}
+    (work / "deploy/values.yaml").write_text(
+        "postgresql: {route: {enabled: true}, auth: {existingSecret: pg}}\n"
+    )
+    done = project.cli(*PLAIN, "--dry-run", cwd=work, env=env)
+    assert done.code == 0 and "postgresql.auth.existingSecret = pg" in flat(done), str(done)
+    assert "postgresql.auth.password" not in flat(done), str(done)
+
+    typed = project.cli(*PLAIN, "--postgres-password", "t-e2e", "--dry-run", cwd=work, env=env)
+    assert typed.code == 0 and "postgresql.auth.existingSecret=" in _called(tmp_path), str(typed)
+    assert "postgresql.auth.password = *** (--postgres-password)" in flat(typed), str(typed)
+
+    (work / "deploy/values.yaml").write_text("postgresql: {route: {enabled: true}}\n")
+    neither = project.cli(*PLAIN, cwd=work, env=_env(tmp_path))
+    assert neither.code == 1 and "--pg-route requires" in flat(neither), str(neither)
+
+
+def test_a_projects_variables_are_shown_without_their_credentials(project, tmp_path, work):
+    (work / "deploy/values.yaml").write_text(
+        "env:\n"
+        "  - {name: ORDERS_DB, valueFrom: {secretKeyRef: {name: orders, key: url}}}\n"
+        "  - {name: ORDERS_TOKEN, value: tok-e2e}\n"
+        "worker: {nodeSelector: {disk.lab/type: ssd}}\n"
+    )
+    done = project.cli(*PLAIN, "--dry-run", cwd=work, env=_env(tmp_path))
+    assert done.code == 0 and '"name": "ORDERS_DB"' in flat(done), str(done)
+    assert "tok-e2e" not in flat(done) and "ssd (deploy/values.yaml)" in flat(done), str(done)
+
+
 def test_init_writes_the_values_file(project, tmp_path):
     made = project.cli("init", "shop", "--no-lock", "--agent", "none", cwd=tmp_path)
     values = tmp_path / "shop/deploy/values.yaml"
     assert made.code == 0 and "pollingInterval" in values.read_text(), str(made)
+    assert "#env: []" in values.read_text(), str(made)
     values.write_text("worker: {replicaCount: 2}\n")
     project.cli("init", "shop", "--no-lock", "--agent", "none", cwd=tmp_path)
     assert values.read_text() == "worker: {replicaCount: 2}\n"  # the user's file is kept

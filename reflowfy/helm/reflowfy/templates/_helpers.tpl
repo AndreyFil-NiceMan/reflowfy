@@ -89,7 +89,7 @@ PostgreSQL password secret name
 */}}
 {{- define "reflowfy.postgresql.secretName" -}}
 {{- if .Values.postgresql.enabled }}
-{{- printf "%s-postgresql" .Release.Name }}
+{{- .Values.postgresql.auth.existingSecret | default (printf "%s-postgresql" .Release.Name) }}
 {{- else if .Values.postgresql.external.existingSecret }}
 {{- .Values.postgresql.external.existingSecret }}
 {{- else }}
@@ -101,7 +101,9 @@ PostgreSQL password secret name
 PostgreSQL password secret key
 */}}
 {{- define "reflowfy.postgresql.secretKey" -}}
-{{- if .Values.postgresql.enabled -}}
+{{- if and .Values.postgresql.enabled .Values.postgresql.auth.existingSecret -}}
+{{- (.Values.postgresql.auth.secretKeys | default dict).userPasswordKey | default "password" -}}
+{{- else if .Values.postgresql.enabled -}}
 password
 {{- else if .Values.postgresql.external.existingSecret -}}
 {{- .Values.postgresql.external.existingSecretPasswordKey | default "password" -}}
@@ -234,6 +236,8 @@ service.environment in Kibana. The ES password comes from a Secret, never inline
   value: {{ .Values.observability.environment | default "production" | quote }}
 - name: LOG_DESTINATION
   value: {{ .Values.observability.logDestination | default "stdout" | quote }}
+- name: LOG_LEVEL
+  value: {{ .Values.reflowManager.logLevel | default "INFO" | quote }}
 - name: LOG_JSON
   value: {{ ne (toString .Values.observability.logJson) "false" | quote }}
 {{- with .Values.observability.elasticLog }}
@@ -314,4 +318,55 @@ lifecycle:
   preStop:
     exec:
       command: ["sleep", "5"]
+{{- end -}}
+
+{{/*
+A container's variables: the chart's own (`chart`, a YAML list), then `env` and `<service>.env`.
+A name of the chart's own is replaced where it stands, since DATABASE_URL reads the
+DATABASE_PASSWORD before it, and a name twice in one container makes an upgrade lose one of them.
+*/}}
+{{- define "reflowfy.env" -}}
+{{- $given := dict -}}
+{{- $names := list -}}
+{{- range concat (.root.Values.env | default list) (.service.env | default list) -}}
+{{- $_ := set $given .name . -}}
+{{- $names = append $names .name -}}
+{{- end -}}
+{{- $env := list -}}
+{{- $done := list -}}
+{{- range fromYamlArray .chart -}}
+{{- $env = append $env (get $given .name | default .) -}}
+{{- $done = append $done .name -}}
+{{- end -}}
+{{- range uniq $names -}}
+{{- if not (has . $done) -}}
+{{- $env = append $env (get $given .) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $env -}}
+{{- end -}}
+
+{{/*
+Where a service's pods run, as whom, and the volumes they get.
+*/}}
+{{- define "reflowfy.placement" -}}
+{{- with .serviceAccountName }}
+serviceAccountName: {{ . | quote }}
+{{- end }}
+{{- with .nodeSelector }}
+nodeSelector:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .tolerations }}
+tolerations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .affinity }}
+affinity:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .extraVolumes }}
+volumes:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
 {{- end -}}

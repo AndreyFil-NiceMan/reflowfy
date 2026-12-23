@@ -6,6 +6,7 @@ a consumer's type checker ignoring the package (no ``py.typed``) or as
 """
 
 import asyncio
+import json
 import re
 import shutil
 import subprocess
@@ -229,6 +230,195 @@ def _check_a_stopping_service_pod_waits_for_the_ingress_to_let_go() -> None:
         assert pod["terminationGracePeriodSeconds"] == 30 + int(command[1]), name
 
 
+def _render_file(tmp_path: Path, text: str) -> dict[tuple[str, str], dict[str, Any]]:
+    """The rendered objects by kind and name, for these settings in a values file."""
+    path = tmp_path / "values.yaml"
+    path.write_text(text)
+    assert _helm is not None
+    rendered = subprocess.run(
+        [_helm, "template", "smoke", str(HELM_DIR / "reflowfy"), "-f", str(path)]
+        + ["--set", "kafka.sasl.password=smoke"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert rendered.returncode == 0, rendered.stderr
+    docs = [d for d in yaml.safe_load_all(rendered.stdout) if d]
+    return {(d["kind"], d["metadata"]["name"]): d for d in docs}
+
+
+def _variables(objects: dict[tuple[str, str], dict[str, Any]], service: str) -> dict[str, Any]:
+    container = _pod(objects, service)["spec"]["containers"][0]
+    names = [item["name"] for item in container["env"]]
+    assert len(names) == len(set(names)), names  # an upgrade loses one of two with the same name
+    return {item["name"]: item.get("value", item.get("valueFrom")) for item in container["env"]}
+
+
+def _pod(objects: dict[tuple[str, str], dict[str, Any]], service: str) -> dict[str, Any]:
+    return objects["Deployment", f"smoke-{service}"]["spec"]["template"]
+
+
+def _check_a_projects_variables_reach_its_services(tmp_path: Path) -> None:
+    """What `secret("ORDERS_DB")` reads needed a `kubectl set env` after each first deploy."""
+    objects = _render_file(
+        tmp_path,
+        """
+        env:
+          - {name: ORDERS_DB, valueFrom: {secretKeyRef: {name: orders, key: url}}}
+          - {name: REGION, value: eu}
+          - {name: LOG_JSON, value: "false"}
+        envFrom: [{secretRef: {name: pipelines}}]
+        reflowManager: {logLevel: DEBUG}
+        worker:
+          env: [{name: REGION, value: us}, {name: DATABASE_PASSWORD, value: mine}]
+          envFrom: [{configMapRef: {name: more}}]
+        """,
+    )
+    for service in ("api", "reflow-manager", "worker"):
+        variables = _variables(objects, service)
+        assert variables["ORDERS_DB"] == {"secretKeyRef": {"name": "orders", "key": "url"}}
+        assert variables["REGION"] == ("us" if service == "worker" else "eu")
+        assert variables["LOG_JSON"] == "false" and variables["LOG_LEVEL"] == "DEBUG"
+        sources = _pod(objects, service)["spec"]["containers"][0]["envFrom"]
+        assert {"secretRef": {"name": "pipelines"}} in sources
+        assert ({"configMapRef": {"name": "more"}} in sources) == (service == "worker")
+    worker = list(_variables(objects, "worker"))
+    # $(DATABASE_PASSWORD) is filled in only from a variable that stands before it.
+    assert worker.index("DATABASE_PASSWORD") < worker.index("DATABASE_URL")
+    assert _variables(objects, "worker")["DATABASE_PASSWORD"] == "mine"
+
+
+def _check_pods_go_where_the_values_say(tmp_path: Path) -> None:
+    settings = """
+      podAnnotations: {team/owner: data}
+      podLabels: {team: data, app: not-this-one}
+      nodeSelector: {disk: ssd}
+      tolerations: [{key: gpu, operator: Exists}]
+      affinity: {nodeAffinity: {}}
+      serviceAccountName: runner
+      extraVolumes: [{name: ca, secret: {secretName: ca}}]
+      extraVolumeMounts: [{name: ca, mountPath: /ca}]
+    """
+    services = {"api": "api", "reflowManager": "reflow-manager", "worker": "worker"}
+    objects = _render_file(tmp_path, "\n".join(f"{key}:{settings}" for key in services))
+    for service in services.values():
+        pod = _pod(objects, service)
+        assert pod["metadata"]["annotations"] == {"team/owner": "data"}
+        assert pod["metadata"]["labels"]["team"] == "data"
+        # The Service finds the pods by this label.
+        assert pod["metadata"]["labels"]["app"] == f"reflowfy-{service}"
+        spec = pod["spec"]
+        assert spec["nodeSelector"] == {"disk": "ssd"} and spec["serviceAccountName"] == "runner"
+        assert spec["tolerations"][0]["key"] == "gpu" and "nodeAffinity" in spec["affinity"]
+        assert spec["volumes"] == [{"name": "ca", "secret": {"secretName": "ca"}}]
+        assert spec["containers"][0]["volumeMounts"] == [{"name": "ca", "mountPath": "/ca"}]
+
+
+def _check_keda_takes_every_setting(tmp_path: Path) -> None:
+    plain = _render_file(tmp_path, "worker: {keda: {enabled: true}}")
+    spec = plain["ScaledObject", "smoke-worker"]["spec"]
+    assert not {"fallback", "advanced", "idleReplicaCount", "initialCooldownPeriod"} & set(spec)
+    assert [t["type"] for t in spec["triggers"]] == ["kafka"]
+    assert "activationLagThreshold" not in spec["triggers"][0]["metadata"]
+
+    objects = _render_file(
+        tmp_path,
+        """
+        worker:
+          keda:
+            enabled: true
+            minReplicaCount: 2
+            idleReplicaCount: 0
+            lagThreshold: 1000000
+            activationLagThreshold: 5
+            initialCooldownPeriod: 300
+            fallback: {failureThreshold: 3, replicas: 5}
+            behavior: {scaleDown: {stabilizationWindowSeconds: 600}}
+            annotations: {autoscaling.keda.sh/paused: "true"}
+            triggerMetadata: {offsetResetPolicy: earliest, consumerGroup: other}
+            extraTriggers: [{type: cron, metadata: {desiredReplicas: "3"}}]
+        """,
+    )
+    scaled = objects["ScaledObject", "smoke-worker"]
+    assert scaled["metadata"]["annotations"] == {"autoscaling.keda.sh/paused": "true"}
+    spec = scaled["spec"]
+    assert spec["idleReplicaCount"] == 0 and spec["initialCooldownPeriod"] == 300
+    assert spec["fallback"] == {"failureThreshold": 3, "replicas": 5}
+    behavior = spec["advanced"]["horizontalPodAutoscalerConfig"]["behavior"]
+    assert behavior == {"scaleDown": {"stabilizationWindowSeconds": 600}}
+    kafka, cron = spec["triggers"]
+    assert kafka["metadata"]["lagThreshold"] == "1000000"  # not 1e+06, which KEDA cannot read
+    assert kafka["metadata"]["activationLagThreshold"] == "5"
+    assert kafka["metadata"]["offsetResetPolicy"] == "earliest"
+    assert kafka["metadata"]["consumerGroup"] == "other"
+    assert kafka["authenticationRef"]["name"] == "smoke-kafka-trigger-auth"
+    assert cron["type"] == "cron"
+
+
+def _check_postgres_takes_an_existing_secret() -> None:
+    docs = _render(
+        "postgresql.auth.existingSecret=mine", "postgresql.route.enabled=true",
+        "postgresql.tls.enabled=true",
+    )  # fmt: skip
+    objects = {(d["kind"], d["metadata"]["name"]): d for d in docs}
+    assert any(kind == "Route" for kind, _ in objects)  # refused with the chart's own password
+    for service in ("reflow-manager", "worker"):
+        password = _variables(objects, service)["DATABASE_PASSWORD"]
+        assert password == {"secretKeyRef": {"name": "mine", "key": "password"}}
+    assert ("Secret", "smoke-postgresql") not in objects
+
+
+def _check_a_misspelled_setting_is_refused() -> None:
+    assert _helm is not None
+    _render("kafka.sasl.username=123")  # --set makes a number of it
+    for wrong, answer in (
+        ("worker.replicaCout=3", "replicaCout"),
+        ("worker.keda.lagTreshold=3", "lagTreshold"),
+        ("workers.replicaCount=3", "workers"),
+        ("worker.keda.enabled=yes", "worker"),
+    ):
+        args = [_helm, "template", "smoke", str(HELM_DIR / "reflowfy"), "--set", wrong]
+        done = subprocess.run(args, capture_output=True, text=True, timeout=120)
+        assert done.returncode != 0 and answer in done.stderr, done.stderr
+
+
+def _schema_keys(schema: dict[str, Any], prefix: str = "") -> set[str]:
+    """Every setting the schema names. One without ``additionalProperties: false`` is open:
+    what stands below it is not Reflowfy's to list."""
+    keys: set[str] = set()
+    for name, below in schema.get("properties", {}).items():
+        keys.add(prefix + name)
+        if below.get("additionalProperties") is False:
+            keys |= _schema_keys(below, f"{prefix}{name}.")
+    return keys
+
+
+def test_the_schema_knows_every_setting_of_the_chart():
+    """A setting missing from the schema would be refused as a misspelled one."""
+    chart = HELM_DIR / "reflowfy"
+    schema = json.loads((chart / "values.schema.json").read_text())
+    assert schema["additionalProperties"] is False
+    known = _schema_keys(schema)
+    is_open = {"postgresql", "global"}
+
+    def keys(values: dict[str, Any], prefix: str = "") -> set[str]:
+        found: set[str] = set()
+        for name, value in values.items():
+            found.add(prefix + name)
+            if isinstance(value, dict) and any(k.startswith(f"{prefix}{name}.") for k in known):
+                found |= keys(value, f"{prefix}{name}.")
+        return found
+
+    documented = keys(yaml.safe_load((chart / "values.yaml").read_text()))
+    assert documented <= known, documented - known
+    # Asked for by the templates only: Helm's usual pair, and a switch for a Kafka there is not.
+    assert known - documented == {"nameOverride", "fullnameOverride", "kafka.enabled"}
+
+    text = "".join(p.read_text() for p in (chart / "templates").iterdir())
+    used = {key[len(".Values.") :] for key in re.findall(r"\.Values(?:\.\w+)+", text)}
+    assert {key for key in used - known if key.split(".")[0] not in is_open} == set()
+
+
 @pytest.mark.skipif(_helm is None, reason="helm is not on PATH")
 @pytest.mark.parametrize("chart", CHART_DIRS, ids=lambda p: p.name)
 def test_helm_lint_and_template(chart: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
@@ -250,6 +440,11 @@ def test_helm_lint_and_template(chart: Path, monkeypatch: pytest.MonkeyPatch, tm
         _check_redirects_keep_https_behind_a_tls_proxy(monkeypatch)
         _check_a_stopping_service_pod_waits_for_the_ingress_to_let_go()
         _check_the_notes_give_the_addresses_and_warn_about_a_missing_secret(tmp_path)
+        _check_a_projects_variables_reach_its_services(tmp_path)
+        _check_pods_go_where_the_values_say(tmp_path)
+        _check_keda_takes_every_setting(tmp_path)
+        _check_postgres_takes_an_existing_secret()
+        _check_a_misspelled_setting_is_refused()
 
 
 # --- CLI -------------------------------------------------------------------------

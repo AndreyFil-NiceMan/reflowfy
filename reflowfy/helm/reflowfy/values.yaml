@@ -54,6 +54,9 @@ postgresql:
     username: 'reflowfy'
     password: 'reflowfy'
     database: 'reflowfy'
+    # A Secret you made, used instead of the passwords above; its keys are `password` and
+    # `postgres-password`. An existing database keeps the password it was created with.
+    existingSecret: ''
   primary:
     # Explicit resources replace the Bitnami nano preset.
     resourcesPreset: "none"
@@ -126,7 +129,7 @@ api:
   service:
     type: NodePort
     port: 8000
-    # nodePort: 30000  # Optional: fix the port
+    nodePort: ''               # with type NodePort: fix the port, e.g. 30000
   resources:
     limits:
       cpu: 1000m
@@ -134,6 +137,17 @@ api:
     requests:
       cpu: 250m
       memory: 256Mi
+  # Variables of this service only, and where its pods run. See `env` below.
+  env: []
+  envFrom: []
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  serviceAccountName: ''       # an existing one; blank: the namespace's default
+  extraVolumes: []
+  extraVolumeMounts: []
 
 # ReflowManager Service
 reflowManager:
@@ -153,9 +167,9 @@ reflowManager:
   service:
     type: NodePort
     port: 8001
-    # nodePort: 30001  # Optional: fix the port
+    nodePort: ''               # with type NodePort: fix the port, e.g. 30001
   pipelineModule: 'pipelines'
-  logLevel: 'INFO'
+  logLevel: 'INFO'             # of every service
   resources:
     limits:
       cpu: 1000m
@@ -163,6 +177,17 @@ reflowManager:
     requests:
       cpu: 250m
       memory: 256Mi
+  # Variables of this service only, and where its pods run. See `env` below.
+  env: []
+  envFrom: []
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  serviceAccountName: ''       # an existing one; blank: the namespace's default
+  extraVolumes: []
+  extraVolumeMounts: []
 
 # Worker
 worker:
@@ -190,6 +215,17 @@ worker:
     requests:
       cpu: 250m
       memory: 256Mi
+  # Variables of this service only, and where its pods run. See `env` below.
+  env: []
+  envFrom: []
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  serviceAccountName: ''       # an existing one; blank: the namespace's default
+  extraVolumes: []
+  extraVolumeMounts: []
   # KEDA autoscaling (disabled by default for local testing)
   keda:
     enabled: false
@@ -198,10 +234,41 @@ worker:
     pollingInterval: 10
     cooldownPeriod: 60
     lagThreshold: 10
+    # Lag above which the first worker is started (KEDA's default 0: any waiting job).
+    activationLagThreshold: 0
+    # Seconds after the ScaledObject is created before it may go to zero workers.
+    initialCooldownPeriod: 0
+    # Workers while there is nothing to do, when that is fewer than minReplicaCount. KEDA takes 0 only.
+    idleReplicaCount: ''
+    # Workers to run when KEDA cannot read the lag: {failureThreshold: 3, replicas: 5}
+    fallback: {}
+    # Speed of scaling between 1 and maxReplicaCount: the `behavior` of a HorizontalPodAutoscaler.
+    behavior: {}
+    # On the ScaledObject, e.g. autoscaling.keda.sh/paused-replicas: "0"
+    annotations: {}
+    # More settings of KEDA's Kafka trigger, or other values for the chart's own.
+    triggerMetadata: {}
+    # More triggers beside the Kafka one, as KEDA writes them (a cron, for example).
+    extraTriggers: []
 
 #####################################
 # GLOBAL SETTINGS
 #####################################
+# Variables of every service: what your pipelines read with secret("ORDERS_DB") or os.environ.
+# Written as in a Kubernetes container. A name the chart sets itself is replaced.
+#   env:
+#     - name: ORDERS_REGION
+#       value: eu
+#     - name: ORDERS_DB
+#       valueFrom: {secretKeyRef: {name: orders, key: url}}
+#   envFrom:
+#     - secretRef: {name: pipelines}
+env: []
+envFrom: []
+
+# Extra lines in /etc/hosts of every pod: [{ip: 10.0.0.5, hostnames: [kafka-1.lab]}]
+hostAliases: []
+
 global:
   # Image pull secrets (if using private registry)
   imagePullSecrets: []
