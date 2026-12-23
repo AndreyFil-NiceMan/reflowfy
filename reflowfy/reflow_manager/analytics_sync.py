@@ -237,9 +237,11 @@ class _Starts(_Stream):
         return self.ts.is_not(None)
 
     def read(self, db: Session, where: ColumnElement[bool], limit: Optional[int]) -> List[_Read]:
-        # A push target's records (up to 10 000 a row) stay in Postgres: counted there.
+        # A push target's records (up to 10 000 a row) stay in Postgres: counted there, and
+        # gone (records_count is left) once the child's jobs are saved.
+        count = func.coalesce(PipelineStart.records_count, json_list_length(PipelineStart.records))
         query = (
-            select(PipelineStart, json_list_length(PipelineStart.records))
+            select(PipelineStart, count)
             .options(defer(PipelineStart.records))
             .where(self.finished(), where)
             .order_by(self.ts, self.id)

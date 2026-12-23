@@ -1078,7 +1078,11 @@ class TestRecordCounts:
     def test_a_start_without_a_list_of_records_counts_zero(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse
     ) -> None:
-        for child, records in [("c-list", [{"a": 1}, {"a": 2}, {"a": 3}]), ("c-none", None)]:
+        for child, records, count in [
+            ("c-list", [{"a": 1}, {"a": 2}, {"a": 3}], None),
+            ("c-planned", None, 5),  # its jobs are saved: only the count is left
+            ("c-none", None, None),
+        ]:
             db.add(
                 PipelineStart(
                     execution_id=child,
@@ -1087,6 +1091,7 @@ class TestRecordCounts:
                     pipeline_name="child",
                     params={},
                     records=records,  # None is stored as the JSON null
+                    records_count=count,
                     created_at=NOW,
                     updated_at=NOW,
                 )
@@ -1094,7 +1099,7 @@ class TestRecordCounts:
         db.commit()
         make_sync(factory, clickhouse).tick()
         counts = {r["child_execution_id"]: r["records"] for r in clickhouse.rows["pipeline_starts"]}
-        assert counts == {"c-list": 3, "c-none": 0}
+        assert counts == {"c-list": 3, "c-planned": 5, "c-none": 0}
 
     def test_on_postgres_a_scalar_is_not_measured(self) -> None:
         from sqlalchemy.dialects import postgresql

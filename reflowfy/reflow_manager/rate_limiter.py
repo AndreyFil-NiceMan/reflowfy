@@ -72,22 +72,22 @@ class RateLimiter:
         self.db.commit()
         return int(result.rowcount or 0)
 
-    def ensure_bucket(self, key: str, rate_per_minute: float) -> None:
+    def ensure_bucket(self, key: str, rate_per_minute: float, commit: bool = True) -> None:
         """Create the bucket ``key`` at this rate if it is missing, else set its rate.
 
         The record bucket (records per minute) is made here, by the drive loop, before
         any job of the run is dispatched: workers only take from it, so a bucket they
         find missing means the run ended.
         """
-        self.set_bucket_rate(key, rate_per_minute)
+        self.set_bucket_rate(key, rate_per_minute, commit=commit)
 
     def set_bucket_rate(self, key: str, rate_per_minute: float, commit: bool = True) -> None:
         """Set the bucket ``key`` to this rate, creating it if missing (0: no limit now).
 
         A rate changed mid-run (``PATCH /executions/{id}/rate-limit``): the tokens it
         accrued at the old rate are kept, capped at the new burst; takers follow the new
-        rate at once. A record bucket set to 0 grants whatever is asked, and stays so a
-        limit can be put back.
+        rate at once. A bucket set to 0 grants whatever is asked, and stays so a limit can
+        be put back, and so whoever is taking from it does not find it gone.
         """
         refill_rate = self._tokens_per_second(rate_per_minute)
         now = self._now()
@@ -207,6 +207,9 @@ class RateLimiter:
 
         # Get state with row-level lock to prevent concurrent consumption
         state = self._get_state_with_lock(pipeline_name, rate_limit)
+        if state.refill_rate <= 0:  # lifted mid-run
+            self.db.rollback()
+            return True
 
         # Calculate how many tokens should have been added
         new_tokens, now, stepped_back = accrue(state, self._now())
@@ -355,6 +358,23 @@ class RateChangeRefused(Exception):
         self.status_code = status_code
 
 
+def _move_bucket(limiter: RateLimiter, key: str, rate: Optional[float]) -> None:
+    """Set the bucket to a changed rate, in the caller's transaction.
+
+    Lifted: kept at 0 (grants anything). A running job reads a missing record bucket as the
+    run having ended, and a dispatch loop taking from the job bucket failed the run when it
+    was deleted under it. Nothing to keep when there was never a limit.
+    """
+    exists_now = (
+        limiter.db.query(RateLimitState.pipeline_name)
+        .filter(RateLimitState.pipeline_name == key)
+        .first()
+        is not None
+    )
+    if rate or exists_now:
+        limiter.set_bucket_rate(key, float(rate or 0), commit=False)
+
+
 def change_rate_limits(
     db: Session, execution_id: str, changes: Dict[str, Optional[float]]
 ) -> Dict[str, Any]:
@@ -387,25 +407,9 @@ def change_rate_limits(
     name = execution.pipeline_name
     limiter = RateLimiter(db)
     if "rate_limit" in changes:
-        job_key = execution_bucket_key(name, execution_id)
-        if new["rate_limit"]:
-            limiter.set_bucket_rate(job_key, float(new["rate_limit"]), commit=False)
-        else:
-            db.query(RateLimitState).filter(RateLimitState.pipeline_name == job_key).delete(
-                synchronize_session=False
-            )
+        _move_bucket(limiter, execution_bucket_key(name, execution_id), new["rate_limit"])
     if "record_rate_limit" in changes:
-        record_key = record_bucket_key(name, execution_id)
-        exists_now = (
-            db.query(RateLimitState.pipeline_name)
-            .filter(RateLimitState.pipeline_name == record_key)
-            .first()
-            is not None
-        )
-        # Lifted: kept at 0 (grants anything), since a running job reads a missing bucket
-        # as the run having ended. Nothing to keep when there was never a limit.
-        if new["record_rate_limit"] or exists_now:
-            limiter.set_bucket_rate(record_key, float(new["record_rate_limit"] or 0), commit=False)
+        _move_bucket(limiter, record_bucket_key(name, execution_id), new["record_rate_limit"])
         # Wake rate parks on an increase or lift. Never bypass job_retry backoff.
         if old["record_rate_limit"] and (
             not new["record_rate_limit"]

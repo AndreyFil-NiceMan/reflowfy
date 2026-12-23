@@ -415,6 +415,12 @@ class ExecutionManager:
         ).update({column: rate}, synchronize_session=False)
         self.db.commit()
 
+    def lock(self, execution_id: str) -> None:
+        """Lock the execution's row until the transaction ends."""
+        self.db.query(Execution.execution_id).filter(
+            Execution.execution_id == execution_id
+        ).with_for_update().first()
+
     def changed_rate_limit(self, execution_id: str) -> Tuple[bool, Optional[float]]:
         """Whether the job rate was changed mid-run, and the rate (jobs/min; None: none)."""
         row = (

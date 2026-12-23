@@ -374,9 +374,9 @@ class DriveLoop:
                         if keeper is not None:
                             keeper.start()
                             self._requeue_orphans(execution_id)
-                        effective_rate_limit = self._rate_now(execution_id, effective_rate_limit)
-                        self._set_job_bucket(rate_limit_key, effective_rate_limit)
-                        self._ensure_record_bucket(execution_id, pipeline_name)
+                        effective_rate_limit = self._start_buckets(
+                            execution_id, pipeline_name, effective_rate_limit
+                        )
                         ready = True
                     result = await self._drive_step(
                         execution_id,
@@ -546,12 +546,29 @@ class DriveLoop:
         track["in_flight_cap"] = float(cap)
         return cap
 
+    def _start_buckets(
+        self, execution_id: str, pipeline_name: str, planned: Optional[float]
+    ) -> Optional[float]:
+        """Set both token buckets to the run's rates; returns the job rate to dispatch at.
+
+        The rates are read and the buckets set under the execution's row lock, which a
+        ``PATCH …/rate-limit`` takes too. Read before it, the old rate was put back over a
+        change that landed in between.
+        """
+        self.execution_manager.lock(execution_id)
+        rate = self._rate_now(execution_id, planned)
+        self._set_job_bucket(execution_bucket_key(pipeline_name, execution_id), rate)
+        self._ensure_record_bucket(execution_id, pipeline_name)
+        self.job_manager.db.commit()
+        return rate
+
     def _set_job_bucket(self, key: str, rate: Optional[float]) -> None:
         """Start the job bucket at this loop's rate (a resume may bring a new override):
-        the dispatcher only takes from it, and never changes the rate of one that exists."""
+        the dispatcher only takes from it, and never changes the rate of one that exists.
+        Not committed: ``_start_buckets`` holds the execution's lock."""
         limiter = getattr(self.dispatcher, "rate_limiter", None)
         if limiter is not None and rate is not None:
-            limiter.set_bucket_rate(key, rate)
+            limiter.set_bucket_rate(key, rate, commit=False)
 
     def _ensure_record_bucket(self, execution_id: str, pipeline_name: str) -> None:
         """Create the run's record bucket (records/min) before any of its jobs is sent.
@@ -566,7 +583,7 @@ class DriveLoop:
         # jobs planned with a limit read a missing one as the run having ended.
         if limiter is None or rate is None:
             return
-        limiter.ensure_bucket(record_bucket_key(pipeline_name, execution_id), rate)
+        limiter.ensure_bucket(record_bucket_key(pipeline_name, execution_id), rate, commit=False)
 
     def _drop_rate_bucket(self, execution_id: str, rate_limit_key: str) -> None:
         """Delete the execution's token buckets once it has ended (best effort).
