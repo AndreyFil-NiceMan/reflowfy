@@ -69,6 +69,12 @@ def keep_database_disk(values: HelmValues, namespace: str) -> None:
             f"Remove {prefix}.enabled and {prefix}.existingClaim, or move the data to a new "
             "database."
         )
+    for key in ("nameOverride", "fullnameOverride", "architecture"):
+        if values.get(f"postgresql.{key}") not in (None, "", "standalone"):
+            fail(
+                f"postgresql.{key} would replace the existing database with an empty one. Remove "
+                "it, or move the data to a new database."
+            )
     # In the chart's order; its last choice matters only for a disk without a class.
     asked_class = values.get("global.storageClass") or values.get(f"{prefix}.storageClass")
     if not storage_class:
@@ -606,6 +612,8 @@ def register(app: typer.Typer) -> None:
                     "username": url.username,
                     "password": url.password or "",
                 }
+                if db_url and not (url.hostname and url.username):
+                    raise ValueError("no host or user")
             except ValueError:
                 # Not what the error says: it can quote a part of the password.
                 fail(

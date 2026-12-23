@@ -697,7 +697,7 @@ class TestExistingDatabase:
 
     def test_an_external_database_is_not_looked_for(self, calls, monkeypatch):
         asked = cluster_answers(monkeypatch, stdout="1Gi ")
-        monkeypatch.setenv("DATABASE_URL", "postgresql://db/x")
+        monkeypatch.setenv("DATABASE_URL", "postgresql://u@db/reflow")
         assert deploy(*BASE, "--no-deploy-postgres").exit_code == 0
         assert asked == [] and self.SIZE not in set_map(calls[0]["cmd"])
 

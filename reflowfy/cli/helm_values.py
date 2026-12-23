@@ -40,11 +40,13 @@ ENV_SETTINGS = {
 _DEFAULT = "deploy's default"
 
 #: The name of an environment variable that holds a credential.
-_SECRET_NAME = re.compile(r"PASSWORD|TOKEN|SECRET|CREDENTIAL|API_?KEY", re.IGNORECASE)
+_SECRET_NAME = re.compile(r"PASS|PWD|TOKEN|SECRET|CREDENTIAL|(?:API|PRIVATE)_?KEY", re.IGNORECASE)
 _SECRET_VARIABLE = re.compile(
     rf"^( *- name: \"?\w*(?:{_SECRET_NAME.pattern})\w*\"?\n( *)value: ).*(?:\n(?:\2 +.*| *$))*",
     re.IGNORECASE | re.MULTILINE,
 )
+
+_COPIED = {"resources", "limits", "requests", "annotations"}
 
 _QUANTITY = re.compile(r"(\d+(?:\.\d+)?)([EPTGMk]|[EPTGMK]i)?")
 _UNITS = {"": 1, "k": 10**3}
@@ -108,7 +110,9 @@ def chart_sections() -> Set[str]:
     """The keys of the chart that hold other settings, such as ``worker.keda``."""
     chart = get_package_path() / "helm" / "reflowfy" / "values.yaml"
     keys = flatten(yaml.safe_load(chart.read_text(encoding="utf-8")))
-    return {key[: dot.start()] for key in keys for dot in re.finditer(r"(?<!\\)\.", key)}
+    sections = {key[: dot.start()] for key in keys for dot in re.finditer(r"(?<!\\)\.", key)}
+    # The chart copies these as they are, so `limits:` with nothing below it means "no limits".
+    return {key for key in sections if _parts(key)[-1] not in _COPIED}
 
 
 def fail(message: str) -> NoReturn:
@@ -129,11 +133,6 @@ def parse_set(pairs: str) -> List[Tuple[str, str]]:
                 "Write a comma inside a value as \\,"
             )
         parsed.append((key.strip(), value))
-    for key, value in parsed:
-        # The name beside `extraEnvVars[0].value` says what the value is.
-        name = dict(parsed).get(re.sub(r"\.value$", ".name", key), "")
-        if "[" in key and (_is_credential(key, value) or _SECRET_NAME.search(name)):
-            fail(f"--set {key}: put a credential inside a list in a values file instead.")
     return parsed
 
 
@@ -189,7 +188,21 @@ class HelmValues:
                         f"{': {'.join(names)}: ...{'}' * (len(names) - 1)}"
                     )
                 parent = f"{parent}.{part}" if parent else part
-        for key, _ in self._set:
+            if (
+                is_secret_key(key)
+                and isinstance(value, (int, float))
+                and value not in (True, False)
+            ):
+                fail(f"{path}: {key} is a number for Helm. Put 'single quotes' around it.")
+        named = {key: value for key, value in self._set if key.endswith(".name")}
+        for key, value in self._set:
+            # In `extraEnvVars[0].value`, only the name beside it says what the value is.
+            name = named.get(f"{key[:-6]}.name", "secret") if key.endswith(".value") else ""
+            if "[" in key and (_is_credential(key, value) or _SECRET_NAME.search(name)):
+                fail(
+                    f"--set {key}: put this list in a values file instead. A credential in --set "
+                    "is visible to every user of the machine."
+                )
             if key in sections:
                 fail(f"--set {key}: name a setting below it, such as {key}.<setting>=<value>.")
 
@@ -213,7 +226,11 @@ class HelmValues:
                 return None if value == "null" else re.sub(r"\\(.)", r"\1", value), "--set"
         # `imagePullSecrets[0].name` is part of the list `imagePullSecrets`
         chosen = self._from_files.get(key.partition("[")[0])
-        return None if chosen is None or chosen[0] is None else chosen
+        if chosen is None or chosen[0] is None:
+            return None
+        # So does a blank credential: the chart's own values.yaml has it, ready to be copied.
+        credential = is_secret_key(key) or key.endswith(".existingSecret")
+        return None if credential and chosen[0] == "" else chosen
 
     def get(self, key: str, value: Any = None, option: Optional[str] = None) -> Any:
         """What the release will use for ``key`` when deploy itself has ``value``."""

@@ -111,6 +111,7 @@ def test_the_disk_of_an_existing_database(project, tmp_path, work):
         (f"{size}=big", "is not a disk size"),
         (f"{storage}.storageClass=slow", "cannot move it to slow"),
         (f"{storage}.enabled=false", "cannot take it away"),
+        ("postgresql.architecture=replication", "with an empty one"),
     ):
         refused = project.cli(*PLAIN, "--set", asked, cwd=work, env=env)
         assert refused.code == 1 and answer in flat(refused), str(refused)
@@ -132,6 +133,7 @@ def test_mistakes_stop_before_helm(project, tmp_path, work):
         ("- a\n", "must hold settings such as"),
         ("a: \x01\n", "it is not valid YAML"),
         ("worker.replicaCount: 3\n", "worker: {replicaCount: ...}"),
+        ("auth: {apiToken: 123}\n", "Put 'single quotes' around it"),
         ("worker:\n", "worker has no settings below it"),
         ("worker: {keda: {enabled: 'false'}}\n", "must be true or false, without quotes"),
         ("busybox: {image: {}}\nglobal: {security: 1}\n", "global.security has no settings"),
@@ -142,14 +144,14 @@ def test_mistakes_stop_before_helm(project, tmp_path, work):
     (work / "deploy/values.yaml").write_text("# nothing yet\n")
     for option, answer in (
         ("worker", "--set takes key=value"),
-        ("a[0].password=x", "put a credential inside a list in a values file"),
+        ("a[0].password=x", "put this list in a values file"),
         ("worker.keda=null", "name a setting below it"),
     ):
         odd = project.cli(*PLAIN, "--set", option, cwd=work, env=env)
         assert odd.code == 1 and answer in flat(odd), str(odd)
     both = project.cli(*PLAIN, "-f", "a.yaml,b.yaml", cwd=work, env=env)
     assert both.code == 1 and "give each file its own --values" in flat(both), str(both)
-    url = {"DATABASE_URL": "postgresql://u:hunt/er2@db:5432/d"}
+    url = {"DATABASE_URL": "postgresql://u:12#hunt@db:5432/d"}
     bad = project.cli(*PLAIN, "--no-deploy-postgres", cwd=work, env={**env, **url})
     assert bad.code == 1 and "Failed to parse DATABASE_URL" in flat(bad), str(bad)
     assert "hunt" not in flat(bad), str(bad)

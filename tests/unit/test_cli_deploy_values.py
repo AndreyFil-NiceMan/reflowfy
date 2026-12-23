@@ -174,6 +174,21 @@ class TestCredentialOrExistingSecret:
         sent = secrets(calls[0]) if password else {}
         assert sent.get("postgresql.external.password") == password
 
+    @pytest.mark.parametrize(
+        "text, env, key",
+        [
+            ("kafka: {sasl: {password: '', existingSecret: ''}}", "KAFKA_SASL_PASSWORD", "kafka.sasl.password"),
+            ("postgresql: {auth: {password: ''}}", "POSTGRES_PASSWORD", "postgresql.auth.password"),
+        ],
+    )  # fmt: skip
+    def test_a_blank_copied_from_the_chart_hides_nothing(self, calls, monkeypatch, text, env, key):
+        write(text)
+        monkeypatch.setenv("KAFKA_SASL_PASSWORD", "k")
+        monkeypatch.setenv(env, "from-env")
+        result = deploy("--registry", "reg.local", "--kafka", "k:9092")
+        assert result.exit_code == 0, result.output
+        assert secrets(calls[0])[key] == "from-env"
+
     def test_a_token_removed_with_set_is_no_token(self, calls):
         write("auth: {apiToken: file}\n")
         result = deploy(*NO_SASL, "--set", "auth.apiToken=null")
@@ -285,6 +300,7 @@ class TestMistakes:
             ("worker: {keda.enabled: true}\n", "keda.enabled as nested settings, keda: {enabled"),
             ("worker: {keda: {enabled: 'false'}}\n", "must be true or false, without quotes"),
             ("postgresql: {primary: {persistence: }}\n", "persistence has no settings below it"),
+            ("auth: {apiToken: 123}\n", "Put 'single quotes' around it"),
             ("observability:\n", "observability has no settings below it"),
             ("a: \x01\n", "it is not valid YAML"),
             ("worker.keda.enabled: true\n", "nested settings, worker: {keda: {enabled: ...}}"),
@@ -301,9 +317,10 @@ class TestMistakes:
         "option, reason",
         [
             ("kafka.sasl.password=ab,hunter2", "Write a comma inside a value as \\,"),
-            ("x.env[0].password=hunter2", "put a credential inside a list in a values file"),
-            ("x[0].name=DB_PASSWORD,x[0].value=hunter2", "put a credential inside a list"),
-            ("x[0].value=http://u:hunter2@h", "put a credential inside a list"),
+            ("x.env[0].password=hunter2", "put this list in a values file"),
+            ("x[0].name=DB_PASSWD,x[0].value=hunter2", "put this list in a values file"),
+            ("x[0].value=hunter2", "put this list in a values file"),  # the name is in the file
+            ("x[0].name=A,x[0].value=http://u:hunter2@h", "put this list in a values file"),
             ("postgresql.primary.persistence=null", "name a setting below it"),
         ],
     )
@@ -327,6 +344,15 @@ class TestMistakes:
         assert deploy(*NO_SASL, "-f", "b.yaml", "-f", "c.yaml").exit_code == 0
         sent = set_map(calls[0]["cmd"])
         assert not {"worker.replicaCount", "worker.image.pullPolicy"} & set(sent)
+
+    def test_lists_with_nothing_to_hide_can_be_set(self, calls):
+        pairs = "global.imagePullSecrets[0].name=my-secret,x.env[0].name=MODE,x.env[0].value=a"
+        assert deploy(*NO_SASL, "--set", pairs).exit_code == 0
+        assert sets(calls[0]["cmd"])[-3:] == pairs.split(",")
+
+    def test_limits_can_be_removed(self, calls):
+        write("worker: {resources: {limits: }}\n")
+        assert deploy(*NO_SASL, "--set", "api.resources.limits=null").exit_code == 0
 
     def test_two_files_in_one_option(self, calls):
         result = deploy(*NO_SASL, "-f", "a.yaml,b.yaml")
@@ -445,6 +471,8 @@ class TestDiskOfAnExistingDatabase:
             ("1Gi fast", "global.storageClass=slow", "cannot move it to slow"),
             ("1Gi ", "global.defaultStorageClass=slow", "cannot move it to slow"),
             ("1Gi fast", "postgresql.primary.persistence.enabled=false", "cannot take it away"),
+            ("1Gi fast", "postgresql.architecture=replication", "with an empty one"),
+            ("1Gi fast", "postgresql.fullnameOverride=db", "with an empty one"),
             ("1Gi fast", "postgresql.primary.persistence.existingClaim=c", "cannot take it away"),
         ],
     )
