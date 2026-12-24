@@ -60,6 +60,7 @@ Every phase-1 item is in the table above, ClickHouse phase 2 (row 22), phase 3 (
 | 2 | History sync from Postgres to ClickHouse (T1): **done**, row 22 | — |
 | 3 | `/analytics/*` on the API: slowest steps, jobs per day, top errors over 7/30 days | U4: **done**, row 24 |
 | 4 | Collector and traces (T2): **done**, row 25 | U5: **done**, row 26 |
+| 5 | The Overview is one zoomable timeline: any time range (drag, Ctrl + scroll, quick or exact ranges, undo), jobs finished over time against the period before, each pipeline's failures and success, when a running run should finish, a run's details beside the page, and the range's errors. Service health stays on System only | `ui/src/pages/Overview.tsx`, `ui/src/components/RunTimeline.tsx`, `ui/src/lib/timeline.ts`, `ui/src/api/runs.ts` | UI unit, Playwright demo and live |
 | — | Live updates (SSE): **done**, row 28 | U6: **done** |
 
 ## Known gaps (from reviews)

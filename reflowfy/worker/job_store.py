@@ -44,6 +44,7 @@ from reflowfy.execution.content_dedup import (
     claim_record_hashes,
     compute_record_hash,
     destination_identity,
+    with_place,
     keep_sent_hashes,
     mark_record_hashes_sent,
     record_identity,
@@ -1044,7 +1045,12 @@ class JobStore:
             return [
                 (
                     target,
-                    compute_record_hash(pipeline_name, identity, identity_of(target), job_params),
+                    compute_record_hash(
+                        pipeline_name,
+                        identity,
+                        with_place(identity_of(target), target, record),
+                        job_params,
+                    ),
                 )
                 for target in targets_of(record)
             ]

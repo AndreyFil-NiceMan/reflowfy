@@ -250,6 +250,7 @@ No decorator is needed for this: a plain function is all it takes.
 | You need | Use |
 |---|---|
 | One topic, one message per record | `kafka_destination(...)` |
+| A RabbitMQ queue or exchange, one message per record | `rabbitmq_destination(...)` |
 | One request per job, a body you build | `api_destination(url=..., body=...)` |
 | One endpoint, one request per record | `api_destination(url=".../{id}", per_record=True)` |
 | What a message holds varies per record | `{field}` templates or functions (below) |
@@ -719,6 +720,8 @@ class Users(AsyncSource):
 
 - **Kafka** (`kafka_destination`): one message per record, sent as one batch per job; per-record
   `key=` and `headers=` (templates or functions), `value_field=`.
+- **RabbitMQ** (`rabbitmq_destination`, needs `reflowfy[rabbitmq]`): one message per record to a
+  queue or an exchange, with publisher confirms; per-record `routing_key=` and `headers=`.
 - **HTTP** (`api_destination`): one request per job with a body you build, or `per_record=True`
   for one request per record with `{field}` URL, query and header templates. 4xx is not retried;
   5xx, 429 and connection errors are, honouring `Retry-After`.

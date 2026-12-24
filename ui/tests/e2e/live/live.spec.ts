@@ -301,10 +301,12 @@ test('the overview and the pipelines list read their trends from the history', a
     await expect(row).toContainText(/Succeeded · 7 days\d+(\.\d)?%p95/, { timeout: 3_000 })
   }).toPass({ timeout: 45_000 })
   await open(page, '/')
-  const panel = page.getByRole('region', { name: 'History', exact: true })
-  await expect(panel.getByLabel('Totals of the range')).toContainText(/Jobs finished[1-9]/)
-  await panel.getByRole('button', { name: '24 h' }).click()
-  await expect(panel.getByRole('img', { name: 'Jobs per hour, failed in red' })).toBeVisible()
+  const timeline = page.getByRole('region', { name: 'Timeline' })
+  await page.locator('.range-button').click()
+  await page.getByRole('button', { name: 'Last 7 days' }).click()
+  await expect(timeline).toContainText(/Jobs finished[1-9]/)
+  await expect(timeline.locator('[data-pipeline=e2e_ui_gateway]')).toBeVisible()
+  await expect(timeline).not.toContainText('could not be read')
 })
 
 test('a run Postgres no longer holds opens its jobs from the history', async ({ page, request, errors }) => {
@@ -407,7 +409,7 @@ test('a run is followed live: one stream, and nothing asked for again', async ({
 
   // Started elsewhere, a run is on the screen without the page asking again and again.
   await open(page, '/')
-  await expect(page.getByText('Updates as it happens').first()).toBeVisible()
+  await expect(page.locator(`[data-run="${id}"], .rt-bar.is-many`).first()).toBeVisible()
   const asked = stats.length
   const answer = await page.request.post(`${API}/pipelines/e2e_ui_gateway/run`, {
     headers: TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {},

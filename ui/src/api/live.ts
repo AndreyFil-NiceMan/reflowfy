@@ -21,7 +21,6 @@ import type {
   Schedule,
   StepStat,
   SystemHealth,
-  ThroughputBucket,
   WorkerProcess,
 } from './types'
 
@@ -469,14 +468,8 @@ export function toErrorGroups(rows: A.ErrorGroup[]): ErrorGroup[] {
   })
 }
 
-/** `/stats/overview?since=` hourly buckets: the jobs finished in each hour, oldest first. */
-export function toThroughput(rows: A.HourBucket[]): ThroughputBucket[] {
-  return rows.map((x) => ({ at: iso(x.hour) ?? '', completed: x.completed + x.deduplicated, failed: x.failed }))
-}
-
-/** What the manager says about the last 24 hours: `/stats/overview?since=` and `/stats/errors?since=`. */
+/** What the manager says about the last 24 hours: `/stats/errors?since=`. */
 export interface Day {
-  hourly: A.HourBucket[]
   errors: A.ErrorGroup[]
 }
 
@@ -570,7 +563,7 @@ const none = {}
 
 export const read = {
   pipelines: () => call('GET /pipelines', none).then((r) => r.pipelines),
-  schedules: () => call('GET /schedules', none, { query: { upcoming: 4 } }).then((r) => r.schedules),
+  schedules: () => call('GET /schedules', none, { query: { upcoming: 20 } }).then((r) => r.schedules),
   /** Newest first; the list is a plain array (`before` = the last id pages on from it). */
   executions: (limit = 200) => call('GET /executions', none, { query: { limit } }),
   /** One page of `GET /executions`: the filters as the manager reads them. */
@@ -588,11 +581,7 @@ export const read = {
   day: async (): Promise<Day | null> => {
     const since = new Date(Date.now() - 24 * 3_600_000).toISOString()
     try {
-      const [overview, errors] = await Promise.all([
-        call('GET /stats/overview', none, { query: { since } }),
-        call('GET /stats/errors', none, { query: { since } }),
-      ])
-      return { hourly: overview.hourly ?? [], errors: errors.groups }
+      return { errors: (await call('GET /stats/errors', none, { query: { since } })).groups }
     } catch {
       return null
     }

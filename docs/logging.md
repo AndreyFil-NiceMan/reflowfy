@@ -24,6 +24,7 @@ Every log line is one ECS-shaped JSON object (`LOG_JSON=false` gives text with t
 | `duration_ms`, `destination_write_ms` | Timings |
 | `skip_reason`, `reason` | Why a job was dropped / skipped |
 | `error_type` | Exception class name |
+| `failed_step` | On `job_failed`: the step the job failed in (`source.fetch`, `transform clean`, …); null when it failed outside one, e.g. in `define_destination` |
 | `kafka_partition`, `kafka_offset` | Message position (worker) |
 | `rate_limit`, `retry_in_s`, `retry_count` | Throttling / retry |
 

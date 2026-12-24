@@ -1,8 +1,8 @@
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router-dom'
+import { PIPELINES } from '../../src/api/mockData'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { EXECUTIONS, PIPELINES } from '../../src/api/mockData'
 import {
   Capacity,
   CopyText,
@@ -13,7 +13,6 @@ import {
   MiniPlate,
   ParamTags,
   Plate,
-  Remark,
   Skeleton,
   Spark,
   StateBadge,
@@ -38,29 +37,11 @@ const jobs = (over: Partial<Execution['jobs']> = {}): Execution['jobs'] => ({
 
 afterEach(() => vi.useRealTimers())
 
-describe('state badges and remarks', () => {
+describe('state badges', () => {
   it('labels every state', () => {
     render(<StateBadge state="deduplicated" />)
     expect(screen.getByText('Deduplicated')).toHaveClass('badge', 'badge-deduplicated')
     expect(stateLabel('dispatched')).toBe('Dispatched')
-  })
-
-  it('reads a run as on the board, and flags a running one with failures', () => {
-    const states: [Execution['state'], string, string][] = [
-      ['running', 'remark-run', 'Running'],
-      ['pending', 'remark-idle', 'Planning'],
-      ['paused', 'remark-warn', 'Paused'],
-      ['completed', 'remark-ok', 'Completed'],
-      ['failed', 'remark-fail', 'Failed'],
-      ['cancelled', 'remark-idle', 'Cancelled'],
-    ]
-    for (const [state, cls, label] of states) {
-      const { unmount } = render(<Remark e={{ ...EXECUTIONS[0], state, jobs: jobs() }} />)
-      expect(screen.getByText(label)).toHaveClass(cls)
-      unmount()
-    }
-    render(<Remark e={{ ...EXECUTIONS[0], state: 'running', jobs: jobs({ failed: 1200 }) }} />)
-    expect(screen.getByText('Running · 1,200 failed')).toHaveClass('remark-fail')
   })
 })
 

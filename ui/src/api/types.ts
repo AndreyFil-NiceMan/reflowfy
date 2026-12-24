@@ -266,23 +266,6 @@ export interface ServiceHealth {
   detail: string
 }
 
-export interface ThroughputBucket {
-  at: string
-  completed: number
-  failed: number
-}
-
-export interface Overview {
-  services: ServiceHealth[]
-  workers: { online: number; busy: number; partitions: number }
-  jobs_last_24h: { completed: number; failed: number; deduplicated: number }
-  /** Null: not counted for this time by the deployment. */
-  records_last_24h: { in: number; out: number; skipped: number | null; deduplicated: number | null }
-  throughput: ThroughputBucket[]
-  incident: { at: string; label: string } | null
-  failures_by_type: { error_type: string; count: number; pipelines: string[] }[]
-}
-
 /** One part of GET /system/health: manager, postgres, kafka (distributed) or workers. */
 export interface HealthComponent {
   name: string
