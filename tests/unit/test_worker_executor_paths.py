@@ -305,7 +305,8 @@ class TestOutcomes:
         assert ok is False
         (stats,) = stub_worker.updates
         assert stats.error == "Destination health check failed"
-        assert stats.error_type is None
+        # Without a type it was missing from jobs_failed_total and from /errors' groups.
+        assert stats.error_type == "DestinationUnhealthy"
         assert "Destination health check failed" in logs
         assert processed("p2-unhealthy", "failed") == before + 1
         assert dest.sent == [] and dest.closed
@@ -738,7 +739,7 @@ async def test_a_failed_claim_release_is_logged(monkeypatch):
     monkeypatch.setattr(executor_mod, "release_record_hashes", broken)
     worker = WorkerExecutor(database_url="postgresql://x/y")
     with capture_logs() as logs:
-        await worker._release_claims([b"h1", b"h2"], "j")
+        await worker._release_claims([b"h1", b"h2"], "j", claim_token=None)
     assert "Could not release 2 content-dedup claims" in logs
 
 

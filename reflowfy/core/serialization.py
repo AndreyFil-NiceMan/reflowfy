@@ -1,8 +1,9 @@
 """JSON-safe normalization for records and payloads."""
 
 import base64
-
-from typing import Any, Dict, Sequence, cast
+import json
+from enum import Enum
+from typing import Any, Collection, Dict, Sequence, cast
 
 # Exact types returned as they are (the isinstance check below takes subclasses too).
 _PLAIN = frozenset({str, int, float, bool, type(None)})
@@ -15,7 +16,11 @@ def to_json_safe(obj: Any) -> Any:
     payloads so that non-JSON-native values (e.g. ``datetime``) become
     strings before reaching a destination's ``json.dumps``.
     """
-    if isinstance(obj, (str, int, float, bool, type(None))):
+    if isinstance(obj, Enum):
+        # Its __dict__ is the class's internals, addresses included: another text (and
+        # dedup hash) in every process.
+        return to_json_safe(obj.value)
+    elif isinstance(obj, (str, int, float, bool, type(None))):
         return obj
     elif isinstance(obj, dict):
         # isinstance narrows Any to dict[Unknown, Unknown]; name the element types.
@@ -25,6 +30,10 @@ def to_json_safe(obj: Any) -> Any:
     elif isinstance(obj, (list, tuple)):
         items = cast(Sequence[Any], obj)
         return [item if type(item) in _PLAIN else to_json_safe(item) for item in items]
+    elif isinstance(obj, (set, frozenset)):
+        # In one order: a set's own depends on the process.
+        members = [to_json_safe(item) for item in cast(Collection[Any], obj)]
+        return sorted(members, key=lambda member: json.dumps(member, sort_keys=True))
     elif isinstance(obj, memoryview):
         # A PostgreSQL bytea column: str() gave "<memory at 0x…>", an address that
         # differs every run (so the bytes were lost and every dedup hash changed).

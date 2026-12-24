@@ -12,7 +12,8 @@ import inspect
 import math
 import os
 import re
-from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple, Union, cast
+from collections import Counter
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple, Union, cast
 
 from jinja2 import BaseLoader, TemplateSyntaxError, Undefined, UndefinedError
 from jinja2.exceptions import SecurityError
@@ -100,40 +101,28 @@ def validate_identifier(name: Any, what: str) -> str:
 _TIME_COLUMN_WARNED: Set[str] = set()
 
 
-def _line_comment_at(line: str) -> Optional[int]:
-    """Where a ``--`` comment starts on ``line``, outside a quoted string; None if none."""
-    quote: Optional[str] = None
-    for i, char in enumerate(line):
-        if quote is not None:
-            if char == quote:
-                quote = None
-        elif char in "'\"":
-            quote = char
-        elif line.startswith("--", i):
-            return i
-    return None
-
-
-def _drop_trailing_comments(sql: str) -> str:
-    """``… ORDER BY id;  -- note`` → ``… ORDER BY id;``: the last lines' ``--`` comments."""
-    while True:
-        stripped = sql.rstrip()
-        head, newline, last = stripped.rpartition("\n")
-        cut = _line_comment_at(last)
-        if cut is None:
-            return stripped
-        sql = head + newline + last[:cut]
+#: A piece of SQL: a comment or space (``skip``), or a string, a quoted name or one character.
+_SQL_PIECE = re.compile(
+    r"""(?P<skip>--[^\n]*|/\*.*?\*/|\s+)
+      | '(?:[^']|'')*' | "[^"]*"
+      | (?<![\w$])(?P<tag>\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$).*?(?P=tag)
+      | .""",
+    re.VERBOSE | re.DOTALL,
+)
 
 
 def strip_trailing_semicolon(sql: str) -> str:
     """Drop one trailing ``;`` (and surrounding whitespace) so the query can be wrapped.
 
-    A ``--`` comment after it goes too: ``ORDER BY id; -- note`` kept the ``;`` inside
-    the wrapper and failed with a syntax error.
+    The comments after it go too: ``ORDER BY id; -- note`` kept the ``;`` inside the
+    wrapper and failed with a syntax error.
     """
-    stripped = _drop_trailing_comments(sql)
-    if stripped.endswith(";"):
-        return stripped[:-1].rstrip()
+    last = None
+    for piece in _SQL_PIECE.finditer(sql):
+        if piece.group("skip") is None:
+            last = piece
+    if last is not None and last.group() == ";":
+        return sql[: last.start()].rstrip()
     # No `;`: the query keeps its comment, which the wrappers' own line breaks make safe.
     return sql.rstrip()
 
@@ -203,6 +192,11 @@ def _char_after(sql: str, pos: int) -> str:
     return rest[0] if rest else ""
 
 
+def _text(sql: str) -> str:
+    """A literal as it was written (see ``_BindPlacer.place``)."""
+    return sql.replace("\\:", ":")
+
+
 def _described(fragment: str) -> str:
     """A fragment of rendered SQL with each value shown as ``{{ … }}``, never the value."""
     return _SENTINEL.sub("{{ … }}", fragment)
@@ -215,8 +209,14 @@ class _BindPlacer:
     identifier or a comment, which decides what a value there means.
     """
 
-    def __init__(self, rendered: str, values: List[Any]):
+    def __init__(self, rendered: str, values: List[Any], names: Iterable[str] = ()):
         self.sql = rendered
+        #: A ``:name`` of the source's own ``params``, bound inside a '…' literal too
+        #: (``interval ':n days'``); any other colon in one is text. Only where SQLAlchemy
+        #: binds one: left bare anywhere else (``'a::n'``), it kept the backslash of the
+        #: colon before it in the query.
+        own = "|".join(map(re.escape, names))
+        self._own_bind = re.compile(rf"(?<![:\w$\\]):(?:{own})(?![:\w$])") if own else None
         self.values = values
         self.binds: Dict[str, Any] = {}
         self.out: List[str] = []
@@ -251,6 +251,15 @@ class _BindPlacer:
             "block_comment": self._comment,
         }
         while i < len(sql):
+            if (
+                self.state != "code"
+                and sql[i] == ":"
+                and not sql.startswith("\\", i - 1)
+                and not (self.state == "quote" and self._own_bind and self._own_bind.match(sql, i))
+            ):
+                # Text, not a bind: SQLAlchemy's text() would read ':name' in it as one, and
+                # gives an escaped colon back as it was.
+                self.out.append("\\")
             i, self.state = handlers[self.state](i)
         return "".join(self.out), self.binds
 
@@ -323,7 +332,7 @@ class _BindPlacer:
         literal = "".join(self.out[self.literal_start :]) + "'"
         if _SENTINEL.search(literal):
             raise SqlTemplateError(
-                f"{{{{ … }}}} inside the string literal {_described(literal)}: values are "
+                f"{{{{ … }}}} inside the string literal {_described(_text(literal))}: values are "
                 "bound as parameters, so they cannot be part of a literal. Write the value "
                 "unquoted ({{ x }}, not '{{ x }}'), build the string in the parameter, or "
                 "concatenate in SQL ('%' || {{ x }} || '%')."
@@ -338,8 +347,12 @@ class _BindPlacer:
                 "parameters, so they cannot be part of a literal. Write the value unquoted."
             )
         if self.sql.startswith(self.dollar_tag, i):
-            self.out.append(self.dollar_tag)
-            return i + len(self.dollar_tag), "code"
+            end = i + len(self.dollar_tag)
+            # A space after it, which SQL does not mind, before a cast or a word: SQLAlchemy
+            # takes "$$" and those for one name, and left the escapes of colons in the string.
+            joined = re.match(r"[:\w$]", self.sql[end : end + 1])
+            self.out.append(self.dollar_tag + (" " if joined else ""))
+            return end, "code"
         self.out.append(self.sql[i])
         return i + 1, "dollar"
 
@@ -366,7 +379,7 @@ class _BindPlacer:
 
 
 def render_sql_template(
-    template: str, runtime_params: Dict[str, Any]
+    template: str, runtime_params: Dict[str, Any], names: Iterable[str] = ()
 ) -> Tuple[str, Dict[str, Any]]:
     """Render a query template to ``(sql, binds)``: every ``{{ expr }}`` value is bound.
 
@@ -374,7 +387,8 @@ def render_sql_template(
     like any value inside a string literal. A list or tuple value is an expanding bind
     (``id IN {{ ids }}`` or ``id IN ({{ ids }})``). ``{{ name | ident }}`` splices a
     validated identifier. A value in identifier position, inside a longer string
-    literal or inside ``"…"`` raises :class:`SqlTemplateError`.
+    literal or inside ``"…"`` raises :class:`SqlTemplateError`. ``names``: the binds
+    written by hand as ``:name`` (the source's ``params``).
     """
     values: List[Any] = []
 
@@ -398,19 +412,42 @@ def render_sql_template(
         raise SqlTemplateError(f"Not allowed in a query template: {e}") from None
     except UndefinedError as e:
         raise SqlTemplateError(f"Missing required parameter in query: {e}") from e
-    return _BindPlacer(rendered, values).place()
+    return _BindPlacer(rendered, values, names).place()
 
 
 def _statement(sql: str, binds: Dict[str, Any]) -> TextClause:
-    """``text(sql)`` with every list/tuple value bound as an expanding parameter."""
+    """``text(sql)`` with every list/tuple value bound as an expanding parameter. A value the
+    statement does not name (its ``:name`` is in a comment) is left out."""
     clause = text(sql)
+    named = clause.compile().params
     expanding: List[BindParameter[Any]] = [
-        bindparam(k, expanding=True) for k, v in binds.items() if isinstance(v, (list, tuple))
+        bindparam(k, expanding=True)
+        for k, v in binds.items()
+        if k in named and isinstance(v, (list, tuple))
     ]
     return clause.bindparams(*expanding) if expanding else clause
 
 
-def _rows(result: Any) -> Records:
+#: Column names already warned about (sql_duplicate_columns), once per process.
+_DUPLICATES_WARNED: Set[Tuple[str, ...]] = set()
+
+
+def _warn_duplicate_columns(names: Iterable[str]) -> None:
+    """``SELECT a.id, b.id``: a record has one ``id``, the last, and nothing said so."""
+    counts = Counter(names)
+    twice = tuple(name for name, count in counts.items() if count > 1)
+    if twice and twice not in _DUPLICATES_WARNED:
+        _DUPLICATES_WARNED.add(twice)
+        logger.warning(
+            "sql_source: the query returns more than one column named %s; a record keeps "
+            "only the last (name them apart with AS)",
+            ", ".join(twice),
+            extra={"event": "sql_duplicate_columns", "columns": list(twice)},
+        )
+
+
+def _rows(result: Any, names: Iterable[str]) -> Records:
+    _warn_duplicate_columns(names)
     return [
         wrap_as_record(dict(row._mapping)) for row in result  # pyright: ignore[reportPrivateUsage]
     ]
@@ -658,7 +695,7 @@ class SqlSource(BaseSource):
         binds: Dict[str, Any] = dict(self.config.get("params") or {})
         query: str = self.config["query"]
         if self.config.get("template", True):
-            query, rendered_binds = render_sql_template(query, runtime_params)
+            query, rendered_binds = render_sql_template(query, runtime_params, binds)
             clash = sorted(set(binds) & set(rendered_binds))
             if clash:
                 raise SqlTemplateError(
@@ -701,7 +738,7 @@ class SqlSource(BaseSource):
                     _statement(resolved["query"], resolved["params"]), resolved["params"]
                 )
                 rows = result.fetchmany(limit) if limit else result
-                return _rows(rows)
+                return _rows(rows, result.keys())
         except SQLAlchemyError as e:
             raise SourceError("sql", f"Failed to fetch data: {db_error_text(e)}", e)
 

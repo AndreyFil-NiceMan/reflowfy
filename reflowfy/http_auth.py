@@ -42,14 +42,18 @@ def build_auth_headers(
             "would go without credentials"
         )
     if kind == "bearer":
-        result["Authorization"] = f"Bearer {auth_token}"
+        name, value = "Authorization", f"Bearer {auth_token}"
     elif kind == "apikey":
-        result["X-API-Key"] = auth_token
+        name, value = "X-API-Key", auth_token
     else:
         if ":" not in auth_token:
             raise ValueError("auth_type 'basic' needs auth_token as 'username:password'")
         encoded = base64.b64encode(auth_token.encode("utf-8")).decode("ascii")
-        result["Authorization"] = f"Basic {encoded}"
+        name, value = "Authorization", f"Basic {encoded}"
+    # In place of the same header however it is written: names have no case, and both
+    # ``authorization`` and ``Authorization`` were sent.
+    result = {given: text for given, text in result.items() if given.lower() != name.lower()}
+    result[name] = value
     return result
 
 

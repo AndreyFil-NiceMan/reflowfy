@@ -26,6 +26,7 @@ Example:
     ...         return [MyTransformation()]
 """
 
+import json
 import copy
 import inspect
 import logging
@@ -33,6 +34,7 @@ import re
 import threading
 import typing
 import types
+import unicodedata
 from abc import ABCMeta, abstractmethod
 from dataclasses import dataclass, field
 from typing import (
@@ -78,7 +80,8 @@ from reflowfy.core.query_loader import QueryLoaderMixin
 from reflowfy.core.runtime_params import FRAMEWORK_KEYS, P, Param, RuntimeParams
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.run_reason import RUN_REASON_PARAM
-from reflowfy.core.secrets import redact_config
+from reflowfy.core.secrets import REDACTED, redact_config
+from reflowfy.core.serialization import to_json_safe
 
 #: mypy takes this name for True (its documented switch); everything else sees False.
 MYPY = False
@@ -128,6 +131,10 @@ ASYNC_CAPABLE_HOOKS: Tuple[str, ...] = (
 """Pipeline hooks that may be ``async def``: the job runner awaits them."""
 
 
+#: What ``pipeline_schedules.schedule_name`` holds.
+SCHEDULE_NAME_LENGTH = 255
+
+
 def _validate_schedules(schedules: List["ScheduledRun"], pipeline_name: str) -> None:
     """Validate a pipeline's schedules: unique names, valid 5-field cron per entry."""
     if not schedules:
@@ -141,6 +148,24 @@ def _validate_schedules(schedules: List["ScheduledRun"], pipeline_name: str) -> 
                 f"schedule names must be unique per pipeline."
             )
         seen_names.add(run.name)
+        if len(run.name) > SCHEDULE_NAME_LENGTH:
+            raise ValueError(
+                f"Pipeline '{pipeline_name}' schedule '{run.name[:40]}…' has a name of "
+                f"{len(run.name)} characters; at most {SCHEDULE_NAME_LENGTH} fit."
+            )
+        if any(unicodedata.category(character) in ("Cc", "Cs") for character in run.name):
+            raise ValueError(
+                f"Pipeline '{pipeline_name}' schedule {run.name!r} has a control character "
+                f"in its name."
+            )
+        try:
+            json.dumps(run.params, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            # The database holds them as JSON: this one failed every schedule at startup.
+            raise ValueError(
+                f"Pipeline '{pipeline_name}' schedule '{run.name}' has params that are not "
+                f"JSON ({exc}): write a date as text."
+            ) from None
 
         fields = run.cron.split()
         # croniter also takes 6 fields (seconds last): "0 0 1 * * *" ran every second.
@@ -341,6 +366,8 @@ class PipelineParameter:
     param_type: type = str  # Actual Python type: str, int, bool, float, list, dict
     default: Any = None
     choices: Optional[List[Any]] = None
+    also_accepts: Tuple[type, ...] = ()
+    """Other types a value may have, beside text: ``int | str`` is a ``str`` that takes 5."""
 
     # Type name mapping for serialization
     _TYPE_NAMES = {
@@ -404,7 +431,12 @@ class PipelineParameter:
             return isinstance(value, (int, float)) and not isinstance(value, bool)
 
         # Standard type check
-        return isinstance(value, self.param_type)
+        if isinstance(value, self.param_type):
+            return True
+        # bool is an int to isinstance: `int | str` does not take True.
+        return isinstance(value, self.also_accepts) and (
+            not isinstance(value, bool) or bool in self.also_accepts
+        )
 
     def coerce(self, value: Any) -> Any:
         """
@@ -481,6 +513,18 @@ class PipelineParameter:
 
         return value  # Return original if coercion fails
 
+    def shown_default(self) -> Any:
+        """The default as ``GET /pipelines`` may hand it out: ``***`` for one that is or holds
+        a credential, whole, since the console sends back what it does not know for a mask (the
+        ``{"$secret": …}`` of a ``secret()``). Not for a flag, a number or a choice, which are no
+        credential whatever their name: the mask of ``refresh_token: bool = False`` was read as
+        a flag that is on."""
+        if self.choices or isinstance(self.default, (bool, int, float)):
+            return self.default
+        redacted = redact_config({self.name: self.default})[self.name]
+        same = to_json_safe(redacted) == to_json_safe(self.default)  # a tuple comes back a list
+        return self.default if same else REDACTED
+
     def to_dict(self) -> Dict[str, Any]:
         """Serialize parameter info for API documentation."""
         type_name = self._TYPE_NAMES.get(self.param_type, self.param_type.__name__)
@@ -491,7 +535,7 @@ class PipelineParameter:
             "type": type_name,
         }
         if self.default is not None:
-            result["default"] = self.default
+            result["default"] = self.shown_default()
         if self.choices:
             result["choices"] = self.choices
         return result
@@ -575,6 +619,7 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
                 hint = non_none[0]
 
         choices: Optional[List[Any]] = None
+        also_accepts: Tuple[type, ...] = ()
         param_type: Any
         if get_origin(hint) is Literal:
             choices = list(get_args(hint))
@@ -583,10 +628,9 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
             # isinstance() and the `param_type in (list, dict)` body/query split
             # both need a bare runtime type, so list[int] must collapse to list.
             param_type = get_origin(hint) or hint
-            # A real union has no single runtime type: it is taken as a str (a CLI or
-            # query value). On 3.14 `Union` is itself a class.
+            # On 3.14 `Union` is itself a class.
             if param_type in _UNION_ORIGINS:
-                param_type = str
+                param_type, also_accepts = _union_types(hint)
             # date, tuple, set, Any...: no JSON or CLI value would ever
             # pass the check, so the pipeline could never run. Say so where it is declared.
             if param_type not in _PARAM_TYPES:
@@ -605,10 +649,18 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
             param_type=param_type,
             default=marker.default,
             choices=choices,
+            also_accepts=also_accepts,
         )
         # The manager checks the defaults it applies, so a wrong one refused every run
         # that did not override it, while `reflowfy test` ran with it.
         problem = None if marker.default is None else param.validate(marker.default)
+        if marker.default is not None and also_accepts and not isinstance(marker.default, str):
+            # The console, the CLI's prompt and a query string show a default as text and
+            # read it back as text: 5 left untouched there would reach the hooks as "5".
+            problem = (
+                "a type that takes text needs a text default, "
+                f"got {type(marker.default).__name__}"
+            )
         if problem:
             raise ValueError(f"{params_type.__name__}.{key} has a default that fails: {problem}")
         params.append(param)
@@ -642,6 +694,23 @@ def _check_framework_key(params_type: type, key: str, hint: Any) -> None:
         f"{params_type.__name__}.{key}: {key!r} is a key reflowfy sets on every job, over "
         "the value a caller passes; give the parameter another name"
     )
+
+
+def _union_types(hint: Any) -> Tuple[Any, Tuple[type, ...]]:
+    """What ``X | Y`` is as a parameter: the type to show and to read text as, and the other
+    types a value may have. ``int | float`` is a number; one with ``str`` is text (what a CLI
+    or query value is) that also takes the others. Any other union is returned as it is, for
+    the caller to refuse: nothing says how to read text for it."""
+    members = {
+        type(cast(object, get_args(a)[0])) if get_origin(a) is Literal else get_origin(a) or a
+        for a in get_args(hint)
+        if a is not type(None)
+    }
+    if members == {int, float}:
+        return float, ()
+    if str in members and members <= _PARAM_TYPES:
+        return str, tuple(members - {str})
+    return hint, ()
 
 
 def _hint_name(hint: Any) -> str:

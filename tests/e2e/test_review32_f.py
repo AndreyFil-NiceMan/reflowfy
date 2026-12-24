@@ -22,7 +22,7 @@ The manager's logs are read from the stack's Elasticsearch (``reflowfy-logs-*``,
 import os
 import time
 import uuid
-from typing import Any, Dict, Iterator, List
+from typing import Any, Callable, Dict, Iterator, List, Tuple
 
 import httpx
 import pytest
@@ -176,14 +176,30 @@ class TestReusedFanOut:
 # ---------------------------------------------------------------------------
 
 
+def _paused_with_a_refused_claim(
+    manager: httpx.Client, jobs: int, meanwhile: Callable[[str], None] = lambda _: None
+) -> Tuple[str, str]:
+    """``(run, execution_id)`` of a run that paused itself with its loop claiming the next
+    job. ``meanwhile`` is called before that claim's hand-back. Nothing makes the loop claim
+    before it sees the pause, so a run where it did not is cancelled and another started."""
+    for _ in range(10):
+        run = _run_key("r32fpause")
+        params = {"run": run, "jobs": jobs, "manager_url": MANAGER_INTERNAL_URL}
+        with refused_claims_held(DATABASE_URL, run, local=True) as wait_for_refused_claim:
+            execution_id = _start(manager, "e2e_r32f_pause_self", params)
+            if wait_for_refused_claim(60):
+                meanwhile(execution_id)
+                return run, execution_id
+        manager.post(f"/executions/{execution_id}/cancel")
+    raise AssertionError("no run was paused while its loop claimed the next job")
+
+
 class TestPausedHandBack:
     def test_a_job_claimed_after_its_execution_paused_is_handed_back_and_logged(
         self, manager: httpx.Client
     ) -> None:
-        run = _run_key("r32fpause")
         jobs = 6
-        params = {"run": run, "jobs": jobs, "manager_url": MANAGER_INTERNAL_URL}
-        execution_id = _start(manager, "e2e_r32f_pause_self", params)
+        run, execution_id = _paused_with_a_refused_claim(manager, jobs)
         try:
             paused = _wait(manager, execution_id, states=("paused", *TERMINAL))
             assert paused["state"] == "paused", paused
@@ -220,16 +236,14 @@ class TestPausedHandBack:
     ) -> None:
         """The claim was refused for the pause, /resume committed, and the hand-back found
         no paused execution: the job stayed dispatched, unsent, and the run never ended."""
-        run = _run_key("r32fresume")
         jobs = 4
-        params = {"run": run, "jobs": jobs, "manager_url": MANAGER_INTERNAL_URL}
-        execution_id = ""
+
+        def resume(execution_id: str) -> None:
+            resumed = manager.post(f"/executions/{execution_id}/resume")
+            assert resumed.status_code == 200, resumed.text
+
+        run, execution_id = _paused_with_a_refused_claim(manager, jobs, resume)
         try:
-            with refused_claims_held(DATABASE_URL, run) as wait_for_refused_claim:
-                execution_id = _start(manager, "e2e_r32f_pause_self", params)
-                wait_for_refused_claim(60)
-                resumed = manager.post(f"/executions/{execution_id}/resume")
-                assert resumed.status_code == 200, resumed.text
             done = _wait(manager, execution_id)
         finally:
             manager.post(f"/executions/{execution_id}/cancel")  # 409 once finished

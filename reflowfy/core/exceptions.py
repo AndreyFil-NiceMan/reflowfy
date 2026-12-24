@@ -262,6 +262,14 @@ class DestinationError(Exception):
         super().__init__(f"Destination '{destination_type}' error: {message}")
 
 
+class DestinationUnhealthy(DestinationError):
+    """The destination's health check failed, so nothing was sent to it."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__("health_check", message)
+        self.args = (message,)  # the message names the destination itself
+
+
 class PermanentDestinationError(DestinationError):
     """A destination failure that sending again cannot fix, so it is not retried.
 

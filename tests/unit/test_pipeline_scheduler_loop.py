@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -23,7 +23,7 @@ import reflowfy.reflow_manager.start as start_mod
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.store.models import Base, Execution, PipelineSchedule
 from reflowfy.reflow_manager.pipeline_scheduler import PipelineScheduler
-from reflowfy import AbstractPipeline, RuntimeParams, pipeline_registry
+from reflowfy import AbstractPipeline, RuntimeParams, ScheduledRun, pipeline_registry
 
 
 class _Scheduled(AbstractPipeline[RuntimeParams]):
@@ -67,6 +67,13 @@ def engine():
     eng = create_engine(
         "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
     )
+
+    @event.listens_for(eng, "begin")
+    def begin(connection: Any) -> None:
+        """sqlite3 opens no transaction for a savepoint: its release was a commit."""
+        if not connection.connection.driver_connection.in_transaction:
+            connection.exec_driver_sql("BEGIN")
+
     Base.metadata.create_all(eng)
     yield eng
     eng.dispose()
@@ -482,7 +489,7 @@ def test_a_poll_exception_does_not_kill_the_loop(monkeypatch, caplog):
     assert any(r.getMessage() == "Pipeline Scheduler error" for r in caplog.records)
 
 
-def test_the_module_singleton_starts_and_stops(monkeypatch):
+def test_the_module_singleton_starts_and_stops(monkeypatch, sessions):
     _counting_poll(monkeypatch)
     monkeypatch.setattr(ps_mod, "_scheduler", None)
     monkeypatch.setattr(ps_mod, "PIPELINE_SCHEDULER_POLL_INTERVAL", 3600)
@@ -500,3 +507,165 @@ def test_the_module_singleton_starts_and_stops(monkeypatch):
     assert ps_mod.get_pipeline_scheduler() is None
     assert not scheduler._running
     ps_mod.stop_pipeline_scheduler()  # nothing to stop: no-op
+
+
+def test_the_code_is_read_before_the_first_poll(monkeypatch, sessions):
+    """A schedule the new version no longer declares ran once more as it started."""
+    with sessions() as db:
+        _schedule(db, "due", "removed")
+    due_at_first_poll: List[List[str]] = []
+    polled = threading.Event()
+
+    def poll(self: PipelineScheduler) -> None:
+        with sessions() as db:
+            rows = _rows(db)
+            due_at_first_poll.append([n for n, r in rows.items() if r.enabled == "true"])
+        polled.set()
+
+    monkeypatch.setattr(PipelineScheduler, "_poll_and_trigger", poll)
+    monkeypatch.setattr(ps_mod, "_scheduler", None)
+    ps_mod.init_pipeline_scheduler(lambda: None)
+    try:
+        assert polled.wait(10)
+    finally:
+        ps_mod.stop_pipeline_scheduler()
+    assert "due/removed" not in due_at_first_poll[0]
+
+
+def test_a_database_away_at_startup_does_not_end_the_schedules(monkeypatch, sessions, caplog):
+    """The code is read again at the next poll, and nothing old runs before it is."""
+    from sqlalchemy.exc import OperationalError
+
+    monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
+    did: List[str] = []
+    polled = threading.Event()
+
+    def sync(self: PipelineScheduler, db: Any) -> None:
+        did.append("sync")
+        if len(did) < 3:
+            raise OperationalError("SELECT 1", {}, Exception("the database is starting"))
+
+    def poll(self: PipelineScheduler) -> None:
+        did.append("poll")
+        polled.set()
+
+    monkeypatch.setattr(PipelineScheduler, "sync_schedules_from_registry", sync)
+    monkeypatch.setattr(PipelineScheduler, "_poll_and_trigger", poll)
+    monkeypatch.setattr(PipelineScheduler, "interval_seconds", 0.01)
+    monkeypatch.setattr(ps_mod, "_scheduler", None)
+    ps_mod.init_pipeline_scheduler(lambda: None)
+    try:
+        assert polled.wait(10)
+    finally:
+        ps_mod.stop_pipeline_scheduler()
+    assert did[:4] == ["sync", "sync", "sync", "poll"]
+    assert "schedule_sync_failed" in [getattr(r, "event", "") for r in caplog.records]
+
+
+def _with_schedules(name: str, *runs: Any) -> None:
+    pipeline_registry.get(name).schedules = list(runs)
+
+
+def test_one_schedule_the_database_refuses_leaves_the_others(sessions, caplog, monkeypatch):
+    """It stopped every schedule of every pipeline. ``due`` ran an older version before."""
+    # Other test files declare schedules too.
+    two = [pipeline_registry.get(name) for name in ("due", "p")]
+    monkeypatch.setattr(pipeline_registry, "list_all", lambda: two)
+    with sessions() as db:
+        _schedule(db, "due", "bad")
+        _with_schedules(
+            "due",
+            ScheduledRun("bad", "0 9 * * *", {"since": datetime(2026, 1, 1)}),
+            ScheduledRun("good", "0 9 * * *"),
+        )
+        _with_schedules("p", ScheduledRun("good", "0 9 * * *"))
+        scheduler = PipelineScheduler(pipeline_runner_factory=lambda: None)
+        assert scheduler.up_to_date
+        scheduler.sync_schedules_from_registry(db)
+        db.commit()
+        rows = _rows(db)
+        assert {k: r.enabled for k, r in rows.items()} == {
+            "due/bad": "false",
+            "due/good": "true",
+            "p/good": "true",
+        }
+        assert not scheduler.up_to_date
+        [refused] = [r for r in caplog.records if getattr(r, "event", "") == "schedule_refused"]
+        assert (refused.pipeline_name, refused.schedule_name) == ("due", "bad")
+        assert "2026" not in refused.getMessage()
+
+        _with_schedules("due", ScheduledRun("bad", "0 9 * * *"))
+        scheduler.sync_schedules_from_registry(db)
+        db.commit()
+        assert scheduler.up_to_date and _rows(db)["due/bad"].enabled == "true"
+
+
+@pytest.mark.parametrize("synced", [False, True])
+def test_health_names_a_scheduler_that_has_not_read_the_code(monkeypatch, synced):
+    from reflowfy.reflow_manager import app as app_module
+
+    scheduler = PipelineScheduler(pipeline_runner_factory=lambda: None)
+    scheduler._sync_first = not synced
+    monkeypatch.setattr(ps_mod, "_scheduler", scheduler)
+    monkeypatch.setattr(app_module, "_failed_components", ["DLQ Scheduler"])
+    expected = ["DLQ Scheduler"] + ([] if synced else [scheduler.label])
+    assert app_module._components_failing() == expected
+
+
+def test_a_database_away_during_the_sync_is_no_refusal(sessions, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    _with_schedules("p", ScheduledRun("good", "0 9 * * *"))
+    scheduler = PipelineScheduler(pipeline_runner_factory=lambda: None)
+
+    def away(*_: Any) -> None:
+        raise OperationalError("SELECT 1", {}, Exception("gone"))
+
+    monkeypatch.setattr(scheduler, "_sync_schedule", away)
+    with sessions() as db, pytest.raises(OperationalError):
+        scheduler.sync_schedules_from_registry(db)
+    assert scheduler.up_to_date  # nothing refused; the caller tries again
+
+
+def test_one_due_run_the_database_refuses_leaves_the_others(sessions, sync_threads, monkeypatch):
+    """Its insert broke the transaction of the poll: no schedule fired, at any poll."""
+    from sqlalchemy import text
+
+    real = ps_mod.stage_execution
+
+    def stage(db: Session, execution_id: str, *args: Any, **kwargs: Any) -> None:
+        real(db, execution_id, *args, **kwargs)
+        if execution_id.startswith("sched-bad"):
+            db.execute(text("INSERT INTO executions (execution_id) VALUES (NULL)"))
+
+    monkeypatch.setattr(ps_mod, "stage_execution", stage)
+    with sessions() as db:
+        _schedule(db, "due", "bad")
+        _schedule(db, "due", "good")
+    scheduler = PipelineScheduler(pipeline_runner_factory=lambda: _Runner(sessions, []))
+    scheduler._poll_and_trigger()
+    with sessions() as db:
+        [execution] = db.query(Execution).all()
+        assert execution.execution_id.startswith("sched-good-")
+        rows = _rows(db)
+        assert rows["due/bad"].last_execution_id is None
+        assert all(row.next_run_at > _now() for row in rows.values())
+
+
+def test_the_longest_name_makes_an_id_that_fits_its_column(sessions, sync_threads):
+    with sessions() as db:
+        _schedule(db, "due", "n" * 255)
+    PipelineScheduler(pipeline_runner_factory=lambda: _Runner(sessions, []))._poll_and_trigger()
+    with sessions() as db:
+        [execution] = db.query(Execution).all()
+        assert len(execution.execution_id) <= 255
+
+
+def test_a_schedules_name_makes_an_id_that_fits_a_url(sessions, sync_threads):
+    with sessions() as db:
+        _schedule(db, "due", "daily/eu #1")
+    scheduler = PipelineScheduler(pipeline_runner_factory=lambda: _Runner(sessions, []))
+    scheduler._poll_and_trigger()
+    with sessions() as db:
+        [execution] = db.query(Execution).all()
+        assert execution.execution_id.startswith("sched-daily-eu-1-")

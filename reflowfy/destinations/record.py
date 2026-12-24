@@ -43,7 +43,6 @@ optional records chose may fail without failing the job: the failure is logged a
 counted (``failed_optional``, ``destinations_failed_optional`` in the job's stats).
 """
 
-import asyncio
 import inspect
 import json
 import threading
@@ -351,14 +350,10 @@ class RecordDestination(BaseDestination):
     async def _call_async(self, record: Any, runtime_params: Any) -> Any:
         if self.timeout is None:
             return await await_user_code(self.destination_for_record(record, runtime_params))
-        try:
-            return await wait_for(
-                lambda: await_user_code(self.destination_for_record(record, runtime_params)),
-                self.timeout,
-            )
-        except asyncio.TimeoutError as exc:
-            # The bare asyncio.TimeoutError says nothing on its own.
-            raise TimeoutError(f"timed out after {self.timeout}s") from exc
+        return await wait_for(
+            lambda: await_user_code(self.destination_for_record(record, runtime_params)),
+            self.timeout,
+        )
 
     def _advise(self, routed: int) -> None:
         """Say once when every record got a destination of its own.

@@ -1,5 +1,6 @@
 """Unit tests for KafkaJobConsumer per-message handling."""
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -11,6 +12,9 @@ from reflowfy.worker.presence import WorkerPresence
 def _consumer():
     # Build without the DB-touching __init__; only exercise _process_message.
     c = KafkaJobConsumer.__new__(KafkaJobConsumer)
+    c._stopping = asyncio.Event()
+    c._stop_requested = False
+    c._loop = None
     c.consumer = AsyncMock()
     c.executor = AsyncMock()
     # What __init__ builds: the presence row the consumer marks the job in hand on.

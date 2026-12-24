@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import reflowfy.reflow_manager.app as app_module
 from reflowfy.reflow_manager.database import get_db
-from reflowfy.store.models import Base, DLQJobArchive, Execution, PipelineSchedule
+from reflowfy.store.models import Base, DLQJobArchive, Execution, Job, PipelineSchedule
 
 T0 = datetime(2026, 3, 1, 8, 0, 0)
 
@@ -82,7 +82,10 @@ def scheduled(db: Session) -> Session:
     _schedule(db, "nightly", "daily", cron="0 3 * * *", enabled="false")
     _schedule(db, "other", "default", last_execution_id="gone")  # its execution was purged
     _execution(db, "run-1", "nightly", "completed", jobs_completed=4)
-    _execution(db, "run-2", "nightly", "failed", jobs_completed=1, jobs_failed=2)
+    # The row's own counters are behind until the run ends: the jobs are what is counted.
+    _execution(db, "run-2", "nightly", "failed", jobs_completed=0, jobs_failed=0)
+    for n, state in enumerate(("completed", "failed", "failed")):
+        db.add(Job(job_id=f"run-2-{n}", execution_id="run-2", state=state, job_payload={}))
     _execution(db, "run-3", "nightly", "running")
     _execution(db, "run-4", "nightly", "pending")
     _execution(db, "run-5", "nightly", "completed")

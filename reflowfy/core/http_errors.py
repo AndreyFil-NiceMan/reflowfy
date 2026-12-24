@@ -52,8 +52,8 @@ def log_response_body(logger: logging.Logger, response: httpx.Response, owner: s
 
 
 def is_permanent(status_code: int) -> bool:
-    """A 4xx that sending the same request again cannot fix."""
-    return 400 <= status_code < 500 and status_code not in RETRYABLE_4XX
+    """A redirect or a 4xx: sending the same request again cannot fix it."""
+    return 300 <= status_code < 500 and status_code not in RETRYABLE_4XX
 
 
 def retry_after_seconds(response: httpx.Response) -> Optional[float]:

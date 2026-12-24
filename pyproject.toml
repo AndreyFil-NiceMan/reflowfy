@@ -42,7 +42,7 @@ dependencies = [
     "structlog>=23.2.0",
     "tenacity>=8.2.3",
     # Async worker dependencies
-    "aiokafka==0.12.0",
+    "aiokafka[lz4,snappy,zstd]==0.12.0",
     "python-dotenv>=1.0.0",
     # TypeVar(default=...), TypedDict, Required/NotRequired on Python 3.10:
     # typing's own versions get __required_keys__ wrong there, and the derived

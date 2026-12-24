@@ -11,6 +11,7 @@ import json
 import logging
 import os
 from typing import Any, Awaitable, Callable, Dict, MutableMapping, Optional, cast
+from urllib.parse import quote
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +98,7 @@ class BearerTokenMiddleware:
         logger.info(
             "Rejected %s request to %s: %s bearer token",
             scope.get("method"),
-            scope.get("path"),
+            quote(str(scope.get("path"))),  # decoded: a %0A in it began a line of its own
             reason,
             extra={"event": "auth_rejected", "reason": reason},
         )

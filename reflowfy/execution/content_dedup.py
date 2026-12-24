@@ -362,9 +362,20 @@ async def mark_record_hashes_sent(db: Any, hashes: Sequence[bytes], holder: str 
         )
 
 
-async def release_record_hashes(session_factory: Any, hashes: Sequence[bytes], job_id: str) -> None:
-    """Release this job's own record claims so a retry can send them."""
+async def release_record_hashes(
+    session_factory: Any, hashes: Sequence[bytes], job_id: str, claim_token: Optional[str]
+) -> bool:
+    """Release this job's own record claims so a retry can send them.
+
+    False, and nothing is released, when another delivery has claimed the job since the one
+    holding ``claim_token`` (None: it could not claim the job; not checked).
+    """
     async with session_factory() as db:
+        if claim_token is not None:
+            # Locked: the job cannot be claimed again between this look and the commit.
+            row = select(Job.claimed_by).where(Job.job_id == job_id).with_for_update()
+            if (await db.execute(row)).scalar_one_or_none() not in (None, claim_token):
+                return False
         for part in _chunks(list(dict.fromkeys(hashes))):
             await db.execute(
                 delete(ProcessedRecord).where(
@@ -372,6 +383,7 @@ async def release_record_hashes(session_factory: Any, hashes: Sequence[bytes], j
                 )
             )
         await db.commit()
+    return True
 
 
 def sent_holder(job_id: str) -> str:
