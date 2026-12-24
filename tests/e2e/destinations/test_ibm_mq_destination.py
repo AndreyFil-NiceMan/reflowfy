@@ -25,6 +25,7 @@ from tests.e2e.polling import POLL_INTERVAL
 REFLOW_MANAGER_URL = os.getenv("E2E_REFLOW_MANAGER_URL", "http://localhost:8002")
 PIPELINE_NAME = "e2e_ibm_mq_test"
 QUEUE = "DEV.REFLOWFY.E2E"
+SECOND_QUEUE = "DEV.REFLOWFY.E2E.SECOND"
 SMALL_QUEUE = "DEV.REFLOWFY.E2E.SMALL"  # 700 messages of at most 2000 bytes
 MAX_WAIT = 120
 
@@ -52,9 +53,14 @@ def small_queue() -> Iterator[Queue]:
     yield from _open(SMALL_QUEUE)
 
 
-def _start(manager: httpx.Client, **params: Any) -> str:
+@pytest.fixture
+def second_queue() -> Iterator[Queue]:
+    yield from _open(SECOND_QUEUE)
+
+
+def _start(manager: httpx.Client, pipeline: str = PIPELINE_NAME, **params: Any) -> str:
     params = {"run": f"ibm-mq-{uuid.uuid4().hex[:8]}", **params}
-    resp = manager.post("/run", json={"pipeline_name": PIPELINE_NAME, "runtime_params": params})
+    resp = manager.post("/run", json={"pipeline_name": pipeline, "runtime_params": params})
     assert resp.status_code == 202, f"/run failed {resp.status_code}: {resp.text}"
     return str(resp.json()["execution_id"])
 
@@ -67,14 +73,19 @@ def _finished(manager: httpx.Client, execution_id: str) -> bool:
     return _state(manager, execution_id) in ("completed", "failed")
 
 
-def _job(manager: httpx.Client, execution_id: str, state: str) -> Dict[str, Any]:
-    """The run's one job, once the run has ended in ``state``."""
+def _jobs(manager: httpx.Client, execution_id: str, state: str) -> List[Dict[str, Any]]:
+    """The run's jobs, once the run has ended in ``state``."""
     deadline = time.time() + MAX_WAIT
     while time.time() < deadline and not _finished(manager, execution_id):
         time.sleep(POLL_INTERVAL)
-    (job,) = manager.get(f"/executions/{execution_id}/jobs").json()
-    assert (_state(manager, execution_id), job["state"]) == (state, state), job
-    return dict(job)
+    jobs = list(manager.get(f"/executions/{execution_id}/jobs").json())
+    assert {_state(manager, execution_id), *(job["state"] for job in jobs)} == {state}, jobs
+    return jobs
+
+
+def _job(manager: httpx.Client, execution_id: str, state: str) -> Dict[str, Any]:
+    (job,) = _jobs(manager, execution_id, state)
+    return job
 
 
 def _ids(messages: List[Message]) -> List[int]:
@@ -128,6 +139,77 @@ def test_a_job_that_cannot_be_sent_says_why_and_writes_nothing(manager, queue, s
     assert message in job["error_message"], job
     assert "passw0rd" not in job["error_message"] and "wrong" not in job["error_message"]
     assert queue.take_all() == []
+
+
+@pytest.mark.parametrize(
+    "settings, message",
+    [
+        ({"queue": "NOT A QUEUE"}, "queue 'NOT A QUEUE' is not a valid queue name"),
+        ({"password": None}, "give username and password together"),
+        ({"cipher_spec": "ANY_TLS12"}, "give cipher_spec and key_repository together"),
+        ({"password": "pässword"}, "password has a character that is not ASCII"),
+        ({"conn_name": "mq:1414"}, "conn_name 'mq:1414' is not 'host(port)'"),
+        ({"conn_name": []}, "conn_name is empty"),
+        ({"properties": {"order-id": "{id}"}}, "property name 'order-id' is not one MQ takes"),
+    ],
+)
+def test_a_wrong_setting_fails_the_job_with_what_is_wrong(manager, settings, message):
+    execution = _start(manager, scenario="bad_settings", settings=settings)
+
+    job = _job(manager, execution, "failed")
+
+    assert message in job["error_message"], job
+    assert "pässword" not in job["error_message"]
+
+
+@pytest.mark.parametrize(
+    "function, message",
+    [
+        ("raises", "properties function failed on record 1 of 20: KeyError"),
+        ("list", "properties on record 1 of 20 must be a mapping of name to str, got list"),
+        ("number", "property 'id' on record 1 of 20 is int; property values must be str"),
+        ("text", "property 'name' on record 1 of 20 is not valid Unicode text"),
+    ],
+)
+def test_a_properties_function_that_is_wrong_writes_nothing(manager, queue, function, message):
+    job = _job(manager, _start(manager, scenario="bad_function", function=function), "failed")
+
+    assert message in job["error_message"], job
+    assert queue.take_all() == []
+
+
+def test_a_server_that_never_answers_fails_the_job(manager):
+    job = _job(manager, _start(manager, scenario="silent"), "failed")
+
+    assert "Could not connect to queue manager 'QM1'" in job["error_message"], job
+    assert "MQRC_Q_MGR_NOT_AVAILABLE (2059)" in job["error_message"], job
+
+
+def test_a_connection_closed_between_two_jobs_is_replaced(manager, queue, second_queue):
+    _jobs(manager, _start(manager, scenario="idle"), "completed")
+
+    assert _ids(queue.take_all()) == list(range(1, 11))
+    assert _ids(second_queue.take_all()) == list(range(11, 21))
+
+
+def test_a_job_stopped_half_way_leaves_whole_units_and_its_retry_the_rest(
+    manager, queue, second_queue
+):
+    execution = _start(manager, pipeline="e2e_ibm_mq_stopped", count=2000)
+    job = _job(manager, execution, "failed")
+    assert "stopped on purpose" in job["error_message"], job
+    first = [_ids(q.take_all()) for q in (queue, second_queue)]
+    for ids in first:
+        assert ids == list(range(1, len(ids) + 1)) and len(ids) % 500 == 0
+    assert 500 <= len(first[0]) + len(first[1]) < 4000  # it was stopped
+
+    resp = manager.post(f"/executions/{execution}/retry-failed")
+    assert resp.status_code == 200, resp.text
+
+    _job(manager, execution, "completed")
+    rest = [_ids(q.take_all()) for q in (queue, second_queue)]
+    for before, after in zip(first, rest):
+        assert before + after == list(range(1, 2001))
 
 
 def test_a_message_too_large_for_the_queue_is_named_and_not_retried(manager, small_queue):

@@ -62,7 +62,7 @@ UNIT_BYTES = 16 * 1024 * 1024
 CONNECT_TIMEOUT_SECONDS = 30.0
 """How long a connection may take, for a server that accepts it and never answers."""
 
-CLOSE_TIMEOUT_SECONDS = 10.0
+CLOSE_TIMEOUT_SECONDS = 3.0
 """How long closing waits for a connection that is still busy; it is closed later then."""
 
 _TCP_TIMEOUT_SECONDS = "10"
@@ -145,6 +145,7 @@ class _Connection:
     def _work(self) -> None:
         while (call := self._calls.get()) is not None:
             call()
+            del call  # and the messages it wrote: the next one may be minutes away
 
     def _submit(self, fn: Callable[..., T], *args: Any) -> "concurrent.futures.Future[T]":
         future: "concurrent.futures.Future[T]" = concurrent.futures.Future()
@@ -293,7 +294,7 @@ def _failure(doing: str, error: Exception) -> DestinationError:
     if isinstance(error, DestinationError):
         return error
     reason = getattr(error, "reason", None)
-    if reason is None:
+    if not isinstance(reason, int):  # not the client's own error
         return DestinationError("ibm_mq", f"{doing}: {type(error).__name__}: {error}", error)
     name = str(cast(Any, error).error_as_string()).rpartition(" ")[2]
     kind = PermanentDestinationError if reason in _PERMANENT_REASONS else DestinationError
@@ -372,6 +373,14 @@ class IBMMQDestination(BaseDestination):
             raise ValueError("ibm_mq_destination: give username and password together")
         if bool(cipher_spec) != bool(key_repository):
             raise ValueError("ibm_mq_destination: give cipher_spec and key_repository together")
+        for name, value in (
+            ("queue_manager", queue_manager),
+            ("username", username),
+            ("password", password),
+            ("key_repository_password", key_repository_password),
+        ):
+            if value and not value.isascii():  # the client takes no other text
+                raise ValueError(f"ibm_mq_destination: {name} has a character that is not ASCII")
         properties_fn: Optional[PropertiesFn] = None
         config: Dict[str, Any] = {
             "queue_manager": queue_manager,
@@ -612,6 +621,9 @@ class IBMMQDestination(BaseDestination):
         reused = connection.reused
         try:
             await connection.run(connection.check, queue_name)
+        except asyncio.CancelledError:
+            await self._drop(connection)
+            raise
         except Exception as e:
             await self._drop(connection)
             failure = _failure(f"Could not open queue '{queue_name}'", e)
@@ -669,7 +681,11 @@ def _checked_properties(properties: object, where: str) -> Dict[str, str]:
         )
     checked: Dict[str, str] = {}
     for name, value in cast(Mapping[Any, Any], properties).items():
-        if not isinstance(name, str) or not all(p.isidentifier() for p in name.split(".")):
+        if (
+            not isinstance(name, str)
+            or not name.isascii()
+            or not all(part.isidentifier() for part in name.split("."))
+        ):
             raise ValueError(
                 f"ibm_mq_destination: property name {name!r}{where} is not one MQ takes "
                 "(letters, digits and '_', not starting with a digit)"

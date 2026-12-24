@@ -232,6 +232,9 @@ class TestSettings:
             ({"username": "app"}, "username and password together"),
             ({"cipher_spec": "ANY_TLS12"}, "cipher_spec and key_repository together"),
             ({"properties": {"order-id": "{id}"}}, "property name 'order-id' is not one MQ takes"),
+            ({"properties": {"é": "x"}}, "property name 'é' is not one MQ takes"),
+            ({"username": "app", "password": "pässword"}, "password has a character that is not"),
+            ({"queue_manager": "QMÉ"}, "queue_manager has a character that is not ASCII"),
             ({"properties": {"id": 7}}, "property 'id' is int"),
             ({"properties": "tenant"}, "must be a mapping of name to str, got str"),
         ],
@@ -239,8 +242,9 @@ class TestSettings:
     def test_a_wrong_setting_fails_when_the_destination_is_built(
         self, wrong: Dict[str, Any], message: str
     ) -> None:
-        with pytest.raises(ValueError, match=message):
+        with pytest.raises(ValueError, match=message) as refused:
             destination(**wrong)
+        assert "pässword" not in str(refused.value)
 
     def test_identity_is_where_records_go_not_how(self) -> None:
         plain = destination(username="app", password="a")
@@ -446,9 +450,11 @@ class TestErrors:
         assert mq.queue == []
 
     async def test_an_error_that_is_not_mqs_is_retried(self, mq: FakeMQ) -> None:
-        mq.commit_errors = [RuntimeError("odd")]
-        with pytest.raises(DestinationError, match="not written: RuntimeError: odd"):
-            await destination().send(records(1))
+        # A UnicodeEncodeError has a "reason" too, which is no MQ reason code.
+        for error in (RuntimeError("odd"), UnicodeEncodeError("ascii", "x", 0, 1, "odd")):
+            mq.commit_errors = [error]
+            with pytest.raises(DestinationError, match=f"not written: {type(error).__name__}: "):
+                await destination().send(records(1))
 
     async def test_connection_errors(self, mq: FakeMQ) -> None:
         mq.connect_errors = [MQMIError(2, 2538), MQMIError(2, 2035)]
@@ -579,6 +585,32 @@ class TestHealth:
         assert not await d.health_check()
         assert len(mq.open_errors) == 1
 
+    async def test_a_check_that_is_stopped_leaves_its_connection_to_no_one(
+        self, mq: FakeMQ
+    ) -> None:
+        checking, go_on = threading.Event(), threading.Event()
+        original = mq.Queue.close
+
+        def held(self: Any) -> None:
+            checking.set()
+            go_on.wait(30)
+            original(self)
+
+        mq.Queue.close = held
+        async with loop_pool_scope():
+            d = destination()
+            check = asyncio.create_task(d.health_check())
+            await until(checking.is_set)
+            check.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await check
+            mq.Queue.close = original
+            await destination().send(records(1))  # does not wait for the call that hangs
+            go_on.set()
+            await d.close()
+        assert sent_ids(mq) == [0]
+        assert [c.disconnected for c in mq.connections] == [1, 1]
+
     async def test_unhealthy(self, mq: FakeMQ, caplog: pytest.LogCaptureFixture) -> None:
         mq.open_errors = [MQMIError(2, 2085)]
         target = logging.getLogger("reflowfy")
@@ -642,5 +674,8 @@ class TestLoadingTheClient:
         monkeypatch.setattr(os, "access", lambda path, mode: writable)
         monkeypatch.setattr(ibm_mq.tempfile, "mkdtemp", lambda prefix: "made")
         monkeypatch.setattr(importlib, "import_module", lambda name: "client")
+        monkeypatch.delenv("MQTCPTIMEOUT")
+        monkeypatch.delenv("MQRCVBLKTO")
         assert ibm_mq._load_client() == "client"
+        assert (os.environ["MQTCPTIMEOUT"], os.environ["MQRCVBLKTO"]) == ("10", "10")
         assert os.environ.get("MQ_OVERRIDE_DATA_PATH") == expected
