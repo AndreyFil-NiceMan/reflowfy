@@ -16,7 +16,9 @@ test('runs a pull pipeline once its required params are set', async ({ page }) =
 
 test('runs a push pipeline with the example records', async ({ page }) => {
   await open(page, '/pipelines/order_enrichment/run')
-  await page.getByRole('button', { name: /example/i }).click()
+  await page.getByRole('button', { name: 'Insert example strings' }).click()
+  await expect(page.getByText('Pushes 3 strings.')).toBeVisible()
+  await page.getByRole('button', { name: 'Insert example objects' }).click()
   await page.getByRole('button', { name: 'Start order_enrichment' }).click()
   await expect(toast(page)).toContainText('accepted (202)')
   await titled(page, /^order_enrichment \w{8}/)

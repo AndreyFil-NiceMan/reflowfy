@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { PIPELINES } from '../../src/api/mockData'
-import { useRunForm } from '../../src/lib/runForm'
+import { describeRecords, useRunForm } from '../../src/lib/runForm'
 
 describe('useRunForm', () => {
   it('says which params are not copied, but not the two the DLQ adds to its own runs', () => {
@@ -39,5 +39,24 @@ describe('useRunForm', () => {
     const dry = (v: unknown) =>
       renderHook(() => useRunForm(base, { params: { dry_run: v }, rate_limit: null, record_rate_limit: null, reason: null }, true)).result.current.params.dry_run
     expect([dry('false'), dry('0'), dry(false), dry('true'), dry(true)]).toEqual([false, false, false, true, true])
+  })
+
+  it('reads records of any JSON value, and straightens only the quotes around strings', () => {
+    const p = PIPELINES.find((x) => x.name === 'order_enrichment')
+    const { result } = renderHook(() => useRunForm(p, undefined, false))
+    const read = (text: string) => {
+      act(() => result.current.setRecords(text))
+      return result.current.parsed
+    }
+    expect(read('["a", 7, null, {"id": 1}]')).toEqual(['a', 7, null, { id: 1 }])
+    expect(read('["say “hi”", “b”]')).toEqual(['say “hi”', 'b'])
+    expect(read('[{“id”: “x”}]')).toEqual([{ id: 'x' }])
+    expect(read('["a" "b"]')).toBeNull()
+  })
+
+  it('says what will be pushed', () => {
+    expect(describeRecords(['a'])).toBe('1 string')
+    expect(describeRecords([{ id: 1 }, {}, 'a'])).toBe('2 objects and 1 string')
+    expect(describeRecords([null, null, [1], 'a'])).toBe('2 nulls, 1 list and 1 string')
   })
 })
