@@ -153,7 +153,7 @@ The manager's `GET /pipelines` returns `pipeline.to_dict()`:
 | Rate per minute sparkline | ✅ `jobs_per_minute` in `/stats`: jobs finished in each of the last 30 minutes, oldest first | — |
 | Jobs table with state filter and paging | ✅ `/jobs?state=&limit=&offset=&compact=true` | The totals per state are `/stats`'s counts, so no count route. `compact=true` cuts every payload list past 20 items and names it in `_truncated`. |
 | Errors tab, grouped | ✅ `/errors?group=error_type` | `{error_type, count, executions, pipelines, first_failed_at, last_failed_at, sample_job_id, sample_execution_id, sample_error_message}` |
-| Job drawer: stats | ✅ | `stats.steps: [{name, mode, records_in, records_out, duration_ms, concurrency?, skip_reasons?}]`, one per applied step (`job_stats.step_entry`), beside `transformation_times`. Jobs from before it show times only. |
+| Job drawer: stats | ✅ | `stats.steps: [{name, mode, records_in, records_out, duration_ms, concurrency?, skip_reasons?}]`, one per applied step (`job_stats.step_entry`), beside `transformation_times`. Jobs from before it show times only. `stats.timeline: [{step, start_ms, duration_ms, records_in?, records_out?, failed?}]` adds the fetch, the duplicate check, the health check and the send, and says which step failed, with tracing off too. |
 | Job drawer: `error_history[].at` | ✅ | Each entry carries `at` (the worker's clock, naive UTC). |
 | Job drawer: `destination_type` | ✅ | In `JobStats`: the class, or a fan-out's chosen classes. |
 | Job drawer: the reflow.jobs message | ✅ `job_payload`, redacted by `public_row`; the console asks for `compact=true` | — |

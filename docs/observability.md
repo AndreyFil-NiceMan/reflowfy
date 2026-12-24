@@ -75,6 +75,9 @@ process_job
     └── send KafkaDestination      (one per destination, with a fan-out or a per-record destination)
 ```
 
+The job row says the same of every job, traced or not: `stats.timeline` holds each step's start,
+duration and record counts, and `failed` on the step it failed in.
+
 A step's retries are events on its span, and so are the records whose call raised (20 at most
 per span; `SkipRecord`s are only counted). Spans carry counts, names and error types, never
 record values, error messages, a `SkipJob`'s reason or credentials. A job stopped by a cancel is

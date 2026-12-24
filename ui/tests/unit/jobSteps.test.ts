@@ -190,6 +190,25 @@ describe('the steps of an attempt', () => {
     ])
   })
 
+  it('come from the row where the trace has no steps', () => {
+    const row = job({ state: 'completed', stats: { ...stats, timeline: [{ step: 'destination.send', start_ms: 29, duration_ms: 20 }] as never } })
+    const { rows, timed } = jobSteps(row, [span('r', null, 'process_job', 0, 50)])
+    expect(timed).toBe(true)
+    expect(rows.at(-1)).toMatchObject({ name: 'Send to Kafka', start: 29, ms: 20 })
+  })
+
+  it('are listed once when a job transformed per slice ran them again', () => {
+    const again = (start_ms: number, failed = false) => ({ step: 'transform clean', start_ms, duration_ms: 5, failed })
+    const row = job({ state: 'failed', error_message: 'x', stats: { ...stats, error_type: 'KeyError', timeline: [again(1), again(10, true)] as never } })
+    const clean = jobSteps(row, null).rows.filter((r) => r.name === 'clean')
+    expect(clean.map((r) => [r.start, r.ms, r.status])).toEqual([[1, 10, 'failed']])
+  })
+
+  it('name the send for a history row that sent nothing and says no more than its error', () => {
+    const rows = jobSteps(job({ state: 'failed', stats: { records_input: 5, error_type: 'DestinationError' } }), null).rows
+    expect(rows.at(-1)!.status).toBe('failed')
+  })
+
   it('keeps a span whose name it does not know, and what it cannot word', () => {
     const { rows } = jobSteps(null, [span('x', 'gone', 'something new', 0, 1, { attributes: { waiting: 'True' } })])
     expect(rows).toMatchObject([{ name: 'something new', details: [['waiting', 'True']] }])
