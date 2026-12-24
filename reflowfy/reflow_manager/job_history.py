@@ -181,9 +181,9 @@ def failures_over_time(
     *,
     pipeline: Optional[str] = None,
     error_type: Optional[str] = None,
-) -> Dict[Optional[str], List[int]]:
-    """The failed jobs of :func:`error_groups` in each of ``parts`` equal parts of
-    ``[since, until)``, oldest first, by error type."""
+) -> Dict[Optional[str], Dict[int, int]]:
+    """The failed jobs of :func:`error_groups` by error type, in each of the ``parts`` equal
+    parts of ``[since, until)`` that has any (0 is the oldest)."""
     seconds = (until - since).total_seconds() / parts
     part = func.floor((extract("epoch", Job.completed_at) - _epoch(since)) / seconds)
     query = db.query(ERROR_TYPE, part, func.count()).filter(
@@ -191,10 +191,12 @@ def failures_over_time(
     )
     if pipeline is not None:
         query = query.join(Execution, Execution.execution_id == Job.execution_id)
-    found: Dict[Optional[str], List[int]] = {}
+    found: Dict[Optional[str], Dict[int, int]] = {}
     for kind, n, count in query.group_by(ERROR_TYPE, part).all():
         # A time a rounding error away from an edge stays inside the range.
-        found.setdefault(kind, [0] * parts)[min(max(int(n), 0), parts - 1)] += int(count)
+        inside = min(max(int(n), 0), parts - 1)
+        counts = found.setdefault(kind, {})
+        counts[inside] = counts.get(inside, 0) + int(count)
     return found
 
 

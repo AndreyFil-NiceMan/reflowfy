@@ -465,7 +465,8 @@ def get_error_groups(
         over_time = failures_over_time(db, start, end, parts, **only)
         for group in groups:
             # A job that failed between the two reads: its type may be in one only.
-            group["over_time"] = over_time.get(group["error_type"], [0] * parts)
+            counts = over_time.get(group["error_type"], {})
+            group["over_time"] = [counts.get(part, 0) for part in range(parts)]
     return {
         "since": start.isoformat() if start else None,
         "until": end.isoformat() if end else None,
