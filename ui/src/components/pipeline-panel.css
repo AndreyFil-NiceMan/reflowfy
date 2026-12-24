@@ -19,37 +19,9 @@
   background: var(--main-soft);
 }
 
+/* Under the folder's name, past its arrow. */
 .pipeline-id {
-  display: grid;
-  grid-template-columns: 32px minmax(0, 1fr);
-  gap: 0 var(--s-3);
-  align-items: center;
-}
-
-.pipeline-tile {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  background: var(--idle-soft);
-  color: var(--ink-2);
-}
-
-.pipeline-tile svg {
-  width: 16px;
-  height: 16px;
-}
-
-.pipeline-tile .product-icon {
-  width: 20px;
-  height: 20px;
-  overflow: visible;
-}
-
-.pipeline-tile[data-state='failed'] {
-  background: var(--fail-soft);
-  color: var(--fail);
+  padding-left: 24px;
 }
 
 .pipeline-id .sub {
@@ -69,6 +41,14 @@
   width: 14px;
   height: 14px;
   color: var(--ink-3);
+}
+
+.pipeline-route .product-icon,
+.pipeline-route .lucide-queue {
+  width: 16px;
+  height: 16px;
+  color: var(--ink-2);
+  overflow: visible;
 }
 
 /* ---------- A pipeline's panel ---------- */

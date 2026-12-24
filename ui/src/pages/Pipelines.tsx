@@ -213,22 +213,17 @@ export function Pipelines() {
                         <TableRow key={p.name} className="pipeline-row cursor-pointer" data-open={p.name === name ? '' : undefined} onClick={() => open(p)}>
                           <TableCell>
                             <div className="pipeline-id">
-                              <span className="pipeline-tile" data-state={stands(p, last, 'failed') ? 'failed' : undefined}>
-                                <ConnectorIcon of={p.source} />
+                              <Link className="primary-cell" to={`/pipelines/${p.name}`} onClick={(e) => e.stopPropagation()}>
+                                {p.name}
+                              </Link>
+                              <span className="sub" title={p.description}>
+                                {p.description}
                               </span>
-                              <div className="min-w-0">
-                                <Link className="primary-cell" to={`/pipelines/${p.name}`} onClick={(e) => e.stopPropagation()}>
-                                  {p.name}
-                                </Link>
-                                <span className="sub" title={p.description}>
-                                  {p.description}
-                                </span>
-                              </div>
                             </div>
                           </TableCell>
                           <TableCell>
                             <span className="pipeline-route">
-                              {p.source.type} <ArrowRight aria-label="to" /> <ConnectorIcon of={p.destination} /> {p.destination.type}
+                              <ConnectorIcon of={p.source} /> {p.source.type} <ArrowRight aria-label="to" /> <ConnectorIcon of={p.destination} /> {p.destination.type}
                             </span>
                           </TableCell>
                           <TableCell>
