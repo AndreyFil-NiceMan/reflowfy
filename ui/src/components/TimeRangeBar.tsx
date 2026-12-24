@@ -178,7 +178,7 @@ function RangeMenu({ time, history, onClose }: { time: TimeRange; history: boole
           To
           <input className="input" type="datetime-local" value={to} required onChange={(e) => setTo(e.target.value)} />
         </label>
-        <button className="btn btn-primary">Apply</button>
+        <button type="submit" className="btn btn-primary">Apply</button>
         <p className="range-note" role={error ? 'alert' : undefined}>
           {error ?? kept}
         </p>
