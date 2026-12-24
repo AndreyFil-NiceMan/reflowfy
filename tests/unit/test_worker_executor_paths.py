@@ -77,10 +77,10 @@ def failed_by_type(pipeline: str, error_type: str) -> float:
     )
 
 
-async def cancelled_in(work: Any, seconds: float) -> None:
-    """Cancel ``work`` from outside after ``seconds``, as a worker's shutdown does."""
+async def cancelled_once(reached: asyncio.Event, work: Any) -> None:
+    """Cancel ``work`` from outside once it has ``reached`` a point, as a worker's shutdown does."""
     task = asyncio.ensure_future(work)
-    await asyncio.sleep(seconds)
+    await asyncio.wait_for(reached.wait(), 30)
     task.cancel()
     await task
 
@@ -105,11 +105,13 @@ class FakeDest:
         self.sent: List[Any] = []
         self.closed = False
         self.during_send: List[Any] = []
+        self.sending = asyncio.Event()
 
     async def health_check(self) -> bool:
         return self.healthy
 
     async def send_with_retry(self, records: List[Any], params: Dict[str, Any]) -> None:
+        self.sending.set()
         if self.send_delay:
             await asyncio.sleep(self.send_delay)
         if self.send_error is not None:
@@ -476,7 +478,7 @@ class TestContentDedup:
 
         with pytest.raises(asyncio.CancelledError):
             work = stub_worker.execute_job(_payload("p2-release-c", dedup_check=True))
-            await cancelled_in(work, 0.2)
+            await cancelled_once(dest.sending, work)
 
         release.assert_awaited_once()
         assert stub_worker.updates == []  # the row is left for the redelivery

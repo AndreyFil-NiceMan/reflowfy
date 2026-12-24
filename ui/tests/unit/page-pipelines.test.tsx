@@ -1,7 +1,7 @@
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { PIPELINES } from '../../src/api/mockData'
-import { fakeApi, history, noApi, pipelineHistory } from './fakeApi'
+import { ago, execution, fakeApi, history, noApi, pipelineHistory } from './fakeApi'
 import { onSource, renderAt, titled } from './render'
 
 const folders = () => screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)
@@ -56,6 +56,38 @@ describe('Pipelines on the API', () => {
     await screen.findByText('orders_sync')
     expect(screen.getByText('enrich_users')).toBeInTheDocument()
     expect(screen.getAllByText('Never run')).toHaveLength(1)
+  })
+})
+
+describe('Pipelines and what the list in hand leaves out', () => {
+  it('finds the last run of a pipeline behind 230 newer ones', async () => {
+    const api = fakeApi()
+    api.db.executions = [
+      ...Array.from({ length: 230 }, (_, i) => execution({ execution_id: `e-busy-${i}`, state: 'completed', created_at: ago(i / 10) })),
+      execution({ execution_id: 'e-daily', pipeline_name: 'enrich_users', state: 'failed', created_at: ago(600) }),
+    ]
+    await renderAt('/pipelines')
+    await onSource('live')
+    await waitFor(() => expect(screen.getByText('enrich_users').closest('.pipe-row')).toHaveTextContent('Failed'))
+    expect(screen.queryByText('Never run')).not.toBeInTheDocument()
+  })
+
+  it('shows what of the project did not load, in the list and on the page of a missing one', async () => {
+    const api = fakeApi()
+    api.db.problems = ["pipelines/broken.py: ModuleNotFoundError: No module named 'pandaz'", 'pipelines/b.py: two pipelines are named orders']
+    const { router, user } = await renderAt('/pipelines')
+    await onSource('live')
+    const said = await screen.findByText(/No module named 'pandaz'/)
+    expect(said.closest('[role=alert]')).toHaveTextContent('2 problems in the project’s files.')
+    await user.type(screen.getByLabelText('Filter pipelines'), 'broken')
+    expect(screen.getByText(/see the errors above/)).toBeInTheDocument()
+
+    await act(async () => router.navigate('/pipelines/broken'))
+    expect(await screen.findByText('It may be in one of the files that did not load.')).toBeInTheDocument()
+
+    api.db.problems = api.db.problems.slice(0, 1)
+    await act(async () => router.navigate('/pipelines'))
+    expect(await screen.findByText(/2 problems|One problem/)).toBeInTheDocument()
   })
 })
 

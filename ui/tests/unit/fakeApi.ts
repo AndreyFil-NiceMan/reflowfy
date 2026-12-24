@@ -13,6 +13,8 @@ export interface Call {
   path: string
   query: Record<string, string>
   body: unknown
+  /** The body as it was sent: a number too large for JavaScript is changed in `body`. */
+  text: string | null
   auth: string | null
 }
 
@@ -509,6 +511,10 @@ export interface FakeApi {
   db: {
     config: A.ApiConfig | null
     pipelines: A.ListedPipeline[]
+    /** What of the project did not load. */
+    problems: string[]
+    /** What `POST /dlq/schedule` warns of. */
+    warnings: string[] | null
     schedules: A.ScheduleRow[]
     executions: A.ExecutionRow[]
     stats: Map<string, A.ExecutionStats>
@@ -550,6 +556,8 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
     db: {
       config: { version: '9.9.9', auth: Boolean(opts.token), kibana_url: null },
       pipelines: seed ? [structuredClone(PIPELINE), structuredClone(PUSH_PIPELINE)] : [],
+      problems: [],
+      warnings: null,
       schedules: seed ? [structuredClone(SCHEDULE)] : [],
       executions: seed
         ? [
@@ -654,7 +662,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
     const m = (re: RegExp) => re.exec(c.path)
     let hit: RegExpExecArray | null
     if (c.method === 'GET' && c.path === '/config') return db.config ? ok('GET /config', db.config) : json(404, { detail: 'Not Found' })
-    if (c.method === 'GET' && c.path === '/pipelines') return ok('GET /pipelines', { pipelines: db.pipelines, problems: [] })
+    if (c.method === 'GET' && c.path === '/pipelines') return ok('GET /pipelines', { pipelines: db.pipelines, problems: db.problems })
     if (c.method === 'GET' && c.path === '/schedules') return ok('GET /schedules', { schedules: db.schedules, total: db.schedules.length })
     if (c.method === 'GET' && c.path === '/executions') {
       // As the manager answers: every filter, newest first (ties by id, descending), then the
@@ -673,6 +681,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
             (!c.query.until || created(e) <= Date.parse(c.query.until)),
         )
         .sort((a, b) => created(b) - created(a) || String(b.execution_id).localeCompare(String(a.execution_id)))
+        .filter((e, i, all) => c.query.latest !== 'true' || all.findIndex((x) => x.pipeline_name === e.pipeline_name) === i)
       let from = 0
       if (c.query.before) {
         from = rows.findIndex((e) => e.execution_id === c.query.before) + 1
@@ -869,7 +878,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       if (!db.pipelines.some((p) => p.name === b.pipeline_name)) return json(404, { detail: `Pipeline '${b.pipeline_name}' not found` })
       const row = dlqRow({ id: db.dlq.length + 100, pipeline_name: b.pipeline_name, delay_minutes: b.delay_minutes ?? 0, scheduled_at: ago(-(b.delay_minutes ?? 0)), job_payload: b.job_payload, rate_limit: b.rate_limit ?? null, record_rate_limit: b.record_rate_limit ?? null, reason: b.reason ?? null })
       db.dlq.push(row)
-      return ok('POST /dlq/schedule', row, 201)
+      return ok('POST /dlq/schedule', { ...row, warnings: db.warnings }, 201)
     }
     return json(404, { detail: 'Not Found' })
   }
@@ -882,6 +891,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       path: u.pathname,
       query: Object.fromEntries(u.searchParams),
       body: typeof init?.body === 'string' ? JSON.parse(init.body) : null,
+      text: typeof init?.body === 'string' ? init.body : null,
       auth: headers.get('Authorization'),
     }
     api.calls.push(c)

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { CalendarClock, CircleAlert, Play } from 'lucide-react'
-import { ActionError, runFound, runPipeline, scheduleDlq, useStore, useWatchExecution } from '../api/store'
+import { failure, runFound, runPipeline, scheduleDlq, useStore, useWatchExecution } from '../api/store'
 import { url } from '../api/client'
 import { foundBody, runRequest, scheduleBody } from '../api/live'
 import type { ExecutionMode, RunOptions } from '../api/types'
@@ -9,6 +9,7 @@ import { Crumbs } from '../components/Crumbs'
 import { Empty, Plate } from '../components/bits'
 import { useToast } from '../components/overlays'
 import { LimitFields, ParamFields, ReasonField, WhenField } from '../components/RunFields'
+import { stringify } from '../lib/exactJson'
 import { num } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { useRunForm } from '../lib/runForm'
@@ -27,7 +28,7 @@ function curlOf(r: { route: string; query?: Record<string, string | number | nul
   if (token) lines.push('-H "Authorization: Bearer $REFLOWFY_API_TOKEN"')
   let file: number | null = null
   if (r.body !== undefined) {
-    const text = JSON.stringify(r.body, null, 2)
+    const text = stringify(r.body, 2)
     lines.push('-H "Content-Type: application/json"')
     if (text.length > INLINE_BODY) file = text.length
     lines.push(`-d ${file ? '@body.json' : quote(text)}`)
@@ -93,8 +94,8 @@ function RunPipelineForm({ name }: { name: string }) {
     void (async () => {
       try {
         if (later) {
-          await scheduleDlq(p.name, params, new Date(when).toISOString(), options)
-          toast('ok', <>Queued in the DLQ for {new Date(when).toLocaleString('en-GB')}. <Link to="/dlq">Open DLQ</Link></>)
+          const warnings = await scheduleDlq(p.name, params, new Date(when).toISOString(), options)
+          toast(warnings.length > 0 ? 'fail' : 'ok', <>Queued in the DLQ for {new Date(when).toLocaleString('en-GB')}. {warnings.join(' ')} <Link to="/dlq">Open DLQ</Link></>)
           navigate('/dlq')
         } else {
           const id = found ? await runFound(p.name, found, params, { mode, ...options }) : await runPipeline(p.name, params, { mode, ...options })
@@ -102,7 +103,7 @@ function RunPipelineForm({ name }: { name: string }) {
           navigate(`/executions/${id}`)
         }
       } catch (e) {
-        toast('fail', e instanceof ActionError ? e.message : 'The API did not answer; nothing was started.')
+        toast('fail', failure(e))
         setBusy(false)
       }
     })()

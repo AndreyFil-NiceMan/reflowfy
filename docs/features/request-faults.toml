@@ -1,0 +1,194 @@
+feature = "Faults of the CLI, the deployment, the web console and what a request asks (2026-12-23 bug hunt)"
+
+[[cover]]
+what = "What a request asks: a NUL, NaN, Infinity or a date out of range is refused as the caller's mistake by both services; a queued run that cannot start says why; a number names its choice by value; `latest` lists the newest run of each pipeline"
+source = [
+    "reflowfy/api/app.py",
+    "reflowfy/api/execution_routes.py",
+    "reflowfy/api/routes.py",
+    "reflowfy/contracts/executions.py",
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/core/request_checks.py",
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/dlq_routes.py",
+    "reflowfy/reflow_manager/dlq_schemas.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/schemas.py",
+]
+unit = [
+    "tests/unit/test_api_execution_routes.py::test_the_list_asks_for_the_newest_of_each_pipeline",
+    "tests/unit/test_api_routes_unit.py::TestNonStringChoices::test_a_number_names_its_choice_by_value",
+    "tests/unit/test_archaeologist.py::TestRunRoute::test_a_rate_that_is_not_finite_is_refused",
+    "tests/unit/test_dlq_routes.py::test_dispatch_all_that_cannot_start_is_400_with_the_reason",
+    "tests/unit/test_dlq_routes.py::test_a_delay_no_run_can_have_is_422",
+    "tests/unit/test_manager_app_routes.py::test_the_newest_execution_of_each_pipeline",
+    "tests/unit/test_param_coercion.py::test_a_number_names_a_choice_by_its_value",
+    "tests/unit/test_request_checks.py::test_a_number_that_is_not_finite_is_a_422_that_quotes_it",
+    "tests/unit/test_request_checks.py::test_an_ordinary_body_is_untouched",
+    "tests/unit/test_request_checks.py::test_a_nul_in_the_address_is_refused_before_the_route",
+    "tests/unit/test_request_checks.py::test_a_value_the_store_refuses_is_a_422_that_does_not_quote_it",
+    "tests/unit/test_request_checks.py::test_both_services_have_the_checks",
+    "tests/unit/test_worker_never_stuck.py::TestARealStop::test_the_worker_cancelled_leaves_the_row",
+]
+e2e = [
+    "tests/e2e/test_request_faults.py::test_values_no_store_can_hold_are_refused",
+    "tests/e2e/test_request_faults.py::test_a_dispatch_that_cannot_start_says_why",
+    "tests/e2e/test_request_faults.py::test_a_number_names_its_choice_and_its_run_is_the_newest",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_request_faults.py::test_values_no_store_can_hold_are_refused",
+    "tests/e2e_distributed/test_request_faults.py::test_a_dispatch_that_cannot_start_says_why",
+    "tests/e2e_distributed/test_request_faults.py::test_a_number_names_its_choice_and_its_run_is_the_newest",
+]
+[cover.observability]
+logs = ["request_refused", "dlq_dispatch_rejected"]
+
+[[cover]]
+what = "Jobs of a limited run that wait for a retry hold no slot of it; one run the live feed cannot read ends only the streams open on it"
+source = [
+    "reflowfy/reflow_manager/job_manager.py",
+    "reflowfy/reflow_manager/live_feed.py",
+]
+unit = [
+    "tests/unit/test_live_feed.py::TestFeed::test_the_jobs_of_an_ended_run_are_not_counted_again",
+    "tests/unit/test_live_feed.py::TestFeed::test_credentials_are_hidden",
+    "tests/unit/test_live_feed.py::TestFeed::test_an_execution_that_cannot_be_read_ends_only_its_own_viewers",
+    "tests/unit/test_record_rate_parking.py::test_a_parked_job_waiting_for_its_retry_holds_no_slot",
+]
+e2e = [
+    "tests/e2e/test_request_faults.py::test_jobs_waiting_for_a_retry_hold_nobody",
+    "tests/e2e/test_request_faults.py::test_a_run_that_cannot_be_read_ends_only_its_own_stream",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_request_faults.py::test_jobs_waiting_for_a_retry_hold_nobody",
+]
+[cover.observability]
+logs = ["live_feed_execution_failed"]
+
+[[cover]]
+what = "The options of a DATABASE_URL (sslmode, connect_timeout, ...) are read by both database drivers: the workers' refused them and no job ran"
+source = [
+    "reflowfy/store/db_settings.py",
+    "reflowfy/worker/job_store.py",
+]
+unit = [
+    "tests/unit/test_db_hardening.py::test_postgres_sessions_ask_the_server_to_probe_the_client",
+    "tests/unit/test_db_hardening.py::test_other_databases_get_no_postgres_only_settings",
+    "tests/unit/test_db_hardening.py::test_keepalives_can_be_turned_off_for_pgbouncer",
+    "tests/unit/test_db_hardening.py::TestTheOptionsOfTheUrl::test_asyncpg_gets_each_the_way_it_takes_it",
+    "tests/unit/test_db_hardening.py::TestTheOptionsOfTheUrl::test_a_worker_with_an_address_of_its_own_keeps_asyncpgs_options",
+    "tests/unit/test_db_hardening.py::TestTheOptionsOfTheUrl::test_a_worker_opens_its_connection_with_them",
+    "tests/unit/test_db_hardening.py::TestTheOptionsOfTheUrl::test_the_managers_keep_options_of_their_own",
+    "tests/unit/test_dispatch_recovery_fixes.py::test_claim_released_when_job_cancelled",
+    "tests/unit/test_worker_executor_paths.py::TestContentDedup::test_shutdown_mid_send_releases_the_claims_and_propagates",
+    "tests/unit/test_worker_gaps.py::test_shutdown_mid_send_without_dedup_propagates_and_releases_nothing",
+]
+e2e = [
+    "tests/e2e/test_request_faults.py::test_a_job_runs_with_the_options_of_the_database_address",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_request_faults.py::test_a_job_runs_with_the_options_of_the_database_address",
+]
+e2e_exempt = { "reflowfy/store/db_settings.py:127" = "A database other than PostgreSQL: only unit tests give the worker one", "reflowfy/store/db_settings.py:136-142" = "Needs a server whose certificate the system trusts, which the stack has none of; tried by hand and in the unit tests" }
+[cover.observability]
+logs = ["database_options_ignored"]
+
+[[cover]]
+what = "The first failed copy to ClickHouse is logged, also in the first minute after a machine starts; the log context's default is read-only"
+source = [
+    "reflowfy/reflow_manager/analytics_sync.py",
+    "reflowfy/observability/context.py",
+]
+unit = [
+    "tests/unit/test_analytics_sync.py::TestFailures::test_a_failure_in_the_first_minute_of_a_machine_is_logged_once",
+]
+e2e = [
+    "tests/e2e/test_analytics_history.py::test_a_history_table_gone_is_named_and_a_retry_waits",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_analytics_history.py::test_with_clickhouse_down_a_retry_waits_unless_forced",
+]
+[cover.observability]
+none = "`analytics_sync_failed` exists already; it was held back for a minute"
+
+[[cover]]
+what = "The console's page is asked for each time and its hashed files are kept, so an upgrade is seen at once"
+source = [
+    "reflowfy/api/ui.py",
+]
+unit = [
+    "tests/unit/test_api_ui_gateway.py::TestServingTheUi::test_the_files_are_served_with_a_strict_policy_and_no_token",
+]
+e2e = [
+    "tests/e2e/test_request_faults.py::test_the_console_is_asked_for_each_time_and_its_files_once",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_request_faults.py::test_a_number_names_its_choice_and_its_run_is_the_newest",
+]
+[cover.observability]
+none = "A response header; nothing new happens"
+
+[[cover]]
+what = "Recorded fixtures: a step frozen twice in a chain keeps both outputs and what it wrote to the params; a replay unlike the recorded run is said"
+source = [
+    "reflowfy/testing/fixtures.py",
+    "reflowfy/testing/runner.py",
+]
+unit = [
+    "tests/unit/test_source_and_hook_contracts.py::TestMaterializeFetch::test_other_shapes_name_the_source_and_the_type",
+    "tests/unit/test_source_and_hook_contracts.py::TestMaterializeFetch::test_a_coroutine_points_at_async_source_and_is_closed",
+    "tests/unit/test_source_and_hook_contracts.py::TestAsyncHooks::test_a_frozen_step_under_an_async_define_transformations",
+    "tests/unit/test_testing_fixtures.py::TestWhatCannotBeRecorded::test_a_step_frozen_twice_in_a_chain_that_writes_params",
+    "tests/unit/test_testing_fixtures.py::TestWhatCannotBeRecorded::test_a_replay_unlike_the_recorded_run_is_said",
+]
+e2e = [
+    "tests/e2e/cli/test_request_faults_cli.py::test_a_step_frozen_twice_in_a_chain",
+    "tests/e2e/cli/test_request_faults_cli.py::test_a_replay_unlike_the_recorded_run_is_said",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_request_faults.py::test_a_step_frozen_twice_in_a_chain",
+]
+[cover.observability]
+none = "What a developer's own fixture file holds, and a printed note: nothing runs in a service"
+
+[[cover]]
+what = "The command line and the deployment: defaults taken by Enter, .env.pipelines read as written, init inside another project, names the framework refuses, the options of an external database URL, Kafka with TLS and no login"
+source = [
+    "reflowfy/cli/commands/deploy.py",
+    "reflowfy/cli/commands/init_cmd.py",
+    "reflowfy/cli/commands/new_cmd.py",
+    "reflowfy/cli/commands/preview_inputs.py",
+    "reflowfy/cli/deploy_values.py",
+    "reflowfy/cli/main.py",
+    "reflowfy/cli/utils.py",
+    "reflowfy/templates/.env.template",
+    "reflowfy/templates/docker-compose.yml",
+    "reflowfy/helm/reflowfy/values.yaml",
+    "reflowfy/helm/reflowfy/templates/_helpers.tpl",
+    "reflowfy/helm/reflowfy/templates/reflow-manager.yaml",
+    "reflowfy/helm/reflowfy/templates/worker.yaml",
+]
+unit = [
+    "tests/unit/test_cli_deploy_unit.py::TestHelmCommand::test_the_options_of_an_external_database_url_are_kept",
+    "tests/unit/test_cli_deploy_unit.py::TestHelmCommand::test_a_password_among_the_options_is_refused",
+    "tests/unit/test_cli_deploy_unit.py::TestHelmCommand::test_a_kafka_with_tls_and_no_login_gets_its_protocol",
+    "tests/unit/test_cli_deploy_values.py::test_compose_reads_the_pipelines_file_in_both_services_that_run_user_code",
+    "tests/unit/test_cli_deploy_values.py::test_an_older_compose_file_is_told_the_line_it_needs",
+    "tests/unit/test_cli_deploy_values.py::test_a_dollar_in_a_value_is_the_same_for_the_cli_and_the_containers",
+    "tests/unit/test_cli_deploy_values.py::test_an_older_compose_file_that_changes_a_value_is_told_so",
+    "tests/unit/test_cli_test_command.py::TestParams::test_enter_takes_the_default_of_a_dict",
+    "tests/unit/test_init_env.py::test_a_project_is_not_named_as_the_framework_it_depends_on",
+    "tests/unit/test_init_env.py::test_init_inside_another_project_copies_the_packages_files",
+    "tests/unit/test_init_env.py::test_a_name_the_framework_refuses_is_refused",
+]
+e2e = [
+    "tests/e2e/cli/test_request_faults_cli.py::test_enter_takes_the_default_of_a_dict",
+    "tests/e2e/cli/test_request_faults_cli.py::test_a_dollar_in_a_value_is_what_the_containers_get",
+    "tests/e2e/cli/test_request_faults_cli.py::test_the_options_of_an_external_database",
+    "tests/e2e/cli/test_request_faults_cli.py::test_init_in_another_project_and_in_a_folder_named_as_the_framework",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_request_faults.py::test_a_deploy_of_the_running_version_keeps_the_databases_options",
+]
+[cover.observability]
+none = "What the CLI prints on the author's terminal and the chart it installs: nothing new happens in a service"

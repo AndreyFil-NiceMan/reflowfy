@@ -591,7 +591,6 @@ class TestInit:
         empty.mkdir()
         monkeypatch.setattr(init_mod, "get_package_path", lambda: empty)
         monkeypatch.setattr(project_mod, "get_package_path", lambda: empty)
-        monkeypatch.setattr(init_mod, "get_dockerfiles_path", lambda: empty)
 
         result = cli("init", "proj", "--name", "fallback_pipe")
 

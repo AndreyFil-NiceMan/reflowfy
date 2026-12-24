@@ -16,6 +16,8 @@ from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
 from dotenv import load_dotenv
 
+from reflowfy.core.request_checks import install_request_checks
+
 # Load .env file if present
 load_dotenv()
 
@@ -104,6 +106,7 @@ app.router.route_class = stats_router.route_class
 # Optional bearer token (REFLOWFY_API_TOKEN). Added before CORS so CORS stays outermost
 # and a 401 still carries its headers.
 install_api_auth(app, service="reflow-manager")
+install_request_checks(app)
 
 app.add_middleware(
     CORSMiddleware,
@@ -620,6 +623,7 @@ def list_executions(
     limit: int = Query(50, ge=1, le=EXECUTION_PAGE_MAX),
     offset: int = Query(0, ge=0),
     before: Optional[str] = Query(None, description="Only executions listed after this one"),
+    latest: bool = Query(False, description="Only the newest execution of each pipeline"),
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> List[Dict[str, Any]]:
     """Executions, newest first; ``pipeline``, ``state``, ``triggered_by``, ``since`` and
@@ -643,6 +647,7 @@ def list_executions(
         since=_naive_utc(since) if since else None,
         until=_naive_utc(until) if until else None,
         before=before,
+        latest=latest,
     )
     try:
         rows = manager.execution_manager.list_executions(page, limit=limit, offset=offset)

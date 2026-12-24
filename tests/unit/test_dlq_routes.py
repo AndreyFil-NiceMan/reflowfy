@@ -20,6 +20,7 @@ import reflowfy.reflow_manager.app as app_module
 import reflowfy.reflow_manager.dlq_routes as dlq_routes
 import reflowfy.reflow_manager.dlq_scheduler as dlq_scheduler_mod
 from reflowfy.reflow_manager.database import get_db
+from reflowfy.reflow_manager.start import PipelineNotFoundError
 from reflowfy.reflow_manager.dlq_scheduler import (
     DLQ_DEFAULT_DELAY_MINUTES,
     DLQ_MAX_RETRIES,
@@ -440,6 +441,27 @@ def test_dispatch_all_with_nothing_pending(client, runner):
     assert response.json()["dispatched_count"] == 0
     assert response.json()["execution_id"] is None
     assert runner.calls == []
+
+
+def test_dispatch_all_that_cannot_start_is_400_with_the_reason(client, db, runner, monkeypatch):
+    """It was a 500, which the API reports as "The manager is unavailable"."""
+    job_id = _schedule(client, pipeline="p")["id"]
+
+    def refuse(*_: Any, **__: Any) -> None:
+        raise PipelineNotFoundError("Pipeline 'p' not found in registry")
+
+    monkeypatch.setattr(dlq_scheduler_mod, "stage_execution", refuse)
+
+    response = client.post("/dlq/pipelines/p/dispatch")
+
+    assert response.status_code == 400 and "'p'" in response.json()["detail"]
+    assert _row(db, job_id).status == "pending"
+
+
+@pytest.mark.parametrize("minutes", [-(2**31), 2147483648, 10**30])
+def test_a_delay_no_run_can_have_is_422(client, minutes):
+    body = {"pipeline_name": "p", "job_payload": {}, "delay_minutes": minutes}
+    assert client.post("/dlq/schedule", json=body).status_code == 422
 
 
 def test_dispatch_all_failure_is_500_and_retries_each_job(client, db, runner):

@@ -117,6 +117,7 @@ Database URL (with password placeholder for envsubst or direct injection)
 */}}
 {{- define "reflowfy.databaseUrl" -}}
 postgresql://{{ include "reflowfy.postgresql.username" . }}:$(DATABASE_PASSWORD)@{{ include "reflowfy.postgresql.host" . }}:{{ include "reflowfy.postgresql.port" . }}/{{ include "reflowfy.postgresql.database" . }}
+{{- if and (not .Values.postgresql.enabled) .Values.postgresql.external.options }}?{{ .Values.postgresql.external.options }}{{ end }}
 {{- end }}
 
 {{/*
@@ -191,11 +192,23 @@ KEDA TLS flag derived from the SASL security protocol
 {{- end }}
 
 {{/*
-SASL environment variables shared by reflow-manager and worker deployments.
-Username and password are read from the Kafka SASL secret; protocol and mechanism
-are plain config values.
+Whether Kafka is TLS without SASL: securityProtocol SSL while sasl.enabled is false. The other
+protocols of the setting need SASL, and its default is one of them.
 */}}
-{{- define "reflowfy.kafka.saslEnv" -}}
+{{- define "reflowfy.kafka.tlsOnly" -}}
+{{- if and (not .Values.kafka.sasl.enabled) (eq (toString .Values.kafka.sasl.securityProtocol | upper) "SSL") }}true{{ end }}
+{{- end }}
+
+{{/*
+Kafka's security variables, shared by reflow-manager and worker deployments. With SASL,
+username and password are read from the Kafka SASL secret; protocol and mechanism are plain
+config values.
+*/}}
+{{- define "reflowfy.kafka.securityEnv" -}}
+{{- if include "reflowfy.kafka.tlsOnly" . -}}
+- name: KAFKA_SECURITY_PROTOCOL
+  value: "SSL"
+{{- else if .Values.kafka.sasl.enabled -}}
 - name: KAFKA_SECURITY_PROTOCOL
   value: {{ .Values.kafka.sasl.securityProtocol | quote }}
 - name: KAFKA_SASL_MECHANISM
@@ -210,6 +223,7 @@ are plain config values.
     secretKeyRef:
       name: {{ include "reflowfy.kafka.secretName" . }}
       key: {{ include "reflowfy.kafka.passwordKey" . }}
+{{- end }}
 {{- end }}
 
 {{/*

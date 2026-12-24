@@ -514,6 +514,17 @@ class TestRunRoute:
         }
         return client.post("/archaeologist/run", json=body)
 
+    @pytest.mark.parametrize("field", ["rate_limit", "record_rate_limit"])
+    def test_a_rate_that_is_not_finite_is_refused(self, client, field):
+        response = client.post(
+            "/archaeologist/run",
+            content=f'{{"pipeline_name": "p", "{field}": 1e999}}',
+            headers={"content-type": "application/json"},
+        )
+        assert response.status_code == 422
+        wrong = {e["loc"][-1]: e["type"] for e in response.json()["detail"]}
+        assert wrong[field] == "finite_number"
+
     def test_the_reason_never_holds_part_of_a_password_the_query_quotes(self, client, factory):
         query = {"term": {"url": f"https://user:{'hunter2' * 100}@shop.example/x"}}
         response = self._run(client, loaded(client, query=query))

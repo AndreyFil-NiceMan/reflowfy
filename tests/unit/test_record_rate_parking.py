@@ -997,6 +997,26 @@ async def test_parked_jobs_are_counted_and_sent_first(db, db_file, monkeypatch) 
     assert [j.job_id for j in jobs.get_pending_jobs("e", limit=5)] == ["j", "new"]
 
 
+async def test_a_parked_job_waiting_for_its_retry_holds_no_slot(db, db_file, monkeypatch) -> None:
+    """Two of them held every slot of the run until their backoff ended."""
+    from reflowfy.core.job_retry import JobRetryConfig
+
+    destination = _Sent()
+    _register(monkeypatch, destination)
+    payload = _payload()
+    payload["metadata"]["job_retry"] = JobRetryConfig(
+        max_retries=1, retry_on=(PermanentDestinationError,), never_retry=()
+    ).to_dict()
+    assert await _run(db_file, payload) is True
+    assert JobManager(db).count_parked("e") == 1
+    destination.fail_after = 5
+    destination.error = PermanentDestinationError("api", "HTTP 400")
+    await _run(db_file, payload)
+    job = _job(db)
+    assert (job.state, job.parked_sent) == ("pending", 5)
+    assert JobManager(db).count_parked("e") == 0
+
+
 async def test_retry_failed_keeps_a_parked_jobs_stats(db, db_file, monkeypatch) -> None:
     destination = _Sent()
     _register(monkeypatch, destination)

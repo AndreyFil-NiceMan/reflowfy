@@ -1,7 +1,7 @@
 import { act, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
-import { errorGroup, execution, fakeApi, history, historyAttempt, historyStatus, jobRow, noApi, purgedRun, span } from './fakeApi'
+import { errorGroup, execution, fakeApi, history, historyAttempt, historyStatus, jobRow, noApi, purgedRun, span, stats } from './fakeApi'
 import { onSource, renderAt, titled, toastSays } from './render'
 
 const at = (i: number) => `/executions/${EXECUTIONS[i].execution_id}`
@@ -322,6 +322,38 @@ describe('An execution on the API', () => {
     await user.click(within(dialog()).getByRole('button', { name: /Requeue matching jobs/ }))
     await toastSays(/jobs requeued/)
     expect(api.sent('POST', /retry-failed/)[0].query).toEqual({ error_type: '' })
+  })
+
+  it('says how long its jobs waited for the record rate limit', async () => {
+    const api = fakeApi()
+    const e = api.db.executions[0]
+    e.record_rate_limit = 30
+    const record_rate = { jobs_limited: 9, jobs_waited: 7, jobs_stopped: 0, records: 90, wait_seconds: 13, jobs_parked: 0, parks: 0 }
+    api.db.stats.set(e.execution_id, stats(e, { record_rate }))
+    await renderAt(`/executions/${e.execution_id}`)
+    await onSource('live')
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Jobs' })).toHaveTextContent('30 records / min7 jobs waited for it, 13s in all'))
+  })
+
+  it.each([
+    ['failed', 'No step was saved for this attempt.'],
+    ['running', 'Running now. Its steps are saved when it ends.'],
+    ['pending', 'This job has not run yet.'],
+  ] as const)('says of a %s job without steps: %s', async (state, said) => {
+    const api = fakeApi()
+    api.db.jobs.set('e-run-0001', [jobRow({ state })])
+    await renderAt('/executions/e-run-0001?tab=jobs&job=j-0001')
+    await onSource('live')
+    await waitFor(() => expect(dialog()).toHaveTextContent(said))
+  })
+
+  it('does not say of a completed job without steps that it has not run', async () => {
+    const api = fakeApi()
+    api.db.jobs.set('e-run-0001', [jobRow({ state: 'completed' })])
+    await renderAt('/executions/e-run-0001?tab=jobs&job=j-0001')
+    await onSource('live')
+    await waitFor(() => expect(dialog()).toHaveTextContent('Steps'))
+    expect(dialog()).not.toHaveTextContent('has not run yet')
   })
 
   it('says what started the run and what each step of a job did', async () => {

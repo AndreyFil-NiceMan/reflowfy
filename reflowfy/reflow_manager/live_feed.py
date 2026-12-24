@@ -15,6 +15,7 @@ from typing import AsyncGenerator, Callable, Dict, FrozenSet, List, Mapping, Opt
 from typing import Any
 
 from pydantic import TypeAdapter
+from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session
 
 from reflowfy.observability.logging import get_logger
@@ -136,13 +137,15 @@ class LiveFeed:
             while self._viewers:
                 began = time.monotonic()
                 open_runs = frozenset(v.execution_id for v in self._viewers if v.execution_id)
-                rows, stats = await asyncio.to_thread(self._read, open_runs)
+                rows, stats, unreadable = await asyncio.to_thread(self._read, open_runs)
                 took = time.monotonic() - began
                 live_feed_read_seconds.observe(took)
                 changed = {key: row for key, row in rows.items() if self._rows.get(key) != row}
                 self._rows = rows
                 for viewer in self._viewers:
                     viewer.tell(changed, stats.get(viewer.execution_id or ""))
+                    if viewer.execution_id in unreadable:
+                        viewer.end()  # it asks for itself, and shows the error it gets
                 await asyncio.sleep(max(INTERVAL_SECONDS, REST_PER_READ * took))
             logger.info(
                 "Live feed stopped: no console is watching", extra={"event": "live_feed_stopped"}
@@ -161,9 +164,11 @@ class LiveFeed:
             self._watching = None
             self._rows, self._settled = {}, {}
 
-    def _read(self, open_runs: FrozenSet[str]) -> Tuple[Dict[str, bytes], Dict[str, bytes]]:
+    def _read(
+        self, open_runs: FrozenSet[str]
+    ) -> Tuple[Dict[str, bytes], Dict[str, bytes], Set[str]]:
         """The rows followed and the stats of ``open_runs``, by execution id, as they are
-        sent (in a thread)."""
+        sent, and the open runs that could not be read (in a thread)."""
         with self._session_factory() as db:
             manager = make_manager(db)
             find = manager.execution_manager.list_executions
@@ -189,11 +194,26 @@ class LiveFeed:
                     settled[key] = (row, counts)
             self._settled = settled
             stats: Dict[str, bytes] = {}
+            unreadable: Set[str] = set()
             for key in open_runs:
-                found = manager.get_execution_stats(key)
-                if found:
-                    stats[key] = _json(_STATS, found)
-            return rows, stats
+                try:
+                    found = manager.get_execution_stats(key)
+                    if found:
+                        stats[key] = _json(_STATS, found)
+                except (ValueError, DataError) as error:
+                    # That execution's own trouble (an id the database refuses, a row the
+                    # model does), which used to end the stream of every open console.
+                    db.rollback()
+                    unreadable.add(key)
+                    logger.warning(
+                        "Live feed: one execution could not be read (%s)",
+                        type(error).__name__,
+                        extra={
+                            "event": "live_feed_execution_failed",
+                            "error_type": type(error).__name__,
+                        },
+                    )
+            return rows, stats, unreadable
 
     def _counts_may_move(self, key: str, row: Row) -> bool:
         known = self._settled.get(key)

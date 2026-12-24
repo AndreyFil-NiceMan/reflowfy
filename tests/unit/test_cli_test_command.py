@@ -6,8 +6,9 @@ import logging
 import sys
 import textwrap
 import types
+from datetime import date
 from typing import Any, Dict, Iterator, List, Literal, Optional, Tuple
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from typer.testing import CliRunner
@@ -24,6 +25,7 @@ from reflowfy import (
     pipeline_registry,
 )
 from reflowfy.cli.commands import test as test_cmd
+from reflowfy.cli.commands.preview_inputs import collect_params
 from reflowfy.cli.commands import preview_report as report_mod
 from reflowfy.cli.main import app
 from reflowfy.cli.utils import console
@@ -500,6 +502,20 @@ class TestParams:
         assert params["limit_rows"] == 10
         assert params["flag"] is True
         assert "tags" not in params  # Enter on an optional parameter leaves it unset
+
+    def test_enter_takes_the_default_of_a_dict(self):
+        """It was shown as Python writes it, and refused when its text was read back."""
+        default = {"region": "eu", "on": True, "since": date(2026, 1, 2)}
+
+        class ShapeParams(RuntimeParams, total=False):
+            shape: Annotated[NotRequired[Dict[str, Any]], Param(default=default)]
+
+        made = _pipeline("cli_dict_default", params_type=ShapeParams)
+        with patch("rich.prompt.Prompt.ask", side_effect=lambda _text, default: default) as asked:
+            params = collect_params(made, {}, no_input=False)
+        assert params == {"shape": default} and params["shape"] is not default
+        shown = asked.call_args.kwargs["default"]
+        assert shown == '{"region": "eu", "on": true, "since": "2026-01-02"}'
 
     def test_prompting_from_a_pipe_says_so_once(self):
         # An agent's or a script's shell keeps stdin open: the run waited at a prompt

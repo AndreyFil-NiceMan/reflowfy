@@ -169,6 +169,20 @@ describe('The DLQ on the mock', () => {
 })
 
 describe('The DLQ on the API', () => {
+  it('says what the manager warned of when a run was queued', async () => {
+    const api = fakeApi()
+    api.db.pipelines[0].parameters = []
+    api.db.warnings = ["parameters ignored, not declared by orders_sync: 'colour' (did you mean 'color'?)"]
+    const { user } = await renderAt('/dlq')
+    await onSource('live')
+    await openForm(user)
+    await user.selectOptions(screen.getByLabelText('Pipeline'), 'orders_sync')
+    fireEvent.change(screen.getByLabelText(/^Parameters/), { target: { value: '{"colour": 9007199254740993}' } })
+    await user.click(within(dialog()).getByRole('button', { name: /Queue run/ }))
+    await toastSays(/did you mean 'color'/)
+    expect(api.sent('POST', /^\/dlq\/schedule$/)[0].text).toContain('"job_payload":{"colour":9007199254740993}')
+  })
+
   it('queues, starts and cancels through the API', async () => {
     const api = fakeApi()
     api.db.dlq.push(dlqRow({ id: 8, pipeline_name: 'enrich_users', status: 'cancelled', scheduled_at: '2026-12-01T10:00:00', created_at: '2026-12-01T09:00:00' }))

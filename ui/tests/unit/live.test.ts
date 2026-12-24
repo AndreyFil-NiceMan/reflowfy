@@ -152,6 +152,12 @@ describe('toExecution', () => {
     expect(at({ triggered_by: 'api' }, new Set(['e-run-0001']))).toBe('api')
   })
 
+  it('keeps the cancelled jobs of a run that failed, which a list row does not count', () => {
+    const row = execution({ state: 'failed', total_jobs: 60, jobs_completed: 5 })
+    const read = live.withStats(live.toExecution(row, undefined, none, none), stats(row, { jobs_pending: 0, jobs_running: 0, jobs_cancelled: 55 }))
+    expect(live.toExecution(row, read, none, none).jobs.cancelled).toBe(55)
+  })
+
   it('counts the jobs a cancelled run never started as cancelled', () => {
     const e = live.toExecution(execution({ state: 'cancelled', total_jobs: 10, jobs_completed: 4 }), undefined, none, none)
     expect(e.jobs).toMatchObject({ pending: 0, cancelled: 6 })
@@ -447,7 +453,7 @@ describe('read', () => {
   it('asks each route the console reads', async () => {
     const api = fakeApi()
 
-    expect((await live.read.pipelines()).map((p) => p.name)).toEqual(['orders_sync', 'enrich_users'])
+    expect((await live.read.pipelines()).pipelines.map((p) => p.name)).toEqual(['orders_sync', 'enrich_users'])
     expect(await live.read.schedules()).toHaveLength(1)
     // The list is a plain array, newest first (the manager's GET /executions).
     expect((await live.read.executions()).map((e) => e.execution_id)).toEqual(['e-run-0001', 'e-done-0002', 'e-old-0003'])
@@ -461,6 +467,10 @@ describe('read', () => {
     expect(api.sent('GET', /\/errors$/)[0].query).toEqual({ group: 'error_type' })
     // The last 24 hours: null from a manager without the route.
     expect(await live.read.day()).toBeNull()
+    // Only a 404 is a manager without the route: any other failure must not read as one.
+    const again = api.fail('GET', /^\/stats\/errors$/, 502, {})
+    await expect(live.read.day()).rejects.toThrow('The manager is unavailable')
+    again()
     const group = errorGroup({ error_type: 'KeyError' })
     api.db.day = { groups: [group] }
     expect(await live.read.day()).toEqual({ errors: [group] })

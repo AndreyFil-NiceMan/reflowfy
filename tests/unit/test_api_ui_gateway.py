@@ -61,6 +61,9 @@ class TestServingTheUi:
         policy = page.headers["content-security-policy"]
         assert "default-src 'self'" in policy and "frame-ancestors 'none'" in policy
         assert script.headers["x-content-type-options"] == "nosniff"
+        # A new tab after an upgrade asks for the page, which names the new script.
+        assert page.headers["cache-control"] == "no-cache"
+        assert "immutable" in script.headers["cache-control"]
         assert client.get("/ui", follow_redirects=False).status_code in (307, 308)
         # The files are open; the data is not.
         assert client.get("/data").status_code == 401

@@ -6,15 +6,29 @@ A manager force-killed mid-plan left a session `idle in transaction` on the serv
 when it has nothing to do, queued behind that session, and never finished.
 """
 
+import inspect
+import ssl
 import threading
 from typing import Any, Dict, List
 from unittest.mock import MagicMock
+from urllib.parse import parse_qs, urlsplit
 
+import asyncpg
 import pytest
+from asyncpg.connect_utils import _parse_connect_dsn_and_args
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 
 import reflowfy.reflow_manager.database as database
-from reflowfy.store.db_settings import async_connect_args, database_url, sync_connect_args
+from reflowfy.store.db_settings import (
+    _ASYNCPG_READS,
+    _ASYNCPG_TAKES,
+    _say_ignored,
+    async_engine_settings,
+    database_url,
+    sync_connect_args,
+)
+from reflowfy.worker.job_store import JobStore
 
 PG = "postgresql://u:p@db:5432/reflowfy"
 PG_ASYNC = "postgresql+asyncpg://u:p@db:5432/reflowfy"
@@ -29,7 +43,7 @@ def test_postgres_sessions_ask_the_server_to_probe_the_client():
     ):
         assert f"-c {setting}" in str(args["options"])  # server-side: drops a dead peer in ~60s
     assert args["keepalives"] == 1  # and the client side too
-    assert async_connect_args(PG_ASYNC) == {
+    assert async_engine_settings(PG)[1] == {
         "server_settings": {
             "tcp_keepalives_idle": "30",
             "tcp_keepalives_interval": "10",
@@ -40,18 +54,95 @@ def test_postgres_sessions_ask_the_server_to_probe_the_client():
 
 def test_other_databases_get_no_postgres_only_settings():
     assert sync_connect_args("sqlite:///x.db") == {}
-    assert async_connect_args("sqlite+aiosqlite:///x.db") == {}
+    lite = "sqlite+aiosqlite:///x.db"
+    assert async_engine_settings(lite) == (lite, {})
 
 
 def test_keepalives_can_be_turned_off_for_pgbouncer(monkeypatch):
     monkeypatch.setenv("DB_SESSION_KEEPALIVES", "false")
     assert sync_connect_args(PG) == {}
-    assert async_connect_args(PG_ASYNC) == {}
+    assert async_engine_settings(PG) == (PG_ASYNC, {})
 
 
 def test_keepalive_timings_are_configurable(monkeypatch):
     monkeypatch.setenv("DB_KEEPALIVE_IDLE_SECONDS", "5")
     assert "tcp_keepalives_idle=5" in str(sync_connect_args(PG)["options"])
+
+
+class TestTheOptionsOfTheUrl:
+    """One DATABASE_URL, two drivers: psycopg2 takes libpq's names, asyncpg refused them, and
+    every connection of the worker failed."""
+
+    def test_asyncpg_gets_each_the_way_it_takes_it(self, monkeypatch, caplog):
+        monkeypatch.setenv("DB_SESSION_KEEPALIVES", "false")
+        _say_ignored.cache_clear()
+        url = (
+            "postgresql://u:p%40s@db:5432/d?sslmode=verify-full&sslrootcert=/ca/a%20b.crt"
+            "&connect_timeout=7&keepalives=1&target_session_attrs=read-write"
+        )
+        engine_url, args = async_engine_settings(url)
+        assert engine_url == (
+            "postgresql+asyncpg://u:p%40s@db:5432/d?target_session_attrs=read-write"
+        )
+        assert args["timeout"] == 7.0
+        # What asyncpg itself reads of the DSN.
+        asked = parse_qs(urlsplit(str(args["dsn"])).query)
+        assert asked == {"sslmode": ["verify-full"], "sslrootcert": ["/ca/a b.crt"]}
+        async_engine_settings(url)  # said once per process
+        [said] = [r for r in caplog.records if "keepalives" in r.getMessage()]
+        assert "p@s" not in said.getMessage() and "p%40s" not in said.getMessage()
+        for forever in ("0", "-1"):
+            assert async_engine_settings(f"{PG}?connect_timeout={forever}")[1] == {"timeout": None}
+        assert async_engine_settings(f"{PG}?load_balance_hosts=random") == (PG_ASYNC, {})
+        system = async_engine_settings(f"{PG}?sslrootcert=system&sslmode=verify-full")
+        context = system[1]["ssl"]
+        assert system == (PG_ASYNC, {"ssl": context})
+        assert isinstance(context, ssl.SSLContext) and context.check_hostname
+        direct = async_engine_settings(f"{PG}?sslrootcert=system&sslnegotiation=direct")[1]
+        assert str(direct["dsn"]).endswith("?sslnegotiation=direct")
+        crl = "sslcrl=/no.crl&ssl_min_protocol_version=TLSv1.3"
+        assert "dsn" not in async_engine_settings(f"{PG}?sslrootcert=system&{crl}")[1]
+        assert "no ssl_min_protocol_version, sslcrl:" in caplog.text
+        with pytest.raises(FileNotFoundError):  # the client's certificate is read, not dropped
+            async_engine_settings(f"{PG}?sslrootcert=system&sslcert=/no/x.crt&sslkey=/no/x.key")
+
+    @pytest.mark.parametrize("scheme", ["postgresql", "postgresql+asyncpg"])
+    def test_a_worker_with_an_address_of_its_own_keeps_asyncpgs_options(self, scheme, monkeypatch):
+        """Dropped, `ssl=verify-full` was a connection that may be plain text."""
+        monkeypatch.setenv("DB_SESSION_KEEPALIVES", "false")
+        own = "?ssl=verify-full&statement_cache_size=0&prepared_statement_cache_size=0"
+        url, args = async_engine_settings(PG.replace("postgresql", scheme, 1) + own)
+        assert (make_url(url).query, args) == (make_url(PG + own).query, {})
+        # Every argument of this asyncpg that a text can be.
+        never_text = {"dsn", "loop", "connection_class", "record_class", "server_settings"}
+        arguments = set(inspect.signature(asyncpg.connect).parameters) - never_text
+        assert arguments <= _ASYNCPG_TAKES | _ASYNCPG_READS | {"database"}
+
+    async def test_a_worker_opens_its_connection_with_them(self, monkeypatch):
+        """Down to asyncpg's own reading of its arguments: no server is needed for that."""
+        given: List[Any] = []
+
+        async def connect(**kwargs: Any) -> Any:
+            given.append(kwargs)
+            addresses, params = _parse_connect_dsn_and_args(
+                **{
+                    **dict.fromkeys(inspect.signature(_parse_connect_dsn_and_args).parameters),
+                    **{k: v for k, v in kwargs.items() if k != "timeout"},
+                }
+            )
+            assert params.sslmode.name == "require" and addresses == [("db", 5432)]
+            raise ConnectionRefusedError("far enough")
+
+        monkeypatch.setattr("asyncpg.connect", connect)
+        store = JobStore(f"{PG}?sslmode=require&connect_timeout=3")
+        with pytest.raises(ConnectionRefusedError):
+            async with store.sessions() as session:
+                await session.connection()
+        assert given[0]["timeout"] == 3.0
+
+    def test_the_managers_keep_options_of_their_own(self):
+        options = str(sync_connect_args(f"{PG}?options=-csearch_path%3Dapp")["options"])
+        assert options.startswith("-csearch_path=app -c tcp_keepalives_idle=30")
 
 
 class _FakeEngine:

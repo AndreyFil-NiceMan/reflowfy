@@ -15,6 +15,7 @@ from reflowfy import __version__
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from reflowfy.contracts import ApiConfig, PipelineList
 from reflowfy.core.api_auth import api_token, auth_headers, install_api_auth
+from reflowfy.core.request_checks import install_request_checks
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.pipeline_discovery import discover_and_load_pipelines, project_problems
 from reflowfy.core.secrets import mask_error_text
@@ -75,6 +76,7 @@ def create_app() -> FastAPI:
 
     # Optional bearer token (REFLOWFY_API_TOKEN); CORS stays outermost.
     install_api_auth(app, service="api")
+    install_request_checks(app)
 
     app.add_middleware(
         CORSMiddleware,

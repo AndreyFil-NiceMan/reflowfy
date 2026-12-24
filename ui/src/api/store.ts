@@ -3,7 +3,7 @@
 // every action calls the real route; without one it is an in-memory stand-in for the manager:
 // the mock data, the actions the real routes take, and a ticker that moves runs forward.
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { ApiError, TOKEN_KEY, api, isConfig, type ApiConfig } from './client'
+import { ApiError, TOKEN_KEY, UNKNOWN_OUTCOME, api, isConfig, type ApiConfig } from './client'
 import { followEvents, type LiveEvent } from './events'
 import * as live from './live'
 import type * as A from './schema'
@@ -58,6 +58,12 @@ export interface State {
   /** The manager's last 24 hours (/stats/overview?since=, /stats/errors?since=); null in the
    * mock, before the first poll, or from a manager without those routes. */
   day: live.Day | null
+  /** Why the last read of `day` failed; it then keeps what it said before. */
+  day_error: string | null
+  /** What of the project did not load (`GET /pipelines` problems), one line each. */
+  problems: string[]
+  /** Runs of the last 6 hours that failed, also those older than the newest 200. */
+  failed_recently: { id: string; at: string }[]
   /** GET /system/health; null in the mock, before it answers, or from a manager without it. */
   health: SystemHealth | null
   /** GET /analytics/status; null in the mock and from a deployment with analytics off. */
@@ -83,6 +89,9 @@ let state: State = {
   loaded: false,
   pushed: false,
   day: null,
+  day_error: null,
+  problems: [],
+  failed_recently: [],
   health: null,
   history: null,
   history_asked: false,
@@ -111,7 +120,7 @@ export class ActionError extends Error {}
 
 /** What a toast says when an action failed. */
 export function failure(err: unknown): string {
-  return err instanceof ActionError ? err.message : 'The manager did not answer. Nothing was changed.'
+  return err instanceof ActionError ? err.message : UNKNOWN_OUTCOME
 }
 
 function patchExecution(id: string, fn: (e: Execution) => Execution) {
@@ -230,6 +239,7 @@ function mock_runPipeline(
     error_message: null,
     runtime_params: shownParams,
     rate_history: Array(30).fill(0),
+    record_rate: null,
     stats_read: true,
   }
   commit({ executions: [e, ...state.executions] })
@@ -326,7 +336,7 @@ function mock_dispatchDlq(jobId: string): string {
   return id
 }
 
-function mock_scheduleDlq(pipeline: string, payload: Record<string, unknown>, at: string, options: RunOptions) {
+function mock_scheduleDlq(pipeline: string, payload: Record<string, unknown>, at: string, options: RunOptions): string[] {
   if (!state.pipelines.some((p) => p.name === pipeline)) throw new ActionError(`Pipeline '${pipeline}' not found (404)`)
   const r = rng(Date.now())
   commit({
@@ -345,6 +355,7 @@ function mock_scheduleDlq(pipeline: string, payload: Record<string, unknown>, at
       },
     ],
   })
+  return []
 }
 
 // ---- Reads -------------------------------------------------------------------------------------
@@ -581,12 +592,11 @@ function putOnScreen(id: string | null) {
 }
 
 async function pollCatalog() {
-  const [pipelines, schedules, dlq, archive, day] = await Promise.all([
+  const [{ pipelines, problems }, schedules, dlq, archive] = await Promise.all([
     live.read.pipelines(),
     live.read.schedules(),
     live.read.dlq(),
     live.read.archive(),
-    live.read.day(),
   ])
   const sched = schedules.map((r) => live.toSchedule(r, state.executions))
   const dlqRows = dlq.map(live.toDlq)
@@ -602,8 +612,60 @@ async function pollCatalog() {
       ...dlq.filter((d) => d.status !== 'pending').map(live.toSettled),
       ...archive.map(live.toArchived),
     ].sort((a, b) => b.archived_at.localeCompare(a.archived_at)),
-    day,
+    problems,
   })
+}
+
+/** Apart from the catalog, which a slow count over a day's jobs must not hold back. */
+async function pollDay() {
+  try {
+    commit({ day: await live.read.day(), day_error: null })
+  } catch (err) {
+    commit({ day_error: message(err) })
+  }
+}
+
+export const RECENT_HOURS = 6
+async function pollFailed() {
+  const since = new Date(Date.now() - RECENT_HOURS * 3600_000).toISOString()
+  const rows = await live.read.failedSince(since).catch(() => null)
+  if (rows) commit({ failed_recently: rows.map((r) => ({ id: r.execution_id, at: live.iso(r.created_at) ?? '' })) })
+}
+
+/** How many runs of the last hours failed: those read for this, and what the list says since. */
+export function failedRecently(s: State): number {
+  const from = Date.now() - RECENT_HOURS * 3600_000
+  const ids = new Set(s.failed_recently.filter((r) => Date.parse(r.at) > from).map((r) => r.id))
+  for (const e of s.executions) {
+    if (e.state === 'failed' && Date.parse(e.created_at) > from) ids.add(e.execution_id)
+    else ids.delete(e.execution_id)
+  }
+  return ids.size
+}
+
+/** The newest run of each pipeline. The list in hand holds the newest 200 of all of them, so a
+ * daily pipeline beside a busy one looked as if it had never run. */
+export function useLastRuns(): Map<string, Execution> {
+  const executions = useStore((s) => s.executions)
+  const liveMode = useStore((s) => s.source === 'live')
+  const [read, setRead] = useState<Execution[]>([])
+  useEffect(() => {
+    if (!liveMode) return
+    let alive = true
+    live.read.lastRuns().then(
+      (rows) => alive && setRead(rows.map((r) => live.toExecution(r, undefined, startedBy.schedule, startedBy.dlq))),
+      () => undefined,
+    )
+    return () => {
+      alive = false
+    }
+  }, [liveMode])
+  return useMemo(() => {
+    const last = new Map<string, Execution>()
+    // Those in hand first: of a run that is in both, they are the newer reading.
+    for (const e of [...executions, ...read].sort(newestFirst)) if (!last.has(e.pipeline_name)) last.set(e.pipeline_name, e)
+    return last
+  }, [executions, read])
 }
 
 /** Load the manager's last 24 hours now: the pages that show it call this when they open, so
@@ -611,10 +673,7 @@ async function pollCatalog() {
 export function useDayOnOpen() {
   useEffect(() => {
     if (!isLive()) return
-    void live.read.day().then(
-      (day) => commit({ day }),
-      () => undefined,
-    )
+    void pollDay()
   }, [])
 }
 
@@ -665,7 +724,7 @@ async function refresh(what: 'executions' | 'all' = 'executions') {
     }
   }
   // The catalog first: a run is told apart by what a schedule or the DLQ started.
-  if (what === 'all') await Promise.all([read('catalog', pollCatalog), pollHealth(), pollHistory()])
+  if (what === 'all') await Promise.all([read('catalog', pollCatalog), pollDay(), pollFailed(), pollHealth(), pollHistory()])
   await read('executions', pollExecutions)
   const error = pollError()
   commit({ poll_error: error, loaded: state.loaded || (what === 'all' && error === null) })
@@ -716,10 +775,14 @@ export function start(): () => void {
     }, 3000)
   }
   let again: number | undefined
+  let stopped = false
   const connect = () =>
     api<unknown>('/config').then(
-      (cfg) => (isConfig(cfg) ? goLive(cfg) : showDemo()),
+      (cfg) => {
+        if (!stopped) (isConfig(cfg) ? goLive : showDemo)(cfg as ApiConfig)
+      },
       (err: unknown) => {
+        if (stopped) return
         const status = err instanceof ApiError ? err.status : 0
         // 401 is the API with a token missing or revoked: live, after sign-in.
         if (status === 401) return goLive(null)
@@ -732,6 +795,10 @@ export function start(): () => void {
     )
   void connect()
   return () => {
+    stopped = true
+    started = false // React's strict mode leaves a page and opens it again
+    window.clearInterval(ticker)
+    ticker = undefined
     window.clearTimeout(again)
     window.clearInterval(fast)
     window.clearInterval(slow)
@@ -745,6 +812,8 @@ export function start(): () => void {
 /** Ask the API who it is with this token (null: the one this tab holds, if any). Throws what it
  * answered instead. */
 export async function checkApi(token: string | null): Promise<ApiConfig> {
+  // A header holds Latin-1 only; fetch throws on the rest, which read as an API that is down.
+  if (token && [...token].some((c) => c.codePointAt(0)! > 255)) throw new ApiError(401, 'Not a token')
   const cfg = await api<unknown>('/config', { token: token ?? sessionStorage.getItem(TOKEN_KEY) ?? '' })
   if (!isConfig(cfg)) throw new ApiError(0, 'Something else answered. Is this the Reflowfy API?')
   return cfg
@@ -880,10 +949,12 @@ export async function dispatchDlq(jobId: string): Promise<string> {
   return id
 }
 
-export async function scheduleDlq(pipeline: string, payload: Record<string, unknown>, at: string, options: RunOptions) {
+/** Queue a run; what the manager noticed about it (a parameter it will ignore). */
+export async function scheduleDlq(pipeline: string, payload: Record<string, unknown>, at: string, options: RunOptions): Promise<string[]> {
   if (!isLive()) return mock_scheduleDlq(pipeline, payload, at, options)
-  await call(() => live.write.scheduleDlq(pipeline, payload, at, options))
+  const r = await call(() => live.write.scheduleDlq(pipeline, payload, at, options))
   await refresh('all')
+  return r.warnings ?? []
 }
 
 // ---- Reads that are routes of their own when live ----------------------------------------------

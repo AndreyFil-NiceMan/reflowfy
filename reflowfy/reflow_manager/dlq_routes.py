@@ -326,6 +326,17 @@ def dispatch_pipeline_dlq_jobs(
             "message": f"Dispatched {count} DLQ job(s) for pipeline '{pipeline_name}'",
         }
 
+    except ValueError as e:  # the pipeline is gone, or refuses the entry's params
+        logger.warning(
+            "DLQ dispatch rejected: %s",
+            e,
+            extra={
+                "event": "dlq_dispatch_rejected",
+                "pipeline_name": pipeline_name,
+                "trigger": "manual",
+            },
+        )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
         logger.error(
             "DLQ dispatch failed: %s",

@@ -32,6 +32,7 @@ def console_reads(execution_id: str, since: str) -> List[Tuple[str, Dict[str, An
         ("/pipelines", {}, PipelineList),
         ("/schedules", {"upcoming": 3}, ScheduleList),
         ("/executions", {"limit": 50}, List[ExecutionSummary]),
+        ("/executions", {"latest": "true"}, List[ExecutionSummary]),
         (f"{run}/stats", {}, ExecutionStats),
         (f"{run}/jobs", {"compact": "true"}, List[JobRow]),
         (f"{run}/errors", {"group": "error_type"}, List[ErrorGroup]),

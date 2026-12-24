@@ -127,6 +127,9 @@ function everyInterval(from: string, now: number, step: number, jobs: Map<number
   return rows
 }
 
+/** A job that was cancelled never ran: the totals leave it out, so its hour does too. */
+const finished = (byOutcome: Record<string, number>) => Object.entries(byOutcome).reduce((a, [outcome, n]) => a + (outcome === 'cancelled' ? 0 : n), 0)
+
 /** Every pipeline's finished jobs between two times, by the hour and by pipeline:
  * `GET /analytics/overview` and `GET /analytics/pipelines`. */
 export async function jobsBetween(query: Between): Promise<JobsBetween> {
@@ -136,7 +139,7 @@ export async function jobsBetween(query: Between): Promise<JobsBetween> {
   return {
     total: { done: all.jobs - failed, failed, records: all.records_out },
     hours: all.hourly.map((h) => {
-      const jobs = Object.values(h.jobs).reduce((a, b) => a + b, 0)
+      const jobs = finished(h.jobs)
       return { at: Date.parse(h.hour), done: jobs - (h.jobs.failed ?? 0), failed: h.jobs.failed ?? 0 }
     }),
     pipelines: new Map(

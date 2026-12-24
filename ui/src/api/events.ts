@@ -1,5 +1,6 @@
 // GET /events: the executions as they change, pushed by the manager through the API.
 // `fetch` and not EventSource, which cannot send the bearer token.
+import { parse as parseJson } from '../lib/exactJson'
 import { ApiError, TOKEN_KEY } from './client'
 import type * as A from './schema'
 
@@ -56,5 +57,5 @@ function parse(part: string): LiveEvent | null {
   const name = line('event')
   const data = line('data')
   if (data === undefined || (name !== 'executions' && name !== 'execution')) return null
-  return { name, data: JSON.parse(data) } as LiveEvent
+  return { name, data: parseJson(data) } as LiveEvent
 }

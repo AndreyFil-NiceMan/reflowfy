@@ -80,20 +80,26 @@ describe('api', () => {
     expect(err).toMatchObject({ status, message })
   })
 
-  it('says nothing was changed when the API does not answer', async () => {
+  it('does not say what became of a request that got no answer', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))))
-    await expect(api('/x')).rejects.toMatchObject({ status: 0, message: 'The API did not answer. Nothing was changed.' })
+    await expect(api('/x')).rejects.toMatchObject({ status: 0, message: 'The API did not answer.' })
+    const unknown = { status: 0, message: expect.stringContaining('not known whether this was done') as string }
+    await expect(api('/x', { method: 'POST' })).rejects.toMatchObject(unknown)
+    // The run had started; its answer was cut off.
+    const cut = new Response(new ReadableStream({ start: (to) => to.error(new TypeError('network error')) }), { status: 202 })
+    vi.stubGlobal('fetch', vi.fn(async () => cut))
+    await expect(api('/x', { method: 'POST' })).rejects.toMatchObject(unknown)
   })
 
   it('drops a refused token and goes back to sign-in, once', async () => {
     sessionStorage.setItem(TOKEN_KEY, 'revoked')
     answer(401, { detail: 'Not authenticated' })
-    location.hash = '#/executions'
+    location.hash = '#/executions?state=failed'
 
     await expect(api('/executions')).rejects.toMatchObject({ status: 401 })
 
     expect(sessionStorage.getItem(TOKEN_KEY)).toBeNull()
-    expect(location.hash).toBe('#/sign-in')
+    expect(location.hash).toBe('#/sign-in?to=%2Fexecutions%3Fstate%3Dfailed')
     location.hash = '#/sign-in?next=x'
     await expect(api('/executions')).rejects.toMatchObject({ status: 401 })
     expect(location.hash).toBe('#/sign-in?next=x')

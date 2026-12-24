@@ -312,6 +312,7 @@ export interface ExecutionStats {
   jobs_running: number
   jobs_cancelled: number
   max_in_flight: number
+  record_rate?: RecordRate | null
   jobs_per_minute: number[]
   current_checkpoint?: number | null
   child_pipelines: ChildPipelines
@@ -809,6 +810,18 @@ export interface ProcessUsage {
   logs_dropped: number
   cpu_cores: SystemPoint[]
   memory_bytes: SystemPoint[]
+  [key: string]: unknown
+}
+
+/** What the record rate limit did to the jobs so far. */
+export interface RecordRate {
+  jobs_limited: number
+  jobs_waited: number
+  jobs_stopped: number
+  records: number
+  wait_seconds: number
+  jobs_parked: number
+  parks: number
   [key: string]: unknown
 }
 

@@ -21,7 +21,7 @@ from reflowfy.cli.commands.skill_cmd import (
 from reflowfy.cli.helm_values import VALUES_FILE
 from reflowfy.cli.project import cd
 from reflowfy.cli.project import template_path as project_template
-from reflowfy.cli.utils import console, get_dockerfiles_path, get_package_path
+from reflowfy.cli.utils import console, get_package_path
 
 #: The starter pipeline's name in templates/pipeline_template.py; init writes --name.
 _TEMPLATE_PIPELINE_NAME = "simple_test_pipeline"
@@ -47,7 +47,8 @@ def _find_uv() -> Optional[str]:
 def _project_name(target_dir: Path) -> str:
     """A valid PEP 508 project name derived from the directory name."""
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", target_dir.absolute().name).strip("-._").lower()
-    return name or "reflowfy-project"
+    # Not the framework's own name: a project cannot depend on itself, and has no lock.
+    return name if name and name != "reflowfy" else "reflowfy-project"
 
 
 def _write_uv_project(target_dir: Path) -> None:
@@ -247,7 +248,6 @@ class {class_name}(AbstractPipeline):
 
         # Copy Dockerfiles if not present
         try:
-            src_path = get_dockerfiles_path()
             for dockerfile in [
                 "Dockerfile.api",
                 "Dockerfile.reflow-manager",
@@ -255,7 +255,8 @@ class {class_name}(AbstractPipeline):
                 "docker-compose.yml",
                 "otel-collector.yaml",
             ]:
-                src_file = src_path / dockerfile
+                # The package's own, not this folder's: that may be another project.
+                src_file = project_template(dockerfile)
                 dest_file = target_dir / dockerfile
                 if src_file.exists() and not dest_file.exists():
                     shutil.copy(src_file, dest_file)

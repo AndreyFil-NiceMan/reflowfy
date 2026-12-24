@@ -1,3 +1,4 @@
+import { jobsBetween } from '../../src/api/history'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
@@ -307,5 +308,17 @@ describe('Overview with history', () => {
     // Of one pipeline, the runs in hand are what can be counted.
     await user.type(screen.getByRole('searchbox', { name: 'Filter pipelines' }), 'orders')
     expect(timeline()).not.toHaveTextContent('1,200')
+  })
+})
+
+describe('the history\'s hours', () => {
+  it('leave out the cancelled jobs, as the total does', async () => {
+    const api = fakeApi()
+    const hour = '2026-12-01T10:00:00Z'
+    const day = history({}).overview
+    api.db.history = history({ overview: { ...day, jobs: 12, jobs_by_outcome: { completed: 10, failed: 2, cancelled: 500 }, hourly: [{ hour, jobs: { completed: 10, failed: 2, cancelled: 500 }, records_out: 0 }] } })
+    const read = await jobsBetween({ from: hour, to: hour })
+    expect(read.hours).toEqual([{ at: Date.parse(hour), done: 10, failed: 2 }])
+    expect(read.total).toMatchObject({ done: 10, failed: 2 })
   })
 })

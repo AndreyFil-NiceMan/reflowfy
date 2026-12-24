@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from reflowfy.core import serving
 from reflowfy.reflow_manager import event_routes, live_feed
+from reflowfy.reflow_manager import manager as manager_module
 from reflowfy.reflow_manager.live_feed import LiveFeed
 from reflowfy.store.models import Base, Execution, Job
 
@@ -248,8 +249,8 @@ class TestFeed:
             return manager
 
         monkeypatch.setattr(live_feed, "make_manager", recording)
-        first, _ = feed._read(frozenset())
-        again, _ = feed._read(frozenset())
+        first, _, _ = feed._read(frozenset())
+        again, _, _ = feed._read(frozenset())
         assert counted == [["cut", "done", "open"], ["cut", "open"]]
         assert again == first
         assert json.loads(again["done"])["jobs_completed"] == 1
@@ -261,7 +262,7 @@ class TestFeed:
 
     async def test_credentials_are_hidden(self, sessions):
         _add(sessions, _execution("a", "failed", error_message="no answer from db://u:s3cr3t@h/x"))
-        rows, stats = LiveFeed(sessions)._read(frozenset({"a"}))
+        rows, stats, _ = LiveFeed(sessions)._read(frozenset({"a"}))
         assert "s3cr3t" not in json.dumps([rows, stats], default=str)
 
     async def test_a_quiet_stream_is_kept_open(self, sessions, monkeypatch):
@@ -307,6 +308,36 @@ class TestFeed:
         (line,) = [r for r in caplog.records if getattr(r, "event", "") == "live_feed_failed"]
         assert getattr(line, "error_type") == "ValidationError"
         assert "no-such-state" not in line.getMessage()
+
+    async def test_an_execution_that_cannot_be_read_ends_only_its_own_viewers(
+        self, sessions, monkeypatch, caplog
+    ):
+        """One console open on it ended the stream of every other one."""
+        _add(sessions, _execution("a"), _execution("bad"))
+        real = manager_module.ReflowManager.get_execution_stats
+
+        def stats(self: Any, execution_id: str) -> Any:
+            if execution_id == "bad":
+                raise ValueError("password=s3cr3t")
+            return real(self, execution_id)
+
+        monkeypatch.setattr(manager_module.ReflowManager, "get_execution_stats", stats)
+        feed = LiveFeed(sessions)
+        healthy = feed.stream("a")
+        assert (await _next(healthy))[0] == "executions"
+        with caplog.at_level(logging.WARNING, logger="reflowfy"):
+            broken = [chunk async for chunk in feed.stream("bad")]
+        assert broken[0] == b": open\n\n"
+        line, *_ = [
+            r for r in caplog.records if getattr(r, "event", "") == "live_feed_execution_failed"
+        ]
+        assert "s3cr3t" not in line.getMessage()
+
+        _set_state(sessions, Execution, Execution.execution_id == "a", "completed")
+        while (await _next(healthy))[0] != "executions":
+            pass  # the run's own stats
+        await healthy.aclose()
+        await _stopped(feed)
 
     async def test_a_slow_read_is_followed_by_a_longer_rest(self, sessions, monkeypatch):
         monkeypatch.setattr(live_feed, "REST_PER_READ", 5.0)

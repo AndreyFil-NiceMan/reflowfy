@@ -5,7 +5,7 @@ prompts, and JSON bodies posted to /run — so a list parameter must end up a
 list whatever shape the string took.
 """
 
-from reflowfy.core.abstract_pipeline import PipelineParameter
+from reflowfy.core.abstract_pipeline import PipelineParameter, names_choice
 
 
 def list_param() -> PipelineParameter:
@@ -102,6 +102,15 @@ def test_text_naming_a_non_str_choice_becomes_that_choice():
     param = mixed_param()
     assert param.coerce("1") == 1 and param.validate(1) is None
     assert param.coerce("a") == "a" and param.validate("a") is None
+
+
+def test_a_number_names_a_choice_by_its_value():
+    # JSON writes 1.0 as 1, so a form sent "1" and it was refused.
+    param = PipelineParameter(name="ratio", param_type=float, choices=[0.5, 1.0])
+    for text, value in [("1", 1.0), ("1.0", 1.0), ("0.5", 0.5)]:
+        assert (param.coerce(text), type(param.coerce(text))) == (value, float)
+    assert [names_choice(text, 1.0) for text in ("1", "1.5", "one")] == [True, False, False]
+    assert not names_choice("a", "a") and not names_choice("True", True)
 
 
 def test_a_value_not_listed_is_still_refused():

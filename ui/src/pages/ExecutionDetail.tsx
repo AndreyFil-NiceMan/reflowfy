@@ -2,9 +2,9 @@ import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ArrowRight, Ban, CalendarPlus, ChevronLeft, ChevronRight, CircleAlert, OctagonX, Pause, Play, RotateCcw } from 'lucide-react'
 import {
-  ActionError,
   cancelExecution,
   errorsFor,
+  failure,
   forceFail,
   mockFindJob,
   pauseExecution,
@@ -27,6 +27,7 @@ import { JobDetail } from '../components/JobDetail'
 import { JobLogs, KibanaLink, SyncedAgo } from '../components/levels'
 import { ExecutionHistory } from './ExecutionHistory'
 import { useAddressParams } from '../lib/addressParams'
+import { stringify } from '../lib/exactJson'
 import { ago, duration, fullTime, num, short, shortId } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { type NoJobs, noJobs } from '../lib/noJobs'
@@ -123,7 +124,7 @@ export function ExecutionDetail() {
     try {
       toast('ok', await fn())
     } catch (err) {
-      toast('fail', err instanceof ActionError ? err.message : 'The manager did not answer. Nothing was changed.')
+      toast('fail', failure(err))
     }
   }
 
@@ -281,6 +282,11 @@ export function ExecutionDetail() {
             <div>
               <div className="dim" style={{ fontSize: 12 }}>Record rate limit</div>
               <div style={{ fontWeight: 600, marginTop: 2 }}>{limitText(e.record_rate_limit, 'records')}</div>
+              {e.record_rate && e.record_rate.jobs_waited > 0 && (
+                <div className="dim" style={{ fontSize: 12 }}>
+                  {num(e.record_rate.jobs_waited)} {e.record_rate.jobs_waited === 1 ? 'job' : 'jobs'} waited for it, {duration(e.record_rate.wait_seconds * 1000)} in all
+                </div>
+              )}
             </div>
             {e.jobs_retry_scheduled > 0 && (
               <div>
@@ -728,7 +734,7 @@ function ParamsTab({ e }: { e: Execution }) {
     <div className="panel-body grid-2-even" style={{ alignItems: 'start' }}>
       <div className="section">
         <h3 style={{ fontSize: 14 }}>Runtime parameters</h3>
-        <pre className="code">{JSON.stringify(e.runtime_params, null, 2)}</pre>
+        <pre className="code">{stringify(e.runtime_params, 2)}</pre>
         <p className="dim" style={{ fontSize: 12 }}>
           Credentials are masked by the manager before they leave it. A push run shows the number of records, not the records.
         </p>

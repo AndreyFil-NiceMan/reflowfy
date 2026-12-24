@@ -62,9 +62,9 @@ class ChangeRateLimitsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # Jobs per minute the manager dispatches at.
-    rate_limit: Optional[float] = Field(None, ge=0, strict=True)
+    rate_limit: Optional[float] = Field(None, ge=0, allow_inf_nan=False, strict=True)
     # Records per minute the run's workers send at, all together.
-    record_rate_limit: Optional[float] = Field(None, ge=0, strict=True)
+    record_rate_limit: Optional[float] = Field(None, ge=0, allow_inf_nan=False, strict=True)
 
 
 class RunPipelineRequest(BaseModel):
@@ -77,9 +77,9 @@ class RunPipelineRequest(BaseModel):
     runtime_params: Optional[Dict[str, Any]] = None
     # Jobs per minute; 0 = unlimited. Checked here: a negative rate used to be accepted
     # (202) and then fail the run in the background.
-    rate_limit: Optional[float] = Field(None, ge=0, strict=True)
+    rate_limit: Optional[float] = Field(None, ge=0, allow_inf_nan=False, strict=True)
     # Records sent per minute, every worker together; 0 = no record limit.
-    record_rate_limit: Optional[float] = Field(None, ge=0, strict=True)
+    record_rate_limit: Optional[float] = Field(None, ge=0, allow_inf_nan=False, strict=True)
     # Why the run is started; shown on the execution.
     reason: RunReason = None
     # Every route of the run has the id in its path, where a "/" (as %2F too) splits it: the
@@ -154,7 +154,7 @@ class RunFoundRecordsRequest(BaseModel):
     pipeline_name: str
     found: LoadedSearch
     runtime_params: Optional[Dict[str, Any]] = None
-    rate_limit: Optional[float] = Field(None, ge=0, strict=True)
-    record_rate_limit: Optional[float] = Field(None, ge=0, strict=True)
+    rate_limit: Optional[float] = Field(None, ge=0, strict=True, allow_inf_nan=False)
+    record_rate_limit: Optional[float] = Field(None, ge=0, strict=True, allow_inf_nan=False)
     reason: RunReason = None
     mode: Optional[Literal["local", "distributed"]] = None

@@ -35,7 +35,6 @@ from reflowfy.sources.mock import MockSource
 from reflowfy.testing import CaptureDestination, UnmockedCallError, run_pipeline
 from reflowfy.testing.cassette import Session, activate, patch_sources
 
-
 # ---------------------------------------------------------------- sources
 
 
@@ -134,13 +133,17 @@ class TestMaterializeFetch:
     @pytest.mark.parametrize("shape, kind", [("dict", "dict"), ("str", "str"), ("int", "int")])
     def test_other_shapes_name_the_source_and_the_type(self, shape: str, kind: str) -> None:
         source = Shaped(shape)
-        with pytest.raises(SourceContractError, match=f"Shaped.fetch returned {kind}; return a list"):
+        with pytest.raises(
+            SourceContractError, match=f"Shaped.fetch returned {kind}; return a list"
+        ):
             materialize_fetch(source.fetch({}), source)
 
     def test_a_coroutine_points_at_async_source_and_is_closed(self) -> None:
         source = CoroutineFetch()
         coroutine = source.fetch({})
-        with pytest.raises(SourceContractError, match="returned a coroutine.*subclasses AsyncSource"):
+        with pytest.raises(
+            SourceContractError, match="returned a coroutine.*subclasses AsyncSource"
+        ):
             materialize_fetch(coroutine, source)
         assert coroutine.cr_frame is None  # closed: no "never awaited" warning
 
@@ -304,7 +307,9 @@ class AsyncHooks(AbstractPipeline[RuntimeParams]):
     name = "contracts_async_hooks"
     apply = False
 
-    async def define_transformations(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+    async def define_transformations(
+        self, records: List[Any], runtime_params: RuntimeParams
+    ) -> Any:
         await asyncio.sleep(0)
         return [mark()]
 
@@ -350,7 +355,7 @@ class TestAsyncHooks:
         pipeline.apply = True
         fork = private_copy(pipeline)
         flat = preview_runtime_params(fork.name, {})
-        hooks = StepHooks(frozen={"contracts_mark": [[{"frozen": 1}]]})
+        hooks = StepHooks(frozen={"contracts_mark"}, outputs={"contracts_mark": [[{"frozen": 1}]]})
         with activate(Session("passthrough")) as session:
             result = execute(
                 fork, flat, lambda: [MockSource(data=[{"id": 1}])], session, hooks=hooks

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Eye, EyeOff, KeyRound } from 'lucide-react'
 import { TOKEN_KEY } from '../api/client'
 import { refusal, signIn, useStore } from '../api/store'
@@ -13,6 +13,10 @@ import { Logo } from '../components/bits'
  */
 export function SignIn() {
   const navigate = useNavigate()
+  const [search] = useSearchParams()
+  // Where the reader was going when the API asked for a token.
+  const asked = search.get('to') ?? '/'
+  const to = /^\/(?!\/|sign-in)/.test(asked) ? asked : '/'
   const [token, setToken] = useState('')
   const [show, setShow] = useState(false)
   const [error, setError] = useState('')
@@ -29,11 +33,11 @@ export function SignIn() {
     setBusy(true)
     if (source === 'mock') {
       sessionStorage.setItem(TOKEN_KEY, 'mock')
-      navigate('/')
+      navigate(to)
       return
     }
     signIn(token.trim()).then(
-      () => navigate('/'),
+      () => navigate(to),
       (err: unknown) => {
         setBusy(false)
         setError(refusal(err))

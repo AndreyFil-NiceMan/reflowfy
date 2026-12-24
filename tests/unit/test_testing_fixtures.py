@@ -292,6 +292,69 @@ class TestRecordAndReplay:
 
 
 class TestWhatCannotBeRecorded:
+    def test_a_step_frozen_twice_in_a_chain_that_writes_params(self, server):
+        """One output was kept for both uses, and what the step wrote for later ones lost."""
+
+        @transformation("fx_twice")
+        def add(records, params, *, field):
+            params[f"made_{field}"] = random.random()
+            return [{**r, field: random.random()} for r in records]
+
+        @transformation("fx_between")
+        def between(records, params):
+            return [{**r, "seen": sorted(k for k in r if k in "ab")} for r in records]
+
+        @transformation("fx_after")
+        def after(records, params):
+            return [{**r, "from_params": [params["made_a"], params["made_b"]]} for r in records]
+
+        class Twice(AbstractPipeline[RuntimeParams]):
+            name = "fx_twice_pipeline"
+
+            def define_source(self, runtime_params):
+                return MockSource(data=[{"id": 1}, {"id": 2}], batch_size=1)
+
+            def define_transformations(self, records, runtime_params):
+                return [add(field="a"), between, add(field="b"), after]
+
+            def define_destination(self, records, runtime_params):
+                return kafka_destination(topic="t", bootstrap_servers="kafka:9092")
+
+        fixture = record_fixture("fx_twice_pipeline", freeze_steps=["fx_twice"])
+        assert sorted(fixture.step_outputs) == ["fx_twice", "fx_twice#2"]
+        assert [list(p) for p in fixture.step_params["fx_twice#2"]] == [["made_b"]] * 2
+        [first], _ = fixture.expected["sent"]
+        assert first["seen"] == ["a"], first
+        assert first["from_params"] == [
+            fixture.step_params["fx_twice"][0]["made_a"],
+            fixture.step_params["fx_twice#2"][0]["made_b"],
+        ]
+        assert fixture.notes == [] and diff_fixture(replay(fixture), fixture) == []
+
+    def test_a_replay_unlike_the_recorded_run_is_said(self, server):
+        """The fixture then expects what production never sent, and nothing told."""
+        calls = []
+
+        @transformation("fx_first_call")
+        def first_call(records, params):
+            calls.append(1)
+            return [{**r, "first": len(calls) == 1} for r in records]
+
+        class FirstCall(AbstractPipeline[RuntimeParams]):
+            name = "fx_first_call_pipeline"
+
+            def define_source(self, runtime_params):
+                return MockSource(data=[{"id": 1}])
+
+            def define_transformations(self, records, runtime_params):
+                return [first_call]
+
+            def define_destination(self, records, runtime_params):
+                return kafka_destination(topic="t", bootstrap_servers="kafka:9092")
+
+        [note] = record_fixture("fx_first_call_pipeline").notes
+        assert "other records than the run just recorded" in note and "first" in note
+
     def test_a_frozen_step_is_replayed_from_its_saved_output(self, server):
         @transformation("fx_random")
         def random_step(records, params):

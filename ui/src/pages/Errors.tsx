@@ -7,6 +7,7 @@ import { useHistory } from '../api/useHistory'
 import { useDayOnOpen, useMaxRangeDays, useStore } from '../api/store'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Skeleton, Spark, useLoaded } from '../components/bits'
+import { DayNotRead, useNoDay } from '../components/DayNotRead'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from '../components/levels'
 import { useAddressParams } from '../lib/addressParams'
 import { ago, num } from '../lib/format'
@@ -43,7 +44,8 @@ export function Errors() {
     () => (day ? errorsFromManager(day.errors) : errorsExplorer(executions, '24h')).filter((r) => !pipeline || r.pipelines.includes(pipeline)),
     [day, executions, pipeline],
   )
-  const rows = history ? (read.data ?? []) : fromManager
+  const noDay = useNoDay()
+  const rows = history ? (read.data ?? []) : noDay ? [] : fromManager
   const loaded = settled && !read.loading
   const totalJobs = rows.reduce((a, r) => a + r.failed_jobs, 0)
 
@@ -75,19 +77,20 @@ export function Errors() {
         <div className="panel-head">
           <h2 id="h-errors">Error types</h2>
           <span className="meta num">
-            {rows.length} types · {num(totalJobs)} failed jobs
+            {!history && noDay ? 'not known' : `${rows.length} types · ${num(totalJobs)} failed jobs`}
           </span>
           <div className="right">
             <span className="meta">Failed jobs = latest attempt per job · failures = every attempt</span>
           </div>
         </div>
+        {effective === '24h' && <DayNotRead />}
         {!loaded ? (
           <div className="panel-body">
             <Skeleton rows={6} />
           </div>
         ) : read.error ? (
           <Empty title="The history could not be read">{read.error}</Empty>
-        ) : rows.length === 0 ? (
+        ) : !history && noDay ? null : rows.length === 0 ? (
           <Empty title="No errors in this range">Widen the range or pick another pipeline.</Empty>
         ) : (
           <div className="table-wrap">

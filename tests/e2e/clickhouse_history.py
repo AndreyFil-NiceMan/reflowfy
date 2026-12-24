@@ -16,6 +16,9 @@ from tests.e2e.polling import POLL_INTERVAL
 CLICKHOUSE_URL = os.getenv("E2E_CLICKHOUSE_URL", "http://localhost:8124")
 CLICKHOUSE_PASSWORD = os.getenv("E2E_CLICKHOUSE_PASSWORD", "e2e")
 DATABASE = "reflowfy"
+LOGS_ES_URL = os.getenv("E2E_DIST_LOGS_ES_URL") or os.getenv(
+    "ELASTICSEARCH_URL", "http://localhost:9201"
+)
 
 
 def query(sql: str, **params: Any) -> List[Dict[str, Any]]:
@@ -143,3 +146,26 @@ def sync_behind_by(database_url: str, hours: int) -> Iterator[None]:
                     setattr(state, column, value)
             session.commit()
         engine.dispose()
+
+
+def shipped(event: str, since: str, timeout: float = 60) -> Dict[str, Any]:
+    """The first ``event`` line the services shipped to Elasticsearch since ``since``."""
+    body = {
+        "query": {
+            "bool": {
+                "filter": [
+                    {"match_phrase": {"event.action": event}},
+                    {"range": {"@timestamp": {"gte": since}}},
+                ]
+            }
+        },
+        "size": 1,
+    }
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        httpx.post(f"{LOGS_ES_URL}/reflowfy-logs-*/_refresh", timeout=10)
+        response = httpx.post(f"{LOGS_ES_URL}/reflowfy-logs-*/_search", json=body, timeout=10)
+        if response.status_code == 200 and response.json()["hits"]["hits"]:
+            return dict(response.json()["hits"]["hits"][0]["_source"])
+        time.sleep(1)
+    raise AssertionError(f"no {event} line shipped since {since}")

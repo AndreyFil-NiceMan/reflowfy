@@ -13,7 +13,12 @@ from fastapi.testclient import TestClient
 from typing_extensions import Annotated, NotRequired, Required
 
 from reflowfy import AbstractPipeline, Param, RuntimeParams, pipeline_registry
-from reflowfy.api.routes import _create_run_route, create_pipeline_routes, pipeline_folder
+from reflowfy.api.routes import (
+    _choice_from_text,
+    _create_run_route,
+    create_pipeline_routes,
+    pipeline_folder,
+)
 from reflowfy.core.abstract_pipeline import PipelineParameter
 from reflowfy.execution.distributed_executor import DistributedExecutor, ExecutionStatus
 from reflowfy.store.states import ExecutionState
@@ -141,6 +146,11 @@ class TestNonStringChoices:
         sent = client.execute.call_args.kwargs["runtime_params"]
         assert {k: sent[k] for k in expected} == expected
         assert type(sent["shard"]) is int  # not the text "1"
+
+    def test_a_number_names_its_choice_by_value(self) -> None:
+        # JSON writes 1.0 as 1, and the console sent that.
+        choose = _choice_from_text([0.5, 1.0])
+        assert [choose("1"), choose("1.0"), choose("0.5"), choose("2")] == [1.0, 1.0, 0.5, "2"]
 
     @pytest.mark.parametrize("query", ["shard=3", "shard=1&flag=maybe", "flag=true"])
     def test_a_value_not_listed_or_missing_is_a_422(self, make_pipeline: Any, query: str) -> None:

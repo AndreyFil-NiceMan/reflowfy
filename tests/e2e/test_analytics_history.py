@@ -33,6 +33,7 @@ from sqlalchemy import create_engine, text
 from tests.e2e.clickhouse_history import (
     DATABASE,
     query,
+    shipped,
     sync_behind_by,
     wait_until_copied,
     wait_until_up,
@@ -473,31 +474,6 @@ def test_a_child_run_request_is_history(client: httpx.Client) -> None:
     assert {r["parent_execution_id"] for r in rows} == {parent}
 
 
-def _shipped(event: str, since: str, timeout: float = 60) -> Dict[str, Any]:
-    """The first ``event`` line the services shipped to Elasticsearch since ``since``."""
-    from tests.e2e.conftest import ELASTICSEARCH_URL
-
-    body = {
-        "query": {
-            "bool": {
-                "filter": [
-                    {"match_phrase": {"event.action": event}},
-                    {"range": {"@timestamp": {"gte": since}}},
-                ]
-            }
-        },
-        "size": 1,
-    }
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        httpx.post(f"{ELASTICSEARCH_URL}/reflowfy-logs-*/_refresh", timeout=10)
-        response = httpx.post(f"{ELASTICSEARCH_URL}/reflowfy-logs-*/_search", json=body, timeout=10)
-        if response.status_code == 200 and response.json()["hits"]["hits"]:
-            return dict(response.json()["hits"]["hits"][0]["_source"])
-        time.sleep(1)
-    raise AssertionError(f"no {event} line shipped since {since}")
-
-
 def _ended_hours_ago(execution_id: str, hours: int) -> None:
     engine = create_engine(DATABASE_URL)
     try:
@@ -551,8 +527,8 @@ def test_the_purge_holds_a_run_history_lacks_for_at_most_the_hold(client: httpx.
                 time.sleep(POLL_INTERVAL)
             assert not _exists(dropped), "a run past the hold was kept"
             assert _exists(held), "an unsynced run within the hold was deleted"
-            assert _shipped("retention_waiting_for_analytics", restarted)["executions_kept"] >= 1
-            assert _shipped("analytics_history_dropped", restarted)["executions_dropped"] >= 1
+            assert shipped("retention_waiting_for_analytics", restarted)["executions_kept"] >= 1
+            assert shipped("analytics_history_dropped", restarted)["executions_dropped"] >= 1
             # A fresh process: what its first sweep dropped (other tests' backdated runs
             # may be past the hold too)
             assert _dropped(client, "executions") >= 1
@@ -630,7 +606,6 @@ def test_a_history_table_gone_is_named_and_a_retry_waits(client: httpx.Client) -
     failed = _run(client, [{"id": 1, "fail": True}])
     assert _ended(client, failed)["state"] == "failed"
     wait_until_copied([j["job_id"] for j in _postgres_jobs(failed)], "job_outcomes", "job_id")
-    schema_errors = _sync_errors(client, "schema")
     query(f"RENAME TABLE {DATABASE}.job_outcomes TO {DATABASE}.job_outcomes_away")
     try:
         refused = client.post(f"/executions/{failed}/retry-failed")
@@ -638,10 +613,17 @@ def test_a_history_table_gone_is_named_and_a_retry_waits(client: httpx.Client) -
 
         after = _run(client, [{"id": 1}])
         assert _ended(client, after)["state"] == "completed"
+        schema_errors = _sync_errors(client, "schema")
         deadline = time.time() + 60
         while time.time() < deadline and _sync_errors(client, "schema") <= schema_errors:
             time.sleep(POLL_INTERVAL)
         assert _sync_errors(client, "schema") > schema_errors
+
+        # A manager says a failure at most once a minute: a new one says its first at once.
+        restarted = datetime.now(timezone.utc).isoformat()
+        _restart_manager()
+        said = shipped("analytics_sync_failed", restarted)
+        assert "job_outcomes" in said["message"], said
     finally:
         query(f"RENAME TABLE {DATABASE}.job_outcomes_away TO {DATABASE}.job_outcomes")
     wait_until_copied([j["job_id"] for j in _postgres_jobs(after)], "job_outcomes", "job_id")
@@ -708,7 +690,7 @@ def test_a_manager_killed_and_restarted_copies_at_once(client: httpx.Client) -> 
     _restart_manager(kill=True)
     execution_id = _run_and_end(client)
     wait_until_copied([execution_id], timeout=30)  # well inside the dead holder's lease
-    assert _shipped("analytics_lease_freed", restarted)
+    assert shipped("analytics_lease_freed", restarted)
 
 
 def _run_and_end(client: httpx.Client) -> str:
@@ -829,7 +811,7 @@ def test_a_manager_that_stalled_past_its_lease_sends_nothing_more(client: httpx.
         assert time.monotonic() - paused_at < 30
         wait_until_up()
 
-        line = _shipped("analytics_sync_lease", taken_over)
+        line = shipped("analytics_sync_lease", taken_over)
         assert line["holding"] is False, line
         while_held = _run_and_end(client)  # its end wakes the sync at once
         status = client.get("/analytics/status").json()
@@ -931,7 +913,7 @@ def test_a_batch_another_manager_confirmed_is_not_confirmed_again(client: httpx.
     finally:
         engine.dispose()
 
-    line = _shipped("analytics_sync_lease", since)
+    line = shipped("analytics_sync_lease", since)
     assert line["holding"] is False, line
     for execution_id in runs:
         assert _ended(client, execution_id)["state"] == "completed"

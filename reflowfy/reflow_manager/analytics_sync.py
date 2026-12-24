@@ -362,7 +362,9 @@ class AnalyticsSync(PeriodicTask):
             STARTS: _Starts(),
         }
         self._failures = 0
-        self._last_failure_log = 0.0
+        # -inf, not 0.0: time.monotonic() counts from boot, so in the first minute of a new
+        # machine 0.0 held back the first failure.
+        self._last_failure_log = float("-inf")
         self._holding: Optional[bool] = None  # unknown until the first tick says
         self._schema_ready = False
         self._host_leases_freed = False

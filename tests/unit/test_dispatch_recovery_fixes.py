@@ -33,6 +33,7 @@ from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.worker.executor import WorkerExecutor
+from test_worker_executor_paths import cancelled_once
 
 
 def _now() -> datetime:
@@ -350,22 +351,18 @@ def _payload(dedup: bool = False) -> Dict[str, Any]:
 
 
 class _CancellingDest:
+    def __init__(self):
+        self.sending = asyncio.Event()
+
     async def health_check(self):
         return True
 
     async def send_with_retry(self, records, params):
+        self.sending.set()
         await asyncio.sleep(30)  # the pod is terminated mid-write
 
     async def close(self):
         pass
-
-
-async def _cancelled_in(work: Any, seconds: float) -> None:
-    """Cancel ``work`` from outside after ``seconds``, as a worker's shutdown does."""
-    task = asyncio.ensure_future(work)
-    await asyncio.sleep(seconds)
-    task.cancel()
-    await task
 
 
 def _register(monkeypatch, destination: Any) -> None:
@@ -382,7 +379,8 @@ def _register(monkeypatch, destination: Any) -> None:
 async def test_claim_released_when_job_cancelled(monkeypatch):
     import reflowfy.worker.job_store as executor_mod
 
-    _register(monkeypatch, _CancellingDest())
+    dest = _CancellingDest()
+    _register(monkeypatch, dest)
     monkeypatch.setattr(
         executor_mod, "claim_record_hashes", AsyncMock(side_effect=lambda sf, h, j: set(h))
     )
@@ -394,7 +392,7 @@ async def test_claim_released_when_job_cancelled(monkeypatch):
     monkeypatch.setattr(ex, "_update_job_in_db", AsyncMock())
 
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(_cancelled_in(ex.execute_job(_payload(dedup=True)), 0.2), 5)
+        await cancelled_once(dest.sending, ex.execute_job(_payload(dedup=True)))
 
     released.assert_awaited_once()
 

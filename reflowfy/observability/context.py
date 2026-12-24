@@ -15,14 +15,16 @@ import functools
 import inspect
 import logging
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Generator, TypeVar
+from types import MappingProxyType
+from typing import Any, Callable, Dict, Generator, Mapping, TypeVar
 
 from opentelemetry import trace
 
 F = TypeVar("F", bound=Callable[..., Any])
 
-_ctx: contextvars.ContextVar[Dict[str, Any]] = contextvars.ContextVar(
-    "reflowfy_log_ctx", default={}
+# Read-only: the default is one object, which every context without fields of its own shares.
+_ctx: contextvars.ContextVar[Mapping[str, Any]] = contextvars.ContextVar(
+    "reflowfy_log_ctx", default=MappingProxyType({})
 )
 
 _installed = False

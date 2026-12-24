@@ -12,7 +12,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 
 from reflowfy.contracts import PipelineRunResponse
-from reflowfy.core.abstract_pipeline import RESERVED_ROUTE_PARAMS
+from reflowfy.core.abstract_pipeline import RESERVED_ROUTE_PARAMS, names_choice
 from reflowfy.core.run_reason import RUN_REASON_PARAM, RunReason
 from reflowfy.store.states import ExecutionState
 
@@ -202,7 +202,7 @@ def _choice_from_text(choices: List[Any]) -> Callable[[Any], Any]:
             if isinstance(choice, bool):
                 if value.lower() in (_TRUE_TEXT if choice else _FALSE_TEXT):
                     return choice
-            elif str(choice) == value:
+            elif names_choice(value, choice):
                 return choice
         return value  # pydantic refuses it, listing the choices
 

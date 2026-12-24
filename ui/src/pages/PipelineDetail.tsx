@@ -1,21 +1,28 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ArrowRight, Pause, Play } from 'lucide-react'
-import { failure, pauseSchedules, resumeSchedules, useMaxRangeDays, useStore } from '../api/store'
+import { failure, pauseSchedules, resumeSchedules, useExecutionPage, useMaxRangeDays, useStore } from '../api/store'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, JobBars, JobsCell, Magnitude, Plate, Skeleton, StateBadge } from '../components/bits'
+import { LoadProblems } from '../components/LoadProblems'
 import { Dialog, useToast } from '../components/overlays'
 import { dailyRuns, errorsExplorer, rangeAllowed, slowestSteps, type RangeKey } from '../api/analytics'
 import * as historyRead from '../api/history'
 import { useHistory } from '../api/useHistory'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from '../components/levels'
+import { stringify } from '../lib/exactJson'
 import { ago, countdown, cronText, dayClock, duration, num, stepModeLabel, triggerLabel } from '../lib/format'
 import { limitText } from '../lib/limits'
+
+/** Its recent runs: eight are listed, the rates are over all of them. */
+const RUNS_READ = 50
 
 export function PipelineDetail() {
   const { name = '' } = useParams()
   const p = useStore((s) => s.pipelines.find((x) => x.name === name))
-  const runs = useStore((s) => s.executions.filter((e) => e.pipeline_name === name))
+  const problems = useStore((s) => s.problems)
+  const page = useExecutionPage({ state: 'all', pipeline: name, trigger: '', hours: null, before: null }, RUNS_READ)
+  const runs = page.rows
   const toast = useToast()
   const [pausing, setPausing] = useState<string | null>(null)
   const [reason, setReason] = useState('')
@@ -25,8 +32,9 @@ export function PipelineDetail() {
       <>
         <Crumbs title="Pipeline not found" items={[{ label: 'Pipelines', to: '/pipelines' }, { label: name }]} />
         <Empty title={`No pipeline named ${name}`} action={<Link className="btn" to="/pipelines">All pipelines</Link>}>
-          It is not in the registry. A pipeline whose constructor raises is skipped at startup with no error.
+          {problems.length === 0 ? 'No file of the project registers it.' : 'It may be in one of the files that did not load.'}
         </Empty>
+        <LoadProblems problems={problems} />
       </>
     )
   }
@@ -122,7 +130,7 @@ export function PipelineDetail() {
                       {x.name} {x.required && <span className="tag">required</span>}
                     </td>
                     <td>{x.choices ? x.choices.join(' | ') : x.type}</td>
-                    <td className="mono">{x.default === undefined ? <span className="dim">—</span> : typeof x.default === 'object' ? JSON.stringify(x.default) : String(x.default)}</td>
+                    <td className="mono">{x.default === undefined ? <span className="dim">—</span> : typeof x.default === 'object' ? stringify(x.default) : String(x.default)}</td>
                     <td>{x.description}</td>
                   </tr>
                 ))}
@@ -239,7 +247,7 @@ export function PipelineDetail() {
         <div className="panel-head">
           <h2 id="h-runs">Recent runs</h2>
           <span className="meta num">
-            {num(runs.length)} {runs.length === 1 ? 'run' : 'runs'}
+            {page.more ? `Newest ${num(runs.length)}` : num(runs.length)} {runs.length === 1 ? 'run' : 'runs'}
             {okRate !== null && ` · ${okRate}% of finished runs completed`}
             {avg !== null && ` · typically ${duration(avg)}`}
           </span>
@@ -249,7 +257,13 @@ export function PipelineDetail() {
             </Link>
           </div>
         </div>
-        {runs.length === 0 ? (
+        {page.error ? (
+          <p className="empty" role="alert">The runs could not be read: {page.error}</p>
+        ) : page.loading ? (
+          <div className="panel-body">
+            <Skeleton rows={3} />
+          </div>
+        ) : runs.length === 0 ? (
           <p className="empty">Never run here. Use Run to start the first execution.</p>
         ) : (
           <table className="table">
