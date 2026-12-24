@@ -1,0 +1,716 @@
+/* The Overview: its time range, the timeline, the run panel beside it and the errors under it. */
+
+/* ---- Time range ---- */
+.range-bar {
+  position: relative;
+  display: flex;
+  gap: var(--s-2);
+  margin-left: auto;
+}
+
+.btn-group {
+  display: flex;
+}
+
+.btn-group .btn {
+  border-radius: 0;
+  margin-left: -1px;
+}
+
+.btn-group .btn:first-child {
+  margin-left: 0;
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+
+.btn-group .btn:last-child {
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+.btn-group .btn:focus-visible {
+  z-index: 1;
+}
+
+.range-bar .btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.range-button {
+  min-width: 218px;
+  justify-content: flex-start;
+}
+
+.range-button svg:last-child {
+  margin-left: auto;
+}
+
+.live-button i {
+  width: 8px;
+  height: 8px;
+  border-radius: 99px;
+  background: var(--ink-3);
+}
+
+.live-button[aria-pressed='true'] {
+  color: var(--main-text);
+}
+
+.live-button[aria-pressed='true'] i {
+  background: var(--main-text);
+}
+
+.range-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + var(--s-2));
+  z-index: 30;
+  width: 440px;
+  padding: var(--s-4);
+  display: grid;
+  grid-template-columns: 1fr 1.25fr;
+  gap: 20px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-dialog);
+}
+
+.range-menu h2 {
+  margin: 0 0 6px;
+  font-size: var(--t-12);
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.range-menu ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.range-menu li button {
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--t-13);
+  text-align: left;
+  cursor: pointer;
+}
+
+.range-menu li button:hover:enabled {
+  background: var(--surface-2);
+}
+
+.range-menu li button[aria-pressed='true'] {
+  background: var(--main-soft);
+  color: var(--main-text);
+  font-weight: 600;
+}
+
+.range-menu li button:disabled {
+  color: var(--ink-3);
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.range-menu label {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 10px;
+  font-size: var(--t-12);
+  font-weight: 500;
+}
+
+.range-menu .input {
+  width: 100%;
+}
+
+.range-note {
+  margin: var(--s-2) 0 0;
+  font-size: var(--t-12);
+  color: var(--ink-3);
+}
+
+/* ---- Timeline ---- */
+.rt {
+  --rt-name: 208px;
+  --rt-end: 148px;
+  --rt-hatch: repeating-linear-gradient(135deg, var(--fail) 0 3px, color-mix(in srgb, var(--fail) 62%, var(--surface)) 3px 6px);
+}
+
+.rt .fail {
+  color: var(--fail);
+}
+
+.rt .panel-head {
+  flex-wrap: wrap;
+}
+
+.rt-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.rt-legend button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--t-12);
+  cursor: pointer;
+}
+
+.rt-legend button:hover {
+  background: var(--surface-2);
+}
+
+.rt-legend button[aria-pressed='false'] {
+  color: var(--ink-3);
+  text-decoration: line-through;
+}
+
+.rt-legend i {
+  width: 14px;
+  height: 9px;
+  border-radius: 2px;
+}
+
+.rt-legend button[aria-pressed='false'] i {
+  opacity: 0.3;
+}
+
+.rt-plot {
+  position: relative;
+  user-select: none;
+  outline-offset: -2px;
+}
+
+.rt-row {
+  display: grid;
+  grid-template-columns: var(--rt-name) minmax(0, 1fr) var(--rt-end);
+  border-bottom: 1px solid var(--line);
+  transition: opacity 0.15s;
+}
+
+.rt-row.is-dim {
+  opacity: 0.28;
+}
+
+.rt-name {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  padding: 0 var(--s-3) 0 var(--s-4);
+  border-right: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.rt-name a {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: inherit;
+  font-size: var(--t-13);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.rt-name a:hover {
+  color: var(--main-text);
+  text-decoration: underline;
+}
+
+.rt-name small {
+  font-size: var(--t-12);
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+.rt-track {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  cursor: crosshair;
+}
+
+.rt-end {
+  display: grid;
+  grid-template-columns: 1fr 54px;
+  align-items: center;
+  padding: 0 var(--s-4) 0 var(--s-2);
+  border-left: 1px solid var(--line);
+  font-size: var(--t-13);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.rt-axis .rt-name {
+  padding: 3px var(--s-2);
+}
+
+.rt-axis .input {
+  width: 100%;
+  height: 26px;
+  min-height: 0;
+  padding: 0 8px;
+  font-size: var(--t-12);
+}
+
+.rt-axis .rt-track {
+  height: 32px;
+}
+
+.rt-axis .rt-end {
+  font-size: var(--t-12);
+  color: var(--ink-3);
+}
+
+.rt-tick {
+  position: absolute;
+  top: 8px;
+  transform: translateX(-50%);
+  font-size: var(--t-12);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.rt-tick.is-day {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.rt-flag {
+  position: absolute;
+  top: 6px;
+  z-index: 4;
+  transform: translateX(-50%);
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--ink);
+  color: var(--surface);
+  font-size: var(--t-12);
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.rt-flag.is-now {
+  background: var(--main-soft);
+  color: var(--main-text);
+}
+
+.rt-jobs .rt-track {
+  height: 96px;
+}
+
+.rt-jobs .rt-name,
+.rt-jobs .rt-end {
+  gap: 3px;
+  font-size: var(--t-12);
+}
+
+.rt-jobs .rt-end {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.rt-jobs b {
+  font-size: var(--t-19);
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.rt-peak {
+  position: absolute;
+  left: 6px;
+  top: 4px;
+  z-index: 1;
+  padding: 0 3px;
+  background: var(--surface);
+  font-size: var(--t-11);
+  color: var(--ink-3);
+}
+
+.rt-bucket {
+  position: absolute;
+  bottom: 0;
+  border-radius: 2px 2px 0 0;
+  background: var(--ok);
+}
+
+.rt-bucket i {
+  position: absolute;
+  inset: 0 0 auto;
+  border-radius: 2px 2px 0 0;
+  background: var(--rt-hatch);
+}
+
+.rt-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--line);
+}
+
+.rt-bar {
+  position: absolute;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  color: var(--state-ink);
+  font: inherit;
+  font-size: var(--t-11);
+  font-weight: 600;
+  line-height: 18px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.rt-bar:hover,
+.rt-bar:focus-visible,
+.rt-bar.is-on {
+  z-index: 3;
+  outline: 0;
+  box-shadow:
+    0 0 0 2px var(--surface),
+    0 0 0 4px var(--ink-2);
+}
+
+.rt-bar span {
+  padding: 0 7px;
+}
+
+.rt-bar.is-many {
+  text-align: center;
+}
+
+.rt-completed {
+  background: var(--ok);
+}
+
+.rt-running {
+  background: var(--run);
+}
+
+.rt-failed {
+  background: var(--rt-hatch);
+}
+
+.rt-paused {
+  background: var(--warn);
+}
+
+.rt-cancelled {
+  background: var(--idle);
+}
+
+.rt-scheduled {
+  border: 1.5px dashed var(--ink-3);
+  background: var(--surface);
+  color: var(--ink-2);
+  line-height: 15px;
+}
+
+/* Failed jobs in a run that has not failed: a red end. In several runs: a red foot. */
+.rt-bar u {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 6px;
+  background: var(--fail);
+}
+
+.rt-bar.is-many u {
+  top: auto;
+  left: 0;
+  width: auto;
+  height: 5px;
+}
+
+.rt-eta {
+  position: absolute;
+  height: 18px;
+  padding-left: 6px;
+  border-right: 2px solid var(--run);
+  border-radius: 0 4px 4px 0;
+  background: color-mix(in srgb, var(--run) 24%, transparent);
+  color: var(--run);
+  font-size: var(--t-11);
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.rt-eta.is-cut {
+  border-right: 0;
+  border-radius: 0;
+}
+
+.rt-over {
+  position: absolute;
+  inset: 32px var(--rt-end) 0 var(--rt-name);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.rt-over.is-axis {
+  inset: 0 var(--rt-end) auto var(--rt-name);
+  height: 32px;
+}
+
+.rt-future {
+  position: absolute;
+  inset: 0 0 0 auto;
+  background: color-mix(in srgb, var(--ink-3) 6%, transparent);
+}
+
+.rt-now {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--main-text);
+}
+
+.rt-cross {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--ink-3);
+}
+
+.rt-brush {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border: solid var(--main-text);
+  border-width: 0 1.5px;
+  background: color-mix(in srgb, var(--main-text) 16%, transparent);
+}
+
+.rt-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 0;
+  padding: 9px var(--s-4);
+  font-size: var(--t-12);
+  color: var(--ink-3);
+}
+
+.rt-foot kbd {
+  padding: 0 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font: inherit;
+  font-weight: 500;
+}
+
+.rt-tip {
+  position: fixed;
+  z-index: 60;
+  width: 290px;
+  padding: 11px 13px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: var(--shadow-dialog);
+  font-size: var(--t-12);
+  pointer-events: none;
+}
+
+.rt-tip b {
+  font-size: var(--t-13);
+}
+
+.rt-tip p {
+  margin: 7px 0 0;
+}
+
+.rt-tip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+}
+
+.rt-facts {
+  display: grid;
+  gap: 3px;
+  margin: 7px 0 0;
+}
+
+.rt-facts div {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.rt-facts dt {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.rt-facts dd {
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.rt-facts .fail,
+.run-panel .fail {
+  color: var(--fail);
+  font-weight: 600;
+}
+
+/* ---- The run beside the page ---- */
+.run-panel {
+  position: fixed;
+  inset: 0 0 0 auto;
+  z-index: 40;
+  width: 420px;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line-strong);
+  background: var(--surface);
+}
+
+/* The page gives way instead of being covered. */
+.shell:has(.run-panel) {
+  margin-right: 420px;
+}
+
+.run-panel header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px var(--s-4);
+  border-bottom: 1px solid var(--line);
+}
+
+.run-panel h2 {
+  min-width: 0;
+  margin: 0;
+  font-size: var(--t-16);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.run-panel header .btn {
+  margin-left: auto;
+}
+
+.run-panel-body {
+  display: grid;
+  gap: 18px;
+  align-content: start;
+  padding: var(--s-4);
+  overflow: auto;
+}
+
+.run-panel .rt-facts {
+  gap: var(--s-2);
+  margin: 0;
+  font-size: var(--t-13);
+}
+
+.run-panel-error {
+  margin: 6px 0 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-size: var(--t-12);
+  overflow-wrap: anywhere;
+}
+
+.run-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .run-panel {
+    animation: run-panel-in 0.2s var(--ease);
+  }
+
+  @keyframes run-panel-in {
+    from {
+      transform: translateX(28px);
+      opacity: 0.3;
+    }
+  }
+}
+
+/* ---- Errors ---- */
+/* Narrow beside an open run panel: the When column gives way before the counts are cut off. */
+.errors-wrap {
+  container-type: inline-size;
+}
+
+.error-latest {
+  max-width: 46ch;
+  color: var(--ink-2);
+}
+
+.error-latest a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.error-latest a:hover {
+  color: var(--main-text);
+  text-decoration: underline;
+}
+
+.error-seen {
+  display: grid;
+  gap: 4px;
+  width: clamp(88px, 15cqw, 170px);
+  font-size: var(--t-12);
+  color: var(--ink-3);
+}
+
+.error-seen-track {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--idle-soft);
+  overflow: hidden;
+}
+
+.error-seen-track i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 4px;
+  border-radius: 3px;
+  background: var(--fail);
+}

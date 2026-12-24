@@ -4,7 +4,8 @@ import { call } from './client'
 import { fromAttempt } from './live'
 import type * as A from './schema'
 import type { Job } from './types'
-import type { DailyRow, ErrorRow, OverviewHistory, RangeKey, StepRow } from './analytics'
+import type { Bucket, Totals } from '../lib/timeline'
+import type { DailyRow, ErrorRow, RangeKey, StepRow } from './analytics'
 import { NEVER_RETRIED, RANGE_HOURS } from './analytics'
 
 const none = {}
@@ -35,22 +36,29 @@ function toErrorRow(pipeline: string, e: A.ErrorTypeHistory): ErrorRow {
   }
 }
 
-/** One pipeline's error types: `GET /analytics/pipelines/{name}/errors`, most failures first. */
-export async function pipelineErrors(pipeline: string, range: RangeKey, maxDays: number): Promise<ErrorRow[]> {
-  const answer = await call('GET /analytics/pipelines/{pipeline_name}/errors', { pipeline_name: pipeline }, { query: fromRange(range, maxDays) })
+/** What a read is of: from a time on, until another or now. */
+export type Between = { from: string; to?: string }
+
+async function errorsOf(pipeline: string, query: Between): Promise<ErrorRow[]> {
+  const answer = await call('GET /analytics/pipelines/{pipeline_name}/errors', { pipeline_name: pipeline }, { query })
   return answer.errors.map((e) => toErrorRow(pipeline, e))
 }
 
+/** One pipeline's error types: `GET /analytics/pipelines/{name}/errors`, most failures first. */
+export const pipelineErrors = (pipeline: string, range: RangeKey, maxDays: number) => errorsOf(pipeline, fromRange(range, maxDays))
+
 /** Error types across pipelines: the pipelines that ran in the range (`GET /analytics/pipelines`),
  * each one's errors, the same type in several pipelines as one row. */
-export async function errors(range: RangeKey, maxDays: number, pipeline: string): Promise<ErrorRow[]> {
+export const errors = (range: RangeKey, maxDays: number, pipeline: string) => errorsBetween(fromRange(range, maxDays), pipeline)
+
+export async function errorsBetween(query: Between, pipeline = ''): Promise<ErrorRow[]> {
   const names = pipeline
     ? [pipeline]
-    : (await call('GET /analytics/pipelines', none, { query: fromRange(range, maxDays) })).pipelines
+    : (await call('GET /analytics/pipelines', none, { query })).pipelines
         .filter((p) => p.jobs > 0)
         .map((p) => p.pipeline)
   const byType = new Map<string, ErrorRow>()
-  for (const rows of await inGroups(names, 6, (name) => pipelineErrors(name, range, maxDays))) {
+  for (const rows of await inGroups(names, 6, (name) => errorsOf(name, query))) {
     for (const row of rows) {
       const seen = byType.get(row.error_type)
       if (!seen) {
@@ -119,28 +127,36 @@ function everyInterval(from: string, now: number, step: number, jobs: Map<number
   return rows
 }
 
-/** Every pipeline's jobs over the range: `GET /analytics/overview`, its hours added up per day
- * past 24 h. */
-export async function overview(range: RangeKey, maxDays: number, now = Date.now()): Promise<OverviewHistory> {
-  const query = fromRange(range, maxDays, now)
-  const answer = await call('GET /analytics/overview', none, { query })
-  const step = range === '24h' ? HOUR : DAY
-  const jobs = new Map<number, number>()
-  const failed = new Map<number, number>()
-  for (const h of answer.hourly) {
-    const t = Math.floor(Date.parse(h.hour) / step) * step
-    jobs.set(t, (jobs.get(t) ?? 0) + Object.values(h.jobs).reduce((a, b) => a + b, 0))
-    failed.set(t, (failed.get(t) ?? 0) + (h.jobs.failed ?? 0))
-  }
+/** Every pipeline's finished jobs between two times, by the hour and by pipeline:
+ * `GET /analytics/overview` and `GET /analytics/pipelines`. */
+export async function jobsBetween(query: Between): Promise<JobsBetween> {
+  const [all, each] = await Promise.all([call('GET /analytics/overview', none, { query }), call('GET /analytics/pipelines', none, { query })])
+  const failed = all.jobs_by_outcome.failed ?? 0
+  const failures = new Map(all.top_failing.map((p) => [p.pipeline, p.failures]))
   return {
-    jobs: answer.jobs,
-    failures: answer.failures,
-    success_rate: answer.success_rate,
-    records_out: answer.records_out,
-    top_failing: answer.top_failing,
-    days: everyInterval(query.from, now, step, jobs, failed),
+    total: { done: all.jobs - failed, failed, records: all.records_out },
+    hours: all.hourly.map((h) => {
+      const jobs = Object.values(h.jobs).reduce((a, b) => a + b, 0)
+      return { at: Date.parse(h.hour), done: jobs - (h.jobs.failed ?? 0), failed: h.jobs.failed ?? 0 }
+    }),
+    pipelines: new Map(
+      each.pipelines.flatMap((p) => {
+        const lost = failures.get(p.pipeline) ?? (failures.size < MOST_FAILING ? 0 : null)
+        return lost === null ? [] : [[p.pipeline, { done: p.jobs - lost, failed: lost, records: p.records_out }]]
+      }),
+    ),
   }
 }
+
+export interface JobsBetween {
+  total: Totals
+  hours: Bucket[]
+  /** Without a pipeline whose failures the answer does not tell. */
+  pipelines: Map<string, Totals>
+}
+
+/** `/analytics/overview` names at most this many failing pipelines. */
+const MOST_FAILING = 10
 
 /** Each pipeline's runs over the range, by its name: `GET /analytics/pipelines`. */
 export async function pipelines(range: RangeKey, maxDays: number): Promise<Map<string, A.PipelineHistory>> {

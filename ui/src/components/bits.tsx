@@ -41,25 +41,6 @@ export function StateBadge({ state }: { state: ExecutionState | JobState }) {
 
 export const stateLabel = (s: ExecutionState | JobState) => STATE_LABEL[s]
 
-/** The board's remark column: the same states, in board colours. */
-export function Remark({ e }: { e: Execution }) {
-  const map: Record<ExecutionState, [string, string]> = {
-    running: ['remark-run', 'Running'],
-    pending: ['remark-idle', 'Planning'],
-    paused: ['remark-warn', 'Paused'],
-    completed: ['remark-ok', 'Completed'],
-    failed: ['remark-fail', 'Failed'],
-    cancelled: ['remark-idle', 'Cancelled'],
-  }
-  const [cls, label] = map[e.state]
-  const failing = e.state === 'running' && e.jobs.failed > 0
-  return (
-    <span className={`remark ${failing ? 'remark-fail' : cls}`}>
-      {failing ? `Running · ${num(e.jobs.failed)} failed` : label}
-    </span>
-  )
-}
-
 /** Characters that changed since the last render flip in, like a split-flap board. */
 export function Flap({ value, className }: { value: string; className?: string }) {
   const prev = useRef(value)

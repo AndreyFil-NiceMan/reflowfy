@@ -63,7 +63,6 @@ describe('Errors on the API', () => {
   it('shows the manager\'s grouping of the last 24 hours and opens its sample job', async () => {
     const api = fakeApi()
     api.db.day = {
-      hourly: [],
       groups: [
         {
           error_type: 'KeyError',
@@ -97,7 +96,7 @@ describe('Errors on the API', () => {
     await onSource('live')
     await waitFor(() => expect(api.sent('GET', /^\/stats\/errors$/).length).toBeGreaterThan(0))
     // A run fails after the poll read the day: the page shows it as soon as it opens.
-    api.db.day = { hourly: [], groups: [errorGroup({ error_type: 'KeyError', sample_error_message: 'KeyError: x' })] }
+    api.db.day = { groups: [errorGroup({ error_type: 'KeyError', sample_error_message: 'KeyError: x' })] }
     await router.navigate('/errors')
     await waitFor(() => expect(rowOf('KeyError')).toBeInTheDocument())
   })
