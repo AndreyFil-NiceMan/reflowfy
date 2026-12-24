@@ -216,6 +216,7 @@ class TestAJobsTrace:
             "transform spans_batch",
             "transform spans_lenient",
             "route fan_out",
+            "destination.health_check",
             "destination.send",
         ]
         assert traces.children("destination.send") == ["send Sink", "send Sink"]
@@ -318,6 +319,7 @@ class TestAJobsTrace:
                 "destinations": 1,
                 "concurrency": 2,
             },
+            "destination.health_check": {},
             "destination.send": {"destination": "Sink", "records": 2},
             "send Sink": {"records": 2, "optional": False, "topic": "eu"},
             "process_job": {
@@ -346,6 +348,7 @@ class TestAJobsTrace:
     ) -> None:
         await run_job(tmp_path, Pipe("spans_sick", Sink("unhealthy")), register)
         assert attrs(traces.one("process_job"))["exception.type"] == "DestinationError"
+        assert attrs(traces.one("destination.health_check"))["exception.type"] == "DestinationError"
 
     async def test_a_dropped_job_does_not_read_as_a_success_or_a_failure(
         self, tmp_path: Any, register: Any, traces: Traces

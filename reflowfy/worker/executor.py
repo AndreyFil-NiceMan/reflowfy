@@ -32,7 +32,7 @@ from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.literal import literal, literal_params, unmark_records
 from reflowfy.core.retry import count_retries
 from reflowfy.core.secrets import mask_error_text
-from reflowfy.core.spans import JOB_KIND, open_root, open_step
+from reflowfy.core.spans import JOB_KIND, open_root, open_step, record_timeline
 from reflowfy.core.start_buffer import (
     ORIGIN_CALL,
     ORIGIN_DEFINE_DESTINATION,
@@ -290,6 +290,7 @@ class WorkerExecutor(JobParking):
                     stats.start_depth = _depth_of(metadata)
                     with (
                         count_retries(stats.step_retries),
+                        record_timeline(stats.timeline),
                         count_fetches(stats.source_fetches),
                         collect_starts(stats.start_depth),
                     ):
@@ -1227,8 +1228,10 @@ class WorkerExecutor(JobParking):
                     stats.end_time = time.time()
                     return True
 
-                with health_reasons() as reasons:
+                with open_step("destination.health_check") as check, health_reasons() as reasons:
                     healthy = await destination.health_check()
+                    if not healthy:
+                        check.failed(DestinationError.__name__)
                 if not healthy:
                     unhealthy = unhealthy_message(reasons)
                     logger.error(unhealthy, extra={"event": "destination_unhealthy"})
@@ -1393,7 +1396,11 @@ class WorkerExecutor(JobParking):
             "Job failed: %s",
             error_text,
             exc_info=True,
-            extra={"event": "job_failed", "error_type": failure_type(e)},
+            extra={
+                "event": "job_failed",
+                "error_type": failure_type(e),
+                "failed_step": stats.failed_step,
+            },
         )
 
         # Both the summary and the full traceback are kept on the job.

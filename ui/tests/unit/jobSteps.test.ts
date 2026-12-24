@@ -136,6 +136,39 @@ describe('the steps of an attempt', () => {
     expect(failed('KeyError')).toBe('ok')
   })
 
+  it('take their start and the failed step from the row where no trace was kept', () => {
+    const line = (step: string, start_ms: number, duration_ms: number | null, over = {}) => ({ step, start_ms, duration_ms, ...over })
+    const p = PIPELINES.find((x) => x.transformations.length > 1)!
+    const [first, second] = p.transformations.map((t) => t.name)
+    const failed = (timeline: object[], error_type = 'ValueError') =>
+      job({ state: 'failed', error_message: 'it broke', stats: { records_input: 0, duration_seconds: 0.05, error_type, timeline: timeline as never } })
+
+    const inStep = jobSteps(failed([line('source.fetch', 1, 9, { records_out: 5 }), line(`transform ${first}`, 10, 30, { records_in: 5, failed: true })]), null, p)
+    expect(inStep.timed).toBe(true)
+    expect(inStep.rows.slice(0, 3).map((r) => [r.name, r.records_in, r.records_out, r.start, r.ms, r.status])).toEqual([
+      ['Fetch', null, 5, 1, 9, 'ok'],
+      [first, 5, null, 10, 30, 'failed'],
+      [second, null, null, null, null, 'not-run'],
+    ])
+    expect(inStep.rows[1].details).toContainEqual(['Error', 'ValueError'])
+
+    // Given up while it ran: it has no end, and lasted until the job did.
+    const hung = jobSteps(failed([line('source.fetch', 1, null)], 'JobTimeoutError'), null).rows[0]
+    expect([hung.status, hung.ms]).toEqual(['failed', 49])
+
+    // The health check is listed only where the job failed in it.
+    const sick = jobSteps(failed([line('source.fetch', 1, 9), line('destination.health_check', 10, 5, { failed: true })]), null, p).rows
+    expect(sick.map((r) => [r.name, r.status])).toContainEqual(['Check the destination', 'failed'])
+    const sent = jobSteps(job({ state: 'completed', stats: { ...stats, timeline: [line('dedup', 20, 4), line('destination.health_check', 24, 5), line('destination.send', 29, 20)] } }), null).rows
+    expect(sent.map((r) => [r.name, r.start, r.ms])).toEqual([
+      ['Fetch', null, null],
+      ['clean', null, 10],
+      ['maybe', null, 10],
+      ['Remove duplicates', 20, 4],
+      ['Send to Kafka', 29, 20],
+    ])
+  })
+
   it('keeps a span whose name it does not know, and what it cannot word', () => {
     const { rows } = jobSteps(null, [span('x', 'gone', 'something new', 0, 1, { attributes: { waiting: 'True' } })])
     expect(rows).toMatchObject([{ name: 'something new', details: [['waiting', 'True']] }])

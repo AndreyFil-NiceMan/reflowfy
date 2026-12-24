@@ -1,7 +1,7 @@
 // What the job panel lists: the attempts of a job, and the steps of one attempt. The steps come
 // from the job row's stats and, where the attempt's trace was kept, from its spans, which add
-// when each step began, the fetch and duplicate-check times, each destination's own send, and
-// the step that failed.
+// each destination's own send and what was retried. When each step began, how long it took and which
+// one failed is also on the row (its timeline), which a job of an older worker does not have.
 import type { SpanEvent, TraceRef, TraceSpan } from '../api/schema'
 import type { Job, Pipeline, StepStat } from '../api/types'
 import { num } from './format'
@@ -88,7 +88,7 @@ export function attemptsOf(rows: Job[], traces: TraceRef[] = []): Attempt[] {
   ]
 }
 
-type Kind = 'fetch' | 'check' | 'transform' | 'route' | 'dedup' | 'send'
+type Kind = 'fetch' | 'check' | 'transform' | 'route' | 'dedup' | 'health' | 'send'
 
 export interface StepRow {
   key: string
@@ -113,7 +113,7 @@ interface Found {
   span?: TraceSpan
 }
 
-const ORDER: Kind[] = ['fetch', 'check', 'transform', 'route', 'dedup', 'send']
+const ORDER: Kind[] = ['fetch', 'check', 'transform', 'route', 'dedup', 'health', 'send']
 
 const SYSTEMS: Record<string, string> = {
   elastic: 'Elasticsearch',
@@ -145,6 +145,7 @@ function kindOf(span: TraceSpan): { kind: Kind; name: string } {
   const name = rest.join(' ')
   if (first === 'source.fetch') return { kind: 'fetch', name: '' }
   if (first === 'dedup') return { kind: 'dedup', name: '' }
+  if (first === 'destination.health_check') return { kind: 'health', name: 'Check the destination' }
   if (first === 'destination.send') return { kind: 'send', name: '' }
   if (first === 'record_type.validate') return { kind: 'check', name: 'record_type' }
   if (first === 'route') return { kind: 'route', name }
@@ -206,7 +207,26 @@ const retriesOf = (job: Job, f: Found) =>
     .filter(([step]) => (f.kind === 'fetch' ? step.startsWith('source:') : f.kind === 'send' ? step.startsWith('destination:') : step === f.name))
     .reduce((total, [, n]) => total + n, 0)
 
-/** Only these are raised by the send alone, and no span says which step failed. */
+/** The row's timeline, read as the spans a kept trace would hold. */
+function timelineSpans(job: Job): TraceSpan[] {
+  const end = job.duration_ms ?? 0
+  return job.stats.timeline.map((t, i) => ({
+    span_id: `${i}`,
+    parent_span_id: null,
+    name: t.step,
+    service: 'worker',
+    started_at: job.created_at,
+    offset_ms: t.start_ms,
+    duration_ms: t.duration_ms ?? Math.max(0, end - t.start_ms),
+    failed: job.error_message !== null && (t.failed || t.duration_ms === null),
+    attributes: Object.fromEntries(
+      Object.entries({ records_in: t.records_in, records_out: t.records_out }).flatMap(([k, v]) => (v === null ? [] : [[k, String(v)]])),
+    ),
+    events: [],
+  }))
+}
+
+/** Only these are raised by the send alone, for a row that does not say which step failed. */
 const SEND_ERRORS = new Set(['DestinationError', 'PermanentDestinationError'])
 
 /** `left`: the records the steps before the duplicate check let through. */
@@ -287,7 +307,7 @@ function toRow(f: Found, index: number, job: Job | null, spans: TraceSpan[], lef
  * `own`: the row holding its stats; `spans`: its trace. Either may be missing. */
 export function jobSteps(own: Job | null, spans: TraceSpan[] | null, pipeline?: Pipeline): { rows: StepRow[]; total: number; timed: boolean } {
   const job = own && !underWay(own) ? own : null
-  const all = spans ?? []
+  const all = spans ?? (job ? timelineSpans(job) : [])
   const root = all.find((s) => s.name === 'process_job')
   const known = new Set<string | null>(all.map((s) => s.span_id))
   const found: Found[] = job ? fromStats(job) : []
@@ -296,6 +316,7 @@ export function jobSteps(own: Job | null, spans: TraceSpan[] | null, pipeline?: 
     // One under another step is shown there; one whose parent was dropped from a long trace, here.
     if (span === root || (span.parent_span_id !== root?.span_id && known.has(span.parent_span_id))) continue
     const { kind, name } = kindOf(span)
+    if (kind === 'health' && !span.failed) continue
     const same = found.find((f) => !f.span && f.kind === kind && f.name === name)
     if (same) same.span = span
     else found.push({ kind, name, span })
