@@ -243,7 +243,7 @@ export interface ErrorTypeHistory {
   [key: string]: unknown
 }
 
-/** `GET /analytics/errors`: failures of every pipeline by error type, most first. */
+/** `GET /analytics/errors`: failures of every pipeline by error type, the 50 types with the most failures first. */
 export interface ErrorsHistory {
   window: TimeWindow
   errors: ErrorTypeAcross[]

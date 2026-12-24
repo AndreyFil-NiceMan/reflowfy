@@ -127,7 +127,9 @@ class TestUiGatewayHistory:
         future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
         long_ago = (datetime.now(timezone.utc) - timedelta(days=20)).isoformat()
         wide = {**errors, "since": long_ago, "until": future, "parts": 10}
-        [group] = api.get("/stats/errors", params=wide).json()["groups"]
+        answer = api.get("/stats/errors", params=wide).json()
+        assert answer["until"] < future  # a range ends now at the latest
+        [group] = answer["groups"]
         assert group["over_time"][-1] == group["count"]  # the stack is younger than two days
 
         # The range before the run began has neither its failure nor the run itself.
@@ -147,6 +149,7 @@ class TestUiGatewayHistory:
             ("/stats/errors", {"parts": 4}),
             ("/stats/errors", {"since": since, "until": since, "parts": 4}),
             ("/stats/timeline", {"since": since, "step": 1}),
+            ("/stats/timeline", {"since": "0001-01-01T00:00:00+05:00"}),
         ):
             assert api.get(path, params=params).status_code == 422
 

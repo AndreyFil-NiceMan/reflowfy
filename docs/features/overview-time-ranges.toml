@@ -4,7 +4,7 @@ feature = "Exact time ranges for the console's Overview: jobs, errors and runs o
 what = """GET /stats/timeline: the jobs finished in [since, until), by outcome with the records they
 sent, in all, per step of `step` seconds, per pipeline and in the range as long just before it;
 GET /stats/errors takes `until` and, with `parts`, says how many failed in each equal part of the
-range. A range ends now at the latest. For the timeline and `parts`, an empty range is a 422, as
+range. For the timeline and `parts`, a range ends now at the latest and an empty one is a 422, as
 are more than 500 buckets and `parts` without `since`."""
 source = [
     "reflowfy/reflow_manager/job_history.py",
@@ -34,7 +34,8 @@ none = "read-only listing routes: no new outcome, state or decision to observe"
 
 [[cover]]
 what = """GET /executions and GET /analytics/executions take `active_since`: only runs still open or
-ended from then on, so with `until` the runs of a time range, however long before it they began"""
+ended from then on, so with `until` (`to`) the runs of a time range, however long before it they began (in the
+history, back to `from`)"""
 source = [
     "reflowfy/reflow_manager/app.py",
     "reflowfy/reflow_manager/execution.py",
@@ -60,7 +61,8 @@ e2e_dist = [
 none = "a filter on read-only listing routes: no new outcome, state or decision to observe"
 
 [[cover]]
-what = """GET /analytics/errors: every pipeline's failures by error type in one answer, with the
+what = """GET /analytics/errors: every pipeline's failures by error type in one read (the 50 most
+frequent types), with the
 pipelines and the failures in each equal part of the range; GET /analytics/pipelines says how
 many attempts of each pipeline failed"""
 source = [

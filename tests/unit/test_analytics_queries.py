@@ -346,18 +346,16 @@ class TestErrors:
             "pipelines": ["orders", "refunds"],
         }
         queries, client = asking(
-            [found, {**found, "error_type": "", "failures": 1, "pipelines": ["orders"]}],
             [
-                {"error_type": "KeyError", "part": 0, "failures": 1},
-                {"error_type": "KeyError", "part": 3, "failures": 2},
+                {**found, "by_part": ([0, 3], [1, 2])},
+                {**found, "error_type": "", "failures": 1, "by_part": ([1], [1])},
             ],
         )
         key, untyped = queries.errors_across(WINDOW, 4)["errors"]
         assert key["pipelines"] == ["orders", "refunds"] and key["over_time"] == [1, 0, 0, 2]
         assert "pw" not in key["sample_message"]
-        # A type first seen between the two reads has no counts yet.
-        assert (untyped["error_type"], untyped["over_time"]) == ("unknown", [0, 0, 0, 0])
-        _, parameters = client.asked[1]
+        assert (untyped["error_type"], untyped["over_time"]) == ("unknown", [0, 1, 0, 0])
+        [(_, parameters)] = client.asked  # one read, so the parts add up to the failures
         assert parameters["parts"] == 4
         assert parameters["span_ms"] == (WINDOW.end - WINDOW.start).total_seconds() * 1000
 
