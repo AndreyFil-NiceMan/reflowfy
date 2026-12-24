@@ -15,6 +15,20 @@ test('filters the list and opens a run', async ({ page }) => {
   await expect(page.getByText('2 jobs failed: RecordValidationError')).toBeVisible()
 })
 
+test('keeps both of two filters picked before the page is drawn again', async ({ page }) => {
+  await open(page, '/executions')
+  await expect(page.getByRole('table').getByRole('row')).toHaveCount(16)
+  await page.evaluate(() => {
+    const failed = [...document.querySelectorAll<HTMLButtonElement>('[role=group][aria-label=State] button')].find((b) => /Failed/.test(b.textContent!))!
+    const pipeline = document.querySelector<HTMLSelectElement>('select[aria-label=Pipeline]')!
+    failed.click()
+    pipeline.value = 'invoice_export'
+    pipeline.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await expect(page).toHaveURL(/pipeline=invoice_export/)
+  await expect(page.getByRole('table').getByRole('row')).toHaveCount(2)
+})
+
 test('pauses, resumes and cancels a running run', async ({ page }) => {
   await open(page, '/executions?state=active')
   await page.getByRole('combobox', { name: 'Pipeline' }).selectOption('audit_log_archive')
