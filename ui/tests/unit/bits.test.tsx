@@ -142,7 +142,7 @@ describe('plates', () => {
 })
 
 describe('CopyText', () => {
-  it('copies and shows a check for a moment', () => {
+  it('copies and shows a check for a moment', async () => {
     vi.useFakeTimers()
     const outer = vi.fn()
     const { container } = render(
@@ -153,8 +153,18 @@ describe('CopyText', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Copy abc-123' }))
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith('abc-123')
     expect(outer).not.toHaveBeenCalled()
+    await act(async () => {})
     expect(container.querySelector('.lucide-check')).not.toBeNull()
     act(() => vi.advanceTimersByTime(1200))
+    expect(container.querySelector('.lucide-check')).toBeNull()
+  })
+
+  it('says so when the text could not be copied', async () => {
+    vi.mocked(navigator.clipboard.writeText).mockRejectedValueOnce(new Error('denied'))
+    const { container } = render(<CopyText text="abc-123" />)
+    fireEvent.click(screen.getByRole('button'))
+    await act(async () => {})
+    expect(screen.getByRole('button', { name: 'Could not copy' })).toBeVisible()
     expect(container.querySelector('.lucide-check')).toBeNull()
   })
 

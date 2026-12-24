@@ -291,7 +291,8 @@ describe('toJob', () => {
         transformation_times: { add_tax: 0.5 },
         step_retries: { add_tax: 1 },
         retry_count: 1,
-        error_history: [{ type: 'TimeoutError', message: 'slow', at: '2026-12-01T09:59:00' }, { type: 'KeyError', message: 'x' }],
+        error_history: [{ type: 'TimeoutError', message: 'slow', at: '2026-12-01T09:59:00' }, { type: 'KeyError', message: 'x', trace_id: 't1' }],
+        destination_write_time: 0.25,
         retry_scheduled: false,
         retry_in_seconds: 30,
         skip_reason: null,
@@ -339,8 +340,8 @@ describe('toJob', () => {
       { name: 'odd', mode: 'sync', records_in: 0, records_out: 0, duration_ms: 0, concurrency: null, skip_reasons: {} },
     ])
     expect(j.stats.error_history).toEqual([
-      { type: 'TimeoutError', message: 'slow', at: '2026-12-01T09:59:00Z' },
-      { type: 'KeyError', message: 'x', at: '' },
+      { type: 'TimeoutError', message: 'slow', at: '2026-12-01T09:59:00Z', trace_id: null },
+      { type: 'KeyError', message: 'x', at: '', trace_id: 't1' },
     ])
   })
 

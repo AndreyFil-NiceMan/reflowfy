@@ -63,8 +63,11 @@ export function contrast(a: string, b: string): number {
 const READABLE = 4.5
 const WHITE: Rgb = [255, 255, 255]
 const BLACK: Rgb = [0, 0, 0]
-/** `--ground`, the darkest plain background the color is written on. */
+/** Per theme, the plain background the color is hardest to read on: `--ground` in light, `--surface-2` in dark. */
 const GROUND = '#f5f6f8'
+const GROUND_DARK = '#1e232c'
+/** `--surface` in dark, which the wash is mixed on. */
+const SURFACE_DARK: Rgb = [23, 27, 34]
 
 export function shades(hex: string) {
   const rgb = toRgb(hex)
@@ -72,8 +75,16 @@ export function shades(hex: string) {
   const ink = contrast(hex, '#ffffff') >= READABLE ? '#ffffff' : '#000000'
   let text = hex
   for (let part = 0.98; contrast(text, wash) < READABLE || contrast(text, GROUND) < READABLE; part -= 0.02) text = toHex(mix(rgb, BLACK, part))
+  let textDark = hex
+  let washDark = ''
+  for (let part = 1; ; part -= 0.02) {
+    const lighter = mix(rgb, WHITE, part)
+    textDark = toHex(lighter)
+    washDark = toHex(mix(lighter, SURFACE_DARK, 0.14))
+    if (contrast(textDark, washDark) >= READABLE && contrast(textDark, GROUND_DARK) >= READABLE) break
+  }
   // The hover moves away from the ink, so what is written on it only gets clearer.
-  return { main: hex, ink, deep: toHex(mix(rgb, ink === '#ffffff' ? BLACK : WHITE, 0.84)), text, wash }
+  return { main: hex, ink, deep: toHex(mix(rgb, ink === '#ffffff' ? BLACK : WHITE, 0.84)), text, wash, textDark, washDark }
 }
 
 const KEY = 'reflowfy.color'
@@ -97,10 +108,11 @@ export function saveMainColor(hex: string) {
 }
 
 export function applyMainColor(hex: string) {
-  const { main, ink, deep, text } = shades(hex)
+  const { main, ink, deep, text, textDark } = shades(hex)
   const { style } = document.documentElement
   style.setProperty('--main', main)
   style.setProperty('--main-ink', ink)
   style.setProperty('--main-deep', deep)
-  style.setProperty('--main-text', text)
+  style.setProperty('--main-text-light', text)
+  style.setProperty('--main-text-dark', textDark)
 }

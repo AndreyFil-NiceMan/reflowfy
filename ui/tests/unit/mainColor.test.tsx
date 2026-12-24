@@ -15,15 +15,15 @@ const EVERY = [...Array(24).keys()].flatMap((h) => [0, 0.25, 0.5, 0.75, 1].flatM
 describe('the main color', () => {
   it('is green until one is picked, as the stylesheet has it', () => {
     const css = readFileSync('src/index.css', 'utf8')
-    const { main, ink, deep, text } = shades(savedMainColor())
+    const { main, ink, deep, text, textDark } = shades(savedMainColor())
     expect(main).toBe(PRESETS[0].hex)
-    for (const line of [`--main: ${main};`, `--main-ink: ${ink};`, `--main-deep: ${deep};`, `--main-text: ${text};`]) expect(css).toContain(line)
+    for (const line of [`--main: ${main};`, `--main-ink: ${ink};`, `--main-deep: ${deep};`, `--main-text-light: ${text};`, `--main-text-dark: ${textDark};`]) expect(css).toContain(line)
   })
 
   it('can be read wherever it is used, whatever was picked', () => {
     for (const hex of EVERY) {
-      const { ink, deep, text, wash } = shades(hex)
-      for (const [a, b] of [[ink, hex], [ink, deep], [text, wash], [text, '#ffffff'], [text, '#f5f6f8']])
+      const { ink, deep, text, wash, textDark, washDark } = shades(hex)
+      for (const [a, b] of [[ink, hex], [ink, deep], [text, wash], [text, '#ffffff'], [text, '#f5f6f8'], [textDark, washDark], [textDark, '#0f1217'], [textDark, '#171b22'], [textDark, '#1e232c']])
         expect(contrast(a, b), `${a} on ${b}, picked ${hex}`).toBeGreaterThanOrEqual(4.5)
     }
   })

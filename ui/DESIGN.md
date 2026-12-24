@@ -1,6 +1,6 @@
 ---
 name: Reflowfy console
-description: A light, business-grade operations console for Reflowfy pipelines, executions and jobs.
+description: A business-grade operations console, light and dark, for Reflowfy pipelines, executions and jobs.
 colors:
   main: "#1a7340"
   main-deep: "#166136"
@@ -225,7 +225,7 @@ components:
 
 The console reads like a well-kept ledger of work in motion: white cards on a cool grey ground, hairline rules, sentence-case headings and tabular figures, with colour spent only on state. It is a business tool for engineers, on-call and analysts, so every surface is calm by default and loud only where something needs a person. Structure (a run timeline per pipeline, a board of what runs now, status per service) carries the information; decoration carries none.
 
-The world is light and flat. Cards sit on the ground with a one-pixel hairline and a barely-there shadow; the sidebar is the same white as the cards, separated by a rule, not by a dark slab. One main color marks what you can act on. It is green, and each reader can pick another in Settings. Every other hue is a state and means exactly one thing, whatever the main color is.
+The world is flat, and light by default (dark below has the same roles). Cards sit on the ground with a one-pixel hairline and a barely-there shadow; the sidebar is the same white as the cards, separated by a rule, not by a dark slab. One main color marks what you can act on. It is green, and each reader can pick another in Settings. Every other hue is a state and means exactly one thing, whatever the main color is.
 
 The direction replaced an earlier dark "departure board" world (blue-black boards, amber times, condensed display type, split-flap motion, square station plates). Nothing of that world is part of this system; several CSS custom properties still carry its names and are recorded below as aliases to rename.
 
@@ -245,8 +245,8 @@ A cool neutral ground with one main color and a fixed set of state hues, each he
 - **Main** (#1a7340, green, by default): fills, such as primary buttons and the active segmented option. CSS: `--main`.
 - **Main Ink** (white, or black on a light main color): what is written on Main. CSS: `--main-ink`.
 - **Main Deep** (Main with 16% black, or 16% white under black ink): primary button hover. CSS: `--main-deep`.
-- **Main Text** (Main, darkened until it reads at 4.5:1 on the ground and on Main Wash): active nav text and icon, the logo, links, focus rings, the "now" line, trace bars, sparklines and "jobs finished" bars. CSS: `--main-text`.
-- **Main Wash** (Main at 10% on white): active nav background, info callout, focused board row, "due" pill. CSS: `--main-soft`.
+- **Main Text** (Main, darkened, or lightened in dark, until it reads at 4.5:1 on the ground and on Main Wash): active nav text and icon, the logo, links, focus rings, the "now" line, trace bars, sparklines and "jobs finished" bars. CSS: `--main-text`.
+- **Main Wash** (Main at 10% on white; in dark, Main Text at 14% on Surface): active nav background, info callout, focused board row, "due" pill. CSS: `--main-soft`.
 
 **The picker.** Settings → Appearance takes any color (`src/components/ColorPicker.tsx`): a saturation and brightness area, a hue slider, a color code and eight quick colors. The choice is kept in the browser. `shades` in `src/lib/mainColor.ts` works out the rest, so every color stays readable (`tests/unit/mainColor.test.tsx`). Never write text or a thin line in `--main`: a reader may have picked yellow.
 
@@ -268,6 +268,22 @@ A cool neutral ground with one main color and a fixed set of state hues, each he
 - **Deduplicated** (#2b7480 on #e3f1f3). CSS: `--dedup`, `--dedup-soft`.
 - **Idle / Cancelled** (#737c89 on #eef0f3): cancelled bars and segments; the wash is the empty track of every progress bar and meter. CSS: `--idle`, `--idle-soft`.
 - **Dispatched** (#8fa9e0): sent but not yet claimed, a lighter step of the running blue. CSS: `--dispatch`.
+
+### Dark
+The same roles on a blue-black ground: cards are a step lighter than the ground, headers and code a step lighter than the cards, and state hues are lighter with deep washes. Each color is written once in `src/index.css` as `light-dark(light, dark)`; the hexes in this file are the light ones.
+
+| Role | Dark | State | Dark | Wash |
+| --- | --- | --- | --- | --- |
+| Ground | #0f1217 | Running | #86a6f2 | #1d2943 |
+| Surface | #171b22 | Completed | #55be87 | #17301f |
+| Surface Sunken | #1e232c | Failed | #f27a73 | #3d1d1d |
+| Ink | #e6e9ee | Warning | #e0a04a | #35270f |
+| Ink Secondary | #bcc3ce | Deduplicated | #5db3c1 | #143036 |
+| Ink Muted | #98a1af | Idle | #8a93a1 | #282e38 |
+| Hairline | #2a303a | Dispatched | #506bb0 | |
+| Hairline Strong | #465060 | | | |
+
+**Which one shows.** The device's setting, until the reader picks light or dark in Settings → Appearance or with the sun and moon button in the top bar (`src/lib/theme.ts`). The browser keeps the pick, and `public/theme.js` sets it before the first paint. A new color gets both values, and text on a solid state color is `--state-ink`, never white.
 
 ### Named Rules
 **The One Meaning Rule.** Each state hue means one thing on every screen: blue runs, green completed, red failed, amber-brown paused or degraded, teal deduplicated, grey cancelled or idle, light blue dispatched. A hue never doubles as decoration. The main color is the exception the reader chooses, so a state is never shown by hue alone: it has its label beside it or in the legend.
@@ -301,7 +317,7 @@ Tabular figures are on for the whole document (`font-feature-settings: 'tnum' 1`
 
 ## Layout
 
-A fixed 232px sidebar (`--rail`) beside a fluid main column; a sticky 56px top bar holds breadcrumbs, the search trigger (280px, Ctrl K) and the primary "Run pipeline" button. The page is a single grid column, max 1600px wide, padded 32px (48px at the bottom) with 32px between blocks.
+A fixed 232px sidebar (`--rail`) beside a fluid main column; a sticky 56px top bar holds breadcrumbs, the search trigger (280px, Ctrl K), the light and dark switch and the primary "Run pipeline" button. The page is a single grid column, max 1600px wide, padded 32px (48px at the bottom) with 32px between blocks.
 
 Spacing uses a 4px-based scale: 4, 8, 12, 16, 24, 32, 48 (`--s-1` to `--s-7`). Card heads pad 12px 16px; card bodies 16px; table cells 9px 12px; board cells 10px 16px.
 
@@ -331,7 +347,7 @@ Borders are 1px hairlines throughout. The two dashed forms carry meaning: a 1.5p
 ## Components
 
 ### App shell
-Quiet and white. The sidebar is `--surface` with a right hairline: the logo of the docs site (`public/logo.svg`, 28px) beside "Reflowfy", an environment box on sunken grey, nav groups labelled in 12px/500 sentence case, nav links 14px/500 Ink Secondary. Hover fills sunken grey; the current page fills Main Wash with Main text and icon and 600 weight. Counts are pills (sunken grey, hairline border); an alert count is solid red with white text. The foot, under a hairline, holds only what needs saying: runs failed in the last 6 h, the mock-data flag, the "Not updating" line. With none of them there is no foot. Focus ring: 2px Main, 2px offset everywhere.
+Quiet and white. The sidebar is `--surface` with a right hairline: the logo of the docs site (`public/logo.svg`, 28px) beside "Reflowfy", nav groups labelled in 12px/500 sentence case, nav links 14px/500 Ink Secondary. Hover fills sunken grey; the current page fills Main Wash with Main text and icon and 600 weight. Counts are pills (sunken grey, hairline border); an alert count is solid red with white text. The foot, under a hairline, holds only what needs saying: runs failed in the last 6 h, the mock-data flag, the "Not updating" line. With none of them there is no foot. Last, at the bottom left, the environment box on sunken grey: Live or Demo, and the version. In a short window the nav links scroll and the box stays in view. Focus ring: 2px Main, 2px offset everywhere.
 
 ### Buttons
 - **Primary**: Main fill, white 13px/600 text, 34px tall, 6px corners; hover deepens to Main Deep; active nudges down 1px.
@@ -411,7 +427,7 @@ Callouts are 6px hairline boxes with an icon: fail (red wash), warn (amber wash)
 
 ### Don't:
 - **Don't** use red for destructive buttons; they are outlined ink (#161b24) set apart by a divider.
-- **Don't** reintroduce the replaced departure-board devices: dark boards, amber times, condensed display type, uppercase tracked micro-labels, split-flap motion or station plates.
+- **Don't** reintroduce the replaced departure-board devices: dark boards on a light page, amber times, condensed display type, uppercase tracked micro-labels, split-flap motion or station plates.
 - **Don't** set pipeline names, labels or figures in mono.
 - **Don't** reach for a legacy token name (`--bp-*`, `--board*`) in new code; use the role names.
 - **Don't** show an unavailable panel as an error or an empty chart; it is one dashed notice.

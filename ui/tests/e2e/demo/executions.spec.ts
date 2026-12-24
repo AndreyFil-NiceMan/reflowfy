@@ -45,16 +45,23 @@ test('retries one error group from the errors tab', async ({ page }) => {
   await expect(toast(page)).toContainText('The execution is running again.')
 })
 
-test('opens a job and shows its steps, message and log', async ({ page }) => {
+test('opens a job and shows its steps, message and logs', async ({ page }) => {
   await open(page, '/executions?state=active')
   await page.getByRole('combobox', { name: 'Pipeline' }).selectOption('customer_sync')
   await page.getByRole('table').getByRole('row').nth(1).click()
   await page.getByRole('group', { name: 'Job state' }).getByRole('button', { name: /Failed/ }).click()
   await page.getByRole('tabpanel').getByRole('row').nth(1).click()
   const drawer = page.getByRole('dialog')
-  await expect(drawer).toContainText('Job message')
-  await expect(drawer).toContainText('"schema_version": 2')
-  await expect(drawer).toContainText('job_failed')
+  await expect(drawer.getByRole('region', { name: 'Steps' })).toContainText('Failed here')
+  await drawer.getByText('Job message').click()
+  await expect(drawer.getByText('"schema_version": 2')).toBeVisible()
+  await expect(drawer.getByRole('link', { name: 'View logs' })).toHaveAttribute('href', /execution_id.*and.*job_id/)
+  // Escape closes the menu, not the panel.
+  await drawer.getByRole('button', { name: 'Choose which logs' }).click()
+  await expect(drawer.getByRole('link', { name: /The whole execution/ })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(drawer.getByRole('link', { name: /The whole execution/ })).toBeHidden()
+  await expect(drawer).toBeVisible()
   await drawer.getByRole('button', { name: 'Close' }).click()
   await expect(drawer).toBeHidden()
 })

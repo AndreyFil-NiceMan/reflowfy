@@ -1,0 +1,143 @@
+import { describe, expect, it } from 'vitest'
+import { toJob } from '../../src/api/live'
+import { PIPELINES } from '../../src/api/mockData'
+import type { JobRow } from '../../src/api/schema'
+import { attemptsOf, jobSteps } from '../../src/lib/jobSteps'
+import { jobRow, span } from './fakeApi'
+
+const job = (over: Partial<JobRow> = {}) => toJob(jobRow({ job_id: 'j', execution_id: 'e', ...over }))
+const labels = (...args: Parameters<typeof attemptsOf>) => attemptsOf(...args).map((a) => a.label)
+const failure = (type: string, trace_id?: string) => ({ type, message: `${type} said`, trace_id })
+const step = (name: string, over = {}) => ({ name, mode: 'sync', records_in: 5, records_out: 5, duration_ms: 10, ...over })
+
+describe('the attempts of a job', () => {
+  it('is one for a job that never failed', () => {
+    expect(labels([job({ state: 'completed' })])).toEqual(['Attempt 1, last'])
+  })
+
+  it('counts the last failure of a failed job once', () => {
+    const failed = job({ state: 'failed', stats: { error_type: 'B', retry_count: 1, error_history: [failure('A', 't1'), failure('B', 't2')], trace_id: 't2' } })
+    const attempts = attemptsOf([failed])
+    expect(attempts.map((a) => [a.label, a.error?.type, a.trace_id])).toEqual([
+      ['Attempt 2, last', 'B', 't2'],
+      ['Attempt 1', 'A', 't1'],
+    ])
+    expect(attempts[1].next).toBe('Retried as attempt 2.')
+  })
+
+  it('numbers them right when the history kept only the last errors', () => {
+    const history = ['A', 'B', 'C', 'D', 'E'].map((t) => failure(t))
+    expect(labels([job({ state: 'completed', stats: { retry_count: 8, error_history: history } })])).toEqual(
+      ['Attempt 9, last', 'Attempt 8', 'Attempt 7', 'Attempt 6', 'Attempt 5', 'Attempt 4'],
+    )
+  })
+
+  it('has no new attempt while a retry waits, and one without steps once it runs', () => {
+    const stats = { error_type: 'A', retry_count: 1, retry_scheduled: true, error_history: [failure('A', 't1')], trace_id: 't1', records_input: 5, steps: [step('old')] }
+    expect(labels([job({ state: 'pending', stats })])).toEqual(['Attempt 1, last'])
+    const running = attemptsOf([job({ state: 'running', stats })])
+    expect(running.map((a) => [a.label, a.error?.type, a.trace_id])).toEqual([
+      ['Attempt 2, last', undefined, null],
+      ['Attempt 1', 'A', 't1'],
+    ])
+    expect(jobSteps(running[0].own, null).rows).toEqual([])
+  })
+
+  it('adds a trace no row names: its own for a finished one, else of a run before', () => {
+    const traces = [{ trace_id: 't9', error_type: 'KeyError' }]
+    expect(attemptsOf([job({ state: 'completed' })], traces).map((a) => a.trace_id)).toEqual(['t9'])
+    expect(labels([job({ state: 'running' })], traces)).toEqual(['Attempt 1, last', 'Earlier run · KeyError'])
+  })
+})
+
+describe('the steps of an attempt', () => {
+  const stats = {
+    records_input: 5,
+    records_output: 3,
+    records_deduplicated: 1,
+    destination_type: 'KafkaDestination',
+    destination_write_time: 0.02,
+    step_retries: { clean: 2 },
+    steps: [step('clean', { mode: 'per_record', concurrency: 8, records_out: 4, skip_reasons: { 'no email': 1 } }), step('maybe', { mode: 'skipped', records_in: 4, records_out: 4 })],
+  }
+
+  it('come from the row alone without a trace, one after the other', () => {
+    const { rows, total, timed } = jobSteps(job({ state: 'completed', stats, job_payload: { source: { type: 'elastic', config: { index: 'orders' } } } }), null)
+    expect(timed).toBe(false)
+    expect(total).toBe(40)
+    expect(rows.map((r) => [r.name, r.records_in, r.records_out, r.start, r.ms, r.tag])).toEqual([
+      ['Fetch from Elasticsearch', null, 5, null, null, null],
+      ['clean', 5, 4, 0, 10, '1 skipped · 2 retries'],
+      ['maybe', 4, 4, 10, 10, 'Not applied'],
+      ['Remove duplicates', 4, 3, null, null, '1 already sent'],
+      ['Send to Kafka', null, 3, 20, 20, null],
+    ])
+    expect(rows[1].details).toEqual([
+      ['Runs', 'one record at a time, 8 at once'],
+      ['Skipped 1', 'no email'],
+      ['Retried', '2 times; the reasons are in the logs'],
+    ])
+  })
+
+  it('take their start, their sends and their events from the trace', () => {
+    const spans = [
+      span('r', null, 'process_job', 0, 100),
+      span('f', 'r', 'source.fetch', 0, 40, { attributes: { source: 'SqlSource', records_out: '5' } }),
+      span('c', 'r', 'transform clean', 40, 10, {
+        events: [
+          { offset_ms: 1, name: 'retry', attributes: { attempt: '1', max_attempts: '3', error_type: 'TimeoutError', step: 'clean' } },
+          { offset_ms: 2, name: 'record_failed', attributes: { record_index: '0', error_type: 'KeyError' } },
+        ],
+      }),
+      span('d', 'r', 'dedup', 50, 5, { attributes: { records_in: '4', records_out: '3', records_deduplicated: '1' } }),
+      span('s', 'r', 'destination.send', 55, 45, { attributes: { destination: 'KafkaDestination', records: '3' } }),
+      span('s1', 's', 'send KafkaDestination', 55, 45, { attributes: { topic: 'eu', records: '2' } }),
+      span('s2', 's', 'send KafkaDestination', 55, 5, { attributes: { topic: 'us', records: '1' } }),
+    ]
+    const { rows, total, timed } = jobSteps(job({ state: 'completed', stats }), spans)
+    expect([total, timed]).toEqual([100, true])
+    expect(rows.map((r) => [r.name, r.start, r.ms])).toEqual([
+      ['Fetch from SQL', 0, 40],
+      ['clean', 40, 10],
+      ['maybe', null, 10],
+      ['Remove duplicates', 50, 5],
+      ['Send to Kafka', 55, 45],
+    ])
+    expect(rows[1].details).toContainEqual(['Retried', 'attempt 1 of 3 failed: TimeoutError'])
+    expect(rows[1].details).toContainEqual(['Failed', 'record 1: KeyError'])
+    expect(rows[1].details).toContainEqual(['Skipped 1', 'no email'])
+    expect(rows[4].sends.map((x) => [x.name, x.records, x.ms])).toEqual([
+      ['eu', 2, 45],
+      ['us', 1, 5],
+    ])
+  })
+
+  it('names the step that failed, and what did not run after it', () => {
+    const p = PIPELINES.find((x) => x.transformations.length > 1)!
+    const [first, second] = p.transformations.map((t) => t.name)
+    const spans = [
+      span('r', null, 'process_job', 0, 10, { failed: true }),
+      span('f', 'r', 'source.fetch', 0, 2),
+      span('t', 'r', `transform ${first}`, 2, 8, { failed: true, attributes: { 'exception.type': 'ValueError', records_in: '5' } }),
+    ]
+    const { rows } = jobSteps(null, spans, p)
+    expect(rows.slice(0, 3).map((r) => [r.name, r.status])).toEqual([
+      ['Fetch', 'ok'],
+      [first, 'failed'],
+      [second, 'not-run'],
+    ])
+    expect(rows.at(-1)).toMatchObject({ status: 'not-run', tag: 'Did not run' })
+    expect(rows[1].details).toContainEqual(['Error', 'ValueError'])
+  })
+
+  it('without a trace, blames the send only for an error that only a send raises', () => {
+    const failed = (error_type: string) => jobSteps(job({ state: 'failed', stats: { ...stats, destination_write_time: 0, error_type } }), null).rows.at(-1)!.status
+    expect(failed('PermanentDestinationError')).toBe('failed')
+    expect(failed('KeyError')).toBe('ok')
+  })
+
+  it('keeps a span whose name it does not know, and what it cannot word', () => {
+    const { rows } = jobSteps(null, [span('x', 'gone', 'something new', 0, 1, { attributes: { waiting: 'True' } })])
+    expect(rows).toMatchObject([{ name: 'something new', details: [['waiting', 'True']] }])
+  })
+})

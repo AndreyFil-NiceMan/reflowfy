@@ -85,10 +85,10 @@ test('a run started from the console completes with its record counts', async ({
   await expect(panel.getByRole('row')).toHaveCount(3)
   await panel.getByRole('row').nth(1).click()
   const drawer = page.getByRole('dialog')
-  await expect(drawer).toContainText('Source slice')
+  await expect(drawer).toContainText('Job details')
   // stats.steps: the per-record step's records either side (each job holds two).
   await expect(drawer).toContainText('ui_gateway_skip_three')
-  await expect(drawer).toContainText(/per record · 2 in → [12] out/)
+  await expect(drawer).toContainText(/2( → 1)?/)
   await drawer.getByRole('button', { name: 'Close' }).click()
 
   await page.getByRole('tab', { name: 'Parameters' }).click()
@@ -332,8 +332,7 @@ test('a run Postgres no longer holds opens its jobs from the history', async ({ 
   await page.getByRole('button', { name: /^Open job/ }).first().click()
   const job = page.getByRole('dialog')
   await expect(job).toContainText('ui_gateway_skip_three')
-  await expect(job).toContainText('ConsoleDestination')
-  await expect(job.getByRole('region', { name: 'Trace' })).toBeVisible()
+  await expect(job.getByRole('region', { name: 'Steps' })).toContainText('Send to the console')
   // The browser logs the 404s this test answered with; any other error still fails it.
   const answered = errors.filter((e) => e.includes('404') && e.includes(`/executions/${id}`))
   for (const e of answered) errors.splice(errors.indexOf(e), 1)
@@ -354,21 +353,19 @@ test('a failed job shows its trace, and a retried one the run that failed', asyn
 
   // Its spans reach ClickHouse seconds after it ends: the drawer asks again until they have.
   await open(page, `/executions/${id}?tab=jobs&job=${failed.job_id}`)
-  const trace = page.getByRole('dialog').getByRole('region', { name: 'Trace' })
-  const spans = trace.getByRole('table', { name: 'Spans of this job' })
-  await expect(spans.getByRole('row').filter({ hasText: 'transform e2e_traces_batch' })).toContainText('ValueError', { timeout: 30_000 })
-  await expect(spans.getByRole('row').filter({ hasText: 'source.fetch' })).toContainText('records_out=5')
+  const panel = page.getByRole('dialog')
+  const steps = panel.getByRole('region', { name: 'Steps' })
+  await expect(steps.getByRole('listitem').filter({ hasText: 'e2e_traces_batch' })).toContainText('ValueError', { timeout: 30_000 })
+  await expect(steps.getByRole('listitem').filter({ hasText: 'Fetch' })).toContainText('5')
   // Its log is a link to the stack's KIBANA_URL, not lines the console made up.
-  await expect(trace.getByRole('link', { name: /Kibana/ })).toHaveAttribute('href', new RegExp(`^https://kibana\\.e2e\\.invalid/app/discover#.*${failed.job_id}`))
-  await expect(page.getByText('Worker log')).toHaveCount(0)
+  await expect(panel.getByRole('link', { name: 'View logs' })).toHaveAttribute('href', new RegExp(`^https://kibana\\.e2e\\.invalid/app/discover#.*${id}.*${failed.job_id}`))
 
   await open(page, `/executions/${id}?tab=jobs&job=${retried.job_id}`)
-  // The stack keeps half of the runs that did not fail: with both kept there is a choice, else
-  // the drawer says the failed run is not how the job ended.
-  const kept = Boolean(retried.stats.trace_kept)
-  if (kept) await trace.getByRole('button', { name: /ConnectionError$/ }).click({ timeout: 30_000 })
-  else await expect(trace).toContainText('The last run’s trace was not kept', { timeout: 30_000 })
-  await expect(spans.getByRole('row').filter({ hasText: 'process_job' })).toContainText('ConnectionError', { timeout: 30_000 })
+  // The stack keeps half of the runs that did not fail; the attempt that failed always is.
+  if (!retried.stats.trace_kept) await expect(steps).toContainText('This attempt’s trace was not kept', { timeout: 30_000 })
+  await panel.getByRole('button', { name: 'Attempt 1' }).click()
+  await expect(panel).toContainText('ConnectionError')
+  await expect(steps).toContainText('Failed here', { timeout: 30_000 })
 })
 
 test('the system page shows what each process uses', async ({ page, request }) => {

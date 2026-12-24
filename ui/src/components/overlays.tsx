@@ -1,8 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { CircleAlert, CircleCheck, CornerDownLeft, Maximize2, Minimize2, Search, X } from 'lucide-react'
+import { CircleAlert, CircleCheck, CornerDownLeft, GripVertical, Maximize2, Minimize2, Search, X } from 'lucide-react'
 import { useStore } from '../api/store'
 import { shortId } from '../lib/format'
+import { CopyText } from './bits'
 
 // ---- Toasts --------------------------------------------------------------------------------
 
@@ -143,7 +144,25 @@ function onWindowResize(changed: () => void) {
   return () => window.removeEventListener('resize', changed)
 }
 
-export function Drawer({ open, onClose, title, sub, children }: { open: boolean; onClose: () => void; title: ReactNode; sub?: ReactNode; children: ReactNode }) {
+export function Drawer({
+  open,
+  onClose,
+  title,
+  copy,
+  sub,
+  actions,
+  children,
+}: {
+  open: boolean
+  onClose: () => void
+  title: ReactNode
+  /** What the button beside the title copies: the whole ID of a title that shows its start. */
+  copy?: string
+  sub?: ReactNode
+  /** Buttons of what is shown, left of the panel's own. */
+  actions?: ReactNode
+  children: ReactNode
+}) {
   const ref = useRef<HTMLDialogElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   const [size, setSize] = useState<DrawerSize>(() => savedSize() ?? { width: DRAWER_WIDTH, expanded: false })
@@ -231,12 +250,24 @@ export function Drawer({ open, onClose, title, sub, children }: { open: boolean;
             onLostPointerCapture={endDrag}
             onDoubleClick={() => resize({ width: DRAWER_WIDTH, expanded: false })}
             onKeyDown={onKeyDown}
-          />
+          >
+            <span className="drawer-grip">
+              <GripVertical size={14} aria-hidden="true" />
+            </span>
+          </div>
           <div className="drawer-head">
-            <div style={{ minWidth: 0 }}>
-              <h2 id="drawer-title">{title}</h2>
+            <div className="drawer-title">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <h2 id="drawer-title">{title}</h2>
+                {copy && (
+                  <CopyText text={copy}>
+                    <></>
+                  </CopyText>
+                )}
+              </div>
               {sub && <div className="dim" style={{ marginTop: 4, fontSize: 13 }}>{sub}</div>}
             </div>
+            {actions && <div className="drawer-actions">{actions}</div>}
             <div className="drawer-tools">
               <button
                 type="button"

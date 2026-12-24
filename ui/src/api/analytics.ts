@@ -343,9 +343,11 @@ export function jobTrace(job: Job, p: Pipeline | undefined): A.JobTrace {
   }
   const sendMs = Math.max(20, total - t)
   const send = `s${spans.length}`
+  // A failed job sent none of them, but tried to.
+  const records = failed ? s.records_fetched - s.records_skipped - s.records_deduplicated : s.records_sent
   const target = p?.destination.type === 'kafka' ? 'KafkaDestination' : p?.destination.type === 'api' ? 'ApiDestination' : 'ConsoleDestination'
-  add('destination.send', 's0', t, sendMs, { destination: target, records: s.records_sent }, failed)
-  add(`send ${target}`, send, t + 2, sendMs - 4, { records: s.records_sent }, failed)
+  add('destination.send', 's0', t, sendMs, { destination: target, records }, failed)
+  add(`send ${target}`, send, t + 2, sendMs - 4, { records }, failed)
   spans[0].duration_ms = Math.max(total, t + sendMs)
   return { available: true, trace_id, traces: [{ trace_id, error_type: job.error_type }], spans, truncated: false }
 }
@@ -362,10 +364,17 @@ export interface LogFilter {
   execution_id?: string
 }
 
+/** The filter as Kibana's search bar shows it. */
+export const logQuery = (filter: LogFilter): string =>
+  (['execution_id', 'job_id'] as const)
+    .filter((field) => filter[field])
+    .map((field) => `${field}:"${filter[field]}"`)
+    .join(' and ')
+
 /** `from`/`to`: when it ran (Discover would show the last 15 minutes otherwise), with room for
  * the lines around it; no `to`: until now. */
 export function kibanaLogsUrl(base: string, filter: LogFilter, from: string, to: string | null): string {
-  const query = filter.job_id ? `job_id:"${filter.job_id}"` : `execution_id:"${filter.execution_id}"`
+  const query = logQuery(filter)
   const start = new Date(Date.parse(from) - 60_000).toISOString()
   const end = to ? `'${new Date(Date.parse(to) + 5 * 60_000).toISOString()}'` : 'now'
   const range = `(time:(from:'${start}',to:${end}))`

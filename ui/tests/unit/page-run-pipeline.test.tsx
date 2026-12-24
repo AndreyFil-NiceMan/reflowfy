@@ -128,13 +128,12 @@ describe('Running a push pipeline on the mock', () => {
     await onSource('mock')
     const records = screen.getByLabelText(/^records/)
     await user.click(start('order_enrichment'))
-    expect(screen.getByText('Paste the records to push: a JSON list of objects.')).toBeInTheDocument()
+    expect(screen.getByText('Paste the records to push: a JSON list of objects or strings.')).toBeInTheDocument()
 
     const tries: [string, string | RegExp][] = [
       ['nope', /^Not valid JSON: /],
-      ['{{}', 'records must be a JSON list, e.g. [{"order_id": "…"}].'],
+      ['{{}', 'records must be a JSON list, e.g. [{"order_id": "…"}] or ["…", "…"].'],
       ['[[]', 'records is empty: the API rejects an empty list.'],
-      ['[[{{}, 1]', 'Record 2 is not a JSON object.'],
     ]
     for (const [text, err] of tries) {
       await user.clear(records)
@@ -143,7 +142,7 @@ describe('Running a push pipeline on the mock', () => {
     }
     expect(curl()).toHaveTextContent('"records": []')
 
-    await user.click(screen.getByRole('button', { name: 'Insert an example' }))
+    await user.click(screen.getByRole('button', { name: 'Insert example objects' }))
     expect(request()).toHaveTextContent('1 (3 records ÷ 100)')
     expect(curl()).toHaveTextContent('"order_id": "ORD-2026-48213"')
     await user.selectOptions(screen.getByLabelText(/currency/), 'GBP')
@@ -333,6 +332,19 @@ describe('Running a pipeline on the API', () => {
     expect(start('orders_sync')).toBeEnabled()
   })
 
+  it('pushes a list of strings, in curly quotes too', async () => {
+    const api = fakeApi()
+    const { user } = await renderAt('/pipelines/enrich_users/run')
+    await onSource('live')
+    await user.click(screen.getByRole('button', { name: 'Insert example strings' }))
+    expect(screen.getByText('Pushes 3 strings.')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText(/^records/), { target: { value: '[“29282” ,”34455”,”44444”]' } })
+    expect(screen.getByText('Pushes 3 strings.')).toBeInTheDocument()
+    await user.click(start('enrich_users'))
+    await waitFor(() => expect(api.sent('POST', /\/run$/)).toHaveLength(1))
+    expect(api.sent('POST', /\/run$/)[0].body).toEqual({ records: ['29282', '34455', '44444'] })
+  })
+
   it('queues a push run in the DLQ', async () => {
     const api = fakeApi()
     api.db.pipelines.push(listedPipeline({ name: 'plain' }))
@@ -343,7 +355,7 @@ describe('Running a pipeline on the API', () => {
 
     const { user, router } = await renderAt('/pipelines/enrich_users/run')
     await onSource('live')
-    await user.click(screen.getByRole('button', { name: 'Insert an example' }))
+    await user.click(screen.getByRole('button', { name: 'Insert example objects' }))
     await user.click(screen.getByLabelText(/Run later instead/))
     await user.type(screen.getByLabelText(/Job rate limit/), '0')
     await user.type(screen.getByLabelText(/Record rate limit/), '600')

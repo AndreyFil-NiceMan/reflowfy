@@ -7,7 +7,7 @@ import { useHistory } from '../api/useHistory'
 import { Crumbs } from '../components/Crumbs'
 import { CopyText, Empty, NoJobsCallout, NoJobsTag, Skeleton, StateBadge } from '../components/bits'
 import { JobDetail } from '../components/JobDetail'
-import { KibanaLink, SyncedAgo } from '../components/levels'
+import { JobLogs, KibanaLink, SyncedAgo } from '../components/levels'
 import { Drawer } from '../components/overlays'
 import { duration, fullTime, num, shortId, triggerLabel } from '../lib/format'
 
@@ -20,6 +20,9 @@ const OUTCOMES = ['all', 'completed', 'failed', 'deduplicated', 'skipped', 'canc
 export function ExecutionHistory({ id }: { id: string }) {
   const [params, setParams] = useSearchParams()
   const openJob = params.get('job')
+  // Every finished attempt of the open job, newest first.
+  const job = useHistory(`job ${openJob}`, () => jobAttempts(openJob ?? '', id), () => [], openJob !== null)
+  const attempts = job.data ?? []
   const showJob = (job: string | null) =>
     setParams(
       (p) => {
@@ -233,34 +236,18 @@ export function ExecutionHistory({ id }: { id: string }) {
         open={openJob !== null}
         onClose={() => showJob(null)}
         title={openJob ? <span>Job <span className="mono">{shortId(openJob)}</span></span> : ''}
+        copy={openJob ?? undefined}
         sub={`${e.pipeline_name} · from history`}
+        actions={attempts.length > 0 && <JobLogs executionId={id} jobId={attempts[0].job_id} from={attempts.at(-1)!.created_at} to={attempts[0].updated_at} />}
       >
-        {openJob && <HistoryJob key={openJob} jobId={openJob} executionId={id} />}
+        {job.error ? (
+          <Empty title="The job could not be read">{job.error}</Empty>
+        ) : attempts.length > 0 ? (
+          <JobDetail key={openJob} runs={attempts} pipelineName={e.pipeline_name} />
+        ) : (
+          <Skeleton rows={6} />
+        )}
       </Drawer>
-    </>
-  )
-}
-
-/** One job of a purged run: `GET /analytics/jobs/{id}`, every finished attempt of it. */
-function HistoryJob({ jobId, executionId }: { jobId: string; executionId: string }) {
-  // The attempt looked at, 0 the newest.
-  const [at, setAt] = useState(0)
-  const read = useHistory(`job ${jobId}`, () => jobAttempts(jobId, executionId), () => [])
-  if (read.error) return <Empty title="The job could not be read">{read.error}</Empty>
-  if (!read.data?.length) return <Skeleton rows={6} />
-  const attempts = read.data
-  return (
-    <>
-      {attempts.length > 1 && (
-        <div className="segmented" role="group" aria-label="Attempts of this job">
-          {attempts.map((a, i) => (
-            <button key={a.updated_at} type="button" aria-pressed={i === at} onClick={() => setAt(i)}>
-              {i === 0 ? 'Last attempt' : fullTime(a.updated_at)} · {a.error_type ?? a.state}
-            </button>
-          ))}
-        </div>
-      )}
-      <JobDetail job={attempts[at]} traceOf={attempts[0]} />
     </>
   )
 }
