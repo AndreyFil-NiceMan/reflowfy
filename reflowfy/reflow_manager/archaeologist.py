@@ -300,6 +300,7 @@ def loaded_run(request: RunFoundRecordsRequest) -> LoadedRun:
     where = f"Archaeologist: {name}, {asked.index}, {asked.id_field}, {json.dumps(asked.query)}"
     run = RunPipelineRequest(
         pipeline_name=request.pipeline_name,
+        execution_id=None,
         runtime_params=params,
         rate_limit=request.rate_limit,
         record_rate_limit=request.record_rate_limit,

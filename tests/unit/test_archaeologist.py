@@ -371,7 +371,6 @@ def dispatched(monkeypatch) -> List[Dict[str, Any]]:
 @pytest.fixture
 def client(factory, monkeypatch, es, dispatched) -> Iterator[TestClient]:
     monkeypatch.setenv("EXECUTION_MODE", "local")
-    monkeypatch.setattr(app_module, "get_pipeline_scheduler", lambda: None)
     monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
     shop = archaeologist.Searchable("function", "orders-*", source_over(es))
     archaeologist._known["shop", "function", "shop"] = shop
