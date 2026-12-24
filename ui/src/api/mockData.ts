@@ -151,7 +151,7 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     folder: 'crm',
     kind: 'pull',
     description: 'Copies changed customers from the billing database into the CRM.',
-    source: { type: 'sql', summary: 'sql · billing.customers · id ranges of 2 000' },
+    source: { type: 'sql', summary: 'sql · billing.customers · id ranges of 2 000', database: 'postgresql' },
     destination: { type: 'api', summary: 'api · POST crm-api/v2/customers/{customer_id} · per record' },
     transformations: [
       { name: 'normalise_phone', mode: 'per_record' },
@@ -214,7 +214,7 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     folder: 'search',
     kind: 'pull',
     description: 'Publishes a snapshot of the product catalogue for the search indexer.',
-    source: { type: 'sql', summary: 'sql · catalog.products · id ranges of 10 000' },
+    source: { type: 'sql', summary: 'sql · catalog.products · id ranges of 10 000', database: 'mysql' },
     destination: { type: 'kafka', summary: 'kafka · catalog-snapshots · value data' },
     transformations: [
       { name: 'flatten_variants', mode: 'batch' },
@@ -310,7 +310,7 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     folder: 'orders',
     kind: 'pull',
     description: 'One-off: re-sends returns from 2026 Q3 after the schema change.',
-    source: { type: 'sql', summary: 'sql · returns · id ranges of 5 000' },
+    source: { type: 'sql', summary: 'sql · returns · id ranges of 5 000', database: 'oracle' },
     destination: { type: 'kafka', summary: 'kafka · return-events' },
     transformations: [{ name: 'upgrade_schema_v3', mode: 'batch' }],
     parameters: [

@@ -214,7 +214,7 @@ export function Pipelines() {
                           <TableCell>
                             <div className="pipeline-id">
                               <span className="pipeline-tile" data-state={stands(p, last, 'failed') ? 'failed' : undefined}>
-                                <ConnectorIcon type={p.source.type} />
+                                <ConnectorIcon of={p.source} />
                               </span>
                               <div className="min-w-0">
                                 <Link className="primary-cell" to={`/pipelines/${p.name}`} onClick={(e) => e.stopPropagation()}>
@@ -228,7 +228,7 @@ export function Pipelines() {
                           </TableCell>
                           <TableCell>
                             <span className="pipeline-route">
-                              {p.source.type} <ArrowRight aria-label="to" /> {p.destination.type}
+                              {p.source.type} <ArrowRight className="text-ink-3" aria-label="to" /> <ConnectorIcon of={p.destination} /> {p.destination.type}
                             </span>
                           </TableCell>
                           <TableCell>

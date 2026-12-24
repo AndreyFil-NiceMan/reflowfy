@@ -53,11 +53,12 @@ const STEP_KINDS: Record<string, Pipeline['transformations'][number]['mode']> = 
 function describeSource(raw: A.SourceInfo | null | undefined): Pipeline['source'] {
   if (!raw) return { type: 'source', summary: 'Source · set when the run plans' }
   const type = raw.type || 'source'
+  const database = /^(\w+)(?:\+\w+)?:/.exec(str(raw.config?.connection_url))?.[1]
   const bits = Object.entries(raw.config ?? {})
     .filter(([, v]) => v !== null && v !== '' && typeof v !== 'object')
     .slice(0, 3)
     .map(([k, v]) => `${k}=${String(v)}`)
-  return { type, summary: [type, ...(bits.length ? [bits.join(' ')] : [])].join(' · ') }
+  return { type, summary: [type, ...(bits.length ? [bits.join(' ')] : [])].join(' · '), ...(database ? { database } : {}) }
 }
 
 function describeDestination(raw: A.DestinationInfo | null | undefined): Pipeline['destination'] {

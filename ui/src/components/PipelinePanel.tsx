@@ -147,11 +147,11 @@ function Overview({ p, page, showRuns }: { p: Pipeline; page: RunsPage; showRuns
         </CardHeader>
         <CardContent>
           <ol className="flow-graph">
-            <Node end icon={<ConnectorIcon type={p.source.type} />} name={from.first} note={from.rest} />
+            <Node end icon={<ConnectorIcon of={p.source} />} name={from.first} note={from.rest} />
             {p.transformations.map((t) => (
               <Node key={t.name} icon={<StepIcon mode={t.mode} />} name={t.name} note={stepModeLabel(t.mode)} />
             ))}
-            <Node end icon={<ConnectorIcon type={p.destination.type} />} name={to.first} note={to.rest} />
+            <Node end icon={<ConnectorIcon of={p.destination} />} name={to.first} note={to.rest} />
           </ol>
         </CardContent>
       </Card>
