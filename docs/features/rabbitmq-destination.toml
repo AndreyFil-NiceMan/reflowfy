@@ -53,6 +53,7 @@ e2e = [
     "tests/e2e/destinations/test_rabbitmq_destination.py::test_without_aio_pika_the_error_says_how_to_install_it",
     "tests/e2e/destinations/test_kafka_destination_headers.py::test_static_headers_with_placeholders",
     "tests/e2e/destinations/test_kafka_destination_headers.py::test_function_headers_bytes_and_null",
+    "tests/e2e/destinations/test_kafka_destination_headers.py::test_a_key_function_that_fails_names_the_record",
     "tests/e2e/destinations/test_kafka_destination_headers.py::test_missing_placeholder_field_fails_and_writes_nothing",
 ]
 e2e_dist = [

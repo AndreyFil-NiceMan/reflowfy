@@ -177,6 +177,7 @@ class TestSettings:
             ({"url": "amqp://user:123/secret@mq"}, "url must look like"),
             ({"url": "amqp://user:123?secret@mq"}, "url must look like"),
             ({"url": "amqp://user:123#secret@mq"}, "url must look like"),
+            ({"url": "amqp://user:123/secret\n@mq"}, "url must look like"),
             ({"headers": {"h" * 129: "v"}}, "over 128 bytes"),
             ({"timeout": 0}, "timeout must be"),
             ({"timeout": True}, "timeout must be"),

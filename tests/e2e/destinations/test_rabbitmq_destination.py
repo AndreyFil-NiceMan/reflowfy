@@ -13,8 +13,8 @@ Run:
 """
 
 import asyncio
+import contextlib
 import os
-import subprocess
 import sys
 import time
 import uuid
@@ -24,11 +24,19 @@ import aio_pika
 import httpx
 import pytest
 from tests.e2e.polling import POLL_INTERVAL
-from tests.e2e.rabbitmq import LOGIN, URL, Proxy, body, drain, temporary_queue
+from tests.e2e.rabbitmq import CONFIRMS_ON, LOGIN, URL, Proxy, body, drain, temporary_queue
 
-from reflowfy import DestinationError, PermanentDestinationError, RetryConfig, rabbitmq_destination
+import reflowfy
+from reflowfy import (
+    DestinationError,
+    PermanentDestinationError,
+    RetryConfig,
+    console_destination,
+    rabbitmq_destination,
+)
 from reflowfy.core.record_rate import acknowledged_scope
 from reflowfy.destinations.pool import loop_pool_scope
+from reflowfy.execution.content_dedup import destination_identity, with_place
 from reflowfy.testing.cassette import Session, UnmockedCallError, activate
 
 REFLOW_MANAGER_URL = os.getenv("E2E_REFLOW_MANAGER_URL", "http://localhost:8002")
@@ -270,6 +278,9 @@ def test_where_a_record_goes_is_known_without_the_password() -> None:
     assert keyed.record_place({"id": 1}) is None  # _raises: the send says so
     assert keyed.span_target() == {"queue": "(per record)"}
     assert _dest(exchange="ev").span_target() == {"exchange": "ev"}
+    console = console_destination()  # nothing but its settings says where a record goes
+    where = destination_identity(console)
+    assert with_place(where, console, {"id": 1}) is where
     assert LOGIN["password"] not in str(_dest(queue="q").identity_config()["url"])
 
 
@@ -292,41 +303,34 @@ async def test_a_connection_lost_while_idle_is_replaced(run: str) -> None:
 async def test_a_connection_lost_while_sending_is_retried(run: str) -> None:
     async with temporary_queue(run) as (_, queue), Proxy() as proxy:
         retry = RetryConfig(max_attempts=3, min_wait_seconds=0.1)
-        destination = _dest(queue=run, url=proxy.url, retry_config=retry, timeout=5)
-        await destination.send(_records(1))
-        proxy.silence()
+        destination = _dest(queue=run, url=proxy.url, retry_config=retry)
+        proxy.silence_after(CONFIRMS_ON)
         sending = asyncio.ensure_future(destination.send_with_retry(_records(50)))
-        await asyncio.sleep(0.5)
-        proxy.cut()
+        await asyncio.sleep(0.5)  # published, with every confirm held back
         proxy.speak()
+        proxy.cut()
         await sending
         await destination.close()
-        found = [body(m)["id"] for m in await drain(queue, 51)]
+        assert proxy.connections == 2
+        found = [body(m)["id"] for m in await drain(queue, 50)]
     # At least once: what the broker stored without being able to say so is sent again.
     assert set(found) == set(range(50))
 
 
-async def test_a_broker_that_stops_confirming_times_out(run: str) -> None:
+@pytest.mark.parametrize("pooled", [False, True])
+async def test_a_broker_that_stops_confirming_times_out(run: str, pooled: bool) -> None:
     async with temporary_queue(run), Proxy() as proxy:
-        for pooled in (False, True):
-            destination = _dest(queue=run, url=proxy.url, timeout=1)
-
-            async def attempt() -> None:
-                await destination.send(_records(1))
-                proxy.silence()
-                with pytest.raises(DestinationError, match="confirmed no message in 1s"):
+        async with loop_pool_scope() if pooled else contextlib.nullcontext():
+            proxy.silence_after(CONFIRMS_ON)
+            for error in ("confirmed no message in 1s", "no answer in 1s"):
+                destination = _dest(queue=run, url=proxy.url, timeout=1)
+                with pytest.raises(DestinationError, match=error):
                     await destination.send(_records(5))
-                with pytest.raises(DestinationError, match="no answer in 1s"):
-                    await destination.send(_records(5))
-                proxy.speak()
-                await destination.send(_records(1))
                 await destination.close()
-
-            if pooled:
-                async with loop_pool_scope():
-                    await attempt()
-            else:
-                await attempt()
+            proxy.speak()
+            destination = _dest(queue=run, url=proxy.url, timeout=5)
+            await destination.send(_records(1))
+            await destination.close()
 
 
 async def test_a_broker_that_misses_its_heartbeats_is_retried(run: str) -> None:
@@ -357,14 +361,13 @@ async def test_a_replayed_test_never_reaches_the_broker(run: str) -> None:
     await destination.close()
 
 
-def test_without_aio_pika_the_error_says_how_to_install_it() -> None:
-    code = (
-        "import sys; sys.modules['aio_pika'] = None; sys.modules['aiormq'] = None\n"
-        "import reflowfy\n"
-        "from reflowfy.testing.cassette import Session, activate\n"
-        "with activate(Session('replay')): pass\n"
-        "try: reflowfy.rabbitmq_destination\n"
-        "except ImportError as e: print(e)\n"
-    )
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
-    assert "pip install 'reflowfy[rabbitmq]'" in result.stdout, result.stderr
+def test_without_aio_pika_the_error_says_how_to_install_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delitem(reflowfy.__dict__, "rabbitmq_destination", raising=False)
+    for module in ("reflowfy.destinations.rabbitmq", "reflowfy.testing.rabbitmq_layer"):
+        monkeypatch.delitem(sys.modules, module, raising=False)
+    for client in ("aio_pika", "aiormq"):
+        monkeypatch.setitem(sys.modules, client, None)
+    with activate(Session("replay")):  # nothing to patch, nothing to say
+        pass
+    with pytest.raises(ImportError, match=r"pip install 'reflowfy\[rabbitmq\]'"):
+        getattr(reflowfy, "rabbitmq_destination")

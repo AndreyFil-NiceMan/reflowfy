@@ -587,11 +587,11 @@ def _checked_url(url: object, username: Optional[str], password: Optional[str]) 
     except ValueError:
         parsed, port_ok = URL(), False
     # An unescaped '/' in a password ends the host there: "amqp://user:12/3@mq" is host "user".
-    cut_login = re.search("//[^/?#]*[/?#].*@", url) is not None
+    cut_login = re.search("//[^/?#]*[/?#].*@", url, re.DOTALL) is not None
     if parsed.scheme not in _PORTS or not parsed.host or not port_ok or cut_login:
         raise ValueError(
             f"{_OWNER}: url must look like amqp://host:5672/vhost, or amqps:// for TLS "
-            "(a '/', '#', '?' or '@' in its password or vhost must be percent-encoded; "
+            "(a '/', '#', '?' or '@' in its password, vhost or query must be percent-encoded; "
             "username= and password= take them as they are)"
         )
     if (username is None) != (password is None):

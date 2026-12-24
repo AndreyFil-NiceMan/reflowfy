@@ -64,6 +64,10 @@ def body(message: AbstractIncomingMessage) -> Any:
     return json.loads(message.body)
 
 
+#: Confirm.SelectOk (class 85, method 11): the last answer before the first publish.
+CONFIRMS_ON = b"\x00\x55\x00\x0b"
+
+
 class Proxy:
     """TCP between a client and the broker, to lose or silence one test's connections."""
 
@@ -72,6 +76,7 @@ class Proxy:
         self.connections = 0
         self._writers: Set[asyncio.StreamWriter] = set()
         self._tasks: Set["asyncio.Task[None]"] = set()
+        self._last_answer = b""
         self._answers = asyncio.Event()
         self._answers.set()
 
@@ -101,7 +106,12 @@ class Proxy:
         """Hold back what the broker says, as one that is out of memory does."""
         self._answers.clear()
 
+    def silence_after(self, answer: bytes) -> None:
+        """Pass the broker's answers on up to the first one that holds ``answer``."""
+        self._last_answer = answer
+
     def speak(self) -> None:
+        self._last_answer = b""
         self._answers.set()
 
     async def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -121,6 +131,8 @@ class Proxy:
                     await self._answers.wait()
                 target.write(data)
                 await target.drain()
+                if held and self._last_answer and self._last_answer in data:
+                    self.silence()
         except OSError:
             pass
         finally:

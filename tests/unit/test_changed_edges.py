@@ -13,7 +13,7 @@ from reflowfy.core.record_validation import _type_arguments, find_invalid_record
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.api import origin
 from reflowfy.destinations.fan_out import fan_out
-from reflowfy.destinations.kafka import _json_problem
+from reflowfy.core.record_templates import json_problem as _json_problem
 from reflowfy.destinations.record import RecordDestinationError
 from reflowfy.execution.distributed_executor import _rejection
 from reflowfy.reflow_manager.dispatcher import KafkaDispatcher
