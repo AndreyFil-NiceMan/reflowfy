@@ -30,5 +30,5 @@ test('the main color is green, and one dragged in the picker stays after a reloa
 
   // A running run keeps its state color.
   await open(page, '/executions')
-  await expect(page.locator('.badge-running').first()).toHaveCSS('color', 'rgb(36, 80, 184)')
+  await expect(page.locator('[data-state=running] i').first()).toHaveCSS('background-color', 'rgb(36, 80, 184)')
 })

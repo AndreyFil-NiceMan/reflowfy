@@ -262,7 +262,7 @@ export function ExecutionDetail() {
         </Alert>
       )}
 
-      <Card render={<section />} aria-labelledby="h-jobs-state" data-guide="job-states">
+      <Card className="pb-0" render={<section />} aria-labelledby="h-jobs-state" data-guide="job-states">
         <CardHeader>
           <CardTitle><h2 id="h-jobs-state">Jobs</h2></CardTitle>
           <CardDescription className="num">
@@ -727,7 +727,7 @@ function LineageTab({ e, parent }: { e: Execution; parent: Execution | null }) {
 
 function ParamsTab({ e }: { e: Execution }) {
   return (
-    <CardContent className="grid-2-even" style={{ alignItems: 'start' }}>
+    <CardContent className="grid-2-even py-4" style={{ alignItems: 'start' }}>
       <div className="section">
         <h3 style={{ fontSize: 14 }}>Runtime parameters</h3>
         <pre className="code">{stringify(e.runtime_params, 2)}</pre>
@@ -782,7 +782,7 @@ function HooksTab({ e, hasHook }: { e: Execution; hasHook: boolean | null }) {
       : []),
   ].filter((x) => x.at !== undefined)
   return (
-    <CardContent className="grid-2-even" style={{ alignItems: 'start' }}>
+    <CardContent className="grid-2-even py-4" style={{ alignItems: 'start' }}>
       <div className="section">
         <h3 style={{ fontSize: 14 }}>Lifecycle hook</h3>
         {hooks ? (

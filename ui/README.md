@@ -78,10 +78,11 @@ Mock answers for `/analytics/*` live in `src/api/analytics.ts`.
 
 ## Design
 
-A calm product console: light sidebar, IBM Plex Sans with JetBrains Mono for machine
-strings, rounded white cards, sentence-case tables, solid stacked progress bars, one
-blue for actions and running work, red only for failure. `PRODUCT.md` is the product
-brief; `DESIGN.md` still describes an earlier direction and is due a rewrite.
+A calm product console on [shadcn/ui](https://ui.shadcn.com) (Base UI and Tailwind 4), in its own
+colors: light or dark, Geist with JetBrains Mono for machine strings, one main color the reader can
+pick, red only for failure. It is made for a PC screen. The parts are in `src/components/ui`, the
+colors in `src/index.css`. `DESIGN.md` has the rules, and how to add a part; `PRODUCT.md` is the
+product brief.
 
 ## Tests
 

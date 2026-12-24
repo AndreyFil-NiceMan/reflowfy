@@ -44,11 +44,11 @@ function Session() {
   }
 
   return (
-    <Card className="gap-0 pb-0" render={<section />} id="connection" aria-labelledby="h-conn">
+    <Card render={<section />} id="connection" aria-labelledby="h-conn">
       <CardHeader>
         <CardTitle><h2 id="h-conn">Session</h2></CardTitle>
       </CardHeader>
-      <div className="form-section">
+      <CardContent className="grid gap-4">
         <dl className="kv">
           <dt>API</dt>
           <dd>{demo ? 'None behind this page: it shows demo data.' : 'This page is served by the API, so it talks to it on the same address. No URL to set.'}</dd>
@@ -110,7 +110,7 @@ function Session() {
             )}
           </div>
         )}
-      </div>
+      </CardContent>
     </Card>
   )
 }
@@ -145,22 +145,22 @@ export function Settings() {
         <div style={{ display: 'grid', gap: 24 }}>
           <Session />
 
-          <Card className="gap-0 pb-0" render={<section />} id="appearance" aria-labelledby="h-appearance">
+          <Card render={<section />} id="appearance" aria-labelledby="h-appearance">
             <CardHeader>
               <CardTitle><h2 id="h-appearance">Appearance</h2></CardTitle>
             </CardHeader>
-            <div className="form-section">
+            <CardContent className="grid gap-4">
               <ThemePicker />
               <ColorPicker />
-            </div>
+            </CardContent>
           </Card>
 
-          <Card className="gap-0 pb-0" render={<section />} id="data" aria-labelledby="h-data">
+          <Card render={<section />} id="data" aria-labelledby="h-data">
             <CardHeader>
               <CardTitle><h2 id="h-data">Data</h2></CardTitle>
               <CardDescription>from GET /analytics/status</CardDescription>
             </CardHeader>
-            <div className="form-section">
+            <CardContent className="grid gap-4">
               <Field>
                 <FieldTitle>What this deployment has on</FieldTitle>
                 {demo ? (
@@ -224,7 +224,7 @@ export function Settings() {
                   </>
                 )}
               </dl>
-            </div>
+            </CardContent>
           </Card>
 
           <Card render={<section />} id="about" aria-labelledby="h-about">
@@ -243,10 +243,6 @@ export function Settings() {
                 </dd>
                 <dt>API</dt>
                 <dd>{demo ? 'none' : config ? `reflowfy-api ${config.version}${config.auth ? ' · token required' : ' · no token set'}` : 'not answering yet'}</dd>
-                <dt>Not reported yet</dt>
-                <dd>
-                  Why a run was queued in the DLQ: the API keeps no note on it.
-                </dd>
                 <dt>Shortcuts</dt>
                 <dd>
                   <Kbd>Ctrl K</Kbd> or <Kbd>/</Kbd> search · <Kbd>Esc</Kbd> closes dialogs and drawers

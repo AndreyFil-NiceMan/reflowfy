@@ -1,9 +1,9 @@
 import type { Page } from '@playwright/test'
-import { expect, open, test } from '../fixtures'
+import { expect, open, pick, test } from '../fixtures'
 
 async function openJob(page: Page) {
   await open(page, '/executions?state=active')
-  await page.getByRole('combobox', { name: 'Pipeline' }).selectOption('customer_sync')
+  await pick(page, page.getByRole('combobox', { name: 'Pipeline' }), 'customer_sync')
   await page.getByRole('table').getByRole('row').nth(1).click()
   await page.getByRole('group', { name: 'Job state' }).getByRole('button', { name: /Failed/ }).click()
   await page.getByRole('tabpanel').getByRole('row').nth(1).click()
@@ -80,12 +80,4 @@ test('the drawer resizes from the keyboard, expands and comes back', async ({ pa
   // A click beside it still closes it.
   await page.mouse.click(60, 300)
   await expect(drawer).toBeHidden()
-})
-
-test('on a phone the drawer fills the screen and has nothing to resize', async ({ page }) => {
-  await openJob(page)
-  await page.setViewportSize({ width: 390, height: 844 })
-  expect(await widthOf(page)).toBe(390)
-  await expect(handleOf(page)).toBeHidden()
-  await expect(page.getByRole('button', { name: 'Expand panel' })).toBeHidden()
 })

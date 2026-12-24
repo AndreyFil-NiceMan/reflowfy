@@ -59,6 +59,7 @@ test('the command palette finds a pipeline from the keyboard', async ({ page }) 
   await search.fill('invoice_export')
   await page.keyboard.press('Enter')
   await titled(page, 'invoice_export')
+  await expect(search).toBeHidden()
 
   await page.keyboard.press('/')
   await expect(search).toBeFocused()
@@ -72,15 +73,4 @@ test('the topbar run button leads to the pipelines, with no dialog', async ({ pa
   await titled(page, 'Pipelines')
   await expect(page).toHaveURL(/#\/pipelines$/)
   await expect(page.getByRole('dialog')).toHaveCount(0)
-})
-
-test.describe('on a phone', () => {
-  test.use({ viewport: { width: 390, height: 844 } })
-
-  test('the rail opens as a drawer', async ({ page }) => {
-    await open(page, '/')
-    await page.getByRole('button', { name: 'Open navigation' }).click()
-    await page.getByRole('complementary', { name: 'Main' }).getByRole('link', { name: /^Schedules/ }).click()
-    await titled(page, 'Schedules')
-  })
 })

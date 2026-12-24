@@ -82,7 +82,7 @@ export function KibanaLink({ filter, from, to }: { filter: LogFilter; from: stri
   const base = useKibanaUrl()
   if (!base || !Number.isFinite(Date.parse(from))) return null
   return (
-    <a className={buttonVariants({ variant: 'ghost', size: 'sm' })} href={kibanaLogsUrl(base, filter, from, to)} target="_blank" rel="noreferrer">
+    <a className={buttonVariants({ variant: 'outline' })} href={kibanaLogsUrl(base, filter, from, to)} target="_blank" rel="noreferrer">
       View logs in Kibana <ExternalLink aria-hidden="true" />
     </a>
   )

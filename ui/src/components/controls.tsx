@@ -50,7 +50,7 @@ export function Pick({ label, value, options, onChange, ...trigger }: PickProps)
 export function SearchPick({ label, value, options, onChange, className, ...trigger }: PickProps) {
   const chosen = options.find((o) => o.value === value) ?? null
   return (
-    <Combobox items={options} value={chosen} onValueChange={(o) => onChange(o?.value ?? '')} isItemEqualToValue={(a, b) => a.value === b.value}>
+    <Combobox autoHighlight items={options} value={chosen} onValueChange={(o) => onChange(o?.value ?? '')} isItemEqualToValue={(a, b) => a.value === b.value}>
       <ComboboxTrigger aria-label={label} render={<Button variant="outline" className={cn('justify-between font-normal', className)} />} {...trigger}>
         <span className="truncate">{chosen?.label ?? value}</span>
       </ComboboxTrigger>

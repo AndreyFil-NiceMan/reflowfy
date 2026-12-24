@@ -80,7 +80,7 @@ describe('Overview on the mock', () => {
     await user.hover(within(panel('Errors')).getByText('PermanentDestinationError'))
     expect(row('customer_sync')).not.toHaveClass('is-dim')
     expect(row('fx_rates_ingest')).toHaveClass('is-dim')
-    await user.unhover(panel('Errors').querySelector('.table-wrap')!)
+    await user.unhover(panel('Errors').querySelector('.errors-wrap')!)
     expect(row('fx_rates_ingest')).not.toHaveClass('is-dim')
   })
 

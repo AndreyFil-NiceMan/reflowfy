@@ -285,7 +285,7 @@ export function RunTimeline({
   const fine = (t: number) => (span < HOUR ? seconds(t) : at(t))
 
   return (
-    <Card className="rt" render={<section />} aria-labelledby="h-timeline" data-guide="timeline">
+    <Card className="rt pb-0" render={<section />} aria-labelledby="h-timeline" data-guide="timeline">
       <CardHeader>
         <CardTitle><h2 id="h-timeline">Timeline</h2></CardTitle>
         <CardDescription className="num">

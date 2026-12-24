@@ -17,7 +17,7 @@ function Card({
     props: mergeProps<"div">(
       {
         className: cn(
-          "group/card flex min-w-0 flex-col gap-(--card-spacing) overflow-hidden rounded-xl bg-card py-(--card-spacing) text-sm text-card-foreground ring-1 ring-foreground/10 [--card-spacing:--spacing(4)] data-[size=sm]:[--card-spacing:--spacing(3)] has-data-[slot=card-footer]:pb-0 has-[>.filters:first-child]:gap-0 has-[>.filters:first-child]:pt-0 has-[>.filters:first-child]:pb-0 has-[>[data-slot=table-container]:first-child]:pt-0 has-[>[data-slot=table-container]:last-child]:pb-0 [&>[data-slot=table-container]:not(:first-child)]:border-t",
+          "group/card flex min-w-0 flex-col gap-(--card-spacing) overflow-hidden rounded-xl bg-card py-(--card-spacing) text-sm text-card-foreground ring-1 ring-foreground/10 [--card-spacing:--spacing(4)] data-[size=sm]:[--card-spacing:--spacing(3)] has-data-[slot=card-footer]:pb-0 has-[>.filters:first-child]:gap-0 has-[>.filters:first-child]:pt-0 has-[>.filters:first-child]:pb-0 has-[>[data-slot=table-container]:first-child]:pt-0 has-[>[data-slot=table-container]:last-child]:pb-0 [&>[data-slot=table-container]:not(:first-child)]:border-t [&>[data-slot=table-container]+[data-slot=card-footer]]:-mt-(--card-spacing)",
           className
         ),
       },

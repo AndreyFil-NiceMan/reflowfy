@@ -129,7 +129,7 @@ export function Archaeologist({ p, sources, open, onClose, loaded, onLoad }: Pro
         </FieldLabel>
         <Textarea
           id="arch-query"
-          className="arch-query"
+          className="mono min-h-52"
           spellCheck={false}
           readOnly={busy}
           value={query}

@@ -43,9 +43,15 @@ const Held = memo(
 // ---- Dialog ----------------------------------------------------------------------------------
 
 export function Dialog({ open, onClose, title, children, footer }: { open: boolean; onClose: () => void; title: ReactNode; children: ReactNode; footer?: ReactNode }) {
+  const popup = useRef<HTMLDivElement>(null)
+  // What the choice in it opened may have taken the focus already (a guide's step): it stays there.
+  const leaveFocus = () => {
+    const at = document.activeElement
+    return at === null || at === document.body || popup.current?.contains(at) === true
+  }
   return (
     <DialogRoot open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent showCloseButton={false} className="sm:max-w-lg">
+      <DialogContent ref={popup} showCloseButton={false} className="sm:max-w-lg" finalFocus={leaveFocus}>
         <Held open={open}>
           <DialogHeader>
             <DialogTitle>{title}</DialogTitle>
@@ -288,7 +294,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       <DialogContent showCloseButton={false} className="top-[14vh] translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-xl">
         <DialogTitle className="sr-only">Search</DialogTitle>
         <div className="border-b p-2">
-          <InputGroup className="h-9 border-0 bg-transparent has-[[data-slot=input-group-control]:focus-visible]:ring-0 dark:bg-transparent">
+          <InputGroup className="h-9 border-0! bg-transparent ring-0! dark:bg-transparent">
             <InputGroupAddon>
               <Search aria-hidden="true" />
             </InputGroupAddon>

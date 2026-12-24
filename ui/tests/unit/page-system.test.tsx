@@ -4,7 +4,7 @@ import { DLQ } from '../../src/api/mockData'
 import { fakeApi, history, historyStatus, noApi, processUsage, systemHealth } from './fakeApi'
 import { onSource, renderAt, titled } from './render'
 
-const stat = (k: string) => screen.getByText(k).closest('.stat') as HTMLElement
+const stat = (k: string) => screen.getByText(k).closest('[data-slot=card]') as HTMLElement
 const region = (name: string) => screen.getByRole('region', { name })
 
 describe('System on the mock', () => {
@@ -66,7 +66,7 @@ describe('System reads GET /system/health', () => {
       expect.stringContaining('reflow.jobs lag 2,184'),
       expect.stringContaining('partition 2 held by no worker'),
     ])
-    expect(within(services).getByText('Workers').closest('.service')?.querySelector('.light')).toHaveClass('light-degraded')
+    expect(within(within(services).getByText('Workers').closest<HTMLElement>('[role=listitem]')!).getByRole('img', { name: 'degraded' })).toBeInTheDocument()
     expect(stat('Workers online')).toHaveTextContent('2')
     expect(stat('Workers online')).toHaveTextContent('1 busy · 3 partitions')
     const rows = within(region('Workers')).getAllByRole('row').slice(1)
@@ -76,7 +76,7 @@ describe('System reads GET /system/health', () => {
       expect.stringMatching(/worker-c.*stale.*2.*idle.*41 · 0/),
     ])
     // The cell counts completed and failed; every outcome the worker counted is in its title.
-    expect(rows[0].querySelector('td.num')).toHaveAttribute('title', 'completed 41 · failed 2 · redelivered 1')
+    expect(within(rows[0]).getByRole('cell', { name: '41 · 2' })).toHaveAttribute('title', 'completed 41 · failed 2 · redelivered 1')
     expect(fake.sent('GET', /^\/system\/health$/).length).toBeGreaterThan(0)
   })
 

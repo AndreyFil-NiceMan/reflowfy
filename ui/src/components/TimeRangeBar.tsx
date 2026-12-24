@@ -213,7 +213,7 @@ export function TimeRangeBar({ time, history }: { time: TimeRange; history: bool
             <span className="num">{rangeText(time.range)}</span>
             <ChevronDown aria-hidden="true" />
           </PopoverTrigger>
-          <PopoverContent align="end" className="w-auto p-4">
+          <PopoverContent aria-label="Time range" align="start" className="w-auto p-4">
             <RangeMenu time={time} history={history} onClose={() => setOpen(false)} />
           </PopoverContent>
         </Popover>

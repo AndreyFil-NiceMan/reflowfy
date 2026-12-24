@@ -9,8 +9,6 @@ import {
   Empty,
   Flap,
   JobFlow,
-  Magnitude,
-  MiniPlate,
   ParamTags,
   Plate,
   Skeleton,
@@ -40,7 +38,7 @@ afterEach(() => vi.useRealTimers())
 describe('state badges', () => {
   it('labels every state', () => {
     render(<StateBadge state="deduplicated" />)
-    expect(screen.getByText('Deduplicated')).toHaveClass('badge', 'badge-deduplicated')
+    expect(screen.getByText('Deduplicated')).toHaveAttribute('data-state', 'deduplicated')
     expect(stateLabel('dispatched')).toBe('Dispatched')
   })
 })
@@ -82,20 +80,7 @@ describe('job flow and capacity', () => {
   })
 })
 
-describe('magnitudes and sparklines', () => {
-  it('grows the dot by order of magnitude, capped', () => {
-    const size = (n: number) => {
-      const { container, unmount } = render(<Magnitude n={n} color="red" />)
-      const w = (container.querySelector('i') as HTMLElement).style.width
-      unmount()
-      return w
-    }
-    expect(size(0)).toBe('4px')
-    expect(size(-5)).toBe('4px')
-    expect(size(1000)).toBe('10px')
-    expect(size(1e12)).toBe('18px')
-  })
-
+describe('sparklines', () => {
   it('draws a path through every value', () => {
     const { container, rerender } = render(<Spark values={[0, 5, 10]} width={100} height={20} color="blue" />)
     expect(container.querySelector('path')?.getAttribute('d')).toBe('M0.0,18.0 L50.0,10.0 L100.0,2.0')
@@ -111,14 +96,12 @@ describe('plates', () => {
       <>
         <Plate p={push} />
         <Plate p={PIPELINES[0]} link={false} />
-        <MiniPlate name="not_registered" />
       </>,
     )
     expect(screen.getByRole('link', { name: push.name })).toHaveAttribute('href', `/pipelines/${push.name}`)
-    expect(document.querySelectorAll('.plate-route .tag')).toHaveLength(1)
+    expect(screen.getAllByText('push', { selector: '[data-slot=badge]' })).toHaveLength(1)
     expect(screen.queryByRole('link', { name: PIPELINES[0].name })).not.toBeInTheDocument()
     expect(screen.getByText(PIPELINES[0].name)).toHaveClass('plate-name')
-    expect(screen.getByText('NOT')).toHaveClass('mini-plate')
   })
 })
 

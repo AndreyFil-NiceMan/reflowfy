@@ -1,13 +1,19 @@
 import { act, renderHook, screen, waitFor, within } from '@testing-library/react'
+import type { UserEvent } from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
 import { errorGroup, execution, fakeApi, history, historyAttempt, historyStatus, jobRow, noApi, purgedRun, span, stats } from './fakeApi'
-import { onSource, renderAt, titled, toastSays } from './render'
+import { onSource, pick, renderAt, titled, toastSays } from './render'
 
 const at = (i: number) => `/executions/${EXECUTIONS[i].execution_id}`
 const tab = (name: RegExp | string) => screen.getByRole('tab', { name })
 const panel = () => screen.getByRole('tabpanel')
 const dialog = () => screen.getByRole('dialog')
+/** Choose an action the More menu holds. */
+async function fromMenu(user: UserEvent, action: RegExp) {
+  await user.click(screen.getByRole('button', { name: 'More' }))
+  await user.click(await screen.findByRole('menuitem', { name: action }))
+}
 
 describe('An execution on the mock', () => {
   it('shows why it was started and both limits', async () => {
@@ -25,9 +31,9 @@ describe('An execution on the mock', () => {
     const { user, store } = await renderAt(at(9)) // failed
     await onSource('mock')
     expect(screen.queryByText('Reason:')).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: /Send to DLQ/ }))
+    await fromMenu(user, /Send to DLQ/)
     expect(dialog()).toHaveTextContent('Send to the DLQ')
-    expect(screen.getByLabelText(/^tenant/)).toHaveValue('us-east')
+    expect(screen.getByLabelText(/^tenant/)).toHaveTextContent('us-east')
     expect(screen.getByLabelText(/Job rate limit/)).toHaveValue('120')
     const records = screen.getByLabelText(/Record rate limit/)
     expect(records).toHaveValue('6000')
@@ -36,7 +42,7 @@ describe('An execution on the mock', () => {
     await user.type(screen.getByLabelText(/^Reason/), 'CRM merge is fixed')
     await user.click(within(dialog()).getByRole('button', { name: 'Queue run' }))
     await toastSays(/^customer_sync queued for .* Open DLQ/)
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Send to the DLQ' })).not.toBeInTheDocument())
     const { result } = renderHook(() => store.useStore((s) => s.dlq.at(-1)))
     expect(result.current).toMatchObject({
       pipeline_name: 'customer_sync',
@@ -83,9 +89,9 @@ describe('An execution on the mock', () => {
     noApi()
     const { user } = await renderAt(at(5))
     await onSource('mock')
-    await user.click(screen.getByRole('button', { name: /Force fail/ }))
+    await fromMenu(user, /Force fail/)
     await user.click(within(dialog()).getByRole('button', { name: 'Back' }))
-    await user.click(screen.getByRole('button', { name: /Force fail/ }))
+    await fromMenu(user, /Force fail/)
     await user.type(screen.getByLabelText('Error message'), 'stuck')
     await user.click(within(dialog()).getByRole('button', { name: 'Mark failed' }))
     await toastSays('Marked failed. Its on_execution_failed hook will run once.')
@@ -106,7 +112,7 @@ describe('An execution on the mock', () => {
     await waitFor(() => expect(panel()).toHaveTextContent('never retried by job_retry'))
     await user.click(within(panel()).getAllByRole('button', { name: /Retry these/ })[0])
     expect(within(dialog()).getByRole('button', { name: /Requeue matching jobs/ })).toBeInTheDocument()
-    await user.selectOptions(within(dialog()).getByRole('combobox'), 'any')
+    await pick(user, within(dialog()).getByRole('combobox'), /^Any/)
     await user.click(within(dialog()).getByRole('button', { name: /Requeue all failed jobs/ }))
     await toastSays(/jobs requeued\. The execution is running again\./)
   })
@@ -144,6 +150,7 @@ describe('An execution on the mock', () => {
     await waitFor(() => expect(within(panel()).getAllByRole('row').length).toBeGreaterThan(1))
     await user.click(within(panel()).getAllByRole('row')[1])
     const drawer = await screen.findByRole('dialog')
+    await user.click(within(drawer).getByRole('button', { name: /^Job details/ }))
     expect(drawer).toHaveTextContent('Source slice')
     expect(drawer).toHaveTextContent('Raw stats')
   })
@@ -208,7 +215,7 @@ describe('An execution on the mock', () => {
     noApi()
     const { user } = await renderAt(at(13))
     await onSource('mock')
-    expect(screen.getByText('Cancelled.')).toBeInTheDocument()
+    expect(screen.getByText('Cancelled', { selector: '[data-slot=alert-title]' })).toBeInTheDocument()
     await user.click(tab(/Hooks/))
     await waitFor(() => expect(panel()).toHaveTextContent('This pipeline defines no on_execution_* hook.'))
   })
@@ -238,7 +245,7 @@ describe('A run that counts 0 jobs', () => {
   it('says so when its source had nothing, and offers other parameters', async () => {
     const { user } = await show({ state: 'completed', no_data: true, completed_at: '2026-12-01T10:00:00' })
     expect(screen.getByRole('note')).toHaveTextContent('This run has no jobs. The source had nothing to process for these parameters')
-    expect(screen.getByText('No jobs')).toHaveClass('badge')
+    expect(screen.getByText('No jobs')).toBeInTheDocument()
     expect(head()).toHaveTextContent('none created · plan complete')
     expect(screen.getByRole('link', { name: 'Change parameters and run again' })).toHaveAttribute('href', '/pipelines/orders_sync/run?from=e-zero-01')
     await waitFor(() => expect(panel()).toHaveTextContent('planning created none'))
@@ -316,9 +323,7 @@ describe('An execution on the API', () => {
     await onSource('live')
     await titled('orders_sync e-done-0')
     await user.click(await screen.findByRole('button', { name: /Retry failed jobs/ }))
-    const pick = within(dialog()).getByRole('combobox')
-    await within(pick).findByRole('option', { name: 'Stored without an error type (2 jobs)' })
-    await user.selectOptions(pick, 'type:')
+    await pick(user, within(dialog()).getByRole('combobox'), 'Stored without an error type (2 jobs)')
     await user.click(within(dialog()).getByRole('button', { name: /Requeue matching jobs/ }))
     await toastSays(/jobs requeued/)
     expect(api.sent('POST', /retry-failed/)[0].query).toEqual({ error_type: '' })
@@ -400,7 +405,9 @@ describe('An execution on the API', () => {
     await onSource('live')
     await waitFor(() => expect(within(panel()).getAllByRole('row')).toHaveLength(2))
     await user.click(within(panel()).getAllByRole('row')[1])
-    expect(await screen.findByRole('dialog')).toHaveTextContent('records250 in the job; the first 20 are shown')
+    const job = await screen.findByRole('dialog')
+    await user.click(within(job).getByRole('button', { name: /^Job details/ }))
+    expect(job).toHaveTextContent('records250 in the job; the first 20 are shown')
   })
 
   it('times a run with no started_at from when it was created', async () => {
@@ -449,7 +456,7 @@ describe('An execution on the API', () => {
     const { user } = await renderAt('/executions/e-run-0001')
     await onSource('live')
     await user.click(await screen.findByRole('button', { name: /Pause/ }))
-    await waitFor(() => expect(screen.getByRole('status')).not.toBeEmptyDOMElement())
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Notifications' })).not.toBeEmptyDOMElement())
   })
 
   it('waits for an execution it has not loaded, then says it is missing', async () => {
@@ -537,11 +544,11 @@ describe('A job on a deployment with telemetry', () => {
     expect(link.getAttribute('href')).toMatch(/^https:\/\/kibana\.example\/app\/discover#/)
     expect(decodeURIComponent(link.getAttribute('href')!)).toContain('execution_id:"e-done-0002" and job_id:"j-1"')
     await user.click(within(dialog()).getByRole('button', { name: 'Choose which logs' }))
-    const whole = decodeURIComponent(within(dialog()).getByRole('link', { name: /The whole execution/ }).getAttribute('href')!)
+    const whole = decodeURIComponent((await screen.findByRole('menuitem', { name: /The whole execution/ })).getAttribute('href')!)
     expect(whole).toContain('execution_id:"e-done-0002"')
     expect(whole).not.toContain('job_id')
     await user.keyboard('{Escape}')
-    expect(within(dialog()).queryByRole('link', { name: /The whole execution/ })).toBeNull()
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: /The whole execution/ })).toBeNull())
     expect(within(dialog()).queryByText('Worker log')).toBeNull()
   })
 
@@ -562,7 +569,7 @@ describe('A run Postgres no longer holds', () => {
     expect(screen.getByText('1 of 30 jobs failed')).toBeInTheDocument()
     // No action changes a run Postgres does not hold.
     expect(screen.queryByRole('button', { name: /Retry|Cancel|Pause/ })).toBeNull()
-    const stat = (k: string) => screen.getByText(k, { selector: '.k' }).closest('.stat') as HTMLElement
+    const stat = (k: string) => screen.getByText(k, { selector: '[data-slot=card] > span' }).closest('[data-slot=card]') as HTMLElement
     expect(stat('Jobs')).toHaveTextContent('3029 completed · 1 failed')
     expect(stat('Failures')).toHaveTextContent('2')
     expect(stat('Records out')).toHaveTextContent('1,450of 1,500 in · 7 skipped')
@@ -578,10 +585,10 @@ describe('A run Postgres no longer holds', () => {
     await user.click(screen.getByRole('button', { name: 'Newer' }))
     await waitFor(() => expect(jobs()).toHaveLength(25))
 
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Outcome' }), 'failed')
+    await pick(user, screen.getByRole('combobox', { name: 'Outcome' }), 'failed')
     await waitFor(() => expect(jobs()).toHaveLength(1))
     expect(api.sent('GET', /^\/analytics\/executions\/e-hist-1\/jobs$/).at(-1)!.query).toMatchObject({ outcome: 'failed', limit: '25' })
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Outcome' }), 'cancelled')
+    await pick(user, screen.getByRole('combobox', { name: 'Outcome' }), 'cancelled')
     await screen.findByText('No cancelled job in the history of this run.')
   })
 
@@ -664,6 +671,10 @@ describe('A run Postgres no longer holds', () => {
     expect(dialog()).toHaveTextContent('stamp')
     expect(dialog()).toHaveTextContent('enrich_users2 runs')
     // Not kept by the history: the batch, the slice and the message.
+    await user.click(within(dialog()).getByRole('button', { name: /^Job details/ }))
+    expect(dialog()).toHaveTextContent('Claims')
+    expect(dialog()).not.toHaveTextContent('Batch')
+    expect(within(dialog()).queryByRole('button', { name: /^Job message/ })).toBeNull()
     expect(dialog()).not.toHaveTextContent('Source slice')
     expect(dialog()).not.toHaveTextContent('reflow.jobs')
     expect(api.sent('GET', /^\/analytics\/jobs\/j-hist-00$/)[0].query).toEqual({ execution_id: 'e-hist-1' })
@@ -680,6 +691,7 @@ describe('A run Postgres no longer holds', () => {
 
     await user.click(attempts.getByRole('button', { name: 'Attempt 2' }))
     expect(dialog()).toHaveTextContent('HTTP 503 Service Unavailable')
+    await user.click(within(dialog()).getByRole('button', { name: 'Traceback' }))
     expect(dialog()).toHaveTextContent('Traceback (most recent call last): send')
     await waitFor(() => expect(steps()).toHaveTextContent('Send'))
 

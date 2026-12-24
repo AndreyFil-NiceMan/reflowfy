@@ -129,7 +129,7 @@ export function Dlq() {
                           <TableCell>
                             <Limits of={j} />
                           </TableCell>
-                          <TableCell className="reason-cell">
+                          <TableCell className="reason-cell min-w-36">
                             <Reason of={j} />
                           </TableCell>
                           <TableCell className="text-right">
@@ -191,7 +191,7 @@ export function Dlq() {
                       <TableCell>
                         <Limits of={a} />
                       </TableCell>
-                      <TableCell className="reason-cell">
+                      <TableCell className="reason-cell min-w-36">
                         <Reason of={a} />
                       </TableCell>
                       <TableCell>
@@ -200,7 +200,7 @@ export function Dlq() {
                             {shortId(a.execution_id)}
                           </Link>
                         ) : (
-                          <span className="dim">None started</span>
+                          <span className="dim whitespace-nowrap">None started</span>
                         )}
                       </TableCell>
                       <TableCell className="text-right">

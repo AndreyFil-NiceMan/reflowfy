@@ -97,6 +97,7 @@ export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
           </FieldLabel>
           <Textarea
             id="records"
+            className="mono"
             spellCheck={false}
             value={form.records}
             aria-invalid={Boolean(error)}
@@ -148,7 +149,7 @@ export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
           </FieldLabel>
           <Textarea
             id="extra-params"
-            className="reason-input"
+            className="mono"
             spellCheck={false}
             value={form.extra}
             aria-invalid={Boolean(form.show('extra-params'))}
@@ -342,7 +343,6 @@ export function ReasonField({ form }: { form: RunForm }) {
       </FieldLabel>
       <Textarea
         id="reason"
-        className="reason-input"
         rows={2}
         placeholder="e.g. Re-run the EU tenant after the CRM fix, INC-2291"
         value={form.reason}

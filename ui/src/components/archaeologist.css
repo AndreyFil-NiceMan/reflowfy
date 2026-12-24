@@ -7,7 +7,6 @@
 
 .arch-form { display: grid; gap: var(--s-4); min-width: 0; }
 .arch-two { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-4); }
-.arch-query { min-height: 210px; }
 
 .arch-dot { display: grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 999px; border: 1px solid var(--line-strong); font-size: 12px; font-weight: 600; color: var(--ink-3); background: var(--surface); }
 [data-state='now'] > .arch-dot { background: var(--main); border-color: var(--main); color: var(--main-ink); }

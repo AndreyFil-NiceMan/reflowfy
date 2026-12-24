@@ -44,36 +44,8 @@ a.primary-cell:hover {
   color: var(--main-text);
 }
 
-.rail-env {
-  flex-shrink: 0;
-  margin: var(--s-4) var(--s-5) var(--s-5);
-  padding: var(--s-2) var(--s-3);
-  border: 1px solid var(--bp-line);
-  font-size: var(--t-12);
-  display: grid;
-  gap: 2px;
-  border-color: var(--line);
-  border-radius: var(--radius);
-  background: var(--surface-2);
-  color: var(--ink-3);
-}
 
-.rail-env strong {
-  font-weight: 600;
-  color: var(--ink);
-}
 
-/* Takes the free height, so what follows sits at the bottom; in a short window only the links scroll. */
-
-.rail-foot {
-  flex-shrink: 0;
-  padding: var(--s-4) var(--s-5) 0;
-  border-top: 1px solid var(--bp-line);
-  display: grid;
-  gap: var(--s-3);
-  justify-items: start;
-  border-top-color: var(--line);
-}
 
 .page-head {
   display: flex;
@@ -234,7 +206,7 @@ a.primary-cell:hover {
 
 .capacity-label {
   font-size: var(--t-12);
-  color: var(--board-dim);
+  color: var(--ink-3);
 }
 
 /* ---------- State badge ---------- */
@@ -490,7 +462,7 @@ a.plate-name:hover {
   display: grid;
   justify-items: start;
   gap: var(--s-2);
-  padding: var(--s-6) var(--s-5);
+  padding: var(--s-2) var(--s-4);
   color: var(--ink-2);
   max-width: 60ch;
 }
@@ -515,10 +487,9 @@ a.plate-name:hover {
 }
 
 .exec-title h1 {
-  font-size: var(--t-28);
-  font-weight: 700;
-  font-family: var(--font-cond);
-  letter-spacing: -0.015em;
+  font-size: var(--t-23);
+  font-weight: 600;
+  letter-spacing: -0.01em;
   line-height: 1.1;
 }
 
@@ -666,13 +637,13 @@ a.plate-name:hover {
   height: 8px;
   margin-top: -5px;
   background: var(--surface);
-  border: 2px solid var(--board);
+  border: 2px solid var(--ink-3);
   border-radius: 50%;
 }
 
 .lineage-node.self .rail-line::after {
   background: var(--main-text);
-  border-color: var(--board);
+  border-color: var(--ink-3);
 }
 
 .error-group {
@@ -750,7 +721,7 @@ a.plate-name:hover {
 }
 
 .pipe-row-history {
-  grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.1fr) minmax(0, 1.3fr) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1.1fr) minmax(0, 1.2fr) minmax(0, 1.3fr) auto;
 }
 
 .pipe-row:hover {
@@ -758,11 +729,8 @@ a.plate-name:hover {
 }
 
 .pipe-row .cell-label {
-  font-size: var(--t-11);
+  font-size: var(--t-12);
   color: var(--ink-3);
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
-  font-weight: 600;
 }
 
 .pipe-row .cell-value {
@@ -800,13 +768,13 @@ a.plate-name:hover {
 }
 
 .chain .link.ends {
-  color: var(--board-ink);
-  border-color: var(--board);
+  color: var(--ink);
+  border-color: var(--line);
   background: var(--surface-2);
 }
 
 .chain .link.ends small {
-  color: var(--board-dim);
+  color: var(--ink-3);
 }
 
 .chain svg {
@@ -941,19 +909,6 @@ p {
 
 .totals dd.fail {
   color: var(--fail);
-}
-
-/* ---------- Identity plate at row size ---------- */
-
-.pipe-id {
-  display: flex;
-  align-items: center;
-  gap: var(--s-3);
-  min-width: 0;
-}
-
-.pipe-id-text {
-  min-width: 0;
 }
 
 /* A destructive row action stands apart from the safe one. */

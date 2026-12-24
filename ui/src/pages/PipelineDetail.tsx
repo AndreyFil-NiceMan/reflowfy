@@ -219,7 +219,7 @@ export function PipelineDetail() {
                   </TableCell>
                   <TableCell>
                     {s.last_execution_id && s.last_state ? (
-                      <Link to={`/executions/${s.last_execution_id}`} style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}>
+                      <Link to={`/executions/${s.last_execution_id}`} className="inline-flex items-center gap-2 no-underline">
                         <StateBadge state={s.last_state} /> <span className="dim">{ago(s.last_run_at)}</span>
                       </Link>
                     ) : (
@@ -465,7 +465,7 @@ function PipelineHistory({ name }: { name: string }) {
               <JobBars days={days} per={range === '24h' ? 'hour' : 'day'} />
             </CardContent>
           </Card>
-          <Card render={<section />} aria-labelledby="h-perr">
+          <Card className={errors.length > 0 ? 'gap-1 pb-1' : undefined} render={<section />} aria-labelledby="h-perr">
             <CardHeader>
               <CardTitle><h2 id="h-perr">Top errors</h2></CardTitle>
               <CardAction>

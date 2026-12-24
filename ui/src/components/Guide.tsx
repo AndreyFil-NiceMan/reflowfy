@@ -115,6 +115,11 @@ export function GuideLesson({ lesson, onClose, onDone }: { lesson: Lesson; onClo
   }, [n])
 
   const hidden = spot.covered
+  // Back from behind a dialog, such as the closing menu it was picked in: it takes the focus unless something has it.
+  useEffect(() => {
+    if (!hidden && document.activeElement === document.body) heading.current?.focus({ preventScroll: true })
+  }, [hidden])
+
   useEffect(() => {
     const el = card.current
     if (!el) return

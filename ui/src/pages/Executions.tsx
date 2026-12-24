@@ -100,6 +100,7 @@ export function Executions() {
 
   const sortBtn = (key: typeof sort.key, label: string) => (
     <button
+      className="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap hover:text-foreground"
       onClick={() => setSort((s) => ({ key, dir: s.key === key ? ((-s.dir) as 1 | -1) : -1 }))}
       aria-label={`Sort by ${label}`}
     >
@@ -121,7 +122,7 @@ export function Executions() {
       <Card render={<section />}>
         <div className="filters" role="search">
           <Segmented aria-label="State" data-guide="run-states" value={state} choices={STATE_FILTERS} onChange={(v) => set('state', v === 'all' ? '' : v)} />
-          <InputGroup className="w-64">
+          <InputGroup className="w-40 max-w-72 grow">
             <InputGroupInput
               placeholder="Filter this page"
               aria-label="Filter this page by execution ID or pipeline"
@@ -228,7 +229,7 @@ export function Executions() {
                         {e.mode && ` · ${e.mode}`}
                       </span>
                       {e.reason && (
-                        <span className="sub reason-line" title={e.reason}>
+                        <span className="sub max-w-[34ch] truncate" title={e.reason}>
                           {e.reason}
                         </span>
                       )}

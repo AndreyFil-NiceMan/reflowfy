@@ -1,4 +1,4 @@
-import { expect, open, test, titled, toast } from '../fixtures'
+import { expect, open, pick, test, titled, toast } from '../fixtures'
 
 test('pauses a schedule with a reason and resumes it', async ({ page }) => {
   await open(page, '/schedules')
@@ -43,11 +43,11 @@ test('queues a new DLQ run from the form', async ({ page }) => {
   const queue = panel.getByRole('button', { name: 'Queue run' })
   await queue.click()
   await expect(panel.getByRole('alert')).toHaveText('Choose a pipeline.')
-  await panel.getByLabel('Pipeline').selectOption('customer_sync')
+  await pick(page, panel.getByLabel('Pipeline'), 'customer_sync')
   await queue.click()
   await expect(panel.getByRole('alert')).toHaveText('Fix first: tenant.')
   await expect(panel.getByLabel(/^tenant/)).toBeFocused()
-  await panel.getByLabel(/^tenant/).selectOption('apac')
+  await pick(page, panel.getByLabel(/^tenant/), 'apac')
   await panel.getByLabel(/^Job rate limit/).fill('0')
   await panel.getByLabel(/^Reason/).fill('APAC contacts')
   await queue.click()
@@ -60,8 +60,9 @@ test('fills a DLQ run in from an execution', async ({ page }) => {
   await open(page, '/dlq')
   await page.getByRole('button', { name: /Queue a run/ }).first().click()
   const panel = page.getByRole('dialog', { name: 'Queue a run for later' })
-  await panel.getByLabel('Pipeline').selectOption('returns_backfill')
-  await panel.getByLabel(/^Copy from an execution/).selectOption({ index: 1 })
+  await pick(page, panel.getByLabel('Pipeline'), 'returns_backfill')
+  await panel.getByLabel(/^Copy from an execution/).click()
+  await page.getByRole('option').nth(1).click()
   await expect(panel.getByLabel(/^from_day/)).toHaveValue('2026-07-01')
   await expect(panel.getByLabel(/^Record rate limit/)).toHaveValue('90000')
 })

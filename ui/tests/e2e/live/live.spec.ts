@@ -86,7 +86,7 @@ test('a run started from the console completes with its record counts', async ({
   await expect(header(page)).toContainText('Completed', { timeout: 30_000 })
   await expect(header(page)).toContainText('Local (in-process)')
   await expect(header(page)).toContainText('Started from the API') // executions.triggered_by
-  const records = page.locator('dl[aria-label="Records"]')
+  const records = page.getByRole('region', { name: 'Records' })
   await expect(records).toContainText('Records in4')
   await expect(records).toContainText('Records out3')
   await expect(records).toContainText('Skipped1')
@@ -144,7 +144,7 @@ test('a run is paused, resumed and cancelled from the console', async ({ page })
   await expect(header(page)).toContainText('Paused')
 
   await page.getByRole('button', { name: 'Resume' }).click()
-  await expect(toast(page).last()).toContainText('Resumed.')
+  await expect(toast(page)).toContainText('Resumed.')
   await expect(header(page)).toContainText('Running')
 
   await page.getByRole('button', { name: 'Cancel execution' }).click()
@@ -236,7 +236,8 @@ test('a run keeps its reason and record limit, and is sent to the DLQ again with
   await expect(page.getByRole('region', { name: 'Jobs', exact: true })).toContainText('6,000 records / min')
   await expect(header(page)).toContainText('Completed', { timeout: 30_000 })
 
-  await page.getByRole('button', { name: /Send to DLQ/ }).click()
+  await page.getByRole('button', { name: 'More' }).click()
+  await page.getByRole('menuitem', { name: /Send to DLQ/ }).click()
   const panel = page.getByRole('dialog', { name: 'Send to the DLQ' })
   await expect(panel.getByLabel(/^Record rate limit/)).toHaveValue('6000')
   await panel.getByLabel('Start at').fill('2099-01-02T09:00')

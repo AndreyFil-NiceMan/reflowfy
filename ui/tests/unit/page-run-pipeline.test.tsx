@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
 import { fakeApi, listedPipeline, noApi, stats, systemHealth } from './fakeApi'
-import { onSource, renderAt, titled, toastSays } from './render'
+import { onSource, pick, renderAt, titled, toastSays } from './render'
 
 const start = (name: string) => screen.getByRole('button', { name: `Start ${name}` })
 const curl = () => screen.getByLabelText('The same request with curl')
@@ -45,9 +45,9 @@ describe('What the run is sent', () => {
     const dry = await screen.findByLabelText(/^dry/)
     expect(curl()).not.toHaveTextContent('dry')
     expect(curl()).toHaveTextContent('loud=true')
-    await user.selectOptions(dry, 'false')
+    await pick(user, dry, 'false')
     expect(curl()).toHaveTextContent('dry=false')
-    await user.selectOptions(dry, 'true')
+    await pick(user, dry, 'true')
     await user.click(start('flags'))
     await waitFor(() => expect(api.sent('POST', /\/run$/)[0]?.query).toMatchObject({ dry: 'true', loud: 'true' }))
   })
@@ -73,7 +73,7 @@ describe('Running a pull pipeline on the mock', () => {
     await user.type(screen.getByLabelText(/Job rate limit/), '30')
     expect(request()).toHaveTextContent('30 jobs / min (this run)')
 
-    await user.selectOptions(screen.getByLabelText(/tenant/), 'apac')
+    await pick(user, screen.getByLabelText(/tenant/), 'apac')
     await user.click(document.getElementById('p-dry_run')!)
     await user.click(screen.getByRole('button', { name: 'Local' }))
     expect(screen.getByText(/Jobs run in the manager/)).toBeInTheDocument()
@@ -128,7 +128,7 @@ describe('Running a pull pipeline on the mock', () => {
     noApi()
     const { user, router } = await renderAt('/pipelines/catalog_snapshot/run')
     await onSource('mock')
-    await user.click(screen.getByLabelText(/Run later instead/))
+    await user.click(screen.getByRole('checkbox', { name: /Run later instead/ }))
     expect(request()).toHaveTextContent('POST /dlq/schedule')
     // The DLQ takes both limits, but no mode.
     expect(screen.getByLabelText(/Job rate limit/)).toBeInTheDocument()
@@ -149,7 +149,7 @@ describe('Running a pull pipeline on the mock', () => {
     noApi()
     const { user } = await renderAt('/pipelines/catalog_snapshot/run')
     await onSource('mock')
-    await user.click(screen.getByLabelText(/Run later instead/))
+    await user.click(screen.getByRole('checkbox', { name: /Run later instead/ }))
     fireEvent.change(screen.getByLabelText('Start at'), { target: { value: '' } })
     await user.click(screen.getByRole('button', { name: 'Queue run' }))
     expect(screen.getByText('Choose when it should run.')).toBeInTheDocument()
@@ -183,14 +183,14 @@ describe('Running a push pipeline on the mock', () => {
     for (const [text, err] of tries) {
       await user.clear(records)
       await user.type(records, text)
-      expect(within(records.closest('.field')!).getByText(err)).toBeInTheDocument()
+      expect(within(records.closest<HTMLElement>('[role="group"]')!).getByText(err)).toBeInTheDocument()
     }
     expect(curl()).toHaveTextContent('"records": []')
 
     await user.click(screen.getByRole('button', { name: 'Insert example objects' }))
     expect(request()).toHaveTextContent('1 (3 records ÷ 100)')
     expect(curl()).toHaveTextContent('"order_id": "ORD-2026-48213"')
-    await user.selectOptions(screen.getByLabelText(/currency/), 'GBP')
+    await pick(user, screen.getByLabelText(/currency/), 'GBP')
     await user.click(start('order_enrichment'))
     await toastSays('order_enrichment accepted (202). Planning has started.')
     await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/executions\//))
@@ -203,7 +203,7 @@ describe('Running a pipeline on the API', () => {
     const { user, router } = await renderAt('/pipelines/orders_sync/run?from=e-run-0001')
     await onSource('live')
     await titled('Run orders_sync')
-    await waitFor(() => expect(screen.getByLabelText(/region/)).toHaveValue('eu'))
+    await waitFor(() => expect(screen.getByLabelText(/region/)).toHaveTextContent(/^eu\b/))
     await user.click(start('orders_sync'))
     await toastSays('orders_sync accepted (202). Planning has started.')
     await waitFor(() => expect(router.state.location.pathname).toBe('/executions/e-new-0003'))
@@ -219,7 +219,7 @@ describe('Running a pipeline on the API', () => {
     api.db.pipelines[0].record_rate_limit = 5000
     const { user } = await renderAt('/pipelines/orders_sync/run')
     await onSource('live')
-    await user.selectOptions(await screen.findByLabelText(/region/), 'eu')
+    await pick(user, await screen.findByLabelText(/region/), 'eu')
     expect(screen.getByLabelText(/Record rate limit/)).toHaveAttribute('placeholder', 'Pipeline default: 5,000')
     expect(request()).toHaveTextContent('5,000 records / min (pipeline)')
     await user.type(screen.getByLabelText(/Job rate limit/), '30')
@@ -238,7 +238,7 @@ describe('Running a pipeline on the API', () => {
     const api = fakeApi()
     const { user } = await renderAt('/pipelines/orders_sync/run')
     await onSource('live')
-    await user.selectOptions(await screen.findByLabelText(/region/), 'eu')
+    await pick(user, await screen.findByLabelText(/region/), 'eu')
     const reason = document.getElementById('reason')!
     fireEvent.change(reason, { target: { value: `${'é'.repeat(501)}  ` } })
     await user.click(start('orders_sync'))
@@ -263,7 +263,7 @@ describe('Running a pipeline on the API', () => {
     const limit = await screen.findByLabelText(/^limit/)
     fireEvent.change(limit, { target: { value: '42' } })
     undo()
-    await waitFor(() => expect(screen.getByLabelText(/region/)).toHaveValue('eu'), { timeout: 5000 })
+    await waitFor(() => expect(screen.getByLabelText(/region/)).toHaveTextContent(/^eu\b/), { timeout: 5000 })
     expect(limit).toHaveValue('42')
     await user.click(start('orders_sync'))
     await toastSays(/accepted/)
@@ -287,7 +287,7 @@ describe('Running a pipeline on the API', () => {
     fakeApi()
     const { user } = await renderAt('/pipelines/orders_sync/run')
     await onSource('live')
-    await user.selectOptions(await screen.findByLabelText(/region/), 'eu')
+    await pick(user, await screen.findByLabelText(/region/), 'eu')
     fireEvent.change(screen.getByLabelText(/tags/), { target: { value: `["it's"]` } })
     // Auth is off here, so there is no header for a token.
     expect(curl().textContent).toBe(
@@ -304,14 +304,14 @@ describe('Running a pipeline on the API', () => {
     await onSource('live')
     await waitFor(() => expect(screen.getByLabelText(/tags/)).toHaveValue('["a","b"]'))
     expect(screen.getByLabelText(/filters/)).toHaveValue('{"vip":true}')
-    expect(screen.getByLabelText(/region/)).toHaveValue('')
+    expect(screen.getByLabelText(/region/)).toHaveTextContent('Choose…')
   })
 
   it('sends a list and an object in the body, and checks the object is JSON', async () => {
     const api = fakeApi()
     const { user } = await renderAt('/pipelines/orders_sync/run')
     await onSource('live')
-    await user.selectOptions(await screen.findByLabelText(/region/), 'us')
+    await pick(user, await screen.findByLabelText(/region/), 'us')
     await user.type(screen.getByLabelText(/tags/), 'hot, new')
     fireEvent.change(screen.getByLabelText(/filters/), { target: { value: '[1]' } })
     await user.click(start('orders_sync'))
@@ -330,7 +330,7 @@ describe('Running a pipeline on the API', () => {
     const api = fakeApi()
     const { user } = await renderAt('/pipelines/orders_sync/run')
     await onSource('live')
-    await user.selectOptions(await screen.findByLabelText(/region/), 'eu')
+    await pick(user, await screen.findByLabelText(/region/), 'eu')
     fireEvent.change(screen.getByLabelText(/tags/), { target: { value: '["a,b", "c"]' } })
     await user.click(start('orders_sync'))
     await toastSays(/accepted/)
@@ -371,9 +371,9 @@ describe('Running a pipeline on the API', () => {
     api.fail('POST', /\/run$/, 422, { detail: { error: 'region: field required', declared_parameters: ['region'] } })
     const { user } = await renderAt('/pipelines/orders_sync/run')
     await onSource('live')
-    await user.selectOptions(screen.getByLabelText(/region/), 'us')
+    await pick(user, screen.getByLabelText(/region/), 'us')
     await user.click(start('orders_sync'))
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/region: field required/))
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Notifications' })).toHaveTextContent(/region: field required/))
     expect(start('orders_sync')).toBeEnabled()
   })
 
@@ -395,13 +395,13 @@ describe('Running a pipeline on the API', () => {
     api.db.pipelines.push(listedPipeline({ name: 'plain' }))
     const plain = await renderAt('/pipelines/plain/run')
     await onSource('live')
-    await plain.user.click(await screen.findByLabelText(/Run later instead/))
+    await plain.user.click(await screen.findByRole('checkbox', { name: /Run later instead/ }))
     plain.unmount()
 
     const { user, router } = await renderAt('/pipelines/enrich_users/run')
     await onSource('live')
     await user.click(screen.getByRole('button', { name: 'Insert example objects' }))
-    await user.click(screen.getByLabelText(/Run later instead/))
+    await user.click(screen.getByRole('checkbox', { name: /Run later instead/ }))
     await user.type(screen.getByLabelText(/Job rate limit/), '0')
     await user.type(screen.getByLabelText(/Record rate limit/), '600')
     await user.type(screen.getByLabelText(/^Reason/), ' price fix ')
@@ -434,7 +434,7 @@ describe('Loading records with Archaeologist', () => {
   async function searched() {
     const at = await opened()
     const { user } = at
-    await user.selectOptions(within(panel()).getByLabelText('Elasticsearch source'), 'orders_archive')
+    await pick(user, within(panel()).getByLabelText('Elasticsearch source'), 'orders_archive')
     await user.type(within(panel()).getByLabelText('ID field'), 'order_id')
     await user.click(within(panel()).getByRole('button', { name: 'Next: write the query' }))
     fireEvent.change(within(panel()).getByLabelText(/^Query/), { target: { value: '{"term": {"status": "failed"}}' } })
@@ -486,7 +486,7 @@ describe('Loading records with Archaeologist', () => {
   it('closes a replaced search on its own source, and keeps the query while it is searched', async () => {
     const { api, user } = await searched()
     await user.click(within(panel()).getByRole('button', { name: 'Change: Where to look' }))
-    await user.selectOptions(within(panel()).getByLabelText('Elasticsearch source'), 'orders_sync')
+    await pick(user, within(panel()).getByLabelText('Elasticsearch source'), 'orders_sync (pipeline)')
     fireEvent.change(within(panel()).getByLabelText('Index'), { target: { value: 'crm' } })
     await user.click(within(panel()).getByRole('button', { name: 'Next: write the query' }))
     const query = within(panel()).getByLabelText(/^Query/)
@@ -499,10 +499,10 @@ describe('Loading records with Archaeologist', () => {
   it('takes loaded records out again, and does not queue them for later', async () => {
     const { user } = await searched()
     await user.click(within(panel()).getByRole('button', { name: /^Approve and load/ }))
-    await user.click(screen.getByLabelText(/Run later instead/))
+    await user.click(screen.getByRole('checkbox', { name: /Run later instead/ }))
     expect(screen.queryByRole('group', { name: 'Records from Elasticsearch' })).not.toBeInTheDocument()
     expect(screen.getByText(/cannot wait in the DLQ/)).toBeInTheDocument()
-    await user.click(screen.getByLabelText(/Run later instead/))
+    await user.click(screen.getByRole('checkbox', { name: /Run later instead/ }))
     await user.click(within(await box()).getByRole('button', { name: 'Remove' }))
     expect(screen.getByLabelText(/^records/)).toBeInTheDocument()
   })
@@ -511,10 +511,10 @@ describe('Loading records with Archaeologist', () => {
     const { api, user } = await opened()
     const source = within(panel()).getByLabelText('Elasticsearch source')
     // An index with a template in it is no start; one that was typed is kept.
-    await user.selectOptions(source, 'orders_sync')
+    await pick(user, source, 'orders_sync (pipeline)')
     expect(within(panel()).getByLabelText('Index')).toHaveValue('')
     await user.type(within(panel()).getByLabelText('Index'), 'mine')
-    await user.selectOptions(source, 'orders_archive')
+    await pick(user, source, 'orders_archive')
     expect(within(panel()).getByLabelText('Index')).toHaveValue('mine')
     await user.type(within(panel()).getByLabelText('ID field'), 'id{Enter}')
     expect(now()).toHaveTextContent('Which documents')

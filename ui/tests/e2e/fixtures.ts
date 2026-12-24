@@ -1,6 +1,6 @@
 // Shared by both projects: a page that fails the test on any console error or uncaught exception,
 // so a crash the user would see as a blank panel is a failure here too.
-import { test as base, expect, type Page } from '@playwright/test'
+import { test as base, expect, type Locator, type Page } from '@playwright/test'
 
 const API_ROUTE = /^\/(config|pipelines|executions|events|schedules|dlq|archive|stats)\b/
 
@@ -40,4 +40,12 @@ export async function titled(page: Page, title: string | RegExp) {
   await expect(page).toHaveTitle(typeof title === 'string' ? `${title} · Reflowfy` : title)
 }
 
-export const toast = (page: Page) => page.getByRole('status').first()
+export const toast = (page: Page) => page.getByRole('region', { name: 'Notifications' })
+
+/** Choose `option` (its label, or the start of it) in a list; one with a search box is typed into. */
+export async function pick(page: Page, list: Locator, option: string | RegExp) {
+  await list.click()
+  const popup = page.getByRole('listbox')
+  await popup.getByRole('option', { name: option }).first().click()
+  await expect(popup).toBeHidden()
+}

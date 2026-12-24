@@ -30,7 +30,7 @@ export function RunPanel({ e, pipeline, now, onClose, onZoom }: { e: Execution; 
       <header>
         <h2>{e.pipeline_name}</h2>
         <StateBadge state={e.state} />
-        <Button type="button" variant="ghost" size="icon" aria-label="Close" onClick={onClose}>
+        <Button type="button" variant="ghost" size="icon-sm" className="ml-auto" aria-label="Close" onClick={onClose}>
           <X aria-hidden="true" />
         </Button>
       </header>

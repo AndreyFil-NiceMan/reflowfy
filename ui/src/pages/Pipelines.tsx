@@ -75,7 +75,7 @@ export function Pipelines() {
 
       <Card render={<section />}>
         <div className="filters" role="search">
-          <InputGroup className="w-64">
+          <InputGroup className="w-72">
             <InputGroupInput placeholder="Name, folder, source or destination" aria-label="Filter pipelines" value={q} onChange={(e) => setQ(e.target.value)} />
             <InputGroupAddon>
               <Search aria-hidden="true" />
@@ -144,12 +144,12 @@ export function Pipelines() {
                     )}
                     <div>
                       <div className="cell-label">Schedule</div>
-                      <div className="cell-value">
+                      <div className="cell-value whitespace-nowrap">
                         {p.schedules.length === 0 ? (
                           <span className="dim">On demand</span>
                         ) : (
                           <>
-                            <CalendarClock size={14} className="dim" aria-hidden="true" />
+                            <CalendarClock size={14} className="dim shrink-0" aria-hidden="true" />
                             {cronText(p.schedules[0].cron)}
                             {p.schedules.length > 1 && <span className="dim">+{p.schedules.length - 1}</span>}
                             {p.schedules.some((s) => s.paused) && <Badge variant="outline" className="border-warn/30 bg-warn-soft text-warn">Paused</Badge>}

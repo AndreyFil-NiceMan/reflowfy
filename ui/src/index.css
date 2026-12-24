@@ -101,24 +101,12 @@
      (src/lib/mainColor.ts sets all five of these); this is the default. --main fills, with
      --main-ink on it; --main-text is the same hue, made readable as text and lines on each theme. */
   --main: #1a7340;
-  --main-ink: #ffffff;
   --main-deep: #166136;
+  --main-ink: #ffffff;
   --main-text-light: #1a7340;
   --main-text-dark: #63a07d;
   --main-text: light-dark(var(--main-text-light), var(--main-text-dark));
   --main-soft: light-dark(color-mix(in srgb, var(--main) 10%, white), color-mix(in srgb, var(--main-text) 14%, var(--surface)));
-
-  --bp-line: light-dark(#e3e6eb, #2a303a);
-  --bp-ink: light-dark(#ffffff, #171b22);
-  --bp-dim: light-dark(#5b6472, #98a1af);
-
-  /* Boards are ordinary cards now */
-  --board: light-dark(#ffffff, #171b22);
-  --board-raised: light-dark(#f5f6f8, #0f1217);
-  --board-row: light-dark(#f7f8fa, #1e232c);
-  --board-line: light-dark(#e6e8ec, #2a303a);
-  --board-ink: light-dark(#161b24, #e6e9ee);
-  --board-dim: light-dark(#5b6472, #98a1af);
 
   --ground: light-dark(#f5f6f8, #0f1217);
   --surface: light-dark(#ffffff, #171b22);
@@ -160,7 +148,6 @@
   --t-16: 1rem;
   --t-19: 1.1875rem;
   --t-23: 1.4375rem;
-  --t-28: 1.75rem;
 
   --s-1: 4px;
   --s-2: 8px;
@@ -168,11 +155,9 @@
   --s-4: 16px;
   --s-5: 24px;
   --s-6: 32px;
-  --s-7: 48px;
 
   --shadow-card: 0 1px 2px light-dark(rgba(22, 27, 36, 0.05), rgba(0, 0, 0, 0.3));
   --shadow-dialog: 0 24px 48px -12px light-dark(rgba(9, 18, 31, 0.35), rgba(0, 0, 0, 0.7)), 0 2px 6px light-dark(rgba(9, 18, 31, 0.12), rgba(0, 0, 0, 0.4));
-  --rail: 232px;
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
 
   /* shadcn's names for the colors above: its parts read only these. */

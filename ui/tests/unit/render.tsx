@@ -1,7 +1,7 @@
 // Render the console as main.tsx does, on a memory router at `path`, with modules loaded fresh:
 // the store is one module-level object, so each test gets its own.
-import { render, screen, waitFor } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { expect, vi } from 'vitest'
 
 export async function renderAt(path: string) {
@@ -28,5 +28,19 @@ export async function onSource(source: 'live' | 'mock') {
 
 /** The first toast's text. */
 export async function toastSays(text: RegExp | string) {
-  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(text))
+  await waitFor(() => expect(screen.getByRole('region', { name: 'Notifications' })).toHaveTextContent(text))
+}
+
+/** Choose `option` (its label) in a list, one with a search box or without. */
+export async function pick(user: UserEvent, list: HTMLElement, option: RegExp | string) {
+  await user.click(list)
+  await user.click(await screen.findByRole('option', { name: option }))
+}
+
+/** Close every toast. Their buttons show once the pointer is over them. */
+export async function closeToasts(user: UserEvent) {
+  const region = screen.getByRole('region', { name: 'Notifications' })
+  await user.hover(within(region).getAllByRole('dialog', { hidden: true })[0])
+  for (const b of await within(region).findAllByRole('button', { name: 'Dismiss' })) await user.click(b)
+  await waitFor(() => expect(region).toBeEmptyDOMElement())
 }

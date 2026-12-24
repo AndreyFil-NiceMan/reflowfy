@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { errorGroup, fakeApi, history, historyStatus, noApi } from './fakeApi'
-import { onSource, renderAt, titled } from './render'
+import { onSource, pick, renderAt, titled } from './render'
 
 const section = () => screen.getByRole('region', { name: 'Error types' })
 const rows = () => within(section()).getAllByRole('row').slice(1)
@@ -39,12 +39,12 @@ describe('Errors on the mock', () => {
     await user.click(range('30 days'))
     expect(router.state.location.search).toBe('?range=30d')
 
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Pipeline' }), 'invoice_export')
+    await pick(user, screen.getByRole('combobox', { name: 'Pipeline' }), 'invoice_export')
     await waitFor(() => expect(rows().length).toBeLessThan(types))
     for (const r of rows()) expect(r).toHaveTextContent('invoice_export')
     expect(router.state.location.search).toBe('?range=30d&pipeline=invoice_export')
 
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Pipeline' }), 'catalog_snapshot')
+    await pick(user, screen.getByRole('combobox', { name: 'Pipeline' }), 'catalog_snapshot')
     await screen.findByText('No errors in this range')
   })
 })
@@ -159,7 +159,7 @@ describe('Errors with history on', () => {
     })
 
     const before = api.sent('GET', /^\/analytics\/errors$/).length
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Pipeline' }), 'orders_sync')
+    await pick(user, screen.getByRole('combobox', { name: 'Pipeline' }), 'orders_sync')
     await waitFor(() => expect(rows()).toHaveLength(1))
     expect(rowOf('DestinationError')).toHaveTextContent('4')
     expect(api.sent('GET', /^\/analytics\/errors$/)).toHaveLength(before)

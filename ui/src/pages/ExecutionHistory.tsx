@@ -109,7 +109,7 @@ export function ExecutionHistory({ id }: { id: string }) {
       </Alert>
       {none && <NoJobsCallout state={e.state} />}
       {e.error_message && (
-        <Alert variant="destructive">
+        <Alert variant={e.state === 'cancelled' ? 'warning' : 'destructive'}>
           <CircleAlert size={16} aria-hidden="true" />
           <AlertDescription>
             <strong>{e.state === 'cancelled' ? 'Cancelled.' : 'Failed.'}</strong> {e.error_message}
@@ -126,7 +126,7 @@ export function ExecutionHistory({ id }: { id: string }) {
         <Stat name="Job duration" value={durations.p50_ms === null ? '—' : duration(durations.p50_ms)} note={durations.p99_ms === null ? 'no job finished' : `median · p99 ${duration(durations.p99_ms)} · longest ${duration(durations.max_ms ?? 0)}`} />
       </div>
 
-      <Card render={<section />} aria-labelledby="h-hist-jobs">
+      <Card className="pb-0" render={<section />} aria-labelledby="h-hist-jobs">
         <CardHeader>
           <CardTitle><h2 id="h-hist-jobs">Jobs</h2></CardTitle>
           <CardDescription>one row per finished attempt, newest first</CardDescription>
@@ -193,7 +193,7 @@ export function ExecutionHistory({ id }: { id: string }) {
             </TableBody>
           </Table>
         )}
-        <div className="table-foot">
+        <div className="table-foot -mt-4">
           <span>{slowest.length > 0 && `Slowest job: ${duration(slowest[0].duration_ms)} (${shortId(slowest[0].job_id)})`}</span>
           <div className="right">
             <Button variant="outline" size="sm" disabled={cursors.length === 0} onClick={() => setCursors((c) => c.slice(0, -1))}>

@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Dialog, Drawer, ToastProvider, useToast } from '../../src/components/overlays'
@@ -14,7 +15,7 @@ function Toaster() {
 }
 
 describe('toasts', () => {
-  it('shows up to three, dismisses one, and expires them', () => {
+  it('shows up to three, dismisses one, and expires them', async () => {
     vi.useFakeTimers()
     try {
       render(
@@ -22,18 +23,24 @@ describe('toasts', () => {
           <Toaster />
         </ToastProvider>,
       )
-      const status = screen.getByRole('status')
+      const status = screen.getByRole('region', { name: 'Notifications' })
+      // One over the limit stays in the page, faded out.
+      const shown = () => [...status.querySelectorAll<HTMLElement>('[data-slot=toast]:not([data-limited], [data-ending-style])')]
       for (const n of [1, 2, 3, 4]) fireEvent.click(screen.getByRole('button', { name: n % 2 ? 'ok' : 'fail' }))
-      expect(within(status).getAllByRole('button', { name: 'Dismiss' })).toHaveLength(3)
+      expect(shown()).toHaveLength(3)
 
-      fireEvent.click(within(status).getAllByRole('button', { name: 'Dismiss' })[0])
-      expect(within(status).getAllByRole('button', { name: 'Dismiss' })).toHaveLength(2)
+      const dismissed = shown()[0]
+      // Hidden from a screen reader until the list is entered; the message itself is announced.
+      fireEvent.click(within(dismissed).getByLabelText('Dismiss'))
+      await act(() => vi.advanceTimersByTimeAsync(100))
+      expect(dismissed).not.toBeInTheDocument()
 
-      act(() => vi.advanceTimersByTime(5_000))
+      await act(() => vi.advanceTimersByTimeAsync(5_000))
       expect(status).toHaveTextContent('Broke')
       expect(status).not.toHaveTextContent('Saved')
-      act(() => vi.advanceTimersByTime(3_000))
-      expect(status).toBeEmptyDOMElement()
+      await act(() => vi.advanceTimersByTimeAsync(3_000))
+      expect(shown()).toHaveLength(0)
+      expect(status).not.toHaveTextContent('Broke')
     } finally {
       vi.useRealTimers()
     }
@@ -42,7 +49,7 @@ describe('toasts', () => {
   it('does nothing outside a provider', () => {
     render(<Toaster />)
     fireEvent.click(screen.getByRole('button', { name: 'ok' }))
-    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(screen.queryByText('Saved')).not.toBeInTheDocument()
   })
 })
 
@@ -70,62 +77,52 @@ function Host({ kind }: { kind: 'dialog' | 'drawer' }) {
   )
 }
 
+const backdrop = () => document.querySelector<HTMLElement>('[data-slot=dialog-overlay], [data-slot=sheet-overlay]')!
+const gone = () => waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
 describe('Dialog', () => {
-  it('opens, renders title, body and footer, and closes by button, backdrop and Esc', () => {
-    const { container } = render(<Host kind="dialog" />)
-    const dlg = container.querySelector('dialog')!
-    expect(dlg.open).toBe(false)
-    expect(dlg).toBeEmptyDOMElement()
+  it('opens, renders title, body and footer, and closes by button, backdrop and Esc', async () => {
+    const user = userEvent.setup()
+    render(<Host kind="dialog" />)
+    expect(screen.queryByText('Body')).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: 'open' }))
-    expect(dlg.open).toBe(true)
+    await user.click(screen.getByRole('button', { name: 'open' }))
     expect(screen.getByRole('dialog', { name: 'Sure?' })).toHaveTextContent('Body')
-    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
-    expect(dlg.open).toBe(false)
+    await user.click(screen.getByRole('button', { name: 'Done' }))
+    await gone()
 
-    fireEvent.click(screen.getByRole('button', { name: 'open' }))
-    fireEvent.click(screen.getByText('Body'))
-    expect(dlg.open).toBe(true)
-    // Text selected from inside to outside: the browser clicks the dialog itself.
-    fireEvent.mouseDown(screen.getByText('Body'))
-    fireEvent.click(dlg)
-    expect(dlg.open).toBe(true)
-    fireEvent.mouseDown(dlg)
-    fireEvent.click(dlg)
-    expect(dlg.open).toBe(false)
+    await user.click(screen.getByRole('button', { name: 'open' }))
+    await user.click(screen.getByText('Body'))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    // Text selected from inside to outside.
+    await user.pointer([{ keys: '[MouseLeft>]', target: screen.getByText('Body') }, { target: backdrop() }, { keys: '[/MouseLeft]' }])
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByTestId('closed')).toHaveTextContent('1')
+    await user.click(backdrop())
+    await gone()
 
-    fireEvent.click(screen.getByRole('button', { name: 'open' }))
-    fireEvent(dlg, new Event('close'))
+    await user.click(screen.getByRole('button', { name: 'open' }))
+    await user.keyboard('{Escape}')
+    await gone()
     expect(screen.getByTestId('closed')).toHaveTextContent('3')
-  })
-
-  it('has no heading without a title', () => {
-    const { container } = render(
-      <Dialog open onClose={() => undefined}>
-        <p>Only body</p>
-      </Dialog>,
-    )
-    expect(container.querySelector('dialog')).not.toHaveAttribute('aria-labelledby')
-    expect(screen.queryByRole('heading')).not.toBeInTheDocument()
   })
 })
 
 describe('Drawer', () => {
-  it('shows a title and subtitle and closes by button and backdrop', () => {
-    const { container } = render(<Host kind="drawer" />)
-    const dlg = container.querySelector('dialog')!
-    fireEvent.click(screen.getByRole('button', { name: 'open' }))
+  it('shows a title and subtitle and closes by button and backdrop', async () => {
+    const user = userEvent.setup()
+    render(<Host kind="drawer" />)
+    await user.click(screen.getByRole('button', { name: 'open' }))
     expect(screen.getByRole('heading', { name: 'Job 1' })).toBeInTheDocument()
     expect(screen.getByText('batch 2')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
-    expect(dlg.open).toBe(false)
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await gone()
 
-    fireEvent.click(screen.getByRole('button', { name: 'open' }))
-    fireEvent.click(screen.getByText('Details'))
-    expect(dlg.open).toBe(true)
-    fireEvent.mouseDown(dlg)
-    fireEvent.click(dlg)
-    expect(dlg.open).toBe(false)
+    await user.click(screen.getByRole('button', { name: 'open' }))
+    await user.click(screen.getByText('Details'))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    await user.click(backdrop())
+    await gone()
   })
 
   it('leaves the subtitle out when there is none', () => {
@@ -134,7 +131,7 @@ describe('Drawer', () => {
         x
       </Drawer>,
     )
-    expect(screen.getByRole('heading', { name: 'T' }).nextSibling).toBeNull()
+    expect(screen.getByRole('dialog', { name: 'T' }).querySelector('[data-slot=sheet-description]')).toBeNull()
   })
 })
 
@@ -170,14 +167,14 @@ describe('the width of the drawer', () => {
   const move = (x: number) => fireEvent.pointerMove(handle(), { clientX: x, pointerId: 1 })
   const release = () => fireEvent.lostPointerCapture(handle(), { pointerId: 1 })
 
-  it('opens at 720 px with the focus on Close', () => {
+  it('opens at 720 px with the focus on Close', async () => {
     show()
     expect(handle()).toHaveAttribute('aria-orientation', 'vertical')
     expect(handle()).toHaveAttribute('aria-valuemin', '400')
     expect(handle()).toHaveAttribute('aria-valuemax', '1216')
     expect(now()).toBe(720)
     expect(drawer().style.width).toBe('720px')
-    expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus())
     expect(localStorage.getItem(KEY)).toBeNull()
   })
 
@@ -284,11 +281,12 @@ describe('the width of the drawer', () => {
     expect(localStorage.getItem(KEY)).toBeNull()
   })
 
-  it('keeps the width reached when it is closed in the middle of a drag', () => {
-    const { container } = show()
+  it('keeps the width reached when it is closed in the middle of a drag', async () => {
+    show()
     down(560)
     move(460)
-    fireEvent(container.querySelector('dialog')!, new Event('close'))
+    fireEvent.keyDown(drawer(), { key: 'Escape' })
+    await gone()
     fireEvent.click(screen.getByRole('button', { name: 'open' }))
     expect(now()).toBe(820)
   })

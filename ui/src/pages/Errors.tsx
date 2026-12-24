@@ -83,7 +83,7 @@ export function Errors() {
             {!history && noDay ? 'not known' : `${rows.length} types · ${num(totalJobs)} failed jobs`}
           </CardDescription>
           <CardAction>
-            <span className="meta">Failed jobs = latest attempt per job · failures = every attempt</span>
+            <span className="text-xs text-muted-foreground">Failed jobs = latest attempt per job · failures = every attempt</span>
           </CardAction>
         </CardHeader>
         {effective === '24h' && <DayNotRead />}
@@ -115,16 +115,14 @@ export function Errors() {
               <TableBody>
                 {rows.map((r) => (
                   <TableRow key={r.error_type}>
-                    <TableCell>
-                      <span className="error-type">
-                        <i aria-hidden="true" />
-                        {r.error_type}
-                      </span>
-                      {!r.retried && (
-                        <Badge variant="secondary" style={{ marginLeft: 8 }}>
-                          never retried
-                        </Badge>
-                      )}
+                    <TableCell className="min-w-72">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="error-type">
+                          <i aria-hidden="true" />
+                          {r.error_type}
+                        </span>
+                        {!r.retried && <Badge variant="secondary">never retried</Badge>}
+                      </div>
                       <span className="sub mono">{r.message}</span>
                     </TableCell>
                     <TableCell className="num text-right" style={{ fontWeight: 600 }}>
@@ -143,7 +141,7 @@ export function Errors() {
                     </TableCell>
                     <TableCell className="num">
                       <span>last {ago(r.last_seen)}</span>
-                      <span className="sub">first {ago(r.first_seen)} · {num(r.affected_runs)} runs</span>
+                      <span className="sub">first {ago(r.first_seen)} · {num(r.affected_runs)} {r.affected_runs === 1 ? 'run' : 'runs'}</span>
                     </TableCell>
                     <TableCell className="text-right">
                       {r.sample && (

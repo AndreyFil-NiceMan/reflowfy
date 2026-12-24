@@ -144,7 +144,7 @@ export function Shell() {
         </SidebarContent>
         <SidebarFooter className="gap-3 p-4 text-xs">
           {(failing > 0 || source === 'mock' || stale) && (
-            <div className="rail-foot grid gap-3">
+            <div className="rail-foot grid gap-3 border-t pt-4">
               {failing > 0 && (
                 <Link to="/executions?state=failed" className="flex items-center gap-2 hover:text-foreground">
                   <SidebarMenuBadge className="ml-0 bg-fail-soft text-fail">{failing}</SidebarMenuBadge> failed in the last 6 h
@@ -185,7 +185,7 @@ export function Shell() {
           </div>
         </SidebarFooter>
       </Sidebar>
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col has-[.run-panel]:mr-[420px]">
         <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b bg-card px-6 text-sm">
           <div id="crumbs-slot" className="mr-auto min-w-0" />
             <Button variant="outline" className="w-64 justify-start font-normal text-muted-foreground" data-guide="search" onClick={() => setPalette(true)} aria-label="Search (Ctrl K)">
