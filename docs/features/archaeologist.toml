@@ -74,10 +74,5 @@ e2e_dist = [
 ]
 
 [cover.observability]
-logs = [
-    "archaeologist_source_left_out",
-    "archaeologist_searched",
-    "archaeologist_records_changed",
-    "archaeologist_search_failed",
-    "archaeologist_run_started",
-]
+none = """the events of 1.2.1 stand (archaeologist_source_left_out, _searched, _records_changed,
+_search_failed, _run_started); offering fewer sources and pushing plain values add no outcome"""
