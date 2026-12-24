@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useParams } from 'react-router-dom'
 import { ArrowRight, Ban, CalendarPlus, ChevronLeft, ChevronRight, CircleAlert, OctagonX, Pause, Play, RotateCcw } from 'lucide-react'
 import {
   ActionError,
@@ -26,6 +26,7 @@ import { QueueRun } from '../components/QueueRun'
 import { JobDetail } from '../components/JobDetail'
 import { JobLogs, KibanaLink, SyncedAgo } from '../components/levels'
 import { ExecutionHistory } from './ExecutionHistory'
+import { useAddressParams } from '../lib/addressParams'
 import { ago, duration, fullTime, num, short, shortId } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { type NoJobs, noJobs } from '../lib/noJobs'
@@ -47,7 +48,7 @@ export function ExecutionDetail() {
   const execution = useStore((s) => s.executions.find((e) => e.execution_id === id))
   const allExecutions = useStore((s) => s.executions)
   const pipeline = useStore((s) => s.pipelines.find((p) => p.name === execution?.pipeline_name))
-  const [params, setParams] = useSearchParams()
+  const [params, change] = useAddressParams()
   const toast = useToast()
   const loaded = useLoaded(id, 300)
   const [dialog, setDialog] = useState<null | 'cancel' | 'fail' | 'retry'>(null)
@@ -61,14 +62,13 @@ export function ExecutionDetail() {
   const jobPage = Number(params.get('jp') ?? '1')
   const openJobId = params.get('job')
 
-  const set = (patch: Record<string, string | null>) => {
-    const next = new URLSearchParams(params)
-    for (const [k, v] of Object.entries(patch)) {
-      if (v === null || v === '') next.delete(k)
-      else next.set(k, v)
-    }
-    setParams(next, { replace: true })
-  }
+  const set = (patch: Record<string, string | null>) =>
+    change((p) => {
+      for (const [k, v] of Object.entries(patch)) {
+        if (v === null || v === '') p.delete(k)
+        else p.set(k, v)
+      }
+    })
 
   const watch = useWatchExecution(id)
   const liveHistory = useStore((s) => s.source === 'live' && s.history !== null)

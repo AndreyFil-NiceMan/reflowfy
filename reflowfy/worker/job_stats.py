@@ -38,6 +38,10 @@ class JobStats:
         # times above are keyed by name, so two steps of one name collapse; these do not.
         self.steps: List[Dict[str, Any]] = []
         self.destination_write_time: float = 0.0
+        # When each step of this delivery began, how long it took and which one failed, the
+        # fetch, the duplicate check and the send included: what a kept trace would show,
+        # for every job. Filled live by core.spans.record_timeline.
+        self.timeline: List[Dict[str, Any]] = []
         self.error: Optional[str] = None
         self.error_type: Optional[str] = None
         self.error_traceback: Optional[str] = None
@@ -208,6 +212,7 @@ class JobStats:
             # Only when a step ran (a job dropped or failed before its first has none).
             **({"steps": self.steps} if self.steps else {}),
             "destination_write_time": round(self.destination_write_time, 3),
+            **({"timeline": self._timeline_so_far()} if self.timeline else {}),
             "error": self.error,
             "skip_reason": self.skip_reason,
             "records_skipped": self.records_skipped,
@@ -284,6 +289,26 @@ class JobStats:
                 else {}
             ),
         }
+
+    def _timeline_so_far(self) -> List[Dict[str, Any]]:
+        """A copy of the timeline. A step that has not returned (the time limit gave up on
+        it, or the job goes back to the queue inside it) ends here, and failed if the job did."""
+        steps = [dict(step) for step in self.timeline]
+        last = steps[-1]
+        if "duration_ms" not in last:
+            ran = ((self.end_time or time.time()) - self.start_time) * 1000
+            last["duration_ms"] = round(max(0.0, ran - last["start_ms"]), 1)
+            if self.failed:
+                last["failed"] = True
+        return steps
+
+    @property
+    def failed_step(self) -> Optional[str]:
+        """The step the job failed in: one marked so, or still running (its code hangs)."""
+        for step in self.timeline:
+            if step.get("failed") or "duration_ms" not in step:
+                return str(step["step"])
+        return None
 
     @property
     def failed(self) -> bool:

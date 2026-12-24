@@ -1,7 +1,7 @@
 // What the job panel lists: the attempts of a job, and the steps of one attempt. The steps come
 // from the job row's stats and, where the attempt's trace was kept, from its spans, which add
-// when each step began, the fetch and duplicate-check times, each destination's own send, and
-// the step that failed.
+// each destination's own send and what was retried. When each step began, how long it took and which
+// one failed is also on the row (its timeline), which a job of an older worker does not have.
 import type { SpanEvent, TraceRef, TraceSpan } from '../api/schema'
 import type { Job, Pipeline, StepStat } from '../api/types'
 import { num } from './format'
@@ -88,7 +88,7 @@ export function attemptsOf(rows: Job[], traces: TraceRef[] = []): Attempt[] {
   ]
 }
 
-type Kind = 'fetch' | 'check' | 'transform' | 'route' | 'dedup' | 'send'
+type Kind = 'fetch' | 'check' | 'transform' | 'route' | 'dedup' | 'health' | 'send'
 
 export interface StepRow {
   key: string
@@ -113,7 +113,7 @@ interface Found {
   span?: TraceSpan
 }
 
-const ORDER: Kind[] = ['fetch', 'check', 'transform', 'route', 'dedup', 'send']
+const ORDER: Kind[] = ['fetch', 'check', 'transform', 'route', 'dedup', 'health', 'send']
 
 const SYSTEMS: Record<string, string> = {
   elastic: 'Elasticsearch',
@@ -140,18 +140,22 @@ function fetchName(type: string | undefined): string {
 const sendName = (types: string | null | undefined) =>
   types ? `Send to ${[...new Set(types.split(',').map((t) => system(t.trim())))].join(', ')}` : 'Send'
 
+const HEALTH = 'Check the destination'
+
 function kindOf(span: TraceSpan): { kind: Kind; name: string } {
   const [first, ...rest] = span.name.split(' ')
   const name = rest.join(' ')
   if (first === 'source.fetch') return { kind: 'fetch', name: '' }
   if (first === 'dedup') return { kind: 'dedup', name: '' }
+  if (first === 'destination.health_check') return { kind: 'health', name: HEALTH }
   if (first === 'destination.send') return { kind: 'send', name: '' }
   if (first === 'record_type.validate') return { kind: 'check', name: 'record_type' }
   if (first === 'route') return { kind: 'route', name }
   return { kind: 'transform', name: first === 'transform' ? name : span.name }
 }
 
-function fromStats(job: Job): Found[] {
+/** `told`: the timeline or the trace says which steps ran. */
+function fromStats(job: Job, told: boolean): Found[] {
   const s = job.stats
   const steps = s.steps.map((stat): Found => ({ kind: stat.mode === 'route' ? 'route' : stat.mode === 'validate' ? 'check' : 'transform', name: stat.name, stat }))
   const ran = s.records_fetched > 0 || steps.length > 0 || job.state === 'completed' || job.state === 'deduplicated'
@@ -159,7 +163,8 @@ function fromStats(job: Job): Found[] {
     ...(ran ? [{ kind: 'fetch' as const, name: '' }] : []),
     ...steps,
     ...(s.records_deduplicated > 0 ? [{ kind: 'dedup' as const, name: '' }] : []),
-    ...(s.records_sent > 0 || s.send_ms !== null ? [{ kind: 'send' as const, name: '' }] : []),
+    ...(!told && job.state === 'failed' && failedHealth(job) ? [{ kind: 'health' as const, name: HEALTH }] : []),
+    ...(s.records_sent > 0 || s.send_ms !== null || (!told && failedSend(job)) ? [{ kind: 'send' as const, name: '' }] : []),
   ]
 }
 
@@ -206,8 +211,52 @@ const retriesOf = (job: Job, f: Found) =>
     .filter(([step]) => (f.kind === 'fetch' ? step.startsWith('source:') : f.kind === 'send' ? step.startsWith('destination:') : step === f.name))
     .reduce((total, [, n]) => total + n, 0)
 
-/** Only these are raised by the send alone, and no span says which step failed. */
+/** The row's timeline, read as the spans a kept trace would hold. */
+function timelineSpans(job: Job): TraceSpan[] {
+  return job.stats.timeline.map((t, i) => ({
+    span_id: `timeline ${i}`,
+    parent_span_id: null,
+    name: t.step,
+    service: 'worker',
+    started_at: job.created_at,
+    offset_ms: t.start_ms,
+    duration_ms: t.duration_ms,
+    failed: t.failed,
+    attributes: Object.fromEntries(
+      Object.entries({ mode: t.mode, records_in: t.records_in, records_out: t.records_out }).flatMap(([k, v]) => (v === null ? [] : [[k, String(v)]])),
+    ),
+    events: [],
+  }))
+}
+
+/** A trace, with the step its row says failed. A step the time limit ended is only "stopped" in
+ * the trace, and one that never returned is not in it. */
+function withFailedStep(spans: TraceSpan[], job: Job): TraceSpan[] {
+  const last = timelineSpans(job).at(-1)
+  if (!last?.failed) return spans
+  const root = spans.find((s) => s.name === 'process_job')
+  const traced = spans.filter((s) => s.name === last.name && s.parent_span_id === (root?.span_id ?? null))
+  const ran = job.stats.timeline.filter((t) => t.step === last.name).length
+  const same = traced.length < ran ? undefined : traced.at(-1)
+  if (!same) return [...spans, { ...last, parent_span_id: root?.span_id ?? null }]
+  return spans.map((s) => (s === same ? { ...s, failed: true } : s))
+}
+
+/** Two runs of one step as one: it began with the first and took the time of both. */
+const bothRuns = (a: TraceSpan, b: TraceSpan): TraceSpan => ({
+  ...a,
+  duration_ms: a.duration_ms + b.duration_ms,
+  failed: a.failed || b.failed,
+  attributes: { ...a.attributes, ...b.attributes },
+  events: [...a.events, ...b.events],
+})
+
+/** For a row that does not say which step failed: these come from the send, or from the health
+ * check before it, which has a type of its own (up to 1.2.0 only its message names it). */
 const SEND_ERRORS = new Set(['DestinationError', 'PermanentDestinationError'])
+const failedHealth = (job: Job) =>
+  job.error_type === 'DestinationUnhealthy' || (job.error_message?.startsWith('Destination health check failed') ?? false)
+const failedSend = (job: Job) => job.state === 'failed' && SEND_ERRORS.has(job.error_type ?? '') && !failedHealth(job)
 
 /** `left`: the records the steps before the duplicate check let through. */
 function toRow(f: Found, index: number, job: Job | null, spans: TraceSpan[], left: number | null): StepRow {
@@ -215,17 +264,18 @@ function toRow(f: Found, index: number, job: Job | null, spans: TraceSpan[], lef
   const s = job?.stats
   const sends = kind === 'send' && span ? spans.filter((x) => x.parent_span_id === span.span_id) : []
   const deduplicated = s?.records_deduplicated ?? 0
+  const failed = span ? span.failed : kind === 'health' || (kind === 'send' && spans.length === 0 && job !== null && failedSend(job))
   const [records_in, records_out] = {
     fetch: () => [null, count(span, 'records_out') ?? s?.records_fetched ?? null],
     dedup: () => {
       const into = count(span, 'records_in') ?? left
       return [into, count(span, 'records_out') ?? (into === null ? null : into - (count(span, 'records_deduplicated') ?? deduplicated))]
     },
-    send: () => [null, count(span, 'records') ?? s?.records_sent ?? null],
+    // A failed job counts none as sent, which says nothing of what its send was given.
+    send: () => [null, count(span, 'records') ?? (failed ? null : (s?.records_sent ?? null))],
   }[kind as 'fetch' | 'dedup' | 'send']?.() ?? [stat?.records_in ?? count(span, 'records_in'), stat?.records_out ?? count(span, 'records_out')]
 
   const mode = stat?.mode ?? (kind === 'route' ? 'route' : kind === 'check' ? 'validate' : span?.attributes.mode)
-  const failed = span ? span.failed : kind === 'send' && job?.state === 'failed' && SEND_ERRORS.has(job.error_type ?? '')
   const declined = mode === 'skipped'
   const reasons = Object.entries(stat?.skip_reasons ?? {})
   const skipped = reasons.reduce((total, [, n]) => total + n, 0) || (count(span, 'records_skipped') ?? 0)
@@ -287,17 +337,31 @@ function toRow(f: Found, index: number, job: Job | null, spans: TraceSpan[], lef
  * `own`: the row holding its stats; `spans`: its trace. Either may be missing. */
 export function jobSteps(own: Job | null, spans: TraceSpan[] | null, pipeline?: Pipeline): { rows: StepRow[]; total: number; timed: boolean } {
   const job = own && !underWay(own) ? own : null
-  const all = spans ?? []
+  // A trace made with REFLOWFY_TRACE_STEPS=false holds its root alone.
+  const traced = spans?.some((s) => s.name !== 'process_job') ? spans : null
+  const all = traced ? (job ? withFailedStep(traced, job) : traced) : job ? timelineSpans(job) : []
   const root = all.find((s) => s.name === 'process_job')
   const known = new Set<string | null>(all.map((s) => s.span_id))
-  const found: Found[] = job ? fromStats(job) : []
+  const found: Found[] = job ? fromStats(job, all.length > 0) : []
+  const ran = new Map<string, number>()
   // A parked job is sent in several runs: its stats add them up, its trace is the last one's.
   for (const span of all) {
     // One under another step is shown there; one whose parent was dropped from a long trace, here.
     if (span === root || (span.parent_span_id !== root?.span_id && known.has(span.parent_span_id))) continue
     const { kind, name } = kindOf(span)
-    const same = found.find((f) => !f.span && f.kind === kind && f.name === name)
+    if (kind === 'health' && !span.failed) continue
+    // A step may have been declined for some slices: that and its runs are two entries.
+    const declined = span.attributes.mode === 'skipped'
+    const alike = found.filter((f) => f.kind === kind && f.name === name && (!f.stat || (f.stat.mode === 'skipped') === declined))
+    const same = alike.find((f) => !f.span)
+    // A job cut into slices for its record rate may run its chain more than once; its stats have
+    // one entry per step of the chain. A failed job has none: its steps are listed as they ran.
+    const chain = alike.filter((f) => f.stat)
+    const run = `${span.name} ${declined}`
+    const again = chain[(ran.get(run) ?? 0) % chain.length]
+    ran.set(run, (ran.get(run) ?? 0) + 1)
     if (same) same.span = span
+    else if (again?.span) again.span = bothRuns(again.span, span)
     else found.push({ kind, name, span })
   }
   found.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind))
@@ -306,7 +370,13 @@ export function jobSteps(own: Job | null, spans: TraceSpan[] | null, pipeline?: 
 
   // Which steps never ran is known only once it is known which one failed.
   if (rows.some((r) => r.status === 'failed') && !found.some((f) => f.kind === 'send')) {
-    const missing = (pipeline?.transformations ?? []).map((t) => t.name).filter((name) => !found.some((f) => f.name === name))
+    // By count, since a chain may list one step twice.
+    const listed = found.map((f) => f.name)
+    const missing = (pipeline?.transformations ?? []).map((t) => t.name).filter((name) => {
+      const at = listed.indexOf(name)
+      if (at >= 0) listed.splice(at, 1)
+      return at < 0
+    })
     for (const name of [...missing, sendName(pipeline?.destination.type)])
       rows.push({ key: `not-run ${name}`, name, records_in: null, records_out: null, start: null, ms: null, status: 'not-run', tag: 'Did not run', warn: false, details: [], sends: [] })
   }

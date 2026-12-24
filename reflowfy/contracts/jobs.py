@@ -22,6 +22,21 @@ class StepStats(Answer):
     skip_reasons: Optional[Dict[str, int]] = None
 
 
+class TimelineStep(Answer):
+    """One step of a job's last run (``core.spans.record_timeline``), from the fetch to the
+    send, as a trace names it (``source.fetch``, ``transform <name>``, ``destination.send``)."""
+
+    step: str
+    start_ms: float = Field(description="Milliseconds from the start of the run")
+    #: Until the run was given up, for a step that never returned (JOB_TIMEOUT_SECONDS).
+    duration_ms: float
+    #: As in ``steps``; ``skipped``: should_apply_transformation declined it, it did not run.
+    mode: Optional[str] = None
+    records_in: Optional[int] = None
+    records_out: Optional[int] = None
+    failed: Optional[bool] = None
+
+
 class ErrorHistoryEntry(Answer):
     """One earlier failure of a job that ``job_retry`` retried."""
 
@@ -49,6 +64,7 @@ class JobStats(Answer):
     duration_seconds: Optional[float] = None
     transformation_times: Optional[Dict[str, float]] = None
     steps: Optional[List[StepStats]] = None
+    timeline: Optional[List[TimelineStep]] = None
     step_retries: Optional[Dict[str, int]] = None
     retry_count: Optional[int] = None
     error_history: Optional[List[ErrorHistoryEntry]] = None

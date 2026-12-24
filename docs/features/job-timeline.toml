@@ -1,0 +1,52 @@
+feature = "Every job's row says when each of its steps ran, how long it took and which one failed, without a trace"
+
+[[cover]]
+what = """stats.timeline: one entry per step of the job's last delivery, from the fetch to the send
+(record check, transformations, routing, duplicate check and the destination's health check, a
+step and span of its own now), with its start, duration and record counts, and `failed` on the step an
+error or a time limit ended; a step that should_apply_transformation declined
+has mode "skipped". Written for every job, whether tracing is on, off, or dropped the job's
+trace. What runs inside a step (each destination's send) is part of it. SkipJob and a run that was
+ended are not failures. At most 50 steps, the last
+one always."""
+source = [
+    "reflowfy/core/spans.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/job_stats.py",
+    "reflowfy/contracts/jobs.py",
+]
+unit = [
+    "tests/unit/test_job_timeline.py::TestOnTheJobRow::test_every_step_from_the_fetch_to_the_send",
+    "tests/unit/test_job_timeline.py::TestOnTheJobRow::test_the_transformation_that_raised",
+    "tests/unit/test_job_timeline.py::TestOnTheJobRow::test_a_declined_step_does_not_look_like_one_that_ran",
+    "tests/unit/test_job_timeline.py::TestOnTheJobRow::test_a_send_that_failed_is_timed",
+    "tests/unit/test_job_timeline.py::TestOnTheJobRow::test_an_unhealthy_destination",
+    "tests/unit/test_job_timeline.py::TestOnTheJobRow::test_a_dropped_job_failed_nowhere",
+    "tests/unit/test_job_timeline.py::TestOnTheJobRow::test_the_step_a_time_limit_ended",
+    "tests/unit/test_job_timeline.py::TestRecordTimeline::test_nothing_is_kept_outside_a_job",
+    "tests/unit/test_job_timeline.py::TestRecordTimeline::test_a_stop_is_not_a_failure",
+    "tests/unit/test_job_timeline.py::TestRecordTimeline::test_past_the_cap_the_last_step_is_kept",
+    "tests/unit/test_job_timeline.py::TestRecordTimeline::test_with_the_steps_of_traces_off",
+    "tests/unit/test_job_timeline.py::TestOnTheStats::test_a_step_still_running_is_the_failed_one",
+    "tests/unit/test_job_timeline.py::TestOnTheStats::test_a_step_the_job_waits_in_did_not_fail",
+    "tests/unit/test_job_timeline.py::TestOnTheJobRow::test_a_step_that_ignores_the_time_limit",
+    "tests/unit/test_job_timeline.py::TestOnTheStats::test_a_job_that_ran_no_step_has_none",
+    "tests/unit/test_job_timeline.py::TestOnTheStats::test_a_parked_jobs_is_the_last_deliverys",
+    "tests/unit/test_worker_executor_paths.py::TestOutcomes::test_unhealthy_destination_fails_without_sending",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_the_tree_from_the_fetch_to_each_destination",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_an_unhealthy_destination_is_a_destination_error",
+]
+e2e = [
+    "tests/e2e/test_job_traces.py::test_every_row_times_its_steps_whether_or_not_its_trace_was_kept",
+    "tests/e2e/test_job_traces.py::test_the_row_names_the_step_a_job_failed_in",
+    "tests/e2e/test_job_traces.py::test_a_kept_job_shows_every_step",
+    "tests/e2e/test_worker_never_stuck.py::test_the_row_times_a_step_that_ignores_the_time_limit",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_job_traces.py::test_every_row_times_its_steps_and_names_the_failed_one",
+]
+e2e_exempt = { "reflowfy/core/spans.py:64" = "a job of more than 50 steps, which only a job transformed per slice whose slices are all dropped runs; unit-tested (TestRecordTimeline::test_past_the_cap_the_last_step_is_kept)" }
+
+[cover.observability]
+logs = ["failed_step"]  # a field of the job_failed line
+stats = ["timeline"]
