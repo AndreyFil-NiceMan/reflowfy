@@ -7,10 +7,11 @@ from urllib.parse import quote
 import httpx
 
 from reflowfy.core.http_errors import describe_response, log_response_body
+from reflowfy.core.record_templates import key_names
 from reflowfy.core.types import Records, wrap_as_record
 from reflowfy.http_auth import build_auth_headers, check_auth_type, with_query
 from reflowfy.observability.logging import get_logger
-from reflowfy.sources.base import BaseSource, SourceContractError
+from reflowfy.sources.base import WHOLE_RECORD_HINT, BaseSource, SourceContractError
 from reflowfy.sources.step_fetch import shared_client
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
@@ -19,11 +20,18 @@ from reflowfy.core.health import log_unhealthy
 logger = get_logger(__name__)
 
 
-def _key_names(mapping: Dict[str, Any], limit: int = 10) -> str:
-    """The first ``limit`` keys of a response object, for an error message."""
-    names = [str(k) for k in list(mapping)[:limit]]
-    more = f", … +{len(mapping) - limit}" if len(mapping) > limit else ""
-    return (", ".join(names) or "none") + more
+def _refuse_objects(ids: List[Any]) -> None:
+    """An object among the ids: a whole record (``pipeline_destination`` pushes those).
+
+    It was put in the URL as text; the API answered 404, which is skipped, and the job
+    completed with nothing. Names the position and the keys, never a value.
+    """
+    for index, value in enumerate(ids):
+        if isinstance(value, dict):
+            raise SourceContractError(
+                f"id_based_api: id {index + 1} of {len(ids)} is a whole record "
+                f"(keys: {key_names(cast(Dict[str, Any], value))}), not an id. " + WHOLE_RECORD_HINT
+            )
 
 
 _ID = re.compile(r"\{id(?:[:!][^{}]*)?\}")
@@ -54,11 +62,11 @@ class IDBasedAPISource(BaseSource):
       ID substituted into the URL, percent-encoded (and, as it is, into string values
       of ``body``).
     - No ``{id}`` in template → **batch mode**: one request whose body is the
-      ``body`` you built (e.g. ``{"ids": params["pushed_records"]}``).
+      ``body`` you built (e.g. ``{"ids": ids}``).
 
     The request ``body`` is sent verbatim. Build it yourself in
-    ``define_source(runtime_params)`` from the IDs you already have, e.g.
-    ``body={"ids": params["pushed_records"]}`` or ``body=params["pushed_records"]``
+    ``define_source`` from the IDs you already have, e.g.
+    ``body={"ids": ids}`` or ``body=ids``
     for a raw list. A ``dict``/``list`` is sent as JSON; a ``str`` or ``bytes`` is
     sent as a raw body (set your own ``Content-Type`` via ``headers``).
     ``body=None`` sends no request body.
@@ -180,8 +188,10 @@ class IDBasedAPISource(BaseSource):
         is what a plain AbstractPipeline names its own list (see api_example_pipeline).
         """
         if config["ids"] is not None:  # [] is no ids, not "take the pushed ones"
-            return cast(List[Union[str, int]], config["ids"])
-        ids = runtime_params.get("pushed_records") or runtime_params.get("ids", [])
+            ids = config["ids"]
+        else:
+            ids = runtime_params.get("pushed_records") or runtime_params.get("ids", [])
+        _refuse_objects(cast(List[Any], ids))
         return cast(List[Union[str, int]], ids)
 
     @staticmethod
@@ -197,7 +207,7 @@ class IDBasedAPISource(BaseSource):
                 raise SourceContractError(
                     "id_based_api: the response is a JSON object, not a list; set "
                     "response_key to the key that holds the records "
-                    f"(keys: {_key_names(cast(Dict[str, Any], data))})"
+                    f"(keys: {key_names(cast(Dict[str, Any], data))})"
                 )
             return cast(List[Any], data) if isinstance(data, list) else []
         result: Any = data
@@ -212,7 +222,7 @@ class IDBasedAPISource(BaseSource):
             if key not in mapping:
                 raise SourceContractError(
                     f"id_based_api: response_key {response_key!r}: {where} has no key "
-                    f"{key!r} (keys: {_key_names(mapping)})"
+                    f"{key!r} (keys: {key_names(mapping)})"
                 )
             result = mapping[key]
         if result is None:
@@ -385,11 +395,11 @@ def id_based_api_source(
 
         # batch object body
         id_based_api_source(base_url="...", endpoint_template="/users/batch",
-            method="POST", body={"ids": params["pushed_records"]}, response_key="users")
+            method="POST", body={"ids": ids}, response_key="users")
 
         # batch raw-list body
         id_based_api_source(base_url="...", endpoint_template="/users/batch",
-            method="POST", body=params["pushed_records"])
+            method="POST", body=ids)
 
         # per-ID GET (no body)
         id_based_api_source(base_url="...", endpoint_template="/users/{id}",

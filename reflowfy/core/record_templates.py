@@ -57,6 +57,13 @@ def lookup(record: Any, path: str) -> Any:
     return value
 
 
+def key_names(mapping: Dict[str, Any], limit: int = 10) -> str:
+    """The first ``limit`` keys of an object, for an error message (never a value)."""
+    names = [str(k) for k in list(mapping)[:limit]]
+    more = f", … +{len(mapping) - limit}" if len(mapping) > limit else ""
+    return (", ".join(names) or "none") + more
+
+
 def _missing(owner: str, what: str, field: str, index: int, total: int) -> TemplateError:
     return TemplateError(
         f"{owner}: {what} placeholder {{{field}}} has no matching field on "

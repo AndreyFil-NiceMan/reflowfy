@@ -462,8 +462,10 @@ class RecordDestination(BaseDestination):
         """Send each group its records, ``concurrency`` groups at a time.
 
         A required group's failure fails the job and cancels the sends in flight; an
-        optional group's is logged and recorded in :attr:`failed_optional`.
+        optional group's is logged and recorded in :attr:`failed_optional`. A required
+        group that refuses its records does so before any group is sent to.
         """
+        await run_in_thread(self.check_records, records)
 
         async def send_one(_: int, bucket: Tuple[int, List[Any]]) -> None:
             index, batch = bucket
@@ -487,11 +489,17 @@ class RecordDestination(BaseDestination):
             except (RecordRateStopped, RecordRateNotSupported):
                 raise  # about the run's record rate limit, not this destination
             except Exception as exc:
-                if self._group_required[index]:
+                if not self.failed_alone(destination, exc, len(batch)):
                     raise
-                self._optional_failed(destination, exc, len(batch))
 
         await for_each_concurrently(self._buckets(records), self.effective_concurrency(), send_one)
+
+    def failed_alone(self, destination: BaseDestination, exc: Exception, records: int) -> bool:
+        """Record the failure of a group if it is optional; False if it fails the job."""
+        if self._group_required[self._group_index(destination, optional=True)]:
+            return False
+        self._optional_failed(destination, exc, records)
+        return True
 
     def _optional_failed(self, destination: BaseDestination, exc: Exception, records: int) -> None:
         kind = type(destination).__name__
@@ -540,6 +548,12 @@ class RecordDestination(BaseDestination):
         routed = [r for r in records if id(r) in self._groups_of_record]
         for index, batch in self._buckets(routed):
             self._groups[index].check_messages(batch)
+
+    def check_records(self, records: List[Any]) -> None:
+        """Each required group's; an optional one that refuses fails alone, in its send."""
+        for index, batch in self._buckets(records):
+            if self._group_required[index]:
+                self._groups[index].check_records(batch)
 
     async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
         """Send each record to its destination, ``concurrency`` destinations at a time."""

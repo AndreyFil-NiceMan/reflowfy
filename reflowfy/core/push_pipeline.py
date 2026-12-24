@@ -21,18 +21,21 @@ Each job's records go straight to the transformations; nothing is fetched. Its h
 also find them, as pushed, in ``params["pushed_records"]`` (the worker sets it from the
 job's records: a transformation that changes the records does not change it).
 
-Example (the pushed records are keys to fetch with) — implement ``define_source``; the
-job's share of the records is ``params["pushed_records"]``:
+Example (the pushed records say what to fetch) — implement ``define_source``, which gets
+the job's records like the other hooks:
     >>> class UserSync(PushPipeline[RuntimeParams]):
     ...     name = "user_sync"
-    ...     records_per_job = 1
     ...
-    ...     def define_source(self, params):
+    ...     def define_source(self, records, params):
     ...         return id_based_api_source(
     ...             base_url="https://api.example.com",
     ...             endpoint_template="/users/{id}",
-    ...             ids=params["pushed_records"],
+    ...             ids=[r["data"]["id"] for r in records],
     ...         )
+
+Records are always as they were pushed. Those another pipeline sends with
+``pipeline_destination`` are whole, ``{"data": {"id": 7}}``. For one source per record, set
+``records_per_job = 1``.
 
 Example (one pushed record fans out into many jobs) — override ``define_jobs`` to own the
 splitting. It reads the whole list from ``params["records"]``; wrap each job in
@@ -52,10 +55,10 @@ no use for the other million. Downstream, a job's share of the pushed records is
 ``records`` argument.
 """
 
-from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, cast
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, cast
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline, PipelineParameter
-from reflowfy.core.authoring_checks import refuse_none
+from reflowfy.core.authoring_checks import refuse_none, takes_pushed_records
 from reflowfy.core.runtime_params import P
 
 if TYPE_CHECKING:
@@ -75,7 +78,19 @@ _RECORDS_PARAMETER = PipelineParameter(
 )
 
 
-class PushPipeline(AbstractPipeline[P]):
+if TYPE_CHECKING:
+
+    class _Base(AbstractPipeline[P]):
+        """For type checkers: ``define_source`` has arguments of its own in a PushPipeline,
+        as its records are pushed and an AbstractPipeline has none yet."""
+
+        define_source: Any
+
+else:
+    _Base = AbstractPipeline
+
+
+class PushPipeline(_Base[P]):
     """
     Pipeline that processes the records pushed to it.
 
@@ -85,10 +100,9 @@ class PushPipeline(AbstractPipeline[P]):
     - Implement ``define_destination(records, runtime_params)``
 
     Subclasses MAY:
-    - Implement ``define_source(runtime_params)`` to treat the pushed records as keys:
-      it is called once per job with the job's share in ``runtime_params["pushed_records"]``
-      and returns a source (or a list of records). Without it, the pushed records are the
-      job's records.
+    - Implement ``define_source(records, runtime_params)`` to fetch with the pushed
+      records: it is called once per job with the job's share of them and returns a source
+      (or a list of records). Without it, the pushed records are the job's records.
     - Override ``define_jobs()`` to own the splitting entirely (see the module docstring)
     - Override ``define_parameters()`` to add parameters beyond the built-in ``records``
 
@@ -114,20 +128,35 @@ class PushPipeline(AbstractPipeline[P]):
     # Hooks
     # =========================================================================
 
-    def define_source(self, runtime_params: P) -> "BaseSource | List[Any]":
+    def define_source(self, records: List[Any], runtime_params: P) -> "BaseSource | List[Any]":
         """
         Optional: the source one job fetches from, given its share of the pushed records.
 
-        Called once per job with ``runtime_params["pushed_records"]`` set. Return a
-        ``BaseSource`` (fetched normally) or a list of records (used verbatim).
+        Called once per job. Return a ``BaseSource`` (fetched normally) or a list of
+        records (used verbatim). The share is ``runtime_params["pushed_records"]`` too, for
+        the job's later hooks; ``define_source(self, runtime_params)``, the form up to
+        1.2.0, is still called and reads it there. Name the first argument ``records``: a
+        hook that can be called with one argument is told apart by that name.
 
         Not implemented (the default), the pushed records are the job's records.
+
+        Args:
+            records: The job's pushed records, as they were pushed: whole ones,
+                ``{"data": {...}}``, from another pipeline's ``pipeline_destination``
+            runtime_params: The run's parameters
         """
-        params = cast(Dict[str, Any], runtime_params)
-        return list(params.get(PUSHED_RECORDS) or [])
+        return list(records)
+
+    def _build_source(self, runtime_params: P) -> "BaseSource | List[Any]":
+        """What ``define_source`` returns for the job whose params these are."""
+        define: Callable[..., "BaseSource | List[Any]"] = self.define_source
+        if not takes_pushed_records(define):
+            return define(runtime_params)
+        records: Any = cast(Dict[str, Any], runtime_params).get(PUSHED_RECORDS)
+        return define(list(records or []), runtime_params)
 
     def fetches_by_key(self) -> bool:
-        """True if this pipeline implements ``define_source`` (pushed records are keys)."""
+        """True if this pipeline implements ``define_source`` (the pushed records say what to fetch)."""
         return type(self).define_source is not PushPipeline.define_source
 
     def plans_pushed_records(self) -> bool:
@@ -175,6 +204,14 @@ class PushPipeline(AbstractPipeline[P]):
                 errors.append(f"Parameter '{RECORDS_PARAM}' must not be empty")
         return errors
 
+    def validate_params_alone(self, runtime_params: Dict[str, Any]) -> List[str]:
+        """The declared params' errors while the records are not known.
+
+        A placeholder stands in for ``records``, so a ``validate_parameters`` of the
+        pipeline's own, which may read them, is not called.
+        """
+        return super().validate_parameters(cast(P, {**runtime_params, RECORDS_PARAM: [None]}))
+
     # =========================================================================
     # Metadata
     # =========================================================================
@@ -185,7 +222,7 @@ class PushPipeline(AbstractPipeline[P]):
         return cast(P, {**super().describe_params(), PUSHED_RECORDS: []})
 
     def describe_source(self) -> Optional[Dict[str, Any]]:
-        """The pushed records, unless ``define_source`` reads them as keys (then the
+        """The pushed records, unless ``define_source`` fetches with them (then the
         source it builds, as for any pipeline)."""
         if not self.fetches_by_key():
             return {"type": "pushed records", "config": {"records_per_job": self.records_per_job}}
@@ -208,7 +245,7 @@ class PushPipeline(AbstractPipeline[P]):
         """
         # Any, not the declared return type: the checks below are for the
         # unannotated pipelines the type system can't speak for.
-        returned: Any = refuse_none(self.define_source, self.define_source(cast(P, batch_params)))
+        returned: Any = refuse_none(self.define_source, self._build_source(cast(P, batch_params)))
         if isinstance(returned, list) or callable(getattr(returned, "fetch", None)):
             return cast(Any, returned)
         raise TypeError(
@@ -222,7 +259,7 @@ class PushPipeline(AbstractPipeline[P]):
         Default mode: the batch is the job's records, carried verbatim; the job gets no
         params of its own (the records travel once, as the job's data).
 
-        ``define_source`` mode: ``define_source`` gets a copy of the params with
+        ``define_source`` mode: ``define_source`` gets the batch and a copy of the params with
         ``pushed_records`` set, so keys it adds stay with this job; the job carries that
         copy, minus the whole ``records`` list (``execution_only_params``).
         """

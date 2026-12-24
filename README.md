@@ -465,9 +465,9 @@ curl -X POST http://localhost:8000/pipelines/enrich_orders/run \
   -H "Content-Type: application/json" -d '{"records": [{"id": 1, "amount": 10}]}'
 ```
 
-To use the pushed records as keys instead (fetch a user per ID, say), implement
-`define_source`: it is called once per job with that job's share in
-`runtime_params["pushed_records"]`. The whole list is `runtime_params["records"]`, which only
+To fetch with the pushed records instead (a user per ID, say), implement
+`define_source(self, records, runtime_params)`: it is called once per job with that job's share,
+`ids=[r["id"] for r in records]`. The whole list is `runtime_params["records"]`, which only
 `define_jobs` sees.
 
 #### Starting another pipeline from a job

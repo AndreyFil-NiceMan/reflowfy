@@ -306,9 +306,14 @@ async def _would_start(destination: Any, records: List[Any]) -> None:
 
     For a job whose records go to the capture, not to what ``define_destination``
     returned: a pipeline destination writes nothing but a request, so a test sees it.
+    An optional one that refuses its records fails alone, as in the worker.
     """
     for target, routed in _pipeline_targets(destination, records):
-        await target.send(routed)
+        try:
+            await target.send(routed)
+        except Exception as exc:
+            if target is destination or not destination.failed_alone(target, exc, len(routed)):
+                raise
 
 
 async def _send(target: BaseDestination, records: List[Any], params: Dict[str, Any]) -> None:
@@ -556,11 +561,11 @@ def run_pipeline(
         given = [name for name in given if name != "records"]
     _refuse_undeclared(fork, params or {})
     user_params = dict(fork.apply_defaults(dict(params or {})))
-    checked = user_params
-    if given and pushed and RECORDS_PARAM not in user_params:
+    if given and isinstance(fork, PushPipeline) and RECORDS_PARAM not in user_params:
         # The test supplies the jobs, so there are no pushed records to plan them from.
-        checked = {**user_params, RECORDS_PARAM: ["<supplied by the test>"]}
-    errors = fork.validate_parameters(checked)
+        errors = fork.validate_params_alone(user_params)
+    else:
+        errors = fork.validate_parameters(user_params)
     if errors:
         raise ValueError(f"Invalid parameters: {'; '.join(errors)}")
     flat = preview_runtime_params(fork.name, literal_params(fork, user_params))

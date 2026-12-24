@@ -57,13 +57,12 @@ class E2ERawListSearchPipeline(PushPipeline[RawListSearchParams]):
 
     # define_parameters() is derived from RawListSearchParams.
 
-    def define_source(self, runtime_params: RawListSearchParams) -> BaseSource:
-        pushed_records = runtime_params.get("pushed_records", [])
+    def define_source(self, records: List[Any], runtime_params: RawListSearchParams) -> BaseSource:
         return e2e_id_based_api(
             endpoint_template="/users/search",
-            ids=pushed_records,
+            ids=records,
             method="POST",
-            body=pushed_records,
+            body=records,
             response_key="results",
             batch_size=runtime_params.get("batch_size", 5),
         )
@@ -114,13 +113,12 @@ class E2EPatchBulkPipeline(PushPipeline[PatchBulkParams]):
 
     # define_parameters() is derived from PatchBulkParams.
 
-    def define_source(self, runtime_params: PatchBulkParams) -> BaseSource:
-        pushed_records = runtime_params.get("pushed_records", [])
+    def define_source(self, records: List[Any], runtime_params: PatchBulkParams) -> BaseSource:
         return e2e_id_based_api(
             endpoint_template="/users/bulk",
-            ids=pushed_records,
+            ids=records,
             method="PATCH",
-            body={"ids": pushed_records, "active_only": runtime_params.get("active_only", False)},
+            body={"ids": records, "active_only": runtime_params.get("active_only", False)},
             response_key="updated",
             batch_size=runtime_params.get("batch_size", 4),
         )
@@ -165,11 +163,10 @@ class E2EPerIdPostPipeline(PushPipeline[PerIdPostParams]):
 
     # define_parameters() is derived from PerIdPostParams.
 
-    def define_source(self, runtime_params: PerIdPostParams) -> BaseSource:
-        pushed_records = runtime_params.get("pushed_records", [])
+    def define_source(self, records: List[Any], runtime_params: PerIdPostParams) -> BaseSource:
         return e2e_id_based_api(
             endpoint_template="/users/{id}/enrich",
-            ids=pushed_records,
+            ids=records,
             method="POST",
             body={"context": "e2e_test", "source_id": "{id}"},
             batch_size=runtime_params.get("batch_size", 5),
@@ -214,13 +211,12 @@ class E2EProductsBatchPipeline(PushPipeline[ProductsBatchParams]):
 
     # define_parameters() is derived from ProductsBatchParams.
 
-    def define_source(self, runtime_params: ProductsBatchParams) -> BaseSource:
-        pushed_records = runtime_params.get("pushed_records", [])
+    def define_source(self, records: List[Any], runtime_params: ProductsBatchParams) -> BaseSource:
         return e2e_id_based_api(
             endpoint_template="/products/lookup",
-            ids=pushed_records,
+            ids=records,
             method="POST",
-            body={"product_ids": pushed_records},
+            body={"product_ids": records},
             response_key="items",
             batch_size=runtime_params.get("batch_size", 5),
         )
