@@ -6,6 +6,13 @@ import { Crumbs } from '../components/Crumbs'
 import { useToast } from '../components/overlays'
 import { checkApi, refusal, setLevel, signIn, useStore } from '../api/store'
 import { LEVEL_LABEL, useKibanaUrl } from '../components/levels'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Field, FieldDescription, FieldLabel, FieldTitle } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { Button } from '@/components/ui/button'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Kbd } from '@/components/ui/kbd'
+import { Segmented } from '../components/controls'
 
 type Check = { state: 'idle' | 'busy' } | { state: 'ok' | 'fail'; text: string }
 
@@ -37,11 +44,11 @@ function Session() {
   }
 
   return (
-    <section className="panel" id="connection" aria-labelledby="h-conn">
-      <div className="panel-head">
-        <h2 id="h-conn">Session</h2>
-      </div>
-      <div className="form-section">
+    <Card render={<section />} id="connection" aria-labelledby="h-conn">
+      <CardHeader>
+        <CardTitle><h2 id="h-conn">Session</h2></CardTitle>
+      </CardHeader>
+      <CardContent className="grid gap-4">
         <dl className="kv">
           <dt>API</dt>
           <dd>{demo ? 'None behind this page: it shows demo data.' : 'This page is served by the API, so it talks to it on the same address. No URL to set.'}</dd>
@@ -49,12 +56,12 @@ function Session() {
           <dd>{config?.auth === false ? 'Not needed: REFLOWFY_API_TOKEN is not set on the API.' : config?.auth ? 'Needed. This tab holds one the API takes.' : '—'}</dd>
         </dl>
         {config?.auth && (
-          <div className="field">
-            <label htmlFor="api-token">Use another token</label>
+          <Field>
+            <FieldLabel htmlFor="api-token">Use another token</FieldLabel>
             <div style={{ display: 'flex', gap: 8 }}>
-              <input
+              <Input
                 id="api-token"
-                className="input mono"
+                className="mono"
                 type={show ? 'text' : 'password'}
                 autoComplete="off"
                 value={token}
@@ -64,18 +71,18 @@ function Session() {
                 }}
                 placeholder="Sent as Authorization: Bearer …"
               />
-              <button type="button" className="btn btn-icon" aria-label={show ? 'Hide token' : 'Show token'} onClick={() => setShow((s) => !s)}>
-                {show ? <EyeOff size={16} /> : <Eye size={16} />}
-              </button>
+              <Button type="button" variant="outline" size="icon" aria-label={show ? 'Hide token' : 'Show token'} onClick={() => setShow((s) => !s)}>
+                {show ? <EyeOff /> : <Eye />}
+              </Button>
             </div>
-            <span className="hint">Kept in this tab only, and only once the API takes it.</span>
-          </div>
+            <FieldDescription>Kept in this tab only, and only once the API takes it.</FieldDescription>
+          </Field>
         )}
         {!demo && (
           <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-            <button className="btn" disabled={check.state === 'busy'} onClick={() => void run(() => checkApi(typed || null))}>
+            <Button variant="outline" disabled={check.state === 'busy'} onClick={() => void run(() => checkApi(typed || null))}>
               {check.state === 'busy' ? 'Asking…' : 'Test connection'}
-            </button>
+            </Button>
             {'text' in check && (
               <span
                 aria-live="polite"
@@ -85,8 +92,7 @@ function Session() {
               </span>
             )}
             {config?.auth && (
-              <button
-                className="btn btn-primary"
+              <Button
                 style={{ marginLeft: 'auto' }}
                 disabled={!typed || check.state === 'busy'}
                 onClick={() =>
@@ -100,12 +106,12 @@ function Session() {
                 }
               >
                 Use this token
-              </button>
+              </Button>
             )}
           </div>
         )}
-      </div>
-    </section>
+      </CardContent>
+    </Card>
   )
 }
 
@@ -129,77 +135,77 @@ export function Settings() {
 
       <div className="settings">
         {/* Buttons: under the hash router a #section link is another page. */}
-        <nav className="settings-nav" aria-label="Settings sections">
+        <nav className="sticky top-20 grid gap-0.5" aria-label="Settings sections">
           {SECTIONS.map(([id, label]) => (
-            <button key={id} type="button" onClick={() => document.getElementById(id)?.scrollIntoView({ block: 'start' })}>
+            <Button key={id} variant="ghost" className="justify-start text-muted-foreground" onClick={() => document.getElementById(id)?.scrollIntoView({ block: 'start' })}>
               {label}
-            </button>
+            </Button>
           ))}
         </nav>
         <div style={{ display: 'grid', gap: 24 }}>
           <Session />
 
-          <section className="panel" id="appearance" aria-labelledby="h-appearance">
-            <div className="panel-head">
-              <h2 id="h-appearance">Appearance</h2>
-            </div>
-            <div className="form-section">
+          <Card render={<section />} id="appearance" aria-labelledby="h-appearance">
+            <CardHeader>
+              <CardTitle><h2 id="h-appearance">Appearance</h2></CardTitle>
+            </CardHeader>
+            <CardContent className="grid gap-4">
               <ThemePicker />
               <ColorPicker />
-            </div>
-          </section>
+            </CardContent>
+          </Card>
 
-          <section className="panel" id="data" aria-labelledby="h-data">
-            <div className="panel-head">
-              <h2 id="h-data">Data</h2>
-              <span className="meta">from GET /analytics/status</span>
-            </div>
-            <div className="form-section">
-              <div className="field">
-                <span className="label">What this deployment has on</span>
+          <Card render={<section />} id="data" aria-labelledby="h-data">
+            <CardHeader>
+              <CardTitle><h2 id="h-data">Data</h2></CardTitle>
+              <CardDescription>from GET /analytics/status</CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-4">
+              <Field>
+                <FieldTitle>What this deployment has on</FieldTitle>
                 {demo ? (
                   <>
-                    <div className="segmented" role="group" aria-label="Data level">
-                      {(['live', 'history', 'telemetry'] as const).map((l) => (
-                        <button key={l} type="button" aria-pressed={level === l} onClick={() => setLevel(l)}>
-                          {LEVEL_LABEL[l]}
-                        </button>
-                      ))}
-                    </div>
-                    <span className="hint">
+                    <Segmented
+                      className="w-fit!"
+                      aria-label="Data level"
+                      value={level}
+                      choices={(['live', 'history', 'telemetry'] as const).map((l) => ({ value: l, label: LEVEL_LABEL[l] }))}
+                      onChange={setLevel}
+                    />
+                    <FieldDescription>
                       Demo only: switch to see each screen as a deployment without ClickHouse, with history, or with telemetry too.
-                    </span>
+                    </FieldDescription>
                   </>
                 ) : (
                   <strong>{LEVEL_LABEL[level]}</strong>
                 )}
-              </div>
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th scope="col">Level</th>
-                    <th scope="col">Turned on with</th>
-                    <th scope="col">Adds</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td>Live only</td>
-                    <td className="mono">nothing extra</td>
-                    <td>What runs now, the runs Postgres still holds, every action</td>
-                  </tr>
-                  <tr>
-                    <td>History</td>
-                    <td className="mono">analytics.enabled + clickhouse.url</td>
-                    <td>Weeks of runs, the errors explorer, slowest steps, trends</td>
-                  </tr>
-                  <tr>
-                    <td>Telemetry</td>
-                    <td className="mono">telemetry.enabled</td>
-                    <td>Job traces, CPU and memory of each process, log lines dropped</td>
-                  </tr>
-                </tbody>
-              </table>
+              </Field>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead scope="col">Level</TableHead>
+                    <TableHead scope="col">Turned on with</TableHead>
+                    <TableHead scope="col">Adds</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  <TableRow>
+                    <TableCell>Live only</TableCell>
+                    <TableCell className="mono">nothing extra</TableCell>
+                    <TableCell>What runs now, the runs Postgres still holds, every action</TableCell>
+                  </TableRow>
+                  <TableRow>
+                    <TableCell>History</TableCell>
+                    <TableCell className="mono">analytics.enabled + clickhouse.url</TableCell>
+                    <TableCell>Weeks of runs, the errors explorer, slowest steps, trends</TableCell>
+                  </TableRow>
+                  <TableRow>
+                    <TableCell>Telemetry</TableCell>
+                    <TableCell className="mono">telemetry.enabled</TableCell>
+                    <TableCell>Job traces, CPU and memory of each process, log lines dropped</TableCell>
+                  </TableRow>
+                </TableBody>
+              </Table>
               <dl className="kv">
                 <dt>Logs</dt>
                 <dd>
@@ -218,14 +224,14 @@ export function Settings() {
                   </>
                 )}
               </dl>
-            </div>
-          </section>
+            </CardContent>
+          </Card>
 
-          <section className="panel" id="about" aria-labelledby="h-about">
-            <div className="panel-head">
-              <h2 id="h-about">About this console</h2>
-            </div>
-            <div className="panel-body">
+          <Card render={<section />} id="about" aria-labelledby="h-about">
+            <CardHeader>
+              <CardTitle><h2 id="h-about">About this console</h2></CardTitle>
+            </CardHeader>
+            <CardContent>
               <dl className="kv">
                 <dt>Console</dt>
                 <dd>
@@ -237,17 +243,13 @@ export function Settings() {
                 </dd>
                 <dt>API</dt>
                 <dd>{demo ? 'none' : config ? `reflowfy-api ${config.version}${config.auth ? ' · token required' : ' · no token set'}` : 'not answering yet'}</dd>
-                <dt>Not reported yet</dt>
-                <dd>
-                  Why a run was queued in the DLQ: the API keeps no note on it.
-                </dd>
                 <dt>Shortcuts</dt>
                 <dd>
-                  <kbd>Ctrl K</kbd> or <kbd>/</kbd> search · <kbd>Esc</kbd> closes dialogs and drawers
+                  <Kbd>Ctrl K</Kbd> or <Kbd>/</Kbd> search · <Kbd>Esc</Kbd> closes dialogs and drawers
                 </dd>
               </dl>
-            </div>
-          </section>
+            </CardContent>
+          </Card>
         </div>
       </div>
     </>

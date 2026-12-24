@@ -6,6 +6,7 @@ import type { Execution, Pipeline } from '../api/types'
 import { MIN, endOf, startOf, type Window } from '../lib/timeline'
 import { JobFlow, StateBadge } from './bits'
 import { Facts, runFacts } from './RunTimeline'
+import { Button, buttonVariants } from '@/components/ui/button'
 
 /** One run beside the page, which stays in use: Escape or the button closes it. */
 export function RunPanel({ e, pipeline, now, onClose, onZoom }: { e: Execution; pipeline: Pipeline | undefined; now: number; onClose: () => void; onZoom: (w: Window) => void }) {
@@ -16,7 +17,7 @@ export function RunPanel({ e, pipeline, now, onClose, onZoom }: { e: Execution; 
   })
   useEffect(() => {
     const key = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape' && !document.querySelector('dialog[open], .range-menu')) latest.current()
+      if (ev.key === 'Escape' && !document.querySelector('[data-slot$=-content][data-open]:not([data-slot=tooltip-content])')) latest.current()
     }
     document.addEventListener('keydown', key)
     return () => document.removeEventListener('keydown', key)
@@ -29,9 +30,9 @@ export function RunPanel({ e, pipeline, now, onClose, onZoom }: { e: Execution; 
       <header>
         <h2>{e.pipeline_name}</h2>
         <StateBadge state={e.state} />
-        <button type="button" className="btn btn-ghost btn-icon" aria-label="Close" onClick={onClose}>
-          <X size={16} aria-hidden="true" />
-        </button>
+        <Button type="button" variant="ghost" size="icon-sm" className="ml-auto" aria-label="Close" onClick={onClose}>
+          <X aria-hidden="true" />
+        </Button>
       </header>
       <div className="run-panel-body">
         <JobFlow e={e} large />
@@ -50,17 +51,17 @@ export function RunPanel({ e, pipeline, now, onClose, onZoom }: { e: Execution; 
           </div>
         )}
         <div className="run-panel-actions">
-          <Link className="btn btn-primary" to={`/executions/${e.execution_id}`}>
+          <Link className={buttonVariants()} to={`/executions/${e.execution_id}`}>
             Open run
           </Link>
           {e.jobs.failed > 0 && (
-            <Link className="btn" to={`/executions/${e.execution_id}?tab=errors`}>
+            <Link className={buttonVariants({ variant: 'outline' })} to={`/executions/${e.execution_id}?tab=errors`}>
               See errors
             </Link>
           )}
-          <button type="button" className="btn" onClick={() => onZoom([start - margin, end + margin])}>
+          <Button type="button" variant="outline" onClick={() => onZoom([start - margin, end + margin])}>
             Zoom to this run
-          </button>
+          </Button>
         </div>
       </div>
     </aside>

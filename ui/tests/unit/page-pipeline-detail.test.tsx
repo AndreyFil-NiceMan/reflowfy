@@ -105,7 +105,7 @@ describe('A pipeline on the API', () => {
 
     api.fail('POST', /\/resume$/, 404, { detail: 'No such schedule' })
     await user.click(within(section('Schedules')).getByRole('button', { name: /Resume/ }))
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/No such schedule/))
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Notifications' })).toHaveTextContent(/No such schedule/))
   })
 
   it('reports a pause the API refused', async () => {
@@ -116,7 +116,7 @@ describe('A pipeline on the API', () => {
     await waitFor(() => expect(section('Schedules')).toHaveTextContent('nightly'))
     await user.click(within(section('Schedules')).getByRole('button', { name: /Pause/ }))
     await user.click(within(dialog()).getByRole('button', { name: /Pause schedule/ }))
-    await waitFor(() => expect(screen.getByRole('status')).not.toBeEmptyDOMElement())
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Notifications' })).not.toBeEmptyDOMElement())
   })
 
   it('lists its own runs, however many newer ones other pipelines have', async () => {

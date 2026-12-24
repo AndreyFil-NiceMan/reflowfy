@@ -11,6 +11,11 @@ import { DayNotRead, useNoDay } from '../components/DayNotRead'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from '../components/levels'
 import { useAddressParams } from '../lib/addressParams'
 import { ago, num } from '../lib/format'
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Badge, badgeVariants } from '@/components/ui/badge'
+import { buttonVariants } from '@/components/ui/button'
+import { SearchPick } from '../components/controls'
 
 /** Error types across every pipeline: GET /analytics/pipelines/{name}/errors, merged. */
 export function Errors() {
@@ -59,104 +64,98 @@ export function Errors() {
         </div>
         <div className="actions page-tools">
           <SyncedAgo />
-          <select className="select select-sm" aria-label="Pipeline" value={pipeline} onChange={(e) => set('pipeline', e.target.value)}>
-            <option value="">All pipelines</option>
-            {pipelines.map((p) => (
-              <option key={p.name} value={p.name}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+          <SearchPick
+            label="Pipeline"
+            value={pipeline}
+            onChange={(v) => set('pipeline', v)}
+            options={[{ value: '', label: 'All pipelines' }, ...pipelines.map((p) => ({ value: p.name, label: p.name }))]}
+          />
           <RangePicker value={effective} onChange={(r) => set('range', r === '24h' ? '' : r)} />
         </div>
       </div>
 
       {!history && <NeedsLevel need="history">Showing the last 24 hours, which is what Postgres still holds.</NeedsLevel>}
 
-      <section className="panel" aria-labelledby="h-errors">
-        <div className="panel-head">
-          <h2 id="h-errors">Error types</h2>
-          <span className="meta num">
+      <Card render={<section />} aria-labelledby="h-errors">
+        <CardHeader>
+          <CardTitle><h2 id="h-errors">Error types</h2></CardTitle>
+          <CardDescription className="num">
             {!history && noDay ? 'not known' : `${rows.length} types · ${num(totalJobs)} failed jobs`}
-          </span>
-          <div className="right">
-            <span className="meta">Failed jobs = latest attempt per job · failures = every attempt</span>
-          </div>
-        </div>
+          </CardDescription>
+          <CardAction>
+            <span className="text-xs text-muted-foreground">Failed jobs = latest attempt per job · failures = every attempt</span>
+          </CardAction>
+        </CardHeader>
         {effective === '24h' && <DayNotRead />}
         {!loaded ? (
-          <div className="panel-body">
+          <CardContent>
             <Skeleton rows={6} />
-          </div>
+          </CardContent>
         ) : read.error ? (
           <Empty title="The history could not be read">{read.error}</Empty>
         ) : !history && noDay ? null : rows.length === 0 ? (
           <Empty title="No errors in this range">Widen the range or pick another pipeline.</Empty>
         ) : (
-          <div className="table-wrap">
-            <table className="table stack-sm">
-              <thead>
-                <tr>
-                  <th scope="col">Error</th>
-                  <th scope="col" className="r">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead scope="col">Error</TableHead>
+                  <TableHead scope="col" className="text-right">
                     Failed jobs
-                  </th>
-                  <th scope="col" className="r">
+                  </TableHead>
+                  <TableHead scope="col" className="text-right">
                     Failures
-                  </th>
-                  <th scope="col">Per {effective === '24h' ? 'hour' : 'day'}</th>
-                  <th scope="col">Pipelines</th>
-                  <th scope="col">Seen</th>
-                  <th scope="col" />
-                </tr>
-              </thead>
-              <tbody>
+                  </TableHead>
+                  <TableHead scope="col">Per {effective === '24h' ? 'hour' : 'day'}</TableHead>
+                  <TableHead scope="col">Pipelines</TableHead>
+                  <TableHead scope="col">Seen</TableHead>
+                  <TableHead scope="col" />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {rows.map((r) => (
-                  <tr key={r.error_type}>
-                    <td className="s-a">
-                      <span className="error-type">
-                        <i aria-hidden="true" />
-                        {r.error_type}
-                      </span>
-                      {!r.retried && (
-                        <span className="tag" style={{ marginLeft: 8 }}>
-                          never retried
+                  <TableRow key={r.error_type}>
+                    <TableCell className="min-w-72">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="error-type">
+                          <i aria-hidden="true" />
+                          {r.error_type}
                         </span>
-                      )}
+                        {!r.retried && <Badge variant="secondary">never retried</Badge>}
+                      </div>
                       <span className="sub mono">{r.message}</span>
-                    </td>
-                    <td className="r num s-b" style={{ fontWeight: 600 }}>
+                    </TableCell>
+                    <TableCell className="num text-right" style={{ fontWeight: 600 }}>
                       {num(r.failed_jobs)}
-                    </td>
-                    <td className="r num s-d">{num(r.failures)}</td>
-                    <td className="s-e">
-                      {r.series.length ? <Spark values={r.series} width={96} height={22} color="var(--fail)" /> : <span className="muted">—</span>}
-                    </td>
-                    <td className="s-e">
+                    </TableCell>
+                    <TableCell className="num text-right">{num(r.failures)}</TableCell>
+                    <TableCell>
+                      {r.series.length ? <Spark values={r.series} width={96} height={22} color="var(--fail)" /> : <span className="dim">—</span>}
+                    </TableCell>
+                    <TableCell>
                       {r.pipelines.map((p) => (
-                        <Link key={p} to={`/pipelines/${p}`} className="tag" style={{ marginRight: 4, textDecoration: 'none' }}>
+                        <Link key={p} to={`/pipelines/${p}`} className={badgeVariants({ variant: 'secondary' })} style={{ marginRight: 4, textDecoration: 'none' }}>
                           {p}
                         </Link>
                       ))}
-                    </td>
-                    <td className="s-c num">
+                    </TableCell>
+                    <TableCell className="num">
                       <span>last {ago(r.last_seen)}</span>
-                      <span className="sub">first {ago(r.first_seen)} · {num(r.affected_runs)} runs</span>
-                    </td>
-                    <td className="r">
+                      <span className="sub">first {ago(r.first_seen)} · {num(r.affected_runs)} {r.affected_runs === 1 ? 'run' : 'runs'}</span>
+                    </TableCell>
+                    <TableCell className="text-right">
                       {r.sample && (
-                        <Link className="btn btn-sm" to={`/executions/${r.sample.execution_id}?tab=errors&job=${r.sample.job_id}`}>
-                          Open a failing job <ArrowRight size={13} />
+                        <Link className={buttonVariants({ variant: 'outline', size: 'sm' })} to={`/executions/${r.sample.execution_id}?tab=errors&job=${r.sample.job_id}`}>
+                          Open a failing job <ArrowRight />
                         </Link>
                       )}
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
-          </div>
+              </TableBody>
+            </Table>
         )}
-      </section>
+      </Card>
     </>
   )
 }

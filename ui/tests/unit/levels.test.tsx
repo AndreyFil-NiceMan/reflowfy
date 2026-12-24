@@ -1,4 +1,5 @@
-import { act, fireEvent, render, renderHook, screen } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { markSynced, setLevel, type DataLevel } from '../../src/api/store'
@@ -95,7 +96,8 @@ describe('KibanaLink', () => {
 })
 
 describe('JobLogs', () => {
-  it('says how to name a Kibana when there is none', () => {
+  it('says how to name a Kibana when there is none', async () => {
+    const user = userEvent.setup()
     render(
       <>
         <JobLogs executionId="e1" jobId="j1" from="2026-12-22T10:00:00Z" to={null} />
@@ -103,10 +105,10 @@ describe('JobLogs', () => {
       </>,
     )
     const button = screen.getByRole('button', { name: 'View logs' })
-    fireEvent.click(button)
+    await user.click(button)
     expect(button).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText('KIBANA_URL')).toBeInTheDocument()
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'beside' }))
-    expect(screen.queryByText('KIBANA_URL')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'beside' }))
+    await waitFor(() => expect(screen.queryByText('KIBANA_URL')).toBeNull())
   })
 })

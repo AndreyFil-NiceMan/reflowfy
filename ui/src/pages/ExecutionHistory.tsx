@@ -11,6 +11,12 @@ import { JobLogs, KibanaLink, SyncedAgo } from '../components/levels'
 import { Drawer } from '../components/overlays'
 import { useAddressParams } from '../lib/addressParams'
 import { duration, fullTime, num, shortId, triggerLabel } from '../lib/format'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Pick, Stat } from '../components/controls'
 
 const PAGE = 25
 const OUTCOMES = ['all', 'completed', 'failed', 'deduplicated', 'skipped', 'cancelled'] as const
@@ -54,7 +60,7 @@ export function ExecutionHistory({ id }: { id: string }) {
     return (
       <>
         <Crumbs title="Execution not found" items={[{ label: 'Executions', to: '/executions' }, { label: 'Not found' }]} />
-        <Empty title={`No execution ${shortId(id)}`} action={<Link className="btn" to="/executions">Back to executions</Link>}>
+        <Empty title={`No execution ${shortId(id)}`} action={<Link className={buttonVariants({ variant: 'outline' })} to="/executions">Back to executions</Link>}>
           {run.error ?? 'It is not in Postgres and not in the history.'}
         </Empty>
       </>
@@ -80,7 +86,7 @@ export function ExecutionHistory({ id }: { id: string }) {
           <h1>{e.pipeline_name}</h1>
           <StateBadge state={e.state} />
           {none && <NoJobsTag />}
-          {(e.depth ?? 0) > 0 && <span className="tag">depth {e.depth}</span>}
+          {(e.depth ?? 0) > 0 && <Badge variant="secondary">depth {e.depth}</Badge>}
         </div>
         <div className="exec-meta">
           <span>
@@ -95,127 +101,106 @@ export function ExecutionHistory({ id }: { id: string }) {
         </div>
       </header>
 
-      <div className="callout callout-warn" role="note">
+      <Alert variant="warning" role="note">
         <History size={16} aria-hidden="true" />
-        <div>
+        <AlertDescription>
           <strong>Shown from history.</strong> Postgres no longer holds this run, so it cannot be retried or changed.
-        </div>
-      </div>
+        </AlertDescription>
+      </Alert>
       {none && <NoJobsCallout state={e.state} />}
       {e.error_message && (
-        <div className="callout callout-fail">
+        <Alert variant={e.state === 'cancelled' ? 'warning' : 'destructive'}>
           <CircleAlert size={16} aria-hidden="true" />
-          <div>
+          <AlertDescription>
             <strong>{e.state === 'cancelled' ? 'Cancelled.' : 'Failed.'}</strong> {e.error_message}
-          </div>
-        </div>
+          </AlertDescription>
+        </Alert>
       )}
 
-      <div className="stat-row">
-        <div className="stat">
-          <span className="k">Jobs</span>
-          <span className="v num">{num(e.total_jobs ?? 0)}</span>
-          <span className="s">
-            {Object.entries(byOutcome)
+      <div className="grid grid-cols-4 gap-4">
+        <Stat name="Jobs" value={num(e.total_jobs ?? 0)} note={Object.entries(byOutcome)
               .map(([o, n]) => `${num(n)} ${o}`)
-              .join(' · ') || (none ? 'none created' : 'none finished')}
-          </span>
-        </div>
-        <div className="stat">
-          <span className="k">Failures</span>
-          <span className="v num">{num(failures)}</span>
-          <span className="s">every failed attempt, retried ones too</span>
-        </div>
-        <div className="stat">
-          <span className="k">Records out</span>
-          <span className="v num">{num(e.records_out ?? 0)}</span>
-          <span className="s">
-            of {num(e.records_in ?? 0)} in{e.records_skipped ? ` · ${num(e.records_skipped)} skipped` : ''}
-          </span>
-        </div>
-        <div className="stat">
-          <span className="k">Job duration</span>
-          <span className="v num">{durations.p50_ms === null ? '—' : duration(durations.p50_ms)}</span>
-          <span className="s">{durations.p99_ms === null ? 'no job finished' : `median · p99 ${duration(durations.p99_ms)} · longest ${duration(durations.max_ms ?? 0)}`}</span>
-        </div>
+              .join(' · ') || (none ? 'none created' : 'none finished')} />
+        <Stat name="Failures" value={num(failures)} note={<>every failed attempt, retried ones too</>} />
+        <Stat name="Records out" value={num(e.records_out ?? 0)} note={<>of {num(e.records_in ?? 0)} in{e.records_skipped ? ` · ${num(e.records_skipped)} skipped` : ''}</>} />
+        <Stat name="Job duration" value={durations.p50_ms === null ? '—' : duration(durations.p50_ms)} note={durations.p99_ms === null ? 'no job finished' : `median · p99 ${duration(durations.p99_ms)} · longest ${duration(durations.max_ms ?? 0)}`} />
       </div>
 
-      <section className="panel" aria-labelledby="h-hist-jobs">
-        <div className="panel-head">
-          <h2 id="h-hist-jobs">Jobs</h2>
-          <span className="meta">one row per finished attempt, newest first</span>
-          <div className="right">
-            <select className="select select-sm" aria-label="Outcome" value={outcome} onChange={(ev) => pick(ev.target.value as (typeof OUTCOMES)[number])}>
-              {OUTCOMES.map((o) => (
-                <option key={o} value={o}>
-                  {o === 'all' ? 'Every outcome' : o}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
+      <Card className="pb-0" render={<section />} aria-labelledby="h-hist-jobs">
+        <CardHeader>
+          <CardTitle><h2 id="h-hist-jobs">Jobs</h2></CardTitle>
+          <CardDescription>one row per finished attempt, newest first</CardDescription>
+          <CardAction>
+            <Pick
+              label="Outcome"
+              value={outcome}
+              onChange={(v) => pick(v as (typeof OUTCOMES)[number])}
+              options={OUTCOMES.map((o) => ({ value: o, label: o === 'all' ? 'Every outcome' : o }))}
+            />
+          </CardAction>
+        </CardHeader>
         {jobs.error ? (
           <Empty title="The jobs could not be read">{jobs.error}</Empty>
         ) : !jobs.data ? (
-          <div className="panel-body">
+          <CardContent>
             <Skeleton rows={5} />
-          </div>
+          </CardContent>
         ) : jobs.data.jobs.length === 0 ? (
           <p className="empty">No {outcome === 'all' ? '' : `${outcome} `}job in the history of this run.</p>
         ) : (
-          <table className="table stack-sm">
-            <thead>
-              <tr>
-                <th scope="col">Job</th>
-                <th scope="col">Outcome</th>
-                <th scope="col" className="r">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">Job</TableHead>
+                <TableHead scope="col">Outcome</TableHead>
+                <TableHead scope="col" className="text-right">
                   Records out
-                </th>
-                <th scope="col" className="r">
+                </TableHead>
+                <TableHead scope="col" className="text-right">
                   Took
-                </th>
-                <th scope="col">Finished</th>
-                <th scope="col">Error</th>
-              </tr>
-            </thead>
-            <tbody>
+                </TableHead>
+                <TableHead scope="col">Finished</TableHead>
+                <TableHead scope="col">Error</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {jobs.data.jobs.map((j) => (
-                <tr key={`${j.job_id} ${j.completed_at}`}>
-                  <td className="s-a">
+                <TableRow key={`${j.job_id} ${j.completed_at}`}>
+                  <TableCell>
                     <button className="copy primary-cell mono" onClick={() => showJob(j.job_id)} aria-label={`Open job ${shortId(j.job_id)}`}>
                       {shortId(j.job_id)}
                     </button>
-                  </td>
-                  <td className="s-b">
+                  </TableCell>
+                  <TableCell>
                     {j.outcome}
                     {j.retry_count > 0 && <span className="sub">retry {j.retry_count}</span>}
-                  </td>
-                  <td className="r num s-c">{num(j.records_output)}</td>
-                  <td className="r num s-d">{duration(j.duration_ms)}</td>
-                  <td className="num s-e">{fullTime(j.completed_at)}</td>
-                  <td className="s-f">
+                  </TableCell>
+                  <TableCell className="num text-right">{num(j.records_output)}</TableCell>
+                  <TableCell className="num text-right">{duration(j.duration_ms)}</TableCell>
+                  <TableCell className="num">{fullTime(j.completed_at)}</TableCell>
+                  <TableCell>
                     {j.error_type ? (
                       <>
                         <strong>{j.error_type}</strong>
                         <span className="sub mono">{j.error_message}</span>
                       </>
                     ) : (
-                      (j.skip_reason ?? <span className="muted">—</span>)
+                      (j.skip_reason ?? <span className="dim">—</span>)
                     )}
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         )}
-        <div className="table-foot">
+        <div className="table-foot -mt-4">
           <span>{slowest.length > 0 && `Slowest job: ${duration(slowest[0].duration_ms)} (${shortId(slowest[0].job_id)})`}</span>
           <div className="right">
-            <button className="btn btn-sm" disabled={cursors.length === 0} onClick={() => setCursors((c) => c.slice(0, -1))}>
+            <Button variant="outline" size="sm" disabled={cursors.length === 0} onClick={() => setCursors((c) => c.slice(0, -1))}>
               Newer
-            </button>
-            <button
-              className="btn btn-sm"
+            </Button>
+            <Button
+              variant="outline" size="sm"
               disabled={!jobs.data?.next_cursor}
               onClick={() => {
                 const next = jobs.data?.next_cursor
@@ -223,10 +208,10 @@ export function ExecutionHistory({ id }: { id: string }) {
               }}
             >
               Older
-            </button>
+            </Button>
           </div>
         </div>
-      </section>
+      </Card>
 
       <Drawer
         open={openJob !== null}

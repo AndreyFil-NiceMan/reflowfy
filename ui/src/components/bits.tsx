@@ -5,9 +5,13 @@ import type { Execution, ExecutionState, JobState, Pipeline } from '../api/types
 import { JOB_STATES } from '../api/types'
 import { useStore } from '../api/store'
 import { copyText } from '../lib/clipboard'
+import { Empty as EmptyRoot, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
+import { Skeleton as Shimmer } from '@/components/ui/skeleton'
 import { stringify } from '../lib/exactJson'
 import { num, pct, stationCodes } from '../lib/format'
 import { jobCount, NO_JOBS_LABEL, noJobs } from '../lib/noJobs'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 
 const STATE_LABEL: Record<ExecutionState | JobState, string> = {
   pending: 'Pending',
@@ -33,10 +37,10 @@ export function Logo() {
 
 export function StateBadge({ state }: { state: ExecutionState | JobState }) {
   return (
-    <span className={`badge badge-${state}`}>
-      <span className="dot" aria-hidden="true" />
+    <Badge variant="outline" className="gap-1.5" data-state={state}>
+      <i className={`seg-${state} size-1.5 rounded-full`} aria-hidden="true" />
       {STATE_LABEL[state]}
-    </span>
+    </Badge>
   )
 }
 
@@ -86,10 +90,10 @@ export function JobFlow({ e, large }: { e: Pick<Execution, 'jobs' | 'total_jobs'
 /** Beside a run's state: it ended (or waits) with an empty plan, which its state alone does not say. */
 export function NoJobsTag() {
   return (
-    <span className="badge badge-neutral">
-      <PackageOpen size={13} aria-hidden="true" />
+    <Badge variant="secondary">
+      <PackageOpen aria-hidden="true" />
       {NO_JOBS_LABEL.none}
-    </span>
+    </Badge>
   )
 }
 
@@ -110,14 +114,14 @@ export function JobsCell({ e, children }: { e: Execution; children?: ReactNode }
 /** On the page of a run that planned no job. `state` is `paused` while it waits to be resumed. */
 export function NoJobsCallout({ state, action }: { state: ExecutionState; action?: ReactNode }) {
   return (
-    <div className="callout callout-info" role="note">
+    <Alert role="note">
       <PackageOpen size={16} aria-hidden="true" />
-      <div>
+      <AlertDescription>
         <strong>This run has no jobs.</strong> The source had nothing to process for these parameters, so nothing was sent.
         {state === 'paused' ? ' Resume ends the run.' : ' If you expected data, check the parameters and the source.'}
-      </div>
+      </AlertDescription>
       {action && <div className="actions">{action}</div>}
-    </div>
+    </Alert>
   )
 }
 
@@ -132,33 +136,12 @@ export function Capacity({ used, max, label }: { used: number; max: number; labe
   )
 }
 
-/** Record volumes on one fixed scale: a dot whose area grows with the order of magnitude. */
-export function Magnitude({ n, color }: { n: number; color?: string }) {
-  const mag = n <= 0 ? 0 : Math.min(7, Math.floor(Math.log10(n)))
-  const size = 4 + mag * 2
-  return (
-    <span className="mag" style={{ color }}>
-      <i style={{ width: size, height: size }} aria-hidden="true" />
-      <span className="num">{num(n)}</span>
-    </span>
-  )
-}
-
 /** The pipeline's fixed station code, unique across the registry. */
 export function usePlateCode(name: string): string {
   // Joined so the selector returns a stable string; no pipelines yet (a list that answered
   // before the catalog) is no names, not one empty name.
   const names = useStore((s) => s.pipelines.map((x) => x.name).join(','))
   return stationCodes(names ? names.split(',') : []).get(name) ?? name.slice(0, 3).toUpperCase()
-}
-
-/** The identity plate at row size, for boards and lists. */
-export function MiniPlate({ name }: { name: string }) {
-  return (
-    <span className="mini-plate" aria-hidden="true">
-      {usePlateCode(name)}
-    </span>
-  )
 }
 
 export function Plate({ p, link = true }: { p: Pipeline; link?: boolean }) {
@@ -182,7 +165,7 @@ export function Plate({ p, link = true }: { p: Pipeline; link?: boolean }) {
           <span>{p.source.type}</span>
           <span className="arrow" aria-label="to">→</span>
           <span>{p.destination.type}</span>
-          {p.kind === 'push' && <span className="tag">push</span>}
+          {p.kind === 'push' && <Badge variant="secondary">push</Badge>}
         </div>
       </div>
     </div>
@@ -245,9 +228,9 @@ export function JobBars({ days, per }: { days: { at: string; jobs: number; faile
 
 export function Skeleton({ rows = 4 }: { rows?: number }) {
   return (
-    <div style={{ display: 'grid', gap: 12, padding: 16 }} aria-busy="true" aria-label="Loading">
+    <div className="grid gap-3 p-4" aria-busy="true" aria-label="Loading">
       {Array.from({ length: rows }, (_, i) => (
-        <span key={i} className="skeleton" style={{ width: `${90 - (i % 3) * 18}%` }} />
+        <Shimmer key={i} className="h-4" style={{ width: `${90 - (i % 3) * 18}%` }} />
       ))}
     </div>
   )
@@ -255,11 +238,15 @@ export function Skeleton({ rows = 4 }: { rows?: number }) {
 
 export function Empty({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
   return (
-    <div className="empty">
-      <h3>{title}</h3>
-      {children && <p>{children}</p>}
+    <EmptyRoot className="gap-3 py-12">
+      <EmptyHeader className="max-w-md">
+        <EmptyTitle>
+          <h3>{title}</h3>
+        </EmptyTitle>
+        {children && <EmptyDescription>{children}</EmptyDescription>}
+      </EmptyHeader>
       {action}
-    </div>
+    </EmptyRoot>
   )
 }
 
@@ -286,7 +273,7 @@ export function useNow(intervalMs = 1000): number {
 /** Runtime params as key=value tags, so a long payload wraps between pairs, never inside one. */
 export function ParamTags({ params }: { params: Record<string, unknown> }) {
   const entries = Object.entries(params)
-  if (entries.length === 0) return <span className="muted">no params</span>
+  if (entries.length === 0) return <span className="dim">no params</span>
   return (
     <span className="param-tags">
       {entries.map(([k, v]) => (

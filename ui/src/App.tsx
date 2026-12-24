@@ -6,6 +6,7 @@ import { Shell } from './components/Shell'
 import { Crumbs } from './components/Crumbs'
 import { Empty } from './components/bits'
 import { ToastProvider } from './components/overlays'
+import { buttonVariants } from '@/components/ui/button'
 import { Overview } from './pages/Overview'
 import { Executions } from './pages/Executions'
 import { ExecutionDetail } from './pages/ExecutionDetail'
@@ -26,7 +27,7 @@ function NotFound() {
       <Empty
         title="This page does not exist"
         action={
-          <Link className="btn" to="/">
+          <Link className={buttonVariants({ variant: 'outline' })} to="/">
             Go to the overview
           </Link>
         }

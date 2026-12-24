@@ -17,11 +17,11 @@ export function Crumbs({ items, title }: { items: Crumb[]; title: string }) {
   }, [title])
   if (!slot) return null
   return createPortal(
-    <nav aria-label="Breadcrumb" style={{ display: 'contents' }}>
+    <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 text-muted-foreground">
       {items.map((c, i) => (
         <Fragment key={`${c.label}-${i}`}>
           {i > 0 && <ChevronRight size={14} aria-hidden="true" />}
-          {c.to && i < items.length - 1 ? <Link to={c.to}>{c.label}</Link> : <span aria-current="page">{c.label}</span>}
+          {c.to && i < items.length - 1 ? <Link to={c.to} className="hover:text-foreground">{c.label}</Link> : <span className="truncate font-medium text-foreground" aria-current="page">{c.label}</span>}
         </Fragment>
       ))}
     </nav>,

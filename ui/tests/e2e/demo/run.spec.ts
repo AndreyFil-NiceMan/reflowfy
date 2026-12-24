@@ -1,4 +1,4 @@
-import { expect, open, test, titled, toast } from '../fixtures'
+import { expect, open, pick, test, titled, toast } from '../fixtures'
 
 test('runs a pull pipeline once its required params are set', async ({ page }) => {
   await open(page, '/pipelines/orders_to_kafka/run')
@@ -74,7 +74,7 @@ test('loads the records of a push pipeline from Elasticsearch, then runs it', as
   await open(page, '/pipelines/order_enrichment/run')
   await page.getByRole('button', { name: 'Open Archaeologist' }).click()
   const panel = page.getByRole('dialog', { name: /Archaeologist/ })
-  await panel.getByLabel('Elasticsearch source').selectOption('orders_archive')
+  await pick(page, panel.getByLabel('Elasticsearch source'), 'orders_archive')
   await expect(panel.getByLabel('Index')).toHaveValue('orders-*')
   await panel.getByLabel('ID field').fill('order_id')
   await panel.getByLabel('ID field').press('Enter')

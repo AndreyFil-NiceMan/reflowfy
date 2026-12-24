@@ -8,6 +8,10 @@ import { LEVEL_LABEL, NeedsLevel, useLevel } from '../components/levels'
 import { ago, num } from '../lib/format'
 import type { ProcessUsage, SystemPoint, SystemUsage } from '../api/schema'
 import type { SystemHealth } from '../api/types'
+import { Badge } from '@/components/ui/badge'
+import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Stat } from '../components/controls'
 
 /** Service health and the worker processes (GET /system/health when live), history sync
  * (GET /analytics/status), each process's CPU and memory (GET /analytics/system, telemetry). */
@@ -48,44 +52,32 @@ export function System() {
           <p>Is the platform itself healthy: services, the history sync, and each process.</p>
         </div>
         <div className="actions">
-          <span className="tag">{LEVEL_LABEL[level]}</span>
+          <Badge variant="secondary">{LEVEL_LABEL[level]}</Badge>
         </div>
       </div>
 
-      <div className="services" role="list" aria-label="Service health">
+      <div className="grid auto-cols-fr grid-flow-col gap-4" role="list" aria-label="Service health">
         {services(health).map((s) => (
-          <div key={s.name} className="service" role="listitem">
-            <span className={`light light-${s.status}`} aria-label={s.status} />
-            <span className="name">{s.name}</span>
-            <span className="detail">{s.detail}</span>
-          </div>
+          <Card key={s.name} size="sm" role="listitem" className="gap-1 px-4">
+            <span className="flex items-center gap-2 font-medium">
+              <span className={`light light-${s.status}`} role="img" aria-label={s.status} />
+              {s.name}
+            </span>
+            <span className="text-xs text-muted-foreground">{s.detail}</span>
+          </Card>
         ))}
       </div>
 
-      <div className="stat-row">
-        <div className="stat">
-          <span className="k">Workers online</span>
-          <span className="v num">{health ? (health.mode === 'local' ? '—' : health.online) : mock ? '6' : '—'}</span>
-          <span className="s">
-            {health
+      <div className="grid grid-cols-4 gap-4">
+        <Stat name="Workers online" value={health ? (health.mode === 'local' ? '—' : health.online) : mock ? '6' : '—'} note={health
               ? health.mode === 'local'
                 ? 'local mode: the manager runs the jobs'
                 : `${health.busy} busy · ${health.partitions} partitions`
               : mock
                 ? `${Math.min(6, busy)} busy · 6 partitions`
-                : 'the manager has not said'}
-          </span>
-        </div>
-        <div className="stat">
-          <span className="k">DLQ depth</span>
-          <span className="v num">{dlq.filter((d) => d.status === 'pending').length}</span>
-          <span className="s">{due} due now</span>
-        </div>
-        <div className="stat">
-          <span className="k">Log lines dropped · 24 h</span>
-          <span className={`v num${dropped ? ' fail-text' : ''}`}>{dropped === null ? '—' : num(dropped)}</span>
-          <span className="s">
-            {!telemetry
+                : 'the manager has not said'} />
+        <Stat name="DLQ depth" value={dlq.filter((d) => d.status === 'pending').length} note={<>{due} due now</>} />
+        <Stat name="Log lines dropped · 24 h" value={dropped === null ? '—' : num(dropped)} bad={Boolean(dropped)} note={!telemetry
               ? 'needs telemetry'
               : day24.error
                 ? 'could not be read'
@@ -93,64 +85,58 @@ export function System() {
                   ? 'reading'
                   : dropped
                     ? 'Elasticsearch was slower than the logs, or down'
-                    : 'none was lost'}
-          </span>
-        </div>
-        <div className="stat">
-          <span className="k">History sync lag</span>
-          <span className="v num">{history ? `${worstLag} s` : '—'}</span>
-          <span className="s">{!history ? 'analytics off' : syncError ? `last pass failed: ${syncError}` : 'every 10 s, plus a nudge when a run ends'}</span>
-        </div>
+                    : 'none was lost'} />
+        <Stat name="History sync lag" value={history ? `${worstLag} s` : '—'} note={!history ? 'analytics off' : syncError ? `last pass failed: ${syncError}` : 'every 10 s, plus a nudge when a run ends'} />
       </div>
 
-      <section className="panel" aria-labelledby="h-sync">
-        <div className="panel-head">
-          <h2 id="h-sync">History sync</h2>
-          <span className="meta">manager → ClickHouse, finished rows only</span>
-        </div>
+      <Card render={<section />} aria-labelledby="h-sync">
+        <CardHeader>
+          <CardTitle><h2 id="h-sync">History sync</h2></CardTitle>
+          <CardDescription>manager → ClickHouse, finished rows only</CardDescription>
+        </CardHeader>
         {history ? (
-          <table className="table stack-sm">
-            <thead>
-              <tr>
-                <th scope="col">Stream</th>
-                <th scope="col">Table</th>
-                <th scope="col" className="r">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">Stream</TableHead>
+                <TableHead scope="col">Table</TableHead>
+                <TableHead scope="col" className="text-right">
                   Lag
-                </th>
-                <th scope="col" className="r">
+                </TableHead>
+                <TableHead scope="col" className="text-right">
                   Waiting
-                </th>
-                <th scope="col">Copied up to</th>
-              </tr>
-            </thead>
-            <tbody>
+                </TableHead>
+                <TableHead scope="col">Copied up to</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {streams.map((s) => (
-                <tr key={s.stream}>
-                  <td className="s-a">
+                <TableRow key={s.stream}>
+                  <TableCell>
                     <strong>{s.stream}</strong>
-                  </td>
-                  <td className="mono s-e">{s.table}</td>
-                  <td className="r num s-b">{s.lag_s} s</td>
-                  <td className="r num s-d">{s.pending_rows ? `${num(s.pending_rows)} rows` : '—'}</td>
-                  <td className="dim s-c">{s.synced_until ? ago(s.synced_until, now) : 'nothing yet'}</td>
-                </tr>
+                  </TableCell>
+                  <TableCell className="mono">{s.table}</TableCell>
+                  <TableCell className="num text-right">{s.lag_s} s</TableCell>
+                  <TableCell className="num text-right">{s.pending_rows ? `${num(s.pending_rows)} rows` : '—'}</TableCell>
+                  <TableCell className="dim">{s.synced_until ? ago(s.synced_until, now) : 'nothing yet'}</TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         ) : (
           <NeedsLevel need="history">Runs older than about a day are purged from Postgres and not kept anywhere.</NeedsLevel>
         )}
-      </section>
+      </Card>
 
       {health && <Workers health={health} now={now} />}
 
-      <section className="panel" aria-labelledby="h-processes">
-        <div className="panel-head">
-          <h2 id="h-processes">Processes</h2>
-          <span className="meta">now, and over the last hour</span>
-        </div>
+      <Card render={<section />} aria-labelledby="h-processes">
+        <CardHeader>
+          <CardTitle><h2 id="h-processes">Processes</h2></CardTitle>
+          <CardDescription>now, and over the last hour</CardDescription>
+        </CardHeader>
         {telemetry ? <Processes read={hour} now={now} /> : <NeedsLevel need="telemetry">CPU and memory of each process come from the collector’s metrics.</NeedsLevel>}
-      </section>
+      </Card>
     </>
   )
 }
@@ -166,53 +152,51 @@ const outcomeList = (outcomes: Record<string, number>): string =>
 /** The worker processes' own rows: what each holds and runs now, and when it last beat. */
 function Workers({ health, now }: { health: SystemHealth; now: number }) {
   return (
-    <section className="panel" aria-labelledby="h-workers">
-      <div className="panel-head">
-        <h2 id="h-workers">Workers</h2>
-        <span className="meta">each worker writes its own row every few seconds</span>
-      </div>
+    <Card render={<section />} aria-labelledby="h-workers">
+      <CardHeader>
+        <CardTitle><h2 id="h-workers">Workers</h2></CardTitle>
+        <CardDescription>each worker writes its own row every few seconds</CardDescription>
+      </CardHeader>
       {health.mode === 'local' ? (
         <p className="empty">Local mode: the manager runs every job itself, so there are no worker processes.</p>
       ) : health.workers.length === 0 ? (
         <p className="empty">No worker has reported in the last hour.</p>
       ) : (
-        <div className="table-wrap">
-          <table className="table stack-sm">
-            <thead>
-              <tr>
-                <th scope="col">Worker</th>
-                <th scope="col">State</th>
-                <th scope="col">Partitions</th>
-                <th scope="col">Doing</th>
-                <th scope="col" className="r">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">Worker</TableHead>
+                <TableHead scope="col">State</TableHead>
+                <TableHead scope="col">Partitions</TableHead>
+                <TableHead scope="col">Doing</TableHead>
+                <TableHead scope="col" className="text-right">
                   Jobs done · failed
-                </th>
-                <th scope="col">Last beat</th>
-              </tr>
-            </thead>
-            <tbody>
+                </TableHead>
+                <TableHead scope="col">Last beat</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {health.workers.map((w) => (
-                <tr key={w.worker_id}>
-                  <td className="mono s-a" title={w.worker_id}>
+                <TableRow key={w.worker_id}>
+                  <TableCell className="mono" title={w.worker_id}>
                     {w.hostname}
-                  </td>
-                  <td className="s-e">
+                  </TableCell>
+                  <TableCell>
                     <span className={`light ${WORKER_LIGHT[w.status]}`} aria-hidden="true" /> {w.status}
-                  </td>
-                  <td className="mono s-b">{w.partitions.length ? w.partitions.join(', ') : '—'}</td>
-                  <td className="mono dim s-c">{w.current_job_id ?? 'idle'}</td>
-                  <td className="r num s-d" title={outcomeList(w.job_outcomes)}>
+                  </TableCell>
+                  <TableCell className="mono">{w.partitions.length ? w.partitions.join(', ') : '—'}</TableCell>
+                  <TableCell className="mono dim">{w.current_job_id ?? 'idle'}</TableCell>
+                  <TableCell className="num text-right" title={outcomeList(w.job_outcomes)}>
                     {num(w.job_outcomes.completed ?? 0)} ·{' '}
                     <span className={w.job_outcomes.failed ? 'fail-text' : ''}>{num(w.job_outcomes.failed ?? 0)}</span>
-                  </td>
-                  <td className="dim s-c">{ago(w.heartbeat_at, now)}</td>
-                </tr>
+                  </TableCell>
+                  <TableCell className="dim">{ago(w.heartbeat_at, now)}</TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
-        </div>
+            </TableBody>
+          </Table>
       )}
-    </section>
+    </Card>
   )
 }
 
@@ -229,45 +213,43 @@ function Processes({ read, now }: { read: HistoryRead<SystemUsage>; now: number 
   const processes = read.data.processes ?? []
   if (processes.length === 0) return <p className="empty">Nothing was scraped in the last hour. Is the collector running?</p>
   return (
-    <div className="table-wrap">
-      <table className="table stack-sm">
-        <thead>
-          <tr>
-            <th scope="col">Process</th>
-            <th scope="col">Service</th>
-            <th scope="col">CPU</th>
-            <th scope="col">Memory</th>
-            <th scope="col" className="r">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead scope="col">Process</TableHead>
+            <TableHead scope="col">Service</TableHead>
+            <TableHead scope="col">CPU</TableHead>
+            <TableHead scope="col">Memory</TableHead>
+            <TableHead scope="col" className="text-right">
               Log lines dropped
-            </th>
-            <th scope="col">Last scraped</th>
-          </tr>
-        </thead>
-        <tbody>
+            </TableHead>
+            <TableHead scope="col">Last scraped</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {processes.map((p) => (
             <Process key={`${p.service} ${p.instance}`} p={p} now={now} />
           ))}
-        </tbody>
-      </table>
-    </div>
+        </TableBody>
+      </Table>
   )
 }
 
 function Process({ p, now }: { p: ProcessUsage; now: number }) {
   const gone = now - Date.parse(p.last_seen_at) > GONE_MS
   return (
-    <tr>
-      <td className="mono s-a">{p.instance}</td>
-      <td className="s-e">{p.service}</td>
-      <td className="s-b">
+    <TableRow>
+      <TableCell className="mono">{p.instance}</TableCell>
+      <TableCell>{p.service}</TableCell>
+      <TableCell>
         <Usage points={p.cpu_cores} gone={gone} show={(v) => `${v.toFixed(2)} cores`} />
-      </td>
-      <td className="s-d">
+      </TableCell>
+      <TableCell>
         <Usage points={p.memory_bytes} gone={gone} show={(v) => `${num(Math.round(v / 1024 / 1024))} MiB`} />
-      </td>
-      <td className={`r num s-c${p.logs_dropped ? ' fail-text' : ''}`}>{num(p.logs_dropped)}</td>
-      <td className={gone ? 'fail-text s-c' : 'dim s-c'}>{ago(p.last_seen_at, now)}</td>
-    </tr>
+      </TableCell>
+      <TableCell className={`num text-right${p.logs_dropped ? ' fail-text' : ''}`}>{num(p.logs_dropped)}</TableCell>
+      <TableCell className={gone ? 'fail-text' : 'dim'}>{ago(p.last_seen_at, now)}</TableCell>
+    </TableRow>
   )
 }
 

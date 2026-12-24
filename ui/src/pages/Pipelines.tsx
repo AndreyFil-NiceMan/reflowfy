@@ -12,6 +12,11 @@ import { Empty, Plate, Spark, StateBadge } from '../components/bits'
 import { LoadProblems } from '../components/LoadProblems'
 import { useLevel } from '../components/levels'
 import { ago, cronText, duration, num, rate } from '../lib/format'
+import { Badge } from '@/components/ui/badge'
+import { Card } from '@/components/ui/card'
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { Segmented } from '../components/controls'
 
 /** How the pipeline's runs went over the range (`GET /analytics/pipelines`). */
 function Record({ of: h, loading }: { of: PipelineHistory | undefined; loading: boolean }) {
@@ -68,26 +73,25 @@ export function Pipelines() {
 
       <LoadProblems problems={problems} />
 
-      <section className="panel">
+      <Card render={<section />}>
         <div className="filters" role="search">
-          <div className="search">
-            <Search size={15} />
-            <input className="input input-sm" placeholder="Name, folder, source or destination" aria-label="Filter pipelines" value={q} onChange={(e) => setQ(e.target.value)} />
-          </div>
-          <div className="segmented" role="group" aria-label="Kind">
-            {(
-              [
-                ['all', 'All'],
-                ['pull', 'Pull'],
-                ['push', 'Push'],
-                ['scheduled', 'Scheduled'],
-              ] as const
-            ).map(([v, l]) => (
-              <button key={v} aria-pressed={kind === v} onClick={() => setKind(v)}>
-                {l}
-              </button>
-            ))}
-          </div>
+          <InputGroup className="w-72">
+            <InputGroupInput placeholder="Name, folder, source or destination" aria-label="Filter pipelines" value={q} onChange={(e) => setQ(e.target.value)} />
+            <InputGroupAddon>
+              <Search aria-hidden="true" />
+            </InputGroupAddon>
+          </InputGroup>
+          <Segmented
+            aria-label="Kind"
+            value={kind}
+            onChange={setKind}
+            choices={[
+              { value: 'all', label: 'All' },
+              { value: 'pull', label: 'Pull' },
+              { value: 'push', label: 'Push' },
+              { value: 'scheduled', label: 'Scheduled' },
+            ]}
+          />
           <span className="dim" style={{ marginLeft: 'auto', fontSize: 13 }}>
             {num(pipelines.length)} pipelines in {new Set(pipelines.map((p) => p.folder)).size} folders
           </span>
@@ -99,7 +103,7 @@ export function Pipelines() {
         )}
 
         {groups.length === 0 ? (
-          <Empty title="No pipeline matches" action={<button className="btn" onClick={() => { setQ(''); setKind('all') }}>Clear filters</button>}>
+          <Empty title="No pipeline matches" action={<Button variant="outline" onClick={() => { setQ(''); setKind('all') }}>Clear filters</Button>}>
             {problems.length > 0 && 'One that did not load is not listed: see the errors above.'}
           </Empty>
         ) : (
@@ -140,25 +144,25 @@ export function Pipelines() {
                     )}
                     <div>
                       <div className="cell-label">Schedule</div>
-                      <div className="cell-value">
+                      <div className="cell-value whitespace-nowrap">
                         {p.schedules.length === 0 ? (
                           <span className="dim">On demand</span>
                         ) : (
                           <>
-                            <CalendarClock size={14} className="dim" aria-hidden="true" />
+                            <CalendarClock size={14} className="dim shrink-0" aria-hidden="true" />
                             {cronText(p.schedules[0].cron)}
                             {p.schedules.length > 1 && <span className="dim">+{p.schedules.length - 1}</span>}
-                            {p.schedules.some((s) => s.paused) && <span className="badge badge-paused">Paused</span>}
+                            {p.schedules.some((s) => s.paused) && <Badge variant="outline" className="border-warn/30 bg-warn-soft text-warn">Paused</Badge>}
                           </>
                         )}
                       </div>
                     </div>
                     <div style={{ display: 'flex', gap: 8 }}>
-                      <Link className="btn btn-sm" to={`/pipelines/${p.name}`}>
+                      <Link className={buttonVariants({ variant: 'outline', size: 'sm' })} to={`/pipelines/${p.name}`}>
                         Details
                       </Link>
-                      <Link className="btn btn-sm btn-primary" to={`/pipelines/${p.name}/run`}>
-                        <Play size={12} /> Run
+                      <Link className={buttonVariants({ size: 'sm' })} to={`/pipelines/${p.name}/run`}>
+                        <Play /> Run
                       </Link>
                     </div>
                   </div>
@@ -167,7 +171,7 @@ export function Pipelines() {
             </div>
           ))
         )}
-      </section>
+      </Card>
     </>
   )
 }

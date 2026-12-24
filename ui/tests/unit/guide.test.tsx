@@ -75,6 +75,7 @@ describe('the guide', () => {
 
   it('goes back a step, and closes on Escape', async () => {
     const { user } = await lesson(/Find your way around/)
+    await says('1 of 5')
     await user.click(within(card()).getByRole('button', { name: 'Next' }))
     await says('2 of 5')
     await user.click(within(card()).getByRole('button', { name: 'Back' }))

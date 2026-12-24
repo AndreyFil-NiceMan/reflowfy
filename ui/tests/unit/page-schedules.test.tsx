@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { SCHEDULES } from '../../src/api/mockData'
 import { fakeApi, noApi } from './fakeApi'
-import { onSource, renderAt, titled, toastSays } from './render'
+import { closeToasts, onSource, renderAt, titled, toastSays } from './render'
 
 const board = () => screen.getByRole('region', { name: 'Next scheduled runs' })
 const byPipeline = () => screen.getByRole('region', { name: 'Pause every schedule of a pipeline' })
@@ -134,7 +134,7 @@ describe('Schedules on the API', () => {
     await waitFor(() => expect(boardRows()).toHaveLength(1))
     await user.click(within(rowOf('nightly')).getByRole('button', { name: /Resume/ }))
     await toastSays(/No such schedule/)
-    await user.click(screen.getByRole('button', { name: 'Dismiss' }))
+    await closeToasts(user)
     await user.click(within(pipelineRow('orders_sync')).getByRole('button', { name: /Resume all/ }))
     await toastSays(/No such schedule/)
   })

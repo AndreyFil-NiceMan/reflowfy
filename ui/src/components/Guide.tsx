@@ -6,7 +6,10 @@ import { ArrowLeft, ArrowRight, ChevronRight, CircleCheck, X } from 'lucide-reac
 import { useStore } from '../api/store'
 import { LESSONS, type Known, type Lesson } from '../lib/guide'
 import { Dialog } from './overlays'
+import { Button } from '@/components/ui/button'
 
+/** A dialog or side panel over the page. */
+const COVER = '[data-slot=dialog-content][data-open], [data-slot=sheet-content][data-open]'
 const GAP = 14
 const EDGE = 16
 /** How long a page may take to show a step's element before the step says there is none. */
@@ -38,7 +41,7 @@ function useSpot(name: string | null, key: string) {
       const box = r ? { top: r.top, left: r.left, width: r.width, height: r.height } : null
       const late = !box && performance.now() - began > SETTLE_MS
       // A dialog or drawer covers the page: the guide steps aside until it is closed.
-      const covered = document.querySelector('dialog[open]') !== null
+      const covered = document.querySelector(COVER) !== null
       const next = JSON.stringify([box, late, covered])
       if (next !== last) {
         last = next
@@ -112,6 +115,11 @@ export function GuideLesson({ lesson, onClose, onDone }: { lesson: Lesson; onClo
   }, [n])
 
   const hidden = spot.covered
+  // Back from behind a dialog, such as the closing menu it was picked in: it takes the focus unless something has it.
+  useEffect(() => {
+    if (!hidden && document.activeElement === document.body) heading.current?.focus({ preventScroll: true })
+  }, [hidden])
+
   useEffect(() => {
     const el = card.current
     if (!el) return
@@ -121,7 +129,7 @@ export function GuideLesson({ lesson, onClose, onDone }: { lesson: Lesson; onClo
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !document.querySelector('dialog[open]')) onClose()
+      if (e.key === 'Escape' && !document.querySelector(COVER)) onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -150,9 +158,9 @@ export function GuideLesson({ lesson, onClose, onDone }: { lesson: Lesson; onClo
           <span>
             {lesson.title} · {n + 1} of {lesson.steps.length}
           </span>
-          <button className="btn btn-ghost btn-icon btn-sm" aria-label="Close the guide" onClick={onClose}>
-            <X size={15} />
-          </button>
+          <Button variant="ghost" size="icon-sm" aria-label="Close the guide" onClick={onClose}>
+            <X />
+          </Button>
         </div>
         <h2 id="guide-step" ref={heading} tabIndex={-1}>
           {step.title}
@@ -171,19 +179,19 @@ export function GuideLesson({ lesson, onClose, onDone }: { lesson: Lesson; onClo
         </div>
         <div className="guide-foot">
           {n > 0 && (
-            <button className="btn btn-sm" onClick={() => setN(n - 1)}>
-              <ArrowLeft size={13} /> Back
-            </button>
+            <Button variant="outline" size="sm" onClick={() => setN(n - 1)}>
+              <ArrowLeft /> Back
+            </Button>
           )}
           {left ? (
-            <button className="btn btn-sm btn-primary" onClick={back}>
+            <Button size="sm" onClick={back}>
               Take me back
-            </button>
+            </Button>
           ) : (
-            <button className={step.task && !absent ? 'btn btn-sm' : 'btn btn-sm btn-primary'} onClick={() => (lastStep ? onDone() : setN(n + 1))}>
+            <Button size="sm" variant={step.task && !absent ? 'outline' : 'default'} onClick={() => (lastStep ? onDone() : setN(n + 1))}>
               {lastStep ? 'Finish' : step.task && !absent ? 'Do it for me' : 'Next'}
-              {!lastStep && <ArrowRight size={13} />}
-            </button>
+              {!lastStep && <ArrowRight />}
+            </Button>
           )}
         </div>
       </div>
@@ -193,7 +201,7 @@ export function GuideLesson({ lesson, onClose, onDone }: { lesson: Lesson; onClo
 
 export function GuideMenu({ open, done, onClose, onPick }: { open: boolean; done: string[]; onClose: () => void; onPick: (lesson: Lesson) => void }) {
   return (
-    <Dialog open={open} onClose={onClose} title="What do you want to do?" labelledBy="guide-title" footer={<button className="btn" onClick={onClose}>Close</button>}>
+    <Dialog open={open} onClose={onClose} title="What do you want to do?" footer={<Button variant="outline" onClick={onClose}>Close</Button>}>
       <p>Each lesson points at the real pages and takes about a minute. It never starts, retries or stops a run for you.</p>
       <ul className="guide-lessons">
         {LESSONS.map((l) => (

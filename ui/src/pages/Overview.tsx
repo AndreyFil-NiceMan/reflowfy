@@ -13,6 +13,9 @@ import { RunTimeline } from '../components/RunTimeline'
 import { TimeRangeBar, rangeText, useTimeRange } from '../components/TimeRangeBar'
 import { dayClock, num } from '../lib/format'
 import { isIn, type Window } from '../lib/timeline'
+import { Card, CardAction, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { buttonVariants } from '@/components/ui/button'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 export function Overview() {
   const pipelines = useStore((s) => s.pipelines)
@@ -69,16 +72,16 @@ export function Overview() {
 function Errors({ window: view, following, label, runs, now, onLook }: { window: Window; following: boolean; label: string; runs: Execution[]; now: number; onLook: (pipelines: string[] | null) => void }) {
   const { rows, loading, error, data } = useErrorsIn(view, following, runs, now)
   return (
-    <section className="panel" aria-labelledby="h-errors" data-guide="errors">
-      <div className="panel-head">
-        <h2 id="h-errors">Errors</h2>
-        <span className="meta num">{label.toLowerCase()}, all pipelines</span>
-        <div className="right">
-          <Link to="/errors" className="btn btn-sm btn-ghost">
-            All errors <ArrowRight size={13} aria-hidden="true" />
+    <Card render={<section />} aria-labelledby="h-errors" data-guide="errors">
+      <CardHeader>
+        <CardTitle><h2 id="h-errors">Errors</h2></CardTitle>
+        <CardDescription className="num">{label.toLowerCase()}, all pipelines</CardDescription>
+        <CardAction>
+          <Link to="/errors" className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+            All errors <ArrowRight aria-hidden="true" />
           </Link>
-        </div>
-      </div>
+        </CardAction>
+      </CardHeader>
       {error ? (
         <Empty title="The errors could not be read">{error}</Empty>
       ) : loading && !data ? (
@@ -86,45 +89,45 @@ function Errors({ window: view, following, label, runs, now, onLook }: { window:
       ) : rows.length === 0 ? (
         <p className="empty">No job failed in this range.</p>
       ) : (
-        <div className="table-wrap errors-wrap" onPointerLeave={() => onLook(null)}>
-          <table className="table">
-            <thead>
-              <tr>
-                <th scope="col">Error type</th>
-                <th scope="col">Latest message</th>
-                <th scope="col">Pipelines</th>
-                <th scope="col">When</th>
-                <th scope="col" className="r">
+        <div className="errors-wrap" onPointerLeave={() => onLook(null)}>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">Error type</TableHead>
+                <TableHead scope="col">Latest message</TableHead>
+                <TableHead scope="col">Pipelines</TableHead>
+                <TableHead scope="col">When</TableHead>
+                <TableHead scope="col" className="text-right">
                   Failed jobs
-                </th>
-              </tr>
-            </thead>
-            <tbody>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {rows.map((r) => (
-                <tr key={r.error_type} onPointerEnter={() => onLook(r.pipelines)}>
-                  <td>
+                <TableRow key={r.error_type} onPointerEnter={() => onLook(r.pipelines)}>
+                  <TableCell>
                     <span className="error-type">
                       <i aria-hidden="true" />
                       {r.error_type}
                     </span>
-                  </td>
-                  <td className="error-latest">
+                  </TableCell>
+                  <TableCell className="error-latest">
                     {r.sample ? <Link to={`/executions/${r.sample.execution_id}?tab=errors`}>{r.message || 'Open the run'}</Link> : r.message}
-                  </td>
-                  <td>{r.pipelines.join(', ')}</td>
-                  <td>
+                  </TableCell>
+                  <TableCell>{r.pipelines.join(', ')}</TableCell>
+                  <TableCell>
                     <When row={r} />
-                  </td>
-                  <td className="r num">
+                  </TableCell>
+                  <TableCell className="num text-right">
                     <b>{num(r.failed_jobs)}</b>
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         </div>
       )}
-    </section>
+    </Card>
   )
 }
 

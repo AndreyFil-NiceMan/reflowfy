@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { ArrowRight, Pause, Play } from 'lucide-react'
 import { failure, pauseSchedules, resumeSchedules, useExecutionPage, useMaxRangeDays, useStore } from '../api/store'
 import { Crumbs } from '../components/Crumbs'
-import { Empty, JobBars, JobsCell, Magnitude, Plate, Skeleton, StateBadge } from '../components/bits'
+import { Empty, JobBars, JobsCell, Plate, Skeleton, StateBadge } from '../components/bits'
 import { LoadProblems } from '../components/LoadProblems'
 import { Dialog, useToast } from '../components/overlays'
 import { dailyRuns, errorsExplorer, rangeAllowed, slowestSteps, type RangeKey } from '../api/analytics'
@@ -13,6 +13,12 @@ import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from '../components/leve
 import { stringify } from '../lib/exactJson'
 import { ago, countdown, cronText, dayClock, duration, num, stepModeLabel, triggerLabel } from '../lib/format'
 import { limitText } from '../lib/limits'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Badge } from '@/components/ui/badge'
+import { Field, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
 
 /** Its recent runs: eight are listed, the rates are over all of them. */
 const RUNS_READ = 50
@@ -31,7 +37,7 @@ export function PipelineDetail() {
     return (
       <>
         <Crumbs title="Pipeline not found" items={[{ label: 'Pipelines', to: '/pipelines' }, { label: name }]} />
-        <Empty title={`No pipeline named ${name}`} action={<Link className="btn" to="/pipelines">All pipelines</Link>}>
+        <Empty title={`No pipeline named ${name}`} action={<Link className={buttonVariants({ variant: 'outline' })} to="/pipelines">All pipelines</Link>}>
           {problems.length === 0 ? 'No file of the project registers it.' : 'It may be in one of the files that did not load.'}
         </Empty>
         <LoadProblems problems={problems} />
@@ -52,24 +58,24 @@ export function PipelineDetail() {
           <p>{p.description}</p>
         </div>
         <div className="actions">
-          <Link className="btn" to={`/executions?pipeline=${p.name}`}>
+          <Link className={buttonVariants({ variant: 'outline' })} to={`/executions?pipeline=${p.name}`}>
             All runs
           </Link>
-          <Link className="btn btn-primary" to={`/pipelines/${p.name}/run`}>
-            <Play size={14} /> Run {p.name}
+          <Link className={buttonVariants()} to={`/pipelines/${p.name}/run`}>
+            <Play /> Run {p.name}
           </Link>
         </div>
       </div>
 
-      <section className="panel" aria-labelledby="h-chain">
-        <div className="panel-head">
-          <h2 id="h-chain">What a job does</h2>
-          <span className="meta">source → transformations → destination, in order</span>
-          <span className="right meta">
+      <Card render={<section />} aria-labelledby="h-chain">
+        <CardHeader>
+          <CardTitle><h2 id="h-chain">What a job does</h2></CardTitle>
+          <CardDescription>source → transformations → destination, in order</CardDescription>
+          <CardDescription className="right">
             Preview locally: <code className="mono">reflowfy test {p.name}</code>
-          </span>
-        </div>
-        <div className="panel-body">
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
           <div className="chain">
             <span className="link ends">
               {p.source.summary.split(' · ')[0]}
@@ -90,60 +96,60 @@ export function PipelineDetail() {
               <small>{p.destination.summary.split(' · ').slice(1).join(' · ')}</small>
             </span>
           </div>
-        </div>
-      </section>
+        </CardContent>
+      </Card>
 
       <PipelineHistory name={p.name} />
 
       <div className="grid-2">
-        <section className="panel" aria-labelledby="h-params">
-          <div className="panel-head">
-            <h2 id="h-params">Parameters</h2>
-            <span className="meta">{p.kind === 'push' ? 'plus records, the pushed list' : `${p.parameters.length} declared`}</span>
-          </div>
+        <Card render={<section />} aria-labelledby="h-params">
+          <CardHeader>
+            <CardTitle><h2 id="h-params">Parameters</h2></CardTitle>
+            <CardDescription>{p.kind === 'push' ? 'plus records, the pushed list' : `${p.parameters.length} declared`}</CardDescription>
+          </CardHeader>
           {p.parameters.length === 0 && p.kind !== 'push' ? (
             <p className="empty">This pipeline takes no parameters.</p>
           ) : (
-            <table className="table">
-              <thead>
-                <tr>
-                  <th scope="col">Name</th>
-                  <th scope="col">Type</th>
-                  <th scope="col">Default</th>
-                  <th scope="col">Description</th>
-                </tr>
-              </thead>
-              <tbody>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead scope="col">Name</TableHead>
+                  <TableHead scope="col">Type</TableHead>
+                  <TableHead scope="col">Default</TableHead>
+                  <TableHead scope="col">Description</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {p.kind === 'push' && (
-                  <tr>
-                    <td className="mono">
-                      records <span className="tag">required</span>
-                    </td>
-                    <td>list</td>
-                    <td className="dim">—</td>
-                    <td>The pushed records, split into jobs of {p.records_per_job}.</td>
-                  </tr>
+                  <TableRow>
+                    <TableCell className="mono">
+                      records <Badge variant="secondary">required</Badge>
+                    </TableCell>
+                    <TableCell>list</TableCell>
+                    <TableCell className="dim">—</TableCell>
+                    <TableCell>The pushed records, split into jobs of {p.records_per_job}.</TableCell>
+                  </TableRow>
                 )}
                 {p.parameters.map((x) => (
-                  <tr key={x.name}>
-                    <td className="mono">
-                      {x.name} {x.required && <span className="tag">required</span>}
-                    </td>
-                    <td>{x.choices ? x.choices.join(' | ') : x.type}</td>
-                    <td className="mono">{x.default === undefined ? <span className="dim">—</span> : typeof x.default === 'object' ? stringify(x.default) : String(x.default)}</td>
-                    <td>{x.description}</td>
-                  </tr>
+                  <TableRow key={x.name}>
+                    <TableCell className="mono">
+                      {x.name} {x.required && <Badge variant="secondary">required</Badge>}
+                    </TableCell>
+                    <TableCell>{x.choices ? x.choices.join(' | ') : x.type}</TableCell>
+                    <TableCell className="mono">{x.default === undefined ? <span className="dim">—</span> : typeof x.default === 'object' ? stringify(x.default) : String(x.default)}</TableCell>
+                    <TableCell>{x.description}</TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           )}
-        </section>
+        </Card>
 
-        <section className="panel" aria-labelledby="h-settings">
-          <div className="panel-head">
-            <h2 id="h-settings">Settings</h2>
-          </div>
-          <div className="panel-body">
+        <Card render={<section />} aria-labelledby="h-settings">
+          <CardHeader>
+            <CardTitle><h2 id="h-settings">Settings</h2></CardTitle>
+          </CardHeader>
+          <CardContent>
             <dl className="kv">
               <dt>Job rate limit</dt>
               <dd className="num">{limitText(p.rate_limit, 'jobs')}</dd>
@@ -164,141 +170,139 @@ export function PipelineDetail() {
               <dt>Run path</dt>
               <dd className="mono">{p.run_path}</dd>
             </dl>
-          </div>
-        </section>
+          </CardContent>
+        </Card>
       </div>
 
-      <section className="panel" aria-labelledby="h-sched">
-        <div className="panel-head">
-          <h2 id="h-sched">Schedules</h2>
-          <span className="meta">declared in code; pause survives restarts</span>
-        </div>
+      <Card render={<section />} aria-labelledby="h-sched">
+        <CardHeader>
+          <CardTitle><h2 id="h-sched">Schedules</h2></CardTitle>
+          <CardDescription>declared in code; pause survives restarts</CardDescription>
+        </CardHeader>
         {p.schedules.length === 0 ? (
           <p className="empty">Runs only on demand. Declare a schedule on the pipeline class to run it on cron.</p>
         ) : (
-          <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th scope="col">Schedule</th>
-                <th scope="col">Cron</th>
-                <th scope="col">Next run</th>
-                <th scope="col">Last run</th>
-                <th scope="col" className="r">
-                  <span className="visually-hidden">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">Schedule</TableHead>
+                <TableHead scope="col">Cron</TableHead>
+                <TableHead scope="col">Next run</TableHead>
+                <TableHead scope="col">Last run</TableHead>
+                <TableHead scope="col" className="text-right">
+                  <span className="sr-only">Actions</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {p.schedules.map((s) => (
-                <tr key={s.schedule_name}>
-                  <td>
+                <TableRow key={s.schedule_name}>
+                  <TableCell>
                     <span className="primary-cell">{s.schedule_name}</span>
                     <span className="sub">{s.description}</span>
-                  </td>
-                  <td>
+                  </TableCell>
+                  <TableCell>
                     <span className="mono">{s.cron}</span>
                     <span className="sub">{cronText(s.cron)}</span>
-                  </td>
-                  <td className="num">
+                  </TableCell>
+                  <TableCell className="num">
                     {s.paused ? (
                       <>
-                        <span className="badge badge-paused">Paused</span>
+                        <Badge variant="outline" className="border-warn/30 bg-warn-soft text-warn">Paused</Badge>
                         <span className="sub">{s.paused_reason ?? 'No reason given'} · {ago(s.paused_at)}</span>
                       </>
                     ) : (
                       <>
-                        <span className="time-cell">{dayClock(s.next_run_at)}</span> <span className="dim">in {countdown(s.next_run_at)}</span>
+                        <span>{dayClock(s.next_run_at)}</span> <span className="dim">in {countdown(s.next_run_at)}</span>
                       </>
                     )}
-                  </td>
-                  <td>
+                  </TableCell>
+                  <TableCell>
                     {s.last_execution_id && s.last_state ? (
-                      <Link to={`/executions/${s.last_execution_id}`} style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}>
+                      <Link to={`/executions/${s.last_execution_id}`} className="inline-flex items-center gap-2 no-underline">
                         <StateBadge state={s.last_state} /> <span className="dim">{ago(s.last_run_at)}</span>
                       </Link>
                     ) : (
                       <span className="dim">Not yet</span>
                     )}
-                  </td>
-                  <td className="r">
+                  </TableCell>
+                  <TableCell className="text-right">
                     {s.paused ? (
-                      <button className="btn btn-sm" onClick={() => resumeSchedules(p.name, s.schedule_name).then(() => toast('ok', `${s.schedule_name} resumed. It runs at its next cron time, not at once.`), (err: unknown) => toast('fail', failure(err)))}>
-                        <Play size={12} /> Resume
-                      </button>
+                      <Button variant="outline" size="sm" onClick={() => resumeSchedules(p.name, s.schedule_name).then(() => toast('ok', `${s.schedule_name} resumed. It runs at its next cron time, not at once.`), (err: unknown) => toast('fail', failure(err)))}>
+                        <Play /> Resume
+                      </Button>
                     ) : (
-                      <button className="btn btn-sm" onClick={() => {
+                      <Button variant="outline" size="sm" onClick={() => {
                         setReason('')
                         setPausing(s.schedule_name)
                       }}>
-                        <Pause size={12} /> Pause
-                      </button>
+                        <Pause /> Pause
+                      </Button>
                     )}
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
-          </div>
+            </TableBody>
+          </Table>
         )}
-      </section>
+      </Card>
 
-      <section className="panel" aria-labelledby="h-runs">
-        <div className="panel-head">
-          <h2 id="h-runs">Recent runs</h2>
-          <span className="meta num">
+      <Card render={<section />} aria-labelledby="h-runs">
+        <CardHeader>
+          <CardTitle><h2 id="h-runs">Recent runs</h2></CardTitle>
+          <CardDescription className="num">
             {page.more ? `Newest ${num(runs.length)}` : num(runs.length)} {runs.length === 1 ? 'run' : 'runs'}
             {okRate !== null && ` · ${okRate}% of finished runs completed`}
             {avg !== null && ` · typically ${duration(avg)}`}
-          </span>
-          <div className="right">
-            <Link className="btn btn-sm btn-ghost" to={`/executions?pipeline=${p.name}`}>
-              All runs <ArrowRight size={13} />
+          </CardDescription>
+          <CardAction>
+            <Link className={buttonVariants({ variant: 'ghost', size: 'sm' })} to={`/executions?pipeline=${p.name}`}>
+              All runs <ArrowRight />
             </Link>
-          </div>
-        </div>
+          </CardAction>
+        </CardHeader>
         {page.error ? (
           <p className="empty" role="alert">The runs could not be read: {page.error}</p>
         ) : page.loading ? (
-          <div className="panel-body">
+          <CardContent>
             <Skeleton rows={3} />
-          </div>
+          </CardContent>
         ) : runs.length === 0 ? (
           <p className="empty">Never run here. Use Run to start the first execution.</p>
         ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th scope="col">Started</th>
-                <th scope="col">Jobs</th>
-                <th scope="col" className="r">Records out</th>
-                <th scope="col">State</th>
-              </tr>
-            </thead>
-            <tbody>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">Started</TableHead>
+                <TableHead scope="col">Jobs</TableHead>
+                <TableHead scope="col" className="text-right">Records out</TableHead>
+                <TableHead scope="col">State</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {runs.slice(0, 8).map((r) => (
-                <tr key={r.execution_id}>
-                  <td>
-                    <Link className="primary-cell time-cell" to={`/executions/${r.execution_id}`}>
+                <TableRow key={r.execution_id}>
+                  <TableCell>
+                    <Link className="primary-cell" to={`/executions/${r.execution_id}`}>
                       {dayClock(r.created_at)}
                     </Link>
                     <span className="sub">{triggerLabel(r.triggered_by)}</span>
-                  </td>
-                  <td style={{ minWidth: 180 }}>
+                  </TableCell>
+                  <TableCell style={{ minWidth: 180 }}>
                     <JobsCell e={r} />
-                  </td>
-                  <td className="r">
-                    {r.records_known ? <Magnitude n={r.records_out} /> : <span className="muted">—</span>}
-                  </td>
-                  <td>
+                  </TableCell>
+                  <TableCell className="text-right">
+                    {r.records_known ? num(r.records_out) : <span className="dim">—</span>}
+                  </TableCell>
+                  <TableCell>
                     <StateBadge state={r.state} />
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         )}
-      </section>
+      </Card>
 
       <Dialog
         open={pausing !== null}
@@ -306,11 +310,10 @@ export function PipelineDetail() {
         title={`Pause ${pausing ?? ''}?`}
         footer={
           <>
-            <button className="btn" onClick={() => setPausing(null)}>
+            <Button variant="outline" onClick={() => setPausing(null)}>
               Back
-            </button>
-            <button
-              className="btn btn-primary"
+            </Button>
+            <Button
               onClick={() => {
                 const name = pausing
                 pauseSchedules(p.name, name, reason).then(
@@ -320,18 +323,18 @@ export function PipelineDetail() {
                 setPausing(null)
               }}
             >
-              <Pause size={14} /> Pause schedule
-            </button>
+              <Pause /> Pause schedule
+            </Button>
           </>
         }
       >
         <p>The scheduler skips it until you resume. Runs already started are not affected.</p>
-        <div className="field">
-          <label htmlFor="pause-reason">
-            Reason <span className="req">optional, shown to everyone</span>
-          </label>
-          <input id="pause-reason" className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. CRM maintenance until 14:00, INC-2291" />
-        </div>
+        <Field>
+          <FieldLabel htmlFor="pause-reason">
+            Reason <span className="font-normal text-muted-foreground">optional, shown to everyone</span>
+          </FieldLabel>
+          <Input id="pause-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. CRM maintenance until 14:00, INC-2291" />
+        </Field>
       </Dialog>
     </>
   )
@@ -364,12 +367,12 @@ function PipelineHistory({ name }: { name: string }) {
   )
   if (!history) {
     return (
-      <section className="panel" aria-labelledby="h-hist">
-        <div className="panel-head">
-          <h2 id="h-hist">History</h2>
-        </div>
+      <Card render={<section />} aria-labelledby="h-hist">
+        <CardHeader>
+          <CardTitle><h2 id="h-hist">History</h2></CardTitle>
+        </CardHeader>
         <NeedsLevel need="history">Trends, the slowest steps and this pipeline’s top errors over 30 days.</NeedsLevel>
-      </section>
+      </Card>
     )
   }
   const bar = (
@@ -385,15 +388,15 @@ function PipelineHistory({ name }: { name: string }) {
     return (
       <>
         {bar}
-        <section className="panel" aria-label="History">
+        <Card render={<section />} aria-label="History">
           {read.error ? (
             <Empty title="The history could not be read">{read.error}</Empty>
           ) : (
-            <div className="panel-body">
+            <CardContent>
               <Skeleton rows={5} />
-            </div>
+            </CardContent>
           )}
-        </section>
+        </Card>
       </>
     )
   }
@@ -405,72 +408,72 @@ function PipelineHistory({ name }: { name: string }) {
     <>
       {bar}
       <div className="grid-2">
-        <section className="panel" aria-labelledby="h-steps">
-          <div className="panel-head">
-            <h2 id="h-steps">Slowest steps</h2>
-            <span className="meta">p95 per job, from reflowfy.job_steps (never sampled)</span>
-          </div>
+        <Card render={<section />} aria-labelledby="h-steps">
+          <CardHeader>
+            <CardTitle><h2 id="h-steps">Slowest steps</h2></CardTitle>
+            <CardDescription>p95 per job, from reflowfy.job_steps (never sampled)</CardDescription>
+          </CardHeader>
           {steps.length === 0 && <p className="empty">No job ran a step in this range.</p>}
-          <table className="table stack-sm" hidden={steps.length === 0}>
-            <thead>
-              <tr>
-                <th scope="col">Step</th>
-                <th scope="col">p95</th>
-                <th scope="col" className="r">
+          <Table hidden={steps.length === 0}>
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">Step</TableHead>
+                <TableHead scope="col">p95</TableHead>
+                <TableHead scope="col" className="text-right">
                   p50
-                </th>
-                <th scope="col" className="r">
+                </TableHead>
+                <TableHead scope="col" className="text-right">
                   p99
-                </th>
-                <th scope="col" className="r">
+                </TableHead>
+                <TableHead scope="col" className="text-right">
                   Skipped
-                </th>
-              </tr>
-            </thead>
-            <tbody>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {steps.map((s) => (
-                <tr key={s.step}>
-                  <td className="s-a">
+                <TableRow key={s.step}>
+                  <TableCell>
                     <strong>{s.step}</strong>
                     <span className="sub">{stepModeLabel(s.mode)} · {num(s.runs)} jobs</span>
-                  </td>
-                  <td className="s-b" style={{ minWidth: 140 }}>
+                  </TableCell>
+                  <TableCell style={{ minWidth: 140 }}>
                     <div className="hbar">
                       <span style={{ width: `${(s.p95_ms / maxP95) * 100}%` }} />
                     </div>
                     <span className="num" style={{ fontSize: 12 }}>
                       {duration(s.p95_ms)}
                     </span>
-                  </td>
-                  <td className="r num s-d">{duration(s.p50_ms)}</td>
-                  <td className="r num s-d">{duration(s.p99_ms)}</td>
-                  <td className="r num s-c">{s.skipped ? num(s.skipped) : '—'}</td>
-                </tr>
+                  </TableCell>
+                  <TableCell className="num text-right">{duration(s.p50_ms)}</TableCell>
+                  <TableCell className="num text-right">{duration(s.p99_ms)}</TableCell>
+                  <TableCell className="num text-right">{s.skipped ? num(s.skipped) : '—'}</TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
-        </section>
+            </TableBody>
+          </Table>
+        </Card>
         <div style={{ display: 'grid', gap: 24 }}>
-          <section className="panel" aria-labelledby="h-trend">
-            <div className="panel-head">
-              <h2 id="h-trend">Jobs per {range === '24h' ? 'hour' : 'day'}</h2>
-              <span className="meta num">
+          <Card render={<section />} aria-labelledby="h-trend">
+            <CardHeader>
+              <CardTitle><h2 id="h-trend">Jobs per {range === '24h' ? 'hour' : 'day'}</h2></CardTitle>
+              <CardDescription className="num">
                 {num(totalJobs)} jobs · {num(totalFailed)} failed
-              </span>
-            </div>
-            <div className="panel-body">
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
               <JobBars days={days} per={range === '24h' ? 'hour' : 'day'} />
-            </div>
-          </section>
-          <section className="panel" aria-labelledby="h-perr">
-            <div className="panel-head">
-              <h2 id="h-perr">Top errors</h2>
-              <div className="right">
-                <Link to="/errors" className="btn btn-sm btn-ghost">
-                  All errors <ArrowRight size={13} />
+            </CardContent>
+          </Card>
+          <Card className={errors.length > 0 ? 'gap-1 pb-1' : undefined} render={<section />} aria-labelledby="h-perr">
+            <CardHeader>
+              <CardTitle><h2 id="h-perr">Top errors</h2></CardTitle>
+              <CardAction>
+                <Link to="/errors" className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+                  All errors <ArrowRight />
                 </Link>
-              </div>
-            </div>
+              </CardAction>
+            </CardHeader>
             {errors.length === 0 ? (
               <p className="empty">No failed job in this range.</p>
             ) : (
@@ -487,7 +490,7 @@ function PipelineHistory({ name }: { name: string }) {
                 ))}
               </ul>
             )}
-          </section>
+          </Card>
         </div>
       </div>
     </>

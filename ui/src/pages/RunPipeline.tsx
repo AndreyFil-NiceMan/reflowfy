@@ -13,6 +13,13 @@ import { stringify } from '../lib/exactJson'
 import { num } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { useRunForm } from '../lib/runForm'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Label } from '@/components/ui/label'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Field, FieldDescription, FieldTitle } from '@/components/ui/field'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Segmented } from '../components/controls'
 
 /** What `Queue run` sends. */
 function dlqRequest(pipeline: string, params: Record<string, unknown>, when: string, options: RunOptions) {
@@ -68,7 +75,7 @@ function RunPipelineForm({ name }: { name: string }) {
     return (
       <>
         <Crumbs title="Pipeline not found" items={[{ label: 'Pipelines', to: '/pipelines' }, { label: name }]} />
-        <Empty title={`No pipeline named ${name}`} action={<Link className="btn" to="/pipelines">All pipelines</Link>} />
+        <Empty title={`No pipeline named ${name}`} action={<Link className={buttonVariants({ variant: 'outline' })} to="/pipelines">All pipelines</Link>} />
       </>
     )
   }
@@ -122,7 +129,7 @@ function RunPipelineForm({ name }: { name: string }) {
       </div>
 
       <form className="run-layout" onSubmit={submit} noValidate>
-        <div className="panel">
+        <Card className="gap-0 py-0">
           <div className="form-section">
             <Plate p={p} />
           </div>
@@ -133,39 +140,39 @@ function RunPipelineForm({ name }: { name: string }) {
 
           <div className="form-section" data-guide="run-options">
             <h2>Execution</h2>
-            <label className="check">
-              <input type="checkbox" checked={later} onChange={(e) => setLater(e.target.checked)} />
+            <Label>
+              <Checkbox checked={later} onCheckedChange={setLater} />
               Run later instead: queue it in the DLQ
-            </label>
+            </Label>
             {later ? (
               <WhenField form={form} />
             ) : (
-              <div className="field">
-                <span className="label" id="mode-label">Mode</span>
-                <div className="segmented" role="group" aria-labelledby="mode-label" style={{ justifySelf: 'start' }}>
-                  <button type="button" aria-pressed={mode === null} onClick={() => setMode(null)}>
-                    Default
-                  </button>
-                  <button type="button" aria-pressed={mode === 'distributed'} onClick={() => setMode('distributed')}>
-                    Distributed
-                  </button>
-                  <button type="button" aria-pressed={mode === 'local'} onClick={() => setMode('local')}>
-                    Local
-                  </button>
-                </div>
-                <span className="hint">{mode === null ? `What this deployment is set to${deployed ? `: ${deployed}` : ' (EXECUTION_MODE)'}.` : mode === 'distributed' ? 'Jobs go to Kafka and the worker pool.' : 'Jobs run in the manager’s process. For small runs and debugging.'}</span>
-              </div>
+              <Field>
+                <FieldTitle id="mode-label">Mode</FieldTitle>
+                <Segmented
+                  className="w-fit!"
+                  aria-labelledby="mode-label"
+                  value={mode ?? 'default'}
+                  onChange={(m) => setMode(m === 'default' ? null : m)}
+                  choices={[
+                    { value: 'default', label: 'Default' },
+                    { value: 'distributed', label: 'Distributed' },
+                    { value: 'local', label: 'Local' },
+                  ]}
+                />
+                <FieldDescription>{mode === null ? `What this deployment is set to${deployed ? `: ${deployed}` : ' (EXECUTION_MODE)'}.` : mode === 'distributed' ? 'Jobs go to Kafka and the worker pool.' : 'Jobs run in the manager’s process. For small runs and debugging.'}</FieldDescription>
+              </Field>
             )}
             <LimitFields p={p} form={form} />
             <ReasonField form={form} />
           </div>
-        </div>
+        </Card>
 
-        <aside className="panel summary" aria-labelledby="h-summary" data-guide="request">
-          <div className="panel-head">
-            <h2 id="h-summary">Request</h2>
-          </div>
-          <div className="panel-body" style={{ display: 'grid', gap: 16 }}>
+        <Card className="summary" render={<aside />} aria-labelledby="h-summary" data-guide="request">
+          <CardHeader>
+            <CardTitle><h2 id="h-summary">Request</h2></CardTitle>
+          </CardHeader>
+          <CardContent style={{ display: 'grid', gap: 16 }}>
             <dl className="kv">
               <dt>Route</dt>
               <dd className="mono" style={{ fontSize: 12 }}>
@@ -207,19 +214,19 @@ function RunPipelineForm({ name }: { name: string }) {
               </p>
             )}
             {form.touched && errors.length > 0 && (
-              <div className="callout callout-fail" role="alert">
+              <Alert variant="destructive" role="alert">
                 <CircleAlert size={16} />
-                <div>
+                <AlertDescription>
                   Fix {errors.length === 1 ? 'this field' : `these ${errors.length} fields`} first: {errors.map((e) => e.label).join(', ')}.
-                </div>
-              </div>
+                </AlertDescription>
+              </Alert>
             )}
-            <button type="submit" className="btn btn-primary" style={{ height: 40 }} disabled={busy || waiting}>
-              {later ? <CalendarClock size={15} /> : <Play size={15} />}
+            <Button type="submit" style={{ height: 40 }} disabled={busy || waiting}>
+              {later ? <CalendarClock /> : <Play />}
               {busy ? 'Sending…' : waiting ? 'Reading that run’s parameters…' : later ? 'Queue run' : `Start ${p.name}`}
-            </button>
-          </div>
-        </aside>
+            </Button>
+          </CardContent>
+        </Card>
       </form>
     </>
   )

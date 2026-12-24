@@ -28,15 +28,12 @@ describe('the shell on the mock', () => {
     if (failing > 0) expect(within(rail()).getByRole('link', { name: /failed in the last 6 h/ })).toHaveAttribute('href', '/executions?state=failed')
   })
 
-  it('navigates from the rail, opens the menu and closes it on a new page', async () => {
+  it('navigates from the rail', async () => {
     noApi()
-    const { user, router, container } = await renderAt('/')
+    const { user, router } = await renderAt('/')
     await onSource('mock')
-    await user.click(screen.getByRole('button', { name: 'Open navigation' }))
-    expect(container.querySelector('.shell')).toHaveAttribute('data-nav', 'open')
     await user.click(within(rail()).getByRole('link', { name: 'Pipelines' }))
     expect(router.state.location.pathname).toBe('/pipelines')
-    expect(container.querySelector('.shell')).toHaveAttribute('data-nav', 'closed')
     await user.click(within(rail()).getByRole('link', { name: 'Reflowfy overview' }))
     expect(router.state.location.pathname).toBe('/')
   })
@@ -72,12 +69,12 @@ describe('the command palette', () => {
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
     expect(palette()).toBeInTheDocument()
     fireEvent.keyDown(window, { key: 'K', metaKey: true })
-    expect(palette()).not.toBeInTheDocument()
+    await waitFor(() => expect(palette()).not.toBeInTheDocument())
 
     fireEvent.keyDown(window, { key: '/' })
     expect(palette()).toBeInTheDocument()
-    fireEvent(screen.getByRole('dialog'), new Event('close'))
-    expect(palette()).not.toBeInTheDocument()
+    fireEvent.keyDown(palette()!, { key: 'Escape' })
+    await waitFor(() => expect(palette()).not.toBeInTheDocument())
 
     const input = document.createElement('input')
     document.body.appendChild(input)

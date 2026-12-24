@@ -15,7 +15,12 @@ import {
   type Range,
   type Window,
 } from '../lib/timeline'
+import { Tip } from './controls'
 import { clock, dayClock, duration } from '../lib/format'
+import { Input } from '@/components/ui/input'
+import { Button } from '@/components/ui/button'
+import { FieldLabel } from '@/components/ui/field'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 
 export interface TimeRange {
   range: Range
@@ -143,16 +148,17 @@ function RangeMenu({ time, history, onClose }: { time: TimeRange; history: boole
     onClose()
   }
   return (
-    <div className="range-menu" id="range-menu">
+    <div className="grid grid-cols-[170px_220px] gap-6">
       <div>
-        <h2>Quick ranges</h2>
+        <h2 className="mb-2 text-xs font-medium text-muted-foreground">Quick ranges</h2>
         <ul>
           {QUICK.map((q) => {
             const ok = q.last <= time.reach + DAY / 24
             return (
               <li key={q.last}>
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  className="w-full justify-start font-normal aria-pressed:bg-main-soft aria-pressed:font-medium aria-pressed:text-link"
                   aria-pressed={'last' in time.range && time.range.last === q.last}
                   disabled={!ok}
                   title={ok ? undefined : history ? `This deployment keeps ${days} days of history` : NEEDS_HISTORY}
@@ -162,24 +168,24 @@ function RangeMenu({ time, history, onClose }: { time: TimeRange; history: boole
                   }}
                 >
                   {q.label}
-                </button>
+                </Button>
               </li>
             )
           })}
         </ul>
       </div>
-      <form onSubmit={apply}>
-        <h2>Exact range</h2>
-        <label>
+      <form onSubmit={apply} className="grid content-start gap-3">
+        <h2 className="mb-2 text-xs font-medium text-muted-foreground">Exact range</h2>
+        <FieldLabel className="grid gap-1.5">
           From
-          <input className="input" type="datetime-local" value={from} required onChange={(e) => setFrom(e.target.value)} />
-        </label>
-        <label>
+          <Input type="datetime-local" value={from} required onChange={(e) => setFrom(e.target.value)} />
+        </FieldLabel>
+        <FieldLabel className="grid gap-1.5">
           To
-          <input className="input" type="datetime-local" value={to} required onChange={(e) => setTo(e.target.value)} />
-        </label>
-        <button type="submit" className="btn btn-primary">Apply</button>
-        <p className="range-note" role={error ? 'alert' : undefined}>
+          <Input type="datetime-local" value={to} required onChange={(e) => setTo(e.target.value)} />
+        </FieldLabel>
+        <Button type="submit">Apply</Button>
+        <p className={`text-xs ${error ? 'text-destructive' : 'text-muted-foreground'}`} role={error ? 'alert' : undefined}>
           {error ?? kept}
         </p>
       </form>
@@ -189,60 +195,55 @@ function RangeMenu({ time, history, onClose }: { time: TimeRange; history: boole
 
 export function TimeRangeBar({ time, history }: { time: TimeRange; history: boolean }) {
   const [open, setOpen] = useState(false)
-  const root = useRef<HTMLDivElement>(null)
-  const button = useRef<HTMLButtonElement>(null)
-  useEffect(() => {
-    if (!open) return
-    const outside = (e: PointerEvent) => {
-      if (!root.current?.contains(e.target as Node)) setOpen(false)
-    }
-    const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      setOpen(false)
-      button.current?.focus()
-    }
-    document.addEventListener('pointerdown', outside)
-    document.addEventListener('keydown', key)
-    return () => {
-      document.removeEventListener('pointerdown', outside)
-      document.removeEventListener('keydown', key)
-    }
-  }, [open])
   const [from, to] = time.window
   const [earliest, latest] = clampWindow([-Infinity, Infinity], time.now, time.reach)
   const atStart = from <= earliest + MIN
   const atEnd = to >= latest - MIN
   return (
-    <div className="range-bar" ref={root} data-guide="range">
-      <div className="btn-group">
-        <button type="button" className="btn btn-icon" aria-label="Move back in time" title="Move back in time" disabled={atStart} onClick={() => time.move(-0.5)}>
-          <ChevronLeft size={16} aria-hidden="true" />
-        </button>
-        <button ref={button} type="button" className="btn range-button" aria-expanded={open} aria-controls="range-menu" onClick={() => setOpen(!open)}>
-          <Clock3 size={15} aria-hidden="true" />
-          <span className="num">{rangeText(time.range)}</span>
-          <ChevronDown size={15} aria-hidden="true" />
-        </button>
-        <button type="button" className="btn btn-icon" aria-label="Move forward in time" title="Move forward in time" disabled={atEnd} onClick={() => time.move(0.5)}>
-          <ChevronRight size={16} aria-hidden="true" />
-        </button>
+    <div className="flex items-center gap-2" data-guide="range">
+      <div className="flex *:rounded-none *:not-first:border-l-0 *:first:rounded-l-lg *:last:rounded-r-lg">
+        <Tip text="Move back in time">
+          <Button type="button" variant="outline" size="icon" aria-label="Move back in time" disabled={atStart} onClick={() => time.move(-0.5)}>
+            <ChevronLeft aria-hidden="true" />
+          </Button>
+        </Tip>
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverTrigger render={<Button variant="outline" className="range-button" />}>
+            <Clock3 aria-hidden="true" />
+            <span className="num">{rangeText(time.range)}</span>
+            <ChevronDown aria-hidden="true" />
+          </PopoverTrigger>
+          <PopoverContent aria-label="Time range" align="start" className="w-auto p-4">
+            <RangeMenu time={time} history={history} onClose={() => setOpen(false)} />
+          </PopoverContent>
+        </Popover>
+        <Tip text="Move forward in time">
+          <Button type="button" variant="outline" size="icon" aria-label="Move forward in time" disabled={atEnd} onClick={() => time.move(0.5)}>
+            <ChevronRight aria-hidden="true" />
+          </Button>
+        </Tip>
       </div>
-      <div className="btn-group">
-        <button type="button" className="btn btn-icon" aria-label="Zoom out" title="Zoom out" disabled={atStart && atEnd} onClick={() => time.zoom(2)}>
-          <Minus size={16} aria-hidden="true" />
-        </button>
-        <button type="button" className="btn btn-icon" aria-label="Zoom in" title="Zoom in" disabled={to - from <= SHORTEST * 1.01} onClick={() => time.zoom(0.5)}>
-          <Plus size={16} aria-hidden="true" />
-        </button>
-        <button type="button" className="btn btn-icon" aria-label="Back to the previous range" title="Back to the previous range" disabled={!time.canUndo} onClick={time.undo}>
-          <Undo2 size={16} aria-hidden="true" />
-        </button>
+      <div className="flex *:rounded-none *:not-first:border-l-0 *:first:rounded-l-lg *:last:rounded-r-lg">
+        <Tip text="Zoom out">
+          <Button type="button" variant="outline" size="icon" aria-label="Zoom out" disabled={atStart && atEnd} onClick={() => time.zoom(2)}>
+            <Minus aria-hidden="true" />
+          </Button>
+        </Tip>
+        <Tip text="Zoom in">
+          <Button type="button" variant="outline" size="icon" aria-label="Zoom in" disabled={to - from <= SHORTEST * 1.01} onClick={() => time.zoom(0.5)}>
+            <Plus aria-hidden="true" />
+          </Button>
+        </Tip>
+        <Tip text="Back to the previous range">
+          <Button type="button" variant="outline" size="icon" aria-label="Back to the previous range" disabled={!time.canUndo} onClick={time.undo}>
+            <Undo2 aria-hidden="true" />
+          </Button>
+        </Tip>
       </div>
-      <button type="button" className="btn live-button" aria-pressed={time.following} onClick={() => !time.following && time.follow()}>
-        <i aria-hidden="true" />
+      <Button type="button" className="aria-pressed:text-foreground" variant="outline" aria-pressed={time.following} onClick={() => !time.following && time.follow()}>
+        <i className={`size-2 rounded-full ${time.following ? 'bg-run' : 'bg-idle'}`} aria-hidden="true" />
         {time.following ? 'Live' : 'Back to live'}
-      </button>
-      {open && <RangeMenu time={time} history={history} onClose={() => setOpen(false)} />}
+      </Button>
     </div>
   )
 }

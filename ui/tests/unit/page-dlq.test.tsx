@@ -1,8 +1,9 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { ARCHIVE, DLQ, EXECUTIONS } from '../../src/api/mockData'
+import { shortId } from '../../src/lib/format'
 import { archivedRow, dlqRow, execution, fakeApi, noApi, stats } from './fakeApi'
-import { onSource, renderAt, titled, toastSays } from './render'
+import { closeToasts, onSource, pick, renderAt, titled, toastSays } from './render'
 
 const panel = () => screen.getByRole('tabpanel')
 const rows = () => within(panel()).getAllByRole('row').slice(1)
@@ -49,7 +50,7 @@ describe('The DLQ on the mock', () => {
     await user.click(within(rowOf('invoice_export')).getByRole('button', { name: /Run now/ }))
     await toastSays('Started invoice_export now. Open execution')
     expect(rows()).toHaveLength(DLQ.length - 1)
-    await user.click(within(screen.getByRole('status')).getByRole('link', { name: 'Open execution' }))
+    await user.click(within(screen.getByRole('region', { name: 'Notifications' })).getByRole('link', { name: 'Open execution' }))
     expect(router.state.location.pathname).toMatch(/^\/executions\//)
   })
 
@@ -93,13 +94,13 @@ describe('The DLQ on the mock', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Choose a pipeline.')
     expect(screen.getByLabelText('Pipeline')).toHaveFocus()
 
-    await user.selectOptions(screen.getByLabelText('Pipeline'), 'customer_sync')
+    await pick(user, screen.getByLabelText('Pipeline'), /\/customer_sync$/)
     await submit()
     expect(screen.getByRole('alert')).toHaveTextContent('Fix first: tenant.')
     expect(screen.getByLabelText(/^tenant/)).toHaveFocus()
     expect(screen.getByLabelText(/^tenant/)).toHaveAttribute('aria-invalid', 'true')
 
-    await user.selectOptions(screen.getByLabelText(/^tenant/), 'apac')
+    await pick(user, screen.getByLabelText(/^tenant/), 'apac')
     fireEvent.change(screen.getByLabelText('Start at'), { target: { value: '2020-01-02T03:04' } })
     await submit()
     expect(screen.getByLabelText('Start at')).toHaveFocus()
@@ -109,7 +110,7 @@ describe('The DLQ on the mock', () => {
     await user.type(screen.getByLabelText(/^Reason/), 'APAC contacts')
     await submit()
     await toastSays(/^customer_sync queued for /)
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Queue a run for later' })).not.toBeInTheDocument())
     expect(rows()).toHaveLength(DLQ.length + 1)
     expect(rowOf('APAC contacts')).toHaveTextContent('tenant=apac')
     expect(rowOf('APAC contacts')).toHaveTextContent('900 records / min')
@@ -122,17 +123,17 @@ describe('The DLQ on the mock', () => {
     await openForm(user)
     await user.type(screen.getByLabelText(/^Reason/), 'same again')
     const backfill = EXECUTIONS[0]
-    await user.selectOptions(screen.getByLabelText(/^Copy from an execution/), backfill.execution_id)
-    expect(screen.getByLabelText('Pipeline')).toHaveValue('returns_backfill')
+    await pick(user, screen.getByLabelText(/^Copy from an execution/), new RegExp(shortId(backfill.execution_id)))
+    expect(screen.getByLabelText('Pipeline')).toHaveTextContent(/\/returns_backfill$/)
     expect(screen.getByLabelText(/^from_day/)).toHaveValue('2026-07-01')
     expect(screen.getByLabelText(/Record rate limit/)).toHaveValue('90000')
     // Not declared by the pipeline (and masked): never sent.
     expect(dialog()).toHaveTextContent('Not copied, because returns_backfill does not declare it: api_token.')
 
     // A push run's records are gone; only their number is known.
-    await user.selectOptions(screen.getByLabelText('Pipeline'), 'order_enrichment')
+    await pick(user, screen.getByLabelText('Pipeline'), /\/order_enrichment$/)
     expect(screen.getByLabelText(/Record rate limit/)).toHaveValue('')
-    await user.selectOptions(screen.getByLabelText(/^Copy from an execution/), EXECUTIONS[3].execution_id)
+    await pick(user, screen.getByLabelText(/^Copy from an execution/), new RegExp(shortId(EXECUTIONS[3].execution_id)))
     expect(screen.getByLabelText(/^records/)).toHaveValue('')
     expect(dialog()).toHaveTextContent('That run pushed 6,400 records. Only their number is kept, so paste the records again.')
     expect(screen.getByLabelText(/^Reason/)).toHaveValue('same again')
@@ -176,7 +177,7 @@ describe('The DLQ on the API', () => {
     const { user } = await renderAt('/dlq')
     await onSource('live')
     await openForm(user)
-    await user.selectOptions(screen.getByLabelText('Pipeline'), 'orders_sync')
+    await pick(user, screen.getByLabelText('Pipeline'), /\/orders_sync$/)
     fireEvent.change(screen.getByLabelText(/^Parameters/), { target: { value: '{"colour": 9007199254740993}' } })
     await user.click(within(dialog()).getByRole('button', { name: /Queue run/ }))
     await toastSays(/did you mean 'color'/)
@@ -193,8 +194,8 @@ describe('The DLQ on the API', () => {
     expect(tab(/Archive/)).toHaveTextContent('2')
 
     await openForm(user)
-    await user.selectOptions(screen.getByLabelText('Pipeline'), 'orders_sync')
-    await user.selectOptions(screen.getByLabelText(/^region/), 'eu')
+    await pick(user, screen.getByLabelText('Pipeline'), /\/orders_sync$/)
+    await pick(user, screen.getByLabelText(/^region/), 'eu')
     fireEvent.change(screen.getByLabelText('Start at'), { target: { value: inAnHour() } })
     await user.type(screen.getByLabelText(/Job rate limit/), '0')
     await user.type(screen.getByLabelText(/^Reason/), 'after the fix')
@@ -208,7 +209,7 @@ describe('The DLQ on the API', () => {
 
     await user.click(within(rows()[0]).getByRole('button', { name: /Run now/ }))
     await toastSays('Started orders_sync now.')
-    for (const b of screen.getAllByRole('button', { name: 'Dismiss' })) await user.click(b)
+    await closeToasts(user)
     await waitFor(() => expect(rows()).toHaveLength(1))
 
     await user.click(within(rows()[0]).getByRole('button', { name: /Cancel/ }))
@@ -220,16 +221,16 @@ describe('The DLQ on the API', () => {
 
   it('copies a run whose parameters come later, without wiping what was typed', async () => {
     const api = fakeApi()
-    api.db.executions.push(execution({ execution_id: 'e-old-0003', state: 'completed', rate_limit: 45, record_rate_limit: null }))
+    api.db.executions.push(execution({ execution_id: 'e-copy-0009', state: 'completed', rate_limit: 45, record_rate_limit: null }))
     const old = api.db.executions.at(-1)!
     api.db.pipelines[0].record_rate_limit = 500
-    api.db.stats.set('e-old-0003', stats(old, { runtime_params: { region: '***', limit: 7, tags: ['postgres://u:***@db/x'], filters: { vip: true } } }))
-    const undo = api.fail('GET', /e-old-0003\/stats$/, 503)
+    api.db.stats.set('e-copy-0009', stats(old, { runtime_params: { region: '***', limit: 7, tags: ['postgres://u:***@db/x'], filters: { vip: true } } }))
+    const undo = api.fail('GET', /e-copy-0009\/stats$/, 503)
     const { user } = await renderAt('/dlq')
     await onSource('live')
     await waitFor(() => expect(rows()).toHaveLength(1))
     await openForm(user)
-    await user.selectOptions(screen.getByLabelText(/^Copy from an execution/), 'e-old-0003')
+    await pick(user, screen.getByLabelText(/^Copy from an execution/), /e-copy-0/)
     expect(screen.getByLabelText(/Job rate limit/)).toHaveValue('45')
     // It went without a record limit, which its pipeline has by now: empty would bring that one in.
     expect(screen.getByLabelText(/Record rate limit/)).toHaveValue('0')
@@ -240,11 +241,11 @@ describe('The DLQ on the API', () => {
     await waitFor(() => expect(screen.getByLabelText(/^filters/)).toHaveValue('{"vip":true}'), { timeout: 5000 })
     expect(document.getElementById('p-limit')).toHaveValue('42')
     // Credentials come masked: the fields stay empty and say why.
-    expect(screen.getByLabelText(/^region/)).toHaveValue('')
+    expect(screen.getByLabelText(/^region/)).toHaveTextContent('Choose…')
     expect(screen.getByLabelText(/^tags/)).toHaveValue('')
     expect(within(dialog()).getAllByText(/It holds a credential, which is masked here/)).toHaveLength(2)
 
-    await user.selectOptions(screen.getByLabelText(/^region/), 'us')
+    await pick(user, screen.getByLabelText(/^region/), 'us')
     await user.click(within(dialog()).getByRole('button', { name: 'Queue run' }))
     await toastSays(/^orders_sync queued for /)
     const [call] = api.sent('POST', /^\/dlq\/schedule$/)
@@ -283,15 +284,16 @@ describe('The DLQ on the API', () => {
 
     await user.click(within(rows()[0]).getByRole('button', { name: /Run now/ }))
     await toastSays(/DLQ job not found/)
-    await user.click(screen.getByRole('button', { name: 'Dismiss' }))
+    await closeToasts(user)
 
     await user.click(within(rows()[0]).getByRole('button', { name: /Cancel/ }))
     await user.click(within(dialog()).getByRole('button', { name: 'Cancel run' }))
     await toastSays(/Only a pending DLQ job can be cancelled/)
+    await closeToasts(user)
 
     await openForm(user)
-    await user.selectOptions(screen.getByLabelText('Pipeline'), 'orders_sync')
-    await user.selectOptions(screen.getByLabelText(/^region/), 'eu')
+    await pick(user, screen.getByLabelText('Pipeline'), /\/orders_sync$/)
+    await pick(user, screen.getByLabelText(/^region/), 'eu')
     await user.click(within(dialog()).getByRole('button', { name: /Queue run/ }))
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent("Pipeline 'orders_sync' not found"))
   })
@@ -305,15 +307,16 @@ describe('The DLQ on the API', () => {
       throw new TypeError('Failed to fetch')
     })
     await user.click(within(rows()[0]).getByRole('button', { name: /Run now/ }))
-    await waitFor(() => expect(screen.getByRole('status')).not.toBeEmptyDOMElement())
-    await user.click(screen.getByRole('button', { name: 'Dismiss' }))
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Notifications' })).not.toBeEmptyDOMElement())
+    await closeToasts(user)
     await user.click(within(rows()[0]).getByRole('button', { name: /Cancel/ }))
     await user.click(within(dialog()).getByRole('button', { name: 'Cancel run' }))
-    await waitFor(() => expect(screen.getByRole('status')).not.toBeEmptyDOMElement())
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Notifications' })).not.toBeEmptyDOMElement())
+    await closeToasts(user)
 
     await openForm(user)
-    await user.selectOptions(screen.getByLabelText('Pipeline'), 'orders_sync')
-    await user.selectOptions(screen.getByLabelText(/^region/), 'eu')
+    await pick(user, screen.getByLabelText('Pipeline'), /\/orders_sync$/)
+    await pick(user, screen.getByLabelText(/^region/), 'eu')
     await user.click(within(dialog()).getByRole('button', { name: /Queue run/ }))
     await waitFor(() => expect(screen.getByRole('alert')).not.toBeEmptyDOMElement())
   })

@@ -1,4 +1,4 @@
-import { expect, open, test, titled, toast } from '../fixtures'
+import { expect, open, pick, test, titled, toast } from '../fixtures'
 
 test('filters the list and opens a run', async ({ page }) => {
   await open(page, '/executions')
@@ -8,7 +8,7 @@ test('filters the list and opens a run', async ({ page }) => {
 
   await page.getByRole('group', { name: 'State' }).getByRole('button', { name: /Failed/ }).click()
   await expect(page).toHaveURL(/state=failed/)
-  await page.getByRole('combobox', { name: 'Pipeline' }).selectOption('invoice_export')
+  await pick(page, page.getByRole('combobox', { name: 'Pipeline' }), 'invoice_export')
   await expect(rows).toHaveCount(2)
   await rows.nth(1).click()
   await titled(page, /^invoice_export \w{8} · Reflowfy$/)
@@ -18,12 +18,13 @@ test('filters the list and opens a run', async ({ page }) => {
 test('keeps both of two filters picked before the page is drawn again', async ({ page }) => {
   await open(page, '/executions')
   await expect(page.getByRole('table').getByRole('row')).toHaveCount(16)
+  await page.getByRole('combobox', { name: 'Pipeline' }).click()
+  await expect(page.getByRole('option', { name: 'invoice_export' })).toBeVisible()
   await page.evaluate(() => {
     const failed = [...document.querySelectorAll<HTMLButtonElement>('[role=group][aria-label=State] button')].find((b) => /Failed/.test(b.textContent!))!
-    const pipeline = document.querySelector<HTMLSelectElement>('select[aria-label=Pipeline]')!
+    const pipeline = [...document.querySelectorAll<HTMLElement>('[role=option]')].find((o) => o.textContent === 'invoice_export')!
     failed.click()
-    pipeline.value = 'invoice_export'
-    pipeline.dispatchEvent(new Event('change', { bubbles: true }))
+    pipeline.click()
   })
   await expect(page).toHaveURL(/pipeline=invoice_export/)
   await expect(page.getByRole('table').getByRole('row')).toHaveCount(2)
@@ -31,7 +32,7 @@ test('keeps both of two filters picked before the page is drawn again', async ({
 
 test('pauses, resumes and cancels a running run', async ({ page }) => {
   await open(page, '/executions?state=active')
-  await page.getByRole('combobox', { name: 'Pipeline' }).selectOption('audit_log_archive')
+  await pick(page, page.getByRole('combobox', { name: 'Pipeline' }), 'audit_log_archive')
   await page.getByRole('table').getByRole('row').nth(1).click()
   await titled(page, /^audit_log_archive/)
 
@@ -50,7 +51,7 @@ test('pauses, resumes and cancels a running run', async ({ page }) => {
 
 test('retries one error group from the errors tab', async ({ page }) => {
   await open(page, '/executions?state=failed')
-  await page.getByRole('combobox', { name: 'Pipeline' }).selectOption('fx_rates_ingest')
+  await pick(page, page.getByRole('combobox', { name: 'Pipeline' }), 'fx_rates_ingest')
   await page.getByRole('table').getByRole('row').nth(1).click()
   await page.getByRole('tab', { name: /Errors/ }).click()
   await page.getByRole('tabpanel').getByRole('button', { name: /Retry these/ }).first().click()
@@ -61,7 +62,7 @@ test('retries one error group from the errors tab', async ({ page }) => {
 
 test('opens a job and shows its steps, message and logs', async ({ page }) => {
   await open(page, '/executions?state=active')
-  await page.getByRole('combobox', { name: 'Pipeline' }).selectOption('customer_sync')
+  await pick(page, page.getByRole('combobox', { name: 'Pipeline' }), 'customer_sync')
   await page.getByRole('table').getByRole('row').nth(1).click()
   await page.getByRole('group', { name: 'Job state' }).getByRole('button', { name: /Failed/ }).click()
   await page.getByRole('tabpanel').getByRole('row').nth(1).click()
@@ -72,9 +73,9 @@ test('opens a job and shows its steps, message and logs', async ({ page }) => {
   await expect(drawer.getByRole('link', { name: 'View logs' })).toHaveAttribute('href', /execution_id.*and.*job_id/)
   // Escape closes the menu, not the panel.
   await drawer.getByRole('button', { name: 'Choose which logs' }).click()
-  await expect(drawer.getByRole('link', { name: /The whole execution/ })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: /The whole execution/ })).toBeVisible()
   await page.keyboard.press('Escape')
-  await expect(drawer.getByRole('link', { name: /The whole execution/ })).toBeHidden()
+  await expect(page.getByRole('menuitem', { name: /The whole execution/ })).toBeHidden()
   await expect(drawer).toBeVisible()
   await drawer.getByRole('button', { name: 'Close' }).click()
   await expect(drawer).toBeHidden()
@@ -82,7 +83,7 @@ test('opens a job and shows its steps, message and logs', async ({ page }) => {
 
 test('walks the tabs of a run that started children', async ({ page }) => {
   await open(page, '/executions?state=active')
-  await page.getByRole('combobox', { name: 'Pipeline' }).selectOption('returns_backfill')
+  await pick(page, page.getByRole('combobox', { name: 'Pipeline' }), 'returns_backfill')
   await page.getByRole('table').getByRole('row').nth(1).click()
   for (const [name, text] of [
     ['Child pipelines', 'This execution · depth 0'],
@@ -97,11 +98,12 @@ test('walks the tabs of a run that started children', async ({ page }) => {
 
 test('sends a run to the DLQ with its parameters and another limit', async ({ page }) => {
   await open(page, '/executions?state=failed')
-  await page.getByRole('combobox', { name: 'Pipeline' }).selectOption('customer_sync')
+  await pick(page, page.getByRole('combobox', { name: 'Pipeline' }), 'customer_sync')
   await page.getByRole('table').getByRole('row').nth(1).click()
-  await page.getByRole('button', { name: /Send to DLQ/ }).click()
+  await page.getByRole('button', { name: 'More' }).click()
+  await page.getByRole('menuitem', { name: /Send to DLQ/ }).click()
   const panel = page.getByRole('dialog', { name: 'Send to the DLQ' })
-  await expect(panel.getByLabel(/^tenant/)).toHaveValue('us-east')
+  await expect(panel.getByRole('combobox', { name: /^tenant/ })).toContainText('us-east')
   await panel.getByLabel(/^Record rate limit/).fill('500')
   await panel.getByLabel(/^Reason/).fill('CRM merge is fixed')
   await panel.getByRole('button', { name: 'Queue run' }).click()

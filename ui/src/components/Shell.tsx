@@ -9,7 +9,6 @@ import {
   Inbox,
   LayoutGrid,
   ListOrdered,
-  Menu,
   Moon,
   Pause,
   Play,
@@ -25,6 +24,10 @@ import { guideMarks, markGuide, type Lesson } from '../lib/guide'
 import { pickTheme, useDark } from '../lib/theme'
 import { TOKEN_KEY } from '../api/client'
 import { Empty, Skeleton, Logo } from './bits'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider } from '@/components/ui/sidebar'
+import { Kbd } from '@/components/ui/kbd'
+import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert'
 
 /** Is the page ready to show? Every list has been read, or the page says for itself what is loading:
  * settings always, the runs (shown while the catalog is slow) once it is known where they are read. */
@@ -45,7 +48,6 @@ function Connecting({ error }: { error: string | null }) {
 
 export function Shell() {
   const [palette, setPalette] = useState(false)
-  const [navOpen, setNavOpen] = useState(false)
   const [guide, setGuide] = useState<'menu' | Lesson | null>(null)
   const [marks, setMarks] = useState(guideMarks)
   const openGuide = () => {
@@ -81,138 +83,144 @@ export function Shell() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  useEffect(() => setNavOpen(false), [location.pathname])
-
   const link = (to: string, icon: ReactNode, label: string, count?: ReactNode) => (
-    <NavLink to={to} end={to === '/'} className="nav-link">
-      {icon}
-      {label}
-      {count}
-    </NavLink>
+    <SidebarMenuItem>
+      <SidebarMenuButton render={<NavLink to={to} end={to === '/'} />}>
+        {icon}
+        {label}
+        {count}
+      </SidebarMenuButton>
+    </SidebarMenuItem>
   )
 
   return (
-    <div className="shell" data-nav={navOpen ? 'open' : 'closed'}>
-      <aside className="rail" aria-label="Main">
-        <Link to="/" className="rail-brand" aria-label="Reflowfy overview">
-          <Logo />
-          <span className="wordmark">Reflowfy</span>
-        </Link>
-        <nav data-guide="nav">
-          {link('/', <LayoutGrid size={17} />, 'Overview')}
-          {link(
-            '/executions',
-            <ListOrdered size={17} />,
-            'Executions',
-            running > 0 ? <span className="nav-count" aria-label={`${running} active`}>{running}</span> : undefined,
+    <SidebarProvider>
+      <Sidebar aria-label="Main">
+        <SidebarHeader className="px-4 pt-4 pb-2">
+          <Link to="/" className="flex items-center gap-2 text-lg font-semibold tracking-tight text-foreground" aria-label="Reflowfy overview">
+            <Logo />
+            Reflowfy
+          </Link>
+        </SidebarHeader>
+        <SidebarContent data-guide="nav">
+          <SidebarGroup>
+            <SidebarMenu>
+              {link('/', <LayoutGrid />, 'Overview')}
+              {link('/executions', <ListOrdered />, 'Executions', running > 0 ? <SidebarMenuBadge aria-label={`${running} active`}>{running}</SidebarMenuBadge> : undefined)}
+              {link('/pipelines', <Workflow />, 'Pipelines')}
+              {link('/errors', <CircleAlert />, 'Errors')}
+              {link(
+                '/schedules',
+                <CalendarClock />,
+                'Schedules',
+                paused > 0 ? (
+                  <SidebarMenuBadge className="bg-warn-soft text-warn" aria-label={`${paused} paused`}>
+                    <Pause aria-hidden="true" /> {paused}
+                  </SidebarMenuBadge>
+                ) : undefined,
+              )}
+              {link('/dlq', <Inbox />, 'DLQ', due > 0 ? <SidebarMenuBadge aria-label={`${due} due`}>{due}</SidebarMenuBadge> : undefined)}
+            </SidebarMenu>
+          </SidebarGroup>
+          <SidebarGroup>
+            <SidebarGroupLabel>Admin</SidebarGroupLabel>
+            <SidebarMenu>
+              {link('/system', <Activity />, 'System')}
+              {link('/settings', <Settings />, 'Settings')}
+              <SidebarMenuItem>
+                <SidebarMenuButton type="button" onClick={openGuide}>
+                  <CircleHelp /> Guide
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              {auth !== false && (
+                <SidebarMenuItem>
+                  <SidebarMenuButton render={<Link to="/sign-in" onClick={() => sessionStorage.removeItem(TOKEN_KEY)} />}>
+                    <LogOut /> Sign out
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
+            </SidebarMenu>
+          </SidebarGroup>
+        </SidebarContent>
+        <SidebarFooter className="gap-3 p-4 text-xs">
+          {(failing > 0 || source === 'mock' || stale) && (
+            <div className="rail-foot grid gap-3 border-t pt-4">
+              {failing > 0 && (
+                <Link to="/executions?state=failed" className="flex items-center gap-2 hover:text-foreground">
+                  <SidebarMenuBadge className="ml-0 bg-fail-soft text-fail">{failing}</SidebarMenuBadge> failed in the last 6 h
+                </Link>
+              )}
+              {source === 'mock' && (
+                <p className="text-muted-foreground">
+                  <b>Mock data.</b> There is no API behind this page, so every pipeline, number and error here is synthetic.
+                </p>
+              )}
+              {stale && (
+                <p role="status">
+                  <b className="text-warn">Not updating.</b> {pollError}. Showing the last answer.
+                </p>
+              )}
+            </div>
           )}
-          {link('/pipelines', <Workflow size={17} />, 'Pipelines')}
-          {link('/errors', <CircleAlert size={17} />, 'Errors')}
-          {link(
-            '/schedules',
-            <CalendarClock size={17} />,
-            'Schedules',
-            paused > 0 ? (
-              <span className="nav-count nav-count-warn" aria-label={`${paused} paused`}>
-                <Pause size={10} aria-hidden="true" /> {paused}
+          <div className="rail-env grid gap-0.5 rounded-lg border p-2.5 text-muted-foreground">
+            {source === 'mock' ? (
+              <>
+                <span>
+                  <strong className="text-foreground">Demo</strong> · no API here
+                </span>
+                <span>reflowfy 1.1.14 (mock)</span>
+              </>
+            ) : source === 'probing' ? (
+              <span>
+                <strong className="text-foreground">Connecting</strong>
               </span>
-            ) : undefined,
-          )}
-          {link('/dlq', <Inbox size={17} />, 'DLQ', due > 0 ? <span className="nav-count" aria-label={`${due} due`}>{due}</span> : undefined)}
-          <div className="rail-section">Admin</div>
-          {link('/system', <Activity size={17} />, 'System')}
-          {link('/settings', <Settings size={17} />, 'Settings')}
-          <button type="button" className="nav-link" onClick={openGuide}>
-            <CircleHelp size={17} /> Guide
-          </button>
-          {auth !== false && (
-            <Link to="/sign-in" className="nav-link" onClick={() => sessionStorage.removeItem(TOKEN_KEY)}>
-              <LogOut size={17} /> Sign out
-            </Link>
-          )}
-        </nav>
-        {(failing > 0 || source === 'mock' || stale) && (
-          <div className="rail-foot">
-            {failing > 0 && (
-              <Link to="/executions?state=failed" className="board-link">
-                <span className="nav-count alert" style={{ marginLeft: 0 }}>{failing}</span> failed in the last 6 h
-              </Link>
-            )}
-            {source === 'mock' && (
-              <p className="mock-flag">
-                <b>Mock data.</b> There is no API behind this page, so every pipeline, number and error here is synthetic.
-              </p>
-            )}
-            {stale && (
-              <p className="mock-flag" role="status">
-                <b>Not updating.</b> {pollError}. Showing the last answer.
-              </p>
+            ) : (
+              <>
+                <span>
+                  <strong className="text-foreground">Live</strong> · this deployment
+                </span>
+                <span>{version ? `reflowfy-api ${version}` : 'connecting…'}</span>
+              </>
             )}
           </div>
-        )}
-        <div className="rail-env">
-          {source === 'mock' ? (
-            <>
-              <span>
-                <strong>Demo</strong> · no API here
-              </span>
-              <span>reflowfy 1.1.14 (mock)</span>
-            </>
-          ) : source === 'probing' ? (
-            <span>
-              <strong>Connecting</strong>
-            </span>
-          ) : (
-            <>
-              <span>
-                <strong>Live</strong> · this deployment
-              </span>
-              <span>{version ? `reflowfy-api ${version}` : 'connecting…'}</span>
-            </>
-          )}
-        </div>
-      </aside>
-      <div className="main">
-        <header className="topbar">
-          <button className="btn btn-ghost btn-icon menu-btn" aria-label="Open navigation" onClick={() => setNavOpen(true)}>
-            <Menu size={18} />
-          </button>
-          <div id="crumbs-slot" className="crumbs" />
-          <div className="topbar-actions">
-            <button className="search-trigger" data-guide="search" onClick={() => setPalette(true)} aria-label="Search (Ctrl K)">
-              <Search size={15} />
-              <span className="label">Search pipelines, runs…</span>
-              <kbd>Ctrl K</kbd>
-            </button>
-            <button
-              className="btn btn-ghost btn-icon"
+        </SidebarFooter>
+      </Sidebar>
+      <div className="flex min-w-0 flex-1 flex-col has-[.run-panel]:mr-[420px]">
+        <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b bg-card px-6 text-sm">
+          <div id="crumbs-slot" className="mr-auto min-w-0" />
+            <Button variant="outline" className="w-64 justify-start font-normal text-muted-foreground" data-guide="search" onClick={() => setPalette(true)} aria-label="Search (Ctrl K)">
+              <Search />
+              Search pipelines, runs…
+              <Kbd className="ml-auto">Ctrl K</Kbd>
+            </Button>
+            <Button
+              variant="ghost" size="icon"
               aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
               title={dark ? 'Switch to light mode' : 'Switch to dark mode'}
               onClick={() => pickTheme(dark ? 'light' : 'dark')}
             >
-              {dark ? <Sun size={16} /> : <Moon size={16} />}
-            </button>
-            <Link to="/pipelines" className="btn btn-primary" data-guide="run-pipeline">
-              <Play size={14} /> Run pipeline
+              {dark ? <Sun /> : <Moon />}
+            </Button>
+            <Link to="/pipelines" className={buttonVariants()} data-guide="run-pipeline">
+              <Play /> Run pipeline
             </Link>
-          </div>
         </header>
-        <main className="page" id="main">
+        <main className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-6 p-6" id="main">
           {location.pathname === '/' && !marks.includes('seen') && (
-            <div className="callout callout-info" role="note">
+            <Alert role="note">
               <CircleHelp size={16} />
-              <div>
+              <AlertDescription>
                 <strong>New here?</strong> The guide shows you around on the real pages, one minute at a time.
-              </div>
-              <div className="actions">
-                <button className="btn btn-sm btn-ghost" onClick={() => setMarks(markGuide('seen'))}>
+              </AlertDescription>
+              <AlertAction>
+                <Button variant="ghost" size="sm" onClick={() => setMarks(markGuide('seen'))}>
                   No thanks
-                </button>
-                <button className="btn btn-sm" onClick={openGuide}>
+                </Button>
+                <Button variant="outline" size="sm" onClick={openGuide}>
                   Open the guide
-                </button>
-              </div>
-            </div>
+                </Button>
+              </AlertAction>
+            </Alert>
           )}
           {read || showsItself(location.pathname, source) ? <Outlet /> : <Connecting error={pollError} />}
         </main>
@@ -230,6 +238,6 @@ export function Shell() {
           }}
         />
       )}
-    </div>
+    </SidebarProvider>
   )
 }
