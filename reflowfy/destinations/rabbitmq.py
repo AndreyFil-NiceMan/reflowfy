@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import json
+import re
 import ssl
 from typing import (
     Any,
@@ -84,9 +85,6 @@ _MAX_HEADER_NAME = 128
 _MAX_EXCHANGE_NAME = 127
 _INT64 = 2**63
 
-# What a publish ends with when its connection is gone.
-_LOST = (OSError, asyncio.CancelledError)
-
 # Refusals that sending the same message again cannot fix: the exchange does not exist,
 # the user may not write to it, the message is over the broker's max_message_size.
 _PERMANENT = (ChannelNotFoundEntity, ChannelAccessRefused, ChannelPreconditionFailed)
@@ -159,8 +157,7 @@ class RabbitMQDestination(BaseDestination):
         self._url = _checked_url(url, username, password)
         target, template, routing_fn = _check_target(queue, exchange, routing_key)
         headers_fn, static_headers = check_headers(headers, owner=_OWNER)
-        for name in static_headers or {}:
-            _check_header_name(name, "headers")
+        _check_header_table(static_headers or {}, "headers=")
         if isinstance(cast(object, timeout), bool) or not timeout > 0:
             raise ValueError(f"{_OWNER}: timeout must be a number of seconds over 0")
         config: Dict[str, Any] = {
@@ -291,7 +288,8 @@ class RabbitMQDestination(BaseDestination):
                 if stalled:
                     raise asyncio.TimeoutError()
                 if failed:
-                    if any(isinstance(e, _LOST) for e in failed.values()):
+                    # An OSError: its connection is gone.
+                    if any(isinstance(e, OSError) for e in failed.values()):
                         answering = False
                         await self._drop(connection)
                     unsent = len(pending) - start - len(window)
@@ -314,7 +312,7 @@ class RabbitMQDestination(BaseDestination):
         except DestinationError:
             raise
         except Exception as e:
-            if isinstance(e, _LOST):
+            if isinstance(e, OSError):
                 answering = False
                 await self._drop(connection)
             raise DestinationError(
@@ -356,7 +354,11 @@ class RabbitMQDestination(BaseDestination):
             for task in tasks:
                 task.cancel()
             results = await asyncio.gather(*tasks, return_exceptions=True)
-        failed = {i: r for i, r in zip(window, results) if isinstance(r, BaseException)}
+        failed = {
+            i: _lost(r) if isinstance(r, asyncio.CancelledError) else r
+            for i, r in zip(window, results)
+            if isinstance(r, BaseException)
+        }
         return failed, bool(waiting)
 
     def _failure(
@@ -441,14 +443,14 @@ class RabbitMQDestination(BaseDestination):
         messages: List[_Outgoing] = []
         for index, record in enumerate(records):
             own = built[index] if built is not None else {}
-            if self._headers_fn is not None:
-                _check_header_table(own, f"record {index + 1} of {total}")
+            headers = {**base, **own}
+            _check_header_table(headers, f"record {index + 1} of {total}")
             body = json_value(
                 record, self.config["value_field"], owner=_OWNER, index=index, total=total
             )
             message = aio_pika.Message(
                 body,
-                headers={**base, **own},
+                headers=headers,
                 content_type="application/json",
                 delivery_mode=mode,
             )
@@ -484,11 +486,7 @@ class RabbitMQDestination(BaseDestination):
                 total=total,
                 encode=_key_part,
             )
-        if len(key.encode("utf-8")) > _MAX_SHORT_STRING:
-            raise ValueError(
-                f"{_OWNER}: routing_key for record {index + 1} of {total} is over "
-                f"{_MAX_SHORT_STRING} bytes"
-            )
+        _check_text(key, _MAX_SHORT_STRING, f"routing_key for record {index + 1} of {total}")
         return key
 
     # ------------------------------------------------------- what the worker asks
@@ -559,6 +557,12 @@ async def _close_connection(connection: AbstractConnection) -> None:
         await _settled(asyncio.wait_for(connection.close(), CLOSE_TIMEOUT_SECONDS))
 
 
+def _lost(cancelled: asyncio.CancelledError) -> ConnectionResetError:
+    error = ConnectionResetError("the broker stopped answering")
+    error.__cause__ = cancelled
+    return error
+
+
 async def _settled(work: Awaitable[T]) -> T:
     """The result of ``work``, where only a cancel of this task is a ``CancelledError``.
 
@@ -567,7 +571,7 @@ async def _settled(work: Awaitable[T]) -> T:
     """
     [result] = await asyncio.gather(work, return_exceptions=True)
     if isinstance(result, asyncio.CancelledError):
-        raise ConnectionResetError("the broker stopped answering") from result
+        raise _lost(result)
     if isinstance(result, BaseException):
         raise result
     return result
@@ -583,11 +587,11 @@ def _checked_url(url: object, username: Optional[str], password: Optional[str]) 
     except ValueError:
         parsed, port_ok = URL(), False
     # An unescaped '/' in a password ends the host there: "amqp://user:12/3@mq" is host "user".
-    cut_login = "@" in url.partition("//")[2].partition("/")[2]
+    cut_login = re.search("//[^/?#]*[/?#].*@", url) is not None
     if parsed.scheme not in _PORTS or not parsed.host or not port_ok or cut_login:
         raise ValueError(
             f"{_OWNER}: url must look like amqp://host:5672/vhost, or amqps:// for TLS "
-            "(a '/', '#', '?' or '@' in its password must be percent-encoded; "
+            "(a '/', '#', '?' or '@' in its password or vhost must be percent-encoded; "
             "username= and password= take them as they are)"
         )
     if (username is None) != (password is None):
@@ -638,15 +642,22 @@ def _key_part(value: Any) -> str:
     return str(value)
 
 
-def _check_header_name(name: str, where: str) -> None:
-    if len(name.encode("utf-8")) > _MAX_HEADER_NAME:  # the client would cut it
-        raise ValueError(f"{_OWNER}: a header name on {where} is over {_MAX_HEADER_NAME} bytes")
+def _check_text(text: str, most: Optional[int], what: str) -> None:
+    """Refuse a text that AMQP cannot carry: the client would find out halfway the send."""
+    try:
+        size = len(text.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise ValueError(f"{_OWNER}: {what} is not valid Unicode text") from None
+    if most is not None and size > most:
+        raise ValueError(f"{_OWNER}: {what} is over {most} bytes")
 
 
 def _check_header_table(headers: Mapping[str, Any], where: str) -> None:
     for name, value in headers.items():
-        _check_header_name(name, where)
-        if isinstance(value, int) and not -_INT64 <= value < _INT64:
+        _check_text(name, _MAX_HEADER_NAME, f"a header name on {where}")
+        if isinstance(value, str):
+            _check_text(value, None, f"header {name!r} on {where}")
+        elif isinstance(value, int) and not -_INT64 <= value < _INT64:
             raise ValueError(f"{_OWNER}: header {name!r} on {where} does not fit in 64 bits")
 
 

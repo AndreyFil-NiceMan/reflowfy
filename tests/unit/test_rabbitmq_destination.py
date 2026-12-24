@@ -175,6 +175,8 @@ class TestSettings:
             ({"exchange": "e" * 128}, "at most 127 characters"),
             ({"exchange": "a|b"}, "at most 127 characters"),
             ({"url": "amqp://user:123/secret@mq"}, "url must look like"),
+            ({"url": "amqp://user:123?secret@mq"}, "url must look like"),
+            ({"url": "amqp://user:123#secret@mq"}, "url must look like"),
             ({"headers": {"h" * 129: "v"}}, "over 128 bytes"),
             ({"timeout": 0}, "timeout must be"),
             ({"timeout": True}, "timeout must be"),
@@ -303,6 +305,12 @@ class TestMessages:
                 {"region": "eu", "raw": b"x"},
                 "is bytes; header values must be str, int, float, bool or None",
             ),
+            (
+                {"headers": lambda r: {"n": r.get("raw", "")}},
+                {"region": "eu", "raw": "\ud800"},
+                "'n' on record 2 of 2 is not valid Unicode text",
+            ),
+            ({"queue": "{region}"}, {"region": "\ud800"}, "2 of 2 is not valid Unicode text"),
             ({}, {"region": "eu", "x": {1}}, "record 2 of 2 is not JSON serializable"),
         ],
     )
@@ -436,11 +444,17 @@ class TestFailures:
             await first.close()
             broker.channel_error = None
             assert broker.connections[0].is_closed
+            broker.refuse = lambda n: asyncio.CancelledError()
+            second = _dest()
+            with pytest.raises(DestinationError, match="1 of 1 records: .*stopped answering"):
+                await second.send(_records(1))
+            await second.close()
+            broker.publishes = 0
             broker.refuse = lambda n: asyncio.CancelledError() if n == 1 else None
             dest = _dest(retry_config=RetryConfig(max_attempts=2, min_wait_seconds=0))
             await dest.send_with_retry(_records(2))
             await dest.close()
-        assert len(broker.connections) == 3
+        assert len(broker.connections) == 4
         assert [b["id"] for b in broker.bodies] == [1, 0]
 
     async def test_an_error_opening_the_channel_is_a_destination_error(

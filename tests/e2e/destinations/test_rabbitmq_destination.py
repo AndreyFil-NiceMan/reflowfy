@@ -225,6 +225,7 @@ def _raises(record: Dict[str, Any]) -> str:
         ({"queue": "q", "headers": lambda r: {"n": 2**63}}, {}, "does not fit in 64 bits"),
         ({"queue": "q", "headers": lambda r: {"n" * 129: 1}}, {}, "is over 128 bytes"),
         ({"queue": "q", "headers": lambda r: {"n": b"x"}}, {}, "header values must be"),
+        ({"queue": "q", "headers": lambda r: {"n": "\ud800"}}, {}, "is not valid Unicode text"),
         ({"queue": "q", "headers": lambda r: {1: "x"}}, {}, "header names must be str"),
         ({"queue": "q", "headers": lambda r: ["x"]}, {}, "expected a mapping or None"),
         ({"queue": "q", "headers": lambda r: None}, {"x": {1}}, "is not JSON serializable"),
