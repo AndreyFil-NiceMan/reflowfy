@@ -38,6 +38,7 @@ e2e = [
 e2e_dist = [
     "tests/e2e_distributed/test_job_traces.py::test_every_row_times_its_steps_and_names_the_failed_one",
 ]
+e2e_exempt = { "reflowfy/core/spans.py:72" = "a job of more than 50 steps, which only a job transformed per slice whose slices are all dropped runs; unit-tested (TestRecordTimeline::test_past_the_cap_only_a_failure_is_added)" }
 
 [cover.observability]
 logs = ["failed_step"]  # a field of the job_failed line
