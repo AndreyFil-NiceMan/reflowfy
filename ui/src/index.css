@@ -216,7 +216,8 @@ textarea {
 }
 
 .rail-env {
-  margin: 0 var(--s-5) var(--s-4);
+  flex-shrink: 0;
+  margin: var(--s-4) var(--s-5) var(--s-5);
   padding: var(--s-2) var(--s-3);
   border: 1px solid var(--bp-line);
   font-size: var(--t-12);
@@ -230,8 +231,13 @@ textarea {
   font-weight: 600;
 }
 
+/* Takes the free height, so what follows sits at the bottom; in a short window only the links scroll. */
 .rail nav {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   display: grid;
+  align-content: start;
   gap: 1px;
   padding: var(--s-2) var(--s-3);
 }
@@ -290,8 +296,8 @@ textarea {
 }
 
 .rail-foot {
-  margin-top: auto;
-  padding: var(--s-4) var(--s-5) var(--s-5);
+  flex-shrink: 0;
+  padding: var(--s-4) var(--s-5) 0;
   border-top: 1px solid var(--bp-line);
   display: grid;
   gap: var(--s-3);

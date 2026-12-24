@@ -94,27 +94,6 @@ export function Shell() {
           <Logo />
           <span className="wordmark">Reflowfy</span>
         </Link>
-        <div className="rail-env">
-          {source === 'mock' ? (
-            <>
-              <span>
-                <strong>Demo</strong> · no API here
-              </span>
-              <span>reflowfy 1.1.14 (mock)</span>
-            </>
-          ) : source === 'probing' ? (
-            <span>
-              <strong>Connecting</strong>
-            </span>
-          ) : (
-            <>
-              <span>
-                <strong>Live</strong> · this deployment
-              </span>
-              <span>{version ? `reflowfy-api ${version}` : 'connecting…'}</span>
-            </>
-          )}
-        </div>
         <nav data-guide="nav">
           {link('/', <LayoutGrid size={17} />, 'Overview')}
           {link(
@@ -167,6 +146,27 @@ export function Shell() {
             )}
           </div>
         )}
+        <div className="rail-env">
+          {source === 'mock' ? (
+            <>
+              <span>
+                <strong>Demo</strong> · no API here
+              </span>
+              <span>reflowfy 1.1.14 (mock)</span>
+            </>
+          ) : source === 'probing' ? (
+            <span>
+              <strong>Connecting</strong>
+            </span>
+          ) : (
+            <>
+              <span>
+                <strong>Live</strong> · this deployment
+              </span>
+              <span>{version ? `reflowfy-api ${version}` : 'connecting…'}</span>
+            </>
+          )}
+        </div>
       </aside>
       <div className="main">
         <header className="topbar">
