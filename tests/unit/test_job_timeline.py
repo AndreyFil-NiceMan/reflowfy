@@ -90,6 +90,7 @@ class TestOnTheJobRow:
         assert row.state == "failed"
         assert failed(row.stats["timeline"]) == ["destination.health_check"]
         assert row.stats["records_output"] == 0  # nothing was sent
+        assert row.stats["error_type"] == "DestinationError"
 
     async def test_a_dropped_job_failed_nowhere(self, tmp_path: Any, register: Any) -> None:
         row = await run_job(tmp_path, Pipe("line_drop", Sink("eu"), [drop()]), register)

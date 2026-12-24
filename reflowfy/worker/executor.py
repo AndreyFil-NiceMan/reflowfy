@@ -1233,6 +1233,7 @@ class WorkerExecutor(JobParking):
                     logger.error(unhealthy, extra={"event": "destination_unhealthy"})
                     stats.success = False
                     stats.error = mask_error_text(unhealthy)
+                    stats.error_type = DestinationError.__name__
                     stats.end_time = time.time()
                     if claimed_record_hashes:
                         await self._release_claims(claimed_record_hashes, job_id)

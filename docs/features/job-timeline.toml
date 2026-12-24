@@ -8,7 +8,8 @@ error or a time limit ended; a step that should_apply_transformation declined
 has mode "skipped". Written for every job, whether tracing is on, off, or dropped the job's
 trace. What runs inside a step (each destination's send) is part of it. SkipJob and a run that was
 ended are not failures. At most 50 steps, the last
-one always. records_output is counted when the send starts, so a job that failed before it has none."""
+one always. records_output is counted when the send starts, so a job that failed before it has none, and
+a failed health check stores its error_type."""
 source = [
     "reflowfy/core/spans.py",
     "reflowfy/worker/executor.py",
