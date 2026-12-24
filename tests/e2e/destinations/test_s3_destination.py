@@ -30,11 +30,16 @@ def manager() -> Iterator[httpx.Client]:
 
 
 def _run(
-    manager: httpx.Client, bucket: Bucket, layout: str = "json", limit: Any = None, **params: Any
+    manager: httpx.Client,
+    bucket: Bucket,
+    layout: str = "json",
+    limit: Any = None,
+    pipeline: str = PIPELINE,
+    **params: Any,
 ) -> Dict[str, Any]:
     """Run the pipeline into ``bucket`` to its end; its stats, with its ``jobs``."""
     body: Dict[str, Any] = {
-        "pipeline_name": PIPELINE,
+        "pipeline_name": pipeline,
         "runtime_params": {"run": "r", "bucket": bucket.name, "layout": layout, **params},
     }
     if limit is not None:
@@ -154,3 +159,17 @@ def test_a_parked_jobs_equal_slices_are_all_kept(manager: httpx.Client, bucket: 
     objects = bucket.objects()
     assert len(objects) == 2 and len(set(objects.values())) == 1, list(objects)
     assert ids(objects) == [0] * 20
+
+
+def test_with_dedup_only_records_not_in_the_bucket_yet_are_written(
+    manager: httpx.Client, bucket: Bucket
+) -> None:
+    dedup = f"{PIPELINE}_dedup"
+    assert _run(manager, bucket, pipeline=dedup, jobs=1)["state"] == "completed"
+    first = bucket.objects()
+
+    stats = _run(manager, bucket, pipeline=dedup, jobs=2)
+    assert stats["state"] == "completed", stats
+    assert sorted(job["state"] for job in stats["jobs"]) == ["completed", "deduplicated"]
+    second = {key: body for key, body in bucket.objects().items() if key not in first}
+    assert ids(first) == list(range(10)) and ids(second) == list(range(10, 20))

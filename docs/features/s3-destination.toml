@@ -32,6 +32,8 @@ unit = [
     "tests/unit/test_s3_destination.py::TestSettings::test_dedup_knows_the_place_and_not_how_it_is_reached",
     "tests/unit/test_s3_destination.py::TestClient::test_jobs_share_a_client_and_other_credentials_do_not",
     "tests/unit/test_s3_destination.py::test_the_objects_written_are_logged_without_their_keys",
+    "tests/unit/test_s3_destination.py::TestFailures::test_a_record_that_cannot_be_written_fails_before_any_is",
+    "tests/unit/test_top_level_exports.py::test_s3_source_without_boto3_says_how_to_install",
     "tests/unit/sources/test_s3_source_stubbed.py::test_fetch_missing_object_names_the_key",
 ]
 e2e = [
@@ -42,11 +44,15 @@ e2e = [
     "tests/e2e/destinations/test_s3_destination.py::test_of_a_jobs_records_with_one_key_the_last_stays",
     "tests/e2e/destinations/test_s3_destination.py::test_a_bucket_that_does_not_exist_fails_the_run_naming_it",
     "tests/e2e/destinations/test_s3_destination.py::test_a_record_that_cannot_be_written_fails_its_job_with_nothing_written",
+    "tests/e2e/destinations/test_s3_destination.py::test_with_dedup_only_records_not_in_the_bucket_yet_are_written",
+    "tests/e2e/cli/test_s3_destination_cli.py::test_text_and_bytes_are_written_as_they_are",
+    "tests/e2e/cli/test_s3_destination_cli.py::test_each_mistake_is_named_and_writes_nothing",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_s3_destination.py::test_every_record_of_many_jobs_is_in_exactly_one_object",
     "tests/e2e_distributed/test_s3_destination.py::test_a_missing_bucket_fails_the_run_and_a_retry_writes_it_once",
 ]
+e2e_exempt = { "reflowfy/destinations/s3.py:205-207" = "a send outside every connection pool: the worker, local mode and `reflowfy test` always open one; unit-tested (test_the_authors_config_wins_over_the_defaults)", "reflowfy/destinations/s3.py:436-437" = "closing that client of the destination's own; unit-tested (the same test)", "reflowfy/destinations/s3.py:422-427" = "the stack's S3 server (moto) lets every key look at a bucket, so it never answers HeadBucket with a 403; unit-tested over HTTP (test_the_bucket_answers)", "reflowfy/__init__.py:81-82" = "boto3 not installed, which the stack's images and the host have; unit-tested (test_s3_source_without_boto3_says_how_to_install)" }
 
 [cover.observability]
 # A job's outcome, retries, records and destination_type are the ones every destination has.
@@ -77,4 +83,4 @@ e2e_dist = [
 ]
 
 [cover.observability]
-none = "hands the job id the log lines already carry to the destination; no outcome, state or decision of its own"
+none = "hands the destination the job's id, which the worker's log lines carry already; no outcome, state or decision of its own"

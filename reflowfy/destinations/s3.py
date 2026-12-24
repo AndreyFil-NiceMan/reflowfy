@@ -332,8 +332,6 @@ class S3Destination(BaseDestination):
             PermanentDestinationError: S3 refused the request itself (not retried).
             DestinationError: any other failure; a retry leaves out the objects written.
         """
-        if not records:
-            return
         # In threads, all of it: encoding a large job takes seconds, and boto3 is blocking.
         objects = await asyncio.to_thread(self._build_objects, records)
         total = len(records)

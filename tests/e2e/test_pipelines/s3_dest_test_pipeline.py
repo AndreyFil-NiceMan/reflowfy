@@ -105,3 +105,10 @@ class E2ES3DestinationPipeline(AbstractPipeline[S3DestParams]):
             extra_args={"Metadata": {"written-by": "reflowfy"}},
             **settings,
         )
+
+
+class E2ES3DedupPipeline(E2ES3DestinationPipeline):
+    """The same, and a record already written is left out."""
+
+    name = "e2e_s3_destination_dedup"
+    enable_duplicate_records = False

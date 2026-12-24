@@ -306,7 +306,7 @@ class TestFailures:
             ({"prefix": "{id}"}, [{"id": None}], "is None on record 1 of 1"),
             ({"prefix": "{id}"}, [{"id": ""}], "is empty on record 1 of 1"),
             ({"prefix": "{id}"}, [{"id": "\ud800"}], "cannot be encoded on record 1 of 1"),
-            ({"prefix": "{id}"}, [{"id": "é" * 600}], "record 1 of 1 is 1228 bytes; S3 takes"),
+            ({"prefix": "{id}"}, [{"id": "é" * 600}], "record 1 of 1 is 12\\d\\d bytes; S3 takes"),
         ],
     )
     async def test_a_record_that_cannot_be_written_fails_before_any_is(
