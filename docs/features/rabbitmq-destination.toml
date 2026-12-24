@@ -75,6 +75,7 @@ unit = [
     "tests/unit/test_rabbitmq_destination.py::TestFailures::test_a_broker_that_stops_confirming_times_out_and_is_reconnected",
     "tests/unit/test_rabbitmq_destination.py::TestFailures::test_a_send_that_is_cancelled_leaves_no_publish_behind",
     "tests/unit/test_rabbitmq_destination.py::TestFailures::test_a_channel_that_does_not_close_does_not_fail_a_job_that_was_sent",
+    "tests/unit/test_rabbitmq_destination.py::TestFailures::test_a_client_that_cancels_itself_is_a_lost_connection",
     "tests/unit/test_rabbitmq_destination.py::TestFailures::test_an_error_opening_the_channel_is_a_destination_error",
     "tests/unit/test_rabbitmq_destination.py::TestFailures::test_no_connection_says_why",
     "tests/unit/test_rabbitmq_destination.py::TestFailures::test_another_error_while_connecting_goes_on_as_it_is",
@@ -94,6 +95,7 @@ e2e = [
     "tests/e2e/destinations/test_rabbitmq_destination.py::test_a_connection_lost_while_idle_is_replaced",
     "tests/e2e/destinations/test_rabbitmq_destination.py::test_a_connection_lost_while_sending_is_retried",
     "tests/e2e/destinations/test_rabbitmq_destination.py::test_a_broker_that_stops_confirming_times_out",
+    "tests/e2e/destinations/test_rabbitmq_destination.py::test_a_broker_that_misses_its_heartbeats_is_retried",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_rabbitmq.py::test_a_full_queue_holds_the_run_and_loses_nothing",
@@ -101,6 +103,22 @@ e2e_dist = [
 ]
 [cover.observability]
 none = "The outcomes are the ones every destination has: a failed job with its error_type (PermanentDestinationError or DestinationError), step_retries in the job's stats and reflowfy_step_retries_total, and the pool's pool_connection_evicted log."
+
+[[cover]]
+what = "Content dedup tells apart the places a routing function sends one record to"
+source = [
+    "reflowfy/destinations/base.py",
+    "reflowfy/destinations/rabbitmq.py",
+    "reflowfy/execution/content_dedup.py",
+    "reflowfy/worker/job_store.py",
+]
+unit = [
+    "tests/unit/test_rabbitmq_destination.py::TestIdentityAndHealth::test_two_routing_functions_are_two_places_for_dedup",
+]
+e2e = ["tests/e2e/destinations/test_rabbitmq_destination.py::test_dedup_sends_a_record_to_each_place_a_function_names"]
+e2e_dist = ["tests/e2e_distributed/test_rabbitmq.py::test_dedup_sends_a_record_to_each_place_a_function_names"]
+[cover.observability]
+none = "Dedup's own records_deduplicated and dedup logs count what is dropped, as before."
 
 [[cover]]
 what = "A replayed test never reaches a real broker"
@@ -111,6 +129,6 @@ unit = [
     "tests/unit/test_testing_cassette.py::TestRabbitMQ::test_a_client_that_is_not_installed_is_left_out",
 ]
 e2e = ["tests/e2e/destinations/test_rabbitmq_destination.py::test_a_replayed_test_never_reaches_the_broker"]
-e2e_dist = ["tests/e2e_distributed/test_rabbitmq.py::test_every_worker_sends_and_every_record_arrives_once"]
+e2e_dist = ["tests/e2e_distributed/test_rabbitmq.py::test_a_replayed_run_of_the_same_pipeline_sends_nothing"]
 [cover.observability]
 none = "A test helper: the refusal is the error the test gets."

@@ -2,16 +2,19 @@
 
 ``run`` names the queue, which the test declares; records are generated (``id = 1..total``).
 
-    dist_rabbitmq   records to one queue, from every worker at once
+    dist_rabbitmq         records to one queue, from every worker at once
+    dist_rabbitmq_dedup   every record to two queues named by functions, once each
 """
 
 import os
+from typing import Callable
 
 from typing_extensions import Annotated, NotRequired, Required
 
 from reflowfy import (
     AbstractPipeline,
     Param,
+    Record,
     Records,
     RetryConfig,
     RuntimeParams,
@@ -51,3 +54,24 @@ class DistRabbitMQPipeline(AbstractPipeline[RabbitMQParams]):
                 max_wait_seconds=0.5,
             ),
         )
+
+
+def _to_queue(name: str) -> Callable[[Record], str]:
+    return lambda record: name
+
+
+class DistRabbitMQDedupPipeline(DistRabbitMQPipeline):
+    name = "dist_rabbitmq_dedup"
+    enable_duplicate_records = False
+
+    def define_destination(self, records: Records, runtime_params: RabbitMQParams):
+        return [
+            rabbitmq_destination(
+                url=RABBITMQ_URL,
+                username="reflowfy",
+                password="e2e",
+                exchange="",
+                routing_key=_to_queue(f"{runtime_params['run']}-{name}"),
+            )
+            for name in ("a", "b")
+        ]

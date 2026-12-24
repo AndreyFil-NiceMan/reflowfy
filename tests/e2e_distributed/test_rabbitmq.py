@@ -87,3 +87,33 @@ async def test_a_queue_that_does_not_exist_fails_every_job_at_once(
     for job in manager.jobs(execution):
         assert f"queue '{run}' does not exist" in job["error_message"]
         assert not job["stats"].get("step_retries")
+
+
+async def test_dedup_sends_a_record_to_each_place_a_function_names(
+    manager: Manager, run: str
+) -> None:
+    async with temporary_queue(f"{run}-a") as (_, a), temporary_queue(f"{run}-b") as (_, b):
+        for deduplicated in (0, 6):
+            execution = manager.run("dist_rabbitmq_dedup", {"run": run, "total": 300})
+            stats = await _wait(manager, execution)
+            assert stats["state"] == "completed", stats
+            assert stats["deduplicated_jobs"] == deduplicated, stats
+        for queue in (a, b):
+            assert _ids(await drain(queue, 300)) == list(range(1, 301))
+
+
+async def test_a_replayed_run_of_the_same_pipeline_sends_nothing(run: str) -> None:
+    from reflowfy.testing import run_pipeline
+    from reflowfy.testing.cassette import Session, UnmockedCallError, activate
+    from tests.e2e_distributed.pipelines.dist_rabbitmq_pipelines import DistRabbitMQPipeline
+
+    async with temporary_queue(run) as (_, queue):
+        destination = DistRabbitMQPipeline().define_destination([], {"run": run})
+        with activate(Session("replay")):
+            with pytest.raises(UnmockedCallError, match="a RabbitMQ connection to"):
+                await destination.send([{"id": 1}])
+            result = await asyncio.to_thread(
+                run_pipeline, DistRabbitMQPipeline, params={"run": run, "total": 10}
+            )
+        assert len(result.sent) == 10  # to the capture
+        assert await drain(queue, 0) == []

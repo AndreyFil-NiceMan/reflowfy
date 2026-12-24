@@ -4,7 +4,20 @@ import asyncio
 import contextlib
 import json
 import ssl
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple, Union, cast
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Tuple,
+    TypeVar,
+    Union,
+    cast,
+)
 
 import aio_pika
 from aio_pika.abc import AbstractConnection, AbstractExchange
@@ -17,6 +30,7 @@ from aio_pika.exceptions import (
     PublishError,
 )
 from aiormq.exceptions import ChannelAccessRefused, InvalidFrameError
+from pamqp.constants import DOMAIN_REGEX
 from pamqp.exceptions import AMQPInternalError
 from yarl import URL
 
@@ -54,6 +68,8 @@ RoutingKey = Union[str, RoutingKeyFn]
 
 _OWNER = "rabbitmq_destination"
 
+T = TypeVar("T")
+
 # Messages handed over before their confirms are awaited. Bounds what a failure leaves
 # unconfirmed (and so sent twice by the retry); a round trip per 1000 messages costs nothing.
 CONFIRM_WINDOW = 1000
@@ -65,7 +81,11 @@ CLOSE_TIMEOUT_SECONDS = 5.0
 # AMQP's own limits: names and routing keys are short strings, integers 64-bit.
 _MAX_SHORT_STRING = 255
 _MAX_HEADER_NAME = 128
+_MAX_EXCHANGE_NAME = 127
 _INT64 = 2**63
+
+# What a publish ends with when its connection is gone.
+_LOST = (OSError, asyncio.CancelledError)
 
 # Refusals that sending the same message again cannot fix: the exchange does not exist,
 # the user may not write to it, the message is over the broker's max_message_size.
@@ -155,7 +175,7 @@ class RabbitMQDestination(BaseDestination):
             "timeout": timeout,
         }
         # As in kafka_destination: only when set, and never a function (its repr is an
-        # address). identity_config names a routing function.
+        # address). record_place says where a routing function sends a record.
         if static_headers is not None:
             config["headers"] = static_headers
         if routing_fn is None:
@@ -181,7 +201,7 @@ class RabbitMQDestination(BaseDestination):
         connection = aio_pika.Connection(named, ssl_context=self._ssl_context)
         timeout = float(self.config["timeout"])
         try:
-            await connection.connect(timeout=timeout)
+            await _settled(connection.connect(timeout=timeout))
         except BaseException as e:
             await _close_connection(connection)
             if isinstance(e, asyncio.TimeoutError):
@@ -254,7 +274,7 @@ class RabbitMQDestination(BaseDestination):
         channel = connection.channel(on_return_raises=True)
         answering = True
         try:
-            await asyncio.wait_for(channel.initialize(), timeout)
+            await _settled(asyncio.wait_for(channel.initialize(), timeout))
             exchange = (
                 await channel.get_exchange(self.config["exchange"], ensure=False)
                 if self.config["exchange"]
@@ -271,8 +291,17 @@ class RabbitMQDestination(BaseDestination):
                 if stalled:
                     raise asyncio.TimeoutError()
                 if failed:
+                    if any(isinstance(e, _LOST) for e in failed.values()):
+                        answering = False
+                        await self._drop(connection)
                     unsent = len(pending) - start - len(window)
                     raise self._failure(failed, len(failed) + unsent, total)
+            logger.debug(
+                "Sent %d messages to %s",
+                len(pending),
+                self._target(),
+                extra={"event": "rabbitmq_batch_sent", "messages": len(pending)},
+            )
         except asyncio.TimeoutError as e:
             answering = False  # not even a goodbye: the channel goes with the connection
             await self._drop(connection)
@@ -285,19 +314,16 @@ class RabbitMQDestination(BaseDestination):
         except DestinationError:
             raise
         except Exception as e:
+            if isinstance(e, _LOST):
+                answering = False
+                await self._drop(connection)
             raise DestinationError(
                 "rabbitmq", f"Unexpected error: {type(e).__name__}: {mask_error_text(str(e))}", e
             ) from e
         finally:
             if answering:
                 with contextlib.suppress(Exception):
-                    await asyncio.wait_for(channel.close(), CLOSE_TIMEOUT_SECONDS)
-        logger.debug(
-            "Sent %d messages to %s",
-            len(pending),
-            self._target(),
-            extra={"event": "rabbitmq_batch_sent", "messages": len(pending)},
-        )
+                    await _settled(asyncio.wait_for(channel.close(), CLOSE_TIMEOUT_SECONDS))
 
     async def _publish(
         self,
@@ -474,15 +500,19 @@ class RabbitMQDestination(BaseDestination):
         changing them does not turn records already written into new work.
         """
         place = {k: self.config[k] for k in ("exchange", "value_field")}
-        fn = self._routing_fn
         place["routing_key"] = (
-            self.config["routing_key"]
-            if fn is None
-            # By name: unlike its repr, the same in every process.
-            else f"{getattr(fn, '__module__', '')}:{getattr(fn, '__qualname__', type(fn).__name__)}"
+            self.config["routing_key"] if self._routing_fn is None else "(per record)"
         )
         place["url"] = str(self._url.with_password(None).with_query(None))
         return place
+
+    def record_place(self, record: Any) -> Optional[str]:
+        if self._routing_fn is None:
+            return None
+        try:
+            return str(self._routing_fn(record))
+        except Exception:  # the send says it, with the record's position
+            return None
 
     def span_target(self) -> Dict[str, Any]:
         if self.config["exchange"]:
@@ -525,8 +555,22 @@ def _is_open(connection: AbstractConnection) -> bool:
 
 
 async def _close_connection(connection: AbstractConnection) -> None:
-    with contextlib.suppress(asyncio.TimeoutError):
-        await asyncio.wait_for(connection.close(), CLOSE_TIMEOUT_SECONDS)
+    with contextlib.suppress(asyncio.TimeoutError, OSError):
+        await _settled(asyncio.wait_for(connection.close(), CLOSE_TIMEOUT_SECONDS))
+
+
+async def _settled(work: Awaitable[T]) -> T:
+    """The result of ``work``, where only a cancel of this task is a ``CancelledError``.
+
+    The client cancels its own futures once the broker has missed its heartbeats: passed
+    on as it is, that reads as this job being stopped, and nothing retries it.
+    """
+    [result] = await asyncio.gather(work, return_exceptions=True)
+    if isinstance(result, asyncio.CancelledError):
+        raise ConnectionResetError("the broker stopped answering") from result
+    if isinstance(result, BaseException):
+        raise result
+    return result
 
 
 def _checked_url(url: object, username: Optional[str], password: Optional[str]) -> URL:
@@ -538,7 +582,9 @@ def _checked_url(url: object, username: Optional[str], password: Optional[str]) 
         port_ok = parsed.port is None or parsed.port > 0
     except ValueError:
         parsed, port_ok = URL(), False
-    if parsed.scheme not in _PORTS or not parsed.host or not port_ok:
+    # An unescaped '/' in a password ends the host there: "amqp://user:12/3@mq" is host "user".
+    cut_login = "@" in url.partition("//")[2].partition("/")[2]
+    if parsed.scheme not in _PORTS or not parsed.host or not port_ok or cut_login:
         raise ValueError(
             f"{_OWNER}: url must look like amqp://host:5672/vhost, or amqps:// for TLS "
             "(a '/', '#', '?' or '@' in its password must be percent-encoded; "
@@ -566,8 +612,12 @@ def _check_target(
         exchange, routing_key = "", queue
     if not isinstance(exchange, str):
         raise ValueError(f"{_OWNER}: say where to send with queue= or exchange=")
-    if len(exchange.encode("utf-8")) > _MAX_SHORT_STRING:
-        raise ValueError(f"{_OWNER}: exchange is over {_MAX_SHORT_STRING} bytes")
+    # The client's own rule, applied on every publish.
+    if len(exchange) > _MAX_EXCHANGE_NAME or not DOMAIN_REGEX["exchange-name"].fullmatch(exchange):
+        raise ValueError(
+            f"{_OWNER}: exchange must be at most {_MAX_EXCHANGE_NAME} characters, of letters, "
+            "digits, spaces and -_.:@#,/"
+        )
     if exchange == "" and not routing_key:
         raise ValueError(
             f"{_OWNER}: the default exchange needs a routing_key, the name of the queue"

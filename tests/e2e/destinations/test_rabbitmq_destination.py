@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 import uuid
-from typing import Any, Callable, Dict, Iterator, List
+from typing import Any, Dict, Iterator, List
 
 import aio_pika
 import httpx
@@ -48,8 +48,10 @@ def run() -> str:
     return f"e2e-mq-{uuid.uuid4().hex[:8]}"
 
 
-async def _run_and_wait(manager: httpx.Client, params: Dict[str, Any]) -> Dict[str, Any]:
-    resp = manager.post("/run", json={"pipeline_name": PIPELINE_NAME, "runtime_params": params})
+async def _run_and_wait(
+    manager: httpx.Client, params: Dict[str, Any], pipeline: str = PIPELINE_NAME
+) -> Dict[str, Any]:
+    resp = manager.post("/run", json={"pipeline_name": pipeline, "runtime_params": params})
     assert resp.status_code == 202, f"/run failed {resp.status_code}: {resp.text}"
     execution_id = resp.json()["execution_id"]
     deadline = time.time() + MAX_WAIT
@@ -114,6 +116,20 @@ async def test_a_queue_that_does_not_exist_fails_the_job(manager: httpx.Client, 
     assert stats["jobs_failed"] == stats["total_jobs"] == 2, stats
     errors = manager.get(f"/executions/{stats['execution_id']}/errors").text
     assert "reached no queue" in errors and "PermanentDestinationError" in errors
+
+
+async def test_dedup_sends_a_record_to_each_place_a_function_names(
+    manager: httpx.Client, run: str
+) -> None:
+    async with temporary_queue(f"{run}-a") as (_, a), temporary_queue(f"{run}-b") as (_, b):
+        for deduplicated in (0, 2):
+            stats = await _run_and_wait(manager, {"run": run}, "e2e_rabbitmq_dedup_test")
+            assert stats.get("state") == "completed", stats
+            assert stats["deduplicated_jobs"] == deduplicated, stats
+        for queue in (a, b):
+            assert sorted(body(m)["data"]["id"] for m in await drain(queue, 20)) == list(
+                range(1, 21)
+            )
 
 
 # ---------------------------------------------------------------- what the broker refuses
@@ -231,7 +247,8 @@ async def test_a_record_that_makes_no_message_sends_nothing(
         ({"queue": "q", "exchange": "e"}, "leave out exchange="),
         ({"queue": ""}, "queue must be a non-empty str"),
         ({}, "queue= or exchange="),
-        ({"exchange": "e" * 256}, "exchange is over 255 bytes"),
+        ({"exchange": "e" * 128}, "at most 127 characters"),
+        ({"url": "amqp://user:123/secret@mq", "queue": "q"}, "url must look like"),
         ({"exchange": ""}, "needs a routing_key"),
         ({"exchange": "e", "routing_key": 5}, "routing_key must be"),
         ({"queue": "q", "timeout": 0}, "timeout must be"),
@@ -248,19 +265,14 @@ def test_a_setting_that_cannot_work_is_refused_when_built(
 
 def test_where_a_record_goes_is_known_without_the_password() -> None:
     keyed = _dest(exchange="", routing_key=_raises)
-    assert keyed.identity_config()["routing_key"].endswith(":_raises")
+    assert keyed.identity_config()["routing_key"] == "(per record)"
+    assert keyed.record_place({"id": 1}) is None  # _raises: the send says so
     assert keyed.span_target() == {"queue": "(per record)"}
     assert _dest(exchange="ev").span_target() == {"exchange": "ev"}
     assert LOGIN["password"] not in str(_dest(queue="q").identity_config()["url"])
 
 
 # ---------------------------------------------------------------- the connection
-
-
-async def _until(done: Callable[[], bool]) -> None:
-    async with asyncio.timeout(30):
-        while not done():
-            await asyncio.sleep(0.05)
 
 
 async def test_a_connection_lost_while_idle_is_replaced(run: str) -> None:
@@ -314,6 +326,21 @@ async def test_a_broker_that_stops_confirming_times_out(run: str) -> None:
                     await attempt()
             else:
                 await attempt()
+
+
+async def test_a_broker_that_misses_its_heartbeats_is_retried(run: str) -> None:
+    async with temporary_queue(run) as (_, queue), Proxy() as proxy:
+        # The client gives a broker 3 x (heartbeat + 1) seconds, then cancels what waits.
+        destination = _dest(queue=run, url=proxy.url + "?heartbeat=1", timeout=20)
+        assert await destination.health_check() is True
+        proxy.silence()
+        with pytest.raises(DestinationError, match="the broker stopped answering"):
+            await destination.send(_records(1))
+        proxy.speak()
+        await destination.send(_records(1))
+        await destination.close()
+        assert proxy.connections == 2
+        assert len(await drain(queue, 1)) == 1
 
 
 async def test_a_replayed_test_never_reaches_the_broker(run: str) -> None:

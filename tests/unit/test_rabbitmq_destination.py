@@ -5,6 +5,7 @@ tests/e2e/destinations/test_rabbitmq_destination.py.
 """
 
 import asyncio
+import contextlib
 import json
 import ssl
 from types import SimpleNamespace
@@ -27,6 +28,11 @@ from reflowfy.core.record_rate import acknowledged_scope
 from reflowfy.destinations.base import RetryConfig
 from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.rabbitmq import RabbitMQDestination, rabbitmq_destination
+from reflowfy.execution.content_dedup import (
+    compute_record_hash,
+    destination_identity,
+    with_place,
+)
 
 URL = "amqp://mq:5672/shop"
 Refusal = Optional[BaseException]
@@ -166,7 +172,9 @@ class TestSettings:
             ({"queue": "q", "routing_key": "k"}, "leave out exchange="),
             ({"queue": None}, "queue= or exchange="),
             ({"exchange": ""}, "default exchange needs a routing_key"),
-            ({"exchange": "e" * 256}, "over 255 bytes"),
+            ({"exchange": "e" * 128}, "at most 127 characters"),
+            ({"exchange": "a|b"}, "at most 127 characters"),
+            ({"url": "amqp://user:123/secret@mq"}, "url must look like"),
             ({"headers": {"h" * 129: "v"}}, "over 128 bytes"),
             ({"timeout": 0}, "timeout must be"),
             ({"timeout": True}, "timeout must be"),
@@ -415,6 +423,26 @@ class TestFailures:
         await _dest().send(_records(1))
         assert broker.bodies == _records(1)
 
+    @pytest.mark.parametrize("pooled", [False, True])
+    async def test_a_client_that_cancels_itself_is_a_lost_connection(
+        self, broker: Broker, pooled: bool
+    ) -> None:
+        # aiormq does that to all that waits when the broker misses its heartbeats.
+        broker.channel_error = asyncio.CancelledError()
+        async with loop_pool_scope() if pooled else contextlib.nullcontext():
+            first = _dest()
+            with pytest.raises(DestinationError, match="the broker stopped answering"):
+                await first.send(_records(1))
+            await first.close()
+            broker.channel_error = None
+            assert broker.connections[0].is_closed
+            broker.refuse = lambda n: asyncio.CancelledError() if n == 1 else None
+            dest = _dest(retry_config=RetryConfig(max_attempts=2, min_wait_seconds=0))
+            await dest.send_with_retry(_records(2))
+            await dest.close()
+        assert len(broker.connections) == 3
+        assert [b["id"] for b in broker.bodies] == [1, 0]
+
     async def test_an_error_opening_the_channel_is_a_destination_error(
         self, broker: Broker
     ) -> None:
@@ -426,6 +454,7 @@ class TestFailures:
         "raised, error",
         [
             (asyncio.TimeoutError(), "no answer in 30s"),
+            (asyncio.CancelledError(), "the broker stopped answering"),
             (InvalidFrameError("Connection.Close"), "check that the virtual host"),
             (OSError("refused"), "OSError: refused"),
         ],
@@ -439,8 +468,8 @@ class TestFailures:
         assert broker.connections[0].is_closed
 
     async def test_another_error_while_connecting_goes_on_as_it_is(self, broker: Broker) -> None:
-        broker.connect_errors = [asyncio.CancelledError()]
-        with pytest.raises(asyncio.CancelledError):
+        broker.connect_errors = [RuntimeError("a bug")]
+        with pytest.raises(RuntimeError, match="a bug"):
             await _dest(url="amqps://mq").send(_records(1))
         assert broker.connections[0].is_closed
 
@@ -523,9 +552,21 @@ class TestIdentityAndHealth:
         assert base != identity(url="amqp://v:one@mq/shop")
         assert base != identity(url="amqp://u:one@mq/other")
         assert base != identity(url="amqp://u:one@mq/shop", queue="b")
-        assert identity(exchange="e", routing_key=by_region)["routing_key"] == (
-            f"{__name__}:by_region"
-        )
+
+    def test_two_routing_functions_are_two_places_for_dedup(self) -> None:
+        def route(key: str) -> Callable[[Any], str]:
+            return lambda record: key + record["region"]
+
+        def digest(dest: RabbitMQDestination, record: Any) -> bytes:
+            where = with_place(destination_identity(dest), dest, record)
+            return compute_record_hash("p", record, where)
+
+        eu = {"region": "eu"}
+        a, b = (_dest(exchange="e", routing_key=route(k)) for k in "ab")
+        assert digest(a, eu) != digest(b, eu)
+        assert digest(a, eu) == digest(_dest(exchange="e", routing_key=route("a")), eu)
+        assert _dest(queue="{region}").record_place(eu) is None  # the template is the identity
+        assert a.record_place({}) is None  # the send says what is wrong with it
 
     @pytest.mark.parametrize(
         "kwargs, target",

@@ -10,13 +10,13 @@ ways (``scenario``); the test declares the queue or exchange, named after the ru
 """
 
 import os
-from typing import Dict, Literal
+from typing import Callable, Dict, Literal
 
 from typing_extensions import Annotated, NotRequired, Required
 
 from reflowfy import (
     AbstractPipeline,
-    BaseDestination,
+    Destinations,
     Param,
     Record,
     Records,
@@ -80,9 +80,7 @@ class E2ERabbitMQPipeline(AbstractPipeline[RabbitMQParams]):
     ) -> Transformations:
         return [stamp_rabbitmq_run()]
 
-    def define_destination(
-        self, records: Records, runtime_params: RabbitMQParams
-    ) -> BaseDestination:
+    def define_destination(self, records: Records, runtime_params: RabbitMQParams) -> Destinations:
         if runtime_params.get("scenario") == "exchange":
             return rabbitmq_destination(
                 url=RABBITMQ_URL,
@@ -100,3 +98,26 @@ class E2ERabbitMQPipeline(AbstractPipeline[RabbitMQParams]):
             value_field="data",
             headers={"record-id": "{data.id}"},
         )
+
+
+def _to_queue(name: str) -> Callable[[Record], str]:
+    return lambda record: f"{record['run']}-{name}"
+
+
+class E2ERabbitMQDedupPipeline(E2ERabbitMQPipeline):
+    """Every record to two queues, named by two functions made in one place."""
+
+    name = "e2e_rabbitmq_dedup_test"
+    enable_duplicate_records = False
+
+    def define_destination(self, records: Records, runtime_params: RabbitMQParams) -> Destinations:
+        return [
+            rabbitmq_destination(
+                url=RABBITMQ_URL,
+                username="reflowfy",
+                password="e2e",
+                exchange="",
+                routing_key=_to_queue(name),
+            )
+            for name in ("a", "b")
+        ]
