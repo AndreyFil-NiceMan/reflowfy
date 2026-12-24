@@ -309,11 +309,12 @@ export function RunTimeline({
         </div>
       </div>
 
-      {/* A plot that takes the keys: the buttons above it do the same. */}
+      {/* The plot takes the keys once it is clicked, and from any bar in it that has the focus. The
+          buttons of the range bar do the same. */}
       <div
         ref={plot}
         className={`rt-plot${drag?.on ? ' is-dragging' : ''}`}
-        tabIndex={0}
+        tabIndex={-1}
         role="group"
         aria-label="Run timeline. Plus and minus zoom, left and right arrows move, 0 goes back to live."
         onPointerDown={down}
