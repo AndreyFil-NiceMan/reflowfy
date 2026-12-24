@@ -10,9 +10,10 @@ import json
 import logging
 import re
 import threading
+import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, Iterator, List, Tuple
+from typing import Any, Dict, Iterator, List, Set, Tuple
 from urllib.parse import unquote
 
 import pytest
@@ -50,6 +51,8 @@ class FakeS3:
         #: key -> the answers to its first PUTs: (status, S3's error code)
         self.answers: Dict[str, List[Tuple[int, str]]] = {}
         self.head_status = 200
+        #: keys whose PUT takes a while
+        self.slow: Set[str] = set()
         self.url = ""
         self.lock = threading.Lock()
 
@@ -77,6 +80,8 @@ def s3() -> Iterator[FakeS3]:
         def do_PUT(self) -> None:
             body = self.rfile.read(int(self.headers["Content-Length"]))
             key = unquote(self.path.split("?")[0]).removeprefix("/bkt/")
+            if key in fake.slow:
+                time.sleep(0.3)
             with fake.lock:
                 fake.puts.append(key)
                 answers = fake.answers.get(key) or []
@@ -248,6 +253,19 @@ class TestFailures:
         assert s3.puts == ["0", "1", "2", "2", "2", "3"]
         assert told == [0, 1, 2, 3]
 
+    async def test_a_failure_lets_the_writes_under_way_finish_and_starts_no_other(
+        self, s3: FakeS3
+    ) -> None:
+        s3.answers["0"] = [(403, "AccessDenied")]
+        s3.slow = {"1"}
+        told: List[Any] = []
+        dest = make(s3, per_record=True, key="{id}")
+        dest.send_concurrency = 2
+        with acknowledged_scope(lambda _dest, sent: told.extend(r["id"] for r in sent)):
+            with pytest.raises(PermanentDestinationError, match="record 1 of 9: AccessDenied"):
+                await write(dest, [{"id": n} for n in range(9)])
+        assert sorted(s3.puts) == ["0", "1"] and told == [1]
+
     async def test_a_refused_request_is_not_retried(self, s3: FakeS3) -> None:
         s3.answers["secret-name"] = [(403, "AccessDenied")] * 3
         dest = make(s3, per_record=True, key="{name}")
@@ -258,7 +276,7 @@ class TestFailures:
         message = str(caught.value)
         assert "could not write record 1 of 1: AccessDenied (HTTP 403)" in message
         assert "secret-name" not in message  # a key can hold a record's value
-        assert caught.value.__suppress_context__
+        assert caught.value.__context__ is None and caught.value.__cause__ is None
 
     async def test_a_connection_error_is_retryable_and_names_its_type(self, s3: FakeS3) -> None:
         dest = make(s3, endpoint_url="http://127.0.0.1:9", retry_config=RetryConfig(max_attempts=1))
@@ -278,6 +296,7 @@ class TestFailures:
             ({"content_type": "csv"}, [{"id": b"x"}], "record 1 of 1 is not CSV serializable"),
             ({"content_type": "csv"}, [{"id": "\ud800"}], "1 of 1 is not CSV serializable"),
             ({"content_type": "csv"}, [{"id": 1}, 7], "record 2 of 2 is a int; a csv row"),
+            ({"content_type": "csv"}, [{}, {}], "record 1 of 2 and those written with it have no"),
             (
                 {"per_record": True, "key": "{id}"},
                 [{"id": 1}, {"id": 2, "at": datetime(2026, 1, 1)}],
@@ -287,7 +306,7 @@ class TestFailures:
             ({"prefix": "{id}"}, [{"id": None}], "is None on record 1 of 1"),
             ({"prefix": "{id}"}, [{"id": ""}], "is empty on record 1 of 1"),
             ({"prefix": "{id}"}, [{"id": "\ud800"}], "cannot be encoded on record 1 of 1"),
-            ({"prefix": "{id}"}, [{"id": "é" * 600}], "record 1 of 1 is 1201 bytes; S3 takes"),
+            ({"prefix": "{id}"}, [{"id": "é" * 600}], "record 1 of 1 is 1228 bytes; S3 takes"),
         ],
     )
     async def test_a_record_that_cannot_be_written_fails_before_any_is(
@@ -397,14 +416,38 @@ class TestClient:
         await write(router, [{"id": n, "region": "eu" if n < 3 else "us"} for n in range(5)])
         assert sorted(len(json.loads(body)) for body in s3.objects.values()) == [2, 3]
 
+    @pytest.mark.parametrize(
+        "per_tenant",
+        [
+            lambda t: {"extra_args": {"Tagging": f"tenant={t}"}},
+            lambda t: {"aws_access_key_id": t},
+            lambda t: {"retry_config": RetryConfig(max_attempts=2 if t == "a" else 3)},
+        ],
+    )
+    async def test_equal_content_with_other_settings_is_another_object(
+        self, s3: FakeS3, per_tenant: Any
+    ) -> None:
+        @destination(per_record=True, name="s3_by_tenant")
+        def by_tenant(record: Any, params: Any) -> S3Destination:
+            return make(s3, body_field="data", **per_tenant(record["tenant"]))
+
+        records = [{"tenant": t, "data": {"id": 1}} for t in "ab"]
+        for _ in range(2):  # run again, they replace themselves
+            await write(by_tenant(), records)
+        assert len(s3.objects) == 2
+
 
 class TestHealth:
     @pytest.mark.parametrize("status, healthy", [(200, True), (403, True), (404, False)])
-    async def test_the_bucket_answers(self, s3: FakeS3, status: int, healthy: bool) -> None:
+    async def test_the_bucket_answers(
+        self, s3: FakeS3, status: int, healthy: bool, caplog: pytest.LogCaptureFixture
+    ) -> None:
         s3.head_status = status
         dest = make(s3)
-        with health_reasons() as reasons:
+        with health_reasons() as reasons, caplog.at_level(logging.DEBUG, logger="reflowfy"):
             assert await dest.health_check() is healthy
+        events = [getattr(r, "event", "") for r in caplog.records]
+        assert ("s3_bucket_probe_forbidden" in events) is (status == 403)
         await dest.close()
         assert ("S3 destination bkt" in "".join(reasons)) is not healthy
 

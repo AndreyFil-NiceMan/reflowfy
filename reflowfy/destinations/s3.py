@@ -22,7 +22,13 @@ from reflowfy.core.http_errors import is_permanent
 from reflowfy.core.record_rate import observing_sends, report_sent
 from reflowfy.core.record_steps import default_record_concurrency
 from reflowfy.core.record_templates import fill, has_placeholders, json_problem
-from reflowfy.core.s3_settings import CALL_ERRORS, check_client_settings, client_settings
+from reflowfy.core.s3_settings import (
+    CALL_ERRORS,
+    CLIENT_SETTINGS,
+    check_client_settings,
+    client_settings,
+)
+from reflowfy.destinations.api import KEEP_ENCODED_BYTES
 from reflowfy.destinations.base import BaseDestination, RetryConfig
 from reflowfy.destinations.delivered import mark_written, still_to_send
 from reflowfy.observability.logging import get_logger
@@ -41,9 +47,6 @@ MIME_TYPES = {
 
 MAX_KEY_BYTES = 1024
 """S3's own limit on an object key."""
-
-KEEP_ENCODED_BYTES = 64 * 1024
-"""A per-record body up to this size stays encoded from the check until it is sent."""
 
 #: S3 answers these with a 4xx, and the same request succeeds later.
 _RETRYABLE_CODES = frozenset(
@@ -87,7 +90,7 @@ class S3Destination(BaseDestination):
     By default a job's records become **one object** under ``prefix``, named after the job
     and its content: the same job sent again replaces its own object, and no job ever
     replaces another's. ``{field}`` placeholders in ``prefix`` split the job into one
-    object per distinct prefix. With ``per_record=True`` each record is an object of its
+    object per distinct prefix, and a job parked by a record rate limit writes one per slice. With ``per_record=True`` each record is an object of its
     own, at the ``key`` filled from it.
     """
 
@@ -129,7 +132,7 @@ class S3Destination(BaseDestination):
             body_field: When set and present on a record, only that field's value is
                 written (instead of the whole record).
             compression_type: ``"gzip"`` or None. A job's object then ends in ``.gz``.
-            extra_args: More arguments of S3's PutObject, as boto3's ``ExtraArgs``:
+            extra_args: What boto3 calls an upload's ``ExtraArgs``:
                 ``{"ServerSideEncryption": "aws:kms", "StorageClass": "STANDARD_IA"}``.
             aws_access_key_id: AWS access key (boto3 finds the credentials if not given)
             aws_secret_access_key: AWS secret key
@@ -182,8 +185,8 @@ class S3Destination(BaseDestination):
         super().__init__(config, retry_config)
         # Not in config, which repr() shows: it may hold an encryption key.
         self._extra_args: Dict[str, Any] = dict(extra_args or {})
-        # A record rate limit: a job's object waits for all its records' tokens, rather
-        # than being cut into one small object a second.
+        # Under a record rate limit a job's object waits for the tokens of all its records
+        # (of its slice, when the job parks), rather than being one small object a second.
         self.record_pacing = "slices" if per_record else "batch"
         self._client: "Optional[S3Client]" = None
 
@@ -229,6 +232,7 @@ class S3Destination(BaseDestination):
         objects: Dict[str, _Object] = {}
         for index, record in enumerate(records):
             key = self._filled("key", record, index, total)
+            _check_key(key, index, total)
             payload = self._payload(record)
             try:
                 content, mime_type = _encode_one(payload)
@@ -261,6 +265,7 @@ class S3Destination(BaseDestination):
         zipped = self.config["compression_type"] == "gzip"
         delivery = current_delivery()
         position = delivery.position if delivery else 0
+        settings = self._settings()
         objects: List[_Object] = []
         for prefix, positions in by_prefix.items():
             encode = _csv if content_type == "csv" else _json_lines
@@ -269,17 +274,32 @@ class S3Destination(BaseDestination):
                 content = b"[" + content.rstrip(b"\n").replace(b"\n", b",\n") + b"]\n"
             # The content too, not the job alone: one job may write several objects under a
             # prefix (a parked job's slices, a retry without the records already sent), and
-            # its position in the job tells equal slices apart.
-            digest = hashlib.sha256(b"%d:" % position + content).hexdigest()[:16]
+            # its position in the job tells equal slices apart, the settings the equal parts
+            # that a record destination writes with different ones.
+            digest = hashlib.sha256(b"%d:%s:" % (position, settings) + content).hexdigest()[:16]
             name = f"{delivery.job_id}-{digest}" if delivery else digest
             key = f"{prefix}{name}.{content_type}{'.gz' if zipped else ''}"
             _check_key(key, positions[0], total)
             objects.append(_Object(key, positions, MIME_TYPES[content_type], content))
         return objects
 
+    def _settings(self) -> bytes:
+        """What a record destination may set per record, but for how the client connects:
+        the same bytes in every process, so a job run again finds its names."""
+        return json.dumps(
+            {
+                **{k: v for k, v in self.config.items() if k not in CLIENT_SETTINGS},
+                "account": self.config["aws_access_key_id"],
+                "extra_args": self._extra_args,
+                "retry": self.retry_config.to_dict(),
+            },
+            sort_keys=True,
+            default=str,
+        ).encode("utf-8")
+
     def _filled(self, setting: str, record: Any, index: int, total: int) -> str:
         """``config[setting]`` with its placeholders filled from ``record``."""
-        text = fill(
+        return fill(
             self.config[setting],
             record,
             owner="s3_destination",
@@ -288,8 +308,6 @@ class S3Destination(BaseDestination):
             total=total,
             encode=_key_value,
         )
-        _check_key(text, index, total)
-        return text
 
     def _payload(self, record: Any) -> Any:
         """What is written of ``record``: ``record[body_field]`` when set and present."""
@@ -305,7 +323,9 @@ class S3Destination(BaseDestination):
         """
         Write the records' objects, up to 16 at a time (``TRANSFORM_CONCURRENCY``).
 
-        Every object is built first, so a record that cannot be written fails the job (a
+        Once one has failed no new one starts, and those on the wire finish: a thread cannot
+        be stopped, and its object would be written but not marked. Every object is built
+        first, so a record that cannot be written fails the job (a
         ValueError, not retried) with nothing written.
 
         Raises:
@@ -322,17 +342,20 @@ class S3Destination(BaseDestination):
         client = await self._get_client()
         budget = self.connection_pool.requests if self.connection_pool is not None else None
         sizes: List[int] = []
+        failures: List[DestinationError] = []
 
         async def write(_: int, item: _Object) -> None:
             # A record destination's limit covers all its destinations together.
             async with budget if budget is not None else contextlib.nullcontext():
+                if failures:
+                    return
                 try:
                     sizes.append(await asyncio.to_thread(self._put, client, item))
                 except CALL_ERRORS as e:
                     if self._used_pool is not None:
                         self._used_pool.forget_health(self.health_key())
-                    # `from None`: boto3's messages quote the key, which can hold a value.
-                    raise _failure(e, item, total) from None
+                    failures.append(_failure(e, item, total))
+                    return
             for position in item.positions:
                 mark_written(self, position)
             if observing_sends():
@@ -340,6 +363,8 @@ class S3Destination(BaseDestination):
 
         concurrency = self.send_concurrency or default_record_concurrency()
         await for_each_concurrently(pending, concurrency, write)
+        if failures:
+            raise failures[0]
         logger.debug(
             "Wrote %d objects (%d records, %d bytes) to bucket %s",
             len(pending),
@@ -515,6 +540,11 @@ def _csv(payloads: List[Any], positions: List[int]) -> bytes:
             rows.append({name: _cell(value) for name, value in row.items()})
         except (TypeError, ValueError) as e:
             raise _not_encodable(index, total, "CSV", e) from e
+    if not columns:
+        raise ValueError(
+            f"s3_destination: record {positions[0] + 1} of {total} and those written with it "
+            "have no fields; a csv needs at least one column"
+        )
     text = io.StringIO()
     writer = csv.DictWriter(text, list(columns))
     writer.writeheader()
@@ -594,8 +624,8 @@ def s3_destination(
         ... )
 
     A job's object is named ``<job id>-<hash of its content>``, so a job that runs again
-    with the same records replaces its own object; if they changed meanwhile (a step stamps
-    the time) it writes another beside it. An error S3 answers with a 4xx (no such bucket,
+    with the same records replaces its own object; with others (a step stamps the time, a
+    parked slice is cut anew) it writes another beside it. An error S3 answers with a 4xx (no such bucket,
     access denied) is not retried; timeouts, connection errors and 5xx are.
     """
     return S3Destination(
