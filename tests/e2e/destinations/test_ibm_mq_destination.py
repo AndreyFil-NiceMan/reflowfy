@@ -148,6 +148,8 @@ def test_a_job_that_cannot_be_sent_says_why_and_writes_nothing(manager, queue, s
         ({"password": None}, "give username and password together"),
         ({"cipher_spec": "ANY_TLS12"}, "give cipher_spec and key_repository together"),
         ({"password": "pässword"}, "password has a character that is not ASCII"),
+        ({"channel": None}, "channel must be str, got NoneType"),
+        ({"channel": "NOT A CHANNEL"}, "channel 'NOT A CHANNEL' is not a valid channel name"),
         ({"conn_name": "mq:1414"}, "conn_name 'mq:1414' is not 'host(port)'"),
         ({"conn_name": []}, "conn_name is empty"),
         ({"properties": {"order-id": "{id}"}}, "property name 'order-id' is not one MQ takes"),
@@ -186,7 +188,8 @@ def test_a_server_that_never_answers_fails_the_job(manager):
 
 
 def test_a_connection_closed_between_two_jobs_is_replaced(manager, queue, second_queue):
-    _jobs(manager, _start(manager, scenario="idle"), "completed")
+    # Cut in the second job, which fails if there was no connection to cut.
+    _jobs(manager, _start(manager, scenario="dropped"), "completed")
 
     assert _ids(queue.take_all()) == list(range(1, 11))
     assert _ids(second_queue.take_all()) == list(range(11, 21))
@@ -195,21 +198,40 @@ def test_a_connection_closed_between_two_jobs_is_replaced(manager, queue, second
 def test_a_job_stopped_half_way_leaves_whole_units_and_its_retry_the_rest(
     manager, queue, second_queue
 ):
-    execution = _start(manager, pipeline="e2e_ibm_mq_stopped", count=2000)
+    execution = _start(manager, pipeline="e2e_ibm_mq_stopped", count=1500)
     job = _job(manager, execution, "failed")
     assert "stopped on purpose" in job["error_message"], job
-    first = [_ids(q.take_all()) for q in (queue, second_queue)]
-    for ids in first:
-        assert ids == list(range(1, len(ids) + 1)) and len(ids) % 500 == 0
-    assert 500 <= len(first[0]) + len(first[1]) < 4000  # it was stopped
+    # One unit each; the one held half way was taken back, the one behind it never began.
+    for q in (queue, second_queue):
+        assert _ids(q.take_all()) == list(range(1, 501))
 
     resp = manager.post(f"/executions/{execution}/retry-failed")
     assert resp.status_code == 200, resp.text
 
     _job(manager, execution, "completed")
-    rest = [_ids(q.take_all()) for q in (queue, second_queue)]
-    for before, after in zip(first, rest):
-        assert before + after == list(range(1, 2001))
+    for q in (queue, second_queue):
+        assert _ids(q.take_all()) == list(range(501, 1501))
+
+
+def test_a_job_stopped_while_it_connects_leaves_nothing(manager, queue):
+    job = _job(manager, _start(manager, scenario="connect_stopped"), "failed")
+
+    assert "check broken on purpose" in job["error_message"], job
+    assert queue.take_all() == []
+
+
+def test_a_job_stopped_in_its_check_sends_nothing(
+    manager, queue, second_queue
+):
+    execution = _start(manager, scenario="check_stopped")
+    deadline = time.time() + MAX_WAIT
+    while time.time() < deadline and not _finished(manager, execution):
+        time.sleep(POLL_INTERVAL)
+    jobs = manager.get(f"/executions/{execution}/jobs").json()
+    assert sorted(job["state"] for job in jobs) == ["completed", "failed"], jobs
+    assert [e for e in (j["error_message"] for j in jobs) if e and "check broken" in e], jobs
+    assert _ids(queue.take_all()) == list(range(1, 11))
+    assert second_queue.take_all() == []
 
 
 def test_a_message_too_large_for_the_queue_is_named_and_not_retried(manager, small_queue):

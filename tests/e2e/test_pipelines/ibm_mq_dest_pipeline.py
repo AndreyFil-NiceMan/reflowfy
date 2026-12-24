@@ -11,9 +11,10 @@ IBM MQ destination: ``e2e_ibm_mq_test`` sends one job of ``count`` records to on
 - ``bad_queue`` / ``bad_password``: refused by the queue manager;
 - ``bad_settings``: refused when the destination is built, whatever ``settings`` says;
 - ``bad_function``: the properties function ``function`` (``BAD_FUNCTIONS``);
-- ``idle``: two jobs, the second long after the first, on a channel that closes idle
-  connections;
-- ``silent``: a server that accepts the connection and never answers.
+- ``dropped``: two jobs, and the connection is cut between them;
+- ``silent``: a server that accepts the connection and never answers;
+- ``check_stopped`` / ``connect_stopped``: the check of a destination beside it raises while
+  this one's check of the second job / connect gets no answer.
 
 ``e2e_ibm_mq_stopped`` sends to two queues, and is stopped half way by a destination beside them.
 
@@ -27,7 +28,6 @@ import os
 import socket
 import tempfile
 import threading
-import time
 from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Tuple
 
 from typing_extensions import Annotated, NotRequired, Required, override
@@ -47,6 +47,8 @@ from reflowfy import (
     job,
     transformation,
 )
+
+from tests.e2e.test_pipelines.ibm_mq_relay import Relay
 
 CONN_NAME = os.getenv("E2E_IBM_MQ_CONN_NAME", "localhost(1415)")
 
@@ -68,8 +70,10 @@ class IBMMQParams(RuntimeParams, total=False):
                 "bad_password",
                 "bad_settings",
                 "bad_function",
-                "idle",
+                "dropped",
                 "silent",
+                "check_stopped",
+                "connect_stopped",
             ]
         ],
         Param("What the destination is given", default="static"),
@@ -105,6 +109,16 @@ BAD_FUNCTIONS: Dict[str, Callable[[Record], Any]] = {
 }
 
 
+TWO_JOBS = ("dropped", "check_stopped")
+_relays: Dict[str, Relay] = {}  # by run; local mode: one process runs its jobs
+
+
+def _relay(run: str, hold_after: Optional[int] = None) -> Relay:
+    if run not in _relays:
+        _relays[run] = Relay(CONN_NAME, hold_after)
+    return _relays[run]
+
+
 def _silent_server() -> str:
     """The address of a server that accepts connections and says nothing, for a minute."""
     server = socket.create_server(("127.0.0.1", 0))
@@ -125,9 +139,11 @@ def _records(runtime_params: IBMMQParams) -> List[Record]:
 
 @transformation("ibm_mq_spoil_last")
 def ibm_mq_spoil_last(records: Records, runtime_params: IBMMQParams) -> Records:
-    if runtime_params.get("scenario") == "idle" and records[0]["id"] > 1:
-        time.sleep(4)  # the first job's connection is closed meanwhile
-    bad = {"not_json": {"a set"}, "large": "x" * 3000}.get(runtime_params.get("scenario", ""))
+    scenario = runtime_params.get("scenario", "")
+    if scenario in TWO_JOBS and records[0]["id"] > 1:  # the second job
+        relay = _relay(records[0]["run"])
+        relay.drop() if scenario == "dropped" else relay.hold()
+    bad = {"not_json": {"a set"}, "large": "x" * 3000}.get(scenario)
     return records if bad is None else [*records[:-1], {**records[-1], "payload": bad}]
 
 
@@ -141,7 +157,7 @@ class E2EIBMMQPipeline(AbstractPipeline[IBMMQParams]):
     @override
     def define_jobs(self, runtime_params: IBMMQParams) -> Iterable[Any]:
         records = _records(runtime_params)
-        if runtime_params.get("scenario") == "idle":
+        if runtime_params.get("scenario") in TWO_JOBS:
             yield job(records[:10])
             yield job(records[10:])
         else:
@@ -154,7 +170,7 @@ class E2EIBMMQPipeline(AbstractPipeline[IBMMQParams]):
         return [ibm_mq_spoil_last()]
 
     @override
-    def define_destination(self, records: Records, runtime_params: IBMMQParams) -> BaseDestination:
+    def define_destination(self, records: Records, runtime_params: IBMMQParams) -> Destinations:
         scenario = runtime_params.get("scenario", "static")
         queue = runtime_params.get("queue", "DEV.REFLOWFY.E2E")
         settings: Dict[str, Any] = {
@@ -184,14 +200,14 @@ class E2EIBMMQPipeline(AbstractPipeline[IBMMQParams]):
             settings["password"] = "wrong"
         elif scenario == "bad_function":
             settings["properties"] = BAD_FUNCTIONS[runtime_params.get("function", "")]
-        elif scenario == "idle":
-            settings["channel"] = "DEV.REFLOWFY.IDLE"
+        elif scenario in TWO_JOBS:
+            settings["conn_name"] = _relay(runtime_params["run"]).conn_name
             if records[0]["id"] > 1:  # another queue: the first one's check is still good
                 queue = "DEV.REFLOWFY.E2E.SECOND"
-        elif scenario == "silent":
+        elif scenario in ("silent", "connect_stopped"):
             settings["conn_name"] = _silent_server()
         settings |= {"queue": queue, **runtime_params.get("settings", {})}
-        return ibm_mq_destination(
+        destination = ibm_mq_destination(
             retry_config=RetryConfig(
                 max_attempts=runtime_params.get("attempts", 1),
                 min_wait_seconds=0.5,
@@ -199,29 +215,60 @@ class E2EIBMMQPipeline(AbstractPipeline[IBMMQParams]):
             ),
             **settings,
         )
+        if scenario == "connect_stopped" or (scenario == "check_stopped" and records[0]["id"] > 1):
+            return [destination, BrokenCheck(runtime_params["run"])]
+        return destination
+
+
+class BrokenCheck(BaseDestination):
+    """Its health check raises, once the one beside it is under way."""
+
+    def __init__(self, run: str):
+        super().__init__({"run": run})
+
+    @override
+    async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
+        raise AssertionError("not healthy, so nothing is sent")
+
+    @override
+    async def health_check(self) -> bool:
+        await asyncio.sleep(0.5)
+        if self.config["run"] in _relays:
+            threading.Timer(0.5, _relays[self.config["run"]].release).start()
+        raise RuntimeError("check broken on purpose")
 
 
 class StopsTheJob(BaseDestination):
-    """Fails once the first unit is on a queue, while the next ones are being written: the
-    sends beside it are cancelled. The second time it lets the job finish."""
-
-    under_way: Dict[str, threading.Event] = {}  # local mode: one process runs the job and its retry
+    """Fails while the relay holds the send beside it in the middle of a unit of work: that
+    one is cancelled. The second time it lets the job finish."""
 
     def __init__(self, run: str):
         super().__init__({"run": run}, RetryConfig(max_attempts=1))
 
     @override
     async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
-        if self.config["run"] in self.under_way:
+        relay = _relay(self.config["run"])
+        if relay.stopped_a_job:
             return
-        started = self.under_way[self.config["run"]] = threading.Event()
-        while not started.is_set():
-            await asyncio.sleep(0.002)
+        while not relay.held.is_set():
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.5)  # the units before it are acknowledged by then
+        relay.stopped_a_job = True
+        threading.Timer(0.5, relay.release).start()
         raise DestinationError("stops_the_job", "stopped on purpose")
 
     @override
     async def health_check(self) -> bool:
         return True
+
+
+# Of a unit of 500 messages of about 4.5 KB: the third unit is held half way.
+HOLD_AFTER = int(2.5 * 500 * 4500)
+
+
+@transformation("ibm_mq_pad", per_record=True)
+def ibm_mq_pad(record: Record, runtime_params: IBMMQParams) -> Record:
+    return {**record, "payload": "x" * 4000}
 
 
 class E2EIBMMQStoppedPipeline(AbstractPipeline[IBMMQParams]):
@@ -239,14 +286,15 @@ class E2EIBMMQStoppedPipeline(AbstractPipeline[IBMMQParams]):
     def define_transformations(
         self, records: Records, runtime_params: IBMMQParams
     ) -> Transformations:
-        return []
+        return [ibm_mq_pad()]
 
     @override
     def define_destination(self, records: Records, runtime_params: IBMMQParams) -> Destinations:
+        relay = _relay(runtime_params["run"], HOLD_AFTER)
         queues = [
             ibm_mq_destination(
                 queue_manager="QM1",
-                conn_name=CONN_NAME,
+                conn_name=relay.conn_name,
                 channel="DEV.REFLOWFY.PLAIN",
                 queue=queue,
                 username="app",
@@ -255,8 +303,3 @@ class E2EIBMMQStoppedPipeline(AbstractPipeline[IBMMQParams]):
             for queue in ("DEV.REFLOWFY.E2E", "DEV.REFLOWFY.E2E.SECOND")
         ]
         return [*queues, StopsTheJob(runtime_params["run"])]
-
-    @override
-    def on_record_sent(self, record: Any, destination: str, runtime_params: IBMMQParams) -> None:
-        if destination == "IBMMQDestination" and record["id"] == 500:
-            StopsTheJob.under_way[record["run"]].set()

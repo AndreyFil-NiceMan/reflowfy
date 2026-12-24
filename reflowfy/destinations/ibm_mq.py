@@ -60,7 +60,7 @@ UNIT_BYTES = 16 * 1024 * 1024
 """A unit of work ends here too: it is held in the queue manager's log until it commits."""
 
 CONNECT_TIMEOUT_SECONDS = 30.0
-"""How long a connection may take, for a server that accepts it and never answers."""
+"""How long a connection may take per server, for one that accepts it and never answers."""
 
 CLOSE_TIMEOUT_SECONDS = 3.0
 """How long closing waits for a connection that is still busy; it is closed later then."""
@@ -89,6 +89,7 @@ _PERMANENT_REASONS = frozenset(
 _TOO_BIG = frozenset({2010, 2030, 2031, 2218})
 
 _QUEUE_NAME = re.compile(r"[A-Za-z0-9._/%]{1,48}")
+_CHANNEL_NAME = re.compile(r"[A-Za-z0-9._/%]{1,20}")
 _CONN_NAME = re.compile(r"[^\s(),]+(?:\(\d{1,5}\))?")
 
 
@@ -364,27 +365,8 @@ class IBMMQDestination(BaseDestination):
             persistent: Messages survive a restart of the queue manager
             retry_config: Optional retry configuration
         """
-        if not isinstance(cast(object, queue), str) or not _QUEUE_NAME.fullmatch(queue):
-            raise ValueError(
-                f"ibm_mq_destination: queue {queue!r} is not a valid queue name (1-48 "
-                "characters of letters, digits, '.', '_', '/' and '%')"
-            )
-        if bool(username) != bool(password):
-            raise ValueError("ibm_mq_destination: give username and password together")
-        if bool(cipher_spec) != bool(key_repository):
-            raise ValueError("ibm_mq_destination: give cipher_spec and key_repository together")
-        for name, value in (
-            ("queue_manager", queue_manager),
-            ("username", username),
-            ("password", password),
-            ("key_repository_password", key_repository_password),
-        ):
-            if value and not value.isascii():  # the client takes no other text
-                raise ValueError(f"ibm_mq_destination: {name} has a character that is not ASCII")
-        properties_fn: Optional[PropertiesFn] = None
-        config: Dict[str, Any] = {
+        settings: Dict[str, object] = {
             "queue_manager": queue_manager,
-            "conn_name": _conn_names(conn_name),
             "channel": channel,
             "queue": queue,
             "username": username,
@@ -393,6 +375,32 @@ class IBMMQDestination(BaseDestination):
             "key_repository": key_repository,
             "key_repository_password": key_repository_password,
             "certificate_label": certificate_label,
+        }
+        for name, value in settings.items():
+            required = name in ("queue_manager", "channel", "queue")
+            if not isinstance(value, str) and (required or value is not None):
+                raise ValueError(
+                    f"ibm_mq_destination: {name} must be str, got {type(value).__name__}"
+                )
+            if isinstance(value, str) and not value.isascii():  # the client takes no other text
+                raise ValueError(f"ibm_mq_destination: {name} has a character that is not ASCII")
+        for what, given, valid in (
+            ("queue", queue, _QUEUE_NAME),
+            ("channel", channel, _CHANNEL_NAME),
+        ):
+            if not valid.fullmatch(given):
+                raise ValueError(
+                    f"ibm_mq_destination: {what} {given!r} is not a valid {what} name "
+                    f"({valid.pattern})"
+                )
+        if bool(username) != bool(password):
+            raise ValueError("ibm_mq_destination: give username and password together")
+        if bool(cipher_spec) != bool(key_repository):
+            raise ValueError("ibm_mq_destination: give cipher_spec and key_repository together")
+        properties_fn: Optional[PropertiesFn] = None
+        config: Dict[str, Any] = {
+            **settings,
+            "conn_name": _conn_names(conn_name),
             "value_field": value_field,
             "persistent": persistent,
         }
@@ -418,17 +426,15 @@ class IBMMQDestination(BaseDestination):
 
     async def _connect(self) -> _Connection:
         doing = f"Could not connect to queue manager '{self.config['queue_manager']}'"
+        # The client tries its servers one after another.
+        limit = CONNECT_TIMEOUT_SECONDS * len(self.config["conn_name"].split(","))
         connection = _Connection()
         try:
-            await asyncio.wait_for(
-                connection.run(connection.connect, self.config), CONNECT_TIMEOUT_SECONDS
-            )
+            await asyncio.wait_for(connection.run(connection.connect, self.config), limit)
         except BaseException as e:
             connection.abandon()
             if isinstance(e, asyncio.TimeoutError):
-                raise DestinationError(
-                    "ibm_mq", f"{doing}: no answer within {CONNECT_TIMEOUT_SECONDS:g}s", e
-                ) from e
+                raise DestinationError("ibm_mq", f"{doing}: no answer within {limit:g}s", e) from e
             if not isinstance(e, Exception):
                 raise
             raise _failure(doing, e) from e
@@ -521,8 +527,8 @@ class IBMMQDestination(BaseDestination):
 
         They are committed in units of work of at most ``UNIT_MESSAGES``: a unit that
         fails leaves nothing on the queue, and a retry sends from that unit on. Only a
-        connection lost, or a job stopped, during the commit itself can write a unit twice
-        (nobody learns whether it was done).
+        connection lost, or a job stopped, at the moment of the commit can write a unit twice
+        (nobody learns that it was done).
 
         Args:
             records: List of records to send

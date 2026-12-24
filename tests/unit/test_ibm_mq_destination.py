@@ -227,7 +227,11 @@ class TestSettings:
             ({"conn_name": ""}, "conn_name ''"),
             ({"conn_name": []}, "conn_name is empty"),
             ({"queue": "ORDERS IN"}, "not a valid queue name"),
-            ({"queue": None}, "not a valid queue name"),
+            ({"queue": None}, "queue must be str, got NoneType"),
+            ({"channel": None}, "channel must be str, got NoneType"),
+            ({"channel": ""}, "channel '' is not a valid channel name"),
+            ({"channel": "C" * 21}, "not a valid channel name"),
+            ({"username": 5, "password": "x"}, "username must be str, got int"),
             ({"queue": "Q" * 49}, "not a valid queue name"),
             ({"username": "app"}, "username and password together"),
             ({"cipher_spec": "ANY_TLS12"}, "cipher_spec and key_repository together"),
@@ -471,8 +475,8 @@ class TestErrors:
         try:
             # More than asyncio's shared pool has threads (cpu + 4, at most 32).
             for _ in range(40):
-                with pytest.raises(DestinationError, match="no answer within 0.01s"):
-                    await destination().send(records(1))
+                with pytest.raises(DestinationError, match="no answer within 0.02s"):
+                    await destination(conn_name="a(1414),b(1414)").send(records(1))
             assert await asyncio.wait_for(asyncio.to_thread(lambda: "free"), 5) == "free"
         finally:
             answer.set()
