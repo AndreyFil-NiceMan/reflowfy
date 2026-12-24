@@ -8,6 +8,16 @@ const TOKEN = process.env.REFLOWFY_API_TOKEN ?? ''
 
 test.describe.configure({ mode: 'serial' })
 
+// The tests' own calls take a connection each: uvicorn closes one left idle for 5 s, and a call
+// sent on it at that moment failed with "socket hang up".
+test.use({
+  request: async ({ playwright }, use) => {
+    const request = await playwright.request.newContext({ extraHTTPHeaders: { Connection: 'close' } })
+    await use(request)
+    await request.dispose()
+  },
+})
+
 test.beforeAll(async ({ request }) => {
   const config = await request.get(`${API}/config`, { failOnStatusCode: false, timeout: 5_000 }).catch(() => null)
   test.skip(!config?.ok(), `no API answers at ${API}; start the e2e stack (./scripts/e2e_dev.sh up)`)
@@ -364,7 +374,7 @@ test('a failed job shows its trace, and a retried one the run that failed', asyn
   // The stack keeps the traces of half of the runs that did not fail (one that failed always is
   // kept). Without one the row's own times are drawn, so either way every step has its time.
   for (const name of ['Read the job', 'Remove duplicates', 'Send to API'])
-    await expect(steps.getByRole('listitem').filter({ hasText: name })).toContainText(/\d m?s/, { timeout: 30_000 })
+    await expect(steps.getByRole('listitem').filter({ hasText: name })).toContainText(/\d( ms|s\b)/, { timeout: 30_000 })
   await expect(steps).not.toContainText('bars show the order')
   await panel.getByRole('button', { name: 'Attempt 1' }).click()
   await expect(panel).toContainText('ConnectionError')
