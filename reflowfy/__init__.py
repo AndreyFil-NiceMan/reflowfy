@@ -56,12 +56,15 @@ from reflowfy.destinations.record import RecordDestination, RecordDestinationErr
 from reflowfy.transformations.decorators import transformation
 
 if TYPE_CHECKING:
+    from reflowfy.destinations.rabbitmq import rabbitmq_destination
     from reflowfy.reflow_manager.lifecycle import run_pipeline
     from reflowfy.sources.s3 import s3_source
 
-# Loaded on first use: s3_source needs the optional boto3, and run_pipeline pulls in
-# the manager's database layer, which a worker or `reflowfy test` never needs.
+# Loaded on first use: s3_source needs the optional boto3, rabbitmq_destination the
+# optional aio-pika, and run_pipeline pulls in the manager's database layer, which a
+# worker or `reflowfy test` never needs.
 _LAZY = {
+    "rabbitmq_destination": "reflowfy.destinations.rabbitmq",
     "s3_source": "reflowfy.sources.s3",
     "run_pipeline": "reflowfy.reflow_manager.lifecycle",
 }
@@ -78,6 +81,10 @@ def __getattr__(name: str) -> Any:
     except ImportError as exc:
         if name == "s3_source":
             raise ImportError("reflowfy.s3_source needs boto3: pip install boto3") from exc
+        if name == "rabbitmq_destination":
+            raise ImportError(
+                "reflowfy.rabbitmq_destination needs aio-pika: pip install 'reflowfy[rabbitmq]'"
+            ) from exc
         raise
     value = getattr(module, name)
     globals()[name] = value
@@ -156,6 +163,7 @@ __all__ = [
     "id_based_api_source",
     "mock_source",
     "kafka_destination",
+    "rabbitmq_destination",
     "fan_out",
     "api_destination",
     "console_destination",

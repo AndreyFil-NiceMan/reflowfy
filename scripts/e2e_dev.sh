@@ -167,7 +167,7 @@ ensure_deps_image() {
 _build_deps_image() {
     local ctx=$1
     cp "$PROJECT_ROOT/Dockerfile.base" "$ctx/"
-    uv export --project "$PROJECT_ROOT" --frozen --no-dev --extra clickhouse --no-emit-project --no-hashes \
+    uv export --project "$PROJECT_ROOT" --frozen --no-dev --extra clickhouse --extra rabbitmq --no-emit-project --no-hashes \
         --no-header --quiet -o "$ctx/e2e-requirements.txt" || {
         log_error "uv export failed (is uv.lock in sync with pyproject.toml?)"
         return 1

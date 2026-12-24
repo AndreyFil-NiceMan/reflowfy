@@ -1,0 +1,116 @@
+feature = "rabbitmq_destination: one confirmed RabbitMQ message per record, to a queue or an exchange"
+
+[[cover]]
+what = "Every record is one message in its queue, or in those its exchange routes it to, with its own body, routing key and headers; a bad setting or record is refused before anything is sent"
+source = [
+    "reflowfy/destinations/rabbitmq.py",
+    "reflowfy/destinations/message_fields.py",
+    "reflowfy/destinations/kafka.py",
+    "reflowfy/__init__.py",
+]
+unit = [
+    "tests/unit/test_rabbitmq_destination.py::TestSettings::test_a_setting_that_cannot_work_is_refused_when_built",
+    "tests/unit/test_rabbitmq_destination.py::TestSettings::test_a_setting_of_the_wrong_type_is_refused_when_built",
+    "tests/unit/test_rabbitmq_destination.py::TestSettings::test_no_error_quotes_the_url",
+    "tests/unit/test_rabbitmq_destination.py::TestSettings::test_the_login_beside_the_url_is_taken_as_it_is",
+    "tests/unit/test_rabbitmq_destination.py::TestSettings::test_a_connection_name_of_the_users_own_is_kept",
+    "tests/unit/test_rabbitmq_destination.py::TestSettings::test_the_ssl_context_reaches_the_connection",
+    "tests/unit/test_rabbitmq_destination.py::TestMessages::test_one_message_per_record_in_order",
+    "tests/unit/test_rabbitmq_destination.py::TestMessages::test_nothing_to_send_opens_no_connection",
+    "tests/unit/test_rabbitmq_destination.py::TestMessages::test_exchange_routing_key_value_field_and_headers_per_record",
+    "tests/unit/test_rabbitmq_destination.py::TestMessages::test_functions_give_the_routing_key_and_typed_headers",
+    "tests/unit/test_rabbitmq_destination.py::TestMessages::test_a_record_that_makes_no_message_fails_before_anything_is_sent",
+    "tests/unit/test_rabbitmq_destination.py::TestIdentityAndHealth::test_identity_is_where_a_record_goes_without_password_or_settings",
+    "tests/unit/test_rabbitmq_destination.py::TestIdentityAndHealth::test_span_target_names_the_place",
+    "tests/unit/test_rabbitmq_destination.py::TestIdentityAndHealth::test_a_default_exchange_with_a_key_function_is_named_in_errors",
+    "tests/unit/test_rabbitmq_destination.py::TestIdentityAndHealth::test_health",
+    "tests/unit/test_top_level_exports.py::test_rabbitmq_destination_without_aio_pika_says_how_to_install",
+    "tests/unit/test_kafka_destination_send.py::TestHeaders::test_static_headers_on_every_message",
+    "tests/unit/test_kafka_destination_send.py::TestHeaders::test_placeholders_are_filled_from_each_record",
+    "tests/unit/test_kafka_destination_send.py::TestHeaders::test_non_placeholder_braces_are_kept",
+    "tests/unit/test_kafka_destination_send.py::TestHeaders::test_missing_placeholder_field_fails_before_any_send_and_is_not_retried",
+    "tests/unit/test_kafka_destination_send.py::TestHeaders::test_placeholder_on_non_dict_record_fails",
+    "tests/unit/test_kafka_destination_send.py::TestHeaders::test_function_headers_per_record",
+    "tests/unit/test_kafka_destination_send.py::TestHeaders::test_function_returning_none_or_empty_sends_no_headers",
+    "tests/unit/test_kafka_destination_send.py::TestHeaders::test_function_that_raises_fails_naming_the_record",
+    "tests/unit/test_kafka_destination_send.py::TestHeaders::test_function_bad_result_fails",
+    "tests/unit/test_kafka_destination_send.py::TestHeaders::test_user_headers_replace_metadata_headers_of_the_same_name",
+    "tests/unit/test_kafka_destination_send.py::TestHeaders::test_headers_on_every_message_of_a_batch",
+    "tests/unit/test_kafka_destination_send.py::TestHeaders::test_dotted_placeholders_reach_nested_fields",
+    "tests/unit/test_kafka_destination_send.py::TestHeaders::test_static_headers_are_config_but_not_identity",
+    "tests/unit/test_kafka_destination_send.py::TestHeaders::test_no_headers_leaves_config_unchanged",
+    "tests/unit/test_kafka_destination_send.py::TestHeaders::test_function_is_kept_out_of_config",
+    "tests/unit/test_kafka_destination_send.py::TestHeaders::test_headers_are_not_forwarded_to_the_producer",
+    "tests/unit/test_kafka_destination_send.py::TestHeaders::test_bad_headers_rejected_at_construction",
+]
+e2e = [
+    "tests/e2e/destinations/test_rabbitmq_destination.py::test_every_record_is_one_message_in_its_queue",
+    "tests/e2e/destinations/test_rabbitmq_destination.py::test_an_exchange_routes_by_each_records_key",
+    "tests/e2e/destinations/test_rabbitmq_destination.py::test_more_than_one_window_arrives_in_order",
+    "tests/e2e/destinations/test_rabbitmq_destination.py::test_a_record_that_makes_no_message_sends_nothing",
+    "tests/e2e/destinations/test_rabbitmq_destination.py::test_a_setting_that_cannot_work_is_refused_when_built",
+    "tests/e2e/destinations/test_rabbitmq_destination.py::test_where_a_record_goes_is_known_without_the_password",
+    "tests/e2e/destinations/test_rabbitmq_destination.py::test_without_aio_pika_the_error_says_how_to_install_it",
+    "tests/e2e/destinations/test_kafka_destination_headers.py::test_static_headers_with_placeholders",
+    "tests/e2e/destinations/test_kafka_destination_headers.py::test_function_headers_bytes_and_null",
+    "tests/e2e/destinations/test_kafka_destination_headers.py::test_missing_placeholder_field_fails_and_writes_nothing",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_rabbitmq.py::test_every_worker_sends_and_every_record_arrives_once",
+    "tests/e2e_distributed/test_rabbitmq.py::test_a_record_rate_limit_sends_in_slices",
+]
+[cover.observability]
+logs = ["rabbitmq_batch_sent"]
+
+[[cover]]
+what = "A refused, unroutable, unconfirmed or lost message fails the send: for good when no retry can fix it, else retried with only what was not confirmed, on a new connection when the old one is gone"
+source = ["reflowfy/destinations/rabbitmq.py"]
+unit = [
+    "tests/unit/test_rabbitmq_destination.py::TestFailures::test_a_retry_sends_only_what_was_not_confirmed",
+    "tests/unit/test_rabbitmq_destination.py::TestFailures::test_a_refused_message_is_retryable_and_named",
+    "tests/unit/test_rabbitmq_destination.py::TestFailures::test_confirmed_records_are_acknowledged_beside_a_failure",
+    "tests/unit/test_rabbitmq_destination.py::TestFailures::test_a_message_no_queue_takes_is_not_retried",
+    "tests/unit/test_rabbitmq_destination.py::TestFailures::test_a_closed_channel_that_no_retry_fixes_wins_over_its_followers",
+    "tests/unit/test_rabbitmq_destination.py::TestFailures::test_a_lost_connection_counts_every_record_left",
+    "tests/unit/test_rabbitmq_destination.py::TestFailures::test_a_broker_that_stops_confirming_times_out_and_is_reconnected",
+    "tests/unit/test_rabbitmq_destination.py::TestFailures::test_a_send_that_is_cancelled_leaves_no_publish_behind",
+    "tests/unit/test_rabbitmq_destination.py::TestFailures::test_a_channel_that_does_not_close_does_not_fail_a_job_that_was_sent",
+    "tests/unit/test_rabbitmq_destination.py::TestFailures::test_an_error_opening_the_channel_is_a_destination_error",
+    "tests/unit/test_rabbitmq_destination.py::TestFailures::test_no_connection_says_why",
+    "tests/unit/test_rabbitmq_destination.py::TestFailures::test_another_error_while_connecting_goes_on_as_it_is",
+    "tests/unit/test_rabbitmq_destination.py::TestFailures::test_a_default_port_is_named_in_errors",
+    "tests/unit/test_rabbitmq_destination.py::TestConnections::test_same_broker_and_login_share_a_pooled_connection",
+    "tests/unit/test_rabbitmq_destination.py::TestConnections::test_a_pooled_connection_the_broker_dropped_is_replaced",
+    "tests/unit/test_rabbitmq_destination.py::TestConnections::test_a_pooled_connection_that_went_silent_is_evicted",
+    "tests/unit/test_rabbitmq_destination.py::TestConnections::test_a_connection_of_its_own_is_reused_and_replaced_when_dropped",
+    "tests/unit/test_rabbitmq_destination.py::TestConnections::test_a_connection_that_does_not_close_is_left",
+]
+e2e = [
+    "tests/e2e/destinations/test_rabbitmq_destination.py::test_a_queue_that_does_not_exist_fails_the_job",
+    "tests/e2e/destinations/test_rabbitmq_destination.py::test_messages_with_no_queue_are_dropped_when_that_is_asked_for",
+    "tests/e2e/destinations/test_rabbitmq_destination.py::test_what_no_retry_fixes_is_a_permanent_error",
+    "tests/e2e/destinations/test_rabbitmq_destination.py::test_a_full_queue_is_retried_with_only_the_refused_messages",
+    "tests/e2e/destinations/test_rabbitmq_destination.py::test_a_broker_that_takes_no_connection_says_why",
+    "tests/e2e/destinations/test_rabbitmq_destination.py::test_a_connection_lost_while_idle_is_replaced",
+    "tests/e2e/destinations/test_rabbitmq_destination.py::test_a_connection_lost_while_sending_is_retried",
+    "tests/e2e/destinations/test_rabbitmq_destination.py::test_a_broker_that_stops_confirming_times_out",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_rabbitmq.py::test_a_full_queue_holds_the_run_and_loses_nothing",
+    "tests/e2e_distributed/test_rabbitmq.py::test_a_queue_that_does_not_exist_fails_every_job_at_once",
+]
+[cover.observability]
+none = "The outcomes are the ones every destination has: a failed job with its error_type (PermanentDestinationError or DestinationError), step_retries in the job's stats and reflowfy_step_retries_total, and the pool's pool_connection_evicted log."
+
+[[cover]]
+what = "A replayed test never reaches a real broker"
+source = ["reflowfy/testing/cassette.py", "reflowfy/testing/rabbitmq_layer.py"]
+unit = [
+    "tests/unit/test_testing_cassette.py::TestRabbitMQ::test_replay_refuses_a_rabbitmq_connection_and_keeps_the_refusal",
+    "tests/unit/test_testing_cassette.py::TestRabbitMQ::test_passthrough_connects_as_aiormq_does",
+    "tests/unit/test_testing_cassette.py::TestRabbitMQ::test_a_client_that_is_not_installed_is_left_out",
+]
+e2e = ["tests/e2e/destinations/test_rabbitmq_destination.py::test_a_replayed_test_never_reaches_the_broker"]
+e2e_dist = ["tests/e2e_distributed/test_rabbitmq.py::test_every_worker_sends_and_every_record_arrives_once"]
+[cover.observability]
+none = "A test helper: the refusal is the error the test gets."

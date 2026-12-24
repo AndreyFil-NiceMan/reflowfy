@@ -806,6 +806,16 @@ Tests: `tests/unit/test_kafka_destination_send.py::TestHeaders`; E2E
 `tests/e2e/destinations/test_kafka_destination_headers.py` (real broker: static, function and
 missing-field modes of `e2e_kafka_headers_test`, topic `e2e-kafka-headers`).
 
+### RabbitMQ destination
+
+`rabbitmq_destination` (`destinations/rabbitmq.py`, extra `reflowfy[rabbitmq]`, in the base image, a lazy top-level export) sends one message per record with publisher confirms. `queue=` is the default exchange with the queue's name as the routing key (a `{field}` template too); `exchange=` + `routing_key=` (template or function) routes. Values and headers are built by `destinations/message_fields.py`, **the one owner of `headers=`/`value_field=`** that Kafka uses too: a new message broker takes them from there. Nothing is ever declared on the broker.
+
+- **aio-pika's plain connection, not `connect_robust`**: it reconnects behind the pool's back and cannot say which messages were confirmed. So `_get_connection` replaces a connection the broker dropped (`connected`, not `is_closed`: that is only our own close), and a send that times out drops it.
+- **A channel per send** (the broker closes the whole channel over one bad message, and names none), windows of `CONFIRM_WINDOW` (1000) publishes in record order. Only what was not confirmed is sent again (`delivered.still_to_send`).
+- **Permanent** (`PermanentDestinationError`): a returned message (`mandatory`, on by default: RabbitMQ drops an unroutable one silently), no such exchange, no permission, over `max_message_size`. A nack (a full `reject-publish` queue), a lost connection and `timeout` seconds with **nothing** confirmed (a memory or disk alarm: the broker goes silent, it does not close) are retried.
+- Header values are `str`, `int`, `float`, `bool`, None: aio-pika on Python 3.10 (9.x, `uv.lock` has both versions) cannot send bytes. There, a connection lost mid-send shows only by the timeout.
+- `reflowfy.testing` refuses the connection in replay mode (`testing/rabbitmq_layer.py`), as Kafka's. Log `rabbitmq_batch_sent` (debug); outcomes are the job's own. Map: `docs/features/rabbitmq-destination.toml`; tests `tests/unit/test_rabbitmq_destination.py`, E2E `tests/e2e/destinations/test_rabbitmq_destination.py` (`tests/e2e/rabbitmq.py`: a proxy that cuts or silences one test's connection), distributed `tests/e2e_distributed/test_rabbitmq.py`. E2E broker: `e2e-rabbitmq`, host port 5673.
+
 ### A destination per record: `@destination(per_record=True)`
 
 `define_destination` runs once per job; `@destination(name=None, per_record=True,
