@@ -39,6 +39,15 @@ def _no_data_metric(client: httpx.Client, reason: str) -> float:
     return float(match.group(1)) if match else 0.0
 
 
+def _no_data_metric_after(client: httpx.Client, reason: str, before: float) -> float:
+    """The count once it moved. The manager counts a run after it saved its end, on a thread
+    of its own: neither the state nor the hook's call waits for it."""
+    deadline = time.time() + MAX_WAIT
+    while (now := _no_data_metric(client, reason)) == before and time.time() < deadline:
+        time.sleep(POLL_INTERVAL)
+    return now
+
+
 def _run_and_wait(client: httpx.Client, mode: str) -> Dict[str, Any]:
     """Run ``mode`` to its end; the stats, plus the summary its end hook got (``summary``)."""
     run = f"nodata-{uuid.uuid4().hex[:8]}"
@@ -77,7 +86,7 @@ def test_a_source_that_plans_no_job_completes_with_no_data(client):
     assert stats["state"] == "completed"
     assert stats["no_data"] is True
     assert stats["total_jobs"] == 0 and stats["jobs_dispatched"] == 0
-    assert _no_data_metric(client, "no_jobs") == before + 1
+    assert _no_data_metric_after(client, "no_jobs", before) == before + 1
     # The end hook's summary says so.
     assert (stats["summary"]["state"], stats["summary"]["no_data"]) == ("completed", True)
     # The public API's status route says so too.
@@ -93,7 +102,7 @@ def test_jobs_that_fetch_no_record_complete_with_no_data(client):
     assert stats["state"] == "completed"
     assert stats["no_data"] is True
     assert stats["total_jobs"] == 2 and stats["jobs_completed"] == 2
-    assert _no_data_metric(client, "no_records") == before + 1
+    assert _no_data_metric_after(client, "no_records", before) == before + 1
     assert stats["summary"]["no_data"] is True
 
 

@@ -484,6 +484,83 @@ class TestKafka:
         assert calls == [client] and session.refused == []
 
 
+class TestIBMMQ:
+    """Neither is MQ, whose C client a test machine may not have."""
+
+    @staticmethod
+    def _destination() -> Any:
+        from reflowfy import ibm_mq_destination
+
+        return ibm_mq_destination(
+            queue_manager="QM1", conn_name="localhost(1)", channel="C", queue="Q"
+        )
+
+    async def test_replay_refuses_an_ibm_mq_connection_and_keeps_the_refusal(self) -> None:
+        with activate(Session("replay")) as session:
+            with pytest.raises(UnmockedCallError, match=r"an IBM MQ connection to localhost\(1\)"):
+                await self._destination().send([{"id": 1}])
+
+        assert len(session.refused) == 1
+        assert "allow_network=True" in str(session.refused[0])
+
+    async def test_passthrough_connects_as_the_destination_does(self, monkeypatch) -> None:
+        import reflowfy.testing.cassette as cassette_mod
+
+        calls: List[Any] = []
+
+        async def connect(self: Any) -> str:
+            calls.append(self)
+            return "connected"
+
+        monkeypatch.setattr(cassette_mod, "_ibm_mq_connect_original", connect)
+        destination = self._destination()
+        with activate(Session("passthrough")) as session:
+            assert await destination._get_connection() == "connected"
+
+        assert calls == [destination] and session.refused == []
+
+
+class TestRabbitMQ:
+    """AMQP is not HTTP either: replay refuses the connection, as Kafka's."""
+
+    async def test_replay_refuses_a_rabbitmq_connection_and_keeps_the_refusal(self) -> None:
+        from reflowfy import rabbitmq_destination
+
+        destination = rabbitmq_destination(url="amqp://u:pw@localhost:1", queue="q")
+        with activate(Session("replay")) as session:
+            with pytest.raises(UnmockedCallError, match="a RabbitMQ connection to localhost:1"):
+                await destination.send([{"id": 1}])
+
+        assert len(session.refused) == 1
+        assert "allow_network=True" in str(session.refused[0])
+
+    async def test_passthrough_connects_as_aiormq_does(self, monkeypatch) -> None:
+        import aiormq
+
+        from reflowfy.testing import rabbitmq_layer
+
+        calls: List[Any] = []
+
+        async def connect(self: Any) -> str:
+            calls.append(self)
+            return "connected"
+
+        monkeypatch.setattr(rabbitmq_layer, "_original_connect", connect)
+        connection = aiormq.Connection("amqp://localhost:1")
+        with activate(Session("passthrough")) as session:
+            assert await connection.connect() == "connected"
+
+        assert calls == [connection] and session.refused == []
+
+    def test_a_client_that_is_not_installed_is_left_out(self, monkeypatch) -> None:
+        import sys
+
+        monkeypatch.delitem(sys.modules, "reflowfy.testing.rabbitmq_layer", raising=False)
+        monkeypatch.setitem(sys.modules, "aiormq", None)
+        with activate(Session("replay")) as session:
+            assert session.refused == []
+
+
 class TestStoredUrls:
     """A fixture keeps request URLs with their credentials masked. They used to be
     stored as sent: ``?api_key=…`` in the clear even under ``--redact api_key``."""

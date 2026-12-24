@@ -1,5 +1,4 @@
-import { useMemo } from 'react'
-import { overview, useStore } from '../api/store'
+import { services, useStore } from '../api/store'
 import { STREAM_TABLES, systemUsage, syncStreams, type SyncStream } from '../api/analytics'
 import { Crumbs } from '../components/Crumbs'
 import * as analytics from '../api/history'
@@ -18,9 +17,7 @@ export function System() {
   const syncedAt = useStore((s) => s.synced_at)
   const { level, history, telemetry } = useLevel()
   const now = useNow(1000)
-  const day = useStore((s) => s.day)
   const health = useStore((s) => s.health)
-  const ov = useMemo(() => overview({ executions, day, health }), [executions, day, health])
   const busy = executions.filter((e) => e.state === 'running').length
   const mock = useStore((s) => s.source === 'mock')
   const usage = () => systemUsage(Math.min(6, busy), now)
@@ -56,7 +53,7 @@ export function System() {
       </div>
 
       <div className="services" role="list" aria-label="Service health">
-        {ov.services.map((s) => (
+        {services(health).map((s) => (
           <div key={s.name} className="service" role="listitem">
             <span className={`light light-${s.status}`} aria-label={s.status} />
             <span className="name">{s.name}</span>

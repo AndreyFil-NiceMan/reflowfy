@@ -6,15 +6,22 @@ Pipeline: ``pipelines/dist_ibm_mq_pipelines.py``. The queue is read over MQ's RE
 1. jobs of several workers write to one queue: every record arrives once, each job's in
    order, with its properties;
 2. a queue that is full fails the job with whole units of work written, and
-   ``/retry-failed`` sends the rest, on whichever worker takes it.
+   ``/retry-failed`` sends the rest, on whichever worker takes it;
+3. a replayed run of the same pipeline, in a test, sends nothing.
 """
 
+import asyncio
 from typing import Dict, Iterator, List
 
 import pytest
 
+from reflowfy.testing import run_pipeline
+from reflowfy.testing.cassette import Session, UnmockedCallError, activate
 from tests.e2e.ibm_mq_queue import Queue
 from tests.e2e_distributed.helpers import TERMINAL, Manager
+from tests.e2e_distributed.pipelines.dist_ibm_mq_pipelines import DistIBMMQ
+
+QUEUE = "DEV.REFLOWFY.DIST"
 
 
 @pytest.fixture
@@ -25,12 +32,12 @@ def queue(request: pytest.FixtureRequest) -> Iterator[Queue]:
     opened.close()
 
 
-@pytest.mark.parametrize("queue", ["DEV.REFLOWFY.DIST"], indirect=True)
+@pytest.mark.parametrize("queue", [QUEUE], indirect=True)
 def test_jobs_of_several_workers_deliver_every_record_once(
     manager: Manager, channel: str, queue: Queue
 ) -> None:
     execution = manager.run(
-        "dist_ibm_mq", {"run": channel, "queue": "DEV.REFLOWFY.DIST", "jobs": 12, "size": 100}
+        "dist_ibm_mq", {"run": channel, "queue": QUEUE, "jobs": 12, "size": 100}
     )
 
     messages = queue.take_until(lambda: manager.stats(execution)["state"] in TERMINAL)
@@ -62,3 +69,18 @@ def test_a_full_queue_fails_the_job_and_the_retry_sends_the_rest(
     messages = queue.take_until(lambda: manager.stats(execution)["state"] in TERMINAL)
     assert manager.stats(execution)["state"] == "completed", manager.errors(execution)
     assert [m.body["id"] for m in messages] == list(range(500, 1100))
+
+
+@pytest.mark.parametrize("queue", [QUEUE], indirect=True)
+async def test_a_replayed_run_of_the_same_pipeline_sends_nothing(
+    channel: str, queue: Queue
+) -> None:
+    destination = DistIBMMQ().define_destination([], {"run": channel, "queue": QUEUE})
+    with activate(Session("replay")):
+        with pytest.raises(UnmockedCallError, match="an IBM MQ connection to"):
+            await destination.send([{"run": channel, "id": 1}])
+        result = await asyncio.to_thread(
+            run_pipeline, DistIBMMQ, params={"run": channel, "queue": QUEUE, "size": 10}
+        )
+    assert len(result.sent) == 10  # to the capture
+    assert queue.take_all() == []

@@ -11,11 +11,11 @@ import {
   ARCHIVE,
   DLQ,
   EXECUTIONS,
-  NOW,
   PIPELINES,
   SCHEDULES,
+  SEARCHABLE,
   errorsFor as mockErrorsFor,
-  hash,
+  foundIn,
   jobAt,
   nextCron,
   rng,
@@ -29,7 +29,6 @@ import type {
   ExecutionState,
   Job,
   JobState,
-  Overview,
   Pipeline,
   RunOptions,
   Schedule,
@@ -374,60 +373,13 @@ export function mockFindJob(e: Execution, jobId: string): Job | null {
 }
 
 
-function mockOverview(s: { executions: Execution[] }): Overview {
-  const r = rng(hash('overview'))
-  const BUCKET = 10 * 60_000
-  const start = Math.floor(NOW / BUCKET) * BUCKET - 35 * BUCKET
-  const incidentAt = start + 25 * BUCKET
-  const throughput = Array.from({ length: 36 }, (_, i) => {
-    const t = start + i * BUCKET
-    const wave = 260 + 90 * Math.sin(i / 4) + r() * 70
-    const incident = i >= 25
-    return {
-      at: new Date(t).toISOString(),
-      completed: Math.round(incident ? wave * 0.72 : wave),
-      failed: Math.round(incident ? 30 + r() * 28 : r() * 4),
-    }
-  })
-  const failing = s.executions.filter((e) => e.jobs.failed > 0 && Date.parse(e.created_at) > NOW - 24 * 3600_000)
-  const byType = new Map<string, { count: number; pipelines: Set<string> }>()
-  for (const e of failing) {
-    for (const g of mockErrorsFor(e)) {
-      const v = byType.get(g.error_type) ?? { count: 0, pipelines: new Set<string>() }
-      v.count += g.count
-      v.pipelines.add(e.pipeline_name)
-      byType.set(g.error_type, v)
-    }
-  }
-  const day = s.executions.filter((e) => Date.parse(e.created_at) > NOW - 24 * 3600_000)
-  const sum = (f: (e: Execution) => number) => day.reduce((a, e) => a + f(e), 0)
-  return {
-    services: [
-      { name: 'API', status: 'ok', detail: '2 replicas · p95 41 ms' },
-      { name: 'Manager', status: 'ok', detail: 'leader pod 0 · 6 drive loops' },
-      { name: 'Workers', status: 'ok', detail: '6 online · 4 busy' },
-      { name: 'Kafka', status: 'degraded', detail: 'reflow.jobs lag 2,184' },
-      { name: 'Postgres', status: 'ok', detail: '31 of 200 conns' },
-    ],
-    workers: { online: 6, busy: 4, partitions: 6 },
-    jobs_last_24h: {
-      completed: sum((e) => e.jobs.completed + e.jobs.deduplicated),
-      failed: sum((e) => e.jobs.failed),
-      deduplicated: sum((e) => e.jobs.deduplicated),
-    },
-    records_last_24h: {
-      in: sum((e) => e.records_in),
-      out: sum((e) => e.records_out),
-      skipped: sum((e) => e.records_skipped),
-      deduplicated: sum((e) => e.records_deduplicated),
-    },
-    throughput,
-    incident: { at: new Date(incidentAt).toISOString(), label: 'customer_sync: CRM API 404s begin' },
-    failures_by_type: [...byType.entries()]
-      .map(([error_type, v]) => ({ error_type, count: v.count, pipelines: [...v.pipelines] }))
-      .sort((a, b) => b.count - a.count),
-  }
-}
+const MOCK_SERVICES: ServiceHealth[] = [
+  { name: 'API', status: 'ok', detail: '2 replicas · p95 41 ms' },
+  { name: 'Manager', status: 'ok', detail: 'leader pod 0 · 6 drive loops' },
+  { name: 'Workers', status: 'ok', detail: '6 online · 4 busy' },
+  { name: 'Kafka', status: 'degraded', detail: 'reflow.jobs lag 2,184' },
+  { name: 'Postgres', status: 'ok', detail: '31 of 200 conns' },
+]
 
 // ---- Live ticker -------------------------------------------------------------------------------
 
@@ -870,6 +822,35 @@ export async function runPipeline(
   return r.execution_id
 }
 
+/** The Elasticsearch sources Archaeologist can search; null when this deployment does not have it
+ * (turned off, or a manager from before it). */
+export async function searchableSources(): Promise<A.SearchableSource[] | null> {
+  if (!isLive()) return SEARCHABLE
+  try {
+    const r = await live.read.searchableSources()
+    return r.enabled ? r.sources : null
+  } catch {
+    return null
+  }
+}
+
+export function searchRecords(search: live.RecordSearch): Promise<A.FoundRecords> {
+  return isLive() ? call(() => live.write.searchRecords(search)) : Promise.resolve(foundIn(search))
+}
+
+export async function runFound(
+  name: string,
+  found: A.FoundRecords,
+  params: Record<string, unknown>,
+  opts: RunOptions & { mode: ExecutionMode | null },
+): Promise<string> {
+  const { mode, ...options } = opts
+  if (!isLive()) return mock_runPipeline(name, { ...params, records: Array(found.records).fill({}) }, opts)
+  const r = await call(() => live.write.runFound(live.foundBody(name, found, params, mode, options)))
+  await refresh()
+  return r.execution_id
+}
+
 export async function pauseSchedules(pipeline: string, schedule: string | null, reason: string): Promise<number> {
   if (!isLive()) return mock_pauseSchedules(pipeline, schedule, reason)
   const r = await call(() => live.write.pauseSchedules(pipeline, schedule, reason))
@@ -1157,85 +1138,18 @@ async function readStats(id: string) {
   if (!pushedSince(id, asked)) applyStats(s)
 }
 
-/** The overview: the mock's; when live, the manager's last 24 hours (`state.day`) where it
- * answered, else what the executions in hand say. */
 const SERVICE_NAMES: Record<string, string> = { manager: 'Manager', postgres: 'Postgres', kafka: 'Kafka', workers: 'Workers' }
 
-export function overview(s: { executions: Execution[]; day?: live.Day | null; health?: SystemHealth | null }): Overview {
-  if (!isLive()) return mockOverview(s)
-  const DAY = 24 * 3600_000
-  const now = Date.now()
-  const day = s.executions.filter((e) => Date.parse(e.created_at) > now - DAY)
-  const sum = (f: (e: Execution) => number) => day.reduce((a, e) => a + f(e), 0)
-  const fromManager = s.day ?? null
-  const hours = fromManager?.hourly ?? []
-  const hourSum = (key: string) => hours.reduce((a, h) => a + (typeof h[key] === 'number' ? h[key] : 0), 0)
-  const BUCKET = 10 * 60_000
-  const start0 = Math.floor(now / BUCKET) * BUCKET - 35 * BUCKET
-  // Without the manager's hours: jobs of the runs that ended in each 10 minutes.
-  const throughput = fromManager
-    ? live.toThroughput(hours)
-    : Array.from({ length: 36 }, (_, i) => {
-        const from = start0 + i * BUCKET
-        const ended = s.executions.filter((e) => {
-          const t = e.completed_at ? Date.parse(e.completed_at) : Number.NaN
-          return t >= from && t < from + BUCKET
-        })
-        return {
-          at: new Date(from).toISOString(),
-          completed: ended.reduce((a, e) => a + e.jobs.completed + e.jobs.deduplicated, 0),
-          failed: ended.reduce((a, e) => a + e.jobs.failed, 0),
-        }
-      })
-  const byType = new Map<string, { count: number; pipelines: Set<string> }>()
-  if (fromManager) {
-    for (const g of fromManager.errors) {
-      const [group] = live.toErrorGroups([g])
-      byType.set(group.error_type, {
-        count: group.count,
-        pipelines: new Set(Array.isArray(g.pipelines) ? g.pipelines.map(String) : []),
-      })
-    }
-  } else {
-    for (const e of day) {
-      for (const g of errorsFor(e)) {
-        const v = byType.get(g.error_type) ?? { count: 0, pipelines: new Set<string>() }
-        v.count += g.count
-        v.pipelines.add(e.pipeline_name)
-        byType.set(g.error_type, v)
-      }
-    }
-  }
+/** Each service: the health probe's, or what the polls themselves say. */
+export function services(health: SystemHealth | null): ServiceHealth[] {
+  if (!isLive()) return MOCK_SERVICES
   const down = Boolean(state.poll_error)
-  const health = s.health ?? null
   const api: ServiceHealth = {
     name: 'API',
     status: down ? 'degraded' : 'ok',
     detail: state.config ? `reflowfy-api ${state.config.version}` : 'answering',
   }
-  const services: ServiceHealth[] =
-    health && !down
-      ? [api, ...health.components.map((c) => ({ ...c, name: SERVICE_NAMES[c.name] ?? c.name }))]
-      : [api, { name: 'Manager', status: down ? 'down' : 'ok', detail: down ? (state.poll_error ?? '') : 'answering through the API' }]
-  return {
-    services,
-    workers: health ? { online: health.online, busy: health.busy, partitions: health.partitions } : { online: 0, busy: 0, partitions: 0 },
-    jobs_last_24h: {
-      completed: fromManager ? hourSum('completed') + hourSum('deduplicated') : sum((e) => e.jobs.completed + e.jobs.deduplicated),
-      failed: fromManager ? hourSum('failed') : sum((e) => e.jobs.failed),
-      deduplicated: fromManager ? hourSum('deduplicated') : sum((e) => e.jobs.deduplicated),
-    },
-    records_last_24h: {
-      in: fromManager ? hourSum('records_in') : sum((e) => e.records_in),
-      out: fromManager ? hourSum('records_out') : sum((e) => e.records_out),
-      // The hours do not count these, and the runs in hand are not the last 24 hours' jobs.
-      skipped: fromManager ? null : sum((e) => e.records_skipped),
-      deduplicated: fromManager ? null : sum((e) => e.records_deduplicated),
-    },
-    throughput,
-    incident: null,
-    failures_by_type: [...byType.entries()]
-      .map(([error_type, v]) => ({ error_type, count: v.count, pipelines: [...v.pipelines] }))
-      .sort((a, b) => b.count - a.count),
-  }
+  return health && !down
+    ? [api, ...health.components.map((c) => ({ ...c, name: SERVICE_NAMES[c.name] ?? c.name }))]
+    : [api, { name: 'Manager', status: down ? 'down' : 'ok', detail: down ? (state.poll_error ?? '') : 'answering through the API' }]
 }

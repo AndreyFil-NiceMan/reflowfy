@@ -45,6 +45,29 @@ def test_the_rows_say_which_traces_the_workers_exported(manager: Manager, params
     assert attribute(plan, "jobs_planned") == 20
 
 
+def test_every_row_times_its_steps_and_names_the_failed_one(
+    manager: Manager, params: Params
+) -> None:
+    """The workers keep half of the traces; the rows say it for all of the jobs."""
+    execution = manager.run("dist_abstract", params(total=100, per_job=10, fail_jobs="3"))
+    assert manager.wait(execution)["state"] == "failed"
+    jobs = manager.jobs(execution)
+    assert len(jobs) == 10
+    failed_steps = []
+    for job in jobs:
+        timeline = job["stats"]["timeline"]
+        assert (timeline[0]["step"], timeline[0]["records_out"]) == ("source.fetch", 10)
+        starts = [s["start_ms"] for s in timeline]
+        assert starts == sorted(starts) and all(s["duration_ms"] >= 0 for s in timeline)
+        failed = [s["step"] for s in timeline if s.get("failed")]
+        if job["state"] == "completed":
+            assert failed == [] and timeline[-1]["step"] == "destination.send"
+        else:
+            failed_steps.append(failed)
+            assert timeline[-1]["step"] == failed[0]  # nothing ran after it
+    assert len(failed_steps) == 1 and failed_steps[0][0].startswith("transform ")
+
+
 def test_a_child_runs_plan_links_to_the_workers_job_that_asked(
     manager: Manager, params: Params
 ) -> None:

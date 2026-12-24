@@ -51,7 +51,6 @@ def client(
     monkeypatch.setenv("EXECUTION_MODE", "local")
     monkeypatch.delenv("REFLOWFY_API_TOKEN", raising=False)
     monkeypatch.setattr(app_module, "SessionLocal", factory)
-    monkeypatch.setattr(app_module, "get_pipeline_scheduler", lambda: None)
 
     def db_override() -> Iterator[Session]:
         session = factory()

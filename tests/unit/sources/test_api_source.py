@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from reflowfy.sources.api import IDBasedAPISource, id_based_api_source
+from reflowfy.sources.api import _NOT_FOUND, IDBasedAPISource, id_based_api_source
 
 
 class TestIDBasedAPISource:
@@ -92,7 +92,7 @@ class TestIDBasedAPISource:
         )
 
         record = source._fetch_by_id(source._get_client(), source.config, 999)
-        assert record is None
+        assert record is _NOT_FOUND
 
     @patch("httpx.Client")
     def test_health_check_disabled_skips_requests(self, mock_client_class):

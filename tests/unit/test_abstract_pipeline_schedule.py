@@ -1,10 +1,11 @@
 """Unit tests for AbstractPipeline schedules attribute."""
 
+from datetime import date
 from unittest.mock import MagicMock
 
 import pytest
 
-from reflowfy.core.abstract_pipeline import AbstractPipeline, ScheduledRun
+from reflowfy.core.abstract_pipeline import AbstractPipeline, ScheduledRun, _validate_schedules
 from reflowfy.core.registry import pipeline_registry
 
 
@@ -214,3 +215,23 @@ def test_schedules_empty_in_to_dict_for_unscheduled():
     d = p.to_dict()
     assert d["schedules"] == []
     assert d["is_scheduled"] is False
+
+
+@pytest.mark.parametrize(
+    ("run", "reason"),
+    [
+        (ScheduledRun("d", "0 9 * * *", {"since": date(2026, 1, 1)}), "not JSON"),
+        (ScheduledRun("d", "0 9 * * *", {"ratio": float("nan")}), "not JSON"),
+        (ScheduledRun("a\x00b", "0 9 * * *"), "control character"),
+        (ScheduledRun("n" * 256, "0 9 * * *"), "at most 255 fit"),
+    ],
+)
+def test_a_schedule_the_database_cannot_hold_is_refused(run, reason):
+    """One of them stopped every pipeline's schedules when the manager started."""
+    with pytest.raises(ValueError, match=reason):
+        _validate_schedules([run], "p")
+
+
+@pytest.mark.parametrize("name", ["בוקר", "a\u00a0b", "👨\u200d👧", "daily/eu #1"])
+def test_a_schedules_name_is_free_text(name):
+    _validate_schedules([ScheduledRun(name, "0 9 * * *")], "p")

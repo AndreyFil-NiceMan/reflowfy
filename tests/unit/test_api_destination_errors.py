@@ -112,7 +112,7 @@ class TestDescribe:
             (429, False),
             (500, False),
             (503, False),
-            (302, False),
+            (302, True),
         ],
     )
     def test_is_permanent(self, status: int, permanent: bool):

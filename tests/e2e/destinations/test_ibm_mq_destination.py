@@ -19,6 +19,8 @@ from typing import Any, Dict, Iterator, List
 import httpx
 import pytest
 
+from reflowfy import DestinationError, ibm_mq_destination
+from reflowfy.testing.cassette import Session, UnmockedCallError, activate
 from tests.e2e.ibm_mq_queue import Message, Queue
 from tests.e2e.polling import POLL_INTERVAL
 
@@ -269,3 +271,19 @@ def test_a_retried_send_goes_on_from_the_first_unit_not_written(manager, small_q
     job = _job(manager, execution, "completed")
     assert _ids(messages) == list(range(1, 1601))
     assert job["stats"]["step_retries"]["destination:IBMMQDestination"] >= 1, job
+
+
+async def test_a_replayed_test_never_reaches_the_queue_manager() -> None:
+    destination = ibm_mq_destination(
+        queue_manager="QM1", conn_name="127.0.0.1(1)", channel="DEV.REFLOWFY.PLAIN", queue=QUEUE
+    )
+    with activate(Session("replay")) as session:
+        with pytest.raises(UnmockedCallError, match="an IBM MQ connection to"):
+            await destination.send([{"id": 1}])
+    assert len(session.refused) == 1
+
+    # Allowed, it tries: nothing listens there (and the host may lack IBM's client).
+    with activate(Session("passthrough")) as session:
+        with pytest.raises(DestinationError, match="Could not connect|cannot be loaded"):
+            await destination.send([{"id": 1}])
+    assert session.refused == []

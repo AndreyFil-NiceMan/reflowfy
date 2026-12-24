@@ -5,6 +5,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from typing import Any, AsyncGenerator, Dict, cast
+from urllib.parse import quote
 
 import httpx
 from fastapi import FastAPI, Response
@@ -151,7 +152,9 @@ def create_app() -> FastAPI:
         manager_url = os.getenv("REFLOW_MANAGER_URL", "http://localhost:8001")
         try:
             async with httpx.AsyncClient(timeout=10.0, headers=auth_headers()) as client:
-                response = await client.get(f"{manager_url}/executions/{execution_id}/stats")
+                response = await client.get(
+                    f"{manager_url}/executions/{quote(execution_id, safe='')}/stats"
+                )
         except httpx.HTTPError as e:
             logger.warning(
                 "Could not reach the manager for execution status: %s",

@@ -202,13 +202,16 @@ async def test_a_cancellation_lost_by_an_item_still_stops_its_worker():
 
     async def swallows(_: int, item: int) -> None:
         started.append(item)
+        if item > 1:
+            return
         try:
-            await asyncio.sleep(0.01)
+            await asyncio.Event().wait()  # until the cancellation
         except asyncio.CancelledError:
             pass
 
     task = asyncio.ensure_future(for_each_concurrently(list(range(200)), 2, swallows))
-    await asyncio.sleep(0.005)
+    while len(started) < 2:
+        await asyncio.sleep(0)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

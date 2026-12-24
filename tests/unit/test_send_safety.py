@@ -601,7 +601,7 @@ async def test_dots_that_do_not_change_the_path_are_sent() -> None:
         fixed = api_destination(url=server.url + "/a/../{id}", per_record=True)
         await fixed.send([{"id": 1}])  # the pipeline's own dots are its business
         await fixed.close()
-    assert [r.path for r in server.requests] == ["/v./a..b?q=..&n=None", "/1"]
+    assert [r.path for r in server.requests] == ["/v./a..b?q=..&n=", "/1"]
 
 
 async def test_a_failed_send_drops_the_cached_healthy_result() -> None:

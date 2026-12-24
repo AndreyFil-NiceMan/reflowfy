@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { CircleAlert, History } from 'lucide-react'
 import { call } from '../api/client'
 import { jobAttempts } from '../api/history'
@@ -9,6 +9,7 @@ import { CopyText, Empty, NoJobsCallout, NoJobsTag, Skeleton, StateBadge } from 
 import { JobDetail } from '../components/JobDetail'
 import { JobLogs, KibanaLink, SyncedAgo } from '../components/levels'
 import { Drawer } from '../components/overlays'
+import { useAddressParams } from '../lib/addressParams'
 import { duration, fullTime, num, shortId, triggerLabel } from '../lib/format'
 
 const PAGE = 25
@@ -18,21 +19,16 @@ const OUTCOMES = ['all', 'completed', 'failed', 'deduplicated', 'skipped', 'canc
  * `GET /analytics/executions/{id}` and its jobs, one row per finished attempt. Nothing here
  * changes the run: retry and the other actions need the Postgres rows. */
 export function ExecutionHistory({ id }: { id: string }) {
-  const [params, setParams] = useSearchParams()
+  const [params, change] = useAddressParams()
   const openJob = params.get('job')
   // Every finished attempt of the open job, newest first.
   const job = useHistory(`job ${openJob}`, () => jobAttempts(openJob ?? '', id), () => [], openJob !== null)
   const attempts = job.data ?? []
   const showJob = (job: string | null) =>
-    setParams(
-      (p) => {
-        const next = new URLSearchParams(p)
-        if (job) next.set('job', job)
-        else next.delete('job')
-        return next
-      },
-      { replace: true },
-    )
+    change((p) => {
+      if (job) p.set('job', job)
+      else p.delete('job')
+    })
   const [outcome, setOutcome] = useState<(typeof OUTCOMES)[number]>('all')
   // The cursors that led here, newest page first in time: [] is the first page.
   const [cursors, setCursors] = useState<string[]>([])

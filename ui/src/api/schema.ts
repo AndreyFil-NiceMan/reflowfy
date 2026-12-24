@@ -374,6 +374,23 @@ export interface FailedJobPage {
   [key: string]: unknown
 }
 
+/** `POST /archaeologist/search`: what a run of it would push. The first seven fields are what `POST /archaeologist/run` takes back as `found`. */
+export interface FoundRecords {
+  source: string
+  index: string
+  id_field: string
+  query: Record<string, unknown>
+  pit_id: string
+  records: number
+  digest: string
+  documents: number
+  repeated: number
+  without_id: number
+  samples: string[]
+  minutes: number
+  [key: string]: unknown
+}
+
 export interface HTTPValidationError {
   detail?: ValidationError[]
   [key: string]: unknown
@@ -593,6 +610,7 @@ export interface JobStats {
   duration_seconds?: number | null
   transformation_times?: Record<string, number> | null
   steps?: StepStats[] | null
+  timeline?: TimelineStep[] | null
   step_retries?: Record<string, number> | null
   retry_count?: number | null
   error_history?: ErrorHistoryEntry[] | null
@@ -801,6 +819,18 @@ export interface RetryFailedAnswer {
   [key: string]: unknown
 }
 
+/** The manager's 202: the execution is saved, and is planned in the background. */
+export interface RunAccepted {
+  execution_id: string
+  pipeline_name: string
+  mode: string
+  state: string
+  message: string
+  status_url: string
+  warnings?: string[] | null
+  [key: string]: unknown
+}
+
 /** The answer to a pause or resume: the schedules it changed (those not already in that state) and every schedule it named, as they are now. */
 export interface ScheduleChange {
   pipeline_name: string
@@ -834,6 +864,23 @@ export interface ScheduleRow {
   /** The state of the execution it last started; None before its first run or once that execution is purged */
   last_execution_state?: 'pending' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled' | null
   upcoming_runs?: string[] | null
+  [key: string]: unknown
+}
+
+/** An Elasticsearch the project reads: what a search takes from it is its address and login. */
+export interface SearchableSource {
+  name: string
+  /** A function of sources/, or a pipeline's source */
+  kind: 'function' | 'pipeline'
+  url: string
+  index: string
+  [key: string]: unknown
+}
+
+/** `GET /archaeologist/sources`. `enabled` false: this deployment turned it off. */
+export interface SearchableSources {
+  enabled: boolean
+  sources: SearchableSource[]
   [key: string]: unknown
 }
 
@@ -966,6 +1013,19 @@ export interface TimeWindow {
   [key: string]: unknown
 }
 
+/** One step of a job's last run (`core.spans.record_timeline`), from the fetch to the send, as a trace names it (`source.fetch`, `transform <name>`, `destination.send`). */
+export interface TimelineStep {
+  step: string
+  /** Milliseconds from the start of the run */
+  start_ms: number
+  duration_ms: number
+  mode?: string | null
+  records_in?: number | null
+  records_out?: number | null
+  failed?: boolean | null
+  [key: string]: unknown
+}
+
 /** One run of the job that has a trace; `error_type` for a run that failed. */
 export interface TraceRef {
   trace_id: string
@@ -1031,6 +1091,9 @@ export interface Answers {
   'GET /analytics/pipelines/{pipeline_name}/timeseries': TimeSeries
   'GET /analytics/status': AnalyticsStatus
   'GET /analytics/system': SystemUsage
+  'POST /archaeologist/run': RunAccepted
+  'POST /archaeologist/search': FoundRecords
+  'GET /archaeologist/sources': SearchableSources
   'GET /archive/jobs': ArchiveList
   'GET /archive/jobs/{job_id}': ArchivedRun
   'GET /config': ApiConfig

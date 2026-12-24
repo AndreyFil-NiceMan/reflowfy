@@ -223,9 +223,9 @@ A plain function that returns a configured connector is all it takes. Put it in 
 ```python
 # sources/prod_elastic.py
 import os
-from reflowfy import elastic_source
+from reflowfy import BaseSource, elastic_source
 
-def prod_elastic(**overrides):
+def prod_elastic(**overrides) -> BaseSource:
     return elastic_source(
         url=os.getenv("ELASTIC_URL"),
         index="production-logs",
@@ -250,6 +250,7 @@ No decorator is needed for this: a plain function is all it takes.
 | You need | Use |
 |---|---|
 | One topic, one message per record | `kafka_destination(...)` |
+| A RabbitMQ queue or exchange, one message per record | `rabbitmq_destination(...)` |
 | One IBM MQ queue, one message per record | `ibm_mq_destination(...)` |
 | One request per job, a body you build | `api_destination(url=..., body=...)` |
 | One endpoint, one request per record | `api_destination(url=".../{id}", per_record=True)` |
@@ -720,9 +721,14 @@ class Users(AsyncSource):
 
 - **Kafka** (`kafka_destination`): one message per record, sent as one batch per job; per-record
   `key=` and `headers=` (templates or functions), `value_field=`.
+- **RabbitMQ** (`rabbitmq_destination`, needs `reflowfy[rabbitmq]`): one message per record to a
+  queue or an exchange, with publisher confirms; per-record `routing_key=` and `headers=`.
 - **HTTP** (`api_destination`): one request per job with a body you build, or `per_record=True`
   for one request per record with `{field}` URL, query and header templates. 4xx is not retried;
   5xx, 429 and connection errors are, honouring `Retry-After`.
+- **S3** (`s3_destination`, needs `boto3`): one object per job (JSON, JSON lines or CSV, optionally
+  gzipped, `{field}` partitions in `prefix=`), or `per_record=True` for one object per record at
+  its own `key=`. Works with S3-compatible stores (`endpoint_url=`).
 - **IBM MQ** (`ibm_mq_destination`): one message per record on a queue, in units of work, with
   TLS and per-record message properties. Needs `reflowfy[ibmmq]` and IBM's MQ client library.
 - **Console** (`console_destination`): structured output for local debugging.

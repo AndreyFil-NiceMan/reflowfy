@@ -367,3 +367,132 @@ describe('Running a pipeline on the API', () => {
     expect(call.body).toMatchObject({ pipeline_name: 'enrich_users', rate_limit: 0, record_rate_limit: 600, reason: 'price fix' })
   })
 })
+
+describe('Loading records with Archaeologist', () => {
+  const SOURCES = [
+    { name: 'orders_archive', kind: 'function' as const, url: 'http://es:9200', index: 'orders-*' },
+    { name: 'orders_sync', kind: 'pipeline' as const, url: 'http://crm:9200', index: 'sync-{{ day }}' },
+  ]
+  const box = () => screen.findByRole('group', { name: 'Records from Elasticsearch' })
+  const panel = () => screen.getByRole('dialog', { name: /Archaeologist/ })
+  const now = () => panel().querySelector('[aria-current="step"] h3')!
+
+  async function opened() {
+    const api = fakeApi()
+    api.db.searchable = SOURCES
+    const at = await renderAt('/pipelines/enrich_users/run')
+    await onSource('live')
+    await at.user.click(within(await box()).getByRole('button', { name: 'Open Archaeologist' }))
+    return { api, ...at }
+  }
+
+  async function searched() {
+    const at = await opened()
+    const { user } = at
+    await user.selectOptions(within(panel()).getByLabelText('Elasticsearch source'), 'orders_archive')
+    await user.type(within(panel()).getByLabelText('ID field'), 'order_id')
+    await user.click(within(panel()).getByRole('button', { name: 'Next: write the query' }))
+    fireEvent.change(within(panel()).getByLabelText(/^Query/), { target: { value: '{"term": {"status": "failed"}}' } })
+    await user.click(within(panel()).getByRole('button', { name: 'Find records' }))
+    await within(panel()).findByText('2 records to load')
+    return at
+  }
+
+  it('finds them in three steps, and the run starts with the search', async () => {
+    const { api, user, router } = await searched()
+    expect(now()).toHaveTextContent('Check and load')
+    expect(panel()).toHaveTextContent('4 documents match. 1 repeated ID is loaded once. 1 has no order_id and is left out.')
+    expect(within(within(panel()).getByRole('list', { name: 'order_id values' })).getAllByRole('listitem').map((x) => x.textContent)).toEqual(['A-1', 'A-2'])
+
+    await user.click(within(panel()).getByRole('button', { name: 'Approve and load 2 records' }))
+    // Loading starts nothing.
+    expect(api.sent('POST', /run$/)).toHaveLength(0)
+    expect(await box()).toHaveTextContent('2 records loaded from Elasticsearch')
+    expect(screen.queryByLabelText(/^records/)).not.toBeInTheDocument()
+    expect(request()).toHaveTextContent('POST /archaeologist/run')
+    expect(request()).toHaveTextContent('1 (2 records ÷ 50)')
+
+    await user.type(document.getElementById('reason')!, 'INC-1')
+    await user.click(start('enrich_users'))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/executions/e-new-0003'))
+    const [run] = api.sent('POST', /\/archaeologist\/run$/)
+    expect(run.body).toMatchObject({
+      pipeline_name: 'enrich_users',
+      reason: 'INC-1',
+      found: { source: 'orders_archive', index: 'orders-*', id_field: 'order_id', query: { term: { status: 'failed' } }, pit_id: 'pit-1', records: 2, digest: 'two' },
+    })
+    expect((run.body as { runtime_params: object }).runtime_params).not.toHaveProperty('records')
+  })
+
+  it('goes back to a step, and closes the search a new one replaces, but not the loaded one', async () => {
+    const { api, user } = await searched()
+    const again = async () => {
+      await user.click(within(panel()).getByRole('button', { name: 'Change: Which documents' }))
+      await user.click(within(panel()).getByRole('button', { name: 'Find records' }))
+      await within(panel()).findByText('2 records to load')
+    }
+    await again()
+    await user.click(within(panel()).getByRole('button', { name: /^Approve and load/ }))
+    await user.click(within(await box()).getByRole('button', { name: 'Change' }))
+    await again()
+    expect(api.sent('POST', /search$/).map((c) => (c.body as { replaces: object | null }).replaces)).toEqual([null, { source: 'orders_archive', pit_id: 'pit-1' }, null])
+  })
+
+  it('closes a replaced search on its own source, and keeps the query while it is searched', async () => {
+    const { api, user } = await searched()
+    await user.click(within(panel()).getByRole('button', { name: 'Change: Where to look' }))
+    await user.selectOptions(within(panel()).getByLabelText('Elasticsearch source'), 'orders_sync')
+    fireEvent.change(within(panel()).getByLabelText('Index'), { target: { value: 'crm' } })
+    await user.click(within(panel()).getByRole('button', { name: 'Next: write the query' }))
+    const query = within(panel()).getByLabelText(/^Query/)
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Find records' }))
+    expect(query).toHaveAttribute('readonly')
+    await within(panel()).findByText('2 records to load')
+    expect(api.sent('POST', /search$/)[1].body).toMatchObject({ source: 'orders_sync', replaces: { source: 'orders_archive', pit_id: 'pit-1' } })
+  })
+
+  it('takes loaded records out again, and does not queue them for later', async () => {
+    const { user } = await searched()
+    await user.click(within(panel()).getByRole('button', { name: /^Approve and load/ }))
+    await user.click(screen.getByLabelText(/Run later instead/))
+    expect(screen.queryByRole('group', { name: 'Records from Elasticsearch' })).not.toBeInTheDocument()
+    expect(screen.getByText(/cannot wait in the DLQ/)).toBeInTheDocument()
+    await user.click(screen.getByLabelText(/Run later instead/))
+    await user.click(within(await box()).getByRole('button', { name: 'Remove' }))
+    expect(screen.getByLabelText(/^records/)).toBeInTheDocument()
+  })
+
+  it('says what is wrong with a query, here or in Elasticsearch', async () => {
+    const { api, user } = await opened()
+    const source = within(panel()).getByLabelText('Elasticsearch source')
+    // An index with a template in it is no start; one that was typed is kept.
+    await user.selectOptions(source, 'orders_sync')
+    expect(within(panel()).getByLabelText('Index')).toHaveValue('')
+    await user.type(within(panel()).getByLabelText('Index'), 'mine')
+    await user.selectOptions(source, 'orders_archive')
+    expect(within(panel()).getByLabelText('Index')).toHaveValue('mine')
+    await user.type(within(panel()).getByLabelText('ID field'), 'id{Enter}')
+    expect(now()).toHaveTextContent('Which documents')
+
+    const query = within(panel()).getByLabelText(/^Query/)
+    const find = async (text: string) => {
+      fireEvent.change(query, { target: { value: text } })
+      await user.click(within(panel()).getByRole('button', { name: 'Find records' }))
+      return (await within(panel()).findByRole('alert')).textContent
+    }
+    expect(await find('{nope')).toMatch(/^Not valid JSON: /)
+    expect(await find('[1]')).toMatch(/^The query must be a JSON object/)
+    expect(await find('{"term": {"id": 4611686018427387905}}')).toContain('Put it in quotes')
+    expect(api.sent('POST', /search$/)).toHaveLength(0)
+    api.fail('POST', /search$/, 422, { detail: 'Elasticsearch refused the search: unknown query [trem]' })
+    expect(await find('{"trem": {}}')).toContain('unknown query [trem]')
+  })
+
+  it('is not offered where the manager does not have it', async () => {
+    const api = fakeApi()
+    await renderAt('/pipelines/enrich_users/run')
+    await onSource('live')
+    await waitFor(() => expect(api.sent('GET', /archaeologist\/sources$/)).toHaveLength(1))
+    expect(screen.queryByRole('group', { name: 'Records from Elasticsearch' })).not.toBeInTheDocument()
+  })
+})

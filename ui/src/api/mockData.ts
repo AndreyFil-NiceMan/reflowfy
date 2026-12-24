@@ -1,5 +1,6 @@
 // Synthetic demonstration data. Every pipeline, number and error below is invented and shaped
 // like the real manager JSON; the UI labels it as mock data.
+import type { FoundRecords, SearchableSource } from './schema'
 import type {
   ArchivedDlqJob,
   ChildRun,
@@ -12,6 +13,7 @@ import type {
   Pipeline,
   Schedule,
   StepStat,
+  TimelineStep,
 } from './types'
 
 export function rng(seed: number): () => number {
@@ -705,6 +707,7 @@ export function jobAt(e: Execution, index: number): Job {
       records_deduplicated: dedup,
       record_skip_reasons: skipReasons,
       steps,
+      timeline: ran && state !== 'running' ? timelineOf(steps, duration ?? 1000, fetched, dedup, state) : [],
       step_retries: state === 'failed' && !neverRetried ? { [`destination:${pipeline.destination.type === 'api' ? 'ApiDestination' : 'KafkaDestination'}`]: 2 } : {},
       retry_count: retries,
       trace_id: null,
@@ -725,6 +728,22 @@ export function jobAt(e: Execution, index: number): Job {
       send_ms: null,
     },
   }
+}
+
+/** The fetch, each step, the duplicate check and the send, one after the other. */
+function timelineOf(steps: StepStat[], total: number, fetched: number, dedup: number, state: string): TimelineStep[] {
+  const line: TimelineStep[] = []
+  let at = 0
+  const add = (step: string, ms: number, records_in: number | null, records_out: number | null, failed = false, mode: string | null = null) => {
+    line.push({ step, start_ms: at, duration_ms: ms, mode, records_in, records_out, failed })
+    at += ms
+  }
+  add('source.fetch', Math.round(total * 0.18), null, fetched)
+  for (const s of steps) add(s.mode === 'route' ? `route ${s.name}` : s.mode === 'validate' ? 'record_type.validate' : `transform ${s.name}`, s.duration_ms, s.records_in, s.records_out, false, s.mode)
+  const left = steps.at(-1)?.records_out ?? fetched
+  if (dedup > 0) add('dedup', Math.max(4, Math.round(total * 0.03)), left, left - dedup)
+  if (state !== 'deduplicated') add('destination.send', Math.max(20, total - at), null, null, state === 'failed')
+  return line
 }
 
 export const DLQ: DlqJob[] = [
@@ -821,3 +840,26 @@ export const ARCHIVE: ArchivedDlqJob[] = [
     job_payload: { region: 'emea' },
   },
 ]
+
+// ---- Archaeologist -------------------------------------------------------------------------
+
+export const SEARCHABLE: SearchableSource[] = [
+  { name: 'orders_archive', kind: 'function', url: 'https://es-archive:9200', index: 'orders-*' },
+  { name: 'customer_sync', kind: 'pipeline', url: 'https://es-crm:9200', index: 'customers' },
+]
+
+/** What the demo finds, whatever it is asked. */
+export const foundIn = (s: { source: string; index: string; id_field: string; query: Record<string, unknown> }): FoundRecords => ({
+  source: s.source,
+  index: s.index,
+  id_field: s.id_field,
+  query: s.query,
+  pit_id: 'demo',
+  digest: 'demo',
+  records: 12480,
+  documents: 12533,
+  repeated: 41,
+  without_id: 12,
+  samples: Array.from({ length: 10 }, (_, i) => `ORD-2026-${48211 + i * 37}`),
+  minutes: 30,
+})

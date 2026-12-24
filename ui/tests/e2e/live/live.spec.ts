@@ -8,6 +8,16 @@ const TOKEN = process.env.REFLOWFY_API_TOKEN ?? ''
 
 test.describe.configure({ mode: 'serial' })
 
+// The tests' own calls take a connection each: uvicorn closes one left idle for 5 s, and a call
+// sent on it at that moment failed with "socket hang up".
+test.use({
+  request: async ({ playwright }, use) => {
+    const request = await playwright.request.newContext({ extraHTTPHeaders: { Connection: 'close' } })
+    await use(request)
+    await request.dispose()
+  },
+})
+
 test.beforeAll(async ({ request }) => {
   const config = await request.get(`${API}/config`, { failOnStatusCode: false, timeout: 5_000 }).catch(() => null)
   test.skip(!config?.ok(), `no API answers at ${API}; start the e2e stack (./scripts/e2e_dev.sh up)`)
@@ -291,10 +301,12 @@ test('the overview and the pipelines list read their trends from the history', a
     await expect(row).toContainText(/Succeeded · 7 days\d+(\.\d)?%p95/, { timeout: 3_000 })
   }).toPass({ timeout: 45_000 })
   await open(page, '/')
-  const panel = page.getByRole('region', { name: 'History', exact: true })
-  await expect(panel.getByLabel('Totals of the range')).toContainText(/Jobs finished[1-9]/)
-  await panel.getByRole('button', { name: '24 h' }).click()
-  await expect(panel.getByRole('img', { name: 'Jobs per hour, failed in red' })).toBeVisible()
+  const timeline = page.getByRole('region', { name: 'Timeline' })
+  await page.locator('.range-button').click()
+  await page.getByRole('button', { name: 'Last 7 days' }).click()
+  await expect(timeline).toContainText(/Jobs finished[1-9]/)
+  await expect(timeline.locator('[data-pipeline=e2e_ui_gateway]')).toBeVisible()
+  await expect(timeline).not.toContainText('could not be read')
 })
 
 test('a run Postgres no longer holds opens its jobs from the history', async ({ page, request, errors }) => {
@@ -356,13 +368,16 @@ test('a failed job shows its trace, and a retried one the run that failed', asyn
   const panel = page.getByRole('dialog')
   const steps = panel.getByRole('region', { name: 'Steps' })
   await expect(steps.getByRole('listitem').filter({ hasText: 'e2e_traces_batch' })).toContainText('ValueError', { timeout: 30_000 })
-  await expect(steps.getByRole('listitem').filter({ hasText: 'Fetch' })).toContainText('5')
+  await expect(steps.getByRole('listitem').filter({ hasText: 'Read the job’s records' })).toContainText('5')
   // Its log is a link to the stack's KIBANA_URL, not lines the console made up.
   await expect(panel.getByRole('link', { name: 'View logs' })).toHaveAttribute('href', new RegExp(`^https://kibana\\.e2e\\.invalid/app/discover#.*${id}.*${failed.job_id}`))
 
   await open(page, `/executions/${id}?tab=jobs&job=${retried.job_id}`)
-  // The stack keeps half of the runs that did not fail; the attempt that failed always is.
-  if (!retried.stats.trace_kept) await expect(steps).toContainText('This attempt’s trace was not kept', { timeout: 30_000 })
+  // The stack keeps the traces of half of the runs that did not fail (one that failed always is
+  // kept). Without one the row's own times are drawn, so either way every step has its time.
+  for (const name of ['Read the job', 'Remove duplicates', 'Send to API'])
+    await expect(steps.getByRole('listitem').filter({ hasText: name })).toContainText(/\d( ms|s\b)/, { timeout: 30_000 })
+  await expect(steps).not.toContainText('bars show the order')
   await panel.getByRole('button', { name: 'Attempt 1' }).click()
   await expect(panel).toContainText('ConnectionError')
   await expect(steps).toContainText('Failed here', { timeout: 30_000 })
@@ -394,7 +409,7 @@ test('a run is followed live: one stream, and nothing asked for again', async ({
 
   // Started elsewhere, a run is on the screen without the page asking again and again.
   await open(page, '/')
-  await expect(page.getByText('Updates as it happens').first()).toBeVisible()
+  await expect(page.locator(`[data-run="${id}"], .rt-bar.is-many`).first()).toBeVisible()
   const asked = stats.length
   const answer = await page.request.post(`${API}/pipelines/e2e_ui_gateway/run`, {
     headers: TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {},

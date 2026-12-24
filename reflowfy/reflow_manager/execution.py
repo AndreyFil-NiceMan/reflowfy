@@ -82,6 +82,12 @@ def with_live_counts(row: Dict[str, Any], counts: Mapping[str, int]) -> Dict[str
     return {**row, **count_columns(counts)}
 
 
+def live_job_counts(db: Session, execution_ids: List[str]) -> Dict[str, Dict[str, int]]:
+    """:func:`count_columns` of each execution, read from the jobs table now."""
+    counts = JobManager(db).counts_by_execution(execution_ids)
+    return {key: count_columns(counts.get(key, {})) for key in execution_ids}
+
+
 @dataclass(frozen=True)
 class ExecutionPage:
     """What ``GET /executions`` asks for: filters (all optional) and a keyset cursor."""
@@ -351,6 +357,9 @@ class ExecutionManager:
             Execution.execution_id == execution_id, Execution.state.in_(allowed)
         )
         if unless_jobs_unfinished:
+            # Locked first, so the UPDATE's own view of the jobs is from after a
+            # /retry-failed that held the row.
+            JobManager(self.db).lock_execution(execution_id)
             query = query.filter(
                 ~exists().where(
                     Job.execution_id == execution_id,
@@ -382,7 +391,7 @@ class ExecutionManager:
             if state != ExecutionState.COMPLETED:
                 # Nothing will send the jobs no worker has started: left pending, neither
                 # /retry-failed nor /cancel reached them. Before the hooks, which count them.
-                JobManager(self.db).cancel_unstarted_jobs(execution_id)
+                JobManager(self.db).cancel_unstarted_jobs(execution_id, only_if_ended=True)
             self.notify_terminal(execution_id, state)
 
         return execution
@@ -483,9 +492,8 @@ class ExecutionManager:
     def finish_hooks(self, execution_id: str, error: Optional[str]) -> None:
         """Record that the claimed hooks returned, with what failed in them, if
         anything (never touches ``state``)."""
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
         self.db.query(Execution).filter(Execution.execution_id == execution_id).update(
-            {"hook_error": error, "hooks_finished_at": now}, synchronize_session=False
+            {"hook_error": error, "hooks_finished_at": utc_now()}, synchronize_session=False
         )
         self.db.commit()
 
@@ -540,7 +548,9 @@ class ExecutionManager:
         Compare-and-set, so a ``/retry-failed`` racing the drive loop's end either finds
         the execution still open (its loop sees the requeued jobs) or reopens it after
         the loop settled it (the caller then starts a loop) — never ``running`` with
-        no loop.
+        no loop. The caller has requeued the jobs in this transaction, under
+        :meth:`JobManager.lock_execution`: committed on their own, a run just ended
+        cancelled them.
         """
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         reopened = (

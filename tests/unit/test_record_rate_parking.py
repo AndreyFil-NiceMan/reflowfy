@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from reflowfy.core.delivery import current_delivery
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.core.exceptions import PermanentDestinationError
@@ -34,6 +35,7 @@ from reflowfy.reflow_manager.rate_limiter import RateLimiter
 from reflowfy.store.models import Base, Execution, Job, PipelineStart, ProcessedRecord
 from reflowfy.store.token_bucket import record_bucket_key
 from reflowfy.transformations.base import BaseTransformation
+from reflowfy.transformations.decorators import transformation
 from reflowfy.worker import executor as executor_mod
 from reflowfy.worker import parking
 from reflowfy.worker.executor import WorkerExecutor
@@ -353,6 +355,23 @@ def _events(caplog, name: str) -> List[Any]:
     return [r for r in caplog.records if getattr(r, "event", None) == name]
 
 
+async def test_each_slice_is_sent_as_its_jobs_delivery_from_its_position(
+    db, db_file, monkeypatch
+) -> None:
+    seen: List[Any] = []
+
+    class Seeing(_Sent):
+        async def send(self, records: Any, metadata: Any = None) -> None:
+            seen.append(current_delivery())
+
+    _register(monkeypatch, Seeing())
+    for _ in range(3):
+        assert await _run(db_file, _payload()) is True
+
+    assert seen == [("j", 0), ("j", 5), ("j", 10)]
+    assert current_delivery() is None
+
+
 async def test_a_long_job_is_sent_in_slices_over_several_deliveries(
     db, db_file, monkeypatch, caplog
 ) -> None:
@@ -456,6 +475,7 @@ async def test_a_failed_slice_keeps_the_plan_and_a_retry_sends_on(db, db_file, m
     assert job.parked_records is not None
 
     JobManager(db).requeue_failed("e")  # /retry-failed
+    db.commit()
     destination.fail_after = None
     for _ in range(2):
         assert await _run(db_file, _payload()) is True
@@ -692,6 +712,7 @@ async def test_a_retry_after_part_of_a_send_asks_for_the_child_with_every_record
     assert _job(db).state == "failed"
     destination.broken = False
     assert JobManager(db).requeue_failed("e")
+    db.commit()
     assert await _run(db_file, _payload(dedup_check=True)) is True
 
     assert _job(db).state == "completed"
@@ -775,10 +796,12 @@ async def test_resuming_outside_a_job_has_no_start_buffer() -> None:
     sent = _Sent()
     pipe = SimpleNamespace(name=PIPE, define_destination=lambda records, params: sent)
     plan = ParkPlan(records=[{"id": 1}, {"id": 2}], runtime_params={}, starts=[])
-    stats = SimpleNamespace(parked_sent=1, record_rate_parks=0)
+    stats = SimpleNamespace(parked_sent=1, record_rate_parks=0, start_depth=0)
     executor = WorkerExecutor(database_url="sqlite+aiosqlite://")
     try:
-        left, routed, steps, destination = await executor._resume(plan, cast(Any, stats), pipe, 5)
+        left, routed, steps, destination = await executor._resume(
+            "j", plan, cast(Any, stats), pipe, 5
+        )
     finally:
         await executor.close()
     assert left == routed == [{"id": 2}] and steps == [] and destination is sent
@@ -982,6 +1005,7 @@ async def test_retry_failed_keeps_a_parked_jobs_stats(db, db_file, monkeypatch) 
     destination.error = PermanentDestinationError("api", "HTTP 400")
     assert await _run(db_file, _payload()) is False
     JobManager(db).requeue_failed("e")
+    db.commit()
     assert _job(db).stats["records_output"] == 5
     destination.fail_after = None
     for _ in range(2):
@@ -1097,3 +1121,445 @@ async def test_disconnect_during_checkpoint_preserves_every_record(
     assert await _run(db_file, _payload())
     assert _ids(destination.sent) == list(range(12))
     assert _job(db).state == "completed"
+
+
+async def _until_done(db: Any, db_file: str, payload: Dict[str, Any]) -> Job:
+    for _ in range(8):
+        await _run(db_file, payload)
+        if _job(db).state != "pending":
+            break
+    return _job(db)
+
+
+async def test_a_router_that_starts_a_pipeline_asks_once_for_a_job_parked_whole(
+    db, db_file, monkeypatch
+) -> None:
+    """It is called again for each slice, and its child run got those records twice."""
+    sent = _Sent()
+
+    @record_destination(per_record=True, name="record_rate_parking_starting_router")
+    def router(record: Any, params: Any) -> Any:
+        start_pipeline(_PushChild.name, records=[record["id"]])
+        return sent
+
+    _register(monkeypatch, router)
+    pipeline_registry.get(PIPE).transform_per_slice = False
+    assert (await _until_done(db, db_file, _payload())).state == "completed"
+    [row] = db.query(PipelineStart).all()
+    assert sorted(row.records) == list(range(12))
+
+
+async def test_windowed_routing_refuses_a_start_with_part_of_the_records(
+    db, db_file, monkeypatch
+) -> None:
+    destination = _Sent()
+    _register(monkeypatch, destination)
+    pipe = pipeline_registry.get(PIPE)
+
+    def route(records: Any, params: Any) -> Any:
+        start_pipeline(_PushChild.name, records=[r["id"] for r in records])
+        return destination
+
+    monkeypatch.setattr(pipe, "record_rate_windowed_routing", True, raising=False)
+    monkeypatch.setattr(pipe, "define_destination", route)
+    assert await _run(db_file, _payload()) is False
+    assert "first window only" in _job(db).error_message and destination.sent == []
+
+
+async def test_windowed_routing_starts_a_run_that_takes_no_records(
+    db, db_file, monkeypatch
+) -> None:
+    from reflowfy.core.start_buffer import StartRequest, current_buffer
+
+    destination = _Sent()
+    _register(monkeypatch, destination)
+    pipe = pipeline_registry.get(PIPE)
+
+    def route(records: Any, params: Any) -> Any:
+        buffer = current_buffer()
+        assert buffer is not None
+        buffer.add(StartRequest("plain", params={"day": 1}))
+        return destination
+
+    monkeypatch.setattr(pipe, "record_rate_windowed_routing", True, raising=False)
+    monkeypatch.setattr(pipe, "define_destination", route)
+    assert await _run(db_file, _payload()) is True
+    assert _ids(destination.sent) == [0, 1, 2, 3, 4]
+
+
+async def test_equal_numbers_are_each_sent(db, db_file, monkeypatch) -> None:
+    """Python has one object for a small number: the slice's last record was looked up as its
+    last copy, and what was between was passed over."""
+    a, b = _Sent(tag="a"), _Sent(tag="b")
+    _register(monkeypatch, fan_out(a, b))
+    payload = _payload()
+    payload["source"]["config"]["records"] = [7] * 12
+    job = await _until_done(db, db_file, payload)
+    assert (job.state, a.sent, b.sent) == ("completed", [7] * 12, [7] * 12)
+
+
+@pytest.mark.parametrize("routed", [False, True])
+async def test_a_hook_that_drops_what_is_left_was_asked_about_the_whole_job(
+    db, db_file, monkeypatch, routed: bool
+) -> None:
+    """Only record 0 is urgent. The job was sent whole without a rate limit, and failed on
+    its second slice with one."""
+    from reflowfy.core.exceptions import SkipJob
+
+    sent = _Sent()
+
+    @record_destination(per_record=True, name="record_rate_parking_urgent_router")
+    def router(record: Any, params: Any) -> Any:
+        return sent
+
+    def define_destination(records: Any, params: Any) -> Any:
+        if not any(r["id"] == 0 for r in records):
+            raise SkipJob("nothing urgent")
+        return router if routed else sent
+
+    _register(monkeypatch, sent)
+    pipe = pipeline_registry.get(PIPE)
+    pipe.define_destination, pipe.transform_per_slice = define_destination, False
+    job = await _until_done(db, db_file, _payload())
+    assert job.state == "completed", job.error_message
+    assert _ids(sent.sent) == list(range(12)) and job.stats["records_output"] == 12
+
+
+@transformation("record_rate_parking_seen", per_record=True)
+def _seen(record: Any, params: Any) -> Any:
+    params["seen"] = params.get("seen", 0) + 1
+    return {**record, "seen": True}
+
+
+def _sliced(monkeypatch: Any, sent: Any, define_destination: Any) -> Any:
+    """The pipeline with a per-record step: each slice is transformed as it is sent."""
+    _register(monkeypatch, sent)
+    pipe = pipeline_registry.get(PIPE)
+    pipe.define_transformations = lambda records, params: [_seen()]
+    pipe.define_destination = define_destination
+    return pipe
+
+
+@pytest.mark.parametrize("urgent, per_slice", [(0, True), (7, False), (11, False)])
+async def test_a_slice_its_hook_would_drop_is_asked_about_with_the_whole_job(
+    db, db_file, monkeypatch, urgent: int, per_slice: bool
+) -> None:
+    """The job ended ``completed`` with its later slices never sent."""
+    from reflowfy.core.exceptions import SkipJob
+
+    sent, asked = _Sent(), []
+
+    def define_destination(records: Any, params: Any) -> Any:
+        asked.append(_ids(records))
+        if urgent not in _ids(records):
+            raise SkipJob("nothing urgent")
+        return sent
+
+    _sliced(monkeypatch, sent, define_destination)
+    job = await _until_done(db, db_file, _payload())
+    assert (job.state, job.stats["records_output"]) == ("completed", 12), job.stats
+    assert _ids(sent.sent) == list(range(12)) and all(r["seen"] for r in sent.sent)
+    assert job.stats.get("skip_reason") is None
+    assert list(range(12)) in asked  # what the job sent at once would have asked
+    assert bool(job.stats.get("transformed_per_slice")) is per_slice
+
+
+async def test_a_job_transformed_per_slice_is_dropped_when_all_of_it_would_be(
+    db, db_file, monkeypatch
+) -> None:
+    from reflowfy.core.exceptions import SkipJob
+
+    sent, closed = _Sent(), {"on": False}
+
+    def define_destination(records: Any, params: Any) -> Any:
+        if closed["on"]:
+            raise SkipJob("closed for today")
+        return sent
+
+    _sliced(monkeypatch, sent, define_destination)
+    assert await _run(db_file, _payload()) is True
+    closed["on"] = True
+    job = await _until_done(db, db_file, _payload())
+    assert (job.state, job.stats["skip_reason"]) == ("completed", "closed for today")
+    assert _ids(sent.sent) == [0, 1, 2, 3, 4]
+
+
+async def test_a_job_whose_first_slice_failed_is_dropped_once_its_limit_is_lifted(
+    db, db_file, monkeypatch
+) -> None:
+    """Its next delivery holds all of the job, so the hook's answer is the job's."""
+    from reflowfy.core.exceptions import SkipJob
+    from reflowfy.reflow_manager.rate_limiter import RateLimiter
+    from reflowfy.store.token_bucket import record_bucket_key
+
+    sent, closed = _Sent(fail_after=0, error=RuntimeError("down")), {"on": False}
+
+    def define_destination(records: Any, params: Any) -> Any:
+        if closed["on"]:
+            raise SkipJob("closed for today")
+        return sent
+
+    _sliced(monkeypatch, sent, define_destination)
+    assert await _run(db_file, _payload()) is False
+    job = _job(db)
+    assert job.state == "failed"
+    job.state = "pending"  # /retry-failed
+    RateLimiter(db).set_bucket_rate(record_bucket_key(PIPE, "e"), 0)
+    db.commit()
+    closed["on"] = True
+    assert await _run(db_file, _payload()) is True
+    job = _job(db)
+    assert (job.state, job.stats["skip_reason"]) == ("completed", "closed for today")
+    assert sent.sent == []
+
+
+def test_places_are_found_by_order_not_by_identity_alone() -> None:
+    from reflowfy.execution.job_runner import places_of
+
+    a, b = {"id": 1}, {"id": 2}
+    assert places_of([a, b, a], [a, a, b, b, a]) == [0, 2, 4]
+    assert places_of([b], [a, a, b]) == [2]
+
+
+async def test_a_slice_asked_about_with_the_whole_job_starts_no_run_per_slice(
+    db, db_file, monkeypatch
+) -> None:
+    from reflowfy.core.exceptions import SkipJob
+
+    sent = _Sent()
+
+    def define_destination(records: Any, params: Any) -> Any:
+        if 0 not in _ids(records):
+            raise SkipJob("nothing urgent")
+        start_pipeline(_PushChild.name, records=records)
+        return sent
+
+    _sliced(monkeypatch, sent, define_destination)
+    assert await _run(db_file, _payload()) is True
+    assert await _run(db_file, _payload()) is False
+    assert "transform_per_slice = False" in _job(db).error_message
+    assert _ids(sent.sent) == [0, 1, 2, 3, 4]
+
+
+@pytest.mark.parametrize("per_slice", [False, True])
+async def test_records_a_router_skips_are_counted_once_when_the_whole_job_is_asked(
+    db, db_file, monkeypatch, per_slice: bool
+) -> None:
+    """Asked about the whole job for each slice, it routed (and skipped) all of it each time."""
+    from reflowfy import SkipRecord
+    from reflowfy.core.exceptions import SkipJob
+
+    sent, routed = _Sent(), []
+
+    @record_destination(per_record=True, name="record_rate_parking_skipping_router")
+    def router(record: Any, params: Any) -> Any:
+        routed.append(record["id"])
+        if record["id"] == 11:
+            raise SkipRecord("no address")
+        return sent
+
+    def define_destination(records: Any, params: Any) -> Any:
+        if 0 not in _ids(records):
+            raise SkipJob("nothing urgent")
+        return router
+
+    _sliced(monkeypatch, sent, define_destination)
+    if not per_slice:
+        monkeypatch.setattr(
+            pipeline_registry.get(PIPE), "transform_per_slice", False, raising=False
+        )
+    job = await _until_done(db, db_file, _payload())
+    assert (job.state, job.stats["records_output"]) == ("completed", 11), job.stats
+    assert (job.stats["records_skipped"], job.stats["record_skip_reasons"]) == (
+        1,
+        {"no address": 1},
+    )
+    assert sorted(set(routed)) == list(range(12)) and routed.count(11) == 1
+
+
+async def test_a_slice_with_duplicates_is_sent_though_its_hook_would_drop_the_rest(
+    db, db_file, monkeypatch, caplog
+) -> None:
+    """Four of the first five were sent by another job; the hook dropped the job for the one
+    left, and the seven after it were never sent."""
+    from reflowfy.core.exceptions import SkipJob
+
+    sent = _Sent()
+
+    def define_destination(records: Any, params: Any) -> Any:
+        if len(records) == 1:
+            raise SkipJob("too few")
+        return sent
+
+    _sliced(monkeypatch, sent, define_destination)
+    db.add(Job(job_id="other", execution_id="e", job_payload={}, state="pending"))
+    db.commit()
+    other = _payload(dedup_check=True)
+    other["source"]["config"]["records"] = [{"id": i} for i in range(4)]
+    assert await _run(db_file, other, job_id="other") is True
+    with caplog.at_level(logging.INFO, logger="reflowfy"):
+        job = await _until_done(db, db_file, _payload(dedup_check=True))
+    assert (job.state, job.stats["records_output"]) == ("completed", 8), job.stats
+    assert sorted(_ids(sent.sent)) == list(range(12))
+    assert "slice_drop_ignored" in [getattr(r, "event", "") for r in caplog.records]
+
+
+async def test_a_hook_that_drops_the_whole_job_later_fails_it(db, db_file, monkeypatch) -> None:
+    """Completed, the records it had not sent looked sent."""
+    from reflowfy.core.exceptions import SkipJob
+
+    sent, closed = _Sent(), {"on": False}
+
+    def define_destination(records: Any, params: Any) -> Any:
+        if closed["on"]:
+            raise SkipJob("closed for today")
+        return sent
+
+    _register(monkeypatch, sent)
+    pipe = pipeline_registry.get(PIPE)
+    pipe.define_destination, pipe.transform_per_slice = define_destination, False
+    assert await _run(db_file, _payload()) is True
+    closed["on"] = True
+    job = await _until_done(db, db_file, _payload())
+    assert (job.state, job.stats["error_type"]) == ("failed", "HookResultError")
+    assert "SkipJob: closed for today" in job.error_message
+    assert "of its 12 records are not sent" in job.error_message
+    assert _ids(sent.sent) == [0, 1, 2, 3, 4]
+
+
+async def test_a_plan_deleted_under_a_resumed_job_fails_it(db, db_file, monkeypatch) -> None:
+    from reflowfy.core.exceptions import SkipJob
+
+    def define_destination(records: Any, params: Any) -> Any:
+        db.query(Job).delete()
+        db.commit()
+        raise SkipJob("no")
+
+    executor = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_file}")
+    plan = ParkPlan(records=[{"id": 1}, {"id": 2}], runtime_params={}, starts=[])
+    stats = SimpleNamespace(parked_sent=1, record_rate_parks=0, start_depth=0)
+    pipe = SimpleNamespace(name=PIPE, define_destination=define_destination)
+    try:
+        with pytest.raises(ValueError, match="saved records are gone"):
+            await executor._resume("j", plan, cast(Any, stats), pipe, 5)
+    finally:
+        await executor.close()
+
+
+async def test_a_hook_that_drops_what_dedup_left_gives_the_claims_back(
+    db, db_file, monkeypatch
+) -> None:
+    """The job failed with the hook's own words."""
+    from reflowfy.core.exceptions import SkipJob
+
+    db.add(Job(job_id="other", execution_id="e", job_payload={}, batch_number=1, state="pending"))
+    db.commit()
+    monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", "0")
+    destination = _Sent()
+
+    def define_destination(records: Any, params: Any) -> Any:
+        if len(records) < 3:
+            raise SkipJob("too few", extra={"left": len(records)})
+        return destination
+
+    _register(monkeypatch, destination)
+    pipeline_registry.get(PIPE).define_destination = define_destination
+    assert await _run(db_file, _payload(records=10, dedup_check=True), job_id="other") is True
+    destination.sent.clear()
+    assert await _run(db_file, _payload(records=12, dedup_check=True)) is True
+    job = _job(db)
+    assert (job.state, job.stats["skip_reason"]) == ("completed", "too few")
+    assert destination.sent == []
+    assert db.query(ProcessedRecord).count() == 10  # 10 and 11 are any job's to send
+
+
+async def test_a_slice_sent_by_a_failed_run_keeps_the_jobs_child_run(
+    db, db_file, monkeypatch
+) -> None:
+    """The first slice arrived, then its delivery failed; another job sent the rest."""
+    from reflowfy.core.record_rate import report_sent
+
+    class Reports(_Sent):
+        broken = True
+
+        async def _send_retrying(self, records: Any, metadata: Any) -> None:
+            await super()._send_retrying(records, metadata)
+            await report_sent(self, records, metadata)
+            if self.broken:
+                raise ValueError("after it was sent")
+
+    db.add(Job(job_id="other", execution_id="e", job_payload={}, batch_number=1, state="pending"))
+    db.commit()
+    destination = Reports()
+    _register(monkeypatch, destination)
+    pipe = pipeline_registry.get(PIPE)
+
+    def define_destination(records: Any, params: Any) -> Any:
+        start_pipeline(_PushChild.name, records=[r["id"] for r in records])
+        return destination
+
+    pipe.define_destination = define_destination
+    assert await _run(db_file, _payload(dedup_check=True)) is False
+    assert _job(db).stats["records_output"] == 0  # it is not known what arrived
+    destination.broken = False
+    monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", "0")
+    rest = _payload(dedup_check=True)
+    rest["source"]["config"]["records"] = [{"id": i} for i in range(5, 12)]
+    assert await _run(db_file, rest, job_id="other") is True
+    monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", "0.05")
+    assert JobManager(db).requeue_failed("e")
+    db.commit()
+    job = await _until_done(db, db_file, _payload(dedup_check=True))
+    assert job.state == "completed"
+    assert db.query(PipelineStart).filter(PipelineStart.parent_job_id == "j").count() == 1
+
+
+async def test_a_first_slice_that_failed_is_not_output(db, db_file, monkeypatch) -> None:
+    destination = _Sent(fail_after=0, error=PermanentDestinationError("x", "down"))
+    _register(monkeypatch, destination)
+    pipeline_registry.get(PIPE).transform_per_slice = False
+    assert await _run(db_file, _payload()) is False
+    destination.fail_after = None
+    assert JobManager(db).requeue_failed("e")
+    db.commit()
+    job = await _until_done(db, db_file, _payload())
+    assert (job.state, job.stats["records_output"]) == ("completed", 12)
+
+
+@pytest.mark.parametrize("new_owner", [True, False])
+async def test_a_delivery_that_lost_the_job_leaves_the_claims_to_the_new_owner(
+    db, db_file, monkeypatch, new_owner: bool
+) -> None:
+    monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", "0")
+
+    class Late(_Sent):
+        async def send(self, records: Any, metadata: Any = None) -> None:
+            if new_owner:
+                db.query(Job).update({"claimed_by": "another delivery"})
+                db.commit()
+            raise PermanentDestinationError("x", "down")
+
+    _register(monkeypatch, Late())
+    await _run(db_file, _payload(dedup_check=True))
+    db.expire_all()
+    assert db.query(ProcessedRecord).count() == (12 if new_owner else 0)
+
+
+async def test_postgres_away_at_the_dedup_claim_is_waited_out(db, db_file, monkeypatch) -> None:
+    from reflowfy.worker import job_store
+
+    monkeypatch.setattr("reflowfy.worker.job_store.random.uniform", lambda *_: 0)
+    real, failures = job_store.claim_record_hashes, []
+
+    async def flaky(*args: Any) -> Any:
+        if len(failures) < 2:
+            failures.append(1)
+            raise ConnectionResetError("away")
+        return await real(*args)
+
+    monkeypatch.setattr(job_store, "claim_record_hashes", flaky)
+    destination = _Sent()
+    _register(monkeypatch, destination)
+    monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", "0")
+    assert await _run(db_file, _payload(dedup_check=True)) is True
+    assert _ids(destination.sent) == list(range(12)) and len(failures) == 2

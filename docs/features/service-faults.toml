@@ -1,0 +1,369 @@
+feature = "Medium and low faults in the services, the sources and the destinations (2026-12-23 bug hunt)"
+
+[[cover]]
+what = "What a request or a message holds: values as text, refused headers and half credentials, redirects not retried, an enum as its value; an unhealthy destination has its own error type"
+source = [
+    "reflowfy/http_auth.py",
+    "reflowfy/core/exceptions.py",
+    "reflowfy/core/http_errors.py",
+    "reflowfy/core/kafka_lag.py",
+    "reflowfy/core/kafka_settings.py",
+    "reflowfy/core/record_templates.py",
+    "reflowfy/core/serialization.py",
+    "reflowfy/destinations/api.py",
+    "reflowfy/destinations/kafka.py",
+    "reflowfy/destinations/record.py",
+]
+unit = [
+    "tests/unit/test_api_destination_errors.py::TestDescribe::test_is_permanent",
+    "tests/unit/test_connector_faults.py::test_an_enum_is_its_value_and_a_set_a_list_in_one_order",
+    "tests/unit/test_connector_faults.py::test_a_set_is_the_same_in_every_process",
+    "tests/unit/test_connector_faults.py::test_after_a_failure_a_request_on_the_wire_is_not_retried",
+    "tests/unit/test_connector_faults.py::test_values_are_written_as_query_text_not_as_python",
+    "tests/unit/test_connector_faults.py::test_a_dict_has_no_text_in_a_url_or_a_header",
+    "tests/unit/test_connector_faults.py::test_a_redirect_is_not_retried_and_says_so",
+    "tests/unit/test_connector_faults.py::test_the_auth_header_replaces_the_same_one_in_another_case",
+    "tests/unit/test_connector_faults.py::test_a_header_that_is_not_text_is_refused_when_built",
+    "tests/unit/test_connector_faults.py::test_every_documented_codec_works",
+    "tests/unit/test_job_retry_worker.py::test_a_failed_health_check_is_retried_as_a_destination_error",
+    "tests/unit/test_job_spans.py::TestAJobsTrace::test_an_unhealthy_destination_is_a_destination_error",
+    "tests/unit/test_kafka_destination_send.py::TestConnectionKwargs::test_username_without_password_is_refused_when_built",
+    "tests/unit/test_kafka_destination_send.py::TestHealthCheck::test_group_without_commits_counts_the_whole_topic",
+    "tests/unit/test_kafka_destination_send.py::TestHealthCheck::test_offsets_that_cannot_be_read_are_not_a_lag",
+    "tests/unit/test_kafka_settings.py::test_half_a_credential_is_refused",
+    "tests/unit/test_send_safety.py::test_dots_that_do_not_change_the_path_are_sent",
+    "tests/unit/test_service_faults.py::test_a_header_name_http_refuses_fails_before_the_first_send",
+    "tests/unit/test_service_faults.py::test_a_header_http_cannot_carry_fails_the_job_before_any_request",
+    "tests/unit/test_service_faults.py::test_a_space_at_the_end_of_a_header_is_left_out",
+    "tests/unit/test_system_health.py::TestCollect::test_kafka_down_is_down_and_logged",
+]
+e2e = [
+    "tests/e2e/test_service_faults.py::TestDestinations::test_values_are_written_as_text_of_a_url",
+    "tests/e2e/test_service_faults.py::TestDestinations::test_a_dict_has_no_text",
+    "tests/e2e/test_service_faults.py::TestDestinations::test_a_header_http_cannot_carry_stops_the_job_before_its_first_request",
+    "tests/e2e/test_service_faults.py::TestDestinations::test_a_header_name_http_refuses_stops_the_job_before_its_first_request",
+    "tests/e2e/test_service_faults.py::TestDestinations::test_a_header_that_is_not_text_is_refused",
+    "tests/e2e/test_service_faults.py::TestDestinations::test_a_redirect_is_not_retried",
+    "tests/e2e/test_service_faults.py::TestDestinations::test_after_a_failure_a_request_on_the_wire_is_not_tried_again",
+    "tests/e2e/test_service_faults.py::TestDestinations::test_the_credential_replaces_the_header_written_in_another_case",
+    "tests/e2e/test_service_faults.py::TestDestinations::test_half_a_kafka_login_is_refused",
+    "tests/e2e/test_service_faults.py::TestDestinations::test_a_destination_that_is_down_has_an_error_type_of_its_own",
+    "tests/e2e/test_silent_faults.py::TestDestinations::test_a_query_in_the_url_is_kept_beside_params",
+    "tests/e2e/destinations/test_record_destination.py::test_each_record_lands_once_on_its_region_topic",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_service_faults.py::test_values_are_written_as_text_of_a_url",
+    "tests/e2e_distributed/test_service_faults.py::test_a_destination_that_is_down_has_an_error_type_of_its_own",
+]
+[cover.observability]
+none = "No new outcome: the failures are ordinary failed jobs, told apart by the existing error_type (DestinationUnhealthy)"
+
+[[cover]]
+what = "Sources: SQL text sent as written, empty answers of an API are records, long CSV rows, dropped connections as SourceError, a config that is not JSON refused every time"
+source = [
+    "reflowfy/sources/api.py",
+    "reflowfy/sources/elastic.py",
+    "reflowfy/sources/s3.py",
+    "reflowfy/sources/sql.py",
+    "reflowfy/factories/source_factory.py",
+]
+unit = [
+    "tests/unit/sources/test_api_source.py::TestIDBasedAPISource::test_fetch_by_id_not_found",
+    "tests/unit/test_connector_faults.py::test_a_colon_in_a_literal_is_text",
+    "tests/unit/test_connector_faults.py::test_a_colon_escaped_by_hand_is_left_alone",
+    "tests/unit/test_connector_faults.py::test_a_name_of_the_sources_own_params_is_bound_in_a_literal_too",
+    "tests/unit/test_connector_faults.py::test_a_colon_in_a_dollar_quoted_string_before_a_cast_is_text",
+    "tests/unit/test_connector_faults.py::test_no_query_is_sent_with_the_backslash_of_an_escape",
+    "tests/unit/test_connector_faults.py::test_a_name_of_params_is_text_where_no_bind_can_be",
+    "tests/unit/test_connector_faults.py::test_a_list_named_in_a_comment_only_is_left_out",
+    "tests/unit/test_connector_faults.py::test_a_colon_in_a_quoted_name_or_a_comment_is_text",
+    "tests/unit/test_connector_faults.py::test_a_refused_literal_is_shown_as_it_was_written",
+    "tests/unit/test_connector_faults.py::test_a_comment_after_the_semicolon_goes_with_it",
+    "tests/unit/test_connector_faults.py::test_a_query_ending_in_a_comment_is_planned",
+    "tests/unit/test_connector_faults.py::test_two_columns_of_one_name_are_told_once",
+    "tests/unit/test_connector_faults.py::test_every_answer_is_one_record_and_only_a_404_is_none",
+    "tests/unit/test_connector_faults.py::test_an_answer_that_is_not_json_names_the_id_not_the_body",
+    "tests/unit/test_connector_faults.py::test_a_batch_size_that_plans_nothing_is_refused",
+    "tests/unit/test_connector_faults.py::test_a_csv_column_of_the_extras_name_keeps_its_own",
+    "tests/unit/test_connector_faults.py::test_a_csv_row_longer_than_the_header_keeps_a_text_key",
+    "tests/unit/test_connector_faults.py::test_a_missing_bucket_at_planning_is_a_source_error",
+    "tests/unit/test_connector_faults.py::test_a_dropped_connection_is_a_source_error",
+    "tests/unit/test_service_faults.py::test_a_config_that_is_not_json_is_refused_whatever_was_planned_before",
+]
+e2e = [
+    "tests/e2e/test_service_faults.py::TestSources::test_sql_text_is_sent_as_it_is_written",
+    "tests/e2e/test_service_faults.py::TestSources::test_a_value_of_params_is_bound_in_a_literal_too",
+    "tests/e2e/test_service_faults.py::TestSources::test_an_empty_answer_is_a_record",
+    "tests/e2e/test_service_faults.py::TestSources::test_an_id_the_api_does_not_know_is_no_record",
+    "tests/e2e/test_service_faults.py::TestSources::test_an_answer_that_is_not_json_is_named_not_quoted",
+    "tests/e2e/test_service_faults.py::TestSources::test_what_cannot_be_planned_fails_the_run",
+    "tests/e2e/test_service_faults.py::TestSources::test_a_look_up_nobody_answers_says_so",
+    "tests/e2e/test_service_faults.py::TestSources::test_an_enum_and_a_set_of_a_source_are_their_values",
+    "tests/e2e/test_service_faults.py::TestSources::test_a_setting_json_cannot_hold_is_refused_every_time",
+    "tests/e2e/test_service_faults.py::TestSources::test_a_csv_row_longer_than_its_header",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_service_faults.py::test_sql_text_and_empty_answers",
+]
+e2e_exempt = { "reflowfy/sources/elastic.py:740-740" = "Elasticsearch fails in the middle of one read or plan, after it answered its first request; covered by the mapped unit tests", "reflowfy/sources/elastic.py:765-765" = "Elasticsearch fails in the middle of one read or plan, after it answered its first request; covered by the mapped unit tests", "reflowfy/sources/elastic.py:845-845" = "Elasticsearch fails in the middle of one read or plan, after it answered its first request; covered by the mapped unit tests" }
+[cover.observability]
+logs = ["sql_duplicate_columns", "s3_csv_extra_fields"]
+
+[[cover]]
+what = "Steps and parameters: a step's own timeout or GeneratorExit, culprits, skips before a drop, tuples, parameters of two types, defaults that are credentials, a list grown per job"
+source = [
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/core/async_utils.py",
+    "reflowfy/core/job_retry.py",
+    "reflowfy/core/push_pipeline.py",
+    "reflowfy/core/record_validation.py",
+    "reflowfy/execution/transformation_runner.py",
+    "reflowfy/transformations/base.py",
+    "reflowfy/api/routes.py",
+]
+unit = [
+    "tests/unit/test_cli_test_command.py::TestRun::test_transformation_failure_names_the_step_and_record",
+    "tests/unit/test_connector_faults.py::test_a_culprit_is_named_only_if_another_record_has_the_key",
+    "tests/unit/test_connector_faults.py::test_skips_before_a_dropped_job_are_kept",
+    "tests/unit/test_connector_faults.py::test_a_steps_own_timeout_error_keeps_its_message",
+    "tests/unit/test_database_trouble.py::test_a_value_postgres_refuses_is_not_waited_out",
+    "tests/unit/test_service_faults.py::test_a_list_parameter_grown_in_define_source_stays_with_its_job",
+    "tests/unit/test_service_faults.py::test_validate_steps_takes_a_tuple",
+    "tests/unit/test_service_faults.py::test_a_number_is_a_number_whichever_kind",
+    "tests/unit/test_service_faults.py::test_text_or_a_number_takes_both",
+    "tests/unit/test_service_faults.py::test_a_union_no_text_can_be_read_as_is_refused_where_it_is_declared",
+    "tests/unit/test_service_faults.py::test_a_flag_a_number_or_a_choice_named_like_a_credential_is_shown",
+    "tests/unit/test_service_faults.py::test_a_parameter_that_takes_text_needs_a_text_default",
+    "tests/unit/test_service_faults.py::test_a_default_that_is_a_credential_is_not_shown",
+    "tests/unit/test_service_faults.py::test_a_retry_past_the_thousandth_waits_the_longest",
+    "tests/unit/test_service_faults.py::test_a_hook_closed_after_its_loop_ended_says_nothing",
+    "tests/unit/test_service_faults.py::test_a_generator_exit_of_the_pipelines_own_is_a_failure",
+]
+e2e = [
+    "tests/e2e/test_service_faults.py::TestSteps::test_a_steps_own_error_is_what_the_job_says",
+    "tests/e2e/test_service_faults.py::TestSteps::test_a_missing_key_is_named_a_lookups_and_a_records",
+    "tests/e2e/test_service_faults.py::TestSteps::test_the_skips_before_a_drop_are_counted",
+    "tests/e2e/test_service_faults.py::TestSteps::test_a_job_that_succeeds_on_its_retry_shows_no_error",
+    "tests/e2e/test_service_faults.py::TestSteps::test_a_line_with_odd_extras_reaches_elasticsearch",
+    "tests/e2e/test_service_faults.py::TestParameters::test_a_parameter_of_two_types_and_a_list_grown_per_job",
+    "tests/e2e/test_service_faults.py::TestParameters::test_a_yes_is_neither_text_nor_a_number",
+    "tests/e2e/test_service_faults.py::TestParameters::test_a_default_that_is_a_credential_is_shown_nowhere",
+    "tests/e2e/test_typed_records.py::TestTypedRecords::test_skip_drops_the_invalid_record_and_delivers_the_rest",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_service_faults.py::test_a_steps_own_error_fails_the_job_and_leaves_the_worker_running",
+]
+e2e_exempt = { "reflowfy/core/async_utils.py:144-145" = "the coroutine is closed by the garbage collector after its loop ended; covered by the mapped unit tests", "reflowfy/core/async_utils.py:156-156" = "the coroutine is closed, not run: only the garbage collector does that; covered by the mapped unit tests", "reflowfy/core/job_retry.py:224-225" = "past the 1000th retry of one job; covered by the mapped unit tests", "reflowfy/core/abstract_pipeline.py:660-660" = "a pipeline whose declaration is refused does not load, and the e2e project must load without problems; covered by the mapped unit tests" }
+[cover.observability]
+none = "The same outcomes with the right error, counts and values; nothing new happens to a job"
+
+[[cover]]
+what = "Worker: jobs sent in slices (hooks asked again, child runs once, statistics added up), claims released by their holder only, the database waited for at the dedup claim, the error of an earlier try cleared, a stop during the connection backoff"
+source = [
+    "reflowfy/core/start_buffer.py",
+    "reflowfy/execution/content_dedup.py",
+    "reflowfy/execution/job_runner.py",
+    "reflowfy/worker/consumer.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/job_stats.py",
+    "reflowfy/worker/job_store.py",
+]
+unit = [
+    "tests/unit/test_connector_faults.py::test_a_lifted_limit_leaves_the_job_counted_as_limited",
+    "tests/unit/test_connector_faults.py::test_a_failed_slice_leaves_its_duplicates_and_skips_to_the_retry",
+    "tests/unit/test_connector_faults.py::test_a_failed_first_slice_keeps_the_skips_of_what_ran_once",
+    "tests/unit/test_connector_faults.py::test_a_failed_first_slice_keeps_the_check_of_the_fetched_records",
+    "tests/unit/test_connector_faults.py::test_a_job_that_goes_over_to_whole_adds_its_steps",
+    "tests/unit/test_connector_faults.py::test_no_destination_has_no_type",
+    "tests/unit/test_consumer_lifecycle.py::TestStart::test_a_stop_ends_the_backoff_at_once",
+    "tests/unit/test_content_dedup.py::test_release_frees_only_own_claims",
+    "tests/unit/test_content_dedup.py::test_claims_are_chunked",
+    "tests/unit/test_literal_values.py::test_a_resumed_jobs_records_are_data_in_define_destination",
+    "tests/unit/test_record_rate_parking.py::test_a_failed_slice_keeps_the_plan_and_a_retry_sends_on",
+    "tests/unit/test_record_rate_parking.py::test_a_retry_after_part_of_a_send_asks_for_the_child_with_every_record",
+    "tests/unit/test_record_rate_parking.py::test_resuming_outside_a_job_has_no_start_buffer",
+    "tests/unit/test_record_rate_parking.py::test_retry_failed_keeps_a_parked_jobs_stats",
+    "tests/unit/test_record_rate_parking.py::test_a_router_that_starts_a_pipeline_asks_once_for_a_job_parked_whole",
+    "tests/unit/test_record_rate_parking.py::test_windowed_routing_refuses_a_start_with_part_of_the_records",
+    "tests/unit/test_record_rate_parking.py::test_windowed_routing_starts_a_run_that_takes_no_records",
+    "tests/unit/test_record_rate_parking.py::test_equal_numbers_are_each_sent",
+    "tests/unit/test_record_rate_parking.py::test_a_hook_that_drops_what_is_left_was_asked_about_the_whole_job",
+    "tests/unit/test_record_rate_parking.py::test_a_slice_its_hook_would_drop_is_asked_about_with_the_whole_job",
+    "tests/unit/test_record_rate_parking.py::test_a_job_transformed_per_slice_is_dropped_when_all_of_it_would_be",
+    "tests/unit/test_record_rate_parking.py::test_a_job_whose_first_slice_failed_is_dropped_once_its_limit_is_lifted",
+    "tests/unit/test_record_rate_parking.py::test_places_are_found_by_order_not_by_identity_alone",
+    "tests/unit/test_record_rate_parking.py::test_a_slice_asked_about_with_the_whole_job_starts_no_run_per_slice",
+    "tests/unit/test_record_rate_parking.py::test_records_a_router_skips_are_counted_once_when_the_whole_job_is_asked",
+    "tests/unit/test_record_rate_parking.py::test_a_slice_with_duplicates_is_sent_though_its_hook_would_drop_the_rest",
+    "tests/unit/test_record_rate_parking.py::test_a_hook_that_drops_the_whole_job_later_fails_it",
+    "tests/unit/test_record_rate_parking.py::test_a_plan_deleted_under_a_resumed_job_fails_it",
+    "tests/unit/test_record_rate_parking.py::test_a_hook_that_drops_what_dedup_left_gives_the_claims_back",
+    "tests/unit/test_record_rate_parking.py::test_a_slice_sent_by_a_failed_run_keeps_the_jobs_child_run",
+    "tests/unit/test_record_rate_parking.py::test_a_first_slice_that_failed_is_not_output",
+    "tests/unit/test_record_rate_parking.py::test_a_delivery_that_lost_the_job_leaves_the_claims_to_the_new_owner",
+    "tests/unit/test_record_rate_parking.py::test_postgres_away_at_the_dedup_claim_is_waited_out",
+    "tests/unit/test_worker_executor_paths.py::TestOutcomes::test_unhealthy_destination_fails_without_sending",
+    "tests/unit/test_worker_executor_paths.py::test_a_failed_claim_release_is_logged",
+]
+e2e = [
+    "tests/e2e/test_service_faults.py::TestSlices::test_a_hook_that_drops_the_last_slice_was_asked_about_the_whole_job",
+    "tests/e2e/test_service_faults.py::TestSlices::test_a_slice_the_hook_would_drop_is_sent_with_its_job",
+    "tests/e2e/test_service_faults.py::TestSlices::test_a_record_left_out_of_a_slice_leaves_the_others_in",
+    "tests/e2e/test_service_faults.py::TestSlices::test_a_job_dropped_after_its_first_slice_fails",
+    "tests/e2e/test_service_faults.py::TestSlices::test_the_skips_of_a_slice_that_failed_are_counted_once",
+    "tests/e2e/test_service_faults.py::TestSlices::test_a_run_that_would_start_once_per_slice_is_refused",
+    "tests/e2e/test_service_faults.py::TestSlices::test_a_router_asks_for_its_child_runs_once",
+    "tests/e2e/test_service_faults.py::TestSlices::test_a_slice_that_failed_is_counted_when_it_is_sent",
+    "tests/e2e/test_service_faults.py::TestSlices::test_what_a_cancelled_job_did_not_send_is_left_to_the_next_run",
+    "tests/e2e/test_service_faults.py::TestSlices::test_a_limit_lifted_meanwhile_still_counts",
+    "tests/e2e/test_service_faults.py::TestSlices::test_windowed_routing_refuses_a_child_run_of_part_of_the_records",
+    "tests/e2e/test_service_faults.py::TestSlices::test_a_hook_that_drops_what_was_not_a_duplicate",
+    "tests/e2e/test_dedup_overlap.py::test_a_run_waits_for_the_one_that_holds_its_records",
+    "tests/e2e/test_transform_per_slice.py::test_every_turn_sends_each_record_once",
+    "tests/e2e/test_run_lifecycle.py::test_a_retry_by_error_type_sends_only_what_was_not_acknowledged",
+    "tests/e2e/test_no_data.py::test_jobs_that_fetch_no_record_complete_with_no_data",
+    "tests/e2e/test_record_rate_limit.py::TestParking::test_a_fan_out_slices_by_tokens_and_reaches_both_destinations",
+    "tests/e2e/test_review32_f.py::TestOptionalClaimsReleased::test_a_failed_optional_destinations_claims_are_given_back_and_logged",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_service_faults.py::test_a_job_that_succeeds_on_its_retry_shows_no_error",
+    "tests/e2e_distributed/test_service_faults.py::test_a_parked_job_whose_hook_drops_the_last_slice",
+    "tests/e2e_distributed/test_service_faults.py::test_a_job_sent_slice_by_slice_whose_hook_drops_the_last_slice",
+    "tests/e2e_distributed/test_service_faults.py::test_a_parked_jobs_router_asks_for_its_child_runs_once",
+    "tests/e2e_distributed/test_service_faults.py::test_what_a_failed_run_sent_is_not_sent_again",
+]
+e2e_exempt = { "reflowfy/execution/content_dedup.py:378-378" = "another worker claims the job between a failed send and the release of its claims: local mode has one runner; covered by the mapped unit tests and the PostgreSQL ones", "reflowfy/execution/job_runner.py:609-609" = "a job whose first slice failed, retried after its limit was lifted and dropped then: three changes in a row; covered by the mapped unit tests", "reflowfy/worker/consumer.py:6-6" = "tests/e2e runs in local mode, so no KafkaJobConsumer is built; the distributed stack runs it and the unit tests stop it from a signal handler", "reflowfy/worker/consumer.py:90-97" = "tests/e2e runs in local mode, so no KafkaJobConsumer is built; the distributed stack runs it and the unit tests stop it from a signal handler", "reflowfy/worker/consumer.py:133-133" = "tests/e2e runs in local mode, so no KafkaJobConsumer is built; the distributed stack runs it and the unit tests stop it from a signal handler", "reflowfy/worker/consumer.py:156-165" = "tests/e2e runs in local mode, so no KafkaJobConsumer is built; the distributed stack runs it and the unit tests stop it from a signal handler", "reflowfy/worker/consumer.py:365-368" = "tests/e2e runs in local mode, so no KafkaJobConsumer is built; the distributed stack runs it and the unit tests stop it from a signal handler", "reflowfy/worker/consumer.py:373-375" = "tests/e2e runs in local mode, so no KafkaJobConsumer is built; the distributed stack runs it and the unit tests stop it from a signal handler", "reflowfy/worker/executor.py:550-550" = "a parked job's saved records vanish between two reads of one delivery; covered by the mapped unit tests", "reflowfy/worker/job_stats.py:486-486" = "a job that failed, was retried, and only then parked; covered by the mapped unit tests", "reflowfy/worker/job_store.py:1275-1275" = "a worker that stalled past its lease gives back claims while another holds the job: local mode has one runner; covered by the mapped unit tests" }
+[cover.observability]
+stats = ["sent_by_earlier_run"]
+logs = ["slice_drop_ignored"]
+
+[[cover]]
+what = "Manager and API: retry-failed against a run's end, values PostgreSQL refuses, ids the routes and the rate bucket can hold, schedules (free-text names, manual runs, two managers starting), live job counts"
+source = [
+    "reflowfy/api/app.py",
+    "reflowfy/api/schedule_routes.py",
+    "reflowfy/contracts/system.py",
+    "reflowfy/core/api_auth.py",
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/drive_loop.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/job_manager.py",
+    "reflowfy/reflow_manager/lifecycle.py",
+    "reflowfy/reflow_manager/manager.py",
+    "reflowfy/reflow_manager/pipeline_runner.py",
+    "reflowfy/reflow_manager/pipeline_scheduler.py",
+    "reflowfy/reflow_manager/rate_limiter.py",
+    "reflowfy/reflow_manager/recovery.py",
+    "reflowfy/reflow_manager/schedule_routes.py",
+    "reflowfy/reflow_manager/schemas.py",
+    "reflowfy/reflow_manager/stats_routes.py",
+    "reflowfy/reflow_manager/system_health.py",
+    "reflowfy/store/db_errors.py",
+    "reflowfy/store/insert_missing.py",
+    "reflowfy/store/models.py",
+]
+unit = [
+    "tests/unit/test_abstract_pipeline_schedule.py::test_a_schedule_the_database_cannot_hold_is_refused",
+    "tests/unit/test_abstract_pipeline_schedule.py::test_a_schedules_name_is_free_text",
+    "tests/unit/test_api_schedule_routes.py::test_a_request_value_never_reaches_the_log",
+    "tests/unit/test_api_schedule_routes.py::test_the_api_app_serves_the_schedule_routes",
+    "tests/unit/test_cancel_execution.py::test_a_large_cancel_commits_in_batches_each_with_its_own_time",
+    "tests/unit/test_manager_app_routes.py::test_a_manual_run_leaves_the_schedules_as_they_are",
+    "tests/unit/test_manager_app_routes.py::test_an_execution_id_too_long_for_its_rate_bucket_is_422",
+    "tests/unit/test_manager_app_routes.py::test_a_run_the_database_cannot_hold_is_422",
+    "tests/unit/test_manager_app_routes.py::test_a_run_opened_again_keeps_its_requeued_jobs",
+    "tests/unit/test_manager_app_routes.py::test_a_value_refused_for_good_ends_the_resumed_run",
+    "tests/unit/test_manager_startup.py::test_shutdown_really_stops_running_schedulers",
+    "tests/unit/test_pipeline_scheduler.py::test_sync_inserts_new_schedule",
+    "tests/unit/test_pipeline_scheduler.py::test_sync_inserts_one_row_per_named_schedule",
+    "tests/unit/test_pipeline_scheduler.py::test_a_schedule_another_manager_adds_meanwhile_is_left_to_it",
+    "tests/unit/test_pipeline_scheduler_loop.py::test_the_module_singleton_starts_and_stops",
+    "tests/unit/test_pipeline_scheduler_loop.py::test_the_code_is_read_before_the_first_poll",
+    "tests/unit/test_pipeline_scheduler_loop.py::test_a_database_away_at_startup_does_not_end_the_schedules",
+    "tests/unit/test_pipeline_scheduler_loop.py::test_one_schedule_the_database_refuses_leaves_the_others",
+    "tests/unit/test_pipeline_scheduler_loop.py::test_health_names_a_scheduler_that_has_not_read_the_code",
+    "tests/unit/test_pipeline_scheduler_loop.py::test_a_database_away_during_the_sync_is_no_refusal",
+    "tests/unit/test_pipeline_scheduler_loop.py::test_one_due_run_the_database_refuses_leaves_the_others",
+    "tests/unit/test_pipeline_scheduler_loop.py::test_the_longest_name_makes_an_id_that_fits_its_column",
+    "tests/unit/test_pipeline_scheduler_loop.py::test_a_schedules_name_makes_an_id_that_fits_a_url",
+    "tests/unit/test_service_faults.py::test_an_execution_id_with_a_slash_is_refused",
+    "tests/unit/test_service_faults.py::test_the_status_of_a_run_whose_id_holds_a_hash",
+    "tests/unit/test_service_faults.py::test_a_refused_request_is_logged_on_one_line",
+    "tests/unit/test_service_faults.py::test_a_heartbeat_shorter_than_a_second_is_shown",
+    "tests/unit/test_system_health.py::TestKafka::test_lag_per_partition",
+    "tests/unit/test_system_health.py::TestKafka::test_a_topic_with_no_partitions_is_degraded",
+    "tests/unit/test_system_health.py::TestCollect::test_distributed_mode_checks_partitions_against_the_workers",
+    "tests/unit/test_system_health.py::TestCollect::test_kafka_down_is_down_and_logged",
+    "tests/unit/test_system_health.py::TestTheRoute::test_distributed_mode_reads_the_kafka_settings",
+    "tests/unit/test_system_health.py::test_half_a_kafka_credential_is_kafkas_fault_not_a_500",
+]
+e2e = [
+    "tests/e2e/test_service_faults.py::TestRuns::test_an_id_no_route_can_hold_is_refused",
+    "tests/e2e/test_service_faults.py::TestRuns::test_an_id_with_a_hash_is_found_through_the_api",
+    "tests/e2e/test_service_faults.py::TestRuns::test_an_address_with_a_credential_and_a_line_break_is_answered",
+    "tests/e2e/test_service_faults.py::TestRuns::test_a_pipelines_statistics_list_its_runs",
+    "tests/e2e/test_service_faults.py::TestRuns::test_a_number_postgres_cannot_hold_is_the_callers_to_correct",
+    "tests/e2e/test_service_faults.py::TestRuns::test_a_cancel_and_a_job_that_finishes_do_not_wait_for_each_other",
+    "tests/e2e/test_service_faults.py::TestRuns::test_a_schedule_named_with_a_slash",
+    "tests/e2e/test_schedule.py::TestManualTrigger::test_manual_run_leaves_the_schedule_as_it_was",
+    "tests/e2e/test_cov_b_manager_routes.py::TestRunRefusals::test_an_unknown_pipeline_is_a_404",
+    "tests/e2e/test_execution_lifecycle.py::TestPauseExecution::test_pause_running_execution",
+    "tests/e2e/test_kafka_placeholder.py::test_a_distributed_run_on_the_placeholder_kafka_is_refused_with_a_422_and_a_log",
+    "tests/e2e/test_service_faults.py::test_a_schedule_follows_the_code_and_stays_paused_when_the_manager_starts",
+    "tests/e2e/test_run_lifecycle.py::test_a_schedule_declared_again_counts_from_now",
+    "tests/e2e/test_ui_gateway.py::TestUiGateway::test_the_system_health_reads_the_real_postgres_through_the_api",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_service_faults.py::test_a_run_whose_id_holds_a_hash_is_found_through_the_api",
+    "tests/e2e_distributed/test_service_faults.py::test_an_id_no_route_can_hold_is_refused",
+]
+e2e_exempt = { "reflowfy/reflow_manager/app.py:242-245" = "distributed mode only: tests/e2e runs EXECUTION_MODE=local; the distributed stack answers it (test_ui_gateway.py, test_manager_routes.py there)", "reflowfy/reflow_manager/app.py:1223-1224" = "PostgreSQL refuses a run's own data (a row no resume can write) as it is resumed; covered by the mapped unit tests", "reflowfy/reflow_manager/drive_loop.py:389-389" = "PostgreSQL refuses a value in the middle of the dispatch loop, which no pipeline can cause; covered by the mapped unit tests", "reflowfy/reflow_manager/pipeline_scheduler.py:71-71" = "PostgreSQL goes away between the startup migrations and the schedules' first read; covered by the mapped unit tests", "reflowfy/reflow_manager/pipeline_scheduler.py:398-400" = "PostgreSQL goes away between the startup migrations and the schedules' first read; covered by the mapped unit tests", "reflowfy/reflow_manager/recovery.py:55-55" = "PostgreSQL refuses a run's own data as it is resumed; covered by the mapped unit tests", "reflowfy/reflow_manager/pipeline_scheduler.py:241-257" = "PostgreSQL refuses a schedule or goes away during the schedules' first read: what a declaration can hold wrong is refused before; covered by the mapped unit tests", "reflowfy/reflow_manager/pipeline_scheduler.py:312-312" = "two managers start in the same moment: the e2e stack has one; covered by the mapped unit tests", "reflowfy/reflow_manager/app.py:189-189" = "the schedules' first read failed (PostgreSQL went away just then); covered by the mapped unit tests", "reflowfy/reflow_manager/system_health.py:154-154" = "distributed mode only: tests/e2e runs EXECUTION_MODE=local; the distributed stack answers it (test_ui_gateway.py, test_manager_routes.py there)", "reflowfy/reflow_manager/system_health.py:212-212" = "distributed mode only: tests/e2e runs EXECUTION_MODE=local; the distributed stack answers it (test_ui_gateway.py, test_manager_routes.py there)" }
+[cover.observability]
+logs = ["schedule_sync_failed", "schedule_refused"]
+
+[[cover]]
+what = "History, logs and the command line: hook errors copied, exact ranges, cancelled jobs left out, log lines that survive odd extras, masked access lines, ClickHouse refusals, redaction of recorded fixtures"
+source = [
+    "reflowfy/analytics/queries.py",
+    "reflowfy/analytics/settings.py",
+    "reflowfy/cli/commands/analytics_cmd.py",
+    "reflowfy/cli/commands/test.py",
+    "reflowfy/observability/access_log.py",
+    "reflowfy/observability/logging.py",
+    "reflowfy/reflow_manager/analytics_sync.py",
+    "reflowfy/testing/fixtures.py",
+]
+unit = [
+    "tests/unit/test_analytics_sync.py::TestLateRows::test_a_hook_that_fails_after_the_copy_sends_its_run_again",
+    "tests/unit/test_cli_analytics.py::test_a_missing_package_and_a_refusal_say_what_to_fix",
+    "tests/unit/test_cli_analytics.py::test_a_bad_address_is_quoted_without_its_password",
+    "tests/unit/test_service_faults.py::test_an_extra_named_like_an_ecs_object_is_a_label_on_every_line",
+    "tests/unit/test_service_faults.py::test_cancelled_jobs_are_not_jobs_that_succeeded",
+    "tests/unit/test_service_faults.py::test_an_extra_json_has_no_form_for_does_not_lose_the_line",
+    "tests/unit/test_service_faults.py::test_an_extra_holding_itself_does_not_lose_the_line",
+    "tests/unit/test_service_faults.py::test_a_masked_access_line_stays_one_line",
+    "tests/unit/test_service_faults.py::test_the_range_of_a_history_answer_is_cut_at_whole_hours",
+    "tests/unit/test_testing_fixtures.py::TestRecordAndReplay::test_redaction_reaches_json_sent_as_text_and_the_headers",
+    "tests/unit/test_testing_fixtures.py::TestRecordAndReplay::test_text_is_masked_where_it_is_json",
+    "tests/unit/test_testing_fixtures.py::TestRecordAndReplay::test_bytes_are_kept_as_they_are",
+    "tests/unit/test_testing_fixtures.py::TestRecordAndReplay::test_a_number_named_like_a_credential_is_no_credential",
+    "tests/unit/test_testing_fixtures.py::TestCli::test_what_could_not_be_masked_is_said",
+]
+e2e = [
+    "tests/e2e/test_service_faults.py::TestHistory::test_the_error_of_a_hook_reaches_the_history",
+    "tests/e2e/test_service_faults.py::TestHistory::test_only_the_jobs_of_the_asked_range_are_counted",
+    "tests/e2e/test_service_faults.py::TestHistory::test_failures_without_a_type_are_found_by_the_name_they_are_listed_under",
+    "tests/e2e/cli/test_service_faults_cli.py::test_a_refusal_of_clickhouse_says_why_and_hides_the_password",
+    "tests/e2e/cli/test_service_faults_cli.py::test_a_fixture_masks_text_answers_and_says_what_it_could_not",
+    "tests/e2e/cli/test_service_faults_cli.py::test_the_record_without_the_field_is_named_past_one_that_is_text",
+    "tests/e2e/cli/test_service_faults_cli.py::test_a_parameter_no_text_can_be_read_as_is_refused",
+    "tests/e2e/cli/test_service_faults_cli.py::test_a_schedule_the_database_cannot_hold_is_refused",
+    "tests/e2e/test_analytics_api.py::TestAFinishedRun::test_its_pipelines_runs_and_jobs",
+    "tests/e2e/cli/test_analytics_cli.py::test_init_makes_a_database_status_calls_ready",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_service_faults.py::test_the_error_of_a_hook_reaches_the_history",
+]
+e2e_exempt = { "reflowfy/cli/commands/analytics_cmd.py:55-55" = "clickhouse-connect is not installed: the e2e image and host always have it; covered by the mapped unit tests" }
+[cover.observability]
+none = "Corrects what the existing history, log lines and command output show; adds no outcome of its own"

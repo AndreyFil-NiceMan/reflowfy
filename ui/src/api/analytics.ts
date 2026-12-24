@@ -169,36 +169,6 @@ export function dailyRuns(p: Pipeline, range: RangeKey): DailyRow[] {
 
 /** Every pipeline's finished jobs over a range. `failures` counts attempts; `days` holds hours
  * for the last 24. */
-export interface OverviewHistory {
-  jobs: number
-  failures: number
-  success_rate: number | null
-  records_out: number
-  top_failing: A.PipelineFailures[]
-  days: DailyRow[]
-}
-
-export function overviewHistory(pipelines: Pipeline[], range: RangeKey): OverviewHistory {
-  const each = pipelines.map((p) => ({ pipeline: p.name, days: dailyRuns(p, range) }))
-  const days = each[0].days.map((d, i) => ({
-    at: d.at,
-    jobs: each.reduce((a, p) => a + p.days[i].jobs, 0),
-    failed: each.reduce((a, p) => a + p.days[i].failed, 0),
-  }))
-  const jobs = days.reduce((a, d) => a + d.jobs, 0)
-  const failures = days.reduce((a, d) => a + d.failed, 0)
-  return {
-    jobs,
-    failures,
-    success_rate: 1 - failures / jobs,
-    records_out: jobs * 840,
-    top_failing: each
-      .map((p) => ({ pipeline: p.pipeline, failures: p.days.reduce((a, d) => a + d.failed, 0) }))
-      .sort((a, b) => b.failures - a.failures),
-    days,
-  }
-}
-
 export function pipelineSummaries(pipelines: Pipeline[], range: RangeKey): Map<string, A.PipelineHistory> {
   return new Map(
     pipelines.map((p) => {

@@ -133,7 +133,8 @@ def find_invalid_records(record_type: Any, records: List[Any]) -> Dict[int, str]
     from pydantic import ValidationError
 
     try:
-        _adapter(record_type).validate_python(records, strict=True)
+        # A step may return a tuple, which is not a list to a strict check.
+        _adapter(record_type).validate_python(list(records), strict=True)
     except ValidationError as exc:
         invalid: Dict[int, str] = {}
         for err in exc.errors(include_url=False, include_input=False, include_context=False):

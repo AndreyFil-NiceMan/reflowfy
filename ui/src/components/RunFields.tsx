@@ -1,8 +1,13 @@
 // The fields of a run, shared by the run page and the DLQ's side panel (lib/runForm.ts holds what
 // is in them).
+import { useEffect, useState } from 'react'
+import { Pickaxe } from 'lucide-react'
+import type { SearchableSource } from '../api/schema'
+import { searchableSources, useStore } from '../api/store'
 import type { Pipeline, PipelineParameter } from '../api/types'
 import { num } from '../lib/format'
 import { asText, describeRecords, masked, REASON_MAX, type RunForm } from '../lib/runForm'
+import { Archaeologist } from './Archaeologist'
 import './queue-run.css'
 
 const EXAMPLE_RECORDS = JSON.stringify(
@@ -15,13 +20,71 @@ const EXAMPLE_RECORDS = JSON.stringify(
 const LINK = { color: 'var(--main-text)', textDecoration: 'underline' }
 const EXAMPLE_STRINGS = JSON.stringify(['ORD-2026-48211', 'ORD-2026-48212', 'ORD-2026-48213'], null, 2)
 
+/** The way to records nobody has to paste, and what it loaded. Not for a queued run: a search is
+ * kept for half an hour. Nothing is shown until the deployment says it has this. */
+function FromElasticsearch({ p, form }: { p: Pipeline; form: RunForm }) {
+  const [sources, setSources] = useState<SearchableSource[] | null>(null)
+  const [open, setOpen] = useState(false)
+  const from = useStore((s) => s.source)
+  useEffect(() => {
+    if (from === 'probing') return
+    let gone = false
+    void searchableSources().then((s) => !gone && setSources(s))
+    return () => {
+      gone = true
+    }
+  }, [from])
+  if (!sources) return null
+  const found = form.found
+  return (
+    <>
+      <div className="arch-open" role="group" aria-label="Records from Elasticsearch">
+        {found ? (
+          <>
+            <div>
+              <strong>
+                {num(found.records)} {found.records === 1 ? 'record' : 'records'} loaded from Elasticsearch
+              </strong>
+              <p>
+                <span className="mono">{found.id_field}</span> of {found.source}, {found.index}. Start the run within {found.minutes} minutes.
+              </p>
+            </div>
+            <div className="arch-open-tools">
+              <button type="button" className="btn" onClick={() => setOpen(true)}>
+                Change
+              </button>
+              <button type="button" className="btn" onClick={() => form.setFound(null)}>
+                Remove
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div>
+              <strong>Records in Elasticsearch?</strong>
+              <p>Archaeologist finds them with a query, so you do not paste them.</p>
+            </div>
+            <div className="arch-open-tools">
+              <button type="button" className="btn" onClick={() => setOpen(true)}>
+                <Pickaxe size={15} /> Open Archaeologist
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+      <Archaeologist p={p} sources={sources} open={open} onClose={() => setOpen(false)} loaded={found} onLoad={form.setFound} />
+    </>
+  )
+}
+
 /** The pushed records and a field for each declared parameter. */
 export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
   const error = form.show('records')
   return (
     <>
+      {p.kind === 'push' && !form.later && <FromElasticsearch p={p} form={form} />}
       {p.parameters.length === 0 && p.kind !== 'push' && form.extra === null && <p className="dim">This pipeline takes no parameters.</p>}
-      {p.kind === 'push' && (
+      {p.kind === 'push' && !form.found && (
         <div className="field">
           <label htmlFor="records">
             records <span className="req">required · JSON list of objects or strings</span>

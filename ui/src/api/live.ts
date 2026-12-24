@@ -21,7 +21,6 @@ import type {
   Schedule,
   StepStat,
   SystemHealth,
-  ThroughputBucket,
   WorkerProcess,
 } from './types'
 
@@ -381,6 +380,15 @@ export function toJob(r: A.JobRow): Job {
             concurrency: null,
             skip_reasons: {},
           })),
+      timeline: (s.timeline ?? []).map((t) => ({
+        step: t.step,
+        start_ms: t.start_ms,
+        duration_ms: t.duration_ms,
+        mode: t.mode ?? null,
+        records_in: t.records_in ?? null,
+        records_out: t.records_out ?? null,
+        failed: t.failed === true,
+      })),
       step_retries: s.step_retries ?? {},
       retry_count: s.retry_count ?? 0,
       trace_id: s.trace_id ?? null,
@@ -421,6 +429,7 @@ export function fromAttempt(a: A.HistoryJobAttempt): Job {
       records_deduplicated: a.records_deduplicated,
       record_skip_reasons: sumReasons(a.steps),
       steps: a.steps.map(toStep),
+      timeline: [],
       step_retries: a.step_retries,
       retry_count: a.retry_count,
       trace_id: a.trace_id,
@@ -459,14 +468,8 @@ export function toErrorGroups(rows: A.ErrorGroup[]): ErrorGroup[] {
   })
 }
 
-/** `/stats/overview?since=` hourly buckets: the jobs finished in each hour, oldest first. */
-export function toThroughput(rows: A.HourBucket[]): ThroughputBucket[] {
-  return rows.map((x) => ({ at: iso(x.hour) ?? '', completed: x.completed + x.deduplicated, failed: x.failed }))
-}
-
-/** What the manager says about the last 24 hours: `/stats/overview?since=` and `/stats/errors?since=`. */
+/** What the manager says about the last 24 hours: `/stats/errors?since=`. */
 export interface Day {
-  hourly: A.HourBucket[]
   errors: A.ErrorGroup[]
 }
 
@@ -559,8 +562,9 @@ export function toHealth(r: A.SystemHealth): SystemHealth {
 const none = {}
 
 export const read = {
+  searchableSources: () => call('GET /archaeologist/sources', none),
   pipelines: () => call('GET /pipelines', none).then((r) => r.pipelines),
-  schedules: () => call('GET /schedules', none, { query: { upcoming: 4 } }).then((r) => r.schedules),
+  schedules: () => call('GET /schedules', none, { query: { upcoming: 20 } }).then((r) => r.schedules),
   /** Newest first; the list is a plain array (`before` = the last id pages on from it). */
   executions: (limit = 200) => call('GET /executions', none, { query: { limit } }),
   /** One page of `GET /executions`: the filters as the manager reads them. */
@@ -578,11 +582,7 @@ export const read = {
   day: async (): Promise<Day | null> => {
     const since = new Date(Date.now() - 24 * 3_600_000).toISOString()
     try {
-      const [overview, errors] = await Promise.all([
-        call('GET /stats/overview', none, { query: { since } }),
-        call('GET /stats/errors', none, { query: { since } }),
-      ])
-      return { hourly: overview.hourly ?? [], errors: errors.groups }
+      return { errors: (await call('GET /stats/errors', none, { query: { since } })).groups }
     } catch {
       return null
     }
@@ -639,7 +639,25 @@ export function scheduleBody(pipeline: string, params: Record<string, unknown>, 
   }
 }
 
+/** What `POST /archaeologist/search` is asked. */
+export interface RecordSearch {
+  source: string
+  index: string
+  id_field: string
+  query: Record<string, unknown>
+  /** The search this one replaces, so its point in time is closed. */
+  replaces: Pick<A.FoundRecords, 'source' | 'pit_id'> | null
+}
+
+/** `POST /archaeologist/run`: a run with the records of a search. */
+export function foundBody(pipeline: string, found: A.FoundRecords, params: Record<string, unknown>, mode: ExecutionMode | null, options: RunOptions) {
+  const { source, index, id_field, query, pit_id, records, digest } = found
+  return { pipeline_name: pipeline, found: { source, index, id_field, query, pit_id, records, digest }, runtime_params: params, mode, ...options }
+}
+
 export const write = {
+  searchRecords: (search: RecordSearch) => call('POST /archaeologist/search', none, { body: search }),
+  runFound: (body: ReturnType<typeof foundBody>) => call('POST /archaeologist/run', none, { body }),
   cancel: (id: string) => call('POST /executions/{execution_id}/cancel', { execution_id: id }),
   pause: (id: string) => call('POST /executions/{execution_id}/pause', { execution_id: id }),
   resume: (id: string) => call('POST /executions/{execution_id}/resume', { execution_id: id }),

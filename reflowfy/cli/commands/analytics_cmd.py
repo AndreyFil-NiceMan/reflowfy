@@ -9,6 +9,7 @@ import typer
 from rich.markup import escape
 
 from reflowfy.cli.utils import console
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.observability.logging import get_logger
 
 if TYPE_CHECKING:
@@ -49,7 +50,15 @@ def _settings() -> "AnalyticsSettings":
 
 def _unreachable(what: str, exc: BaseException, url: str) -> "typer.Exit":
     server = urlsplit(url).netloc.rpartition("@")[2]  # never the address's credentials
-    console.print(f"[red]{what}: {type(exc).__name__} ({escape(server)})[/red]")
+    reason = type(exc).__name__
+    if isinstance(exc, ModuleNotFoundError):
+        what = "The ClickHouse client is not installed: pip install 'reflowfy[clickhouse]'"
+    elif reason == "DatabaseError":
+        # It answered, and refused: the password, the database's name, a missing grant.
+        what = "ClickHouse refused"
+        said = (mask_error_text(str(exc)) or "").strip().partition("\n")[0][:300]
+        reason = f"{reason}: {said}"
+    console.print(f"[red]{escape(what)}: {escape(reason)} ({escape(server)})[/red]")
     logger.warning(
         "ClickHouse unreachable: %s",
         type(exc).__name__,

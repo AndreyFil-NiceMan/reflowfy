@@ -38,9 +38,10 @@ from reflowfy.core.async_utils import run_in_thread
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.core.health import log_unhealthy
 from reflowfy.core.record_rate import observing_sends, report_sent
-from reflowfy.core.record_templates import fill, json_problem
+from reflowfy.core.record_templates import fill
 from reflowfy.destinations.base import BaseDestination, RetryConfig
 from reflowfy.destinations.delivered import mark_written, still_to_send
+from reflowfy.destinations.message_fields import computed, json_value
 from reflowfy.observability.logging import get_logger
 
 logger = get_logger(__name__)
@@ -472,16 +473,9 @@ class IBMMQDestination(BaseDestination):
         value_field = self.config["value_field"]
         messages: List[_Message] = []
         for index, record in enumerate(records):
-            value = record
-            if value_field and isinstance(record, dict) and value_field in record:
-                value = cast(Dict[str, Any], record)[value_field]
-            try:
-                body = json.dumps(value, allow_nan=False).encode("utf-8")
-            except (TypeError, ValueError) as e:
-                raise ValueError(
-                    f"ibm_mq_destination: record {index + 1} of {total} is not JSON "
-                    f"serializable: {json_problem(e)}"
-                ) from e
+            body = json_value(
+                record, value_field, owner="ibm_mq_destination", index=index, total=total
+            )
             message = _Message(body, self._properties_of(record, index, total))
             for name, text in message.properties.items():
                 try:
@@ -508,16 +502,19 @@ class IBMMQDestination(BaseDestination):
                 )
                 for name, template in static.items()
             }
-        where = f" on record {index + 1} of {total}"
-        try:
-            produced = self._properties_fn(record)
-        except Exception as e:
-            raise ValueError(
-                f"ibm_mq_destination: properties function failed{where}: {type(e).__name__}"
-            ) from e
+        produced = computed(
+            self._properties_fn,
+            record,
+            owner="ibm_mq_destination",
+            what="properties",
+            index=index,
+            total=total,
+        )
         if isinstance(produced, Mapping):
             produced = {name: value for name, value in produced.items() if value is not None}
-        return _checked_properties({} if produced is None else produced, where)
+        return _checked_properties(
+            {} if produced is None else produced, f" on record {index + 1} of {total}"
+        )
 
     # ------------------------------------------------------------ send
 

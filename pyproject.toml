@@ -42,7 +42,7 @@ dependencies = [
     "structlog>=23.2.0",
     "tenacity>=8.2.3",
     # Async worker dependencies
-    "aiokafka==0.12.0",
+    "aiokafka[lz4,snappy,zstd]==0.12.0",
     "python-dotenv>=1.0.0",
     # TypeVar(default=...), TypedDict, Required/NotRequired on Python 3.10:
     # typing's own versions get __required_keys__ wrong there, and the derived
@@ -75,6 +75,10 @@ clickhouse = [
 ibmmq = [
     "ibmmq>=2.1; (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'darwin' and platform_machine == 'arm64') or sys_platform == 'win32'",
 ]
+# rabbitmq_destination. Installed in the base image; imported only when used.
+rabbitmq = [
+    "aio-pika>=9.5",
+]
 # For testing your own pipelines with reflowfy.testing (the pytest plugin itself
 # ships with reflowfy and loads on its own once pytest is there).
 test = [
@@ -102,6 +106,7 @@ dev = [
     # reflowfy.testing records and mocks aiohttp too; only its tests need it here.
     "aiohttp>=3.9",
     "clickhouse-connect>=0.8",
+    "aio-pika>=9.5",
 ]
 
 [project.scripts]
