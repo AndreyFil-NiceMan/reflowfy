@@ -58,7 +58,8 @@ function NextRun({ p }: { p: Pipeline }) {
   )
 }
 
-const typesOf = (pipelines: Pipeline[], end: 'source' | 'destination') => [...new Set(pipelines.map((p) => p[end].type))].sort()
+const typesOf = (pipelines: Pipeline[], end: 'source' | 'destination') =>
+  [...new Set(pipelines.map((p) => p[end].type))].sort((a, b) => a.localeCompare(b))
 
 export function Pipelines() {
   const { name } = useParams()
