@@ -16,6 +16,7 @@ import requests
 import urllib3
 from elasticsearch import Elasticsearch
 
+from reflowfy.core.exceptions import PermanentDestinationError
 from reflowfy.sources.mock import MockSource
 from reflowfy.testing import UnmockedCallError, mock_network
 from reflowfy.testing.cassette import (
@@ -482,6 +483,42 @@ class TestKafka:
             assert await client.bootstrap() == "connected"
 
         assert calls == [client] and session.refused == []
+
+
+class TestIBMMQ:
+    """Neither is MQ, whose C client a test machine may not have."""
+
+    @staticmethod
+    def _destination() -> Any:
+        from reflowfy import ibm_mq_destination
+
+        return ibm_mq_destination(
+            queue_manager="QM1", conn_name="localhost(1)", channel="C", queue="Q"
+        )
+
+    async def test_replay_refuses_an_ibm_mq_connection_and_keeps_the_refusal(self) -> None:
+        with activate(Session("replay")) as session:
+            with pytest.raises(UnmockedCallError, match=r"an IBM MQ connection to localhost\(1\)"):
+                await self._destination().send([{"id": 1}])
+
+        assert len(session.refused) == 1
+        assert "allow_network=True" in str(session.refused[0])
+
+    async def test_passthrough_connects_as_the_destination_does(self, monkeypatch) -> None:
+        from reflowfy.destinations import ibm_mq
+
+        def no_client() -> Any:
+            raise PermanentDestinationError("ibm_mq", "its own connect")
+
+        monkeypatch.setattr(ibm_mq, "_load_client", no_client)
+        original = getattr(ibm_mq.IBMMQDestination, "_connect")
+        with activate(Session("passthrough")) as session:
+            assert getattr(ibm_mq.IBMMQDestination, "_connect") is not original
+            with pytest.raises(PermanentDestinationError, match="its own connect"):
+                await self._destination().send([{"id": 1}])
+
+        assert session.refused == []
+        assert getattr(ibm_mq.IBMMQDestination, "_connect") is original
 
 
 class TestRabbitMQ:
