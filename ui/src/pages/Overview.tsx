@@ -8,6 +8,7 @@ import type { Execution } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Skeleton, useNow } from '../components/bits'
 import { useLevel } from '../components/levels'
+import { JobsFinished } from '../components/JobsFinished'
 import { RunPanel } from '../components/RunPanel'
 import { RunTimeline } from '../components/RunTimeline'
 import { TimeRangeBar, rangeText, useTimeRange } from '../components/TimeRangeBar'
@@ -53,7 +54,6 @@ export function Overview() {
       </div>
       <RunTimeline
         runs={read.runs}
-        since={read.since}
         counted={counted}
         note={note}
         pipelines={pipelines}
@@ -63,6 +63,7 @@ export function Overview() {
         look={look}
         onOpen={(e) => (e.execution_id === open?.execution_id ? close() : setOpened(e))}
       />
+      <JobsFinished runs={read.runs} since={read.since} counted={counted} time={time} />
       <Errors window={time.window} following={time.following} label={rangeText(time.range)} runs={read.runs} now={now} onLook={setLook} />
       {open && <RunPanel key={open.execution_id} e={open} pipeline={pipelines.find((p) => p.name === open.pipeline_name)} now={now} onClose={close} onZoom={time.show} />}
     </>

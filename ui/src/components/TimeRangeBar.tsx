@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { ChevronDown, ChevronLeft, ChevronRight, Clock3, Minus, Plus, Undo2 } from 'lucide-react'
+import type { DateRange } from 'react-day-picker'
+import { Calendar as CalendarIcon, ChevronDown, ChevronLeft, ChevronRight, Minus, Plus, Undo2 } from 'lucide-react'
 import {
   DAY,
   DEFAULT_RANGE,
@@ -17,7 +18,8 @@ import {
 } from '../lib/timeline'
 import { Tip } from './controls'
 import { clock, dayClock, duration } from '../lib/format'
-import { Input } from '@/components/ui/input'
+import { Calendar } from '@/components/ui/calendar'
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Button } from '@/components/ui/button'
 import { FieldLabel } from '@/components/ui/field'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -127,30 +129,44 @@ export function rangeText(range: Range): string {
   return `${dayClock(iso(range.from))} to ${sameDay(range.from, range.to) ? clock(range.to) : dayClock(iso(range.to))}`
 }
 
+const sameMonth = (a: number, b: number) => new Date(a).getMonth() === new Date(b).getMonth() && new Date(a).getFullYear() === new Date(b).getFullYear()
+
 const NEEDS_HISTORY = 'Older than Postgres keeps finished runs: needs ClickHouse history'
 
-/** `datetime-local` speaks the reader's own time, without a zone. */
-const local = (t: number) => new Date(t - new Date(t).getTimezoneOffset() * MIN).toISOString().slice(0, 16)
+const hhmm = (t: number) => clock(t)
+/** The day at a time of its own, as the reader's clock has it. */
+function atTime(day: Date, time: string): number {
+  const [h, m] = time.split(':').map(Number)
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m).getTime()
+}
+const dayText = (d: Date) => d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
 
 function RangeMenu({ time, history, onClose }: { time: TimeRange; history: boolean; onClose: () => void }) {
-  const [from, setFrom] = useState(() => local(time.window[0]))
-  const [to, setTo] = useState(() => local(time.window[1]))
+  const [earliest, latest] = clampWindow([-Infinity, Infinity], time.now, time.reach)
+  const [days, setDays] = useState<DateRange>(() => ({ from: new Date(time.window[0]), to: new Date(time.window[1]) }))
+  const [from, setFrom] = useState(() => hhmm(time.window[0]))
+  const [to, setTo] = useState(() => hhmm(time.window[1]))
   const [error, setError] = useState<string | null>(null)
-  const days = Math.round(time.reach / DAY)
-  const kept = history ? `History is kept for ${days} days.` : 'The last 24 hours can be shown. More needs ClickHouse history.'
+  const reach = Math.round(time.reach / DAY)
+  const kept = history ? `History is kept for ${reach} days.` : 'The last 24 hours can be shown. More needs ClickHouse history.'
+  const first = days.from
+  const last = days.to ?? days.from
   const apply = (e: FormEvent) => {
     e.preventDefault()
-    const a = new Date(from).getTime()
-    const b = new Date(to).getTime()
+    if (!first || !last) return
+    const a = atTime(first, from)
+    // A last minute is meant whole: until 23:59 is until midnight.
+    const b = atTime(last, to) + (to === '23:59' ? MIN : 0)
     if (!(b > a)) return setError('“To” must be after “From”.')
     if (b < time.now - time.reach) return setError(`That is too long ago. ${kept}`)
-    time.show([a, b])
+    // Cut to what can be shown, not moved into it.
+    time.show([Math.max(a, earliest), Math.min(b, latest)])
     onClose()
   }
   return (
-    <div className="grid grid-cols-[170px_220px] gap-6">
-      <div>
-        <h2 className="mb-2 text-xs font-medium text-muted-foreground">Quick ranges</h2>
+    <div className="flex">
+      <div className="w-44 border-r p-3">
+        <h2 className="px-2.5 py-1.5 text-xs font-medium text-muted-foreground">Quick ranges</h2>
         <ul>
           {QUICK.map((q) => {
             const ok = q.last <= time.reach + DAY / 24
@@ -161,7 +177,7 @@ function RangeMenu({ time, history, onClose }: { time: TimeRange; history: boole
                   className="w-full justify-start font-normal aria-pressed:bg-main-soft aria-pressed:font-medium aria-pressed:text-link"
                   aria-pressed={'last' in time.range && time.range.last === q.last}
                   disabled={!ok}
-                  title={ok ? undefined : history ? `This deployment keeps ${days} days of history` : NEEDS_HISTORY}
+                  title={ok ? undefined : history ? `This deployment keeps ${reach} days of history` : NEEDS_HISTORY}
                   onClick={() => {
                     time.follow(q.last)
                     onClose()
@@ -174,21 +190,57 @@ function RangeMenu({ time, history, onClose }: { time: TimeRange; history: boole
           })}
         </ul>
       </div>
-      <form onSubmit={apply} className="grid content-start gap-3">
-        <h2 className="mb-2 text-xs font-medium text-muted-foreground">Exact range</h2>
-        <FieldLabel className="grid gap-1.5">
-          From
-          <Input type="datetime-local" value={from} required onChange={(e) => setFrom(e.target.value)} />
-        </FieldLabel>
-        <FieldLabel className="grid gap-1.5">
-          To
-          <Input type="datetime-local" value={to} required onChange={(e) => setTo(e.target.value)} />
-        </FieldLabel>
-        <Button type="submit">Apply</Button>
-        <p className={`text-xs ${error ? 'text-destructive' : 'text-muted-foreground'}`} role={error ? 'alert' : undefined}>
-          {error ?? kept}
-        </p>
+      <form onSubmit={apply} className="flex flex-col">
+        <Calendar
+          mode="range"
+          className="mx-auto p-3 [--cell-size:--spacing(8)]"
+          aria-label="Days"
+          resetOnSelect
+          showOutsideDays={false}
+          weekStartsOn={1}
+          numberOfMonths={sameMonth(earliest, latest) ? 1 : 2}
+          defaultMonth={new Date(time.window[0])}
+          startMonth={new Date(earliest)}
+          endMonth={new Date(latest)}
+          disabled={{ before: new Date(earliest), after: new Date(latest) }}
+          selected={days}
+          onSelect={(next) => {
+            setDays(next ?? { from: undefined })
+            // Days picked are whole days until a time is typed.
+            setFrom('00:00')
+            setTo('23:59')
+            setError(null)
+          }}
+        />
+        <div className="grid grid-cols-2 gap-3 border-t p-3 *:min-w-0">
+          <TimeField label="From" day={first} value={from} onChange={setFrom} />
+          <TimeField label="To" day={last} value={to} onChange={setTo} />
+        </div>
+        <div className="flex items-center justify-between gap-4 border-t p-3">
+          <p className={`max-w-64 text-xs ${error ? 'text-destructive' : 'text-muted-foreground'}`} role={error ? 'alert' : undefined}>
+            {error ?? kept}
+          </p>
+          <Button type="submit" disabled={!first}>
+            Apply
+          </Button>
+        </div>
       </form>
+    </div>
+  )
+}
+
+/** One end of the range: its day, and the time of that day. */
+function TimeField({ label, day, value, onChange }: { label: string; day: Date | undefined; value: string; onChange: (v: string) => void }) {
+  return (
+    <div className="grid gap-1.5">
+      <FieldLabel htmlFor={`range-${label}`}>{label}</FieldLabel>
+      <InputGroup>
+        <InputGroupAddon>
+          <CalendarIcon aria-hidden="true" />
+          <span className="num">{day ? dayText(day) : 'Pick a day'}</span>
+        </InputGroupAddon>
+        <InputGroupInput id={`range-${label}`} size={5} className="num min-w-0 text-right" value={value} inputMode="numeric" placeholder="00:00" pattern="([01]?[0-9]|2[0-3]):[0-5][0-9]" title="Hours and minutes, such as 14:30" required onChange={(e) => onChange(e.target.value)} />
+      </InputGroup>
     </div>
   )
 }
@@ -200,7 +252,7 @@ export function TimeRangeBar({ time, history }: { time: TimeRange; history: bool
   const atStart = from <= earliest + MIN
   const atEnd = to >= latest - MIN
   return (
-    <div className="flex items-center gap-2" data-guide="range">
+    <div className="ml-auto flex items-center gap-2" data-guide="range">
       <div className="flex *:rounded-none *:not-first:border-l-0 *:first:rounded-l-lg *:last:rounded-r-lg">
         <Tip text="Move back in time">
           <Button type="button" variant="outline" size="icon" aria-label="Move back in time" disabled={atStart} onClick={() => time.move(-0.5)}>
@@ -209,11 +261,11 @@ export function TimeRangeBar({ time, history }: { time: TimeRange; history: bool
         </Tip>
         <Popover open={open} onOpenChange={setOpen}>
           <PopoverTrigger render={<Button variant="outline" className="range-button" />}>
-            <Clock3 aria-hidden="true" />
+            <CalendarIcon aria-hidden="true" />
             <span className="num">{rangeText(time.range)}</span>
             <ChevronDown aria-hidden="true" />
           </PopoverTrigger>
-          <PopoverContent aria-label="Time range" align="start" className="w-auto p-4">
+          <PopoverContent aria-label="Time range" align="end" className="w-auto p-0">
             <RangeMenu time={time} history={history} onClose={() => setOpen(false)} />
           </PopoverContent>
         </Popover>

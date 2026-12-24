@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
+import { ChevronsDownUp, ChevronsUpDown } from 'lucide-react'
 import type { Counted } from '../api/runs'
 import type { Execution, Pipeline, Schedule } from '../api/types'
 import { clock, countdown, dayClock, duration, num, rate, short, triggerLabel } from '../lib/format'
@@ -10,27 +11,30 @@ import {
   KINDS,
   MIN,
   NOTHING,
+  added,
   endOf,
   finishAt,
   firesIn,
   groupTimes,
   isIn,
   jobsIn,
-  jobsOverTime,
   kindOf,
   layOut,
   startOf,
+  stripOf,
   stepFor,
   successRate,
   ticks,
   totalsOf,
-  type Bucket,
   type Item,
   type Totals,
   type Window,
 } from '../lib/timeline'
 import { StateBadge } from './bits'
+import { FolderToggle, useClosedFolders } from './folders'
+import { Tip as Hint } from './controls'
 import type { TimeRange } from './TimeRangeBar'
+import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Kbd } from '@/components/ui/kbd'
@@ -49,13 +53,11 @@ const LABEL: Record<Bar, string> = {
 
 const LANE = 22
 const BAR_TOP = 9
-const PEAK = 66
 
 /** What the pointer is over. */
 type Over =
   | { kind: 'runs'; runs: Execution[] }
   | { kind: 'fires'; pipeline: string; fires: Fire[] }
-  | { kind: 'bucket'; bucket: Bucket; step: number }
 
 interface Fire {
   at: number
@@ -65,13 +67,25 @@ interface Fire {
 interface Row {
   name: string
   folder: string
+  runs: Execution[]
   items: Item[]
   lanes: number
   fires: Fire[][]
   totals: Totals
+  active: boolean
 }
 
-const at = (t: number) => {
+/** The pipelines of a folder, or one that is in none. */
+interface Group {
+  folder: string
+  rows: Row[]
+}
+
+/** Failing first, then running, then by name. */
+const byNeed = (name: string, rows: Row[]) => [rows.some((r) => r.totals.failed > 0), rows.some((r) => r.active), name] as const
+const inOrder = (a: ReturnType<typeof byNeed>, b: ReturnType<typeof byNeed>) => Number(b[0]) - Number(a[0]) || Number(b[1]) - Number(a[1]) || a[2].localeCompare(b[2])
+
+export const at = (t: number) => {
   const text = dayClock(new Date(t).toISOString())
   return text.startsWith('Today') ? clock(t) : text
 }
@@ -90,7 +104,7 @@ export function spanText(ms: number): string {
 const plural = (n: number, word: string) => `${num(n)} ${word}${n === 1 ? '' : 's'}`
 
 /** The width of an element, followed; a page with no layout (a test) gets a plausible one. */
-function useWidth() {
+export function useWidth() {
   const ref = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(900)
   useLayoutEffect(() => {
@@ -105,11 +119,10 @@ function useWidth() {
   return [ref, width] as const
 }
 
-/** Every run in the range on one axis, a row per pipeline, under the jobs they finished. Drag,
+/** Every run in the range on one axis, a row per pipeline under the folder of its file. Drag,
  * Ctrl + scroll and the keys change the range, which the page holds. */
 export function RunTimeline({
   runs,
-  since,
   counted,
   note,
   pipelines,
@@ -120,8 +133,6 @@ export function RunTimeline({
   onOpen,
 }: {
   runs: Execution[]
-  /** Every run created since then is in `runs`. */
-  since: number
   counted: Counted | null
   note?: ReactNode
   pipelines: Pipeline[]
@@ -138,6 +149,7 @@ export function RunTimeline({
   const [hidden, setHidden] = useState<ReadonlySet<Bar>>(new Set())
   const [filter, setFilter] = useState('')
   const [over, setOver] = useState<Over | null>(null)
+  const { closed, toggle, setAll } = useClosedFolders('overview')
 
   const x = (t: number) => ((t - from) / (to - from)) * width
   const span = to - from
@@ -165,14 +177,6 @@ export function RunTimeline({
   // The server's counts are of every run: they stand only while nothing is filtered out.
   const all = !wanted && !KINDS.some((k) => hidden.has(k))
   const whole = all ? counted : null
-  const total = whole?.total ?? totalsOf(shown, view, now)
-  const past = Math.min(to, now) - from
-  const before =
-    whole?.before ??
-    (!counted && past > 0 && since <= from - past + MIN && from - past >= now - time.reach
-      ? totalsOf(known.filter((e) => !hidden.has(kindOf(e))), [from - past, from], now)
-      : null)
-
   const byPipeline = new Map<string, Execution[]>()
   for (const e of shown) {
     const mine = byPipeline.get(e.pipeline_name)
@@ -180,29 +184,36 @@ export function RunTimeline({
     else byPipeline.set(e.pipeline_name, [e])
   }
   const names = new Set([...byPipeline.keys(), ...(hidden.has('scheduled') ? [] : fires.keys())])
-  const active = (name: string) => (byPipeline.get(name) ?? []).some((e) => !e.completed_at)
-  const rows: Row[] = [...names]
-    .map((name) => {
-      const mine = byPipeline.get(name) ?? []
-      const due = hidden.has('scheduled') ? [] : (fires.get(name) ?? []).toSorted((a, b) => a.at - b.at)
-      const groups = groupTimes(due.map((f) => f.at), view, width)
-      let taken = 0
-      return {
-        name,
-        folder: catalog.get(name)?.folder ?? '',
-        ...layOut(mine, view, width, now),
-        fires: groups.map((g) => due.slice(taken, (taken += g.length))),
-        totals: whole?.pipelines.get(name) ?? totalsOf(mine, view, now),
-      }
-    })
-    .sort((a, b) => Number(b.totals.failed > 0) - Number(a.totals.failed > 0) || Number(active(b.name)) - Number(active(a.name)) || a.name.localeCompare(b.name))
+  const rows: Row[] = [...names].map((name) => {
+    const mine = byPipeline.get(name) ?? []
+    const due = hidden.has('scheduled') ? [] : (fires.get(name) ?? []).toSorted((a, b) => a.at - b.at)
+    const groups = groupTimes(due.map((f) => f.at), view, width)
+    let taken = 0
+    return {
+      name,
+      folder: catalog.get(name)?.folder ?? '',
+      runs: mine,
+      ...layOut(mine, view, width, now),
+      fires: groups.map((g) => due.slice(taken, (taken += g.length))),
+      totals: whole?.pipelines.get(name) ?? totalsOf(mine, view, now),
+      active: mine.some((e) => !e.completed_at),
+    }
+  })
+  const byFolder = new Map<string, Group>()
+  for (const row of rows.toSorted((a, b) => inOrder(byNeed(a.name, [a]), byNeed(b.name, [b])))) {
+    const key = row.folder ? `${row.folder}/` : row.name
+    const group = byFolder.get(key)
+    if (group) group.rows.push(row)
+    else byFolder.set(key, { folder: row.folder, rows: [row] })
+  }
+  const groups = [...byFolder].toSorted(([a, x], [b, y]) => inOrder(byNeed(a, x.rows), byNeed(b, y.rows))).map(([, g]) => g)
+  const folders = groups.filter((g) => g.folder).map((g) => g.folder)
+  // What a filter finds is shown, in a closed folder too.
+  const isClosed = (folder: string) => !wanted && closed.has(folder)
+  const allClosed = folders.every((f) => closed.has(f))
 
   const tick = stepFor(span, width / 88)
   const grid = ticks(view, tick)
-  const step = whole ? Math.max(whole.step, stepFor(span, Math.min(90, width / 9))) : stepFor(span, Math.min(90, width / 9))
-  const buckets = whole ? gathered(whole.buckets, step) : jobsOverTime(shown, view, step, now)
-  const peak = Math.max(1, ...buckets.map((b) => b.done + b.failed))
-
   // ---- pointer, wheel and keys ----
   const plot = useRef<HTMLDivElement>(null)
   const [pointer, setPointer] = useState<{ x: number; clientX: number; clientY: number } | null>(null)
@@ -284,6 +295,57 @@ export function RunTimeline({
   const lines = grid.map((t) => <i key={t} className="rt-line" style={{ left: x(t) }} />)
   const fine = (t: number) => (span < HOUR ? seconds(t) : at(t))
 
+  const pipelineRow = (r: Row) => (
+    <div key={r.name} className={`rt-row${r.folder ? ' is-inside' : ''}${look && !look.includes(r.name) ? ' is-dim' : ''}`} data-pipeline={r.name}>
+      <div className="rt-name">
+        <Link to={`/pipelines/${r.name}`} title={r.name}>
+          {r.name}
+        </Link>
+      </div>
+      <div className="rt-track" style={{ height: 14 + r.lanes * LANE }}>
+        {lines}
+        {nowIn &&
+          r.items.map((i) => {
+            const end = i.runs.length === 1 ? finishAt(i.runs[0], now) : null
+            if (end === null || end - now < 20_000) return null
+            const left = x(now)
+            const cut = x(end) > width
+            const w = Math.min(x(end), width) - left
+            return (
+              <span key={i.runs[0].execution_id} className={`rt-eta num${cut ? ' is-cut' : ''}`} style={place(left, w, i.lane)} aria-hidden="true">
+                {w > 66 && `${cut ? 'until' : 'done'} ${at(end)}`}
+              </span>
+            )
+          })}
+        {r.items.map((i) =>
+          i.runs.length > 1 ? (
+            <Many key={i.runs[0].execution_id} item={i} now={now} style={place(i.left, i.width, i.lane)} pointed={pointed} zoomTo={zoomTo} />
+          ) : (
+            <One key={i.runs[0].execution_id} e={i.runs[0]} item={i} now={now} on={selected === i.runs[0].execution_id} style={place(i.left, i.width, i.lane)} pointed={pointed} onOpen={onOpen} />
+          ),
+        )}
+        {r.fires.map((f) => {
+          const last = f[f.length - 1].at
+          const w = f.length > 1 ? Math.max(x(last) - x(f[0].at) + 8, 12) : 10
+          return (
+            <button
+              key={f[0].at}
+              type="button"
+              className="rt-bar rt-scheduled is-many num"
+              style={place(x(f[0].at), w)}
+              aria-label={`${r.name}: ${f.length > 1 ? `${f.length} scheduled runs from` : 'scheduled at'} ${at(f[0].at)}`}
+              onClick={() => (f.length > 1 ? zoomTo(f[0].at, last) : undefined)}
+              {...pointed({ kind: 'fires', pipeline: r.name, fires: f })}
+            >
+              {f.length > 1 && w > 20 && num(f.length)}
+            </button>
+          )
+        })}
+      </div>
+      <End totals={r.totals} />
+    </div>
+  )
+
   return (
     <Card className="rt pb-0" render={<section />} aria-labelledby="h-timeline" data-guide="timeline">
       <CardHeader>
@@ -339,17 +401,16 @@ export function RunTimeline({
         <div className="rt-row rt-axis">
           <div className="rt-name">
             <Input type="search" placeholder="Filter pipelines" aria-label="Filter pipelines" value={filter} onChange={(e) => setFilter(e.target.value)} />
+            {folders.length > 1 && (
+              <Hint text={allClosed ? 'Open all folders' : 'Close all folders'}>
+                <Button variant="ghost" size="icon" aria-label={allClosed ? 'Open all folders' : 'Close all folders'} disabled={Boolean(wanted)} onClick={() => setAll(folders, !allClosed)}>
+                  {allClosed ? <ChevronsUpDown aria-hidden="true" /> : <ChevronsDownUp aria-hidden="true" />}
+                </Button>
+              </Hint>
+            )}
           </div>
           <div className="rt-track" ref={axis}>
-            {grid.map((t) => {
-              const midnight = clock(t) === '00:00'
-              if (x(t) < 22 || x(t) > width - 22 || (nowIn && Math.abs(x(t) - x(now)) < 44)) return null
-              return (
-                <span key={t} className={`rt-tick num${midnight && tick < DAY ? ' is-day' : ''}`} style={{ left: x(t) }}>
-                  {midnight ? new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : clock(t)}
-                </span>
-              )
-            })}
+            <Ticks view={view} width={width} now={now} />
             {nowIn && (
               <span className="rt-flag is-now" style={{ left: x(now) }}>
                 Now
@@ -362,91 +423,13 @@ export function RunTimeline({
           </div>
         </div>
 
-        <div className="rt-row rt-jobs">
-          <div className="rt-name">
-            <span>Jobs finished</span>
-            <b className="num">{num(total.done + total.failed)}</b>
-            <span className="num dim">{short(total.records)} records out</span>
-            {before && before.done + before.failed > 0 && <span className="num dim">{compared(total, before, past)}</span>}
-          </div>
-          <div className="rt-track">
-            {lines}
-            <span className="rt-peak num">
-              peak {num(Math.round(peak))} per {spanText(step).replace(/^1 /, '')}
-            </span>
-            {buckets.map((b) => {
-              const jobs = b.done + b.failed
-              const left = Math.max(0, x(b.at))
-              const right = Math.min(width, x(Math.min(b.at + step, Math.max(now, b.at + 1))))
-              if (jobs < 0.05 || right <= 0) return null
-              return (
-                <div key={b.at} className="rt-bucket" style={{ left: left + 0.5, width: Math.max(1, right - left - 1), height: Math.max(2, (jobs / peak) * PEAK) }} {...pointed({ kind: 'bucket', bucket: b, step })}>
-                  {b.failed >= 0.5 && <i style={{ height: Math.max(2, (b.failed / peak) * PEAK) }} />}
-                </div>
-              )
-            })}
-          </div>
-          <div className="rt-end">
-            <span>Succeeded</span>
-            <b className="num">{rate(successRate(total))}</b>
-            <span className={total.failed ? 'fail num' : 'muted num'}>{num(total.failed)} failed{whole?.attempts && ' attempts'}</span>
-            {before && successRate(before) !== null && <span className="num dim">was {rate(successRate(before))}</span>}
-          </div>
-        </div>
-
-        {rows.map((r) => (
-          <div key={r.name} className={`rt-row${look && !look.includes(r.name) ? ' is-dim' : ''}`} data-pipeline={r.name}>
-            <div className="rt-name">
-              <Link to={`/pipelines/${r.name}`} title={r.name}>
-                {r.name}
-                {r.folder && <small> {r.folder}/</small>}
-              </Link>
-            </div>
-            <div className="rt-track" style={{ height: 14 + r.lanes * LANE }}>
-              {lines}
-              {nowIn &&
-                r.items.map((i) => {
-                  const end = i.runs.length === 1 ? finishAt(i.runs[0], now) : null
-                  if (end === null || end - now < 20_000) return null
-                  const left = x(now)
-                  const cut = x(end) > width
-                  const w = Math.min(x(end), width) - left
-                  return (
-                    <span key={i.runs[0].execution_id} className={`rt-eta num${cut ? ' is-cut' : ''}`} style={place(left, w, i.lane)} aria-hidden="true">
-                      {w > 66 && `${cut ? 'until' : 'done'} ${at(end)}`}
-                    </span>
-                  )
-                })}
-              {r.items.map((i) =>
-                i.runs.length > 1 ? (
-                  <Many key={i.runs[0].execution_id} item={i} now={now} style={place(i.left, i.width, i.lane)} pointed={pointed} zoomTo={zoomTo} />
-                ) : (
-                  <One key={i.runs[0].execution_id} e={i.runs[0]} item={i} now={now} on={selected === i.runs[0].execution_id} style={place(i.left, i.width, i.lane)} pointed={pointed} onOpen={onOpen} />
-                ),
-              )}
-              {r.fires.map((f) => {
-                const last = f[f.length - 1].at
-                const w = f.length > 1 ? Math.max(x(last) - x(f[0].at) + 8, 12) : 10
-                return (
-                  <button
-                    key={f[0].at}
-                    type="button"
-                    className="rt-bar rt-scheduled is-many num"
-                    style={place(x(f[0].at), w)}
-                    aria-label={`${r.name}: ${f.length > 1 ? `${f.length} scheduled runs from` : 'scheduled at'} ${at(f[0].at)}`}
-                    onClick={() => (f.length > 1 ? zoomTo(f[0].at, last) : undefined)}
-                    {...pointed({ kind: 'fires', pipeline: r.name, fires: f })}
-                  >
-                    {f.length > 1 && w > 20 && num(f.length)}
-                  </button>
-                )
-              })}
-            </div>
-            <div className="rt-end">
-              <span className="fail num">{r.totals.failed > 0 && num(r.totals.failed)}</span>
-              <span className={r.totals.failed > 0 ? 'num' : 'muted num'}>{rate(successRate(r.totals))}</span>
-            </div>
-          </div>
+        {groups.map((g) => (
+          <Fragment key={g.folder ? `${g.folder}/` : g.rows[0].name}>
+            {g.folder && (
+              <FolderRow group={g} closed={isClosed(g.folder)} fixed={Boolean(wanted)} dim={Boolean(look && !g.rows.some((r) => look.includes(r.name)))} view={view} width={width} now={now} lines={lines} onToggle={() => toggle(g.folder)} />
+            )}
+            {!isClosed(g.folder) && g.rows.map(pipelineRow)}
+          </Fragment>
         ))}
         {rows.length === 0 && (
           <p className="empty">No run in this range{wanted || hidden.size > 0 ? ' matches the filters' : ''}. Zoom out or go back to live.</p>
@@ -496,22 +479,48 @@ export function RunTimeline({
   )
 }
 
-/** Hours put together into steps of whole hours. */
-function gathered(hours: Bucket[], step: number): Bucket[] {
-  const out = new Map<number, Bucket>()
-  for (const h of hours) {
-    const offset = new Date(h.at).getTimezoneOffset() * MIN
-    const start = Math.floor((h.at - offset) / step) * step + offset
-    const b = out.get(start) ?? { at: start, done: 0, failed: 0 }
-    out.set(start, { at: start, done: b.done + h.done, failed: b.failed + h.failed })
-  }
-  return [...out.values()]
+/** The times along an axis; the parent is as wide as the window. */
+export function Ticks({ view, width, now }: { view: Window; width: number; now: number }) {
+  const [from, to] = view
+  const x = (t: number) => ((t - from) / (to - from)) * width
+  const step = stepFor(to - from, width / 88)
+  const nowIn = now > from && now < to
+  return ticks(view, step).map((t) => {
+    const midnight = clock(t) === '00:00'
+    if (x(t) < 22 || x(t) > width - 22 || (nowIn && Math.abs(x(t) - x(now)) < 44)) return null
+    return (
+      <span key={t} className={`rt-tick num${midnight && step < DAY ? ' is-day' : ''}`} style={{ left: x(t) }}>
+        {midnight ? new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : clock(t)}
+      </span>
+    )
+  })
 }
 
-function compared(total: Totals, before: Totals, past: number): string {
-  const change = Math.round(((total.done + total.failed) / (before.done + before.failed)) * 100 - 100)
-  const period = spanText(past)
-  return change === 0 ? `same as the ${period} before` : `${num(Math.abs(change))}% ${change > 0 ? 'more' : 'less'} than the ${period} before`
+/** A folder of pipelines: closed, it says when any of them ran and whether one failed. */
+function FolderRow({ group, closed, fixed, dim, view, width, now, lines, onToggle }: { group: Group; closed: boolean; fixed: boolean; dim: boolean; view: Window; width: number; now: number; lines: ReactNode; onToggle: () => void }) {
+  const { folder, rows } = group
+  const totals = rows.reduce((sum, r) => added(sum, r.totals), NOTHING)
+  return (
+    <div className={`rt-row rt-folder${dim ? ' is-dim' : ''}`} data-folder={folder}>
+      <div className="rt-name">
+        <FolderToggle folder={folder} count={rows.length} closed={closed} disabled={fixed} onToggle={onToggle} />
+      </div>
+      <div className="rt-track">
+        {lines}
+        {closed && stripOf(rows.flatMap((r) => r.runs), view, width, now).map((b) => <i key={`${b.kind}${b.left}`} className={`rt-strip rt-${b.kind}`} style={{ left: b.left, width: b.width }} />)}
+      </div>
+      <End totals={totals} />
+    </div>
+  )
+}
+
+function End({ totals }: { totals: Totals }) {
+  return (
+    <div className="rt-end">
+      <span className="fail num">{totals.failed > 0 && num(totals.failed)}</span>
+      <span className={totals.failed > 0 ? 'num' : 'muted num'}>{rate(successRate(totals))}</span>
+    </div>
+  )
 }
 
 type Pointed = (o: Over) => { onPointerEnter: () => void; onPointerLeave: () => void }
@@ -564,7 +573,7 @@ function Flag({ at: px, width, children }: { at: number; width: number; children
 
 const TIP_WIDTH = 290
 
-function Tip({ x, y, children }: { x: number; y: number; children: ReactNode }) {
+export function Tip({ x, y, children }: { x: number; y: number; children: ReactNode }) {
   const below = y < window.innerHeight * 0.6
   return (
     <div className="rt-tip" aria-hidden="true" style={{ left: Math.max(8, Math.min(window.innerWidth - TIP_WIDTH - 8, x + 14)), ...(below ? { top: y + 18 } : { bottom: window.innerHeight - y + 14 }) }}>
@@ -574,7 +583,7 @@ function Tip({ x, y, children }: { x: number; y: number; children: ReactNode }) 
 }
 
 type Fact = [name: string, value: ReactNode]
-const bad = (n: number) => <span className="fail">{num(Math.round(n))}</span>
+export const bad = (n: number) => <span className="fail">{num(Math.round(n))}</span>
 
 function Facts({ of }: { of: (Fact | false)[] }) {
   return (
@@ -593,18 +602,6 @@ function Facts({ of }: { of: (Fact | false)[] }) {
 }
 
 function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
-  if (over.kind === 'bucket') {
-    const { bucket: b, step } = over
-    return (
-      <>
-        <b>
-          {at(b.at)} – {step >= DAY ? at(b.at + step) : clock(b.at + step)}
-        </b>
-        <Facts of={[['Jobs finished', num(Math.round(b.done + b.failed))], ['Failed', b.failed >= 0.5 ? bad(b.failed) : '0']]} />
-        <p className="dim">A run's jobs are spread evenly over the time it took.</p>
-      </>
-    )
-  }
   if (over.kind === 'fires') {
     const { fires } = over
     const first = fires[0].at

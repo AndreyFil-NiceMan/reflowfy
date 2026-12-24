@@ -5,6 +5,7 @@
 /* What shadcn/ui has no part for: the timeline, the job bars, the steps of a job. In the components
    layer, so a Tailwind class on an element always wins. */
 @import './console.css' layer(components);
+@import './components/folders.css' layer(components);
 @import './components/run-timeline.css' layer(components);
 @import './components/queue-run.css' layer(components);
 @import './components/archaeologist.css' layer(components);
