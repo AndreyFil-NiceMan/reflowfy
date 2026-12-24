@@ -41,7 +41,8 @@ TRACER_NAME = "reflowfy"
 ROOT_KIND = "reflowfy.kind"
 JOB_KIND = "job"
 PLAN_KIND = "plan"
-#: Steps kept in a job's timeline: one transformed per slice can run its steps many times.
+#: Steps kept in a job's timeline, the last one always: one transformed per slice can run
+#: its steps many times.
 MAX_TIMELINE = 50
 
 
@@ -59,6 +60,8 @@ class _Timeline:
     def begin(self, name: str) -> Optional[Dict[str, Any]]:
         if self.running is not None:
             return None
+        if len(self.steps) == MAX_TIMELINE:
+            self.steps.pop()
         self.running = {"step": name, "start_ms": self._now_ms()}
         self.steps.append(self.running)
         return self.running
@@ -68,8 +71,6 @@ class _Timeline:
         step["duration_ms"] = round(self._now_ms() - step["start_ms"], 1)
         if failed:
             step["failed"] = True
-        elif len(self.steps) > MAX_TIMELINE:
-            self.steps.pop()  # the last one: steps run one at a time
 
 
 _timeline: ContextVar[Optional[_Timeline]] = ContextVar("reflowfy_timeline", default=None)

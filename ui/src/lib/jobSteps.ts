@@ -209,21 +209,33 @@ const retriesOf = (job: Job, f: Found) =>
 
 /** The row's timeline, read as the spans a kept trace would hold. */
 function timelineSpans(job: Job): TraceSpan[] {
-  const end = job.duration_ms ?? 0
   return job.stats.timeline.map((t, i) => ({
-    span_id: `${i}`,
+    span_id: `timeline ${i}`,
     parent_span_id: null,
     name: t.step,
     service: 'worker',
     started_at: job.created_at,
     offset_ms: t.start_ms,
-    duration_ms: t.duration_ms ?? Math.max(0, end - t.start_ms),
-    failed: job.error_message !== null && (t.failed || t.duration_ms === null),
+    duration_ms: t.duration_ms,
+    failed: t.failed,
     attributes: Object.fromEntries(
       Object.entries({ records_in: t.records_in, records_out: t.records_out }).flatMap(([k, v]) => (v === null ? [] : [[k, String(v)]])),
     ),
     events: [],
   }))
+}
+
+/** A trace, with the step its row says failed. A step the time limit ended is only "stopped" in
+ * the trace, and one that never returned is not in it. */
+function withFailedStep(spans: TraceSpan[], job: Job): TraceSpan[] {
+  const last = timelineSpans(job).at(-1)
+  if (!last?.failed) return spans
+  const root = spans.find((s) => s.name === 'process_job')
+  const traced = spans.filter((s) => s.name === last.name && s.parent_span_id === (root?.span_id ?? null))
+  const ran = job.stats.timeline.filter((t) => t.step === last.name).length
+  const same = traced.length < ran ? undefined : traced.at(-1)
+  if (!same) return [...spans, { ...last, parent_span_id: root?.span_id ?? null }]
+  return spans.map((s) => (s === same ? { ...s, failed: true } : s))
 }
 
 /** Only these are raised by the send alone, for a row that does not say which step failed. */
@@ -307,7 +319,7 @@ function toRow(f: Found, index: number, job: Job | null, spans: TraceSpan[], lef
  * `own`: the row holding its stats; `spans`: its trace. Either may be missing. */
 export function jobSteps(own: Job | null, spans: TraceSpan[] | null, pipeline?: Pipeline): { rows: StepRow[]; total: number; timed: boolean } {
   const job = own && !underWay(own) ? own : null
-  const all = spans ?? (job ? timelineSpans(job) : [])
+  const all = spans ? (job ? withFailedStep(spans, job) : spans) : job ? timelineSpans(job) : []
   const root = all.find((s) => s.name === 'process_job')
   const known = new Set<string | null>(all.map((s) => s.span_id))
   const found: Found[] = job ? fromStats(job) : []

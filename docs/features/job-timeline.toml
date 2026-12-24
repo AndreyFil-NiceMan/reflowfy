@@ -6,7 +6,8 @@ what = """stats.timeline: one entry per step of the job's last delivery, from th
 step and span of its own now), with its start, duration and record counts, and `failed` on the step an
 error or a time limit ended. Written for every job, whether tracing is on, off, or dropped the job's
 trace. What runs inside a step (each destination's send) is part of it. SkipJob and a run that was
-ended are not failures. At most 50 steps, and a failed one."""
+ended are not failures. At most 50 steps, the last
+one always."""
 source = [
     "reflowfy/core/spans.py",
     "reflowfy/worker/executor.py",
@@ -22,9 +23,11 @@ unit = [
     "tests/unit/test_job_timeline.py::TestOnTheJobRow::test_the_step_a_time_limit_ended",
     "tests/unit/test_job_timeline.py::TestRecordTimeline::test_nothing_is_kept_outside_a_job",
     "tests/unit/test_job_timeline.py::TestRecordTimeline::test_a_stop_is_not_a_failure",
-    "tests/unit/test_job_timeline.py::TestRecordTimeline::test_past_the_cap_only_a_failure_is_added",
+    "tests/unit/test_job_timeline.py::TestRecordTimeline::test_past_the_cap_the_last_step_is_kept",
     "tests/unit/test_job_timeline.py::TestRecordTimeline::test_with_the_steps_of_traces_off",
     "tests/unit/test_job_timeline.py::TestOnTheStats::test_a_step_still_running_is_the_failed_one",
+    "tests/unit/test_job_timeline.py::TestOnTheStats::test_a_step_the_job_waits_in_did_not_fail",
+    "tests/unit/test_job_timeline.py::TestOnTheJobRow::test_a_step_that_ignores_the_time_limit",
     "tests/unit/test_job_timeline.py::TestOnTheStats::test_a_job_that_ran_no_step_has_none",
     "tests/unit/test_job_timeline.py::TestOnTheStats::test_a_parked_jobs_is_the_last_deliverys",
     "tests/unit/test_job_spans.py::TestAJobsTrace::test_the_tree_from_the_fetch_to_each_destination",
@@ -38,7 +41,7 @@ e2e = [
 e2e_dist = [
     "tests/e2e_distributed/test_job_traces.py::test_every_row_times_its_steps_and_names_the_failed_one",
 ]
-e2e_exempt = { "reflowfy/core/spans.py:72" = "a job of more than 50 steps, which only a job transformed per slice whose slices are all dropped runs; unit-tested (TestRecordTimeline::test_past_the_cap_only_a_failure_is_added)" }
+e2e_exempt = { "reflowfy/core/spans.py:64" = "a job of more than 50 steps, which only a job transformed per slice whose slices are all dropped runs; unit-tested (TestRecordTimeline::test_past_the_cap_the_last_step_is_kept)" }
 
 [cover.observability]
 logs = ["failed_step"]  # a field of the job_failed line

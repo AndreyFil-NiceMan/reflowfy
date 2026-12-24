@@ -70,6 +70,7 @@ process_job
 ├── transform <name>
 ├── route <destination>
 ├── dedup
+├── destination.health_check
 └── destination.send
     └── send KafkaDestination      (one per destination, with a fan-out or a per-record destination)
 ```
@@ -85,7 +86,7 @@ with.
 
 The run's planning is a `plan` span on the manager, in a trace of its own. Every job's
 `process_job` **links** to it (the `traceparent` travels in the job's message), and the plan of
-a run started with `start_pipeline` links to the job that asked for it. Health checks,
+a run started with `start_pipeline` links to the job that asked for it. The services' own `/health`,
 `/metrics` and the live stream (`/events`) make no spans.
 
 **Which jobs keep their trace** is decided when the job ends, so a failed job's trace is always

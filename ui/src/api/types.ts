@@ -155,8 +155,7 @@ export interface TimelineStep {
   /** As a trace names it: source.fetch, transform <name>, destination.send. */
   step: string
   start_ms: number
-  /** null: still running when the run was given up. */
-  duration_ms: number | null
+  duration_ms: number
   records_in: number | null
   records_out: number | null
   failed: boolean

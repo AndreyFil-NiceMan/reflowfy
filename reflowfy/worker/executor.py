@@ -1109,7 +1109,6 @@ class WorkerExecutor(JobParking):
                 transformed_records, more = self._resume_slice(
                     stats, plan, resume, destination, records, transformed_records
                 )
-            stats.records_output = len(transformed_records)
 
             # Keep the original positions even if dedup or routing drops some records.
             offset = stats.parked_sent or 0
@@ -1141,7 +1140,6 @@ class WorkerExecutor(JobParking):
                     )
                 if not kept and more:
                     # This slice was sent by other jobs; the rest of the job still waits.
-                    stats.records_output = 0
                     return await self._park(execution_id, job_id, stats, more, pipeline_name)
                 if not kept and not sent_before and not self._sent_before(stats):
                     logger.info(
@@ -1150,7 +1148,6 @@ class WorkerExecutor(JobParking):
                     )
                     stats.deduplicated = True
                     stats.success = True
-                    stats.records_output = 0
                     stats.end_time = time.time()
                     # Its records were processed by another job, which asked for its own
                     # starts: asking again would start every child twice.
@@ -1196,7 +1193,6 @@ class WorkerExecutor(JobParking):
                             )
                         claimed_for[id(destination)] = held
                 transformed_records = kept
-                stats.records_output = len(kept)
 
             stats.destination_type = destination_type(destination)
             if isinstance(destination, RecordDestination):
@@ -1262,6 +1258,8 @@ class WorkerExecutor(JobParking):
                     job_payload.get("metadata"),
                     lambda: tokens_for(destination, transformed_records),
                 )
+                # Counted only now: a job that failed before its send has no output.
+                stats.records_output = len(transformed_records)
                 dest_start = time.time()
                 try:
                     progress = pacer.progress(window, offset, plan_total) if pacer else None

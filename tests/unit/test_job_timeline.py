@@ -12,6 +12,7 @@ from reflowfy.contracts.jobs import JobStats as StatsAnswer
 from reflowfy.core import spans
 from reflowfy.core.record_rate import RecordRateStopped
 from reflowfy.core.spans import MAX_TIMELINE, open_step, record_timeline
+from reflowfy.worker import job_timeout
 from reflowfy.worker.job_stats import JobStats, merge_parked_stats
 from test_job_spans import Pipe, Sink, batch, boom, drop, run_job
 from test_worker_executor_paths import register as _register_fixture
@@ -79,6 +80,7 @@ class TestOnTheJobRow:
         row = await run_job(tmp_path, Pipe("line_sick", Sink("unhealthy")), register)
         assert row.state == "failed"
         assert failed(row.stats["timeline"]) == ["destination.health_check"]
+        assert row.stats["records_output"] == 0  # nothing was sent
 
     async def test_a_dropped_job_failed_nowhere(self, tmp_path: Any, register: Any) -> None:
         row = await run_job(tmp_path, Pipe("line_drop", Sink("eu"), [drop()]), register)
@@ -98,6 +100,29 @@ class TestOnTheJobRow:
         assert row.stats["error_type"] == "JobTimeoutError"
         assert failed(row.stats["timeline"]) == ["transform line_hangs"]
 
+    async def test_a_step_that_ignores_the_time_limit(
+        self, tmp_path: Any, register: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        let_go = asyncio.Event()
+
+        @transformation("line_stuck")
+        async def stuck(records: Any, params: Any) -> Any:
+            while not let_go.is_set():
+                try:
+                    await let_go.wait()
+                except asyncio.CancelledError:
+                    pass
+            return records
+
+        monkeypatch.setenv("JOB_TIMEOUT_SECONDS", "0.3")
+        monkeypatch.setattr(job_timeout, "CANCEL_GRACE_SECONDS", 0.2)
+        row = await run_job(tmp_path, Pipe("line_stuck", Sink("eu"), [stuck()]), register)
+        let_go.set()
+        assert row.stats["error_type"] == "JobTimeoutError"
+        last = row.stats["timeline"][-1]
+        assert (last["step"], last["failed"]) == ("transform line_stuck", True)
+        assert last["duration_ms"] >= 200
+
 
 class TestRecordTimeline:
     def test_nothing_is_kept_outside_a_job(self) -> None:
@@ -116,15 +141,14 @@ class TestRecordTimeline:
                 raise stop
         assert failed(timeline) == []
 
-    def test_past_the_cap_only_a_failure_is_added(self) -> None:
+    def test_past_the_cap_the_last_step_is_kept(self) -> None:
         timeline: List[Dict[str, Any]] = []
         with record_timeline(timeline):
             for n in range(MAX_TIMELINE + 5):
                 open_step(f"transform {n}").close()
-            assert len(timeline) == MAX_TIMELINE
-            with pytest.raises(ValueError), open_step("destination.send"):
-                raise ValueError
-        assert failed(timeline) == ["destination.send"] == names(timeline)[MAX_TIMELINE:]
+            open_step("destination.send").close()
+        assert len(timeline) == MAX_TIMELINE
+        assert names(timeline)[-2:] == [f"transform {MAX_TIMELINE - 2}", "destination.send"]
 
     def test_with_the_steps_of_traces_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("REFLOWFY_TRACE_STEPS", "false")
@@ -143,9 +167,19 @@ class TestOnTheStats:
             assert stats.failed_step is None
             hung = open_step("transform hangs")
             assert stats.failed_step == "transform hangs"
+            stats.end_time = stats.start_time + 5
             saved = stats.to_dict()["timeline"]
             hung.close()
-        assert "duration_ms" not in saved[1]  # what was saved does not change afterwards
+        # It ends where the job did, and what was saved does not change afterwards.
+        assert saved[1]["start_ms"] + saved[1]["duration_ms"] == pytest.approx(5000, abs=0.2)
+        assert failed(saved) == ["transform hangs"]
+
+    def test_a_step_the_job_waits_in_did_not_fail(self) -> None:
+        stats = JobStats()
+        stats.success = True  # back in the queue: another job holds its records
+        with record_timeline(stats.timeline), open_step("dedup"):
+            [step] = stats.to_dict()["timeline"]
+        assert step["duration_ms"] >= 0 and "failed" not in step
 
     def test_a_job_that_ran_no_step_has_none(self) -> None:
         assert "timeline" not in JobStats().to_dict()

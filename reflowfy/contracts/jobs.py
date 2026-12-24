@@ -28,8 +28,8 @@ class TimelineStep(Answer):
 
     step: str
     start_ms: float = Field(description="Milliseconds from the start of the run")
-    # None: it was still running when the run was given up (JOB_TIMEOUT_SECONDS).
-    duration_ms: Optional[float] = None
+    #: Until the run was given up, for a step that never returned (JOB_TIMEOUT_SECONDS).
+    duration_ms: float
     records_in: Optional[int] = None
     records_out: Optional[int] = None
     failed: Optional[bool] = None

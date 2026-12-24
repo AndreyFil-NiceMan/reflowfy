@@ -210,6 +210,7 @@ def test_the_row_names_the_step_a_job_failed_in(run: Run, client: httpx.Client) 
     jobs = client.get(f"/executions/{execution}/jobs").json()
     by_number = {j["job_payload"]["metadata"]["runtime_params"]["number"]: j for j in jobs}
     assert _failed_steps(by_number[1]) == ["destination.health_check"]
+    assert by_number[1]["stats"]["records_output"] == 0  # nothing was sent
     # define_destination raised: no step, and the error names the hook.
     assert _failed_steps(by_number[2]) == []
     assert "define_destination" in by_number[2]["error_message"]
