@@ -342,6 +342,26 @@ class TestLateRows:
         sync.tick()
         assert clickhouse.ids("job_outcomes", "job_id") == ["j1", "j2"]
 
+    def test_a_hook_that_fails_after_the_copy_sends_its_run_again(
+        self, factory: Any, db: Session, clickhouse: FakeClickHouse
+    ) -> None:
+        run = add_execution(db)
+        sync = make_sync(factory, clickhouse)
+        sync.tick()
+        run.hook_error = "on_execution_complete raised RuntimeError"
+        run.hooks_finished_at = NOW + timedelta(seconds=14)
+        db.commit()
+        other = add_execution(db, "e2", seconds=12)  # ended while the hook ran
+        assert other.hooks_finished_at is None
+        for _ in range(3):
+            sync.tick()
+
+        rows = [r for r in clickhouse.rows["executions"] if r["execution_id"] == "e1"]
+        assert [r["hook_error"] for r in rows] == ["", run.hook_error]
+        assert clickhouse.ids("executions", "execution_id") == ["e1", "e1", "e2"]
+        assert mark(db, EXECUTIONS) == (NOW + timedelta(seconds=14), "e1")
+        assert not db.query(Execution).filter(analytics_sync.unsynced_execution(db)).count()
+
     def test_the_rows_already_copied_are_not_read_again(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
     ) -> None:

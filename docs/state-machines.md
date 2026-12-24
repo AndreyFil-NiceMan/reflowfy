@@ -249,7 +249,7 @@ no other session can see it.
 `enabled` is the string `"true"`/`"false"`. `sync_schedules_from_registry` (startup)
 inserts a declared schedule, re-enables one that is declared again, and disables one no
 longer declared; nothing else toggles it. `next_run_at` advances on every fire, whether
-the trigger succeeded or not, and on a manual run (`reset_schedule`).
+the trigger succeeded or not; a manual run leaves it alone.
 
 ## 7. Drive loop
 

@@ -5,6 +5,8 @@ from dataclasses import dataclass, replace
 from typing import Mapping, Optional
 from urllib.parse import urlsplit
 
+from reflowfy.core.secrets import mask_url_password
+
 TRUE = frozenset({"1", "true", "yes", "on"})
 
 
@@ -69,7 +71,7 @@ class AnalyticsSettings:
             if parts.scheme not in ("http", "https") or not parts.hostname:
                 raise ValueError(
                     "CLICKHOUSE_URL must be http(s)://host[:port] (ClickHouse's HTTP "
-                    f"interface), not {self.url!r}"
+                    f"interface), not {mask_url_password(self.url)!r}"
                 )
 
     @property

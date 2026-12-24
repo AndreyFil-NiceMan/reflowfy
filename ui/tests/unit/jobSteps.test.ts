@@ -243,13 +243,22 @@ describe('the steps of an attempt', () => {
     expect(jobSteps(row, null).rows.filter((r) => r.status === 'failed').map((r) => r.name)).toEqual(['Check the destination'])
   })
 
+  it('do not count what a failed send wrote: the row says 0, and it is not known', () => {
+    const timeline = [{ step: 'destination.send', start_ms: 1, duration_ms: 5, failed: true }]
+    const row = job({ state: 'failed', error_message: 'x', stats: { records_input: 5, records_output: 0, error_type: 'DestinationError', timeline: timeline as never } })
+    expect(jobSteps(row, null).rows.at(-1)).toMatchObject({ status: 'failed', records_out: null })
+  })
+
   it('name the send for a history row that sent nothing and says no more than its error', () => {
     const rows = jobSteps(job({ state: 'failed', stats: { records_input: 5, error_type: 'DestinationError' } }), null).rows
     expect(rows.at(-1)!.status).toBe('failed')
   })
 
-  it('name the health check for a history row whose message does', () => {
-    const { rows } = jobSteps(job({ state: 'failed', error_message: 'Destination health check failed: refused', stats: { records_input: 5, error_type: 'DestinationError' } }), null)
+  it.each([
+    ['its type', { error_message: 'x', stats: { records_input: 5, error_type: 'DestinationUnhealthy' } }],
+    ['the message of 1.2.0', { error_message: 'Destination health check failed: refused', stats: { records_input: 5 } }],
+  ])('name the health check for a history row that says so by %s', (_, says) => {
+    const { rows } = jobSteps(job({ state: 'failed', ...says }), null)
     expect(rows.map((r) => [r.name, r.status])).toEqual([
       ['Fetch', 'ok'],
       ['Check the destination', 'failed'],

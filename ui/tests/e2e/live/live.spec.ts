@@ -366,7 +366,7 @@ test('a failed job shows its trace, and a retried one the run that failed', asyn
   const panel = page.getByRole('dialog')
   const steps = panel.getByRole('region', { name: 'Steps' })
   await expect(steps.getByRole('listitem').filter({ hasText: 'e2e_traces_batch' })).toContainText('ValueError', { timeout: 30_000 })
-  await expect(steps.getByRole('listitem').filter({ hasText: 'Read the job' })).toContainText('5')
+  await expect(steps.getByRole('listitem').filter({ hasText: 'Read the job’s records' })).toContainText('5')
   // Its log is a link to the stack's KIBANA_URL, not lines the console made up.
   await expect(panel.getByRole('link', { name: 'View logs' })).toHaveAttribute('href', new RegExp(`^https://kibana\\.e2e\\.invalid/app/discover#.*${id}.*${failed.job_id}`))
 

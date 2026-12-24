@@ -247,11 +247,14 @@ async def gap_endpoint(
     status: int = 200,
     fail_first: int = 0,
     retry_after: str = "",
+    delay: float = 0,
+    answer: Optional[str] = None,
 ):
     """Answer ``status`` (always), or a 503 for the first ``fail_first`` requests and
-    200 after; ``retry_after`` adds that header to every non-2xx answer. Every request
+    200 after; ``retry_after`` adds that header to every non-2xx answer. ``delay`` holds the
+    answer back that many seconds, ``answer`` is its body as it is. Every request
     is logged with its time, so a test can count retries and measure their spacing."""
-    from fastapi.responses import JSONResponse
+    from fastapi.responses import JSONResponse, Response
 
     key = f"{run}/{name}"
     log = gap_requests.setdefault(key, [])
@@ -260,21 +263,25 @@ async def gap_endpoint(
         body: Any = json.loads(raw) if raw else None
     except ValueError:
         body = raw.decode("utf-8", "replace")
-    answer = status
+    code = status
     if fail_first and len(log) < fail_first:
-        answer = 503
+        code = 503
     log.append(
         {
             "at": datetime.now(timezone.utc).timestamp(),
-            "status": answer,
+            "status": code,
             "body": body,
             "query": dict(request.query_params),
             "tenant": request.headers.get("x-tenant"),
+            "auth": request.headers.getlist("authorization"),
         }
     )
-    headers = {"Retry-After": retry_after} if retry_after and answer >= 300 else None
-    content = {"status": answer, "rows": [{"asked": body}]}  # rows: for a source that asks here
-    return JSONResponse(content, status_code=answer, headers=headers)
+    await asyncio.sleep(delay)
+    if answer is not None:
+        return Response(answer, status_code=code)
+    headers = {"Retry-After": retry_after} if retry_after and code >= 300 else None
+    content = {"status": code, "rows": [{"asked": body}]}  # rows: for a source that asks here
+    return JSONResponse(content, status_code=code, headers=headers)
 
 
 @app.head("/gaps/{run}/{name}")

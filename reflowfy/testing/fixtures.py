@@ -33,7 +33,7 @@ from reflowfy.core.secrets import is_sensitive_key, redact_config
 from reflowfy.execution.content_dedup import destination_identity
 from reflowfy.execution.job_runner import job, preview_runtime_params
 from reflowfy.testing.cassette import FixtureError, Session, UnmockedCallError, activate
-from reflowfy.testing.diff import diff_values, redact, summarize, without_fields
+from reflowfy.testing.diff import REDACTED, diff_values, redact, summarize, without_fields
 from reflowfy.testing.result import PipelineResult
 from reflowfy.testing.runner import (
     PipelineRef,
@@ -88,6 +88,8 @@ class PipelineFixture:
     recorded_at: str = ""
     reflowfy_version: str = ""
     path: Optional[Path] = None
+    notes: List[str] = field(default_factory=lambda: [])
+    """What to look at before committing a file just recorded (not saved in it)."""
 
     def to_dict(self) -> Dict[str, Any]:
         """The file's content, in the order a person reads it."""
@@ -334,11 +336,56 @@ def update_fixture(fixture: Union[str, Path, PipelineFixture]) -> Tuple[Pipeline
     return loaded, changes
 
 
+def _json_in(text: str) -> Optional[List[Any]]:
+    """The JSON values ``text`` is: one, or one a line (NDJSON); None when it is neither."""
+    for parts in ([text], [line for line in text.splitlines() if line.strip()]):
+        try:
+            return [json.loads(part) for part in parts]
+        except ValueError:
+            continue
+    return None
+
+
+def _redact_text(text: str, fields: Sequence[str]) -> str:
+    """``text`` with the fields masked, if it is JSON sent under another content type. As
+    it was sent when there is nothing to mask."""
+    values = _json_in(text)
+    clean = redact(values, fields)
+    if values is None or clean == values:
+        return text
+    end = "\n" if text.endswith("\n") else ""
+    return "\n".join(json.dumps(value, ensure_ascii=False) for value in clean) + end
+
+
 def _redact_exchange(exchange: Dict[str, Any], fields: Sequence[str]) -> Dict[str, Any]:
     response = dict(exchange["response"])
-    if "body_encoding" not in response:  # a JSON body; text and binary are left as they are
+    encoding = response.get("body_encoding")
+    if encoding is None:
         response["body"] = redact(response.get("body"), fields)
+    elif encoding == "text":
+        response["body"] = _redact_text(str(response["body"]), fields)
+    names = {name.lower() for name in fields}
+    headers = cast(Dict[str, str], response.get("headers") or {})
+    response["headers"] = {
+        name: REDACTED if name.lower() in names else value for name, value in headers.items()
+    }
     return {**exchange, "response": response}
+
+
+def _not_masked(http: Sequence[Dict[str, Any]], fields: Sequence[str]) -> List[str]:
+    """One line per stored answer that is not JSON and still names a field to mask."""
+    names = sorted({name.rsplit(".", 1)[-1] for name in fields})
+    notes: List[str] = []
+    for exchange in http:
+        request, response = exchange["request"], exchange["response"]
+        text = str(response["body"]) if response.get("body_encoding") == "text" else ""
+        named = [name for name in names if name.lower() in text.lower()]
+        if named and _json_in(text) is None:
+            notes.append(
+                f"the answer to {request['method']} {request['url']} is not JSON, so "
+                f"{', '.join(named)} could not be masked in it"
+            )
+    return notes
 
 
 def record_fixture(
@@ -380,9 +427,20 @@ def record_fixture(
         raise ValueError(f"Invalid parameters: {'; '.join(errors)}")
     # A credential-named parameter (api_token, password…) is masked in the file as
     # --redact masks a field: reflowfy test printed it as *** and then saved it in clear.
-    redact_fields = list(redact_fields) + [
-        name for name in user_params if is_sensitive_key(name) and name not in redact_fields
+    # A number is none: max_tokens=512 was masked, and the replay ran on "<redacted>".
+    masked_params = [
+        name
+        for name, value in user_params.items()
+        if is_sensitive_key(name)
+        and name not in redact_fields
+        and value is not None
+        and not isinstance(value, (bool, int, float))
     ]
+    redact_fields = [*redact_fields, *masked_params]
+    masked_note = (
+        f"parameter(s) {', '.join(masked_params)} are named like a credential, so the "
+        "fixture holds and replays them as <redacted>"
+    )
 
     hooks = StepHooks(capture=set(freeze_steps))
     session = Session("record", max_body_bytes=max_body_kb * 1024, redact_query=list(redact_fields))
@@ -449,6 +507,9 @@ def record_fixture(
         recorded_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         reflowfy_version=reflowfy.__version__,
     )
+    fixture.notes = _not_masked(fixture.http, redact_fields)
+    if masked_params:
+        fixture.notes.append(masked_note)
 
     try:
         replayed = replay(fixture)
@@ -462,6 +523,7 @@ def record_fixture(
         raise FixtureError(
             "recorded, but the pipeline fails when the fixture is replayed: "
             f"{type(replayed.error).__name__}: {replayed.error}"
+            + (f" ({masked_note})" if masked_params else "")
         ) from replayed.error
     fixture.expected = expected_from(replayed)
 

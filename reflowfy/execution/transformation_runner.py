@@ -149,17 +149,26 @@ def find_culprit_record(
     is far and away the most common transformation failure. Everything else
     returns ``(None, None)``; the caller falls back to showing a sample.
 
+    The key may be missing from something else, a lookup table the step reads: with several
+    records, one is named only if another does hold the key.
+
     Returns ``(index, record)``, or ``(None, None)`` if no record is implicated.
     """
     if not isinstance(exc, KeyError) or not exc.args:
         return None, None
     missing = exc.args[0]
+    without: Optional[int] = None
+    held = len(records) == 1
     for i, record in enumerate(records[:scan_limit]):
         # A non-mapping record cannot be the source of a missing-key error here.
-        if isinstance(record, dict) and missing not in cast(Dict[Any, Any], record):
-            # Index back into `records` so the returned value keeps its original
-            # type rather than the narrowed dict.
-            return i, records[i]
+        if not isinstance(record, dict):
+            continue
+        if missing in cast(Dict[Any, Any], record):
+            held = True
+        elif without is None:
+            without = i
+        if held and without is not None:
+            return without, records[without]
     return None, None
 
 

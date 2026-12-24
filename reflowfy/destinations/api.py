@@ -145,6 +145,13 @@ class _Request(NamedTuple):
     headers: Optional[Dict[str, str]]
 
 
+#: What no HTTP header value may hold (a tab may be in one). httpx refuses it only when the
+#: request goes out, after the records before it were sent.
+_NOT_IN_A_HEADER = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
+#: What HTTP allows in a header's name.
+_HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+
+
 def wire_headers(headers: Mapping[str, str]) -> Dict[bytes, bytes]:
     """Headers as the bytes httpx sends, a value encoded as UTF-8.
 
@@ -202,11 +209,23 @@ def _ssl_context(cert_file: Optional[str], cert_dir: Optional[str]) -> ssl.SSLCo
     return httpx.create_ssl_context()
 
 
+def _as_text(value: Any) -> str:
+    """A ``{field}`` in a query or a header, as httpx writes a query parameter's value:
+    ``true``/``false``, nothing for None. A dict or list has no such text."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (dict, list, tuple)):
+        raise ValueError(f"is a {type(cast(object, value)).__name__}, not a scalar")
+    return str(value)
+
+
 def _path_value(value: Any) -> str:
     """A ``{field}`` of a URL's host or path, URL-encoded."""
     if value is None:
         raise ValueError("is None")
-    text = str(value)
+    text = _as_text(value)
     if not text:
         raise ValueError("is empty")  # /users/{id} would write to /users/
     return quote(text, safe="")
@@ -328,6 +347,12 @@ class ApiDestination(BaseDestination):
             headers_fn = headers
         elif headers is not None:
             static_headers = dict(headers)
+            for name, value in cast(Dict[Any, Any], static_headers).items():
+                if not isinstance(name, str) or not isinstance(value, str):
+                    raise TypeError(
+                        f"api_destination: header {name!r} must map str to str, got "
+                        f"{type(value).__name__}"
+                    )
         if per_record and body is not None:
             raise ValueError(
                 "api_destination: per_record=True sends each record as the body; "
@@ -511,17 +536,23 @@ class ApiDestination(BaseDestination):
             # The record rate limit, if any: one token per request, its first attempt only.
             await pay_once(index)
 
-            async def attempt() -> None:
+            async def attempt() -> bool:
+                """Whether the record was written; False: no longer worth trying again."""
                 # A record destination's limit covers all its destinations together.
                 async with budget if budget is not None else contextlib.nullcontext():
                     (retried if index in tried else tried).add(index)
                     waiting.discard(task)
                     try:
                         await self._request(requests[index])
+                    except DestinationError:
+                        if not failures:
+                            raise
+                        return False  # another failed meanwhile: the job fails with that
                     finally:
                         waiting.add(task)
+                return True
 
-            await retry_async(
+            written = await retry_async(
                 attempt,
                 retry,
                 step=f"destination:{type(self).__name__}",
@@ -529,6 +560,8 @@ class ApiDestination(BaseDestination):
                 log_level=logging.DEBUG,  # per record; summed up below
             )
             waiting.discard(task)
+            if not written:
+                return
             mark_written(self, index)
             if observing_sends():
                 await report_sent(self, [records[index]], metadata)
@@ -675,7 +708,7 @@ class ApiDestination(BaseDestination):
                     f"api_destination: url path segment {written} is {segment!r} on record "
                     f"{index + 1} of {total}, which would change the path"
                 )
-        return path_url + mark + filled(query, lambda value: quote(str(value), safe=""))
+        return path_url + mark + filled(query, lambda value: quote(_as_text(value), safe=""))
 
     def _record_headers(self, record: Any, index: int, total: int) -> Optional[Dict[str, str]]:
         """This request's own headers: filled templates, then the function's (which win)."""
@@ -687,6 +720,7 @@ class ApiDestination(BaseDestination):
                 what=f"header {name!r}",
                 index=index,
                 total=total,
+                encode=_as_text,
             )
             for name, template in cast(Dict[str, str], self.config["headers"]).items()
             if has_placeholders(template)
@@ -713,6 +747,19 @@ class ApiDestination(BaseDestination):
                             "must map str to str"
                         )
                     own[name] = value
+        # A space at either end is not part of the value in HTTP, and the client refuses it.
+        own = {name: value.strip(" \t") for name, value in own.items()}
+        for name, value in own.items():
+            if not _HEADER_NAME.fullmatch(name):  # a name can be made from a record too
+                raise ValueError(
+                    f"api_destination: a header name on record {index + 1} of {total} holds "
+                    "a character HTTP does not allow in one"
+                )
+            if _NOT_IN_A_HEADER.search(value):
+                raise ValueError(
+                    f"api_destination: header {name!r} on record {index + 1} of {total} holds "
+                    "a line break or another control character, which HTTP does not allow"
+                )
         return own or None
 
     def _record_params(self, record: Any, index: int, total: int) -> Optional[Dict[str, Any]]:
@@ -729,30 +776,29 @@ class ApiDestination(BaseDestination):
                     what=f"params[{name!r}]",
                     index=index,
                     total=total,
+                    encode=_as_text,
                 )
                 for name, value in static.items()
             }
-            for name, value in params.items():
-                _check_query_value(name, value, index, total)
 
         params_field: Optional[str] = self.config.get("params_field")
         if params_field and params_field in fields:
             own = fields[params_field]
-            if own is None:
-                return params
-            if not isinstance(own, dict):
+            if own is not None and not isinstance(own, dict):
                 raise ValueError(
                     f"api_destination: params_field {params_field!r} on record "
                     f"{index + 1} of {total} must be a dict of query parameters, got "
                     f"{type(own).__name__}"
                 )
             merged = dict(params or {})
-            for name, value in cast(Dict[str, Any], own).items():
+            for name, value in cast(Dict[str, Any], own or {}).items():
                 if value is None:
                     merged.pop(str(name), None)
                 else:
                     merged[str(name)] = value
-            params = merged
+            params = merged if own is not None else params
+        for name, value in (params or {}).items():
+            _check_query_value(name, value, index, total)
         return params
 
     async def _request(self, request: _Request) -> None:
@@ -762,7 +808,7 @@ class ApiDestination(BaseDestination):
         or cannot be decoded: sending the record again would write it twice.
 
         Raises:
-            PermanentDestinationError: a 4xx other than 408/425/429 (not retried).
+            PermanentDestinationError: a redirect, or a 4xx other than 408/425/429 (not retried).
             DestinationError: any other failure; a 429/503 carries its Retry-After.
         """
         client = await self._get_client()
@@ -807,6 +853,13 @@ class ApiDestination(BaseDestination):
             log_response_body(logger, response, "api_destination")
             message = describe_response(response)
             if is_permanent(response.status_code):
+                if response.status_code < 400:
+                    raise PermanentDestinationError(
+                        "api",
+                        f"{message} — not retried: the URL redirects, and redirects are not "
+                        "followed (use the address it redirects to)",
+                        e,
+                    )
                 raise PermanentDestinationError(
                     "api",
                     f"{message} — not retried: a 4xx means the request itself was "

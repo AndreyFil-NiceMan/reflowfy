@@ -7,12 +7,12 @@ import logging
 import os
 import socket
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, AsyncGenerator, Callable, Dict, List, Literal, Optional, Tuple, cast
 from fastapi import FastAPI, HTTPException, Depends, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
 from dotenv import load_dotenv
 
@@ -63,7 +63,6 @@ from reflowfy.reflow_manager.dlq_scheduler import (  # noqa: E402
 from reflowfy.reflow_manager.pipeline_scheduler import (  # noqa: E402
     init_pipeline_scheduler,
     stop_pipeline_scheduler,
-    get_pipeline_scheduler,
 )
 from reflowfy.reflow_manager.content_dedup_scheduler import (  # noqa: E402
     init_content_dedup_scheduler,
@@ -180,6 +179,17 @@ _db_ready: bool = False  # set to True after successful init_db()
 _failed_components: List[str] = []
 
 
+def _components_failing() -> List[str]:
+    """Those that did not start, and a scheduler that runs but not all it should."""
+    from reflowfy.reflow_manager.pipeline_scheduler import get_pipeline_scheduler
+
+    failing = list(_failed_components)
+    scheduler = get_pipeline_scheduler()
+    if scheduler is not None and not scheduler.up_to_date:
+        failing.append(scheduler.label)
+    return failing
+
+
 @app.get("/health")
 async def health_check() -> Any:
     """Health check endpoint. Returns 503 until the DB is initialized."""
@@ -188,14 +198,15 @@ async def health_check() -> Any:
             status_code=503,
             content={"status": "starting", "service": "reflow-manager", "version": __version__},
         )
-    if _failed_components:
+    failing = _components_failing()
+    if failing:
         # 200, not 503: the API itself works and a restart would not fix a bad schedule
         # row, but a scheduler that is not running must not look healthy.
         return {
             "status": "degraded",
             "service": "reflow-manager",
             "version": __version__,
-            "failed_components": list(_failed_components),
+            "failed_components": failing,
         }
     return {
         "status": "healthy",
@@ -213,7 +224,7 @@ async def system_health() -> Dict[str, Any]:
     from reflowfy.core.kafka_settings import KafkaSettings, connection_kwargs
     from reflowfy.reflow_manager import system_health
 
-    failed = list(_failed_components)
+    failed = _components_failing()
     if not _db_ready:
         status, detail = system_health.DOWN, "starting: database not initialized yet"
     elif failed:
@@ -228,18 +239,21 @@ async def system_health() -> Dict[str, Any]:
         "detail": detail,
     }
     mode = os.getenv("EXECUTION_MODE", "distributed")
-    settings = KafkaSettings.from_env()
-    kafka = {
-        "conn_kwargs": connection_kwargs(
-            settings.bootstrap_servers,
-            security_protocol=settings.security_protocol,
-            sasl_mechanism=settings.sasl_mechanism,
-            sasl_username=settings.sasl_username,
-            sasl_password=settings.sasl_password,
-        ),
-        "topic": settings.topic,
-        "group_id": settings.group_id,
-    }
+    kafka: Optional[Dict[str, Any]] = None
+    if mode == "distributed":
+        settings = KafkaSettings.from_env()
+        kafka = {
+            # Called by the probe: settings it refuses are Kafka's part of the report.
+            "connect": lambda: connection_kwargs(
+                settings.bootstrap_servers,
+                security_protocol=settings.security_protocol,
+                sasl_mechanism=settings.sasl_mechanism,
+                sasl_username=settings.sasl_username,
+                sasl_password=settings.sasl_password,
+            ),
+            "topic": settings.topic,
+            "group_id": settings.group_id,
+        }
     return await system_health.collect(
         mode=mode, manager=component, session_factory=SessionLocal, kafka=kafka
     )
@@ -521,13 +535,8 @@ def retry_failed_jobs(
 
     # The stored row's id, not the request's: it is logged (log injection, Sonar S5145).
     _check_history_synced(manager, execution.execution_id, error_contains, error_type, force)
-    requeued = manager.job_manager.requeue_failed(execution_id, error_contains, error_type)
-    # Requeue first, then reopen (compare-and-set, terminal -> running). An execution
-    # that is still open keeps its loop, which sees the requeued jobs (it cannot settle
-    # while one is pending); one its loop settled meanwhile is reopened here and gets a
-    # new loop. Deciding from the state read above left it `running` with no loop when
-    # the loop ended in between.
-    if requeued and manager.execution_manager.reopen_execution(execution_id) is not None:
+    requeued, reopened = manager.retry_failed(execution_id, error_contains, error_type)
+    if reopened:
         _resume_on_thread_of_its_own(execution_id)
     return {"execution_id": execution_id, "requeued": requeued}
 
@@ -928,11 +937,6 @@ def run_pipeline(
 
         from reflowfy.store.states import ExecutionTrigger
 
-        # Reset cron schedule timer if this pipeline is scheduled, so the next auto-run is
-        # one interval after this manual trigger. In the commit that creates the execution:
-        # failing after it left a pending run nobody started.
-        _reset_pipeline_schedule_if_needed(db, request.pipeline_name)
-
         # Create initial execution record (pending state)
         manager.create_execution(
             execution_id=execution_id,
@@ -999,6 +1003,16 @@ def run_pipeline(
             detail=f"Execution '{request.execution_id}' already exists",
         )
 
+    except DataError as exc:
+        # A value PostgreSQL cannot hold (a NaN parameter): the caller's to correct. Its
+        # first line alone: the rest is the statement.
+        db.rollback()
+        first_line = str(exc.orig).strip().partition("\n")[0]
+        raise HTTPException(
+            status_code=422,
+            detail=f"The run cannot be stored: {_masked(first_line)}",
+        )
+
     except Exception as e:
         logger.exception(
             "Failed to start pipeline %s",
@@ -1009,21 +1023,6 @@ def run_pipeline(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to start pipeline: {_masked(e)}",
         )
-
-
-def _reset_pipeline_schedule_if_needed(db: Session, pipeline_name: str) -> None:
-    """Recalculate next_run_at after a manual trigger for a scheduled pipeline."""
-    from reflowfy.core.registry import pipeline_registry
-
-    scheduler = get_pipeline_scheduler()
-    if scheduler is None:
-        return
-    pipeline = pipeline_registry.get(pipeline_name)
-    if pipeline is None or not getattr(pipeline, "is_scheduled", False):
-        return
-    scheduler.reset_schedule(
-        db, pipeline_name, triggered_at=datetime.now(timezone.utc).replace(tzinfo=None)
-    )
 
 
 @bind_log_context("execution_id", "pipeline_name")
@@ -1125,7 +1124,9 @@ async def _startup() -> None:
 
     _failed_components.clear()
     _start_component("DLQ Scheduler", lambda: init_dlq_scheduler(_pipeline_runner_factory))
-    _start_component("Pipeline Scheduler", _start_pipeline_scheduler)
+    _start_component(
+        "Pipeline Scheduler", lambda: init_pipeline_scheduler(_pipeline_runner_factory)
+    )
     _start_component("Pipeline Start Poller", lambda: init_start_poller(_pipeline_runner_factory))
     from reflowfy.reflow_manager.analytics_sync import init_analytics_sync
 
@@ -1144,16 +1145,6 @@ def _start_component(name: str, start: Callable[[], Any]) -> None:
     except Exception:
         _failed_components.append(name)
         logger.exception("Failed to initialize %s", name, extra={"event": "scheduler_init_failed"})
-
-
-def _start_pipeline_scheduler() -> None:
-    scheduler = init_pipeline_scheduler(_pipeline_runner_factory)
-    sync_db = SessionLocal()
-    try:
-        scheduler.sync_schedules_from_registry(sync_db)
-        sync_db.commit()
-    finally:
-        sync_db.close()
 
 
 async def _recover_interrupted_executions() -> None:
@@ -1219,7 +1210,7 @@ def _resume_on_thread_of_its_own(execution_id: str) -> None:
 def _resume_execution_sync(execution_id: str) -> None:
     """Resume an execution (on a thread of its own: _resume_on_thread_of_its_own)."""
     from reflowfy.reflow_manager.start import fail_unless_driven
-    from reflowfy.store.db_errors import TRANSIENT_DB_ERRORS
+    from reflowfy.store.db_errors import PERMANENT_DB_ERRORS, TRANSIENT_DB_ERRORS
 
     db = SessionLocal()
     try:
@@ -1228,6 +1219,9 @@ def _resume_execution_sync(execution_id: str) -> None:
         execution = ExecutionManager(db).get_execution(execution_id)
         manager = make_manager(db, mode=execution.mode if execution else None)
         manager.pipeline_runner.resume_execution(execution_id)
+    except PERMANENT_DB_ERRORS as exc:
+        logger.exception("Failed to resume execution", extra={"event": "resume_failed"})
+        fail_unless_driven(db, execution_id, exc)
     except TRANSIENT_DB_ERRORS:
         # Before resume_execution's own retries. The jobs are safe in the database: the run
         # stays open for the next recovery.

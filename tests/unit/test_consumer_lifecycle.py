@@ -4,8 +4,12 @@ Covers start (subscription settings, connect retries), the consume loop, the
 commit policy per message kind, draining on request_stop, and teardown.
 """
 
+import os
+import threading
+import signal
 import asyncio
 import ssl
+import time
 import json
 import logging
 from contextlib import contextmanager
@@ -114,16 +118,12 @@ def fake_kafka(monkeypatch):
 
 
 def _fake_consumer_sleep(monkeypatch: Any, sleep: Callable[[float], Any]) -> None:
-    """Replace the sleep of the consumer's connect backoff, and only that one.
+    """Replace the wait of the consumer's connect backoff, and only that one."""
 
-    Patching ``asyncio.sleep`` itself reaches every task on the loop: the destination
-    pool's idle sweeper then spins on a sleep that returns at once, and the test hangs
-    as soon as ``start()`` gives the loop back (it does, waiting for its beat task)."""
-    view = SimpleNamespace(
-        **{k: getattr(asyncio, k) for k in dir(asyncio) if not k.startswith("__")}
-    )
-    view.sleep = sleep
-    monkeypatch.setattr(consumer_mod, "asyncio", view)
+    async def wait(_worker: KafkaJobConsumer, seconds: float) -> None:
+        await sleep(seconds)
+
+    monkeypatch.setattr(KafkaJobConsumer, "_wait_unless_stopping", wait)
 
 
 def _worker(**kwargs: Any) -> KafkaJobConsumer:
@@ -220,6 +220,22 @@ class TestStart:
 
         assert len(fake_kafka.start_failures) == 4  # one attempt, then stopped
         assert worker.stop_requested
+
+    async def test_a_stop_ends_the_backoff_at_once(self, fake_kafka):
+        fake_kafka.start_failures = [KafkaConnectionError("coordinator")] * 10
+        worker = _worker()
+        running = asyncio.create_task(worker.start())
+        while len(fake_kafka.start_failures) == 10:
+            await asyncio.sleep(0)
+        # As SIGTERM does: a handler that runs while the loop waits, and does not wake it.
+        previous = signal.signal(signal.SIGUSR1, lambda *_: worker.request_stop())
+        try:
+            threading.Timer(0.1, os.kill, (os.getpid(), signal.SIGUSR1)).start()
+            started = time.monotonic()
+            await running
+        finally:
+            signal.signal(signal.SIGUSR1, previous)
+        assert time.monotonic() - started < 0.6  # the first backoff is a second or more
 
     async def test_connect_is_retried_with_exponential_backoff(self, fake_kafka, monkeypatch):
         fake_kafka.start_failures = [KafkaConnectionError("coordinator"), KafkaConnectionError("x")]

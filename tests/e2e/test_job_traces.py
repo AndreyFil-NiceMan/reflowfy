@@ -213,9 +213,9 @@ def test_the_row_names_the_step_a_job_failed_in(run: Run, client: httpx.Client) 
     by_number = {j["job_payload"]["metadata"]["runtime_params"]["number"]: j for j in jobs}
     assert _failed_steps(by_number[1]) == ["destination.health_check"]
     sick = by_number[1]["stats"]
-    assert (sick["records_output"], sick["error_type"]) == (0, "DestinationError")  # not sent
+    assert (sick["records_output"], sick["error_type"]) == (0, "DestinationUnhealthy")  # not sent
     # The retry's error is the last of the history, which is how the console counts attempts.
-    assert [e["type"] for e in sick["error_history"]] == ["DestinationError"] * 2
+    assert [e["type"] for e in sick["error_history"]] == ["DestinationUnhealthy"] * 2
     # define_destination raised: no step, and the error names the hook.
     assert _failed_steps(by_number[2]) == []
     assert "define_destination" in by_number[2]["error_message"]

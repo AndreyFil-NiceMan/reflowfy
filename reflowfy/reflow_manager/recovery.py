@@ -15,7 +15,7 @@ from typing import Any, Dict, Optional
 
 from reflowfy.observability.context import bind_log_context
 from reflowfy.reflow_manager.execution import ExecutionManager, count_columns
-from reflowfy.store.db_errors import TRANSIENT_DB_ERRORS, next_backoff
+from reflowfy.store.db_errors import PERMANENT_DB_ERRORS, TRANSIENT_DB_ERRORS, next_backoff
 from reflowfy.store.states import JobState, ExecutionState
 
 from reflowfy.reflow_manager import drive_loop
@@ -51,6 +51,8 @@ class Recovery(DriveLoop):
         while True:
             try:
                 return self._resume(execution_id, rate_limit_override)
+            except PERMANENT_DB_ERRORS:
+                raise
             except TRANSIENT_DB_ERRORS:
                 backoff = next_backoff(backoff)
                 logger.warning(

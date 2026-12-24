@@ -252,9 +252,10 @@ const bothRuns = (a: TraceSpan, b: TraceSpan): TraceSpan => ({
 })
 
 /** For a row that does not say which step failed: these come from the send, or from the health
- * check before it, which the worker's message names (`unhealthy_message`). */
+ * check before it, which has a type of its own (up to 1.2.0 only its message names it). */
 const SEND_ERRORS = new Set(['DestinationError', 'PermanentDestinationError'])
-const failedHealth = (job: Job) => job.error_message?.startsWith('Destination health check failed') ?? false
+const failedHealth = (job: Job) =>
+  job.error_type === 'DestinationUnhealthy' || (job.error_message?.startsWith('Destination health check failed') ?? false)
 const failedSend = (job: Job) => job.state === 'failed' && SEND_ERRORS.has(job.error_type ?? '') && !failedHealth(job)
 
 /** `left`: the records the steps before the duplicate check let through. */
@@ -263,17 +264,18 @@ function toRow(f: Found, index: number, job: Job | null, spans: TraceSpan[], lef
   const s = job?.stats
   const sends = kind === 'send' && span ? spans.filter((x) => x.parent_span_id === span.span_id) : []
   const deduplicated = s?.records_deduplicated ?? 0
+  const failed = span ? span.failed : kind === 'health' || (kind === 'send' && spans.length === 0 && job !== null && failedSend(job))
   const [records_in, records_out] = {
     fetch: () => [null, count(span, 'records_out') ?? s?.records_fetched ?? null],
     dedup: () => {
       const into = count(span, 'records_in') ?? left
       return [into, count(span, 'records_out') ?? (into === null ? null : into - (count(span, 'records_deduplicated') ?? deduplicated))]
     },
-    send: () => [null, count(span, 'records') ?? s?.records_sent ?? null],
+    // A failed job counts none as sent, which says nothing of what its send was given.
+    send: () => [null, count(span, 'records') ?? (failed ? null : (s?.records_sent ?? null))],
   }[kind as 'fetch' | 'dedup' | 'send']?.() ?? [stat?.records_in ?? count(span, 'records_in'), stat?.records_out ?? count(span, 'records_out')]
 
   const mode = stat?.mode ?? (kind === 'route' ? 'route' : kind === 'check' ? 'validate' : span?.attributes.mode)
-  const failed = span ? span.failed : kind === 'health' || (kind === 'send' && spans.length === 0 && job !== null && failedSend(job))
   const declined = mode === 'skipped'
   const reasons = Object.entries(stat?.skip_reasons ?? {})
   const skipped = reasons.reduce((total, [, n]) => total + n, 0) || (count(span, 'records_skipped') ?? 0)

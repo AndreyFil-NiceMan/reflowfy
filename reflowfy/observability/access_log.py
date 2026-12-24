@@ -12,7 +12,7 @@ any ``scheme://user:password@`` URL in a value is masked. So is the run's reason
 import copy
 import logging
 from typing import Any, Dict, Tuple
-from urllib.parse import parse_qsl
+from urllib.parse import quote, unquote_plus
 
 from reflowfy.core.run_reason import RUN_REASON_PARAM
 from reflowfy.core.secrets import REDACTED, is_sensitive_query_key, mask_url_password
@@ -30,14 +30,20 @@ def redact_path(path: str) -> str:
     base, sep, query = path.partition("?")
     if not sep or not query:
         return path
-    pairs = parse_qsl(query, keep_blank_values=True)
-    redacted = [
-        (key, REDACTED if _is_hidden(key) else mask_url_password(value)) for key, value in pairs
-    ]
-    if redacted == pairs:
-        return path
-    # For reading, not for requesting: values are shown decoded.
-    return f"{base}?" + "&".join(f"{key}={value}" for key, value in redacted)
+    return f"{base}?" + "&".join(_redact_pair(pair) for pair in query.split("&"))
+
+
+def _redact_pair(pair: str) -> str:
+    """``key=value`` as it was sent unless the value is masked, and then still encoded: a
+    ``%0A`` written decoded began a line of its own, with any text the caller liked."""
+    key, sep, value = pair.partition("=")
+    if not sep:
+        return pair
+    if _is_hidden(unquote_plus(key)):
+        return f"{key}={REDACTED}"
+    shown = unquote_plus(value)
+    masked = mask_url_password(shown)
+    return pair if masked == shown else f"{key}={quote(masked, safe='/:@?*')}"
 
 
 class RedactQueryFilter(logging.Filter):

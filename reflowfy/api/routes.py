@@ -160,10 +160,17 @@ def _param_annotation(p: Any) -> Any:
     return p.param_type
 
 
+def _shown_default(p: Any) -> Any:
+    """The default the OpenAPI document may show: one that is or holds a credential is left
+    out. The manager applies the real one; only what the caller sent is passed on."""
+    return p.default if p.shown_default() == p.default else None
+
+
 def _query_parameter(p: Any) -> Parameter:
     """The run route's query parameter for a scalar (or choices) PipelineParameter."""
     description = p.description or f"Runtime parameter: {p.name}"
-    default = Parameter.empty if p.required else p.default
+    shown = None if p.required else _shown_default(p)
+    default = Parameter.empty if p.required else shown
     annotation = _param_annotation(p)
     if p.choices and not all(isinstance(c, str) for c in p.choices):
         # A query string is text, and pydantic matches a Literal by value: "1" is not 1,
@@ -177,7 +184,7 @@ def _query_parameter(p: Any) -> Parameter:
             default=default,
             annotation=annotated[annotation, validator, Query(description=description)],
         )
-    query = Query(... if p.required else p.default, description=description)
+    query = Query(... if p.required else shown, description=description)
     return Parameter(p.name, Parameter.KEYWORD_ONLY, default=query, annotation=annotation)
 
 
@@ -274,7 +281,7 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> 
     if body_params:
         fields: Dict[str, Any] = {}
         for p in body_params:
-            default = ... if p.required else p.default
+            default = ... if p.required else _shown_default(p)
             fields[p.name] = (
                 _param_annotation(p),
                 pydantic.Field(
