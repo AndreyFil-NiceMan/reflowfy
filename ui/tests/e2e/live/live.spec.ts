@@ -73,7 +73,7 @@ test('the pipelines page lists the deployment’s pipelines', async ({ page }) =
   await expect(page.getByRole('link', { name: 'e2e_ui_gateway' }).first()).toBeVisible()
   await page.getByRole('link', { name: 'e2e_ui_gateway' }).first().click()
   await titled(page, 'e2e_ui_gateway')
-  await expect(page.getByRole('main')).toContainText('Two small jobs to a console, read back through the API')
+  await expect(page.getByRole('dialog')).toContainText('Two small jobs to a console, read back through the API')
   // The chain as the API describes it: the per-record step and the console it writes to.
   const chain = page.getByRole('region', { name: 'What a job does' })
   await expect(chain).toContainText('ui_gateway_skip_three')
@@ -284,7 +284,7 @@ test('a finished run’s steps are read back from the history', async ({ page, r
   await expect(header(page)).toContainText('Completed', { timeout: 30_000 })
   // The sync copies an ended run within seconds; the panel reads /analytics/pipelines/{name}/steps.
   await expect(async () => {
-    await open(page, '/pipelines/e2e_ui_gateway')
+    await open(page, '/pipelines/e2e_ui_gateway?tab=performance')
     await page.reload()
     await expect(page.getByRole('region', { name: 'Slowest steps' })).toContainText('ui_gateway_skip_three', { timeout: 3_000 })
   }).toPass({ timeout: 45_000 })
@@ -298,8 +298,8 @@ test('the overview and the pipelines list read their trends from the history', a
   await expect(async () => {
     await open(page, '/pipelines')
     await page.reload()
-    const row = page.locator('.pipe-row').filter({ has: page.getByRole('link', { name: 'e2e_ui_gateway', exact: true }) })
-    await expect(row).toContainText(/Succeeded · 7 days\d+(\.\d)?%p95/, { timeout: 3_000 })
+    const row = page.getByRole('row').filter({ has: page.getByRole('link', { name: 'e2e_ui_gateway', exact: true }) })
+    await expect(row).toContainText(/\d+(\.\d)?%/, { timeout: 3_000 })
   }).toPass({ timeout: 45_000 })
   await open(page, '/')
   const timeline = page.getByRole('region', { name: 'Timeline' })

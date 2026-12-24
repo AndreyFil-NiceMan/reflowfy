@@ -47,8 +47,9 @@ describe('the guide', () => {
     await says('Select Failed.')
     expect(router.state.location.pathname).toBe('/executions')
     await user.click(within(screen.getByRole('group', { name: 'State' })).getByRole('button', { name: 'Failed' }))
-    await says('Select a run.')
+    await says('Select a run, then Open full page.')
     await user.click((await screen.findAllByRole('row'))[1])
+    await user.click(await screen.findByRole('link', { name: 'Open full page' }))
     await says('How much of it failed')
   })
 
@@ -57,7 +58,7 @@ describe('the guide', () => {
     await says('Select Failed.')
     await user.click(within(card()).getByRole('button', { name: 'Do it for me' }))
     await waitFor(() => expect(router.state.location.search).toBe('?state=failed'))
-    await says('Select a run.')
+    await says('Select a run, then Open full page.')
   })
 
   it('says so when the reader wanders off, and leads back', async () => {

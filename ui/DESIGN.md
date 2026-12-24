@@ -276,6 +276,14 @@ A state is an outline `Badge` with a dot in the state's color and its name in in
 ### Cards, figures and tables
 A `Card` has a title, a muted line under it and its tools at the right. A table in a card runs edge to edge, with muted 12px sentence-case heads and hairlines between rows. Numbers align right. A row that opens something is highlighted on hover, and its main cell is a link or a button, so it can be reached from the keyboard. A figure is a `Stat`: muted name, 24px value, muted note; a failure is red.
 
+### Lists that open a panel
+Pipelines and Executions are one full-width table. A click on a row opens the item in the side panel over the list, and the page's address says which one (`/pipelines/<name>`, `/executions?run=<id>`), so a link opens the same panel and Back closes it. The row that is open stays highlighted, and closing leaves the filters, the closed folders and the scroll as they were.
+
+- **Folders** (`folders.tsx`): a sunken row with an arrow, the folder's name and its count. A closed folder still says what is failing or running in it. The browser remembers the closed ones. A filter looks into closed folders too.
+- **What needs a person first**: the state filter is a `Segmented` with counts, and a failure is written in the row, not only colored.
+- **The panel** starts with what stands now: for a failure, the alert with a link to it; then four facts. More is in tabs, kept in `?tab=`.
+- **A pipeline has no page of its own**; its panel holds everything. **A run has**: its panel is the summary, and "Open full page" leads to the jobs, errors and actions.
+
 ### Level notices and the synced stamp
 `NeedsLevel` replaces a panel the deployment cannot fill with one line of what it would show, what it needs, and a link to Settings. `SyncedAgo` is a muted "synced N s ago" with a history icon, shown only when history is on.
 
@@ -284,7 +292,7 @@ One list in the job panel: a row per step with its records in and out, a time ba
 
 ### Dialogs, side panel and command palette
 - **Dialog**: only to confirm an action or ask for one or two values. Never one that a link or button of navigation opens.
-- **Side panel** (`Drawer`): the details of a job, or a longer form. It opens at the right, over the page, 720px at first and from 400px to the window less 64px. Its left edge has a tab with dots: drag it, double-click it to go back to 720px, or use the arrow keys, Home and End. The button beside Close switches between the widest and the chosen width. The browser keeps the width.
+- **Side panel** (`Drawer`): a pipeline, a run, the details of a job, or a longer form. It opens at the right, over the page, 720px at first and from 400px to the window less 64px. Its left edge has a tab with dots: drag it, double-click it to go back to 720px, or use the arrow keys, Home and End. The button beside Close switches between the widest and the chosen width. The browser keeps the width.
 - **Run panel** (Overview): part of the page, not a dialog; see above.
 - **Command palette** (Ctrl K or /): a search box over grouped results.
 

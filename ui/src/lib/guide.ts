@@ -108,11 +108,11 @@ export const LESSONS: Lesson[] = [
       },
       {
         title: 'Open one',
-        text: 'The red part of a bar is the share of jobs that failed.',
+        text: 'The red part of a bar is the share of jobs that failed. A run opens in a panel first, with its errors.',
         target: 'runs',
         on: (at) => at.pathname === '/executions' && param(at, 'state') === 'failed',
         go: () => '/executions?state=failed',
-        task: { text: 'Select a run.', done: isRun },
+        task: { text: 'Select a run, then Open full page.', done: isRun },
         missing: NO_FAILED,
       },
       {
