@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { Check, Copy, PackageOpen } from 'lucide-react'
+import { Check, Copy, PackageOpen, X } from 'lucide-react'
 import type { Execution, ExecutionState, JobState, Pipeline } from '../api/types'
 import { JOB_STATES } from '../api/types'
 import { useStore } from '../api/store'
+import { copyText } from '../lib/clipboard'
 import { num, pct, stationCodes } from '../lib/format'
 import { jobCount, NO_JOBS_LABEL, noJobs } from '../lib/noJobs'
 
@@ -207,22 +208,29 @@ export function Plate({ p, link = true }: { p: Pipeline; link?: boolean }) {
 }
 
 export function CopyText({ text, children }: { text: string; children?: ReactNode }) {
-  const [done, setDone] = useState(false)
+  const [result, setResult] = useState<'copied' | 'failed' | null>(null)
+  const reset = useRef(0)
+  useEffect(() => () => window.clearTimeout(reset.current), [])
+  const copy = async (button: Element) => {
+    setResult((await copyText(text, button)) ? 'copied' : 'failed')
+    window.clearTimeout(reset.current)
+    reset.current = window.setTimeout(() => setResult(null), 1200)
+  }
+  const said = result === 'copied' ? 'Copied' : result === 'failed' ? 'Could not copy' : null
   return (
     <button
       type="button"
       className="copy"
+      data-result={result ?? undefined}
       onClick={(ev) => {
         ev.stopPropagation()
-        void navigator.clipboard?.writeText(text)
-        setDone(true)
-        window.setTimeout(() => setDone(false), 1200)
+        void copy(ev.currentTarget)
       }}
-      aria-label={`Copy ${text}`}
-      title="Copy"
+      aria-label={said ?? `Copy ${text}`}
+      title={said ?? 'Copy'}
     >
       {children ?? <span className="mono">{text}</span>}
-      {done ? <Check size={13} /> : <Copy size={13} />}
+      {result === 'copied' ? <Check size={13} /> : result === 'failed' ? <X size={13} /> : <Copy size={13} />}
     </button>
   )
 }
