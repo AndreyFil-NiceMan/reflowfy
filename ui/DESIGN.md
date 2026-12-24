@@ -203,7 +203,7 @@ A fixed sidebar beside a fluid main column. A sticky 56px top bar holds breadcru
 
 Spacing uses a 4px-based scale: 4, 8, 12, 16, 24, 32, 48 (`--s-1` to `--s-7`, or Tailwind's `1`, `2`, `3`, `4`, `6`, `8`, `12`).
 
-Overview order: page title with the time range on its right, the timeline (the lead), then Errors. Both cards are about the range in view, and nothing on the page repeats another page: service health is on System, coming runs are on the timeline and on Schedules, and nothing sits between the title and the timeline.
+Overview order: page title with the time range on its right, the timeline (the lead), Jobs finished, then Errors. All three are about the range in view, and nothing on the page repeats another page: service health is on System, coming runs are on the timeline and on Schedules, and nothing sits between the title and the timeline.
 
 ## Elevation & Depth
 
@@ -248,12 +248,12 @@ The sidebar is white with a right hairline: the logo beside "Reflowfy", then lin
 A `Field` holds the label, the control and a hint; an error takes the hint's place, in red. Lists of a few choices are a `Pick`, long ones a `SearchPick` with a box to type in. Two to five short choices are a `Segmented`; the chosen one is a white tile on the grey track. A choice that is not possible stays visible, disabled.
 
 ### Time range
-On the Overview's title row: back, the range and forward; zoom out, zoom in and undo; then Live with a dot, and "Back to live" when the page does not follow the clock. The range opens a popover with quick ranges on the left and exact From and To fields on the right. A range past what the deployment keeps stays visible, disabled, with a title that says why. The range is in the page's address, so Back from a run returns to it.
+On the Overview's title row: back, the range and forward; zoom out, zoom in and undo; then Live with a dot, and "Back to live" when the page does not follow the clock. The range opens a popover with quick ranges on the left and a calendar on the right (shadcn's, two months where history is kept), with the time of day of both ends under it. Days picked are whole days until a time is typed. A range past what the deployment keeps stays visible, disabled, with a title that says why. The range is in the page's address, so Back from a run returns to it.
 
 ### Timeline (signature)
 The Overview's lead card, three columns on one shared axis: names (208px), the plot, and results (148px). The axis row (32px) holds the pipeline filter, round clock times, a Main "Now" label, and the "Failed" and "Success" headings.
 
-- **Jobs lane** (96px): on the left the jobs finished (19px/600), the records out and the change against the period before; in the plot a histogram of jobs finished (completed green, failed hatched red on top, the peak named in the corner); on the right the success rate, the failures (attempts, where the history counted them) and what the rate was before.
+- **Folders**: pipelines stand under the folder their file is in, on a 32px row with an arrow and their number. The row ends with the folder's failed jobs and success. Closed, it draws when its pipelines ran as a thin strip, failed on top. A filter shows what it finds in closed folders too. The row's button is `components/folders.tsx`, shared by pages; each page remembers its closed folders in the browser.
 - **One row per pipeline**: runs that overlap get 22px lanes of their own, four at most. Pipelines with failures come first, then those running, then by name. The row ends with its failed jobs in red and its success rate; red appears only where something failed.
 - **Bars** are 18px buttons with 4px corners in the state colours (failed is hatched). A run that goes on although jobs failed ends in a 6px red tip. Wide bars of open runs say "done / total" or a percentage. Short runs of the same moment are one bar with their number, and a red foot when one of them failed; a click zooms in on them. A running bar goes on, pale, to where it should finish ("done 04:23").
 - **Scheduled runs** are white with a 1.5px dashed outline, over a faint grey future.
@@ -263,6 +263,9 @@ The Overview's lead card, three columns on one shared axis: names (208px), the p
 
 ### Run panel
 A 420px panel at the right edge that is part of the page, not a dialog: the page shrinks beside it and stays in use. Progress, facts, the top error, then Open run, See errors and Zoom to this run. Escape closes it and gives the bar its focus back.
+
+### Jobs finished (Overview)
+Its own card under the timeline, always about every pipeline: finished, succeeded, failed (attempts, where the history counted them) and records out, each against the period before, beside a histogram of the range (completed green, failed hatched red on top).
 
 ### Errors on the Overview
 A full-width table of the range: error type, latest message (opens the run it came from), pipelines, when (24 red bars, 20px high at most, for the failures over the range, with the time of the last) and failed jobs. Pointing at a row fades the pipelines it did not hit to 28% on the timeline.

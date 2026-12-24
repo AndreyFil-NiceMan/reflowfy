@@ -18,6 +18,7 @@ import {
   rangeFromSearch,
   rangeToSearch,
   stepFor,
+  stripOf,
   successRate,
   ticks,
   totalsOf,
@@ -168,6 +169,17 @@ describe('layOut', () => {
     const { items, lanes } = layOut(Array.from({ length: 9 }, (_, i) => run(NOW - 5 * HOUR + i, null)), view, 600, NOW)
     expect(lanes).toBe(4)
     expect(Math.max(...items.map((i) => i.lane))).toBe(3)
+  })
+})
+
+describe('stripOf', () => {
+  it('joins the runs of a state that touch, and draws the failed ones last', () => {
+    const runs = [run(NOW - 5 * HOUR, NOW - 4 * HOUR, { state: 'failed' }), run(NOW - 6 * HOUR, NOW - 3 * HOUR), run(NOW - 4 * HOUR, NOW - 2 * HOUR), run(NOW - HOUR, NOW - HOUR + 1000)]
+    expect(stripOf(runs, [NOW - 6 * HOUR, NOW], 600, NOW)).toEqual([
+      { kind: 'completed', left: 0, width: 400 },
+      { kind: 'completed', left: 500, width: 4 },
+      { kind: 'failed', left: 100, width: 100 },
+    ])
   })
 })
 
