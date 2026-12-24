@@ -1,38 +1,25 @@
 import { Boxes, Cog, Database, Globe, Inbox, MessagesSquare, Plug, Rows3, Terminal, Workflow, Zap, type LucideIcon } from 'lucide-react'
-import clickhouse from '../logos/clickhouse.svg'
-import duckdb from '../logos/duckdb.svg'
-import elasticsearch from '../logos/elasticsearch.svg'
-import ibm from '../logos/ibm.svg'
-import kafka from '../logos/kafka.svg'
-import mariadb from '../logos/mariadb.svg'
-import mysql from '../logos/mysql.svg'
-import oracle from '../logos/oracle.svg'
-import postgresql from '../logos/postgresql.svg'
-import rabbitmq from '../logos/rabbitmq.svg'
-import s3 from '../logos/s3.svg'
-import snowflake from '../logos/snowflake.svg'
-import sqlite from '../logos/sqlite.svg'
-import sqlserver from '../logos/sqlserver.svg'
 import type { Connector } from '../api/types'
+import { PRODUCT_ICONS, type Product, type ProductIcon } from './productIcons'
 
 // Both lists go by a part of the name, the first that fits: the API gives a class of the project's
 // own as it is called there, and a database as its SQLAlchemy URL names it.
-const LOGOS: [string, string][] = [
-  ['elastic', elasticsearch],
-  ['kafka', kafka],
-  ['rabbit', rabbitmq],
-  ['ibm', ibm],
-  ['s3', s3],
-  ['postgres', postgresql],
-  ['mysql', mysql],
-  ['mariadb', mariadb],
-  ['oracle', oracle],
-  ['mssql', sqlserver],
-  ['sqlserver', sqlserver],
-  ['sqlite', sqlite],
-  ['snowflake', snowflake],
-  ['clickhouse', clickhouse],
-  ['duckdb', duckdb],
+const PRODUCTS: [string, Product][] = [
+  ['elastic', 'elasticsearch'],
+  ['kafka', 'kafka'],
+  ['rabbit', 'rabbitmq'],
+  ['ibm', 'ibm'],
+  ['s3', 's3'],
+  ['postgres', 'postgresql'],
+  ['mysql', 'mysql'],
+  ['mariadb', 'mariadb'],
+  ['oracle', 'oracle'],
+  ['mssql', 'sqlserver'],
+  ['sqlserver', 'sqlserver'],
+  ['sqlite', 'sqlite'],
+  ['snowflake', 'snowflake'],
+  ['clickhouse', 'clickhouse'],
+  ['duckdb', 'duckdb'],
 ]
 
 /** What is no product of its own, or cannot be told which. */
@@ -48,10 +35,17 @@ const ICONS: [string, LucideIcon][] = [
 
 const find = <T,>(list: [string, T][], name: string) => list.find(([part]) => name.toLowerCase().includes(part))?.[1]
 
-/** The product's logo, else a plain icon of its kind. */
+/** The product's own icon in the color of the text, else a plain icon of its kind. */
 export function ConnectorIcon({ of }: { of: Connector }) {
-  const logo = find(LOGOS, of.database ?? of.type)
-  if (logo) return <img className="connector-logo" src={logo} alt="" />
+  const product = find(PRODUCTS, of.database ?? of.type)
+  if (product) {
+    const { d, box = '0 0 24 24', weight }: ProductIcon = PRODUCT_ICONS[product]
+    return (
+      <svg className="product-icon" data-product={product} viewBox={box} fill="currentColor" aria-hidden="true">
+        <path d={d} stroke={weight === undefined ? undefined : 'currentColor'} strokeWidth={weight} />
+      </svg>
+    )
+  }
   const Icon = find(ICONS, of.type) ?? Plug
   return <Icon aria-hidden="true" />
 }

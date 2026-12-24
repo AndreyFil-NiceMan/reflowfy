@@ -228,7 +228,7 @@ export function Pipelines() {
                           </TableCell>
                           <TableCell>
                             <span className="pipeline-route">
-                              {p.source.type} <ArrowRight className="text-ink-3" aria-label="to" /> <ConnectorIcon of={p.destination} /> {p.destination.type}
+                              {p.source.type} <ArrowRight aria-label="to" /> <ConnectorIcon of={p.destination} /> {p.destination.type}
                             </span>
                           </TableCell>
                           <TableCell>
