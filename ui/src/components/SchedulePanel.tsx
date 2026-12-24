@@ -1,6 +1,6 @@
 // What one schedule does, when it runs next and how its last runs went.
 import { Link } from 'react-router-dom'
-import { ArrowUpRight, Pause, Play } from 'lucide-react'
+import { ArrowUpRight, CalendarClock, Pause, Play } from 'lucide-react'
 import { useExecutionPage, useStore } from '../api/store'
 import type { Schedule } from '../api/types'
 import { ago, clock, countdown, cronText, dayClock, dayWord, duration, num } from '../lib/format'
@@ -62,15 +62,16 @@ function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Sch
           </Button>
         </Alert>
       ) : (
-        <div className="flex items-center gap-3">
+        <Alert className="flex items-center gap-3">
+          <CalendarClock size={16} className="shrink-0" aria-hidden="true" />
           <div className="mr-auto">
-            <span className="text-sm text-muted-foreground">Next run</span>
-            <p className="num text-2xl font-semibold tracking-tight">in {countdown(s.next_run_at, now)}</p>
+            <AlertTitle className="num">Runs in {countdown(s.next_run_at, now)}</AlertTitle>
+            <AlertDescription className="num">{dayClock(s.next_run_at)}</AlertDescription>
           </div>
-          <PauseSchedule schedule={s} others={siblings.filter((x) => !x.paused).length} button={<Button variant="outline" />}>
+          <PauseSchedule schedule={s} others={siblings.filter((x) => !x.paused).length} button={<Button variant="outline" size="sm" />}>
             <Pause /> Pause
           </PauseSchedule>
-        </div>
+        </Alert>
       )}
 
       <dl className="kv border-t pt-5">

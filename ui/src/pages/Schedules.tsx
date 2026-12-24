@@ -121,8 +121,8 @@ export function Schedules() {
                         <Play /> Resume
                       </Button>
                     ) : (
-                      <PauseSchedule schedule={s} others={activeBeside(s)} button={<Button variant="ghost" size="icon-sm" aria-label={`Pause ${idOf(s)}`} title="Pause" />}>
-                        <Pause />
+                      <PauseSchedule schedule={s} others={activeBeside(s)} button={<Button variant="outline" size="sm" />}>
+                        <Pause /> Pause
                       </PauseSchedule>
                     )}
                   </TableCell>
