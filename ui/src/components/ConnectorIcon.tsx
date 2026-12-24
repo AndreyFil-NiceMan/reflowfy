@@ -1,4 +1,4 @@
-import { Boxes, Cog, Database, Globe, Inbox, MessagesSquare, Plug, Rows3, Terminal, Workflow, Zap, type LucideIcon } from 'lucide-react'
+import { Boxes, Cog, Database, Globe, Inbox, Plug, Rows3, Terminal, Workflow, Zap, createLucideIcon, type LucideIcon } from 'lucide-react'
 import type { Connector } from '../api/types'
 import { PRODUCT_ICONS, type Product, type ProductIcon } from './productIcons'
 
@@ -8,7 +8,6 @@ const PRODUCTS: [string, Product][] = [
   ['elastic', 'elasticsearch'],
   ['kafka', 'kafka'],
   ['rabbit', 'rabbitmq'],
-  ['ibm', 'ibm'],
   ['s3', 's3'],
   ['postgres', 'postgresql'],
   ['mysql', 'mysql'],
@@ -22,11 +21,20 @@ const PRODUCTS: [string, Product][] = [
   ['duckdb', 'duckdb'],
 ]
 
+/** Messages waiting in line between two rails: a message queue, such as IBM MQ. */
+const Queue = createLucideIcon('queue', [
+  ['path', { d: 'M2 6h20', key: 'top' }],
+  ['path', { d: 'M2 18h20', key: 'bottom' }],
+  ['rect', { x: '3', y: '10', width: '4', height: '4', rx: '0.5', key: 'first' }],
+  ['rect', { x: '10', y: '10', width: '4', height: '4', rx: '0.5', key: 'second' }],
+  ['rect', { x: '17', y: '10', width: '4', height: '4', rx: '0.5', key: 'third' }],
+])
+
 /** What is no product of its own, or cannot be told which. */
 const ICONS: [string, LucideIcon][] = [
   ['sql', Database],
   ['api', Globe],
-  ['mq', MessagesSquare],
+  ['mq', Queue],
   ['push', Inbox],
   ['pipeline', Workflow],
   ['console', Terminal],

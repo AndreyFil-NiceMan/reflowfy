@@ -18,7 +18,6 @@ describe('ConnectorIcon', () => {
     ['S3Destination', 's3'],
     ['KafkaDestination', 'kafka'],
     ['RabbitMQDestination', 'rabbitmq'],
-    ['IBMMQDestination', 'ibm'],
     ['MyPostgresOrders', 'postgresql'],
   ])('shows the icon of the product of %s', (type, icon) => expect(shown(type)).toBe(icon))
 
@@ -38,6 +37,7 @@ describe('ConnectorIcon', () => {
   it.each([
     ['SqlSource', 'lucide-database'],
     ['IDBasedAPISource', 'lucide-globe'],
+    ['IBMMQDestination', 'lucide-queue'],
     ['PipelineDestination', 'lucide-workflow'],
     ['Ledger', 'lucide-plug'],
   ])('shows a plain icon for %s', (type, icon) => expect(shown(type)).toBe(icon))
