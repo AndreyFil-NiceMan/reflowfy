@@ -1,0 +1,212 @@
+/* ---------- The list of pipelines ---------- */
+
+.pipelines-table .folder-row {
+  background: var(--surface-2);
+  font-size: var(--t-13);
+}
+
+.pipelines-table .folder-toggle {
+  height: 36px;
+  padding-left: 20px;
+}
+
+.pipelines-table .folder-toggle small {
+  margin-left: var(--s-1);
+}
+
+.pipeline-row[data-open],
+.run-row[data-open] {
+  background: var(--main-soft);
+}
+
+.pipeline-id {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 0 var(--s-3);
+  align-items: center;
+}
+
+.pipeline-tile {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--idle-soft);
+  color: var(--ink-2);
+}
+
+.pipeline-tile svg {
+  width: 16px;
+  height: 16px;
+}
+
+.pipeline-tile[data-state='failed'] {
+  background: var(--fail-soft);
+  color: var(--fail);
+}
+
+.pipeline-id .sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pipeline-route {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.pipeline-route svg {
+  width: 14px;
+  height: 14px;
+  color: var(--ink-3);
+}
+
+/* ---------- A pipeline's panel ---------- */
+
+.pipeline-tabs {
+  border-bottom: 1px solid var(--line);
+}
+
+.pipeline-tabs > * {
+  flex: none;
+}
+
+.flow-graph {
+  display: flex;
+  margin: 0;
+  padding: var(--s-2) 0 0;
+  list-style: none;
+  overflow-x: auto;
+}
+
+.flow-node {
+  position: relative;
+  display: grid;
+  flex: 1 1 0;
+  justify-items: center;
+  align-content: start;
+  min-width: 104px;
+  padding: 0 6px;
+  text-align: center;
+  font-size: var(--t-13);
+}
+
+.flow-node b {
+  max-width: 100%;
+  margin-top: var(--s-2);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.flow-node small {
+  max-width: 100%;
+  font-size: var(--t-12);
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+/* The line from the step before. */
+.flow-node + .flow-node::before {
+  content: '';
+  position: absolute;
+  top: 21px;
+  right: calc(50% + 28px);
+  left: calc(-50% + 28px);
+  height: 2px;
+  background: var(--line-strong);
+}
+
+.flow-node + .flow-node::after {
+  content: '';
+  position: absolute;
+  top: 18px;
+  right: calc(50% + 27px);
+  border-block: 4px solid transparent;
+  border-left: 6px solid var(--line-strong);
+}
+
+.flow-node-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--ink-2);
+  background: var(--surface);
+}
+
+.flow-node-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.flow-node-end .flow-node-icon {
+  border-color: transparent;
+  background: var(--main-soft);
+  color: var(--main-text);
+}
+
+.pipeline-facts {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  margin: 0;
+}
+
+.pipeline-facts > div {
+  padding: 0 var(--s-4);
+  border-left: 1px solid var(--line);
+}
+
+.pipeline-facts > div:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+
+.pipeline-facts dt,
+.pipeline-facts dd + dd {
+  font-size: var(--t-12);
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+.pipeline-facts dd {
+  margin: 0;
+  font-size: var(--t-16);
+  font-weight: 600;
+}
+
+/* ---------- A run's panel ---------- */
+
+.run-states {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--t-13);
+}
+
+.run-states a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+  text-decoration: none;
+}
+
+.run-states a:hover {
+  text-decoration: underline;
+}
+
+.run-states i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}

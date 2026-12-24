@@ -1,100 +1,154 @@
 import { useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { CalendarClock, Play, Search } from 'lucide-react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { ArrowRight, ChevronsDownUp, ChevronsUpDown, Pause, Play, Search, X } from 'lucide-react'
 import { pipelineSummaries, rangeAllowed, type RangeKey } from '../api/analytics'
 import * as historyRead from '../api/history'
 import { useLastRuns, useMaxRangeDays, useStore } from '../api/store'
 import type { PipelineHistory } from '../api/schema'
 import type { Pipeline } from '../api/types'
 import { useHistory } from '../api/useHistory'
+import { ConnectorIcon } from '../components/ConnectorIcon'
 import { Crumbs } from '../components/Crumbs'
-import { Empty, Plate, Spark, StateBadge } from '../components/bits'
+import { Empty, Spark, StateBadge } from '../components/bits'
+import { Pick, Segmented, Tip } from '../components/controls'
+import { FolderToggle, useClosedFolders } from '../components/folders'
 import { LoadProblems } from '../components/LoadProblems'
 import { useLevel } from '../components/levels'
-import { ago, cronText, duration, num, rate } from '../lib/format'
+import { PipelinePanel } from '../components/PipelinePanel'
+import { ago, countdown, cronText, num, rate } from '../lib/format'
+import { nextSchedule, stands, type Standing } from '../lib/pipelines'
 import { Badge } from '@/components/ui/badge'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
-import { Button, buttonVariants } from '@/components/ui/button'
-import { Segmented } from '../components/controls'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
-/** How the pipeline's runs went over the range (`GET /analytics/pipelines`). */
-function Record({ of: h, loading }: { of: PipelineHistory | undefined; loading: boolean }) {
+/** How the runs of one pipeline went over the range (`GET /analytics/pipelines`). */
+function Success({ of: h, loading }: { of: PipelineHistory | undefined; loading: boolean }) {
   if (loading) return <span className="dim">…</span>
   if (!h || h.runs === 0) return <span className="dim">No finished run</span>
   return (
-    <>
-      <span className={h.runs_by_state.failed ? 'num fail-text' : 'num'} title={`${num(h.runs_by_state.completed ?? 0)} of ${num(h.runs)} runs completed`}>
+    <span className="flex items-center gap-3">
+      <span className={h.runs_by_state.failed ? 'num w-12' : 'num w-12 dim'} title={`${num(h.runs_by_state.completed ?? 0)} of ${num(h.runs)} runs completed`}>
         {rate(h.success_rate)}
       </span>
-      {h.job_p95_ms !== null && (
-        <span className="dim num" title="95 of 100 jobs took this long or less">
-          p95 {duration(h.job_p95_ms)}
-        </span>
-      )}
-      {h.daily_jobs.length > 1 && <Spark values={h.daily_jobs.map((d) => d.jobs)} width={56} height={18} color="var(--main-text)" />}
-    </>
+      {h.daily_jobs.length > 1 && <Spark values={h.daily_jobs.map((d) => d.jobs)} width={64} height={18} color="var(--main-text)" />}
+    </span>
   )
 }
 
+function NextRun({ p }: { p: Pipeline }) {
+  const next = nextSchedule(p)
+  if (p.schedules.length === 0) return <span className="dim">On demand</span>
+  const paused = p.schedules.filter((s) => s.paused).length
+  return (
+    <span className="flex items-center gap-2 whitespace-nowrap">
+      {next && (
+        <span>
+          in {countdown(next.next_run_at)}
+          <span className="sub">{cronText(next.cron)}</span>
+        </span>
+      )}
+      {paused > 0 && (
+        <Badge variant="outline" className="border-warn/30 bg-warn-soft text-warn">
+          <Pause aria-hidden="true" /> {p.schedules.length > 1 ? `${paused} of ${p.schedules.length} paused` : 'Paused'}
+        </Badge>
+      )}
+    </span>
+  )
+}
+
+const typesOf = (pipelines: Pipeline[], end: 'source' | 'destination') => [...new Set(pipelines.map((p) => p[end].type))].sort()
+
 export function Pipelines() {
+  const { name } = useParams()
+  const navigate = useNavigate()
   const pipelines = useStore((s) => s.pipelines)
   const problems = useStore((s) => s.problems)
   const lastRuns = useLastRuns()
   const [q, setQ] = useState('')
-  const [kind, setKind] = useState<'all' | 'pull' | 'push' | 'scheduled'>('all')
+  const [standing, setStanding] = useState<Standing>('all')
+  const [source, setSource] = useState('')
+  const [destination, setDestination] = useState('')
+  const folders = useClosedFolders('pipelines')
   const { history } = useLevel()
   const maxDays = useMaxRangeDays()
   const range: RangeKey = rangeAllowed('7d', history, maxDays) ? '7d' : '24h'
   const past = useHistory(`pipelines ${range}`, () => historyRead.pipelines(range, maxDays), () => pipelineSummaries(pipelines, range), history)
 
-  const groups = useMemo(() => {
+  // All but the state, whose choices say how many of these each would leave.
+  const found = useMemo(() => {
     const t = q.trim().toLowerCase()
-    const match = (p: Pipeline) =>
-      (!t || `${p.name} ${p.folder} ${p.description} ${p.source.type} ${p.destination.type}`.toLowerCase().includes(t)) &&
-      (kind === 'all' || (kind === 'scheduled' ? p.schedules.length > 0 : p.kind === kind))
+    return pipelines.filter(
+      (p) =>
+        (!t || `${p.name} ${p.folder} ${p.description} ${p.source.type} ${p.destination.type}`.toLowerCase().includes(t)) &&
+        (!source || p.source.type === source) &&
+        (!destination || p.destination.type === destination),
+    )
+  }, [pipelines, q, source, destination])
+  const count = (as: Standing) => found.filter((p) => stands(p, lastRuns.get(p.name), as)).length
+
+  const groups = useMemo(() => {
     const map = new Map<string, Pipeline[]>()
-    for (const p of pipelines.filter(match)) map.set(p.folder, [...(map.get(p.folder) ?? []), p])
+    for (const p of found) if (stands(p, lastRuns.get(p.name), standing)) map.set(p.folder, [...(map.get(p.folder) ?? []), p])
     return [...map.entries()].sort(([a], [b]) => a.localeCompare(b))
-  }, [pipelines, q, kind])
+  }, [found, lastRuns, standing])
+
+  const filtered = Boolean(q.trim() || source || destination || standing !== 'all')
+  const clear = () => {
+    setQ('')
+    setStanding('all')
+    setSource('')
+    setDestination('')
+  }
+  const names = groups.map(([f]) => f).filter(Boolean)
+  const allClosed = names.length > 0 && names.every((f) => folders.closed.has(f))
+  const open = (p: Pipeline) => navigate(`/pipelines/${p.name}`)
 
   return (
     <>
-      <Crumbs title="Pipelines" items={[{ label: 'Pipelines' }]} />
+      <Crumbs title={name ?? 'Pipelines'} items={name ? [{ label: 'Pipelines', to: '/pipelines' }, { label: name }] : [{ label: 'Pipelines' }]} />
       <div className="page-head">
-        <div>
-          <h1>Pipelines</h1>
-          <p>
-            Registered from <span className="mono">pipelines/</span>, grouped by folder. Each one runs at{' '}
-            <span className="mono">/pipelines/&lt;folder&gt;/&lt;name&gt;/run</span>.
-          </p>
-        </div>
+        <h1>Pipelines</h1>
+        <span className="dim">
+          {num(pipelines.length)} in {new Set(pipelines.map((p) => p.folder)).size} folders
+        </span>
       </div>
 
       <LoadProblems problems={problems} />
 
-      <Card render={<section />}>
+      <Card className="gap-0 py-0" render={<section />}>
         <div className="filters" role="search">
-          <InputGroup className="w-72">
-            <InputGroupInput placeholder="Name, folder, source or destination" aria-label="Filter pipelines" value={q} onChange={(e) => setQ(e.target.value)} />
+          <InputGroup className="w-64">
+            <InputGroupInput placeholder="Filter pipelines" aria-label="Filter pipelines" value={q} onChange={(e) => setQ(e.target.value)} />
             <InputGroupAddon>
               <Search aria-hidden="true" />
             </InputGroupAddon>
           </InputGroup>
           <Segmented
-            aria-label="Kind"
-            value={kind}
-            onChange={setKind}
+            aria-label="State"
+            value={standing}
+            onChange={setStanding}
             choices={[
-              { value: 'all', label: 'All' },
-              { value: 'pull', label: 'Pull' },
-              { value: 'push', label: 'Push' },
-              { value: 'scheduled', label: 'Scheduled' },
+              { value: 'all', label: 'All', count: count('all') },
+              { value: 'failed', label: 'Failing', count: count('failed') },
+              { value: 'running', label: 'Running', count: count('running') },
+              { value: 'paused', label: 'Schedule paused', count: count('paused') },
+              { value: 'never', label: 'Never run', count: count('never') },
             ]}
           />
-          <span className="dim" style={{ marginLeft: 'auto', fontSize: 13 }}>
-            {num(pipelines.length)} pipelines in {new Set(pipelines.map((p) => p.folder)).size} folders
-          </span>
+          <Pick label="Source" value={source} onChange={setSource} options={[{ value: '', label: 'Any source' }, ...typesOf(pipelines, 'source').map((t) => ({ value: t, label: t }))]} />
+          <Pick label="Destination" value={destination} onChange={setDestination} options={[{ value: '', label: 'Any destination' }, ...typesOf(pipelines, 'destination').map((t) => ({ value: t, label: t }))]} />
+          {filtered && (
+            <Button variant="ghost" size="sm" onClick={clear}>
+              <X /> Clear filters
+            </Button>
+          )}
+          <Tip text={allClosed ? 'Open all folders' : 'Close all folders'}>
+            <Button variant="ghost" size="icon" className="ml-auto" disabled={filtered || names.length === 0} aria-label={allClosed ? 'Open all folders' : 'Close all folders'} onClick={() => folders.setAll(names, !allClosed)}>
+              {allClosed ? <ChevronsUpDown /> : <ChevronsDownUp />}
+            </Button>
+          </Tip>
         </div>
         {past.error && (
           <p className="fail-text" role="alert" style={{ fontSize: 13, padding: '8px 16px' }}>
@@ -103,75 +157,112 @@ export function Pipelines() {
         )}
 
         {groups.length === 0 ? (
-          <Empty title="No pipeline matches" action={<Button variant="outline" onClick={() => { setQ(''); setKind('all') }}>Clear filters</Button>}>
+          <Empty title="No pipeline matches" action={<Button variant="outline" onClick={clear}>Clear filters</Button>}>
             {problems.length > 0 && 'One that did not load is not listed: see the errors above.'}
           </Empty>
         ) : (
-          groups.map(([folder, list]) => (
-            <div key={folder} className="folder">
-              <div className="folder-head">
-                <h2>{folder}/</h2>
-                <span className="dim">{list.length} {list.length === 1 ? 'pipeline' : 'pipelines'}</span>
-              </div>
-              {list.map((p) => {
-                const last = lastRuns.get(p.name)
-                return (
-                  <div key={p.name} className={history ? 'pipe-row pipe-row-history' : 'pipe-row'}>
-                    <div>
-                      <Plate p={p} />
-                      <p className="dim" style={{ fontSize: 13, marginTop: 6, maxWidth: '70ch' }}>{p.description}</p>
-                    </div>
-                    <div>
-                      <div className="cell-label">Last run</div>
-                      <div className="cell-value">
-                        {last ? (
-                          <>
-                            <StateBadge state={last.state} />
-                            <Link to={`/executions/${last.execution_id}`} className="dim">
-                              {ago(last.created_at)}
+          <Table className="pipelines-table table-fixed">
+            <colgroup>
+              <col />
+              <col style={{ width: '15%' }} />
+              <col style={{ width: '18%' }} />
+              {history && <col style={{ width: '14%' }} />}
+              <col style={{ width: '19%' }} />
+              <col style={{ width: 92 }} />
+            </colgroup>
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">Pipeline</TableHead>
+                <TableHead scope="col">From and to</TableHead>
+                <TableHead scope="col">Last run</TableHead>
+                {history && <TableHead scope="col">Success, {range === '7d' ? '7 days' : '24 h'}</TableHead>}
+                <TableHead scope="col">Next run</TableHead>
+                <TableHead scope="col">
+                  <span className="sr-only">Actions</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            {groups.map(([folder, list]) => {
+              // A filter looks into closed folders too.
+              const closed = !filtered && folders.closed.has(folder)
+              const failed = list.filter((p) => stands(p, lastRuns.get(p.name), 'failed')).length
+              const running = list.filter((p) => stands(p, lastRuns.get(p.name), 'running')).length
+              return (
+                <TableBody key={folder}>
+                  {folder && (
+                    <TableRow className="folder-row border-y!">
+                      <TableCell className="h-9 p-0!">
+                        <FolderToggle folder={folder} count={list.length} closed={closed} disabled={filtered} onToggle={() => folders.toggle(folder)} />
+                      </TableCell>
+                      <TableCell className="h-9 py-0" />
+                      <TableCell className="h-9 py-0" colSpan={history ? 4 : 3}>
+                        {closed && (
+                          <span className="flex gap-3">
+                            {failed > 0 && <span className="fail-text">{failed} failing</span>}
+                            {running > 0 && <span className="text-run">{running} running</span>}
+                          </span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  )}
+                  {!closed &&
+                    list.map((p) => {
+                      const last = lastRuns.get(p.name)
+                      return (
+                        <TableRow key={p.name} className="pipeline-row cursor-pointer" data-open={p.name === name ? '' : undefined} onClick={() => open(p)}>
+                          <TableCell>
+                            <div className="pipeline-id">
+                              <span className="pipeline-tile" data-state={stands(p, last, 'failed') ? 'failed' : undefined}>
+                                <ConnectorIcon type={p.source.type} />
+                              </span>
+                              <div className="min-w-0">
+                                <Link className="primary-cell" to={`/pipelines/${p.name}`} onClick={(e) => e.stopPropagation()}>
+                                  {p.name}
+                                </Link>
+                                <span className="sub" title={p.description}>
+                                  {p.description}
+                                </span>
+                              </div>
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <span className="pipeline-route">
+                              {p.source.type} <ArrowRight aria-label="to" /> {p.destination.type}
+                            </span>
+                          </TableCell>
+                          <TableCell>
+                            {last ? (
+                              <span className="flex items-center gap-2 whitespace-nowrap">
+                                <StateBadge state={last.state} />
+                                <span className="dim">
+                                  {ago(last.created_at)}
+                                  {last.jobs.failed > 0 && <span className="sub text-fail">{num(last.jobs.failed)} jobs failed</span>}
+                                </span>
+                              </span>
+                            ) : (
+                              <span className="dim">Never run</span>
+                            )}
+                          </TableCell>
+                          {history && <TableCell>{past.error ? <span className="dim">Not read</span> : <Success of={past.data?.get(p.name)} loading={past.loading} />}</TableCell>}
+                          <TableCell>
+                            <NextRun p={p} />
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <Link className={buttonVariants({ variant: 'outline', size: 'sm' })} to={`/pipelines/${p.name}/run`} aria-label={`Run ${p.name}`} onClick={(e) => e.stopPropagation()}>
+                              <Play /> Run
                             </Link>
-                          </>
-                        ) : (
-                          <span className="dim">Never run</span>
-                        )}
-                      </div>
-                    </div>
-                    {history && (
-                      <div>
-                        <div className="cell-label">Succeeded · {range === '7d' ? '7 days' : '24 h'}</div>
-                        <div className="cell-value">{past.error ? <span className="dim">Not read</span> : <Record of={past.data?.get(p.name)} loading={past.loading} />}</div>
-                      </div>
-                    )}
-                    <div>
-                      <div className="cell-label">Schedule</div>
-                      <div className="cell-value whitespace-nowrap">
-                        {p.schedules.length === 0 ? (
-                          <span className="dim">On demand</span>
-                        ) : (
-                          <>
-                            <CalendarClock size={14} className="dim shrink-0" aria-hidden="true" />
-                            {cronText(p.schedules[0].cron)}
-                            {p.schedules.length > 1 && <span className="dim">+{p.schedules.length - 1}</span>}
-                            {p.schedules.some((s) => s.paused) && <Badge variant="outline" className="border-warn/30 bg-warn-soft text-warn">Paused</Badge>}
-                          </>
-                        )}
-                      </div>
-                    </div>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <Link className={buttonVariants({ variant: 'outline', size: 'sm' })} to={`/pipelines/${p.name}`}>
-                        Details
-                      </Link>
-                      <Link className={buttonVariants({ size: 'sm' })} to={`/pipelines/${p.name}/run`}>
-                        <Play /> Run
-                      </Link>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          ))
+                          </TableCell>
+                        </TableRow>
+                      )
+                    })}
+                </TableBody>
+              )
+            })}
+          </Table>
         )}
       </Card>
+
+      <PipelinePanel name={name} onClose={() => navigate('/pipelines')} />
     </>
   )
 }
