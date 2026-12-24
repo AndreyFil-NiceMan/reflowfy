@@ -1,0 +1,86 @@
+feature = "Exact time ranges for the console's Overview: jobs, errors and runs of any range, counted by the server"
+
+[[cover]]
+what = """GET /stats/timeline: the jobs finished in [since, until), by outcome with the records they
+sent, in all, per step of `step` seconds, per pipeline and in the range as long just before it;
+GET /stats/errors takes `until` and, with `parts`, says how many failed in each equal part of the
+range. For the timeline and `parts`, a range ends now at the latest and an empty one is a 422, as
+are more than 500 buckets and `parts` without `since`."""
+source = [
+    "reflowfy/reflow_manager/job_history.py",
+    "reflowfy/reflow_manager/stats_routes.py",
+    "reflowfy/contracts/stats.py",
+    "reflowfy/contracts/jobs.py",
+    "reflowfy/contracts/__init__.py",
+    "reflowfy/api/manager_proxy.py",
+]
+unit = [
+    "tests/unit/test_job_history.py::test_naive_utc",
+    "tests/unit/test_job_history.py::test_timeline_counts_a_range_by_step_by_pipeline_and_the_one_before",
+    "tests/unit/test_job_history.py::test_error_groups_until_a_time_and_over_the_range",
+    "tests/unit/test_stats_routes.py::test_the_timeline_of_a_range",
+    "tests/unit/test_stats_routes.py::test_error_groups_of_a_range_with_when_they_failed",
+    "tests/unit/test_stats_routes.py::test_a_range_that_cannot_be_answered_is_422",
+]
+e2e = [
+    "tests/e2e/test_ui_gateway.py::TestUiGatewayHistory::test_a_time_range_is_counted_by_the_database",
+    "tests/e2e/test_ui_gateway.py::TestUiGatewayHistory::test_a_range_that_cannot_be_answered_is_refused",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_reports_its_window_rate_errors_and_trimmed_jobs",
+]
+
+[cover.observability]
+none = "read-only listing routes: no new outcome, state or decision to observe"
+
+[[cover]]
+what = """GET /executions and GET /analytics/executions take `active_since`: only runs still open or
+ended from then on, so with `until` (`to`) the runs of a time range, however long before it they began (in the
+history, back to `from`)"""
+source = [
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/api/execution_routes.py",
+    "reflowfy/reflow_manager/analytics_routes.py",
+    "reflowfy/analytics/queries.py",
+]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_executions_of_a_time_range_are_those_active_in_it",
+    "tests/unit/test_api_execution_routes.py::test_the_list_forwards_the_time_range_and_the_cursor",
+    "tests/unit/test_analytics_routes.py::TestExecutions::test_the_runs_active_in_a_range_come_from_both_stores",
+    "tests/unit/test_analytics_queries.py::TestRuns::test_a_list_is_filtered_and_paged_by_parameters",
+]
+e2e = [
+    "tests/e2e/test_ui_gateway.py::TestUiGatewayHistory::test_a_time_range_is_counted_by_the_database",
+    "tests/e2e/test_analytics_api.py::TestAFinishedRun::test_the_runs_active_in_a_range",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_reports_its_window_rate_errors_and_trimmed_jobs",
+]
+
+[cover.observability]
+none = "a filter on read-only listing routes: no new outcome, state or decision to observe"
+
+[[cover]]
+what = """GET /analytics/errors: every pipeline's failures by error type in one read (the 50 most
+frequent types), with the
+pipelines and the failures in each equal part of the range; GET /analytics/pipelines says how
+many attempts of each pipeline failed"""
+source = [
+    "reflowfy/analytics/queries.py",
+    "reflowfy/reflow_manager/analytics_routes.py",
+    "reflowfy/contracts/analytics.py",
+    "reflowfy/api/manager_proxy.py",
+]
+unit = [
+    "tests/unit/test_analytics_queries.py::TestErrors::test_every_pipelines_failures_with_when_they_were",
+    "tests/unit/test_analytics_queries.py::TestPipelines::test_runs_jobs_and_times_per_pipeline",
+    "tests/unit/test_analytics_routes.py::TestErrors::test_across_pipelines_in_parts_of_the_range",
+]
+e2e = ["tests/e2e/test_analytics_api.py::TestAFinishedRun::test_its_errors_among_every_pipelines"]
+e2e_dist = [
+    "tests/e2e_distributed/test_analytics_api.py::test_the_jobs_the_workers_ran_are_the_history_the_api_answers",
+]
+
+[cover.observability]
+none = "read-only history routes, timed and counted by the existing reflowfy_analytics_query_* metrics"

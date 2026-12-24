@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import { EXECUTIONS, SCHEDULES } from '../../src/api/mockData'
-import { without } from '../../src/api/runs'
-import type { ErrorRow } from '../../src/api/analytics'
 import type { Execution, Schedule } from '../../src/api/types'
 import {
   DAY,
@@ -137,6 +135,35 @@ describe('layOut', () => {
     expect(items[1]).toMatchObject({ left: 593, width: 7 })
   })
 
+  const ends = (i: { left: number; width: number }) => i.left + i.width
+
+  it.each([
+    ['an hour ago', NOW - HOUR, 20_000],
+    ['just now', NOW - 50_000, 20_000],
+    ['at the start of the range', NOW - 6 * HOUR, 20_000],
+    ['on both sides of a step of the axis', NOW - 2 * HOUR - 20_000, 20_000],
+  ])('shows each of a few short runs, none under another: %s', (_, first, apart) => {
+    const three = [0, 1, 2].map((n) => run(first + n * apart, first + n * apart + 2000, { state: n === 1 ? 'completed' : 'failed' }))
+    for (const width of [600, 1100]) {
+      const { items, lanes } = layOut(three, view, width, NOW)
+      expect(items.map((i) => i.runs.map((e) => e.state))).toEqual([['failed'], ['completed'], ['failed']])
+      expect(lanes).toBe(1)
+      expect(items[1].left).toBeGreaterThan(ends(items[0]))
+      expect(items[2].left).toBeGreaterThan(ends(items[1]))
+      expect(items[0].left).toBeGreaterThanOrEqual(0)
+      expect(ends(items[2])).toBeLessThanOrEqual(width)
+    }
+  })
+
+  it('keeps a long run and the short ones around it apart', () => {
+    const runs = [run(NOW - 3 * HOUR, NOW - 3 * HOUR + 1000), run(NOW - 3 * HOUR + 2000, NOW - 2 * HOUR), run(NOW - 2 * HOUR + 1000, NOW - 2 * HOUR + 2000)]
+    const { items } = layOut(runs, view, 600, NOW)
+    expect(items).toHaveLength(3)
+    expect(items[1].left).toBeGreaterThan(ends(items[0]))
+    expect(items[2].left).toBeGreaterThan(ends(items[1]))
+    expect(ends(items[1])).toBeCloseTo(400, 0)
+  })
+
   it('has at most four lanes', () => {
     const { items, lanes } = layOut(Array.from({ length: 9 }, (_, i) => run(NOW - 5 * HOUR + i, null)), view, 600, NOW)
     expect(lanes).toBe(4)
@@ -173,32 +200,5 @@ describe('firesIn', () => {
     expect(groups.flat()).toEqual(times)
     expect(groups.length).toBeLessThan(5)
     expect(groupTimes(times, [NOW, NOW + 2 * HOUR], 900)).toHaveLength(24)
-  })
-})
-
-describe('errors of a window in the past', () => {
-  const row = (error_type: string, failed_jobs: number, last: number): ErrorRow => ({
-    error_type,
-    message: 'x',
-    failures: failed_jobs,
-    failed_jobs,
-    pipelines: ['a'],
-    affected_runs: 1,
-    first_seen: iso(NOW - 5 * HOUR),
-    last_seen: iso(last),
-    sample: null,
-    series: [],
-    retried: false,
-  })
-
-  it('are those since its start without those since its end', () => {
-    const to = NOW - HOUR
-    const rows = without([row('A', 10, NOW), row('B', 4, NOW), row('C', 2, NOW - 2 * HOUR)], [row('A', 3, NOW), row('B', 4, NOW)], to)
-    expect(rows.map((r) => [r.error_type, r.failed_jobs])).toEqual([
-      ['A', 7],
-      ['C', 2],
-    ])
-    expect(rows[0].last_seen).toBe(iso(to))
-    expect(rows[1].last_seen).toBe(iso(NOW - 2 * HOUR))
   })
 })

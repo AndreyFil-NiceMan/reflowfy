@@ -29,6 +29,7 @@ from reflowfy.contracts import (
     ExecutionStats,
     FoundRecords,
     JobRow,
+    JobsTimeline,
     Overview,
     RunAccepted,
     SearchableSources,
@@ -37,6 +38,7 @@ from reflowfy.contracts import (
 from reflowfy.contracts.analytics import (
     AnalyticsOverview,
     AnalyticsStatus,
+    ErrorsHistory,
     HistoryExecutionDetail,
     HistoryExecutionPage,
     HistoryJobDetail,
@@ -73,6 +75,7 @@ FORWARDED: Tuple[Tuple[str, str, Any], ...] = (
     ("PATCH", "/executions/{execution_id}/state", ExecutionRow),
     # Stats
     ("GET", "/stats/overview", Overview),
+    ("GET", "/stats/timeline", JobsTimeline),
     ("GET", "/stats/pipelines", Dict[str, Any]),
     ("GET", "/stats/pipelines/{pipeline_name}", Dict[str, Any]),
     ("GET", "/stats/failures", Dict[str, Any]),
@@ -97,6 +100,7 @@ FORWARDED: Tuple[Tuple[str, str, Any], ...] = (
     # Run history from ClickHouse (404 while analytics is off, 503 while it does not answer)
     ("GET", "/analytics/status", AnalyticsStatus),
     ("GET", "/analytics/overview", AnalyticsOverview),
+    ("GET", "/analytics/errors", ErrorsHistory),
     ("GET", "/analytics/pipelines", PipelineHistoryList),
     ("GET", "/analytics/pipelines/{pipeline_name}/timeseries", TimeSeries),
     ("GET", "/analytics/pipelines/{pipeline_name}/errors", PipelineErrors),

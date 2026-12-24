@@ -134,7 +134,7 @@ describe('Errors on the API', () => {
 })
 
 describe('Errors with history on', () => {
-  it('reads each pipeline\'s error types for the range and shows one row per type', async () => {
+  it('reads every pipeline\'s error types for the range and shows one row per type', async () => {
     const api = fakeApi()
     api.db.history = history()
     const { user } = await renderAt('/errors')
@@ -151,20 +151,18 @@ describe('Errors with history on', () => {
     // The sample is the newest failure's.
     expect(within(destination).getByRole('link', { name: /Open a failing job/ })).toHaveAttribute('href', '/executions/e-hist-2?tab=errors&job=j-hist-2')
     expect(rowOf('KeyError')).toHaveTextContent('never retried')
-    // A pipeline with no job in the range is not asked for its errors.
-    expect(api.sent('GET', /^\/analytics\/pipelines\/idle\/errors$/)).toHaveLength(0)
 
     await user.click(range('7 days'))
     await waitFor(() => {
-      const asked = api.sent('GET', /^\/analytics\/pipelines\/orders_sync\/errors$/).at(-1)!.query.from
+      const asked = api.sent('GET', /^\/analytics\/errors$/).at(-1)!.query.from
       expect(Date.now() - Date.parse(asked)).toBeGreaterThan(6.9 * 24 * 3600_000)
     })
 
-    const before = api.sent('GET', /^\/analytics\/pipelines$/).length
+    const before = api.sent('GET', /^\/analytics\/errors$/).length
     await user.selectOptions(screen.getByRole('combobox', { name: 'Pipeline' }), 'orders_sync')
     await waitFor(() => expect(rows()).toHaveLength(1))
     expect(rowOf('DestinationError')).toHaveTextContent('4')
-    expect(api.sent('GET', /^\/analytics\/pipelines$/)).toHaveLength(before)
+    expect(api.sent('GET', /^\/analytics\/errors$/)).toHaveLength(before)
   })
 
   it('offers only the ranges the deployment keeps', async () => {
@@ -180,7 +178,7 @@ describe('Errors with history on', () => {
   it('says so when the history does not answer', async () => {
     const api = fakeApi()
     api.db.history = history()
-    api.fail('GET', /^\/analytics\/pipelines$/, 503, { detail: 'ClickHouse did not answer' })
+    api.fail('GET', /^\/analytics\/errors$/, 503, { detail: 'ClickHouse did not answer' })
     await renderAt('/errors')
     await onSource('live')
     await screen.findByText('The history could not be read')

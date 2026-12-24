@@ -472,6 +472,64 @@ def test_error_groups_across_executions(client, db):
 def test_error_groups_on_an_empty_database(client):
     assert client.get("/stats/errors").json() == {
         "since": None,
+        "until": None,
         "total_failed_jobs": 0,
         "groups": [],
     }
+
+
+def test_error_groups_of_a_range_with_when_they_failed(client, db):
+    _recent(db)  # three failures five minutes ago, one three days ago
+    now = utc_now()
+    since, until = (now - timedelta(hours=1)).isoformat(), (now - timedelta(minutes=1)).isoformat()
+
+    body = client.get(
+        "/stats/errors", params={"since": since, "until": until, "parts": 4, "pipeline": "beta"}
+    ).json()
+    assert (body["since"], body["until"], body["total_failed_jobs"]) == (since, until, 2)
+    assert {g["error_type"]: g["over_time"] for g in body["groups"]} == {
+        "KeyError": [0, 0, 0, 1],
+        "TimeoutError": [0, 0, 0, 1],
+    }
+
+    # Until now when not said; without parts the answer holds no counts over time.
+    to_now = client.get("/stats/errors", params={"since": since, "parts": 2}).json()
+    assert [sum(g["over_time"]) for g in to_now["groups"]] == [2, 1] and to_now["until"]
+    earlier = client.get("/stats/errors", params={"until": since}).json()
+    assert [(g["error_type"], g["count"]) for g in earlier["groups"]] == [("KeyError", 1)]
+    assert "over_time" not in earlier["groups"][0]
+
+
+def test_a_range_that_cannot_be_answered_is_422(client):
+    since = (utc_now() - timedelta(hours=1)).isoformat()
+    for path, params, detail in (
+        ("/stats/errors", {"parts": 4}, "parts needs since"),
+        (
+            "/stats/errors",
+            {"since": since, "until": since, "parts": 4},
+            "since must be before until",
+        ),
+        ("/stats/timeline", {"since": since, "until": since}, "since must be before until"),
+        ("/stats/timeline", {"since": since, "step": 7}, "at most 500 buckets"),
+    ):
+        response = client.get(path, params=params)
+        assert response.status_code == 422 and detail in response.json()["detail"]
+
+
+def test_the_timeline_of_a_range(client, db):
+    _recent(db)
+    since = (utc_now() - timedelta(hours=1)).isoformat()
+
+    body = client.get("/stats/timeline", params={"since": since, "step": 300}).json()
+
+    assert body["since"] == since and body["step_seconds"] == 300
+    assert (body["total"]["completed"], body["total"]["failed"]) == (1, 3)
+    assert sum(b["failed"] for b in body["buckets"]) == 3 and len(body["buckets"]) in (12, 13)
+    assert [(p["pipeline"], p["failed"]) for p in body["pipelines"]] == [("alpha", 1), ("beta", 2)]
+    assert body["before"]["failed"] == 0
+
+    # The range ends now at the latest, however far ahead it was asked for.
+    ahead = client.get(
+        "/stats/timeline", params={"since": since, "until": "9999-12-31T23:00:00-05:00"}
+    ).json()
+    assert ahead["total"] == body["total"] and ahead["until"] < "9999"

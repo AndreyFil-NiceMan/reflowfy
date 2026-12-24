@@ -85,9 +85,9 @@ export function errorsExplorer(executions: Execution[], range: RangeKey): ErrorR
     .sort((a, b) => b.failed_jobs - a.failed_jobs)
 }
 
-/** The live level's answer: `/stats/errors?since=` (the last 24 hours, failed jobs in Postgres).
- * Postgres keeps each job's latest attempt only, so failures equal failed jobs and there is
- * no per-hour series. */
+/** The live level's answer: `/stats/errors?since=` (a range of the last 24 hours, failed jobs in
+ * Postgres). Postgres keeps each job's latest attempt only, so failures equal failed jobs; the
+ * series is there when the range was asked for in `parts`. */
 export function errorsFromManager(groups: A.ErrorGroup[]): ErrorRow[] {
   return groups.map((g) => {
     const [group] = live.toErrorGroups([g])
@@ -102,7 +102,7 @@ export function errorsFromManager(groups: A.ErrorGroup[]): ErrorRow[] {
       first_seen: group.first_seen,
       last_seen: group.last_seen,
       sample: execution && group.sample_job_id ? { execution_id: execution, job_id: group.sample_job_id } : null,
-      series: [],
+      series: g.over_time ?? [],
       retried: !NEVER_RETRIED.has(group.error_type),
     }
   })
@@ -187,6 +187,7 @@ export function pipelineSummaries(pipelines: Pipeline[], range: RangeKey): Map<s
         jobs: days.reduce((a, d) => a + d.jobs, 0),
         job_p50_ms: p50,
         job_p95_ms: p50 * (2 + r() * 2),
+        failures: failed,
         last_run_at: new Date(NOW).toISOString(),
         last_state: 'completed',
         daily_jobs: days.map((d) => ({ day: d.at, jobs: d.jobs })),

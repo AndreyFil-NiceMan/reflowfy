@@ -136,15 +136,17 @@ async def list_executions(
     triggered_by: Optional[str] = None,
     since: Optional[datetime] = None,
     until: Optional[datetime] = None,
+    active_since: Optional[datetime] = None,
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     before: Optional[str] = None,
     latest: bool = False,
 ) -> Any:
     """Executions, newest first; ``pipeline``, ``state`` and ``triggered_by`` (each
-    comma-separated for several), ``since`` and ``until`` filter, ``limit``/``offset`` page, or ``before`` (the last id
-    of the previous page) for pages a new run does not shift. ``latest``: only the newest
-    execution of each pipeline.
+    comma-separated for several), ``since`` and ``until`` (when it was created) and
+    ``active_since`` (still open, or ended from then on) filter, ``limit``/``offset`` page, or
+    ``before`` (the last id of the previous page) for pages a new run does not shift.
+    ``latest``: only the newest execution of each pipeline.
 
     Each row is the execution without its runtime params (``/executions/{id}/status``).
     """
@@ -158,7 +160,7 @@ async def list_executions(
     ):
         if value is not None:
             query[key] = value
-    for key, moment in (("since", since), ("until", until)):
+    for key, moment in (("since", since), ("until", until), ("active_since", active_since)):
         if moment is not None:
             query[key] = moment.isoformat()
     return await _forward("GET", _LIST_ROUTE, _LIST_ROUTE, {422}, params=query)

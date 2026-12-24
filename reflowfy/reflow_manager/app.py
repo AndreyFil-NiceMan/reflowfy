@@ -620,14 +620,17 @@ def list_executions(
     ),
     since: Optional[datetime] = Query(None, description="Created at or after (UTC)"),
     until: Optional[datetime] = Query(None, description="Created before (UTC)"),
+    active_since: Optional[datetime] = Query(
+        None, description="Still open, or ended at or after (UTC)"
+    ),
     limit: int = Query(50, ge=1, le=EXECUTION_PAGE_MAX),
     offset: int = Query(0, ge=0),
     before: Optional[str] = Query(None, description="Only executions listed after this one"),
     latest: bool = Query(False, description="Only the newest execution of each pipeline"),
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> List[Dict[str, Any]]:
-    """Executions, newest first; ``pipeline``, ``state``, ``triggered_by``, ``since`` and
-    ``until`` filter, ``limit``/``offset`` page.
+    """Executions, newest first; ``pipeline``, ``state``, ``triggered_by``, ``since``,
+    ``until`` and ``active_since`` filter, ``limit``/``offset`` page.
 
     ``before`` (the last execution id of the previous page) pages on ``(created_at,
     execution_id)`` instead, so a run started while you page does not shift the pages.
@@ -646,6 +649,7 @@ def list_executions(
         triggers=triggers,
         since=_naive_utc(since) if since else None,
         until=_naive_utc(until) if until else None,
+        active_since=_naive_utc(active_since) if active_since else None,
         before=before,
         latest=latest,
     )

@@ -84,6 +84,31 @@ METRICS: Dict[str, Tuple[str, str, Optional[str]]] = {
 }
 
 
+#: Jobs to find the latest outcome of, without reading every job of the range for it.
+_FAILED_IN_RANGE = """job_id IN (
+               SELECT job_id FROM {db}.job_outcomes
+               WHERE completed_at >= {start:DateTime64(3, 'UTC')}
+                 AND completed_at < {end:DateTime64(3, 'UTC')} AND outcome = {failed:String}
+           )"""
+
+
+def _error_columns(jobs: str) -> str:
+    """What the failures of one error type add up to, as ``_error_type`` reads them. A job of
+    ``failed_jobs`` is one (of those ``jobs`` names) whose latest outcome is the failure."""
+    return f"""error_type, count() AS failures, uniqExactIf(job_id, job_id IN (
+           SELECT job_id FROM {{db}}.job_outcomes
+           WHERE {jobs}
+             AND completed_at >= {{start:DateTime64(3, 'UTC')}}
+           GROUP BY job_id
+           HAVING argMax(outcome, completed_at) = {{failed:String}}
+       )) AS failed_jobs,
+       uniqExact(execution_id) AS runs, min(completed_at) AS first_seen,
+       max(completed_at) AS last_seen,
+       argMax(error_message, completed_at) AS sample_message,
+       argMax(job_id, completed_at) AS sample_job_id,
+       argMax(execution_id, completed_at) AS sample_execution_id"""
+
+
 #: What a run's row in a list holds, as ``history_execution`` reads it.
 RUN_COLUMNS = """execution_id, pipeline_name, state, triggered_by, mode,
        parent_execution_id, depth, total_jobs, jobs_completed, jobs_failed,
@@ -116,8 +141,8 @@ class TimeRange:
     ) -> "TimeRange":
         """``end`` defaults to now, ``start`` to a day before it. A range that is empty or
         wider than ``max_days``, or a time no history can hold, is a :class:`QueryError`."""
-        end = _asked(end) if end is not None else (now or datetime.now(timezone.utc))
-        start = _asked(start) if start is not None else end - timedelta(days=1)
+        end = asked(end) if end is not None else (now or datetime.now(timezone.utc))
+        start = asked(start) if start is not None else end - timedelta(days=1)
         if start >= end:
             raise QueryError("from must be before to")
         if end - start > timedelta(days=max_days):
@@ -157,7 +182,7 @@ def _aware(moment: datetime) -> datetime:
 YEARS = range(1970, 2299)
 
 
-def _asked(moment: datetime) -> datetime:
+def asked(moment: datetime) -> datetime:
     """A time of a request in UTC; a :class:`QueryError` for one out of ``YEARS`` (at the
     ends of the calendar the conversion itself overflows)."""
     if moment.year not in YEARS:
@@ -329,15 +354,15 @@ GROUP BY pipeline_name""",
         ran = {**window.hourly_params(), "cancelled": JobState.CANCELLED}
         jobs = self.rows(
             "pipelines_jobs",
-            """SELECT pipeline_name, toStartOfDay(hour) AS day, countMerge(jobs) AS jobs,
-       quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_ms) AS q
+            """SELECT pipeline_name, toStartOfDay(hour) AS day, countMerge(hourly.jobs) AS jobs,
+       countMergeIf(hourly.jobs, outcome = {failed:String}) AS failures
 FROM """
             + HOURLY
             + """
 WHERE outcome != {cancelled:String}
 GROUP BY pipeline_name, day
 ORDER BY day""",
-            ran,
+            {**ran, "failed": JobState.FAILED},
         )
         spread = self.rows(
             "pipelines_spread",
@@ -364,6 +389,7 @@ GROUP BY pipeline_name""",
                     "jobs": 0,
                     "job_p50_ms": None,
                     "job_p95_ms": None,
+                    "failures": 0,
                     "last_run_at": None,
                     "last_state": None,
                     "daily_jobs": [],
@@ -382,6 +408,7 @@ GROUP BY pipeline_name""",
         for row in jobs:
             item = entry(str(row["pipeline_name"]))
             item["jobs"] += int(row["jobs"])
+            item["failures"] += int(row["failures"])
             item["daily_jobs"].append({"day": iso(row["day"]), "jobs": int(row["jobs"])})
         for row in spread:
             item = entry(str(row["pipeline_name"]))
@@ -397,6 +424,43 @@ GROUP BY pipeline_name""",
             "window": window.window(),
             "pipelines": sorted(found.values(), key=lambda item: item["pipeline"]),
         }
+
+    def errors_across(self, window: TimeRange, parts: int) -> Dict[str, Any]:
+        """Every pipeline's failures by error type (the 50 most frequent types), with how
+        many fell in each of ``parts`` equal parts of the range."""
+        span_ms = (to_ms(window.end) - to_ms(window.start)) // timedelta(milliseconds=1)
+        rows = self.rows(
+            "errors",
+            """SELECT """ + _error_columns(_FAILED_IN_RANGE) + """,
+       arraySort(groupUniqArray(pipeline_name)) AS pipelines,
+       sumMap([intDiv((toUnixTimestamp64Milli(completed_at)
+                       - toUnixTimestamp64Milli({start:DateTime64(3, 'UTC')})) * {parts:UInt32},
+                      {span_ms:UInt64})], [toUInt64(1)]) AS by_part
+FROM {db}.job_outcomes
+WHERE completed_at >= {start:DateTime64(3, 'UTC')} AND completed_at < {end:DateTime64(3, 'UTC')}
+  AND outcome = {failed:String}
+GROUP BY error_type
+ORDER BY failures DESC, error_type
+LIMIT 50""",
+            {
+                **window.params(),
+                "failed": JobState.FAILED,
+                "parts": parts,
+                "span_ms": max(span_ms, 1),
+            },
+        )
+
+        def across(row: Mapping[str, Any]) -> Dict[str, Any]:
+            over_time = [0] * parts
+            for part, failures in zip(*cast(Sequence[Sequence[Any]], row["by_part"])):
+                over_time[int(part)] = int(failures)
+            return {
+                **_error_type(row),
+                "pipelines": [str(name) for name in cast(Sequence[Any], row["pipelines"])],
+                "over_time": over_time,
+            }
+
+        return {"window": window.window(), "errors": [across(r) for r in rows]}
 
     # ----- one pipeline -------------------------------------------------------------
 
@@ -447,18 +511,7 @@ ORDER BY at"""
     def errors(self, pipeline: str, window: TimeRange) -> Dict[str, Any]:
         rows = self.rows(
             "pipeline_errors",
-            """SELECT error_type, count() AS failures, uniqExactIf(job_id, job_id IN (
-           SELECT job_id FROM {db}.job_outcomes
-           WHERE pipeline_name = {pipeline:String}
-             AND completed_at >= {start:DateTime64(3, 'UTC')}
-           GROUP BY job_id
-           HAVING argMax(outcome, completed_at) = {failed:String}
-       )) AS failed_jobs,
-       uniqExact(execution_id) AS runs, min(completed_at) AS first_seen,
-       max(completed_at) AS last_seen,
-       argMax(error_message, completed_at) AS sample_message,
-       argMax(job_id, completed_at) AS sample_job_id,
-       argMax(execution_id, completed_at) AS sample_execution_id
+            """SELECT """ + _error_columns("pipeline_name = {pipeline:String}") + """
 FROM {db}.job_outcomes
 WHERE pipeline_name = {pipeline:String}
   AND completed_at >= {start:DateTime64(3, 'UTC')} AND completed_at < {end:DateTime64(3, 'UTC')}
@@ -471,20 +524,7 @@ LIMIT 50""",
         return {
             "window": window.window(),
             "pipeline": pipeline,
-            "errors": [
-                {
-                    "error_type": str(r["error_type"]) or NO_ERROR_TYPE,
-                    "failures": int(r["failures"]),
-                    "failed_jobs": int(r["failed_jobs"]),
-                    "runs": int(r["runs"]),
-                    "first_seen": iso(r["first_seen"]),
-                    "last_seen": iso(r["last_seen"]),
-                    "sample_message": mask_error_text(_blank_none(r["sample_message"])),
-                    "sample_job_id": str(r["sample_job_id"]),
-                    "sample_execution_id": str(r["sample_execution_id"]),
-                }
-                for r in rows
-            ],
+            "errors": [_error_type(r) for r in rows],
         }
 
     def steps(self, pipeline: str, window: TimeRange) -> Dict[str, Any]:
@@ -584,14 +624,16 @@ LIMIT 100""",
         triggered_by: Optional[str],
         before: Optional[Tuple[datetime, str]],
         limit: int,
+        active_since: Optional[datetime] = None,
     ) -> List[Dict[str, Any]]:
-        """Finished runs created in the range, newest first (``created_at``, then id),
-        after ``before`` when given; ``limit`` rows at most."""
+        """Finished runs created in the range (and ended from ``active_since`` on), newest
+        first (``created_at``, then id), after ``before`` when given; ``limit`` rows at most."""
         params: Dict[str, Any] = {
             **window.params(),
             "pipeline": pipeline or "",
             "states": list(states),
             "trigger": triggered_by or "",
+            "active_since": at(active_since or datetime(YEARS.start, 1, 1)),
             "limit": limit,
             "before_at": at(before[0] if before else window.end),
             "before_id": before[1] if before else "",
@@ -602,6 +644,7 @@ LIMIT 100""",
             """SELECT """ + RUN_COLUMNS + """
 FROM {db}.executions FINAL
 WHERE created_at >= {start:DateTime64(3, 'UTC')} AND created_at < {end:DateTime64(3, 'UTC')}
+  AND completed_at >= {active_since:DateTime64(3, 'UTC')}
   AND ({pipeline:String} = '' OR pipeline_name = {pipeline:String})
   AND (empty({states:Array(String)}) OR has({states:Array(String)}, state))
   AND ({trigger:String} = '' OR triggered_by = {trigger:String})
@@ -867,6 +910,20 @@ _JOB_FIELDS = """job_id, execution_id, pipeline_name, outcome, error_type, error
        completed_at"""
 
 
+def _error_type(row: Mapping[str, Any]) -> Dict[str, Any]:
+    return {
+        "error_type": str(row["error_type"]) or NO_ERROR_TYPE,
+        "failures": int(row["failures"]),
+        "failed_jobs": int(row["failed_jobs"]),
+        "runs": int(row["runs"]),
+        "first_seen": iso(row["first_seen"]),
+        "last_seen": iso(row["last_seen"]),
+        "sample_message": mask_error_text(_blank_none(row["sample_message"])),
+        "sample_job_id": str(row["sample_job_id"]),
+        "sample_execution_id": str(row["sample_execution_id"]),
+    }
+
+
 def _error_entry(entry: Any) -> Dict[str, Any]:
     """One ``error_history`` element: clickhouse-connect reads a named tuple as a dict
     (``{type, message, at}``), a plain one as a tuple."""
@@ -953,6 +1010,6 @@ def decode_cursor(cursor: str) -> Tuple[datetime, str]:
     try:
         text = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
         at, _, key = text.partition("|")
-        return _asked(datetime.fromisoformat(at)), key
+        return asked(datetime.fromisoformat(at)), key
     except (binascii.Error, UnicodeDecodeError, ValueError):
         raise QueryError("cursor is not one an answer gave") from None

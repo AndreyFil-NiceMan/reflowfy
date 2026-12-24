@@ -161,40 +161,56 @@ export interface Item {
 
 export const MOST_LANES = 4
 const NARROW = 9
-/** Short runs are put together per this many pixels, so a block says when as well as how many. */
+/** The least width of a run, and of a block with the number of its runs in it. */
+const LEAST = 7
+const LEAST_BLOCK = 20
+const GAP = 1.5
+/** Short runs that do not fit side by side are put together per this many pixels, so a block says
+ * when as well as how many. */
 const CELL = 26
 
-/** The runs of one pipeline (oldest first) as bars over `width` pixels; runs that overlap in time
- * go on lanes of their own. */
+/** The runs of one pipeline (oldest first) as bars over `width` pixels. No bar covers another: runs
+ * that overlap in time go on lanes of their own, and a short run, drawn wider than it lasted, moves
+ * its neighbour aside. */
 export function layOut(runs: Execution[], [from, to]: Window, width: number, now: number): { items: Item[]; lanes: number } {
   const x = (t: number) => ((Math.min(Math.max(t, from), to) - from) / (to - from)) * width
   const cell = stepFor(to - from, width / CELL)
+  const fit = Math.floor((cell / (to - from)) * width / (LEAST + GAP))
   const short = (e: Execution) => Boolean(e.completed_at) && x(endOf(e, now)) - x(startOf(e)) < NARROW
   const crowded = runs.filter(short).length > width / 10
-  const drawn: { runs: Execution[]; left: number; right: number; cell: number | null }[] = []
+
+  const cells: { runs: Execution[]; at: number | null }[] = []
   for (const e of runs) {
-    const left = x(startOf(e))
-    const right = x(endOf(e, now))
-    const open = drawn.at(-1)
     const at = short(e) ? floorTo(startOf(e), cell) : null
-    if (open && at !== null && open.cell === at && (crowded || left - open.right < 4)) {
-      open.runs.push(e)
-      open.right = Math.max(open.right, right)
-    } else drawn.push({ runs: [e], left, right, cell: at })
+    const open = cells.at(-1)
+    if (open && at !== null && open.at === at) open.runs.push(e)
+    else cells.push({ runs: [e], at })
   }
-  const until: number[] = []
-  const items = drawn.map((d) => {
-    const start = startOf(d.runs[0])
-    const end = Math.max(...d.runs.map((e) => endOf(e, now)))
-    const free = until.findIndex((t) => t <= start)
-    const lane = free < 0 ? until.length : free
-    until[lane] = end
-    const many = d.runs.length > 1
-    const w = Math.max(d.right - d.left - (many ? 1.5 : 0), many ? 8 : 7)
-    // A bar has a least width; a run of just now must not reach past now for it.
-    return { runs: d.runs, left: Math.max(0, Math.min(d.left, x(now) - w)), width: w, lane: Math.min(lane, MOST_LANES - 1) }
-  })
-  return { items, lanes: Math.min(Math.max(until.length, 1), MOST_LANES) }
+  const drawn = cells.flatMap((c) => (crowded || c.runs.length > fit ? [c.runs] : c.runs.map((e) => [e])))
+
+  const lanes: { until: number; bars: { runs: Execution[]; left: number; right: number; least: number }[] }[] = []
+  for (const together of drawn) {
+    const start = startOf(together[0])
+    const until = Math.max(...together.map((e) => endOf(e, now)))
+    let lane = lanes.find((l) => l.until <= start)
+    if (!lane) lanes.push((lane = { until, bars: [] }))
+    lane.until = until
+    const least = together.length > 1 ? LEAST_BLOCK : LEAST
+    const before = lane.bars.at(-1)
+    const left = Math.max(x(start), before ? before.right + GAP : 0)
+    lane.bars.push({ runs: together, left, right: Math.max(x(until), left + least), least })
+  }
+  // Nothing that has begun may reach past now: what does goes back, and moves those before it.
+  for (const { bars } of lanes) {
+    let edge = x(now)
+    for (const b of bars.toReversed()) {
+      b.right = Math.min(b.right, edge)
+      b.left = Math.max(0, Math.min(b.left, b.right - b.least))
+      edge = b.left - GAP
+    }
+  }
+  const items = lanes.flatMap(({ bars }, n) => bars.map((b) => ({ runs: b.runs, left: b.left, width: b.right - b.left, lane: Math.min(n, MOST_LANES - 1) })))
+  return { items: items.toSorted((a, b) => startOf(a.runs[0]) - startOf(b.runs[0])), lanes: Math.min(Math.max(lanes.length, 1), MOST_LANES) }
 }
 
 /** The period of the crons that repeat evenly; null for any other. */

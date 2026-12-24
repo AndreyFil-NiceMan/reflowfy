@@ -113,7 +113,7 @@ function Errors({ window: view, following, label, runs, now, onLook }: { window:
                   </td>
                   <td>{r.pipelines.join(', ')}</td>
                   <td>
-                    <Seen row={r} window={view} now={now} />
+                    <When row={r} />
                   </td>
                   <td className="r num">
                     <b>{num(r.failed_jobs)}</b>
@@ -128,17 +128,18 @@ function Errors({ window: view, following, label, runs, now, onLook }: { window:
   )
 }
 
-/** From the first failure of a type to its last, over the part of the range that has passed. */
-function Seen({ row, window: [from, to], now }: { row: ErrorRow; window: Window; now: number }) {
-  const end = Math.min(to, now)
-  const part = (t: number) => Math.min(Math.max((t - from) / (end - from), 0), 1) * 100
-  const left = part(Date.parse(row.first_seen))
-  const right = part(Date.parse(row.last_seen))
+/** How a type's failures are spread over the part of the range that has passed. */
+function When({ row }: { row: ErrorRow }) {
+  const most = Math.max(...row.series)
   return (
-    <span className="error-seen num">
-      <span className="error-seen-track" aria-hidden="true">
-        <i style={{ left: `min(${left}%, 100% - 4px)`, width: `${right - left}%` }} />
-      </span>
+    <span className="error-when num">
+      {row.series.length > 0 && (
+        <span className="error-when-bars" aria-hidden="true">
+          {row.series.map((n, i) => (
+            <i key={i} style={{ height: n > 0 ? `${Math.max((n / most) * 100, 14)}%` : 0 }} />
+          ))}
+        </span>
+      )}
       last {dayClock(row.last_seen).replace(/^Today /, '')}
     </span>
   )

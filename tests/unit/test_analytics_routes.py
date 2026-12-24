@@ -111,6 +111,10 @@ class FakeQueries:
         self._check("errors", pipeline)
         return {"window": window.window(), "pipeline": pipeline, "errors": []}
 
+    def errors_across(self, window: Any, parts: int) -> Dict[str, Any]:
+        self._check("errors_across", parts)
+        return {"window": window.window(), "errors": []}
+
     def steps(self, pipeline: str, window: Any) -> Dict[str, Any]:
         self._check("steps", pipeline)
         return {"window": window.window(), "pipeline": pipeline, "steps": []}
@@ -241,7 +245,12 @@ def client(factory: "sessionmaker[Session]", queries: FakeQueries) -> Iterator[T
 
 
 def add_execution(
-    db: Session, execution_id: str, state: str, created: datetime, **cols: Any
+    db: Session,
+    execution_id: str,
+    state: str,
+    created: datetime,
+    completed_at: Optional[datetime] = None,
+    **cols: Any,
 ) -> None:
     def naive(moment: datetime) -> datetime:
         return moment.replace(tzinfo=None)
@@ -253,7 +262,7 @@ def add_execution(
             state=state,
             created_at=naive(created),
             completed_at=(
-                naive(created) + timedelta(seconds=5)
+                naive(completed_at or created + timedelta(seconds=5))
                 if state not in ("running", "paused")
                 else None
             ),
@@ -347,6 +356,15 @@ class TestRange:
         queries.down = True
         response = client.get("/analytics/overview")
         assert response.status_code == 503 and "ClickHouse" in response.json()["detail"]
+
+
+class TestErrors:
+    def test_across_pipelines_in_parts_of_the_range(
+        self, client: TestClient, queries: FakeQueries
+    ) -> None:
+        assert client.get("/analytics/errors", params={"parts": 7}).json()["errors"] == []
+        assert queries.asked == [("errors_across", 7)]
+        assert client.get("/analytics/errors", params={"parts": 0}).status_code == 422
 
 
 class TestOnePipeline:
@@ -502,6 +520,21 @@ class TestExecutions:
             ["paused", "failed"],
             "schedule",
         )
+
+    def test_the_runs_active_in_a_range_come_from_both_stores(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        add_execution(db, "open", "running", ago(hours=5))
+        add_execution(db, "ended", "failed", ago(hours=5), completed_at=ago(hours=1))
+        add_execution(db, "over", "failed", ago(hours=5), completed_at=ago(hours=4))
+        since = ago(hours=2)
+        rows = client.get("/analytics/executions", params={"active_since": since.isoformat()})
+        listed = [r["execution_id"] for r in rows.json()["executions"]]
+        assert sorted(listed) == ["ended", "open"]
+        _, filters = queries.asked[0]
+        assert filters["active_since"].replace(tzinfo=None) == since.replace(tzinfo=None)
+        refused = client.get("/analytics/executions", params={"active_since": "0001-01-01"})
+        assert refused.status_code == 422
 
     def test_a_trigger_or_outcome_that_is_none_is_a_422(
         self, client: TestClient, queries: FakeQueries

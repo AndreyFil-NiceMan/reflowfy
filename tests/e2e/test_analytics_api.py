@@ -204,6 +204,33 @@ class TestAFinishedRun:
         assert "missing_field" in error["sample_message"]
         assert error["first_seen"] <= error["last_seen"]
 
+    def test_its_errors_among_every_pipelines(self, api: httpx.Client, finished: Finished) -> None:
+        answer = _get(api, "/analytics/errors", parts=6, **{"from": finished.since})
+        [error] = [e for e in answer["errors"] if e["error_type"] == "KeyError"]
+        assert PIPELINE in error["pipelines"] and error["failed_jobs"] >= 1
+        assert len(error["over_time"]) == 6 and sum(error["over_time"]) == error["failures"]
+        mine = _mine(api, finished)  # its failed attempts, not all of them
+        assert 1 <= mine["failures"] < mine["jobs"]
+        # Over the last 20 days, all of them are in the last of ten parts.
+        long_ago = (_now() - timedelta(days=20)).isoformat()
+        wide = _get(api, "/analytics/errors", parts=10, **{"from": long_ago})
+        [error] = [e for e in wide["errors"] if e["error_type"] == "KeyError"]
+        assert error["over_time"][-1] == error["failures"] >= 1
+
+    def test_the_runs_active_in_a_range(self, api: httpx.Client, finished: Finished) -> None:
+        def listed(active_since: str) -> bool:
+            page = _get(
+                api,
+                "/analytics/executions",
+                pipeline=PIPELINE,
+                active_since=active_since,
+                **{"from": finished.since},
+            )
+            return finished.execution_id in [e["execution_id"] for e in page["executions"]]
+
+        assert listed(finished.since)
+        assert not listed((_now() + timedelta(hours=1)).isoformat())
+
     def test_its_steps(self, api: httpx.Client, finished: Finished) -> None:
         answer = _get(api, f"/analytics/pipelines/{PIPELINE}/steps", **{"from": finished.since})
         steps = {s["step"]: s for s in answer["steps"]}
@@ -426,10 +453,14 @@ class TestLineage:
         def lineage() -> Dict[str, Any]:
             return _get(api, f"/analytics/executions/{parent}/lineage")
 
+        # A child's run and the row that asked for it are two streams of the sync: the run's
+        # end can be there while the row is still the copy made before it was started.
         answer = _eventually(
             lineage,
             lambda found: len(found["children"]) == 2
-            and all(c["state"] == "completed" for c in found["children"]),
+            and all(
+                (c["status"], c["state"]) == ("started", "completed") for c in found["children"]
+            ),
         )
         children = {c["pipeline"]: c for c in answer["children"]}
         assert sorted(children) == ["e2e_start_child", "e2e_start_plain_child"], answer

@@ -194,6 +194,7 @@ export interface ErrorGroup {
   sample_job_id: string
   sample_execution_id: string | null
   sample_error_message: string | null
+  over_time?: number[]
   [key: string]: unknown
 }
 
@@ -208,8 +209,24 @@ export interface ErrorHistoryEntry {
 /** `GET /stats/errors`: failed jobs across executions, grouped by error type. */
 export interface ErrorReport {
   since: string | null
+  until?: string | null
   total_failed_jobs: number
   groups: ErrorGroup[]
+  [key: string]: unknown
+}
+
+export interface ErrorTypeAcross {
+  error_type: string
+  failures: number
+  failed_jobs: number
+  runs: number
+  first_seen: string
+  last_seen: string
+  sample_message: string | null
+  sample_job_id: string
+  sample_execution_id: string
+  pipelines: string[]
+  over_time: number[]
   [key: string]: unknown
 }
 
@@ -223,6 +240,13 @@ export interface ErrorTypeHistory {
   sample_message: string | null
   sample_job_id: string
   sample_execution_id: string
+  [key: string]: unknown
+}
+
+/** `GET /analytics/errors`: failures of every pipeline by error type, the 50 types with the most failures first. */
+export interface ErrorsHistory {
+  window: TimeWindow
+  errors: ErrorTypeAcross[]
   [key: string]: unknown
 }
 
@@ -372,6 +396,15 @@ export interface FailedJob {
 export interface FailedJobPage {
   items: FailedJob[]
   next_cursor: string | null
+  [key: string]: unknown
+}
+
+/** Jobs that finished, by outcome, and the records they sent. */
+export interface FinishedJobs {
+  completed: number
+  failed: number
+  deduplicated: number
+  records_out: number
   [key: string]: unknown
 }
 
@@ -637,6 +670,18 @@ export interface JobTrace {
   [key: string]: unknown
 }
 
+/** `GET /stats/timeline`: the jobs that finished in a range (`job_history.timeline`). */
+export interface JobsTimeline {
+  since: string
+  until: string
+  step_seconds: number
+  total: FinishedJobs
+  before: FinishedJobs
+  buckets: TimelineBucket[]
+  pipelines: PipelineFinished[]
+  [key: string]: unknown
+}
+
 /** `GET /analytics/executions/{id}/lineage`: every run started from this one, breadth first; `truncated` when more were found than are returned. */
 export interface Lineage {
   execution_id: string
@@ -737,6 +782,15 @@ export interface PipelineFailures {
   [key: string]: unknown
 }
 
+export interface PipelineFinished {
+  completed: number
+  failed: number
+  deduplicated: number
+  records_out: number
+  pipeline: string
+  [key: string]: unknown
+}
+
 /** One pipeline's runs over the range. */
 export interface PipelineHistory {
   pipeline: string
@@ -748,6 +802,7 @@ export interface PipelineHistory {
   jobs: number
   job_p50_ms: number | null
   job_p95_ms: number | null
+  failures: number
   last_run_at: string | null
   last_state: string | null
   daily_jobs: DayCount[]
@@ -1026,6 +1081,15 @@ export interface TimeWindow {
   [key: string]: unknown
 }
 
+export interface TimelineBucket {
+  completed: number
+  failed: number
+  deduplicated: number
+  records_out: number
+  at: string
+  [key: string]: unknown
+}
+
 /** One step of a job's last run (`core.spans.record_timeline`), from the fetch to the send, as a trace names it (`source.fetch`, `transform <name>`, `destination.send`). */
 export interface TimelineStep {
   step: string
@@ -1090,6 +1154,7 @@ export interface WorkerRow {
 
 /** What each route answers: `METHOD /path` (its template) → the JSON. */
 export interface Answers {
+  'GET /analytics/errors': ErrorsHistory
   'GET /analytics/executions': HistoryExecutionPage
   'GET /analytics/executions/{execution_id}': HistoryExecutionDetail
   'GET /analytics/executions/{execution_id}/jobs': HistoryJobPage
@@ -1146,5 +1211,6 @@ export interface Answers {
   'GET /stats/overview': Overview
   'GET /stats/pipelines': Record<string, unknown>
   'GET /stats/pipelines/{pipeline_name}': Record<string, unknown>
+  'GET /stats/timeline': JobsTimeline
   'GET /system/health': SystemHealth
 }

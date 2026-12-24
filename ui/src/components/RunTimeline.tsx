@@ -160,7 +160,7 @@ export function RunTimeline({
     if (times.length) fires.set(s.pipeline_name, [...(fires.get(s.pipeline_name) ?? []), ...times])
   }
 
-  // The history's counts are of every run: they stand only while nothing is filtered out.
+  // The server's counts are of every run: they stand only while nothing is filtered out.
   const all = !wanted && !KINDS.some((k) => hidden.has(k))
   const whole = all ? counted : null
   const total = whole?.total ?? totalsOf(shown, view, now)
@@ -197,8 +197,8 @@ export function RunTimeline({
 
   const tick = stepFor(span, width / 88)
   const grid = ticks(view, tick)
-  const step = whole ? Math.max(HOUR, stepFor(span, Math.min(90, width / 9))) : stepFor(span, Math.min(90, width / 9))
-  const buckets = whole ? gathered(whole.hours, step) : jobsOverTime(shown, view, step, now)
+  const step = whole ? Math.max(whole.step, stepFor(span, Math.min(90, width / 9))) : stepFor(span, Math.min(90, width / 9))
+  const buckets = whole ? gathered(whole.buckets, step) : jobsOverTime(shown, view, step, now)
   const peak = Math.max(1, ...buckets.map((b) => b.done + b.failed))
 
   // ---- pointer, wheel and keys ----
@@ -387,7 +387,7 @@ export function RunTimeline({
           <div className="rt-end">
             <span>Succeeded</span>
             <b className="num">{rate(successRate(total))}</b>
-            <span className={total.failed ? 'fail num' : 'muted num'}>{num(total.failed)} failed{whole && ' attempts'}</span>
+            <span className={total.failed ? 'fail num' : 'muted num'}>{num(total.failed)} failed{whole?.attempts && ' attempts'}</span>
             {before && successRate(before) !== null && <span className="muted num">was {rate(successRate(before))}</span>}
           </div>
         </div>
@@ -534,14 +534,14 @@ function Many({ item, now, style, pointed, zoomTo }: { item: Item; now: number; 
   return (
     <button
       type="button"
-      className="rt-bar rt-completed is-many num"
+      className={`rt-bar ${failed === item.runs.length ? 'rt-failed' : 'rt-completed'} is-many num`}
       style={style}
       aria-label={`${first.pipeline_name}: ${item.runs.length} runs from ${at(startOf(first))}, ${failed} failed. Zoom in on them`}
       onClick={() => zoomTo(startOf(first), Math.max(...item.runs.map((e) => endOf(e, now))))}
       {...pointed({ kind: 'runs', runs: item.runs })}
     >
       {item.width > 18 && num(item.runs.length)}
-      {failed > 0 && <u aria-hidden="true" />}
+      {failed > 0 && failed < item.runs.length && <u aria-hidden="true" />}
     </button>
   )
 }

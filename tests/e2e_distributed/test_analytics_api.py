@@ -118,6 +118,9 @@ def test_the_jobs_the_workers_ran_are_the_history_the_api_answers(
     assert sum(p["value"] for p in counted["points"]) >= 10
     errors = _get(api, f"/analytics/pipelines/{PIPELINE}/errors", **{"from": since})["errors"]
     assert [e["error_type"] for e in errors] == ["KeyError"]
+    across = _get(api, "/analytics/errors", parts=4, **{"from": since})["errors"]
+    [key] = [e for e in across if e["error_type"] == "KeyError"]
+    assert PIPELINE in key["pipelines"] and sum(key["over_time"]) == key["failures"] >= 1
     assert_exactly_once(sink, channel, [r["id"] for r in records if r["id"] not in (6, 7)])
 
 

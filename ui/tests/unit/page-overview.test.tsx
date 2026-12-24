@@ -216,7 +216,52 @@ describe('Overview live', () => {
     expect(api.sent('GET', /^\/analytics\/(overview|executions)$/)).toHaveLength(0)
   })
 
-  it('compares with as long before, once those runs were read', async () => {
+  it('counts the jobs as the manager does: all of them, by pipeline and against the period before', async () => {
+    const api = fakeApi()
+    const minute = (n: number) => new Date(Date.now() - n * 60_000).toISOString().slice(0, 19)
+    const jobs = (completed: number, failed: number, records_out: number) => ({ completed, failed, deduplicated: 0, records_out })
+    api.db.timeline = {
+      since: minute(360),
+      until: minute(0),
+      step_seconds: 60,
+      total: jobs(4990, 10, 70_000),
+      before: jobs(2400, 100, 9),
+      buckets: [
+        { at: minute(120), ...jobs(4000, 0, 0) },
+        { at: minute(30), ...jobs(990, 10, 0) },
+      ],
+      pipelines: [{ pipeline: 'orders_sync', ...jobs(990, 10, 70_000) }],
+    }
+    const { user } = await renderAt('/')
+    await onSource('live')
+    await waitFor(() => expect(timeline()).toHaveTextContent('Jobs finished5,00070k records out100% more than the 6 hours before'))
+    expect(timeline()).toHaveTextContent('99.8%10 failedwas 96%')
+    expect(row('orders_sync').querySelector('.rt-end')).toHaveTextContent('1099%')
+    expect(timeline().querySelectorAll('.rt-bucket')).toHaveLength(2)
+    expect(api.sent('GET', /^\/stats\/timeline$/)[0].query).toMatchObject({ step: '60' })
+
+    // The 24 hours before the last 24 are purged: nothing honest to compare with.
+    await user.click(range())
+    await user.click(button('Last 24 hours'))
+    await waitFor(() => expect(api.sent('GET', /^\/stats\/timeline$/).at(-1)!.query.step).toBe('300'))
+    await waitFor(() => expect(timeline()).toHaveTextContent('5,000'))
+    expect(timeline()).not.toHaveTextContent('before')
+  })
+
+  it('asks once where a zoom with the wheel stops, for the runs and jobs under way there', async () => {
+    const api = fakeApi()
+    api.db.day = { groups: [errorGroup({ error_type: 'KeyError', count: 3, pipelines: ['orders_sync'], over_time: [0, 2, 1] })] }
+    await renderAt('/')
+    await onSource('live')
+    await waitFor(() => expect(panel('Errors').querySelectorAll('.error-when-bars i')).toHaveLength(3))
+    const asked = () => api.sent('GET', /^\/stats\/(errors|timeline)$/).length
+    const before = asked()
+    for (let i = 0; i < 6; i++) fireEvent.click(button('Zoom in'))
+    expect(asked()).toBe(before)
+    await waitFor(() => expect(asked()).toBe(before + 2))
+  })
+
+  it('compares with as long before by the runs it has, where the manager cannot count them', async () => {
     const api = fakeApi()
     api.db.executions = [
       execution({ execution_id: 'a', state: 'completed', created_at: ago(60), completed_at: ago(50), jobs_completed: 12, total_jobs: 12 }),
@@ -290,9 +335,9 @@ describe('Overview with history', () => {
         success_rate: 0.975,
         records_out: 45_000,
         top_failing: [{ pipeline: 'orders_sync', failures: 30 }],
-        hourly: [{ hour: hour(50), jobs: { completed: 1170, failed: 30 }, records_out: 45_000 }],
+        hourly: [{ hour: hour(50), jobs: { completed: 1170, failed: 30, cancelled: 200 }, records_out: 45_000 }],
       },
-      pipelines: [pipelineHistory('orders_sync', { jobs: 1000 }), pipelineHistory('enrich_users', { jobs: 200 })],
+      pipelines: [pipelineHistory('orders_sync', { jobs: 1000, failures: 30 }), pipelineHistory('enrich_users', { jobs: 200 })],
       errors: { orders_sync: [errorHistory({ error_type: 'SourceError', failed_jobs: 30 })] },
     })
     const { user } = await renderAt('/?last=604800000')
@@ -302,8 +347,9 @@ describe('Overview with history', () => {
     expect(row('orders_sync').querySelector('.rt-end')).toHaveTextContent('3097%')
     expect(row('enrich_users').querySelector('.rt-end')).toHaveTextContent('100%')
     await waitFor(() => expect(panel('Errors')).toHaveTextContent('SourceError'))
-    const [first] = api.sent('GET', /^\/analytics\/overview$/)
+    const [first, before] = api.sent('GET', /^\/analytics\/overview$/)
     expect(Math.round((Date.parse(first.query.to) - Date.parse(first.query.from)) / HOUR)).toBe(168)
+    expect(before.query.to).toBe(first.query.from)
 
     // Of one pipeline, the runs in hand are what can be counted.
     await user.type(screen.getByRole('searchbox', { name: 'Filter pipelines' }), 'orders')
