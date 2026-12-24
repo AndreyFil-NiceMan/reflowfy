@@ -5,7 +5,8 @@ import { num } from '../lib/format'
 import { asText, masked, REASON_MAX, type RunForm } from '../lib/runForm'
 import './queue-run.css'
 import { useState } from 'react'
-import { Archaeologist } from './Archaeologist'
+import { Pickaxe } from 'lucide-react'
+import { ArchaeologistModal, ArchaeologistPanel } from './Archaeologist'
 
 const EXAMPLE_RECORDS = JSON.stringify(
   Array.from({ length: 3 }, (_, i) => ({ order_id: `ORD-2026-${48211 + i}`, customer_id: 90311 + i, total: 129.9 + i * 10 })),
@@ -14,24 +15,27 @@ const EXAMPLE_RECORDS = JSON.stringify(
 )
 
 /** The pushed records and a field for each declared parameter. */
-export function ParamFields({ p, form, onFound, onDig }: { p: Pipeline; form: RunForm; onDig?: (on: boolean) => void; onFound?: (n: number | null) => void }) {
-  const [dig, setDig] = useState(false)
+export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
   const error = form.show('records')
+  const [dig, setDig] = useState(false)
+  // PREVIEW only: `#/pipelines/x/run?look=modal` shows the modal.
+  const Dig = window.location.hash.includes('look=modal') ? ArchaeologistModal : ArchaeologistPanel
   return (
     <>
-      {p.parameters.length === 0 && p.kind !== 'push' && form.extra === null && <p className="dim">This pipeline takes no parameters.</p>}
-      {p.kind === 'push' && onFound && (
-        <div className="field">
-          <span className="label" id="records-from">Records</span>
-          <div className="segmented" role="group" aria-labelledby="records-from" style={{ justifySelf: 'start' }}>
-            <button type="button" aria-pressed={!dig} onClick={() => { setDig(false); onDig?.(false); onFound(null) }}>Enter records</button>
-            <button type="button" aria-pressed={dig} onClick={() => { setDig(true); onDig?.(true) }}>Archaeologist</button>
+      {p.kind === 'push' && (
+        <div className="arch-open">
+          <div>
+            <strong>Records in Elasticsearch?</strong>
+            <p>Archaeologist finds them with a query, so you do not paste them.</p>
           </div>
-          {dig && <span className="hint">Find records in Elasticsearch, check them, then push them.</span>}
+          <button type="button" className="btn" onClick={() => setDig(true)}>
+            <Pickaxe size={15} /> Open Archaeologist
+          </button>
+          <Dig p={p} params={form.params} open={dig} onClose={() => setDig(false)} />
         </div>
       )}
-      {dig && onFound && <Archaeologist perJob={p.records_per_job ?? 100} onFound={onFound} />}
-      {p.kind === 'push' && !dig && (
+      {p.parameters.length === 0 && p.kind !== 'push' && form.extra === null && <p className="dim">This pipeline takes no parameters.</p>}
+      {p.kind === 'push' && (
         <div className="field">
           <label htmlFor="records">
             records <span className="req">required · JSON list of objects</span>

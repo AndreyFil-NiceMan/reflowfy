@@ -62,8 +62,6 @@ function RunPipelineForm({ name }: { name: string }) {
   const deployed = useStore((st) => st.health?.mode)
   const token = useStore((st) => st.config?.auth !== false)
   const [busy, setBusy] = useState(false)
-  const [found, setFound] = useState<number | null>(null)
-  const [digging, setDigging] = useState(false)
 
   if (!p) {
     return (
@@ -75,8 +73,7 @@ function RunPipelineForm({ name }: { name: string }) {
   }
 
   const { errors, params, options, parsed, when } = form
-  const pushed = found ?? parsed?.length ?? null
-  const jobsEstimate = p.kind === 'push' && pushed ? Math.ceil(pushed / (p.records_per_job ?? 100)) : null
+  const jobsEstimate = p.kind === 'push' && parsed ? Math.ceil(parsed.length / (p.records_per_job ?? 100)) : null
 
   const curl = curlOf(
     later ? dlqRequest(p.name, params, when, options) : { route: p.run_path, ...runRequest(p, params, mode, options) },
@@ -125,17 +122,15 @@ function RunPipelineForm({ name }: { name: string }) {
           </div>
           <div className="form-section" data-guide="parameters">
             <h2>Parameters</h2>
-            <ParamFields p={p} form={form} onFound={setFound} onDig={(on) => { setDigging(on); setLater(false) }} />
+            <ParamFields p={p} form={form} />
           </div>
 
           <div className="form-section" data-guide="run-options">
             <h2>Execution</h2>
-            {!digging && (
             <label className="check">
               <input type="checkbox" checked={later} onChange={(e) => setLater(e.target.checked)} />
               Run later instead: queue it in the DLQ
             </label>
-            )}
             {later ? (
               <WhenField form={form} />
             ) : (
@@ -186,7 +181,7 @@ function RunPipelineForm({ name }: { name: string }) {
                 <>
                   <dt>Jobs</dt>
                   <dd className="num">
-                    {num(jobsEstimate)} ({num(pushed!)} records ÷ {p.records_per_job})
+                    {num(jobsEstimate)} ({num(parsed!.length)} records ÷ {p.records_per_job})
                   </dd>
                 </>
               )}
@@ -197,9 +192,9 @@ function RunPipelineForm({ name }: { name: string }) {
                 </>
               )}
             </dl>
-            {!digging && <pre className="code code-wrap" aria-label="The same request with curl">
+            <pre className="code code-wrap" aria-label="The same request with curl">
               {curl.command}
-            </pre>}
+            </pre>
             {curl.file && (
               <p className="dim" style={{ fontSize: 12 }}>
                 <span className="mono">body.json</span> is the {num(curl.file)}-character body: <span className="mono">{'{"records": […], …}'}</span>
@@ -213,9 +208,9 @@ function RunPipelineForm({ name }: { name: string }) {
                 </div>
               </div>
             )}
-            <button type="submit" className="btn btn-primary" style={{ height: 40 }} disabled={busy || waiting || (digging && found === null)}>
+            <button type="submit" className="btn btn-primary" style={{ height: 40 }} disabled={busy || waiting}>
               {later ? <CalendarClock size={15} /> : <Play size={15} />}
-              {busy ? 'Sending…' : waiting ? 'Reading that run’s parameters…' : digging && found === null ? 'Find records first' : found ? `Approve and start ${num(found)} records` : later ? 'Queue run' : `Start ${p.name}`}
+              {busy ? 'Sending…' : waiting ? 'Reading that run’s parameters…' : later ? 'Queue run' : `Start ${p.name}`}
             </button>
           </div>
         </aside>

@@ -1,18 +1,53 @@
-.arch { display: grid; gap: var(--s-4); min-width: 0; }
-.arch-found { display: grid; gap: var(--s-4); min-width: 0; padding-top: var(--s-4); border-top: 1px solid var(--line); }
+/* PREVIEW styles of Archaeologist, in both forms. */
+.arch-open { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); }
+.arch-open strong { font-weight: 600; }
+.arch-open p { font-size: 13px; color: var(--ink-3); }
+.arch-open .btn { flex: none; }
+
+.arch-form { display: grid; gap: var(--s-4); min-width: 0; }
+.arch-two { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-4); }
+.arch-query { min-height: 210px; }
+
+.arch-dot { display: grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 999px; border: 1px solid var(--line-strong); font-size: 12px; font-weight: 600; color: var(--ink-3); background: var(--surface); }
+[data-state='now'] > .arch-dot { background: var(--main); border-color: var(--main); color: var(--main-ink); }
+[data-state='done'] > .arch-dot { border-color: var(--main-text); color: var(--main-text); background: var(--main-soft); }
+
+.arch-steps { list-style: none; margin: 0; padding: 0; }
+.arch-steps > li { position: relative; display: flex; gap: var(--s-3); padding-bottom: var(--s-5); }
+.arch-steps > li:last-child { padding-bottom: 0; }
+.arch-steps > li:not(:last-child)::before { content: ''; position: absolute; left: 13px; top: 30px; bottom: 4px; width: 1px; background: var(--line-strong); }
+.arch-step { flex: 1; min-width: 0; display: grid; gap: var(--s-3); }
+.arch-step-head { display: flex; align-items: center; justify-content: space-between; min-height: 28px; }
+.arch-step h3 { font-size: 15px; font-weight: 600; }
+[data-state='next'] h3 { color: var(--ink-3); font-weight: 500; }
+.arch-said { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--ink-3); margin-top: -8px; }
+
 .arch-count { display: flex; gap: var(--s-3); }
-.arch-count svg { flex: none; margin-top: 3px; color: var(--ok); }
-.arch-count h3 { font-size: 1.125rem; font-weight: 600; }
-.arch-count p { color: var(--ink-3); font-size: 13px; margin-top: 2px; }
+.arch-count svg { flex: none; margin-top: 4px; color: var(--ok); }
+.arch-count strong { font-size: 1.25rem; font-weight: 600; }
+.arch-count p { font-size: 13px; color: var(--ink-3); margin-top: 2px; }
 .arch-samples { display: grid; gap: var(--s-2); min-width: 0; }
 .arch-samples h4 { font-size: 13px; font-weight: 600; }
-.arch-samples .table-wrap { border: 1px solid var(--line); border-radius: var(--radius); }
-.arch-samples .table { table-layout: fixed; width: 100%; }
-.arch-samples th:first-child { width: 170px; }
-.arch-doc { display: block; width: 100%; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; background: none; border: 0; padding: 0; color: var(--ink-2); cursor: pointer; }
-@media (max-width: 860px) { .arch-samples th:first-child { width: 140px; } }
-@media (max-width: 860px) {
-  .arch-samples thead { display: none; }
-  .arch-samples tr, .arch-samples td { display: block; }
-  .arch-samples td + td { padding-top: 0; }
+.arch-samples ul { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.arch-samples li + li { border-top: 1px solid var(--line); }
+.arch-samples li > button { display: flex; gap: var(--s-4); width: 100%; padding: 9px 12px; border: 0; background: none; text-align: left; cursor: pointer; color: inherit; }
+.arch-samples li > button:hover { background: var(--surface-2); }
+.arch-key { font-weight: 600; flex: none; }
+.arch-line { color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.arch-samples pre { margin: 0 12px 12px; }
+
+.dialog.arch-modal { width: min(680px, calc(100vw - 32px)); }
+.arch-modal .dialog-body { display: grid; gap: var(--s-5); max-height: 70dvh; overflow-y: auto; }
+.arch-back { margin-right: auto; }
+.arch-bar { list-style: none; margin: 0; padding: 0 0 var(--s-4); display: flex; justify-content: space-between; gap: var(--s-3); border-bottom: 1px solid var(--line); font-size: 13px; color: var(--ink-3); }
+.arch-bar li { display: flex; align-items: center; gap: var(--s-2); }
+.arch-bar [data-state='now'] { color: var(--ink); font-weight: 600; }
+
+@media (max-width: 560px) {
+  .arch-two { grid-template-columns: 1fr; }
+  .arch-open { flex-direction: column; align-items: stretch; }
+  .arch-bar [data-state]:not([data-state='now']) > span:last-child { display: none; }
 }
+/* The panel's approve button stays in sight under long samples. */
+.arch-go { position: sticky; bottom: calc(-1 * var(--s-5)); margin: 0 0 calc(-1 * var(--s-5)); padding: var(--s-3) 0 var(--s-4); background: var(--surface); border-top: 1px solid var(--line); }
+.arch-modal .dialog-foot { flex-wrap: wrap; }
