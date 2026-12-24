@@ -113,6 +113,16 @@ TWO_JOBS = ("dropped", "check_stopped")
 _relays: Dict[str, Relay] = {}  # by run; local mode: one process runs its jobs
 
 
+_first_jobs: Dict[str, int] = {}  # by run: the first record of the job that ran first
+
+
+def _is_second_job(records: Records) -> bool:
+    """Whether another job of the run came before: the two are planned at the same moment,
+    so either can be sent first."""
+    first = records[0]["id"]
+    return _first_jobs.setdefault(records[0]["run"], first) != first
+
+
 def _relay(run: str, hold_after: Optional[int] = None) -> Relay:
     if run not in _relays:
         _relays[run] = Relay(CONN_NAME, hold_after)
@@ -140,7 +150,7 @@ def _records(runtime_params: IBMMQParams) -> List[Record]:
 @transformation("ibm_mq_spoil_last")
 def ibm_mq_spoil_last(records: Records, runtime_params: IBMMQParams) -> Records:
     scenario = runtime_params.get("scenario", "")
-    if scenario in TWO_JOBS and records[0]["id"] > 1:  # the second job
+    if scenario in TWO_JOBS and _is_second_job(records):
         relay = _relay(records[0]["run"])
         relay.drop() if scenario == "dropped" else relay.hold()
     bad = {"not_json": {"a set"}, "large": "x" * 3000}.get(scenario)
@@ -202,7 +212,7 @@ class E2EIBMMQPipeline(AbstractPipeline[IBMMQParams]):
             settings["properties"] = BAD_FUNCTIONS[runtime_params.get("function", "")]
         elif scenario in TWO_JOBS:
             settings["conn_name"] = _relay(runtime_params["run"]).conn_name
-            if records[0]["id"] > 1:  # another queue: the first one's check is still good
+            if _is_second_job(records):  # another queue: the first one's check is still good
                 queue = "DEV.REFLOWFY.E2E.SECOND"
         elif scenario in ("silent", "connect_stopped"):
             settings["conn_name"] = _silent_server()
@@ -215,7 +225,9 @@ class E2EIBMMQPipeline(AbstractPipeline[IBMMQParams]):
             ),
             **settings,
         )
-        if scenario == "connect_stopped" or (scenario == "check_stopped" and records[0]["id"] > 1):
+        if scenario == "connect_stopped" or (
+            scenario == "check_stopped" and _is_second_job(records)
+        ):
             return [destination, BrokenCheck(runtime_params["run"])]
         return destination
 

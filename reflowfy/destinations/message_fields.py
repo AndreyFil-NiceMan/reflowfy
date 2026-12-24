@@ -1,9 +1,9 @@
 """What a message broker destination builds from each record: its value and its headers.
 
 One owner for ``kafka_destination``, ``rabbitmq_destination`` and ``ibm_mq_destination``, so
-``headers=`` and ``value_field=`` mean the same in each. Everything is built for every record before the
-first send, and raises a ``ValueError`` (not retried) naming the destination and the
-record's position, never its contents.
+``value_field=``, ``headers=`` (the first two) and the errors mean the same in each.
+Everything is built for every record before the first send, and raises a ``ValueError`` (not
+retried) naming the destination and the record's position, never its contents.
 """
 
 import json

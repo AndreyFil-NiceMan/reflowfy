@@ -19,6 +19,7 @@ from reflowfy.testing import run_pipeline
 from reflowfy.testing.cassette import Session, UnmockedCallError, activate
 from tests.e2e.ibm_mq_queue import Queue
 from tests.e2e_distributed.helpers import TERMINAL, Manager
+from tests.e2e_distributed.pipelines import dist_ibm_mq_pipelines
 from tests.e2e_distributed.pipelines.dist_ibm_mq_pipelines import DistIBMMQ
 
 QUEUE = "DEV.REFLOWFY.DIST"
@@ -73,14 +74,14 @@ def test_a_full_queue_fails_the_job_and_the_retry_sends_the_rest(
 
 @pytest.mark.parametrize("queue", [QUEUE], indirect=True)
 async def test_a_replayed_run_of_the_same_pipeline_sends_nothing(
-    channel: str, queue: Queue
+    channel: str, queue: Queue, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    destination = DistIBMMQ().define_destination([], {"run": channel, "queue": QUEUE})
+    # As the test's host reaches it: what is refused would have arrived.
+    monkeypatch.setattr(dist_ibm_mq_pipelines, "CONN_NAME", "localhost(1415)")
+    params = {"run": channel, "queue": QUEUE, "size": 10}
     with activate(Session("replay")):
         with pytest.raises(UnmockedCallError, match="an IBM MQ connection to"):
-            await destination.send([{"run": channel, "id": 1}])
-        result = await asyncio.to_thread(
-            run_pipeline, DistIBMMQ, params={"run": channel, "queue": QUEUE, "size": 10}
-        )
+            await asyncio.to_thread(run_pipeline, DistIBMMQ, params=params, destination="real")
+        result = await asyncio.to_thread(run_pipeline, DistIBMMQ, params=params)
     assert len(result.sent) == 10  # to the capture
     assert queue.take_all() == []

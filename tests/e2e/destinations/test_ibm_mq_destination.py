@@ -30,6 +30,7 @@ QUEUE = "DEV.REFLOWFY.E2E"
 SECOND_QUEUE = "DEV.REFLOWFY.E2E.SECOND"
 SMALL_QUEUE = "DEV.REFLOWFY.E2E.SMALL"  # 700 messages of at most 2000 bytes
 MAX_WAIT = 120
+HALVES = [list(range(1, 11)), list(range(11, 21))]  # the records of a run of two jobs
 
 
 @pytest.fixture(scope="module")
@@ -194,8 +195,8 @@ def test_a_connection_closed_between_two_jobs_is_replaced(manager, queue, second
     # Cut in the second job, which fails if there was no connection to cut.
     _jobs(manager, _start(manager, scenario="dropped"), "completed")
 
-    assert _ids(queue.take_all()) == list(range(1, 11))
-    assert _ids(second_queue.take_all()) == list(range(11, 21))
+    jobs = [_ids(queue.take_all()), _ids(second_queue.take_all())]
+    assert sorted(jobs) == HALVES, jobs  # either job may have been the first
 
 
 def test_a_job_stopped_half_way_leaves_whole_units_and_its_retry_the_rest(
@@ -231,7 +232,7 @@ def test_a_job_stopped_in_its_check_sends_nothing(manager, queue, second_queue):
     jobs = manager.get(f"/executions/{execution}/jobs").json()
     assert sorted(job["state"] for job in jobs) == ["completed", "failed"], jobs
     assert [e for e in (j["error_message"] for j in jobs) if e and "check broken" in e], jobs
-    assert _ids(queue.take_all()) == list(range(1, 11))
+    assert _ids(queue.take_all()) in HALVES
     assert second_queue.take_all() == []
 
 
