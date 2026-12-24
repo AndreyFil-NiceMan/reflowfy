@@ -10,16 +10,19 @@ import {
   LayoutGrid,
   ListOrdered,
   Menu,
+  Moon,
   Pause,
   Play,
   Search,
   Settings,
+  Sun,
   Workflow,
 } from 'lucide-react'
 import { useStore } from '../api/store'
 import { CommandPalette } from './overlays'
 import { GuideLesson, GuideMenu } from './Guide'
 import { guideMarks, markGuide, type Lesson } from '../lib/guide'
+import { pickTheme, useDark } from '../lib/theme'
 import { TOKEN_KEY } from '../api/client'
 import { Empty, Skeleton, Logo } from './bits'
 
@@ -51,6 +54,7 @@ export function Shell() {
   }
   const closeGuide = useCallback(() => setGuide(null), [])
   const location = useLocation()
+  const dark = useDark()
   const running = useStore((s) => s.executions.filter((e) => e.state === 'running' || e.state === 'pending').length)
   const failing = useStore((s) => s.executions.filter((e) => e.state === 'failed' && Date.parse(e.created_at) > Date.now() - 6 * 3600_000).length)
   const due = useStore((s) => s.dlq.filter((d) => Date.parse(d.scheduled_for) <= Date.now()).length)
@@ -94,27 +98,6 @@ export function Shell() {
           <Logo />
           <span className="wordmark">Reflowfy</span>
         </Link>
-        <div className="rail-env">
-          {source === 'mock' ? (
-            <>
-              <span>
-                <strong>Demo</strong> · no API here
-              </span>
-              <span>reflowfy 1.1.14 (mock)</span>
-            </>
-          ) : source === 'probing' ? (
-            <span>
-              <strong>Connecting</strong>
-            </span>
-          ) : (
-            <>
-              <span>
-                <strong>Live</strong> · this deployment
-              </span>
-              <span>{version ? `reflowfy-api ${version}` : 'connecting…'}</span>
-            </>
-          )}
-        </div>
         <nav data-guide="nav">
           {link('/', <LayoutGrid size={17} />, 'Overview')}
           {link(
@@ -167,6 +150,27 @@ export function Shell() {
             )}
           </div>
         )}
+        <div className="rail-env">
+          {source === 'mock' ? (
+            <>
+              <span>
+                <strong>Demo</strong> · no API here
+              </span>
+              <span>reflowfy 1.1.14 (mock)</span>
+            </>
+          ) : source === 'probing' ? (
+            <span>
+              <strong>Connecting</strong>
+            </span>
+          ) : (
+            <>
+              <span>
+                <strong>Live</strong> · this deployment
+              </span>
+              <span>{version ? `reflowfy-api ${version}` : 'connecting…'}</span>
+            </>
+          )}
+        </div>
       </aside>
       <div className="main">
         <header className="topbar">
@@ -179,6 +183,14 @@ export function Shell() {
               <Search size={15} />
               <span className="label">Search pipelines, runs…</span>
               <kbd>Ctrl K</kbd>
+            </button>
+            <button
+              className="btn btn-ghost btn-icon"
+              aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={dark ? 'Switch to light mode' : 'Switch to dark mode'}
+              onClick={() => pickTheme(dark ? 'light' : 'dark')}
+            >
+              {dark ? <Sun size={16} /> : <Moon size={16} />}
             </button>
             <Link to="/pipelines" className="btn btn-primary" data-guide="run-pipeline">
               <Play size={14} /> Run pipeline

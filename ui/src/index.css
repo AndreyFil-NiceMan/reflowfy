@@ -5,50 +5,59 @@
 @import '@fontsource-variable/jetbrains-mono/index.css';
 
 :root {
+  /* Every color that is not the same in both themes is light-dark(light, dark). The device picks
+     the theme, or the reader does: `data-theme`, below (src/lib/theme.ts). */
+  color-scheme: light dark;
+
   /* The main color: actions, links, focus, the current page. The reader picks it
-     (src/lib/mainColor.ts sets all four of these); this is the default. --main fills, with
-     --main-ink on it; --main-text is the same hue, dark enough for text and lines on white. */
+     (src/lib/mainColor.ts sets all five of these); this is the default. --main fills, with
+     --main-ink on it; --main-text is the same hue, made readable as text and lines on each theme. */
   --main: #1a7340;
   --main-ink: #ffffff;
   --main-deep: #166136;
-  --main-text: #1a7340;
-  --main-soft: color-mix(in srgb, var(--main) 10%, white);
+  --main-text-light: #1a7340;
+  --main-text-dark: #63a07d;
+  --main-text: light-dark(var(--main-text-light), var(--main-text-dark));
+  --main-soft: light-dark(color-mix(in srgb, var(--main) 10%, white), color-mix(in srgb, var(--main-text) 14%, var(--surface)));
 
-  --bp-line: #e3e6eb;
-  --bp-ink: #ffffff;
-  --bp-dim: #5b6472;
+  --bp-line: light-dark(#e3e6eb, #2a303a);
+  --bp-ink: light-dark(#ffffff, #171b22);
+  --bp-dim: light-dark(#5b6472, #98a1af);
 
   /* Boards are ordinary cards now */
-  --board: #ffffff;
-  --board-raised: #f5f6f8;
-  --board-row: #f7f8fa;
-  --board-line: #e6e8ec;
-  --board-ink: #161b24;
-  --board-dim: #5b6472;
+  --board: light-dark(#ffffff, #171b22);
+  --board-raised: light-dark(#f5f6f8, #0f1217);
+  --board-row: light-dark(#f7f8fa, #1e232c);
+  --board-line: light-dark(#e6e8ec, #2a303a);
+  --board-ink: light-dark(#161b24, #e6e9ee);
+  --board-dim: light-dark(#5b6472, #98a1af);
 
-  --ground: #f5f6f8;
-  --surface: #ffffff;
-  --surface-2: #f7f8fa;
-  --ink: #161b24;
-  --ink-2: #3d4552;
-  --ink-3: #5b6472;
-  --line: #e3e6eb;
-  --line-strong: #c9ced6;
+  --ground: light-dark(#f5f6f8, #0f1217);
+  --surface: light-dark(#ffffff, #171b22);
+  --surface-2: light-dark(#f7f8fa, #1e232c);
+  --ink: light-dark(#161b24, #e6e9ee);
+  --ink-2: light-dark(#3d4552, #bcc3ce);
+  --ink-3: light-dark(#5b6472, #98a1af);
+  --line: light-dark(#e3e6eb, #2a303a);
+  --line-strong: light-dark(#c9ced6, #465060);
 
   /* State: one meaning each, whatever the main color is */
-  --run: #2450b8;
-  --run-soft: #eaf0fb;
-  --ok: #1d7a4c;
-  --ok-soft: #e6f4ec;
-  --fail: #c4302b;
-  --fail-soft: #fdecea;
-  --warn: #a35c00;
-  --warn-soft: #fdf2e1;
-  --dedup: #2b7480;
-  --dedup-soft: #e3f1f3;
-  --idle: #737c89;
-  --idle-soft: #eef0f3;
-  --dispatch: #8fa9e0;
+  --run: light-dark(#2450b8, #86a6f2);
+  --run-soft: light-dark(#eaf0fb, #1d2943);
+  --ok: light-dark(#1d7a4c, #55be87);
+  --ok-soft: light-dark(#e6f4ec, #17301f);
+  --fail: light-dark(#c4302b, #f27a73);
+  --fail-soft: light-dark(#fdecea, #3d1d1d);
+  --warn: light-dark(#a35c00, #e0a04a);
+  --warn-soft: light-dark(#fdf2e1, #35270f);
+  --dedup: light-dark(#2b7480, #5db3c1);
+  --dedup-soft: light-dark(#e3f1f3, #143036);
+  --idle: light-dark(#737c89, #8a93a1);
+  --idle-soft: light-dark(#eef0f3, #282e38);
+  --dispatch: light-dark(#8fa9e0, #506bb0);
+
+  /* Written on a solid state color */
+  --state-ink: light-dark(#ffffff, #0f1217);
 
   --hatch-fail: repeating-linear-gradient(135deg, var(--fail) 0 2px, var(--fail-soft) 2px 5px);
 
@@ -75,11 +84,11 @@
 
   --radius: 6px;
   --radius-lg: 10px;
-  --shadow-card: 0 1px 2px rgba(22, 27, 36, 0.05);
+  --shadow-card: 0 1px 2px light-dark(rgba(22, 27, 36, 0.05), rgba(0, 0, 0, 0.3));
+  --shadow-dialog: 0 24px 48px -12px light-dark(rgba(9, 18, 31, 0.35), rgba(0, 0, 0, 0.7)), 0 2px 6px light-dark(rgba(9, 18, 31, 0.12), rgba(0, 0, 0, 0.4));
   --rail: 232px;
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
 
-  color-scheme: light;
   font-family: var(--font);
   font-size: 16px;
   
@@ -88,6 +97,14 @@
   background: var(--ground);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
 }
 
 *,
@@ -216,7 +233,8 @@ textarea {
 }
 
 .rail-env {
-  margin: 0 var(--s-5) var(--s-4);
+  flex-shrink: 0;
+  margin: var(--s-4) var(--s-5) var(--s-5);
   padding: var(--s-2) var(--s-3);
   border: 1px solid var(--bp-line);
   font-size: var(--t-12);
@@ -230,8 +248,13 @@ textarea {
   font-weight: 600;
 }
 
+/* Takes the free height, so what follows sits at the bottom; in a short window only the links scroll. */
 .rail nav {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   display: grid;
+  align-content: start;
   gap: 1px;
   padding: var(--s-2) var(--s-3);
 }
@@ -290,8 +313,8 @@ textarea {
 }
 
 .rail-foot {
-  margin-top: auto;
-  padding: var(--s-4) var(--s-5) var(--s-5);
+  flex-shrink: 0;
+  padding: var(--s-4) var(--s-5) 0;
   border-top: 1px solid var(--bp-line);
   display: grid;
   gap: var(--s-3);
@@ -325,7 +348,7 @@ textarea {
   gap: var(--s-4);
   min-height: 56px;
   padding: 0 var(--s-6);
-  background: rgba(238, 241, 244, 0.94);
+  background: light-dark(rgba(238, 241, 244, 0.94), rgba(15, 18, 23, 0.94));
   border-bottom: 1px solid var(--line);
 }
 
@@ -531,13 +554,13 @@ kbd {
 .btn-danger-solid {
   background: var(--ink);
   border-color: var(--ink);
-  color: #fff;
+  color: var(--surface);
   font-weight: 700;
 }
 
 .btn-danger-solid:hover {
-  background: #000;
-  border-color: #000;
+  background: light-dark(#000, #fff);
+  border-color: light-dark(#000, #fff);
 }
 
 .btn-ghost {
@@ -1149,7 +1172,7 @@ kbd {
 }
 
 .badge-paused {
-  color: #7f4c00;
+  color: light-dark(#7f4c00, #e0a04a);
   background: var(--warn-soft);
 }
 
@@ -1161,7 +1184,7 @@ kbd {
 }
 
 .badge-dispatched {
-  color: #2d58a6;
+  color: light-dark(#2d58a6, #9db4ec);
 }
 
 .badge-cancelled {
@@ -1263,7 +1286,7 @@ kbd {
 
 .table tbody tr.clickable:hover,
 .table tbody tr[aria-selected='true'] {
-  background: color-mix(in srgb, var(--main) 6%, white);
+  background: color-mix(in srgb, var(--main-text) 6%, var(--surface));
 }
 
 .table tbody tr:last-child td {
@@ -1494,7 +1517,7 @@ kbd {
 }
 
 .chart .hover-col:hover {
-  fill: rgba(13, 27, 46, 0.06);
+  fill: light-dark(rgba(13, 27, 46, 0.06), rgba(255, 255, 255, 0.07));
 }
 
 .legend {
@@ -1726,8 +1749,8 @@ a.plate-name:hover {
 
 .callout-fail {
   background: var(--fail-soft);
-  border-color: #efb8b3;
-  color: #6d150f;
+  border-color: light-dark(#efb8b3, #6e302d);
+  color: light-dark(#6d150f, #f8c5c1);
 }
 
 .callout-fail svg {
@@ -1736,8 +1759,8 @@ a.plate-name:hover {
 
 .callout-warn {
   background: var(--warn-soft);
-  border-color: #f0cf8f;
-  color: #5a3700;
+  border-color: light-dark(#f0cf8f, #65491a);
+  color: light-dark(#5a3700, #f1d3a0);
 }
 
 .callout-warn svg {
@@ -1746,8 +1769,8 @@ a.plate-name:hover {
 
 .callout-info {
   background: var(--main-soft);
-  border-color: color-mix(in srgb, var(--main) 30%, white);
-  color: color-mix(in srgb, var(--main-text) 75%, black);
+  border-color: color-mix(in srgb, var(--main-text) 30%, var(--surface));
+  color: color-mix(in srgb, var(--main-text) 75%, light-dark(black, white));
 }
 
 .callout-info svg {
@@ -1804,7 +1827,7 @@ a.plate-name:hover {
   display: block;
   height: 12px;
   border-radius: 1px;
-  background: linear-gradient(90deg, var(--idle-soft) 0%, #f7f9fb 50%, var(--idle-soft) 100%);
+  background: linear-gradient(90deg, var(--idle-soft) 0%, light-dark(#f7f9fb, #333a46) 50%, var(--idle-soft) 100%);
   background-size: 200% 100%;
   animation: shimmer 1.2s linear infinite;
 }
@@ -1823,11 +1846,11 @@ dialog {
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--ink);
-  box-shadow: 0 24px 48px -12px rgba(9, 18, 31, 0.35), 0 2px 6px rgba(9, 18, 31, 0.12);
+  box-shadow: var(--shadow-dialog);
 }
 
 dialog::backdrop {
-  background: rgba(9, 18, 31, 0.5);
+  background: light-dark(rgba(9, 18, 31, 0.5), rgba(0, 0, 0, 0.6));
 }
 
 dialog[open] {
@@ -2119,7 +2142,7 @@ dialog[open] {
   background: var(--board);
   color: var(--board-ink);
   border-radius: var(--radius);
-  box-shadow: 0 12px 24px -8px rgba(9, 18, 31, 0.4);
+  box-shadow: 0 12px 24px -8px light-dark(rgba(9, 18, 31, 0.4), rgba(0, 0, 0, 0.7));
   font-size: var(--t-13);
   animation: rise 220ms var(--ease);
 }
@@ -2469,7 +2492,7 @@ dialog[open] {
 }
 
 .pipe-row:hover {
-  background: #fafbfd;
+  background: light-dark(#fafbfd, #1b2028);
 }
 
 .pipe-row .cell-label {
@@ -2662,7 +2685,7 @@ dialog[open] {
 
   .shell[data-nav='open'] .rail {
     transform: none;
-    box-shadow: 0 0 0 100vmax rgba(9, 18, 31, 0.45);
+    box-shadow: 0 0 0 100vmax light-dark(rgba(9, 18, 31, 0.45), rgba(0, 0, 0, 0.6));
   }
 
   .menu-btn {
@@ -3280,7 +3303,7 @@ kbd {
 .nav-count.alert {
   background: var(--fail);
   border-color: var(--fail);
-  color: #fff;
+  color: var(--state-ink);
 }
 
 .rail :focus-visible {
@@ -4056,12 +4079,12 @@ kbd {
 /* ---------- Fixes after the light-theme token swap ---------- */
 .tab[aria-selected='true']::after { background: var(--main-text); }
 .palette li[aria-selected='true'] { background: var(--main-soft); color: var(--ink); }
-.palette li[aria-selected='true'] .sub { color: var(--ink-2, #3d4552); }
+.palette li[aria-selected='true'] .sub { color: var(--ink-2); }
 .palette .group { text-transform: none; letter-spacing: 0; }
 .checkpoints i.done { background: var(--ok); border-color: var(--ok); }
 .checkpoints i.now { background: var(--run); border-color: var(--run); }
 .step-n { background: var(--main-soft); color: var(--main-text); font-weight: 600; }
-.nav-count-warn { background: #fdf1df; color: var(--warn); }
+.nav-count-warn { background: var(--warn-soft); color: var(--warn); }
 .toast-ok svg { color: var(--ok); }
 .toast-fail svg { color: var(--fail); }
 
@@ -4088,7 +4111,7 @@ button.nav-link:hover {
   z-index: 60;
   border: 2px solid var(--main-text);
   border-radius: var(--radius-lg);
-  box-shadow: 0 0 0 100vmax rgba(9, 18, 31, 0.32);
+  box-shadow: 0 0 0 100vmax light-dark(rgba(9, 18, 31, 0.32), rgba(0, 0, 0, 0.55));
   /* The page under it stays usable: a lesson asks the reader to press the real thing. */
   pointer-events: none;
 }
@@ -4103,7 +4126,7 @@ button.nav-link:hover {
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-lg);
-  box-shadow: 0 24px 48px -12px rgba(9, 18, 31, 0.35), 0 2px 6px rgba(9, 18, 31, 0.12);
+  box-shadow: var(--shadow-dialog);
 }
 
 .guide-card h2 {
