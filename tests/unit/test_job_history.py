@@ -232,7 +232,9 @@ def test_error_groups_until_a_time_and_over_the_range(failures):
     assert failures_over_time(failures, start, end, 3, pipeline="beta") == {
         "DestinationError": {0: 1}
     }
-    assert failures_over_time(failures, start, end, 1, error_type="KeyError") == {"KeyError": {0: 2}}
+    assert failures_over_time(failures, start, end, 1, error_type="KeyError") == {
+        "KeyError": {0: 2}
+    }
 
 
 def test_timeline_counts_a_range_by_step_by_pipeline_and_the_one_before(db):
