@@ -357,6 +357,7 @@ class TestErrors:
         assert (untyped["error_type"], untyped["over_time"]) == ("unknown", [0, 1, 0, 0])
         [(sql, parameters)] = client.asked  # one read, so the parts add up to the failures
         assert "ORDER BY failures DESC, error_type\nLIMIT 50" in sql
+        assert "HAVING argMax(outcome, completed_at) = {failed:String}" in sql
         assert parameters["parts"] == 4
         assert parameters["span_ms"] == (WINDOW.end - WINDOW.start).total_seconds() * 1000
 

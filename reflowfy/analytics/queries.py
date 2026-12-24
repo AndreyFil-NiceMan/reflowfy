@@ -84,6 +84,14 @@ METRICS: Dict[str, Tuple[str, str, Optional[str]]] = {
 }
 
 
+#: Jobs to find the latest outcome of, without reading every job of the range for it.
+_FAILED_IN_RANGE = """job_id IN (
+               SELECT job_id FROM {db}.job_outcomes
+               WHERE completed_at >= {start:DateTime64(3, 'UTC')}
+                 AND completed_at < {end:DateTime64(3, 'UTC')} AND outcome = {failed:String}
+           )"""
+
+
 def _error_columns(jobs: str) -> str:
     """What the failures of one error type add up to, as ``_error_type`` reads them. A job of
     ``failed_jobs`` is one (of those ``jobs`` names) whose latest outcome is the failure."""
@@ -423,7 +431,7 @@ GROUP BY pipeline_name""",
         span_ms = (to_ms(window.end) - to_ms(window.start)) // timedelta(milliseconds=1)
         rows = self.rows(
             "errors",
-            """SELECT """ + _error_columns("true") + """,
+            """SELECT """ + _error_columns(_FAILED_IN_RANGE) + """,
        arraySort(groupUniqArray(pipeline_name)) AS pipelines,
        sumMap([intDiv((toUnixTimestamp64Milli(completed_at)
                        - toUnixTimestamp64Milli({start:DateTime64(3, 'UTC')})) * {parts:UInt32},

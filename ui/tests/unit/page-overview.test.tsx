@@ -334,7 +334,7 @@ describe('Overview with history', () => {
         success_rate: 0.975,
         records_out: 45_000,
         top_failing: [{ pipeline: 'orders_sync', failures: 30 }],
-        hourly: [{ hour: hour(50), jobs: { completed: 1170, failed: 30 }, records_out: 45_000 }],
+        hourly: [{ hour: hour(50), jobs: { completed: 1170, failed: 30, cancelled: 200 }, records_out: 45_000 }],
       },
       pipelines: [pipelineHistory('orders_sync', { jobs: 1000, failures: 30 }), pipelineHistory('enrich_users', { jobs: 200 })],
       errors: { orders_sync: [errorHistory({ error_type: 'SourceError', failed_jobs: 30 })] },

@@ -104,8 +104,10 @@ export async function jobsBetween(query: Between): Promise<JobsBetween> {
   return {
     total: { done: all.jobs - failed, failed, records: all.records_out },
     hours: all.hourly.map((h) => {
-      const jobs = Object.values(h.jobs).reduce((a, b) => a + b, 0)
-      return { at: Date.parse(h.hour), done: jobs - (h.jobs.failed ?? 0), failed: h.jobs.failed ?? 0 }
+      // A cancelled job did not run: the total leaves it out too.
+      const { failed = 0, cancelled: _, ...others } = h.jobs
+      const jobs = Object.values(others).reduce((a, b) => a + b, 0)
+      return { at: Date.parse(h.hour), done: jobs, failed }
     }),
     pipelines: new Map(each.pipelines.map((p) => [p.pipeline, { done: p.jobs - p.failures, failed: p.failures, records: p.records_out }])),
   }
