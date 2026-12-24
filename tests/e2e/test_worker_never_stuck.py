@@ -219,6 +219,40 @@ async def test_a_job_that_never_returns_fails_and_its_worker_exits(db, pipeline,
         release.set()
 
 
+async def test_the_row_times_a_step_that_ignores_the_time_limit(db, pipeline, monkeypatch):
+    from reflowfy import transformation
+
+    monkeypatch.setenv("JOB_TIMEOUT_SECONDS", "1")
+    monkeypatch.setattr(job_timeout, "CANCEL_GRACE_SECONDS", 0.5)
+    monkeypatch.setattr(job_timeout, "THREAD_GRACE_SECONDS", 0.5)
+    exits = []
+    monkeypatch.setattr(job_timeout, "exit_process", lambda: exits.append(1))
+    release = asyncio.Event()
+
+    async def stubborn(records, params):
+        while not release.is_set():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                pass
+        return records
+
+    try:
+        stuck = pipeline([transformation("e2e_ns_stubborn")(stubborn)])
+        job = db.add_job(stuck.name, [{"id": 1}])
+        await consume(monkeypatch, [job])
+
+        stats = db.read(job).stats
+        assert (stats["error_type"], exits) == ("JobTimeoutError", [1])
+        # Its step never returned: it lasts until the job was given up.
+        fetch, step = stats["timeline"]
+        assert (fetch["step"], fetch.get("failed")) == ("source.fetch", None)
+        assert (step["step"], step["failed"]) == ("transform e2e_ns_stubborn", True)
+        assert 900 <= step["duration_ms"] <= stats["duration_seconds"] * 1000 + 1
+    finally:
+        release.set()
+
+
 async def test_a_database_away_at_the_claim_and_the_outcome_sends_once(db, pipeline, monkeypatch):
     fake = pipeline()
     job = db.add_job(fake.name, [{"id": 1}])

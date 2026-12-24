@@ -37,6 +37,7 @@ e2e = [
     "tests/e2e/test_job_traces.py::test_every_row_times_its_steps_whether_or_not_its_trace_was_kept",
     "tests/e2e/test_job_traces.py::test_the_row_names_the_step_a_job_failed_in",
     "tests/e2e/test_job_traces.py::test_a_kept_job_shows_every_step",
+    "tests/e2e/test_worker_never_stuck.py::test_the_row_times_a_step_that_ignores_the_time_limit",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_job_traces.py::test_every_row_times_its_steps_and_names_the_failed_one",
