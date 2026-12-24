@@ -1715,13 +1715,6 @@ a.plate-name:hover {
   color: var(--fail);
 }
 
-/* Nothing to hover with on a touch screen: the icon says the text can be copied. */
-@media (hover: none) {
-  .copy svg {
-    opacity: 1;
-  }
-}
-
 /* ---------- Callouts ---------- */
 
 .callout {

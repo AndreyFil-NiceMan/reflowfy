@@ -20,10 +20,9 @@ function copyWithCommand(text: string, parent: Element): boolean {
   const focused = document.activeElement
   const field = document.createElement('textarea')
   field.value = text
-  field.readOnly = true // no keyboard on a phone
+  field.readOnly = true
   field.setAttribute('aria-hidden', 'true')
-  // 16px: a smaller field makes an iPhone zoom in.
-  Object.assign(field.style, { position: 'fixed', top: '0', left: '0', opacity: '0', fontSize: '16px' })
+  Object.assign(field.style, { position: 'fixed', top: '0', left: '0', opacity: '0' })
   parent.append(field)
   try {
     field.focus({ preventScroll: true })
