@@ -250,6 +250,7 @@ No decorator is needed for this: a plain function is all it takes.
 | You need | Use |
 |---|---|
 | One topic, one message per record | `kafka_destination(...)` |
+| One IBM MQ queue, one message per record | `ibm_mq_destination(...)` |
 | One request per job, a body you build | `api_destination(url=..., body=...)` |
 | One endpoint, one request per record | `api_destination(url=".../{id}", per_record=True)` |
 | What a message holds varies per record | `{field}` templates or functions (below) |
@@ -722,6 +723,8 @@ class Users(AsyncSource):
 - **HTTP** (`api_destination`): one request per job with a body you build, or `per_record=True`
   for one request per record with `{field}` URL, query and header templates. 4xx is not retried;
   5xx, 429 and connection errors are, honouring `Retry-After`.
+- **IBM MQ** (`ibm_mq_destination`): one message per record on a queue, in units of work, with
+  TLS and per-record message properties. Needs `reflowfy[ibmmq]` and IBM's MQ client library.
 - **Console** (`console_destination`): structured output for local debugging.
 
 - **Another pipeline** (`pipeline_destination`, or a `PushPipeline` class): the job's records

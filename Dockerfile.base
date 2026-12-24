@@ -43,7 +43,7 @@ RUN uv venv /opt/venv --python /usr/local/bin/python3
 # installs the latest published release. (scripts/run_e2e_tests.sh rewrites
 # this line to install a local wheel — keep its shape.)
 ARG REFLOWFY_VERSION=
-RUN --mount=type=cache,target=/root/.cache/uv uv pip install "reflowfy[clickhouse]${REFLOWFY_VERSION:+==$REFLOWFY_VERSION}"
+RUN --mount=type=cache,target=/root/.cache/uv uv pip install "reflowfy[clickhouse,ibmmq]${REFLOWFY_VERSION:+==$REFLOWFY_VERSION}"
 
 # Non-root runtime user. GID 0 + group-writable /app is the OpenShift convention:
 # OpenShift runs the container as an arbitrary UID that is always in group 0, and

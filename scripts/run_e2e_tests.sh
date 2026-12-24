@@ -242,7 +242,7 @@ cp "$PROJECT_ROOT/Dockerfile.base" .
 # until uv.lock changes and only the wheel itself is installed per run. The wheel is
 # installed with its dependencies resolved (not --no-deps), so a requirement the lock
 # does not satisfy is still installed rather than silently missing.
-uv export --project "$PROJECT_ROOT" --frozen --no-dev --extra clickhouse --no-emit-project --no-hashes \
+uv export --project "$PROJECT_ROOT" --frozen --no-dev --extra clickhouse --extra ibmmq --no-emit-project --no-hashes \
     --no-header --quiet -o e2e-requirements.txt || {
     log_error "uv export failed (is uv.lock in sync with pyproject.toml?)"
     exit 1
@@ -254,6 +254,7 @@ grep -q "uv pip install /tmp/$WHEEL_FILENAME" Dockerfile.base || {
     log_error "Could not point Dockerfile.base at the local wheel (install line changed?)"
     exit 1
 }
+add_ibm_mq_client . || exit 1
 log_success "  Dockerfile.base prepared for local wheel"
 
 # E2E coverage (opt in: E2E_COVERAGE_DIR=<absolute host dir>, used by

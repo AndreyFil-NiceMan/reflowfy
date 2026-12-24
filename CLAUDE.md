@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Reflowfy is a horizontally scalable data movement and transformation framework. Users define pipelines that fetch from **sources** (Elastic, SQL, HTTP API, S3), apply **transformations**, and write to **destinations** (Kafka, HTTP API, Console). Work is sharded into independent **jobs** dispatched over Kafka and processed by a pool of workers, with PostgreSQL as the source of truth for execution state. It is also distributed as a `pip` package with a CLI (`reflowfy`) used to scaffold, run, and deploy user projects.
+Reflowfy is a horizontally scalable data movement and transformation framework. Users define pipelines that fetch from **sources** (Elastic, SQL, HTTP API, S3), apply **transformations**, and write to **destinations** (Kafka, IBM MQ, HTTP API, Console). Work is sharded into independent **jobs** dispatched over Kafka and processed by a pool of workers, with PostgreSQL as the source of truth for execution state. It is also distributed as a `pip` package with a CLI (`reflowfy`) used to scaffold, run, and deploy user projects.
 
 ## Commands
 
@@ -805,6 +805,18 @@ any message is sent; the broker's own limits (`message.max.bytes`) only show at 
 Tests: `tests/unit/test_kafka_destination_send.py::TestHeaders`; E2E
 `tests/e2e/destinations/test_kafka_destination_headers.py` (real broker: static, function and
 missing-field modes of `e2e_kafka_headers_test`, topic `e2e-kafka-headers`).
+
+### IBM MQ destination
+
+`ibm_mq_destination` (`destinations/ibm_mq.py`, extra `reflowfy[ibmmq]`): one persistent JSON message per record on one queue. It uses IBM's `ibmmq` package, which loads IBM's C client (`libmqm_r.so`). **That library is not in the wheel or the base image** (its licence is IBM's): a project adds the MQ redistributable client to its own Dockerfile and `LD_LIBRARY_PATH`. Both load on the first connection, never on import.
+
+- **Units of work.** Messages are put under syncpoint, asynchronously, and committed together: at most `UNIT_MESSAGES` (500) or `UNIT_BYTES` (16 MiB). `MQSTAT` is read before the commit, or an asynchronous put that failed is lost silently. Any error backs out, since a disconnect commits. A retry (and `/retry-failed` with dedup) goes on from the first unit not written; only a connection lost during the commit itself can write a unit twice.
+- One connection per queue manager and credentials (the pool's), used by one thread at a time: a unit of work belongs to the connection.
+- **Nothing is added to a message that the author did not ask for**: any property adds an RFH2 header, which older applications read as part of the body. So the job's metadata is not sent, and the put runs with no current span (`ibmmq` adds `traceparent` by itself otherwise).
+- `_PERMANENT_REASONS` are the MQRC codes that a retry cannot fix (unknown queue, not authorized, too big). A full queue is retried.
+- MQ needs a writable data folder (`MQ_OVERRIDE_DATA_PATH`; a temporary one is made where HOME is not writable, as on OpenShift: without it every connect fails with 2009), and never gives up on a server that accepts and does not answer (`CONNECT_TIMEOUT_SECONDS`).
+- Log `ibm_mq_sent` (debug: `messages`, `units`); the rest is the send step's own observability.
+- Tests: `tests/unit/test_ibm_mq_destination.py` (a fake client); E2E `tests/e2e/destinations/test_ibm_mq_destination.py` and distributed `test_ibm_mq_destination.py` on a real queue manager (`e2e-ibm-mq`, queues in `tests/e2e/ibm_mq.mqsc`), read over MQ's REST API (`tests/e2e/ibm_mq_queue.py`), so the host needs no IBM client. `e2e_lib.sh` `add_ibm_mq_client` puts the client into the e2e base image with the documented step (`scripts/e2e_ibm_mq_client.dockerfile`). Map: `docs/features/ibm-mq-destination.toml`.
 
 ### A destination per record: `@destination(per_record=True)`
 

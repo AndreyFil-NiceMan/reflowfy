@@ -47,6 +47,7 @@ from reflowfy.sources.mock import mock_source
 from reflowfy.sources.sql import SqlTemplateError, sql_source
 from reflowfy.destinations.fan_out import fan_out
 from reflowfy.destinations.kafka import kafka_destination
+from reflowfy.destinations.ibm_mq import ibm_mq_destination
 from reflowfy.destinations.api import api_destination
 from reflowfy.destinations.console import console_destination
 
@@ -156,6 +157,7 @@ __all__ = [
     "id_based_api_source",
     "mock_source",
     "kafka_destination",
+    "ibm_mq_destination",
     "fan_out",
     "api_destination",
     "console_destination",
