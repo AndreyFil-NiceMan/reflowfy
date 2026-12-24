@@ -57,8 +57,10 @@ class Relay:
                         self.hold()
                 self._flowing.wait(60)
                 sink.sendall(data)
-        self._cut(source)
-        self._cut(sink)
+        for end in (source, sink):
+            self._cut(end)
+            with contextlib.suppress(ValueError):  # the other direction ended first
+                self._sockets.remove(end)
 
     @staticmethod
     def _cut(end: socket.socket) -> None:

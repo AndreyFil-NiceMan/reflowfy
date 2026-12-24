@@ -666,6 +666,10 @@ def _units(pending: Sequence[int], messages: Sequence[_Message]) -> Iterator[Lis
 def _conn_names(conn_name: Union[str, List[str]]) -> str:
     """MQ's own form, ``"host1(1414),host2(1414)"``, checked."""
     names = conn_name.split(",") if isinstance(conn_name, str) else conn_name
+    if not isinstance(cast(object, names), (list, tuple)) or not all(
+        isinstance(cast(object, name), str) for name in names
+    ):
+        raise ValueError("ibm_mq_destination: conn_name must be a str or a list of str")
     names = [name.strip() for name in names]
     for name in names:
         if not _CONN_NAME.fullmatch(name) or re.fullmatch(r"[^:]+:\d+", name):

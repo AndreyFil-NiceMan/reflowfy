@@ -152,6 +152,7 @@ def test_a_job_that_cannot_be_sent_says_why_and_writes_nothing(manager, queue, s
         ({"channel": "NOT A CHANNEL"}, "channel 'NOT A CHANNEL' is not a valid channel name"),
         ({"conn_name": "mq:1414"}, "conn_name 'mq:1414' is not 'host(port)'"),
         ({"conn_name": []}, "conn_name is empty"),
+        ({"conn_name": None}, "conn_name must be a str or a list of str"),
         ({"properties": {"order-id": "{id}"}}, "property name 'order-id' is not one MQ takes"),
     ],
 )
@@ -220,9 +221,7 @@ def test_a_job_stopped_while_it_connects_leaves_nothing(manager, queue):
     assert queue.take_all() == []
 
 
-def test_a_job_stopped_in_its_check_sends_nothing(
-    manager, queue, second_queue
-):
+def test_a_job_stopped_in_its_check_sends_nothing(manager, queue, second_queue):
     execution = _start(manager, scenario="check_stopped")
     deadline = time.time() + MAX_WAIT
     while time.time() < deadline and not _finished(manager, execution):

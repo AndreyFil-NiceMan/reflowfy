@@ -226,6 +226,8 @@ class TestSettings:
             ({"conn_name": "mq:1414"}, r"conn_name 'mq:1414' is not 'host\(port\)'"),
             ({"conn_name": ""}, "conn_name ''"),
             ({"conn_name": []}, "conn_name is empty"),
+            ({"conn_name": None}, "conn_name must be a str or a list of str"),
+            ({"conn_name": [None]}, "conn_name must be a str or a list of str"),
             ({"queue": "ORDERS IN"}, "not a valid queue name"),
             ({"queue": None}, "queue must be str, got NoneType"),
             ({"channel": None}, "channel must be str, got NoneType"),
@@ -330,7 +332,10 @@ class TestSend:
         self, mq: FakeMQ, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(ibm_mq, "UNIT_MESSAGES", 4)
+        logged: List[Any] = []
+        monkeypatch.setattr(ibm_mq.logger, "debug", lambda *a, extra: logged.append(extra))
         await destination().send(records(10))
+        assert logged == [{"event": "ibm_mq_sent", "messages": 10, "units": 3}]
         assert mq.commits == [4, 4, 2]
         assert sent_ids(mq) == list(range(10))
 
