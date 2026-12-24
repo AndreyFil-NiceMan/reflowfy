@@ -1,7 +1,7 @@
 """E2E: Archaeologist, a push pipeline's records found in a real Elasticsearch.
 
 The search and the run go through the public API, as the console does it; the last tests, of what
-the deployed services cannot show, run the manager's app in this process. The source is the scaffold's own
+the deployed services cannot show, run in this process. The source is the scaffold's own
 ``src/sources/example_source.py`` (``example_elastic``); the pipelines are in
 ``test_pipelines/archaeologist_pipelines.py``.
 """

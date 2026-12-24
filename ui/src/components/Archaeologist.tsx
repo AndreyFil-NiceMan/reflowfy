@@ -94,7 +94,7 @@ export function Archaeologist({ p, sources, open, onClose, loaded, onLoad }: Pro
           <option value="">Choose a source…</option>
           {sources.map((s) => (
             <option key={s.name} value={s.name}>
-              {s.kind === 'pipeline' ? `${s.name} (pipeline)` : s.name}
+              {s.kind === 'pipeline' && !s.name.endsWith(' (pipeline)') ? `${s.name} (pipeline)` : s.name}
             </option>
           ))}
         </select>

@@ -67,9 +67,9 @@ class FakeElasticsearch:
         return {"hits": {"total": {"value": len(self.rows)}, "hits": hits}}
 
 
-def source_over(es: FakeElasticsearch) -> ElasticSource:
+def source_over(es: Any) -> ElasticSource:
     source = elastic_source(url="http://es:9200", index="i", base_query={})
-    source._client = es  # type: ignore[assignment]
+    source._client = es
     return source
 
 
