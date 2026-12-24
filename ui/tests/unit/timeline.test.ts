@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import { EXECUTIONS, SCHEDULES } from '../../src/api/mockData'
-import { without } from '../../src/api/runs'
-import type { ErrorRow } from '../../src/api/analytics'
 import type { Execution, Schedule } from '../../src/api/types'
 import {
   DAY,
@@ -173,32 +171,5 @@ describe('firesIn', () => {
     expect(groups.flat()).toEqual(times)
     expect(groups.length).toBeLessThan(5)
     expect(groupTimes(times, [NOW, NOW + 2 * HOUR], 900)).toHaveLength(24)
-  })
-})
-
-describe('errors of a window in the past', () => {
-  const row = (error_type: string, failed_jobs: number, last: number): ErrorRow => ({
-    error_type,
-    message: 'x',
-    failures: failed_jobs,
-    failed_jobs,
-    pipelines: ['a'],
-    affected_runs: 1,
-    first_seen: iso(NOW - 5 * HOUR),
-    last_seen: iso(last),
-    sample: null,
-    series: [],
-    retried: false,
-  })
-
-  it('are those since its start without those since its end', () => {
-    const to = NOW - HOUR
-    const rows = without([row('A', 10, NOW), row('B', 4, NOW), row('C', 2, NOW - 2 * HOUR)], [row('A', 3, NOW), row('B', 4, NOW)], to)
-    expect(rows.map((r) => [r.error_type, r.failed_jobs])).toEqual([
-      ['A', 7],
-      ['C', 2],
-    ])
-    expect(rows[0].last_seen).toBe(iso(to))
-    expect(rows[1].last_seen).toBe(iso(NOW - 2 * HOUR))
   })
 })

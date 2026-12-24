@@ -10,10 +10,12 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from reflowfy.reflow_manager.job_history import (
     error_groups,
+    failures_over_time,
     finished_per_minute,
     hourly,
     naive_utc,
     payload_preview,
+    timeline,
 )
 from reflowfy.store.models import Base, Execution, Job
 
@@ -207,6 +209,64 @@ def test_error_groups_with_no_failure_time_at_all(db):
     db.commit()
     (group,) = error_groups(db)
     assert group["first_failed_at"] is None and group["last_failed_at"] is None
+
+
+def test_error_groups_until_a_time_and_over_the_range(failures):
+    start, end = datetime(2026, 6, 1, 8, 0), datetime(2026, 6, 1, 11, 0)
+    groups = error_groups(failures, since=start, until=end)
+    # The failure at 11:00 is the next range's.
+    assert {g["error_type"]: g["count"] for g in groups} == {
+        "KeyError": 2,
+        None: 1,
+        "DestinationError": 1,
+    }
+    assert failures_over_time(failures, start, end, 3) == {
+        "KeyError": [0, 1, 1],
+        None: [1, 0, 0],
+        "DestinationError": [1, 0, 0],
+    }
+    assert failures_over_time(failures, start, end, 3, pipeline="beta") == {
+        "DestinationError": [1, 0, 0]
+    }
+    assert failures_over_time(failures, start, end, 1, error_type="KeyError") == {"KeyError": [2]}
+
+
+def test_timeline_counts_a_range_by_step_by_pipeline_and_the_one_before(db):
+    _execution(db, "a", "alpha")
+    _execution(db, "b", "beta")
+    start, end = datetime(2026, 6, 1, 10, 5), datetime(2026, 6, 1, 10, 25)
+    sent = {"records_output": 5}
+    _job(db, "a", "completed", start, stats=sent)  # the first moment of the range
+    _job(db, "a", "deduplicated", datetime(2026, 6, 1, 10, 12))
+    _job(db, "b", "failed", datetime(2026, 6, 1, 10, 13))
+    _job(db, "b", "completed", end, stats=sent)  # the first moment after it
+    _job(db, "b", "cancelled", datetime(2026, 6, 1, 10, 13))  # not finished work
+    _job(db, "a", "failed", datetime(2026, 6, 1, 10, 4))
+    _job(db, "a", "completed", datetime(2026, 6, 1, 9, 45), stats=sent)  # just as long before
+    _job(db, "a", "completed", datetime(2026, 6, 1, 9, 44), stats=sent)
+    db.commit()
+
+    def counts(completed: int, failed: int, deduplicated: int, records_out: int) -> dict:
+        return {
+            "completed": completed,
+            "failed": failed,
+            "deduplicated": deduplicated,
+            "records_out": records_out,
+        }
+
+    assert timeline(db, start, end, 600) == {
+        "total": counts(1, 1, 1, 5),
+        "before": counts(1, 1, 0, 5),
+        "buckets": [
+            {"at": "2026-06-01T10:00:00", **counts(1, 0, 0, 5)},
+            {"at": "2026-06-01T10:10:00", **counts(0, 1, 1, 0)},
+            {"at": "2026-06-01T10:20:00", **counts(0, 0, 0, 0)},
+        ],
+        "pipelines": [
+            {"pipeline": "alpha", **counts(1, 0, 1, 5)},
+            {"pipeline": "beta", **counts(0, 1, 0, 0)},
+        ],
+    }
 
 
 def test_payload_preview_cuts_long_lists_and_names_them():

@@ -92,6 +92,8 @@ class ExecutionPage:
     triggers: List[str] = field(default_factory=lambda: [])
     since: Optional[datetime] = None  # naive UTC, as created_at is stored
     until: Optional[datetime] = None
+    #: Still open, or ended at or after: with ``until``, the runs of a time range.
+    active_since: Optional[datetime] = None
     #: The last execution id of the previous page: rows listed after it.
     before: Optional[str] = None
 
@@ -268,6 +270,10 @@ class ExecutionManager:
             query = query.filter(Execution.created_at >= page.since)
         if page.until is not None:
             query = query.filter(Execution.created_at < page.until)
+        if page.active_since is not None:
+            query = query.filter(
+                or_(Execution.completed_at.is_(None), Execution.completed_at >= page.active_since)
+            )
         if page.before is not None:
             cursor = (
                 self.db.query(Execution.created_at)

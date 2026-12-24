@@ -457,11 +457,32 @@ export function pipelineHistory(pipeline: string, over: Partial<A.PipelineHistor
     jobs: 12,
     job_p50_ms: 20,
     job_p95_ms: 90,
+    failures: 0,
     last_run_at: ago(30),
     last_state: 'failed',
     daily_jobs: [],
     ...over,
   }
+}
+
+/** What the server adds up across pipelines: a type once, with its newest failure's sample. */
+function errorsAcross(h: History): A.ErrorTypeAcross[] {
+  const types = new Map<string, A.ErrorTypeAcross>()
+  for (const [pipeline, errors] of Object.entries(h.errors))
+    for (const e of errors) {
+      const seen = types.get(e.error_type)
+      const newest = seen && seen.last_seen > e.last_seen ? seen : e
+      types.set(e.error_type, {
+        ...newest,
+        failures: e.failures + (seen?.failures ?? 0),
+        failed_jobs: e.failed_jobs + (seen?.failed_jobs ?? 0),
+        runs: e.runs + (seen?.runs ?? 0),
+        first_seen: seen && seen.first_seen < e.first_seen ? seen.first_seen : e.first_seen,
+        pipelines: [...(seen?.pipelines ?? []), pipeline],
+        over_time: [0, e.failures + (seen?.failures ?? 0)],
+      })
+    }
+  return [...types.values()]
 }
 
 /** A deployment with analytics on: history for the seeded pipelines. */
@@ -519,6 +540,9 @@ export interface FakeApi {
     /** `/stats/errors` groups; null: 404, as a manager from before the route (the console falls
      * back to the executions). */
     day: { groups: A.ErrorGroup[] } | null
+    /** `/stats/timeline`; null: 404, as a manager from before the route (the console counts its
+     * runs). */
+    timeline: A.JobsTimeline | null
     /** `/system/health`; null: 404, as a manager from before the route. */
     health: A.SystemHealth | null
     /** `/analytics/*`; null: 404, as a deployment with analytics off. */
@@ -599,6 +623,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
         : [],
       archive: [],
       day: null,
+      timeline: null,
       health: null,
       history: null,
     },
@@ -666,7 +691,8 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
             (!triggers.length || triggers.includes(String(e.triggered_by))) &&
             (!c.query.pipeline || e.pipeline_name === c.query.pipeline) &&
             (since === null || created(e) >= since) &&
-            (!c.query.until || created(e) <= Date.parse(c.query.until)),
+            (!c.query.until || created(e) <= Date.parse(c.query.until)) &&
+            (!c.query.active_since || !e.completed_at || Date.parse(`${e.completed_at}Z`) >= Date.parse(c.query.active_since)),
         )
         .sort((a, b) => created(b) - created(a) || String(b.execution_id).localeCompare(String(a.execution_id)))
       let from = 0
@@ -703,6 +729,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       const window = { start: c.query.from ?? ago(24 * 60), end: ago(0) }
       if (c.path === '/analytics/status') return ok('GET /analytics/status', h.status)
       if (c.path === '/analytics/overview') return ok('GET /analytics/overview', { ...h.overview, window })
+      if (c.path === '/analytics/errors') return ok('GET /analytics/errors', { window, errors: errorsAcross(h) })
       if (c.path === '/analytics/pipelines') return ok('GET /analytics/pipelines', { window, pipelines: h.pipelines })
       if ((hit = m(/^\/analytics\/pipelines\/([^/]+)\/(errors|steps|timeseries)$/))) {
         const pipeline = decodeURIComponent(hit[1])
@@ -772,6 +799,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       return json(404, { detail: 'Not Found' })
     }
     if (c.method === 'GET' && c.path === '/system/health') return db.health ? ok('GET /system/health', db.health) : json(404, { detail: 'Not Found' })
+    if (c.method === 'GET' && c.path === '/stats/timeline') return db.timeline ? ok('GET /stats/timeline', db.timeline) : json(404, { detail: 'Not Found' })
     if (c.method === 'GET' && c.path === '/stats/errors')
       return db.day
         ? ok('GET /stats/errors', { since: c.query.since, total_failed_jobs: db.day.groups.reduce((n, g) => n + g.count, 0), groups: db.day.groups })

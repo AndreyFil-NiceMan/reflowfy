@@ -129,6 +129,18 @@ def test_a_distributed_run_reports_its_window_rate_errors_and_trimmed_jobs(
     ]
     assert groups[0]["sample_execution_id"] == execution
 
+    # The Overview's range, counted over what the workers wrote.
+    [ranged] = ui.get(
+        "/stats/errors", params={"since": since, "error_type": "RuntimeError", "parts": 5}
+    ).json()["groups"]
+    assert sum(ranged["over_time"]) == ranged["count"] >= 1
+    timeline = ui.get("/stats/timeline", params={"since": since, "step": 60}).json()
+    [mine] = [p for p in timeline["pipelines"] if p["pipeline"] == PIPELINE]
+    assert mine["completed"] >= 1 and mine["failed"] >= 1 and mine["records_out"] >= 30
+    assert sum(b["failed"] for b in timeline["buckets"]) == timeline["total"]["failed"]
+    active = ui.get("/executions", params={"active_since": since, "limit": 500}).json()
+    assert execution in [e["execution_id"] for e in active]
+
     hourly = ui.get("/stats/overview", params={"since": since}).json()["hourly"]
     assert sum(h["failed"] for h in hourly) >= 1
     assert sum(h["records_in"] for h in hourly) >= 30

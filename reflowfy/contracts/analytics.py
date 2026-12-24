@@ -67,6 +67,8 @@ class PipelineHistory(Answer):
     jobs: int
     job_p50_ms: Optional[float]
     job_p95_ms: Optional[float]
+    #: Failed attempts, of ``jobs``.
+    failures: int
     last_run_at: Timestamp
     last_state: Optional[str]
     daily_jobs: List[DayCount]
@@ -113,6 +115,19 @@ class PipelineErrors(Answer):
     window: TimeWindow
     pipeline: str
     errors: List[ErrorTypeHistory]
+
+
+class ErrorTypeAcross(ErrorTypeHistory):
+    pipelines: List[str]
+    #: Failures in each equal part of the range, oldest first.
+    over_time: List[int]
+
+
+class ErrorsHistory(Answer):
+    """``GET /analytics/errors``: failures of every pipeline by error type, most first."""
+
+    window: TimeWindow
+    errors: List[ErrorTypeAcross]
 
 
 class StepHistory(Answer):

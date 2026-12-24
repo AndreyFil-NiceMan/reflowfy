@@ -44,6 +44,7 @@ from reflowfy.analytics.queries import (
     Queries,
     QueryError,
     TimeRange,
+    asked,
     decode_cursor,
     encode_cursor,
     to_ms,
@@ -52,6 +53,7 @@ from reflowfy.analytics.settings import AnalyticsSettings
 from reflowfy.contracts.analytics import (
     AnalyticsOverview,
     AnalyticsStatus,
+    ErrorsHistory,
     HistoryExecutionDetail,
     HistoryExecutionPage,
     HistoryJobDetail,
@@ -194,6 +196,20 @@ def analytics_overview(
     hour, and the pipelines that failed most."""
     window = _window(settings, start, end)
     return _ask(lambda: queries.overview(window))
+
+
+@router.get("/errors", response_model=ErrorsHistory, response_model_exclude_unset=True)
+def analytics_errors(
+    start: Optional[datetime] = FROM,
+    end: Optional[datetime] = TO,
+    parts: int = Query(24, ge=1, le=100, description="`over_time` holds this many counts"),
+    settings: AnalyticsSettings = Depends(get_settings),
+    queries: Queries = Depends(get_queries),
+) -> Dict[str, Any]:
+    """Every pipeline's failures by error type, as `/pipelines/{pipeline_name}/errors` has
+    one's, with the pipelines and the failures in each equal part of the range."""
+    window = _window(settings, start, end)
+    return _ask(lambda: queries.errors_across(window, parts))
 
 
 @router.get("/pipelines", response_model=PipelineHistoryList, response_model_exclude_unset=True)
@@ -351,6 +367,7 @@ def _live_executions(
     triggered_by: Optional[str],
     before: Optional[Tuple[datetime, str]],
     limit: int,
+    active_since: Optional[datetime],
 ) -> List[Dict[str, Any]]:
     """The first ``limit`` runs of the range that history does not have yet, in the list's
     order: ``(created_at to the millisecond, id)``, newest first. ClickHouse keeps
@@ -370,6 +387,9 @@ def _live_executions(
         query = query.where(Execution.state.in_(states))
     if triggered_by:
         query = query.where(Execution.triggered_by == triggered_by)
+    if active_since is not None:
+        ended = Execution.completed_at
+        query = query.where(or_(ended.is_(None), ended >= _naive(active_since)))
     if before is not None:
         at, before_id = _naive(to_ms(before[0])), before[1]
         query = query.where(
@@ -422,6 +442,9 @@ def analytics_executions(
     ),
     start: Optional[datetime] = FROM,
     end: Optional[datetime] = TO,
+    active_since: Optional[datetime] = Query(
+        None, description="Only runs still open, or ended at or after (UTC)"
+    ),
     cursor: Optional[str] = Query(None, description="`next_cursor` of the page before"),
     limit: int = Query(DEFAULT_PAGE, ge=1, le=MAX_PAGE),
     settings: AnalyticsSettings = Depends(get_settings),
@@ -440,6 +463,7 @@ def analytics_executions(
         "triggered_by": triggered_by,
         "before": before,
         "limit": limit + 1,
+        "active_since": _ask(lambda: asked(active_since)) if active_since else None,
     }
     live = _live_executions(db, window, **filters)
     history = _ask(lambda: queries.executions(window, **filters))

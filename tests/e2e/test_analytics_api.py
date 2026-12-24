@@ -204,6 +204,27 @@ class TestAFinishedRun:
         assert "missing_field" in error["sample_message"]
         assert error["first_seen"] <= error["last_seen"]
 
+    def test_its_errors_among_every_pipelines(self, api: httpx.Client, finished: Finished) -> None:
+        answer = _get(api, "/analytics/errors", parts=6, **{"from": finished.since})
+        [error] = [e for e in answer["errors"] if e["error_type"] == "KeyError"]
+        assert PIPELINE in error["pipelines"] and error["failed_jobs"] >= 1
+        assert len(error["over_time"]) == 6 and sum(error["over_time"]) == error["failures"]
+        assert _mine(api, finished)["failures"] >= 1
+
+    def test_the_runs_active_in_a_range(self, api: httpx.Client, finished: Finished) -> None:
+        def listed(active_since: str) -> bool:
+            page = _get(
+                api,
+                "/analytics/executions",
+                pipeline=PIPELINE,
+                active_since=active_since,
+                **{"from": finished.since},
+            )
+            return finished.execution_id in [e["execution_id"] for e in page["executions"]]
+
+        assert listed(finished.since)
+        assert not listed((_now() + timedelta(hours=1)).isoformat())
+
     def test_its_steps(self, api: httpx.Client, finished: Finished) -> None:
         answer = _get(api, f"/analytics/pipelines/{PIPELINE}/steps", **{"from": finished.since})
         steps = {s["step"]: s for s in answer["steps"]}

@@ -1,18 +1,24 @@
 """Statistics API routes for ReflowManager."""
 
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func, case, desc
 
-from reflowfy.contracts import ErrorReport, Overview
+from reflowfy.contracts import ErrorReport, JobsTimeline, Overview
 from reflowfy.reflow_manager.database import DBRoute, get_db
 from reflowfy.store.models import Execution, Job, DLQJob, DLQJobArchive
 from reflowfy.store.states import DLQStatus, ExecutionState, JobState
 from reflowfy.core.secrets import mask_error_text
-from reflowfy.reflow_manager.job_history import error_groups, hourly, naive_utc
+from reflowfy.reflow_manager.job_history import (
+    error_groups,
+    failures_over_time,
+    hourly,
+    naive_utc,
+    timeline,
+)
 from reflowfy.store.db_clock import database_now
 
 router = APIRouter(prefix="/stats", tags=["Stats"], route_class=DBRoute)
@@ -118,6 +124,43 @@ def _since(moment: datetime, db: Session) -> datetime:
 
 #: How far back ``since`` may reach.
 MAX_SINCE_DAYS = 31
+
+#: The most buckets one ``/stats/timeline`` answer holds.
+MAX_BUCKETS = 500
+
+
+def _range(since: datetime, until: Optional[datetime], db: Session) -> Tuple[datetime, datetime]:
+    """``[since, until)``, until now when not said; a 422 when it is empty."""
+    start = _since(since, db)
+    end = naive_utc(until) if until is not None else database_now(db)
+    if start >= end:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="since must be before until"
+        )
+    return start, end
+
+
+@router.get("/timeline", response_model=JobsTimeline, response_model_exclude_unset=True)
+def get_timeline(
+    since: datetime = Query(description="Finished at or after (UTC), at most 31 days back"),
+    until: Optional[datetime] = Query(None, description="Finished before (UTC); default: now"),
+    step: int = Query(3600, ge=1, description="Seconds per bucket; at most 500 buckets"),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """The jobs that finished in a range, by outcome, with the records they sent: in all,
+    per step, per pipeline, and in the range as long just before it."""
+    start, end = _range(since, until, db)
+    if (end - start).total_seconds() / step > MAX_BUCKETS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"at most {MAX_BUCKETS} buckets: a longer step, or a shorter range",
+        )
+    return {
+        "since": start.isoformat(),
+        "until": end.isoformat(),
+        "step_seconds": step,
+        **timeline(db, start, end, step),
+    }
 
 
 # ===== 2. Per-Pipeline Breakdown =====
@@ -391,16 +434,39 @@ def get_failure_stats(
 @router.get("/errors", response_model=ErrorReport, response_model_exclude_unset=True)
 def get_error_groups(
     since: Optional[datetime] = Query(None, description="Failed at or after (UTC)"),
+    until: Optional[datetime] = Query(None, description="Failed before (UTC)"),
+    parts: Optional[int] = Query(
+        None,
+        ge=1,
+        le=100,
+        description="Also return `over_time`: each group's failed jobs in this many equal "
+        "parts of the range (needs `since`; `until` defaults to now)",
+    ),
     pipeline: Optional[str] = None,
     error_type: Optional[str] = None,
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """Failed jobs across executions, grouped by error type, the largest group first:
     count, the pipelines, the first and last failure and one job with its message."""
-    start = _since(since, db) if since is not None else None
-    groups = error_groups(db, pipeline=pipeline, error_type=error_type, since=start)
+    start: Optional[datetime] = None
+    end = naive_utc(until) if until is not None else None
+    if since is not None:
+        start, last = _range(since, until, db)
+        end = last if parts is not None else end
+    elif parts is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="parts needs since"
+        )
+    only: Dict[str, Optional[str]] = {"pipeline": pipeline, "error_type": error_type}
+    groups = error_groups(db, **only, since=start, until=end)
+    if parts is not None and start is not None and end is not None:
+        over_time = failures_over_time(db, start, end, parts, **only)
+        for group in groups:
+            # A job that failed between the two reads: its type may be in one only.
+            group["over_time"] = over_time.get(group["error_type"], [0] * parts)
     return {
         "since": start.isoformat() if start else None,
+        "until": end.isoformat() if end else None,
         "total_failed_jobs": sum(g["count"] for g in groups),
         "groups": groups,
     }

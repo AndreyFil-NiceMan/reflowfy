@@ -165,7 +165,7 @@ The manager's `GET /pipelines` returns `pipeline.to_dict()`:
 
 | Needs | Today | Work |
 |---|---|---|
-| Errors grouped across pipelines over a range, filter by pipeline and type | ❌ | Use `GET /stats/errors?since=&pipeline=&error_type=` from the Overview. On the live level this reads failed jobs in Postgres; for ranges past 7 days, it is ClickHouse `/analytics/errors`. |
+| Errors grouped across pipelines over a range, filter by pipeline and type | ✅ `GET /stats/errors?since=&until=&parts=&pipeline=&error_type=` (Postgres), `GET /analytics/errors?from=&to=&parts=` (ClickHouse) | — |
 | Sample traceback | ✅ `error_traceback` on the job (masked) | — |
 
 ### Schedules

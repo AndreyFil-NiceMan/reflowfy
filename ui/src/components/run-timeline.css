@@ -690,7 +690,7 @@
   text-decoration: underline;
 }
 
-.error-seen {
+.error-when {
   display: grid;
   gap: 4px;
   width: clamp(88px, 15cqw, 170px);
@@ -698,19 +698,16 @@
   color: var(--ink-3);
 }
 
-.error-seen-track {
-  position: relative;
-  height: 6px;
-  border-radius: 3px;
-  background: var(--idle-soft);
-  overflow: hidden;
+.error-when-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 1px;
+  height: 20px;
+  border-bottom: 1px solid var(--line);
 }
 
-.error-seen-track i {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  min-width: 4px;
-  border-radius: 3px;
+.error-when-bars i {
+  flex: 1;
+  border-radius: 1px 1px 0 0;
   background: var(--fail);
 }

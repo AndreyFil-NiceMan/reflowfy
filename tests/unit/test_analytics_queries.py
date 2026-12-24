@@ -280,12 +280,13 @@ class TestPipelines:
                 {"pipeline_name": "idle", "day": day, "jobs": 1, "q": [1.0, 1.0, 1.0]},
             ],
             [
-                {"pipeline_name": "orders", "q": [10.0, 95.0, 99.0]},
-                {"pipeline_name": "idle", "q": [float("nan"), float("nan"), float("nan")]},
+                {"pipeline_name": "orders", "q": [10.0, 95.0, 99.0], "failures": 2},
+                {"pipeline_name": "idle", "q": [float("nan")] * 3, "failures": 0},
             ],
         )
         idle, orders = queries.pipelines(WINDOW)["pipelines"]
         assert orders["runs"] == 4 and orders["runs_by_state"] == {"completed": 3, "failed": 1}
+        assert (orders["failures"], idle["failures"]) == (2, 0)
         assert orders["success_rate"] == 0.75 and orders["last_state"] == "failed"
         assert (orders["records_in"], orders["records_out"], orders["jobs"]) == (10, 8, 5)
         assert (orders["job_p50_ms"], orders["job_p95_ms"]) == (10.0, 95.0)
@@ -328,6 +329,37 @@ class TestTimeseries:
         queries, _ = asking()
         with pytest.raises(QueryError, match="at most 2000 points"):
             queries.timeseries("orders", "jobs", "5m", TimeRange(T0 - timedelta(days=30), T0))
+
+
+class TestErrors:
+    def test_every_pipelines_failures_with_when_they_were(self) -> None:
+        found = {
+            "error_type": "KeyError",
+            "failures": 3,
+            "failed_jobs": 2,
+            "runs": 2,
+            "first_seen": T0 - timedelta(hours=5),
+            "last_seen": T0,
+            "sample_message": "https://u:pw@h down",
+            "sample_job_id": "j1",
+            "sample_execution_id": "e1",
+            "pipelines": ["orders", "refunds"],
+        }
+        queries, client = asking(
+            [found, {**found, "error_type": "", "failures": 1, "pipelines": ["orders"]}],
+            [
+                {"error_type": "KeyError", "part": 0, "failures": 1},
+                {"error_type": "KeyError", "part": 3, "failures": 2},
+            ],
+        )
+        key, untyped = queries.errors_across(WINDOW, 4)["errors"]
+        assert key["pipelines"] == ["orders", "refunds"] and key["over_time"] == [1, 0, 0, 2]
+        assert "pw" not in key["sample_message"]
+        # A type first seen between the two reads has no counts yet.
+        assert (untyped["error_type"], untyped["over_time"]) == ("unknown", [0, 0, 0, 0])
+        _, parameters = client.asked[1]
+        assert parameters["parts"] == 4
+        assert parameters["span_ms"] == (WINDOW.end - WINDOW.start).total_seconds() * 1000
 
 
 class TestOnePipeline:
@@ -401,8 +433,10 @@ class TestRuns:
             triggered_by="api",
             before=before,
             limit=11,
+            active_since=T0 - timedelta(hours=2),
         )
         sql, parameters = client.asked[0]
+        assert parameters["active_since"] == "2026-12-20 06:00:00.000"
         assert "executions FINAL" in sql and "ORDER BY created_at DESC, execution_id DESC" in sql
         assert parameters["states"] == ["failed"] and parameters["limit"] == 11
         assert (parameters["paged"], parameters["before_at"], parameters["before_id"]) == (

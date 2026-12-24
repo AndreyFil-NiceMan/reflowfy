@@ -102,7 +102,7 @@ export function errorsFromManager(groups: A.ErrorGroup[]): ErrorRow[] {
       first_seen: group.first_seen,
       last_seen: group.last_seen,
       sample: execution && group.sample_job_id ? { execution_id: execution, job_id: group.sample_job_id } : null,
-      series: [],
+      series: g.over_time ?? [],
       retried: !NEVER_RETRIED.has(group.error_type),
     }
   })
@@ -187,6 +187,7 @@ export function pipelineSummaries(pipelines: Pipeline[], range: RangeKey): Map<s
         jobs: days.reduce((a, d) => a + d.jobs, 0),
         job_p50_ms: p50,
         job_p95_ms: p50 * (2 + r() * 2),
+        failures: failed,
         last_run_at: new Date(NOW).toISOString(),
         last_state: 'completed',
         daily_jobs: days.map((d) => ({ day: d.at, jobs: d.jobs })),

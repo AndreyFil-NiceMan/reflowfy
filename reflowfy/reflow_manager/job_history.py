@@ -1,5 +1,5 @@
 """What the jobs table says over time, for the console: jobs finished per minute of one
-execution, jobs and records per hour across all of them, failed jobs grouped by error type,
+execution, jobs and records per hour or per step of a range across all of them, failed jobs grouped by error type,
 and a job's payload with its long lists cut short.
 
 Every grouping is done by the database (one query per answer, never a row per job), over
@@ -9,10 +9,11 @@ Every grouping is done by the database (one query per answer, never a row per jo
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple, cast
 
-from sqlalchemy import extract, func
+from sqlalchemy import and_, extract, func
 from sqlalchemy.orm import Session
 
 from reflowfy.core.secrets import mask_error_text
@@ -113,6 +114,107 @@ def hourly(db: Session, since: datetime, now: Optional[datetime] = None) -> List
     return list(hours.values())
 
 
+def timeline(db: Session, since: datetime, until: datetime, step: int) -> Dict[str, Any]:
+    """The jobs that finished in ``[since, until)``, by outcome with the records they sent:
+    in all, per ``step`` seconds (whole steps since 1970, so the first and the last bucket
+    may reach past the range but count only what is in it), per pipeline, and in the range
+    as long just before."""
+    records = func.coalesce(func.sum(Job.stats["records_output"].as_integer()), 0)
+
+    def finished(start: datetime, end: datetime) -> Any:
+        return and_(Job.completed_at >= start, Job.completed_at < end, Job.state.in_(_FINISHED))
+
+    def counted(rows: Sequence[Any]) -> Dict[str, int]:
+        """(..., state, jobs, records) rows added up."""
+        total = {**{state: 0 for state in _FINISHED}, "records_out": 0}
+        for *_, state, jobs, sent in rows:
+            total[state] += int(jobs)
+            total["records_out"] += int(sent)
+        return total
+
+    bucket = _bucket(step)
+    per_step: Dict[int, List[Any]] = {}
+    in_range = (
+        db.query(bucket, Job.state, func.count(), records)
+        .filter(finished(since, until))
+        .group_by(bucket, Job.state)
+        .all()
+    )
+    for row in in_range:
+        per_step.setdefault(int(row[0]), []).append(row)
+    per_pipeline: Dict[str, List[Any]] = {}
+    for row in (
+        db.query(Execution.pipeline_name, Job.state, func.count(), records)
+        .join(Execution, Execution.execution_id == Job.execution_id)
+        .filter(finished(since, until))
+        .group_by(Execution.pipeline_name, Job.state)
+        .all()
+    ):
+        per_pipeline.setdefault(str(row[0]), []).append(row)
+    before = (
+        db.query(Job.state, func.count(), records)
+        .filter(finished(since - (until - since), since))
+        .group_by(Job.state)
+        .all()
+    )
+    first, last = int(_epoch(since) // step), math.ceil(_epoch(until) / step)
+    return {
+        "total": counted(in_range),
+        "before": counted(before),
+        "buckets": [
+            {"at": _at(n * step).isoformat(), **counted(per_step.get(n, []))}
+            for n in range(first, last)
+        ],
+        "pipelines": [
+            {"pipeline": name, **counted(rows)} for name, rows in sorted(per_pipeline.items())
+        ],
+    }
+
+
+def failures_over_time(
+    db: Session,
+    since: datetime,
+    until: datetime,
+    parts: int,
+    *,
+    pipeline: Optional[str] = None,
+    error_type: Optional[str] = None,
+) -> Dict[Optional[str], List[int]]:
+    """The failed jobs of :func:`error_groups` in each of ``parts`` equal parts of
+    ``[since, until)``, oldest first, by error type."""
+    seconds = (until - since).total_seconds() / parts
+    part = func.floor((extract("epoch", Job.completed_at) - _epoch(since)) / seconds)
+    query = db.query(ERROR_TYPE, part, func.count()).filter(
+        *_failed_jobs(pipeline, error_type, since, until)
+    )
+    if pipeline is not None:
+        query = query.join(Execution, Execution.execution_id == Job.execution_id)
+    found: Dict[Optional[str], List[int]] = {}
+    for kind, n, count in query.group_by(ERROR_TYPE, part).all():
+        # A time a rounding error away from an edge stays inside the range.
+        found.setdefault(kind, [0] * parts)[min(max(int(n), 0), parts - 1)] += int(count)
+    return found
+
+
+def _failed_jobs(
+    pipeline: Optional[str],
+    error_type: Optional[str],
+    since: Optional[datetime],
+    until: Optional[datetime],
+) -> List[Any]:
+    """The filters both error reads share (``pipeline`` needs the execution joined)."""
+    filters: List[Any] = [Job.state == JobState.FAILED]
+    if pipeline is not None:
+        filters.append(Execution.pipeline_name == pipeline)
+    if error_type is not None:
+        filters.append(ERROR_TYPE == error_type)
+    if since is not None:
+        filters.append(Job.completed_at >= since)
+    if until is not None:
+        filters.append(Job.completed_at < until)
+    return filters
+
+
 def error_groups(
     db: Session,
     *,
@@ -120,6 +222,7 @@ def error_groups(
     pipeline: Optional[str] = None,
     error_type: Optional[str] = None,
     since: Optional[datetime] = None,
+    until: Optional[datetime] = None,
 ) -> List[Dict[str, Any]]:
     """Failed jobs grouped by error type, the largest group first: how many, when the
     first and the last failed, in how many executions, the pipelines they belong to, and one
@@ -138,16 +241,10 @@ def error_groups(
             func.min(Job.job_id),
         )
         .join(Execution, Execution.execution_id == Job.execution_id)
-        .filter(Job.state == JobState.FAILED)
+        .filter(*_failed_jobs(pipeline, error_type, since, until))
     )
     if execution_id is not None:
         query = query.filter(Job.execution_id == execution_id)
-    if pipeline is not None:
-        query = query.filter(Execution.pipeline_name == pipeline)
-    if error_type is not None:
-        query = query.filter(ERROR_TYPE == error_type)
-    if since is not None:
-        query = query.filter(Job.completed_at >= since)
 
     groups: Dict[Optional[str], Dict[str, Any]] = {}
     for kind, name, count, runs, first, last, sample in query.group_by(

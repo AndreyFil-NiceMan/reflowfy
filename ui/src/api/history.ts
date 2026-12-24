@@ -47,46 +47,15 @@ async function errorsOf(pipeline: string, query: Between): Promise<ErrorRow[]> {
 /** One pipeline's error types: `GET /analytics/pipelines/{name}/errors`, most failures first. */
 export const pipelineErrors = (pipeline: string, range: RangeKey, maxDays: number) => errorsOf(pipeline, fromRange(range, maxDays))
 
-/** Error types across pipelines: the pipelines that ran in the range (`GET /analytics/pipelines`),
- * each one's errors, the same type in several pipelines as one row. */
+/** Error types across pipelines (`GET /analytics/errors`), or one pipeline's. */
 export const errors = (range: RangeKey, maxDays: number, pipeline: string) => errorsBetween(fromRange(range, maxDays), pipeline)
 
 export async function errorsBetween(query: Between, pipeline = ''): Promise<ErrorRow[]> {
-  const names = pipeline
-    ? [pipeline]
-    : (await call('GET /analytics/pipelines', none, { query })).pipelines
-        .filter((p) => p.jobs > 0)
-        .map((p) => p.pipeline)
-  const byType = new Map<string, ErrorRow>()
-  for (const rows of await inGroups(names, 6, (name) => errorsOf(name, query))) {
-    for (const row of rows) {
-      const seen = byType.get(row.error_type)
-      if (!seen) {
-        byType.set(row.error_type, row)
-        continue
-      }
-      const newer = row.last_seen > seen.last_seen
-      byType.set(row.error_type, {
-        ...seen,
-        failures: seen.failures + row.failures,
-        failed_jobs: seen.failed_jobs + row.failed_jobs,
-        affected_runs: seen.affected_runs + row.affected_runs,
-        pipelines: [...seen.pipelines, ...row.pipelines],
-        first_seen: row.first_seen < seen.first_seen ? row.first_seen : seen.first_seen,
-        last_seen: newer ? row.last_seen : seen.last_seen,
-        message: newer ? row.message : seen.message,
-        sample: newer ? row.sample : seen.sample,
-      })
-    }
-  }
-  return [...byType.values()].sort((a, b) => b.failed_jobs - a.failed_jobs || b.failures - a.failures)
-}
-
-/** `load` for every item, `size` requests at a time, answers in the items' order. */
-async function inGroups<T, R>(items: T[], size: number, load: (item: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = []
-  for (let i = 0; i < items.length; i += size) out.push(...(await Promise.all(items.slice(i, i + size).map(load))))
-  return out
+  if (pipeline) return errorsOf(pipeline, query)
+  const answer = await call('GET /analytics/errors', none, { query })
+  return answer.errors
+    .map((e) => ({ ...toErrorRow('', e), pipelines: e.pipelines, series: e.over_time }))
+    .sort((a, b) => b.failed_jobs - a.failed_jobs || b.failures - a.failures)
 }
 
 /** `GET /analytics/pipelines/{name}/steps`, slowest (p95) first. */
@@ -132,31 +101,21 @@ function everyInterval(from: string, now: number, step: number, jobs: Map<number
 export async function jobsBetween(query: Between): Promise<JobsBetween> {
   const [all, each] = await Promise.all([call('GET /analytics/overview', none, { query }), call('GET /analytics/pipelines', none, { query })])
   const failed = all.jobs_by_outcome.failed ?? 0
-  const failures = new Map(all.top_failing.map((p) => [p.pipeline, p.failures]))
   return {
     total: { done: all.jobs - failed, failed, records: all.records_out },
     hours: all.hourly.map((h) => {
       const jobs = Object.values(h.jobs).reduce((a, b) => a + b, 0)
       return { at: Date.parse(h.hour), done: jobs - (h.jobs.failed ?? 0), failed: h.jobs.failed ?? 0 }
     }),
-    pipelines: new Map(
-      each.pipelines.flatMap((p) => {
-        const lost = failures.get(p.pipeline) ?? (failures.size < MOST_FAILING ? 0 : null)
-        return lost === null ? [] : [[p.pipeline, { done: p.jobs - lost, failed: lost, records: p.records_out }]]
-      }),
-    ),
+    pipelines: new Map(each.pipelines.map((p) => [p.pipeline, { done: p.jobs - p.failures, failed: p.failures, records: p.records_out }])),
   }
 }
 
 export interface JobsBetween {
   total: Totals
   hours: Bucket[]
-  /** Without a pipeline whose failures the answer does not tell. */
   pipelines: Map<string, Totals>
 }
-
-/** `/analytics/overview` names at most this many failing pipelines. */
-const MOST_FAILING = 10
 
 /** Each pipeline's runs over the range, by its name: `GET /analytics/pipelines`. */
 export async function pipelines(range: RangeKey, maxDays: number): Promise<Map<string, A.PipelineHistory>> {
