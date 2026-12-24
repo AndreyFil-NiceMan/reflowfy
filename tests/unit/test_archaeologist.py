@@ -514,6 +514,14 @@ class TestRunRoute:
         }
         return client.post("/archaeologist/run", json=body)
 
+    def test_the_reason_never_holds_part_of_a_password_the_query_quotes(self, client, factory):
+        query = {"term": {"url": f"https://user:{'hunter2' * 100}@shop.example/x"}}
+        response = self._run(client, loaded(client, query=query))
+        assert response.status_code == 202, response.text
+        with factory() as db:
+            reason = db.get(Execution, response.json()["execution_id"]).reason
+        assert "https://user:" in reason and "hunter2" not in reason
+
     def test_the_run_gets_one_record_per_id(self, client, es, factory, dispatched, caplog):
         with caplog.at_level(logging.INFO):
             response = self._run(client, loaded(client), reason="INC-1", record_rate_limit=60)

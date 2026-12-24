@@ -36,7 +36,11 @@ from reflowfy.core.exceptions import SourceError
 from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.run_reason import merge_reasons
-from reflowfy.core.secrets import mask_error_text, mask_url_password
+from reflowfy.core.secrets import (
+    mask_error_text,
+    mask_url_password,
+    mask_url_passwords_in_text,
+)
 from reflowfy.reflow_manager.database import DBRoute
 from reflowfy.reflow_manager.schemas import (
     RunFoundRecordsRequest,
@@ -304,7 +308,8 @@ def loaded_run(request: RunFoundRecordsRequest) -> LoadedRun:
         runtime_params=params,
         rate_limit=request.rate_limit,
         record_rate_limit=request.record_rate_limit,
-        reason=merge_reasons([request.reason, where]),
+        # Masked first: cut to the reason's length, half a password could show.
+        reason=merge_reasons([request.reason, mask_url_passwords_in_text(where)]),
         mode=request.mode,
     )
     return LoadedRun(run, name, source, asked.pit_id, len(found.ids))

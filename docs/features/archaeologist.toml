@@ -7,7 +7,8 @@ pipelines that read Elasticsearch), an index, a field and a query; it answers ho
 values the field has and the first of them. A run started with it reads the same values again on
 the same point in time, so what was approved is what is pushed, one record per value:
 {field: value}. A search that expired, or finds other values, is refused. ARCHAEOLOGIST_ENABLED
-turns it off."""
+turns it off. Its panel is tested in ui/tests/unit/page-run-pipeline.test.tsx and
+ui/tests/e2e/demo/run.spec.ts."""
 source = [
     "reflowfy/reflow_manager/archaeologist.py",
     "reflowfy/reflow_manager/app.py",
@@ -47,6 +48,7 @@ unit = [
     "tests/unit/test_archaeologist.py::TestSearchRoute::test_an_error_of_elasticsearch_is_told",
     "tests/unit/test_archaeologist.py::TestSearchRoute::test_the_sources_are_listed_without_their_password",
     "tests/unit/test_archaeologist.py::TestSearchRoute::test_a_deployment_can_turn_it_off",
+    "tests/unit/test_archaeologist.py::TestRunRoute::test_the_reason_never_holds_part_of_a_password_the_query_quotes",
     "tests/unit/test_archaeologist.py::TestRunRoute::test_the_run_gets_one_record_per_id",
     "tests/unit/test_archaeologist.py::TestRunRoute::test_a_refused_run_keeps_the_search",
     "tests/unit/test_archaeologist.py::TestRunRoute::test_other_records_than_were_loaded_are_not_run",
