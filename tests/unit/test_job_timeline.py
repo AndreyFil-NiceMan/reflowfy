@@ -85,8 +85,14 @@ class TestOnTheJobRow:
         assert (last["step"], last["failed"]) == ("destination.send", True)
         assert last["duration_ms"] >= 0
 
-    async def test_an_unhealthy_destination(self, tmp_path: Any, register: Any) -> None:
-        row = await run_job(tmp_path, Pipe("line_sick", Sink("unhealthy")), register)
+    async def test_an_unhealthy_destination(
+        self, tmp_path: Any, register: Any, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.ERROR, logger="reflowfy"):
+            row = await run_job(tmp_path, Pipe("line_sick", Sink("unhealthy")), register)
+        [line] = [r for r in caplog.records if getattr(r, "event", "") == "destination_unhealthy"]
+        assert getattr(line, "failed_step") == "destination.health_check"
+        assert getattr(line, "error_type") == "DestinationError"
         assert row.state == "failed"
         assert failed(row.stats["timeline"]) == ["destination.health_check"]
         assert row.stats["records_output"] == 0  # nothing was sent
