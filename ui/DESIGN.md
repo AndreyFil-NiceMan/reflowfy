@@ -321,9 +321,9 @@ A fixed 232px sidebar (`--rail`) beside a fluid main column; a sticky 56px top b
 
 Spacing uses a 4px-based scale: 4, 8, 12, 16, 24, 32, 48 (`--s-1` to `--s-7`). Card heads pad 12px 16px; card bodies 16px; table cells 9px 12px; board cells 10px 16px.
 
-Overview order: page title, service strip, run timeline (the lead), the Now running board, then Throughput beside Next runs (`grid-2`, 1.55fr / 1fr), then Needs attention, then two even cards (`grid-2-even`).
+Overview order: page title with the time range on its right, the timeline (the lead), then Errors. Both cards are about the range in view, and nothing on the page repeats another page: service health is on System, coming runs are on the timeline and on Schedules, and nothing sits between the title and the timeline.
 
-Breakpoints: at 1180px two-column grids collapse to one; at 860px the sidebar becomes an off-canvas drawer behind a menu button, page padding drops to 16px, boards and `.table.stack-sm` tables stack each row into a two-line grid (no sideways scroll), the stat row goes 2 by 2, the timeline legend hides and its label column narrows to 140px.
+Breakpoints: at 1180px two-column grids collapse to one; at 860px the sidebar becomes an off-canvas drawer behind a menu button, page padding drops to 16px, boards and `.table.stack-sm` tables stack each row into a two-line grid (no sideways scroll), and the stat row goes 2 by 2. The Overview is made for a PC screen only.
 
 ## Elevation & Depth
 
@@ -362,11 +362,25 @@ Inputs and selects are 36px, white, Hairline Strong border, 6px corners; hover d
 ### Service strip
 One white 10px card split into equal cells by hairlines, one per service: an 8px status light (green ok, amber-brown degraded, red down), the service name in 600 and a muted detail. On phones it wraps into a loose inline list without the detail.
 
-### Run timeline (signature)
-The Overview's lead card. One row per pipeline (36px, hairline between) on a shared axis of the last six hours plus the next hour: a 200px label column (pipeline name 13px/600 linking to the pipeline, folder muted), hour ticks with vertical hairline gridlines, and a 2px Main "Now" line at 50% opacity with a "Now" label in the same color. Each execution is a 16px bar with 4px corners coloured by state (completed green, running or planning blue, failed red, paused amber-brown, cancelled grey); a running execution that already has failed jobs ends in a 6px red tip. Scheduled runs are 10px white ticks with a 1.5px dashed muted outline. Bars are buttons: hover and focus draw a 2px white then 2px muted ring, and click opens the execution. Rows with something running sort first. The legend sits in the card head and hides under 860px.
+### Time range
+On the right of the Overview's title, three groups of 34px buttons: back, the range (clock icon, "Last 6 hours", chevron) and forward; zoom out, zoom in and undo; then Live with an 8px dot, Main while the page follows the clock and "Back to live" when it does not. The range opens a 440px card with quick ranges on the left and exact From and To fields on the right. A range past what the deployment keeps stays visible, disabled, with a title that says why. The range is in the page's address, so Back from a run returns to it.
 
-### Now running board
-A card titled "Now running" with a table: started time (13px/500), pipeline (14px/600 link, with folder, source → destination and trigger beneath in 12px muted), mode as a sunken-grey pill, jobs as a stacked progress bar with "done / total" and a red "N failed", in-flight capacity meter, jobs per minute with a sparkline in the main color and rate limit, and the state remark. Rows are clickable; a row highlighted from elsewhere gets Main Wash and the others dim to 45%. A footer explains the columns. Under 860px each row becomes a two-line grid.
+### Timeline (signature)
+The Overview's lead card, three columns on one shared axis: names (208px), the plot, and results (148px). The axis row (32px) holds the pipeline filter, round clock times, a Main "Now" label, and the "Failed" and "Success" headings.
+
+- **Jobs lane** (96px): on the left the jobs finished (19px/600), the records out and the change against the period before; in the plot a histogram of jobs finished (completed green, failed hatched red on top, the peak named in the corner); on the right the success rate, the failures (attempts, where the history counted them) and what the rate was before.
+- **One row per pipeline**: runs that overlap get 22px lanes of their own, four at most. Pipelines with failures come first, then those running, then by name. The row ends with its failed jobs in red and its success rate; red appears only where something failed.
+- **Bars** are 18px buttons with 4px corners in the state colours (failed is hatched). A run that goes on although jobs failed ends in a 6px red tip. Wide bars of open runs say "done / total" or a percentage. Short runs of the same moment are one bar with their number, and a red foot when one of them failed; a click zooms in on them. A running bar goes on, pale, to where it should finish ("done 04:23").
+- **Scheduled runs** are white with a 1.5px dashed outline, over a faint grey future.
+- **Moving**: drag to zoom, Ctrl + scroll to zoom at the pointer, Shift + scroll to move, double-click to zoom out; with the plot focused + and - zoom, the arrows move and 0 returns to live. The buttons do all of it too. The gestures are named in the card's foot.
+- **The legend is the state filter**: each state with its count, struck through when hidden.
+- **Hover** shows the time under the pointer on the axis and a 290px card with the facts; a click opens the run panel.
+
+### Run panel
+A 420px panel at the right edge that is part of the page, not a dialog: the page shrinks beside it and stays in use. Progress, facts, the top error, then Open run, See errors and Zoom to this run. Escape closes it and gives the bar its focus back.
+
+### Errors on the Overview
+A full-width table of the range: error type, latest message (opens the run it came from), pipelines, when (a red band from the first to the last failure on a 6px track of the range) and failed jobs. Pointing at a row fades the pipelines it did not hit to 28% on the timeline.
 
 ### Stacked progress bar
 An 8px pill track (12px for the large variant) on Idle Wash, filled left to right by solid state segments: completed green, deduplicated teal, running blue, dispatched light blue, pending Hairline Strong, failed red, cancelled grey. Widths animate over 500ms. On the execution page a state legend under it doubles as a filter: 8px keys with 2px corners, 12px labels, 19px counts.
@@ -409,8 +423,8 @@ Native `<dialog>` with a Hairline Strong border, 6px corners and the dialog shad
 
 The palette is a 640px dialog 12vh from the top with a 52px input, grouped results (8px 12px rows, 6px corners) and a hint footer.
 
-### Callouts and needs-attention list
-Callouts are 6px hairline boxes with an icon: fail (red wash), warn (amber wash), info (Main Wash). The Needs attention list is one dense card of 13px rows with a state icon, a bold subject (red for a failing run), a one-line muted reason and an action button.
+### Callouts
+Callouts are 6px hairline boxes with an icon: fail (red wash), warn (amber wash), info (Main Wash).
 
 ## Do's and Don'ts
 
