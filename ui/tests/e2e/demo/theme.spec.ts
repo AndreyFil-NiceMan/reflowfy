@@ -1,0 +1,28 @@
+import { expect, test } from '@playwright/test'
+import { open } from '../fixtures'
+
+const LIGHT = 'rgb(245, 246, 248)'
+const DARK = 'rgb(15, 18, 23)'
+
+test('the console follows the device until a theme is picked, and the pick stays after a reload', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await open(page, '/executions')
+  const html = page.locator('html')
+  await expect(html).toHaveCSS('background-color', DARK)
+  await expect(page.locator('.badge-running').first()).toHaveCSS('color', 'rgb(134, 166, 242)')
+  await page.emulateMedia({ colorScheme: 'light' })
+  await expect(html).toHaveCSS('background-color', LIGHT)
+
+  await page.getByRole('button', { name: 'Switch to dark mode' }).click()
+  await expect(html).toHaveCSS('background-color', DARK)
+  // A picked main color is written lighter, and its button keeps it.
+  await open(page, '/settings')
+  await page.getByRole('button', { name: 'Purple' }).click()
+  await page.reload()
+  await expect(html).toHaveCSS('background-color', DARK)
+  await expect(page.getByRole('link', { name: 'Run pipeline' })).toHaveCSS('background-color', 'rgb(122, 53, 176)')
+  await expect(page.getByRole('link', { name: 'Settings', exact: true })).toHaveCSS('color', 'rgb(173, 130, 206)')
+
+  await page.getByRole('button', { name: 'Same as device' }).click()
+  await expect(html).toHaveCSS('background-color', LIGHT)
+})

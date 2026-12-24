@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { CircleAlert, CircleCheck, Eye, EyeOff } from 'lucide-react'
+import { ThemePicker } from '../components/ThemePicker'
 import { ColorPicker } from '../components/ColorPicker'
 import { Crumbs } from '../components/Crumbs'
 import { useToast } from '../components/overlays'
@@ -122,7 +123,7 @@ export function Settings() {
       <div className="page-head">
         <div>
           <h1>Settings</h1>
-          <p>Your session, the console’s color, and what this deployment has turned on.</p>
+          <p>Your session, how the console looks, and what this deployment has turned on.</p>
         </div>
       </div>
 
@@ -143,6 +144,7 @@ export function Settings() {
               <h2 id="h-appearance">Appearance</h2>
             </div>
             <div className="form-section">
+              <ThemePicker />
               <ColorPicker />
             </div>
           </section>
