@@ -191,6 +191,10 @@ class Execution(Base):
         }
 
 
+#: The longest name of a rate bucket (``rate_limit_state.pipeline_name``).
+BUCKET_KEY_LENGTH = 255
+
+
 class RateLimitState(Base):
     """
     Rate limiter token bucket state.
@@ -202,7 +206,7 @@ class RateLimitState(Base):
 
     __tablename__ = "rate_limit_state"
 
-    pipeline_name: Mapped[str] = mapped_column(String(255), primary_key=True)
+    pipeline_name: Mapped[str] = mapped_column(String(BUCKET_KEY_LENGTH), primary_key=True)
     tokens: Mapped[float] = mapped_column(Float, nullable=False)
     max_tokens: Mapped[float] = mapped_column(Float, nullable=False)
     refill_rate: Mapped[float] = mapped_column(Float, nullable=False)
@@ -544,9 +548,7 @@ class PipelineSchedule(Base):
     scheduler reads next_run_at on every poll and fires an execution with
     that row's runtime_params when it has elapsed.
 
-    Manual triggers (POST /run) update last_triggered_at and recalculate
-    next_run_at for every schedule of that pipeline, to prevent overlapping
-    executions.
+    A manual run (POST /run) leaves every schedule as it was.
 
     ``enabled`` and ``paused`` are two different switches. ``enabled`` says the
     schedule is still declared in code: the startup sync owns it and sets it again

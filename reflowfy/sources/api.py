@@ -19,6 +19,9 @@ from reflowfy.core.health import log_unhealthy
 
 logger = get_logger(__name__)
 
+#: What a per-id request gives for a 404 (None is an answer: JSON's null).
+_NOT_FOUND = object()
+
 
 def _refuse_objects(ids: List[Any]) -> None:
     """An object among the ids: a whole record (``pipeline_destination`` pushes those).
@@ -124,6 +127,9 @@ class IDBasedAPISource(BaseSource):
             health_check_enabled: Enable/disable source health check.
         """
         check_auth_type(auth_type)
+        if isinstance(batch_size, bool) or batch_size < 1:
+            # Below 0 it planned no jobs at all, and the run completed with nothing.
+            raise ValueError(f"id_based_api: batch_size must be an int >= 1, got {batch_size!r}")
         config = {
             "base_url": base_url,
             "endpoint_template": endpoint_template,
@@ -232,13 +238,13 @@ class IDBasedAPISource(BaseSource):
     @staticmethod
     def _fetch_by_id(
         client: httpx.Client, config: Dict[str, Any], id_value: Union[str, int]
-    ) -> Optional[Any]:
-        """Fetch a single resource by ID (per-ID mode).
+    ) -> Any:
+        """Fetch a single resource by ID (per-ID mode): what the answer holds.
 
-        ``None`` only for a 404 — the API says that ID does not exist, so there is nothing
+        ``_NOT_FOUND`` only for a 404 — the API says that ID does not exist, so there is nothing
         to deliver. Any other failure (5xx, 429, 401/403, a timeout or dropped connection)
         means the data *could not be read*, and raises ``SourceError`` so the job fails and
-        can be retried. Returning ``None`` for those, as this once did, completed the job
+        can be retried. Counting those as not found, as this once did, completed the job
         with that ID silently missing.
         """
         endpoint = with_query(
@@ -263,9 +269,9 @@ class IDBasedAPISource(BaseSource):
             else:
                 response = client.request(method, endpoint, json=body)
             if response.status_code == 404:
-                return None
+                return _NOT_FOUND
             response.raise_for_status()
-            return response.json()
+            return _json(response, f" for id {id_value}")
         except httpx.HTTPStatusError as e:
             log_response_body(logger, e.response, "id_based_api")  # never in the message
             raise SourceError(
@@ -293,7 +299,7 @@ class IDBasedAPISource(BaseSource):
             else:
                 response = client.request(method, endpoint, json=body)
             response.raise_for_status()
-            found = self._extract_records(response.json(), config.get("response_key"))
+            found = self._extract_records(_json(response), config.get("response_key"))
             return [wrap_as_record(item) for item in found]
         except httpx.HTTPStatusError as e:
             log_response_body(logger, e.response, "id_based_api")  # never in the message
@@ -321,9 +327,9 @@ class IDBasedAPISource(BaseSource):
         not_found = 0
         for id_value in ids:
             record = self._fetch_by_id(client, resolved, id_value)
-            if record is None:
+            if record is _NOT_FOUND:
                 not_found += 1
-            elif record:
+            else:  # {}, [], 0 and null too: each answer is one record
                 records.append(wrap_as_record(record))
         if not_found:
             # A 404 is skipped by design, but the job used to complete one record short
@@ -421,6 +427,16 @@ def id_based_api_source(
         params=params,
         health_check_enabled=health_check_enabled,
     ).with_retry(retry)
+
+
+def _json(response: httpx.Response, where: str = "") -> Any:
+    """The answer's JSON, or an error saying which request got something else (never what)."""
+    try:
+        return response.json()
+    except ValueError:  # undecodable text too
+        raise SourceContractError(
+            f"id_based_api: the answer{where} is not JSON: {describe_response(response)}"
+        ) from None
 
 
 def _withheld(error: httpx.RequestError) -> bool:

@@ -251,12 +251,10 @@ async function countedByManager(from: number, to: number | null, now: number): P
 }
 
 async function countedByHistory(from: number, to: number, oldest: number): Promise<Counted> {
-  // The history counts whole hours: from the start of one, or it is counted in both periods.
-  const start = Math.max(Math.floor(from / HOUR) * HOUR, oldest)
-  const earlier = start - (to - start)
+  const earlier = from - (to - from)
   const [current, before] = await Promise.all([
-    historyRead.jobsBetween({ from: iso(start), to: iso(to) }),
-    earlier >= oldest ? historyRead.jobsBetween({ from: iso(earlier), to: iso(start) }) : null,
+    historyRead.jobsBetween({ from: iso(from), to: iso(to) }),
+    earlier >= oldest ? historyRead.jobsBetween({ from: iso(earlier), to: iso(from) }) : null,
   ])
   return { total: current.total, before: before?.total ?? null, buckets: current.hours, step: HOUR, pipelines: current.pipelines, attempts: true }
 }

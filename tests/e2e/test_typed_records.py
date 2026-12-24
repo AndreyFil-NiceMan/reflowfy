@@ -49,7 +49,10 @@ def _wait(client, execution_id):
 
 
 def _delivered(marker):
-    records = httpx.get(f"{MOCK_URL}/records", timeout=10).json().get("records", [])
+    # The mock keeps every test's records, oldest first, and gives 100 unless asked for more.
+    total = httpx.get(f"{MOCK_URL}/records", params={"limit": 1}, timeout=10).json()["total"]
+    answer = httpx.get(f"{MOCK_URL}/records", params={"limit": total}, timeout=30)
+    records = answer.json().get("records", [])
     return [
         r
         for r in records

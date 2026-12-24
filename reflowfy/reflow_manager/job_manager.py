@@ -4,11 +4,11 @@ from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple
 from sqlalchemy.orm import Session
 from sqlalchemy import (
-    ColumnElement,
     Text,
     case,
     cast,
     delete,
+    ColumnElement,
     exists,
     func,
     insert,
@@ -362,7 +362,21 @@ class JobManager:
             "parks": int(park_count),
         }
 
-    def cancel_unstarted_jobs(self, execution_id: str) -> int:
+    def lock_execution(self, execution_id: str) -> Optional[str]:
+        """The execution's state, locked until the commit: what decides on the state of the
+        run and of its jobs together takes this first. (Not against the planner's inserts:
+        a job's foreign key needs no more than the row's key.)
+
+        Never while changing jobs a worker may hold: it writes its job, then the run's
+        record counts, and the two would wait for each other.
+        """
+        return self.db.scalar(
+            select(Execution.state)
+            .where(Execution.execution_id == execution_id)
+            .with_for_update(key_share=True)
+        )
+
+    def cancel_unstarted_jobs(self, execution_id: str, only_if_ended: bool = False) -> int:
         """Mark every job that no worker has started — ``pending`` or ``dispatched`` — as
         ``cancelled``. A dispatched job's message may still be in Kafka; the worker's claim
         (pending|dispatched -> running) fails for a cancelled job, so it is skipped. Jobs
@@ -372,17 +386,27 @@ class JobManager:
         one statement, a large run's jobs all carried the moment it began, which by its
         commit could be behind the history sync's window.
 
+        Args:
+            only_if_ended: Stop once the run is open again: /retry-failed can come between
+                a run's end and this, and the jobs it requeued were cancelled.
+
         Returns:
             Number of jobs cancelled.
         """
+        unstarted = [Job.execution_id == execution_id, Job.state.in_(JobState.UNSTARTED)]
+        if only_if_ended:
+            # Part of each statement, not a lock on the run (see lock_execution): the retry
+            # requeues its jobs and opens the run in one commit, so a statement sees both.
+            unstarted.append(
+                exists().where(
+                    Execution.execution_id == execution_id,
+                    Execution.state.in_(ExecutionState.TERMINAL),
+                )
+            )
         cancelled = 0
         while True:
             job_ids = list(
-                self.db.scalars(
-                    select(Job.job_id)
-                    .where(Job.execution_id == execution_id, Job.state.in_(JobState.UNSTARTED))
-                    .limit(CANCEL_BATCH_SIZE)
-                )
+                self.db.scalars(select(Job.job_id).where(*unstarted).limit(CANCEL_BATCH_SIZE))
             )
             if not job_ids:
                 self.db.commit()
@@ -397,14 +421,14 @@ class JobManager:
                         },
                     )
                 return cancelled
-            cancelled += self._cancel_unstarted(job_ids)
+            cancelled += self._cancel_unstarted(job_ids, unstarted)
 
-    def _cancel_unstarted(self, job_ids: List[str]) -> int:
-        """Cancel those of these jobs still unstarted, in one commit."""
+    def _cancel_unstarted(self, job_ids: List[str], unstarted: List[ColumnElement[bool]]) -> int:
+        """Cancel those of these jobs still ``unstarted``, in one commit."""
         now = utc_now()
         cancelled = (
             self.db.query(Job)
-            .filter(Job.job_id.in_(job_ids), Job.state.in_(JobState.UNSTARTED))
+            .filter(Job.job_id.in_(job_ids), *unstarted)
             .update(
                 # A parked job's saved records are not needed any more.
                 {
@@ -468,7 +492,8 @@ class JobManager:
         error_contains: Optional[str] = None,
         error_type: Optional[str] = None,
     ) -> int:
-        """Put an execution's failed jobs back in the queue for another go.
+        """Put an execution's failed jobs back in the queue for another go. The caller
+        commits, together with what opens the run again.
 
         Resets attempts, so a retry gets the full JOB_MAX_ATTEMPTS, and clears the
         recorded error. ``error_contains`` limits it to jobs whose error message
@@ -498,7 +523,6 @@ class JobManager:
                 synchronize_session=False,
             )
         )
-        self.db.commit()
         return requeued
 
     def reclaim_expired_leases(

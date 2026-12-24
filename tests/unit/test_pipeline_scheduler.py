@@ -5,10 +5,13 @@ from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from reflowfy.core.abstract_pipeline import ScheduledRun
 from reflowfy.reflow_manager.pipeline_scheduler import PipelineScheduler
-from reflowfy.store.models import PipelineSchedule
+from reflowfy.store.models import Base, PipelineSchedule
 
 # ---------------------------------------------------------------------------
 # _compute_next_run
@@ -46,36 +49,38 @@ def _make_pipeline_mock(name: str, schedules: list[ScheduledRun]) -> MagicMock:
     return p
 
 
-def test_sync_inserts_new_schedule():
-    scheduler = PipelineScheduler()
-    db = MagicMock()
-    db.query.return_value.filter.return_value.first.return_value = None  # no existing row
-    db.query.return_value.filter.return_value.all.return_value = []  # no enabled rows to disable
+def _synced(sessions, pipeline) -> list:
+    with patch("reflowfy.core.registry.pipeline_registry") as reg, sessions() as db:
+        reg.list_all.return_value = [pipeline]
+        PipelineScheduler().sync_schedules_from_registry(db)
+        db.commit()
+        return db.query(PipelineSchedule).order_by(PipelineSchedule.schedule_name).all()
 
+
+@pytest.fixture
+def sessions():
+    engine = create_engine(
+        "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
+    )
+    Base.metadata.create_all(engine)
+    return sessionmaker(engine, expire_on_commit=False)
+
+
+def test_sync_inserts_new_schedule(sessions):
     pipeline = _make_pipeline_mock(
         "my_pipeline", [ScheduledRun(name="default", cron="*/5 * * * *", params={"env": "prod"})]
     )
 
-    with patch("reflowfy.core.registry.pipeline_registry") as reg:
-        reg.list_all.return_value = [pipeline]
-        scheduler.sync_schedules_from_registry(db)
+    (added,) = _synced(sessions, pipeline)
 
-    db.add.assert_called_once()
-    added: PipelineSchedule = db.add.call_args[0][0]
-    assert added.pipeline_name == "my_pipeline"
-    assert added.schedule_name == "default"
+    assert (added.pipeline_name, added.schedule_name) == ("my_pipeline", "default")
     assert added.cron_expression == "*/5 * * * *"
     assert added.runtime_params == {"env": "prod"}
-    assert added.enabled == "true"
+    assert (added.enabled, added.paused) == ("true", False)
     assert added.next_run_at is not None
 
 
-def test_sync_inserts_one_row_per_named_schedule():
-    scheduler = PipelineScheduler()
-    db = MagicMock()
-    db.query.return_value.filter.return_value.first.return_value = None
-    db.query.return_value.filter.return_value.all.return_value = []
-
+def test_sync_inserts_one_row_per_named_schedule(sessions):
     pipeline = _make_pipeline_mock(
         "my_pipeline",
         [
@@ -84,17 +89,27 @@ def test_sync_inserts_one_row_per_named_schedule():
         ],
     )
 
-    with patch("reflowfy.core.registry.pipeline_registry") as reg:
-        reg.list_all.return_value = [pipeline]
-        scheduler.sync_schedules_from_registry(db)
+    evening, morning = _synced(sessions, pipeline)
 
-    assert db.add.call_count == 2
-    added_rows = [call.args[0] for call in db.add.call_args_list]
-    by_name = {row.schedule_name: row for row in added_rows}
-    assert by_name["morning"].cron_expression == "0 9 * * *"
-    assert by_name["morning"].runtime_params == {"mode": "fast"}
-    assert by_name["evening"].cron_expression == "0 17 * * *"
-    assert by_name["evening"].runtime_params == {"mode": "full"}
+    assert (morning.cron_expression, morning.runtime_params) == ("0 9 * * *", {"mode": "fast"})
+    assert (evening.cron_expression, evening.runtime_params) == ("0 17 * * *", {"mode": "full"})
+
+
+def test_a_schedule_another_manager_adds_meanwhile_is_left_to_it(sessions, monkeypatch, caplog):
+    """Both managers find it missing: the second insert failed the whole sync."""
+    from reflowfy.reflow_manager import pipeline_scheduler as module
+
+    pipeline = _make_pipeline_mock("p", [ScheduledRun(name="s", cron="0 9 * * *", params={})])
+    insert = module.insert_missing
+
+    def raced(db, model, values, *key):
+        assert insert(db, model, values, *key)  # the other manager's
+        return insert(db, model, values, *key)
+
+    monkeypatch.setattr(module, "insert_missing", raced)
+    with caplog.at_level("INFO"):
+        assert len(_synced(sessions, pipeline)) == 1
+    assert not [r for r in caplog.records if getattr(r, "event", "") == "schedule_registered"]
 
 
 def test_sync_preserves_existing_next_run():
@@ -279,92 +294,3 @@ def test_sync_disables_removed_named_schedule_but_keeps_the_other():
 
     assert morning_row.enabled == "true"
     assert evening_row.enabled == "false"
-
-
-# ---------------------------------------------------------------------------
-# reset_schedule
-# ---------------------------------------------------------------------------
-
-
-def test_reset_schedule_recalculates_next_run():
-    scheduler = PipelineScheduler()
-    db = MagicMock()
-
-    triggered_at = datetime(2026, 4, 19, 12, 0, 0)
-    row = PipelineSchedule(
-        pipeline_name="my_pipeline",
-        schedule_name="default",
-        cron_expression="*/5 * * * *",
-        runtime_params={},
-        next_run_at=datetime(2026, 4, 19, 11, 55, 0),
-        enabled="true",
-    )
-    db.query.return_value.filter.return_value.all.return_value = [row]
-
-    scheduler.reset_schedule(db, "my_pipeline", triggered_at)
-
-    assert row.last_triggered_at == triggered_at
-    assert row.next_run_at == datetime(2026, 4, 19, 12, 5, 0)
-
-
-def test_reset_schedule_resets_every_named_schedule_of_the_pipeline():
-    scheduler = PipelineScheduler()
-    db = MagicMock()
-
-    triggered_at = datetime(2026, 4, 19, 12, 0, 0)
-    morning_row = PipelineSchedule(
-        pipeline_name="my_pipeline",
-        schedule_name="morning",
-        cron_expression="0 9 * * *",
-        runtime_params={},
-        next_run_at=datetime(2026, 4, 19, 11, 55, 0),
-        enabled="true",
-    )
-    evening_row = PipelineSchedule(
-        pipeline_name="my_pipeline",
-        schedule_name="evening",
-        cron_expression="0 17 * * *",
-        runtime_params={},
-        next_run_at=datetime(2026, 4, 19, 11, 55, 0),
-        enabled="true",
-    )
-    db.query.return_value.filter.return_value.all.return_value = [morning_row, evening_row]
-
-    scheduler.reset_schedule(db, "my_pipeline", triggered_at)
-
-    assert morning_row.last_triggered_at == triggered_at
-    assert evening_row.last_triggered_at == triggered_at
-
-
-def test_reset_schedule_noop_when_no_row():
-    scheduler = PipelineScheduler()
-    db = MagicMock()
-    db.query.return_value.filter.return_value.all.return_value = []
-
-    # Should not raise
-    scheduler.reset_schedule(db, "nonexistent", datetime.now(timezone.utc).replace(tzinfo=None))
-
-
-def test_reset_schedule_noop_when_disabled():
-    scheduler = PipelineScheduler()
-    db = MagicMock()
-
-    triggered_at = datetime(2026, 4, 19, 12, 0, 0)
-    original_next = datetime(2026, 4, 19, 12, 30, 0)
-    row = PipelineSchedule(
-        pipeline_name="my_pipeline",
-        schedule_name="default",
-        cron_expression="*/5 * * * *",
-        runtime_params={},
-        next_run_at=original_next,
-        enabled="false",
-    )
-    # Disabled row is excluded by the enabled == "true" filter, so the mocked
-    # query returns no rows for it.
-    db.query.return_value.filter.return_value.all.return_value = []
-
-    scheduler.reset_schedule(db, "my_pipeline", triggered_at)
-
-    # Disabled row should not be modified
-    assert row.next_run_at == original_next
-    assert row.last_triggered_at is None

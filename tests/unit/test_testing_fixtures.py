@@ -38,6 +38,7 @@ from reflowfy.testing import (
     update_fixture,
 )
 from reflowfy.testing.diff import REDACTED, diff_values, redact, summarize, without_fields
+from reflowfy.testing import fixtures as fixtures_mod
 from reflowfy.testing.fixtures import replay
 from testing_support import LocalServer, isolated_registry, local_server
 
@@ -151,6 +152,84 @@ class TestRecordAndReplay:
         assert fixture.expected["sent"][0][0]["invoices"][0]["data"]["email"] == REDACTED
         assert fixture.redacted == ["email"]
         assert diff_fixture(replay(fixture), fixture) == []
+
+    def test_redaction_reaches_json_sent_as_text_and_the_headers(self, server, tmp_path):
+        """Both were stored whole, and the command said nothing."""
+        name = "fx_text_answers"
+
+        class Ask(BaseTransformation):
+            def apply(self, records: List[Any], params: Dict[str, Any]) -> List[Any]:
+                for path in ("ndjson", "csv", "text"):
+                    answer = httpx.get(f"{server.url}/{path}")
+                    records[0][path] = len(answer.text.splitlines())
+                return records
+
+        Ask.name = f"{name}_ask"
+        ask = Ask
+
+        class Asks(AbstractPipeline[RuntimeParams]):
+            def define_source(self, runtime_params):
+                return MockSource(data=[{"id": 1}])
+
+            def define_transformations(self, records, runtime_params):
+                return [ask()]
+
+            def define_destination(self, records, runtime_params):
+                return kafka_destination(topic="users", bootstrap_servers="kafka:9092")
+
+        type(name, (Asks,), {"name": name})
+        fixture = record_fixture(name, redact_fields=["email", "x-owner"])
+        text = json.dumps(fixture.to_dict())
+        assert "nd@b.c" not in text and "nd2@b.c" not in text and "owner@b.c" not in text
+        assert fixture.expected["sent"][0][0]["ndjson"] == 2  # still one record a line
+        [note] = fixture.notes
+        assert "/csv is not JSON, so email could not be masked in it" in note
+
+    @pytest.mark.parametrize(
+        "text, masked",
+        [
+            ('{"email": "a"}', '{"email": "<redacted>"}'),
+            ('{"email": "a"}\n\n{"id": 1}\n', '{"email": "<redacted>"}\n{"id": 1}\n'),
+            ('{"id":1}\n', '{"id":1}\n'),
+            ("data: {}\n", "data: {}\n"),
+        ],
+    )
+    def test_text_is_masked_where_it_is_json(self, text: str, masked: str):
+        assert fixtures_mod._redact_text(text, ["email"]) == masked
+
+    def test_bytes_are_kept_as_they_are(self):
+        """There is no field to find in them; the header still is one."""
+        response = {"body": "/9j/4A==", "body_encoding": "base64", "headers": {"Email": "a"}}
+        clean = fixtures_mod._redact_exchange({"response": response}, ["email"])["response"]
+        assert (clean["body"], clean["headers"]) == ("/9j/4A==", {"Email": REDACTED})
+
+    def test_a_number_named_like_a_credential_is_no_credential(self, server):
+        """max_tokens=512 was saved as "<redacted>", and the replay ran on that."""
+
+        class LimitParams(RuntimeParams, total=False):
+            max_tokens: int
+            page_token: str
+
+        class Limited(AbstractPipeline[LimitParams]):
+            name = "fx_limited"
+
+            def define_source(self, runtime_params):
+                return MockSource(data=[{"id": 1}])
+
+            def define_transformations(self, records, runtime_params):
+                if runtime_params["max_tokens"] < 100 and "<" in runtime_params["page_token"]:
+                    raise ValueError("no such page")
+                return []
+
+            def define_destination(self, records, runtime_params):
+                return kafka_destination(topic="users", bootstrap_servers="kafka:9092")
+
+        fixture = record_fixture("fx_limited", {"max_tokens": 512, "page_token": "abcdef"})
+        assert fixture.params["max_tokens"] == 512
+        assert fixture.params["page_token"] == REDACTED
+        assert "page_token are named like a credential" in fixture.notes[0]
+        with pytest.raises(FixtureError, match="no such page.*page_token are named like"):
+            record_fixture("fx_limited", {"max_tokens": 9, "page_token": "abcdef"})
 
     def test_a_changed_pipeline_is_reported_field_by_field(self, server, tmp_path, monkeypatch):
         define_users(server)
@@ -584,6 +663,28 @@ class TestCli:
         assert saved.exit_code == 0, saved.output
         assert "1 would be sent" in saved.output
         assert "HTTP call" not in saved.output and "skipped" not in saved.output
+
+    def test_what_could_not_be_masked_is_said(self, server, tmp_path):
+        class TokenParams(RuntimeParams, total=False):
+            page_token: str
+
+        class Paged(AbstractPipeline[TokenParams]):
+            name = "fx_paged"
+
+            def define_source(self, runtime_params):
+                return MockSource(data=[{"id": 1}])
+
+            def define_transformations(self, records, runtime_params):
+                return []
+
+            def define_destination(self, records, runtime_params):
+                return kafka_destination(topic="t", bootstrap_servers="kafka:9092")
+
+        path = str(tmp_path / "paged.json")
+        args = ("fx_paged", "--no-input", "-p", "page_token=abcdef", "--save-fixture", path)
+        saved = invoke(*args)
+        assert saved.exit_code == 0, saved.output
+        assert "page_token are named like a credential" in " ".join(saved.output.split())
 
     def test_freeze_step_is_reported(self, server, tmp_path):
         define_users(server)

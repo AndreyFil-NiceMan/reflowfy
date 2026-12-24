@@ -106,25 +106,30 @@ class SourceFactory:
 
     @classmethod
     def check_round_trip(cls, source: BaseSource, descriptor: Dict[str, Any]) -> None:
-        """Rebuild ``source`` from ``descriptor`` as a worker would; raise if it cannot."""
+        """Rebuild ``source`` from ``descriptor`` as a worker would; raise if it cannot.
+
+        That the config is JSON depends on its values, so it is checked every time; that
+        the class can be rebuilt, once per type and config keys.
+        """
         type_name: str = descriptor["type"]
         config: Dict[str, Any] = descriptor["config"]
-        shape = (type_name, frozenset(config))
-        if shape in cls._checked:
-            return
         name = type(source).__name__
-        fix = (
-            f"{name}.config must hold exactly its constructor's keyword arguments, "
-            f"or {name} must override the classmethod from_config(cls, config)"
-        )
         try:
-            wire = json.loads(json.dumps(config))
+            encoded = json.dumps(config)
         except (TypeError, ValueError) as exc:
             raise SourceRoundTripError(
                 f"Source {name} cannot be sent to a worker: its config is not JSON "
                 f"({exc}). Keep only JSON values (str, numbers, bool, None, lists, "
                 "dicts) in config."
             ) from exc
+        shape = (type_name, frozenset(config))
+        if shape in cls._checked:
+            return
+        fix = (
+            f"{name}.config must hold exactly its constructor's keyword arguments, "
+            f"or {name} must override the classmethod from_config(cls, config)"
+        )
+        wire = json.loads(encoded)
         registered = cls._registry.get(type_name)
         if registered is not type(source):
             raise SourceRoundTripError(

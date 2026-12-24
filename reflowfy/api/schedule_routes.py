@@ -141,7 +141,7 @@ async def resume_pipeline_schedules(pipeline_name: str) -> Any:
 
 
 @router.post(
-    "/schedules/{pipeline_name}/{schedule_name}/pause",
+    "/schedules/{pipeline_name}/{schedule_name:path}/pause",
     response_model=ScheduleChange,
     response_model_exclude_unset=True,
 )
@@ -160,7 +160,7 @@ async def pause_schedule(
 
 
 @router.post(
-    "/schedules/{pipeline_name}/{schedule_name}/resume",
+    "/schedules/{pipeline_name}/{schedule_name:path}/resume",
     response_model=ScheduleChange,
     response_model_exclude_unset=True,
 )

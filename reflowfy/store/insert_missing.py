@@ -14,11 +14,11 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 
-def insert_missing(db: Session, model: Any, values: Dict[str, Any], key: str) -> bool:
-    """Insert ``values`` into ``model``'s table unless a row with that ``key`` exists.
+def insert_missing(db: Session, model: Any, values: Dict[str, Any], *key: str) -> bool:
+    """Insert ``values`` into ``model``'s table unless a row with that ``key`` (its columns) exists.
 
     True when this call inserted it. Not committed: the caller's transaction holds it.
     """
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
-    result = db.execute(insert(model).values(**values).on_conflict_do_nothing(index_elements=[key]))
+    result = db.execute(insert(model).values(**values).on_conflict_do_nothing(index_elements=key))
     return isinstance(result, CursorResult) and result.rowcount > 0

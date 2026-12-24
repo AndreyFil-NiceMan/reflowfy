@@ -347,11 +347,7 @@ describe('Overview with history', () => {
     expect(row('enrich_users').querySelector('.rt-end')).toHaveTextContent('100%')
     await waitFor(() => expect(panel('Errors')).toHaveTextContent('SourceError'))
     const [first, before] = api.sent('GET', /^\/analytics\/overview$/)
-    const hours = (Date.parse(first.query.to) - Date.parse(first.query.from)) / HOUR
-    expect(hours).toBeGreaterThanOrEqual(168)
-    expect(hours).toBeLessThan(169.01)
-    // The history counts whole hours: no hour is in both periods.
-    expect(Date.parse(first.query.from) % HOUR).toBe(0)
+    expect(Math.round((Date.parse(first.query.to) - Date.parse(first.query.from)) / HOUR)).toBe(168)
     expect(before.query.to).toBe(first.query.from)
 
     // Of one pipeline, the runs in hand are what can be counted.
