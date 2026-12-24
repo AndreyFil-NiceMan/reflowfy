@@ -137,7 +137,7 @@ class TestUiGatewayHistory:
         since = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
         for path, params in (
             ("/stats/errors", {"parts": 4}),
-            ("/stats/errors", {"since": since, "until": since}),
+            ("/stats/errors", {"since": since, "until": since, "parts": 4}),
             ("/stats/timeline", {"since": since, "step": 1}),
         ):
             assert api.get(path, params=params).status_code == 422

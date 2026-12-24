@@ -448,15 +448,14 @@ def get_error_groups(
 ) -> Dict[str, Any]:
     """Failed jobs across executions, grouped by error type, the largest group first:
     count, the pipelines, the first and last failure and one job with its message."""
-    start: Optional[datetime] = None
+    start = _since(since, db) if since is not None else None
     end = naive_utc(until) if until is not None else None
-    if since is not None:
-        start, last = _range(since, until, db)
-        end = last if parts is not None else end
-    elif parts is not None:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="parts needs since"
-        )
+    if parts is not None:
+        if since is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="parts needs since"
+            )
+        start, end = _range(since, until, db)
     only: Dict[str, Optional[str]] = {"pipeline": pipeline, "error_type": error_type}
     groups = error_groups(db, **only, since=start, until=end)
     if parts is not None and start is not None and end is not None:

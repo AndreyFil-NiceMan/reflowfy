@@ -504,7 +504,11 @@ def test_a_range_that_cannot_be_answered_is_422(client):
     since = (utc_now() - timedelta(hours=1)).isoformat()
     for path, params, detail in (
         ("/stats/errors", {"parts": 4}, "parts needs since"),
-        ("/stats/errors", {"since": since, "until": since}, "since must be before until"),
+        (
+            "/stats/errors",
+            {"since": since, "until": since, "parts": 4},
+            "since must be before until",
+        ),
         ("/stats/timeline", {"since": since, "until": since}, "since must be before until"),
         ("/stats/timeline", {"since": since, "step": 7}, "at most 500 buckets"),
     ):
