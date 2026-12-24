@@ -101,10 +101,10 @@ export function Archaeologist({ p, sources, open, onClose, loaded, onLoad }: Pro
           onChange={choose}
           options={[
             { value: '', label: 'Choose a source…' },
-            ...sources.map((s) => ({ value: s.name, label: s.kind === 'pipeline' && !s.name.endsWith(' (pipeline)') ? `${s.name} (pipeline)` : s.name })),
+            ...sources.map((s) => ({ value: s.name, label: s.name })),
           ]}
         />
-        <FieldDescription>{sources.find((s) => s.name === source)?.url ?? 'The Elasticsearch sources your project defines.'}</FieldDescription>
+        <FieldDescription>{sources.find((s) => s.name === source)?.url ?? 'The Elasticsearch sources in your sources/ folder.'}</FieldDescription>
       </Field>
       <div className="arch-two">
         <Field>
@@ -115,7 +115,7 @@ export function Archaeologist({ p, sources, open, onClose, loaded, onLoad }: Pro
         <Field>
           <FieldLabel htmlFor="arch-id">ID field</FieldLabel>
           <Input id="arch-id" className="mono" required value={idField} placeholder="order_id" onChange={(e) => setIdField(e.target.value)} />
-          <FieldDescription>Its value is pushed, as <span className="mono">{`{"${idField.trim() || 'order_id'}": …}`}</span>.</FieldDescription>
+          <FieldDescription>Only its values are pushed, as a list: <span className="mono">[2838, 2839, …]</span>.</FieldDescription>
         </Field>
       </div>
       <Button type="submit" disabled={!source || !index.trim() || !idField.trim()}>

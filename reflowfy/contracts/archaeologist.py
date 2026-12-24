@@ -2,15 +2,14 @@
 
 from typing import List
 
-from reflowfy.contracts._base import Answer, Json, one_of
+from reflowfy.contracts._base import Answer, Json
 
 
 class SearchableSource(Answer):
-    """An Elasticsearch the project reads: what a search takes from it is its address and
-    login."""
+    """An Elasticsearch source of the project's ``sources/`` folder: what a search takes from
+    it is its address and login."""
 
     name: str
-    kind: str = one_of(("function", "pipeline"), "A function of sources/, or a pipeline's source")
     url: str
     # The index it reads itself, as a suggestion; may be a template.
     index: str

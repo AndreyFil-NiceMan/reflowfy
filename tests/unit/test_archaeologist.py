@@ -12,7 +12,7 @@ from elasticsearch import ApiError
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
-from typing_extensions import NotRequired, Required
+from typing_extensions import Required
 
 import reflowfy.reflow_manager.app as app_module
 import reflowfy.reflow_manager.start as start_module
@@ -178,11 +178,7 @@ class TestFindIds:
             source.connection_only({})
 
 
-class _PullParams(RuntimeParams, total=False):
-    cluster: NotRequired[str]
-
-
-class _ArchPull(AbstractPipeline[_PullParams]):
+class _ArchPull(AbstractPipeline[RuntimeParams]):
     name = "arch_pull"
 
     def define_source(self, runtime_params: Any) -> BaseSource:
@@ -193,14 +189,6 @@ class _ArchPull(AbstractPipeline[_PullParams]):
 
     def define_destination(self, records: Any, runtime_params: Any) -> Any:
         raise AssertionError("dispatch is stubbed out")
-
-
-class _ArchNeedsRun(_ArchPull):
-    name = "arch_needs_run"
-
-    def define_source(self, runtime_params: Any) -> BaseSource:
-        url = f"http://{runtime_params['cluster']}:9200"
-        return elastic_source(url=url, index="x", base_query={})
 
 
 class _PushParams(RuntimeParams, total=False):
@@ -236,7 +224,7 @@ ES = "elastic_source(url='http://es:9200', index='orders-*', base_query={})"
 
 
 class TestSearchableSources:
-    def test_functions_objects_and_pipelines_that_read_elasticsearch(self, monkeypatch):
+    def test_functions_and_objects_of_the_sources_folder(self, monkeypatch):
         _module(
             monkeypatch,
             "sources.shop",
@@ -259,16 +247,10 @@ async def later() -> BaseSource: return {ES}
 
         found = archaeologist.searchable_sources()
 
-        ours = {n: s.kind for n, s in found.items() if s.own_index in ("orders-*", "pulled")}
-        assert {n: k for n, k in ours.items() if k == "function"} == {
-            "orders": "function",
-            "orders (sources.shop)": "function",
-            "archive": "function",
-            "base": "function",
-        }
-        assert ours["arch_pull"] == "pipeline"
+        ours = {n for n, s in found.items() if s.own_index == "orders-*"}
+        assert ours == {"orders", "orders (sources.shop)", "archive", "base"}
         assert sys.modules["sources.shop"].called == []
-        assert not {"arch_needs_run", "arch_push", "numbers"} & set(found)
+        assert not {"arch_pull", "arch_push", "numbers"} & set(found)
 
     def test_a_source_is_asked_for_once_unless_it_failed(self, monkeypatch, caplog):
         code = f"""
@@ -296,37 +278,23 @@ def numbers() -> BaseSource:
         archaeologist.searchable_sources()
         assert sorted(shop.calls) == ["numbers", "orders", "orders", "orders", "steady"]
         # One that is known is found without asking for the others.
-        archaeologist._known.pop(("orders", "function", "shop"))
+        archaeologist._known.pop(("orders", "shop"))
         archaeologist._named("steady")
         assert shop.calls.count("orders") == 3
 
-    def test_a_pipeline_that_needs_a_run_is_asked_once(self, monkeypatch):
-        calls: List[int] = []
-
-        def source(self: Any, runtime_params: Any) -> Any:
-            calls.append(1)
-            raise KeyError("cluster")
-
-        monkeypatch.setattr(_ArchNeedsRun, "define_source", source)
-        archaeologist.searchable_sources()
-        archaeologist.searchable_sources()
-        assert calls == [1]
-
-    def test_a_pipeline_and_a_function_of_one_name_are_both_offered(self, monkeypatch):
-        """Even one in a module called ``pipeline``."""
-        for module in ("sources.other", "sources.pipeline"):
+    def test_a_source_that_only_a_pipeline_builds_is_not_offered(self, monkeypatch):
+        """Nor is the pipeline's code called to find out."""
+        asked: List[int] = []
+        monkeypatch.setattr(_ArchPull, "define_source", lambda self, params: asked.append(1))
+        for module in ("sources.other", "sources.shop"):
             _module(monkeypatch, module, f"def arch_pull() -> BaseSource: return {ES}")
-        found = archaeologist.searchable_sources()
-        assert found["arch_pull"].kind == "function"
-        assert found["arch_pull (sources.pipeline)"].kind == "function"
-        assert found["arch_pull (pipeline)"].kind == "pipeline"
-
-    def test_a_pipeline_that_cannot_be_described_leaves_the_others(self, monkeypatch):
-        def broken(self: Any) -> Any:
-            raise KeyError("DB_URL")
-
-        monkeypatch.setattr(_ArchNeedsRun, "describe_params", broken)
-        assert "arch_pull" in archaeologist.searchable_sources()
+        assert set(archaeologist.searchable_sources()) >= {"arch_pull", "arch_pull (sources.shop)"}
+        assert {s.own_index for s in archaeologist.searchable_sources().values()} == {"orders-*"}
+        for module in ("sources.other", "sources.shop"):
+            monkeypatch.delitem(sys.modules, module)
+        archaeologist._known.clear()
+        assert "arch_pull" not in archaeologist.searchable_sources()
+        assert asked == []
 
     def test_a_source_left_out_is_logged_with_its_reason(self, monkeypatch, caplog):
         _module(
@@ -341,8 +309,7 @@ def numbers() -> BaseSource:
             r for r in caplog.records if getattr(r, "event", "") == "archaeologist_source_left_out"
         ]
         said = {r.source_name: r.error_type for r in left}
-        assert said["arch_needs_run"] == "KeyError" and said["plain"] == "NotAnnotated"
-        assert said["made"] == "NotAnnotated"
+        assert (said["plain"], said["made"]) == ("NotAnnotated", "NotAnnotated")
 
 
 @pytest.fixture
@@ -372,8 +339,8 @@ def dispatched(monkeypatch) -> List[Dict[str, Any]]:
 def client(factory, monkeypatch, es, dispatched) -> Iterator[TestClient]:
     monkeypatch.setenv("EXECUTION_MODE", "local")
     monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
-    shop = archaeologist.Searchable("function", "orders-*", source_over(es))
-    archaeologist._known["shop", "function", "shop"] = shop
+    shop = archaeologist.Searchable("orders-*", source_over(es))
+    archaeologist._known["shop", "shop"] = shop
 
     def db_override() -> Iterator[Session]:
         with factory() as session:
@@ -432,8 +399,8 @@ class TestSearchRoute:
 
     def test_a_replaced_search_is_closed_on_its_own_source(self, client, es):
         other = FakeElasticsearch([])
-        crm = archaeologist.Searchable("function", "", source_over(other))
-        archaeologist._known["crm", "function", "crm"] = crm
+        crm = archaeologist.Searchable("", source_over(other))
+        archaeologist._known["crm", "crm"] = crm
         body = {**SEARCH, "replaces": {"source": "crm", "pit_id": "old"}}
         assert client.post("/archaeologist/search", json=body).status_code == 200
         assert other.closed == ["old"] and es.closed == []
@@ -482,18 +449,11 @@ class TestSearchRoute:
 
     def test_the_sources_are_listed_without_their_password(self, client, monkeypatch):
         source = elastic_source(url="http://u:pw@es:9200", index="", base_query={})
-        known = {"shop": archaeologist.Searchable("pipeline", "orders", source)}
+        known = {"shop": archaeologist.Searchable("orders", source)}
         monkeypatch.setattr(archaeologist, "searchable_sources", lambda: known)
         assert client.get("/archaeologist/sources").json() == {
             "enabled": True,
-            "sources": [
-                {
-                    "name": "shop",
-                    "kind": "pipeline",
-                    "url": "http://u:***@es:9200",
-                    "index": "orders",
-                }
-            ],
+            "sources": [{"name": "shop", "url": "http://u:***@es:9200", "index": "orders"}],
         }
 
     def test_a_deployment_can_turn_it_off(self, client, es, monkeypatch):
@@ -543,7 +503,7 @@ class TestRunRoute:
         assert call["execution_id"] == run
         assert call["runtime_params"] == {
             "tag": "t",
-            "records": [{"order_id": "a"}, {"order_id": 7}],
+            "records": ["a", 7],
         }
         with factory() as db:
             row = db.get(Execution, run)

@@ -845,8 +845,8 @@ export const ARCHIVE: ArchivedDlqJob[] = [
 // ---- Archaeologist -------------------------------------------------------------------------
 
 export const SEARCHABLE: SearchableSource[] = [
-  { name: 'orders_archive', kind: 'function', url: 'https://es-archive:9200', index: 'orders-*' },
-  { name: 'customer_sync', kind: 'pipeline', url: 'https://es-crm:9200', index: 'customers' },
+  { name: 'orders_archive', url: 'https://es-archive:9200', index: 'orders-*' },
+  { name: 'customers', url: 'https://es-crm:9200', index: 'customers' },
 ]
 
 /** What the demo finds, whatever it is asked. */
