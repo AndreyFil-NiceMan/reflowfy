@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Tuple
 
 from tests.e2e.cli.conftest import live_env
+from tests.e2e.cli.cov_a_s3 import serve
 from tests.e2e.destinations import s3_objects
 
 bucket = s3_objects.bucket
@@ -114,7 +115,7 @@ CASES = [
     ([{"k": "a"}, 7], {"content_type": "csv"}, "record 2 of 2 is a int"),
     ([{"k": "a"}, {"k": [b"x"]}], {"content_type": "csv"}, "record 2 of 2 is not CSV"),
     ([{}, {}], {"content_type": "csv"}, "a csv needs at least one column"),
-    # S3 refuses the first write: not tried again, and the second is not started
+    # S3 refuses the write
     (
         [{"k": "a"}, {"k": "b"}],
         {**PER_RECORD, "extra_args": {"StorageClass": "NONE"}},
@@ -135,3 +136,21 @@ def test_each_mistake_is_named_and_writes_nothing(project, bucket: s3_objects.Bu
         assert result.code == 1, (settings, result)
         assert message in " ".join(result.text.split()), (settings, result)
     assert bucket.objects() == {}
+
+
+def test_a_server_error_is_tried_again_and_starts_no_other_write(project, bucket) -> None:
+    project.write_pipeline("cli_to_s3", PIPELINE)
+    records = [{"k": "a"}, {"k": "b"}]
+
+    server = serve({bucket.name: {}})  # has the bucket, and answers every PUT with a 501
+    endpoint, store = next(server)
+    try:
+        result = _preview(project, bucket, records, {**PER_RECORD, "endpoint_url": endpoint})
+    finally:
+        server.close()
+    assert result.code == 1, result
+    assert "could not write record 1 of 2" in " ".join(result.text.split()), result
+    assert "not retried" not in result.text
+    assert [r.split("?")[0] for r in store.requests if r.startswith("PUT")] == [
+        f"PUT /{bucket.name}/a"
+    ] * 3

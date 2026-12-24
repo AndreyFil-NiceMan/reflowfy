@@ -90,8 +90,9 @@ class S3Destination(BaseDestination):
     By default a job's records become **one object** under ``prefix``, named after the job
     and its content: the same job sent again replaces its own object, and no job ever
     replaces another's. ``{field}`` placeholders in ``prefix`` split the job into one
-    object per distinct prefix, and a job parked by a record rate limit writes one per slice. With ``per_record=True`` each record is an object of its
-    own, at the ``key`` filled from it.
+    object per distinct prefix, and a job parked by a record rate limit writes one per
+    slice. With ``per_record=True`` each record is an object of its own, at the ``key``
+    filled from it.
     """
 
     reports_acks = True

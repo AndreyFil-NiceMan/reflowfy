@@ -2,7 +2,7 @@
 
 Path-style requests only, which is what boto3 sends to a custom ``endpoint_url``:
 ``ListObjectsV2`` (with ``max-keys`` / ``continuation-token`` paging), ``GetObject``
-and ``HeadBucket``, and the ``NoSuchBucket`` / ``NoSuchKey`` errors. Signatures are not
+and ``HeadBucket``, a 501 for ``PutObject``, and the ``NoSuchBucket`` / ``NoSuchKey`` errors. Signatures are not
 checked. Runs in a thread of the test process; the CLI under test reaches it on
 127.0.0.1.
 """
@@ -76,6 +76,11 @@ def _handler(store: S3Store) -> type:
             bucket, _, _ = self._parts()
             store.requests.append(f"HEAD {self.path}")
             self._reply(200 if bucket in store.buckets else 404, b"")
+
+        def do_PUT(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            store.requests.append(f"PUT {self.path}")
+            self._reply(*_error("NotImplemented", 501))
 
         def do_GET(self) -> None:
             bucket, key, query = self._parts()
