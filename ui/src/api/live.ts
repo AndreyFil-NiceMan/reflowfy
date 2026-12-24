@@ -647,7 +647,7 @@ export interface RecordSearch {
   id_field: string
   query: Record<string, unknown>
   /** The search this one replaces, so its point in time is closed. */
-  previous_pit_id: string | null
+  replaces: Pick<A.FoundRecords, 'source' | 'pit_id'> | null
 }
 
 /** `POST /archaeologist/run`: a run with the records of a search. */

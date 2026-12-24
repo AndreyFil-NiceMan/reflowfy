@@ -91,6 +91,15 @@ class RunPipelineRequest(BaseModel):
 _Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
+class ReplacedSearch(BaseModel):
+    """A search nobody will run: its point in time is closed."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: _Name
+    pit_id: _Name
+
+
 class SearchRequest(BaseModel):
     """What to look for in Elasticsearch (``POST /archaeologist/search``)."""
 
@@ -101,8 +110,7 @@ class SearchRequest(BaseModel):
     id_field: _Name
     # A query, {"term": {...}}, or the body it is pasted in, {"query": {...}}.
     query: Dict[str, Any]
-    # The search this one replaces: its point in time is closed.
-    previous_pit_id: Optional[str] = None
+    replaces: Optional[ReplacedSearch] = None
 
 
 class LoadedSearch(BaseModel):

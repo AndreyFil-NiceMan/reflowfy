@@ -180,6 +180,8 @@ def test_what_is_refused_says_why(api: httpx.Client, index: str) -> None:
     assert _search(api, index, FEW, id_field="order*").status_code == 422
     assert _search(api, index, {"query": FEW, "size": 3}).status_code == 422
     assert _search(api, index, {"query": "few"}).status_code == 422
+    moving = _search(api, index, {"query_string": {"query": "at:[now-1h TO now]"}})
+    assert moving.status_code == 422 and "use a range query" in moving.text
     down = _search(api, index, FEW, source="e2e_arch_down")
     assert down.status_code == 503 and "Elasticsearch did not answer" in down.text
 
@@ -201,5 +203,5 @@ def test_a_run_that_is_refused_keeps_the_search(api: httpx.Client, index: str) -
 
 def test_a_new_search_closes_the_one_it_replaces(api: httpx.Client, index: str) -> None:
     first = _found(api, index, FEW)
-    _found(api, index, FEW, previous_pit_id=first["pit_id"])
+    _found(api, index, FEW, replaces={"source": "example_elastic", "pit_id": first["pit_id"]})
     assert _run(api, first, "arch-replaced").status_code == 409

@@ -25,7 +25,6 @@ from reflowfy.reflow_manager import archaeologist
 from reflowfy.reflow_manager.database import get_db
 from reflowfy.sources.base import BaseSource
 from reflowfy.sources.elastic import ElasticSource, FoundIds, elastic_source
-from reflowfy.sources.static import StaticSource
 from reflowfy.store.models import Base, Execution
 
 
@@ -146,6 +145,25 @@ class TestFindIds:
         with pytest.raises(SourceError, match="Not done after 0 seconds"):
             find(es, timeout=0.0)
 
+    def test_now_in_a_query_string_is_refused(self):
+        """It would find other records when the run reads it again."""
+        es = FakeElasticsearch([{"id": ["a"]}])
+        with pytest.raises(SourceError, match="use a range query"):
+            find(es, query={"query_string": {"query": "at:[now-1h TO now]"}})
+        assert es.opened == []
+
+    def test_closing_a_search_waits_two_seconds_at_most(self):
+        """A run is started by then: a longer wait would be told as a failure."""
+        es = FakeElasticsearch([])
+        source_over(es).close_pit("pit-1")
+        assert es.options_given == [{"request_timeout": 2.0, "max_retries": 0}]
+        assert es.closed == ["pit-1"]
+
+    def test_an_address_the_client_refuses_is_no_connection(self):
+        source = elastic_source(url="http://es", index="i", base_query={})
+        with pytest.raises(ValueError, match="port"):
+            source.connection_only({})
+
     def test_connection_only_keeps_the_login_and_fills_its_templates(self):
         source = elastic_source(
             url="http://{{ env }}:9200",
@@ -203,10 +221,9 @@ class _ArchPush(PushPipeline[_PushParams]):
 
 @pytest.fixture(autouse=True)
 def fresh_sources() -> Iterator[None]:
-    cached = archaeologist.searchable_sources  # a test may replace it
-    cached.cache_clear()
+    archaeologist._known.clear()
     yield
-    cached.cache_clear()
+    archaeologist._known.clear()
 
 
 def _module(monkeypatch: pytest.MonkeyPatch, name: str, code: str) -> None:
@@ -224,19 +241,19 @@ class TestSearchableSources:
             monkeypatch,
             "sources.shop",
             f"""
-def orders(**overrides): return {ES}
+def orders(**overrides) -> BaseSource: return {ES}
 def base() -> BaseSource: return orders()
 archive = {ES}
 _private = {ES}
-def by_tenant(tenant): return {ES}
+def by_tenant(tenant) -> BaseSource: return {ES}
 def numbers() -> BaseSource: return mock_source(data=[])
-def wipe(): raise AssertionError('called a function that says nothing of a source')
+def wipe(): raise AssertionError('called a function not annotated to return a source: ' + elastic_source)
 def broken() -> BaseSource: raise KeyError('ES_URL')
 async def later() -> BaseSource: return {ES}
 """,
         )
-        _module(monkeypatch, "sources.other", f"def orders(): return {ES}")
-        _module(monkeypatch, "sources_not", f"def not_mine(): return {ES}")
+        _module(monkeypatch, "sources.other", f"def orders() -> 'ElasticSource': return {ES}")
+        _module(monkeypatch, "sources_not", f"def not_mine() -> BaseSource: return {ES}")
 
         found = archaeologist.searchable_sources()
 
@@ -249,6 +266,29 @@ async def later() -> BaseSource: return {ES}
         }
         assert ours["arch_pull"] == "pipeline"
         assert not {"arch_needs_run", "arch_push", "numbers"} & set(found)
+
+    def test_the_project_is_asked_once_unless_a_source_function_failed(self, monkeypatch):
+        code = f"""
+calls, down = [], [True]
+def orders() -> BaseSource:
+    calls.append(1)
+    if down[0]: raise OSError('the secret store is down')
+    return {ES}
+"""
+        _module(monkeypatch, "sources.shop", code)
+        shop = sys.modules["sources.shop"]
+        assert "orders" not in archaeologist.searchable_sources()
+        shop.down[0] = False
+        assert "orders" in archaeologist.searchable_sources()
+        assert archaeologist.searchable_sources() is archaeologist.searchable_sources()
+        assert len(shop.calls) == 2
+
+    def test_a_pipeline_that_cannot_be_described_leaves_the_others(self, monkeypatch):
+        def broken(self: Any) -> Any:
+            raise KeyError("DB_URL")
+
+        monkeypatch.setattr(_ArchNeedsRun, "describe_params", broken)
+        assert "arch_pull" in archaeologist.searchable_sources()
 
     def test_a_source_left_out_is_logged_with_its_reason(self, monkeypatch, caplog):
         monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
@@ -336,7 +376,11 @@ class TestSearchRoute:
         assert (line.source_name, line.records, line.documents) == ("shop", 2, 4)
 
     def test_a_pasted_search_body_gives_its_query(self, client, es):
-        body = {**SEARCH, "query": {"query": {"match_all": {}}}, "previous_pit_id": "old"}
+        body = {
+            **SEARCH,
+            "query": {"query": {"match_all": {}}},
+            "replaces": {"source": "shop", "pit_id": "old"},
+        }
         assert client.post("/archaeologist/search", json=body).status_code == 200
         assert es.searches[0]["query"] == {"match_all": {}} and es.closed == ["old"]
 
@@ -463,8 +507,3 @@ class TestRunRoute:
         response = self._run(client, found)
         assert response.status_code == 409 and "older than 30 minutes" in response.text
         assert dispatched == []
-
-
-def test_a_source_that_is_not_elasticsearch_has_nothing_to_offer() -> None:
-    assert isinstance(StaticSource([]), BaseSource)
-    assert not archaeologist._builds_elastic(StaticSource([]))

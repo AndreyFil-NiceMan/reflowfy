@@ -62,6 +62,8 @@ HISTOGRAM_REFINE_ROUNDS = 3
 
 # Documents per request of ElasticSource.find_ids: half the default max_result_window.
 FIND_IDS_PAGE = 5_000
+# Whoever closes such a search's PIT waits no longer than this.
+CLOSE_SECONDS = 2.0
 
 # Keyword arguments of the Elasticsearch client a source passes on. The address and the
 # (user, password) have parameters of their own.
@@ -288,11 +290,18 @@ def _query_texts(value: Any) -> Iterator[str]:
             yield from _query_texts(item)
 
 
-def _with_fixed_now(resolved: Dict[str, Any]) -> Dict[str, Any]:
-    """``resolved`` as every job of one plan reads it (:func:`_fixed_now`)."""
+def _fix_now(query: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
+    """``query`` with its ``now`` fixed (:func:`_fixed_now`), and whether a query_string still
+    holds one."""
     now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    base_query = _fixed_now(resolved["base_query"], now)
-    if any(_NOW.search(text) for text in _query_texts(base_query)):
+    fixed = _fixed_now(query, now)
+    return fixed, any(_NOW.search(text) for text in _query_texts(fixed))
+
+
+def _with_fixed_now(resolved: Dict[str, Any]) -> Dict[str, Any]:
+    """``resolved`` as every job of one plan reads it."""
+    base_query, moves = _fix_now(resolved["base_query"])
+    if moves:
         logger.warning(
             "A query_string holds `now`, which each job evaluates when it runs: documents at "
             "the edge can be missed or read twice. Use a range query for the dates",
@@ -693,12 +702,14 @@ class ElasticSource(BaseSource):
 
     def connection_only(self, params: Dict[str, Any]) -> "ElasticSource":
         """The same Elasticsearch and login with no index or query, its templates filled
-        from ``params`` (a missing one raises ``ValueError``)."""
+        from ``params``. Raises ``ValueError`` for a missing one, or a URL without a port."""
         connection = {k: self.config[k] for k in ("url", "auth", "verify_certs")}
         connection.update(_client_settings(self.config))
-        return ElasticSource(
+        source = ElasticSource(
             index="", base_query={}, **parameter_resolver.resolve(connection, params)
         )
+        source._get_client()  # connects to nothing, but refuses an address it cannot use
+        return source
 
     def find_ids(
         self,
@@ -729,7 +740,14 @@ class ElasticSource(BaseSource):
 
         pit = pit_id
         if pit is None:
-            query = _with_fixed_now({"base_query": query})["base_query"]
+            query, moves = _fix_now(query)
+            if moves:
+                raise SourceError(
+                    "elasticsearch",
+                    "`now` in a query_string would find other records later: use a range query "
+                    "for the dates",
+                    None,
+                )
             opened = client().open_point_in_time(index=index, keep_alive=DEFAULT_PIT_KEEP_ALIVE)
             pit = str(opened["id"])
         body: Dict[str, Any] = {
@@ -775,7 +793,8 @@ class ElasticSource(BaseSource):
 
     def close_pit(self, pit_id: str) -> None:
         """Close a point in time :meth:`find_ids` left open. Best effort: it expires."""
-        _close_pit(self._get_client(), pit_id, "the PIT of an ID search")
+        client = self._get_client().options(request_timeout=CLOSE_SECONDS, max_retries=0)
+        _close_pit(client, pit_id, "the PIT of an ID search")
 
     def _get_client(self) -> Elasticsearch:
         """Get or create Elasticsearch client."""

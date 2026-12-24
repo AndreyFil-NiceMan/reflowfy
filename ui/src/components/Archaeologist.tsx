@@ -16,7 +16,12 @@ const records = (n: number) => `${num(n)} ${n === 1 ? 'record' : 'records'}`
 /** The query as typed, or why it is not one. */
 function readQuery(text: string): { query: Record<string, unknown> | null; error: string } {
   try {
-    const j: unknown = JSON.parse(text)
+    let rounded = false
+    const j: unknown = JSON.parse(text, (_, v: unknown) => {
+      if (Number.isInteger(v) && !Number.isSafeInteger(v)) rounded = true
+      return v
+    })
+    if (rounded) return { query: null, error: 'A number here is too long for a browser, which would round it. Put it in quotes: "4611686018427387905".' }
     if (typeof j === 'object' && j !== null && !Array.isArray(j)) return { query: j as Record<string, unknown>, error: '' }
     return { query: null, error: 'The query must be a JSON object, e.g. {"term": {"status": "failed"}}.' }
   } catch (e) {
@@ -58,9 +63,9 @@ export function Archaeologist({ p, sources, open, onClose, loaded, onLoad }: Pro
     setBusy(true)
     try {
       // The search this one replaces is closed, unless its records are the ones loaded.
-      const previous = found && found.pit_id !== loaded?.pit_id ? found.pit_id : null
+      const replaces = found && found.pit_id !== loaded?.pit_id ? { source: found.source, pit_id: found.pit_id } : null
       setFound(null)
-      setFound(await searchRecords({ source, index: index.trim(), id_field: idField.trim(), query: read.query, previous_pit_id: previous }))
+      setFound(await searchRecords({ source, index: index.trim(), id_field: idField.trim(), query: read.query, replaces }))
       setStep(2)
     } catch (e) {
       setError(failure(e))
@@ -120,6 +125,7 @@ export function Archaeologist({ p, sources, open, onClose, loaded, onLoad }: Pro
           id="arch-query"
           className="textarea arch-query"
           spellCheck={false}
+          readOnly={busy}
           value={query}
           placeholder={'{"term": {"status": "failed"}}'}
           aria-invalid={Boolean(error)}
@@ -147,7 +153,7 @@ export function Archaeologist({ p, sources, open, onClose, loaded, onLoad }: Pro
           <CircleAlert size={16} />
           <div>
             <strong>This project has no Elasticsearch source.</strong> Add a function to <span className="mono">sources/</span> that returns an{' '}
-            <span className="mono">elastic_source(…)</span> and needs no arguments.
+            <span className="mono">elastic_source(…)</span>, is annotated <span className="mono">-&gt; BaseSource</span> and needs no arguments.
           </div>
         </div>
       ) : (

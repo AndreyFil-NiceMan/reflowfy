@@ -11,8 +11,8 @@ import logging
 import os
 import sys
 import time
-from functools import lru_cache
-from typing import Any, Dict, Iterator, List, NamedTuple, NoReturn, Tuple, cast
+from functools import partial
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, NoReturn, Tuple, cast
 
 from elastic_transport import TransportError
 from elasticsearch import ApiError
@@ -59,10 +59,10 @@ def enabled() -> bool:
     return os.getenv("ARCHAEOLOGIST_ENABLED", "true").strip().lower() not in ("false", "0", "no")
 
 
-def _builds_elastic(fn: Any) -> bool:
-    """Whether a function of ``sources/`` can be called to get an Elasticsearch source: it
-    needs no argument, and says it returns a source or names ``elastic_source`` itself.
-    Any other is left alone: calling it here could do anything."""
+def _makes_a_source(fn: Any) -> bool:
+    """Whether a function of ``sources/`` can be called to get a source: it is annotated to
+    return one and needs no argument. Any other is left alone: calling it here could do
+    anything, reading a whole index included."""
     if not inspect.isfunction(fn) or inspect.iscoroutinefunction(fn):
         return False
     optional = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
@@ -71,42 +71,65 @@ def _builds_elastic(fn: Any) -> bool:
             return False
     returns: Any = fn.__annotations__.get("return")
     said = str(getattr(returns, "__name__", returns)).rpartition(".")[2]
-    makers = {"BaseSource", "ElasticSource"}
-    return said in makers or bool({"elastic_source", *makers} & set(fn.__code__.co_names))
+    return said in ("BaseSource", "ElasticSource")
 
 
-def _candidates() -> Iterator[Tuple[str, str, str, Any, Dict[str, Any]]]:
-    """``(name, kind, where, source, params)`` of everything that may be an Elasticsearch source:
-    the source itself, or what is called to get it."""
+class _Candidate(NamedTuple):
+    """Something that may be an Elasticsearch source."""
+
+    name: str
+    kind: str
+    where: str
+    make: Callable[[], Any]
+    params: Callable[[], Any]  # what its templates are filled from
+
+
+def _candidates() -> Iterator[_Candidate]:
     for module_name, module in sorted(sys.modules.items()):
-        if module_name.partition(".")[0] != "sources":
+        package, _, where = module_name.partition(".")
+        if package != "sources":
             continue
         for name, value in sorted(vars(module).items()):
             if name.startswith("_"):
                 continue
-            where = module_name.partition(".")[2]
             if isinstance(value, ElasticSource):
-                yield name, "function", where, value, {}
-            elif _builds_elastic(value) and value.__module__ == module_name:
-                yield name, "function", where, value, {}
+                yield _Candidate(name, "function", where, partial(_same, value), dict)
+            elif _makes_a_source(value) and value.__module__ == module_name:
+                yield _Candidate(name, "function", where, value, dict)
     for pipeline in sorted(pipeline_registry.list_all(), key=lambda p: p.name):
-        params: Any = pipeline.describe_params()
-        yield pipeline.name, "pipeline", "pipeline", pipeline.source_without_run, params
+        yield _Candidate(
+            pipeline.name,
+            "pipeline",
+            "pipeline",
+            pipeline.source_without_run,
+            pipeline.describe_params,
+        )
 
 
-@lru_cache(maxsize=1)
+def _same(source: ElasticSource) -> ElasticSource:
+    return source
+
+
+_known: List[Dict[str, Searchable]] = []  # one, once every function answered
+
+
 def searchable_sources() -> Dict[str, Searchable]:
     """The Elasticsearch sources of the project, by name. Worked out once per process, as
-    the pipelines' descriptions are: it calls the project's code."""
+    the pipelines' descriptions are: it calls the project's code. Again, though, while a
+    function of ``sources/`` fails: what it reads (a secret store) may be back."""
+    if _known:
+        return _known[0]
     found: Dict[str, Searchable] = {}
-    for name, kind, where, made, params in _candidates():
+    failed = False
+    for name, kind, where, make, params in _candidates():
         try:
-            source: Any = made if isinstance(made, ElasticSource) else made()
+            source: Any = make()
             if not isinstance(source, ElasticSource):
                 continue
-            connection = source.connection_only(params)
+            connection = source.connection_only(params())
         except Exception as exc:
             # A pipeline whose source needs a run's parameters is the usual one.
+            failed = failed or kind == "function"
             logger.info(
                 "%s %s is not offered to Archaeologist: %s",
                 kind,
@@ -123,6 +146,8 @@ def searchable_sources() -> Dict[str, Searchable]:
         if name in found:  # a pipeline called like a function, or two modules' functions
             name = f"{name} ({where})"
         found[name] = Searchable(kind, str(source.config["index"]), connection)
+    if not failed:
+        _known.append(found)
     return found
 
 
@@ -152,8 +177,8 @@ def search(request: SearchRequest) -> Dict[str, Any]:
     """Find the IDs a run would push: how many, and the first of them. Reads only."""
     name, source = _named(request.source)
     query = _query_of(request.query)
-    if request.previous_pit_id:
-        source.close_pit(request.previous_pit_id)
+    if request.replaces:
+        _named(request.replaces.source)[1].close_pit(request.replaces.pit_id)
     found = _find(name, source, request.index, request.id_field, query)
     return {
         "source": name,

@@ -435,7 +435,7 @@ describe('Loading records with Archaeologist', () => {
     await user.click(within(panel()).getByRole('button', { name: /^Approve and load/ }))
     await user.click(within(await box()).getByRole('button', { name: 'Change' }))
     await again()
-    expect(api.sent('POST', /search$/).map((c) => (c.body as { previous_pit_id: string | null }).previous_pit_id)).toEqual([null, 'pit-1', null])
+    expect(api.sent('POST', /search$/).map((c) => (c.body as { replaces: object | null }).replaces)).toEqual([null, { source: 'orders_archive', pit_id: 'pit-1' }, null])
   })
 
   it('takes loaded records out again, and does not queue them for later', async () => {
@@ -469,6 +469,7 @@ describe('Loading records with Archaeologist', () => {
     }
     expect(await find('{nope')).toMatch(/^Not valid JSON: /)
     expect(await find('[1]')).toMatch(/^The query must be a JSON object/)
+    expect(await find('{"term": {"id": 4611686018427387905}}')).toContain('Put it in quotes')
     expect(api.sent('POST', /search$/)).toHaveLength(0)
     api.fail('POST', /search$/, 422, { detail: 'Elasticsearch refused the search: unknown query [trem]' })
     expect(await find('{"trem": {}}')).toContain('unknown query [trem]')
