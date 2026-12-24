@@ -1,10 +1,10 @@
 // What one schedule does, when it runs next and how its last runs went.
 import { Link } from 'react-router-dom'
 import { ArrowUpRight, Pause, Play } from 'lucide-react'
-import { useStore } from '../api/store'
+import { useExecutionPage, useStore } from '../api/store'
 import type { Schedule } from '../api/types'
 import { ago, clock, countdown, cronText, dayClock, dayWord, duration, num } from '../lib/format'
-import { ParamTags, StateBadge } from './bits'
+import { ParamTags, Skeleton, StateBadge } from './bits'
 import { Drawer } from './overlays'
 import { PauseSchedule, useResume } from './PauseSchedule'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -37,13 +37,10 @@ export function SchedulePanel({ schedule: s, now, onOpen, onClose }: { schedule:
 function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Schedule) => void }) {
   const resume = useResume()
   const schedules = useStore((x) => x.schedules)
-  const executions = useStore((x) => x.executions)
   const siblings = schedules.filter((x) => x.pipeline_name === s.pipeline_name && x.schedule_name !== s.schedule_name)
+  const alsoPaused = siblings.filter((x) => x.paused).length
   // A run does not say which schedule of its pipeline started it.
-  const runs = executions
-    .filter((e) => e.pipeline_name === s.pipeline_name && e.triggered_by === 'schedule')
-    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
-    .slice(0, RUNS_SHOWN)
+  const page = useExecutionPage({ state: 'all', pipeline: s.pipeline_name, trigger: 'schedule', hours: null, before: null }, RUNS_SHOWN)
   const next = s.upcoming_runs?.length ? s.upcoming_runs.slice(0, NEXT_SHOWN) : [s.next_run_at]
 
   return (
@@ -55,6 +52,11 @@ function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Sch
             <AlertTitle>Paused {ago(s.paused_at, now)}</AlertTitle>
             <AlertDescription>{s.paused_reason ?? 'No reason given'}</AlertDescription>
           </div>
+          {alsoPaused > 0 && (
+            <Button variant="outline" size="sm" onClick={() => resume(s, true)}>
+              Resume all {alsoPaused + 1}
+            </Button>
+          )}
           <Button size="sm" onClick={() => resume(s)}>
             <Play /> Resume
           </Button>
@@ -98,13 +100,19 @@ function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Sch
         <h3 id="h-runs" style={{ fontSize: 14 }}>
           Recent runs {siblings.length > 0 && <span className="font-normal text-muted-foreground">from all schedules of this pipeline</span>}
         </h3>
-        {runs.length === 0 ? (
-          <p className="dim">No scheduled run yet.</p>
+        {page.error ? (
+          <p className="fail-text" role="alert">
+            The runs could not be read: {page.error}
+          </p>
+        ) : page.loading ? (
+          <Skeleton rows={3} />
+        ) : page.rows.length === 0 ? (
+          <p className="dim">No scheduled run is kept.</p>
         ) : (
           <div className="overflow-hidden rounded-lg border">
             <Table>
               <TableBody>
-                {runs.map((e) => (
+                {page.rows.map((e) => (
                   <TableRow key={e.execution_id}>
                     <TableCell>
                       <Link className="primary-cell num" to={`/executions/${e.execution_id}`}>

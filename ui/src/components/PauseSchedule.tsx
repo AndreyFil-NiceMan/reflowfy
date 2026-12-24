@@ -68,11 +68,12 @@ export function PauseSchedule({ schedule: s, others, button, children }: { sched
   )
 }
 
+/** Resume a schedule, or with `all` every paused one of its pipeline. */
 export function useResume() {
   const toast = useToast()
-  return (s: Schedule) =>
-    resumeSchedules(s.pipeline_name, s.schedule_name).then(
-      () => toast('ok', `${s.pipeline_name} / ${s.schedule_name} resumed. It runs at its next cron time, not at once.`),
+  return (s: Schedule, all = false) =>
+    resumeSchedules(s.pipeline_name, all ? null : s.schedule_name).then(
+      (n) => toast('ok', all ? `${many(n)} of ${s.pipeline_name} resumed.` : `${s.pipeline_name} / ${s.schedule_name} resumed. It runs at its next cron time, not at once.`),
       (err: unknown) => toast('fail', failure(err)),
     )
 }

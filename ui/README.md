@@ -34,7 +34,7 @@ run it before `python -m build`. A wheel built without it has no `/ui`, and the 
 | `#/pipelines` | The registry by folder, each with its station plate, last run and schedule |
 | `#/pipelines/:name` | What a job does, **history** (slowest steps, jobs per day, top errors), parameters, settings, schedules with pause and resume, recent runs |
 | `#/pipelines/:name/run` | Typed parameter form, pushed records for a PushPipeline, mode, job and record rate limits, a reason, "run later" into the DLQ, the request it would send |
-| `#/schedules` | Next scheduled runs with countdowns; pause and resume per schedule or per pipeline, with a reason |
+| `#/schedules` | Every schedule, the next to run first; one opens in the side panel (`?schedule=<pipeline>/<schedule>`): next fire times, params, recent runs, pause and resume (one, or all of its pipeline) with a reason |
 | `#/dlq` | Runs queued for later, and the archive; run now, cancel, queue a run (from nothing, an execution or an archived run) with its params, limits and reason |
 | `#/errors` | Error types across pipelines: failed jobs vs failures, trend, first/last seen, a failing job to open (`/analytics/…/errors`) |
 | `#/system` | Service health, history sync lag per stream, each process's CPU, memory and dropped log lines (`/analytics/status`, `/analytics/system`) |

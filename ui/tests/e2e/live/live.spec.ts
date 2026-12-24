@@ -193,7 +193,7 @@ test('a schedule is paused with a reason and resumed', async ({ page }) => {
   const row = page.getByRole('row', { name: /e2e_scheduled_pause_test/ }).first()
   if (await row.getByRole('button', { name: 'Resume' }).isVisible()) await row.getByRole('button', { name: 'Resume' }).click()
 
-  await row.getByRole('button', { name: 'Pause' }).click()
+  await row.getByRole('button', { name: /^Pause/ }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByLabel(/Reason/).fill('paused by the browser test')
   await dialog.getByRole('button', { name: /^Pause/ }).click()
@@ -202,9 +202,10 @@ test('a schedule is paused with a reason and resumed', async ({ page }) => {
 
   await row.getByRole('button', { name: 'Resume' }).click()
   await expect(page.getByText(/resumed\. It runs at its next cron time/)).toBeVisible()
-  await expect(row.getByRole('button', { name: 'Pause' })).toBeVisible()
-  // Running again, it lists the fire times after the next one (it fires every minute).
-  await expect(row).toContainText(/then \d\d:\d\d/)
+  await expect(row.getByRole('button', { name: /^Pause/ })).toBeVisible()
+  // Running again, its panel lists the fire times after the next one (it fires every minute).
+  await row.getByRole('button', { name: 'e2e_scheduled_pause_test' }).click()
+  await expect(page.getByRole('dialog')).toContainText(/\d\d:\d\d, \d\d:\d\d/)
 })
 
 test('a run queued for later sits in the DLQ until it is cancelled', async ({ page }) => {

@@ -284,7 +284,8 @@ One list in the job panel: a row per step with its records in and out, a time ba
 
 ### Dialogs, side panel and command palette
 - **Dialog**: only to confirm an action or ask for one or two values. Never one that a link or button of navigation opens.
-- **Side panel** (`Drawer`): the details of a job, or a longer form. It opens at the right, over the page, 720px at first and from 400px to the window less 64px. Its left edge has a tab with dots: drag it, double-click it to go back to 720px, or use the arrow keys, Home and End. The button beside Close switches between the widest and the chosen width. The browser keeps the width.
+- **Small form** (`Popover`): one or two values for an action, under its button, so the page stays in view. Pausing a schedule is one (`PauseSchedule.tsx`).
+- **Side panel** (`Drawer`): the details of a job or a schedule, or a longer form. What it shows is in the page's address, and its row stays on Main Wash. It opens at the right, over the page, 720px at first and from 400px to the window less 64px. Its left edge has a tab with dots: drag it, double-click it to go back to 720px, or use the arrow keys, Home and End. The button beside Close switches between the widest and the chosen width. The browser keeps the width.
 - **Run panel** (Overview): part of the page, not a dialog; see above.
 - **Command palette** (Ctrl K or /): a search box over grouped results.
 
