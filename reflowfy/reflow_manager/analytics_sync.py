@@ -34,10 +34,11 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 from sqlalchemy import Text, and_, case, cast, exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import QueryableAttribute, Session, defer, undefer
-from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.sql.elements import ColumnElement, SQLColumnExpression
 
 from reflowfy.analytics import facts, schema
 from reflowfy.analytics.client import HistoryClient, connect
+from reflowfy.analytics.queries import at
 from reflowfy.analytics.settings import AnalyticsSettings
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager.database import SessionLocal
@@ -87,7 +88,7 @@ def _ms(moment: datetime) -> int:
 
 
 def after_key(
-    ts_column: QueryableAttribute[Any], id_column: QueryableAttribute[Any], key: Optional[Key]
+    ts_column: SQLColumnExpression[Any], id_column: QueryableAttribute[Any], key: Optional[Key]
 ) -> ColumnElement[bool]:
     """Rows past ``key`` in ``(time, id)`` order (every row when there is none)."""
     if key is None:
@@ -96,7 +97,7 @@ def after_key(
 
 
 def _at_or_before(
-    ts_column: QueryableAttribute[Any], id_column: QueryableAttribute[Any], key: Key
+    ts_column: SQLColumnExpression[Any], id_column: QueryableAttribute[Any], key: Key
 ) -> ColumnElement[bool]:
     return or_(ts_column < key[0], and_(ts_column == key[0], id_column <= key[1]))
 
@@ -109,13 +110,17 @@ class _Stream:
     key_table: str
     key_columns: Tuple[str, str]
 
-    def __init__(self, ts: QueryableAttribute[Any], id_: QueryableAttribute[Any]) -> None:
+    def __init__(self, ts: SQLColumnExpression[Any], id_: QueryableAttribute[Any]) -> None:
         self.ts = ts
         self.id = id_
+        #: The time ClickHouse holds beside the id, where it is not the one in the key.
+        self.copied_ts: SQLColumnExpression[Any] = ts
 
-    def keys(self, db: Session, where: ColumnElement[bool]) -> List[Key]:
-        """The keys alone of the rows :meth:`read` would answer: no row is loaded."""
-        return [(ts, id_) for ts, id_ in db.execute(select(self.ts, self.id).where(where))]
+    def keys(self, db: Session, where: ColumnElement[bool]) -> List[Tuple[Key, datetime]]:
+        """The keys alone of the rows :meth:`read` would answer (no row is loaded), each
+        with the time it has in ClickHouse."""
+        query = select(self.ts, self.id, self.copied_ts).where(where)
+        return [((ts, id_), copied) for ts, id_, copied in db.execute(query)]
 
     def finished(self) -> ColumnElement[bool]:
         raise NotImplementedError
@@ -130,30 +135,46 @@ class _Executions(_Stream):
     key_columns = ("execution_id", "completed_at")
 
     def __init__(self) -> None:
-        super().__init__(Execution.completed_at, Execution.execution_id)
+        # A failed end-of-run hook moves its run past the watermark again: the run was copied
+        # when it ended, before the hook's error was known. (No index holds
+        # this time: a scan of the runs kept.)
+        super().__init__(
+            case(
+                (
+                    and_(
+                        Execution.hook_error.is_not(None),
+                        Execution.hooks_finished_at > Execution.completed_at,
+                    ),
+                    Execution.hooks_finished_at,
+                ),
+                else_=Execution.completed_at,
+            ),
+            Execution.execution_id,
+        )
+        self.copied_ts = Execution.completed_at
 
     def finished(self) -> ColumnElement[bool]:
         return and_(Execution.state.in_(ExecutionState.TERMINAL), self.ts.is_not(None))
 
     def read(self, db: Session, where: ColumnElement[bool], limit: Optional[int]) -> List[_Read]:
         query = (
-            select(Execution)
+            select(Execution, self.ts)
             .options(undefer(Execution.runtime_params))
             .where(self.finished(), where)
             .order_by(self.ts, self.id)
         )
-        rows = list(db.execute(query.limit(limit) if limit else query).scalars())
-        counts = _outcome_counts(db, [r.execution_id for r in rows])
+        rows = [(r, ts) for r, ts in db.execute(query.limit(limit) if limit else query)]
+        counts = _outcome_counts(db, [r.execution_id for r, _ in rows])
         return [
             _Read(
-                (_required(r.completed_at), r.execution_id),
+                (ts, r.execution_id),
                 {
                     "executions": [
                         facts.execution_row(public_row(r), counts.get(r.execution_id, {}))
                     ]
                 },
             )
-            for r in rows
+            for r, ts in rows
         ]
 
 
@@ -682,8 +703,10 @@ class AnalyticsSync(PeriodicTask):
         keys = stream.keys(db, and_(stream.finished(), overlap))
         if not keys:
             return []
-        present = self._present(stream, low, watermark[0])
-        missing = sorted((ts, id_) for ts, id_ in keys if (id_, _ms(ts)) not in present)[:limit]
+        present = self._present(stream, min(copied for _, copied in keys), watermark[0])
+        missing = sorted(key for key, copied in keys if (key[1], _ms(copied)) not in present)[
+            :limit
+        ]
         if not missing:
             return []
         self._late_sent = missing[-1]
@@ -695,7 +718,9 @@ class AnalyticsSync(PeriodicTask):
             f"SELECT {id_column}, {ts_column} FROM {self.settings.database}.{stream.key_table} "
             f"WHERE {ts_column} >= {{low:DateTime64(3, 'UTC')}} "
             f"AND {ts_column} <= {{high:DateTime64(3, 'UTC')}}",
-            {"low": facts.utc(low), "high": facts.utc(high) + timedelta(milliseconds=1)},
+            # As text: a driver before 1.4 sent a datetime to the second, so the rows of the
+            # watermark's own second read as missing and were copied (and counted) again.
+            {"low": at(low), "high": at(high + timedelta(milliseconds=1))},
         )
         return {(str(row[0]), _ms(row[1])) for row in rows}
 
@@ -812,8 +837,9 @@ def watermarks(db: Session) -> Dict[str, Optional[Key]]:
 
 
 #: How each stream is read, for the lag (``_Stream.ts``/``id``/``finished`` only).
+_RUNS = _Executions()
 _LAG_STREAMS: Dict[str, _Stream] = {
-    EXECUTIONS: _Executions(),
+    EXECUTIONS: _RUNS,
     JOBS: _Jobs(traceback_max_chars=0),
     STARTS: _Starts(),
 }
@@ -854,7 +880,7 @@ def unsynced_execution(db: Session) -> ColumnElement[bool]:
         after_key(PipelineStart.updated_at, PipelineStart.execution_id, marks[STARTS]),
     )
     return or_(
-        after_key(Execution.completed_at, Execution.execution_id, marks[EXECUTIONS]),
+        after_key(_RUNS.ts, _RUNS.id, marks[EXECUTIONS]),
         job_after,
         start_after,
     )
@@ -933,9 +959,9 @@ def failed_jobs_waiting(
     error_type: Optional[str] = None,
 ) -> int:
     """How many of the failed jobs ``/retry-failed`` would requeue (``error_contains`` as
-    there) it would take out of history before the sync copied them: 0 with analytics off. Asks ClickHouse on a client of its
-    own (the sync's is the sync thread's: one session runs one query at a time); an
-    unreachable ClickHouse counts the jobs it could not check."""
+    there) it would take out of history before the sync copied them: 0 with analytics off.
+    Asks ClickHouse on a client of its own (the sync's is the sync thread's: one session runs
+    one query at a time); an unreachable ClickHouse counts the jobs it could not check."""
     sync = _sync
     if sync is None:
         return 0

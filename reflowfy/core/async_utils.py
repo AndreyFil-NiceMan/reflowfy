@@ -5,7 +5,7 @@ import concurrent.futures
 import contextvars
 import inspect
 import time
-from typing import Any, Awaitable, Callable, Coroutine, Sequence, TypeVar
+from typing import Any, Awaitable, Callable, Coroutine, List, Sequence, TypeVar
 
 from reflowfy.core.exceptions import ForcedExit, UserCodeError
 from reflowfy.core.start_buffer import follow_seconds, following
@@ -16,6 +16,7 @@ _NOT_FROM_A_THREAD = (
     StopIteration,
     SystemExit,
     KeyboardInterrupt,
+    GeneratorExit,
     asyncio.CancelledError,
     concurrent.futures.CancelledError,
 )
@@ -47,6 +48,30 @@ def run_coroutine_sync(coro: Coroutine[Any, Any, T]) -> T:
 
 
 async def wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
+    """``make()``'s result, or ``TimeoutError("timed out after Ns")`` once ``timeout`` is over.
+
+    A ``TimeoutError`` the call raises itself (a connect timeout, say) is passed on as it
+    is: since Python 3.11 the two are one class, and the call's own was reported as this one.
+    """
+    own: List[BaseException] = []
+
+    async def call() -> T:
+        try:
+            return await make()
+        except asyncio.TimeoutError as exc:
+            own.append(exc)
+            raise
+
+    try:
+        return await _wait_for(call, timeout)
+    except asyncio.TimeoutError as exc:
+        if exc in own:
+            raise
+        # The bare asyncio.TimeoutError says nothing on its own.
+        raise TimeoutError(f"timed out after {timeout}s") from exc
+
+
+async def _wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
     """``asyncio.wait_for(make(), timeout)``, except while ``reflowfy test`` follows
     started pipelines: the time runs followed from this job's depth take while the call
     waits is not counted (one blocks the loop, so a sibling record waits on it too), so a
@@ -113,15 +138,26 @@ async def await_user_code(call: Awaitable[T]) -> T:
         raise UserCodeError(exc) from exc
 
 
+def _running_in(task: Any) -> bool:
+    try:
+        return asyncio.current_task() is task
+    except RuntimeError:  # no loop runs here
+        return False
+
+
 async def _await_user_code(call: Awaitable[T]) -> T:
+    task: Any = asyncio.current_task()
     try:
         return await call
     except ForcedExit:
         raise
+    except GeneratorExit as exc:
+        if not _running_in(task):
+            raise  # this coroutine is being closed, not run
+        raise UserCodeError(exc) from exc
     except SystemExit as exc:
         raise UserCodeError(exc) from exc
     except asyncio.CancelledError as exc:
-        task: Any = asyncio.current_task()
         if not _KNOWS_CANCELLING or task.cancelling():
             raise
         raise UserCodeError(exc) from exc

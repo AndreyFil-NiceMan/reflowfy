@@ -27,6 +27,11 @@ def _naive(value: Any) -> Any:
     return value
 
 
+def _when(bound: str) -> datetime:
+    """A time sent as text: a driver before 1.4 sends a ``datetime`` to the second."""
+    return datetime.strptime(bound, "%Y-%m-%d %H:%M:%S.%f").replace(tzinfo=timezone.utc)
+
+
 class FakeClickHouse:
     def __init__(self, version: str = "25.8.1") -> None:
         self.version = version
@@ -89,7 +94,7 @@ class FakeClickHouse:
         keys = _KEYS.search(sql)
         if keys:
             id_column, ts_column, table = keys.groups()
-            low, high = parameters["low"], parameters["high"]
+            low, high = _when(parameters["low"]), _when(parameters["high"])
             return [
                 (r[id_column], _naive(r[ts_column]))
                 for r in self.rows.get(table, [])

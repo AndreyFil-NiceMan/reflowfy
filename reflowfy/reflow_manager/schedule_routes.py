@@ -13,6 +13,7 @@ from reflowfy.contracts import ArchiveList, ScheduleChange, ScheduleList
 from reflowfy.contracts.schedules import ArchivedRun
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.reflow_manager.database import DBRoute, get_db
+from reflowfy.reflow_manager.execution import live_job_counts
 from reflowfy.reflow_manager.pipeline_scheduler import next_run_after
 from reflowfy.store.models import DLQJobArchive, Execution, PipelineSchedule
 from reflowfy.store.states import ExecutionState, ScheduleEnabled
@@ -97,9 +98,10 @@ def get_schedule(pipeline_name: str, db: Session = Depends(get_db)) -> Dict[str,
                 db.query(Execution).filter(Execution.execution_id == row.last_execution_id).first()
             )
             if exec_row:
+                counts = live_job_counts(db, [row.last_execution_id])[row.last_execution_id]
                 data["last_execution_state"] = exec_row.state
-                data["last_execution_jobs_completed"] = exec_row.jobs_completed
-                data["last_execution_jobs_failed"] = exec_row.jobs_failed
+                data["last_execution_jobs_completed"] = counts["jobs_completed"]
+                data["last_execution_jobs_failed"] = counts["jobs_failed"]
         schedules.append(data)
 
     return {"pipeline_name": pipeline_name, "schedules": schedules}
@@ -275,7 +277,7 @@ def resume_pipeline_schedules(pipeline_name: str, db: Session = Depends(get_db))
 
 
 @router.post(
-    "/schedules/{pipeline_name}/{schedule_name}/pause",
+    "/schedules/{pipeline_name}/{schedule_name:path}/pause",
     response_model=ScheduleChange,
     response_model_exclude_unset=True,
 )
@@ -290,7 +292,7 @@ def pause_schedule(
 
 
 @router.post(
-    "/schedules/{pipeline_name}/{schedule_name}/resume",
+    "/schedules/{pipeline_name}/{schedule_name:path}/resume",
     response_model=ScheduleChange,
     response_model_exclude_unset=True,
 )

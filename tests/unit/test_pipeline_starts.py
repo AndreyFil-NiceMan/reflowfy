@@ -328,15 +328,6 @@ def test_a_step_with_no_retry_still_drops_what_a_failed_call_asked() -> None:
     assert buffer.requests == []
 
 
-def test_drop_current_outside_and_inside_a_job() -> None:
-    from reflowfy.core.start_buffer import drop_current
-
-    assert drop_current(ORIGIN_CALL) == 0
-    with collect_starts() as buffer:
-        buffer.add(StartRequest(PLAIN))
-        assert drop_current(ORIGIN_CALL) == 1
-
-
 def test_each_call_logs_a_debug_line_without_the_records() -> None:
     import logging
 

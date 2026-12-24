@@ -109,7 +109,16 @@ def fill(
     return PLACEHOLDER.sub(substitute, template)
 
 
-def fill_value(value: Any, record: Any, *, owner: str, what: str, index: int, total: int) -> Any:
+def fill_value(
+    value: Any,
+    record: Any,
+    *,
+    owner: str,
+    what: str,
+    index: int,
+    total: int,
+    encode: Optional[Callable[[Any], str]] = None,
+) -> Any:
     """Like :func:`fill`, but ``"{field}"`` alone keeps the value's own type.
 
     For query parameters: an int stays an int, a list stays a list (httpx repeats
@@ -123,4 +132,4 @@ def fill_value(value: Any, record: Any, *, owner: str, what: str, index: int, to
         if found is _MISSING:
             raise _missing(owner, what, whole.group(1), index, total)
         return found
-    return fill(value, record, owner=owner, what=what, index=index, total=total)
+    return fill(value, record, owner=owner, what=what, index=index, total=total, encode=encode)

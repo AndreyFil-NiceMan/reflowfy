@@ -18,6 +18,10 @@ from reflowfy.observability.logging import get_logger
 
 logger = get_logger(__name__)
 
+#: The key of a CSV row's fields past the header's last. The csv module's own is None, which
+#: JSON writes as "null" and duplicate protection cannot hash.
+CSV_EXTRA_FIELDS = "_extra"
+
 CONTENT_TYPES = ("json", "csv", "text", "binary")
 
 
@@ -173,7 +177,22 @@ class S3Source(BaseSource):
                 import io
 
                 reader = csv.DictReader(io.StringIO(body.decode("utf-8-sig")))
-                return list(reader)
+                name = CSV_EXTRA_FIELDS
+                while name in (reader.fieldnames or ()):  # a column of the file's own
+                    name = f"_{name}"
+                reader.restkey = name
+                rows = list(reader)
+                extra = sum(name in row for row in rows)
+                if extra:
+                    logger.warning(
+                        "S3 object %s: %d row(s) have more fields than the header; the rest "
+                        "of each is a list under %r",
+                        key,
+                        extra,
+                        name,
+                        extra={"event": "s3_csv_extra_fields", "key": key, "rows": extra},
+                    )
+                return rows
             elif content_type == "text":
                 return body.decode("utf-8-sig")
             else:
@@ -268,6 +287,12 @@ class S3Source(BaseSource):
 
     def split(self, runtime_params: Dict[str, Any]) -> Iterator["S3Source"]:
         """List object keys (metadata-only) and yield page_size key batches."""
+        try:
+            yield from self._plan(runtime_params)
+        except CALL_ERRORS as e:  # a missing bucket, a refused key: as in fetch
+            raise SourceError("s3", f"Failed to plan jobs: {e}", e) from e
+
+    def _plan(self, runtime_params: Dict[str, Any]) -> Iterator["S3Source"]:
         resolved = self.resolve_parameters(runtime_params) or self.config
         client = self.filled(resolved)._get_client()
         pattern = resolved.get("file_pattern")

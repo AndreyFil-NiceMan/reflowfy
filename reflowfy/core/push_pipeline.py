@@ -55,6 +55,7 @@ no use for the other million. Downstream, a job's share of the pushed records is
 ``records`` argument.
 """
 
+import copy
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, cast
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline, PipelineParameter
@@ -265,7 +266,13 @@ class PushPipeline(_Base[P]):
         """
         if not self.fetches_by_key():
             return PlannedJob(list(batch))
-        batch_params = dict(runtime_params)
+        # Deep, or a list parameter that define_source adds its keys to grew from job to
+        # job. Not the pushed records: every job would copy the whole push.
+        batch_params = copy.deepcopy(
+            {k: v for k, v in runtime_params.items() if k != RECORDS_PARAM}
+        )
+        if RECORDS_PARAM in runtime_params:
+            batch_params[RECORDS_PARAM] = runtime_params[RECORDS_PARAM]
         batch_params[PUSHED_RECORDS] = list(batch)
         source = self.resolve_source(batch_params)
         return PlannedJob(

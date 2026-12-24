@@ -15,8 +15,9 @@ async def partition_lags(conn_kwargs: Dict[str, Any], topic: str, group_id: str)
     ``topic``; empty when the topic has none (or is not there).
 
     A temporary consumer (no group, no commits) reads the end offsets and the admin
-    client the group's committed offsets. A group with nothing committed yet is behind
-    by the whole topic.
+    client the group's committed offsets. A group with nothing committed yet (Kafka answers
+    for one that does not exist too) is behind by the whole topic; offsets that cannot be
+    read raise, since a lag nobody measured is not a lag of the whole topic.
     """
     # Imported here, from the modules, so a test can stand in for them.
     from aiokafka import AIOKafkaConsumer
@@ -43,10 +44,6 @@ async def partition_lags(conn_kwargs: Dict[str, Any], topic: str, group_id: str)
     await admin.start()
     try:
         committed = await admin.list_consumer_group_offsets(group_id)
-    except Exception:
-        # Group doesn't exist or has no committed offsets yet — treat as offset=0
-        # so that lag correctly equals the full end_offset of the topic.
-        committed = {}
     finally:
         await admin.close()
 

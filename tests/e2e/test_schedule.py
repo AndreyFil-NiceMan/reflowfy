@@ -202,63 +202,12 @@ class TestScheduleListEndpoint:
         assert SLOW_SCHEDULED_PIPELINE in names
 
 
-class TestManualTriggerResetsSchedule:
-    """POST /run on a scheduled pipeline must advance next_run_at."""
+class TestManualTrigger:
+    """POST /run on a scheduled pipeline is a run of its own: its cron runs stay as they are."""
 
     def test_manual_run_returns_202(self, reflow_client):
         resp = reflow_client.post("/run", json={"pipeline_name": SCHEDULED_PIPELINE})
         assert resp.status_code == 202
-
-    def test_manual_run_advances_next_run_at(self, reflow_client):
-        """
-        After a manual trigger, last_triggered_at must be set to a recent
-        timestamp and next_run_at must be in the future.
-
-        We cannot assert next_run_at *changed* because a "* * * * *" cron
-        computes the same next-minute boundary for multiple triggers within
-        the same minute. Instead we verify last_triggered_at was written,
-        which is the actual DB signal that reset_schedule ran.
-        """
-        import datetime as dt
-
-        def triggered_at_of(entry):
-            ts_str = entry["last_triggered_at"].rstrip("Z").split("+")[0]
-            return dt.datetime.fromisoformat(ts_str)
-
-        # An earlier test's trigger has already set last_triggered_at, with the
-        # next_run_at of its own minute: wait for this trigger's write, not any.
-        # (Whole seconds: the manager's clock and this one may differ slightly.)
-        before = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None, microsecond=0)
-        resp = reflow_client.post("/run", json={"pipeline_name": SCHEDULED_PIPELINE})
-        assert resp.status_code == 202
-
-        # Poll until this trigger's last_triggered_at appears (up to 10s)
-        deadline = time.time() + 10
-        entry = None
-        while time.time() < deadline:
-            entry = _get_schedule(reflow_client, SCHEDULED_PIPELINE)
-            if entry and entry.get("last_triggered_at") and triggered_at_of(entry) >= before:
-                break
-            time.sleep(POLL_INTERVAL)
-
-        assert entry is not None
-        assert entry.get("last_triggered_at") is not None, (
-            "last_triggered_at must be set after a manual trigger — "
-            "reset_schedule was not called"
-        )
-        assert triggered_at_of(entry) >= before, (
-            f"last_triggered_at ({entry['last_triggered_at']}) is from before this trigger "
-            f"({before}) — reset_schedule was not called"
-        )
-
-        # The next run is after the trigger. Not after "now": the minute may turn between
-        # the trigger and this line, and the every-minute schedule is then due already.
-        nra_str = entry["next_run_at"].rstrip("Z").split("+")[0]
-        next_run = dt.datetime.fromisoformat(nra_str)
-        triggered = triggered_at_of(entry)
-        assert (
-            triggered < next_run <= triggered + dt.timedelta(minutes=1)
-        ), f"next_run_at ({next_run}) should be the minute after the trigger ({triggered})"
 
     def test_manual_run_creates_execution_record(self, reflow_client):
         execution_id = f"e2e-sched-{uuid.uuid4().hex[:8]}"
@@ -271,16 +220,13 @@ class TestManualTriggerResetsSchedule:
         assert data["execution_id"] == execution_id
         assert data["pipeline_name"] == SCHEDULED_PIPELINE
 
-    def test_manual_run_last_triggered_at_is_set(self, reflow_client):
-        """After a POST /run, last_triggered_at must be non-null."""
-        reflow_client.post("/run", json={"pipeline_name": SCHEDULED_PIPELINE})
-        time.sleep(1)  # give the endpoint time to commit
-
-        entry = _get_schedule(reflow_client, SCHEDULED_PIPELINE)
-        assert entry is not None
-        assert (
-            entry.get("last_triggered_at") is not None
-        ), "last_triggered_at should be set after manual trigger"
+    def test_manual_run_leaves_the_schedule_as_it_was(self, reflow_client):
+        before = _get_schedule(reflow_client, SLOW_SCHEDULED_PIPELINE)
+        resp = reflow_client.post("/run", json={"pipeline_name": SLOW_SCHEDULED_PIPELINE})
+        assert resp.status_code == 202
+        after = _get_schedule(reflow_client, SLOW_SCHEDULED_PIPELINE)
+        for field in ("next_run_at", "last_triggered_at"):
+            assert before[field] == after[field]
 
 
 class TestSchedulerAutoTrigger:

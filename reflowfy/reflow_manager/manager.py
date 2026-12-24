@@ -10,7 +10,7 @@ This is a slim coordinator that composes the following modules:
 """
 
 import logging
-from typing import Any, Dict, List, NamedTuple, Optional, Union
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple, Union
 from sqlalchemy.orm import Session
 
 from reflowfy.store.models import Execution
@@ -149,10 +149,22 @@ class ReflowManager:
         execution = self.execution_manager.cancel_execution(execution_id, notify=False)
         if not execution:
             return None
-        cancelled = self.job_manager.cancel_unstarted_jobs(execution_id)
+        cancelled = self.job_manager.cancel_unstarted_jobs(execution_id, only_if_ended=True)
         # After the jobs: the lifecycle hooks' summary counts them as cancelled.
         self.execution_manager.notify_terminal(execution_id, ExecutionState.CANCELLED)
         return CancelResult(execution=execution, cancelled_jobs=cancelled)
+
+    def retry_failed(
+        self, execution_id: str, error_contains: Optional[str], error_type: Optional[str]
+    ) -> Tuple[int, bool]:
+        """Requeue a run's failed jobs and open the run again, in one commit: how many
+        jobs, and whether the run had ended (so it needs a new loop; an open one's loop
+        cannot settle while a job is pending)."""
+        self.job_manager.lock_execution(execution_id)
+        requeued = self.job_manager.requeue_failed(execution_id, error_contains, error_type)
+        reopened = requeued > 0 and self.execution_manager.reopen_execution(execution_id)
+        self.db.commit()
+        return requeued, bool(reopened)
 
     def force_fail_execution(
         self, execution_id: str, error_message: Optional[str]
@@ -166,7 +178,7 @@ class ReflowManager:
         )
         if not execution:
             return None
-        cancelled = self.job_manager.cancel_unstarted_jobs(execution_id)
+        cancelled = self.job_manager.cancel_unstarted_jobs(execution_id, only_if_ended=True)
         self.execution_manager.notify_terminal(execution_id, ExecutionState.FAILED)
         return CancelResult(execution=execution, cancelled_jobs=cancelled)
 

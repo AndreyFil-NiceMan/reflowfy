@@ -36,6 +36,7 @@ unit = [
     "tests/unit/test_s3_destination.py::TestFailures::test_a_record_that_cannot_be_written_fails_before_any_is",
     "tests/unit/test_top_level_exports.py::test_s3_source_without_boto3_says_how_to_install",
     "tests/unit/sources/test_s3_source_stubbed.py::test_fetch_missing_object_names_the_key",
+    "tests/unit/test_connector_faults.py::test_a_missing_bucket_at_planning_is_a_source_error",
 ]
 e2e = [
     "tests/e2e/destinations/test_s3_destination.py::test_s3_source_reads_what_was_written",
@@ -52,6 +53,7 @@ e2e = [
     "tests/e2e/cli/test_s3_destination_cli.py::test_credentials_that_may_not_look_at_the_bucket_still_write",
     # s3_source's errors, now CALL_ERRORS of core/s3_settings.py
     "tests/e2e/cli/test_cov_a_cli_s3.py::test_s3_fetched_without_a_plan",
+    "tests/e2e/cli/test_cov_a_cli_s3.py::test_s3_binary_and_a_missing_bucket",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_s3_destination.py::test_every_record_of_many_jobs_is_in_exactly_one_object",

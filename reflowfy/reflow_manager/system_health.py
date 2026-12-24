@@ -17,7 +17,7 @@ The overall ``status`` is the worst component's. A probe that raises makes its c
 import asyncio
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -143,12 +143,15 @@ def workers_component(
     return component
 
 
-async def kafka_component(conn_kwargs: Dict[str, Any], topic: str, group_id: str) -> Dict[str, Any]:
-    """How far the workers' group is behind on ``topic``, per partition."""
+async def kafka_component(
+    connect: Callable[[], Dict[str, Any]], topic: str, group_id: str
+) -> Dict[str, Any]:
+    """How far the workers' group is behind on ``topic``, per partition. ``connect`` gives
+    the connection's arguments (it raises for settings that cannot work)."""
     from reflowfy.core.kafka_lag import partition_lags
 
     lags = await asyncio.wait_for(
-        partition_lags(conn_kwargs, topic, group_id), timeout=KAFKA_PROBE_SECONDS
+        partition_lags(connect(), topic, group_id), timeout=KAFKA_PROBE_SECONDS
     )
     total = sum(lags.values())
     component: Dict[str, Any] = {
@@ -199,16 +202,14 @@ async def collect(
     session_factory: Any,
     kafka: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """The whole report. ``kafka`` (``conn_kwargs``, ``topic``, ``group_id``) only in
+    """The whole report. ``kafka`` (``connect``, ``topic``, ``group_id``) only in
     distributed mode; the database part runs in a thread beside the Kafka probe."""
     now = _now()
     database = asyncio.to_thread(_database_part, session_factory)
     if mode == "distributed" and kafka is not None:
         db_part, kafka_part = await asyncio.gather(
             database,
-            _guarded(
-                "kafka", kafka_component(kafka["conn_kwargs"], kafka["topic"], kafka["group_id"])
-            ),
+            _guarded("kafka", kafka_component(kafka["connect"], kafka["topic"], kafka["group_id"])),
         )
     else:
         db_part, kafka_part = await database, None

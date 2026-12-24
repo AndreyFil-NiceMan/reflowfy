@@ -3,6 +3,7 @@
 """Async Kafka consumer for job processing."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -86,11 +87,14 @@ class KafkaJobConsumer:
         self.presence = WorkerPresence(self.executor.sessions, __version__)
         self.executor.on_outcome = self.presence.count
         self._running = False
+        self._stopping = asyncio.Event()
         self._stop_requested = False
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._stuck = False
 
     async def start(self) -> None:
         """Start consuming and processing jobs asynchronously."""
+        self._loop = asyncio.get_running_loop()
         consumer_kwargs: dict[str, Any] = {
             "bootstrap_servers": self.bootstrap_servers,
             "group_id": self.group_id,
@@ -126,7 +130,7 @@ class KafkaJobConsumer:
         # Retry starting consumer with backoff (handle GroupCoordinatorNotAvailableError)
         max_retries = 10
         for attempt in range(max_retries):
-            if self._stop_requested:
+            if self.stop_requested:
                 # Asked to stop while still connecting: no job to drain, exit cleanly.
                 logger.info("Stopped before connecting", extra={"event": "consumer_stopped"})
                 return
@@ -149,7 +153,7 @@ class KafkaJobConsumer:
                             "retry_in_s": wait_time,
                         },
                     )
-                    await asyncio.sleep(wait_time)
+                    await self._wait_unless_stopping(wait_time)
                 else:
                     logger.error(
                         "Failed to start consumer after %d attempts",
@@ -158,7 +162,7 @@ class KafkaJobConsumer:
                     )
                     raise
 
-        if self._stop_requested:
+        if self.stop_requested:
             await self.consumer.stop()
             return
         self._running = True
@@ -358,9 +362,17 @@ class KafkaJobConsumer:
             return []
         return sorted(tp.partition for tp in self.consumer.assignment())
 
+    async def _wait_unless_stopping(self, seconds: float) -> None:
+        """Not a plain sleep: a SIGTERM waited the backoff out, up to 256 s."""
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._stopping.wait(), seconds)
+
     def request_stop(self) -> None:
         """Ask the loop to exit after the current job (safe from a signal handler)."""
         self._stop_requested = True
+        if self._loop is not None:
+            # A plain set() from a signal handler does not wake a loop that waits.
+            self._loop.call_soon_threadsafe(self._stopping.set)
         self._running = False
         self.executor.stopping = True
 

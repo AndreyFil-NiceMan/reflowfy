@@ -3,7 +3,7 @@
 
 from typing import Dict, Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from reflowfy.contracts import (
     ExecutionAction,
@@ -19,6 +19,8 @@ from reflowfy.contracts import (
     SystemHealth,
 )
 from reflowfy.core.run_reason import RunReason
+from reflowfy.store.models import BUCKET_KEY_LENGTH
+from reflowfy.store.token_bucket import record_bucket_key
 
 __all__ = [
     "ChangeRateLimitsRequest",
@@ -76,9 +78,24 @@ class RunPipelineRequest(BaseModel):
     record_rate_limit: Optional[float] = Field(None, ge=0, strict=True)
     # Why the run is started; shown on the execution.
     reason: RunReason = None
-    execution_id: Optional[str] = None
+    # Every route of the run has the id in its path, where a "/" (as %2F too) splits it: the
+    # run could not be read or cancelled.
+    execution_id: Optional[str] = Field(None, pattern=r"^[^/\x00]*$")
     # Defaults to the EXECUTION_MODE env var. Any other string used to run distributed.
     mode: Optional[Literal["local", "distributed"]] = None
     enable_duplicate_records: Optional[bool] = (
         None  # None = pipeline default; True = send every record; False = each record at most once
     )
+
+    @model_validator(mode="after")
+    def _fits_its_bucket(self) -> "RunPipelineRequest":
+        """The run's rate buckets are named after the pipeline and the id: a name past the
+        column was refused at every start of the run, which waited for ever."""
+        longest = len(record_bucket_key(self.pipeline_name, self.execution_id or ""))
+        if self.execution_id and longest > BUCKET_KEY_LENGTH:
+            room = max(BUCKET_KEY_LENGTH - longest + len(self.execution_id), 0)
+            raise ValueError(
+                f"execution_id is {len(self.execution_id)} characters long; "
+                f"at most {room} fit for pipeline '{self.pipeline_name}'"
+            )
+        return self

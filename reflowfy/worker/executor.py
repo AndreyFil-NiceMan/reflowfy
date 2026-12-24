@@ -21,6 +21,7 @@ from reflowfy.core.async_utils import await_user_code, call_hook
 from reflowfy.core.exceptions import (
     ForcedExit,
     JobTimeoutError,
+    SkipJob,
     UserCodeError,
     failure_type,
     pipeline_step,
@@ -37,13 +38,13 @@ from reflowfy.core.spans import JOB_KIND, open_root, open_step
 from reflowfy.core.start_buffer import (
     ORIGIN_CALL,
     ORIGIN_DEFINE_DESTINATION,
+    StartBuffer,
     collect_starts,
-    drop_current,
     current_buffer,
     origin_scope,
     summarize,
 )
-from reflowfy.core.exceptions import DestinationError
+from reflowfy.core.exceptions import DestinationUnhealthy
 from reflowfy.destinations.fan_out import as_destination
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.record_rate import (
@@ -62,8 +63,10 @@ from reflowfy.execution.record_rate import (
 from reflowfy.execution.job_runner import (
     JobSlices,
     log_job_dropped,
-    resolve_destination_async,
+    note_job_dropped,
+    places_of,
     resume_job_slice_async,
+    resume_whole_job_async,
     run_job_records_async,
 )
 from reflowfy.factories.source_factory import SourceFactory
@@ -513,7 +516,7 @@ class WorkerExecutor(JobParking):
         return plan
 
     async def _resume(
-        self, plan: ParkPlan, stats: JobStats, pipeline: Any, window: int
+        self, job_id: str, plan: ParkPlan, stats: JobStats, pipeline: Any, window: int
     ) -> "tuple[List[Any], List[Any], List[Any], Any]":
         """The next records of a parked job, and their destination.
 
@@ -541,22 +544,31 @@ class WorkerExecutor(JobParking):
         # Data, not templates: the saved plan is JSON, which does not keep the marks.
         upcoming = await asyncio.to_thread(literal, upcoming)
         plan.runtime_params.update(literal_params(pipeline, plan.runtime_params))
-        with job_fetches():
-            routed, destination, route = await resolve_destination_async(
-                pipeline, upcoming, plan.runtime_params
+
+        async def all_records() -> List[Any]:
+            whole = await self._load_park_plan(job_id)
+            if whole is None:
+                raise ValueError("The parked job's saved records are gone")
+            return await asyncio.to_thread(literal, whole.records)
+
+        # Its start requests go nowhere: it made them for the whole job already.
+        with job_fetches(), collect_starts(stats.start_depth):
+            upcoming, routed, applied, destination = await resume_whole_job_async(
+                pipeline, upcoming, sent, plan.runtime_params, all_records
             )
         unmark_records(routed)
-        drop_current(ORIGIN_DEFINE_DESTINATION)
         starts = current_buffer()
         if starts is not None:
             starts.extend(plan.starts)
-        return upcoming, routed, [route] if route is not None else [], destination
+        return upcoming, routed, applied, destination
 
     @staticmethod
     def _sent_before(stats: JobStats) -> bool:
-        """Whether earlier deliveries of this (parked) job sent any of its records."""
-        sent: Any = (stats.previous_stats or {}).get("records_output")
-        return isinstance(sent, int) and sent > 0
+        """Whether earlier deliveries of this job sent any of its records."""
+        previous = stats.previous_stats or {}
+        sent: Any = previous.get("records_output")
+        found = stats.sent_by_earlier_run or previous.get("sent_by_earlier_run")
+        return bool(found) or (isinstance(sent, int) and sent > 0)
 
     @staticmethod
     def _resume_slice(
@@ -578,9 +590,8 @@ class WorkerExecutor(JobParking):
             consumed = len(upcoming)
         else:
             # Routing may leave out records: count the plan's records up to the last one
-            # in this slice (routing keeps the record objects).
-            position = {id(r): i for i, r in enumerate(upcoming)}
-            consumed = position.get(id(routed[size - 1]), size - 1) + 1
+            # in this slice.
+            consumed = places_of(routed[:size], upcoming)[-1] + 1
         if sent + consumed >= plan.total:
             return routed[:size], None
         return routed[:size], _Park(
@@ -625,7 +636,7 @@ class WorkerExecutor(JobParking):
 
         async def read(start: int, stop: int) -> List[Any]:
             first, last = start - plan.offset, stop - plan.offset
-            if last <= len(plan.records):
+            if 0 <= first and last <= len(plan.records):
                 return await asyncio.to_thread(literal, plan.records[first:last])
             # A chunked plan loads one slice at a time.
             more = await self._load_park_plan(job_id, start, stop - start)
@@ -1021,7 +1032,7 @@ class WorkerExecutor(JobParking):
                         plan = resume = None  # transformed whole after all: parks as such
                 else:
                     records, transformed_records, applied, destination = await self._resume(
-                        plan, stats, pipeline, resume.window
+                        job_id, plan, stats, pipeline, resume.window
                     )
             else:
                 runtime_params = build_flat_runtime_params_from_metadata(metadata)
@@ -1060,22 +1071,9 @@ class WorkerExecutor(JobParking):
                 # just an empty slice. Steps that ran before a SkipJob (and the
                 # records they skipped) are reported first, so both show.
                 report_steps(applied, stats, pipeline_name)
-                stats.skip_reason = runtime_params.get("skip_reason")
-                if stats.skip_reason:
-                    log_job_dropped(logger, stats.skip_reason, runtime_params.get("skip_extra"))
-                else:
-                    logger.info("No records to process", extra={"event": "job_empty"})
-                stats.success = True
-                stats.records_output = 0
-                stats.end_time = time.time()
-                if self._sent_before(stats):
-                    # Dropped after some of its slices were sent: what they asked for stays.
-                    self._take_starts(stats)
-                else:
-                    self._drop_starts(pipeline_name, "the job was dropped")
-                if await self._update_job_in_db(execution_id, job_id, stats):
-                    self._report_starts(pipeline_name, stats)
-                return True
+                return await self._finish_dropped(
+                    execution_id, job_id, stats, pipeline_name, runtime_params
+                )
 
             logger.info(
                 "Processing %d records",
@@ -1135,6 +1133,7 @@ class WorkerExecutor(JobParking):
                         dedup.set(waiting=True)
                         return True
                     kept, claimed_record_hashes, sent_before = claimed
+                    stats.sent_by_earlier_run = sent_before
                     stats.records_deduplicated = len(transformed_records) - len(kept)
                     dedup.set(
                         records_out=len(kept), records_deduplicated=stats.records_deduplicated
@@ -1143,7 +1142,7 @@ class WorkerExecutor(JobParking):
                     # This slice was sent by other jobs; the rest of the job still waits.
                     stats.records_output = 0
                     return await self._park(execution_id, job_id, stats, more, pipeline_name)
-                if not kept and not sent_before and not self._sent_before(stats):
+                if not kept and not self._sent_before(stats):
                     logger.info(
                         "Content already processed — deduplicated",
                         extra={"event": "job_deduplicated"},
@@ -1171,30 +1170,60 @@ class WorkerExecutor(JobParking):
                     # baked them in (an api_destination body is sent verbatim). Resolve
                     # it again against what is actually being sent. Not a record
                     # destination: each record's destination was built from that record
-                    # alone, and routing again would report its skips twice.
-                    if kept and not isinstance(destination, RecordDestination):
-                        held = claimed_for.pop(id(destination), {})
-                        await destination.close()
-                        # Its starts replace the first call's: whoever sent the dropped
-                        # records asked for theirs. Not when that was a failed run of this
-                        # job (its starts were dropped with it), nor for a job parked whole
-                        # (the saved ones cover all its records): the first call's stay.
-                        keep = sent_before or (plan is not None and not plan.untransformed)
-                        if not keep:
-                            drop_current(ORIGIN_DEFINE_DESTINATION)
-                        with (
-                            pipeline_step("define_destination", pipeline_name),
-                            origin_scope(ORIGIN_DEFINE_DESTINATION),
-                            collect_starts(stats.start_depth, None if keep else current_buffer()),
-                            job_fetches(),
-                        ):
-                            # User code: off the loop, like the first call (job_runner).
-                            destination = as_destination(
-                                await call_hook(
-                                    pipeline.define_destination, literal(kept), runtime_params
+                    # alone, and routing again would report its skips twice. Nor a job
+                    # parked whole: its destination was chosen for more than this slice.
+                    in_slices = slices is not None and slices.active
+                    parked_whole = (more is not None or plan is not None) and not in_slices
+                    if kept and not parked_whole and not isinstance(destination, RecordDestination):
+                        asked = StartBuffer(stats.start_depth)
+                        skipped: Optional[SkipJob] = None
+                        chosen: Any = None
+                        try:
+                            with (
+                                pipeline_step("define_destination", pipeline_name),
+                                origin_scope(ORIGIN_DEFINE_DESTINATION),
+                                collect_starts(buffer=asked),
+                                job_fetches(),
+                            ):
+                                # User code: off the loop, like the first call (job_runner).
+                                chosen = as_destination(
+                                    await call_hook(
+                                        pipeline.define_destination, literal(kept), runtime_params
+                                    )
                                 )
+                        except SkipJob as exc:
+                            skipped = exc
+                        if skipped is None:
+                            # Its starts replace the first call's: whoever sent the dropped
+                            # records asked for theirs. Not when that was a failed run of this
+                            # job (its starts were dropped with it): the first call's stay.
+                            job_starts = current_buffer()
+                            if job_starts is not None and not sent_before:
+                                job_starts.drop_origin(ORIGIN_DEFINE_DESTINATION)
+                                job_starts.extend(asked.requests)
+                            claimed_for[id(chosen)] = claimed_for.pop(id(destination), {})
+                            first_choice, destination = destination, chosen
+                            await first_choice.close()
+                        elif in_slices:
+                            # It saw what is left of one slice, not of the job: dropping the
+                            # job would lose its later slices.
+                            logger.info(
+                                "define_destination would drop the %d records left of this slice "
+                                "(%s); sending them to the destination it chose for the slice",
+                                len(kept),
+                                skipped,
+                                extra={"event": "slice_drop_ignored", "records": len(kept)},
                             )
-                        claimed_for[id(destination)] = held
+                        else:
+                            # Not worth sending without the ones another job sent. They are
+                            # not sent, so their claims go back.
+                            await self._release_claims(
+                                claimed_record_hashes, job_id, claim_token=stats.claim_token
+                            )
+                            note_job_dropped(pipeline, skipped, runtime_params)
+                            return await self._finish_dropped(
+                                execution_id, job_id, stats, pipeline_name, runtime_params
+                            )
                 transformed_records = kept
                 stats.records_output = len(kept)
 
@@ -1233,20 +1262,7 @@ class WorkerExecutor(JobParking):
                 if not healthy:
                     unhealthy = unhealthy_message(reasons)
                     logger.error(unhealthy, extra={"event": "destination_unhealthy"})
-                    stats.success = False
-                    stats.error = mask_error_text(unhealthy)
-                    stats.end_time = time.time()
-                    if claimed_record_hashes:
-                        await self._release_claims(claimed_record_hashes, job_id)
-                    self._drop_starts(pipeline_name, "the job failed")
-                    await self._finish_failed_job(
-                        job_payload,
-                        execution_id,
-                        job_id,
-                        stats,
-                        DestinationError("health_check", unhealthy),
-                    )
-                    return False
+                    raise DestinationUnhealthy(unhealthy)
 
                 logger.debug(
                     "Sending %d records to destination",
@@ -1282,7 +1298,7 @@ class WorkerExecutor(JobParking):
                     # Logged by the destination as each failed; kept on the job here.
                     stats.destinations_failed_optional = len(destination.failed_optional)
                     await self._release_failed_optional(
-                        destination, claimed_for, claimed_record_hashes, job_id, sent_hashes
+                        destination, claimed_for, claimed_record_hashes, job_id, sent_hashes, stats
                     )
 
             if more:
@@ -1324,10 +1340,13 @@ class WorkerExecutor(JobParking):
                 extra={"event": "record_rate_stopped", "tokens_taken": stats.record_rate_tokens},
             )
             stats.record_rate_stopped = True
+            stats.records_output = min(stats.records_output, stats.record_rate_tokens)
             stats.error = mask_error_text(str(e))
             stats.end_time = time.time()
             if claimed_record_hashes:
-                await self._release_claims(claimed_record_hashes, job_id, sent_hashes)
+                await self._release_claims(
+                    claimed_record_hashes, job_id, sent_hashes, claim_token=stats.claim_token
+                )
             self._drop_starts(pipeline_name, "its execution ended")
             await self._update_job_in_db(execution_id, job_id, stats)
             return True
@@ -1343,7 +1362,12 @@ class WorkerExecutor(JobParking):
                 # must not replace the shutdown being re-raised below.
                 try:
                     await asyncio.shield(
-                        self._release_claims(claimed_record_hashes, job_id, sent_hashes)
+                        self._release_claims(
+                            claimed_record_hashes,
+                            job_id,
+                            sent_hashes,
+                            claim_token=stats.claim_token,
+                        )
                     )
                 except BaseException:
                     pass  # the original shutdown below is what matters
@@ -1353,7 +1377,9 @@ class WorkerExecutor(JobParking):
             # Any other BaseException too: raised by the pipeline's code, it must not take
             # the worker down.
             if claimed_record_hashes:
-                await self._release_claims(claimed_record_hashes, job_id, sent_hashes)
+                await self._release_claims(
+                    claimed_record_hashes, job_id, sent_hashes, claim_token=stats.claim_token
+                )
             if not isinstance(e, Exception):
                 e = UserCodeError(e)
             return await self._record_failure(
@@ -1373,6 +1399,32 @@ class WorkerExecutor(JobParking):
                         close_err,
                         extra={"event": "destination_close_error"},
                     )
+
+    async def _finish_dropped(
+        self,
+        execution_id: str,
+        job_id: str,
+        stats: JobStats,
+        pipeline_name: str,
+        runtime_params: Dict[str, Any],
+    ) -> bool:
+        """End a job with nothing (more) to send: an empty slice, or a ``SkipJob``."""
+        stats.skip_reason = runtime_params.get("skip_reason")
+        if stats.skip_reason:
+            log_job_dropped(logger, stats.skip_reason, runtime_params.get("skip_extra"))
+        else:
+            logger.info("No records to process", extra={"event": "job_empty"})
+        stats.success = True
+        stats.records_output = 0
+        stats.end_time = time.time()
+        if self._sent_before(stats):
+            # Dropped after some of its records were sent: what they asked for stays.
+            self._take_starts(stats)
+        else:
+            self._drop_starts(pipeline_name, "the job was dropped")
+        if await self._update_job_in_db(execution_id, job_id, stats):
+            self._report_starts(pipeline_name, stats)
+        return True
 
     async def _record_failure(
         self,
@@ -1399,6 +1451,7 @@ class WorkerExecutor(JobParking):
 
         # Both the summary and the full traceback are kept on the job.
         stats.success = False
+        stats.records_output = 0  # what it meant to send; what arrived is not known
         stats.error = error_text
         stats.error_type = failure_type(e)
         stats.error_traceback = tb_str

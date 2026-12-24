@@ -44,9 +44,17 @@ def connection_kwargs(
       ``sasl_mechanism`` (default ``SCRAM-SHA-256``) with them.
     - No credentials but a protocol (TLS without SASL): the protocol is kept; dropping
       it would silently connect in plaintext.
+    - Only one of the user name and the password raises ``ValueError``.
     - ``SSL`` / ``SASL_SSL``: aiokafka requires an explicit context, so the system CAs
       are used unless ``ssl_context`` is given.
     """
+    if bool(sasl_username) != bool(sasl_password):
+        # An unset variable: it connected without credentials.
+        given, missing = ("name", "password") if sasl_username else ("password", "name")
+        raise ValueError(
+            f"the SASL user {given} for Kafka is set but the {missing} is empty: the "
+            "connection would go without credentials"
+        )
     kwargs: Dict[str, Any] = {"bootstrap_servers": bootstrap_servers}
     if sasl_username and sasl_password:
         kwargs.update(

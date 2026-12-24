@@ -836,10 +836,10 @@ class TestRun:
         assert result.exit_code == 1
         out = result.output
         assert "Transformation #2 failed: explode_on_bob" in out
-        # KeyError culprit = first record without the missing top-level key; it
-        # is shown as it entered the failing step (after upper_names ran).
-        assert "Failing record (index 0 of 3)" in out
-        assert '"name": "ALICE"' in out
+        # No record has the key, so none is named as the culprit (it may be missing from a
+        # lookup table).
+        assert "Failing record" not in out
+        assert "no single record identified" in out
         assert "test_cli_test_command.py" in out  # "Where" points at user code
         assert "KeyError" in out
         assert "Test failed: 1 of 1 batch(es) errored" in out

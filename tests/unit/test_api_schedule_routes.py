@@ -155,7 +155,7 @@ def test_a_request_value_never_reaches_the_log(client, monkeypatch, sent, caplog
     """The log names the route template, not the path: a name could carry a line break."""
     _manager(monkeypatch, sent, lambda request: httpx.Response(500, text="boom"))
 
-    client.post("/schedules/evil%0Aforged/one%0Atwo/pause", json={"reason": "r"})
+    client.post("/schedules/evil%0Aforged/one%0Dtwo/pause", json={"reason": "r"})
 
     (record,) = [
         r for r in caplog.records if r.__dict__.get("event") == "schedule_manager_unreachable"
@@ -186,6 +186,6 @@ def test_the_api_app_serves_the_schedule_routes():
         "/schedules/{pipeline_name}",
         "/schedules/{pipeline_name}/pause",
         "/schedules/{pipeline_name}/resume",
-        "/schedules/{pipeline_name}/{schedule_name}/pause",
-        "/schedules/{pipeline_name}/{schedule_name}/resume",
+        "/schedules/{pipeline_name}/{schedule_name:path}/pause",
+        "/schedules/{pipeline_name}/{schedule_name:path}/resume",
     } <= paths

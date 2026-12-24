@@ -213,7 +213,7 @@ class FaultSourceParams(RuntimeParams, total=False):
 BODIES: Dict[str, Any] = {"none": None, "text": "plain", "object": {"day": "{{ day }}"}}
 
 
-class _Bucket(BaseHTTPRequestHandler):
+class FaultBucket(BaseHTTPRequestHandler):
     """A bucket on the worker itself: JSON behind a byte order mark, a picture, another day."""
 
     objects = {
@@ -247,7 +247,7 @@ class _Bucket(BaseHTTPRequestHandler):
 def e2e_fault_read_s3(records: List[Any], runtime_params: FaultSourceParams) -> Any:
     from reflowfy import s3_source  # boto3 is optional
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Bucket)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), FaultBucket)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     settings: Dict[str, Any] = {
         "endpoint_url": "{{ bucket_server }}",
@@ -297,7 +297,8 @@ class FaultOwnSource(BaseSource):
 
     def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> List[Any]:
         source = self.filled(self.resolve_parameters(runtime_params) or self.config)
-        return [{"data": {"day": (source.resolve_parameters(runtime_params) or {})["day"]}}]
+        day = (source.resolve_parameters(runtime_params) or {})["day"]
+        return [{"data": {"day": day}, "nothing": _Nothing()}]
 
     def health_check(self) -> bool:
         return True
@@ -335,9 +336,7 @@ class E2EFaultSources(AbstractPipeline[FaultSourceParams]):
                 params={"day": "{{ day }}"},
                 body=BODIES[runtime_params.get("body", "none")],
             )
-        if kind == "own":
-            return FaultOwnSource("{{ day }}")
-        return job([{"data": {}, "nothing": _Nothing()}])
+        return FaultOwnSource("{{ day }}")  # "own", and "s3" for its step
 
     def define_transformations(self, records: List[Any], runtime_params: FaultSourceParams) -> Any:
         return [e2e_fault_read_s3] if runtime_params.get("kind") == "s3" else []

@@ -247,6 +247,11 @@ def _paused_with_a_resume_that_raises(api: httpx.Client, run: str) -> str:
     while _stats(api, execution_id)["jobs_running"]:  # the job in hand finishes
         assert time.time() < deadline, "the job did not finish"
         time.sleep(0.2)
+    # Its loop gives the lease back after that: held, it is another loop's run to the resume.
+    free = "UPDATE executions SET state = state WHERE execution_id = :id AND driver_id IS NULL"
+    while not _on_database(free, id=execution_id):
+        assert time.time() < deadline, "the paused loop kept its lease"
+        time.sleep(0.2)
     old = "UPDATE executions SET rate_limit = NULL, mode = NULL, records_count = NULL"
     assert _on_database(f"{old} WHERE execution_id = :id", id=execution_id) == 1
     return execution_id
