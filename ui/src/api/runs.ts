@@ -282,7 +282,7 @@ export function useCounted([from, to]: Window, following: boolean, now: number):
     },
     () => null,
     wanted && settled,
-    () => (ended ? null : byHistory ? 60_000 : 5_000),
+    () => (ended ? null : byHistory ? 60_000 : 10_000),
   )
   return read.data
 }

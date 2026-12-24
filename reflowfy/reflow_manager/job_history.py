@@ -1,6 +1,6 @@
 """What the jobs table says over time, for the console: jobs finished per minute of one
-execution, jobs and records per hour or per step of a range across all of them, failed jobs grouped by error type,
-and a job's payload with its long lists cut short.
+execution, jobs and records per hour or per step of a range across all of them, failed jobs
+grouped by error type, and a job's payload with its long lists cut short.
 
 Every grouping is done by the database (one query per answer, never a row per job), over
 ``jobs.completed_at`` (``idx_jobs_completed_at``) or one execution's recent jobs
@@ -32,10 +32,14 @@ _FINISHED = (JobState.COMPLETED, JobState.FAILED, JobState.DEDUPLICATED)
 
 
 def naive_utc(moment: datetime) -> datetime:
-    """Times are stored as naive UTC; a query value with an offset is converted."""
+    """Times are stored as naive UTC; a query value with an offset is converted. One that
+    leaves the calendar on the way is the calendar's end, as far as any stored time goes."""
     if moment.tzinfo is None:
         return moment
-    return moment.astimezone(timezone.utc).replace(tzinfo=None)
+    try:
+        return moment.astimezone(timezone.utc).replace(tzinfo=None)
+    except OverflowError:
+        return datetime.min if moment.year == 1 else datetime.max
 
 
 def _bucket(seconds: int) -> Any:
@@ -114,6 +118,11 @@ def hourly(db: Session, since: datetime, now: Optional[datetime] = None) -> List
     return list(hours.values())
 
 
+def steps_of(since: datetime, until: datetime, step: int) -> range:
+    """The numbers (since 1970) of the ``step``-second intervals ``[since, until)`` touches."""
+    return range(int(_epoch(since) // step), math.ceil(_epoch(until) / step))
+
+
 def timeline(db: Session, since: datetime, until: datetime, step: int) -> Dict[str, Any]:
     """The jobs that finished in ``[since, until)``, by outcome with the records they sent:
     in all, per ``step`` seconds (whole steps since 1970, so the first and the last bucket
@@ -133,37 +142,30 @@ def timeline(db: Session, since: datetime, until: datetime, step: int) -> Dict[s
         return total
 
     bucket = _bucket(step)
-    per_step: Dict[int, List[Any]] = {}
-    in_range = (
-        db.query(bucket, Job.state, func.count(), records)
-        .filter(finished(since, until))
-        .group_by(bucket, Job.state)
-        .all()
-    )
-    for row in in_range:
-        per_step.setdefault(int(row[0]), []).append(row)
-    per_pipeline: Dict[str, List[Any]] = {}
-    for row in (
-        db.query(Execution.pipeline_name, Job.state, func.count(), records)
+    in_range = (  # one read, so the steps and the pipelines add up to the same total
+        db.query(bucket, Execution.pipeline_name, Job.state, func.count(), records)
         .join(Execution, Execution.execution_id == Job.execution_id)
         .filter(finished(since, until))
-        .group_by(Execution.pipeline_name, Job.state)
+        .group_by(bucket, Execution.pipeline_name, Job.state)
         .all()
-    ):
-        per_pipeline.setdefault(str(row[0]), []).append(row)
+    )
+    per_step: Dict[int, List[Any]] = {}
+    per_pipeline: Dict[str, List[Any]] = {}
+    for row in in_range:
+        per_step.setdefault(int(row[0]), []).append(row)
+        per_pipeline.setdefault(str(row[1]), []).append(row)
     before = (
         db.query(Job.state, func.count(), records)
         .filter(finished(since - (until - since), since))
         .group_by(Job.state)
         .all()
     )
-    first, last = int(_epoch(since) // step), math.ceil(_epoch(until) / step)
     return {
         "total": counted(in_range),
         "before": counted(before),
         "buckets": [
             {"at": _at(n * step).isoformat(), **counted(per_step.get(n, []))}
-            for n in range(first, last)
+            for n in steps_of(since, until, step)
         ],
         "pipelines": [
             {"pipeline": name, **counted(rows)} for name, rows in sorted(per_pipeline.items())

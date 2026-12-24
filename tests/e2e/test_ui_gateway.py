@@ -116,11 +116,19 @@ class TestUiGatewayHistory:
         for key in ("completed", "failed", "deduplicated", "records_out"):
             assert sum(b[key] for b in answer["buckets"]) == answer["total"][key]
             assert sum(p[key] for p in answer["pipelines"]) == answer["total"][key]
-        assert len(answer["buckets"]) in (10, 11)
+        first, last = answer["buckets"][0]["at"], answer["buckets"][-1]["at"]
+        assert first <= answer["since"] and last < answer["until"]
 
         errors = {"since": since, "pipeline": PIPELINE, "error_type": "ValueError"}
         [group] = api.get("/stats/errors", params={**errors, "parts": 24}).json()["groups"]
         assert len(group["over_time"]) == 24 and sum(group["over_time"]) == group["count"]
+        # It failed just now, at the end of a range of more than five minutes.
+        assert sum(group["over_time"][12:]) >= 1
+        future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        long_ago = (datetime.now(timezone.utc) - timedelta(days=20)).isoformat()
+        wide = {**errors, "since": long_ago, "until": future, "parts": 10}
+        [group] = api.get("/stats/errors", params=wide).json()["groups"]
+        assert group["over_time"][-1] == group["count"]  # the stack is younger than two days
 
         # The range before the run began has neither its failure nor the run itself.
         begun = datetime.fromisoformat(ended["created_at"]).replace(tzinfo=timezone.utc)

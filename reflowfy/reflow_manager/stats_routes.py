@@ -17,6 +17,7 @@ from reflowfy.reflow_manager.job_history import (
     failures_over_time,
     hourly,
     naive_utc,
+    steps_of,
     timeline,
 )
 from reflowfy.store.db_clock import database_now
@@ -130,12 +131,14 @@ MAX_BUCKETS = 500
 
 
 def _range(since: datetime, until: Optional[datetime], db: Session) -> Tuple[datetime, datetime]:
-    """``[since, until)``, until now when not said; a 422 when it is empty."""
-    start = _since(since, db)
-    end = naive_utc(until) if until is not None else database_now(db)
+    """``[since, until)``, ending now at the latest; a 422 when it is empty."""
+    start, end = _since(since, db), database_now(db)
+    if until is not None:
+        end = min(naive_utc(until), end)
     if start >= end:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="since must be before until"
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="since must be before until and now",
         )
     return start, end
 
@@ -144,13 +147,13 @@ def _range(since: datetime, until: Optional[datetime], db: Session) -> Tuple[dat
 def get_timeline(
     since: datetime = Query(description="Finished at or after (UTC), at most 31 days back"),
     until: Optional[datetime] = Query(None, description="Finished before (UTC); default: now"),
-    step: int = Query(3600, ge=1, description="Seconds per bucket; at most 500 buckets"),
+    step: int = Query(3600, ge=1, le=86400, description="Seconds per bucket; at most 500 buckets"),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """The jobs that finished in a range, by outcome, with the records they sent: in all,
     per step, per pipeline, and in the range as long just before it."""
     start, end = _range(since, until, db)
-    if (end - start).total_seconds() / step > MAX_BUCKETS:
+    if len(steps_of(start, end, step)) > MAX_BUCKETS:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"at most {MAX_BUCKETS} buckets: a longer step, or a shorter range",

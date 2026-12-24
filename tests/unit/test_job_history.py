@@ -61,6 +61,10 @@ def test_naive_utc():
     assert naive_utc(NOW) is NOW
     aware = datetime(2026, 6, 1, 14, 0, tzinfo=timezone(timedelta(hours=2)))
     assert naive_utc(aware) == datetime(2026, 6, 1, 12, 0)
+    # Past the calendar's ends once converted: the end itself, not an OverflowError.
+    east, west = timezone(timedelta(hours=5)), timezone(timedelta(hours=-5))
+    assert naive_utc(datetime(1, 1, 1, tzinfo=east)) == datetime.min
+    assert naive_utc(datetime(9999, 12, 31, 23, tzinfo=west)) == datetime.max
 
 
 def test_finished_per_minute_counts_the_last_minutes_oldest_first(db):

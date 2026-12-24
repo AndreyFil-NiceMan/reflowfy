@@ -481,15 +481,15 @@ def test_error_groups_on_an_empty_database(client):
 def test_error_groups_of_a_range_with_when_they_failed(client, db):
     _recent(db)  # three failures five minutes ago, one three days ago
     now = utc_now()
-    since, until = (now - timedelta(hours=1)).isoformat(), (now + timedelta(hours=1)).isoformat()
+    since, until = (now - timedelta(hours=1)).isoformat(), (now - timedelta(minutes=1)).isoformat()
 
     body = client.get(
         "/stats/errors", params={"since": since, "until": until, "parts": 4, "pipeline": "beta"}
     ).json()
     assert (body["since"], body["until"], body["total_failed_jobs"]) == (since, until, 2)
     assert {g["error_type"]: g["over_time"] for g in body["groups"]} == {
-        "KeyError": [0, 1, 0, 0],
-        "TimeoutError": [0, 1, 0, 0],
+        "KeyError": [0, 0, 0, 1],
+        "TimeoutError": [0, 0, 0, 1],
     }
 
     # Until now when not said; without parts the answer holds no counts over time.
@@ -527,3 +527,9 @@ def test_the_timeline_of_a_range(client, db):
     assert sum(b["failed"] for b in body["buckets"]) == 3 and len(body["buckets"]) in (12, 13)
     assert [(p["pipeline"], p["failed"]) for p in body["pipelines"]] == [("alpha", 1), ("beta", 2)]
     assert body["before"]["failed"] == 0
+
+    # The range ends now at the latest, however far ahead it was asked for.
+    ahead = client.get(
+        "/stats/timeline", params={"since": since, "until": "9999-12-31T23:00:00-05:00"}
+    ).json()
+    assert ahead["total"] == body["total"] and ahead["until"] < "9999"

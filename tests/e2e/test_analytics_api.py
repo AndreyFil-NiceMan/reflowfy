@@ -210,6 +210,11 @@ class TestAFinishedRun:
         assert PIPELINE in error["pipelines"] and error["failed_jobs"] >= 1
         assert len(error["over_time"]) == 6 and sum(error["over_time"]) == error["failures"]
         assert _mine(api, finished)["failures"] >= 1
+        # Over the last 20 days, all of them are in the last of ten parts.
+        long_ago = (_now() - timedelta(days=20)).isoformat()
+        wide = _get(api, "/analytics/errors", parts=10, **{"from": long_ago})
+        [error] = [e for e in wide["errors"] if e["error_type"] == "KeyError"]
+        assert error["over_time"][-1] == error["failures"] >= 1
 
     def test_the_runs_active_in_a_range(self, api: httpx.Client, finished: Finished) -> None:
         def listed(active_since: str) -> bool:
