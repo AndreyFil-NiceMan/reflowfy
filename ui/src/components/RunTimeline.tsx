@@ -479,15 +479,15 @@ export function RunTimeline({
   )
 }
 
-/** The times along an axis; the parent is as wide as the window. */
-export function Ticks({ view, width, now }: { view: Window; width: number; now: number }) {
+/** The round times of an axis; the parent is as wide as the window. With `now`, those under its “Now” label are left out. */
+export function Ticks({ view, width, now }: { view: Window; width: number; now?: number }) {
   const [from, to] = view
   const x = (t: number) => ((t - from) / (to - from)) * width
   const step = stepFor(to - from, width / 88)
-  const nowIn = now > from && now < to
+  const label = now !== undefined && now > from && now < to ? x(now) : null
   return ticks(view, step).map((t) => {
     const midnight = clock(t) === '00:00'
-    if (x(t) < 22 || x(t) > width - 22 || (nowIn && Math.abs(x(t) - x(now)) < 44)) return null
+    if (x(t) < 22 || x(t) > width - 22 || (label !== null && Math.abs(x(t) - label) < 44)) return null
     return (
       <span key={t} className={`rt-tick num${midnight && step < DAY ? ' is-day' : ''}`} style={{ left: x(t) }}>
         {midnight ? new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : clock(t)}

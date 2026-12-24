@@ -66,11 +66,3 @@ test('the command palette finds a pipeline from the keyboard', async ({ page }) 
   await page.keyboard.press('Escape')
   await expect(search).toBeHidden()
 })
-
-test('the topbar run button leads to the pipelines, with no dialog', async ({ page }) => {
-  await open(page, '/executions')
-  await page.getByRole('link', { name: 'Run pipeline' }).click()
-  await titled(page, 'Pipelines')
-  await expect(page).toHaveURL(/#\/pipelines$/)
-  await expect(page.getByRole('dialog')).toHaveCount(0)
-})

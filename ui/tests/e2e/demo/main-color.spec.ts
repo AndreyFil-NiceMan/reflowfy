@@ -5,11 +5,14 @@ const GREEN = 'rgb(26, 115, 64)'
 const PURPLE = 'rgb(122, 53, 176)'
 
 test('the main color is green, and one dragged in the picker stays after a reload', async ({ page }) => {
-  await open(page, '/settings')
-  const button = page.getByRole('link', { name: 'Run pipeline' })
+  await open(page, '/dlq')
+  const button = page.getByRole('button', { name: 'Queue a run' })
   await expect(button).toHaveCSS('background-color', GREEN)
+  await open(page, '/settings')
   await page.getByRole('button', { name: 'Purple' }).click()
+  await open(page, '/dlq')
   await expect(button).toHaveCSS('background-color', PURPLE)
+  await open(page, '/settings')
 
   // To the top right corner, past the edge: the hue at its most vivid.
   const area = page.getByRole('slider', { name: 'Saturation and brightness' })
@@ -23,6 +26,7 @@ test('the main color is green, and one dragged in the picker stays after a reloa
 
   // A light color gets dark text on it, and a darker shade where it is text itself.
   await page.getByRole('textbox', { name: 'Color code' }).fill('#ffcc00')
+  await open(page, '/dlq')
   await expect(button).toHaveCSS('background-color', 'rgb(255, 204, 0)')
   await expect(button).toHaveCSS('color', 'rgb(0, 0, 0)')
   await page.reload()

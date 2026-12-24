@@ -87,9 +87,9 @@ describe('the guide', () => {
   it('names only elements that a page has', () => {
     const files = import.meta.glob<string>('../../src/**/*.tsx', { eager: true, query: '?raw', import: 'default' })
     const source = Object.values(files).join('\n')
-    const tabs = ['tab-errors'] // built from the tab's key
+    const built = ['tab-errors', 'nav-pipelines'] // from the tab's key, the link's label
     for (const name of LESSONS.flatMap((l) => l.steps.map((s) => s.target))) {
-      if (!tabs.includes(name)) expect(source, name).toContain(`data-guide="${name}"`)
+      if (!built.includes(name)) expect(source, name).toContain(`data-guide="${name}"`)
     }
   })
 })

@@ -199,7 +199,7 @@ Tabular figures are on for the whole document (`font-feature-settings: 'tnum' 1`
 
 ## Layout
 
-A fixed sidebar beside a fluid main column. A sticky 56px top bar holds breadcrumbs, the search trigger (Ctrl K), the light and dark switch and the primary "Run pipeline" button. The page is a single grid column with 24px of padding and 24px between blocks.
+A fixed sidebar beside a fluid main column. A sticky 56px top bar holds breadcrumbs, the search trigger (Ctrl K) and the light and dark switch. A run is started from the Pipelines page. The page is a single grid column with 24px of padding and 24px between blocks.
 
 Spacing uses a 4px-based scale: 4, 8, 12, 16, 24, 32, 48 (`--s-1` to `--s-7`, or Tailwind's `1`, `2`, `3`, `4`, `6`, `8`, `12`).
 

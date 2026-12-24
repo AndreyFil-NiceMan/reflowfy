@@ -91,7 +91,7 @@ export function JobsFinished({
             })}
           </div>
           <div className="jobs-axis" aria-hidden="true">
-            <Ticks view={view} width={width} now={now} />
+            <Ticks view={view} width={width} />
           </div>
         </div>
       </div>
