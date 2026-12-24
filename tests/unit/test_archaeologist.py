@@ -247,8 +247,9 @@ archive = {ES}
 _private = {ES}
 def by_tenant(tenant) -> BaseSource: return {ES}
 def numbers() -> BaseSource: return mock_source(data=[])
-def wipe(): raise AssertionError('called a function that is not annotated', elastic_source)
-def other(): raise AssertionError('called a function that has nothing to do with a source')
+called = []
+def wipe(): called.append(elastic_source)
+def other(): called.append('it has nothing to do with a source')
 def broken() -> BaseSource: raise KeyError('ES_URL')
 async def later() -> BaseSource: return {ES}
 """,
@@ -261,11 +262,12 @@ async def later() -> BaseSource: return {ES}
         ours = {n: s.kind for n, s in found.items() if s.own_index in ("orders-*", "pulled")}
         assert {n: k for n, k in ours.items() if k == "function"} == {
             "orders": "function",
-            "orders (shop)": "function",
+            "orders (sources.shop)": "function",
             "archive": "function",
             "base": "function",
         }
         assert ours["arch_pull"] == "pipeline"
+        assert sys.modules["sources.shop"].called == []
         assert not {"arch_needs_run", "arch_push", "numbers"} & set(found)
 
     def test_a_source_is_asked_for_once_unless_it_failed(self, monkeypatch, caplog):
@@ -312,9 +314,11 @@ def numbers() -> BaseSource:
 
     def test_a_pipeline_and_a_function_of_one_name_are_both_offered(self, monkeypatch):
         """Even one in a module called ``pipeline``."""
-        _module(monkeypatch, "sources.pipeline", f"def arch_pull() -> BaseSource: return {ES}")
+        for module in ("sources.other", "sources.pipeline"):
+            _module(monkeypatch, module, f"def arch_pull() -> BaseSource: return {ES}")
         found = archaeologist.searchable_sources()
         assert found["arch_pull"].kind == "function"
+        assert found["arch_pull (sources.pipeline)"].kind == "function"
         assert found["arch_pull (pipeline)"].kind == "pipeline"
 
     def test_a_pipeline_that_cannot_be_described_leaves_the_others(self, monkeypatch):
@@ -325,7 +329,11 @@ def numbers() -> BaseSource:
         assert "arch_pull" in archaeologist.searchable_sources()
 
     def test_a_source_left_out_is_logged_with_its_reason(self, monkeypatch, caplog):
-        _module(monkeypatch, "sources.shop", f"def plain(): return {ES}")
+        _module(
+            monkeypatch,
+            "sources.shop",
+            f"def plain(): return {ES}\ndef made(): return ElasticSource(**{{}})",
+        )
         monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
         with caplog.at_level(logging.INFO):
             archaeologist.searchable_sources()
@@ -334,6 +342,7 @@ def numbers() -> BaseSource:
         ]
         said = {r.source_name: r.error_type for r in left}
         assert said["arch_needs_run"] == "KeyError" and said["plain"] == "NotAnnotated"
+        assert said["made"] == "NotAnnotated"
 
 
 @pytest.fixture

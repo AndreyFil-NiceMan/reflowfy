@@ -185,10 +185,11 @@ def _by_name() -> Dict[str, Searchable]:
     """Those known, in the order they were found: in this process, a name never moves to
     another."""
     found: Dict[str, Searchable] = {}
-    for (name, _, where), searchable in list(_known.items()):
+    for (name, kind, where), searchable in list(_known.items()):
         if searchable:
             # A pipeline called like a function, or two modules' functions.
-            found[f"{name} ({where})" if name in found else name] = searchable
+            shown = f"{name} ({kind if kind == 'pipeline' else f'sources.{where}'})"
+            found[shown if name in found else name] = searchable
     return found
 
 

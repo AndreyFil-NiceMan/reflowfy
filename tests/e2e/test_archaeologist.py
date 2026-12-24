@@ -1,6 +1,7 @@
 """E2E: Archaeologist, a push pipeline's records found in a real Elasticsearch.
 
-Everything goes through the public API, as the console does it. The source is the scaffold's own
+The search and the run go through the public API, as the console does it; the last tests, of what
+the deployed services cannot show, run the manager's app in this process. The source is the scaffold's own
 ``src/sources/example_source.py`` (``example_elastic``); the pipelines are in
 ``test_pipelines/archaeologist_pipelines.py``.
 """
@@ -240,8 +241,10 @@ archive = elastic_source(url="{ES_URL}", index="archive", base_query={{}})
 def orders() -> BaseSource:
     return elastic_source(url="{ES_URL}", index="orders-*", base_query={{}})
 
+called = []
+
 def plain():
-    raise AssertionError("called: " + str(elastic_source))
+    called.append(elastic_source)
 """
 
 
@@ -267,6 +270,7 @@ def test_a_function_without_an_annotation_is_not_called(own: TestClient) -> None
     offered = {s["name"]: s for s in own.get("/archaeologist/sources").json()["sources"]}
     assert offered["archive"]["index"] == "archive" and offered["orders"]["index"] == "orders-*"
     assert "plain" not in offered
+    assert sys.modules["sources.arch_e2e"].called == []
 
 
 def test_a_deployment_can_turn_it_off(
@@ -284,9 +288,10 @@ def test_a_search_of_too_much_or_too_long_is_refused(
     response = own.post("/archaeologist/search", json={**ASKED, "index": index})
     assert response.status_code == 422
     assert "3 documents match; at most 2 can be pushed at once" in response.text
+    monkeypatch.undo()
     monkeypatch.setattr(archaeologist, "SEARCH_SECONDS", 0.0)
     response = own.post("/archaeologist/search", json={**ASKED, "index": index})
-    assert response.status_code == 422 and "narrow the query" in response.text
+    assert response.status_code == 422 and "Not done after 0 seconds" in response.text
 
 
 def test_the_jobs_of_a_pipeline_still_share_one_now(index: str) -> None:
