@@ -276,6 +276,7 @@ def test_where_a_record_goes_is_known_without_the_password() -> None:
     keyed = _dest(exchange="", routing_key=_raises)
     assert keyed.identity_config()["routing_key"] == "(per record)"
     assert keyed.record_place({"id": 1}) is None  # _raises: the send says so
+    assert _dest(queue="{id}").record_place({"id": 1}) is None  # the template says it
     assert keyed.span_target() == {"queue": "(per record)"}
     assert _dest(exchange="ev").span_target() == {"exchange": "ev"}
     console = console_destination()  # nothing but its settings says where a record goes

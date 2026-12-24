@@ -96,9 +96,7 @@ async def _consume_run(run: str, expected: int, timeout: float = 60.0) -> List[T
 
 async def test_static_headers_with_placeholders(manager):
     run = f"kafka-hdr-static-{uuid.uuid4().hex[:8]}"
-    stats = _run_and_wait(
-        manager, {"run": run, "scenario": "static", "count": 20}
-    )
+    stats = _run_and_wait(manager, {"run": run, "scenario": "static", "count": 20})
 
     assert stats.get("state") == "completed", stats
     assert (stats["total_jobs"], stats["jobs_completed"]) == (2, 2), stats
