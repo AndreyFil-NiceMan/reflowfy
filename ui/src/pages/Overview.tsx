@@ -52,6 +52,7 @@ export function Overview() {
         <h1>Overview</h1>
         <TimeRangeBar time={time} history={history} />
       </div>
+      <JobsFinished runs={read.runs} since={read.since} counted={counted} time={time} />
       <RunTimeline
         runs={read.runs}
         counted={counted}
@@ -63,7 +64,6 @@ export function Overview() {
         look={look}
         onOpen={(e) => (e.execution_id === open?.execution_id ? close() : setOpened(e))}
       />
-      <JobsFinished runs={read.runs} since={read.since} counted={counted} time={time} />
       <Errors window={time.window} following={time.following} label={rangeText(time.range)} runs={read.runs} now={now} onLook={setLook} />
       {open && <RunPanel key={open.execution_id} e={open} pipeline={pipelines.find((p) => p.name === open.pipeline_name)} now={now} onClose={close} onZoom={time.show} />}
     </>

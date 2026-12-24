@@ -203,7 +203,7 @@ A fixed sidebar beside a fluid main column. A sticky 56px top bar holds breadcru
 
 Spacing uses a 4px-based scale: 4, 8, 12, 16, 24, 32, 48 (`--s-1` to `--s-7`, or Tailwind's `1`, `2`, `3`, `4`, `6`, `8`, `12`).
 
-Overview order: page title with the time range on its right, the timeline (the lead), Jobs finished, then Errors. All three are about the range in view, and nothing on the page repeats another page: service health is on System, coming runs are on the timeline and on Schedules, and nothing sits between the title and the timeline.
+Overview order: page title with the time range on its right, Jobs finished, the timeline (the lead), then Errors. All three are about the range in view, and nothing on the page repeats another page: service health is on System, coming runs are on the timeline and on Schedules.
 
 ## Elevation & Depth
 
@@ -265,7 +265,7 @@ The Overview's lead card, three columns on one shared axis: names (208px), the p
 A 420px panel at the right edge that is part of the page, not a dialog: the page shrinks beside it and stays in use. Progress, facts, the top error, then Open run, See errors and Zoom to this run. Escape closes it and gives the bar its focus back.
 
 ### Jobs finished (Overview)
-Its own card under the timeline, always about every pipeline: finished, succeeded, failed (attempts, where the history counted them) and records out, each against the period before, beside a histogram of the range (completed green, failed hatched red on top).
+Its own card above the timeline, so the numbers come first, always about every pipeline: finished, succeeded, failed (attempts, where the history counted them) and records out, each against the period before, beside a histogram of the range (completed green, failed hatched red on top).
 
 ### Errors on the Overview
 A full-width table of the range: error type, latest message (opens the run it came from), pipelines, when (24 red bars, 20px high at most, for the failures over the range, with the time of the last) and failed jobs. Pointing at a row fades the pipelines it did not hit to 28% on the timeline.
