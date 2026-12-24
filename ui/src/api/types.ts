@@ -156,6 +156,8 @@ export interface TimelineStep {
   step: string
   start_ms: number
   duration_ms: number
+  /** 'skipped': the pipeline declined it, it did not run. */
+  mode: string | null
   records_in: number | null
   records_out: number | null
   failed: boolean

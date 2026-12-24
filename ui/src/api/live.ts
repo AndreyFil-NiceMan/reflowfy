@@ -385,6 +385,7 @@ export function toJob(r: A.JobRow): Job {
         step: t.step,
         start_ms: t.start_ms,
         duration_ms: t.duration_ms,
+        mode: t.mode ?? null,
         records_in: t.records_in ?? null,
         records_out: t.records_out ?? null,
         failed: t.failed === true,

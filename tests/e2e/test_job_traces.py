@@ -202,6 +202,8 @@ def test_every_row_times_its_steps_whether_or_not_its_trace_was_kept(run: Run) -
 def test_the_row_names_the_step_a_job_failed_in(run: Run, client: httpx.Client) -> None:
     job, _ = _numbered(run, FAILING)
     assert _failed_steps(job) == ["transform e2e_traces_batch"]
+    modes = {s["step"]: s.get("mode") for s in job["stats"]["timeline"]}
+    assert modes["transform e2e_traces_declined"] == "skipped"  # it did not run
 
     params = {"run": f"traces-{uuid.uuid4().hex[:8]}", "jobs": 2, "sick_job": 1, "lost_job": 2}
     body = {"pipeline_name": "e2e_traces", "runtime_params": params}

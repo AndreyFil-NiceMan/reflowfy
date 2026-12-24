@@ -4,7 +4,8 @@ feature = "Every job's row says when each of its steps ran, how long it took and
 what = """stats.timeline: one entry per step of the job's last delivery, from the fetch to the send
 (record check, transformations, routing, duplicate check and the destination's health check, a
 step and span of its own now), with its start, duration and record counts, and `failed` on the step an
-error or a time limit ended. Written for every job, whether tracing is on, off, or dropped the job's
+error or a time limit ended; a step that should_apply_transformation declined
+has mode "skipped". Written for every job, whether tracing is on, off, or dropped the job's
 trace. What runs inside a step (each destination's send) is part of it. SkipJob and a run that was
 ended are not failures. At most 50 steps, the last
 one always. records_output is counted when the send starts, so a job that failed before it has none."""
@@ -17,6 +18,7 @@ source = [
 unit = [
     "tests/unit/test_job_timeline.py::TestOnTheJobRow::test_every_step_from_the_fetch_to_the_send",
     "tests/unit/test_job_timeline.py::TestOnTheJobRow::test_the_transformation_that_raised",
+    "tests/unit/test_job_timeline.py::TestOnTheJobRow::test_a_declined_step_does_not_look_like_one_that_ran",
     "tests/unit/test_job_timeline.py::TestOnTheJobRow::test_a_send_that_failed_is_timed",
     "tests/unit/test_job_timeline.py::TestOnTheJobRow::test_an_unhealthy_destination",
     "tests/unit/test_job_timeline.py::TestOnTheJobRow::test_a_dropped_job_failed_nowhere",

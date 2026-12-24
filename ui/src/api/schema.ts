@@ -973,6 +973,7 @@ export interface TimelineStep {
   /** Milliseconds from the start of the run */
   start_ms: number
   duration_ms: number
+  mode?: string | null
   records_in?: number | null
   records_out?: number | null
   failed?: boolean | null

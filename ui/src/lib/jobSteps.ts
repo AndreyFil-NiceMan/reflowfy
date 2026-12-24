@@ -221,7 +221,7 @@ function timelineSpans(job: Job): TraceSpan[] {
     duration_ms: t.duration_ms,
     failed: t.failed,
     attributes: Object.fromEntries(
-      Object.entries({ records_in: t.records_in, records_out: t.records_out }).flatMap(([k, v]) => (v === null ? [] : [[k, String(v)]])),
+      Object.entries({ mode: t.mode, records_in: t.records_in, records_out: t.records_out }).flatMap(([k, v]) => (v === null ? [] : [[k, String(v)]])),
     ),
     events: [],
   }))
@@ -343,12 +343,16 @@ export function jobSteps(own: Job | null, spans: TraceSpan[] | null, pipeline?: 
     if (span === root || (span.parent_span_id !== root?.span_id && known.has(span.parent_span_id))) continue
     const { kind, name } = kindOf(span)
     if (kind === 'health' && !span.failed) continue
-    const same = found.find((f) => !f.span && f.kind === kind && f.name === name)
+    // A step may have been declined for some slices: that and its runs are two entries.
+    const declined = span.attributes.mode === 'skipped'
+    const alike = found.filter((f) => f.kind === kind && f.name === name && (!f.stat || (f.stat.mode === 'skipped') === declined))
+    const same = alike.find((f) => !f.span)
     // A job cut into slices for its record rate may run its chain more than once; its stats have
     // one entry per step of the chain. A failed job has none: its steps are listed as they ran.
-    const chain = found.filter((f) => f.stat && f.kind === kind && f.name === name)
-    const again = chain[(ran.get(span.name) ?? 0) % chain.length]
-    ran.set(span.name, (ran.get(span.name) ?? 0) + 1)
+    const chain = alike.filter((f) => f.stat)
+    const run = `${span.name} ${declined}`
+    const again = chain[(ran.get(run) ?? 0) % chain.length]
+    ran.set(run, (ran.get(run) ?? 0) + 1)
     if (same) same.span = span
     else if (again?.span) again.span = bothRuns(again.span, span)
     else found.push({ kind, name, span })
@@ -359,7 +363,13 @@ export function jobSteps(own: Job | null, spans: TraceSpan[] | null, pipeline?: 
 
   // Which steps never ran is known only once it is known which one failed.
   if (rows.some((r) => r.status === 'failed') && !found.some((f) => f.kind === 'send')) {
-    const missing = (pipeline?.transformations ?? []).map((t) => t.name).filter((name) => !found.some((f) => f.name === name))
+    // By count, since a chain may list one step twice.
+    const listed = found.map((f) => f.name)
+    const missing = (pipeline?.transformations ?? []).map((t) => t.name).filter((name) => {
+      const at = listed.indexOf(name)
+      if (at >= 0) listed.splice(at, 1)
+      return at < 0
+    })
     for (const name of [...missing, sendName(pipeline?.destination.type)])
       rows.push({ key: `not-run ${name}`, name, records_in: null, records_out: null, start: null, ms: null, status: 'not-run', tag: 'Did not run', warn: false, details: [], sends: [] })
   }

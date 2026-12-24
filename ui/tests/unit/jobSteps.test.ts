@@ -221,6 +221,22 @@ describe('the steps of an attempt', () => {
     ])
   })
 
+  it('say which step was declined, in a failed job and beside its runs for other slices', () => {
+    const line = (name: string, start_ms: number, mode: string, failed = false) => ({ step: `transform ${name}`, start_ms, duration_ms: 5, mode, failed })
+    const failed = job({ state: 'failed', error_message: 'x', stats: { records_input: 0, error_type: 'KeyError', timeline: [line('eur', 1, 'skipped'), line('enrich', 6, 'sync', true)] as never } })
+    expect(jobSteps(failed, null).rows.slice(0, 2).map((r) => [r.name, r.status])).toEqual([
+      ['eur', 'declined'],
+      ['enrich', 'failed'],
+    ])
+
+    const steps = [step('eur'), step('eur', { mode: 'skipped' })]
+    const sliced = job({ state: 'completed', stats: { records_input: 5, records_output: 0, steps: steps as never, timeline: [line('eur', 1, 'skipped'), line('eur', 10, 'sync'), line('eur', 20, 'sync')] as never } })
+    expect(jobSteps(sliced, null).rows.slice(1).map((r) => [r.status, r.start, r.ms])).toEqual([
+      ['ok', 10, 10],
+      ['declined', 1, 5],
+    ])
+  })
+
   it('fail in one place: a send of an earlier slice is not blamed for the health check', () => {
     const timeline = [{ step: 'destination.health_check', start_ms: 1, duration_ms: 5, failed: true }]
     const row = job({ state: 'failed', error_message: 'x', stats: { records_input: 5, records_output: 3, error_type: 'DestinationError', timeline: timeline as never } })

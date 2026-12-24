@@ -81,7 +81,8 @@ def record_timeline(into: List[Dict[str, Any]]) -> Generator[None, None, None]:
     """Write each step opened inside this block down in ``into``, tracing on or off.
 
     One entry per step, in order: ``step`` (the span's name), ``start_ms`` from the start
-    of the block, ``duration_ms`` (missing while it runs), its record counts and, for the
+    of the block, ``duration_ms`` (missing while it runs), its record counts, the ``mode`` a
+    transformation ran in (``skipped``: declined, it did not run) and, for the
     step an error ended, ``failed``.
     """
     token = _timeline.set(_Timeline(into))
@@ -152,8 +153,8 @@ class OpenSpan:
     def set(self, **attributes: Any) -> None:
         set_attributes(self.span, attributes)
         if self._entry is not None:
-            counts = {k: attributes.get(k) for k in ("records_in", "records_out")}
-            self._entry.update({k: n for k, n in counts.items() if n is not None})
+            told = {k: attributes.get(k) for k in ("mode", "records_in", "records_out")}
+            self._entry.update({k: v for k, v in told.items() if v is not None})
 
     def failed(self, error_type: str) -> None:
         """Mark the span failed by an error that was already handled inside it."""

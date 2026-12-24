@@ -733,12 +733,12 @@ export function jobAt(e: Execution, index: number): Job {
 function timelineOf(steps: StepStat[], total: number, fetched: number, dedup: number, state: string): TimelineStep[] {
   const line: TimelineStep[] = []
   let at = 0
-  const add = (step: string, ms: number, records_in: number | null, records_out: number | null, failed = false) => {
-    line.push({ step, start_ms: at, duration_ms: ms, records_in, records_out, failed })
+  const add = (step: string, ms: number, records_in: number | null, records_out: number | null, failed = false, mode: string | null = null) => {
+    line.push({ step, start_ms: at, duration_ms: ms, mode, records_in, records_out, failed })
     at += ms
   }
   add('source.fetch', Math.round(total * 0.18), null, fetched)
-  for (const s of steps) add(s.mode === 'route' ? `route ${s.name}` : s.mode === 'validate' ? 'record_type.validate' : `transform ${s.name}`, s.duration_ms, s.records_in, s.records_out)
+  for (const s of steps) add(s.mode === 'route' ? `route ${s.name}` : s.mode === 'validate' ? 'record_type.validate' : `transform ${s.name}`, s.duration_ms, s.records_in, s.records_out, false, s.mode)
   const left = steps.at(-1)?.records_out ?? fetched
   if (dedup > 0) add('dedup', Math.max(4, Math.round(total * 0.03)), left, left - dedup)
   if (state !== 'deduplicated') add('destination.send', Math.max(20, total - at), null, null, state === 'failed')

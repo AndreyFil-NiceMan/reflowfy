@@ -30,6 +30,8 @@ class TimelineStep(Answer):
     start_ms: float = Field(description="Milliseconds from the start of the run")
     #: Until the run was given up, for a step that never returned (JOB_TIMEOUT_SECONDS).
     duration_ms: float
+    #: As in ``steps``; ``skipped``: should_apply_transformation declined it, it did not run.
+    mode: Optional[str] = None
     records_in: Optional[int] = None
     records_out: Optional[int] = None
     failed: Optional[bool] = None

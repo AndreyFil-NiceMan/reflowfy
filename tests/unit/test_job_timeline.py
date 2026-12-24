@@ -14,7 +14,7 @@ from reflowfy.core.record_rate import RecordRateStopped
 from reflowfy.core.spans import MAX_TIMELINE, open_step, record_timeline
 from reflowfy.worker import job_timeout
 from reflowfy.worker.job_stats import JobStats, merge_parked_stats
-from test_job_spans import Pipe, Sink, batch, boom, drop, run_job
+from test_job_spans import Picky, Pipe, Sink, batch, boom, drop, run_job
 from test_worker_executor_paths import register as _register_fixture
 
 register = _register_fixture  # the fixture, under its name
@@ -69,6 +69,15 @@ class TestOnTheJobRow:
         assert "secret-value" not in str(row.stats["timeline"])
         [line] = [r for r in caplog.records if getattr(r, "event", "") == "job_failed"]
         assert getattr(line, "failed_step") == "transform spans_boom"
+
+    async def test_a_declined_step_does_not_look_like_one_that_ran(
+        self, tmp_path: Any, register: Any
+    ) -> None:
+        # The failed job has no stats["steps"]: its timeline is all there is.
+        row = await run_job(tmp_path, Picky("line_no", Sink("eu"), [batch(), boom()]), register)
+        _, declined, broke = row.stats["timeline"]
+        assert (declined["step"], declined["mode"]) == ("transform spans_batch", "skipped")
+        assert broke["failed"] and broke.get("mode") != "skipped"
 
     async def test_a_send_that_failed_is_timed(self, tmp_path: Any, register: Any) -> None:
         row = await run_job(tmp_path, Pipe("line_send", Sink("eu", failures=9)), register)
