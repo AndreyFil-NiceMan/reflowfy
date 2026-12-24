@@ -453,10 +453,14 @@ class TestLineage:
         def lineage() -> Dict[str, Any]:
             return _get(api, f"/analytics/executions/{parent}/lineage")
 
+        # A child's run and the row that asked for it are two streams of the sync: the run's
+        # end can be there while the row is still the copy made before it was started.
         answer = _eventually(
             lineage,
             lambda found: len(found["children"]) == 2
-            and all(c["state"] == "completed" for c in found["children"]),
+            and all(
+                (c["status"], c["state"]) == ("started", "completed") for c in found["children"]
+            ),
         )
         children = {c["pipeline"]: c for c in answer["children"]}
         assert sorted(children) == ["e2e_start_child", "e2e_start_plain_child"], answer
