@@ -594,7 +594,6 @@ export interface JobStats {
   transformation_times?: Record<string, number> | null
   steps?: StepStats[] | null
   timeline?: TimelineStep[] | null
-  transformed_per_slice?: boolean | null
   step_retries?: Record<string, number> | null
   retry_count?: number | null
   error_history?: ErrorHistoryEntry[] | null

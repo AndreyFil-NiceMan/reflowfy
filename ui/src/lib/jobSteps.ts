@@ -344,8 +344,9 @@ export function jobSteps(own: Job | null, spans: TraceSpan[] | null, pipeline?: 
     const { kind, name } = kindOf(span)
     if (kind === 'health' && !span.failed) continue
     const same = found.find((f) => !f.span && f.kind === kind && f.name === name)
-    // A job transformed per slice may run its chain more than once; its stats add the runs up.
-    const chain = job?.stats.transformed_per_slice ? found.filter((f) => f.stat && f.kind === kind && f.name === name) : []
+    // A job cut into slices for its record rate may run its chain more than once; its stats have
+    // one entry per step of the chain. A failed job has none: its steps are listed as they ran.
+    const chain = found.filter((f) => f.stat && f.kind === kind && f.name === name)
     const again = chain[(ran.get(span.name) ?? 0) % chain.length]
     ran.set(span.name, (ran.get(span.name) ?? 0) + 1)
     if (same) same.span = span

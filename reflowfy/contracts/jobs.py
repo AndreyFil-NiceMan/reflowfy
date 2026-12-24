@@ -63,7 +63,6 @@ class JobStats(Answer):
     transformation_times: Optional[Dict[str, float]] = None
     steps: Optional[List[StepStats]] = None
     timeline: Optional[List[TimelineStep]] = None
-    transformed_per_slice: Optional[bool] = None
     step_retries: Optional[Dict[str, int]] = None
     retry_count: Optional[int] = None
     error_history: Optional[List[ErrorHistoryEntry]] = None

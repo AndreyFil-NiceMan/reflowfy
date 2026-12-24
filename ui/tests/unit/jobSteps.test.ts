@@ -197,12 +197,12 @@ describe('the steps of an attempt', () => {
     expect(rows.at(-1)).toMatchObject({ name: 'Send to Kafka', start: 29, ms: 20 })
   })
 
-  it('are listed once when a job transformed per slice ran its chain again', () => {
+  it('are listed once when a job cut into slices ran its chain again', () => {
     const ran = (name: string, start_ms: number, duration_ms: number) => ({ step: `transform ${name}`, start_ms, duration_ms })
     const timeline = [ran('a', 1, 1), ran('b', 2, 2), ran('a', 4, 3), ran('a', 10, 10), ran('b', 20, 20), ran('a', 40, 30)]
     const steps = [step('a'), step('b'), step('a')]
-    const list = (transformed_per_slice: boolean) => jobSteps(job({ state: 'completed', stats: { records_input: 5, records_output: 0, steps: steps as never, transformed_per_slice, timeline: timeline as never } }), null).rows
-    expect(list(true).map((r) => [r.name, r.start, r.ms])).toEqual([
+    const { rows } = jobSteps(job({ state: 'completed', stats: { records_input: 5, records_output: 0, steps: steps as never, timeline: timeline as never } }), null)
+    expect(rows.map((r) => [r.name, r.start, r.ms])).toEqual([
       ['Fetch', null, null],
       ['a', 1, 11],
       ['b', 2, 22],
