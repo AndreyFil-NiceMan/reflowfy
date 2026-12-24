@@ -91,6 +91,14 @@ _TOO_BIG = frozenset({2010, 2030, 2031, 2218})
 
 _QUEUE_NAME = re.compile(r"[A-Za-z0-9._/%]{1,48}")
 _CHANNEL_NAME = re.compile(r"[A-Za-z0-9._/%]{1,20}")
+# The longest each may be: the client cuts what is over it and says nothing.
+_LONGEST = {
+    "queue_manager": 48,
+    "conn_name": 264,
+    "cipher_spec": 32,
+    "key_repository": 256,
+    "certificate_label": 64,
+}
 _CONN_NAME = re.compile(r"[^\s(),]+(?:\(\d{1,5}\))?")
 
 
@@ -280,9 +288,11 @@ class _Connection:
             handle.put(message.body, descriptor, options)
             return
         properties = mq.MessageHandle(self._manager)
+        text = mq.SMPO()
+        text.ValueCCSID = 1208  # else read as the process's locale: "é" arrived as "Ã©"
         try:
             for name, value in message.properties.items():
-                properties.properties.set(name, value)
+                properties.properties.set(name, value, smpo=text)
             options.Version = c.MQPMO_VERSION_3
             options.OriginalMsgHandle = properties.msg_handle
             handle.put(message.body, descriptor, options)
@@ -368,6 +378,7 @@ class IBMMQDestination(BaseDestination):
         """
         settings: Dict[str, object] = {
             "queue_manager": queue_manager,
+            "conn_name": _conn_names(conn_name),
             "channel": channel,
             "queue": queue,
             "username": username,
@@ -383,8 +394,17 @@ class IBMMQDestination(BaseDestination):
                 raise ValueError(
                     f"ibm_mq_destination: {name} must be str, got {type(value).__name__}"
                 )
-            if isinstance(value, str) and not value.isascii():  # the client takes no other text
-                raise ValueError(f"ibm_mq_destination: {name} has a character that is not ASCII")
+            if not isinstance(value, str):
+                continue
+            if not value.isascii() or "\x00" in value:  # the client takes no other text
+                raise ValueError(
+                    f"ibm_mq_destination: {name} has a character that is not ASCII, or a NUL"
+                )
+            if len(value) > _LONGEST.get(name, len(value)):
+                raise ValueError(
+                    f"ibm_mq_destination: {name} has {len(value)} characters; "
+                    f"MQ takes at most {_LONGEST[name]}"
+                )
         for what, given, valid in (
             ("queue", queue, _QUEUE_NAME),
             ("channel", channel, _CHANNEL_NAME),
@@ -401,7 +421,6 @@ class IBMMQDestination(BaseDestination):
         properties_fn: Optional[PropertiesFn] = None
         config: Dict[str, Any] = {
             **settings,
-            "conn_name": _conn_names(conn_name),
             "value_field": value_field,
             "persistent": persistent,
         }
@@ -685,7 +704,7 @@ def _conn_names(conn_name: Union[str, List[str]]) -> str:
 
 
 def _checked_properties(properties: object, where: str) -> Dict[str, str]:
-    """``properties`` as a dict, refusing what MQ would: here the error can say which."""
+    """``properties`` as a dict, refusing what cannot be one: here the error can say which."""
     if not isinstance(properties, Mapping):
         raise ValueError(
             f"ibm_mq_destination: properties{where} must be a mapping of name to str, "

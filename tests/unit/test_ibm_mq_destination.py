@@ -73,7 +73,7 @@ class FakeMQ:
     CMQXC = SimpleNamespace(MQCHT_CLNTCONN=6, MQXPT_TCP=2)
     Error = MQError
     MQMIError = MQMIError
-    CD = CNO = SCO = MD = PMO = Struct
+    CD = CNO = SCO = MD = PMO = SMPO = Struct
 
     def __init__(self) -> None:
         self.queue: List[Dict[str, Any]] = []  # committed messages
@@ -146,7 +146,12 @@ class FakeMQ:
         class MessageHandle:
             def __init__(self, manager: QueueManager) -> None:
                 self.msg_handle: Dict[str, str] = {}
-                self.properties = SimpleNamespace(set=self.msg_handle.__setitem__)
+                self.properties = SimpleNamespace(set=self._set)
+
+            def _set(self, name: str, value: str, smpo: Any) -> None:
+                # The value's bytes are UTF-8, read in the character set the caller names.
+                charset = "utf-8" if smpo.ValueCCSID == 1208 else "latin-1"
+                self.msg_handle[name] = value.encode().decode(charset)
 
             def dlt(self) -> None:
                 self.msg_handle = {}
@@ -241,6 +246,16 @@ class TestSettings:
             ({"properties": {"é": "x"}}, "property name 'é' is not one MQ takes"),
             ({"username": "app", "password": "pässword"}, "password has a character that is not"),
             ({"queue_manager": "QMÉ"}, "queue_manager has a character that is not ASCII"),
+            (
+                {"conn_name": "mq\x00x(1414)"},
+                "conn_name has a character that is not ASCII, or a NUL",
+            ),
+            ({"conn_name": "mqé(1414)"}, "conn_name has a character that is not ASCII"),
+            (
+                {"conn_name": [f"{n}{'q' * 80}.example.com(1414)" for n in range(3)]},
+                "conn_name has 299 characters; MQ takes at most 264",
+            ),
+            ({"queue_manager": "Q" * 49}, "queue_manager has 49 characters; MQ takes at most 48"),
             ({"properties": {"id": 7}}, "property 'id' is int"),
             ({"properties": "tenant"}, "must be a mapping of name to str, got str"),
         ],

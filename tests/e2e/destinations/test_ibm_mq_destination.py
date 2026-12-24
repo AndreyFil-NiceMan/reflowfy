@@ -155,6 +155,7 @@ def test_a_job_that_cannot_be_sent_says_why_and_writes_nothing(manager, queue, s
         ({"channel": "NOT A CHANNEL"}, "channel 'NOT A CHANNEL' is not a valid channel name"),
         ({"conn_name": "mq:1414"}, "conn_name 'mq:1414' is not 'host(port)'"),
         ({"conn_name": []}, "conn_name is empty"),
+        ({"conn_name": ["q" * 140] * 2}, "conn_name has 281 characters; MQ takes at most 264"),
         ({"conn_name": None}, "conn_name must be a str or a list of str"),
         ({"properties": {"order-id": "{id}"}}, "property name 'order-id' is not one MQ takes"),
     ],
