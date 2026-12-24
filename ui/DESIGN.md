@@ -347,7 +347,7 @@ Borders are 1px hairlines throughout. The two dashed forms carry meaning: a 1.5p
 ## Components
 
 ### App shell
-Quiet and white. The sidebar is `--surface` with a right hairline: the logo of the docs site (`public/logo.svg`, 28px) beside "Reflowfy", an environment box on sunken grey, nav groups labelled in 12px/500 sentence case, nav links 14px/500 Ink Secondary. Hover fills sunken grey; the current page fills Main Wash with Main text and icon and 600 weight. Counts are pills (sunken grey, hairline border); an alert count is solid red with white text. The foot, under a hairline, holds only what needs saying: runs failed in the last 6 h, the mock-data flag, the "Not updating" line. With none of them there is no foot. Focus ring: 2px Main, 2px offset everywhere.
+Quiet and white. The sidebar is `--surface` with a right hairline: the logo of the docs site (`public/logo.svg`, 28px) beside "Reflowfy", nav groups labelled in 12px/500 sentence case, nav links 14px/500 Ink Secondary. Hover fills sunken grey; the current page fills Main Wash with Main text and icon and 600 weight. Counts are pills (sunken grey, hairline border); an alert count is solid red with white text. The foot, under a hairline, holds only what needs saying: runs failed in the last 6 h, the mock-data flag, the "Not updating" line. With none of them there is no foot. Last, at the bottom left, the environment box on sunken grey: Live or Demo, and the version. In a short window the nav links scroll and the box stays in view. Focus ring: 2px Main, 2px offset everywhere.
 
 ### Buttons
 - **Primary**: Main fill, white 13px/600 text, 34px tall, 6px corners; hover deepens to Main Deep; active nudges down 1px.

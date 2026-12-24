@@ -18,6 +18,21 @@ test('the console runs on demo data when no API answers', async ({ page }) => {
   await expect(rail).toContainText('Mock data.')
 })
 
+test('the environment box stays at the bottom left, in a short window too', async ({ page }) => {
+  await page.goto('/')
+  const box = page.locator('.rail-env')
+  for (const height of [900, 420]) {
+    await page.setViewportSize({ width: 1280, height })
+    const at = (await box.boundingBox())!
+    expect(at.x).toBeLessThan(40)
+    expect(height - (at.y + at.height)).toBeGreaterThanOrEqual(0)
+    expect(height - (at.y + at.height)).toBeLessThan(40)
+  }
+  const last = page.getByRole('complementary', { name: 'Main' }).getByRole('link', { name: 'Settings' })
+  await last.click()
+  await expect(page).toHaveURL(/\/settings/)
+})
+
 test('every page of the rail opens', async ({ page }) => {
   await open(page, '/')
   const nav = page.getByRole('complementary', { name: 'Main' }).getByRole('navigation')
