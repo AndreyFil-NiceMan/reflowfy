@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
 import { useExecutionList, useExecutionPage, useMaxRangeDays, useStore, type ExecutionStateFilter } from '../api/store'
 import type { Execution } from '../api/types'
+import { Pick, SearchPick } from '../components/controls'
 import { Crumbs } from '../components/Crumbs'
 import '../components/queue-run.css'
 import { useLevel } from '../components/levels'
@@ -133,32 +134,40 @@ export function Executions() {
               onChange={(e) => set('q', e.target.value)}
             />
           </div>
-          <select className="select select-sm" aria-label="Pipeline" value={pipeline} onChange={(e) => set('pipeline', e.target.value)}>
-            <option value="">All pipelines</option>
-            {pipelines.map((p) => (
-              <option key={p.name} value={p.name}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-          <select className="select select-sm" aria-label="Started by" value={trigger} onChange={(e) => set('trigger', e.target.value)}>
-            <option value="">Any trigger</option>
-            <option value="api">Manual / API</option>
-            <option value="schedule">Schedule</option>
-            <option value="dlq">DLQ</option>
-            <option value="pipeline_start">Started by a job</option>
-          </select>
-          <select className="select select-sm" aria-label="Time range" value={range} onChange={(e) => set('range', e.target.value === 'all' ? '' : e.target.value)}>
-            <option value="6h">Last 6 hours</option>
-            <option value="24h">Last 24 hours</option>
-            <option value="7d" disabled={!history || maxDays < 7}>
-              Last 7 days{history ? '' : ' (needs history)'}
-            </option>
-            <option value="30d" disabled={!history || maxDays < 30}>
-              Last 30 days{history ? (maxDays < 30 ? ` (${maxDays} days kept)` : '') : ' (needs history)'}
-            </option>
-            <option value="all">{history ? `Any time (${maxDays} days kept)` : 'Any time (about a day kept)'}</option>
-          </select>
+          <SearchPick
+            label="Pipeline"
+            value={pipeline}
+            onChange={(v) => set('pipeline', v)}
+            options={[{ value: '', label: 'All pipelines' }, ...pipelines.map((p) => ({ value: p.name, label: p.name }))]}
+          />
+          <Pick
+            label="Started by"
+            value={trigger}
+            onChange={(v) => set('trigger', v)}
+            options={[
+              { value: '', label: 'Any trigger' },
+              { value: 'api', label: 'Manual / API' },
+              { value: 'schedule', label: 'Schedule' },
+              { value: 'dlq', label: 'DLQ' },
+              { value: 'pipeline_start', label: 'Started by a job' },
+            ]}
+          />
+          <Pick
+            label="Time range"
+            value={range}
+            onChange={(v) => set('range', v === 'all' ? '' : v)}
+            options={[
+              { value: '6h', label: 'Last 6 hours' },
+              { value: '24h', label: 'Last 24 hours' },
+              { value: '7d', label: `Last 7 days${history ? '' : ' (needs history)'}`, disabled: !history || maxDays < 7 },
+              {
+                value: '30d',
+                label: `Last 30 days${history ? (maxDays < 30 ? ` (${maxDays} days kept)` : '') : ' (needs history)'}`,
+                disabled: !history || maxDays < 30,
+              },
+              { value: 'all', label: history ? `Any time (${maxDays} days kept)` : 'Any time (about a day kept)' },
+            ]}
+          />
           {filtered && (
             <button className="btn btn-sm btn-ghost" onClick={clear}>
               <X size={13} /> Clear filters

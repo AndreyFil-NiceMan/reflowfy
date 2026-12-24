@@ -1,0 +1,75 @@
+/* Popups of controls.tsx (Base UI): the look is the console's own. */
+.pick {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  background-image: none;
+  padding-right: var(--s-2);
+  text-align: left;
+}
+.select-sm.pick { width: auto; min-width: 150px; }
+.pick > svg { flex: none; color: var(--ink-3); }
+.pick[data-popup-open] {
+  border-color: var(--main-text);
+  box-shadow: 0 0 0 3px var(--main-soft);
+}
+.popup-layer { z-index: 60; outline: none; }
+.popup {
+  min-width: var(--anchor-width);
+  max-width: min(420px, var(--available-width));
+  padding: var(--s-1);
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-dialog);
+  font-size: var(--t-13);
+  outline: none;
+  transform-origin: var(--transform-origin);
+  transition: opacity 120ms var(--ease), transform 120ms var(--ease);
+}
+.popup[data-starting-style], .popup[data-ending-style] { opacity: 0; transform: translateY(-4px); }
+.popup-list { max-height: min(320px, calc(var(--available-height) - 60px)); overflow-y: auto; outline: none; }
+.popup-search {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin: calc(-1 * var(--s-1)) calc(-1 * var(--s-1)) var(--s-1);
+  padding: 0 var(--s-3);
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-3);
+}
+.popup-search input { flex: 1; min-width: 0; height: 36px; border: 0; outline: none; background: none; color: var(--ink); }
+.popup-item {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-height: 30px;
+  padding: 5px 10px;
+  border-radius: var(--radius);
+  cursor: pointer;
+  outline: none;
+  user-select: none;
+}
+.popup-item > svg { flex: none; color: var(--ink-3); }
+.popup-item .popup-check { margin-left: auto; color: var(--main-text); }
+.popup-item[data-highlighted] { background: var(--surface-2); }
+.popup-item[data-selected] { background: var(--main-soft); color: var(--main-text); font-weight: 600; }
+.popup-item[data-disabled] { color: var(--ink-3); opacity: 0.6; cursor: not-allowed; }
+.popup-rule { height: 1px; margin: var(--s-1) 0; background: var(--line); }
+.popup-empty { padding: var(--s-3); color: var(--ink-3); }
+.popup-empty:empty { padding: 0; }
+.tip {
+  max-width: 300px;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  background: var(--ink);
+  color: var(--surface);
+  font-size: var(--t-12);
+  line-height: 1.4;
+  box-shadow: 0 6px 16px -6px light-dark(rgba(9, 18, 31, 0.4), rgba(0, 0, 0, 0.7));
+  transition: opacity 120ms var(--ease);
+}
+.tip[data-starting-style], .tip[data-ending-style] { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .popup, .tip { transition: none; } }

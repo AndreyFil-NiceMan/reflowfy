@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ArrowRight, Ban, CalendarPlus, ChevronLeft, ChevronRight, CircleAlert, OctagonX, Pause, Play, RotateCcw } from 'lucide-react'
+import { ArrowRight, Ban, CalendarPlus, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, OctagonX, Pause, Play, RotateCcw } from 'lucide-react'
 import {
   cancelExecution,
   errorsFor,
@@ -19,6 +19,7 @@ import * as live from '../api/live'
 import { useHistory } from '../api/useHistory'
 import { JOB_STATES } from '../api/types'
 import type { Execution, Job, JobState } from '../api/types'
+import { ActionMenu } from '../components/controls'
 import { Crumbs } from '../components/Crumbs'
 import { Capacity, CopyText, Empty, Flap, JobFlow, NoJobsCallout, NoJobsTag, Skeleton, StateBadge, stateLabel, useLoaded } from '../components/bits'
 import { Dialog, Drawer, useToast } from '../components/overlays'
@@ -190,17 +191,24 @@ export function ExecutionDetail() {
               <RotateCcw size={14} /> Retry failed jobs
             </button>
           )}
-          <button className="btn" onClick={() => setQueueing(true)}>
-            <CalendarPlus size={14} /> Send to DLQ…
-          </button>
           <KibanaLink filter={{ execution_id: e.execution_id }} from={e.created_at} to={e.completed_at} />
+          <ActionMenu
+            button={
+              <button className="btn">
+                More <ChevronDown size={14} aria-hidden="true" />
+              </button>
+            }
+            actions={[
+              { label: 'Send to DLQ…', icon: <CalendarPlus size={14} />, run: () => setQueueing(true) },
+              ...(terminal
+                ? []
+                : [{ label: 'Force fail…', icon: <OctagonX size={14} />, run: () => setDialog('fail'), apart: true }]),
+            ]}
+          />
           {!terminal && (
             <div className="danger-zone">
               <button className="btn btn-danger" onClick={() => setDialog('cancel')}>
                 <Ban size={14} /> Cancel execution
-              </button>
-              <button className="btn btn-ghost" onClick={() => setDialog('fail')}>
-                <OctagonX size={14} /> Force fail
               </button>
             </div>
           )}

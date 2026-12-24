@@ -15,6 +15,7 @@ import {
   type Range,
   type Window,
 } from '../lib/timeline'
+import { Tip } from './controls'
 import { clock, dayClock, duration } from '../lib/format'
 
 export interface TimeRange {
@@ -215,28 +216,38 @@ export function TimeRangeBar({ time, history }: { time: TimeRange; history: bool
   return (
     <div className="range-bar" ref={root} data-guide="range">
       <div className="btn-group">
-        <button type="button" className="btn btn-icon" aria-label="Move back in time" title="Move back in time" disabled={atStart} onClick={() => time.move(-0.5)}>
-          <ChevronLeft size={16} aria-hidden="true" />
-        </button>
+        <Tip text="Move back in time">
+          <button type="button" className="btn btn-icon" aria-label="Move back in time" disabled={atStart} onClick={() => time.move(-0.5)}>
+            <ChevronLeft size={16} aria-hidden="true" />
+          </button>
+        </Tip>
         <button ref={button} type="button" className="btn range-button" aria-expanded={open} aria-controls="range-menu" onClick={() => setOpen(!open)}>
           <Clock3 size={15} aria-hidden="true" />
           <span className="num">{rangeText(time.range)}</span>
           <ChevronDown size={15} aria-hidden="true" />
         </button>
-        <button type="button" className="btn btn-icon" aria-label="Move forward in time" title="Move forward in time" disabled={atEnd} onClick={() => time.move(0.5)}>
-          <ChevronRight size={16} aria-hidden="true" />
-        </button>
+        <Tip text="Move forward in time">
+          <button type="button" className="btn btn-icon" aria-label="Move forward in time" disabled={atEnd} onClick={() => time.move(0.5)}>
+            <ChevronRight size={16} aria-hidden="true" />
+          </button>
+        </Tip>
       </div>
       <div className="btn-group">
-        <button type="button" className="btn btn-icon" aria-label="Zoom out" title="Zoom out" disabled={atStart && atEnd} onClick={() => time.zoom(2)}>
-          <Minus size={16} aria-hidden="true" />
-        </button>
-        <button type="button" className="btn btn-icon" aria-label="Zoom in" title="Zoom in" disabled={to - from <= SHORTEST * 1.01} onClick={() => time.zoom(0.5)}>
-          <Plus size={16} aria-hidden="true" />
-        </button>
-        <button type="button" className="btn btn-icon" aria-label="Back to the previous range" title="Back to the previous range" disabled={!time.canUndo} onClick={time.undo}>
-          <Undo2 size={16} aria-hidden="true" />
-        </button>
+        <Tip text="Zoom out">
+          <button type="button" className="btn btn-icon" aria-label="Zoom out" disabled={atStart && atEnd} onClick={() => time.zoom(2)}>
+            <Minus size={16} aria-hidden="true" />
+          </button>
+        </Tip>
+        <Tip text="Zoom in">
+          <button type="button" className="btn btn-icon" aria-label="Zoom in" disabled={to - from <= SHORTEST * 1.01} onClick={() => time.zoom(0.5)}>
+            <Plus size={16} aria-hidden="true" />
+          </button>
+        </Tip>
+        <Tip text="Back to the previous range">
+          <button type="button" className="btn btn-icon" aria-label="Back to the previous range" disabled={!time.canUndo} onClick={time.undo}>
+            <Undo2 size={16} aria-hidden="true" />
+          </button>
+        </Tip>
       </div>
       <button type="button" className="btn live-button" aria-pressed={time.following} onClick={() => !time.following && time.follow()}>
         <i aria-hidden="true" />
