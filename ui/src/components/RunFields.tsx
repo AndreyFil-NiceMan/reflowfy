@@ -6,7 +6,7 @@ import type { SearchableSource } from '../api/schema'
 import { searchableSources, useStore } from '../api/store'
 import type { Pipeline, PipelineParameter } from '../api/types'
 import { num } from '../lib/format'
-import { asText, describeRecords, masked, REASON_MAX, type RunForm } from '../lib/runForm'
+import { asText, describeRecords, masked, REASON_MAX, unsetBool, type RunForm } from '../lib/runForm'
 import { Archaeologist } from './Archaeologist'
 import './queue-run.css'
 
@@ -179,7 +179,7 @@ function ParamField({
   onChange: (v: string | boolean) => void
 }) {
   const id = `p-${x.name}`
-  if (x.type === 'bool') {
+  if (x.type === 'bool' && !unsetBool(x)) {
     return (
       <div className="field">
         <span className="label mono">{x.name}</span>
@@ -201,7 +201,13 @@ function ParamField({
         <span className="mono">{x.name}</span>
         <span className="req">{x.required ? 'required' : 'optional'}</span>
       </label>
-      {x.choices ? (
+      {x.type === 'bool' ? (
+        <select className="select" {...common} value={String(value)} onChange={(e) => onChange(e.target.value)}>
+          <option value="">Not set</option>
+          <option value="true">true</option>
+          <option value="false">false</option>
+        </select>
+      ) : x.choices ? (
         <select className="select" {...common} value={String(value)} onChange={(e) => onChange(e.target.value)}>
           {!x.required && x.default === undefined && <option value="">Not set</option>}
           {x.required && !value && <option value="">Choose…</option>}
@@ -227,6 +233,7 @@ function ParamField({
           <>
             {note && <strong>{note} </strong>}
             {x.description} {x.type === 'int' || x.type === 'float' ? `(${x.type})` : ''}
+            {x.type === 'list' && 'Commas between the items; quote a number to send it as text.'}
           </>
         )}
       </span>

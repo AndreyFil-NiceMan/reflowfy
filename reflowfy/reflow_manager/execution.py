@@ -102,6 +102,8 @@ class ExecutionPage:
     active_since: Optional[datetime] = None
     #: The last execution id of the previous page: rows listed after it.
     before: Optional[str] = None
+    #: Only the newest run of each pipeline.
+    latest: bool = False
 
 
 class DriverSnapshot(NamedTuple):
@@ -276,6 +278,19 @@ class ExecutionManager:
             query = query.filter(Execution.created_at >= page.since)
         if page.until is not None:
             query = query.filter(Execution.created_at < page.until)
+        if page.latest:
+            newest = (
+                self.db.query(Execution.pipeline_name, func.max(Execution.created_at).label("at"))
+                .group_by(Execution.pipeline_name)
+                .subquery()
+            )
+            query = query.join(
+                newest,
+                and_(
+                    Execution.pipeline_name == newest.c.pipeline_name,
+                    Execution.created_at == newest.c.at,
+                ),
+            )
         if page.active_since is not None:
             query = query.filter(
                 or_(Execution.completed_at.is_(None), Execution.completed_at >= page.active_since)

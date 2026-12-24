@@ -35,8 +35,8 @@
               value: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
             - name: KAFKA_TOPIC
               value: {{ include "reflowfy.kafka.topic" . | quote }}
-            {{- if .Values.kafka.sasl.enabled }}
-            {{- include "reflowfy.kafka.saslEnv" . | nindent 12 }}
+            {{- with include "reflowfy.kafka.securityEnv" . }}
+            {{- . | nindent 12 }}
             {{- end }}
             - name: PIPELINE_MODULE
               value: {{ .Values.reflowManager.pipelineModule | quote }}

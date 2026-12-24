@@ -143,7 +143,12 @@ class JobManager:
         return self.db.query(Job).filter(Job.job_id.in_(job_ids)).order_by(*order).all()
 
     def count_parked(self, execution_id: str) -> int:
-        """Pending jobs parked between slices by their record rate limit."""
+        """Pending jobs parked between slices by their record rate limit.
+
+        Not one that failed and waits for its ``job_retry`` backoff: it keeps its position
+        (``parked_sent``) but takes no tokens, and counted here two of them held every slot
+        of the run until their backoff ended.
+        """
         count: int = (
             self.db.query(func.count())
             .select_from(Job)
@@ -151,6 +156,7 @@ class JobManager:
                 Job.execution_id == execution_id,
                 Job.state == JobState.PENDING,
                 Job.parked_sent.isnot(None),
+                Job.stats["parked"].as_boolean().is_(True),
             )
             .scalar()
         ) or 0

@@ -3,18 +3,15 @@ import { Link } from 'react-router-dom'
 import { CalendarClock, Play, Search } from 'lucide-react'
 import { pipelineSummaries, rangeAllowed, type RangeKey } from '../api/analytics'
 import * as historyRead from '../api/history'
-import { useMaxRangeDays, useStore } from '../api/store'
+import { useLastRuns, useMaxRangeDays, useStore } from '../api/store'
 import type { PipelineHistory } from '../api/schema'
-import type { Execution, Pipeline } from '../api/types'
+import type { Pipeline } from '../api/types'
 import { useHistory } from '../api/useHistory'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Plate, Spark, StateBadge } from '../components/bits'
+import { LoadProblems } from '../components/LoadProblems'
 import { useLevel } from '../components/levels'
 import { ago, cronText, duration, num, rate } from '../lib/format'
-
-function lastRun(executions: Execution[], name: string) {
-  return executions.find((e) => e.pipeline_name === name)
-}
 
 /** How the pipeline's runs went over the range (`GET /analytics/pipelines`). */
 function Record({ of: h, loading }: { of: PipelineHistory | undefined; loading: boolean }) {
@@ -37,7 +34,8 @@ function Record({ of: h, loading }: { of: PipelineHistory | undefined; loading: 
 
 export function Pipelines() {
   const pipelines = useStore((s) => s.pipelines)
-  const executions = useStore((s) => s.executions)
+  const problems = useStore((s) => s.problems)
+  const lastRuns = useLastRuns()
   const [q, setQ] = useState('')
   const [kind, setKind] = useState<'all' | 'pull' | 'push' | 'scheduled'>('all')
   const { history } = useLevel()
@@ -67,6 +65,8 @@ export function Pipelines() {
           </p>
         </div>
       </div>
+
+      <LoadProblems problems={problems} />
 
       <section className="panel">
         <div className="filters" role="search">
@@ -100,7 +100,7 @@ export function Pipelines() {
 
         {groups.length === 0 ? (
           <Empty title="No pipeline matches" action={<button className="btn" onClick={() => { setQ(''); setKind('all') }}>Clear filters</button>}>
-            A pipeline that fails to construct is skipped at registration without an error; check the manager’s startup logs if one is missing.
+            {problems.length > 0 && 'One that did not load is not listed: see the errors above.'}
           </Empty>
         ) : (
           groups.map(([folder, list]) => (
@@ -110,7 +110,7 @@ export function Pipelines() {
                 <span className="dim">{list.length} {list.length === 1 ? 'pipeline' : 'pipelines'}</span>
               </div>
               {list.map((p) => {
-                const last = lastRun(executions, p.name)
+                const last = lastRuns.get(p.name)
                 return (
                   <div key={p.name} className={history ? 'pipe-row pipe-row-history' : 'pipe-row'}>
                     <div>

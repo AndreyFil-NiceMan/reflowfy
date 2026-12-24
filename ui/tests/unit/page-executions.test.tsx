@@ -145,6 +145,15 @@ describe('Executions live', () => {
     expect(within(old).queryByText(/Manual \/ API · /)).toBeNull()
   })
 
+  it('finds a pipeline whose name has capitals', async () => {
+    const api = fakeApi()
+    api.db.executions[2].pipeline_name = 'OrdersEU'
+    const { user } = await renderAt('/executions')
+    await onSource('live')
+    await user.type(screen.getByRole('textbox', { name: 'Filter this page by execution ID or pipeline' }), 'OrdersE')
+    expect(await screen.findByText('OrdersEU', { selector: 'td *' })).toBeInTheDocument()
+  })
+
   it('asks the manager for the filters and pages on its before= cursor', async () => {
     const api = fakeApi()
     const ago = (m: number) => new Date(Date.now() - m * 60_000).toISOString().replace('Z', '')

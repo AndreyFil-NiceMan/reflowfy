@@ -1,5 +1,6 @@
 """``reflowfy test`` inputs: finding the pipeline and collecting its parameters."""
 
+import copy
 import sys
 import importlib.util
 import json
@@ -416,15 +417,18 @@ def collect_params(
                 value = maybe
             else:
                 if default_val is not None:
-                    default_str: Any = str(default_val)
+                    default_str: Any = _shown_default(default_val)
                 elif not param.required:
                     default_str = ""  # Enter leaves it unset
                 else:
                     default_str = ...
                 while True:
-                    raw = _choice_by_number(
-                        param, Prompt.ask(f"    → {param.name}", default=default_str)
-                    )
+                    answer = Prompt.ask(f"    → {param.name}", default=default_str)
+                    if default_val is not None and answer is default_str:
+                        # Enter: the default itself, not its text read back.
+                        value = copy.deepcopy(default_val)
+                        break
+                    raw = _choice_by_number(param, answer)
                     if raw == "" and default_str == "":
                         value = UNSET  # optional, no default: left unset (it was set to "")
                         break
@@ -450,6 +454,14 @@ def collect_params(
             continue
 
     return params
+
+
+def _shown_default(default: Any) -> str:
+    """A default as the prompt shows it: a dict or list as the JSON it would be typed as."""
+    if isinstance(default, (dict, list)):
+        # Only shown: what JSON cannot hold (a date, a key that is a tuple) must not stop it.
+        return json.dumps(default, ensure_ascii=False, default=str, skipkeys=True)
+    return f"{default}"
 
 
 def stdin_is_terminal() -> bool:

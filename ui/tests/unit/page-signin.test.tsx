@@ -48,6 +48,30 @@ describe('Sign-in on the API', () => {
     await waitFor(() => expect(api.sent('GET', /^\/pipelines$/).some((c) => c.auth === 'Bearer s3cret')).toBe(true))
   })
 
+  it.each([
+    ['%2Fexecutions%3Fstate%3Dfailed', '/executions', '?state=failed'],
+    ['%2F%2Fevil.example', '/', ''],
+    ['https%3A%2F%2Fevil.example', '/', ''],
+  ])('goes back to the page asked for: %s', async (to, pathname, search) => {
+    fakeApi({ token: 's3cret' })
+    const { user, router } = await renderAt(`/sign-in?to=${to}`)
+    await waitForSource('reflowfy-api')
+    await user.type(field(), 's3cret')
+    await user.click(submit())
+    await waitFor(() => expect(router.state.location).toMatchObject({ pathname, search }))
+  })
+
+  it('refuses a token no header can hold', async () => {
+    const api = fakeApi({ token: 's3cret' })
+    const { user } = await renderAt('/sign-in')
+    await waitForSource('reflowfy-api')
+    const before = api.calls.length
+    await user.type(field(), 'סוד')
+    await user.click(submit())
+    expect(await screen.findByText(/The API refused this token/)).toBeInTheDocument()
+    expect(api.calls.slice(before).filter((c) => c.path === '/config')).toEqual([])
+  })
+
   it('names the API version it already knows', async () => {
     fakeApi()
     await renderAt('/sign-in')

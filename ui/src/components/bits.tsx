@@ -5,6 +5,7 @@ import type { Execution, ExecutionState, JobState, Pipeline } from '../api/types
 import { JOB_STATES } from '../api/types'
 import { useStore } from '../api/store'
 import { copyText } from '../lib/clipboard'
+import { stringify } from '../lib/exactJson'
 import { num, pct, stationCodes } from '../lib/format'
 import { jobCount, NO_JOBS_LABEL, noJobs } from '../lib/noJobs'
 
@@ -290,7 +291,7 @@ export function ParamTags({ params }: { params: Record<string, unknown> }) {
     <span className="param-tags">
       {entries.map(([k, v]) => (
         <span key={k} className="param-tag mono">
-          <span className="k">{k}</span>=<span className="v">{typeof v === 'string' ? v : JSON.stringify(v)}</span>
+          <span className="k">{k}</span>=<span className="v">{typeof v === 'string' ? v : stringify(v)}</span>
         </span>
       ))}
     </span>

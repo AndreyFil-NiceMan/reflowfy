@@ -45,12 +45,10 @@ def get_helm_chart_path() -> Path:
 
 
 def get_dockerfiles_path() -> Path:
-    """Get path to Dockerfiles (templates for init or dev source)."""
-    # Priority 1: Current directory (User project or Development mode)
+    """Where `build` finds the Dockerfiles: the project's own, else the package's."""
     if Path("Dockerfile.api").exists() or Path("Dockerfile.reflow-manager").exists():
         return Path(".")
 
-    # Priority 2: Templates bundled in package (Production/Init mode)
     return get_package_path() / "templates"
 
 

@@ -18,7 +18,7 @@ import {
   Sun,
   Workflow,
 } from 'lucide-react'
-import { useStore } from '../api/store'
+import { failedRecently, useStore } from '../api/store'
 import { CommandPalette } from './overlays'
 import { GuideLesson, GuideMenu } from './Guide'
 import { guideMarks, markGuide, type Lesson } from '../lib/guide'
@@ -56,7 +56,7 @@ export function Shell() {
   const location = useLocation()
   const dark = useDark()
   const running = useStore((s) => s.executions.filter((e) => e.state === 'running' || e.state === 'pending').length)
-  const failing = useStore((s) => s.executions.filter((e) => e.state === 'failed' && Date.parse(e.created_at) > Date.now() - 6 * 3600_000).length)
+  const failing = useStore(failedRecently)
   const due = useStore((s) => s.dlq.filter((d) => Date.parse(d.scheduled_for) <= Date.now()).length)
   const paused = useStore((s) => s.schedules.filter((x) => x.paused).length)
   const source = useStore((s) => s.source)

@@ -2,7 +2,7 @@
 // polls the API and calls the real routes. Each test loads the store fresh.
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { archivedRow, dlqRow, fakeApi, history, historyStatus, jobRow, noApi, type FakeApi } from './fakeApi'
+import { ago, archivedRow, dlqRow, errorGroup, execution, fakeApi, history, historyStatus, jobRow, noApi, type FakeApi } from './fakeApi'
 
 const NO_OPTIONS = { rate_limit: null, record_rate_limit: null, reason: null }
 
@@ -62,7 +62,7 @@ describe('choosing the data', () => {
     const { state, store } = await load()
     expect(state()).toMatchObject({ source: 'probing', executions: [], pipelines: [], loaded: false })
     store.start()
-    await waitFor(() => expect(state().poll_error).toBe('The API did not answer. Nothing was changed.'))
+    await waitFor(() => expect(state().poll_error).toBe('The API did not answer.'))
 
     vi.stubGlobal('fetch', answer)
     const heal = api.fail('GET', /^\/config$/, 503, { detail: 'starting' })
@@ -362,7 +362,7 @@ describe('the mock stand-in', () => {
   it('says why an action failed', async () => {
     const { store } = await mockStore()
     expect(store.failure(new store.ActionError('Refused'))).toBe('Refused')
-    expect(store.failure(new Error('x'))).toBe('The manager did not answer. Nothing was changed.')
+    expect(store.failure(new Error('x'))).toContain('not known whether this was done')
   })
 })
 
@@ -396,7 +396,40 @@ describe('the live store', () => {
     api.fail('POST', /resume$/, 502, {})
     await expect(store.resumeExecution('e-run-0001')).rejects.toThrow('The manager is unavailable (502)')
     vi.mocked(fetch).mockRejectedValueOnce(new TypeError('offline'))
-    await expect(store.pauseExecution('e-run-0001')).rejects.toThrow('The API did not answer. Nothing was changed.')
+    await expect(store.pauseExecution('e-run-0001')).rejects.toThrow('not known whether this was done')
+  })
+
+  it('keeps the last 24 hours it read while the manager is down', async () => {
+    const api = fakeApi()
+    api.db.day = { groups: [errorGroup({ count: 3 })] }
+    const { store, state } = await liveStore(api)
+    await waitFor(() => expect(state().day).not.toBeNull())
+    const back = api.fail('GET', /^\/stats\//, 502, {})
+    const { unmount } = renderHook(() => store.useDayOnOpen())
+    await waitFor(() => expect(state().day_error).toBe('The manager is unavailable'))
+    expect(state().day?.errors).toMatchObject([{ count: 3 }])
+    // The rest of the console was read, so it is not said to be down.
+    expect(state().poll_error).toBeNull()
+    back()
+    unmount()
+    renderHook(() => store.useDayOnOpen())
+    await waitFor(() => expect(state().day_error).toBeNull())
+  })
+
+  it('counts the failed runs of the last hours, however many runs are newer', async () => {
+    const api = fakeApi()
+    api.db.executions = [
+      ...Array.from({ length: 230 }, (_, i) => execution({ execution_id: `e-busy-${i}`, pipeline_name: 'busy', state: 'completed', created_at: ago(i / 10) })),
+      execution({ execution_id: 'e-daily', state: 'failed', created_at: ago(180), completed_at: ago(170) }),
+      execution({ execution_id: 'e-before', state: 'failed', created_at: ago(400), completed_at: ago(390) }),
+    ]
+    const { store, state } = await liveStore(api)
+    expect(state().executions.some((e) => e.execution_id === 'e-daily')).toBe(false)
+    await waitFor(() => expect(store.failedRecently(state())).toBe(1))
+    // Retried since, says the list: no failed run any more.
+    const retried = { ...state().executions[0], execution_id: 'e-daily', state: 'running' as const }
+    expect(store.failedRecently({ ...state(), executions: [retried] })).toBe(0)
+    expect(store.failedRecently({ ...state(), failed_recently: [], executions: [{ ...retried, state: 'failed' }] })).toBe(1)
   })
 
   it('says so when a retry matched no failed job', async () => {
@@ -658,5 +691,25 @@ describe('the deployment\'s level', () => {
     await waitFor(() => expect(api.sent('GET', /^\/system\/health$/).length).toBeGreaterThanOrEqual(2))
     expect(api.sent('GET', /^\/analytics\/status$/)).toHaveLength(1)
     stop()
+  })
+})
+
+describe('a page that is left', () => {
+  it('runs no demo after it, starts again when opened again, and then stops its ticker', async () => {
+    noApi()
+    const { store, state } = await load()
+    const intervals = vi.spyOn(window, 'setInterval')
+    store.start()()
+    await new Promise((done) => setTimeout(done, 20))
+    expect(intervals).not.toHaveBeenCalled() // the answer came after the page was left
+
+    const cleared = vi.spyOn(window, 'clearInterval')
+    const stop = store.start()
+    await waitFor(() => expect(state().source).toBe('mock'))
+    const ticker = intervals.mock.results[intervals.mock.calls.findIndex(([, ms]) => ms === 2000)].value
+    expect(cleared).not.toHaveBeenCalledWith(ticker)
+    stop()
+    expect(cleared).toHaveBeenCalledWith(ticker)
+    vi.restoreAllMocks()
   })
 })

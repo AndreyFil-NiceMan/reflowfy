@@ -34,7 +34,7 @@ from reflowfy.execution.content_dedup import destination_identity
 from reflowfy.execution.job_runner import job, preview_runtime_params
 from reflowfy.testing.cassette import FixtureError, Session, UnmockedCallError, activate
 from reflowfy.testing.diff import REDACTED, diff_values, redact, summarize, without_fields
-from reflowfy.testing.result import PipelineResult
+from reflowfy.testing.result import JobResult, PipelineResult
 from reflowfy.testing.runner import (
     PipelineRef,
     StepHooks,
@@ -80,7 +80,10 @@ class PipelineFixture:
     http: List[Dict[str, Any]] = field(default_factory=lambda: [])
     source_calls: List[Dict[str, Any]] = field(default_factory=lambda: [])
     step_outputs: Dict[str, List[Any]] = field(default_factory=lambda: {})
-    """Frozen step -> its output per job (``None`` where it did not run)."""
+    """Frozen step (``name``, ``name#2`` for its second use in the chain, …) -> its output
+    per job (``None`` where it did not run)."""
+    step_params: Dict[str, List[Any]] = field(default_factory=lambda: {})
+    """The same keys -> what the step wrote to ``runtime_params``, per job."""
     frozen_steps: List[str] = field(default_factory=lambda: [])
     expected: Dict[str, Any] = field(default_factory=lambda: {})
     ignore: List[str] = field(default_factory=lambda: [])
@@ -105,6 +108,7 @@ class PipelineFixture:
             "http": self.http,
             "source_calls": self.source_calls,
             "step_outputs": self.step_outputs,
+            "step_params": self.step_params,
             "frozen_steps": self.frozen_steps,
             "expected": self.expected,
             "ignore": self.ignore,
@@ -152,6 +156,7 @@ def load_fixture(path: Union[str, Path]) -> PipelineFixture:
         http=list(data.get("http") or []),
         source_calls=list(data.get("source_calls") or []),
         step_outputs=dict(data.get("step_outputs") or {}),
+        step_params=dict(data.get("step_params") or {}),
         frozen_steps=list(data.get("frozen_steps") or []),
         expected=dict(data.get("expected") or {}),
         ignore=list(data.get("ignore") or []),
@@ -244,7 +249,7 @@ def replay(
         strict_sources=True,
         redact_query=fixture.redacted,
     )
-    hooks = StepHooks(frozen={name: fixture.step_outputs[name] for name in frozen})
+    hooks = StepHooks(frozen=set(frozen), outputs=fixture.step_outputs, written=fixture.step_params)
     with activate(session):
         return execute(fork, flat, lambda: plan, session, hooks=hooks)
 
@@ -497,10 +502,8 @@ def record_fixture(
             {**call, "records": redact(call["records"], redact_fields)}
             for call in session.recorded_source_calls
         ],
-        step_outputs={
-            name: [redact(outputs.get(recorded.index), redact_fields) for recorded in kept]
-            for name, outputs in hooks.captured.items()
-        },
+        step_outputs=_per_job(hooks, kept, 0, redact_fields),
+        step_params=_per_job(hooks, kept, 1, redact_fields),
         frozen_steps=list(freeze_steps),
         ignore=list(ignore),
         redacted=list(redact_fields),
@@ -537,7 +540,44 @@ def record_fixture(
             f"Leave what changes out of the comparison (--ignore {','.join(fields)}), "
             "or freeze the step that produces it (--freeze-step)."
         )
+    other = _unlike_the_recording(kept, replayed, fixture)
+    if other:
+        fixture.notes.append(
+            "replayed, the pipeline gives other records than the run just recorded, and the "
+            f"fixture expects the replay's:\n{summarize(other, limit=5)}\n"
+            "Expected when a step computes from a masked field; otherwise a step depends on "
+            "something the fixture does not hold"
+        )
     return fixture
+
+
+def _per_job(
+    hooks: StepHooks, kept: List[JobResult], part: int, redact_fields: Sequence[str]
+) -> Dict[str, List[Any]]:
+    """The captured outputs (``part`` 0) or written params (1) of each frozen step, per job."""
+    return {
+        use: [
+            redact(by_job[job.index][part], redact_fields) if job.index in by_job else None
+            for job in kept
+        ]
+        for use, by_job in hooks.captured.items()
+    }
+
+
+def _unlike_the_recording(
+    recorded: List[JobResult], replayed: PipelineResult, fixture: PipelineFixture
+) -> List[str]:
+    """How the replay's records differ from the recorded run's, masked as the fixture is."""
+    lines: List[str] = []
+    for index, (real, again) in enumerate(zip(recorded, replayed.jobs)):
+        before = without_fields(
+            redact(to_json_safe(real.records), fixture.redacted), fixture.ignore
+        )
+        after = without_fields(
+            redact(to_json_safe(again.records), fixture.redacted), fixture.ignore
+        )
+        lines.extend(diff_values(before, after, f"job {index}"))
+    return lines
 
 
 def _field_of(line: str) -> str:

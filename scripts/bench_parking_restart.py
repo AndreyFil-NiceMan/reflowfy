@@ -31,7 +31,8 @@ async def exercise(directory: Path, downtime: float) -> None:
     pwfile = directory / "pw"
     pwfile.write_text(password)
     env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
-    subprocess.run(
+    await asyncio.to_thread(
+        subprocess.run,
         [
             "initdb",
             "-D",

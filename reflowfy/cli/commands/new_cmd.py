@@ -23,13 +23,14 @@ def _folder(kind: str) -> Path:
 def check_name(name: str, what: str) -> None:
     """Refuse a name the generated code cannot use: it becomes a module, a function or a
     class's ``name`` and is imported as ``pipelines.<name>``, so it must be a Python
-    identifier and not a keyword. Exits 2 (a usage error) with nothing written."""
-    if name.isidentifier() and not keyword.iskeyword(name):
+    identifier and not a keyword, in plain English letters as pipeline names are
+    (``core.registry`` refuses ``café``). Exits 2 (a usage error) with nothing written."""
+    if name.isascii() and name.isidentifier() and not keyword.iskeyword(name):
         return
     from reflowfy.cli.utils import console
 
     console.print(
-        f"❌ {name!r} is not a valid {what} name: use letters, digits and underscores, "
+        f"❌ {name!r} is not a valid {what} name: use English letters, digits and underscores, "
         "not starting with a digit, and not a Python keyword (e.g. my_pipeline).",
         style="red",
     )

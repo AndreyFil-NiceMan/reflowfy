@@ -1058,6 +1058,16 @@ def test_executions_filter_by_pipeline_and_state(client, listed):
     assert _ids(client, state="paused") == []
 
 
+def test_the_newest_execution_of_each_pipeline(client, listed):
+    # The console took it from the newest 200 runs: a pipeline older than them had none.
+    assert _ids(client, latest=True) == ["e4", "e2"]
+    assert _ids(client, latest=True, pipeline="other_pipeline") == ["e2"]
+    # The newest run, if it is in that state: not the newest run in that state.
+    assert _ids(client, latest=True, state="failed") == ["e2"]
+    assert _ids(client, latest=True, limit=1) == ["e4"]
+    assert _ids(client, latest=True, before="e4") == ["e2"]
+
+
 def test_executions_are_paged(client, listed):
     assert _ids(client, limit=2) == ["e4", "e3"]
     assert _ids(client, limit=2, offset=2) == ["e2", "e1"]

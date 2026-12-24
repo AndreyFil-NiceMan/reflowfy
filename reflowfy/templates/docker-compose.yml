@@ -56,10 +56,12 @@ services:
     ports:
       - '8001:8001'
     # What your pipelines read, e.g. secret('ORDERS_DB_URL'): KEY=value lines, in a file
-    # that may be absent (needs Docker Compose 2.24). `environment` below wins.
+    # that may be absent, each value taken as written, $ and quotes included (needs Docker
+    # Compose 2.30). `environment` below wins.
     env_file:
       - path: .env.pipelines
         required: false
+        format: raw
     environment:
       DATABASE_URL: postgresql://reflowfy:reflowfy@postgres:5432/reflowfy
       # Kafka settings are ignored in local mode
@@ -196,10 +198,12 @@ services:
     ports:
       - '8000:8000'
     # What your pipelines read, e.g. secret('ORDERS_DB_URL'): KEY=value lines, in a file
-    # that may be absent (needs Docker Compose 2.24). `environment` below wins.
+    # that may be absent, each value taken as written, $ and quotes included (needs Docker
+    # Compose 2.30). `environment` below wins.
     env_file:
       - path: .env.pipelines
         required: false
+        format: raw
     environment:
       API_HOST: 0.0.0.0
       API_PORT: 8000

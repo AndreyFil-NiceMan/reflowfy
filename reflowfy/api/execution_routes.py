@@ -47,9 +47,15 @@ class ChangeRateLimits(BaseModel):
     # A misspelt rate is a 422, not a change that does nothing.
     model_config = ConfigDict(extra="forbid")
 
-    rate_limit: Optional[float] = Field(None, ge=0, strict=True, description="Jobs per minute")
+    rate_limit: Optional[float] = Field(
+        None, ge=0, allow_inf_nan=False, strict=True, description="Jobs per minute"
+    )
     record_rate_limit: Optional[float] = Field(
-        None, ge=0, strict=True, description="Records per minute, every worker of the run together"
+        None,
+        ge=0,
+        allow_inf_nan=False,
+        strict=True,
+        description="Records per minute, every worker of the run together",
     )
 
 
@@ -134,11 +140,13 @@ async def list_executions(
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     before: Optional[str] = None,
+    latest: bool = False,
 ) -> Any:
     """Executions, newest first; ``pipeline``, ``state`` and ``triggered_by`` (each
     comma-separated for several), ``since`` and ``until`` (when it was created) and
     ``active_since`` (still open, or ended from then on) filter, ``limit``/``offset`` page, or
     ``before`` (the last id of the previous page) for pages a new run does not shift.
+    ``latest``: only the newest execution of each pipeline.
 
     Each row is the execution without its runtime params (``/executions/{id}/status``).
     """
@@ -148,6 +156,7 @@ async def list_executions(
         ("state", state),
         ("triggered_by", triggered_by),
         ("before", before),
+        ("latest", latest or None),
     ):
         if value is not None:
             query[key] = value

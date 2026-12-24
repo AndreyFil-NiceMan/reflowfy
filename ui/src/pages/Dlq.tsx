@@ -7,6 +7,7 @@ import { Crumbs } from '../components/Crumbs'
 import { Empty, ParamTags, StateBadge, useNow } from '../components/bits'
 import { Dialog, useToast } from '../components/overlays'
 import { QueueRun, type QueueFrom } from '../components/QueueRun'
+import { stringify } from '../lib/exactJson'
 import { ago, countdown, dayClock, num, shortId } from '../lib/format'
 import { queuedLimits } from '../lib/limits'
 
@@ -243,7 +244,7 @@ export function Dlq() {
       >
         {confirm && (
           <p>
-            <strong>{confirm.pipeline_name}</strong> with <span className="mono">{JSON.stringify(confirm.job_payload)}</span> will not start. If the
+            <strong>{confirm.pipeline_name}</strong> with <span className="mono">{stringify(confirm.job_payload)}</span> will not start. If the
             scheduler starts it in the meantime, the manager answers 400 and the run goes ahead.
           </p>
         )}

@@ -3,7 +3,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { CalendarClock, CircleAlert } from 'lucide-react'
-import { ActionError, scheduleDlq, useStore, useWatchExecution } from '../api/store'
+import { failure, scheduleDlq, useStore, useWatchExecution } from '../api/store'
 import type { ArchivedDlqJob, Execution, Pipeline } from '../api/types'
 import { dayClock, shortId } from '../lib/format'
 import { useRunForm, type Prefill } from '../lib/runForm'
@@ -85,16 +85,16 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
     setBusy(true)
     const at = new Date(form.when)
     try {
-      await scheduleDlq(p.name, form.params, at.toISOString(), form.options)
+      const warnings = await scheduleDlq(p.name, form.params, at.toISOString(), form.options)
       toast(
-        'ok',
+        warnings.length > 0 ? 'fail' : 'ok',
         <>
-          {p.name} queued for {at.toLocaleString('en-GB')}. <Link to="/dlq">Open DLQ</Link>
+          {p.name} queued for {at.toLocaleString('en-GB')}. {warnings.join(' ')} <Link to="/dlq">Open DLQ</Link>
         </>,
       )
       onClose()
     } catch (e) {
-      setRefused(e instanceof ActionError ? e.message : 'The manager did not answer. Nothing was queued.')
+      setRefused(failure(e))
       setBusy(false)
     }
   }

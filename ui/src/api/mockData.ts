@@ -514,6 +514,7 @@ RUNS.forEach((seed, i) => {
     error_message: seed.error ?? null,
     runtime_params: { ...(seed.params ?? {}), ...(i === 0 ? { api_token: '***' } : {}) },
     rate_history: rateHistory(seed, r),
+    record_rate: null,
     stats_read: true,
   })
 })

@@ -131,6 +131,8 @@ export interface Execution {
   /** Jobs finished per minute, oldest first: `/stats` jobs_per_minute when live (the last 30
    * minutes); until /stats answers, what the list polls saw. */
   rate_history: number[]
+  /** What the record rate limit did to its jobs so far; null without one, or until /stats. */
+  record_rate: { jobs_waited: number; wait_seconds: number } | null
   /** The manager's `/stats` has been read: what is in flight and `rate_history` are known. A row of
    * a list says neither. */
   stats_read: boolean

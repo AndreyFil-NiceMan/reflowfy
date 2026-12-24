@@ -121,7 +121,6 @@ def test_init_still_scaffolds_a_project_when_the_package_files_are_unreadable(
 
     monkeypatch.setattr(init_cmd, "get_package_path", broken)
     monkeypatch.setattr(project_mod, "get_package_path", broken)
-    monkeypatch.setattr(init_cmd, "get_dockerfiles_path", broken)
     monkeypatch.setattr(console, "_width", 300)
 
     result = runner.invoke(app, ["init", str(tmp_path / "proj"), "--name", "orders_sync"])

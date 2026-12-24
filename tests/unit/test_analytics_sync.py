@@ -736,6 +736,18 @@ class TestFailures:
         sync.tick()
         assert empty.ids("executions", "execution_id") == ["e1"]
 
+    def test_a_failure_in_the_first_minute_of_a_machine_is_logged_once(
+        self, factory: Any, monkeypatch: Any, caplog: Any
+    ) -> None:
+        now = [3.0]  # seconds since boot
+        monkeypatch.setattr(analytics_sync.time, "monotonic", lambda: now[0])
+        caplog.set_level(logging.WARNING, logger=analytics_sync.__name__)
+        sync = make_sync(factory, FakeClickHouse())
+        for now[0], logged in ((3.0, 1), (50.0, 1), (64.0, 2)):
+            sync.tick()
+            events = [getattr(r, "event", "") for r in caplog.records]
+            assert events.count("analytics_sync_failed") == logged
+
     def test_a_failed_stream_has_the_schema_checked_again(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
     ) -> None:

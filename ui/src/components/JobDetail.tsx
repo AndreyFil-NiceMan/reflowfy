@@ -6,6 +6,7 @@ import type { JobTrace } from '../api/schema'
 import { useStore } from '../api/store'
 import type { Job } from '../api/types'
 import { useHistory } from '../api/useHistory'
+import { stringify } from '../lib/exactJson'
 import { duration, fullTime, num } from '../lib/format'
 import { attemptsOf, jobSteps, type StepRow } from '../lib/jobSteps'
 import { CopyText, StateBadge } from './bits'
@@ -189,12 +190,12 @@ export function JobDetail({ runs, pipelineName }: { runs: Job[]; pipelineName?: 
         </Fold>
         {job.payload && (
           <Fold title="Job message" sub="what the worker was given; credentials masked, long lists cut">
-            <pre className="code">{JSON.stringify(job.payload, null, 2)}</pre>
+            <pre className="code">{stringify(job.payload, 2)}</pre>
           </Fold>
         )}
         {attempt.own && (
           <Fold title="Raw stats" sub="the stored JSON">
-            <pre className="code">{JSON.stringify(attempt.own.stats, null, 2)}</pre>
+            <pre className="code">{stringify(attempt.own.stats, 2)}</pre>
           </Fold>
         )}
       </div>

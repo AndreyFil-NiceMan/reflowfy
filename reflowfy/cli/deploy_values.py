@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 from typing import AbstractSet, Dict, FrozenSet, List, Optional, Tuple
 
-from dotenv import dotenv_values
+from dotenv import dotenv_values, load_dotenv
 
 from reflowfy.cli.project import template_path
 
@@ -85,6 +85,43 @@ def _known() -> FrozenSet[str]:
     }
 
 
+def _compose_text(root: Path) -> str:
+    """The project's docker-compose.yml without its comments; "" when it has none."""
+    path = root / "docker-compose.yml"
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    return "\n".join(x for x in text.splitlines() if not x.lstrip().startswith("#"))
+
+
+def _reads_literally(root: Path) -> bool:
+    """Whether the containers get ``.env.pipelines`` as it is written: ``init``'s compose file
+    says so. Without it Compose drops quotes and reads ``$word`` as a variable."""
+    return "format: raw" in _compose_text(root)
+
+
+def _literal(path: Path) -> Dict[str, str]:
+    """``KEY=value`` lines, each value as written: how ``format: raw`` and
+    ``kubectl create secret --from-env-file`` read the file."""
+    found: Dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        name, equals, value = line.lstrip().partition("=")
+        if name.strip() and equals and not name.startswith("#"):
+            found[name.strip()] = value
+    return found
+
+
+def load_pipelines_env(root: Path) -> None:
+    """Put ``.env.pipelines`` in this process's environment, as the containers get it. What is
+    set already (the shell, ``.env``) stays."""
+    path = root / PIPELINES_ENV
+    if not path.is_file():
+        return
+    if not _reads_literally(root):
+        load_dotenv(dotenv_path=path)
+        return
+    for name, value in _literal(path).items():
+        os.environ.setdefault(name, value)
+
+
 def own_variables(root: Path) -> Tuple[List[str], List[str]]:
     """The names only the user's code can read: in ``.env``, and in ``.env.pipelines``."""
     known = _known()
@@ -119,9 +156,7 @@ def pipelines_env_note(
 
 def compose_env_note(root: Path) -> Optional[str]:
     """The user's own variables that `reflowfy run`'s containers do not get, if any."""
-    compose_path = root / "docker-compose.yml"
-    text = compose_path.read_text() if compose_path.is_file() else ""
-    compose = "\n".join(x for x in text.splitlines() if not x.lstrip().startswith("#"))
+    compose = _compose_text(root)
     passed = set(re.findall(r"\w+", compose))
     in_env, in_file = own_variables(root)
     reads_file = PIPELINES_ENV in compose
@@ -129,11 +164,29 @@ def compose_env_note(root: Path) -> Optional[str]:
     if not reads_file:
         missing += [name for name in in_file if name not in passed]
     if not missing:
-        return None
+        return _expanded_note(root) if reads_file else None
     fix = f"put them in {PIPELINES_ENV}"
     if not reads_file:
         fix += (
-            f" and add `env_file: [{{path: {PIPELINES_ENV}, required: false}}]` to the "
+            f" and add `env_file: [{{path: {PIPELINES_ENV}, required: false, format: raw}}]` to the "
             "reflow-manager and api services in docker-compose.yml"
         )
     return f"⚠️  The containers do not get {', '.join(missing)}: {fix}."
+
+
+def _expanded_note(root: Path) -> Optional[str]:
+    """The variables an older project's containers get changed: Compose reads ``pa$word`` as
+    ``pa``, while `reflowfy test` and the cluster's Secret have it whole."""
+    path = root / PIPELINES_ENV
+    if _reads_literally(root) or not path.is_file():
+        return None
+    # Not in single quotes, where Compose reads no variable either.
+    changed = [n for n, v in _literal(path).items() if re.search(r"^(?!').*\$[A-Za-z_{]", v)]
+    if not changed:
+        return None
+    return (
+        f"⚠️  The containers get {', '.join(changed)} without the part from the $ on: Docker "
+        f"Compose reads it as a variable. Write `env_file: [{{path: {PIPELINES_ENV}, required: "
+        "false, format: raw}]` in the reflow-manager and api services of docker-compose.yml "
+        "(Docker Compose 2.30 or later), and no quotes in the file."
+    )

@@ -680,6 +680,7 @@ def register(app: typer.Typer) -> None:
                     "port": url.port or 5432,
                     "database": url.path.lstrip("/"),
                     "username": url.username,
+                    "options": url.query,
                     "password": url.password or "",
                 }
                 if db_url and not (url.hostname and url.username):
@@ -690,6 +691,11 @@ def register(app: typer.Typer) -> None:
                     "Failed to parse DATABASE_URL. It looks like postgresql://user:password@host:"
                     "5432/database, with a special character in the password written as %XX "
                     "(/ is %2F)."
+                )
+            if re.search(r"(^|&)(ssl)?password=", url.query, re.IGNORECASE):
+                fail(
+                    "DATABASE_URL has a password after the ?. Write it as "
+                    "postgresql://user:password@host, which deploy keeps in a Secret."
                 )
             if db_url:
                 source = env_source("DATABASE_URL")

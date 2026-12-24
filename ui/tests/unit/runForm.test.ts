@@ -34,6 +34,39 @@ describe('useRunForm', () => {
     expect(renderHook(() => useRunForm(p, from, false)).result.current.extra).toBeNull()
   })
 
+  it('reads a list as JSON or as items between commas, and refuses a broken one', () => {
+    const base = PIPELINES.find((x) => x.name === 'customer_sync')!
+    const p = { ...base, parameters: [{ name: 'tags', type: 'list' as const, required: false, description: '' }] }
+    const { result } = renderHook(() => useRunForm(p, undefined, false))
+    const read = (text: string) => {
+      act(() => result.current.setValue('tags', text))
+      return result.current.errors.length > 0 ? result.current.errors[0].text : result.current.params.tags
+    }
+    expect(read('["a", 1]')).toEqual(['a', 1])
+    expect(read('["a", "b"')).toMatch(/Not a valid JSON list/)
+    expect(read('1,2, 3')).toEqual([1, 2, 3])
+    expect(read('1,2, ')).toEqual([1, 2])
+    expect(read('42')).toEqual([42])
+    expect(read('"1", "2"')).toEqual(['1', '2'])
+    expect(read('eu, us')).toEqual(['eu', 'us'])
+    expect(read('{"a":1},{"b":2}')).toEqual([{ a: 1 }, { b: 2 }])
+    expect(read('"a", "b')).toMatch(/Not a valid JSON list/)
+    expect(read('{"a":1},{"b"')).toMatch(/Not a valid JSON list/)
+    expect(read('a[0], it"s')).toEqual(['a[0]', 'it"s'])
+    expect(read('true, 007')).toEqual(['true', '007'])
+  })
+
+  it('refuses a number too large to send', () => {
+    const push = PIPELINES.find((x) => x.kind === 'push')!
+    const { result } = renderHook(() => useRunForm(push, undefined, false))
+    act(() => result.current.setRecords('[{"total": 1e400}]'))
+    expect(result.current.errors[0].text).toContain('1e400 is too large')
+    const p = { ...push, kind: 'pull' as const, parameters: [{ name: 'half', type: 'float' as const, required: false, description: '' }] }
+    const float = renderHook(() => useRunForm(p, undefined, false)).result
+    act(() => float.current.setValue('half', '1e400'))
+    expect(float.current.errors[0].text).toBe('Enter a number, e.g. 2.5.')
+  })
+
   it('reads a bool the way the API does', () => {
     const base = PIPELINES.find((x) => x.name === 'customer_sync')!
     const dry = (v: unknown) =>
@@ -58,5 +91,7 @@ describe('useRunForm', () => {
     expect(describeRecords(['a'])).toBe('1 string')
     expect(describeRecords([{ id: 1 }, {}, 'a'])).toBe('2 objects and 1 string')
     expect(describeRecords([null, null, [1], 'a'])).toBe('2 nulls, 1 list and 1 string')
+    // Past 2^53 a number is kept as a BigInt; it is still a number to the reader.
+    expect(describeRecords([1, 1234567890123456789n])).toBe('2 numbers')
   })
 })

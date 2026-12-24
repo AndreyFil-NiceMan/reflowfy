@@ -1,6 +1,7 @@
 // The one way the console talks to Reflowfy: same-origin requests to the API (which forwards
 // the manager routes it allows), with the token from this tab's sessionStorage.
 import type { Answers, ApiConfig } from './schema'
+import { parse, stringify } from '../lib/exactJson'
 
 export type { ApiConfig }
 
@@ -68,33 +69,38 @@ export function call<R extends keyof Answers>(
   return api<Answers[R]>(path(template, values), { ...rest, method })
 }
 
+/** The request may have arrived before the connection was lost: a run started again on the word
+ * that nothing had happened sent its data twice. */
+export const UNKNOWN_OUTCOME = 'The API did not answer, so it is not known whether this was done. Look before you try again.'
+
 export async function api<T>(route: string, call: Call = {}): Promise<T> {
   const token = call.token ?? sessionStorage.getItem(TOKEN_KEY)
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (token) headers.Authorization = `Bearer ${token}`
   if (call.body !== undefined) headers['Content-Type'] = 'application/json'
   let res: Response
+  let text: string
   try {
     res = await fetch(url(route, call.query), {
       method: call.method ?? 'GET',
       headers,
-      body: call.body === undefined ? undefined : JSON.stringify(call.body),
+      body: call.body === undefined ? undefined : stringify(call.body),
       credentials: 'omit',
     })
+    text = await res.text()
   } catch {
-    throw new ApiError(0, 'The API did not answer. Nothing was changed.')
+    throw new ApiError(0, (call.method ?? 'GET') === 'GET' ? 'The API did not answer.' : UNKNOWN_OUTCOME)
   }
-  const text = await res.text()
   let body: unknown = null
   try {
-    body = text ? JSON.parse(text) : null
+    body = text ? parse(text) : null
   } catch {
     body = null
   }
   if (res.status === 401 && call.token === undefined) {
     // The token was revoked or rotated: back to sign-in, once.
     sessionStorage.removeItem(TOKEN_KEY)
-    if (!location.hash.startsWith('#/sign-in')) location.hash = '#/sign-in'
+    if (!location.hash.startsWith('#/sign-in')) location.hash = `#/sign-in?to=${encodeURIComponent(location.hash.slice(1) || '/')}`
   }
   if (!res.ok) throw new ApiError(res.status, messageOf(res.status, body))
   return body as T

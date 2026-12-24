@@ -4,6 +4,7 @@
 // build. Fields the backend does not keep yet stay null or zero here, never invented;
 // BACKEND_GAPS.md lists them.
 import { ApiError, api, call } from './client'
+import { stringify } from '../lib/exactJson'
 import type * as A from './schema'
 import type {
   ArchivedDlqJob,
@@ -29,7 +30,7 @@ type Row = Record<string, unknown>
 const str = (v: unknown, d = ''): string => (typeof v === 'string' ? v : d)
 const obj = (v: unknown): Row => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Row) : {})
 /** The manager writes naive UTC timestamps; read them as UTC, not local time. */
-const iso = (v: unknown): string | null => {
+export const iso = (v: unknown): string | null => {
   if (typeof v !== 'string') return null
   return /(?:[zZ]|[+-]\d\d:?\d\d)$/.test(v) ? v : `${v}Z`
 }
@@ -182,7 +183,8 @@ export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.Executi
     running,
     dispatched,
     pending: open ? rest - running - dispatched : 0,
-    cancelled: state === 'cancelled' ? rest : 0,
+    // The row does not count them: what is left of a run that ended was cancelled with it.
+    cancelled: open ? 0 : rest,
   }
   const parent = r.parent_execution_id ?? null
   const hooks =
@@ -234,6 +236,7 @@ export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.Executi
     // A list row has no runtime_params: keep what /stats gave rather than blank them each poll.
     runtime_params: r.runtime_params ?? prev?.runtime_params ?? {},
     rate_history: prev?.rate_history ?? [],
+    record_rate: prev?.record_rate ?? null,
     stats_read: prev?.stats_read ?? false,
   }
 }
@@ -270,6 +273,7 @@ export function withStats(e: Execution, s: A.ExecutionStats): Execution {
     in_flight: jobs.dispatched + jobs.running,
     max_in_flight: s.max_in_flight,
     rate_history: s.jobs_per_minute,
+    record_rate: s.record_rate ?? null,
     stats_read: true,
     checkpoints_total: s.checkpoints.length,
     checkpoints_done: s.checkpoints.filter((c) => c.state === 'completed').length,
@@ -563,12 +567,17 @@ const none = {}
 
 export const read = {
   searchableSources: () => call('GET /archaeologist/sources', none),
-  pipelines: () => call('GET /pipelines', none).then((r) => r.pipelines),
+  /** The pipelines, and what of the project did not load. */
+  pipelines: () => call('GET /pipelines', none),
   schedules: () => call('GET /schedules', none, { query: { upcoming: 20 } }).then((r) => r.schedules),
   /** Newest first; the list is a plain array (`before` = the last id pages on from it). */
   executions: (limit = 200) => call('GET /executions', none, { query: { limit } }),
   /** One page of `GET /executions`: the filters as the manager reads them. */
   executionPage: (query: Record<string, string | number | null>) => call('GET /executions', none, { query }),
+  /** The newest run of each pipeline, however many runs are newer. */
+  lastRuns: () => call('GET /executions', none, { query: { latest: 'true', limit: 500 } }),
+  /** The runs created since then that failed. */
+  failedSince: (since: string) => call('GET /executions', none, { query: { state: 'failed', since, limit: 500 } }),
   stats: (id: string) => call('GET /executions/{execution_id}/stats', { execution_id: id }),
   jobs: (id: string, state: JobState | 'all', offset: number, limit: number) =>
     call('GET /executions/{execution_id}/jobs', { execution_id: id }, { query: { state: state === 'all' ? null : state, offset, limit, compact: 'true' } }),
@@ -578,13 +587,15 @@ export const read = {
   /** Grouped by type (`group=error_type`), so the answer is the ErrorGroup half of the route's. */
   errors: (id: string) =>
     call('GET /executions/{execution_id}/errors', { execution_id: id }, { query: { group: 'error_type' } }) as Promise<A.ErrorGroup[]>,
-  /** The last 24 hours across every pipeline; null from a manager without these routes. */
+  /** The last 24 hours across every pipeline; null from a manager without these routes
+   * (a 404). Any other failure is one: totals must not be made up while the manager is down. */
   day: async (): Promise<Day | null> => {
     const since = new Date(Date.now() - 24 * 3_600_000).toISOString()
     try {
       return { errors: (await call('GET /stats/errors', none, { query: { since } })).groups }
-    } catch {
-      return null
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return null
+      throw err
     }
   },
   dlq: () => call('GET /dlq/jobs', none, { query: { limit: 500 } }).then((r) => r.jobs),
@@ -622,7 +633,7 @@ export function runRequest(p: Pipeline, params: Record<string, unknown>, mode: E
   const body: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(params)) {
     if (bodyNames.has(k)) body[k] = v
-    else if (v !== undefined && v !== null && v !== '') query[k] = typeof v === 'object' ? JSON.stringify(v) : String(v)
+    else if (v !== undefined && v !== null && v !== '') query[k] = typeof v === 'object' ? stringify(v) : String(v)
   }
   return { query, body: bodyNames.size ? body : undefined }
 }

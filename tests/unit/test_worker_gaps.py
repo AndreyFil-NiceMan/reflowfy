@@ -10,7 +10,7 @@ from test_worker_executor_paths import (  # type: ignore[import-not-found]  # no
     FakeDest,
     FakePipeline,
     _payload,
-    cancelled_in,
+    cancelled_once,
     register,
     stub_worker,
 )
@@ -27,7 +27,7 @@ async def test_shutdown_mid_send_without_dedup_propagates_and_releases_nothing(
     monkeypatch.setattr(executor_mod, "release_record_hashes", release)
 
     with pytest.raises(asyncio.CancelledError):
-        await cancelled_in(stub_worker.execute_job(_payload("gaps-cancel-nodedup")), 0.2)
+        await cancelled_once(dest.sending, stub_worker.execute_job(_payload("gaps-cancel-nodedup")))
 
     release.assert_not_awaited()
     assert stub_worker.updates == []

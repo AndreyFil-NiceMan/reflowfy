@@ -28,8 +28,8 @@
               value: {{ include "reflowfy.kafka.topic" . | quote }}
             - name: KAFKA_GROUP_ID
               value: {{ include "reflowfy.kafka.groupId" . | quote }}
-            {{- if .Values.kafka.sasl.enabled }}
-            {{- include "reflowfy.kafka.saslEnv" . | nindent 12 }}
+            {{- with include "reflowfy.kafka.securityEnv" . }}
+            {{- . | nindent 12 }}
             {{- end }}
             - name: DATABASE_PASSWORD
               valueFrom:
@@ -192,6 +192,8 @@ spec:
         {{- if .Values.kafka.sasl.enabled }}
         {{- $_ := set $metadata "sasl" (include "reflowfy.kafka.kedaSaslMechanism" .) }}
         {{- $_ := set $metadata "tls" (include "reflowfy.kafka.kedaTls" .) }}
+        {{- else if include "reflowfy.kafka.tlsOnly" . }}
+        {{- $_ := set $metadata "tls" "enable" }}
         {{- end }}
         {{- toYaml (mergeOverwrite $metadata (.Values.worker.keda.triggerMetadata | default dict)) | nindent 8 }}
       {{- if .Values.kafka.sasl.enabled }}

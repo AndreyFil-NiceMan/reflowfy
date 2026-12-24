@@ -341,6 +341,20 @@ def split_plain_list(value: str) -> List[str]:
     return items
 
 
+def names_choice(text: str, choice: Any) -> bool:
+    """Whether text (a query string, a form) names this choice, which is no text itself.
+    A number by its value: JSON has one name for 1 and 1.0, and a form that read the
+    choices ``[0.5, 1.0]`` as JSON sent ``1``, which was refused."""
+    if isinstance(choice, (str, bool)):
+        return False
+    if isinstance(choice, float):
+        try:
+            return float(text) == choice
+        except ValueError:
+            return False
+    return str(choice) == text
+
+
 @dataclass
 class PipelineParameter:
     """
@@ -457,7 +471,7 @@ class PipelineParameter:
             # Text naming a non-str choice: a mixed Literal["a", 1] is typed str, so
             # "1" stayed "1" and was refused although 1 is a choice.
             for choice in self.choices:
-                if not isinstance(choice, (str, bool)) and str(choice) == value:
+                if names_choice(value, choice):
                     return choice
 
         # Already correct type

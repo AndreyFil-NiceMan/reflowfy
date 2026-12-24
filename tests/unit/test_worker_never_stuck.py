@@ -293,7 +293,13 @@ class TestARealStop:
     async def test_the_worker_cancelled_leaves_the_row(self, worker, monkeypatch):
         slow = Dest()
         closed: List[int] = []
-        monkeypatch.setattr(slow, "send", lambda *_: asyncio.sleep(30))
+        sending = asyncio.Event()
+
+        async def send(*_: Any) -> None:
+            sending.set()
+            await asyncio.sleep(30)
+
+        monkeypatch.setattr(slow, "send", send)
 
         async def close() -> None:
             await asyncio.sleep(0.05)
@@ -304,7 +310,8 @@ class TestARealStop:
         for every_task in (False, True):  # asyncio.run's end cancels them all at once
             before = asyncio.all_tasks()
             job = asyncio.ensure_future(worker.execute_job(payload("never_stuck")))
-            await asyncio.sleep(0.2)
+            await asyncio.wait_for(sending.wait(), 5)  # there is a destination to close
+            sending.clear()
             for task in (asyncio.all_tasks() - before) if every_task else {job}:
                 task.cancel()
             with pytest.raises(asyncio.CancelledError):

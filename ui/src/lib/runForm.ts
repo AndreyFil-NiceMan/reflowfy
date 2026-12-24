@@ -5,6 +5,7 @@
 import { useMemo, useState } from 'react'
 import type { FoundRecords } from '../api/schema'
 import type { Pipeline, PipelineParameter, RunOptions } from '../api/types'
+import { parse, stringify } from './exactJson'
 import { num } from './format'
 
 export type Values = Record<string, string | boolean>
@@ -26,7 +27,7 @@ export interface FieldError {
 export const REASON_MAX = 500
 
 /** A value as its field shows it: lists and objects as the JSON the field reads back. */
-export const asText = (v: unknown) => (typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v))
+export const asText = (v: unknown) => (typeof v === 'object' && v !== null ? stringify(v) : String(v))
 
 /** Whether the manager put `***` in place of a credential somewhere in it (or in the URL it is):
  * the run's own value is not to be had, and the mask must not be sent as one. */
@@ -41,13 +42,19 @@ const asBool = (v: unknown) => (typeof v === 'string' ? !['false', 'f', 'no', 'n
 /** Whether an earlier run's value can stand in this field (the parameter may have changed since). */
 const fits = (x: PipelineParameter, v: unknown) => v !== undefined && v !== null && (typeof v !== 'object' || x.type === 'list' || x.type === 'dict')
 
+/** An optional bool without a default is None until it is given, which is not false: its field has
+ * a third answer, the empty one. */
+export const unsetBool = (x: PipelineParameter) => x.type === 'bool' && !x.required && x.default === undefined
+
+const boolField = (x: PipelineParameter, v: unknown): string | boolean => (unsetBool(x) ? (v === undefined ? '' : String(asBool(v))) : asBool(v))
+
 export function initialValues(p: Pipeline, from: Record<string, unknown> | undefined): Values {
   const v: Values = {}
   for (const x of p.parameters) {
     const prior = from?.[x.name]
-    if (masked(prior)) v[x.name] = x.type === 'bool' ? Boolean(x.default) : ''
-    else if (fits(x, prior)) v[x.name] = x.type === 'bool' ? asBool(prior) : asText(prior)
-    else if (x.type === 'bool') v[x.name] = Boolean(x.default)
+    if (masked(prior)) v[x.name] = x.type === 'bool' ? boolField(x, x.default) : ''
+    else if (fits(x, prior)) v[x.name] = x.type === 'bool' ? boolField(x, prior) : asText(prior)
+    else if (x.type === 'bool') v[x.name] = boolField(x, x.default)
     else v[x.name] = x.default === undefined || masked(x.default) ? '' : asText(x.default)
   }
   return v
@@ -58,7 +65,7 @@ export function initialValues(p: Pipeline, from: Record<string, unknown> | undef
 function initialRecords(records: unknown): { text: string; note: string | null } {
   if (Array.isArray(records)) {
     if (masked(records)) return { text: '', note: 'These records held credentials, which are masked here. Paste them again.' }
-    return { text: JSON.stringify(records, null, 2), note: null }
+    return { text: stringify(records, 2), note: null }
   }
   const count = isObject(records) ? (records as { count?: unknown }).count : undefined
   if (typeof count !== 'number') return { text: '', note: null }
@@ -67,7 +74,7 @@ function initialRecords(records: unknown): { text: string; note: string | null }
 
 function parseJson(s: string): unknown {
   try {
-    return JSON.parse(s)
+    return parse(s)
   } catch {
     return undefined
   }
@@ -81,9 +88,25 @@ function parameterError(x: PipelineParameter, v: string | boolean | undefined): 
   if (!s) return x.required ? `${x.name} is required.` : null
   if (x.choices && !x.choices.includes(s)) return `Pick one of ${x.choices.join(', ')}.`
   if (x.type === 'int' && !/^-?\d+$/.test(s)) return 'Enter a whole number, e.g. 5000.'
-  if (x.type === 'float' && Number.isNaN(Number(s))) return 'Enter a number, e.g. 2.5.'
+  if (x.type === 'float' && !Number.isFinite(Number(s))) return 'Enter a number, e.g. 2.5.'
   if (x.type === 'dict' && !isObject(parseJson(s))) return 'Enter a JSON object, e.g. {"region": "eu"}.'
+  if (x.type === 'list' && /^["[{]/.test(s) && !readItems(s)) return 'Not a valid JSON list, e.g. ["a", "b"].'
   return null
+}
+
+/** The items of a list field that is written as JSON, brackets or not; null for words. */
+function readItems(s: string): unknown[] | null {
+  const list = parseJson(s)
+  if (Array.isArray(list)) return list
+  const items = parseJson(`[${s.replace(/,\s*$/, '')}]`)
+  if (!Array.isArray(items)) return null
+  return items.every((x) => ['number', 'bigint', 'string', 'object'].includes(typeof x) && x !== null) ? items : null
+}
+
+/** What a list field holds: a JSON list, or its items with commas between them. Numbers are
+ * numbers and quoted text is text, as in JSON; anything else is words. */
+function readList(s: string): unknown[] {
+  return readItems(s) ?? s.split(',').map((w) => w.trim()).filter(Boolean)
 }
 
 /** JSON whose strings are in curly quotes, as phones and word processors type them, with straight
@@ -97,7 +120,7 @@ function readRecords(text: string): { records: unknown[] | null; error: string |
   if (!text.trim()) return no('Paste the records to push: a JSON list of objects or strings.')
   let j: unknown
   try {
-    j = JSON.parse(text)
+    j = parse(text)
   } catch (e) {
     j = parseJson(straightQuotes(text))
     if (j === undefined) return no(`Not valid JSON: ${(e as Error).message}`)
@@ -111,7 +134,7 @@ function readRecords(text: string): { records: unknown[] | null; error: string |
 export function describeRecords(records: unknown[]): string {
   const counts = new Map<string, number>()
   for (const r of records) {
-    const kind = r === null ? 'null' : Array.isArray(r) ? 'list' : typeof r
+    const kind = r === null ? 'null' : Array.isArray(r) ? 'list' : typeof r === 'bigint' ? 'number' : typeof r
     counts.set(kind, (counts.get(kind) ?? 0) + 1)
   }
   const parts = [...counts].map(([k, n]) => `${num(n)} ${k}${n === 1 ? '' : 's'}`)
@@ -119,14 +142,13 @@ export function describeRecords(records: unknown[]): string {
 }
 
 function coerce(x: PipelineParameter, v: string | boolean): unknown {
-  if (x.type === 'bool') return Boolean(v)
-  if (x.type === 'int') return Number.parseInt(String(v), 10)
-  if (x.type === 'float') return Number(v)
-  // A list is a JSON list, or comma-separated words; an object is JSON (checked before).
-  if (x.type === 'list') {
-    const j = parseJson(String(v))
-    return Array.isArray(j) ? j : String(v).split(',').map((w) => w.trim()).filter(Boolean)
+  if (x.type === 'bool') return asBool(v)
+  if (x.type === 'int') {
+    const n = Number(v)
+    return Number.isSafeInteger(n) ? n : /^\s*-?\d+\s*$/.test(String(v)) ? BigInt(String(v)) : n
   }
+  if (x.type === 'float') return Number(v)
+  if (x.type === 'list') return readList(String(v).trim())
   if (x.type === 'dict') return parseJson(String(v))
   return v
 }
@@ -215,7 +237,7 @@ export function useRunForm(p: Pipeline | undefined, from: Prefill | undefined, l
   const beyond = p ? Object.entries(from?.params ?? {}).filter(([k]) => !declared.has(k) && !k.startsWith('_dlq_')) : []
   const free = later && p?.parameters.length === 0
   const copied = free ? beyond.filter(([, v]) => !masked(v)) : []
-  const extra = free ? (typed.extra ?? (copied.length > 0 ? JSON.stringify(Object.fromEntries(copied), null, 2) : '')) : null
+  const extra = free ? (typed.extra ?? (copied.length > 0 ? stringify(Object.fromEntries(copied), 2) : '')) : null
   const extraParams = extra?.trim() ? parseJson(extra) : {}
   const rate = typed.rate ?? asLimit(from?.rate_limit)
   const recordRate = typed.recordRate ?? asLimit(from?.record_rate_limit)
@@ -243,7 +265,7 @@ export function useRunForm(p: Pipeline | undefined, from: Prefill | undefined, l
   for (const x of p?.parameters ?? []) {
     const v = values[x.name]
     if (masked(from?.params[x.name])) notes[`p-${x.name}`] = 'It holds a credential, which is masked here, so it was not copied. Enter it again.'
-    if (x.type !== 'bool' && String(v).trim() === '') continue
+    if (String(v).trim() === '') continue
     params[x.name] = coerce(x, v)
   }
   if (push && !found) params.records = read.records ?? []

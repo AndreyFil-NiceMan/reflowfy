@@ -156,6 +156,44 @@ def test_no_lock_skips_uv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     assert calls == []
 
 
+def test_a_project_is_not_named_as_the_framework_it_depends_on(tmp_path: Path) -> None:
+    """`uv lock` refused it: a project cannot depend on itself."""
+    assert init_cmd._project_name(tmp_path / "Reflowfy") == "reflowfy-project"
+    assert init_cmd._project_name(tmp_path / "reflowfy-jobs") == "reflowfy-jobs"
+
+
+def test_init_inside_another_project_copies_the_packages_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It copied that project's own, edits included, and left out the ones it lacked."""
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "Dockerfile.api").write_text("# local edit\n")
+    monkeypatch.chdir(other)
+    result = CliRunner().invoke(app, ["init", "../new", "--no-lock", "--agent", "none"])
+    assert result.exit_code == 0, result.output
+    names = ["Dockerfile.api", "Dockerfile.reflow-manager", "Dockerfile.worker"]
+    for name in [*names, "docker-compose.yml", "otel-collector.yaml"]:
+        made = (tmp_path / "new" / name).read_text()
+        assert made == (init_cmd.get_package_path() / "templates" / name).read_text(), name
+    # Run again in an older project, it adds what is missing and keeps the rest.
+    result = CliRunner().invoke(app, ["init", ".", "--no-lock", "--agent", "none"])
+    assert result.exit_code == 0, result.output
+    assert (other / "Dockerfile.api").read_text() == "# local edit\n"
+    assert (other / "otel-collector.yaml").is_file()
+
+
+@pytest.mark.parametrize("command", [["new", "pipeline", "café"], ["init", ".", "--name", "café"]])
+def test_a_name_the_framework_refuses_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: List[str]
+) -> None:
+    (tmp_path / "src/pipelines").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(app, command)
+    assert result.exit_code == 2 and "English letters" in result.output
+    assert list((tmp_path / "src/pipelines").iterdir()) == []
+
+
 def test_project_name_fallback(tmp_path: Path) -> None:
     assert init_cmd._project_name(tmp_path / "__") == "reflowfy-project"
 

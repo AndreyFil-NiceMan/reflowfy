@@ -256,7 +256,8 @@ reflowfy_fixtures = ["tests/fixtures", "tests/golden"]
   "source_calls": [{"step": "attach_invoices",
                     "source": {"type": "ElasticSource", "config_hash": "9f2c…"},
                     "records": [{"data": {"invoice_id": "A1"}}]}],
-  "step_outputs": {},                 // frozen step -> its output per job
+  "step_outputs": {},                 // frozen step -> its output per job; "name#2" is its second use
+  "step_params": {},                  // same keys -> what the step wrote to runtime_params
   "frozen_steps": [],
 
   // EXPECTED: what a replay is compared with (the only part --update-fixture rewrites)

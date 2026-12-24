@@ -179,6 +179,13 @@ def test_the_list_forwards_the_time_range_and_the_cursor(client, monkeypatch, se
     }
 
 
+def test_the_list_asks_for_the_newest_of_each_pipeline(client, monkeypatch, sent):
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=[]))
+    assert client.get("/executions", params={"latest": True}).status_code == 200
+    assert client.get("/executions", params={"latest": False}).status_code == 200
+    assert [request.url.params.get("latest") for request in sent] == ["true", None]
+
+
 def test_a_time_that_is_not_one_is_refused_before_the_manager(client, monkeypatch, sent):
     _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=[]))
     assert client.get("/executions", params={"since": "yesterday"}).status_code == 422

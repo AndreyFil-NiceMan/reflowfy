@@ -129,50 +129,76 @@ def make_params(pipeline: PipelineRef, **overrides: Any) -> Dict[str, Any]:
 
 
 class _RecordingStep(BaseTransformation):
-    """Runs the real step and keeps what it returned (``--freeze-step``, recording)."""
+    """Runs the real step and keeps what it returned and wrote to ``runtime_params``
+    (``--freeze-step``, recording)."""
 
-    def __init__(self, inner: Any, session: Session, keep: Callable[[List[Any]], None]) -> None:
+    def __init__(
+        self,
+        inner: Any,
+        session: Session,
+        keep: Callable[[List[Any], Dict[str, Any]], None],
+    ) -> None:
         self.name = str(getattr(inner, "name", ""))
         self._inner = inner
         self._session = session
         self._keep = keep
 
     def apply(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
+        before = copy.deepcopy(to_json_safe(runtime_params))
         self._session.paused = True
         try:
             out, _ = run_step(self._inner, records, runtime_params)
         finally:
             self._session.paused = False
-        self._keep(to_json_safe(out))
+        after: Dict[str, Any] = copy.deepcopy(to_json_safe(runtime_params))
+        written = {k: v for k, v in after.items() if k not in before or before[k] != v}
+        self._keep(to_json_safe(out), written)
         return out
 
 
 class _FrozenStep(BaseTransformation):
     """Returns a step's recorded output instead of running it (replay)."""
 
-    def __init__(self, name: str, output: Any) -> None:
+    def __init__(self, name: str, output: Any, written: Optional[Dict[str, Any]] = None) -> None:
         self.name = name
         self._output = output
+        self._written = written or {}
 
     def apply(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
         if self._output is None:
             raise FixtureError(
                 f"step '{self.name}' is frozen but the fixture holds no output of it for this "
-                f"job. Record the fixture again with --freeze-step {self.name}."
+                "job (one saved by an older version holds no second use of a step). Record the "
+                f"fixture again with --freeze-step {self.name}."
             )
+        runtime_params.update(copy.deepcopy(self._written))
         return copy.deepcopy(self._output)
+
+
+def step_use(name: str, use: int) -> str:
+    """The key of a frozen step's output: its name, and ``name#2``, ``name#3`` for its later
+    uses in one chain (``[add(field="a"), other, add(field="b")]``)."""
+    return name if use == 1 else f"{name}#{use}"
 
 
 @dataclass
 class StepHooks:
     """How a fixture run treats individual steps."""
 
-    frozen: Dict[str, List[Any]] = field(default_factory=lambda: {})
-    """Replay: step name -> its recorded output, one entry per job."""
+    frozen: Set[str] = field(default_factory=lambda: set())
+    """Replay: the steps that are not run."""
+    outputs: Dict[str, List[Any]] = field(default_factory=lambda: {})
+    """Replay: :func:`step_use` -> the recorded output, one entry per job."""
+    written: Dict[str, List[Any]] = field(default_factory=lambda: {})
+    """Replay: :func:`step_use` -> what it wrote to ``runtime_params``, one entry per job."""
     capture: Set[str] = field(default_factory=lambda: set())
     """Record: the steps whose output to keep."""
-    captured: Dict[str, Dict[int, Any]] = field(default_factory=lambda: {})
-    """Filled while recording: step name -> job index -> output."""
+    captured: Dict[str, Dict[int, Tuple[Any, Dict[str, Any]]]] = field(default_factory=lambda: {})
+    """Filled while recording: :func:`step_use` -> job index -> output, params written."""
+
+
+def _of_job(per_job: Optional[List[Any]], job: int) -> Any:
+    return per_job[job] if per_job is not None and job < len(per_job) else None
 
 
 @dataclass
@@ -199,18 +225,23 @@ def _instrument(
         progress.resolutions += 1
         if position < len(steps):
             step = steps[position]
-            name = str(getattr(step, "name", "<unknown>"))
+            names = [str(getattr(s, "name", "<unknown>")) for s in steps[: position + 1]]
+            name = names[-1]
+            use = step_use(name, names.count(name))
+            job_index = progress.job
             if name in hooks.frozen:
-                outputs = hooks.frozen[name]
                 steps[position] = _FrozenStep(
-                    name, outputs[progress.job] if progress.job < len(outputs) else None
+                    name,
+                    _of_job(hooks.outputs.get(use), job_index),
+                    _of_job(hooks.written.get(use), job_index),
                 )
             elif name in hooks.capture:
-                job_index = progress.job
                 steps[position] = _RecordingStep(
                     step,
                     session,
-                    lambda out: hooks.captured.setdefault(name, {}).update({job_index: out}),
+                    lambda out, written: hooks.captured.setdefault(use, {}).update(
+                        {job_index: (out, written)}
+                    ),
                 )
             session.current_step = name
         return steps

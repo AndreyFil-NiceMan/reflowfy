@@ -42,6 +42,12 @@ UI_HEADERS: Dict[str, str] = {
     "Referrer-Policy": "no-referrer",
 }
 
+#: A file under ``assets/`` has its content's hash in its name. The rest (``index.html``, which
+#: names them) is asked for each time: without the header a browser reuses it for a tenth of its
+#: age, so a new tab ran the old console for days after an upgrade.
+CACHE_FOR_GOOD = "public, max-age=31536000, immutable"
+ASK_EVERY_TIME = "no-cache"
+
 
 class _UiFiles(StaticFiles):
     """The UI's files, every answer with :data:`UI_HEADERS`. A missing file or a wrong method
@@ -56,6 +62,9 @@ class _UiFiles(StaticFiles):
                 exc.status_code, exc.detail, headers={**(exc.headers or {}), **UI_HEADERS}
             ) from exc
         response.headers.update(UI_HEADERS)
+        response.headers["Cache-Control"] = (
+            CACHE_FOR_GOOD if path.startswith("assets/") else ASK_EVERY_TIME
+        )
         return response
 
 

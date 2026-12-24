@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { fakeApi, history, noApi } from './fakeApi'
+import { ago, execution, fakeApi, history, noApi } from './fakeApi'
 import { onSource, renderAt, titled, toastSays } from './render'
 
 const section = (name: string) => screen.getByRole('heading', { name, level: 2 }).closest('section')!
@@ -117,6 +117,32 @@ describe('A pipeline on the API', () => {
     await user.click(within(section('Schedules')).getByRole('button', { name: /Pause/ }))
     await user.click(within(dialog()).getByRole('button', { name: /Pause schedule/ }))
     await waitFor(() => expect(screen.getByRole('status')).not.toBeEmptyDOMElement())
+  })
+
+  it('lists its own runs, however many newer ones other pipelines have', async () => {
+    const api = fakeApi()
+    api.db.executions = [
+      ...Array.from({ length: 230 }, (_, i) => execution({ execution_id: `e-busy-${i}`, state: 'completed', created_at: ago(i / 10) })),
+      execution({ execution_id: 'e-daily', pipeline_name: 'enrich_users', state: 'completed', created_at: ago(600), completed_at: ago(598) }),
+    ]
+    await renderAt('/pipelines/enrich_users')
+    await onSource('live')
+    await waitFor(() => expect(section('Recent runs')).toHaveTextContent('1 run · 100% of finished runs completed'))
+    expect(section('Recent runs')).not.toHaveTextContent('Never run here')
+  })
+
+  it('counts over the newest runs, and says when they cannot be read', async () => {
+    const api = fakeApi()
+    api.db.executions = Array.from({ length: 60 }, (_, i) => execution({ execution_id: `e-${i}`, state: 'completed', created_at: ago(i), completed_at: ago(i) }))
+    const { router } = await renderAt('/pipelines/orders_sync')
+    await onSource('live')
+    await waitFor(() => expect(section('Recent runs')).toHaveTextContent('Newest 50 runs'))
+
+    await act(async () => router.navigate('/pipelines/enrich_users'))
+    await waitFor(() => expect(section('Recent runs')).toHaveTextContent('Never run here.'))
+    api.fail('GET', /^\/executions$/, 500, { detail: 'Internal Server Error' })
+    await act(async () => router.navigate('/pipelines/orders_sync'))
+    await waitFor(() => expect(section('Recent runs')).toHaveTextContent('The runs could not be read: Internal Server Error'))
   })
 
   it('says a pipeline that never ran has no runs', async () => {

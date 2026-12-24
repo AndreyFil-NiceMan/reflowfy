@@ -85,7 +85,7 @@ export function Executions() {
   const now = Date.now()
   const rows = useMemo(() => {
     const t = q.trim().toLowerCase()
-    const found = page.rows.filter((e) => !t || e.execution_id.startsWith(t) || e.pipeline_name.includes(t))
+    const found = page.rows.filter((e) => !t || e.execution_id.startsWith(t) || e.pipeline_name.toLowerCase().includes(t))
     const key = (e: Execution) => (sort.key === 'started' ? Date.parse(e.created_at) : sort.key === 'took' ? took(e, now) : e.total_jobs)
     return found.sort((a, b) => (key(a) - key(b)) * sort.dir)
   }, [page.rows, q, sort, now])

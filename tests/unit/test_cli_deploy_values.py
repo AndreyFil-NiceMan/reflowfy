@@ -18,6 +18,7 @@ from reflowfy.cli.deploy_values import (
     LOCAL_ONLY,
     chart_values,
     compose_env_note,
+    load_pipelines_env,
     own_variables,
     pipelines_env_note,
 )
@@ -227,7 +228,9 @@ def test_a_secret_with_no_known_names_is_only_named(tmp_path: Path) -> None:
 def test_compose_reads_the_pipelines_file_in_both_services_that_run_user_code() -> None:
     services = yaml.safe_load((ROOT / "templates/docker-compose.yml").read_text())["services"]
     for service in ("reflow-manager", "api"):
-        assert services[service]["env_file"] == [{"path": ".env.pipelines", "required": False}]
+        assert services[service]["env_file"] == [
+            {"path": ".env.pipelines", "required": False, "format": "raw"}
+        ]
 
 
 def test_run_names_what_the_containers_do_not_get(
@@ -251,9 +254,48 @@ def test_an_older_compose_file_is_told_the_line_it_needs(project: Path) -> None:
     (project / ".env.pipelines").write_text("CRM_TOKEN=x\n")
     note = compose_env_note(project)
     assert note is not None and "do not get TRANSFORM_CONCURRENCY, CRM_TOKEN" in note
-    assert "env_file: [{path: .env.pipelines, required: false}]" in note
+    assert "env_file: [{path: .env.pipelines, required: false, format: raw}]" in note
     (project / "docker-compose.yml").unlink()
     assert "ORDERS_DB_URL" in str(compose_env_note(project))
+
+
+OWN = "# a comment\nPW=pa$word1\n  QUOTED='q'\nno equals sign\n=no name\nURL=x=${HOME}\nSET=file\n"
+
+
+def _own_values(monkeypatch: pytest.MonkeyPatch, root: Path) -> Dict[str, str]:
+    names = ("PW", "QUOTED", "URL", "SET")
+    monkeypatch.setattr(os, "environ", {"SET": "shell", "HOME": "/me"})
+    load_pipelines_env(root)
+    return {name: os.environ.get(name, "") for name in names}
+
+
+def test_a_dollar_in_a_value_is_the_same_for_the_cli_and_the_containers(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pa$word1` was `pa` in the containers: the pipeline worked in `reflowfy test` only."""
+    load_pipelines_env(project)  # no such file yet
+    (project / ".env.pipelines").write_text(OWN)
+    written = {"PW": "pa$word1", "QUOTED": "'q'", "URL": "x=${HOME}", "SET": "shell"}
+    assert _own_values(monkeypatch, project) == written
+    (project / ".env").write_text("")
+    assert compose_env_note(project) is None
+
+
+def test_an_older_compose_file_that_changes_a_value_is_told_so(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    compose = project / "docker-compose.yml"
+    compose.write_text(compose.read_text().replace("format: raw", ""))
+    (project / ".env").write_text("")
+    assert compose_env_note(project) is None  # no file of the user's
+    (project / ".env.pipelines").write_text("PLAIN=x\nCOST=5$\nSINGLE='pa$word'\n")
+    assert compose_env_note(project) is None
+    (project / ".env.pipelines").write_text(OWN)
+    note = compose_env_note(project) or ""
+    assert "PW, URL without the part from the $" in note and "format: raw" in note
+    assert "word1" not in note
+    # And the CLI goes on reading it as before.
+    assert _own_values(monkeypatch, project)["QUOTED"] == "q"
 
 
 def test_the_cli_reads_both_env_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

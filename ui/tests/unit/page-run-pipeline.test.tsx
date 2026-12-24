@@ -8,6 +8,51 @@ const start = (name: string) => screen.getByRole('button', { name: `Start ${name
 const curl = () => screen.getByLabelText('The same request with curl')
 const request = () => screen.getByRole('heading', { name: 'Request' }).closest('aside')!
 
+describe('What the run is sent', () => {
+  const options = { required: false, description: '' }
+
+  it('is the digits typed, not the nearest number JavaScript has', async () => {
+    const api = fakeApi()
+    api.db.pipelines = [
+      { ...listedPipeline({ name: 'big', kind: 'push', records_per_job: 10 }), parameters: [
+        { name: 'records', type: 'array', required: true, description: '' },
+        { name: 'after', type: 'integer', ...options },
+        { name: 'ids', type: 'array', ...options },
+      ] },
+    ]
+    const { user } = await renderAt('/pipelines/big/run')
+    await onSource('live')
+    const records = '[{"order_id":1234567890123456789,"note":"9007199254740993"},{"order_id":-9007199254740993}]'
+    fireEvent.change(await screen.findByLabelText(/^records/), { target: { value: records } })
+    await user.type(screen.getByLabelText(/^after/), '9007199254740993')
+    await user.type(screen.getByLabelText(/^ids/), '9007199254740995, 7')
+    expect(curl()).toHaveTextContent('1234567890123456789')
+    await user.click(start('big'))
+    await waitFor(() => expect(api.sent('POST', /\/run$/)).toHaveLength(1))
+    const [sent] = api.sent('POST', /\/run$/)
+    expect(sent.query.after).toBe('9007199254740993')
+    expect(sent.text).toBe(`{"ids":[9007199254740995,7],"records":${records}}`)
+  })
+
+  it('leaves an optional bool out until it is chosen', async () => {
+    const api = fakeApi()
+    api.db.pipelines = [listedPipeline({ name: 'flags', parameters: [
+      { name: 'dry', type: 'boolean', ...options },
+      { name: 'loud', type: 'boolean', ...options, default: true },
+    ] })]
+    const { user } = await renderAt('/pipelines/flags/run')
+    await onSource('live')
+    const dry = await screen.findByLabelText(/^dry/)
+    expect(curl()).not.toHaveTextContent('dry')
+    expect(curl()).toHaveTextContent('loud=true')
+    await user.selectOptions(dry, 'false')
+    expect(curl()).toHaveTextContent('dry=false')
+    await user.selectOptions(dry, 'true')
+    await user.click(start('flags'))
+    await waitFor(() => expect(api.sent('POST', /\/run$/)[0]?.query).toMatchObject({ dry: 'true', loud: 'true' }))
+  })
+})
+
 describe('Running a pull pipeline on the mock', () => {
   it('refuses missing and bad fields, then starts the run', async () => {
     noApi()

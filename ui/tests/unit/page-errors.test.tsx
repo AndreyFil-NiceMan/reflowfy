@@ -90,6 +90,29 @@ describe('Errors on the API', () => {
     expect(router.state.location.search).toBe('?tab=errors&job=j-k')
   })
 
+  it('keeps what it read, and says so, when the last 24 hours cannot be read again', async () => {
+    const api = fakeApi()
+    api.db.day = { groups: [errorGroup({ error_type: 'ValueError', count: 3, sample_error_message: 'ValueError: x' })] }
+    const { router } = await renderAt('/')
+    await onSource('live')
+    await waitFor(() => expect(api.sent('GET', /^\/stats\/errors$/).length).toBeGreaterThan(0))
+    api.fail('GET', /^\/stats\//, 502, {})
+    await router.navigate('/errors')
+    await waitFor(() => expect(section()).toHaveTextContent('The last 24 hours could not be read again: The manager is unavailable'))
+    expect(section()).toHaveTextContent('1 types · 3 failed jobs')
+  })
+
+  it('makes up no totals when the last 24 hours were never read', async () => {
+    const api = fakeApi()
+    api.fail('GET', /^\/stats\//, 502, {})
+    const { router } = await renderAt('/')
+    await onSource('live')
+    await router.navigate('/errors')
+    await waitFor(() => expect(section()).toHaveTextContent('could not be read: The manager is unavailable'))
+    expect(section()).toHaveTextContent('not known')
+    expect(section()).not.toHaveTextContent('No errors')
+  })
+
   it('reads the last 24 hours again when opened, not what the catalog poll last saw', async () => {
     const api = fakeApi({ seed: false })
     const { router } = await renderAt('/')

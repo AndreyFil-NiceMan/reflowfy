@@ -13,6 +13,7 @@ ClickHouse as the test runner sees it: ``E2E_CLICKHOUSE_URL`` (http://localhost:
 
 import os
 import time
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List
 
 import httpx
@@ -22,6 +23,7 @@ from sqlalchemy import create_engine, text
 from tests.e2e.clickhouse_history import (
     DATABASE,
     query,
+    shipped,
     sync_behind_by,
     wait_until_copied,
     wait_until_up,
@@ -187,6 +189,12 @@ def test_with_clickhouse_down_a_retry_waits_unless_forced(
     api = httpx.Client(base_url=API_URL, timeout=60.0)
     chaos.stop_clickhouse()
     try:
+        # A manager says a failure at most once a minute: a new one says its first at once.
+        restarted = datetime.now(timezone.utc).isoformat()
+        chaos.restart_manager()
+        said = shipped("analytics_sync_failed", restarted)
+        assert "Postgres keeps the rows" in said["message"], said
+
         execution_id = manager.run(PIPELINE, params(records=_records(4, fail_at=1)))
         manager.wait(execution_id, states=("completed", "failed", "cancelled"), timeout=180)
         [failed] = [str(j["job_id"]) for j in manager.jobs(execution_id) if j["state"] == "failed"]

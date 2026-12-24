@@ -54,7 +54,7 @@ from reflowfy.destinations.record import RecordDestination
 from reflowfy.observability.logging import get_logger
 from reflowfy.observability.tracing import inject_trace_context
 from reflowfy.store.db_clock import utc_in, utc_now
-from reflowfy.store.db_settings import async_connect_args
+from reflowfy.store.db_settings import async_engine_settings
 from reflowfy.store.db_settings import database_url as env_database_url
 from reflowfy.store.pool_settings import pool_settings
 from reflowfy.store.rate_budget import version
@@ -191,13 +191,7 @@ class JobStore:
         Args:
             database_url: PostgreSQL connection URL
         """
-        sync_url = database_url or env_database_url()
-
-        # Convert sync URL to async (postgresql:// -> postgresql+asyncpg://)
-        if sync_url.startswith("postgresql://"):
-            self.database_url = sync_url.replace("postgresql://", "postgresql+asyncpg://", 1)
-        else:
-            self.database_url = sync_url
+        self.database_url, connect_args = async_engine_settings(database_url or env_database_url())
 
         # Create async database engine and session factory
         self._engine = create_async_engine(
@@ -209,7 +203,7 @@ class JobStore:
             hide_parameters=True,
             json_serializer=_write_json,
             json_deserializer=_read_json,
-            connect_args=async_connect_args(self.database_url),
+            connect_args=connect_args,
         )
         self._async_session = async_sessionmaker(
             self._engine,

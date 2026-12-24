@@ -111,6 +111,18 @@ class HookStatus(Answer):
     error: Optional[str]
 
 
+class RecordRate(Answer):
+    """What the record rate limit did to the jobs so far."""
+
+    jobs_limited: int
+    jobs_waited: int
+    jobs_stopped: int
+    records: int
+    wait_seconds: float
+    jobs_parked: int
+    parks: int
+
+
 class ExecutionStats(ExecutionRow):
     """``GET /executions/{id}/stats``: the row with its jobs counted per state, the drive
     loop's window, the last 30 minutes, the checkpoints, the child runs and the hooks."""
@@ -120,6 +132,7 @@ class ExecutionStats(ExecutionRow):
     jobs_running: int
     jobs_cancelled: int
     max_in_flight: int
+    record_rate: Optional[RecordRate] = None
     jobs_per_minute: List[int]
     current_checkpoint: Optional[int] = None
     child_pipelines: ChildPipelines

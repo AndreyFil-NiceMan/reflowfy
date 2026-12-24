@@ -9,8 +9,16 @@ client, so a dead peer is dropped in about ``idle + interval * count`` seconds.
 """
 
 import os
-from typing import Dict
+import ssl
+from functools import lru_cache
+from typing import Dict, Tuple
 from urllib.parse import quote
+
+from sqlalchemy.engine import make_url
+
+from reflowfy.observability.logging import get_logger
+
+logger = get_logger("db_settings")
 
 DEFAULT_DATABASE_URL = "postgresql://reflowfy:reflowfy@localhost:5432/reflowfy"
 
@@ -61,7 +69,14 @@ def sync_connect_args(url: str) -> Dict[str, object]:
     """``connect_args`` for a psycopg2 engine on ``url``."""
     if not _enabled(url):
         return {}
-    options = " ".join(f"-c {key}={value}" for key, value in keepalive_settings(url).items())
+    # Those of the URL first: as an argument, `options` replaces them.
+    own = make_url(url).query.get("options", "")
+    options = " ".join(
+        [
+            *([own] if isinstance(own, str) else own),
+            *(f"-c {key}={value}" for key, value in keepalive_settings(url).items()),
+        ]
+    ).strip()
     return {
         "options": options,
         # client-side probes too, so this process also notices a vanished server
@@ -72,7 +87,67 @@ def sync_connect_args(url: str) -> Dict[str, object]:
     }
 
 
-def async_connect_args(url: str) -> Dict[str, object]:
-    """``connect_args`` for an asyncpg engine on ``url``."""
+#: Options of a PostgreSQL URL that ``asyncpg.connect`` has an argument of the same name for,
+#: libpq's and its own (a worker may have a DATABASE_URL to itself), and SQLAlchemy's.
+_ASYNCPG_TAKES = frozenset(
+    "host port user password passfile service servicefile target_session_attrs "
+    "ssl direct_tls timeout command_timeout statement_cache_size max_cacheable_statement_size "
+    "max_cached_statement_lifetime prepared_statement_cache_size async_fallback".split()
+)
+#: Those it reads itself from a DSN, and only from there.
+_ASYNCPG_READS = frozenset(
+    "sslmode sslrootcert sslcert sslkey sslcrl sslpassword sslnegotiation "
+    "ssl_min_protocol_version ssl_max_protocol_version krbsrvname gsslib "
+    "options application_name".split()
+)
+#: Of these, the ones it reads only while the TLS context is its own to make.
+_WITHOUT_CONTEXT = frozenset("sslcrl ssl_min_protocol_version ssl_max_protocol_version".split())
+
+
+@lru_cache(maxsize=None)
+def _say_ignored(options: Tuple[str, ...]) -> None:
+    """Said once per process: in local mode each run makes an engine."""
+    logger.warning(
+        "The workers' database driver has no %s: left out of its connections",
+        ", ".join(options),
+        extra={"event": "database_options_ignored", "options": list(options)},
+    )
+
+
+def async_engine_settings(url: str) -> Tuple[str, Dict[str, object]]:
+    """The URL and ``connect_args`` of an asyncpg engine on ``url``, a ``postgresql://`` one.
+
+    The same DATABASE_URL serves psycopg2 (the manager) and asyncpg (the workers), and what
+    follows its ``?`` has libpq's names. SQLAlchemy hands each to ``asyncpg.connect`` as an
+    argument, which refuses ``sslmode``: every connection of the worker failed.
+    """
     settings = keepalive_settings(url)
-    return {"server_settings": settings} if settings else {}
+    args: Dict[str, object] = {"server_settings": settings} if settings else {}
+    if not url.startswith("postgresql"):
+        return url, args
+    asked = make_url(url).set(drivername="postgresql+asyncpg")
+    left = dict(asked.query)
+    timeout = left.pop("connect_timeout", None)
+    if isinstance(timeout, str):
+        # Zero or less: wait for ever, as libpq does.
+        args["timeout"] = float(timeout) if float(timeout) > 0 else None
+    if left.get("sslrootcert") == "system":
+        # libpq's name for the authorities the system trusts, with the host name checked.
+        args["ssl"] = context = ssl.create_default_context()
+        own = [left.pop(name, None) for name in ("sslcert", "sslkey", "sslpassword")]
+        cert, key, password = (str(value) if value else None for value in own)
+        if cert:
+            context.load_cert_chain(cert, key, password)
+        del left["sslrootcert"]
+        left.pop("sslmode", None)
+    # With a context of ours, asyncpg passes over the TLS options of a DSN without a word.
+    unread = _WITHOUT_CONTEXT if "ssl" in args else frozenset[str]()
+    read = {name: left.pop(name) for name in (_ASYNCPG_READS - unread) & left.keys()}
+    if read:
+        # A DSN of the options alone: the address and the login are arguments, which win.
+        args["dsn"] = make_url("postgresql://").set(query=read).render_as_string()
+    taken = {name: left.pop(name) for name in _ASYNCPG_TAKES & left.keys()}
+    if left:
+        _say_ignored(tuple(sorted(left)))
+    asked = asked.set(query=taken)
+    return asked.render_as_string(hide_password=False), args
