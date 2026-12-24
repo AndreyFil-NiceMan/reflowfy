@@ -5,6 +5,7 @@ address and login are used. A search leaves its point in time open and answers w
 run needs to read exactly the same IDs again, so nothing is kept on the manager.
 """
 
+import hashlib
 import inspect
 import json
 import logging
@@ -12,7 +13,19 @@ import os
 import sys
 import time
 from functools import partial
-from typing import Any, Callable, Dict, Iterator, List, NamedTuple, NoReturn, Tuple, cast
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    NamedTuple,
+    NoReturn,
+    Optional,
+    Set,
+    Tuple,
+    cast,
+)
 
 from elastic_transport import TransportError
 from elasticsearch import ApiError
@@ -59,19 +72,33 @@ def enabled() -> bool:
     return os.getenv("ARCHAEOLOGIST_ENABLED", "true").strip().lower() not in ("false", "0", "no")
 
 
-def _makes_a_source(fn: Any) -> bool:
-    """Whether a function of ``sources/`` can be called to get a source: it is annotated to
-    return one and needs no argument. Any other is left alone: calling it here could do
-    anything, reading a whole index included."""
+def _is_a_source_function(fn: Any) -> bool:
+    """A function that can be called with nothing, and says it returns a source or names
+    ``elastic_source``."""
     if not inspect.isfunction(fn) or inspect.iscoroutinefunction(fn):
         return False
     optional = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
     for parameter in inspect.signature(fn).parameters.values():
         if parameter.default is parameter.empty and parameter.kind not in optional:
             return False
+    return _says_it_returns_one(fn) or "elastic_source" in fn.__code__.co_names
+
+
+def _says_it_returns_one(fn: Any) -> bool:
     returns: Any = fn.__annotations__.get("return")
     said = str(getattr(returns, "__name__", returns)).rpartition(".")[2]
     return said in ("BaseSource", "ElasticSource")
+
+
+class NotAnnotated(TypeError):
+    """A function of ``sources/`` with no ``-> BaseSource``. It is not called to find out:
+    that could do anything, reading a whole index included."""
+
+
+def _made_by(fn: Any) -> Any:
+    if not _says_it_returns_one(fn):
+        raise NotAnnotated("annotate it -> BaseSource")
+    return fn()
 
 
 class _Candidate(NamedTuple):
@@ -94,8 +121,8 @@ def _candidates() -> Iterator[_Candidate]:
                 continue
             if isinstance(value, ElasticSource):
                 yield _Candidate(name, "function", where, partial(_same, value), dict)
-            elif _makes_a_source(value) and value.__module__ == module_name:
-                yield _Candidate(name, "function", where, value, dict)
+            elif _is_a_source_function(value) and value.__module__ == module_name:
+                yield _Candidate(name, "function", where, partial(_made_by, value), dict)
     for pipeline in sorted(pipeline_registry.list_all(), key=lambda p: p.name):
         yield _Candidate(
             pipeline.name,
@@ -110,44 +137,52 @@ def _same(source: ElasticSource) -> ElasticSource:
     return source
 
 
-_known: List[Dict[str, Searchable]] = []  # one, once every function answered
+# What each candidate gave, by (name, where): None for a source that is not Elasticsearch's.
+_known: Dict[Tuple[str, str], Optional[Searchable]] = {}
+# Those left out, so that each is logged once.
+_left_out: Set[Tuple[str, str]] = set()
 
 
 def searchable_sources() -> Dict[str, Searchable]:
-    """The Elasticsearch sources of the project, by name. Worked out once per process, as
-    the pipelines' descriptions are: it calls the project's code. Again, though, while a
-    function of ``sources/`` fails: what it reads (a secret store) may be back."""
-    if _known:
-        return _known[0]
-    found: Dict[str, Searchable] = {}
-    failed = False
+    """The Elasticsearch sources of the project, by name. Each is asked for once per
+    process, as the pipelines' descriptions are: it calls the project's code. One that
+    fails is asked again: what it reads (a secret store) may be back."""
     for name, kind, where, make, params in _candidates():
+        if (name, where) in _known:
+            continue
         try:
             source: Any = make()
-            if not isinstance(source, ElasticSource):
-                continue
-            connection = source.connection_only(params())
+            if isinstance(source, ElasticSource):
+                connection = source.connection_only(params())
+                _known[name, where] = Searchable(kind, str(source.config["index"]), connection)
+            else:
+                _known[name, where] = None
         except Exception as exc:
             # A pipeline whose source needs a run's parameters is the usual one.
-            failed = failed or kind == "function"
-            logger.info(
-                "%s %s is not offered to Archaeologist: %s",
-                kind,
-                name,
-                type(exc).__name__,
-                extra={
-                    "event": "archaeologist_source_left_out",
-                    "source_kind": kind,
-                    "source_name": name,
-                    "error_type": type(exc).__name__,
-                },
-            )
-            continue
-        if name in found:  # a pipeline called like a function, or two modules' functions
-            name = f"{name} ({where})"
-        found[name] = Searchable(kind, str(source.config["index"]), connection)
-    if not failed:
-        _known.append(found)
+            if (name, where) not in _left_out:
+                _left_out.add((name, where))
+                logger.info(
+                    "%s %s is not offered to Archaeologist: %s",
+                    kind,
+                    name,
+                    type(exc).__name__,
+                    extra={
+                        "event": "archaeologist_source_left_out",
+                        "source_kind": kind,
+                        "source_name": name,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+    return _by_name()
+
+
+def _by_name() -> Dict[str, Searchable]:
+    """Those known, in the order they were found, so a name never moves to another."""
+    found: Dict[str, Searchable] = {}
+    for (name, where), searchable in list(_known.items()):
+        if searchable:
+            # A pipeline called like a function, or two modules' functions.
+            found[f"{name} ({where})" if name in found else name] = searchable
     return found
 
 
@@ -178,7 +213,9 @@ def search(request: SearchRequest) -> Dict[str, Any]:
     name, source = _named(request.source)
     query = _query_of(request.query)
     if request.replaces:
-        _named(request.replaces.source)[1].close_pit(request.replaces.pit_id)
+        replaced = _by_name().get(request.replaces.source)
+        if replaced:
+            replaced.source.close_pit(request.replaces.pit_id)
     found = _find(name, source, request.index, request.id_field, query)
     return {
         "source": name,
@@ -187,12 +224,18 @@ def search(request: SearchRequest) -> Dict[str, Any]:
         "query": found.query,
         "pit_id": found.pit_id,
         "records": len(found.ids),
+        "digest": _digest(found.ids),
         "documents": found.documents,
         "repeated": found.repeated,
         "without_id": found.without_id,
         "samples": [str(value) for value in found.ids[:SAMPLES]],
         "minutes": KEPT_MINUTES,
     }
+
+
+def _digest(ids: List[Any]) -> str:
+    """The IDs in short, to know them again."""
+    return hashlib.sha256("\n".join(sorted(map(json.dumps, ids))).encode()).hexdigest()
 
 
 class LoadedRun(NamedTuple):
@@ -231,11 +274,20 @@ def loaded_run(request: RunFoundRecordsRequest) -> LoadedRun:
         raise HTTPException(422, "runtime_params holds records: they come from the search")
     asked = request.found
     found = _find(name, source, asked.index, asked.id_field, asked.query, pit_id=asked.pit_id)
-    if len(found.ids) != asked.records:
+    if _digest(found.ids) != asked.digest:
+        logger.warning(
+            "A search no longer finds the records that were loaded: no run",
+            extra={
+                "event": "archaeologist_records_changed",
+                "source_name": name,
+                "pipeline_name": pipeline.name if pipeline else None,
+                "records": len(found.ids),
+            },
+        )
         raise HTTPException(
             409,
-            f"This search finds {len(found.ids):,} records, not the {asked.records:,} loaded. "
-            "Find the records again.",
+            f"This search does not find the {asked.records:,} records loaded any more. Find the "
+            "records again. If the query says `now`, use it in a range query only.",
         )
     params[RECORDS_PARAM] = [{asked.id_field: value} for value in found.ids]
     where = f"Archaeologist: {name}, {asked.index}, {asked.id_field}, {json.dumps(asked.query)}"
@@ -254,9 +306,11 @@ def _named(name: str) -> Tuple[str, ElasticSource]:
     """The source of that name, and the name as the project has it (it is logged)."""
     if not enabled():
         raise HTTPException(404, "Archaeologist is turned off (ARCHAEOLOGIST_ENABLED)")
-    for known, searchable in searchable_sources().items():
-        if known == name:
-            return known, searchable.source
+    # The project is asked only for one not known yet (a manager started since).
+    for sources in (_by_name, searchable_sources):
+        for known, searchable in sources().items():
+            if known == name:
+                return known, searchable.source
     raise HTTPException(404, f"No Elasticsearch source named '{name}' in this project")
 
 
@@ -301,6 +355,7 @@ def _find(
         extra={
             "event": "archaeologist_searched",
             "source_name": name,
+            "for_run": pit_id is not None,
             "records": len(found.ids),
             "documents": found.documents,
             "without_id": found.without_id,

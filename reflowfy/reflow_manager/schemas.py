@@ -124,6 +124,7 @@ class LoadedSearch(BaseModel):
     query: Dict[str, Any]
     pit_id: _Name
     records: int
+    digest: str
 
 
 class RunFoundRecordsRequest(BaseModel):

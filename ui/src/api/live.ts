@@ -652,8 +652,8 @@ export interface RecordSearch {
 
 /** `POST /archaeologist/run`: a run with the records of a search. */
 export function foundBody(pipeline: string, found: A.FoundRecords, params: Record<string, unknown>, mode: ExecutionMode | null, options: RunOptions) {
-  const { source, index, id_field, query, pit_id, records } = found
-  return { pipeline_name: pipeline, found: { source, index, id_field, query, pit_id, records }, runtime_params: params, mode, ...options }
+  const { source, index, id_field, query, pit_id, records, digest } = found
+  return { pipeline_name: pipeline, found: { source, index, id_field, query, pit_id, records, digest }, runtime_params: params, mode, ...options }
 }
 
 export const write = {

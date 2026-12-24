@@ -56,6 +56,7 @@ Every log line is one ECS-shaped JSON object (`LOG_JSON=false` gives text with t
 - `factories/source_factory.py`: `literal_secret_serialized`
 - `observability/tracing.py`: `tracing_enabled`, `tracing_error`, `tracing_flushed`, `tracing_setting_invalid`
 - `reflow_manager/app.py`: `config_ignored`, `db_init`, `db_ready`, `driver_leases_released`, `hooks_abandoned`, `recovery_check`, `recovery_found`, `recovery_none`, `recovery_resume_scheduled`, `recovery_scheduled`, `resume_failed`, `run_accepted`, `run_failed`, `run_undeclared_params`, `scheduler_init_failed`, `scheduler_ready`, `service_config`, `service_listen`, `service_start`, `service_stop`, `service_stopped`, `stats_error`
+- `reflow_manager/archaeologist.py`: `archaeologist_records_changed`, `archaeologist_run_started`, `archaeologist_search_failed`, `archaeologist_searched`, `archaeologist_source_left_out`
 - `reflow_manager/content_dedup_scheduler.py`: `dedup_hashes_purged`, `executions_purged`, `sweeper_start`
 - `reflow_manager/database.py`: `db_connect_retry`, `migration_skipped`
 - `reflow_manager/dispatcher.py`: `job_payload_by_reference`, `job_unsendable`, `kafka_send_error`, `producer_reset`, `rate_limit_wait`

@@ -152,7 +152,7 @@ export function Archaeologist({ p, sources, open, onClose, loaded, onLoad }: Pro
         <div className="callout">
           <CircleAlert size={16} />
           <div>
-            <strong>This project has no Elasticsearch source.</strong> Add a function to <span className="mono">sources/</span> that returns an{' '}
+            <strong>No Elasticsearch source to search.</strong> Add a function to <span className="mono">sources/</span> that returns an{' '}
             <span className="mono">elastic_source(…)</span>, is annotated <span className="mono">-&gt; BaseSource</span> and needs no arguments.
           </div>
         </div>

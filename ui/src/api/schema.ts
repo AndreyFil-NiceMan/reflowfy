@@ -374,7 +374,7 @@ export interface FailedJobPage {
   [key: string]: unknown
 }
 
-/** `POST /archaeologist/search`: what a run of it would push. The first six fields are what `POST /archaeologist/run` takes back as `found`. */
+/** `POST /archaeologist/search`: what a run of it would push. The first seven fields are what `POST /archaeologist/run` takes back as `found`. */
 export interface FoundRecords {
   source: string
   index: string
@@ -382,6 +382,7 @@ export interface FoundRecords {
   query: Record<string, unknown>
   pit_id: string
   records: number
+  digest: string
   documents: number
   repeated: number
   without_id: number

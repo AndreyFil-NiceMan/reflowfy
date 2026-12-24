@@ -82,7 +82,7 @@ def _found(api: httpx.Client, index: str, query: Dict[str, Any], **over: Any) ->
 
 
 def _run(api: httpx.Client, found: Dict[str, Any], run: str, **over: Any) -> httpx.Response:
-    keys = ("source", "index", "id_field", "query", "pit_id", "records")
+    keys = ("source", "index", "id_field", "query", "pit_id", "records", "digest")
     body = {
         "pipeline_name": PIPELINE,
         "found": {k: found[k] for k in keys},
@@ -180,8 +180,6 @@ def test_what_is_refused_says_why(api: httpx.Client, index: str) -> None:
     assert _search(api, index, FEW, id_field="order*").status_code == 422
     assert _search(api, index, {"query": FEW, "size": 3}).status_code == 422
     assert _search(api, index, {"query": "few"}).status_code == 422
-    moving = _search(api, index, {"query_string": {"query": "at:[now-1h TO now]"}})
-    assert moving.status_code == 422 and "use a range query" in moving.text
     down = _search(api, index, FEW, source="e2e_arch_down")
     assert down.status_code == 503 and "Elasticsearch did not answer" in down.text
 
@@ -192,7 +190,7 @@ def test_a_run_that_is_refused_keeps_the_search(api: httpx.Client, index: str) -
     assert _run(api, found, run, pipeline_name="e2e_arch_reads").status_code == 422
     own = _run(api, found, run, runtime_params={"run": run, "records": [{}]})
     assert own.status_code == 422
-    assert _run(api, {**found, "records": 2}, run).status_code == 409
+    assert _run(api, {**found, "digest": "of others"}, run).status_code == 409
 
     accepted = _run(api, found, run)
 

@@ -837,6 +837,7 @@ export const foundIn = (s: { source: string; index: string; id_field: string; qu
   id_field: s.id_field,
   query: s.query,
   pit_id: 'demo',
+  digest: 'demo',
   records: 12480,
   documents: 12533,
   repeated: 41,

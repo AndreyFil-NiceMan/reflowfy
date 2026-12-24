@@ -145,12 +145,10 @@ class TestFindIds:
         with pytest.raises(SourceError, match="Not done after 0 seconds"):
             find(es, timeout=0.0)
 
-    def test_now_in_a_query_string_is_refused(self):
-        """It would find other records when the run reads it again."""
-        es = FakeElasticsearch([{"id": ["a"]}])
-        with pytest.raises(SourceError, match="use a range query"):
-            find(es, query={"query_string": {"query": "at:[now-1h TO now]"}})
-        assert es.opened == []
+    def test_only_a_range_has_its_now_fixed(self):
+        """Why a run compares the IDs: the rest means another time when it is read again."""
+        query = {"query_string": {"query": "title:now"}}
+        assert find(FakeElasticsearch([{"id": ["a"]}]), query=query).query == query
 
     def test_closing_a_search_waits_two_seconds_at_most(self):
         """A run is started by then: a longer wait would be told as a failure."""
@@ -222,8 +220,10 @@ class _ArchPush(PushPipeline[_PushParams]):
 @pytest.fixture(autouse=True)
 def fresh_sources() -> Iterator[None]:
     archaeologist._known.clear()
+    archaeologist._left_out.clear()
     yield
     archaeologist._known.clear()
+    archaeologist._left_out.clear()
 
 
 def _module(monkeypatch: pytest.MonkeyPatch, name: str, code: str) -> None:
@@ -247,7 +247,8 @@ archive = {ES}
 _private = {ES}
 def by_tenant(tenant) -> BaseSource: return {ES}
 def numbers() -> BaseSource: return mock_source(data=[])
-def wipe(): raise AssertionError('called a function not annotated to return a source: ' + elastic_source)
+def wipe(): raise AssertionError('called a function that is not annotated', elastic_source)
+def other(): raise AssertionError('called a function that has nothing to do with a source')
 def broken() -> BaseSource: raise KeyError('ES_URL')
 async def later() -> BaseSource: return {ES}
 """,
@@ -267,21 +268,35 @@ async def later() -> BaseSource: return {ES}
         assert ours["arch_pull"] == "pipeline"
         assert not {"arch_needs_run", "arch_push", "numbers"} & set(found)
 
-    def test_the_project_is_asked_once_unless_a_source_function_failed(self, monkeypatch):
+    def test_a_source_is_asked_for_once_unless_it_failed(self, monkeypatch, caplog):
         code = f"""
 calls, down = [], [True]
 def orders() -> BaseSource:
-    calls.append(1)
+    calls.append('orders')
     if down[0]: raise OSError('the secret store is down')
     return {ES}
+def steady() -> BaseSource:
+    calls.append('steady')
+    return {ES}
+def numbers() -> BaseSource:
+    calls.append('numbers')
+    return mock_source(data=[])
 """
         _module(monkeypatch, "sources.shop", code)
         shop = sys.modules["sources.shop"]
-        assert "orders" not in archaeologist.searchable_sources()
+        monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
+        with caplog.at_level(logging.INFO):
+            assert "orders" not in archaeologist.searchable_sources()
+            assert "orders" not in archaeologist.searchable_sources()
+        assert [getattr(r, "source_name", "") for r in caplog.records].count("orders") == 1
         shop.down[0] = False
-        assert "orders" in archaeologist.searchable_sources()
-        assert archaeologist.searchable_sources() is archaeologist.searchable_sources()
-        assert len(shop.calls) == 2
+        assert {"orders", "steady"} <= set(archaeologist.searchable_sources())
+        archaeologist.searchable_sources()
+        assert sorted(shop.calls) == ["numbers", "orders", "orders", "orders", "steady"]
+        # One that is known is found without asking for the others.
+        archaeologist._known.pop(("orders", "shop"))
+        archaeologist._named("steady")
+        assert shop.calls.count("orders") == 3
 
     def test_a_pipeline_that_cannot_be_described_leaves_the_others(self, monkeypatch):
         def broken(self: Any) -> Any:
@@ -291,13 +306,15 @@ def orders() -> BaseSource:
         assert "arch_pull" in archaeologist.searchable_sources()
 
     def test_a_source_left_out_is_logged_with_its_reason(self, monkeypatch, caplog):
+        _module(monkeypatch, "sources.shop", f"def plain(): return {ES}")
         monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
         with caplog.at_level(logging.INFO):
             archaeologist.searchable_sources()
         left = [
             r for r in caplog.records if getattr(r, "event", "") == "archaeologist_source_left_out"
         ]
-        assert ("arch_needs_run", "KeyError") in [(r.source_name, r.error_type) for r in left]
+        said = {r.source_name: r.error_type for r in left}
+        assert said["arch_needs_run"] == "KeyError" and said["plain"] == "NotAnnotated"
 
 
 @pytest.fixture
@@ -328,8 +345,8 @@ def client(factory, monkeypatch, es, dispatched) -> Iterator[TestClient]:
     monkeypatch.setenv("EXECUTION_MODE", "local")
     monkeypatch.setattr(app_module, "get_pipeline_scheduler", lambda: None)
     monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
-    known = {"shop": archaeologist.Searchable("function", "orders-*", source_over(es))}
-    monkeypatch.setattr(archaeologist, "searchable_sources", lambda: known)
+    shop = archaeologist.Searchable("function", "orders-*", source_over(es))
+    archaeologist._known["shop", "shop"] = shop
 
     def db_override() -> Iterator[Session]:
         with factory() as session:
@@ -350,7 +367,7 @@ SEARCH: Dict[str, Any] = {
 
 def loaded(client: TestClient, **over: Any) -> Dict[str, Any]:
     answer = client.post("/archaeologist/search", json=SEARCH).json()
-    keys = ("source", "index", "id_field", "query", "pit_id", "records")
+    keys = ("source", "index", "id_field", "query", "pit_id", "records", "digest")
     return {**{k: answer[k] for k in keys}, **over}
 
 
@@ -360,6 +377,7 @@ class TestSearchRoute:
             response = client.post("/archaeologist/search", json=SEARCH)
         assert response.status_code == 200, response.text
         assert response.json() == {
+            "digest": archaeologist._digest([7, "a"]),
             "source": "shop",
             "index": "orders-*",
             "id_field": "order_id",
@@ -383,6 +401,17 @@ class TestSearchRoute:
         }
         assert client.post("/archaeologist/search", json=body).status_code == 200
         assert es.searches[0]["query"] == {"match_all": {}} and es.closed == ["old"]
+
+    def test_a_replaced_search_is_closed_on_its_own_source(self, client, es):
+        other = FakeElasticsearch([])
+        crm = archaeologist.Searchable("function", "", source_over(other))
+        archaeologist._known["crm", "crm"] = crm
+        body = {**SEARCH, "replaces": {"source": "crm", "pit_id": "old"}}
+        assert client.post("/archaeologist/search", json=body).status_code == 200
+        assert other.closed == ["old"] and es.closed == []
+        # One that is gone is no reason to refuse the new search.
+        body["replaces"] = {"source": "gone", "pit_id": "old"}
+        assert client.post("/archaeologist/search", json=body).status_code == 200
 
     @pytest.mark.parametrize(
         ("over", "status", "message"),
@@ -495,10 +524,15 @@ class TestRunRoute:
         assert response.status_code == status and message in response.text
         assert dispatched == [] and es.closed == []
 
-    def test_another_number_of_records_than_was_loaded_is_not_run(self, client, dispatched):
-        response = self._run(client, loaded(client, records=9))
-        assert response.status_code == 409
-        assert "finds 2 records, not the 9 loaded" in response.text and dispatched == []
+    def test_other_records_than_were_loaded_are_not_run(self, client, es, dispatched, caplog):
+        found = loaded(client)
+        es.rows[1] = {"order_id": [8]}  # as many, but another
+        with caplog.at_level(logging.WARNING):
+            response = self._run(client, found)
+        assert response.status_code == 409 and dispatched == []
+        assert "does not find the 2 records loaded" in response.text
+        events = [getattr(r, "event", "") for r in caplog.records]
+        assert "archaeologist_records_changed" in events
 
     def test_a_search_that_expired_says_so(self, client, es, dispatched):
         found = loaded(client)

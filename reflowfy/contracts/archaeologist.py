@@ -24,7 +24,7 @@ class SearchableSources(Answer):
 
 
 class FoundRecords(Answer):
-    """``POST /archaeologist/search``: what a run of it would push. The first six fields are
+    """``POST /archaeologist/search``: what a run of it would push. The first seven fields are
     what ``POST /archaeologist/run`` takes back as ``found``."""
 
     source: str
@@ -35,6 +35,8 @@ class FoundRecords(Answer):
     pit_id: str
     # How many records a run pushes: one per different ID.
     records: int
+    # Those records in short: a run of others is refused.
+    digest: str
     # The documents that match, those without the ID field included.
     documents: int
     repeated: int

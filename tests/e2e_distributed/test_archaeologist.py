@@ -45,7 +45,7 @@ def test_the_workers_deliver_each_record_found_once(
     found = httpx.post(f"{MANAGER_URL}/archaeologist/search", json=search, timeout=60).json()
     assert (found["records"], found["documents"]) == (RECORDS, RECORDS * 2), found
 
-    kept = {key: found[key] for key in (*search, "pit_id", "records")}
+    kept = {key: found[key] for key in (*search, "pit_id", "records", "digest")}
     body = {"pipeline_name": "dist_arch_push", "found": kept, "runtime_params": params()}
     response = httpx.post(f"{MANAGER_URL}/archaeologist/run", json=body, timeout=60)
     assert response.status_code == 202, response.text

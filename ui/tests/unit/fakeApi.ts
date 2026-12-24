@@ -862,7 +862,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       if (c.path === '/archaeologist/search') {
         const { source, index, id_field, query } = c.body as RecordSearch
         const n = api.sent('POST', /search$/).length
-        return ok('POST /archaeologist/search', { source, index, id_field, query, pit_id: `pit-${n}`, records: 2, documents: 4, repeated: 1, without_id: 1, samples: ['A-1', 'A-2'], minutes: 30 })
+        return ok('POST /archaeologist/search', { source, index, id_field, query, pit_id: `pit-${n}`, records: 2, digest: 'two', documents: 4, repeated: 1, without_id: 1, samples: ['A-1', 'A-2'], minutes: 30 })
       }
       const b = c.body as { pipeline_name: string }
       const id = `e-new-${String(db.executions.length).padStart(4, '0')}`

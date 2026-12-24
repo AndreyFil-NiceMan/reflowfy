@@ -419,7 +419,7 @@ describe('Loading records with Archaeologist', () => {
     expect(run.body).toMatchObject({
       pipeline_name: 'enrich_users',
       reason: 'INC-1',
-      found: { source: 'orders_archive', index: 'orders-*', id_field: 'order_id', query: { term: { status: 'failed' } }, pit_id: 'pit-1', records: 2 },
+      found: { source: 'orders_archive', index: 'orders-*', id_field: 'order_id', query: { term: { status: 'failed' } }, pit_id: 'pit-1', records: 2, digest: 'two' },
     })
     expect((run.body as { runtime_params: object }).runtime_params).not.toHaveProperty('records')
   })
@@ -436,6 +436,19 @@ describe('Loading records with Archaeologist', () => {
     await user.click(within(await box()).getByRole('button', { name: 'Change' }))
     await again()
     expect(api.sent('POST', /search$/).map((c) => (c.body as { replaces: object | null }).replaces)).toEqual([null, { source: 'orders_archive', pit_id: 'pit-1' }, null])
+  })
+
+  it('closes a replaced search on its own source, and keeps the query while it is searched', async () => {
+    const { api, user } = await searched()
+    await user.click(within(panel()).getByRole('button', { name: 'Change: Where to look' }))
+    await user.selectOptions(within(panel()).getByLabelText('Elasticsearch source'), 'orders_sync')
+    fireEvent.change(within(panel()).getByLabelText('Index'), { target: { value: 'crm' } })
+    await user.click(within(panel()).getByRole('button', { name: 'Next: write the query' }))
+    const query = within(panel()).getByLabelText(/^Query/)
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Find records' }))
+    expect(query).toHaveAttribute('readonly')
+    await within(panel()).findByText('2 records to load')
+    expect(api.sent('POST', /search$/)[1].body).toMatchObject({ source: 'orders_sync', replaces: { source: 'orders_archive', pit_id: 'pit-1' } })
   })
 
   it('takes loaded records out again, and does not queue them for later', async () => {

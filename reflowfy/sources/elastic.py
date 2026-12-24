@@ -290,18 +290,15 @@ def _query_texts(value: Any) -> Iterator[str]:
             yield from _query_texts(item)
 
 
-def _fix_now(query: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
-    """``query`` with its ``now`` fixed (:func:`_fixed_now`), and whether a query_string still
-    holds one."""
-    now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    fixed = _fixed_now(query, now)
-    return fixed, any(_NOW.search(text) for text in _query_texts(fixed))
+def _now_text() -> str:
+    """This moment, as :func:`_fixed_now` writes it."""
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def _with_fixed_now(resolved: Dict[str, Any]) -> Dict[str, Any]:
-    """``resolved`` as every job of one plan reads it."""
-    base_query, moves = _fix_now(resolved["base_query"])
-    if moves:
+    """``resolved`` as every job of one plan reads it (:func:`_fixed_now`)."""
+    base_query = _fixed_now(resolved["base_query"], _now_text())
+    if any(_NOW.search(text) for text in _query_texts(base_query)):
         logger.warning(
             "A query_string holds `now`, which each job evaluates when it runs: documents at "
             "the edge can be missed or read twice. Use a range query for the dates",
@@ -724,8 +721,8 @@ class ElasticSource(BaseSource):
         """The values of ``field`` in every document of ``index`` that ``query`` matches.
 
         Nothing given here is rendered as a template. Read on one point in time, left open
-        for :data:`DEFAULT_PIT_KEEP_ALIVE`: given back with the answer's ``query`` (its
-        ``now`` fixed), it finds the same ids. ``_id`` is the document's own. Raises
+        for :data:`DEFAULT_PIT_KEEP_ALIVE`: given back with the answer's ``query`` (``now``
+        fixed in its ``range`` clauses, the only place it can be), it finds the same ids. ``_id`` is the document's own. Raises
         ``SourceError`` past ``max_documents``, or when ``timeout`` seconds were not enough.
         """
         ends = time.monotonic() + timeout
@@ -740,14 +737,7 @@ class ElasticSource(BaseSource):
 
         pit = pit_id
         if pit is None:
-            query, moves = _fix_now(query)
-            if moves:
-                raise SourceError(
-                    "elasticsearch",
-                    "`now` in a query_string would find other records later: use a range query "
-                    "for the dates",
-                    None,
-                )
+            query = _fixed_now(query, _now_text())
             opened = client().open_point_in_time(index=index, keep_alive=DEFAULT_PIT_KEEP_ALIVE)
             pit = str(opened["id"])
         body: Dict[str, Any] = {
