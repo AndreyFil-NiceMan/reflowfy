@@ -154,3 +154,18 @@ def test_a_server_error_is_tried_again_and_starts_no_other_write(project, bucket
     assert [r.split("?")[0] for r in store.requests if r.startswith("PUT")] == [
         f"PUT /{bucket.name}/a"
     ] * 3
+
+
+def test_credentials_that_may_not_look_at_the_bucket_still_write(project, bucket) -> None:
+    project.write_pipeline("cli_to_s3", PIPELINE)
+
+    server = serve({bucket.name: {}}, write_only=True)
+    endpoint, store = next(server)
+    try:
+        settings = {**PER_RECORD, "endpoint_url": endpoint}
+        result = _preview(project, bucket, [{"k": "a"}], settings)
+    finally:
+        server.close()
+    assert result.code == 0, result
+    assert f"HEAD /{bucket.name}" in store.requests
+    assert store.buckets == {bucket.name: {"a": b'{"k":"a"}'}}

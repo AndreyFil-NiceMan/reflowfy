@@ -49,6 +49,7 @@ e2e = [
     "tests/e2e/cli/test_s3_destination_cli.py::test_text_and_bytes_are_written_as_they_are",
     "tests/e2e/cli/test_s3_destination_cli.py::test_each_mistake_is_named_and_writes_nothing",
     "tests/e2e/cli/test_s3_destination_cli.py::test_a_server_error_is_tried_again_and_starts_no_other_write",
+    "tests/e2e/cli/test_s3_destination_cli.py::test_credentials_that_may_not_look_at_the_bucket_still_write",
     # s3_source's errors, now CALL_ERRORS of core/s3_settings.py
     "tests/e2e/cli/test_cov_a_cli_s3.py::test_s3_fetched_without_a_plan",
 ]
@@ -56,7 +57,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_s3_destination.py::test_every_record_of_many_jobs_is_in_exactly_one_object",
     "tests/e2e_distributed/test_s3_destination.py::test_a_missing_bucket_fails_the_run_and_a_retry_writes_it_once",
 ]
-e2e_exempt = { "reflowfy/destinations/s3.py:206-208" = "a send outside every connection pool: the worker, local mode and `reflowfy test` always open one; unit-tested (test_the_authors_config_wins_over_the_defaults)", "reflowfy/destinations/s3.py:437-438" = "closing that client of the destination's own; unit-tested (the same test)", "reflowfy/destinations/s3.py:423-428" = "the stack's S3 server (moto) lets every key look at a bucket, so it never answers HeadBucket with a 403; unit-tested over HTTP (test_the_bucket_answers)", "reflowfy/__init__.py:81-82" = "boto3 not installed, which the stack's images and the host have; unit-tested (test_s3_source_without_boto3_says_how_to_install)" }
+e2e_exempt = { "reflowfy/destinations/s3.py:206-208" = "a send outside every connection pool: the worker, local mode and `reflowfy test` always open one; unit-tested (test_the_authors_config_wins_over_the_defaults)", "reflowfy/destinations/s3.py:437-438" = "closing that client of the destination's own; unit-tested (the same test)", "reflowfy/__init__.py:81-82" = "boto3 not installed, which the stack's images and the host have; unit-tested (test_s3_source_without_boto3_says_how_to_install)" }
 
 [cover.observability]
 # A job's outcome, retries, records and destination_type are the ones every destination has.

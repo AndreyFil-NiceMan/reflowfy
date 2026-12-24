@@ -624,8 +624,9 @@ def s3_destination(
 
     A job's object is named ``<job id>-<hash of its content>``, so a job that runs again
     with the same records replaces its own object; with others (a step stamps the time, a
-    parked slice is cut anew) it writes another beside it. An error S3 answers with a 4xx (no such bucket,
-    access denied) is not retried; timeouts, connection errors and 5xx are.
+    parked slice is cut anew) it writes another beside it. A request S3 refuses (no such
+    bucket, access denied) is not retried; timeouts, connection errors, throttling and 5xx
+    are.
     """
     return S3Destination(
         bucket=bucket,

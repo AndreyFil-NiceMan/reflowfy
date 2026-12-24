@@ -60,8 +60,8 @@ if TYPE_CHECKING:
     from reflowfy.destinations.s3 import s3_destination
     from reflowfy.sources.s3 import s3_source
 
-# Loaded on first use: s3_source and s3_destination need the optional boto3, and run_pipeline pulls in
-# the manager's database layer, which a worker or `reflowfy test` never needs.
+# Loaded on first use: s3_source and s3_destination need the optional boto3, and run_pipeline
+# pulls in the manager's database layer, which a worker or `reflowfy test` never needs.
 _LAZY = {
     "s3_source": "reflowfy.sources.s3",
     "s3_destination": "reflowfy.destinations.s3",
