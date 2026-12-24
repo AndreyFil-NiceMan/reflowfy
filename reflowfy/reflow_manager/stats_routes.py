@@ -434,6 +434,10 @@ def get_failure_stats(
     }
 
 
+# The most equal parts `/errors` cuts its range into.
+MAX_PARTS = 100
+
+
 @router.get("/errors", response_model=ErrorReport, response_model_exclude_unset=True)
 def get_error_groups(
     since: Optional[datetime] = Query(None, description="Failed at or after (UTC)"),
@@ -441,7 +445,7 @@ def get_error_groups(
     parts: Optional[int] = Query(
         None,
         ge=1,
-        le=100,
+        le=MAX_PARTS,
         description="Also return `over_time`: each group's failed jobs in this many equal "
         "parts of the range (needs `since`; `until` defaults to now)",
     ),
@@ -466,7 +470,7 @@ def get_error_groups(
         for group in groups:
             # A job that failed between the two reads: its type may be in one only.
             counts = over_time.get(group["error_type"], {})
-            group["over_time"] = [counts.get(part, 0) for part in range(parts)]
+            group["over_time"] = [counts.get(part, 0) for part in range(MAX_PARTS)][:parts]
     return {
         "since": start.isoformat() if start else None,
         "until": end.isoformat() if end else None,
