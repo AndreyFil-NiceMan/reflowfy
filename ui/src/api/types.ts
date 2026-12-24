@@ -154,6 +154,8 @@ export interface ErrorHistoryEntry {
   type: string
   message: string
   at: string
+  /** That attempt's trace, when it was kept. */
+  trace_id: string | null
 }
 
 export interface Job {
@@ -194,6 +196,8 @@ export interface Job {
     destinations: number | null
     /** The destination class the job sent to (several, comma-separated, for a fan-out). */
     destination_type: string | null
+    /** How long a finished send took; null: not saved (a failed send, or the history). */
+    send_ms: number | null
   }
 }
 

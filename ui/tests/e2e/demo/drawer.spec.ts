@@ -8,7 +8,7 @@ async function openJob(page: Page) {
   await page.getByRole('group', { name: 'Job state' }).getByRole('button', { name: /Failed/ }).click()
   await page.getByRole('tabpanel').getByRole('row').nth(1).click()
   const drawer = page.getByRole('dialog')
-  await expect(drawer).toContainText('Source slice')
+  await expect(drawer).toContainText('Job details')
   // The slide-in moves it: measured once it is still.
   await drawer.evaluate((d) => Promise.all(d.getAnimations().map((a) => a.finished)))
   return drawer

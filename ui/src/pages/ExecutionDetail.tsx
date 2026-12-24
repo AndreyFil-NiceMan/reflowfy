@@ -24,7 +24,7 @@ import { Capacity, CopyText, Empty, Flap, JobFlow, NoJobsCallout, NoJobsTag, Ske
 import { Dialog, Drawer, useToast } from '../components/overlays'
 import { QueueRun } from '../components/QueueRun'
 import { JobDetail } from '../components/JobDetail'
-import { KibanaLink, SyncedAgo } from '../components/levels'
+import { JobLogs, KibanaLink, SyncedAgo } from '../components/levels'
 import { ExecutionHistory } from './ExecutionHistory'
 import { ago, duration, fullTime, num, short, shortId } from '../lib/format'
 import { limitText } from '../lib/limits'
@@ -376,10 +376,21 @@ export function ExecutionDetail() {
         open={openJobId !== null}
         onClose={() => set({ job: null })}
         title={openJobId ? <span>Job <span className="mono">{shortId(openJobId)}</span></span> : ''}
+        copy={openJobId ?? undefined}
         sub={openJob ? `${e.pipeline_name} · batch ${openJob.batch_number}` : undefined}
+        actions={
+          openJob && (
+            <JobLogs
+              executionId={openJob.execution_id}
+              jobId={openJob.job_id}
+              from={openJob.created_at}
+              to={['completed', 'failed', 'deduplicated', 'cancelled'].includes(openJob.state) ? openJob.updated_at : null}
+            />
+          )
+        }
       >
         {openJob ? (
-          <JobDetail job={openJob} pipelineName={e.pipeline_name} />
+          <JobDetail key={openJob.job_id} runs={[openJob]} pipelineName={e.pipeline_name} />
         ) : elsewhere.loading || jobs.loading ? (
           <Skeleton rows={6} />
         ) : (

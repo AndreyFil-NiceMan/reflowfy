@@ -16,8 +16,9 @@ test('the job ID is copied from the side panel, also where the browser has no cl
 
   await page.locator('tbody a[href*="#/executions/"]').first().click()
   await page.locator('tbody tr').filter({ hasText: 'Completed' }).first().click()
-  const copy = page.getByRole('dialog').locator('button.copy')
-  const jobId = (await copy.innerText()).trim()
+  // Beside the title, which shows only the start of the ID.
+  const copy = page.getByRole('dialog').locator('.drawer-title button.copy')
+  const jobId = new URLSearchParams(page.url().split('?')[1]).get('job')
   await copy.click()
   await expect(copy).toHaveAccessibleName('Copied')
 

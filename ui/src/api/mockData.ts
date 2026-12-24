@@ -713,6 +713,7 @@ export function jobAt(e: Execution, index: number): Job {
             type: err.type,
             message: err.message,
             at: iso(created + (k + 1) * 45_000 * 2 ** k),
+            trace_id: null,
           }))
         : [],
       retry_scheduled: false,
@@ -721,6 +722,7 @@ export function jobAt(e: Execution, index: number): Job {
       started_pipelines: started,
       destinations: pipeline.destination.type === 'pipeline' ? 1 : null,
       destination_type: pipeline.destination.type,
+      send_ms: null,
     },
   }
 }
