@@ -1702,8 +1702,24 @@ a.plate-name:hover {
 }
 
 .copy:hover svg,
-.copy:focus-visible svg {
+.copy:focus-visible svg,
+.copy[data-result] svg {
   opacity: 1;
+}
+
+.copy[data-result='copied'] svg {
+  color: var(--ok);
+}
+
+.copy[data-result='failed'] svg {
+  color: var(--fail);
+}
+
+/* Nothing to hover with on a touch screen: the icon says the text can be copied. */
+@media (hover: none) {
+  .copy svg {
+    opacity: 1;
+  }
 }
 
 /* ---------- Callouts ---------- */
