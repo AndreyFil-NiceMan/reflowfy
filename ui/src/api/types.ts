@@ -197,6 +197,8 @@ export interface Job {
     steps: StepStat[]
     /** Empty: a job of an older worker, or read from the history. */
     timeline: TimelineStep[]
+    /** Its steps ran once per slice of its records: more than once in one run, perhaps. */
+    transformed_per_slice: boolean
     step_retries: Record<string, number>
     retry_count: number
     /** The last run's trace, kept or not; null without tracing. */

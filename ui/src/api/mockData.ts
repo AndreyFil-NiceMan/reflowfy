@@ -707,6 +707,7 @@ export function jobAt(e: Execution, index: number): Job {
       record_skip_reasons: skipReasons,
       steps,
       timeline: ran && state !== 'running' ? timelineOf(steps, duration ?? 1000, fetched, dedup, state) : [],
+      transformed_per_slice: false,
       step_retries: state === 'failed' && !neverRetried ? { [`destination:${pipeline.destination.type === 'api' ? 'ApiDestination' : 'KafkaDestination'}`]: 2 } : {},
       retry_count: retries,
       trace_id: null,

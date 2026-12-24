@@ -268,7 +268,7 @@ function toRow(f: Found, index: number, job: Job | null, spans: TraceSpan[], lef
   }[kind as 'fetch' | 'dedup' | 'send']?.() ?? [stat?.records_in ?? count(span, 'records_in'), stat?.records_out ?? count(span, 'records_out')]
 
   const mode = stat?.mode ?? (kind === 'route' ? 'route' : kind === 'check' ? 'validate' : span?.attributes.mode)
-  const failed = span ? span.failed : kind === 'send' && job?.state === 'failed' && SEND_ERRORS.has(job.error_type ?? '')
+  const failed = span ? span.failed : kind === 'send' && spans.length === 0 && job?.state === 'failed' && SEND_ERRORS.has(job.error_type ?? '')
   const declined = mode === 'skipped'
   const reasons = Object.entries(stat?.skip_reasons ?? {})
   const skipped = reasons.reduce((total, [, n]) => total + n, 0) || (count(span, 'records_skipped') ?? 0)
@@ -336,6 +336,7 @@ export function jobSteps(own: Job | null, spans: TraceSpan[] | null, pipeline?: 
   const root = all.find((s) => s.name === 'process_job')
   const known = new Set<string | null>(all.map((s) => s.span_id))
   const found: Found[] = job ? fromStats(job, all.length > 0) : []
+  const ran = new Map<string, number>()
   // A parked job is sent in several runs: its stats add them up, its trace is the last one's.
   for (const span of all) {
     // One under another step is shown there; one whose parent was dropped from a long trace, here.
@@ -343,8 +344,10 @@ export function jobSteps(own: Job | null, spans: TraceSpan[] | null, pipeline?: 
     const { kind, name } = kindOf(span)
     if (kind === 'health' && !span.failed) continue
     const same = found.find((f) => !f.span && f.kind === kind && f.name === name)
-    // A job transformed per slice may run its steps more than once; its stats add them up.
-    const again = job && !same ? found.findLast((f) => f.kind === kind && f.name === name) : undefined
+    // A job transformed per slice may run its chain more than once; its stats add the runs up.
+    const chain = job?.stats.transformed_per_slice ? found.filter((f) => f.stat && f.kind === kind && f.name === name) : []
+    const again = chain[(ran.get(span.name) ?? 0) % chain.length]
+    ran.set(span.name, (ran.get(span.name) ?? 0) + 1)
     if (same) same.span = span
     else if (again?.span) again.span = bothRuns(again.span, span)
     else found.push({ kind, name, span })

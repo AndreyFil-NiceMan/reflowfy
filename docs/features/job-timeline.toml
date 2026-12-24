@@ -7,7 +7,7 @@ step and span of its own now), with its start, duration and record counts, and `
 error or a time limit ended. Written for every job, whether tracing is on, off, or dropped the job's
 trace. What runs inside a step (each destination's send) is part of it. SkipJob and a run that was
 ended are not failures. At most 50 steps, the last
-one always."""
+one always. records_output is counted when the send starts, so a job that failed before it has none."""
 source = [
     "reflowfy/core/spans.py",
     "reflowfy/worker/executor.py",

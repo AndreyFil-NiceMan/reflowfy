@@ -197,11 +197,34 @@ describe('the steps of an attempt', () => {
     expect(rows.at(-1)).toMatchObject({ name: 'Send to Kafka', start: 29, ms: 20 })
   })
 
-  it('are listed once when a job transformed per slice ran them again', () => {
-    const again = (start_ms: number, failed = false) => ({ step: 'transform clean', start_ms, duration_ms: 5, failed })
-    const row = job({ state: 'failed', error_message: 'x', stats: { ...stats, error_type: 'KeyError', timeline: [again(1), again(10, true)] as never } })
-    const clean = jobSteps(row, null).rows.filter((r) => r.name === 'clean')
-    expect(clean.map((r) => [r.start, r.ms, r.status])).toEqual([[1, 10, 'failed']])
+  it('are listed once when a job transformed per slice ran its chain again', () => {
+    const ran = (name: string, start_ms: number, duration_ms: number) => ({ step: `transform ${name}`, start_ms, duration_ms })
+    const timeline = [ran('a', 1, 1), ran('b', 2, 2), ran('a', 4, 3), ran('a', 10, 10), ran('b', 20, 20), ran('a', 40, 30)]
+    const steps = [step('a'), step('b'), step('a')]
+    const list = (transformed_per_slice: boolean) => jobSteps(job({ state: 'completed', stats: { records_input: 5, records_output: 0, steps: steps as never, transformed_per_slice, timeline: timeline as never } }), null).rows
+    expect(list(true).map((r) => [r.name, r.start, r.ms])).toEqual([
+      ['Fetch', null, null],
+      ['a', 1, 11],
+      ['b', 2, 22],
+      ['a', 4, 33],
+    ])
+  })
+
+  it('keep two steps of one name apart in a failed job, which has no step stats', () => {
+    const ran = (name: string, start_ms: number, failed = false) => ({ step: `transform ${name}`, start_ms, duration_ms: 5, failed })
+    const row = job({ state: 'failed', error_message: 'x', stats: { records_input: 0, error_type: 'KeyError', timeline: [ran('trim', 1), ran('enrich', 6), ran('trim', 11, true)] as never } })
+    expect(jobSteps(row, null).rows.map((r) => [r.name, r.start, r.status])).toEqual([
+      ['trim', 1, 'ok'],
+      ['enrich', 6, 'ok'],
+      ['trim', 11, 'failed'],
+      ['Send', null, 'not-run'],
+    ])
+  })
+
+  it('fail in one place: a send of an earlier slice is not blamed for the health check', () => {
+    const timeline = [{ step: 'destination.health_check', start_ms: 1, duration_ms: 5, failed: true }]
+    const row = job({ state: 'failed', error_message: 'x', stats: { records_input: 5, records_output: 3, error_type: 'DestinationError', timeline: timeline as never } })
+    expect(jobSteps(row, null).rows.filter((r) => r.status === 'failed').map((r) => r.name)).toEqual(['Check the destination'])
   })
 
   it('name the send for a history row that sent nothing and says no more than its error', () => {

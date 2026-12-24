@@ -381,6 +381,7 @@ export function toJob(r: A.JobRow): Job {
             concurrency: null,
             skip_reasons: {},
           })),
+      transformed_per_slice: s.transformed_per_slice === true,
       timeline: (s.timeline ?? []).map((t) => ({
         step: t.step,
         start_ms: t.start_ms,
@@ -430,6 +431,7 @@ export function fromAttempt(a: A.HistoryJobAttempt): Job {
       record_skip_reasons: sumReasons(a.steps),
       steps: a.steps.map(toStep),
       timeline: [],
+      transformed_per_slice: false,
       step_retries: a.step_retries,
       retry_count: a.retry_count,
       trace_id: a.trace_id,
