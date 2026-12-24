@@ -44,20 +44,23 @@ def test_unknown_attribute_raises_attribute_error() -> None:
         getattr(reflowfy, "nope")
 
 
-def test_s3_source_without_boto3_says_how_to_install(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("connector", ["source", "destination"])
+def test_s3_source_without_boto3_says_how_to_install(
+    monkeypatch: pytest.MonkeyPatch, connector: str
+) -> None:
     import importlib
 
     real = importlib.import_module
 
     def fake(name: str, package: str | None = None):  # type: ignore[no-untyped-def]
-        if name == "reflowfy.sources.s3":
+        if name == f"reflowfy.{connector}s.s3":
             raise ImportError("No module named 'boto3'")
         return real(name, package)
 
-    monkeypatch.delitem(reflowfy.__dict__, "s3_source", raising=False)
+    monkeypatch.delitem(reflowfy.__dict__, f"s3_{connector}", raising=False)
     monkeypatch.setattr(importlib, "import_module", fake)
-    with pytest.raises(ImportError, match="pip install boto3"):
-        getattr(reflowfy, "s3_source")
+    with pytest.raises(ImportError, match=f"s3_{connector} needs boto3: pip install boto3"):
+        getattr(reflowfy, f"s3_{connector}")
 
 
 def test_rabbitmq_destination_without_aio_pika_says_how_to_install(

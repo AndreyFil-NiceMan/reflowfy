@@ -725,6 +725,9 @@ class Users(AsyncSource):
 - **HTTP** (`api_destination`): one request per job with a body you build, or `per_record=True`
   for one request per record with `{field}` URL, query and header templates. 4xx is not retried;
   5xx, 429 and connection errors are, honouring `Retry-After`.
+- **S3** (`s3_destination`, needs `boto3`): one object per job (JSON, JSON lines or CSV, optionally
+  gzipped, `{field}` partitions in `prefix=`), or `per_record=True` for one object per record at
+  its own `key=`. Works with S3-compatible stores (`endpoint_url=`).
 - **Console** (`console_destination`): structured output for local debugging.
 
 - **Another pipeline** (`pipeline_destination`, or a `PushPipeline` class): the job's records

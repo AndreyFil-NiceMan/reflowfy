@@ -2,9 +2,10 @@
 
 Path-style requests only, which is what boto3 sends to a custom ``endpoint_url``:
 ``ListObjectsV2`` (with ``max-keys`` / ``continuation-token`` paging), ``GetObject``
-and ``HeadBucket``, and the ``NoSuchBucket`` / ``NoSuchKey`` errors. Signatures are not
-checked. Runs in a thread of the test process; the CLI under test reaches it on
-127.0.0.1.
+and ``HeadBucket``, a 501 for ``PutObject``, and the ``NoSuchBucket`` / ``NoSuchKey``
+errors. With ``write_only``, what credentials that may only write get: a 403 for
+``HeadBucket``, and ``PutObject`` works. Signatures are not checked. Runs in a thread of
+the test process; the CLI under test reaches it on 127.0.0.1.
 """
 
 import threading
@@ -22,8 +23,9 @@ def _error(code: str, status: int) -> Tuple[int, bytes]:
 
 
 class S3Store:
-    def __init__(self, buckets: Dict[str, Dict[str, bytes]]):
+    def __init__(self, buckets: Dict[str, Dict[str, bytes]], write_only: bool = False):
         self.buckets = buckets
+        self.write_only = write_only
         self.requests: List[str] = []
 
     def list_objects(self, bucket: str, query: Dict[str, List[str]]) -> Tuple[int, bytes]:
@@ -75,7 +77,18 @@ def _handler(store: S3Store) -> type:
         def do_HEAD(self) -> None:
             bucket, _, _ = self._parts()
             store.requests.append(f"HEAD {self.path}")
-            self._reply(200 if bucket in store.buckets else 404, b"")
+            found = 403 if store.write_only else 200
+            self._reply(found if bucket in store.buckets else 404, b"")
+
+        def do_PUT(self) -> None:
+            bucket, key, _ = self._parts()
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            store.requests.append(f"PUT {self.path}")
+            if store.write_only:
+                store.buckets[bucket][key] = body
+                self._reply(200, b"")
+            else:
+                self._reply(*_error("NotImplemented", 501))
 
         def do_GET(self) -> None:
             bucket, key, query = self._parts()
@@ -92,9 +105,11 @@ def _handler(store: S3Store) -> type:
     return Handler
 
 
-def serve(buckets: Dict[str, Dict[str, bytes]]) -> Iterator[Tuple[str, S3Store]]:
+def serve(
+    buckets: Dict[str, Dict[str, bytes]], write_only: bool = False
+) -> Iterator[Tuple[str, S3Store]]:
     """Run the server for the duration of a fixture; yields (endpoint_url, store)."""
-    store = S3Store(buckets)
+    store = S3Store(buckets, write_only)
     server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(store))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
