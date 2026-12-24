@@ -913,8 +913,8 @@ p {
 
 /* A destructive row action stands apart from the safe one. */
 .danger-sep {
-  margin-left: var(--s-4);
-  padding-left: var(--s-4);
+  margin-left: var(--s-1);
+  padding-left: var(--s-1);
   border-left: 1px solid var(--line);
   display: inline-flex;
 }
