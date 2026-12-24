@@ -1,264 +1,280 @@
-import { Fragment } from 'react'
-import { CircleAlert } from 'lucide-react'
+import { Fragment, useState, type ReactNode } from 'react'
+import { ChevronRight, CircleAlert } from 'lucide-react'
+import { jobTrace } from '../api/analytics'
+import * as history from '../api/history'
+import type { JobTrace } from '../api/schema'
 import { useStore } from '../api/store'
 import type { Job } from '../api/types'
-import { duration, fullTime, num, stepModeLabel } from '../lib/format'
+import { useHistory } from '../api/useHistory'
+import { duration, fullTime, num } from '../lib/format'
+import { attemptsOf, jobSteps, type StepRow } from '../lib/jobSteps'
 import { CopyText, StateBadge } from './bits'
-import { JobTraceSection } from './JobTrace'
+import { useLevel } from './levels'
 
-/** The worker's log events for this job, in order, as the JSON formatter names them. */
-function jobLog(job: Job): string[] {
-  const s = job.stats
-  // A row without created_at (an old manager) would make toISOString throw and take the page down.
-  let t = Date.parse(job.created_at) || Date.parse(job.updated_at) || 0
-  const at = (ms: number) => {
-    t += ms
-    return new Date(t).toISOString().slice(11, 23)
-  }
-  const out = [`${at(0)} INFO  job_claimed          attempt=${job.attempts} source=${job.source?.type}`]
-  out.push(`${at(40)} INFO  records_fetched      count=${s.records_fetched}`)
-  for (const st of s.steps) {
-    out.push(`${at(st.duration_ms)} DEBUG transform_applied    step=${st.name} mode=${st.mode} in=${st.records_in} out=${st.records_out}`)
-    const skipped = Object.values(st.skip_reasons).reduce((a, b) => a + b, 0)
-    if (skipped > 0) out.push(`${at(1)} INFO  records_skipped      step=${st.name} count=${skipped}`)
-  }
-  for (const [step, n] of Object.entries(s.step_retries)) out.push(`${at(5)} INFO  step_retry           step=${step} retries=${n}`)
-  if (s.records_deduplicated > 0) out.push(`${at(8)} INFO  records_deduplicated count=${s.records_deduplicated}`)
-  if (s.skip_reason) out.push(`${at(2)} INFO  job_dropped          skip_reason="${s.skip_reason}"`)
-  if (job.state === 'failed') {
-    out.push(`${at(30)} ERROR job_failed           error_type=${job.error_type}`)
-    if (s.retry_scheduled) out.push(`${at(1)} INFO  job_retry_scheduled  retry_in_seconds=${s.retry_in_seconds}`)
-  } else if (job.state === 'completed' || job.state === 'deduplicated') {
-    out.push(`${at(30)} INFO  job_${job.state}${' '.repeat(Math.max(1, 16 - job.state.length))}sent=${s.records_sent}`)
-  }
-  return out
-}
+/** Its spans are still on the way: ask again soon. */
+const notArrived = (t: JobTrace | null) => (t && !t.available && t.trace_id ? 5_000 : null)
 
-function jobMetric(job: Job): string {
-  const status = job.stats.skip_reason ? 'skipped' : job.stats.retry_scheduled ? 'retry_scheduled' : job.state
-  return `reflowfy_jobs_processed_total{status="${status}"}`
-}
+/** A step may take microseconds; "0 ms" would read as nothing happened. */
+const took = (ms: number) => (ms < 1 ? '<1 ms' : duration(ms))
 
-/** What one job did: its outcome, records, steps, errors and trace. A job read from history has
- * no batch, source slice or message (Postgres held those); `traceOf` is its newest attempt when
- * `job` is an earlier one, since the trace panel offers every kept run of the job itself. */
-export function JobDetail({ job, pipelineName, traceOf = job }: { job: Job; pipelineName?: string; traceOf?: Job }) {
-  const s = job.stats
-  const demo = useStore((x) => x.source === 'mock')
-  const reasons = Object.entries(s.record_skip_reasons)
+const FINISHED = new Set(['completed', 'failed', 'deduplicated'])
+
+/** What one job did, attempt by attempt. `runs`: the job as it is now, or, for a run read from
+ * the history, each finished attempt it holds, newest first (no batch, source slice or message:
+ * Postgres held those). */
+export function JobDetail({ runs, pipelineName }: { runs: Job[]; pipelineName?: string }) {
+  const job = runs[0]
+  const pipeline = useStore((s) => s.pipelines.find((x) => x.name === pipelineName))
+  const { telemetry } = useLevel()
+  // The attempt looked at; null: the newest, also when another one begins.
+  const [chosen, setChosen] = useState<string | null>(null)
+
+  const read = (traceId: string | null) => [`trace ${job.job_id} ${job.state} ${job.updated_at} ${traceId}`, () => history.jobTrace(job.job_id, traceId), () => jobTrace(job, pipeline)] as const
+  const newest = useHistory(...read(null), telemetry, notArrived)
+  const kept = newest.data?.traces ?? []
+  const attempts = attemptsOf(runs, kept)
+  const attempt = attempts.find((a) => a.key === chosen) ?? attempts[0]
+  // The API answers with the newest trace kept, which may be of another attempt.
+  const isNewest = attempt.trace_id !== null && attempt.trace_id === newest.data?.trace_id
+  const ask = !isNewest && kept.some((t) => t.trace_id === attempt.trace_id)
+  const picked = useHistory(...read(attempt.trace_id), telemetry && ask, notArrived)
+  const answer = isNewest || !newest.data ? newest : ask ? picked : null
+  const trace = answer?.data?.available ? answer.data : null
+
+  const { rows, total, timed } = jobSteps(attempt.own, trace?.spans ?? null, pipeline)
+  const s = attempt.own?.stats
+  const root = trace?.spans?.find((x) => x.name === 'process_job')
+  const ms = attempt.own ? attempt.own.duration_ms : (root?.duration_ms ?? null)
+  const state = attempt.own?.state ?? (attempt.failed ? 'failed' : 'completed')
+
+  let note = 'Click a step for its details'
+  if (!timed && rows.length > 0) {
+    const why = !telemetry
+      ? 'Tracing is off'
+      : answer?.error
+        ? `The trace could not be read (${answer.error})`
+        : answer?.loading
+          ? 'Reading the trace'
+          : answer?.data?.trace_id
+            ? 'The trace has not arrived yet'
+            : 'This attempt’s trace was not kept'
+    note = `${why}: bars show the order, not the exact start`
+  }
+
   return (
     <>
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-        <StateBadge state={job.state} />
-        {s.retry_count > 0 && <span className="tag">{s.retry_count} retries by job_retry</span>}
-        {Object.keys(s.step_retries).length > 0 && <span className="tag">step retries</span>}
-      </div>
-
-      {job.error_type && (
-        <div className="callout callout-fail" style={{ display: 'grid', gap: 6 }}>
-          <strong style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <CircleAlert size={16} /> {job.error_type}
-          </strong>
-          <span className="mono" style={{ fontSize: 12 }}>{job.error_message}</span>
-          {job.error_traceback && (
-            <details>
-              <summary style={{ cursor: 'pointer', fontSize: 13 }}>Traceback</summary>
-              <pre className="code" style={{ marginTop: 8 }}>{job.error_traceback}</pre>
-            </details>
-          )}
+      {attempts.length > 1 && (
+        <div className="segmented attempts" role="group" aria-label="Attempts of this job">
+          {attempts.map((a) => (
+            <button key={a.key} type="button" aria-pressed={a === attempt} onClick={() => setChosen(a === attempts[0] ? null : a.key)}>
+              {a.label}
+            </button>
+          ))}
         </div>
       )}
 
-      <dl className="kv">
-        <dt>Job ID</dt>
-        <dd>
-          <CopyText text={job.job_id} />
-        </dd>
-        {job.batch_number !== null && (
-          <>
-            <dt>Batch</dt>
-            <dd className="num">{job.batch_number}</dd>
-          </>
-        )}
-        <dt>Claims</dt>
-        <dd className="num">{job.attempts}</dd>
-        <dt>Created</dt>
-        <dd className="num">{fullTime(job.created_at)}</dd>
-        <dt>Last update</dt>
-        <dd className="num">{fullTime(job.updated_at)}</dd>
-        <dt>Took</dt>
-        <dd className="num">{job.duration_ms ? duration(job.duration_ms) : '—'}</dd>
-        {job.source && (
-          <>
-            <dt>Source slice</dt>
-            <dd className="mono" style={{ fontSize: 12 }}>
-              {job.source.type} · {job.source.slice}
-            </dd>
-          </>
-        )}
-        {Object.entries(job.payload_truncated).map(([where, length]) => (
-          <Fragment key={where}>
-            <dt>{where.split('.').pop()}</dt>
-            <dd className="num">{num(length)} in the job; the first 20 are shown</dd>
-          </Fragment>
-        ))}
-      </dl>
-
-      <section className="section">
-        <div className="section-head">
-          <h3 style={{ fontSize: 14 }}>Records</h3>
-        </div>
-        <dl className="figures">
-          <div className="figure">
-            <dt>Fetched</dt>
-            <dd className="num">{num(s.records_fetched)}</dd>
-          </div>
-          <div className="figure">
-            <dt>Skipped</dt>
-            <dd className="num">{num(s.records_skipped)}</dd>
-          </div>
-          <div className="figure">
-            <dt>Deduplicated</dt>
-            <dd className="num">{num(s.records_deduplicated)}</dd>
-          </div>
-          <div className="figure">
-            <dt>Sent</dt>
-            <dd className="num">{num(s.records_sent)}</dd>
-          </div>
-        </dl>
-        {s.destination_type && (
-          <p className="meta" style={{ marginTop: 8 }}>
-            Sent to <span className="mono">{s.destination_type}</span>
-            {s.destinations !== null && ` · ${num(s.destinations)} destination${s.destinations === 1 ? '' : 's'}`}
+      <div className="job-outcome">
+        <StateBadge state={state} />
+        {ms ? <strong className="num">{duration(ms)}</strong> : null}
+        {attempt.at && <span className="num dim">{fullTime(attempt.at)}</span>}
+        {s && s.records_fetched > 0 && (
+          <p className="num">
+            {[
+              `${num(s.records_fetched)} fetched`,
+              s.records_skipped > 0 && `${num(s.records_skipped)} skipped`,
+              s.records_deduplicated > 0 && `${num(s.records_deduplicated)} already sent`,
+              state === 'completed' ? `${num(s.records_sent)} sent` : s.records_sent > 0 && `${num(s.records_sent)} to send`,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
           </p>
         )}
-      </section>
+        {s?.skip_reason && <p>Dropped by the pipeline: {s.skip_reason}</p>}
+      </div>
 
-      <section className="section">
-        <div className="section-head">
-          <h3 style={{ fontSize: 14 }}>Steps</h3>
-          <span className="meta">in the order they ran</span>
+      {attempt.error && (
+        <div className="callout callout-fail">
+          <CircleAlert size={16} aria-hidden="true" />
+          <div className="job-error">
+            <strong>{attempt.error.type}</strong>
+            {attempt.error.message && <p className="mono">{attempt.error.message}</p>}
+            {attempt.next && <p>{attempt.next}</p>}
+            {s?.retry_scheduled && job.state === 'pending' && s.retry_in_seconds !== null && <p>Runs again {duration(s.retry_in_seconds * 1000)} after it failed.</p>}
+            {attempt.own?.error_traceback && (
+              <details>
+                <summary>Traceback</summary>
+                <pre className="code">{attempt.own.error_traceback}</pre>
+              </details>
+            )}
+          </div>
         </div>
-        {s.steps.length === 0 ? (
-          <p className="dim">This job has not run yet.</p>
-        ) : (
-          <ol className="steps" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
-            {s.steps.map((st, i) => (
-              <li key={st.name} className="step">
-                <span className="step-n" aria-hidden="true">{i + 1}</span>
-                <div style={{ minWidth: 0 }}>
-                  <div className="step-name">{st.name}</div>
-                  <div className="step-sub num">
-                    {stepModeLabel(st.mode)}
-                    {st.concurrency ? ` · ${st.concurrency} at a time` : ''} · {num(st.records_in)} in → {num(st.records_out)} out
-                  </div>
-                  {Object.keys(st.skip_reasons).length > 0 && (
-                    <ul className="reasons" aria-label="Skip reasons">
-                      {Object.entries(st.skip_reasons).map(([r, n]) => (
-                        <li key={r}>
-                          <b className="num">{num(n)}</b> <span>{r}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-                <span className="num dim">{duration(st.duration_ms)}</span>
-              </li>
+      )}
+
+      <section className="section" aria-labelledby="h-steps">
+        <div className="section-head">
+          <h3 id="h-steps" style={{ fontSize: 14 }}>Steps</h3>
+          {rows.length > 0 && <span className="meta job-steps-note">{note}</span>}
+        </div>
+        {rows.length > 0 ? (
+          <ol className="job-steps">
+            {rows.map((r) => (
+              <Step key={`${attempt.key} ${r.key}`} row={r} total={total} />
             ))}
           </ol>
+        ) : (
+          <p className="dim">{noSteps(attempt.own, attempt === attempts[0], telemetry, answer)}</p>
         )}
-        {reasons.length > 0 && <p className="dim" style={{ fontSize: 12 }}>Skip reasons are counted per step; record values live in the job’s record_skipped log lines.</p>}
+        {trace?.truncated && <p className="dim job-steps-note">The trace is long: only its first {num(trace.spans?.length ?? 0)} parts were read.</p>}
       </section>
 
-      {s.error_history.length > 0 && (
-        <section className="section">
-          <div className="section-head">
-            <h3 style={{ fontSize: 14 }}>Error history</h3>
-            <span className="meta">last 5 attempts</span>
-          </div>
-          <table className="table">
-            <thead>
-              <tr>
-                <th scope="col">At</th>
-                <th scope="col">Error</th>
-              </tr>
-            </thead>
-            <tbody>
-              {s.error_history.map((h, i) => (
-                <tr key={i}>
-                  <td className="num">{h.at ? new Date(h.at).toLocaleTimeString('en-GB') : '—'}</td>
-                  <td>
-                    <strong>{h.type}</strong>
-                    <span className="sub mono">{h.message}</span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
-      )}
-
-      {Object.keys(s.step_retries).length > 0 && (
-        <section className="section">
-          <h3 style={{ fontSize: 14 }}>Step retries</h3>
-          <dl className="kv">
-            {Object.entries(s.step_retries).map(([k, v]) => (
-              <div key={k} style={{ display: 'contents' }}>
-                <dt className="mono">{k}</dt>
-                <dd className="num">{v} retries inside the job</dd>
-              </div>
-            ))}
-          </dl>
-        </section>
-      )}
-
-      {Object.keys(s.started_pipelines).length > 0 && (
+      {s && Object.keys(s.started_pipelines).length > 0 && (
         <section className="section">
           <h3 style={{ fontSize: 14 }}>Pipelines this job started</h3>
           <dl className="kv">
-            {Object.entries(s.started_pipelines).map(([k, v]) => (
-              <div key={k} style={{ display: 'contents' }}>
-                <dt>{k}</dt>
+            {Object.entries(s.started_pipelines).map(([name, v]) => (
+              <Fragment key={name}>
+                <dt>{name}</dt>
                 <dd className="num">
                   {num(v.runs)} {v.runs === 1 ? 'run' : 'runs'}
                   {v.records !== null && ` · ${num(v.records)} records`}
                 </dd>
-              </div>
+              </Fragment>
             ))}
           </dl>
         </section>
       )}
 
-      <JobTraceSection key={job.job_id} job={traceOf} pipelineName={pipelineName} />
-
-      {job.payload && (
-        <section className="section">
-          <div className="section-head">
-            <h3 style={{ fontSize: 14 }}>Job message</h3>
-            <span className="meta">what the worker is given · credentials masked, long lists cut</span>
-          </div>
-          <pre className="code">{JSON.stringify(job.payload, null, 2)}</pre>
-        </section>
-      )}
-
-      {/* Made from the stats, for the demo only: a deployment's real lines are in its Kibana. */}
-      {demo && (job.state === 'completed' || job.state === 'failed' || job.state === 'deduplicated' || job.state === 'running') && (
-        <section className="section">
-          <div className="section-head">
-            <h3 style={{ fontSize: 14 }}>Worker log</h3>
-            <span className="meta mono">{jobMetric(job)}</span>
-          </div>
-          <pre className="code code-log">{jobLog(job).join('\n')}</pre>
-        </section>
-      )}
-
-      <section className="section">
-        <h3 style={{ fontSize: 14 }}>Raw stats</h3>
-        <details>
-          <summary style={{ cursor: 'pointer', fontSize: 13, color: 'var(--ink-2)' }}>The job row’s stats JSON</summary>
-          <pre className="code" style={{ marginTop: 8 }}>{JSON.stringify(s, null, 2)}</pre>
-        </details>
-      </section>
+      <div className="folds">
+        <Fold title="Job details" sub="ID, claims, times">
+          <dl className="kv">
+            <dt>Job ID</dt>
+            <dd>
+              <CopyText text={job.job_id} />
+            </dd>
+            {job.batch_number !== null && (
+              <>
+                <dt>Batch</dt>
+                <dd className="num">{job.batch_number}</dd>
+              </>
+            )}
+            <dt>Claims</dt>
+            <dd className="num">{job.attempts}</dd>
+            <dt>Created</dt>
+            <dd className="num">{fullTime(job.created_at)}</dd>
+            <dt>Last update</dt>
+            <dd className="num">{fullTime(job.updated_at)}</dd>
+            {job.source && (
+              <>
+                <dt>Source slice</dt>
+                <dd className="mono">
+                  {job.source.type} · {job.source.slice}
+                </dd>
+              </>
+            )}
+            {Object.entries(job.payload_truncated).map(([where, length]) => (
+              <Fragment key={where}>
+                <dt>{where.split('.').pop()}</dt>
+                <dd className="num">{num(length)} in the job; the first 20 are shown</dd>
+              </Fragment>
+            ))}
+            {attempt.trace_id && (
+              <>
+                <dt>Trace ID</dt>
+                <dd>
+                  <CopyText text={attempt.trace_id} />
+                </dd>
+              </>
+            )}
+          </dl>
+        </Fold>
+        {job.payload && (
+          <Fold title="Job message" sub="what the worker was given; credentials masked, long lists cut">
+            <pre className="code">{JSON.stringify(job.payload, null, 2)}</pre>
+          </Fold>
+        )}
+        {attempt.own && (
+          <Fold title="Raw stats" sub="the stored JSON">
+            <pre className="code">{JSON.stringify(attempt.own.stats, null, 2)}</pre>
+          </Fold>
+        )}
+      </div>
     </>
+  )
+}
+
+function noSteps(own: Job | null, last: boolean, telemetry: boolean, trace: { loading: boolean; error: string | null } | null): string {
+  if (own && last && !FINISHED.has(own.state)) return own.state === 'running' ? 'Running now. Its steps are saved when it ends.' : 'This job has not run yet.'
+  if (own) return 'No step was saved for this attempt.'
+  if (!telemetry) return 'The steps of an earlier attempt come from its trace, and tracing is off on this deployment.'
+  if (trace?.loading) return 'Reading the trace…'
+  if (trace?.error) return `The trace could not be read: ${trace.error}`
+  return 'The steps of an earlier attempt come from its trace, and this one’s is not available.'
+}
+
+function Fold({ title, sub, children }: { title: string; sub: string; children: ReactNode }) {
+  return (
+    <details className="fold">
+      <summary>
+        <ChevronRight size={14} aria-hidden="true" />
+        <strong>{title}</strong> <span className="dim">{sub}</span>
+      </summary>
+      {children}
+    </details>
+  )
+}
+
+function Bar({ start, ms, total }: { start: number | null; ms: number | null; total: number }) {
+  return (
+    <span className="js-track" aria-hidden="true" style={ms === null ? { visibility: 'hidden' } : undefined}>
+      {start !== null && ms !== null && (
+        <span className="js-bar" style={{ left: `${Math.min(99.2, (start / total) * 100)}%`, width: `${Math.max(0.8, (ms / total) * 100)}%` }} />
+      )}
+    </span>
+  )
+}
+
+function Step({ row, total }: { row: StepRow; total: number }) {
+  const [open, setOpen] = useState<boolean | null>(null)
+  const details = row.details.length > 0 || row.sends.length > 0
+  // The one that failed is open until the reader closes it.
+  const shown = details && (open ?? row.status === 'failed')
+  const { records_in: from, records_out: to } = row
+  return (
+    <li className={`js js-${row.status}`}>
+      <button type="button" className="js-row" aria-expanded={details ? shown : undefined} disabled={!details} onClick={() => setOpen(!shown)}>
+        <span className="js-name">
+          <ChevronRight size={14} aria-hidden="true" />
+          <span>
+            {row.name}
+            {row.tag && <span className={`js-tag ${row.warn ? 'js-warn' : ''}`}>{row.tag}</span>}
+          </span>
+        </span>
+        <span className="js-records num">{to === null ? (from === null ? '' : num(from)) : from === null || from === to ? num(to) : `${num(from)} → ${num(to)}`}</span>
+        <Bar start={row.start} ms={row.ms} total={total} />
+        <span className="js-took num">{row.ms === null ? '' : took(row.ms)}</span>
+      </button>
+      {shown && (
+        <div className="js-details">
+          {row.sends.map((x) => (
+            <div key={x.key} className={`js-send ${x.failed ? 'js-failed' : ''}`}>
+              <span className="js-name mono">{x.name}</span>
+              <span className="js-records num">{x.records === null ? '' : num(x.records)}</span>
+              <Bar start={x.start} ms={x.ms} total={total} />
+              <span className="js-took num">{took(x.ms)}</span>
+            </div>
+          ))}
+          {row.details.length > 0 && (
+            <dl>
+              {row.details.map(([label, text], i) => (
+                <Fragment key={i}>
+                  <dt>{label}</dt>
+                  <dd>{text}</dd>
+                </Fragment>
+              ))}
+            </dl>
+          )}
+        </div>
+      )}
+    </li>
   )
 }

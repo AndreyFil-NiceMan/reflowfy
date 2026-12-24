@@ -1,9 +1,9 @@
-import type { ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { Database, ExternalLink, History } from 'lucide-react'
+import { ChevronDown, Database, ExternalLink, History } from 'lucide-react'
 import type { DataLevel } from '../api/store'
 import { useMaxRangeDays, useStore } from '../api/store'
-import { MOCK_KIBANA_URL, RANGE_HOURS, kibanaLogsUrl, rangeAllowed, type LogFilter, type RangeKey } from '../api/analytics'
+import { MOCK_KIBANA_URL, RANGE_HOURS, kibanaLogsUrl, logQuery, rangeAllowed, type LogFilter, type RangeKey } from '../api/analytics'
 import { useNow } from './bits'
 
 export const LEVEL_LABEL: Record<DataLevel, string> = {
@@ -84,5 +84,76 @@ export function KibanaLink({ filter, from, to }: { filter: LogFilter; from: stri
     <a className="btn btn-sm btn-ghost" href={kibanaLogsUrl(base, filter, from, to)} target="_blank" rel="noreferrer">
       View logs in Kibana <ExternalLink size={13} aria-hidden="true" />
     </a>
+  )
+}
+
+/** The log lines of one job, or of its whole execution. Always there: without a Kibana it says
+ * how to name one. */
+export function JobLogs({ executionId, jobId, from, to }: { executionId: string; jobId: string; from: string; to: string | null }) {
+  const base = useKibanaUrl()
+  const [open, setOpen] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
+  const menu = useId()
+  useEffect(() => {
+    if (!open) return
+    const beside = (e: Event) => {
+      if (!root.current?.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', beside)
+    document.addEventListener('focusin', beside)
+    return () => {
+      document.removeEventListener('pointerdown', beside)
+      document.removeEventListener('focusin', beside)
+    }
+  }, [open])
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (!open || e.key !== 'Escape') return
+    e.preventDefault() // only the menu, not the panel behind it
+    setOpen(false)
+    root.current?.querySelector('button')?.focus()
+  }
+  const toggle = { type: 'button' as const, 'aria-expanded': open, 'aria-controls': open ? menu : undefined, onClick: () => setOpen(!open) }
+  if (!base || !Number.isFinite(Date.parse(from)))
+    return (
+      <div ref={root} className="job-logs" onKeyDown={onKeyDown}>
+        <button {...toggle} className="btn">
+          View logs
+        </button>
+        {open && (
+          <div id={menu} className="job-logs-menu job-logs-setup">
+            {base ? (
+              'The time this job was created is not known, so its logs cannot be opened from here.'
+            ) : (
+              <>
+                <strong>The console does not know where your logs are.</strong> Set <code>KIBANA_URL</code> on the API (
+                <code>observability.kibanaUrl</code> in the Helm chart), and this button opens this job’s lines in Kibana.
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    )
+  const job = { execution_id: executionId, job_id: jobId }
+  const execution = { execution_id: executionId }
+  const link = (filter: LogFilter) => ({ href: kibanaLogsUrl(base, filter, from, to), target: '_blank', rel: 'noreferrer' })
+  return (
+    <div ref={root} className="job-logs" onKeyDown={onKeyDown}>
+      <a className="btn" title="Opens Kibana, filtered by this execution and job" {...link(job)}>
+        View logs <ExternalLink size={13} aria-hidden="true" />
+      </a>
+      <button {...toggle} className="btn btn-icon" aria-label="Choose which logs">
+        <ChevronDown size={14} aria-hidden="true" />
+      </button>
+      {open && (
+        <div id={menu} className="job-logs-menu">
+          {([['This job', job], ['The whole execution', execution]] as const).map(([name, filter]) => (
+            <a key={name} {...link(filter)} onClick={() => setOpen(false)}>
+              <strong>{name}</strong>
+              <span className="mono">{logQuery(filter)}</span>
+            </a>
+          ))}
+        </div>
+      )}
+    </div>
   )
 }

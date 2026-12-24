@@ -208,7 +208,7 @@ export function Settings() {
                       Kibana at <span className="mono">{kibana}</span> (KIBANA_URL on the API)
                     </>
                   ) : (
-                    'KIBANA_URL is not set on the API, so the “View logs” links are hidden.'
+                    'KIBANA_URL is not set on the API, so “View logs” has nowhere to open.'
                   )}
                 </dd>
                 {kept !== undefined && (
