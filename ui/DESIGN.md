@@ -380,7 +380,7 @@ The Overview's lead card, three columns on one shared axis: names (208px), the p
 A 420px panel at the right edge that is part of the page, not a dialog: the page shrinks beside it and stays in use. Progress, facts, the top error, then Open run, See errors and Zoom to this run. Escape closes it and gives the bar its focus back.
 
 ### Errors on the Overview
-A full-width table of the range: error type, latest message (opens the run it came from), pipelines, when (a red band from the first to the last failure on a 6px track of the range) and failed jobs. Pointing at a row fades the pipelines it did not hit to 28% on the timeline.
+A full-width table of the range: error type, latest message (opens the run it came from), pipelines, when (24 red bars, 20px high at most, for the failures over the range, with the time of the last) and failed jobs. Pointing at a row fades the pipelines it did not hit to 28% on the timeline.
 
 ### Stacked progress bar
 An 8px pill track (12px for the large variant) on Idle Wash, filled left to right by solid state segments: completed green, deduplicated teal, running blue, dispatched light blue, pending Hairline Strong, failed red, cancelled grey. Widths animate over 500ms. On the execution page a state legend under it doubles as a filter: 8px keys with 2px corners, 12px labels, 19px counts.

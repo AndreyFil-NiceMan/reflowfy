@@ -161,6 +161,7 @@ def test_the_list_forwards_the_time_range_and_the_cursor(client, monkeypatch, se
             "triggered_by": "schedule,dlq",
             "since": "2026-12-01T10:00:00+02:00",
             "until": "2026-12-02T00:00:00",
+            "active_since": "2026-12-01T12:00:00",
             "before": "e9",
         },
     )
@@ -173,6 +174,7 @@ def test_the_list_forwards_the_time_range_and_the_cursor(client, monkeypatch, se
         "triggered_by": "schedule,dlq",
         "since": "2026-12-01T10:00:00+02:00",  # the offset reaches the manager, which converts it
         "until": "2026-12-02T00:00:00",
+        "active_since": "2026-12-01T12:00:00",
         "before": "e9",
     }
 

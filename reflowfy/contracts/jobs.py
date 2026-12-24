@@ -114,6 +114,8 @@ class ErrorGroup(Answer):
     sample_job_id: str
     sample_execution_id: Optional[str]
     sample_error_message: Optional[str]
+    #: With ``parts``: the failed jobs in each equal part of the range, oldest first.
+    over_time: List[int] = []
 
 
 class FailedJob(Answer):

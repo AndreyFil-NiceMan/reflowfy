@@ -36,5 +36,37 @@ class ErrorReport(Answer):
     """``GET /stats/errors``: failed jobs across executions, grouped by error type."""
 
     since: Timestamp
+    until: Timestamp = None
     total_failed_jobs: int
     groups: List[ErrorGroup]
+
+
+class FinishedJobs(Answer):
+    """Jobs that finished, by outcome, and the records they sent."""
+
+    completed: int
+    failed: int
+    deduplicated: int
+    records_out: int
+
+
+class TimelineBucket(FinishedJobs):
+    #: Where the bucket starts.
+    at: str
+
+
+class PipelineFinished(FinishedJobs):
+    pipeline: str
+
+
+class JobsTimeline(Answer):
+    """``GET /stats/timeline``: the jobs that finished in a range (``job_history.timeline``)."""
+
+    since: str
+    until: str
+    step_seconds: int
+    total: FinishedJobs
+    #: The range as long just before this one.
+    before: FinishedJobs
+    buckets: List[TimelineBucket]
+    pipelines: List[PipelineFinished]

@@ -1,6 +1,7 @@
-"""E2E pipeline for the API's UI gateway (``tests/e2e/test_ui_gateway.py``).
+"""E2E pipeline for the API's UI gateway (``tests/e2e/test_ui_gateway.py``) and live updates.
 
-Run only there, so the executions listed under its name are the test's own.
+Run only by those two files, which never run at once (``SHARED_GROUPS`` in conftest.py), so
+what is listed and counted under its name is the test's own.
 """
 
 from typing import Any, List

@@ -1174,6 +1174,29 @@ def test_executions_are_filtered_by_state_pipeline_and_time(client, db):
     assert ids(f"pipeline={PIPE}&since={aware.isoformat().replace('+', '%2B')}") == ["c", "b"]
 
 
+def test_executions_of_a_time_range_are_those_active_in_it(client, db):
+    for eid, state, created, ended in (
+        ("over", "completed", 90, 70),
+        ("into", "completed", 90, 50),  # began before the range and ran into it
+        ("open", "running", 200, None),
+        ("inside", "failed", 40, 35),
+        ("later", "completed", 10, 5),
+    ):
+        db.add(
+            Execution(
+                execution_id=eid,
+                pipeline_name=PIPE,
+                state=state,
+                created_at=_at(created),
+                completed_at=None if ended is None else _at(ended),
+            )
+        )
+    db.commit()
+    query = f"active_since={_at(60).isoformat()}&until={_at(30).isoformat()}"
+    listed = [e["execution_id"] for e in client.get(f"/executions?{query}").json()]
+    assert listed == ["inside", "into", "open"]
+
+
 def test_executions_are_filtered_by_what_started_them(client, db):
     for eid, trigger, minutes in (("a", "api", 30), ("s", "schedule", 20), ("q", "dlq", 10)):
         db.add(

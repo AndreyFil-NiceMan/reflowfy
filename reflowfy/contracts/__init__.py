@@ -28,7 +28,7 @@ from reflowfy.contracts.pipelines import (
     PipelineRunResponse,
 )
 from reflowfy.contracts.schedules import ArchiveList, ScheduleChange, ScheduleList
-from reflowfy.contracts.stats import ErrorReport, Overview
+from reflowfy.contracts.stats import ErrorReport, JobsTimeline, Overview
 from reflowfy.contracts.system import SystemHealth
 
 __all__ = [
@@ -48,6 +48,7 @@ __all__ = [
     "FailedJobPage",
     "FoundRecords",
     "JobRow",
+    "JobsTimeline",
     "Overview",
     "PipelineInfo",
     "PipelineList",

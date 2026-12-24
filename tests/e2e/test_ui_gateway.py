@@ -3,8 +3,9 @@ manager directly (api/manager_proxy.py, GET /config, GET /pipelines, GET /execut
 
 import os
 import re
-from datetime import datetime, timedelta, timezone
+import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Iterator
 
 import httpx
@@ -94,6 +95,75 @@ class TestUiGatewayHistory:
         assert sum(h["completed"] for h in overview["hourly"]) >= 1
         assert sum(h["failed"] for h in overview["hourly"]) >= 1
         assert sum(h["records_in"] for h in overview["hourly"]) >= 25
+
+    def test_a_time_range_is_counted_by_the_database(
+        self, api, reflow_client, wait_for_pipeline_completion
+    ):
+        """What the Overview's timeline shows of a range, a pipeline's runs in all."""
+
+        def finished(answer: dict) -> tuple:
+            [mine] = [p for p in answer["pipelines"] if p["pipeline"] == PIPELINE] or [None]
+            return (mine["completed"], mine["failed"], mine["records_out"]) if mine else (0, 0, 0)
+
+        since = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        before = finished(api.get("/stats/timeline", params={"since": since, "step": 30}).json())
+        ended = _run_to_end(reflow_client, wait_for_pipeline_completion, size=50, fail_on=30)
+        assert ended["state"] == "failed"
+
+        answer = api.get("/stats/timeline", params={"since": since, "step": 30}).json()
+        completed, failed, records = finished(answer)
+        # The first job's 25 records but the one the pipeline skips; the second job failed.
+        assert (completed - before[0], failed - before[1], records - before[2]) == (1, 1, 24)
+        for key in ("completed", "failed", "deduplicated", "records_out"):
+            assert sum(b[key] for b in answer["buckets"]) == answer["total"][key]
+            assert sum(p[key] for p in answer["pipelines"]) == answer["total"][key]
+        # From just after its end on, the run is in the one just before.
+        started, end = (
+            datetime.fromisoformat(ended[at]).replace(tzinfo=timezone.utc)
+            for at in ("created_at", "completed_at")
+        )
+        later = {"since": (end + timedelta(milliseconds=1)).isoformat(), "step": 1}
+        time.sleep((end - started).total_seconds() + 1)  # a range longer than the run took
+        answered = api.get("/stats/timeline", params=later).json()
+        assert answered["before"]["completed"] >= 1 and answered["before"]["failed"] >= 1
+
+        first, last = answer["buckets"][0]["at"], answer["buckets"][-1]["at"]
+        assert first <= answer["since"] and last < answer["until"]
+
+        errors = {"since": since, "pipeline": PIPELINE, "error_type": "ValueError"}
+        [group] = api.get("/stats/errors", params={**errors, "parts": 24}).json()["groups"]
+        assert len(group["over_time"]) == 24 and sum(group["over_time"]) == group["count"]
+        # It failed just now, at the end of a range of more than five minutes.
+        assert sum(group["over_time"][12:]) >= 1
+        future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        long_ago = (datetime.now(timezone.utc) - timedelta(days=20)).isoformat()
+        wide = {**errors, "since": long_ago, "until": future, "parts": 10}
+        answer = api.get("/stats/errors", params=wide).json()
+        assert answer["until"] < future  # a range ends now at the latest
+        [all_of_them] = answer["groups"]
+        # The stack is younger than two days, so all of them are in the last part.
+        assert all_of_them["over_time"][-1] == all_of_them["count"]
+
+        # The range before the run began has neither its failure nor the run itself.
+        begun = datetime.fromisoformat(ended["created_at"]).replace(tzinfo=timezone.utc)
+        earlier = {**errors, "until": begun.isoformat()}
+        assert sum(
+            g["count"] for g in api.get("/stats/errors", params=earlier).json()["groups"]
+        ) < (group["count"])
+        for active, listed in ((begun, True), (begun + timedelta(hours=1), False)):
+            runs = api.get("/executions", params={"active_since": active.isoformat(), "limit": 500})
+            ids = [e["execution_id"] for e in runs.json()]
+            assert (ended["execution_id"] in ids) is listed
+
+    def test_a_range_that_cannot_be_answered_is_refused(self, api):
+        since = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        for path, params in (
+            ("/stats/errors", {"parts": 4}),
+            ("/stats/errors", {"since": since, "until": since, "parts": 4}),
+            ("/stats/timeline", {"since": since, "step": 1}),
+            ("/stats/timeline", {"since": "0001-01-01T00:00:00+05:00"}),
+        ):
+            assert api.get(path, params=params).status_code == 422
 
     def test_a_since_too_far_back_and_an_unknown_grouping_are_refused(self, api):
         old = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat()

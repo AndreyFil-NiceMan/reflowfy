@@ -83,6 +83,11 @@ SHARED_GROUPS = {
         "test_dlq.py",
         "test_stats_routes.py",
     ),
+    # Both run e2e_ui_gateway, and one counts what it finished in a time range.
+    "ui_gateway": (
+        "test_ui_gateway.py",
+        "test_live_updates.py",
+    ),
 }
 # Tests that restart a service, or load it so that the timing of anything running beside
 # them would fail.
