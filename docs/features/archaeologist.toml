@@ -1,0 +1,39 @@
+feature = "Archaeologist: a push pipeline's records found in Elasticsearch"
+
+[[cover]]
+what = """The run page of a push pipeline finds its records in Elasticsearch instead of having them
+pasted. A search names one of the project's Elasticsearch sources (functions of sources/ and
+pipelines that read Elasticsearch), an index, a field and a query; it answers how many different
+values the field has and the first of them. A run started with it reads the same values again on
+the same point in time, so what was approved is what is pushed, one record per value:
+{field: value}. A search that expired, or finds another number, is refused. ARCHAEOLOGIST_ENABLED
+turns it off."""
+source = [
+    "reflowfy/reflow_manager/archaeologist.py",
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/schemas.py",
+    "reflowfy/sources/elastic.py",
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/core/exceptions.py",
+    "reflowfy/contracts/archaeologist.py",
+    "reflowfy/contracts/executions.py",
+    "reflowfy/contracts/__init__.py",
+    "reflowfy/api/manager_proxy.py",
+]
+unit = [
+    "tests/unit/test_archaeologist.py",
+    "tests/unit/test_api_manager_proxy.py",
+    "tests/unit/test_console_types.py",
+]
+e2e = ["tests/e2e/test_archaeologist.py"]
+e2e_dist = [
+    "tests/e2e_distributed/test_archaeologist.py::test_the_workers_deliver_each_record_found_once",
+]
+
+[cover.observability]
+logs = [
+    "archaeologist_source_left_out",
+    "archaeologist_searched",
+    "archaeologist_search_failed",
+    "archaeologist_run_started",
+]

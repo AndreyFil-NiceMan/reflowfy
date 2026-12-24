@@ -351,8 +351,12 @@ describe('An execution on the API', () => {
     await user.click(within(panel()).getAllByRole('row')[1])
     const job = await screen.findByRole('dialog')
     expect(job).toHaveTextContent('drop_odd_ids')
-    expect(job).toHaveTextContent('batch · 3 in → 1 out')
-    expect(job).toHaveTextContent('Sent to ApiDestination, KafkaDestination · 2 destinations')
+    expect(job).toHaveTextContent('3 fetched · 1 sent')
+    await user.click(within(job).getByRole('button', { name: /^drop_odd_ids/ }))
+    expect(within(job).getByRole('button', { name: /^drop_odd_ids/ })).toHaveTextContent('drop_odd_ids3 → 14 ms')
+    expect(job).toHaveTextContent('Runsthe whole batch at once')
+    await user.click(within(job).getByRole('button', { name: /^Send to API, Kafka/ }))
+    expect(job).toHaveTextContent('To2 destinations')
   })
 
   it('says when a job\'s records were cut short for the view', async () => {
@@ -436,9 +440,10 @@ describe('A job on a deployment with telemetry', () => {
     await screen.findByRole('dialog')
     return { ...view, api }
   }
-  const trace = () => within(dialog()).getByRole('region', { name: 'Trace' })
+  const steps = () => within(dialog()).getByRole('region', { name: 'Steps' })
+  const step = (name: RegExp) => within(steps()).getByRole('button', { name })
 
-  it('draws its spans, and an earlier failed run\'s when asked', async () => {
+  it('puts the trace into its steps, and an earlier attempt\'s when asked', async () => {
     const traces = [
       { trace_id: 'a'.repeat(32), error_type: null },
       { trace_id: 'b'.repeat(32), error_type: 'ConnectionError' },
@@ -449,50 +454,68 @@ describe('A job on a deployment with telemetry', () => {
         trace_id: traces[0].trace_id,
         traces,
         truncated: true,
-        spans: [span('r', null, 'process_job', 0, 2000), span('f', 'r', 'source.fetch', 100, 0.4), span('s', 'r', 'destination.send', 500, 1000)],
+        spans: [span('r', null, 'process_job', 0, 2000), span('f', 'r', 'source.fetch', 100, 0.4, { attributes: { source: 'SqlSource' } }), span('s', 'r', 'destination.send', 500, 1000)],
       },
       [traces[1].trace_id]: {
         available: true,
         trace_id: traces[1].trace_id,
         traces,
         truncated: false,
-        spans: [span('r2', null, 'process_job', 0, 10, { failed: true, attributes: { 'exception.type': 'ConnectionError' } })],
+        spans: [span('r2', null, 'process_job', 0, 10, { failed: true }), span('f2', 'r2', 'source.fetch', 0, 9, { failed: true, attributes: { 'exception.type': 'ConnectionError' } })],
       },
-    }, { stats: { records_input: 5, trace_id: traces[0].trace_id } })
-    const rows = async () => within(await within(trace()).findByRole('table', { name: 'Spans of this job' })).getAllByRole('row')
-    expect((await rows()).map((r) => r.textContent)).toEqual(['Span0 → 2s', 'process_job2s', 'source.fetch<1 ms', 'destination.send1s'])
-    expect((await rows())[3].querySelector('.wf-bar')).toHaveStyle({ left: '25%', width: '50%' })
-    expect(trace()).toHaveTextContent('Only the first 3 spans are shown.')
+    }, {
+      stats: {
+        records_input: 5,
+        retry_count: 1,
+        trace_id: traces[0].trace_id,
+        error_history: [{ type: 'ConnectionError', message: 'refused', at: '2026-12-01T09:59:00', trace_id: traces[1].trace_id }],
+      },
+    })
+    await waitFor(() => expect(step(/^Fetch from SQL/)).toHaveTextContent('5<1 ms'))
+    expect(step(/^Send/).querySelector('.js-bar')).toHaveStyle({ left: '25%', width: '50%' })
+    expect(steps()).toHaveTextContent('Click a step for its details')
+    expect(steps()).toHaveTextContent('only its first 3 parts were read')
+    expect(within(dialog()).queryByText('refused')).toBeNull()
 
-    await user.click(within(trace()).getByRole('button', { name: 'Earlier run bbbbbbbb · ConnectionError' }))
-    await waitFor(async () => expect((await rows())[1]).toHaveTextContent('process_jobConnectionError10 ms'))
-    expect((await rows())[1]).toHaveClass('wf-error')
-    expect(trace()).not.toHaveTextContent('was not kept')
+    await user.click(within(dialog()).getByRole('button', { name: 'Attempt 1' }))
+    expect(dialog()).toHaveTextContent('ConnectionErrorrefusedRetried as attempt 2.')
+    await waitFor(() => expect(step(/^Fetch/)).toHaveTextContent('Failed here'))
+    // The step that failed is open; what never ran is said too.
+    expect(step(/^Fetch/)).toHaveAttribute('aria-expanded', 'true')
+    expect(steps()).toHaveTextContent('Did not run')
+    await user.click(step(/^Fetch/))
+    expect(step(/^Fetch/)).toHaveAttribute('aria-expanded', 'false')
     expect(api.sent('GET', /trace$/).at(-1)!.query.trace_id).toBe(traces[1].trace_id)
-    expect(within(trace()).getByRole('button', { name: 'Last run' })).toHaveAttribute('aria-pressed', 'false')
+    expect(within(dialog()).getByRole('button', { name: 'Attempt 2, last' })).toHaveAttribute('aria-pressed', 'false')
   })
 
-  it('says so when only an earlier, failed run was kept', async () => {
+  it('never shows an earlier attempt\'s trace as the last one\'s', async () => {
     const trace_id = 'b'.repeat(32)
     await openJob(
-      { 'j-1': { available: true, trace_id, traces: [{ trace_id, error_type: 'ConnectionError' }], truncated: false, spans: [span('r', null, 'process_job', 0, 10)] } },
-      { stats: { records_input: 5, retry_count: 1, trace_id: 'a'.repeat(32) } },
+      { 'j-1': { available: true, trace_id, traces: [{ trace_id, error_type: 'ConnectionError' }], truncated: false, spans: [span('r', null, 'process_job', 0, 10), span('s', 'r', 'transform lost', 0, 5)] } },
+      { stats: { records_input: 5, retry_count: 1, trace_id: 'a'.repeat(32), error_history: [{ type: 'ConnectionError', message: 'refused', trace_id }] } },
     )
-    await waitFor(() => expect(trace()).toHaveTextContent('The last run’s trace was not kept (sampling). This is an earlier run, which failed.'))
+    await waitFor(() => expect(steps()).toHaveTextContent('This attempt’s trace was not kept: bars show the order, not the exact start'))
+    expect(steps()).not.toHaveTextContent('lost')
   })
 
-  it('says why there is none, and links its logs; no made-up log is shown', async () => {
-    await openJob({ 'j-1': { available: false, reason: "this job's trace was not kept (sampling)", traces: [] } })
-    await waitFor(() => expect(trace()).toHaveTextContent("No trace to show: this job's trace was not kept (sampling)."))
-    const link = within(trace()).getByRole('link', { name: /View logs in Kibana/ })
+  it('opens its logs, filtered by execution and job, or the whole execution\'s; no made-up log is shown', async () => {
+    const { user } = await openJob({ 'j-1': { available: false, reason: "this job's trace was not kept (sampling)", traces: [] } })
+    const link = within(dialog()).getByRole('link', { name: 'View logs' })
     expect(link.getAttribute('href')).toMatch(/^https:\/\/kibana\.example\/app\/discover#/)
-    expect(decodeURIComponent(link.getAttribute('href')!)).toContain('job_id:"j-1"')
+    expect(decodeURIComponent(link.getAttribute('href')!)).toContain('execution_id:"e-done-0002" and job_id:"j-1"')
+    await user.click(within(dialog()).getByRole('button', { name: 'Choose which logs' }))
+    const whole = decodeURIComponent(within(dialog()).getByRole('link', { name: /The whole execution/ }).getAttribute('href')!)
+    expect(whole).toContain('execution_id:"e-done-0002"')
+    expect(whole).not.toContain('job_id')
+    await user.keyboard('{Escape}')
+    expect(within(dialog()).queryByRole('link', { name: /The whole execution/ })).toBeNull()
     expect(within(dialog()).queryByText('Worker log')).toBeNull()
   })
 
   it('says when the trace could not be read', async () => {
     await openJob({})
-    await waitFor(() => expect(trace()).toHaveTextContent('The trace could not be read: Job not found'))
+    await waitFor(() => expect(steps()).toHaveTextContent('The trace could not be read (Job not found)'))
   })
 })
 
@@ -580,6 +603,7 @@ describe('A run Postgres no longer holds', () => {
             job_id: 'j-hist-00',
             outcome: 'failed',
             completed_at: at(1),
+            trace_id: kept,
             error_type: 'DestinationError',
             error_message: 'HTTP 503 Service Unavailable',
             error_traceback: 'Traceback (most recent call last): send',
@@ -611,15 +635,21 @@ describe('A run Postgres no longer holds', () => {
     expect(dialog()).not.toHaveTextContent('Source slice')
     expect(dialog()).not.toHaveTextContent('reflow.jobs')
     expect(api.sent('GET', /^\/analytics\/jobs\/j-hist-00$/)[0].query).toEqual({ execution_id: 'e-hist-1' })
-    const trace = () => within(dialog()).getByRole('region', { name: 'Trace' })
-    await waitFor(() => expect(trace()).toHaveTextContent('destination.send'))
-    expect(trace()).toHaveTextContent('The last run’s trace was not kept')
+    const steps = () => within(dialog()).getByRole('region', { name: 'Steps' })
+    await waitFor(() => expect(steps()).toHaveTextContent('This attempt’s trace was not kept'))
+    expect(steps()).toHaveTextContent('3 skipped')
 
-    await user.click(within(within(dialog()).getByRole('group', { name: 'Attempts of this job' })).getByRole('button', { name: /DestinationError/ }))
+    // The run before "Retry failed jobs" had failed twice itself.
+    const attempts = within(within(dialog()).getByRole('group', { name: 'Attempts of this job' }))
+    expect(attempts.getAllByRole('button').map((b) => b.textContent)).toEqual(['Attempt 3, last', 'Attempt 2', 'Attempt 1'])
+    await user.click(attempts.getByRole('button', { name: 'Attempt 1' }))
+    expect(dialog()).toHaveTextContent('ConnectionErrorrefusedRetried as attempt 2.')
+    expect(steps()).toHaveTextContent('this one’s is not available')
+
+    await user.click(attempts.getByRole('button', { name: 'Attempt 2' }))
     expect(dialog()).toHaveTextContent('HTTP 503 Service Unavailable')
     expect(dialog()).toHaveTextContent('Traceback (most recent call last): send')
-    expect(dialog()).toHaveTextContent('refused')
-    expect(dialog()).toHaveTextContent('destination:ApiDestination')
+    await waitFor(() => expect(steps()).toHaveTextContent('Send'))
 
     await user.click(within(dialog()).getByRole('button', { name: 'Close' }))
     await waitFor(() => expect(router.state.location.search).toBe(''))

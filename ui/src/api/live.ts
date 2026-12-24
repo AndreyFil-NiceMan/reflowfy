@@ -384,13 +384,14 @@ export function toJob(r: A.JobRow): Job {
       step_retries: s.step_retries ?? {},
       retry_count: s.retry_count ?? 0,
       trace_id: s.trace_id ?? null,
-      error_history: (s.error_history ?? []).map((h) => ({ type: h.type, message: h.message, at: iso(h.at) ?? '' })),
+      error_history: (s.error_history ?? []).map((h) => ({ type: h.type, message: h.message, at: iso(h.at) ?? '', trace_id: typeof h.trace_id === 'string' ? h.trace_id : null })),
       retry_scheduled: s.retry_scheduled === true,
       retry_in_seconds: s.retry_in_seconds ?? null,
       skip_reason: s.skip_reason ?? null,
       started_pipelines: s.started_pipelines ?? {},
       destinations: s.destinations ?? null,
       destination_type: s.destination_type ?? null,
+      send_ms: typeof s.destination_write_time === 'number' && s.destination_write_time > 0 ? Math.round(s.destination_write_time * 1000) : null,
     },
   }
 }
@@ -423,13 +424,14 @@ export function fromAttempt(a: A.HistoryJobAttempt): Job {
       step_retries: a.step_retries,
       retry_count: a.retry_count,
       trace_id: a.trace_id,
-      error_history: a.error_history.map((h) => ({ type: h.type, message: h.message, at: h.at ?? '' })),
+      error_history: a.error_history.map((h) => ({ type: h.type, message: h.message, at: h.at ?? '', trace_id: h.trace_id })),
       retry_scheduled: false,
       retry_in_seconds: null,
       skip_reason: a.skip_reason,
       started_pipelines: Object.fromEntries(Object.entries(a.started_pipelines).map(([name, runs]) => [name, { runs, records: null }])),
       destinations: null,
       destination_type: a.destination_type,
+      send_ms: null,
     },
   }
 }

@@ -6,7 +6,7 @@ import type { SearchableSource } from '../api/schema'
 import { searchableSources, useStore } from '../api/store'
 import type { Pipeline, PipelineParameter } from '../api/types'
 import { num } from '../lib/format'
-import { asText, masked, REASON_MAX, type RunForm } from '../lib/runForm'
+import { asText, describeRecords, masked, REASON_MAX, type RunForm } from '../lib/runForm'
 import { Archaeologist } from './Archaeologist'
 import './queue-run.css'
 
@@ -15,6 +15,10 @@ const EXAMPLE_RECORDS = JSON.stringify(
   null,
   2,
 )
+
+/** An example's name reads as a link in the hint. */
+const LINK = { color: 'var(--main-text)', textDecoration: 'underline' }
+const EXAMPLE_STRINGS = JSON.stringify(['ORD-2026-48211', 'ORD-2026-48212', 'ORD-2026-48213'], null, 2)
 
 /** The way to records nobody has to paste, and what it loaded. Not for a queued run: a search is
  * kept for half an hour. Nothing is shown until the deployment says it has this. */
@@ -83,7 +87,7 @@ export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
       {p.kind === 'push' && !form.found && (
         <div className="field">
           <label htmlFor="records">
-            records <span className="req">required · JSON list of objects</span>
+            records <span className="req">required · JSON list of objects or strings</span>
           </label>
           <textarea
             id="records"
@@ -92,14 +96,23 @@ export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
             value={form.records}
             aria-invalid={Boolean(error)}
             aria-describedby={error ? 'records-hint records-err' : 'records-hint'}
-            placeholder={'[\n  {"order_id": "ORD-2026-48211", "customer_id": 90311}\n]'}
+            placeholder={'[\n  {"order_id": "ORD-2026-48211", "customer_id": 90311}\n]\n\nor\n\n["ORD-2026-48211", "ORD-2026-48212"]'}
             onChange={(e) => form.setRecords(e.target.value)}
           />
           <span id="records-hint" className="hint">
             {form.notes.records && <strong>{form.notes.records} </strong>}
-            Split into jobs of {p.records_per_job} records. Each job gets its share as <span className="mono">pushed_records</span>.{' '}
-            <button type="button" className="copy" style={{ color: 'var(--main-text)', textDecoration: 'underline' }} onClick={() => form.setRecords(EXAMPLE_RECORDS)}>
-              Insert an example
+            {form.parsed && (
+              <>
+                <strong>Pushes {describeRecords(form.parsed)}.</strong>{' '}
+              </>
+            )}
+            Split into jobs of {p.records_per_job} records. Each job gets its share as <span className="mono">pushed_records</span>. Insert an example:{' '}
+            <button type="button" className="copy" style={LINK} aria-label="Insert example objects" onClick={() => form.setRecords(EXAMPLE_RECORDS)}>
+              objects
+            </button>{' '}
+            or{' '}
+            <button type="button" className="copy" style={LINK} aria-label="Insert example strings" onClick={() => form.setRecords(EXAMPLE_STRINGS)}>
+              strings
             </button>
           </span>
           {error && (

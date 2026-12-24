@@ -168,6 +168,11 @@ describe('Kibana links', () => {
     return { page, g: q.get('_g'), a: q.get('_a') }
   }
 
+  it('filters by execution and job together', () => {
+    const { a } = read(kibanaLogsUrl('https://k', { job_id: 'j1', execution_id: 'e1' }, '2026-12-22T10:00:00Z', null))
+    expect(a).toContain('execution_id:"e1" and job_id:"j1"')
+  })
+
   it('filters by job over the time it ran, in the data view the dashboard ships', () => {
     const { page, g, a } = read(kibanaLogsUrl('https://k/s/ops/', { job_id: 'j1' }, '2026-12-22T10:00:00Z', '2026-12-22T10:10:00Z'))
     expect(page).toBe('https://k/s/ops/app/discover#/')

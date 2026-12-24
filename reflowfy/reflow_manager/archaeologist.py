@@ -19,7 +19,6 @@ from elasticsearch import ApiError
 from fastapi import APIRouter, HTTPException
 
 from reflowfy.contracts import FoundRecords, SearchableSources
-from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
 from reflowfy.core.registry import pipeline_registry

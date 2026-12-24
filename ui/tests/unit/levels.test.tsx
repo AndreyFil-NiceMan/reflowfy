@@ -2,7 +2,7 @@ import { act, fireEvent, render, renderHook, screen } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { markSynced, setLevel, type DataLevel } from '../../src/api/store'
-import { KibanaLink, LEVEL_LABEL, NeedsLevel, RangePicker, SyncedAgo, useLevel } from '../../src/components/levels'
+import { JobLogs, KibanaLink, LEVEL_LABEL, NeedsLevel, RangePicker, SyncedAgo, useLevel } from '../../src/components/levels'
 
 afterEach(() => {
   act(() => setLevel('telemetry'))
@@ -91,5 +91,22 @@ describe('KibanaLink', () => {
   it('is not there until the deployment has said where its logs are', () => {
     render(<KibanaLink filter={{ job_id: 'j1' }} from="2026-12-22T10:00:00Z" to={null} />)
     expect(screen.queryByRole('link')).toBeNull()
+  })
+})
+
+describe('JobLogs', () => {
+  it('says how to name a Kibana when there is none', () => {
+    render(
+      <>
+        <JobLogs executionId="e1" jobId="j1" from="2026-12-22T10:00:00Z" to={null} />
+        <button>beside</button>
+      </>,
+    )
+    const button = screen.getByRole('button', { name: 'View logs' })
+    fireEvent.click(button)
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('KIBANA_URL')).toBeInTheDocument()
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'beside' }))
+    expect(screen.queryByText('KIBANA_URL')).toBeNull()
   })
 })
