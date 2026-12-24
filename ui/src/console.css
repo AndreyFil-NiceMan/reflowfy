@@ -1528,3 +1528,13 @@ kbd {
 .fold[open] {
   padding-bottom: var(--s-3);
 }
+
+/* A list that scrolls without showing a bar (shadcn's parts name it) */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
