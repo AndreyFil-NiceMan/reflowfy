@@ -259,10 +259,10 @@ def test_a_response_the_key_does_not_fit_is_an_error(response_key, payload, mess
 
 
 def test_the_key_list_is_cut_at_ten() -> None:
-    from reflowfy.sources.api import _key_names
+    from reflowfy.core.record_templates import key_names
 
-    assert _key_names({str(n): n for n in range(12)}).endswith("9, … +2")
-    assert _key_names({}) == "none"
+    assert key_names({str(n): n for n in range(12)}).endswith("9, … +2")
+    assert key_names({}) == "none"
 
 
 # -- split (planning) ------------------------------------------------------------

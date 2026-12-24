@@ -296,10 +296,18 @@ class AsyncSource(BaseSource):
 
 
 class SourceContractError(TypeError):
-    """A source's fetch returned something that is not records.
+    """A source's fetch returned something that is not records, or a source was given a
+    whole record where it takes a value.
 
-    A ``TypeError``: a bug in the source, never retried by ``job_retry``.
+    A ``TypeError``: a bug in the source or the pipeline, never retried by ``job_retry``.
     """
+
+
+#: What to do about a whole record where a source takes a value.
+WHOLE_RECORD_HINT = (
+    "Take the value out of each record, e.g. [r['data']['id'] for r in records] "
+    "for those another pipeline sends"
+)
 
 
 def materialize_fetch(result: Any, source: Any) -> List[Any]:

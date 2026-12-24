@@ -121,7 +121,16 @@ def takes(function: Callable[..., Any], count: int) -> bool:
     return True
 
 
-def check_signatures(pipeline: object, base: type) -> None:
+def takes_pushed_records(define_source: Callable[..., Any]) -> bool:
+    """Whether a PushPipeline's ``define_source`` is ``(records, runtime_params)``, not the
+    form up to 1.2.0, ``(runtime_params)``. One that can be called with a single argument
+    (its second has a default) is told by the name of the first."""
+    if not takes(define_source, 1):
+        return True
+    return next(iter(inspect.signature(define_source).parameters)) == "records"
+
+
+def check_signatures(pipeline: object) -> None:
     """Raise ``TypeError`` for a hook the framework could not call.
 
     It used to surface at the first call: every job failed, and an end-of-run hook's
@@ -129,11 +138,16 @@ def check_signatures(pipeline: object, base: type) -> None:
     """
     cls = type(pipeline)
     for hook, count in HOOK_ARGUMENTS.items():
-        if getattr(cls, hook) is getattr(base, hook) or takes(getattr(pipeline, hook), count):
-            continue
+        base = next(
+            c for c in cls.__mro__ if c.__module__.startswith("reflowfy.") and hook in vars(c)
+        )
         names = list(inspect.signature(getattr(base, hook)).parameters)
+        own = len(names) - 1  # a PushPipeline's define_source takes the pushed records too
+        given = getattr(pipeline, hook)
+        if takes(given, own) or (own != count and not takes_pushed_records(given)):
+            continue
         raise TypeError(
-            f"{cls.__name__}.{hook} cannot be called with {count} argument(s): it must be "
+            f"{cls.__name__}.{hook} cannot be called with {own} argument(s): it must be "
             f"def {hook}({', '.join(names)})"
         )
 

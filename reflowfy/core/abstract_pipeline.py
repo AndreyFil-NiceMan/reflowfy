@@ -80,6 +80,9 @@ from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.run_reason import RUN_REASON_PARAM
 from reflowfy.core.secrets import redact_config
 
+#: mypy takes this name for True (its documented switch); everything else sees False.
+MYPY = False
+
 if TYPE_CHECKING:
     from reflowfy.destinations.base import Destinations
     from reflowfy.sources.base import BaseSource
@@ -648,6 +651,28 @@ def _hint_name(hint: Any) -> str:
     return str(hint).replace("typing.", "")
 
 
+if TYPE_CHECKING:
+    _Hook = typing_extensions.TypeVar("_Hook", bound=Callable[..., Any])
+
+    class _Typing:
+        """mypy checks a hook against every class above it, so in a user's PushPipeline it
+        refused ``define_source(records, runtime_params)`` for AbstractPipeline's, which
+        this decorator therefore hides from mypy. pyright checks against the nearest class
+        only, and reads the hook as it is written."""
+
+        if MYPY:
+            hidden_from_mypy = cast(Callable[..., Any], None)
+        else:
+
+            @staticmethod
+            def hidden_from_mypy(hook: _Hook) -> _Hook: ...
+
+else:
+
+    class _Typing:
+        hidden_from_mypy = staticmethod(lambda hook: hook)
+
+
 class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
     """
     Abstract base class for configurable pipelines.
@@ -830,7 +855,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
                 "characters, underscores, or hyphens"
             )
 
-        check_signatures(self, AbstractPipeline)
+        check_signatures(self)
         # As planning does: `rate_limit = "100"` failed each run while it was planned.
         owner = type(self).__name__
         rate_value(self.rate_limit, f"{owner}.rate_limit")
@@ -846,6 +871,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         # `schedules` dynamically rather than in the class namespace).
         _validate_schedules(self.schedules, self.name)
 
+    @_Typing.hidden_from_mypy
     def define_source(self, runtime_params: P) -> "BaseSource | List[Any]":
         """
         Define the source to use based on runtime parameters.
@@ -869,6 +895,11 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         raise NotImplementedError(
             f"Pipeline '{self.name}' must implement define_source() or define_jobs()"
         )
+
+    def _build_source(self, runtime_params: P) -> "BaseSource | List[Any]":
+        """Call ``define_source`` (a PushPipeline's also takes the pushed records)."""
+        source: "BaseSource | List[Any]" = self.define_source(runtime_params)
+        return source
 
     def define_jobs(self, runtime_params: P) -> "BaseSource | Iterable[Any]":
         """
@@ -914,7 +945,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             ...     for tenant in params["tenants"]:
             ...         yield job(rows_for(tenant), tenant=tenant)
         """
-        source = self.define_source(runtime_params)
+        source = self._build_source(runtime_params)
         refuse_unplannable(self.define_source, source)
         if isinstance(source, list):
             # Read as a plan, each element one job: a list of record dicts used to fail
@@ -1256,7 +1287,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         per process (see ``_code_description``), so a ``define_source`` that connects or
         reads a secret at build time does so there too."""
         try:
-            source: Any = self.define_source(self.describe_params())
+            source: Any = self._build_source(self.describe_params())
         except Exception as exc:
             self._not_describable("source", exc)
             return None

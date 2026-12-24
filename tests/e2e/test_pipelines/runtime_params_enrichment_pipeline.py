@@ -128,9 +128,8 @@ class E2EPushParamsEnrichPipeline(PushPipeline[PushEnrichParams]):
     rate_limit = 3000  # jobs per minute
     records_per_job = 1  # one job per pushed ID
 
-    def define_source(self, runtime_params: PushEnrichParams) -> BaseSource:
-        pushed_records = runtime_params.get("pushed_records", [])
-        runtime_params["injected_by_source"] = f"source_for_{pushed_records[0]}"
+    def define_source(self, records: List[Any], runtime_params: PushEnrichParams) -> BaseSource:
+        runtime_params["injected_by_source"] = f"source_for_{records[0]}"
         return e2e_mock(count=5, batch_size=5)
 
     def define_destination(

@@ -182,7 +182,7 @@ class TestPushPipelineOnUnifiedPlanner:
 
         assert pipeline is not None
         assert not pipeline.fetches_by_key()
-        assert pipeline.define_source({"pushed_records": [1, 2]}) == [1, 2]
+        assert pipeline.define_source([1, 2], {}) == [1, 2]
 
     def test_overridden_define_jobs_still_drops_the_full_ids_list(self):
         """An override sets no job_params — the payload must still not carry every ID."""

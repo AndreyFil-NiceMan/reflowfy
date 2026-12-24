@@ -159,6 +159,15 @@ class BaseDestination(ABC):
         """
         return None
 
+    def check_records(self, records: List[Any]) -> None:
+        """Refuse ``records`` this destination can never take, before any is sent.
+
+        Asked where a job has several destinations, with exactly the records about to go to
+        this one: failing in ``send`` instead would leave them written to the others.
+        Nothing to refuse by default.
+        """
+        return None
+
     def health_key(self) -> Optional[str]:
         """Destinations with the same key share one health check per job; None: its own.
 

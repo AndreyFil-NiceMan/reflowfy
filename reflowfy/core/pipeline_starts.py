@@ -17,7 +17,7 @@ import logging
 import os
 import uuid
 from dataclasses import replace
-from typing import Any, Dict, Iterable, List, Mapping, Optional, cast
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, cast
 
 from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.start_buffer import (
@@ -28,6 +28,9 @@ from reflowfy.core.start_buffer import (
     current_origin,
     timed_follow,
 )
+
+if TYPE_CHECKING:
+    from reflowfy.core.abstract_pipeline import AbstractPipeline
 
 #: Records one job may hand to one child run (one target + params), by default.
 DEFAULT_MAX_RECORDS = 10_000
@@ -109,6 +112,10 @@ def check_target(
 ) -> Dict[str, Any]:
     """Check that ``pipeline`` can be started this way; its params with defaults applied.
 
+    ``records=[]`` stands for records not known yet (``pipeline_destination`` when it is
+    built): only the declared params are checked then, not a ``validate_parameters`` of the
+    pipeline's own, which may read the records.
+
     Raises:
         PipelineStartError: the pipeline is not registered, takes records and got none
             (or the reverse), or its params fail its own validation or are not
@@ -144,10 +151,17 @@ def check_target(
     if undeclared:
         raise PipelineStartError(f"{owner}: invalid params for {pipeline!r}: {undeclared}")
     applied: Dict[str, Any] = dict(target.apply_defaults(dict(given)))
-    # Validated as /run validates them; the records' own check is "a non-empty list",
-    # done by the caller, so a placeholder stands in for them here.
-    checked = {**applied, RECORDS_PARAM: [None]} if pushes else applied
-    errors = target.validate_parameters(checked)
+    # Validated as /run validates them, on the records as the child gets them (a copy, so a
+    # check that changes one does not change the job's): the target's own
+    # validate_parameters got a placeholder ([None]), so one that checks the records
+    # refused every start.
+    checked = cast("AbstractPipeline[Any]", target)
+    if pushes and not records:
+        errors = cast(PushPipeline[Any], checked).validate_params_alone(applied)
+    else:
+        if pushes:
+            applied[RECORDS_PARAM] = _json_copy(owner, "record", cast(List[Any], records))
+        errors = checked.validate_parameters(applied)
     if errors:
         raise PipelineStartError(f"{owner}: invalid params for {pipeline!r}: {'; '.join(errors)}")
     return given

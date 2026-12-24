@@ -46,7 +46,7 @@ A pipeline subclasses `AbstractPipeline[MyParams]` and sets a `name`. Registrati
 
 | Hook | Required | Runs where | Purpose |
 | --- | --- | --- | --- |
-| `define_source(runtime_params)` | one of source or jobs | manager | Return a source (or a list of records). Its `split()` cuts the jobs. |
+| `define_source(runtime_params)` | one of source or jobs | manager | Return a source (or a list of records). Its `split()` cuts the jobs. In a `PushPipeline`: `define_source(records, runtime_params)`. |
 | `define_jobs(runtime_params)` | one of source or jobs | manager | Own the splitting: return or `yield` jobs, each a record list, a source, or `job(records, **params)`. Streamed lazily. |
 | `define_transformations(records, runtime_params)` | yes | worker | Return the ordered step list for this job. May be `async def`. |
 | `define_destination(records, runtime_params)` | yes | worker | Return one destination, a list, `fan_out(...)`, a bare per-record class, or a bare `PushPipeline` class. May be `async def`. |
@@ -370,7 +370,7 @@ An `AbstractPipeline` pulls records from its source. A `PushPipeline` has them p
 | --- | --- |
 | `records_per_job` | Default 100. Each job gets that many records. |
 | No `define_source` | Each job's records travel as its data (a `StaticSource`). The worker sets `runtime_params["pushed_records"]` to a deep copy of the job's share. |
-| With `define_source` | The pushed records are keys. `define_source` is called once per job with `pushed_records`; `id_based_api_source` reads them. |
+| With `define_source` | The pushed records say what to fetch. `define_source(records, runtime_params)` is called once per job with its share of them, as pushed: whole (`r["data"]["id"]`) from another pipeline's `pipeline_destination`. `records_per_job = 1` makes that one call per record. The form up to 1.2.0, `define_source(runtime_params)`, still runs. |
 | `define_jobs` overridden | You own planning and read `params["records"]`. |
 | Validation | `records` must be a non-empty list. Do not declare it in `define_parameters`. |
 | Hooks that see it | Only `define_jobs` reads `records`. No job receives it. |

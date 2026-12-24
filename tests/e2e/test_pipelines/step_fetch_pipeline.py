@@ -146,14 +146,14 @@ async def e2e_sf_batch(records: List[Any], runtime_params: StepFetchParams) -> L
 class StepFetchPipeline(PushPipeline[StepFetchParams]):
     name = "e2e_step_fetch"
 
-    def define_source(self, runtime_params: StepFetchParams) -> BaseSource:
+    def define_source(self, records: List[Any], runtime_params: StepFetchParams) -> BaseSource:
         if runtime_params.get("escape") == "sql":
             return sql_source(SQL_URL, "SELECT {{ ''.__class__.__mro__ }}")
         if runtime_params.get("escape") == "elastic":
             return customers(
                 runtime_params, {"query": {"term": {"id": "{{ ''.__class__.__mro__ }}"}}}
             )
-        ids = [record["id"] for record in runtime_params.get("pushed_records", [])]
+        ids = [record["id"] for record in records]
         return customers(runtime_params, {"query": {"terms": {"id": ids}}})
 
     def define_transformations(self, records: List[Any], runtime_params: StepFetchParams) -> Any:
