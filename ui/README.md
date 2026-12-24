@@ -39,7 +39,7 @@ run it before `python -m build`. A wheel built without it has no `/ui`, and the 
 | `#/errors` | Error types across pipelines: failed jobs vs failures, trend, first/last seen, a failing job to open (`/analytics/…/errors`) |
 | `#/system` | Service health, history sync lag per stream, each process's CPU, memory and dropped log lines (`/analytics/status`, `/analytics/system`) |
 | `#/sign-in` | The one API token, kept in session storage |
-| `#/settings` | Session, the **main color** (green by default, kept in the browser), the deployment's **data level** (on demo data, a switch: live only / history / telemetry), about |
+| `#/settings` | Session, the **theme** (light, dark or the device's; also a button in the top bar), the **main color** (green by default, kept in the browser), the deployment's **data level** (on demo data, a switch: live only / history / telemetry), about |
 
 <kbd>Ctrl</kbd>/<kbd>⌘</kbd> <kbd>K</kbd> or <kbd>/</kbd> opens the command palette.
 
