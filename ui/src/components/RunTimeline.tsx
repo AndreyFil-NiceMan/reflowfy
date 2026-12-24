@@ -31,7 +31,9 @@ import {
 } from '../lib/timeline'
 import { StateBadge } from './bits'
 import type { TimeRange } from './TimeRangeBar'
-import './run-timeline.css'
+import { Card, CardAction, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Kbd } from '@/components/ui/kbd'
 
 /** The kinds of bar the legend switches off and on. */
 const BARS = [...KINDS, 'scheduled'] as const
@@ -283,13 +285,13 @@ export function RunTimeline({
   const fine = (t: number) => (span < HOUR ? seconds(t) : at(t))
 
   return (
-    <section className="panel rt" aria-labelledby="h-timeline" data-guide="timeline">
-      <div className="panel-head">
-        <h2 id="h-timeline">Timeline</h2>
-        <span className="meta num">
+    <Card className="rt" render={<section />} aria-labelledby="h-timeline" data-guide="timeline">
+      <CardHeader>
+        <CardTitle><h2 id="h-timeline">Timeline</h2></CardTitle>
+        <CardDescription className="num">
           {plural(shown.length, 'run')} · {spanText(span)} in view{note && <> · {note}</>}
-        </span>
-        <div className="right rt-legend" role="group" aria-label="Show runs by state">
+        </CardDescription>
+        <CardAction className="rt-legend" role="group" aria-label="Show runs by state">
           {BARS.map((k) => (
             <button
               key={k}
@@ -306,8 +308,8 @@ export function RunTimeline({
               {LABEL[k]} <span className="num">{num(count[k])}</span>
             </button>
           ))}
-        </div>
-      </div>
+        </CardAction>
+      </CardHeader>
 
       {/* The plot takes the keys once it is clicked, and from any bar in it that has the focus. The
           buttons of the range bar do the same. */}
@@ -336,7 +338,7 @@ export function RunTimeline({
       >
         <div className="rt-row rt-axis">
           <div className="rt-name">
-            <input className="input" type="search" placeholder="Filter pipelines" aria-label="Filter pipelines" value={filter} onChange={(e) => setFilter(e.target.value)} />
+            <Input type="search" placeholder="Filter pipelines" aria-label="Filter pipelines" value={filter} onChange={(e) => setFilter(e.target.value)} />
           </div>
           <div className="rt-track" ref={axis}>
             {grid.map((t) => {
@@ -364,8 +366,8 @@ export function RunTimeline({
           <div className="rt-name">
             <span>Jobs finished</span>
             <b className="num">{num(total.done + total.failed)}</b>
-            <span className="muted num">{short(total.records)} records out</span>
-            {before && before.done + before.failed > 0 && <span className="muted num">{compared(total, before, past)}</span>}
+            <span className="num dim">{short(total.records)} records out</span>
+            {before && before.done + before.failed > 0 && <span className="num dim">{compared(total, before, past)}</span>}
           </div>
           <div className="rt-track">
             {lines}
@@ -388,7 +390,7 @@ export function RunTimeline({
             <span>Succeeded</span>
             <b className="num">{rate(successRate(total))}</b>
             <span className={total.failed ? 'fail num' : 'muted num'}>{num(total.failed)} failed{whole?.attempts && ' attempts'}</span>
-            {before && successRate(before) !== null && <span className="muted num">was {rate(successRate(before))}</span>}
+            {before && successRate(before) !== null && <span className="num dim">was {rate(successRate(before))}</span>}
           </div>
         </div>
 
@@ -473,16 +475,16 @@ export function RunTimeline({
 
       <p className="rt-foot">
         <span>
-          <kbd>Drag</kbd> across the timeline to zoom in
+          <Kbd>Drag</Kbd> across the timeline to zoom in
         </span>
         <span>
-          <kbd>Ctrl</kbd> + <kbd>scroll</kbd> zoom at the pointer
+          <Kbd>Ctrl</Kbd> + <Kbd>scroll</Kbd> zoom at the pointer
         </span>
         <span>
-          <kbd>Shift</kbd> + <kbd>scroll</kbd> move in time
+          <Kbd>Shift</Kbd> + <Kbd>scroll</Kbd> move in time
         </span>
         <span>
-          <kbd>Double-click</kbd> zoom out
+          <Kbd>Double-click</Kbd> zoom out
         </span>
       </p>
       {over && pointer && !drag?.on && (
@@ -490,7 +492,7 @@ export function RunTimeline({
           <Told over={over} now={now} view={view} />
         </Tip>
       )}
-    </section>
+    </Card>
   )
 }
 
@@ -599,7 +601,7 @@ function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
           {at(b.at)} – {step >= DAY ? at(b.at + step) : clock(b.at + step)}
         </b>
         <Facts of={[['Jobs finished', num(Math.round(b.done + b.failed))], ['Failed', b.failed >= 0.5 ? bad(b.failed) : '0']]} />
-        <p className="muted">A run's jobs are spread evenly over the time it took.</p>
+        <p className="dim">A run's jobs are spread evenly over the time it took.</p>
       </>
     )
   }
@@ -634,7 +636,7 @@ function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
             ['To', at(Math.max(...over.runs.map((r) => endOf(r, now))))],
           ]}
         />
-        <p className="muted">Click to zoom in on them</p>
+        <p className="dim">Click to zoom in on them</p>
       </>
     )
   }

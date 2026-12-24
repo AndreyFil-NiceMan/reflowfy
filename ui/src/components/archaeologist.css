@@ -1,12 +1,11 @@
 /* Archaeologist: the box that opens it, its three steps, and what it loaded. */
-.arch-open { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); }
+.arch-open { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
 .arch-open strong { font-weight: 600; }
 .arch-open p { font-size: 13px; color: var(--ink-3); }
 .arch-open > div:first-child { min-width: 0; overflow-wrap: anywhere; }
 .arch-open-tools { display: flex; flex: none; gap: var(--s-2); }
 
 .arch-form { display: grid; gap: var(--s-4); min-width: 0; }
-.arch-form > .btn { justify-self: start; }
 .arch-two { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-4); }
 .arch-query { min-height: 210px; }
 

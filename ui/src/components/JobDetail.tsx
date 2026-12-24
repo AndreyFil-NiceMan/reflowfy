@@ -11,6 +11,9 @@ import { duration, fullTime, num } from '../lib/format'
 import { attemptsOf, jobSteps, type StepRow } from '../lib/jobSteps'
 import { CopyText, StateBadge } from './bits'
 import { useLevel } from './levels'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Segmented } from './controls'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 
 /** Its spans are still on the way: ask again soon. */
 const notArrived = (t: JobTrace | null) => (t && !t.available && t.trace_id ? 5_000 : null)
@@ -65,13 +68,12 @@ export function JobDetail({ runs, pipelineName }: { runs: Job[]; pipelineName?: 
   return (
     <>
       {attempts.length > 1 && (
-        <div className="segmented attempts" role="group" aria-label="Attempts of this job">
-          {attempts.map((a) => (
-            <button key={a.key} type="button" aria-pressed={a === attempt} onClick={() => setChosen(a === attempts[0] ? null : a.key)}>
-              {a.label}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          aria-label="Attempts of this job"
+          value={attempt.key}
+          choices={attempts.map((a) => ({ value: a.key, label: a.label }))}
+          onChange={(key) => setChosen(key === attempts[0].key ? null : key)}
+        />
       )}
 
       <div className="job-outcome">
@@ -94,21 +96,25 @@ export function JobDetail({ runs, pipelineName }: { runs: Job[]; pipelineName?: 
       </div>
 
       {attempt.error && (
-        <div className="callout callout-fail">
+        <Alert variant="destructive">
           <CircleAlert size={16} aria-hidden="true" />
-          <div className="job-error">
+          <AlertDescription className="job-error">
             <strong>{attempt.error.type}</strong>
             {attempt.error.message && <p className="mono">{attempt.error.message}</p>}
             {attempt.next && <p>{attempt.next}</p>}
             {s?.retry_scheduled && job.state === 'pending' && s.retry_in_seconds !== null && <p>Runs again {duration(s.retry_in_seconds * 1000)} after it failed.</p>}
             {attempt.own?.error_traceback && (
-              <details>
-                <summary>Traceback</summary>
-                <pre className="code">{attempt.own.error_traceback}</pre>
-              </details>
+              <Collapsible>
+                <CollapsibleTrigger className="group flex cursor-pointer items-center gap-1 font-medium text-foreground">
+                  <ChevronRight size={14} className="transition-transform group-data-[panel-open]:rotate-90" aria-hidden="true" /> Traceback
+                </CollapsibleTrigger>
+                <CollapsibleContent>
+                  <pre className="code">{attempt.own.error_traceback}</pre>
+                </CollapsibleContent>
+              </Collapsible>
             )}
-          </div>
-        </div>
+          </AlertDescription>
+        </Alert>
       )}
 
       <section className="section" aria-labelledby="h-steps">
@@ -214,13 +220,13 @@ function noSteps(own: Job | null, last: boolean, telemetry: boolean, trace: { lo
 
 function Fold({ title, sub, children }: { title: string; sub: string; children: ReactNode }) {
   return (
-    <details className="fold">
-      <summary>
-        <ChevronRight size={14} aria-hidden="true" />
-        <strong>{title}</strong> <span className="dim">{sub}</span>
-      </summary>
-      {children}
-    </details>
+    <Collapsible className="border-b last:border-b-0">
+      <CollapsibleTrigger className="group/fold flex w-full items-center gap-2 py-2.5 text-left hover:text-foreground">
+        <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-data-panel-open/fold:rotate-90" aria-hidden="true" />
+        <strong className="font-medium">{title}</strong> <span className="dim">{sub}</span>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="pb-4 pl-6">{children}</CollapsibleContent>
+    </Collapsible>
   )
 }
 

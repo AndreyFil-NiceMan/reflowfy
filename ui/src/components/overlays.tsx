@@ -1,110 +1,60 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { CircleAlert, CircleCheck, CornerDownLeft, GripVertical, Maximize2, Minimize2, Search, X } from 'lucide-react'
+import { CornerDownLeft, GripVertical, Maximize2, Minimize2, Search, X } from 'lucide-react'
+import { cn } from 'cn'
+import { Button } from '@/components/ui/button'
+import { Dialog as DialogRoot, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
+import { Kbd } from '@/components/ui/kbd'
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
+import { createToastManager, Toaster } from '@/components/ui/toast'
 import { useStore } from '../api/store'
 import { shortId } from '../lib/format'
 import { CopyText } from './bits'
 
 // ---- Toasts --------------------------------------------------------------------------------
 
-interface Toast {
-  id: number
-  kind: 'ok' | 'fail'
-  text: ReactNode
-}
-
-const ToastCtx = createContext<(kind: Toast['kind'], text: ReactNode) => void>(() => {})
+type Say = (kind: 'ok' | 'fail', text: ReactNode) => void
+const ToastCtx = createContext<Say>(() => {})
 
 export function ToastProvider({ children }: { children: ReactNode }) {
-  const [toasts, setToasts] = useState<Toast[]>([])
-  const push = useCallback((kind: Toast['kind'], text: ReactNode) => {
-    const id = Date.now() + Math.random()
-    setToasts((t) => [...t.slice(-2), { id, kind, text }])
-    window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'fail' ? 8000 : 5000)
-  }, [])
+  const [manager] = useState(createToastManager)
+  const say = useCallback<Say>(
+    (kind, text) => {
+      manager.add({ type: kind === 'ok' ? 'success' : 'error', title: text, timeout: kind === 'ok' ? 5000 : 8000 })
+    },
+    [manager],
+  )
   return (
-    <ToastCtx.Provider value={push}>
-      {children}
-      <div className="toasts" role="status" aria-live="polite">
-        {toasts.map((t) => (
-          <div key={t.id} className={`toast toast-${t.kind}`}>
-            {t.kind === 'ok' ? <CircleCheck size={16} /> : <CircleAlert size={16} />}
-            <div>{t.text}</div>
-            <button className="x" aria-label="Dismiss" onClick={() => setToasts((x) => x.filter((y) => y.id !== t.id))}>
-              <X size={14} />
-            </button>
-          </div>
-        ))}
-      </div>
+    <ToastCtx.Provider value={say}>
+      <Toaster toastManager={manager}>{children}</Toaster>
     </ToastCtx.Provider>
   )
 }
 
 export const useToast = () => useContext(ToastCtx)
 
-// ---- Dialog (a native <dialog>, so focus is trapped and Esc closes) -------------------------
+/** What a dialog held while it was open, kept for the moment it takes to close. */
+const Held = memo(
+  ({ children }: { open: boolean; children: ReactNode }) => children,
+  (_, next) => !next.open,
+)
 
-/** Close on a click beside the dialog. A press that began inside it is not one: selecting text in
- * a field and letting go outside gives a click on the backdrop too. */
-function useBackdrop(ref: RefObject<HTMLDialogElement | null>, onClose: () => void) {
-  const pressed = useRef(false)
-  return {
-    onMouseDown: (e: MouseEvent) => {
-      pressed.current = e.target === ref.current
-    },
-    onClick: (e: MouseEvent) => {
-      if (pressed.current && e.target === ref.current) onClose()
-      pressed.current = false
-    },
-  }
-}
+// ---- Dialog ----------------------------------------------------------------------------------
 
-export function Dialog({
-  open,
-  onClose,
-  title,
-  children,
-  footer,
-  className = 'dialog',
-  labelledBy,
-}: {
-  open: boolean
-  onClose: () => void
-  title?: ReactNode
-  children: ReactNode
-  footer?: ReactNode
-  className?: string
-  labelledBy?: string
-}) {
-  const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const d = ref.current
-    if (!d) return
-    if (open && !d.open) d.showModal()
-    if (!open && d.open) d.close()
-  }, [open])
-  const backdrop = useBackdrop(ref, onClose)
-  const id = labelledBy ?? 'dlg-title'
+export function Dialog({ open, onClose, title, children, footer }: { open: boolean; onClose: () => void; title: ReactNode; children: ReactNode; footer?: ReactNode }) {
   return (
-    <dialog
-      ref={ref}
-      className={className}
-      aria-labelledby={title ? id : undefined}
-      onClose={onClose}
-      {...backdrop}
-    >
-      {open && (
-        <>
-          {title && (
-            <div className="dialog-head">
-              <h2 id={id}>{title}</h2>
-            </div>
-          )}
-          <div className="dialog-body">{children}</div>
-          {footer && <div className="dialog-foot">{footer}</div>}
-        </>
-      )}
-    </dialog>
+    <DialogRoot open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent showCloseButton={false} className="sm:max-w-lg">
+        <Held open={open}>
+          <DialogHeader>
+            <DialogTitle>{title}</DialogTitle>
+          </DialogHeader>
+          <div className="grid max-h-[65vh] gap-4 overflow-y-auto p-0.5">{children}</div>
+          {footer && <DialogFooter>{footer}</DialogFooter>}
+        </Held>
+      </DialogContent>
+    </DialogRoot>
   )
 }
 
@@ -112,7 +62,7 @@ export function Dialog({
 
 const DRAWER_KEY = 'reflowfy.drawer'
 const DRAWER_WIDTH = 720
-// The same limits as `.drawer` in index.css, which holds the drawer to them whatever width is asked for.
+// The same limits as the panel's own classes below, which hold it to them whatever width is asked for.
 const DRAWER_MIN = 400
 const DRAWER_PAGE_STRIP = 64
 
@@ -163,7 +113,7 @@ export function Drawer({
   actions?: ReactNode
   children: ReactNode
 }) {
-  const ref = useRef<HTMLDialogElement>(null)
+  const ref = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   const [size, setSize] = useState<DrawerSize>(() => savedSize() ?? { width: DRAWER_WIDTH, expanded: false })
   const [wasOpen, setWasOpen] = useState(open)
@@ -211,31 +161,21 @@ export function Drawer({
   }
 
   useEffect(() => {
-    const d = ref.current
-    if (!d) return
-    if (open && !d.open) {
-      d.showModal()
-      closeButton.current?.focus()
-    }
-    if (!open) {
-      endDrag() // Esc in the middle of a drag
-      if (d.open) d.close()
-    }
+    if (!open) endDrag() // Esc in the middle of a drag
   }, [open, endDrag])
-  const backdrop = useBackdrop(ref, onClose)
+  const wider = size.expanded ? 'Restore panel width' : 'Expand panel'
   return (
-    <dialog
-      ref={ref}
-      className="drawer"
-      style={{ width: size.expanded ? '100vw' : size.width }}
-      aria-labelledby="drawer-title"
-      onClose={onClose}
-      {...backdrop}
-    >
-      {open && (
-        <>
+    <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
+      <SheetContent
+        ref={ref}
+        initialFocus={closeButton}
+        showCloseButton={false}
+        className="gap-0 data-resizing:select-none data-[side=right]:w-auto data-[side=right]:max-w-[calc(100vw-64px)] data-[side=right]:min-w-[400px] data-[side=right]:sm:max-w-[calc(100vw-64px)]"
+        style={{ width: size.expanded ? '100vw' : size.width }}
+      >
+        <Held open={open}>
           <div
-            className="drawer-handle"
+            className="group/handle absolute inset-y-0 -left-1.5 z-10 flex w-3 cursor-col-resize touch-none items-center justify-center outline-none after:absolute after:inset-y-0 after:left-1.5 after:w-px hover:after:bg-ring focus-visible:after:w-0.5 focus-visible:after:bg-ring in-data-resizing:after:bg-ring"
             role="separator"
             tabIndex={0}
             aria-label="Resize panel"
@@ -251,42 +191,34 @@ export function Drawer({
             onDoubleClick={() => resize({ width: DRAWER_WIDTH, expanded: false })}
             onKeyDown={onKeyDown}
           >
-            <span className="drawer-grip">
-              <GripVertical size={14} aria-hidden="true" />
+            <span className="z-10 flex h-8 w-3.5 items-center justify-center rounded-sm border bg-card text-muted-foreground group-hover/handle:text-foreground">
+              <GripVertical size={12} aria-hidden="true" />
             </span>
           </div>
-          <div className="drawer-head">
-            <div className="drawer-title">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <h2 id="drawer-title">{title}</h2>
+          <div className="flex items-start gap-2 border-b px-6 py-4">
+            <div className="mr-auto min-w-0">
+              <div className="flex items-center gap-1.5">
+                <SheetTitle className="text-lg font-semibold">{title}</SheetTitle>
                 {copy && (
                   <CopyText text={copy}>
                     <></>
                   </CopyText>
                 )}
               </div>
-              {sub && <div className="dim" style={{ marginTop: 4, fontSize: 13 }}>{sub}</div>}
+              {sub && <SheetDescription render={<div />}>{sub}</SheetDescription>}
             </div>
-            {actions && <div className="drawer-actions">{actions}</div>}
-            <div className="drawer-tools">
-              <button
-                type="button"
-                className="btn btn-ghost btn-icon drawer-expand"
-                onClick={() => resize({ ...size, expanded: !size.expanded })}
-                aria-label={size.expanded ? 'Restore panel width' : 'Expand panel'}
-                title={size.expanded ? 'Restore panel width' : 'Expand panel'}
-              >
-                {size.expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-              </button>
-              <button ref={closeButton} type="button" className="btn btn-ghost btn-icon" onClick={onClose} aria-label="Close">
-                <X size={18} />
-              </button>
-            </div>
+            {actions}
+            <Button variant="ghost" size="icon" onClick={() => resize({ ...size, expanded: !size.expanded })} aria-label={wider} title={wider}>
+              {size.expanded ? <Minimize2 /> : <Maximize2 />}
+            </Button>
+            <Button ref={closeButton} variant="ghost" size="icon" onClick={onClose} aria-label="Close">
+              <X />
+            </Button>
           </div>
-          <div className="drawer-body">{children}</div>
-        </>
-      )}
-    </dialog>
+          <div className="grid flex-1 content-start gap-5 overflow-y-auto px-6 py-5">{children}</div>
+        </Held>
+      </SheetContent>
+    </Sheet>
   )
 }
 
@@ -352,72 +284,84 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
 
   let lastGroup = ''
   return (
-    <Dialog open={open} onClose={onClose} className="palette" labelledBy="palette-label">
-      <span id="palette-label" className="visually-hidden">
-        Search
-      </span>
-      <div className="palette-input">
-        <Search size={18} className="dim" aria-hidden="true" />
-        <input
-          autoFocus
-          value={q}
-          placeholder="Pipeline, execution ID or page"
-          aria-label="Search pipelines, executions and pages"
-          aria-controls="palette-list"
-          aria-activedescendant={items[sel] ? `opt-${sel}` : undefined}
-          role="combobox"
-          aria-expanded="true"
-          onChange={(e) => {
-            setQ(e.target.value)
-            setSel(0)
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowDown') {
-              e.preventDefault()
-              setSel((s) => Math.min(items.length - 1, s + 1))
-            } else if (e.key === 'ArrowUp') {
-              e.preventDefault()
-              setSel((s) => Math.max(0, s - 1))
-            } else if (e.key === 'Enter') {
-              e.preventDefault()
-              go(items[sel])
-            }
-          }}
-        />
-        <kbd>Esc</kbd>
-      </div>
-      <ul id="palette-list" role="listbox" aria-label="Results">
-        {items.length === 0 && <li className="group">Nothing matches “{q}”. Try a pipeline name or the first characters of an execution ID.</li>}
-        {items.map((i, n) => {
-          const head = i.group !== lastGroup ? <li className="group" role="presentation" key={`g-${i.group}-${n}`}>{i.group}</li> : null
-          lastGroup = i.group
-          return [
-            head,
-            <li
-              key={`${i.to}-${i.label}`}
-              id={`opt-${n}`}
-              role="option"
-              aria-selected={n === sel}
-              onMouseEnter={() => setSel(n)}
-              onClick={() => go(i)}
-            >
-              <span>{i.label}</span>
-              {i.sub && <span className="sub">{i.sub}</span>}
-            </li>,
-          ]
-        })}
-      </ul>
-      <div className="palette-foot">
-        <span>
-          <kbd>↑</kbd> <kbd>↓</kbd> move
-        </span>
-        <span>
-          <kbd>
-            <CornerDownLeft size={10} />
-          </kbd>{' '}
-          open
-        </span>
-      </div>
-    </Dialog>
+    <DialogRoot open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent showCloseButton={false} className="top-[14vh] translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-xl">
+        <DialogTitle className="sr-only">Search</DialogTitle>
+        <div className="border-b p-2">
+          <InputGroup className="h-9 border-0 bg-transparent has-[[data-slot=input-group-control]:focus-visible]:ring-0 dark:bg-transparent">
+            <InputGroupAddon>
+              <Search aria-hidden="true" />
+            </InputGroupAddon>
+            <InputGroupInput
+              autoFocus
+              value={q}
+              placeholder="Pipeline, execution ID or page"
+              aria-label="Search pipelines, executions and pages"
+              aria-controls="palette-list"
+              aria-activedescendant={items[sel] ? `opt-${sel}` : undefined}
+              role="combobox"
+              aria-expanded="true"
+              onChange={(e) => {
+                setQ(e.target.value)
+                setSel(0)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault()
+                  setSel((s) => Math.min(items.length - 1, s + 1))
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault()
+                  setSel((s) => Math.max(0, s - 1))
+                } else if (e.key === 'Enter') {
+                  e.preventDefault()
+                  go(items[sel])
+                }
+              }}
+            />
+            <InputGroupAddon align="inline-end">
+              <Kbd>Esc</Kbd>
+            </InputGroupAddon>
+          </InputGroup>
+        </div>
+        <ul id="palette-list" role="listbox" aria-label="Results" className="max-h-[50vh] overflow-y-auto p-1">
+          {items.length === 0 && <li className="p-4 text-muted-foreground">Nothing matches “{q}”. Try a pipeline name or the first characters of an execution ID.</li>}
+          {items.map((i, n) => {
+            const head =
+              i.group !== lastGroup ? (
+                <li className="px-2 pt-3 pb-1 text-xs font-medium text-muted-foreground" role="presentation" key={`g-${i.group}-${n}`}>
+                  {i.group}
+                </li>
+              ) : null
+            lastGroup = i.group
+            return [
+              head,
+              <li
+                key={`${i.to}-${i.label}`}
+                id={`opt-${n}`}
+                role="option"
+                aria-selected={n === sel}
+                className={cn('flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5', n === sel && 'bg-accent')}
+                onMouseEnter={() => setSel(n)}
+                onClick={() => go(i)}
+              >
+                <span>{i.label}</span>
+                {i.sub && <span className="ml-auto text-xs text-muted-foreground">{i.sub}</span>}
+              </li>,
+            ]
+          })}
+        </ul>
+        <div className="flex gap-4 border-t bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+          <span className="flex items-center gap-1">
+            <Kbd>↑</Kbd> <Kbd>↓</Kbd> move
+          </span>
+          <span className="flex items-center gap-1">
+            <Kbd>
+              <CornerDownLeft />
+            </Kbd>{' '}
+            open
+          </span>
+        </div>
+      </DialogContent>
+    </DialogRoot>
   )
 }

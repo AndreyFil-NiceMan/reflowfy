@@ -9,7 +9,10 @@ import { dayClock, shortId } from '../lib/format'
 import { useRunForm, type Prefill } from '../lib/runForm'
 import { Drawer, useToast } from './overlays'
 import { LimitFields, ParamFields, ReasonField, WhenField } from './RunFields'
-import './queue-run.css'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
+import { Button } from '@/components/ui/button'
+import { SearchPick } from './controls'
 
 export type QueueFrom = { kind: 'new' } | { kind: 'execution'; execution: Execution } | { kind: 'queued'; job: ArchivedDlqJob }
 
@@ -66,12 +69,12 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
 
   if (name && !p) {
     return (
-      <div className="callout callout-warn">
+      <Alert variant="warning">
         <CircleAlert size={16} />
-        <div>
+        <AlertDescription>
           <strong>{name} is not registered any more.</strong> Nothing can start it, so it cannot be queued.
-        </div>
-      </div>
+        </AlertDescription>
+      </Alert>
     )
   }
 
@@ -106,61 +109,52 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
     <form className="queue-run" onSubmit={(ev) => void submit(ev)} noValidate>
       {from.kind === 'new' && (
         <div className="form-row">
-          <div className="field">
-            <label htmlFor="queue-pipeline">Pipeline</label>
-            <select
+          <Field>
+            <FieldLabel htmlFor="queue-pipeline">Pipeline</FieldLabel>
+            <SearchPick
               id="queue-pipeline"
-              className="select"
               value={name}
               aria-invalid={chooseErr && !p}
-              onChange={(e) => {
-                setChosen(e.target.value)
+              onChange={(v) => {
+                setChosen(v)
                 setCopyId('')
                 form.clear()
               }}
-            >
-              <option value="">Choose a pipeline…</option>
-              {pipelines.map((x) => (
-                <option key={x.name} value={x.name}>
-                  {x.folder}/{x.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="field">
-            <label htmlFor="queue-copy">
-              Copy from an execution <span className="req">optional</span>
-            </label>
-            <select
+              options={[{ value: '', label: 'Choose a pipeline…' }, ...pipelines.map((x) => ({ value: x.name, label: `${x.folder}/${x.name}` }))]}
+            />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="queue-copy">
+              Copy from an execution <span className="font-normal text-muted-foreground">optional</span>
+            </FieldLabel>
+            <SearchPick
               id="queue-copy"
-              className="select"
               value={copyId}
               aria-describedby="queue-copy-hint"
-              onChange={(e) => {
-                const run = executions.find((x) => x.execution_id === e.target.value)
-                setCopyId(e.target.value)
+              onChange={(v) => {
+                const run = executions.find((x) => x.execution_id === v)
+                setCopyId(v)
                 if (run) setChosen(run.pipeline_name)
                 form.clear()
               }}
-            >
-              <option value="">Start from the defaults</option>
-              {recent.map((e) => (
-                <option key={e.execution_id} value={e.execution_id}>
-                  {name ? '' : `${e.pipeline_name} · `}
-                  {shortId(e.execution_id)} · {dayClock(e.created_at)} · {e.state}
-                </option>
-              ))}
-            </select>
-            <span id="queue-copy-hint" className="hint">
+              options={[
+                { value: '', label: 'Start from the defaults' },
+                ...recent.map((e) => ({
+                  value: e.execution_id,
+                  label: `${name ? '' : `${e.pipeline_name} · `}${shortId(e.execution_id)} · ${dayClock(e.created_at)} · ${e.state}`,
+                })),
+              ]}
+            />
+            <FieldDescription id="queue-copy-hint">
               Fills in its parameters and limits. You can change them below.
-            </span>
-          </div>
+            </FieldDescription>
+          </Field>
         </div>
       )}
 
       {p && (
         <fieldset>
-          <legend className="visually-hidden">Parameters</legend>
+          <legend className="sr-only">Parameters</legend>
           <h3 aria-hidden="true">Parameters</h3>
           {waiting && (
             <p className="dim" role="status">
@@ -175,18 +169,18 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
       <ReasonField form={form} />
 
       {problem && (
-        <div className="callout callout-fail" role="alert">
+        <Alert variant="destructive" role="alert">
           <CircleAlert size={16} />
-          <div>{problem}</div>
-        </div>
+          <AlertDescription>{problem}</AlertDescription>
+        </Alert>
       )}
       <div className="queue-run-foot">
-        <button type="button" className="btn" onClick={onClose}>
+        <Button type="button" variant="outline" onClick={onClose}>
           Cancel
-        </button>
-        <button type="submit" className="btn btn-primary" disabled={busy || waiting}>
-          <CalendarClock size={14} /> {busy ? 'Sending…' : 'Queue run'}
-        </button>
+        </Button>
+        <Button type="submit" disabled={busy || waiting}>
+          <CalendarClock /> {busy ? 'Sending…' : 'Queue run'}
+        </Button>
       </div>
     </form>
   )

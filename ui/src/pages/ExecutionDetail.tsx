@@ -19,7 +19,7 @@ import * as live from '../api/live'
 import { useHistory } from '../api/useHistory'
 import { JOB_STATES } from '../api/types'
 import type { Execution, Job, JobState } from '../api/types'
-import { ActionMenu } from '../components/controls'
+import { ActionMenu, Pick, Segmented, Stat } from '../components/controls'
 import { Crumbs } from '../components/Crumbs'
 import { Capacity, CopyText, Empty, Flap, JobFlow, NoJobsCallout, NoJobsTag, Skeleton, StateBadge, stateLabel, useLoaded } from '../components/bits'
 import { Dialog, Drawer, useToast } from '../components/overlays'
@@ -32,6 +32,14 @@ import { stringify } from '../lib/exactJson'
 import { ago, duration, fullTime, num, short, shortId } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { type NoJobs, noJobs } from '../lib/noJobs'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 type Tab = 'jobs' | 'errors' | 'lineage' | 'params' | 'hooks'
 const JOB_PAGE = 20
@@ -104,7 +112,7 @@ export function ExecutionDetail() {
     return (
       <>
         <Crumbs title="Execution not found" items={[{ label: 'Executions', to: '/executions' }, { label: 'Not found' }]} />
-        <Empty title={`No execution ${shortId(id)}`} action={<Link className="btn" to="/executions">Back to executions</Link>}>
+        <Empty title={`No execution ${shortId(id)}`} action={<Link className={buttonVariants({ variant: 'outline' })} to="/executions">Back to executions</Link>}>
           It may belong to another environment, or the ID is mistyped. The manager answers 404 for it.
         </Empty>
       </>
@@ -141,7 +149,7 @@ export function ExecutionDetail() {
           <h1>{e.pipeline_name}</h1>
           <StateBadge state={e.state} />
           {empty === 'none' && <NoJobsTag />}
-          {e.depth > 0 && <span className="tag">depth {e.depth}</span>}
+          {e.depth > 0 && <Badge variant="secondary">depth {e.depth}</Badge>}
         </div>
         <div className="exec-meta">
           <span>
@@ -177,26 +185,26 @@ export function ExecutionDetail() {
         )}
         <div className="exec-actions" data-guide="run-actions">
           {e.state === 'running' || e.state === 'pending' ? (
-            <button className="btn" onClick={() => void act(async () => (await pauseExecution(e.execution_id), 'Paused. Jobs already in flight will finish; nothing new is sent.'))}>
-              <Pause size={14} /> Pause
-            </button>
+            <Button variant="outline" onClick={() => void act(async () => (await pauseExecution(e.execution_id), 'Paused. Jobs already in flight will finish; nothing new is sent.'))}>
+              <Pause /> Pause
+            </Button>
           ) : null}
           {e.state === 'paused' && (
-            <button className="btn btn-primary" onClick={() => void act(async () => (await resumeExecution(e.execution_id), 'Resumed. A new dispatch loop picked the execution up.'))}>
-              <Play size={14} /> Resume
-            </button>
+            <Button onClick={() => void act(async () => (await resumeExecution(e.execution_id), 'Resumed. A new dispatch loop picked the execution up.'))}>
+              <Play /> Resume
+            </Button>
           )}
           {e.jobs.failed > 0 && e.state !== 'paused' && (
-            <button className="btn" data-guide="retry" onClick={() => setDialog('retry')}>
-              <RotateCcw size={14} /> Retry failed jobs
-            </button>
+            <Button variant="outline" data-guide="retry" onClick={() => setDialog('retry')}>
+              <RotateCcw /> Retry failed jobs
+            </Button>
           )}
           <KibanaLink filter={{ execution_id: e.execution_id }} from={e.created_at} to={e.completed_at} />
           <ActionMenu
             button={
-              <button className="btn">
-                More <ChevronDown size={14} aria-hidden="true" />
-              </button>
+              <Button variant="outline">
+                More <ChevronDown aria-hidden="true" />
+              </Button>
             }
             actions={[
               { label: 'Send to DLQ…', icon: <CalendarPlus size={14} />, run: () => setQueueing(true) },
@@ -207,29 +215,30 @@ export function ExecutionDetail() {
           />
           {!terminal && (
             <div className="danger-zone">
-              <button className="btn btn-danger" onClick={() => setDialog('cancel')}>
-                <Ban size={14} /> Cancel execution
-              </button>
+              <Button variant="outline" onClick={() => setDialog('cancel')}>
+                <Ban /> Cancel execution
+              </Button>
             </div>
           )}
         </div>
       </header>
 
       {e.error_message && (
-        <div className={`callout ${e.state === 'cancelled' ? 'callout-warn' : 'callout-fail'}`}>
-          <CircleAlert size={16} />
-          <div>
-            <strong>{e.state === 'cancelled' ? 'Cancelled.' : 'Failed.'}</strong> {e.error_message}
+        <Alert variant={e.state === 'cancelled' ? 'warning' : 'destructive'}>
+          <CircleAlert />
+          <AlertTitle>{e.state === 'cancelled' ? 'Cancelled' : 'Failed'}</AlertTitle>
+          <AlertDescription>
+            {e.error_message}
             {e.error_message.includes('planning') && ' The source position is not saved, so a plan cannot be continued.'}
-          </div>
+          </AlertDescription>
           {e.error_message.includes('planning') && pipeline && (
-            <div className="actions">
-              <Link className="btn btn-sm" to={`/pipelines/${pipeline.name}/run?from=${e.execution_id}`}>
+            <AlertAction>
+              <Link className={buttonVariants({ variant: 'outline', size: 'sm' })} to={`/pipelines/${pipeline.name}/run?from=${e.execution_id}`}>
                 Run again with the same params
               </Link>
-            </div>
+            </AlertAction>
           )}
-        </div>
+        </Alert>
       )}
       {empty === 'none' && (
         <NoJobsCallout
@@ -237,7 +246,7 @@ export function ExecutionDetail() {
           action={
             terminal &&
             pipeline && (
-              <Link className="btn btn-sm" to={`/pipelines/${pipeline.name}/run?from=${e.execution_id}`}>
+              <Link className={buttonVariants({ variant: 'outline', size: 'sm' })} to={`/pipelines/${pipeline.name}/run?from=${e.execution_id}`}>
                 Change parameters and run again
               </Link>
             )
@@ -245,18 +254,18 @@ export function ExecutionDetail() {
         />
       )}
       {e.state === 'paused' && !empty && (
-        <div className="callout callout-warn">
+        <Alert variant="warning">
           <Pause size={16} />
-          <div>
+          <AlertDescription>
             <strong>Paused.</strong> {num(e.jobs.pending)} jobs wait as pending. Resume starts a new dispatch loop; nothing is lost.
-          </div>
-        </div>
+          </AlertDescription>
+        </Alert>
       )}
 
-      <section className="panel" aria-labelledby="h-jobs-state" data-guide="job-states">
-        <div className="panel-head">
-          <h2 id="h-jobs-state">Jobs</h2>
-          <span className="meta num">
+      <Card render={<section />} aria-labelledby="h-jobs-state" data-guide="job-states">
+        <CardHeader>
+          <CardTitle><h2 id="h-jobs-state">Jobs</h2></CardTitle>
+          <CardDescription className="num">
             {empty === 'none' ? (
               'none created · plan complete'
             ) : (
@@ -264,12 +273,12 @@ export function ExecutionDetail() {
                 <Flap value={num(done)} /> of {num(e.total_jobs)} finished · {e.plan_complete ? 'plan complete' : terminal ? 'plan incomplete' : 'planning…'}
               </>
             )}
-          </span>
-          <div className="right" style={{ minWidth: 220 }}>
+          </CardDescription>
+          <CardAction style={{ minWidth: 220 }}>
             {!terminal && <Capacity used={e.in_flight} max={e.max_in_flight} />}
-          </div>
-        </div>
-        <div className="panel-body" style={{ display: 'grid', gap: 16 }}>
+          </CardAction>
+        </CardHeader>
+        <CardContent style={{ display: 'grid', gap: 16 }}>
           <JobFlow e={e} large />
           <div style={{ display: 'flex', gap: 32, flexWrap: 'wrap', alignItems: 'center', fontSize: 13 }}>
             {empty !== 'none' && (
@@ -303,7 +312,7 @@ export function ExecutionDetail() {
               </div>
             )}
           </div>
-        </div>
+        </CardContent>
         <div className="state-legend" role="group" aria-label="Filter jobs by state">
           {JOB_STATES.map((s) => (
             <button key={s} onClick={() => set({ tab: 'jobs', jobs: s, jp: null })} aria-pressed={jobFilter === s}>
@@ -317,38 +326,18 @@ export function ExecutionDetail() {
             </button>
           ))}
         </div>
+      </Card>
+
+      <section className="grid grid-cols-5 gap-4" aria-label="Records">
+        <Stat name="Records in" value={<Flap value={rec(e.records_in)} />} note="fetched by the source" />
+        <Stat name="Records out" value={<Flap value={rec(e.records_out)} />} note={<>sent to {pipeline?.destination.type ?? 'the destination'}</>} />
+        <Stat name="Skipped" value={rec(e.records_skipped)} note="see job steps for reasons" />
+        <Stat name="Deduplicated" value={rec(e.records_deduplicated)} note={pipeline?.enable_duplicate_records ? 'dedup off for this pipeline' : `by ${pipeline?.dedup_key ?? 'record content'}`} />
+        <Stat name="Child runs" value={e.children.length} note="started with start_pipeline" />
       </section>
 
-      <dl className="figures" aria-label="Records">
-        <div className="figure">
-          <dt>Records in</dt>
-          <dd className="num"><Flap value={rec(e.records_in)} /></dd>
-          <span className="note">fetched by the source</span>
-        </div>
-        <div className="figure">
-          <dt>Records out</dt>
-          <dd className="num"><Flap value={rec(e.records_out)} /></dd>
-          <span className="note">sent to {pipeline?.destination.type ?? 'the destination'}</span>
-        </div>
-        <div className="figure">
-          <dt>Skipped</dt>
-          <dd className="num">{rec(e.records_skipped)}</dd>
-          <span className="note">see job steps for reasons</span>
-        </div>
-        <div className="figure">
-          <dt>Deduplicated</dt>
-          <dd className="num">{rec(e.records_deduplicated)}</dd>
-          <span className="note">{pipeline?.enable_duplicate_records ? 'dedup off for this pipeline' : `by ${pipeline?.dedup_key ?? 'record content'}`}</span>
-        </div>
-        <div className="figure">
-          <dt>Child runs</dt>
-          <dd className="num">{e.children.length}</dd>
-          <span className="note">started with start_pipeline</span>
-        </div>
-      </dl>
-
-      <div>
-        <div className="tabs" role="tablist" aria-label="Execution details">
+      <Tabs value={tab} onValueChange={(k: Tab) => set({ tab: k })}>
+        <TabsList aria-label="Execution details" className="h-9!">
           {(
             [
               ['jobs', 'Jobs', e.total_jobs, false],
@@ -358,15 +347,15 @@ export function ExecutionDetail() {
               ['hooks', 'Hooks & timeline', null, Boolean(e.hooks?.error)],
             ] as [Tab, string, number | null, boolean][]
           ).map(([k, label, count, alert]) => (
-            <button key={k} role="tab" id={`tab-${k}`} data-guide={`tab-${k}`} aria-selected={tab === k} aria-controls={`panel-${k}`} className="tab" onClick={() => set({ tab: k })}>
+            <TabsTrigger key={k} value={k} data-guide={`tab-${k}`}>
               {label}
-              {count !== null && <span className={`count num ${alert ? 'alert' : ''}`}>{short(count)}</span>}
-              {count === null && alert && <span className="count alert">!</span>}
-            </button>
+              {count !== null && <span className={`num text-xs font-normal ${alert ? 'text-fail' : 'text-muted-foreground'}`}>{short(count)}</span>}
+              {count === null && alert && <span className="text-xs font-semibold text-fail">!</span>}
+            </TabsTrigger>
           ))}
-        </div>
+        </TabsList>
 
-        <div role="tabpanel" data-guide="run-panel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="panel" style={{ borderTop: 0 }}>
+        <TabsContent value={tab} data-guide="run-panel" render={<Card className="gap-0 py-0" />}>
           {!loaded || (tab === 'jobs' && jobs.loading) ? (
             <Skeleton rows={6} />
           ) : tab === 'jobs' ? (
@@ -383,8 +372,8 @@ export function ExecutionDetail() {
           ) : (
             <HooksTab e={e} hasHook={pipeline?.has_end_hook ?? null} />
           )}
-        </div>
-      </div>
+        </TabsContent>
+      </Tabs>
 
       <Drawer
         open={openJobId !== null}
@@ -420,18 +409,18 @@ export function ExecutionDetail() {
         title="Cancel this execution?"
         footer={
           <>
-            <button className="btn" onClick={() => setDialog(null)}>
+            <Button variant="outline" onClick={() => setDialog(null)}>
               Keep running
-            </button>
-            <button
-              className="btn btn-danger-solid"
+            </Button>
+            <Button
+              variant="outline"
               onClick={() => {
                 setDialog(null)
                 void act(async () => `Cancelled. ${num((await cancelExecution(e.execution_id)).jobs_cancelled)} jobs that had not started were cancelled.`)
               }}
             >
               Cancel execution
-            </button>
+            </Button>
           </>
         }
       >
@@ -449,27 +438,27 @@ export function ExecutionDetail() {
         title="Force-fail this execution?"
         footer={
           <>
-            <button className="btn" onClick={() => setDialog(null)}>
+            <Button variant="outline" onClick={() => setDialog(null)}>
               Back
-            </button>
-            <button
-              className="btn btn-danger-solid"
+            </Button>
+            <Button
+              variant="outline"
               onClick={() => {
                 setDialog(null)
                 void act(async () => (await forceFail(e.execution_id, failMsg), 'Marked failed. Its on_execution_failed hook will run once.'))
               }}
             >
               Mark failed
-            </button>
+            </Button>
           </>
         }
       >
         <p>For a run that is stuck. The execution moves to failed with your message; jobs already running still finish.</p>
-        <div className="field">
-          <label htmlFor="fail-msg">Error message</label>
-          <input id="fail-msg" className="input" placeholder="e.g. Stuck after the Kafka outage, re-run tomorrow" value={failMsg} onChange={(ev) => setFailMsg(ev.target.value)} />
-          <span className="hint">Stored as error_message and shown to everyone who opens this run.</span>
-        </div>
+        <Field>
+          <FieldLabel htmlFor="fail-msg">Error message</FieldLabel>
+          <Input id="fail-msg" placeholder="e.g. Stuck after the Kafka outage, re-run tomorrow" value={failMsg} onChange={(ev) => setFailMsg(ev.target.value)} />
+          <FieldDescription>Stored as error_message and shown to everyone who opens this run.</FieldDescription>
+        </Field>
       </Dialog>
 
       <Dialog
@@ -481,19 +470,18 @@ export function ExecutionDetail() {
         title="Retry failed jobs"
         footer={
           <>
-            <button className="btn" onClick={() => setDialog(null)}>
+            <Button variant="outline" onClick={() => setDialog(null)}>
               Back
-            </button>
-            <button
-              className="btn btn-primary"
+            </Button>
+            <Button
               onClick={() => {
                 setDialog(null)
                 void act(async () => `${num((await retryFailed(e.execution_id, retryType)).requeued)} jobs requeued. The execution is running again.`)
                 setRetryType(null)
               }}
             >
-              <RotateCcw size={14} /> Requeue {retryType === null ? 'all failed' : 'matching'} jobs
-            </button>
+              <RotateCcw /> Requeue {retryType === null ? 'all failed' : 'matching'} jobs
+            </Button>
           </>
         }
       >
@@ -501,18 +489,21 @@ export function ExecutionDetail() {
           Requeued jobs run from the start. A job that failed after a partial write sends those records again
           {pipeline && !pipeline.enable_duplicate_records ? ', unless content dedup drops them (it is on for this pipeline).' : '.'}
         </p>
-        <div className="field">
-          <label htmlFor="retry-filter">Which jobs</label>
-          <select id="retry-filter" className="select" value={retryType === null ? 'any' : `type:${retryType}`} onChange={(ev) => setRetryType(ev.target.value === 'any' ? null : ev.target.value.slice('type:'.length))}>
-            <option value="any">Any error ({num(e.jobs.failed)} jobs)</option>
-            {errors.filter((g) => g.retry_type !== null).map((g) => (
-              <option key={g.retry_type} value={`type:${g.retry_type}`}>
-                {g.retry_type || 'Stored without an error type'} ({num(g.count)} jobs)
-              </option>
-            ))}
-          </select>
-          <span className="hint">Sent as POST /executions/{shortId(e.execution_id)}…/retry-failed{retryType === null ? '' : `?error_type=${retryType}`}</span>
-        </div>
+        <Field>
+          <FieldLabel htmlFor="retry-filter">Which jobs</FieldLabel>
+          <Pick
+            id="retry-filter"
+            value={retryType === null ? 'any' : `type:${retryType}`}
+            onChange={(v) => setRetryType(v === 'any' ? null : v.slice('type:'.length))}
+            options={[
+              { value: 'any', label: `Any error (${num(e.jobs.failed)} jobs)` },
+              ...errors
+                .filter((g) => g.retry_type !== null)
+                .map((g) => ({ value: `type:${g.retry_type}`, label: `${g.retry_type || 'Stored without an error type'} (${num(g.count)} jobs)` })),
+            ]}
+          />
+          <FieldDescription>Sent as POST /executions/{shortId(e.execution_id)}…/retry-failed{retryType === null ? '' : `?error_type=${retryType}`}</FieldDescription>
+        </Field>
       </Dialog>
     </>
   )
@@ -542,16 +533,15 @@ function JobsTab({
   return (
     <>
       <div className="filters">
-        <div className="segmented" role="group" aria-label="Job state">
-          <button aria-pressed={filter === 'all'} onClick={() => set({ jobs: null, jp: null })}>
-            All <span className="count num">{short(e.total_jobs)}</span>
-          </button>
-          {JOB_STATES.filter((s) => e.jobs[s] > 0).map((s) => (
-            <button key={s} aria-pressed={filter === s} onClick={() => set({ jobs: s, jp: null })}>
-              {stateLabel(s)} <span className="count num">{short(e.jobs[s])}</span>
-            </button>
-          ))}
-        </div>
+        <Segmented
+          aria-label="Job state"
+          value={filter}
+          onChange={(v) => set({ jobs: v === 'all' ? null : v, jp: null })}
+          choices={[
+            { value: 'all', label: 'All', count: short(e.total_jobs) },
+            ...JOB_STATES.filter((s) => e.jobs[s] > 0).map((s) => ({ value: s, label: stateLabel(s), count: short(e.jobs[s]) })),
+          ]}
+        />
       </div>
       {total === 0 ? (
         <Empty title={empty ? NO_JOBS[empty].title : `No ${filter} jobs`}>
@@ -559,68 +549,66 @@ function JobsTab({
         </Empty>
       ) : error ? (
         <Empty title="The jobs could not be read">
-          {error} <button className="btn btn-sm" onClick={again}>Try again</button>
+          {error} <Button variant="outline" size="sm" onClick={again}>Try again</Button>
         </Empty>
       ) : (
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th scope="col">Job</th>
-                <th scope="col">Batch</th>
-                <th scope="col">State</th>
-                <th scope="col" className="r">Records</th>
-                <th scope="col" className="r">Took</th>
-                <th scope="col" className="hide-sm">Slice</th>
-                <th scope="col">Error</th>
-              </tr>
-            </thead>
-            <tbody>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">Job</TableHead>
+                <TableHead scope="col">Batch</TableHead>
+                <TableHead scope="col">State</TableHead>
+                <TableHead scope="col" className="text-right">Records</TableHead>
+                <TableHead scope="col" className="text-right">Took</TableHead>
+                <TableHead scope="col">Slice</TableHead>
+                <TableHead scope="col">Error</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {jobs.map((j) => (
-                <tr key={j.job_id} className="clickable" onClick={() => set({ job: j.job_id })}>
-                  <td>
+                <TableRow key={j.job_id} className="cursor-pointer" onClick={() => set({ job: j.job_id })}>
+                  <TableCell>
                     <button className="copy primary-cell mono" onClick={(ev) => { ev.stopPropagation(); set({ job: j.job_id }) }}>
                       {shortId(j.job_id)}
                     </button>
-                  </td>
-                  <td className="num">{j.batch_number}</td>
-                  <td>
+                  </TableCell>
+                  <TableCell className="num">{j.batch_number}</TableCell>
+                  <TableCell>
                     <StateBadge state={j.state} />
-                  </td>
-                  <td className="r num">
+                  </TableCell>
+                  <TableCell className="num text-right">
                     {j.stats.records_fetched ? `${num(j.stats.records_fetched)} → ${num(j.stats.records_sent)}` : '—'}
-                  </td>
-                  <td className="r num">{j.duration_ms ? duration(j.duration_ms) : j.state === 'running' ? 'running' : '—'}</td>
-                  <td className="hide-sm mono dim" style={{ maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  </TableCell>
+                  <TableCell className="num text-right">{j.duration_ms ? duration(j.duration_ms) : j.state === 'running' ? 'running' : '—'}</TableCell>
+                  <TableCell className="mono dim" style={{ maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {j.source?.slice}
-                  </td>
-                  <td style={{ maxWidth: 340 }}>
+                  </TableCell>
+                  <TableCell style={{ maxWidth: 340 }}>
                     {j.error_type ? (
                       <span style={{ color: 'var(--fail)', fontWeight: 600 }}>{j.error_type}</span>
                     ) : j.stats.records_skipped > 0 ? (
                       <span className="dim num">{num(j.stats.records_skipped)} skipped</span>
                     ) : null}
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
-        </div>
+            </TableBody>
+          </Table>
       )}
       <div className="table-foot">
         <span className="num">
           {total === 0 ? '' : `${(page - 1) * JOB_PAGE + 1}–${Math.min(page * JOB_PAGE, total)} of ${num(total)} · oldest first`}
         </span>
         <div className="right">
-          <button className="btn btn-sm btn-icon" aria-label="Previous page" disabled={page <= 1} onClick={() => set({ jp: String(page - 1) })}>
-            <ChevronLeft size={15} />
-          </button>
+          <Button variant="outline" size="icon-sm" aria-label="Previous page" disabled={page <= 1} onClick={() => set({ jp: String(page - 1) })}>
+            <ChevronLeft />
+          </Button>
           <span className="num">
             Page {page} of {num(pages)}
           </span>
-          <button className="btn btn-sm btn-icon" aria-label="Next page" disabled={page >= pages} onClick={() => set({ jp: String(page + 1) })}>
-            <ChevronRight size={15} />
-          </button>
+          <Button variant="outline" size="icon-sm" aria-label="Next page" disabled={page >= pages} onClick={() => set({ jp: String(page + 1) })}>
+            <ChevronRight />
+          </Button>
         </div>
       </div>
     </>
@@ -649,7 +637,7 @@ function ErrorsTab({
             <span className="error-type">
               <i aria-hidden="true" /> {g.error_type}
               {['PermanentDestinationError', 'RecordValidationError', 'StepOutputError'].includes(g.error_type) && (
-                <span className="tag">never retried by job_retry</span>
+                <Badge variant="secondary">never retried by job_retry</Badge>
               )}
             </span>
             <span className="error-msg">{g.message}</span>
@@ -658,18 +646,18 @@ function ErrorsTab({
             </span>
             <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
               {e.state !== 'paused' && (
-                <button className="btn btn-sm" onClick={() => onRetry(g.retry_type)}>
-                  <RotateCcw size={13} /> Retry these {num(g.count)}
-                </button>
+                <Button variant="outline" size="sm" onClick={() => onRetry(g.retry_type)}>
+                  <RotateCcw /> Retry these {num(g.count)}
+                </Button>
               )}
               {g.sample_job_id && (
-                <button className="btn btn-sm btn-ghost" onClick={() => set({ job: g.sample_job_id })}>
-                  Open a sample job <ArrowRight size={13} />
-                </button>
+                <Button variant="ghost" size="sm" onClick={() => set({ job: g.sample_job_id })}>
+                  Open a sample job <ArrowRight />
+                </Button>
               )}
-              <button className="btn btn-sm btn-ghost" onClick={() => set({ tab: 'jobs', jobs: 'failed', jp: null })}>
+              <Button variant="ghost" size="sm" onClick={() => set({ tab: 'jobs', jobs: 'failed', jp: null })}>
                 List failed jobs
-              </button>
+              </Button>
             </div>
           </div>
           <div className="error-count num" aria-label={`${g.count} jobs`}>
@@ -730,7 +718,7 @@ function LineageTab({ e, parent }: { e: Execution; parent: Execution | null }) {
               {c.status === 'failed' && ' · could not start: params no longer valid for the target'}
             </div>
           </div>
-          {c.state ? <StateBadge state={c.state} /> : <span className={`badge ${c.status === 'failed' ? 'badge-failed' : 'badge-pending'}`}><span className="dot" />{c.status === 'failed' ? 'Start failed' : 'Not started'}</span>}
+          {c.state ? <StateBadge state={c.state} /> : <Badge variant={c.status === 'failed' ? 'destructive' : 'outline'}>{c.status === 'failed' ? 'Start failed' : 'Not started'}</Badge>}
         </div>
       ))}
     </div>
@@ -739,7 +727,7 @@ function LineageTab({ e, parent }: { e: Execution; parent: Execution | null }) {
 
 function ParamsTab({ e }: { e: Execution }) {
   return (
-    <div className="panel-body grid-2-even" style={{ alignItems: 'start' }}>
+    <CardContent className="grid-2-even" style={{ alignItems: 'start' }}>
       <div className="section">
         <h3 style={{ fontSize: 14 }}>Runtime parameters</h3>
         <pre className="code">{stringify(e.runtime_params, 2)}</pre>
@@ -774,7 +762,7 @@ function ParamsTab({ e }: { e: Execution }) {
           <dd className="num">{fullTime(e.completed_at)}</dd>
         </dl>
       </div>
-    </div>
+    </CardContent>
   )
 }
 
@@ -794,7 +782,7 @@ function HooksTab({ e, hasHook }: { e: Execution; hasHook: boolean | null }) {
       : []),
   ].filter((x) => x.at !== undefined)
   return (
-    <div className="panel-body grid-2-even" style={{ alignItems: 'start' }}>
+    <CardContent className="grid-2-even" style={{ alignItems: 'start' }}>
       <div className="section">
         <h3 style={{ fontSize: 14 }}>Lifecycle hook</h3>
         {hooks ? (
@@ -827,6 +815,6 @@ function HooksTab({ e, hasHook }: { e: Execution; hasHook: boolean | null }) {
           ))}
         </ol>
       </div>
-    </div>
+    </CardContent>
   )
 }

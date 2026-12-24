@@ -1,39 +1,4 @@
-/* The Overview: its time range, the timeline, the run panel beside it and the errors under it. */
-
 /* ---- Time range ---- */
-.range-bar {
-  position: relative;
-  display: flex;
-  gap: var(--s-2);
-  margin-left: auto;
-}
-
-.btn-group {
-  display: flex;
-}
-
-.btn-group .btn {
-  border-radius: 0;
-  margin-left: -1px;
-}
-
-.btn-group .btn:first-child {
-  margin-left: 0;
-  border-radius: var(--radius) 0 0 var(--radius);
-}
-
-.btn-group .btn:last-child {
-  border-radius: 0 var(--radius) var(--radius) 0;
-}
-
-.btn-group .btn:focus-visible {
-  z-index: 1;
-}
-
-.range-bar .btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
 
 .range-button {
   min-width: 218px;
@@ -42,97 +7,6 @@
 
 .range-button svg:last-child {
   margin-left: auto;
-}
-
-.live-button i {
-  width: 8px;
-  height: 8px;
-  border-radius: 99px;
-  background: var(--ink-3);
-}
-
-.live-button[aria-pressed='true'] {
-  color: var(--main-text);
-}
-
-.live-button[aria-pressed='true'] i {
-  background: var(--main-text);
-}
-
-.range-menu {
-  position: absolute;
-  right: 0;
-  top: calc(100% + var(--s-2));
-  z-index: 30;
-  width: 440px;
-  padding: var(--s-4);
-  display: grid;
-  grid-template-columns: 1fr 1.25fr;
-  gap: 20px;
-  background: var(--surface);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-dialog);
-}
-
-.range-menu h2 {
-  margin: 0 0 6px;
-  font-size: var(--t-12);
-  font-weight: 500;
-  color: var(--ink-3);
-}
-
-.range-menu ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.range-menu li button {
-  width: 100%;
-  padding: 6px 10px;
-  border: 0;
-  border-radius: var(--radius);
-  background: none;
-  color: inherit;
-  font: inherit;
-  font-size: var(--t-13);
-  text-align: left;
-  cursor: pointer;
-}
-
-.range-menu li button:hover:enabled {
-  background: var(--surface-2);
-}
-
-.range-menu li button[aria-pressed='true'] {
-  background: var(--main-soft);
-  color: var(--main-text);
-  font-weight: 600;
-}
-
-.range-menu li button:disabled {
-  color: var(--ink-3);
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.range-menu label {
-  display: grid;
-  gap: 4px;
-  margin-bottom: 10px;
-  font-size: var(--t-12);
-  font-weight: 500;
-}
-
-.range-menu .input {
-  width: 100%;
-}
-
-.range-note {
-  margin: var(--s-2) 0 0;
-  font-size: var(--t-12);
-  color: var(--ink-3);
 }
 
 /* ---- Timeline ---- */
@@ -144,10 +18,6 @@
 
 .rt .fail {
   color: var(--fail);
-}
-
-.rt .panel-head {
-  flex-wrap: wrap;
 }
 
 .rt-legend {
@@ -258,14 +128,6 @@
 
 .rt-axis .rt-name {
   padding: 3px var(--s-2);
-}
-
-.rt-axis .input {
-  width: 100%;
-  height: 26px;
-  min-height: 0;
-  padding: 0 8px;
-  font-size: var(--t-12);
 }
 
 .rt-axis .rt-track {
@@ -602,9 +464,6 @@
 }
 
 /* The page gives way instead of being covered. */
-.shell:has(.run-panel) {
-  margin-right: 420px;
-}
 
 .run-panel header {
   display: flex;
@@ -620,10 +479,6 @@
   font-size: var(--t-16);
   font-weight: 600;
   overflow-wrap: anywhere;
-}
-
-.run-panel header .btn {
-  margin-left: auto;
 }
 
 .run-panel-body {
@@ -668,8 +523,6 @@
     }
   }
 }
-
-/* ---- Errors ---- */
 /* Narrow beside an open run panel: the When column gives way before the counts are cut off. */
 .errors-wrap {
   container-type: inline-size;

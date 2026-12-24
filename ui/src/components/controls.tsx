@@ -1,12 +1,15 @@
-// The console's lists, menus and tips: Base UI does the behavior (keyboard, focus, placing,
-// screen readers), controls.css the look.
-import type { ReactElement, ReactNode } from 'react'
-import { Combobox } from '@base-ui/react/combobox'
-import { Menu } from '@base-ui/react/menu'
-import { Select } from '@base-ui/react/select'
-import { Tooltip } from '@base-ui/react/tooltip'
-import { Check, ChevronDown, Search } from 'lucide-react'
-import './controls.css'
+// The console's lists, menus, tips and choices, put together from shadcn/ui's parts
+// (src/components/ui).
+import type { ComponentProps, ReactElement, ReactNode } from 'react'
+import { cn } from 'cn'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxTrigger } from '@/components/ui/combobox'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { FieldDescription, FieldError } from '@/components/ui/field'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 export interface Option {
   value: string
@@ -15,79 +18,63 @@ export interface Option {
 }
 
 interface PickProps {
-  label: string
+  /** Its name for a screen reader; none when a label names it by its `id`. */
+  label?: string
   value: string
   options: Option[]
   onChange: (value: string) => void
+  id?: string
+  className?: string
+  'aria-invalid'?: boolean
+  'aria-describedby'?: string
 }
 
-export function Pick({ label, value, options, onChange }: PickProps) {
+export function Pick({ label, value, options, onChange, ...trigger }: PickProps) {
   return (
-    <Select.Root items={options} value={value} onValueChange={(v) => onChange(v ?? '')} modal={false}>
-      <Select.Trigger className="select select-sm pick" aria-label={label}>
-        <Select.Value />
-        <ChevronDown size={14} aria-hidden="true" />
-      </Select.Trigger>
-      <Select.Portal>
-        <Select.Positioner className="popup-layer" sideOffset={6} align="start" alignItemWithTrigger={false}>
-          <Select.Popup className="popup">
-            <Select.List className="popup-list">
-              {options.map((o) => (
-                <Select.Item key={o.value} value={o.value} disabled={o.disabled} className="popup-item">
-                  <Select.ItemText>{o.label}</Select.ItemText>
-                  <Select.ItemIndicator className="popup-check"><Check size={14} aria-hidden="true" /></Select.ItemIndicator>
-                </Select.Item>
-              ))}
-            </Select.List>
-          </Select.Popup>
-        </Select.Positioner>
-      </Select.Portal>
-    </Select.Root>
+    <Select items={options} value={value} onValueChange={(v) => onChange(v ?? '')} modal={false}>
+      <SelectTrigger aria-label={label} {...trigger}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent align="start" alignItemWithTrigger={false}>
+        {options.map((o) => (
+          <SelectItem key={o.value} value={o.value} disabled={o.disabled}>
+            {o.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   )
 }
 
 /** A Pick for long lists: type to narrow it. */
-export function SearchPick({ label, value, options, onChange }: PickProps) {
+export function SearchPick({ label, value, options, onChange, className, ...trigger }: PickProps) {
   const chosen = options.find((o) => o.value === value) ?? null
   return (
-    <Combobox.Root items={options} value={chosen} onValueChange={(o) => onChange(o?.value ?? '')} isItemEqualToValue={(a, b) => a.value === b.value}>
-      <Combobox.Trigger className="select select-sm pick" aria-label={label}>
-        <span>{chosen?.label ?? value}</span>
-        <ChevronDown size={14} aria-hidden="true" />
-      </Combobox.Trigger>
-      <Combobox.Portal>
-        <Combobox.Positioner className="popup-layer" sideOffset={6} align="start">
-          <Combobox.Popup className="popup" aria-label={label}>
-            <div className="popup-search">
-              <Search size={14} aria-hidden="true" />
-              <Combobox.Input placeholder="Search" aria-label={`Search: ${label}`} />
-            </div>
-            <Combobox.Empty className="popup-empty">Nothing matches.</Combobox.Empty>
-            <Combobox.List className="popup-list">
-              {(o: Option) => (
-                <Combobox.Item key={o.value} value={o} disabled={o.disabled} className="popup-item">
-                  {o.label}
-                  <Combobox.ItemIndicator className="popup-check"><Check size={14} aria-hidden="true" /></Combobox.ItemIndicator>
-                </Combobox.Item>
-              )}
-            </Combobox.List>
-          </Combobox.Popup>
-        </Combobox.Positioner>
-      </Combobox.Portal>
-    </Combobox.Root>
+    <Combobox items={options} value={chosen} onValueChange={(o) => onChange(o?.value ?? '')} isItemEqualToValue={(a, b) => a.value === b.value}>
+      <ComboboxTrigger aria-label={label} render={<Button variant="outline" className={cn('justify-between font-normal', className)} />} {...trigger}>
+        <span className="truncate">{chosen?.label ?? value}</span>
+      </ComboboxTrigger>
+      <ComboboxContent aria-label={label}>
+        <ComboboxInput showTrigger={false} placeholder="Search" aria-label={`Search: ${label ?? 'the list'}`} />
+        <ComboboxEmpty>Nothing matches.</ComboboxEmpty>
+        <ComboboxList>
+          {(o: Option) => (
+            <ComboboxItem key={o.value} value={o} disabled={o.disabled}>
+              {o.label}
+            </ComboboxItem>
+          )}
+        </ComboboxList>
+      </ComboboxContent>
+    </Combobox>
   )
 }
 
 export function Tip({ text, children }: { text: ReactNode; children: ReactElement }) {
   return (
-    <Tooltip.Root>
-      <Tooltip.Trigger render={children} delay={300} />
-      <Tooltip.Portal>
-        <Tooltip.Positioner className="popup-layer" sideOffset={6}>
-          <Tooltip.Popup className="tip">{text}</Tooltip.Popup>
-        </Tooltip.Positioner>
-      </Tooltip.Portal>
-    </Tooltip.Root>
+    <Tooltip>
+      <TooltipTrigger render={children} delay={300} />
+      <TooltipContent>{text}</TooltipContent>
+    </Tooltip>
   )
 }
 
@@ -101,21 +88,67 @@ export interface Action {
 
 export function ActionMenu({ button, actions }: { button: ReactElement; actions: Action[] }) {
   return (
-    <Menu.Root modal={false}>
-      <Menu.Trigger render={button} />
-      <Menu.Portal>
-        <Menu.Positioner className="popup-layer" sideOffset={6} align="end">
-          <Menu.Popup className="popup">
-            {actions.map((a) => [
-              a.apart && <Menu.Separator key={`${a.label}-rule`} className="popup-rule" />,
-              <Menu.Item key={a.label} className="popup-item" onClick={a.run}>
-                {a.icon}
-                {a.label}
-              </Menu.Item>,
-            ])}
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger render={button} />
+      <DropdownMenuContent align="end" className="w-auto min-w-44">
+        {actions.map((a) => [
+          a.apart && <DropdownMenuSeparator key={`${a.label}-rule`} />,
+          <DropdownMenuItem key={a.label} onClick={a.run}>
+            {a.icon}
+            {a.label}
+          </DropdownMenuItem>,
+        ])}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+export interface Choice<T extends string> {
+  value: T
+  label: ReactNode
+  count?: ReactNode
+  disabled?: boolean
+  title?: string
+}
+
+/** One of a few, all in view. Pressing the chosen one again keeps it. */
+export function Segmented<T extends string>({
+  value,
+  choices,
+  onChange,
+  className,
+  ...named
+}: { value: T; choices: Choice<T>[]; onChange: (value: T) => void } & Omit<ComponentProps<'div'>, 'onChange' | 'defaultValue' | 'style'>) {
+  return (
+    <ToggleGroup spacing={0} value={[value]} onValueChange={([v]) => v !== undefined && onChange(v as T)} className={cn('h-8 bg-muted p-[3px]', className)} {...named}>
+      {choices.map((c) => (
+        <ToggleGroupItem
+          key={c.value}
+          value={c.value}
+          disabled={c.disabled}
+          title={c.title}
+          className="h-full rounded-md! px-3! text-foreground/60 hover:bg-transparent aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-sm dark:text-muted-foreground dark:aria-pressed:bg-input/50"
+        >
+          {c.label}
+          {c.count !== undefined && <span className="text-xs font-normal text-muted-foreground tabular-nums">{c.count}</span>}
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
+  )
+}
+
+/** Under a field: what to type, or what is wrong with it. */
+export function Hint({ error, ...props }: { error: boolean; id: string; role?: string; children: ReactNode }) {
+  return error ? <FieldError {...props} /> : <FieldDescription {...props} />
+}
+
+/** One figure: what it counts, how much, and what to make of it. */
+export function Stat({ name, value, note, bad }: { name: string; value: ReactNode; note: ReactNode; bad?: boolean }) {
+  return (
+    <Card size="sm" className="gap-1 px-4">
+      <span className="text-sm text-muted-foreground">{name}</span>
+      <span className={cn('text-2xl font-semibold tracking-tight tabular-nums', bad && 'text-fail')}>{value}</span>
+      <span className="text-xs text-muted-foreground">{note}</span>
+    </Card>
   )
 }

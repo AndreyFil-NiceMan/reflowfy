@@ -1,4 +1,6 @@
 import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 
 // `npm run dev` / `preview` talk to a local API (reflowfy run, or the e2e stack on 8003): every
@@ -12,7 +14,8 @@ const proxy = API === 'none' ? undefined : Object.fromEntries(ROUTES.map((r) => 
 // https://vite.dev/config/
 export default defineConfig({
   base: './',
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
+  resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   server: { proxy },
   preview: { proxy },
 })

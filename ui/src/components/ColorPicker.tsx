@@ -1,6 +1,8 @@
 import { useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { Check } from 'lucide-react'
 import { applyMainColor, hexToHsv, hsvToHex, parseHex, PRESETS, saveMainColor, savedMainColor, type Hsv } from '../lib/mainColor'
+import { Field, FieldDescription, FieldTitle } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
 
 const within01 = (n: number) => Math.min(1, Math.max(0, n))
 
@@ -37,10 +39,10 @@ export function ColorPicker() {
   }
 
   return (
-    <div className="field" role="group" aria-labelledby="main-color">
-      <span className="label" id="main-color">
+    <Field role="group" aria-labelledby="main-color">
+      <FieldTitle id="main-color">
         Main color
-      </span>
+      </FieldTitle>
       <div className="color-picker">
         <div
           className="color-area"
@@ -74,8 +76,8 @@ export function ColorPicker() {
         />
         <div className="color-row">
           <span className="color-now" style={{ background: hex }} aria-hidden="true" />
-          <input
-            className="input mono"
+          <Input
+            className="mono"
             aria-label="Color code"
             spellCheck={false}
             autoComplete="off"
@@ -108,9 +110,9 @@ export function ColorPicker() {
           ))}
         </div>
       </div>
-      <span className="hint">
+      <FieldDescription>
         For buttons, links and the current page. This browser remembers it. The colors of run and job states stay the same.
-      </span>
-    </div>
+      </FieldDescription>
+    </Field>
   )
 }

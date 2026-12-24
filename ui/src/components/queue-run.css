@@ -1,12 +1,5 @@
 /* The run form's reason box, the reason where a run shows it, and the DLQ's side panel. */
 
-.textarea.reason-input {
-  min-height: 60px;
-  padding: var(--s-2) var(--s-3);
-  font-family: inherit;
-  font-size: var(--t-14);
-}
-
 .exec-reason {
   max-width: 90ch;
   font-size: var(--t-14);
@@ -21,12 +14,6 @@
 }
 
 /* One line in a list; the whole text is its title and on the execution page. */
-.table .reason-line {
-  max-width: 34ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 .reason-cell {
   max-width: 280px;

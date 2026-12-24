@@ -8,7 +8,12 @@ import type { FoundRecords, SearchableSource } from '../api/schema'
 import type { Pipeline } from '../api/types'
 import { num } from '../lib/format'
 import { Drawer } from './overlays'
-import './archaeologist.css'
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Hint, Pick } from './controls'
 
 const STEPS = ['Where to look', 'Which documents', 'Check and load']
 const records = (n: number) => `${num(n)} ${n === 1 ? 'record' : 'records'}`
@@ -88,42 +93,43 @@ export function Archaeologist({ p, sources, open, onClose, loaded, onLoad }: Pro
   const said: ReactNode[] = [`${source} · ${index} · ${idField}`, query.replace(/\s+/g, ' ')]
   const bodies = [
     <>
-      <div className="field">
-        <label htmlFor="arch-source">Elasticsearch source</label>
-        <select id="arch-source" className="select" required value={source} onChange={(e) => choose(e.target.value)}>
-          <option value="">Choose a source…</option>
-          {sources.map((s) => (
-            <option key={s.name} value={s.name}>
-              {s.kind === 'pipeline' && !s.name.endsWith(' (pipeline)') ? `${s.name} (pipeline)` : s.name}
-            </option>
-          ))}
-        </select>
-        <span className="hint">{sources.find((s) => s.name === source)?.url ?? 'The Elasticsearch sources your project defines.'}</span>
-      </div>
+      <Field>
+        <FieldLabel htmlFor="arch-source">Elasticsearch source</FieldLabel>
+        <Pick
+          id="arch-source"
+          value={source}
+          onChange={choose}
+          options={[
+            { value: '', label: 'Choose a source…' },
+            ...sources.map((s) => ({ value: s.name, label: s.kind === 'pipeline' && !s.name.endsWith(' (pipeline)') ? `${s.name} (pipeline)` : s.name })),
+          ]}
+        />
+        <FieldDescription>{sources.find((s) => s.name === source)?.url ?? 'The Elasticsearch sources your project defines.'}</FieldDescription>
+      </Field>
       <div className="arch-two">
-        <div className="field">
-          <label htmlFor="arch-index">Index</label>
-          <input id="arch-index" className="input mono" required value={index} placeholder="orders-*" onChange={(e) => setIndex(e.target.value)} />
-          <span className="hint">A name or a pattern.</span>
-        </div>
-        <div className="field">
-          <label htmlFor="arch-id">ID field</label>
-          <input id="arch-id" className="input mono" required value={idField} placeholder="order_id" onChange={(e) => setIdField(e.target.value)} />
-          <span className="hint">Its value is pushed, as <span className="mono">{`{"${idField.trim() || 'order_id'}": …}`}</span>.</span>
-        </div>
+        <Field>
+          <FieldLabel htmlFor="arch-index">Index</FieldLabel>
+          <Input id="arch-index" className="mono" required value={index} placeholder="orders-*" onChange={(e) => setIndex(e.target.value)} />
+          <FieldDescription>A name or a pattern.</FieldDescription>
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="arch-id">ID field</FieldLabel>
+          <Input id="arch-id" className="mono" required value={idField} placeholder="order_id" onChange={(e) => setIdField(e.target.value)} />
+          <FieldDescription>Its value is pushed, as <span className="mono">{`{"${idField.trim() || 'order_id'}": …}`}</span>.</FieldDescription>
+        </Field>
       </div>
-      <button type="submit" className="btn btn-primary" disabled={!source || !index.trim() || !idField.trim()}>
+      <Button type="submit" disabled={!source || !index.trim() || !idField.trim()}>
         Next: write the query
-      </button>
+      </Button>
     </>,
     <>
-      <div className="field">
-        <label htmlFor="arch-query">
-          Query <span className="req">Elasticsearch JSON</span>
-        </label>
-        <textarea
+      <Field>
+        <FieldLabel htmlFor="arch-query">
+          Query <span className="font-normal text-muted-foreground">Elasticsearch JSON</span>
+        </FieldLabel>
+        <Textarea
           id="arch-query"
-          className="textarea arch-query"
+          className="arch-query"
           spellCheck={false}
           readOnly={busy}
           value={query}
@@ -135,13 +141,13 @@ export function Archaeologist({ p, sources, open, onClose, loaded, onLoad }: Pro
             setError('')
           }}
         />
-        <span id="arch-query-hint" className={error ? 'err' : 'hint'} role={error ? 'alert' : undefined}>
+        <Hint id="arch-query-hint" error={Boolean(error)} role={error ? 'alert' : undefined}>
           {error || 'Searching only reads.'}
-        </span>
-      </div>
-      <button type="submit" className="btn btn-primary" disabled={busy || !query.trim()}>
-        <Search size={14} /> {busy ? 'Searching…' : 'Find records'}
-      </button>
+        </Hint>
+      </Field>
+      <Button type="submit" disabled={busy || !query.trim()}>
+        <Search /> {busy ? 'Searching…' : 'Find records'}
+      </Button>
     </>,
     found && <Found found={found} />,
   ]
@@ -149,13 +155,13 @@ export function Archaeologist({ p, sources, open, onClose, loaded, onLoad }: Pro
   return createPortal(
     <Drawer open={open} onClose={onClose} title="Archaeologist" sub={`Find records in Elasticsearch for ${p.name}`}>
       {sources.length === 0 ? (
-        <div className="callout">
+        <Alert>
           <CircleAlert size={16} />
-          <div>
+          <AlertDescription>
             <strong>No Elasticsearch source to search.</strong> Add a function to <span className="mono">sources/</span> that returns an{' '}
             <span className="mono">elastic_source(…)</span>, is annotated <span className="mono">-&gt; BaseSource</span> and needs no arguments.
-          </div>
-        </div>
+          </AlertDescription>
+        </Alert>
       ) : (
         <form onSubmit={next} noValidate>
           <ol className="arch-steps">
@@ -170,9 +176,9 @@ export function Archaeologist({ p, sources, open, onClose, loaded, onLoad }: Pro
                     <div className="arch-step-head">
                       <h3>{name}</h3>
                       {state === 'done' && (
-                        <button type="button" className="btn btn-sm" aria-label={`Change: ${name}`} disabled={busy} onClick={() => setStep(i)}>
-                          <Pencil size={12} /> Change
-                        </button>
+                        <Button type="button" variant="outline" size="sm" aria-label={`Change: ${name}`} disabled={busy} onClick={() => setStep(i)}>
+                          <Pencil /> Change
+                        </Button>
                       )}
                     </div>
                     {state === 'done' && <p className="mono arch-said">{said[i]}</p>}
@@ -210,9 +216,9 @@ function Found({ found }: { found: FoundRecords }) {
         <>
           <Samples found={found} title={samples.length < found.records ? `First ${samples.length} ${id_field} values` : `${id_field} values`} />
           <div className="arch-go">
-            <button type="submit" className="btn btn-primary">
-              <Check size={15} /> Approve and load {records(found.records)}
-            </button>
+            <Button type="submit">
+              <Check /> Approve and load {records(found.records)}
+            </Button>
           </div>
         </>
       )}

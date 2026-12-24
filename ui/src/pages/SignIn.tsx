@@ -4,6 +4,10 @@ import { Eye, EyeOff, KeyRound } from 'lucide-react'
 import { TOKEN_KEY } from '../api/client'
 import { refusal, signIn, useStore } from '../api/store'
 import { Logo } from '../components/bits'
+import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
+import { Card } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Button } from '@/components/ui/button'
 
 /**
  * One token for the whole console (D15): REFLOWFY_API_TOKEN, entered once per tab and kept in
@@ -47,21 +51,21 @@ export function SignIn() {
 
   return (
     <main className="signin">
-      <form className="signin-card" onSubmit={submit} noValidate>
-        <div className="rail-brand" style={{ padding: 0 }}>
+      <Card render={<form noValidate />} className="w-[400px] gap-5 px-6 py-6" onSubmit={submit}>
+        <div className="flex items-center gap-2 text-lg font-semibold tracking-tight">
           <Logo />
-          <span className="wordmark">Reflowfy</span>
+          Reflowfy
         </div>
         <div>
-          <h1>Sign in</h1>
-          <p>{source === 'mock' ? 'Demo data: no API behind this page' : `reflowfy-api${config ? ` ${config.version}` : ''}`}</p>
+          <h1 className="text-xl font-semibold">Sign in</h1>
+          <p className="mt-1 text-sm text-muted-foreground">{source === 'mock' ? 'Demo data: no API behind this page' : `reflowfy-api${config ? ` ${config.version}` : ''}`}</p>
         </div>
-        <div className="field">
-          <label htmlFor="token">API token</label>
+        <Field>
+          <FieldLabel htmlFor="token">API token</FieldLabel>
           <div style={{ display: 'flex', gap: 8 }}>
-            <input
+            <Input
               id="token"
-              className="input mono"
+              className="mono"
               type={show ? 'text' : 'password'}
               autoComplete="off"
               autoFocus
@@ -73,24 +77,24 @@ export function SignIn() {
                 setError('')
               }}
             />
-            <button type="button" className="btn btn-icon" aria-label={show ? 'Hide token' : 'Show token'} onClick={() => setShow((s) => !s)}>
-              {show ? <EyeOff size={16} /> : <Eye size={16} />}
-            </button>
+            <Button type="button" variant="outline" size="icon" aria-label={show ? 'Hide token' : 'Show token'} onClick={() => setShow((s) => !s)}>
+              {show ? <EyeOff /> : <Eye />}
+            </Button>
           </div>
           {error ? (
-            <span className="err" id="token-hint">
+            <FieldError id="token-hint">
               {error}
-            </span>
+            </FieldError>
           ) : (
-            <span className="hint" id="token-hint">
+            <FieldDescription id="token-hint">
               Kept in this tab only and cleared when you close it. Sent as Authorization: Bearer.
-            </span>
+            </FieldDescription>
           )}
-        </div>
-        <button type="submit" className="btn btn-primary" style={{ height: 40 }} disabled={busy}>
-          <KeyRound size={15} /> {busy ? 'Checking…' : 'Sign in'}
-        </button>
-      </form>
+        </Field>
+        <Button type="submit" size="lg" disabled={busy}>
+          <KeyRound /> {busy ? 'Checking…' : 'Sign in'}
+        </Button>
+      </Card>
     </main>
   )
 }

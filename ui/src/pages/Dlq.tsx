@@ -10,6 +10,10 @@ import { QueueRun, type QueueFrom } from '../components/QueueRun'
 import { stringify } from '../lib/exactJson'
 import { ago, countdown, dayClock, num, shortId } from '../lib/format'
 import { queuedLimits } from '../lib/limits'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 /** The params as tags; a push run's records as their number, not one by one. */
 function Params({ of }: { of: Record<string, unknown> }) {
@@ -60,79 +64,78 @@ export function Dlq() {
           </p>
         </div>
         <div className="actions">
-          <button className="btn btn-primary" data-guide="queue-run" onClick={() => setQueueing({ kind: 'new' })}>
-            <CalendarPlus size={14} /> Queue a run
-          </button>
+          <Button data-guide="queue-run" onClick={() => setQueueing({ kind: 'new' })}>
+            <CalendarPlus /> Queue a run
+          </Button>
         </div>
       </div>
 
-      <div>
-        <div className="tabs" role="tablist" aria-label="DLQ">
-          <button role="tab" className="tab" aria-selected={tab === 'queue'} onClick={() => setParams({}, { replace: true })}>
-            Queued <span className="count num">{dlq.length}</span>
-          </button>
-          <button role="tab" className="tab" aria-selected={tab === 'archive'} onClick={() => setParams({ tab: 'archive' }, { replace: true })}>
-            Archive <span className="count num">{archive.length}</span>
-          </button>
-        </div>
-        <div className="panel" role="tabpanel" style={{ borderTop: 0 }}>
+      <Tabs value={tab} onValueChange={(t) => setParams(t === 'archive' ? { tab: 'archive' } : {}, { replace: true })}>
+        <TabsList aria-label="DLQ">
+          <TabsTrigger value="queue">
+            Queued <span className="num text-xs font-normal text-muted-foreground">{dlq.length}</span>
+          </TabsTrigger>
+          <TabsTrigger value="archive">
+            Archive <span className="num text-xs font-normal text-muted-foreground">{archive.length}</span>
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent value={tab} render={<Card />}>
           {tab === 'queue' ? (
             queue.length === 0 ? (
               <Empty
                 title="Nothing queued"
                 action={
-                  <button className="btn" onClick={() => setQueueing({ kind: 'new' })}>
-                    <CalendarPlus size={14} /> Queue a run
-                  </button>
+                  <Button variant="outline" onClick={() => setQueueing({ kind: 'new' })}>
+                    <CalendarPlus /> Queue a run
+                  </Button>
                 }
               >
                 Queue a run of any pipeline with its parameters and a start time, for example to re-run a tenant once an upstream fix is out.
               </Empty>
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th scope="col">Runs at</th>
-                      <th scope="col">Pipeline</th>
-                      <th scope="col">Params</th>
-                      <th scope="col">Limits</th>
-                      <th scope="col">Reason</th>
-                      <th scope="col" className="r">
-                        <span className="visually-hidden">Actions</span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead scope="col">Runs at</TableHead>
+                      <TableHead scope="col">Pipeline</TableHead>
+                      <TableHead scope="col">Params</TableHead>
+                      <TableHead scope="col">Limits</TableHead>
+                      <TableHead scope="col">Reason</TableHead>
+                      <TableHead scope="col" className="text-right">
+                        <span className="sr-only">Actions</span>
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
                     {queue.map((j) => {
                       const due = Date.parse(j.scheduled_for) <= now
                       return (
-                        <tr key={j.job_id}>
-                          <td>
-                            <span className="time-cell num">{dayClock(j.scheduled_for)}</span>
+                        <TableRow key={j.job_id}>
+                          <TableCell>
+                            <span className="num">{dayClock(j.scheduled_for)}</span>
                             <span className="sub" style={due ? { color: 'var(--warn)', fontWeight: 600 } : undefined}>
                               {due ? 'Due: starts on the next poll' : `in ${countdown(j.scheduled_for, now)}`}
                             </span>
-                          </td>
-                          <td>
+                          </TableCell>
+                          <TableCell>
                             <Link className="primary-cell" to={`/pipelines/${j.pipeline_name}`}>
                               {j.pipeline_name}
                             </Link>
                             <span className="sub">queued {ago(j.created_at)}</span>
-                          </td>
-                          <td>
+                          </TableCell>
+                          <TableCell>
                             <Params of={j.job_payload} />
-                          </td>
-                          <td>
+                          </TableCell>
+                          <TableCell>
                             <Limits of={j} />
-                          </td>
-                          <td className="reason-cell">
+                          </TableCell>
+                          <TableCell className="reason-cell">
                             <Reason of={j} />
-                          </td>
-                          <td className="r">
+                          </TableCell>
+                          <TableCell className="text-right">
                             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-                              <button
-                                className="btn btn-sm"
+                              <Button
+                                variant="outline" size="sm"
                                 onClick={() => {
                                   dispatchDlq(j.job_id).then(
                                     (id) => toast('ok', <>Started {j.pipeline_name} now. <Link to={`/executions/${id}`}>Open execution</Link></>),
@@ -140,60 +143,58 @@ export function Dlq() {
                                   )
                                 }}
                               >
-                                <Play size={12} /> Run now
-                              </button>
+                                <Play /> Run now
+                              </Button>
                               <span className="danger-sep">
-                                <button className="btn btn-sm btn-ghost" onClick={() => setConfirm(j)}>
-                                  <X size={12} /> Cancel…
-                                </button>
+                                <Button variant="ghost" size="sm" onClick={() => setConfirm(j)}>
+                                  <X /> Cancel…
+                                </Button>
                               </span>
                             </div>
-                          </td>
-                        </tr>
+                          </TableCell>
+                        </TableRow>
                       )
                     })}
-                  </tbody>
-                </table>
-              </div>
+                  </TableBody>
+                </Table>
             )
           ) : archive.length === 0 ? (
             <Empty title="The archive is empty">Started and cancelled DLQ runs move here.</Empty>
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th scope="col">Archived</th>
-                    <th scope="col">Pipeline</th>
-                    <th scope="col">Outcome</th>
-                    <th scope="col">Limits</th>
-                    <th scope="col">Reason</th>
-                    <th scope="col">Execution</th>
-                    <th scope="col" className="r">
-                      <span className="visually-hidden">Actions</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead scope="col">Archived</TableHead>
+                    <TableHead scope="col">Pipeline</TableHead>
+                    <TableHead scope="col">Outcome</TableHead>
+                    <TableHead scope="col">Limits</TableHead>
+                    <TableHead scope="col">Reason</TableHead>
+                    <TableHead scope="col">Execution</TableHead>
+                    <TableHead scope="col" className="text-right">
+                      <span className="sr-only">Actions</span>
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {archive.map((a) => (
-                    <tr key={a.job_id}>
-                      <td className="time-cell num">{dayClock(a.archived_at)}</td>
-                      <td>
+                    <TableRow key={a.job_id}>
+                      <TableCell className="num">{dayClock(a.archived_at)}</TableCell>
+                      <TableCell>
                         <span className="primary-cell">{a.pipeline_name}</span>
                         <span className="sub">
                           <Params of={a.job_payload} />
                         </span>
-                      </td>
-                      <td>
+                      </TableCell>
+                      <TableCell>
                         <StateBadge state={a.outcome === 'completed' ? 'completed' : a.outcome === 'failed' ? 'failed' : 'cancelled'} />
-                      </td>
-                      <td>
+                      </TableCell>
+                      <TableCell>
                         <Limits of={a} />
-                      </td>
-                      <td className="reason-cell">
+                      </TableCell>
+                      <TableCell className="reason-cell">
                         <Reason of={a} />
-                      </td>
-                      <td>
+                      </TableCell>
+                      <TableCell>
                         {a.execution_id ? (
                           <Link className="mono" to={`/executions/${a.execution_id}`}>
                             {shortId(a.execution_id)}
@@ -201,20 +202,19 @@ export function Dlq() {
                         ) : (
                           <span className="dim">None started</span>
                         )}
-                      </td>
-                      <td className="r">
-                        <button className="btn btn-sm" onClick={() => setQueueing({ kind: 'queued', job: a })}>
-                          <RotateCcw size={12} /> Queue again…
-                        </button>
-                      </td>
-                    </tr>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button variant="outline" size="sm" onClick={() => setQueueing({ kind: 'queued', job: a })}>
+                          <RotateCcw /> Queue again…
+                        </Button>
+                      </TableCell>
+                    </TableRow>
                   ))}
-                </tbody>
-              </table>
-            </div>
+                </TableBody>
+              </Table>
           )}
-        </div>
-      </div>
+        </TabsContent>
+      </Tabs>
 
       <Dialog
         open={confirm !== null}
@@ -222,11 +222,11 @@ export function Dlq() {
         title="Cancel this queued run?"
         footer={
           <>
-            <button className="btn" onClick={() => setConfirm(null)}>
+            <Button variant="outline" onClick={() => setConfirm(null)}>
               Keep it
-            </button>
-            <button
-              className="btn btn-danger-solid"
+            </Button>
+            <Button
+              variant="outline"
               onClick={() => {
                 if (!confirm) return
                 const job = confirm
@@ -238,7 +238,7 @@ export function Dlq() {
               }}
             >
               Cancel run
-            </button>
+            </Button>
           </>
         }
       >

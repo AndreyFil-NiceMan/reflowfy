@@ -8,7 +8,13 @@ import type { Pipeline, PipelineParameter } from '../api/types'
 import { num } from '../lib/format'
 import { asText, describeRecords, masked, REASON_MAX, unsetBool, type RunForm } from '../lib/runForm'
 import { Archaeologist } from './Archaeologist'
-import './queue-run.css'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Label } from '@/components/ui/label'
+import { Button } from '@/components/ui/button'
+import { Field, FieldDescription, FieldError, FieldLabel, FieldTitle } from '@/components/ui/field'
+import { Textarea } from '@/components/ui/textarea'
+import { Input } from '@/components/ui/input'
+import { Hint, Pick } from './controls'
 
 const EXAMPLE_RECORDS = JSON.stringify(
   Array.from({ length: 3 }, (_, i) => ({ order_id: `ORD-2026-${48211 + i}`, customer_id: 90311 + i, total: 129.9 + i * 10 })),
@@ -50,12 +56,12 @@ function FromElasticsearch({ p, form }: { p: Pipeline; form: RunForm }) {
               </p>
             </div>
             <div className="arch-open-tools">
-              <button type="button" className="btn" onClick={() => setOpen(true)}>
+              <Button type="button" variant="outline" onClick={() => setOpen(true)}>
                 Change
-              </button>
-              <button type="button" className="btn" onClick={() => form.setFound(null)}>
+              </Button>
+              <Button type="button" variant="outline" onClick={() => form.setFound(null)}>
                 Remove
-              </button>
+              </Button>
             </div>
           </>
         ) : (
@@ -65,9 +71,9 @@ function FromElasticsearch({ p, form }: { p: Pipeline; form: RunForm }) {
               <p>Archaeologist finds them with a query, so you do not paste them.</p>
             </div>
             <div className="arch-open-tools">
-              <button type="button" className="btn" onClick={() => setOpen(true)}>
-                <Pickaxe size={15} /> Open Archaeologist
-              </button>
+              <Button type="button" variant="outline" onClick={() => setOpen(true)}>
+                <Pickaxe /> Open Archaeologist
+              </Button>
             </div>
           </>
         )}
@@ -85,13 +91,12 @@ export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
       {p.kind === 'push' && !form.later && <FromElasticsearch p={p} form={form} />}
       {p.parameters.length === 0 && p.kind !== 'push' && form.extra === null && <p className="dim">This pipeline takes no parameters.</p>}
       {p.kind === 'push' && !form.found && (
-        <div className="field">
-          <label htmlFor="records">
-            records <span className="req">required · JSON list of objects or strings</span>
-          </label>
-          <textarea
+        <Field>
+          <FieldLabel htmlFor="records">
+            records <span className="font-normal text-muted-foreground">required · JSON list of objects or strings</span>
+          </FieldLabel>
+          <Textarea
             id="records"
-            className="textarea"
             spellCheck={false}
             value={form.records}
             aria-invalid={Boolean(error)}
@@ -99,7 +104,7 @@ export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
             placeholder={'[\n  {"order_id": "ORD-2026-48211", "customer_id": 90311}\n]\n\nor\n\n["ORD-2026-48211", "ORD-2026-48212"]'}
             onChange={(e) => form.setRecords(e.target.value)}
           />
-          <span id="records-hint" className="hint">
+          <FieldDescription id="records-hint">
             {form.notes.records && <strong>{form.notes.records} </strong>}
             {form.parsed && (
               <>
@@ -114,13 +119,13 @@ export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
             <button type="button" className="copy" style={LINK} aria-label="Insert example strings" onClick={() => form.setRecords(EXAMPLE_STRINGS)}>
               strings
             </button>
-          </span>
+          </FieldDescription>
           {error && (
-            <span id="records-err" className="err">
+            <FieldError id="records-err">
               {error}
-            </span>
+            </FieldError>
           )}
-        </div>
+        </Field>
       )}
       {p.parameters.length > 0 && (
         <div className="form-row">
@@ -137,13 +142,13 @@ export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
         </div>
       )}
       {form.extra !== null && (
-        <div className="field">
-          <label htmlFor="extra-params">
-            {p.kind === 'push' ? 'Other parameters' : 'Parameters'} <span className="req">optional · JSON object</span>
-          </label>
-          <textarea
+        <Field>
+          <FieldLabel htmlFor="extra-params">
+            {p.kind === 'push' ? 'Other parameters' : 'Parameters'} <span className="font-normal text-muted-foreground">optional · JSON object</span>
+          </FieldLabel>
+          <Textarea
             id="extra-params"
-            className="textarea reason-input"
+            className="reason-input"
             spellCheck={false}
             value={form.extra}
             aria-invalid={Boolean(form.show('extra-params'))}
@@ -151,10 +156,10 @@ export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
             placeholder={'{"region": "eu"}'}
             onChange={(e) => form.setExtra(e.target.value)}
           />
-          <span id="extra-params-hint" className={form.show('extra-params') ? 'err' : 'hint'}>
+          <Hint id="extra-params-hint" error={Boolean(form.show('extra-params'))}>
             {form.show('extra-params') ?? `${p.name} declares no parameters, so nothing checks these.`}
-          </span>
-        </div>
+          </Hint>
+        </Field>
       )}
       {form.undeclared.length > 0 && (
         <p className="dim" style={{ fontSize: 12 }}>
@@ -181,13 +186,13 @@ function ParamField({
   const id = `p-${x.name}`
   if (x.type === 'bool' && !unsetBool(x)) {
     return (
-      <div className="field">
-        <span className="label mono">{x.name}</span>
-        <label className="check" htmlFor={id}>
-          <input id={id} type="checkbox" checked={Boolean(value)} onChange={(e) => onChange(e.target.checked)} />
+      <Field>
+        <FieldTitle className="mono">{x.name}</FieldTitle>
+        <Label htmlFor={id} className="font-normal">
+          <Checkbox id={id} checked={Boolean(value)} onCheckedChange={onChange} />
           {x.description}
-        </label>
-      </div>
+        </Label>
+      </Field>
     )
   }
   const common = {
@@ -196,30 +201,28 @@ function ParamField({
     'aria-describedby': `${id}-hint`,
   }
   return (
-    <div className="field">
-      <label htmlFor={id}>
+    <Field>
+      <FieldLabel htmlFor={id}>
         <span className="mono">{x.name}</span>
-        <span className="req">{x.required ? 'required' : 'optional'}</span>
-      </label>
-      {x.type === 'bool' ? (
-        <select className="select" {...common} value={String(value)} onChange={(e) => onChange(e.target.value)}>
-          <option value="">Not set</option>
-          <option value="true">true</option>
-          <option value="false">false</option>
-        </select>
-      ) : x.choices ? (
-        <select className="select" {...common} value={String(value)} onChange={(e) => onChange(e.target.value)}>
-          {!x.required && x.default === undefined && <option value="">Not set</option>}
-          {x.required && !value && <option value="">Choose…</option>}
-          {x.choices.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </select>
+        <span className="font-normal text-muted-foreground">{x.required ? 'required' : 'optional'}</span>
+      </FieldLabel>
+      {x.type === 'bool' || x.choices ? (
+        <Pick
+          {...common}
+          value={String(value)}
+          onChange={onChange}
+          options={
+            x.type === 'bool'
+              ? [{ value: '', label: 'Not set' }, ...['true', 'false'].map((v) => ({ value: v, label: v }))]
+              : [
+                  ...(!x.required && x.default === undefined ? [{ value: '', label: 'Not set' }] : []),
+                  ...(x.required && !value ? [{ value: '', label: 'Choose…' }] : []),
+                  ...x.choices!.map((c) => ({ value: c, label: c })),
+                ]
+          }
+        />
       ) : (
-        <input
-          className="input"
+        <Input
           {...common}
           type={x.type === 'date' ? 'date' : 'text'}
           inputMode={x.type === 'int' ? 'numeric' : x.type === 'float' ? 'decimal' : undefined}
@@ -228,7 +231,7 @@ function ParamField({
           onChange={(e) => onChange(e.target.value)}
         />
       )}
-      <span className={error ? 'err' : 'hint'} id={`${id}-hint`}>
+      <Hint error={Boolean(error)} id={`${id}-hint`}>
         {error ?? (
           <>
             {note && <strong>{note} </strong>}
@@ -236,8 +239,8 @@ function ParamField({
             {x.type === 'list' && 'Commas between the items; quote a number to send it as text.'}
           </>
         )}
-      </span>
-    </div>
+      </Hint>
+    </Field>
   )
 }
 
@@ -290,13 +293,12 @@ function LimitField({
   onChange: (v: string) => void
 }) {
   return (
-    <div className="field">
-      <label htmlFor={id}>
-        {label} <span className="req">{unit}</span>
-      </label>
-      <input
+    <Field>
+      <FieldLabel htmlFor={id}>
+        {label} <span className="font-normal text-muted-foreground">{unit}</span>
+      </FieldLabel>
+      <Input
         id={id}
-        className="input"
         inputMode="decimal"
         placeholder={placeholder}
         value={value}
@@ -304,44 +306,43 @@ function LimitField({
         aria-describedby={`${id}-hint`}
         onChange={(e) => onChange(e.target.value)}
       />
-      <span id={`${id}-hint`} className={error ? 'err' : 'hint'}>
+      <Hint id={`${id}-hint`} error={Boolean(error)}>
         {error ?? `${hint} Empty: the pipeline’s own. 0: no limit.`}
-      </span>
-    </div>
+      </Hint>
+    </Field>
   )
 }
 
 export function WhenField({ form }: { form: RunForm }) {
   const error = form.show('when')
   return (
-    <div className="field">
-      <label htmlFor="when">Start at</label>
-      <input
+    <Field>
+      <FieldLabel htmlFor="when">Start at</FieldLabel>
+      <Input
         id="when"
         type="datetime-local"
-        className="input"
         value={form.when}
         aria-invalid={Boolean(error)}
         aria-describedby="when-hint"
         onChange={(e) => form.setWhen(e.target.value)}
       />
-      <span id="when-hint" className={error ? 'err' : 'hint'}>
+      <Hint id="when-hint" error={Boolean(error)}>
         {error ?? 'Your local time. The run uses the deployment’s mode.'}
-      </span>
-    </div>
+      </Hint>
+    </Field>
   )
 }
 
 export function ReasonField({ form }: { form: RunForm }) {
   const error = form.show('reason')
   return (
-    <div className="field">
-      <label htmlFor="reason">
-        Reason <span className="req">optional</span>
-      </label>
-      <textarea
+    <Field>
+      <FieldLabel htmlFor="reason">
+        Reason <span className="font-normal text-muted-foreground">optional</span>
+      </FieldLabel>
+      <Textarea
         id="reason"
-        className="textarea reason-input"
+        className="reason-input"
         rows={2}
         placeholder="e.g. Re-run the EU tenant after the CRM fix, INC-2291"
         value={form.reason}
@@ -349,9 +350,9 @@ export function ReasonField({ form }: { form: RunForm }) {
         aria-describedby="reason-hint"
         onChange={(e) => form.setReason(e.target.value)}
       />
-      <span id="reason-hint" className={error ? 'err' : 'hint'}>
+      <Hint id="reason-hint" error={Boolean(error)}>
         {error ?? `Why this run is started. Shown on the execution; up to ${REASON_MAX} characters.`}
-      </span>
-    </div>
+      </Hint>
+    </Field>
   )
 }

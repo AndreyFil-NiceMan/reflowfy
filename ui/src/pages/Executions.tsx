@@ -3,13 +3,16 @@ import { Link, useNavigate } from 'react-router-dom'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
 import { useExecutionList, useExecutionPage, useMaxRangeDays, useStore, type ExecutionStateFilter } from '../api/store'
 import type { Execution } from '../api/types'
-import { Pick, SearchPick } from '../components/controls'
+import { Pick, SearchPick, Segmented } from '../components/controls'
 import { Crumbs } from '../components/Crumbs'
-import '../components/queue-run.css'
 import { useLevel } from '../components/levels'
-import { CopyText, Empty, JobsCell, Magnitude, MiniPlate, Skeleton, StateBadge, useLoaded } from '../components/bits'
+import { CopyText, Empty, JobsCell, Skeleton, StateBadge, useLoaded } from '../components/bits'
 import { useAddressParams } from '../lib/addressParams'
 import { clock, dayWord, duration, num, shortId, triggerLabel } from '../lib/format'
+import { Card } from '@/components/ui/card'
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
+import { Button } from '@/components/ui/button'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 const STATE_FILTERS: { value: ExecutionStateFilter; label: string }[] = [
   { value: 'all', label: 'All' },
@@ -115,25 +118,20 @@ export function Executions() {
         </div>
       </div>
 
-      <section className="panel">
+      <Card render={<section />}>
         <div className="filters" role="search">
-          <div className="segmented" role="group" aria-label="State" data-guide="run-states">
-            {STATE_FILTERS.map((f) => (
-              <button key={f.value} aria-pressed={state === f.value} onClick={() => set('state', f.value === 'all' ? '' : f.value)}>
-                {f.label}
-              </button>
-            ))}
-          </div>
-          <div className="search">
-            <Search size={15} />
-            <input
-              className="input input-sm"
+          <Segmented aria-label="State" data-guide="run-states" value={state} choices={STATE_FILTERS} onChange={(v) => set('state', v === 'all' ? '' : v)} />
+          <InputGroup className="w-64">
+            <InputGroupInput
               placeholder="Filter this page"
               aria-label="Filter this page by execution ID or pipeline"
               value={q}
               onChange={(e) => set('q', e.target.value)}
             />
-          </div>
+            <InputGroupAddon>
+              <Search aria-hidden="true" />
+            </InputGroupAddon>
+          </InputGroup>
           <SearchPick
             label="Pipeline"
             value={pipeline}
@@ -169,9 +167,9 @@ export function Executions() {
             ]}
           />
           {filtered && (
-            <button className="btn btn-sm btn-ghost" onClick={clear}>
-              <X size={13} /> Clear filters
-            </button>
+            <Button variant="ghost" size="sm" onClick={clear}>
+              <X /> Clear filters
+            </Button>
           )}
         </div>
 
@@ -183,9 +181,9 @@ export function Executions() {
           <Empty
             title={q && page.rows.length ? 'No execution on this page matches' : 'No executions match these filters'}
             action={
-              <button className="btn" onClick={clear}>
+              <Button variant="outline" onClick={clear}>
                 Clear filters
-              </button>
+              </Button>
             }
           >
             {q && page.rows.length
@@ -195,36 +193,32 @@ export function Executions() {
                 : 'Widen the time range or pick another state.'}
           </Empty>
         ) : (
-          <div className="table-wrap">
-            <table className="table stack-sm" data-guide="runs">
-              <thead>
-                <tr>
-                  <th scope="col" aria-sort={sort.key === 'started' ? (sort.dir === -1 ? 'descending' : 'ascending') : 'none'}>
+            <Table data-guide="runs">
+              <TableHeader>
+                <TableRow>
+                  <TableHead scope="col" aria-sort={sort.key === 'started' ? (sort.dir === -1 ? 'descending' : 'ascending') : 'none'}>
                     {sortBtn('started', 'Started')}
-                  </th>
-                  <th scope="col">Pipeline</th>
-                  <th scope="col" className="hide-sm">Execution</th>
-                  <th scope="col" aria-sort={sort.key === 'jobs' ? (sort.dir === -1 ? 'descending' : 'ascending') : 'none'}>
+                  </TableHead>
+                  <TableHead scope="col">Pipeline</TableHead>
+                  <TableHead scope="col">Execution</TableHead>
+                  <TableHead scope="col" aria-sort={sort.key === 'jobs' ? (sort.dir === -1 ? 'descending' : 'ascending') : 'none'}>
                     {sortBtn('jobs', 'Jobs')}
-                  </th>
-                  <th scope="col" className="r hide-sm">Records out</th>
-                  <th scope="col" aria-sort={sort.key === 'took' ? (sort.dir === -1 ? 'descending' : 'ascending') : 'none'}>
+                  </TableHead>
+                  <TableHead scope="col" className="text-right">Records out</TableHead>
+                  <TableHead scope="col" aria-sort={sort.key === 'took' ? (sort.dir === -1 ? 'descending' : 'ascending') : 'none'}>
                     {sortBtn('took', 'Took')}
-                  </th>
-                  <th scope="col">State</th>
-                </tr>
-              </thead>
-              <tbody>
+                  </TableHead>
+                  <TableHead scope="col">State</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {rows.map((e) => (
-                  <tr key={e.execution_id} className="clickable" onClick={() => navigate(`/executions/${e.execution_id}`)}>
-                    <td className="time-cell num s-c">
+                  <TableRow key={e.execution_id} className="cursor-pointer" onClick={() => navigate(`/executions/${e.execution_id}`)}>
+                    <TableCell className="num">
                       {clock(e.created_at)}
                       {dayWord(e.created_at) && <span className="sub">{dayWord(e.created_at)}</span>}
-                    </td>
-                    <td className="s-a">
-                      <div className="pipe-id">
-                        <MiniPlate name={e.pipeline_name} />
-                        <div className="pipe-id-text">
+                    </TableCell>
+                    <TableCell>
                       <Link className="primary-cell" to={`/executions/${e.execution_id}`} onClick={(ev) => ev.stopPropagation()}>
                         {e.pipeline_name}
                       </Link>
@@ -238,36 +232,33 @@ export function Executions() {
                           {e.reason}
                         </span>
                       )}
-                        </div>
-                      </div>
-                    </td>
-                    <td className="hide-sm">
+                    </TableCell>
+                    <TableCell>
                       <CopyText text={e.execution_id}>
                         <span className="mono">{shortId(e.execution_id)}</span>
                       </CopyText>
-                    </td>
-                    <td className="s-e jobs-cell">
+                    </TableCell>
+                    <TableCell className="jobs-cell">
                       <JobsCell e={e}>
                         {e.jobs.failed > 0 && (
                           <span style={{ color: 'var(--fail)', fontWeight: 600 }}> · {num(e.jobs.failed)} failed</span>
                         )}
                       </JobsCell>
-                    </td>
-                    <td className="r hide-sm">
-                      {e.state === 'pending' || !e.records_known ? <span className="muted">—</span> : <Magnitude n={e.records_out} />}
-                    </td>
-                    <td className="num s-d">
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {e.state === 'pending' || !e.records_known ? <span className="dim">—</span> : num(e.records_out)}
+                    </TableCell>
+                    <TableCell className="num">
                       {e.state === 'pending' ? '—' : duration(took(e, now))}
                       {!e.completed_at && e.state !== 'pending' && <span className="sub">so far</span>}
-                    </td>
-                    <td className="s-b">
+                    </TableCell>
+                    <TableCell>
                       <StateBadge state={e.state} />
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
-          </div>
+              </TableBody>
+            </Table>
         )}
         <div className="table-foot">
           <span className="num">
@@ -277,18 +268,18 @@ export function Executions() {
                 ? `${num(first)}–${num(first + page.rows.length - 1)}${page.more ? '' : ` of ${num(first + page.rows.length - 1)}`}`
                 : `${num(page.rows.length)} older runs`}
           </span>
-          {sort.key !== 'started' && <span className="hide-sm">Sorted within this page; pages go newest first.</span>}
+          {sort.key !== 'started' && <span>Sorted within this page; pages go newest first.</span>}
           <div className="right">
-            <button className="btn btn-sm btn-icon" aria-label="Previous page" disabled={!before} onClick={newer}>
-              <ChevronLeft size={15} />
-            </button>
+            <Button variant="outline" size="icon-sm" aria-label="Previous page" disabled={!before} onClick={newer}>
+              <ChevronLeft />
+            </Button>
             {known && <span className="num">Page {num(cursors.length + 1)}</span>}
-            <button className="btn btn-sm btn-icon" aria-label="Next page" disabled={!page.more} onClick={older}>
-              <ChevronRight size={15} />
-            </button>
+            <Button variant="outline" size="icon-sm" aria-label="Next page" disabled={!page.more} onClick={older}>
+              <ChevronRight />
+            </Button>
           </div>
         </div>
-      </section>
+      </Card>
     </>
   )
 }
