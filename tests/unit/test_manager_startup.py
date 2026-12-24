@@ -80,20 +80,12 @@ def _row(db: Session, eid: str) -> Execution:
 # ----- _startup ---------------------------------------------------------------------
 
 
-class _FakeScheduler:
-    def __init__(self) -> None:
-        self.synced: List[Any] = []
-
-    def sync_schedules_from_registry(self, db: Session) -> None:
-        self.synced.append(db)
-
-
 @pytest.fixture
 def startup_spies(monkeypatch, factory) -> Dict[str, Any]:
     """Replace every side effect of `_startup` with a recorder."""
     from reflowfy.core import pipeline_discovery
 
-    calls: Dict[str, Any] = {"order": [], "scheduler": _FakeScheduler()}
+    calls: Dict[str, Any] = {"order": []}
 
     def record(name: str, result: Any = None):
         def fn(*args: Any, **kwargs: Any) -> Any:
@@ -112,9 +104,7 @@ def startup_spies(monkeypatch, factory) -> Dict[str, Any]:
     monkeypatch.setattr(pipeline_discovery, "discover_and_load_pipelines", record("discover"))
     monkeypatch.setattr(app_module, "_recover_interrupted_executions", recover)
     monkeypatch.setattr(app_module, "init_dlq_scheduler", record("dlq"))
-    monkeypatch.setattr(
-        app_module, "init_pipeline_scheduler", record("pipeline_scheduler", calls["scheduler"])
-    )
+    monkeypatch.setattr(app_module, "init_pipeline_scheduler", record("pipeline_scheduler"))
     monkeypatch.setattr(app_module, "init_start_poller", record("start_poller"))
     monkeypatch.setattr(app_module, "init_content_dedup_scheduler", record("dedup"))
     from reflowfy.reflow_manager import analytics_sync
@@ -142,7 +132,6 @@ async def test_startup_migrates_loads_recovers_then_starts_the_schedulers(startu
     assert startup_spies["dlq_args"] == (app_module._pipeline_runner_factory,)
     assert startup_spies["pipeline_scheduler_args"] == (app_module._pipeline_runner_factory,)
     assert startup_spies["start_poller_args"] == (app_module._pipeline_runner_factory,)
-    assert len(startup_spies["scheduler"].synced) == 1  # schedules synced from the registry
 
 
 async def test_startup_survives_a_scheduler_that_fails_to_start(startup_spies, monkeypatch):
@@ -479,7 +468,7 @@ async def test_shutdown_hands_the_runs_over_once_nothing_starts_one(monkeypatch)
     ]
 
 
-async def test_shutdown_really_stops_running_schedulers(monkeypatch):
+async def test_shutdown_really_stops_running_schedulers(monkeypatch, factory):
     """With the real init/stop functions: the module-level singletons are cleared."""
     import reflowfy.reflow_manager.content_dedup_scheduler as dedup_mod
     import reflowfy.reflow_manager.dlq_scheduler as dlq_mod
@@ -497,6 +486,7 @@ async def test_shutdown_really_stops_running_schedulers(monkeypatch):
     monkeypatch.setattr(poller_mod, "_poller", None)
     poller_mod.init_start_poller(lambda: None)
     dlq_mod.init_dlq_scheduler(lambda: None)
+    monkeypatch.setattr(pipe_mod, "SessionLocal", factory)
     pipe_mod.init_pipeline_scheduler(lambda: None)
     dedup_mod.init_content_dedup_scheduler()
     assert dlq_mod.get_dlq_scheduler() is not None

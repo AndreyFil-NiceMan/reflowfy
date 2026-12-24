@@ -852,6 +852,8 @@ def record_fixture_file(
         outcome += f", {skipped} skipped ({top_skip_reasons(expected['skip_reasons'])})"
     console.print(f"[green]✓ {outcome}[/green]")
     console.print(f"[bold green]✅ Fixture written: {path}[/bold green]")
+    for note in recorded.notes:
+        console.print(f"[yellow]⚠️  {escape(note)}[/yellow]")
     console.print(
         "[yellow]⚠️  It contains real data. Review it before committing "
         "(--redact masks fields).[/yellow]"

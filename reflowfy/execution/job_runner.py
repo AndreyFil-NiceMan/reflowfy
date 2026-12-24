@@ -26,6 +26,7 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Sequence,
     Tuple,
     TypeVar,
     cast,
@@ -37,7 +38,12 @@ from reflowfy.core.async_utils import (
     run_coroutine_sync,
     run_in_thread,
 )
-from reflowfy.core.authoring_checks import refuse_none, refuse_unplannable, refuse_unusable
+from reflowfy.core.authoring_checks import (
+    HookResultError,
+    refuse_none,
+    refuse_unplannable,
+    refuse_unusable,
+)
 from reflowfy.core.execution_context import ExecutionContext, build_flat_runtime_params
 from reflowfy.core.exceptions import (
     RecordValidationError,
@@ -46,6 +52,7 @@ from reflowfy.core.exceptions import (
     pipeline_step,
 )
 from reflowfy.core.literal import literal, literal_params, own_records, unmark_records
+from reflowfy.core.pipeline_starts import PipelineStartError
 from reflowfy.core.planning import PlannedJob
 from reflowfy.core.runtime_params import FRAMEWORK_KEYS
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
@@ -355,8 +362,19 @@ def run_job_records(
     return run_coroutine_sync(run_job_records_async(source, pipeline, runtime_params, limit))
 
 
+def _records_asked() -> int:
+    """How many start requests the job made that push records to a child run."""
+    starts = current_buffer()
+    asked = starts.requests if starts is not None else []
+    return sum(request.records is not None for request in asked)
+
+
 async def resolve_destination_async(
-    pipeline: Any, records: List[Any], runtime_params: Dict[str, Any]
+    pipeline: Any,
+    records: List[Any],
+    runtime_params: Dict[str, Any],
+    *,
+    sending: Optional[List[Any]] = None,
 ) -> Tuple[List[Any], Any, Optional[AppliedStep]]:
     """``define_destination`` for ``records``, and each record's destination chosen.
 
@@ -365,7 +383,12 @@ async def resolve_destination_async(
     skipped record must not be claimed, and dedup hashes where each goes), and ``route``
     is that step (None for any other destination); ``records`` are those still to send.
     The worker also calls it for the records a parked job has left.
+
+    ``sending``: those of ``records`` this delivery sends (default: all). The hook sees every
+    record; only these are routed, so none is routed, skipped or counted twice.
     """
+    if sending is None:
+        sending = records
     name = getattr(pipeline, "name", "<unknown>")
     # Starts it asks for are tagged, so the worker can drop them if it calls it again.
     with pipeline_step("define_destination", name), origin_scope(ORIGIN_DEFINE_DESTINATION):
@@ -381,21 +404,21 @@ async def resolve_destination_async(
                 callable(getattr(destination, "send_with_retry", None)),
                 "a destination such as kafka_destination(...), or a list of them",
             )
-    if not isinstance(destination, RecordDestination) or not records:
-        return records, destination, None
+    if not isinstance(destination, RecordDestination) or not sending:
+        return sending, destination, None
     start = time.time()
-    with open_step(f"route {destination.name}", records_in=len(records)) as routing:
-        routed = await destination.route(records, runtime_params)
+    with open_step(f"route {destination.name}", records_in=len(sending)) as routing:
+        routed = await destination.route(sending, runtime_params)
         routing.set(
             records_out=len(routed.records),
-            records_skipped=len(records) - len(routed.records),
+            records_skipped=len(sending) - len(routed.records),
             destinations=len(destination.destinations),
             concurrency=_route_concurrency(destination),
         )
     step = AppliedStep(
         name=destination.name,
         duration=time.time() - start,
-        records_in=len(records),
+        records_in=len(sending),
         records_out=len(routed.records),
         mode=ROUTE_MODE,
         concurrency=_route_concurrency(destination),
@@ -521,7 +544,38 @@ async def _run_slice(
         taken.extend(window)
         return window, await asyncio.to_thread(own_records, transformed)
 
+    async def ask_for_the_job(
+        begin: int, records: List[Any]
+    ) -> Tuple[List[Any], Any, Optional[AppliedStep]]:
+        """The destination when ``define_destination`` answered ``SkipJob`` for this slice
+        alone ("none of these is urgent"), part of the job being sent: it is asked about every
+        record, as in a job sent at once. They are transformed again for it, not kept."""
+        assert slices.read is not None
+
+        async def again(start: int, stop: int) -> List[Any]:
+            assert slices.read is not None
+            window = await asyncio.to_thread(copy.deepcopy, await slices.read(start, stop))
+            out, _ = await apply_transformations_iteratively_async(pipeline, window, runtime_params)
+            return await asyncio.to_thread(own_records, out)
+
+        with collect_starts(starts.depth):  # what the steps ask for is asked by their slice
+            head = await again(0, begin) if begin else []
+            tail = await again(slices.taken, slices.total) if slices.taken < slices.total else []
+        routed, destination, route = await resolve_destination_async(
+            pipeline, head + records + tail, runtime_params, sending=records
+        )
+        # A router's own requests are for this slice's records.
+        if any(r.origin == ORIGIN_DEFINE_DESTINATION for r in starts.requests):
+            await destination.close()
+            raise PipelineStartError(
+                "define_destination dropped a slice of the job and, asked about the whole job, "
+                "called start_pipeline: the run would start once per slice. Set "
+                "transform_per_slice = False on the pipeline, or call it from a transformation"
+            )
+        return routed, destination, route
+
     while True:
+        begin = slices.taken
         runtime_params.clear()
         runtime_params.update(copy.deepcopy(slices.params))
         window, transformed = await transform(min(slices.taken + slices.size, slices.total))
@@ -536,18 +590,34 @@ async def _run_slice(
         # The hook and a router may change both, and may be called again for the whole job.
         clean: List[Any] = []
         params: Dict[str, Any] = {}
-        if more:
+        if more or begin:
             clean, params = await asyncio.to_thread(
                 lambda: (_copy(transformed), _copy(runtime_params))
             )
-        with collect_starts(buffer=starts):
-            routed, destination, route = await resolve_destination_async(
-                pipeline, transformed, runtime_params
-            )
-        if await asyncio.to_thread(slices.whole_job, destination, routed, window):
-            slices.active = False
+        routed: List[Any] = []
+        destination: Any = None
+        route: Optional[AppliedStep] = None
+        try:
+            with collect_starts(buffer=starts):
+                routed, destination, route = await resolve_destination_async(
+                    pipeline, transformed, runtime_params
+                )
+            if await asyncio.to_thread(slices.whole_job, destination, routed, window):
+                slices.active = False
+        except SkipJob:
+            if not more and not begin:
+                raise  # it saw the whole job
+            if first and more:
+                slices.active = False  # nothing is sent yet: the job is transformed whole
+            else:
+                runtime_params.clear()
+                runtime_params.update(params)
+                starts = StartBuffer(starts.depth, job_starts)
+                with collect_starts(buffer=starts):
+                    routed, destination, route = await ask_for_the_job(begin, clean)
         if more and not slices.active:
-            await destination.close()
+            if destination is not None:
+                await destination.close()
             runtime_params.clear()
             runtime_params.update(params)  # as the first call found them
             _, rest = await transform(slices.total)
@@ -564,27 +634,84 @@ async def _run_slice(
         await destination.close()
 
 
-def _dropped(
-    pipeline: Any, exc: SkipJob, steps: List[AppliedStep], runtime_params: Dict[str, Any]
-) -> Tuple[List[Any], List[Any], List[AppliedStep], Any]:
-    """What a job dropped with ``SkipJob`` returns: the shape of an empty slice, which
-    every caller already treats as a no-op (no destination write, no failure).
-
-    The reason rides on ``runtime_params`` (a per-job dict) so the caller can put it in
-    the job's stats/metrics. Steps that ran before the drop (and the records they
-    skipped) are still reported: a SkipRecord followed by a SkipJob must show both.
-    """
-    name = getattr(pipeline, "name", "<unknown>")
+def note_job_dropped(pipeline: Any, exc: SkipJob, runtime_params: Dict[str, Any]) -> None:
+    """Keep why a job was dropped on ``runtime_params`` (a per-job dict), where the caller
+    finds it for the job's stats and metrics."""
     runtime_params["skip_reason"] = str(exc)
     if exc.extra:
         runtime_params["skip_extra"] = exc.extra
+    name = getattr(pipeline, "name", "<unknown>")
     logger.debug(
         "Pipeline '%s': job dropped (%s)",
         name,
         exc,
         extra={"event": "skipjob_raised", "pipeline_name": name, "skip_reason": str(exc)},
     )
+
+
+def _dropped(
+    pipeline: Any, exc: SkipJob, steps: List[AppliedStep], runtime_params: Dict[str, Any]
+) -> Tuple[List[Any], List[Any], List[AppliedStep], Any]:
+    """What a job dropped with ``SkipJob`` returns: the shape of an empty slice, which
+    every caller already treats as a no-op (no destination write, no failure).
+
+    Steps that ran before the drop (and the records they skipped) are still reported: a
+    SkipRecord followed by a SkipJob must show both.
+    """
+    note_job_dropped(pipeline, exc, runtime_params)
     return [], [], steps + exc.applied_steps, None
+
+
+def places_of(part: Sequence[Any], records: Sequence[Any]) -> List[int]:
+    """Where in ``records`` each record of ``part`` is: the same objects, some left out.
+
+    Read in order, not looked up by ``id()``: equal numbers are one object to Python, and a
+    record repeated further on was taken for its last copy (what is between was not sent).
+    """
+    places: List[int] = []
+    at = 0
+    for record in part:
+        while records[at] is not record:
+            at += 1
+        places.append(at)
+        at += 1
+    return places
+
+
+async def resume_whole_job_async(
+    pipeline: Any,
+    upcoming: List[Any],
+    sent: int,
+    runtime_params: Dict[str, Any],
+    all_records: Callable[[], Awaitable[List[Any]]],
+) -> Tuple[List[Any], List[Any], List[AppliedStep], Any]:
+    """:func:`run_job_records_async` for the next records of a job transformed whole.
+
+    ``define_destination`` is asked again for them alone. It may answer ``SkipJob`` ("none of
+    these is urgent") although it chose a destination when it saw the whole job, part of which
+    is sent by now: it is then asked with ``all_records``. Still ``SkipJob``: the job fails,
+    since completed it would look sent. The hook changed its mind, or the record it chose
+    for was left out by the router, and is not among the saved ones.
+    """
+    try:
+        routed, destination, route = await resolve_destination_async(
+            pipeline, upcoming, runtime_params
+        )
+    except SkipJob:
+        records = await all_records()
+        upcoming = records[sent : sent + len(upcoming)]
+        try:
+            routed, destination, route = await resolve_destination_async(
+                pipeline, records, runtime_params, sending=upcoming
+            )
+        except SkipJob as exc:
+            raise HookResultError(
+                f"define_destination dropped a job it had chosen a destination for (SkipJob: "
+                f"{exc}): {len(records) - sent} of its {len(records)} records are not sent. A "
+                "job sent in slices asks it again, without the records a router skipped",
+                pipeline.define_destination,
+            ) from exc
+    return upcoming, routed, [route] if route is not None else [], destination
 
 
 async def resume_job_slice_async(
@@ -710,9 +837,16 @@ async def _run_job(
             size, remainder = routing_window
             remainder.extend(transformed_records[size:])
             transformed_records = transformed_records[:size]
+        asked = _records_asked()
         transformed_records, destination, route = await resolve_destination_async(
             pipeline, transformed_records, runtime_params
         )
+        if routing_window is not None and routing_window[1] and _records_asked() > asked:
+            raise PipelineStartError(
+                "start_pipeline in define_destination (or a per-record destination) would "
+                "start its run with the records of the job's first window only: with "
+                "record_rate_windowed_routing = True, call it from a transformation"
+            )
         if route is not None:
             applied.append(route)
     except SkipJob as exc:

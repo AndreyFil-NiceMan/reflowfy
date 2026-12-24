@@ -143,12 +143,6 @@ def current_origin() -> str:
     return _origin.get()
 
 
-def drop_current(origin: str) -> int:
-    """Forget the running job's requests made with ``origin`` (0 outside a job)."""
-    buffer = _current.get()
-    return buffer.drop_origin(origin) if buffer is not None else 0
-
-
 #: Called with each checked request and the child's depth, at the call. Set only by
 #: ``reflowfy test``, which runs the child there; the worker never sets it.
 Follower = Callable[[StartRequest, int], None]

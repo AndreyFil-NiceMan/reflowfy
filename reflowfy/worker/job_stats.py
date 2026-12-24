@@ -3,19 +3,17 @@
 
 import os
 import time
-from typing import Any, Dict, List, Optional
-
+from typing import Any, Dict, List, Optional, cast
 
 from reflowfy.execution.job_runner import (
     log_skipped_records,
 )
-from reflowfy.execution.transformation_runner import AppliedStep, add_pass
+from reflowfy.execution.transformation_runner import AppliedStep, StepMode, add_pass
 from reflowfy.observability import metrics
 from reflowfy.observability.metrics import JobOutcome
 from reflowfy.observability.logging import get_logger
 from reflowfy.observability.tracing import decide_job_trace, job_spans_dropped
 from reflowfy.core.record_steps import count_skip_reason
-from reflowfy.core.exceptions import DestinationError
 from reflowfy.core.spans import OpenSpan
 from reflowfy.core.start_buffer import StartRequest
 from reflowfy.destinations.record import RecordDestination
@@ -56,6 +54,9 @@ class JobStats:
         self.sent_hashes: List[bytes] = []
         # Claims of what a destination acknowledged, kept if the job's success is refused.
         self.delivered_hashes: List[bytes] = []
+        # An earlier run of this job sent some of its records before it failed: a job left with
+        # nothing to send is then no duplicate of another, and its child runs are its own.
+        self.sent_by_earlier_run = False
         self.skip_reason: Optional[str] = None
         # Records dropped with SkipRecord, and why (reason -> count, bounded).
         self.records_skipped = 0
@@ -219,6 +220,7 @@ class JobStats:
             **({"destination_type": self.destination_type} if self.destination_type else {}),
             # Only for a job that waited for another one's outcome.
             **({"dedup_waits": self.dedup_waits} if self.dedup_waits else {}),
+            **({"sent_by_earlier_run": True} if self.sent_by_earlier_run else {}),
             # Only for a @destination(per_record=True), so other jobs' stats keep their shape.
             **({"destinations": self.destinations} if self.destinations is not None else {}),
             **(
@@ -308,9 +310,8 @@ def describe_outcome(span: OpenSpan, stats: JobStats) -> None:
         records_skipped=stats.records_skipped or None,
         spans_dropped=job_spans_dropped() or None,
     )
-    if stats.failed and (stats.error_type or stats.error):  # neither: not this delivery's
-        # A health check that failed raised nothing: it counts as a DestinationError.
-        span.failed(stats.error_type or DestinationError.__name__)
+    if stats.failed and stats.error_type:  # none: not this delivery's
+        span.failed(stats.error_type)
 
 
 def report_steps(applied: List[AppliedStep], stats: "JobStats", pipeline_name: str) -> None:
@@ -384,10 +385,13 @@ def step_entry(step: AppliedStep) -> Dict[str, Any]:
     return entry
 
 
-def destination_type(destination: Any) -> str:
+def destination_type(destination: Any) -> Optional[str]:
     """The class a job sent to; for a record destination (``fan_out``,
     ``@destination(per_record=True)``) the classes it routed to, sorted and joined
-    (``"ApiDestination, KafkaDestination"``), or its own when it routed none."""
+    (``"ApiDestination, KafkaDestination"``), or its own when it routed none. None without one:
+    no record was left to send."""
+    if destination is None:
+        return None
     if isinstance(destination, RecordDestination):
         chosen = sorted({type(d).__name__ for d in destination.destinations})
         if chosen:
@@ -415,6 +419,40 @@ _SUMMED = (
 _FIRST = ("start_time", "records_input", "transformation_times", "steps", "skip_reason")
 
 
+def _without_failed_slice(now: Dict[str, Any], *, once: bool) -> Dict[str, Any]:
+    """The stats of a parked job's failed delivery, less what its retry will count again.
+
+    The retry sends the slice, so its output and duplicates are counted then. Skips: those
+    of work done once, by this delivery (``once``), are kept (the check of the fetched
+    records; every step's, unless the job is transformed per slice; the route's, unless it
+    routed only a window).
+    """
+    steps = cast(List[Dict[str, Any]], now.get("steps") or [])
+    per_slice = bool(now.get("transformed_per_slice"))
+    again: List[Dict[str, Any]] = []
+    left = now.get("records_input") or 0
+    for step in steps:
+        whole = (
+            step.get("mode") == StepMode.VALIDATE
+            if per_slice
+            else step.get("mode") != StepMode.ROUTE or (step.get("records_in") or 0) >= left
+        )
+        if not (once and whole):
+            again.append(step)
+        left = step.get("records_out") or 0
+    reasons: Dict[str, int] = dict(now.get("record_skip_reasons") or {})
+    for step in again:
+        for reason, count in cast(Dict[str, int], step.get("skip_reasons") or {}).items():
+            reasons[reason] = reasons.get(reason, 0) - count
+    reasons = {reason: count for reason, count in reasons.items() if count > 0}
+    kept = {**now, "records_output": 0, "records_deduplicated": 0}
+    kept["records_skipped"] = sum(reasons.values())
+    kept["record_skip_reasons"] = reasons
+    if per_slice:
+        kept["steps"] = [step for step in steps if step not in again]
+    return kept
+
+
 def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) -> Dict[str, Any]:
     """The stats of a parked job's deliveries so far, as one job's (the row's ``stats``).
 
@@ -424,20 +462,16 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
     per slice: then the times and steps add up), skip reasons and step retries added
     up, and the duration and throughput recomputed over the whole job.
     """
-    if not now.get("success", True) and now.get("transformed_per_slice"):
-        # The retry transforms and sends the failed slice again: count it then.
-        now = {
-            **now,
-            **dict.fromkeys(("records_output", "records_skipped", "records_deduplicated"), 0),
-            "record_skip_reasons": {},
-            "steps": [],
-        }
+    was_per_slice = isinstance(previous, dict) and bool(previous.get("transformed_per_slice"))
+    # This delivery ran the steps over all the records it had, and saved what they made.
+    went_whole = was_per_slice and not now.get("transformed_per_slice") and bool(now.get("steps"))
+    if not now.get("success", True):
+        now = _without_failed_slice(now, once=went_whole or not isinstance(previous, dict))
     if not isinstance(previous, dict):
         return now
     merged = dict(now)
-    if not now.get("success", True):
-        # A failed delivery's slice did not arrive: it is not output (the retry sends it).
-        now = {**now, "records_output": 0}
+    if was_per_slice and not went_whole:
+        merged["transformed_per_slice"] = True
     for key in _SUMMED:
         if key in previous or key in now:
             total = (previous.get(key) or 0) + (now.get(key) or 0)
@@ -445,12 +479,18 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
     for key in _FIRST:
         if previous.get(key) is not None:
             merged[key] = previous[key]
+    if merged.get("record_rate_limit") is None and "record_rate_limit" in previous:
+        # Lifted since: the job was still held back by it, which its waits are counted by.
+        merged["record_rate_limit"] = previous["record_rate_limit"]
+    if previous.get("sent_by_earlier_run"):
+        merged["sent_by_earlier_run"] = True
     if previous.get("trace_kept") and not now.get("trace_kept"):
         # Each delivery is a trace of its own: point at one that can be opened.
         merged.update(trace_id=previous.get("trace_id"), trace_kept=True)
     added = ["record_skip_reasons", "step_retries"]
-    if now.get("transformed_per_slice"):
-        # Every delivery transformed its own slice.
+    if now.get("transformed_per_slice") or went_whole:
+        # Every delivery transformed its own slice, or, going over to the whole job, all
+        # that was left of it.
         added.append("transformation_times")
         steps = add_steps(previous.get("steps") or [], now.get("steps") or [])
         if steps:

@@ -859,7 +859,7 @@ class ElasticSource(BaseSource):
                     if limit and len(out) >= limit:
                         return out[:limit]
                 return out[:target]
-            except ApiError as e:
+            except (ApiError, TransportError) as e:
                 raise SourceError("elasticsearch", f"Failed to fetch data: {e}", e)
 
         slice_spec = resolved_config.get("slice")
@@ -884,7 +884,7 @@ class ElasticSource(BaseSource):
                     if limit and len(records) >= limit:
                         return records[:limit]
                 return records
-            except ApiError as e:
+            except (ApiError, TransportError) as e:
                 raise SourceError("elasticsearch", f"Failed to fetch data: {e}", e)
 
         try:
@@ -930,7 +930,7 @@ class ElasticSource(BaseSource):
             client.clear_scroll(scroll_id=scroll_id)
             return records
 
-        except ApiError as e:
+        except (ApiError, TransportError) as e:
             raise SourceError("elasticsearch", f"Failed to fetch data: {e}", e)
 
     def _fetch_search_after(
@@ -964,7 +964,7 @@ class ElasticSource(BaseSource):
                 if limit and len(records) >= limit:
                     return records[:limit]
                 body["search_after"] = hits[-1]["sort"]
-        except ApiError as e:
+        except (ApiError, TransportError) as e:
             raise SourceError("elasticsearch", f"Failed to fetch data: {e}", e)
 
     def _composite_request(
@@ -1009,7 +1009,7 @@ class ElasticSource(BaseSource):
         target = {} if "pit" in body else {"index": resolved["index"]}
         try:
             resp = _search(client, body=body, **target)
-        except ApiError as e:
+        except (ApiError, TransportError) as e:
             raise SourceError("elasticsearch", f"Failed to fetch data: {e}", e)
         agg: Any = resp.get("aggregations", {})
         for name in path:

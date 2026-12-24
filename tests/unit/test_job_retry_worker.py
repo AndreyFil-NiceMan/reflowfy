@@ -326,7 +326,7 @@ async def test_a_failed_health_check_is_retried_as_a_destination_error(db, db_fi
 
     job = _job(db)
     assert job.state == "pending"
-    assert job.stats["error_history"][0]["type"] == "DestinationError"
+    assert job.stats["error_history"][0]["type"] == "DestinationUnhealthy"
 
 
 async def test_no_retry_once_the_execution_has_ended(db, db_file, monkeypatch, caplog):

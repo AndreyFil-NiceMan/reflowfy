@@ -2,7 +2,7 @@
 
 from typing import Tuple, Type
 
-from sqlalchemy.exc import DBAPIError, PendingRollbackError
+from sqlalchemy.exc import DataError, DBAPIError, PendingRollbackError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 # The database (or a connection to it) went away or did not answer in time. What was being
@@ -18,6 +18,10 @@ TRANSIENT_DB_ERRORS: Tuple[Type[Exception], ...] = (
     PoolTimeout,
     PendingRollbackError,
 )
+
+# The value itself is refused (too long for its column, no valid number): it is refused again
+# every time. A subclass of DBAPIError, so caught before the ones above.
+PERMANENT_DB_ERRORS: Tuple[Type[Exception], ...] = (DataError,)
 
 
 def next_backoff(previous: float, longest: float = 60.0) -> float:

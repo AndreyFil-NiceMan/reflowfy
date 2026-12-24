@@ -52,6 +52,7 @@ from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.periodic import PeriodicTask
 from reflowfy.store.models import Execution, Job
 from reflowfy.reflow_manager.rate_limiter import RateLimiter, execution_bucket_key
+from reflowfy.store.db_clock import utc_now
 from reflowfy.store.token_bucket import record_bucket_key
 from reflowfy.store.states import ExecutionState, ExecutionTrigger, JobState
 from reflowfy.reflow_manager.start import (
@@ -464,7 +465,7 @@ def sweep_lost_hooks(bind: Any, now: Optional[datetime] = None) -> Tuple[int, in
                     Execution.hooks_finished_at.is_(None),
                 )
                 .update(
-                    {"hooks_finished_at": now, "hook_error": LOST_HOOK_ERROR},
+                    {"hooks_finished_at": utc_now(), "hook_error": LOST_HOOK_ERROR},
                     synchronize_session=False,
                 )
             )

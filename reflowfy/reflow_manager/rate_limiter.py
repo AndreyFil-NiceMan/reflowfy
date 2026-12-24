@@ -7,6 +7,7 @@ from sqlalchemy import delete, exists
 from sqlalchemy.orm import Session
 from reflowfy.core.abstract_pipeline import rate_value
 from reflowfy.core.exceptions import pipeline_step
+from reflowfy.store import db_clock
 from reflowfy.store.insert_missing import insert_missing
 from reflowfy.store.models import Execution, Job, RateLimitState
 from reflowfy.store.states import ExecutionState, JobState
@@ -442,7 +443,7 @@ def change_rate_limits(
                 Job.parked_sent.isnot(None),
                 Job.stats["parked"].as_boolean().is_(True),
                 Job.next_attempt_at.isnot(None),
-            ).update({"next_attempt_at": utc_now()}, synchronize_session=False)
+            ).update({"next_attempt_at": db_clock.utc_now()}, synchronize_session=False)
     db.commit()
     for field in sorted(changes):
         logger.info(

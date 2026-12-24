@@ -8,11 +8,12 @@ Where logs go is driven entirely by env (LOG_DESTINATION):
 
 import json
 import logging
+import math
 import os
 import socket
 import sys
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Tuple, cast
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.observability.context import install_context_filter
@@ -31,6 +32,12 @@ _TEXT_CONTEXT = ("execution_id", "job_id", "pipeline_name", "event")
 
 # Extra keys renamed to their ECS name. Everything else keeps its own name.
 _ECS_RENAMES = {"event": "event.action", "reason": "event.reason"}
+
+
+# Names that are objects in the lines written here (or in the framework's other lines).
+_ECS_OBJECTS = frozenset(
+    ("error", "event", "host", "kubernetes", "labels", "log", "process", "service", "span", "trace")
+)
 
 
 def _kubernetes_fields() -> Dict[str, Any]:
@@ -99,10 +106,12 @@ class ECSJSONFormatter(logging.Formatter):
             if key in _STANDARD_ATTRS or key.startswith("_") or val is None:
                 continue
             name = _ECS_RENAMES.get(key, key)
-            if any(field.startswith(name + ".") for field in data):
+            if name in _ECS_OBJECTS or any(field.startswith(name + ".") for field in data):
                 # A scalar named like an ECS object (extra={"service": "api"} beside
                 # service.name) makes Elasticsearch reject the whole document, so the
-                # line is lost. Keep it, as a label.
+                # line is lost. Keep it, as a label. By name, not only by the fields this
+                # line has: {"error": "x"} on the first line of a day made `error` text, and
+                # every exception's error.type was refused until the next day's index.
                 name = f"labels.{name}"
             data[name] = val
         if record.exc_info:
@@ -112,12 +121,31 @@ class ECSJSONFormatter(logging.Formatter):
             if exc is not None:
                 data["error.message"] = mask_error_text(str(exc))
             data["error.stack_trace"] = mask_error_text(self.formatException(record.exc_info))
-        # default=str: a stray non-serializable extra must not lose the whole line.
-        line = json.dumps(data, default=str)
+        # A stray extra must not lose the whole line: default=str takes a value JSON has no
+        # form for, _plain a key, a NaN (Elasticsearch refuses the line) or a loop.
+        try:
+            line = json.dumps(data, default=str, allow_nan=False)
+        except (TypeError, ValueError):
+            line = json.dumps(_plain(data), default=str)
         if "\\ud" not in line:  # no character past the basic plane, whole or cut
             return line
         # Whole pairs become characters again here, so only a cut one is replaced.
         return json.dumps(json.loads(_encodable(json.dumps(json.loads(line), ensure_ascii=False))))
+
+
+def _plain(value: Any, depth: int = 0) -> Any:
+    """``value`` with text for the keys and numbers JSON has no form for, and for what is
+    nested deeper than any log field (a dict holding itself)."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if depth > 8 and isinstance(value, (dict, list, tuple)):
+        return str(cast(object, value))
+    if isinstance(value, dict):
+        items = cast(Dict[Any, Any], value).items()
+        return {str(key): _plain(item, depth + 1) for key, item in items}
+    if isinstance(value, (list, tuple)):
+        return [_plain(item, depth + 1) for item in cast(List[Any], value)]
+    return value
 
 
 def _encodable(text: str) -> str:

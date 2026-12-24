@@ -257,7 +257,7 @@ class PipelineRunner(Recovery):
             ExecutionState.FAILED,
         ):
             return False
-        cancelled_jobs = self.job_manager.cancel_unstarted_jobs(execution_id)
+        cancelled_jobs = self.job_manager.cancel_unstarted_jobs(execution_id, only_if_ended=True)
         logger.info(
             "Execution was stopped while planning (%d jobs cancelled); planning aborted",
             cancelled_jobs,

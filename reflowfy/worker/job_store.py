@@ -631,7 +631,12 @@ class JobStore:
             # As for any failure after the send: when the job runs again it does not send
             # them again. (The rest, a child run's records, went nowhere: the job's own
             # claims win them back.)
-            await self._release_claims(stats.delivered_hashes, job_id, stats.delivered_hashes)
+            await self._release_claims(
+                stats.delivered_hashes,
+                job_id,
+                stats.delivered_hashes,
+                claim_token=stats.claim_token,
+            )
         try:
             written = await self._write_job_row(execution_id, job_id, stats, None)
         except Exception:
@@ -698,10 +703,10 @@ class JobStore:
                         next_attempt_at=utc_in(retry_in),
                     )
 
-                if stats.error:
-                    update_data["error_message"] = stats.error
-                if stats.error_traceback:
-                    update_data["error_traceback"] = stats.error_traceback
+                # None too: a job that succeeded after a retry kept the error of the try before
+                # (stats.error_history has it).
+                update_data["error_message"] = stats.error
+                update_data["error_traceback"] = stats.error_traceback
 
                 # Only while this delivery owns the job (see _claim_job): it used to be
                 # by job_id alone, so a worker whose lease expired overwrote a job that
@@ -1047,7 +1052,11 @@ class JobStore:
         # Off the loop: large records take seconds, and the Kafka heartbeat runs on it.
         hashed = await run_in_thread(lambda: [(r, hash_of(r)) for r in transformed_records])
         hashes = [h for _, pairs in hashed for _, h in pairs]
-        won = await claim_record_hashes(self._async_session, hashes, job_id)
+        # PostgreSQL away: waited out, as at the job's own claim. Asked again, a claim this job
+        # already holds counts as won.
+        won = await self._retry_db_operation(
+            lambda: claim_record_hashes(self._async_session, hashes, job_id), "claim_records"
+        )
         if claimed_for is not None:
             for record, pairs in hashed:
                 for target, h in pairs:
@@ -1064,7 +1073,9 @@ class JobStore:
                 destination.keep_only(record, new_targets)
             kept.append(record)
         dropped = len(won) < len(seen)
-        sent_before = dropped and await any_sent_by_job(self._async_session, hashes, job_id)
+        sent_before = dropped and await self._retry_db_operation(
+            lambda: any_sent_by_job(self._async_session, hashes, job_id), "read_sent_records"
+        )
         return kept, list(won), sent_before
 
     async def _claim_or_wait(
@@ -1209,6 +1220,7 @@ class JobStore:
         claimed: List[bytes],
         job_id: str,
         sent: Set[bytes],
+        stats: JobStats,
     ) -> None:
         """Give back the claims of the optional destinations that failed (or were not
         sent to as unhealthy): held, they made the next run drop those records as
@@ -1222,7 +1234,7 @@ class JobStore:
             return
         gone = set(released)
         claimed[:] = [h for h in claimed if h not in gone]
-        await self._release_claims(released, job_id)
+        await self._release_claims(released, job_id, claim_token=stats.claim_token)
         logger.info(
             "Gave back %d content-dedup claims of failed optional destinations",
             len(released),
@@ -1230,13 +1242,22 @@ class JobStore:
         )
 
     async def _release_claims(
-        self, record_hashes: Sequence[bytes], job_id: str, sent: Collection[bytes] = ()
+        self,
+        record_hashes: Sequence[bytes],
+        job_id: str,
+        sent: Collection[bytes] = (),
+        *,
+        claim_token: Optional[str],
     ) -> None:
         """Give back this job's content-dedup claims; a failure is logged, not raised.
 
         Those in ``sent`` (records a destination acknowledged before the job failed) stay
         held, under :func:`~reflowfy.execution.content_dedup.sent_holder`: a retry of the
         job, or another job, does not send them again.
+
+        ``claim_token``: this delivery's hold on the job. When another delivery has the job
+        since (this one stalled past its lease), the rest are that one's: the claims name the
+        job, and given back, the next run sent again what it had sent.
 
         Left held, the claims make a re-run of this job drop its records as already
         written until CONTENT_DEDUP_RETENTION_HOURS purges them.
@@ -1250,7 +1271,12 @@ class JobStore:
                     extra={"event": "dedup_sent_kept", "claims": len(sent)},
                 )
             unsent = [h for h in record_hashes if h not in sent]
-            await release_record_hashes(self._async_session, unsent, job_id)
+            if not await release_record_hashes(self._async_session, unsent, job_id, claim_token):
+                logger.info(
+                    "Kept %d content-dedup claims: another delivery has the job now",
+                    len(unsent),
+                    extra={"event": "dedup_claims_not_ours", "claims": len(unsent)},
+                )
         except Exception:
             logger.warning(
                 "Could not release %d content-dedup claims",

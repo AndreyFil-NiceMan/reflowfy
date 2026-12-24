@@ -219,8 +219,11 @@ class JobRetryConfig:
         (an error with ``retry_after``, e.g. HTTP ``Retry-After``) is given it, up to
         the same cap.
         """
-        exponent = max(retry_number - 1, 0)
-        delay = min(self.backoff_seconds * (self.multiplier**exponent), self.max_backoff_seconds)
+        try:
+            delay = self.backoff_seconds * self.multiplier ** max(retry_number - 1, 0)
+        except OverflowError:  # past the 1000th retry
+            delay = self.max_backoff_seconds
+        delay = min(delay, self.max_backoff_seconds)
         for e in error_chain(error) if error is not None else []:
             retry_after = getattr(e, "retry_after", None)
             if isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool):

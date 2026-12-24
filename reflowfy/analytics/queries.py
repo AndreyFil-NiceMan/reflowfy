@@ -51,6 +51,25 @@ INTERVALS: Dict[str, int] = {
     "1d": 86_400,
 }
 HOUR = 3600
+#: The jobs of the asked range by hour, as the rollup holds them: whole hours from it, the
+#: part of an hour at either end from the jobs themselves (the rollup's whole hour counted
+#: up to 59 minutes of jobs from outside the range).
+HOURLY = """(
+    SELECT pipeline_name, hour, outcome, jobs, records_output, duration_ms
+    FROM {db}.pipeline_hourly
+    WHERE hour >= {first_hour:DateTime64(3, 'UTC')} AND hour < {last_hour:DateTime64(3, 'UTC')}
+    UNION ALL
+    SELECT pipeline_name, toStartOfHour(completed_at) AS hour, outcome,
+           countState() AS jobs, sumState(records_output) AS records_output,
+           quantilesTDigestState(0.5, 0.95, 0.99)(duration_ms) AS duration_ms
+    FROM {db}.job_outcomes
+    WHERE completed_at >= {start:DateTime64(3, 'UTC')} AND completed_at < {end:DateTime64(3, 'UTC')}
+      AND (completed_at < {first_hour:DateTime64(3, 'UTC')}
+           OR completed_at >= {last_hour:DateTime64(3, 'UTC')})
+    GROUP BY pipeline_name, hour, outcome
+) AS hourly"""
+#: The name an errors answer gives failures stored without a type, and a jobs filter takes.
+NO_ERROR_TYPE = "unknown"
 
 #: ``metric`` -> (expression over the hourly rollup, over job_outcomes, outcome filter).
 METRICS: Dict[str, Tuple[str, str, Optional[str]]] = {
@@ -107,6 +126,14 @@ class TimeRange:
 
     def params(self) -> Dict[str, Any]:
         return {"start": at(self.start), "end": at(self.end)}
+
+    def hourly_params(self) -> Dict[str, Any]:
+        """:data:`HOURLY`'s: with the first and the last full hour of the range."""
+        last = self.end.replace(minute=0, second=0, microsecond=0)
+        first = self.start.replace(minute=0, second=0, microsecond=0)
+        if first < self.start:
+            first += timedelta(hours=1)
+        return {**self.params(), "first_hour": at(first), "last_hour": at(last)}
 
     def window(self) -> Dict[str, str]:
         return {"start": iso(self.start), "end": iso(self.end)}
@@ -229,24 +256,24 @@ class Queries:
             "overview",
             """SELECT hour, outcome, countMerge(jobs) AS jobs,
        sumMerge(records_output) AS records_out
-FROM {db}.pipeline_hourly
-WHERE hour >= toStartOfHour({start:DateTime64(3, 'UTC')})
-  AND hour < {end:DateTime64(3, 'UTC')}
+FROM """
+            + HOURLY
+            + """
 GROUP BY hour, outcome
 ORDER BY hour""",
-            window.params(),
+            window.hourly_params(),
         )
         failing = self.rows(
             "overview_failing",
             """SELECT pipeline_name, countMerge(jobs) AS failures
-FROM {db}.pipeline_hourly
-WHERE hour >= toStartOfHour({start:DateTime64(3, 'UTC')})
-  AND hour < {end:DateTime64(3, 'UTC')}
-  AND outcome = {failed:String}
+FROM """
+            + HOURLY
+            + """
+WHERE outcome = {failed:String}
 GROUP BY pipeline_name
 ORDER BY failures DESC, pipeline_name
 LIMIT 10""",
-            {**window.params(), "failed": JobState.FAILED},
+            {**window.hourly_params(), "failed": JobState.FAILED},
         )
         by_outcome: Dict[str, int] = {}
         hours: Dict[str, Dict[str, Any]] = {}
@@ -260,7 +287,9 @@ LIMIT 10""",
             bucket["jobs"][outcome] = jobs
             bucket["records_out"] += int(row["records_out"])
             records_out += int(row["records_out"])
-        total = sum(by_outcome.values())
+        # Jobs that ended by running. The cancelled ones are in jobs_by_outcome alone: 200 of
+        # them hid nine failures of 123 behind "97% succeeded".
+        total = sum(n for outcome, n in by_outcome.items() if outcome != JobState.CANCELLED)
         failures = by_outcome.get(JobState.FAILED, 0)
         return {
             "window": window.window(),
@@ -295,25 +324,30 @@ WHERE completed_at >= {start:DateTime64(3, 'UTC')} AND completed_at < {end:DateT
 GROUP BY pipeline_name""",
             window.params(),
         )
+        # A job cancelled before it ran did nothing: not a job of the pipeline's, nor a
+        # duration of 0 ms.
+        ran = {**window.hourly_params(), "cancelled": JobState.CANCELLED}
         jobs = self.rows(
             "pipelines_jobs",
             """SELECT pipeline_name, toStartOfDay(hour) AS day, countMerge(jobs) AS jobs,
        quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_ms) AS q
-FROM {db}.pipeline_hourly
-WHERE hour >= toStartOfHour({start:DateTime64(3, 'UTC')})
-  AND hour < {end:DateTime64(3, 'UTC')}
+FROM """
+            + HOURLY
+            + """
+WHERE outcome != {cancelled:String}
 GROUP BY pipeline_name, day
 ORDER BY day""",
-            window.params(),
+            ran,
         )
         spread = self.rows(
             "pipelines_spread",
             """SELECT pipeline_name, quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_ms) AS q
-FROM {db}.pipeline_hourly
-WHERE hour >= toStartOfHour({start:DateTime64(3, 'UTC')})
-  AND hour < {end:DateTime64(3, 'UTC')}
+FROM """
+            + HOURLY
+            + """
+WHERE outcome != {cancelled:String}
 GROUP BY pipeline_name""",
-            window.params(),
+            ran,
         )
         found: Dict[str, Dict[str, Any]] = {}
 
@@ -377,18 +411,19 @@ GROUP BY pipeline_name""",
         if (window.end - window.start).total_seconds() / step > MAX_POINTS:
             raise QueryError(f"at most {MAX_POINTS} points: a wider interval, or a shorter range")
         rollup, raw, outcome = METRICS[metric]
-        params: Dict[str, Any] = {**window.params(), "pipeline": pipeline, "step": step}
+        params: Dict[str, Any] = {**window.hourly_params(), "pipeline": pipeline, "step": step}
         only = ""
         if outcome is not None:
             only = "\n  AND outcome = {outcome:String}"
             params["outcome"] = outcome
+        elif metric != "records_out":  # one cancelled while it sent did write records
+            only = "\n  AND outcome != {cancelled:String}"
+            params["cancelled"] = JobState.CANCELLED
         if step >= HOUR:
             sql = f"""SELECT toStartOfInterval(hour, toIntervalSecond({{step:UInt32}})) AS at,
        {rollup} AS value
-FROM {{db}}.pipeline_hourly
-WHERE pipeline_name = {{pipeline:String}}
-  AND hour >= toStartOfHour({{start:DateTime64(3, 'UTC')}})
-  AND hour < {{end:DateTime64(3, 'UTC')}}{only}
+FROM {HOURLY}
+WHERE pipeline_name = {{pipeline:String}}{only}
 GROUP BY at
 ORDER BY at"""
         else:
@@ -412,7 +447,13 @@ ORDER BY at"""
     def errors(self, pipeline: str, window: TimeRange) -> Dict[str, Any]:
         rows = self.rows(
             "pipeline_errors",
-            """SELECT error_type, count() AS failures, uniqExact(job_id) AS failed_jobs,
+            """SELECT error_type, count() AS failures, uniqExactIf(job_id, job_id IN (
+           SELECT job_id FROM {db}.job_outcomes
+           WHERE pipeline_name = {pipeline:String}
+             AND completed_at >= {start:DateTime64(3, 'UTC')}
+           GROUP BY job_id
+           HAVING argMax(outcome, completed_at) = {failed:String}
+       )) AS failed_jobs,
        uniqExact(execution_id) AS runs, min(completed_at) AS first_seen,
        max(completed_at) AS last_seen,
        argMax(error_message, completed_at) AS sample_message,
@@ -432,7 +473,7 @@ LIMIT 50""",
             "pipeline": pipeline,
             "errors": [
                 {
-                    "error_type": str(r["error_type"]) or "unknown",
+                    "error_type": str(r["error_type"]) or NO_ERROR_TYPE,
                     "failures": int(r["failures"]),
                     "failed_jobs": int(r["failed_jobs"]),
                     "runs": int(r["runs"]),
@@ -591,6 +632,7 @@ LIMIT 1""",
             "execution_id": execution["execution_id"],
             "pipeline": execution["pipeline_name"],
             "failed": JobState.FAILED,
+            "cancelled": JobState.CANCELLED,
         }
         latest = self.rows(
             "execution_outcomes",
@@ -609,7 +651,8 @@ GROUP BY outcome""",
        min(duration_ms) AS min_ms, quantiles(0.5, 0.9, 0.99)(duration_ms) AS q,
        max(duration_ms) AS max_ms, count() AS attempts
 FROM {db}.job_outcomes
-WHERE pipeline_name = {pipeline:String} AND execution_id = {execution_id:String}""",
+WHERE pipeline_name = {pipeline:String} AND execution_id = {execution_id:String}
+  AND outcome != {cancelled:String}""",
             params,
         )
         slowest = self.rows(
@@ -662,7 +705,8 @@ LIMIT 10""",
 FROM {{db}}.job_outcomes
 WHERE pipeline_name = {{pipeline:String}} AND execution_id = {{execution_id:String}}
   AND ({{outcome:String}} = '' OR outcome = {{outcome:String}})
-  AND ({{error_type:String}} = '' OR error_type = {{error_type:String}})
+  AND ({{error_type:String}} = '' OR error_type = {{error_type:String}}
+       OR (error_type = '' AND {{error_type:String}} = {{no_type:String}}))
   AND ({{paged:UInt8}} = 0
        OR (completed_at, job_id)
           < ({{before_at:DateTime64(3, 'UTC')}}, {{before_id:String}}))
@@ -673,6 +717,7 @@ LIMIT {{limit:UInt32}}""",
                 "pipeline": execution["pipeline_name"],
                 "outcome": outcome or "",
                 "error_type": error_type or "",
+                "no_type": NO_ERROR_TYPE,
                 "paged": 1 if before else 0,
                 "before_at": at(before[0] if before else datetime.now(timezone.utc)),
                 "before_id": before[1] if before else "",
