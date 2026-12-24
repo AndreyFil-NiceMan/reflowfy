@@ -6,12 +6,13 @@ import time
 from copy import deepcopy
 from datetime import datetime, timezone
 from math import ceil
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, cast
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple, cast
 
 from elasticsearch import Elasticsearch
 from elasticsearch.exceptions import ApiError
 from elastic_transport import TransportError
 
+from reflowfy.core.execution_context import parameter_resolver
 from reflowfy.core.literal import literal
 from reflowfy.core.record_templates import key_names
 from reflowfy.core.types import Record, Records, wrap_as_record
@@ -58,6 +59,9 @@ HISTOGRAM_BUCKETS = 50_000
 # Rounds of splitting the buckets that alone hold more than a window (skewed data,
 # e.g. most documents in the last day of a year). One request per round.
 HISTOGRAM_REFINE_ROUNDS = 3
+
+# Documents per request of ElasticSource.find_ids: half the default max_result_window.
+FIND_IDS_PAGE = 5_000
 
 # Keyword arguments of the Elasticsearch client a source passes on. The address and the
 # (user, password) have parameters of their own.
@@ -571,6 +575,29 @@ def _refuse_objects_in_terms(query: Any) -> None:
                     )
 
 
+class FoundIds(NamedTuple):
+    """What :meth:`ElasticSource.find_ids` found."""
+
+    pit_id: str  # the index as it was searched: pass it, and ``query``, to find the same again
+    query: Dict[str, Any]
+    documents: int  # that match, those without the field included
+    ids: List[Any]  # each once, in the order they were met
+    repeated: int
+    without_id: int
+
+
+def _leaves(value: Any) -> Iterator[Any]:
+    """The values in a hit's ``fields``: one below a ``nested`` field is a level deeper."""
+    if isinstance(value, dict):
+        for item in cast(Dict[str, Any], value).values():
+            yield from _leaves(item)
+    elif isinstance(value, list):
+        for item in cast(List[Any], value):
+            yield from _leaves(item)
+    else:
+        yield value
+
+
 class ElasticSource(BaseSource):
     """
     Elasticsearch source connector.
@@ -663,6 +690,92 @@ class ElasticSource(BaseSource):
 
     def disconnect(self) -> None:
         self._client = None
+
+    def connection_only(self, params: Dict[str, Any]) -> "ElasticSource":
+        """The same Elasticsearch and login with no index or query, its templates filled
+        from ``params`` (a missing one raises ``ValueError``)."""
+        connection = {k: self.config[k] for k in ("url", "auth", "verify_certs")}
+        connection.update(_client_settings(self.config))
+        return ElasticSource(
+            index="", base_query={}, **parameter_resolver.resolve(connection, params)
+        )
+
+    def find_ids(
+        self,
+        index: str,
+        field: str,
+        query: Dict[str, Any],
+        *,
+        pit_id: Optional[str] = None,
+        max_documents: int,
+        timeout: float,
+    ) -> FoundIds:
+        """The values of ``field`` in every document of ``index`` that ``query`` matches.
+
+        Nothing given here is rendered as a template. Read on one point in time, left open
+        for :data:`DEFAULT_PIT_KEEP_ALIVE`: given back with the answer's ``query`` (its
+        ``now`` fixed), it finds the same ids. ``_id`` is the document's own. Raises
+        ``SourceError`` past ``max_documents``, or when ``timeout`` seconds were not enough.
+        """
+        ends = time.monotonic() + timeout
+
+        def client() -> Elasticsearch:
+            left = ends - time.monotonic()
+            if left <= 0:
+                raise SourceError(
+                    "elasticsearch", f"Not done after {timeout:.0f} seconds; narrow the query", None
+                )
+            return self._get_client().options(request_timeout=left, max_retries=0)
+
+        pit = pit_id
+        if pit is None:
+            query = _with_fixed_now({"base_query": query})["base_query"]
+            opened = client().open_point_in_time(index=index, keep_alive=DEFAULT_PIT_KEEP_ALIVE)
+            pit = str(opened["id"])
+        body: Dict[str, Any] = {
+            "query": query,
+            "_source": False,
+            "sort": ["_shard_doc"],
+            "track_total_hits": True,
+            "pit": {"id": pit, "keep_alive": DEFAULT_PIT_KEEP_ALIVE},
+        }
+        if field != "_id":
+            body["fields"] = [field]
+        documents = values = without_id = 0
+        ids: Dict[Tuple[str, Any], Any] = {}  # 1 and true are two values
+        try:
+            while True:
+                # A body per request: the client writes its keyword arguments into it.
+                hits = _search(client(), body=dict(body), size=FIND_IDS_PAGE)["hits"]
+                if "search_after" not in body:
+                    documents = int(hits["total"]["value"])
+                    if documents > max_documents:
+                        raise SourceError(
+                            "elasticsearch",
+                            f"{documents:,} documents match; at most {max_documents:,} can be "
+                            "pushed at once, so narrow the query",
+                            None,
+                        )
+                    body["track_total_hits"] = False
+                for hit in hits["hits"]:
+                    found = [hit["_id"]] if field == "_id" else list(_leaves(hit.get("fields")))
+                    found = [value for value in found if value is not None]
+                    without_id += not found
+                    values += len(found)
+                    for value in found:
+                        ids.setdefault((type(value).__name__, value), value)
+                if len(hits["hits"]) < FIND_IDS_PAGE:
+                    break
+                body["search_after"] = hits["hits"][-1]["sort"]
+        except Exception:
+            if pit_id is None:
+                self.close_pit(pit)
+            raise
+        return FoundIds(pit, query, documents, list(ids.values()), values - len(ids), without_id)
+
+    def close_pit(self, pit_id: str) -> None:
+        """Close a point in time :meth:`find_ids` left open. Best effort: it expires."""
+        _close_pit(self._get_client(), pit_id, "the PIT of an ID search")
 
     def _get_client(self) -> Elasticsearch:
         """Get or create Elasticsearch client."""

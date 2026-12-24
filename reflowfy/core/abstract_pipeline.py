@@ -1279,6 +1279,11 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             getattr(type(self), hook) is not getattr(AbstractPipeline, hook) for hook in END_HOOKS
         )
 
+    def source_without_run(self) -> "BaseSource | List[Any]":
+        """What ``define_source`` builds from the parameters' defaults. Raises whatever the
+        hook does when it needs a run (a required parameter, ``define_jobs`` instead)."""
+        return self._build_source(self.describe_params())
+
     def describe_source(self) -> Optional[Dict[str, Any]]:
         """The source ``define_source`` builds from the parameters' defaults, as
         ``BaseSource.describe`` shows it; None when that cannot be built without a run
@@ -1287,7 +1292,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         per process (see ``_code_description``), so a ``define_source`` that connects or
         reads a secret at build time does so there too."""
         try:
-            source: Any = self._build_source(self.describe_params())
+            source: Any = self.source_without_run()
         except Exception as exc:
             self._not_describable("source", exc)
             return None

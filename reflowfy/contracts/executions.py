@@ -125,3 +125,15 @@ class ExecutionStats(ExecutionRow):
     child_pipelines: ChildPipelines
     hooks: HookStatus
     checkpoints: List[Checkpoint]
+
+
+class RunAccepted(Answer):
+    """The manager's 202: the execution is saved, and is planned in the background."""
+
+    execution_id: str
+    pipeline_name: str
+    mode: str
+    state: str
+    message: str
+    status_url: str
+    warnings: Optional[List[str]] = None

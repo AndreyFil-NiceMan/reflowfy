@@ -1,9 +1,9 @@
 """Pydantic schemas for ReflowManager API: the request bodies here, and the answers of
 ``app.py``'s routes from :mod:`reflowfy.contracts` (which the API declares too)."""
 
-from typing import Dict, Any, Literal, Optional
+from typing import Annotated, Any, Dict, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from reflowfy.contracts import (
     ExecutionAction,
@@ -16,6 +16,7 @@ from reflowfy.contracts import (
     JobRow,
     PipelineInfo,
     RetryFailedAnswer,
+    RunAccepted,
     SystemHealth,
 )
 from reflowfy.core.run_reason import RunReason
@@ -32,7 +33,10 @@ __all__ = [
     "JobRow",
     "PipelineInfo",
     "RetryFailedAnswer",
+    "RunAccepted",
+    "RunFoundRecordsRequest",
     "RunPipelineRequest",
+    "SearchRequest",
     "SystemHealth",
     "UpdateExecutionStateRequest",
 ]
@@ -82,3 +86,48 @@ class RunPipelineRequest(BaseModel):
     enable_duplicate_records: Optional[bool] = (
         None  # None = pipeline default; True = send every record; False = each record at most once
     )
+
+
+_Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class SearchRequest(BaseModel):
+    """What to look for in Elasticsearch (``POST /archaeologist/search``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: _Name
+    index: _Name
+    id_field: _Name
+    # A query, {"term": {...}}, or the body it is pasted in, {"query": {...}}.
+    query: Dict[str, Any]
+    # The search this one replaces: its point in time is closed.
+    previous_pit_id: Optional[str] = None
+
+
+class LoadedSearch(BaseModel):
+    """The search to run, as it answered."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: _Name
+    index: _Name
+    id_field: _Name
+    query: Dict[str, Any]
+    pit_id: _Name
+    records: int
+
+
+class RunFoundRecordsRequest(BaseModel):
+    """Run a push pipeline with what a search found (``POST /archaeologist/run``). The rest
+    is as in :class:`RunPipelineRequest`; ``runtime_params`` without ``records``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pipeline_name: str
+    found: LoadedSearch
+    runtime_params: Optional[Dict[str, Any]] = None
+    rate_limit: Optional[float] = Field(None, ge=0, strict=True)
+    record_rate_limit: Optional[float] = Field(None, ge=0, strict=True)
+    reason: RunReason = None
+    mode: Optional[Literal["local", "distributed"]] = None
