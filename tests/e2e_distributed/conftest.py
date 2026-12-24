@@ -33,7 +33,11 @@ from typing import Any, Callable, Dict, Iterator, Optional
 import httpx
 import pytest
 
+from tests.e2e.destinations import s3_objects
 from tests.e2e_distributed.helpers import Manager, Sink
+
+bucket = s3_objects.bucket
+new_bucket = s3_objects.new_bucket
 
 MANAGER_URL = os.getenv("E2E_DIST_MANAGER_URL", "http://localhost:8001")
 SINK_URL = os.getenv("E2E_DIST_SINK_URL", "http://localhost:8090")

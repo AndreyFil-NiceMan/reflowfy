@@ -27,9 +27,12 @@ from reflowfy.contracts import (
     ExecutionAction,
     ExecutionRow,
     ExecutionStats,
+    FoundRecords,
     JobRow,
     JobsTimeline,
     Overview,
+    RunAccepted,
+    SearchableSources,
     SystemHealth,
 )
 from reflowfy.contracts.analytics import (
@@ -88,6 +91,10 @@ FORWARDED: Tuple[Tuple[str, str, Any], ...] = (
     ("POST", "/dlq/schedule", DLQJobResponse),
     ("GET", "/archive/jobs", ArchiveList),
     ("GET", "/archive/jobs/{job_id}", ArchivedRun),
+    # Archaeologist: a push pipeline's records, found in Elasticsearch
+    ("GET", "/archaeologist/sources", SearchableSources),
+    ("POST", "/archaeologist/search", FoundRecords),
+    ("POST", "/archaeologist/run", RunAccepted),
     # The platform's health, part by part (manager, Postgres, Kafka, workers)
     ("GET", "/system/health", SystemHealth),
     # Run history from ClickHouse (404 while analytics is off, 503 while it does not answer)

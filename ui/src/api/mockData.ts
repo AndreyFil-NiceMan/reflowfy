@@ -1,5 +1,6 @@
 // Synthetic demonstration data. Every pipeline, number and error below is invented and shaped
 // like the real manager JSON; the UI labels it as mock data.
+import type { FoundRecords, SearchableSource } from './schema'
 import type {
   ArchivedDlqJob,
   ChildRun,
@@ -839,3 +840,26 @@ export const ARCHIVE: ArchivedDlqJob[] = [
     job_payload: { region: 'emea' },
   },
 ]
+
+// ---- Archaeologist -------------------------------------------------------------------------
+
+export const SEARCHABLE: SearchableSource[] = [
+  { name: 'orders_archive', kind: 'function', url: 'https://es-archive:9200', index: 'orders-*' },
+  { name: 'customer_sync', kind: 'pipeline', url: 'https://es-crm:9200', index: 'customers' },
+]
+
+/** What the demo finds, whatever it is asked. */
+export const foundIn = (s: { source: string; index: string; id_field: string; query: Record<string, unknown> }): FoundRecords => ({
+  source: s.source,
+  index: s.index,
+  id_field: s.id_field,
+  query: s.query,
+  pit_id: 'demo',
+  digest: 'demo',
+  records: 12480,
+  documents: 12533,
+  repeated: 41,
+  without_id: 12,
+  samples: Array.from({ length: 10 }, (_, i) => `ORD-2026-${48211 + i * 37}`),
+  minutes: 30,
+})

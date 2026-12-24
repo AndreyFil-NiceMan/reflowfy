@@ -85,9 +85,9 @@ export function errorsExplorer(executions: Execution[], range: RangeKey): ErrorR
     .sort((a, b) => b.failed_jobs - a.failed_jobs)
 }
 
-/** The live level's answer: `/stats/errors?since=` (the last 24 hours, failed jobs in Postgres).
- * Postgres keeps each job's latest attempt only, so failures equal failed jobs and there is
- * no per-hour series. */
+/** The live level's answer: `/stats/errors?since=` (a range of the last 24 hours, failed jobs in
+ * Postgres). Postgres keeps each job's latest attempt only, so failures equal failed jobs; the
+ * series is there when the range was asked for in `parts`. */
 export function errorsFromManager(groups: A.ErrorGroup[]): ErrorRow[] {
   return groups.map((g) => {
     const [group] = live.toErrorGroups([g])

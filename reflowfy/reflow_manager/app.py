@@ -45,6 +45,8 @@ from reflowfy.reflow_manager.schemas import (  # noqa: E402
     JobRow,
     PipelineInfo,
     RetryFailedAnswer,
+    RunAccepted,
+    RunFoundRecordsRequest,
     SystemHealth,
     UpdateExecutionStateRequest,
     RunPipelineRequest,
@@ -138,6 +140,17 @@ def _include_event_routes() -> None:
 
 
 _include_event_routes()
+
+
+def _include_archaeologist_routes() -> None:
+    """``/archaeologist/*``: a push pipeline's records, found in Elasticsearch (its run
+    route is below, beside ``/run``)."""
+    from reflowfy.reflow_manager.archaeologist import router as archaeologist_router
+
+    app.include_router(archaeologist_router)
+
+
+_include_archaeologist_routes()
 
 # Observability: expose Prometheus /metrics and instrument tracing.
 from fastapi import Response  # noqa: E402
@@ -1027,6 +1040,25 @@ def run_pipeline(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to start pipeline: {_masked(e)}",
         )
+
+
+@app.post(
+    "/archaeologist/run",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=RunAccepted,
+    response_model_exclude_unset=True,
+)
+def run_found_records(
+    request: RunFoundRecordsRequest, db: Session = Depends(get_db)
+) -> Dict[str, Any]:
+    """Run a push pipeline with the records a search found (``POST /archaeologist/search``),
+    exactly those: they are read again from the same point in time."""
+    from reflowfy.reflow_manager import archaeologist
+
+    loaded = archaeologist.loaded_run(request)
+    accepted = run_pipeline(loaded.run, db)
+    loaded.started(accepted["execution_id"])
+    return accepted
 
 
 @bind_log_context("execution_id", "pipeline_name")

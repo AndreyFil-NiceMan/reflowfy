@@ -41,7 +41,7 @@ Pages link to each other by relative `.md` paths: the target's id is that path w
 | Steps: batch, options, `should_apply_transformation` | `core-concepts/transformations` |
 | Per-record and async steps, concurrency, timeouts, `on_error` | `core-concepts/per-record-and-async` |
 | Dropping records or jobs (`SkipRecord`, `SkipJob`) | `core-concepts/skipping` |
-| Writing data | `core-concepts/destinations`, then `destinations/<kafka, rabbitmq, api, console>` |
+| Writing data | `core-concepts/destinations`, then `destinations/<kafka, rabbitmq, api, s3, console>` |
 | A destination per record, several destinations, `fan_out` | `destinations/per-record-destinations` |
 | Local vs distributed mode | `core-concepts/execution-modes` |
 | Runs, the HTTP API, pause/cancel/retry-failed, rate limits | `operations/executions` |

@@ -10,6 +10,7 @@ Below ``reflowfy.store`` only for its state names; no service or connector is im
 """
 
 from reflowfy.contracts._base import Answer
+from reflowfy.contracts.archaeologist import FoundRecords, SearchableSources
 from reflowfy.contracts.dlq import DispatchDLQResponse, DLQJobListResponse, DLQJobResponse
 from reflowfy.contracts.executions import (
     ExecutionAction,
@@ -17,6 +18,7 @@ from reflowfy.contracts.executions import (
     ExecutionStats,
     ExecutionSummary,
     RetryFailedAnswer,
+    RunAccepted,
 )
 from reflowfy.contracts.jobs import ErrorGroup, FailedJob, FailedJobPage, JobRow
 from reflowfy.contracts.pipelines import (
@@ -44,6 +46,7 @@ __all__ = [
     "ExecutionSummary",
     "FailedJob",
     "FailedJobPage",
+    "FoundRecords",
     "JobRow",
     "JobsTimeline",
     "Overview",
@@ -51,7 +54,9 @@ __all__ = [
     "PipelineList",
     "PipelineRunResponse",
     "RetryFailedAnswer",
+    "RunAccepted",
     "ScheduleChange",
     "ScheduleList",
+    "SearchableSources",
     "SystemHealth",
 ]

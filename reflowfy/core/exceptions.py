@@ -234,6 +234,7 @@ class SourceError(Exception):
         # original_error had no default: SourceError("api", "HTTP 500") raised a
         # TypeError, which job_retry never retries, in place of the SourceError.
         self.source_type = source_type
+        self.message = message
         self.original_error = original_error
         super().__init__(f"Source '{source_type}' error: {message}")
 

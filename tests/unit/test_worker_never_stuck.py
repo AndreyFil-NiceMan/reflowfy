@@ -5,6 +5,7 @@ import concurrent.futures
 import json
 import sys
 import threading
+import time
 import traceback
 from types import SimpleNamespace
 from typing import Any, List
@@ -587,12 +588,26 @@ def limit(on_db, monkeypatch) -> Any:
     return on_db
 
 
+@pytest.fixture
+def hanging(monkeypatch) -> Any:
+    """Called by a job's code where it hangs: the limit counts from there. Counted from the
+    job's start, a loaded machine used it all up before the job got to that code."""
+    since: List[float] = []
+    monkeypatch.setattr(
+        job_timeout.JobClock,
+        "elapsed",
+        lambda _: time.monotonic() - since[0] if since else 0.0,
+    )
+    return lambda: since.append(time.monotonic())
+
+
 @pytest.mark.real_claim
 class TestAJobThatNeverReturns:
     async def test_a_hung_thread_fails_the_job_and_ends_the_worker(
-        self, limit, rows, monkeypatch, release, caplog
+        self, limit, rows, monkeypatch, release, caplog, hanging
     ):
         def hang(*_: Any) -> Any:
+            hanging()
             release.wait()
 
         register(monkeypatch, Pipe(transformation("ns_hang")(hang)))
@@ -619,13 +634,14 @@ class TestAJobThatNeverReturns:
         assert "release.wait()" in events["job_timed_out"].stuck_at
 
     async def test_a_lookup_that_hangs_in_the_fetch_threads_ends_the_worker(
-        self, limit, rows, monkeypatch, release, caplog
+        self, limit, rows, monkeypatch, release, caplog, hanging
     ):
         """``fetch_async`` of a sync source reads in a pool of its own: each hung lookup kept
         one of its threads for ever, until no job's lookup could start any more."""
 
         class Hung(BaseSource):
             def fetch(self, params: Any, limit: Any = None) -> Any:
+                hanging()
                 release.wait()
                 return []
 
@@ -646,9 +662,10 @@ class TestAJobThatNeverReturns:
         assert not await limit.is_stuck()  # its thread is idle in the pool again
 
     async def test_an_async_step_is_cancelled_and_the_worker_goes_on(
-        self, limit, rows, monkeypatch
+        self, limit, rows, monkeypatch, hanging
     ):
         async def hang(*_: Any) -> Any:
+            hanging()
             await asyncio.Event().wait()
 
         dest = Dest()
@@ -657,8 +674,9 @@ class TestAJobThatNeverReturns:
         assert (await rows[1]()).state == "failed" and dest.sent == []
         assert not await limit.is_stuck()
 
-    async def test_job_retry_decides_as_for_any_error(self, limit, rows, monkeypatch):
+    async def test_job_retry_decides_as_for_any_error(self, limit, rows, monkeypatch, hanging):
         async def hang(*_: Any) -> Any:
+            hanging()
             await asyncio.Event().wait()
 
         register(monkeypatch, Pipe(transformation("ns_hang_retry")(hang)))
@@ -668,8 +686,11 @@ class TestAJobThatNeverReturns:
         row = await rows[1]()
         assert row.state == "pending" and row.stats["error_history"]
 
-    async def test_a_step_that_ignores_being_cancelled(self, limit, rows, monkeypatch, release):
+    async def test_a_step_that_ignores_being_cancelled(
+        self, limit, rows, monkeypatch, release, hanging
+    ):
         async def stubborn(*_: Any) -> Any:
+            hanging()
             while not release.is_set():
                 try:
                     await asyncio.sleep(0.05)
@@ -681,25 +702,44 @@ class TestAJobThatNeverReturns:
         assert (await rows[1]()).state == "failed"
         assert await limit.is_stuck()
 
-    async def test_a_hung_cleanup_does_not_undo_a_saved_outcome(self, limit, rows, monkeypatch):
+    async def test_a_hung_cleanup_does_not_undo_a_saved_outcome(
+        self, limit, rows, monkeypatch, hanging
+    ):
+        async def close() -> None:
+            hanging()
+            await asyncio.Event().wait()
+
         dest = Dest()
-        monkeypatch.setattr(dest, "close", asyncio.Event().wait)
+        monkeypatch.setattr(dest, "close", close)
         register(monkeypatch, Pipe(destination=dest))
         assert await limit.execute_job(payload("never_stuck")) is True
         assert (await rows[1]()).state == "completed"
 
     async def test_waiting_for_tokens_does_not_count(self, limit, rows, monkeypatch):
-        """A rate-limited job sleeps longer than the limit and completes."""
+        """The job's clock stands still in its turn for tokens and until there are some."""
+        monkeypatch.setenv("JOB_TIMEOUT_SECONDS", "60")
         monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", "0")
         monkeypatch.setattr(limit, "_record_rate_now", AsyncMock(return_value=60.0))
         grants = iter([0, 1])
+        waits: List[Any] = []
+        sleep = asyncio.sleep
+
+        async def timed_sleep(seconds: float) -> None:
+            clock = job_timeout.job_clock.get()
+            before = clock and clock.elapsed()
+            await sleep(seconds)
+            if clock:
+                waits.append((before, clock.elapsed()))
 
         async def take(key: str, want: int) -> Grant:
-            await asyncio.sleep(0.25)  # its turn in the queue
+            await asyncio.sleep(0.05)  # its turn in the queue
             return Grant(next(grants), 1.0, 0.0)
 
         monkeypatch.setattr("reflowfy.worker.executor.database_take", lambda _: take)
+        monkeypatch.setattr(asyncio, "sleep", timed_sleep)
         dest = Dest()
         register(monkeypatch, Pipe(destination=dest))
         assert await limit.execute_job(payload("never_stuck")) is True
         assert dest.sent == [{"id": 1}] and (await rows[1]()).state == "completed"
+        assert len(waits) == 3  # its turn, the wait for a token, its turn again
+        assert all(after == pytest.approx(before, abs=1e-6) for before, after in waits)
