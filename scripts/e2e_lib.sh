@@ -40,6 +40,7 @@ export PATH="$E2E_HOST_VENV/bin:$PATH"
 E2E_NETWORK="e2e_workspace_reflowfy-network"
 E2E_KAFKA_CONTAINER="reflofy-e2e-kafka"
 E2E_POSTGRES_CONTAINER="reflofy-e2e-postgres"
+E2E_RABBITMQ_CONTAINER="reflofy-e2e-rabbitmq"
 E2E_MOCK_CONTAINERS=(reflofy-e2e-mock-http reflofy-e2e-mock-api)
 E2E_ES_URL="http://localhost:9201"
 E2E_CLICKHOUSE_URL="http://localhost:8124"
@@ -249,6 +250,22 @@ wait_for_stack() {
     wait_for_service "http://localhost:8092/health" "Mock API server" 60 || {
         log_warning "Mock API server not available"
     }
+    wait_for_rabbitmq 60 || return 1
+}
+
+# The listener opens last, once the broker is up. Asked inside the container: Docker's
+# own proxy answers on the host port before that.
+wait_for_rabbitmq() {
+    local max_wait=$1 waited=0
+    until docker exec "$E2E_RABBITMQ_CONTAINER" nc -z 127.0.0.1 5672 2> /dev/null; do
+        if [ "$waited" -ge "$max_wait" ]; then
+            log_error "RabbitMQ did not start within ${max_wait}s"
+            return 1
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    log_success "RabbitMQ is ready"
 }
 
 # The history tables, made as a user makes them (`reflowfy analytics init`), before the

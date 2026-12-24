@@ -2,7 +2,7 @@
 // polls the API and calls the real routes. Each test loads the store fresh.
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { archivedRow, dlqRow, errorGroup, fakeApi, history, historyStatus, jobRow, noApi, type FakeApi } from './fakeApi'
+import { archivedRow, dlqRow, fakeApi, history, historyStatus, jobRow, noApi, type FakeApi } from './fakeApi'
 
 const NO_OPTIONS = { rate_limit: null, record_rate_limit: null, reason: null }
 
@@ -346,14 +346,9 @@ describe('the mock stand-in', () => {
     expect(state().synced_at).toBeGreaterThan(before)
   })
 
-  it('reads the overview from the mock data', async () => {
-    const { store, state } = await mockStore()
-    const o = store.overview(state())
-    expect(o.services.map((s) => s.name)).toEqual(['API', 'Manager', 'Workers', 'Kafka', 'Postgres'])
-    expect(o.throughput).toHaveLength(36)
-    expect(o.incident?.label).toContain('customer_sync')
-    expect(o.failures_by_type.length).toBeGreaterThan(0)
-    expect(o.jobs_last_24h.completed).toBeGreaterThan(0)
+  it('names the services of the mock data', async () => {
+    const { store } = await mockStore()
+    expect(store.services(null).map((s) => s.name)).toEqual(['API', 'Manager', 'Workers', 'Kafka', 'Postgres'])
   })
 
   it('finds a job by id among the derived ones', async () => {
@@ -460,25 +455,15 @@ describe('the live store', () => {
     ])
   })
 
-  it('reads the overview from the executions in hand', async () => {
-    const api = fakeApi()
-    api.db.executions[1].completed_at = new Date(Date.now() - 60_000).toISOString().replace('Z', '')
-    const { store, state } = await liveStore(api)
-
-    const o = store.overview(state())
-
-    expect(o.services).toEqual([
+  it('says the API and the manager answer until the health is read', async () => {
+    const { store } = await liveStore()
+    expect(store.services(null)).toEqual([
       { name: 'API', status: 'ok', detail: 'reflowfy-api 9.9.9' },
       { name: 'Manager', status: 'ok', detail: 'answering through the API' },
     ])
-    expect(o.records_last_24h).toEqual({ in: 400 + 400, out: 390 + 390, skipped: 20, deduplicated: 0 })
-    expect(o.jobs_last_24h).toMatchObject({ completed: 4 + 2 + 1, failed: 2 })
-    expect(o.throughput.reduce((a, b) => a + b.failed, 0)).toBe(2)
-    expect(o.failures_by_type).toEqual([{ error_type: 'Error', count: 2, pipelines: ['orders_sync'] }])
-    expect(o.incident).toBeNull()
   })
 
-  it('shows the manager down in the overview while polls fail', async () => {
+  it('shows the manager down while polls fail', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const api = fakeApi()
     const { store, state } = await liveStore(api)
@@ -486,7 +471,7 @@ describe('the live store', () => {
     await act(async () => vi.advanceTimersByTimeAsync(3100))
     await waitFor(() => expect(state().poll_error).not.toBeNull())
 
-    expect(store.overview(state()).services).toEqual([
+    expect(store.services(state().health)).toEqual([
       { name: 'API', status: 'degraded', detail: 'reflowfy-api 9.9.9' },
       { name: 'Manager', status: 'down', detail: 'Executions are unavailable' },
     ])
@@ -504,27 +489,6 @@ describe('the live store', () => {
     await waitFor(() => expect(hook.result.current[0]).toMatchObject({ error_type: 'DestinationError', count: 2 }))
     expect(store.errorsFor(failed)[0].error_type).toBe('DestinationError')
     expect(renderHook(() => store.useErrors(undefined)).result.current).toEqual([])
-  })
-
-  it('builds the overview from the manager\'s last 24 hours when it answers', async () => {
-    const api = fakeApi()
-    api.db.day = {
-      hourly: [
-        { hour: '2026-12-01T09:00:00', completed: 5, failed: 1, deduplicated: 2, records_in: 40, records_out: 30 },
-        { hour: '2026-12-01T10:00:00', completed: 1, failed: 0, deduplicated: 0, records_in: 4, records_out: 4 },
-      ],
-      groups: [errorGroup({ error_type: 'KeyError', count: 3, pipelines: ['orders_sync', 'enrich_users'], sample_job_id: 'j', sample_error_message: 'KeyError: x' })],
-    }
-    const { store, state } = await liveStore(api)
-    await waitFor(() => expect(state().day).not.toBeNull())
-    const ov = store.overview(state())
-    expect(ov.jobs_last_24h).toMatchObject({ completed: 8, failed: 1, deduplicated: 2 })
-    expect(ov.records_last_24h).toEqual({ in: 44, out: 34, skipped: null, deduplicated: null })
-    expect(ov.throughput).toEqual([
-      { at: '2026-12-01T09:00:00Z', completed: 7, failed: 1 },
-      { at: '2026-12-01T10:00:00Z', completed: 1, failed: 0 },
-    ])
-    expect(ov.failures_by_type).toEqual([{ error_type: 'KeyError', count: 3, pipelines: ['orders_sync', 'enrich_users'] }])
   })
 
   it('pages an execution\'s jobs from the API, again when the counts move', async () => {

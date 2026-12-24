@@ -60,6 +60,16 @@ def test_s3_source_without_boto3_says_how_to_install(monkeypatch: pytest.MonkeyP
         getattr(reflowfy, "s3_source")
 
 
+def test_rabbitmq_destination_without_aio_pika_says_how_to_install(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delitem(reflowfy.__dict__, "rabbitmq_destination", raising=False)
+    monkeypatch.delitem(sys.modules, "reflowfy.destinations.rabbitmq", raising=False)
+    monkeypatch.setitem(sys.modules, "aio_pika", None)
+    with pytest.raises(ImportError, match=r"pip install 'reflowfy\[rabbitmq\]'"):
+        getattr(reflowfy, "rabbitmq_destination")
+
+
 def test_other_import_errors_propagate(monkeypatch: pytest.MonkeyPatch) -> None:
     import importlib
 

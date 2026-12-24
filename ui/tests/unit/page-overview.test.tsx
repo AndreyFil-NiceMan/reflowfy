@@ -1,94 +1,285 @@
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { EXECUTIONS, SCHEDULES } from '../../src/api/mockData'
-import { fakeApi, history, noApi } from './fakeApi'
+import { EXECUTIONS } from '../../src/api/mockData'
+import { errorGroup, errorHistory, execution, fakeApi, history, noApi, pipelineHistory } from './fakeApi'
 import { onSource, renderAt, titled } from './render'
 
+const HOUR = 3_600_000
 const panel = (name: string) => screen.getByRole('region', { name })
+const timeline = () => panel('Timeline')
+const plot = () => screen.getByRole('group', { name: /^Run timeline/ })
+const range = () => document.querySelector('.range-button')!
+const row = (pipeline: string) => document.querySelector<HTMLElement>(`[data-pipeline="${pipeline}"]`)!
+const button = (name: string | RegExp) => screen.getByRole('button', { name })
+const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString().replace('Z', '')
+
+/** The plot has no layout here: its axis starts at 200 and is as wide as the page takes it to be. */
+function laidOut() {
+  plot().setPointerCapture = () => undefined
+  document.querySelector('.rt-axis .rt-track')!.getBoundingClientRect = () => ({ left: 200, right: 1100, width: 900, top: 0, bottom: 32, height: 32, x: 200, y: 0, toJSON: () => null })
+}
 
 describe('Overview on the mock', () => {
-  it('shows service health, what runs now, what runs next and what needs attention', async () => {
+  it('is the range, the timeline and the errors, and nothing the other pages show', async () => {
     noApi()
-    const { router, user } = await renderAt('/')
+    await renderAt('/')
     await onSource('mock')
     await titled('Overview')
+    expect(screen.getAllByRole('region').map((r) => r.querySelector('h2')?.textContent)).toEqual(expect.arrayContaining(['Timeline', 'Errors']))
+    for (const gone of ['Now running', 'Next scheduled runs', 'Recently finished', 'Needs attention', 'Throughput', 'History']) expect(screen.queryByRole('region', { name: gone })).toBeNull()
+    expect(screen.queryByRole('list', { name: 'Service health' })).toBeNull()
+    expect(range()).toHaveTextContent('Last 6 hours')
+    expect(button('Live')).toHaveAttribute('aria-pressed', 'true')
+  })
 
-    const health = screen.getByRole('list', { name: 'Service health' })
-    expect(within(health).getAllByRole('listitem').map((li) => li.textContent)).toEqual(expect.arrayContaining([expect.stringContaining('Kafka')]))
+  it('puts the pipelines that failed first, with their failures and success', async () => {
+    noApi()
+    await renderAt('/')
+    await onSource('mock')
+    const rows = [...document.querySelectorAll('[data-pipeline]')]
+    const failed = rows.map((r) => r.querySelector('.rt-end .fail')!.textContent !== '')
+    expect(failed[0]).toBe(true)
+    expect(failed).toEqual(failed.toSorted((a, b) => Number(b) - Number(a)))
+    expect(row('customer_sync').querySelector('.rt-end')).toHaveTextContent(/^\d+\d+(\.\d)?%$/)
+    expect(timeline()).toHaveTextContent(/Jobs finished[\d,]+/)
+  })
 
-    const now = panel('Now running')
-    const active = EXECUTIONS.filter((e) => ['running', 'paused', 'pending'].includes(e.state))
-    expect(within(now).getAllByRole('row')).toHaveLength(active.length + 1)
-    expect(now).toHaveTextContent(`${active.filter((e) => e.state === 'running').length} running`)
+  it('opens a run beside the page, and Escape gives the bar its focus back', async () => {
+    noApi()
+    const { user, router } = await renderAt('/')
+    await onSource('mock')
+    const e = EXECUTIONS.find((x) => x.state === 'running' && x.jobs.failed > 0)!
+    const bar = document.querySelector<HTMLElement>(`[data-run="${e.execution_id}"]`)!
+    await user.click(bar)
+    const side = screen.getByRole('complementary', { name: `Run of ${e.pipeline_name}` })
+    expect(side).toHaveTextContent('Failed jobs')
+    expect(side).toHaveTextContent('Done at about')
+    expect(within(side).getByRole('link', { name: 'See errors' })).toHaveAttribute('href', `/executions/${e.execution_id}?tab=errors`)
+    expect(router.state.location.pathname).toBe('/')
 
-    const next = panel('Next scheduled runs')
-    expect(within(next).getAllByRole('row')).toHaveLength(Math.min(8, SCHEDULES.length) + 1)
-    expect(next).toHaveTextContent('Paused')
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('complementary', { name: `Run of ${e.pipeline_name}` })).toBeNull()
+    expect(bar).toHaveFocus()
 
-    const attention = panel('Needs attention')
-    expect(attention).toHaveTextContent('customer_sync is running with')
-    expect(attention).toHaveTextContent('Schedule customer_sync / us_hourly paused')
-    expect(within(attention).getByRole('link', { name: 'Open DLQ' })).toHaveAttribute('href', '/dlq')
+    await user.click(bar)
+    await user.click(button('Zoom to this run'))
+    expect(button('Back to live')).toBeInTheDocument()
+    await waitFor(() => expect(router.state.location.search).toContain('from='))
+    await user.click(screen.getByRole('link', { name: 'Open run' }))
+    expect(router.state.location.pathname).toBe(`/executions/${e.execution_id}`)
+    // Back returns to the range it was opened from.
+    await act(async () => router.navigate(-1))
+    expect(button('Back to live')).toBeInTheDocument()
+  })
 
-    expect(panel('Failures by error type')).toHaveTextContent('customer_sync')
-    expect(within(panel('Recently finished')).getAllByRole('row')).toHaveLength(8)
+  it('fades the pipelines an error did not hit', async () => {
+    noApi()
+    const { user } = await renderAt('/')
+    await onSource('mock')
+    await user.hover(within(panel('Errors')).getByText('PermanentDestinationError'))
+    expect(row('customer_sync')).not.toHaveClass('is-dim')
+    expect(row('fx_rates_ingest')).toHaveClass('is-dim')
+    await user.unhover(panel('Errors').querySelector('.table-wrap')!)
+    expect(row('fx_rates_ingest')).not.toHaveClass('is-dim')
+  })
 
-    // A running row opens its execution.
-    await user.click(within(now).getAllByRole('row')[1])
-    expect(router.state.location.pathname).toBe(`/executions/${active[0].execution_id}`)
+  it('filters by name and by state', async () => {
+    noApi()
+    const { user } = await renderAt('/')
+    await onSource('mock')
+    await user.type(screen.getByRole('searchbox', { name: 'Filter pipelines' }), 'finance')
+    expect([...document.querySelectorAll('[data-pipeline]')].map((r) => r.getAttribute('data-pipeline')).toSorted()).toEqual(['fx_rates_ingest', 'invoice_export'])
+    for (const state of [/^Completed/, /^Failed/, /^Running/, /^Scheduled/]) await user.click(within(timeline()).getByRole('button', { name: state }))
+    expect(timeline()).toHaveTextContent('No run in this range matches the filters.')
+    await user.click(within(timeline()).getByRole('button', { name: /^Failed/ }))
+    expect(row('fx_rates_ingest')).toBeInTheDocument()
+  })
+})
+
+describe('moving through time', () => {
+  it('zooms, moves, undoes and returns to live from the bar', async () => {
+    noApi()
+    const { user, router } = await renderAt('/')
+    await onSource('mock')
+    expect(button('Back to the previous range')).toBeDisabled()
+    await user.click(button('Zoom in'))
+    expect(timeline()).toHaveTextContent('3.5 hours in view')
+    await user.click(button('Zoom out'))
+    expect(timeline()).toHaveTextContent('7 hours in view')
+    await user.click(button('Move back in time'))
+    await waitFor(() => expect(router.state.location.search).toMatch(/^\?from=\d+&to=\d+$/))
+    await user.click(button('Move forward in time'))
+    await user.click(button('Back to the previous range'))
+    await user.click(button('Back to the previous range'))
+    await user.click(button('Back to the previous range'))
+    expect(timeline()).toHaveTextContent('3.5 hours in view')
+    await user.click(button('Back to live'))
+    expect(range()).toHaveTextContent('Last 6 hours')
+    await waitFor(() => expect(router.state.location.search).toBe(''))
+  })
+
+  it('answers the keys while the plot has the focus', async () => {
+    noApi()
+    const { user } = await renderAt('/')
+    await onSource('mock')
+    await user.type(screen.getByRole('searchbox', { name: 'Filter pipelines' }), '-+0')
+    expect(range()).toHaveTextContent('Last 6 hours')
+    act(() => plot().focus())
+    await user.keyboard('+')
+    expect(timeline()).toHaveTextContent('3.5 hours in view')
+    await user.keyboard('-{ArrowLeft}{ArrowRight}')
+    expect(timeline()).toHaveTextContent('7 hours in view')
+    await user.keyboard('0')
+    expect(button('Live')).toBeInTheDocument()
+  })
+
+  it('zooms to what is dragged across, and does not open the bar under it', async () => {
+    noApi()
+    await renderAt('/')
+    await onSource('mock')
+    laidOut()
+    const bar = document.querySelector('[data-run]')!
+    fireEvent.pointerDown(plot(), { button: 0, clientX: 300 })
+    fireEvent.pointerMove(plot(), { clientX: 303 })
+    expect(document.querySelector('.rt-brush')).toBeNull()
+    fireEvent.pointerMove(plot(), { clientX: 400 })
+    expect(document.querySelector<HTMLElement>('.rt-brush')!.style.width).toBe('100px')
+    fireEvent.pointerUp(plot(), { clientX: 430 })
+    fireEvent.click(bar)
+    expect(document.querySelector('.run-panel')).toBeNull()
+    // 130 of 900 pixels of seven hours.
+    expect(timeline()).toHaveTextContent('1 hour in view')
+
+    fireEvent.doubleClick(plot(), { clientX: 500 })
+    expect(timeline()).toHaveTextContent('2 hours in view')
+    fireEvent.pointerDown(plot(), { button: 0, clientX: 300 })
+    fireEvent.pointerMove(plot(), { clientX: 500 })
+    fireEvent.keyDown(plot(), { key: 'Escape' })
+    fireEvent.pointerUp(plot(), { clientX: 500 })
+    expect(timeline()).toHaveTextContent('2 hours in view')
+  })
+
+  it('zooms with Ctrl + scroll and moves with Shift + scroll, one step to undo', async () => {
+    noApi()
+    const { user } = await renderAt('/')
+    await onSource('mock')
+    laidOut()
+    for (let i = 0; i < 5; i++) fireEvent.wheel(plot(), { deltaY: -60, ctrlKey: true, clientX: 600 })
+    expect(timeline()).toHaveTextContent('2.1 hours in view')
+    fireEvent.wheel(plot(), { deltaY: 100, shiftKey: true, clientX: 600 })
+    expect(timeline()).toHaveTextContent('2.1 hours in view')
+    // A plain scroll is the page's.
+    expect(fireEvent.wheel(plot(), { deltaY: 100, clientX: 600 })).toBe(true)
+    await user.click(button('Back to the previous range'))
+    expect(range()).toHaveTextContent('Last 6 hours')
+  })
+
+  it('takes a quick range or an exact one', async () => {
+    noApi()
+    const { user, router } = await renderAt('/')
+    await onSource('mock')
+    await user.click(range())
+    await user.click(button('Last hour'))
+    expect(range()).toHaveTextContent('Last hour')
+    expect(screen.queryByText('Exact range')).toBeNull()
+    await waitFor(() => expect(router.state.location.search).toBe('?last=3600000'))
+
+    await user.click(range())
+    const from = screen.getByLabelText('From')
+    const to = screen.getByLabelText('To')
+    fireEvent.change(from, { target: { value: '2020-01-02T00:00' } })
+    fireEvent.change(to, { target: { value: '2020-01-01T00:00' } })
+    await user.click(button('Apply'))
+    expect(screen.getByRole('alert')).toHaveTextContent('“To” must be after “From”.')
+    fireEvent.change(from, { target: { value: '2019-01-01T00:00' } })
+    await user.click(button('Apply'))
+    expect(screen.getByRole('alert')).toHaveTextContent('That is too long ago.')
+    await user.keyboard('{Escape}')
+    expect(screen.queryByText('Exact range')).toBeNull()
+    expect(range()).toHaveFocus()
   })
 })
 
 describe('Overview live', () => {
-  it('reads health from the API, totals from the runs, and says records are not known', async () => {
+  it('shows the last day only where no history is kept', async () => {
     const api = fakeApi()
-    for (const e of api.db.executions) Object.assign(e, { records_in: null, records_out: null, records_skipped: null, records_deduplicated: null })
-    api.db.dlq = []
-    api.db.executions[1].completed_at = null
-    await renderAt('/')
+    api.db.day = { groups: [errorGroup({ error_type: 'KeyError', count: 3, pipelines: ['orders_sync'] })] }
+    const { user } = await renderAt('/')
     await onSource('live')
-    await waitFor(() => expect(screen.getByRole('list', { name: 'Service health' })).toHaveTextContent('reflowfy-api 9.9.9'))
-
-    const last24 = screen.getByLabelText('Last 24 hours')
-    expect(last24).toHaveTextContent('Records in → out—')
-    expect(panel('Now running')).toHaveTextContent('orders_sync')
-    // Grouped from the run's error message until its /errors are read.
-    expect(panel('Failures by error type')).toHaveTextContent('Errororders_sync2')
-    expect(screen.queryByRole('region', { name: 'Needs attention' })).toBeNull()
+    await waitFor(() => expect(row('orders_sync')).toBeInTheDocument())
+    await waitFor(() => expect(panel('Errors')).toHaveTextContent('KeyError'))
+    await user.click(range())
+    expect(button('Last 24 hours')).toBeEnabled()
+    expect(button('Last 7 days')).toBeDisabled()
+    expect(button('Last 7 days')).toHaveAttribute('title', expect.stringContaining('needs ClickHouse history'))
+    expect(api.sent('GET', /^\/analytics\/(overview|executions)$/)).toHaveLength(0)
   })
 
-  it('shows how fast a run goes only once its /stats were read', async () => {
+  it('compares with as long before, once those runs were read', async () => {
     const api = fakeApi()
-    const heal = api.fail('GET', /^\/executions\/e-run-0001\/stats$/, 502)
+    api.db.executions = [
+      execution({ execution_id: 'a', state: 'completed', created_at: ago(60), completed_at: ago(50), jobs_completed: 12, total_jobs: 12 }),
+      execution({ execution_id: 'b', state: 'failed', created_at: ago(500), completed_at: ago(490), jobs_completed: 5, jobs_failed: 5, total_jobs: 10 }),
+    ]
+    const { user } = await renderAt('/')
+    await onSource('live')
+    await waitFor(() => expect(timeline()).toHaveTextContent('20% more than the 6 hours before'))
+    expect(timeline()).toHaveTextContent('100%0 failedwas 50%')
+    // The 24 hours before the last 24 are purged: nothing honest to compare with.
+    await user.click(range())
+    await user.click(button('Last 24 hours'))
+    expect(timeline()).not.toHaveTextContent('before')
+  })
+
+  it('reads every page of a busy window, and what it moves back to', async () => {
+    const api = fakeApi()
+    api.db.executions = Array.from({ length: 450 }, (_, i) =>
+      execution({ execution_id: `r${String(i).padStart(4, '0')}`, state: 'completed', created_at: ago(10 + i), completed_at: ago(9.5 + i), jobs_completed: 1, total_jobs: 1 }),
+    )
+    const { user } = await renderAt('/')
+    await onSource('live')
+    await waitFor(() => expect(within(timeline()).getByRole('button', { name: /^Completed/ })).toHaveTextContent('Completed 351'), { timeout: 3000 })
+    expect(api.sent('GET', /^\/executions$/).filter((c) => c.query.before)).not.toHaveLength(0)
+    await user.click(button('Move back in time'))
+    await waitFor(() => expect(within(timeline()).getByRole('button', { name: /^Completed/ })).toHaveTextContent('Completed 310'), { timeout: 3000 })
+  })
+
+  it('says when the older runs cannot be read, and tries again', async () => {
+    const api = fakeApi()
+    const { user } = await renderAt('/')
+    await onSource('live')
+    await waitFor(() => expect(row('orders_sync')).toBeInTheDocument())
+    const heal = api.fail('GET', /^\/executions$/, 502, { error: 'Executions are unavailable' })
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    await renderAt('/')
-    await onSource('live')
-    await waitFor(() => expect(panel('Now running')).toHaveTextContent('orders_sync'))
-    const row = () => within(panel('Now running')).getAllByRole('row')[1]
-    expect(row()).toHaveTextContent('—')
+    fireEvent.click(range())
+    fireEvent.click(button('Last 24 hours'))
+    await act(async () => vi.advanceTimersByTimeAsync(400))
+    await waitFor(() => expect(timeline()).toHaveTextContent('older runs could not be read: Executions are unavailable'))
     heal()
-    await act(async () => vi.advanceTimersByTimeAsync(10_100))
-    await waitFor(() => expect(row()).not.toHaveTextContent('—'))
+    await act(async () => vi.advanceTimersByTimeAsync(10_500))
+    await waitFor(() => expect(timeline()).not.toHaveTextContent('older runs could not be read'))
     vi.useRealTimers()
+    void user
   })
 
-  it('says nothing is running when nothing is', async () => {
+  it('says when no job failed, and when the errors cannot be read', async () => {
     const api = fakeApi()
-    api.db.executions = api.db.executions.filter((e) => e.state === 'completed')
+    api.db.day = { groups: [] }
     await renderAt('/')
     await onSource('live')
-    await waitFor(() => expect(panel('Now running')).toHaveTextContent('Nothing is running.'))
-    expect(panel('Failures by error type')).toHaveTextContent('No job failed in the last 24 hours.')
+    await waitFor(() => expect(panel('Errors')).toHaveTextContent('No job failed in this range.'))
+    api.fail('GET', /^\/stats\/errors$/, 502, { error: 'The manager is unavailable' })
+    fireEvent.click(range())
+    fireEvent.click(button('Last hour'))
+    await waitFor(() => expect(panel('Errors')).toHaveTextContent('The manager is unavailable'))
   })
 })
 
-describe('Overview history', () => {
-  const HOUR = 3_600_000
-  const hour = (ago: number) => new Date(Math.floor(Date.now() / HOUR) * HOUR - ago * HOUR).toISOString()
-
-  it('adds up every pipeline over the days asked for', async () => {
+describe('Overview with history', () => {
+  it('counts a long range in ClickHouse: every job, by pipeline and against the range before', async () => {
     const api = fakeApi()
     const base = history().overview
+    const hour = (n: number) => new Date(Math.floor(Date.now() / HOUR) * HOUR - n * HOUR).toISOString()
     api.db.history = history({
       overview: {
         ...base,
@@ -100,47 +291,21 @@ describe('Overview history', () => {
         top_failing: [{ pipeline: 'orders_sync', failures: 30 }],
         hourly: [{ hour: hour(50), jobs: { completed: 1170, failed: 30 }, records_out: 45_000 }],
       },
+      pipelines: [pipelineHistory('orders_sync', { jobs: 1000 }), pipelineHistory('enrich_users', { jobs: 200 })],
+      errors: { orders_sync: [errorHistory({ error_type: 'SourceError', failed_jobs: 30 })] },
     })
-    const { user } = await renderAt('/')
+    const { user } = await renderAt('/?last=604800000')
     await onSource('live')
-    const history_ = await screen.findByRole('region', { name: 'History' })
-    await waitFor(() => expect(within(history_).getByLabelText('Totals of the range')).toHaveTextContent('Jobs finished1,200Succeeded97.5%Failed attempts30Records out45k'))
-    expect(within(history_).getByRole('link', { name: 'orders_sync' })).toHaveAttribute('href', '/pipelines/orders_sync')
-    const bars = () => [...within(history_).getByRole('img').children].map((b) => b.getAttribute('title')!)
-    expect(bars()).toHaveLength(8)
-    expect(bars().filter((t) => t.endsWith('1,200 jobs, 30 failed'))).toHaveLength(1)
+    await waitFor(() => expect(timeline()).toHaveTextContent('Jobs finished1,20045k records outsame as the 7 days before'))
+    expect(timeline()).toHaveTextContent('97.5%30 failed attemptswas 97.5%')
+    expect(row('orders_sync').querySelector('.rt-end')).toHaveTextContent('3097%')
+    expect(row('enrich_users').querySelector('.rt-end')).toHaveTextContent('100%')
+    await waitFor(() => expect(panel('Errors')).toHaveTextContent('SourceError'))
+    const [first] = api.sent('GET', /^\/analytics\/overview$/)
+    expect(Math.round((Date.parse(first.query.to) - Date.parse(first.query.from)) / HOUR)).toBe(168)
 
-    await user.click(within(history_).getByRole('button', { name: '24 h' }))
-    await waitFor(() => expect(within(history_).getByRole('img')).toHaveAccessibleName('Jobs per hour, failed in red'))
-    expect(bars()).toHaveLength(25)
-    const [week, today] = api.sent('GET', /^\/analytics\/overview$/).map((c) => (Date.now() - Date.parse(c.query.from)) / HOUR)
-    expect(Math.round(week)).toBe(168)
-    expect(Math.round(today)).toBe(24)
-  })
-
-  it('says when no job finished, when none failed, and when it cannot be read', async () => {
-    const api = fakeApi()
-    api.db.history = history()
-    const { user } = await renderAt('/')
-    await onSource('live')
-    const panel_ = await screen.findByRole('region', { name: 'History' })
-    await within(panel_).findByText('No job finished in this range.')
-
-    api.db.history.overview = { ...api.db.history.overview, jobs: 1, success_rate: 1, hourly: [{ hour: hour(1), jobs: { completed: 1 }, records_out: 1 }] }
-    await user.click(within(panel_).getByRole('button', { name: '24 h' }))
-    await within(panel_).findByText('No job failed.')
-
-    api.fail('GET', /^\/analytics\/overview$/, 503, { detail: 'ClickHouse did not answer' })
-    await user.click(within(panel_).getByRole('button', { name: '30 days' }))
-    await within(panel_).findByText('ClickHouse did not answer')
-  })
-
-  it('is not there on a deployment that keeps none', async () => {
-    const api = fakeApi()
-    await renderAt('/')
-    await onSource('live')
-    await waitFor(() => expect(panel('Now running')).toHaveTextContent('orders_sync'))
-    expect(screen.queryByRole('region', { name: 'History' })).toBeNull()
-    expect(api.sent('GET', /^\/analytics\/overview$/)).toHaveLength(0)
+    // Of one pipeline, the runs in hand are what can be counted.
+    await user.type(screen.getByRole('searchbox', { name: 'Filter pipelines' }), 'orders')
+    expect(timeline()).not.toHaveTextContent('1,200')
   })
 })

@@ -242,7 +242,7 @@ cp "$PROJECT_ROOT/Dockerfile.base" .
 # until uv.lock changes and only the wheel itself is installed per run. The wheel is
 # installed with its dependencies resolved (not --no-deps), so a requirement the lock
 # does not satisfy is still installed rather than silently missing.
-uv export --project "$PROJECT_ROOT" --frozen --no-dev --extra clickhouse --no-emit-project --no-hashes \
+uv export --project "$PROJECT_ROOT" --frozen --no-dev --extra clickhouse --extra rabbitmq --no-emit-project --no-hashes \
     --no-header --quiet -o e2e-requirements.txt || {
     log_error "uv export failed (is uv.lock in sync with pyproject.toml?)"
     exit 1

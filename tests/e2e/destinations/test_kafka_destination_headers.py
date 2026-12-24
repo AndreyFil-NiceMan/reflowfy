@@ -24,6 +24,8 @@ import pytest
 from aiokafka import AIOKafkaConsumer
 from tests.e2e.polling import POLL_INTERVAL
 
+from reflowfy import kafka_destination
+
 REFLOW_MANAGER_URL = os.getenv("E2E_REFLOW_MANAGER_URL", "http://localhost:8002")
 KAFKA_BOOTSTRAP_SERVERS = os.getenv("E2E_KAFKA_SERVERS", "127.0.0.1:9095")
 TOPIC = os.getenv("E2E_KAFKA_HEADERS_TOPIC", "e2e-kafka-headers")
@@ -94,9 +96,7 @@ async def _consume_run(run: str, expected: int, timeout: float = 60.0) -> List[T
 
 async def test_static_headers_with_placeholders(manager):
     run = f"kafka-hdr-static-{uuid.uuid4().hex[:8]}"
-    stats = _run_and_wait(
-        manager, {"run": run, "scenario": "static", "count": 20}
-    )
+    stats = _run_and_wait(manager, {"run": run, "scenario": "static", "count": 20})
 
     assert stats.get("state") == "completed", stats
     assert (stats["total_jobs"], stats["jobs_completed"]) == (2, 2), stats
@@ -129,3 +129,12 @@ async def test_missing_placeholder_field_fails_and_writes_nothing(manager):
     assert stats.get("state") in ("completed", "failed"), stats
     assert stats["jobs_failed"] == stats["total_jobs"] == 2, stats
     assert await _consume_run(run, expected=0, timeout=10.0) == []
+
+
+def test_a_key_function_that_fails_names_the_record():
+    """In this process: the message is refused before a producer exists."""
+    destination = kafka_destination(
+        bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS, topic=TOPIC, key=lambda r: r["customer"]
+    )
+    with pytest.raises(ValueError, match="key function failed on record 2 of 2: KeyError"):
+        destination.check_messages([{"customer": "a"}, {"id": 2}])

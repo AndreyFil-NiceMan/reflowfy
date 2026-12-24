@@ -291,11 +291,6 @@ export function listedPipeline(over: Partial<A.ListedPipeline> = {}): A.ListedPi
   }
 }
 
-/** `/stats/overview?since=`: the counts, and the hours given. */
-export function overview(since: string | null | undefined, hourly: A.HourBucket[]): A.Overview {
-  return { total_executions: 0, executions_by_state: {}, total_jobs: 0, jobs_by_state: {}, success_rate: 100, dlq: {}, since, hourly }
-}
-
 /** What `/analytics/*` answers: the status, and each pipeline's history by its name. */
 export interface History {
   status: A.AnalyticsStatus
@@ -522,9 +517,9 @@ export interface FakeApi {
     errors: Map<string, A.ErrorGroup[]>
     dlq: A.DLQJobResponse[]
     archive: A.ArchivedRun[]
-    /** `/stats/overview?since=` hourly rows and `/stats/errors` groups; null: the routes answer
-     * 404, as a manager from before them (the console falls back to the executions). */
-    day: { hourly: A.HourBucket[]; groups: A.ErrorGroup[] } | null
+    /** `/stats/errors` groups; null: 404, as a manager from before the route (the console falls
+     * back to the executions). */
+    day: { groups: A.ErrorGroup[] } | null
     /** `/system/health`; null: 404, as a manager from before the route. */
     health: A.SystemHealth | null
     /** `/analytics/*`; null: 404, as a deployment with analytics off. */
@@ -674,7 +669,8 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
             (!states.length || states.includes(String(e.state))) &&
             (!triggers.length || triggers.includes(String(e.triggered_by))) &&
             (!c.query.pipeline || e.pipeline_name === c.query.pipeline) &&
-            (since === null || created(e) >= since),
+            (since === null || created(e) >= since) &&
+            (!c.query.until || created(e) <= Date.parse(c.query.until)),
         )
         .sort((a, b) => created(b) - created(a) || String(b.execution_id).localeCompare(String(a.execution_id)))
       let from = 0
@@ -759,7 +755,8 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
               (!states.length || states.includes(String(e.state))) &&
               (!c.query.triggered_by || e.triggered_by === c.query.triggered_by) &&
               (!c.query.pipeline || e.pipeline_name === c.query.pipeline) &&
-              created(e) >= from,
+              created(e) >= from &&
+              (!c.query.to || created(e) <= Date.parse(c.query.to)),
           )
           .sort((a, b) => created(b) - created(a) || String(b.execution_id).localeCompare(String(a.execution_id)))
         const start = c.query.cursor ? Number(c.query.cursor.replace('at-', '')) : 0
@@ -779,8 +776,6 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       return json(404, { detail: 'Not Found' })
     }
     if (c.method === 'GET' && c.path === '/system/health') return db.health ? ok('GET /system/health', db.health) : json(404, { detail: 'Not Found' })
-    if (c.method === 'GET' && c.path === '/stats/overview')
-      return db.day ? ok('GET /stats/overview', overview(c.query.since, db.day.hourly)) : json(404, { detail: 'Not Found' })
     if (c.method === 'GET' && c.path === '/stats/errors')
       return db.day
         ? ok('GET /stats/errors', { since: c.query.since, total_failed_jobs: db.day.groups.reduce((n, g) => n + g.count, 0), groups: db.day.groups })
