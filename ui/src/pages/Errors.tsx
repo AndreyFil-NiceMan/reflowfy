@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { ArrowRight } from 'lucide-react'
 import { errorsExplorer, errorsFromManager, rangeAllowed, RANGE_HOURS, type RangeKey } from '../api/analytics'
 import * as historyRead from '../api/history'
@@ -8,6 +8,7 @@ import { useDayOnOpen, useMaxRangeDays, useStore } from '../api/store'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Skeleton, Spark, useLoaded } from '../components/bits'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from '../components/levels'
+import { useAddressParams } from '../lib/addressParams'
 import { ago, num } from '../lib/format'
 
 /** Error types across every pipeline: GET /analytics/pipelines/{name}/errors, merged. */
@@ -19,15 +20,14 @@ export function Errors() {
   const day = useStore((s) => (s.source === 'live' ? s.day : null))
   const { history } = useLevel()
   // In the address, so Back from a job shows the same list.
-  const [params, setParams] = useSearchParams()
+  const [params, change] = useAddressParams()
   const range = (Object.keys(RANGE_HOURS) as RangeKey[]).find((r) => r === params.get('range')) ?? '24h'
   const pipeline = params.get('pipeline') ?? ''
-  const set = (name: string, value: string) => {
-    const next = new URLSearchParams(params)
-    if (value) next.set(name, value)
-    else next.delete(name)
-    setParams(next, { replace: true })
-  }
+  const set = (name: string, value: string) =>
+    change((p) => {
+      if (value) p.set(name, value)
+      else p.delete(name)
+    })
   const maxDays = useMaxRangeDays()
   const effective: RangeKey = rangeAllowed(range, history, maxDays) ? range : '24h'
   const settled = useLoaded(`${effective}${pipeline}`, 300)

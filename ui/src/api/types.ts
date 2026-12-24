@@ -150,6 +150,19 @@ export interface StepStat {
   skip_reasons: Record<string, number>
 }
 
+/** One step of the run the row describes, as the worker timed it (tracing on or off). */
+export interface TimelineStep {
+  /** As a trace names it: source.fetch, transform <name>, destination.send. */
+  step: string
+  start_ms: number
+  duration_ms: number
+  /** 'skipped': the pipeline declined it, it did not run. */
+  mode: string | null
+  records_in: number | null
+  records_out: number | null
+  failed: boolean
+}
+
 export interface ErrorHistoryEntry {
   type: string
   message: string
@@ -184,6 +197,8 @@ export interface Job {
     records_deduplicated: number
     record_skip_reasons: Record<string, number>
     steps: StepStat[]
+    /** Empty: a job of an older worker, or read from the history. */
+    timeline: TimelineStep[]
     step_retries: Record<string, number>
     retry_count: number
     /** The last run's trace, kept or not; null without tracing. */

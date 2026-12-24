@@ -151,8 +151,11 @@ def test_a_kept_job_shows_every_step(run: Run) -> None:
         "transform e2e_traces_batch",
         "route fan_out",
         "dedup",
+        "destination.health_check",
         "destination.send",
     ]
+    # The row says the same of every job, kept or not.
+    assert [s["step"] for s in job["stats"]["timeline"]] == children(spans, top)
     by_name = {s["name"]: s for s in spans}
     assert (attribute(top, "outcome"), attribute(top, "job_id")) == ("completed", job["job_id"])
 
@@ -180,6 +183,46 @@ def test_a_kept_job_shows_every_step(run: Run) -> None:
     assert "retry" in [e["name"] for e in down["events"]]
     assert attribute(down, "host") == "reflofy-e2e-mock-http"
     assert top["failed"] is False and "secret-value" not in json.dumps(spans)
+
+
+def test_every_row_times_its_steps_whether_or_not_its_trace_was_kept(run: Run) -> None:
+    jobs, _ = run
+    unkept = [j for j in jobs if not j["stats"]["trace_kept"]]
+    assert unkept
+    for job in unkept:
+        steps = {s["step"]: s for s in job["stats"]["timeline"]}
+        assert steps["source.fetch"]["records_out"] == 5
+        assert (steps["dedup"]["records_in"], steps["dedup"]["records_out"]) == (3, 3)
+        assert not any(s.get("failed") for s in steps.values())
+        last = job["stats"]["timeline"][-1]
+        assert last["step"] == "destination.send" and last["duration_ms"] > 0
+        assert last["start_ms"] + last["duration_ms"] <= _seconds(job) * 1000 + 50
+
+
+def test_the_row_names_the_step_a_job_failed_in(run: Run, client: httpx.Client) -> None:
+    job, _ = _numbered(run, FAILING)
+    assert _failed_steps(job) == ["transform e2e_traces_batch"]
+    modes = {s["step"]: s.get("mode") for s in job["stats"]["timeline"]}
+    assert modes["transform e2e_traces_declined"] == "skipped"  # it did not run
+
+    params = {"run": f"traces-{uuid.uuid4().hex[:8]}", "jobs": 2, "sick_job": 1, "lost_job": 2}
+    body = {"pipeline_name": "e2e_traces", "runtime_params": params}
+    execution = client.post("/run", json=body).json()["execution_id"]
+    assert _wait(client, execution)["state"] == "failed"
+    jobs = client.get(f"/executions/{execution}/jobs").json()
+    by_number = {j["job_payload"]["metadata"]["runtime_params"]["number"]: j for j in jobs}
+    assert _failed_steps(by_number[1]) == ["destination.health_check"]
+    sick = by_number[1]["stats"]
+    assert (sick["records_output"], sick["error_type"]) == (0, "DestinationUnhealthy")  # not sent
+    # The retry's error is the last of the history, which is how the console counts attempts.
+    assert [e["type"] for e in sick["error_history"]] == ["DestinationUnhealthy"] * 2
+    # define_destination raised: no step, and the error names the hook.
+    assert _failed_steps(by_number[2]) == []
+    assert "define_destination" in by_number[2]["error_message"]
+
+
+def _failed_steps(job: Dict[str, Any]) -> List[str]:
+    return [s["step"] for s in job["stats"]["timeline"] if s.get("failed")]
 
 
 def test_every_job_links_to_the_runs_plan(run: Run, client: httpx.Client) -> None:

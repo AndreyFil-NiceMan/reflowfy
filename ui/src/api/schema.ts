@@ -593,6 +593,7 @@ export interface JobStats {
   duration_seconds?: number | null
   transformation_times?: Record<string, number> | null
   steps?: StepStats[] | null
+  timeline?: TimelineStep[] | null
   step_retries?: Record<string, number> | null
   retry_count?: number | null
   error_history?: ErrorHistoryEntry[] | null
@@ -963,6 +964,19 @@ export interface TimeSeries {
 export interface TimeWindow {
   start: string
   end: string
+  [key: string]: unknown
+}
+
+/** One step of a job's last run (`core.spans.record_timeline`), from the fetch to the send, as a trace names it (`source.fetch`, `transform <name>`, `destination.send`). */
+export interface TimelineStep {
+  step: string
+  /** Milliseconds from the start of the run */
+  start_ms: number
+  duration_ms: number
+  mode?: string | null
+  records_in?: number | null
+  records_out?: number | null
+  failed?: boolean | null
   [key: string]: unknown
 }
 

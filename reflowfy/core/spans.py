@@ -11,13 +11,19 @@ destination writes (a topic, a host). Never a record, a parameter's value, a
 credential, a message key, a full URL or an error's message (it can quote any of
 them). Per-record happenings (a retry, a record's failure) are span *events*, at most
 :data:`MAX_EVENTS` per span; the rest are counted in ``reflowfy.events_dropped``.
+
+A trace may be off, or not kept, so the steps are also written down for the job row:
+:func:`record_timeline`.
 """
 
 import asyncio
 import logging
 import os
 import sys
-from typing import Any, Callable, Mapping, Optional
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, Callable, Dict, Generator, List, Mapping, Optional
 
 from opentelemetry import context as otel_context
 from opentelemetry import trace
@@ -35,6 +41,55 @@ TRACER_NAME = "reflowfy"
 ROOT_KIND = "reflowfy.kind"
 JOB_KIND = "job"
 PLAN_KIND = "plan"
+#: Steps kept in a job's timeline, the last one always: one transformed per slice can run
+#: its steps many times.
+MAX_TIMELINE = 50
+
+
+class _Timeline:
+    """The steps of one job as they run, one at a time; a span inside a step is part of it."""
+
+    def __init__(self, steps: List[Dict[str, Any]]) -> None:
+        self.steps = steps
+        self.running: Optional[Dict[str, Any]] = None
+        self._began = time.perf_counter()
+
+    def _now_ms(self) -> float:
+        return round((time.perf_counter() - self._began) * 1000, 1)
+
+    def begin(self, name: str) -> Optional[Dict[str, Any]]:
+        if self.running is not None:
+            return None
+        if len(self.steps) == MAX_TIMELINE:
+            self.steps.pop()
+        self.running = {"step": name, "start_ms": self._now_ms()}
+        self.steps.append(self.running)
+        return self.running
+
+    def end(self, step: Dict[str, Any], failed: bool) -> None:
+        self.running = None
+        step["duration_ms"] = round(self._now_ms() - step["start_ms"], 1)
+        if failed:
+            step["failed"] = True
+
+
+_timeline: ContextVar[Optional[_Timeline]] = ContextVar("reflowfy_timeline", default=None)
+
+
+@contextmanager
+def record_timeline(into: List[Dict[str, Any]]) -> Generator[None, None, None]:
+    """Write each step opened inside this block down in ``into``, tracing on or off.
+
+    One entry per step, in order: ``step`` (the span's name), ``start_ms`` from the start
+    of the block, ``duration_ms`` (missing while it runs), its record counts, the ``mode`` a
+    transformation ran in (``skipped``: declined, it did not run) and, for the
+    step an error ended, ``failed``.
+    """
+    token = _timeline.set(_Timeline(into))
+    try:
+        yield
+    finally:
+        _timeline.reset(token)
 
 
 def _tracer() -> Tracer:
@@ -80,11 +135,14 @@ class OpenSpan:
     :meth:`close` finds the error on its way out.
     """
 
-    def __init__(self, span: Span) -> None:
+    def __init__(self, span: Span, step: Optional[str] = None) -> None:
         self.span = span
+        self._timeline = _timeline.get() if step is not None else None
+        self._entry = self._timeline.begin(step) if self._timeline and step else None
         self._token: Optional[Any] = otel_context.attach(trace.set_span_in_context(span))
         # An error a caller is already handling is not this span's.
         self._handled = sys.exc_info()[1]
+        self._failed = False
 
     def __enter__(self) -> "OpenSpan":
         return self
@@ -94,10 +152,14 @@ class OpenSpan:
 
     def set(self, **attributes: Any) -> None:
         set_attributes(self.span, attributes)
+        if self._entry is not None:
+            told = {k: attributes.get(k) for k in ("mode", "records_in", "records_out")}
+            self._entry.update({k: v for k, v in told.items() if v is not None})
 
     def failed(self, error_type: str) -> None:
         """Mark the span failed by an error that was already handled inside it."""
         _set_failed(self.span, error_type)
+        self._failed = True
 
     def follows(self, other: Optional[SpanContext]) -> None:
         """Link to the span this one follows from (None: nothing)."""
@@ -109,10 +171,14 @@ class OpenSpan:
         if self._token is None:
             return
         token, self._token = self._token, None
-        set_attributes(self.span, attributes)
+        self.set(**attributes)
         error = sys.exc_info()[1]
         if error is not None and error is not self._handled:
             mark_failed(self.span, error)
+            # A step of the job that was cancelled is the one a time limit ended.
+            self._failed = not isinstance(error, (SkipJob, RecordRateStopped))
+        if self._timeline is not None and self._entry is not None:
+            self._timeline.end(self._entry, self._failed)
         otel_context.detach(token)
         self.span.end()
 
@@ -124,8 +190,9 @@ def open_step(name: str, **attributes: Any) -> OpenSpan:
     else:
         # What runs inside still belongs to the span around it (its log lines' ids).
         span = trace.NonRecordingSpan(trace.get_current_span().get_span_context())
-    set_attributes(span, attributes)
-    return OpenSpan(span)
+    step = OpenSpan(span, name)
+    step.set(**attributes)
+    return step
 
 
 def open_root(name: str, kind: str, **attributes: Any) -> OpenSpan:

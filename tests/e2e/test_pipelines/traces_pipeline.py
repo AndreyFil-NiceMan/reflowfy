@@ -8,6 +8,8 @@ so their traces are always kept. The slow one also writes to Kafka and starts a 
 the dropped one has more bad records than a span has events, then raises ``SkipJob``.
 ``wide_job``, slow too, routes each record to an address of its own, more than the stack's
 REFLOWFY_TRACE_MAX_BUFFERED_SPANS; ``retry_job`` fails its first run and is retried.
+``sick_job``'s destination does not answer its health check; ``lost_job`` gets no destination:
+the hook raises.
 """
 
 import os
@@ -53,6 +55,8 @@ class TracesParams(RuntimeParams, total=False):
     drop_job: Annotated[NotRequired[int], Param(default=0)]
     wide_job: Annotated[NotRequired[int], Param(default=0)]
     retry_job: Annotated[NotRequired[int], Param(default=0)]
+    sick_job: Annotated[NotRequired[int], Param(default=0)]
+    lost_job: Annotated[NotRequired[int], Param(default=0)]
     plan_seconds: Annotated[NotRequired[float], Param(default=0.0)]  # per job
     number: Annotated[int, Param(internal=True)]
 
@@ -126,6 +130,10 @@ class TracesPipeline(AbstractPipeline[TracesParams]):
     def define_destination(self, records: Records, runtime_params: TracesParams) -> Destinations:
         if runtime_params.get("number") == runtime_params.get("wide_job"):
             return router
+        if runtime_params.get("number") == runtime_params.get("lost_job"):
+            raise ValueError("no destination for this job")
+        if runtime_params.get("number") == runtime_params.get("sick_job"):
+            return api_destination(url="http://localhost:9/nobody", per_record=True)
         gaps = f"{MOCK_BASE}/gaps/{runtime_params.get('run', 'x')}"
         main = api_destination(url=f"{gaps}/main", per_record=True, retry_config=QUICK)
         down = api_destination(

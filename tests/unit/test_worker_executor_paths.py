@@ -298,6 +298,7 @@ class TestOutcomes:
         dest = FakeDest(healthy=False)
         register(FakePipeline("p2-unhealthy", dest))
         before = processed("p2-unhealthy", "failed")
+        by_type = {"pipeline": "p2-unhealthy", "error_type": "DestinationUnhealthy"}
 
         with capture_logs() as logs:
             ok = await stub_worker.execute_job(_payload("p2-unhealthy"))
@@ -307,6 +308,7 @@ class TestOutcomes:
         assert stats.error == "Destination health check failed"
         # Without a type it was missing from jobs_failed_total and from /errors' groups.
         assert stats.error_type == "DestinationUnhealthy"
+        assert REGISTRY.get_sample_value("reflowfy_jobs_failed_total", by_type) == 1
         assert "Destination health check failed" in logs
         assert processed("p2-unhealthy", "failed") == before + 1
         assert dest.sent == [] and dest.closed

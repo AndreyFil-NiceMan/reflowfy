@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useMemo, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
 import { useExecutionList, useExecutionPage, useMaxRangeDays, useStore, type ExecutionStateFilter } from '../api/store'
 import type { Execution } from '../api/types'
@@ -7,6 +7,7 @@ import { Crumbs } from '../components/Crumbs'
 import '../components/queue-run.css'
 import { useLevel } from '../components/levels'
 import { CopyText, Empty, JobsCell, Magnitude, MiniPlate, Skeleton, StateBadge, useLoaded } from '../components/bits'
+import { useAddressParams } from '../lib/addressParams'
 import { clock, dayWord, duration, num, shortId, triggerLabel } from '../lib/format'
 
 const STATE_FILTERS: { value: ExecutionStateFilter; label: string }[] = [
@@ -31,7 +32,7 @@ export function Executions() {
   const pipelines = useStore((s) => s.pipelines)
   const { history } = useLevel()
   const maxDays = useMaxRangeDays()
-  const [params, setParams] = useSearchParams()
+  const [params, change] = useAddressParams()
   const navigate = useNavigate()
   const [sort, setSort] = useState<{ key: 'started' | 'took' | 'jobs'; dir: 1 | -1 }>({ key: 'started', dir: -1 })
 
@@ -55,18 +56,17 @@ export function Executions() {
   const loaded = useLoaded(`${state}${pipeline}${trigger}${range}${before}`, 250) && !page.loading
 
   const set = (k: string, v: string) => {
-    const next = new URLSearchParams(params)
-    if (v) next.set(k, v)
-    else next.delete(k)
-    if (k !== 'before' && k !== 'q') {
-      next.delete('before')
-      setCursors([])
-    }
-    setParams(next, { replace: true })
+    const newList = k !== 'before' && k !== 'q'
+    if (newList) setCursors([])
+    change((p) => {
+      if (v) p.set(k, v)
+      else p.delete(k)
+      if (newList) p.delete('before')
+    })
   }
   const clear = () => {
     setCursors([])
-    setParams({}, { replace: true })
+    change((p) => [...p.keys()].forEach((k) => p.delete(k)))
   }
   const drop = useEffectEvent(() => set('before', ''))
   useEffect(() => {

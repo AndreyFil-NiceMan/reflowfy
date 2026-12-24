@@ -8,6 +8,16 @@ const TOKEN = process.env.REFLOWFY_API_TOKEN ?? ''
 
 test.describe.configure({ mode: 'serial' })
 
+// The tests' own calls take a connection each: uvicorn closes one left idle for 5 s, and a call
+// sent on it at that moment failed with "socket hang up".
+test.use({
+  request: async ({ playwright }, use) => {
+    const request = await playwright.request.newContext({ extraHTTPHeaders: { Connection: 'close' } })
+    await use(request)
+    await request.dispose()
+  },
+})
+
 test.beforeAll(async ({ request }) => {
   const config = await request.get(`${API}/config`, { failOnStatusCode: false, timeout: 5_000 }).catch(() => null)
   test.skip(!config?.ok(), `no API answers at ${API}; start the e2e stack (./scripts/e2e_dev.sh up)`)
@@ -363,8 +373,11 @@ test('a failed job shows its trace, and a retried one the run that failed', asyn
   await expect(panel.getByRole('link', { name: 'View logs' })).toHaveAttribute('href', new RegExp(`^https://kibana\\.e2e\\.invalid/app/discover#.*${id}.*${failed.job_id}`))
 
   await open(page, `/executions/${id}?tab=jobs&job=${retried.job_id}`)
-  // The stack keeps half of the runs that did not fail; the attempt that failed always is.
-  if (!retried.stats.trace_kept) await expect(steps).toContainText('This attempt’s trace was not kept', { timeout: 30_000 })
+  // The stack keeps the traces of half of the runs that did not fail (one that failed always is
+  // kept). Without one the row's own times are drawn, so either way every step has its time.
+  for (const name of ['Read the job', 'Remove duplicates', 'Send to API'])
+    await expect(steps.getByRole('listitem').filter({ hasText: name })).toContainText(/\d( ms|s\b)/, { timeout: 30_000 })
+  await expect(steps).not.toContainText('bars show the order')
   await panel.getByRole('button', { name: 'Attempt 1' }).click()
   await expect(panel).toContainText('ConnectionError')
   await expect(steps).toContainText('Failed here', { timeout: 30_000 })

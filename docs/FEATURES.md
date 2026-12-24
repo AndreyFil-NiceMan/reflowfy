@@ -475,7 +475,7 @@ Install with `pip install "reflowfy[test]"`. Everything runs through the worker'
 ### Observability
 
 - **Logs:** `get_logger(__name__)` from `reflowfy`. Inside a worker job the execution, job and pipeline names are already bound. Never log record contents or credentials. `LOG_DESTINATION=elastic` ships logs to Elasticsearch, including from `reflowfy test` (`service.name: cli`).
-- **Job stats** (JSON on the job row): records in, out, skipped (with reasons), deduplicated; `skip_reason`; per-step `transformation_times`; `step_retries`; `retry_count` and `error_history`; `destinations`; `destinations_failed_optional`; `started_pipelines`.
+- **Job stats** (JSON on the job row): records in, out, skipped (with reasons), deduplicated; `skip_reason`; per-step `transformation_times`; `timeline` (when each step ran, how long, and which failed); `step_retries`; `retry_count` and `error_history`; `destinations`; `destinations_failed_optional`; `started_pipelines`.
 - **Metrics** (Prometheus at `/metrics`): `reflowfy_jobs_processed_total` with status values such as `completed`, `skipped`, `deduplicated`, `redelivered`, `superseded`, `cancelled`, `record_rate_stopped`, `dedup_waiting`, `retry_scheduled`, `lease_expired`; `reflowfy_jobs_failed_total` (by `error_type`); `reflowfy_records_processed_total`; `reflowfy_records_skipped_total`; `reflowfy_records_deduplicated_total`; `reflowfy_step_retries_total`; `reflowfy_pipeline_starts_total`.
 - **Execution stats:** `/executions/{id}/stats` reports checkpoints, `jobs_cancelled`, `jobs_retry_scheduled`, hooks, `parent_execution_id`, `depth`, `child_pipelines`.
 

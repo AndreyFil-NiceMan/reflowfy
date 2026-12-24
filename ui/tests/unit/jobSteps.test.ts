@@ -136,6 +136,136 @@ describe('the steps of an attempt', () => {
     expect(failed('KeyError')).toBe('ok')
   })
 
+  it('take their start and the failed step from the row where no trace was kept', () => {
+    const line = (step: string, start_ms: number, duration_ms: number, over = {}) => ({ step, start_ms, duration_ms, ...over })
+    const p = PIPELINES.find((x) => x.transformations.length > 1)!
+    const [first, second] = p.transformations.map((t) => t.name)
+    const failed = (timeline: object[], error_type = 'ValueError') =>
+      job({ state: 'failed', error_message: 'it broke', stats: { records_input: 0, duration_seconds: 0.05, error_type, timeline: timeline as never } })
+
+    const inStep = jobSteps(failed([line('source.fetch', 1, 9, { records_out: 5 }), line(`transform ${first}`, 10, 30, { records_in: 5, failed: true })]), null, p)
+    expect(inStep.timed).toBe(true)
+    expect(inStep.rows.slice(0, 3).map((r) => [r.name, r.records_in, r.records_out, r.start, r.ms, r.status])).toEqual([
+      ['Fetch', null, 5, 1, 9, 'ok'],
+      [first, 5, null, 10, 30, 'failed'],
+      [second, null, null, null, null, 'not-run'],
+    ])
+    expect(inStep.rows[1].details).toContainEqual(['Error', 'ValueError'])
+
+    // The health check is listed only where the job failed in it.
+    const sick = jobSteps(failed([line('source.fetch', 1, 9), ...p.transformations.map((t) => line(`transform ${t.name}`, 10, 0)), line('destination.health_check', 10, 5, { failed: true })]), null, p).rows
+    expect(sick.map((r) => [r.name, r.status]).slice(-2)).toEqual([
+      ['Check the destination', 'failed'],
+      [sick.at(-1)!.name, 'not-run'],
+    ])
+    const sent = jobSteps(job({ state: 'completed', stats: { ...stats, timeline: [line('dedup', 20, 4), line('destination.health_check', 24, 5), line('destination.send', 29, 20)] } }), null).rows
+    expect(sent.map((r) => [r.name, r.start, r.ms])).toEqual([
+      ['Fetch', null, null],
+      ['clean', null, 10],
+      ['maybe', null, 10],
+      ['Remove duplicates', 20, 4],
+      ['Send to Kafka', 29, 20],
+    ])
+  })
+
+  it('take the failed step from the row where the trace does not say it', () => {
+    const timeline = [
+      { step: 'source.fetch', start_ms: 1, duration_ms: 9 },
+      { step: 'transform clean', start_ms: 10, duration_ms: 40, failed: true },
+    ]
+    const row = job({ state: 'failed', error_message: 'it took too long', stats: { records_input: 5, duration_seconds: 0.05, error_type: 'JobTimeoutError', timeline: timeline as never } })
+    const root = span('r', null, 'process_job', 0, 50, { failed: true })
+    const fetch = span('f', 'r', 'source.fetch', 1, 9)
+    const steps = (spans: ReturnType<typeof span>[]) => jobSteps(row, spans).rows.slice(0, 2).map((r) => [r.name, r.start, r.ms, r.status])
+
+    // Cancelled: its span ended, but not as a failure.
+    expect(steps([root, fetch, span('t', 'r', 'transform clean', 11, 39, { attributes: { stopped_by: 'CancelledError' } })])).toEqual([
+      ['Fetch', 1, 9, 'ok'],
+      ['clean', 11, 39, 'failed'],
+    ])
+    // It never returned: it has no span.
+    expect(steps([root, fetch])).toEqual([
+      ['Fetch', 1, 9, 'ok'],
+      ['clean', 10, 40, 'failed'],
+    ])
+  })
+
+  it('come from the row where the trace has no steps', () => {
+    const row = job({ state: 'completed', stats: { ...stats, timeline: [{ step: 'destination.send', start_ms: 29, duration_ms: 20 }] as never } })
+    const { rows, timed } = jobSteps(row, [span('r', null, 'process_job', 0, 50)])
+    expect(timed).toBe(true)
+    expect(rows.at(-1)).toMatchObject({ name: 'Send to Kafka', start: 29, ms: 20 })
+  })
+
+  it('are listed once when a job cut into slices ran its chain again', () => {
+    const ran = (name: string, start_ms: number, duration_ms: number) => ({ step: `transform ${name}`, start_ms, duration_ms })
+    const timeline = [ran('a', 1, 1), ran('b', 2, 2), ran('a', 4, 3), ran('a', 10, 10), ran('b', 20, 20), ran('a', 40, 30)]
+    const steps = [step('a'), step('b'), step('a')]
+    const { rows } = jobSteps(job({ state: 'completed', stats: { records_input: 5, records_output: 0, steps: steps as never, timeline: timeline as never } }), null)
+    expect(rows.map((r) => [r.name, r.start, r.ms])).toEqual([
+      ['Fetch', null, null],
+      ['a', 1, 11],
+      ['b', 2, 22],
+      ['a', 4, 33],
+    ])
+  })
+
+  it('keep two steps of one name apart in a failed job, which has no step stats', () => {
+    const ran = (name: string, start_ms: number, failed = false) => ({ step: `transform ${name}`, start_ms, duration_ms: 5, failed })
+    const row = job({ state: 'failed', error_message: 'x', stats: { records_input: 0, error_type: 'KeyError', timeline: [ran('trim', 1), ran('enrich', 6), ran('trim', 11, true)] as never } })
+    expect(jobSteps(row, null).rows.map((r) => [r.name, r.start, r.status])).toEqual([
+      ['trim', 1, 'ok'],
+      ['enrich', 6, 'ok'],
+      ['trim', 11, 'failed'],
+      ['Send', null, 'not-run'],
+    ])
+  })
+
+  it('say which step was declined, in a failed job and beside its runs for other slices', () => {
+    const line = (name: string, start_ms: number, mode: string, failed = false) => ({ step: `transform ${name}`, start_ms, duration_ms: 5, mode, failed })
+    const failed = job({ state: 'failed', error_message: 'x', stats: { records_input: 0, error_type: 'KeyError', timeline: [line('eur', 1, 'skipped'), line('enrich', 6, 'sync', true)] as never } })
+    expect(jobSteps(failed, null).rows.slice(0, 2).map((r) => [r.name, r.status])).toEqual([
+      ['eur', 'declined'],
+      ['enrich', 'failed'],
+    ])
+
+    const steps = [step('eur'), step('eur', { mode: 'skipped' })]
+    const sliced = job({ state: 'completed', stats: { records_input: 5, records_output: 0, steps: steps as never, timeline: [line('eur', 1, 'skipped'), line('eur', 10, 'sync'), line('eur', 20, 'sync')] as never } })
+    expect(jobSteps(sliced, null).rows.slice(1).map((r) => [r.status, r.start, r.ms])).toEqual([
+      ['ok', 10, 10],
+      ['declined', 1, 5],
+    ])
+  })
+
+  it('fail in one place: a send of an earlier slice is not blamed for the health check', () => {
+    const timeline = [{ step: 'destination.health_check', start_ms: 1, duration_ms: 5, failed: true }]
+    const row = job({ state: 'failed', error_message: 'x', stats: { records_input: 5, records_output: 3, error_type: 'DestinationError', timeline: timeline as never } })
+    expect(jobSteps(row, null).rows.filter((r) => r.status === 'failed').map((r) => r.name)).toEqual(['Check the destination'])
+  })
+
+  it('do not count what a failed send wrote: the row says 0, and it is not known', () => {
+    const timeline = [{ step: 'destination.send', start_ms: 1, duration_ms: 5, failed: true }]
+    const row = job({ state: 'failed', error_message: 'x', stats: { records_input: 5, records_output: 0, error_type: 'DestinationError', timeline: timeline as never } })
+    expect(jobSteps(row, null).rows.at(-1)).toMatchObject({ status: 'failed', records_out: null })
+  })
+
+  it('name the send for a history row that sent nothing and says no more than its error', () => {
+    const rows = jobSteps(job({ state: 'failed', stats: { records_input: 5, error_type: 'DestinationError' } }), null).rows
+    expect(rows.at(-1)!.status).toBe('failed')
+  })
+
+  it.each([
+    ['its type', { error_message: 'x', stats: { records_input: 5, error_type: 'DestinationUnhealthy' } }],
+    ['the message of 1.2.0', { error_message: 'Destination health check failed: refused', stats: { records_input: 5 } }],
+  ])('name the health check for a history row that says so by %s', (_, says) => {
+    const { rows } = jobSteps(job({ state: 'failed', ...says }), null)
+    expect(rows.map((r) => [r.name, r.status])).toEqual([
+      ['Fetch', 'ok'],
+      ['Check the destination', 'failed'],
+      ['Send', 'not-run'],
+    ])
+  })
+
   it('keeps a span whose name it does not know, and what it cannot word', () => {
     const { rows } = jobSteps(null, [span('x', 'gone', 'something new', 0, 1, { attributes: { waiting: 'True' } })])
     expect(rows).toMatchObject([{ name: 'something new', details: [['waiting', 'True']] }])
