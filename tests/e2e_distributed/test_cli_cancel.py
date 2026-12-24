@@ -253,6 +253,13 @@ def test_run_reuses_the_build_cache_and_says_where_the_stack_is(project: Any) ->
     check_run_build_and_addresses(project)
 
 
+def test_a_docker_that_never_answers_ends_the_build(project: Any) -> None:
+    from tests.e2e.cli.test_run_stack import check_a_silent_docker_ends_the_build
+
+    _dist_project(project)
+    check_a_silent_docker_ends_the_build(project)
+
+
 def test_finding_the_way_in_the_distributed_project(project: Any) -> None:
     """In the project holding the distributed pipelines: a mistyped name gets the closest one,
     no name lists them, and outside its root nothing is written and the way back is said."""
