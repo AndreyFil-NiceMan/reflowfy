@@ -534,14 +534,14 @@ function Many({ item, now, style, pointed, zoomTo }: { item: Item; now: number; 
   return (
     <button
       type="button"
-      className="rt-bar rt-completed is-many num"
+      className={`rt-bar ${failed === item.runs.length ? 'rt-failed' : 'rt-completed'} is-many num`}
       style={style}
       aria-label={`${first.pipeline_name}: ${item.runs.length} runs from ${at(startOf(first))}, ${failed} failed. Zoom in on them`}
       onClick={() => zoomTo(startOf(first), Math.max(...item.runs.map((e) => endOf(e, now))))}
       {...pointed({ kind: 'runs', runs: item.runs })}
     >
       {item.width > 18 && num(item.runs.length)}
-      {failed > 0 && <u aria-hidden="true" />}
+      {failed > 0 && failed < item.runs.length && <u aria-hidden="true" />}
     </button>
   )
 }
