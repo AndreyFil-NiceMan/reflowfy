@@ -31,8 +31,6 @@ def client(monkeypatch) -> TestClient:
 
     @app.get("/refused/{item}")
     def refused(item: str) -> Any:
-        if item == "late":
-            raise OverflowError("date value out of range")
         raise DataError("SELECT secret-value", {}, Exception("secret-value"))
 
     return TestClient(app, raise_server_exceptions=False)
@@ -62,17 +60,16 @@ def test_a_nul_in_the_address_is_refused_before_the_route(client, caplog, path):
     assert getattr(line, "reason") == "nul_character"
 
 
-@pytest.mark.parametrize("item, reason", [("late", "OverflowError"), ("value", "DataError")])
-def test_a_value_the_store_refuses_is_a_422_that_does_not_quote_it(client, caplog, item, reason):
+def test_a_value_the_store_refuses_is_a_422_that_does_not_quote_it(client, caplog):
     with caplog.at_level(logging.WARNING, logger="reflowfy"):
-        answer = client.get(f"/refused/{item}")
+        answer = client.get("/refused/value")
     assert answer.status_code == 422 and "secret-value" not in answer.text
     (line,) = [r for r in caplog.records if getattr(r, "event", "") == "request_refused"]
-    assert (getattr(line, "reason"), getattr(line, "route")) == (reason, "/refused/{item}")
+    assert (getattr(line, "reason"), getattr(line, "route")) == ("DataError", "/refused/{item}")
     assert "secret-value" not in line.getMessage()
 
 
 def test_both_services_have_the_checks():
     for app in (api_app.create_app(), manager_app.app):
         assert NulMiddleware in [m.cls for m in app.user_middleware]
-        assert DataError in app.exception_handlers and OverflowError in app.exception_handlers
+        assert DataError in app.exception_handlers

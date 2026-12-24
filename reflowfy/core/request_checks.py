@@ -1,7 +1,7 @@
 """Request values no store can hold, refused as the caller's mistake (422) by both services.
 
 PostgreSQL takes no text with a NUL character, no NaN in a JSON column and no number past its
-column; Python has no date before the year 1. Each reached the driver from an ordinary request
+column. Each reached the driver from an ordinary request
 and came back as a 500, which the API reports as "The manager is unavailable".
 """
 
@@ -54,7 +54,7 @@ async def _value_refused(request: Request, exc: Exception) -> JSONResponse:
     return _refused(
         request.scope,
         "a value in the request is out of range or cannot be stored (NaN, Infinity, a NUL "
-        "character, or a number or date that is too large or too small)",
+        "character, or a number that is too large)",
         type(exc).__name__,
     )
 
@@ -68,9 +68,8 @@ async def _not_valid(_request: Request, exc: RequestValidationError) -> JSONResp
 
 def install_request_checks(app: Any) -> None:
     """Add :class:`NulMiddleware`, and answer 422 for a value the database refuses
-    (``DataError``), a date and time out of range (``OverflowError``) and an Infinity or NaN
-    where a finite number belongs."""
+    (``DataError``) and an Infinity or NaN where a finite number belongs. A time past the
+    calendar's ends is the end itself (``job_history.naive_utc``)."""
     app.add_middleware(NulMiddleware)
     app.add_exception_handler(RequestValidationError, _not_valid)
     app.add_exception_handler(DataError, _value_refused)
-    app.add_exception_handler(OverflowError, _value_refused)

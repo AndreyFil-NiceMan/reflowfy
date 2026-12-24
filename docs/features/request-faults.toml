@@ -1,7 +1,7 @@
 feature = "Faults of the CLI, the deployment, the web console and what a request asks (2026-12-23 bug hunt)"
 
 [[cover]]
-what = "What a request asks: a NUL, NaN, Infinity or a date out of range is refused as the caller's mistake by both services; a queued run that cannot start says why; a number names its choice by value; `latest` lists the newest run of each pipeline"
+what = "What a request asks: a NUL, NaN or Infinity is refused as the caller's mistake by both services; a queued run that cannot start says why; a number names its choice by value; `latest` lists the newest run of each pipeline"
 source = [
     "reflowfy/api/app.py",
     "reflowfy/api/execution_routes.py",

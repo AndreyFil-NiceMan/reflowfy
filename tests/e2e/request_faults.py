@@ -22,7 +22,6 @@ def check_refusals(client: httpx.Client) -> None:
     asked: List[Tuple[str, str, Dict[str, Any]]] = [
         ("GET", "/executions/a%00b/stats", {}),
         ("GET", "/executions?pipeline=%00", {}),
-        ("GET", "/executions?since=0001-01-01T00:00:00%2B14:00", {}),
         ("PATCH", "/executions/none/rate-limit", {"content": '{"rate_limit": 1e999}'}),
         (
             "POST",
@@ -52,7 +51,9 @@ def check_refusals(client: httpx.Client) -> None:
         assert answer.status_code == 422, f"{method} {path}: {answer.status_code} {answer.text}"
     for path in ("/executions/a%00b/stats", "/executions?pipeline=%00"):
         assert "NUL" in client.get(path).json()["detail"]
-    assert client.get("/executions?limit=1").status_code == 200
+    # A time that leaves the calendar on its way to UTC is the calendar's end: all since then.
+    for asked_for in ("limit=1", "limit=1&since=0001-01-01T00:00:00%2B14:00"):
+        assert client.get(f"/executions?{asked_for}").status_code == 200, asked_for
 
 
 def check_a_dispatch_that_cannot_start(
