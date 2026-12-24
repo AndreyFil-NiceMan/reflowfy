@@ -7,10 +7,12 @@ machine without them.
 """
 
 import asyncio
+import concurrent.futures
 import contextlib
 import importlib
 import json
 import os
+import queue
 import re
 import tempfile
 import threading
@@ -18,12 +20,14 @@ from typing import (
     Any,
     Callable,
     Dict,
+    Generator,
     Iterator,
     List,
     Mapping,
     NamedTuple,
     Optional,
     Sequence,
+    TypeVar,
     Union,
     cast,
 )
@@ -41,6 +45,8 @@ from reflowfy.observability.logging import get_logger
 
 logger = get_logger(__name__)
 
+T = TypeVar("T")
+
 PropertiesFn = Callable[[Any], Optional[Mapping[str, Optional[str]]]]
 """Per-record properties: called with each record, returns that message's properties."""
 
@@ -55,6 +61,9 @@ UNIT_BYTES = 16 * 1024 * 1024
 
 CONNECT_TIMEOUT_SECONDS = 30.0
 """How long a connection may take, for a server that accepts it and never answers."""
+
+CLOSE_TIMEOUT_SECONDS = 10.0
+"""How long closing waits for a connection that is still busy; it is closed later then."""
 
 _TCP_TIMEOUT_SECONDS = "10"
 _MAX_MESSAGE_LENGTH = 100 * 1024 * 1024  # MQ's own maximum; the queue and channel set theirs
@@ -92,6 +101,9 @@ def _load_client() -> Any:
     """The ``ibmmq`` module, with the environment its C client needs."""
     # How long a TCP connect may take: the operating system's two minutes otherwise.
     os.environ.setdefault("MQTCPTIMEOUT", _TCP_TIMEOUT_SECONDS)
+    # How long it waits for an answer while connecting: for ever otherwise. Once connected,
+    # the channel's heartbeat interval decides.
+    os.environ.setdefault("MQRCVBLKTO", _TCP_TIMEOUT_SECONDS)
     # The client keeps its error log under $HOME/IBM/MQ and refuses to connect
     # (CONNECTION_BROKEN) where it cannot write, as under OpenShift's random user.
     if "MQ_OVERRIDE_DATA_PATH" not in os.environ and not os.access(
@@ -110,21 +122,64 @@ def _load_client() -> Any:
         ) from e
 
 
-class _Connection:
-    """One connection to a queue manager, and the queues open on it.
+class _Stopped(Exception):
+    """The send was cancelled before its unit of work was committed."""
 
-    A unit of work belongs to the connection, so one thread uses it at a time.
+
+class _Connection:
+    """One connection to a queue manager, and the thread that makes its calls.
+
+    A unit of work belongs to the connection, so its calls run one after another. They run
+    on a thread of its own, not in asyncio's shared pool: a queue manager that stops
+    answering holds a call for minutes, and a few of those would leave no thread for the
+    other jobs. A daemon, so such a call does not hold the process's exit either.
     """
 
-    def __init__(self, mq: Any, manager: Any) -> None:
-        self._mq = mq
-        self._manager = manager
-        self._queues: Dict[str, Any] = {}
-        self._lock = threading.Lock()
+    def __init__(self) -> None:
+        self.reused = False  # a call has succeeded on it: what fails now may be its age
+        self._mq: Any = None
+        self._manager: Any = None
+        self._calls: "queue.SimpleQueue[Optional[Callable[[], None]]]" = queue.SimpleQueue()
+        threading.Thread(target=self._work, name="reflowfy-ibm-mq", daemon=True).start()
 
-    @classmethod
-    def open(cls, settings: Mapping[str, Any]) -> "_Connection":
-        mq = _load_client()
+    def _work(self) -> None:
+        while (call := self._calls.get()) is not None:
+            call()
+
+    def _submit(self, fn: Callable[..., T], *args: Any) -> "concurrent.futures.Future[T]":
+        future: "concurrent.futures.Future[T]" = concurrent.futures.Future()
+
+        def call() -> None:
+            if not future.set_running_or_notify_cancel():
+                return  # its job stopped while it waited for its turn
+            try:
+                future.set_result(fn(*args))
+            except BaseException as e:
+                future.set_exception(e)
+
+        self._calls.put(call)
+        return future
+
+    async def run(self, fn: Callable[..., T], *args: Any) -> T:
+        """``fn(*args)`` on the connection's thread, after the calls before it."""
+        result = await asyncio.wrap_future(self._submit(fn, *args))
+        self.reused = True
+        return result
+
+    async def close(self) -> None:
+        """Disconnect once the calls before it are done, waiting for it only so long."""
+        await asyncio.wait([asyncio.wrap_future(self.abandon())], timeout=CLOSE_TIMEOUT_SECONDS)
+
+    def abandon(self) -> "concurrent.futures.Future[None]":
+        """Disconnect and end the thread once the calls before that are done."""
+        done = self._submit(self._disconnect)
+        self._calls.put(None)
+        return done
+
+    # What follows runs on the connection's thread.
+
+    def connect(self, settings: Mapping[str, Any]) -> None:
+        self._mq = mq = _load_client()
         c, cx = mq.CMQC, mq.CMQXC
         channel = mq.CD()
         channel.ChannelType = cx.MQCHT_CLNTCONN
@@ -153,33 +208,51 @@ class _Connection:
             arguments["sco"] = tls
         manager = mq.QueueManager(None)
         manager.connect_with_options(settings["queue_manager"], **arguments)
-        return cls(mq, manager)
+        self._manager = manager
 
-    def _open_queue(self, name: str) -> Any:
+    def _disconnect(self) -> None:
+        if self._manager is not None:
+            with contextlib.suppress(self._mq.Error):  # already broken: nothing to close
+                self._manager.disconnect()
+
+    @contextlib.contextmanager
+    def _opened(self, name: str) -> Generator[Any, None, None]:
+        """The queue, open for output. Not kept open: a connection may hold only so many."""
         c = self._mq.CMQC
-        return self._mq.Queue(self._manager, name, c.MQOO_OUTPUT | c.MQOO_FAIL_IF_QUIESCING)
+        handle = self._mq.Queue(self._manager, name, c.MQOO_OUTPUT | c.MQOO_FAIL_IF_QUIESCING)
+        try:
+            yield handle
+        finally:
+            with contextlib.suppress(self._mq.Error):
+                handle.close()
 
-    def check(self, queue: str) -> None:
-        """Open ``queue`` for output now: the connection lives, the queue exists, the user may."""
-        with self._lock:
-            self._open_queue(queue).close()
+    def check(self, queue_name: str) -> None:
+        """Open the queue for output now: the connection lives, the queue exists, the user may."""
+        with self._opened(queue_name):
+            pass
 
-    def put(self, queue: str, messages: Sequence[_Message], persistent: bool) -> None:
-        """Write ``messages`` as one unit of work: all of them, or none."""
+    def put(
+        self,
+        queue_name: str,
+        messages: Sequence[_Message],
+        persistent: bool,
+        stopped: threading.Event,
+    ) -> None:
+        """Write ``messages`` as one unit of work: all of them, or none (as once ``stopped``)."""
         c = self._mq.CMQC
         # ibmmq adds the current span to every message as a property of its own, which older
         # applications read as an RFH2 header in the message: it gets no span to add.
-        with self._lock, trace.use_span(trace.INVALID_SPAN):
-            if queue not in self._queues:
-                self._queues[queue] = self._open_queue(queue)
+        with trace.use_span(trace.INVALID_SPAN), self._opened(queue_name) as handle:
             try:
                 for message in messages:
-                    self._put_one(self._queues[queue], message, persistent)
+                    self._put_one(handle, message, persistent)
                 # Puts are answered asynchronously (a round trip each otherwise): this
                 # asks how they went.
                 outcome = self._manager.stat(c.MQSTAT_TYPE_ASYNC_ERROR)
                 if outcome.CompCode == c.MQCC_FAILED:
                     raise self._mq.MQMIError(outcome.CompCode, outcome.Reason)
+                if stopped.is_set():
+                    raise _Stopped  # nobody would know these were written: sent again later
                 self._manager.commit()
             except BaseException:
                 # Whatever happened: disconnecting would commit what was put so far.
@@ -213,14 +286,6 @@ class _Connection:
         finally:
             with contextlib.suppress(mq.Error):
                 properties.dlt()
-
-    def close(self) -> None:
-        with self._lock, contextlib.suppress(self._mq.Error):  # already broken: nothing to close
-            self._manager.disconnect()
-
-
-async def _close(connection: _Connection) -> None:
-    await run_in_thread(connection.close)
 
 
 def _failure(doing: str, error: Exception) -> DestinationError:
@@ -344,22 +409,30 @@ class IBMMQDestination(BaseDestination):
 
     async def _connect(self) -> _Connection:
         doing = f"Could not connect to queue manager '{self.config['queue_manager']}'"
+        connection = _Connection()
         try:
-            return await asyncio.wait_for(
-                run_in_thread(_Connection.open, self.config), CONNECT_TIMEOUT_SECONDS
+            await asyncio.wait_for(
+                connection.run(connection.connect, self.config), CONNECT_TIMEOUT_SECONDS
             )
-        except asyncio.TimeoutError as e:
-            raise DestinationError(
-                "ibm_mq", f"{doing}: no answer within {CONNECT_TIMEOUT_SECONDS:g}s", e
-            ) from e
-        except Exception as e:
+        except BaseException as e:
+            connection.abandon()
+            if isinstance(e, asyncio.TimeoutError):
+                raise DestinationError(
+                    "ibm_mq", f"{doing}: no answer within {CONNECT_TIMEOUT_SECONDS:g}s", e
+                ) from e
+            if not isinstance(e, Exception):
+                raise
             raise _failure(doing, e) from e
+        connection.reused = False
+        return connection
 
     async def _get_connection(self) -> _Connection:
         """The pool's connection for these settings, else this destination's own."""
         pool = self._active_pool()
         if pool is not None:
-            return await self._pooled(pool, self._connection_key(), self._connect, _close)
+            return await self._pooled(
+                pool, self._connection_key(), self._connect, _Connection.close
+            )
         if self._connection is None:
             self._connection = await self._connect()
         return self._connection
@@ -371,7 +444,7 @@ class IBMMQDestination(BaseDestination):
             await self._used_pool.evict(self._connection_key(), connection)
         else:
             self._connection = None
-            await _close(connection)
+            await connection.close()
 
     # ------------------------------------------------------------ messages
 
@@ -394,7 +467,16 @@ class IBMMQDestination(BaseDestination):
                     f"ibm_mq_destination: record {index + 1} of {total} is not JSON "
                     f"serializable: {json_problem(e)}"
                 ) from e
-            messages.append(_Message(body, self._properties_of(record, index, total)))
+            message = _Message(body, self._properties_of(record, index, total))
+            for name, text in message.properties.items():
+                try:
+                    text.encode("utf-8")
+                except UnicodeEncodeError as e:
+                    raise ValueError(
+                        f"ibm_mq_destination: property {name!r} on record {index + 1} of "
+                        f"{total} is not valid Unicode text"
+                    ) from e
+            messages.append(message)
         return messages
 
     def _properties_of(self, record: Any, index: int, total: int) -> Dict[str, str]:
@@ -430,8 +512,8 @@ class IBMMQDestination(BaseDestination):
 
         They are committed in units of work of at most ``UNIT_MESSAGES``: a unit that
         fails leaves nothing on the queue, and a retry sends from that unit on. Only a
-        connection lost during the commit itself can write a unit twice (MQ does not say
-        whether it was done).
+        connection lost, or a job stopped, during the commit itself can write a unit twice
+        (nobody learns whether it was done).
 
         Args:
             records: List of records to send
@@ -447,21 +529,31 @@ class IBMMQDestination(BaseDestination):
             return
         # Built for every record before the first put, in a thread: a large job takes seconds.
         messages = await run_in_thread(self._build_messages, records)
-        queue = self.config["queue"]
+        queue_name = self.config["queue"]
         pending = still_to_send(self, total, "ibm_mq_destination")
         units = 0
         for unit in _units(pending, messages):
             connection = await self._get_connection()
+            stopped = threading.Event()
             try:
-                await run_in_thread(
-                    connection.put, queue, [messages[i] for i in unit], self.config["persistent"]
+                await connection.run(
+                    connection.put,
+                    queue_name,
+                    [messages[i] for i in unit],
+                    self.config["persistent"],
+                    stopped,
                 )
+            except asyncio.CancelledError:
+                stopped.set()
+                # It may be the reason for the stop (JOB_TIMEOUT_SECONDS): not for the next job.
+                await self._drop(connection)
+                raise
             except Exception as e:
                 await self._drop(connection)
                 which = f"record {unit[0] + 1}"
                 if len(unit) > 1:
                     which = f"records {unit[0] + 1}-{unit[-1] + 1}"
-                doing = f"Failed to send to queue '{queue}': {which} of {total} not written"
+                doing = f"Failed to send to queue '{queue_name}': {which} of {total} not written"
                 if len(unit) > 1 and getattr(e, "reason", None) in _TOO_BIG:
                     largest = max(unit, key=lambda i: len(messages[i].body))
                     doing += (
@@ -477,7 +569,7 @@ class IBMMQDestination(BaseDestination):
         logger.debug(
             "Sent %d messages to %s in %d units of work",
             len(pending),
-            queue,
+            queue_name,
             units,
             extra={"event": "ibm_mq_sent", "messages": len(pending), "units": units},
         )
@@ -506,32 +598,36 @@ class IBMMQDestination(BaseDestination):
         return await self._cached_health(self._probe)
 
     async def _probe(self) -> bool:
-        queue = self.config["queue"]
         try:
-            try:
-                await self._check_queue(queue)
-            except DestinationError:
-                # A pooled connection the queue manager has closed since (a restart) says
-                # nothing about it now: ask once more, on a new one.
-                await self._check_queue(queue)
+            while not await self._queue_opens():
+                pass
         except DestinationError as exc:
             return log_unhealthy(logger, "IBM MQ destination", exc)
         return True
 
-    async def _check_queue(self, queue: str) -> None:
+    async def _queue_opens(self) -> bool:
+        """Open the queue; False when only an earlier connection was dead (ask again)."""
+        queue_name = self.config["queue"]
         connection = await self._get_connection()
+        reused = connection.reused
         try:
-            await run_in_thread(connection.check, queue)
+            await connection.run(connection.check, queue_name)
         except Exception as e:
             await self._drop(connection)
-            raise _failure(f"Could not open queue '{queue}'", e) from e
+            failure = _failure(f"Could not open queue '{queue_name}'", e)
+            # A connection the queue manager has closed since (a restart) says nothing
+            # about it now.
+            if reused and not isinstance(failure, PermanentDestinationError):
+                return False
+            raise failure from e
+        return True
 
     async def close(self) -> None:
         """Close this destination's own connection; a pooled one is only released."""
         await self._release_pooled()
         connection, self._connection = self._connection, None
         if connection is not None:
-            await _close(connection)
+            await connection.close()
 
 
 def _units(pending: Sequence[int], messages: Sequence[_Message]) -> Iterator[List[int]]:

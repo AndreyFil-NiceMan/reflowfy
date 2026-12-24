@@ -4,13 +4,14 @@ The fake keeps a queue manager's state: what was put is on the queue only once c
 The real client and a real queue manager are in tests/e2e/destinations/test_ibm_mq_destination.py.
 """
 
+import asyncio
 import importlib
 import json
 import logging
 import os
-import time
+import threading
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pytest
 from opentelemetry import trace
@@ -84,6 +85,7 @@ class FakeMQ:
         self.stat_reasons: List[int] = []  # what each unit's asynchronous puts answer
         self.commit_errors: List[Exception] = []
         self.spans: List[Any] = []
+        self.open_queues = 0
         fake = self
 
         class QueueManager:
@@ -121,9 +123,10 @@ class FakeMQ:
                 if fake.open_errors:
                     raise fake.open_errors.pop(0)
                 self.manager, self.name = manager, name
+                fake.open_queues += 1
 
             def close(self) -> None:
-                pass
+                fake.open_queues -= 1
 
             def put(self, body: bytes, md: Any, pmo: Any) -> None:
                 if fake.put_errors:
@@ -176,6 +179,28 @@ def records(count: int) -> List[Dict[str, Any]]:
 
 def sent_ids(mq: FakeMQ) -> List[int]:
     return [m["body"]["id"] for m in mq.queue]
+
+
+async def until(true: Callable[[], bool]) -> None:
+    for _ in range(10_000):
+        if true():
+            return
+        await asyncio.sleep(0.001)
+    raise AssertionError("did not happen")
+
+
+def hold_puts(mq: FakeMQ) -> Tuple[threading.Event, threading.Event]:
+    """Puts say that they began, then wait to go on."""
+    putting, go_on = threading.Event(), threading.Event()
+    original = mq.Queue.put
+
+    def held(self: Any, *args: Any) -> None:
+        putting.set()
+        go_on.wait(30)
+        original(self, *args)
+
+    mq.Queue.put = held
+    return putting, go_on
 
 
 class TestSettings:
@@ -341,6 +366,10 @@ class TestProperties:
             (lambda r: {"t": r["tenant"]}, "function failed on record 2 of 2: KeyError"),
             (lambda r: {"t": r.get("tenant", 5)}, "'t' on record 2 of 2 is int"),
             (lambda r: r.get("tenant") and {} or [1], "on record 1 of 2 must be a mapping"),
+            (
+                lambda r: {"t": r.get("tenant", "\ud800")},
+                "'t' on record 2 of 2 is not valid Unicode",
+            ),
         ],
     )
     async def test_a_bad_record_fails_before_anything_is_sent(
@@ -427,13 +456,71 @@ class TestErrors:
             await destination().send_with_retry(records(1))  # 2538 is retried, 2035 is not
         assert mq.connect_errors == []
 
-    async def test_a_server_that_never_answers(
+    async def test_a_server_that_never_answers_costs_other_jobs_nothing(
         self, mq: FakeMQ, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(ibm_mq, "CONNECT_TIMEOUT_SECONDS", 0.05)
-        monkeypatch.setattr(ibm_mq, "_load_client", lambda: time.sleep(0.4))
-        with pytest.raises(DestinationError, match="no answer within 0.05s"):
-            await destination().send(records(1))
+        monkeypatch.setattr(ibm_mq, "CONNECT_TIMEOUT_SECONDS", 0.01)
+        answer = threading.Event()
+        monkeypatch.setattr(ibm_mq, "_load_client", lambda: answer.wait(30) and mq)
+        try:
+            # More than asyncio's shared pool has threads (cpu + 4, at most 32).
+            for _ in range(40):
+                with pytest.raises(DestinationError, match="no answer within 0.01s"):
+                    await destination().send(records(1))
+            assert await asyncio.wait_for(asyncio.to_thread(lambda: "free"), 5) == "free"
+        finally:
+            answer.set()
+        await until(lambda: [c.disconnected for c in mq.connections] == [1] * 40)
+
+    async def test_a_send_stopped_before_its_commit_writes_nothing(self, mq: FakeMQ) -> None:
+        # Its records would be sent again: nobody is told they were written.
+        async with loop_pool_scope() as pool:
+            d = destination()
+            putting, go_on = hold_puts(mq)
+            sending = asyncio.create_task(d.send(records(3)))
+            await until(putting.is_set)
+            waiting = asyncio.create_task(destination().send([{"id": 9}]))
+            (entry,) = pool._entries.values()
+            await until(lambda: entry.item._calls.qsize() == 1)
+            sending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await sending
+            waiting.cancel()  # stopped before its turn on the connection: never run
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+            go_on.set()
+            await d.close()
+            await destination().send([{"id": 7}])  # on a new connection
+            assert sent_ids(mq) == [7]
+            assert len(mq.connections) == 2
+
+    async def test_closing_does_not_wait_for_a_call_that_hangs(
+        self, mq: FakeMQ, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(ibm_mq, "CLOSE_TIMEOUT_SECONDS", 0.05)
+        putting, go_on = hold_puts(mq)
+        sending = asyncio.create_task(destination().send(records(1)))
+        await until(putting.is_set)
+        sending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(sending, 5)
+        assert mq.connections[0].disconnected == 0
+        go_on.set()
+        await until(lambda: mq.connections[0].disconnected == 1)
+        assert mq.queue == []
+
+    async def test_a_job_stopped_while_connecting_leaves_no_connection(
+        self, mq: FakeMQ, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        loading, go_on = threading.Event(), threading.Event()
+        monkeypatch.setattr(ibm_mq, "_load_client", lambda: (loading.set(), go_on.wait(30)) and mq)
+        sending = asyncio.create_task(destination().send(records(1)))
+        await until(loading.is_set)
+        sending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await sending
+        go_on.set()
+        await until(lambda: [c.disconnected for c in mq.connections] == [1])
 
     async def test_written_records_are_reported_by_unit(
         self, mq: FakeMQ, monkeypatch: pytest.MonkeyPatch
@@ -458,6 +545,7 @@ class TestConnections:
             await destination(username="other", password="x").send(records(1))
             assert len(mq.connections) == 2
             assert [c.disconnected for c in mq.connections] == [0, 0]
+            assert mq.open_queues == 0  # a connection may hold only so many
         assert [c.disconnected for c in mq.connections] == [1, 1]
 
     async def test_a_pooled_connection_that_failed_is_replaced(self, mq: FakeMQ) -> None:
@@ -479,8 +567,20 @@ class TestHealth:
         assert await d.health_check()
         assert len(mq.connections) == 2
 
+    async def test_a_dead_server_and_a_refusal_are_asked_once(self, mq: FakeMQ) -> None:
+        # Twice would double the wait of a connect, and the failed logins of an account.
+        mq.connect_errors = [MQMIError(2, 2538), MQMIError(2, 2035)]
+        assert not await destination().health_check()
+        assert len(mq.connect_errors) == 1
+        d = destination()
+        mq.connect_errors = []
+        assert await d.health_check()
+        mq.open_errors = [MQMIError(2, 2035), MQMIError(2, 2035)]
+        assert not await d.health_check()
+        assert len(mq.open_errors) == 1
+
     async def test_unhealthy(self, mq: FakeMQ, caplog: pytest.LogCaptureFixture) -> None:
-        mq.open_errors = [MQMIError(2, 2085), MQMIError(2, 2085)]
+        mq.open_errors = [MQMIError(2, 2085)]
         target = logging.getLogger("reflowfy")
         target.addHandler(caplog.handler)
         try:
@@ -499,6 +599,8 @@ class TestLoadingTheClient:
             raise ImportError("libmqm_r.so: cannot open shared object file")
 
         monkeypatch.setattr(importlib, "import_module", missing)
+        monkeypatch.setenv("MQTCPTIMEOUT", "x")
+        monkeypatch.setenv("MQRCVBLKTO", "x")
 
         with pytest.raises(PermanentDestinationError, match="libmqm_r.so.*reflowfy\\[ibmmq\\]"):
             await destination().send_with_retry(records(1))
@@ -511,12 +613,14 @@ class TestLoadingTheClient:
             raise ImportError("libmqm_r.so: cannot open shared object file")
 
         monkeypatch.setenv("MQTCPTIMEOUT", "3")
+        monkeypatch.setenv("MQRCVBLKTO", "4")
         monkeypatch.setattr(importlib, "import_module", missing)
         with pytest.raises(PermanentDestinationError) as failed:
             ibm_mq._load_client()
         for part in ("libmqm_r.so", "reflowfy[ibmmq]", "redistributable", "LD_LIBRARY_PATH"):
             assert part in str(failed.value)
         assert os.environ["MQTCPTIMEOUT"] == "3"  # the user's own wins
+        assert os.environ["MQRCVBLKTO"] == "4"
 
     @pytest.mark.parametrize(
         ("writable", "own", "expected"),
@@ -531,6 +635,7 @@ class TestLoadingTheClient:
         expected: Optional[str],
     ) -> None:
         monkeypatch.setenv("MQTCPTIMEOUT", "x")
+        monkeypatch.setenv("MQRCVBLKTO", "x")
         monkeypatch.setenv("MQ_OVERRIDE_DATA_PATH", own or "")
         if own is None:
             monkeypatch.delenv("MQ_OVERRIDE_DATA_PATH")
