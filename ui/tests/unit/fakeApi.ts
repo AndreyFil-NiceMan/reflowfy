@@ -4,6 +4,7 @@
 // can say what the console sent.
 import { vi } from 'vitest'
 import type * as A from '../../src/api/schema'
+import type { RecordSearch } from '../../src/api/live'
 
 type Row = Record<string, unknown>
 
@@ -523,6 +524,8 @@ export interface FakeApi {
     health: A.SystemHealth | null
     /** `/analytics/*`; null: 404, as a deployment with analytics off. */
     history: History | null
+    /** The Elasticsearch sources Archaeologist offers; null: a manager without it. */
+    searchable: A.SearchableSource[] | null
   }
   /** Answer `method path` (a regex on the path) with this status and body instead, until the
    * function it returns is called. */
@@ -601,6 +604,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       day: null,
       health: null,
       history: null,
+      searchable: null,
     },
     fail(method, route, status, body) {
       const failure = { method, route, status, body: body ?? { detail: `HTTP ${status}` } }
@@ -846,6 +850,19 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       j.execution_id = 'e-dlq-0009'
       db.executions.unshift(execution({ execution_id: 'e-dlq-0009', pipeline_name: j.pipeline_name, state: 'pending', created_at: ago(0) }))
       return ok('POST /dlq/jobs/{job_id}/dispatch', { dispatched_count: 1, execution_id: 'e-dlq-0009', execution_ids: ['e-dlq-0009'], message: 'Dispatched 1 job(s)' })
+    }
+    // A manager from before Archaeologist does not know these.
+    if (c.path.startsWith('/archaeologist/') && db.searchable) {
+      if (c.method === 'GET') return ok('GET /archaeologist/sources', { enabled: true, sources: db.searchable })
+      if (c.path === '/archaeologist/search') {
+        const { source, index, id_field, query } = c.body as RecordSearch
+        const n = api.sent('POST', /search$/).length
+        return ok('POST /archaeologist/search', { source, index, id_field, query, pit_id: `pit-${n}`, records: 2, digest: 'two', documents: 4, repeated: 1, without_id: 1, samples: ['A-1', 'A-2'], minutes: 30 })
+      }
+      const b = c.body as { pipeline_name: string }
+      const id = `e-new-${String(db.executions.length).padStart(4, '0')}`
+      db.executions.unshift(execution({ execution_id: id, pipeline_name: b.pipeline_name, state: 'pending', total_jobs: 0, jobs_dispatched: 0, jobs_completed: 0, created_at: ago(0), plan_complete: false }))
+      return ok('POST /archaeologist/run', { execution_id: id, pipeline_name: b.pipeline_name, mode: 'local', state: 'pending', message: '', status_url: '' }, 202)
     }
     if (c.method === 'POST' && c.path === '/dlq/schedule') {
       const b = c.body as { pipeline_name: string; job_payload: Row; delay_minutes?: number; rate_limit?: number; record_rate_limit?: number; reason?: string }

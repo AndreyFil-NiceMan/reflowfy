@@ -562,6 +562,7 @@ export function toHealth(r: A.SystemHealth): SystemHealth {
 const none = {}
 
 export const read = {
+  searchableSources: () => call('GET /archaeologist/sources', none),
   pipelines: () => call('GET /pipelines', none).then((r) => r.pipelines),
   schedules: () => call('GET /schedules', none, { query: { upcoming: 20 } }).then((r) => r.schedules),
   /** Newest first; the list is a plain array (`before` = the last id pages on from it). */
@@ -638,7 +639,25 @@ export function scheduleBody(pipeline: string, params: Record<string, unknown>, 
   }
 }
 
+/** What `POST /archaeologist/search` is asked. */
+export interface RecordSearch {
+  source: string
+  index: string
+  id_field: string
+  query: Record<string, unknown>
+  /** The search this one replaces, so its point in time is closed. */
+  replaces: Pick<A.FoundRecords, 'source' | 'pit_id'> | null
+}
+
+/** `POST /archaeologist/run`: a run with the records of a search. */
+export function foundBody(pipeline: string, found: A.FoundRecords, params: Record<string, unknown>, mode: ExecutionMode | null, options: RunOptions) {
+  const { source, index, id_field, query, pit_id, records, digest } = found
+  return { pipeline_name: pipeline, found: { source, index, id_field, query, pit_id, records, digest }, runtime_params: params, mode, ...options }
+}
+
 export const write = {
+  searchRecords: (search: RecordSearch) => call('POST /archaeologist/search', none, { body: search }),
+  runFound: (body: ReturnType<typeof foundBody>) => call('POST /archaeologist/run', none, { body }),
   cancel: (id: string) => call('POST /executions/{execution_id}/cancel', { execution_id: id }),
   pause: (id: string) => call('POST /executions/{execution_id}/pause', { execution_id: id }),
   resume: (id: string) => call('POST /executions/{execution_id}/resume', { execution_id: id }),

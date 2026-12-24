@@ -3,6 +3,7 @@
 // share it. Fields and their errors go by the id of their input (`p-<name>` for a parameter), so a
 // parameter called `reason` is not the run's reason.
 import { useMemo, useState } from 'react'
+import type { FoundRecords } from '../api/schema'
 import type { Pipeline, PipelineParameter, RunOptions } from '../api/types'
 import { num } from './format'
 
@@ -150,6 +151,7 @@ function inAnHour(): string {
 interface Typed {
   values: Values
   records?: string
+  found?: FoundRecords | null
   extra?: string
   rate?: string
   recordRate?: string
@@ -169,6 +171,11 @@ export interface RunForm {
   setExtra: (v: string) => void
   records: string
   setRecords: (v: string) => void
+  /** Records found in Elasticsearch, in place of `records`. The manager holds them: only how many,
+   * and the search that finds them again, are here. */
+  found: FoundRecords | null
+  setFound: (v: FoundRecords | null) => void
+  later: boolean
   rate: string
   setRate: (v: string) => void
   recordRate: string
@@ -216,7 +223,9 @@ export function useRunForm(p: Pipeline | undefined, from: Prefill | undefined, l
 
   const errors: FieldError[] = []
   const add = (id: string, label: string, text: string | null) => text && errors.push({ id, label, text })
-  const read = useMemo(() => (push ? readRecords(records) : { records: null, error: null }), [push, records])
+  // Queued, the run would start after the search is gone.
+  const found = push && !later ? (typed.found ?? null) : null
+  const read = useMemo(() => (push && !found ? readRecords(records) : { records: null, error: null }), [push, found, records])
   add('records', 'records', read.error)
   for (const x of p?.parameters ?? []) add(`p-${x.name}`, x.name, parameterError(x, values[x.name]))
   add('extra-params', 'parameters', isObject(extraParams) ? null : 'Enter a JSON object, e.g. {"region": "eu"}.')
@@ -237,8 +246,9 @@ export function useRunForm(p: Pipeline | undefined, from: Prefill | undefined, l
     if (x.type !== 'bool' && String(v).trim() === '') continue
     params[x.name] = coerce(x, v)
   }
-  if (push) params.records = read.records ?? []
+  if (push && !found) params.records = read.records ?? []
   if (prior.note) notes.records = prior.note
+  if (typed.found && later) notes.records = 'Records from Archaeologist cannot wait in the DLQ: start the run now, or paste them here.'
 
   return {
     values,
@@ -249,6 +259,9 @@ export function useRunForm(p: Pipeline | undefined, from: Prefill | undefined, l
     setExtra: (v) => type({ extra: v }),
     records,
     setRecords: (v) => type({ records: v }),
+    found,
+    setFound: (v) => type({ found: v }),
+    later,
     rate,
     setRate: (v) => type({ rate: v }),
     recordRate,

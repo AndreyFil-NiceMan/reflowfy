@@ -1,0 +1,84 @@
+feature = "Archaeologist: a push pipeline's records found in Elasticsearch"
+
+[[cover]]
+what = """The run page of a push pipeline finds its records in Elasticsearch instead of having them
+pasted. A search names one of the project's Elasticsearch sources (functions of sources/ and
+pipelines that read Elasticsearch), an index, a field and a query; it answers how many different
+values the field has and the first of them. A run started with it reads the same values again on
+the same point in time, so what was approved is what is pushed, one record per value:
+{field: value}. A search that expired, or finds other values, is refused. ARCHAEOLOGIST_ENABLED
+turns it off. Its panel is tested in ui/tests/unit/page-run-pipeline.test.tsx and
+ui/tests/e2e/demo/run.spec.ts."""
+source = [
+    "reflowfy/reflow_manager/archaeologist.py",
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/schemas.py",
+    "reflowfy/sources/elastic.py",
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/core/exceptions.py",
+    "reflowfy/contracts/archaeologist.py",
+    "reflowfy/contracts/executions.py",
+    "reflowfy/contracts/__init__.py",
+    "reflowfy/api/manager_proxy.py",
+]
+unit = [
+    "tests/unit/test_archaeologist.py::TestFindIds::test_every_page_is_read_and_each_id_is_kept_once",
+    "tests/unit/test_archaeologist.py::TestFindIds::test_a_list_and_a_nested_field_give_each_of_their_values",
+    "tests/unit/test_archaeologist.py::TestFindIds::test_equal_values_of_two_types_are_two_ids",
+    "tests/unit/test_archaeologist.py::TestFindIds::test_the_documents_own_id",
+    "tests/unit/test_archaeologist.py::TestFindIds::test_the_same_search_is_read_again_on_its_point_in_time",
+    "tests/unit/test_archaeologist.py::TestFindIds::test_what_is_typed_is_never_a_template",
+    "tests/unit/test_archaeologist.py::TestFindIds::test_too_many_documents_are_refused_and_the_search_is_closed",
+    "tests/unit/test_archaeologist.py::TestFindIds::test_a_loaded_search_stays_open_when_reading_it_again_fails",
+    "tests/unit/test_archaeologist.py::TestFindIds::test_no_request_outlives_the_time_given",
+    "tests/unit/test_archaeologist.py::TestFindIds::test_only_a_range_has_its_now_fixed",
+    "tests/unit/test_archaeologist.py::TestFindIds::test_closing_a_search_waits_two_seconds_at_most",
+    "tests/unit/test_archaeologist.py::TestFindIds::test_an_address_the_client_refuses_is_no_connection",
+    "tests/unit/test_archaeologist.py::TestFindIds::test_connection_only_keeps_the_login_and_fills_its_templates",
+    "tests/unit/test_archaeologist.py::TestSearchableSources::test_functions_objects_and_pipelines_that_read_elasticsearch",
+    "tests/unit/test_archaeologist.py::TestSearchableSources::test_a_source_is_asked_for_once_unless_it_failed",
+    "tests/unit/test_archaeologist.py::TestSearchableSources::test_a_pipeline_that_cannot_be_described_leaves_the_others",
+    "tests/unit/test_archaeologist.py::TestSearchableSources::test_a_pipeline_that_needs_a_run_is_asked_once",
+    "tests/unit/test_archaeologist.py::TestSearchableSources::test_a_pipeline_and_a_function_of_one_name_are_both_offered",
+    "tests/unit/test_archaeologist.py::TestSearchableSources::test_a_source_left_out_is_logged_with_its_reason",
+    "tests/unit/test_archaeologist.py::TestSearchRoute::test_it_says_how_many_and_the_first_ids",
+    "tests/unit/test_archaeologist.py::TestSearchRoute::test_a_pasted_search_body_gives_its_query",
+    "tests/unit/test_archaeologist.py::TestSearchRoute::test_a_replaced_search_is_closed_on_its_own_source",
+    "tests/unit/test_archaeologist.py::TestSearchRoute::test_what_cannot_be_searched",
+    "tests/unit/test_archaeologist.py::TestSearchRoute::test_an_error_of_elasticsearch_is_told",
+    "tests/unit/test_archaeologist.py::TestSearchRoute::test_the_sources_are_listed_without_their_password",
+    "tests/unit/test_archaeologist.py::TestSearchRoute::test_a_deployment_can_turn_it_off",
+    "tests/unit/test_archaeologist.py::TestRunRoute::test_the_reason_never_holds_part_of_a_password_the_query_quotes",
+    "tests/unit/test_archaeologist.py::TestRunRoute::test_the_run_gets_one_record_per_id",
+    "tests/unit/test_archaeologist.py::TestRunRoute::test_a_refused_run_keeps_the_search",
+    "tests/unit/test_archaeologist.py::TestRunRoute::test_other_records_than_were_loaded_are_not_run",
+    "tests/unit/test_archaeologist.py::TestRunRoute::test_a_search_that_expired_says_so",
+    "tests/unit/test_console_types.py::test_the_committed_types_are_what_the_api_declares",
+    "tests/unit/test_api_manager_proxy.py::test_every_forwarded_route_exists_on_the_manager_with_its_answer_model",
+]
+e2e = [
+    "tests/e2e/test_archaeologist.py::test_the_projects_elasticsearch_sources_are_offered",
+    "tests/e2e/test_archaeologist.py::test_every_match_is_counted_and_each_id_once",
+    "tests/e2e/test_archaeologist.py::test_nested_large_and_own_ids",
+    "tests/e2e/test_archaeologist.py::test_the_run_gets_exactly_what_was_loaded",
+    "tests/e2e/test_archaeologist.py::test_what_is_refused_says_why",
+    "tests/e2e/test_archaeologist.py::test_a_run_that_is_refused_keeps_the_search",
+    "tests/e2e/test_archaeologist.py::test_a_new_search_closes_the_one_it_replaces",
+    "tests/e2e/test_archaeologist.py::test_an_index_that_may_not_be_read_says_so",
+    "tests/e2e/test_archaeologist.py::test_a_function_without_an_annotation_is_not_called",
+    "tests/e2e/test_archaeologist.py::test_a_deployment_can_turn_it_off",
+    "tests/e2e/test_archaeologist.py::test_a_search_of_too_much_or_too_long_is_refused",
+    "tests/e2e/test_archaeologist.py::test_the_jobs_of_a_pipeline_still_share_one_now",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_archaeologist.py::test_the_workers_deliver_each_record_found_once",
+]
+
+[cover.observability]
+logs = [
+    "archaeologist_source_left_out",
+    "archaeologist_searched",
+    "archaeologist_records_changed",
+    "archaeologist_search_failed",
+    "archaeologist_run_started",
+]

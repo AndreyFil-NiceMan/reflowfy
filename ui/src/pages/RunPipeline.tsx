@@ -1,9 +1,9 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { CalendarClock, CircleAlert, Play } from 'lucide-react'
-import { ActionError, runPipeline, scheduleDlq, useStore, useWatchExecution } from '../api/store'
+import { ActionError, runFound, runPipeline, scheduleDlq, useStore, useWatchExecution } from '../api/store'
 import { url } from '../api/client'
-import { runRequest, scheduleBody } from '../api/live'
+import { foundBody, runRequest, scheduleBody } from '../api/live'
 import type { ExecutionMode, RunOptions } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Plate } from '../components/bits'
@@ -72,11 +72,16 @@ function RunPipelineForm({ name }: { name: string }) {
     )
   }
 
-  const { errors, params, options, parsed, when } = form
-  const jobsEstimate = p.kind === 'push' && parsed ? Math.ceil(parsed.length / (p.records_per_job ?? 100)) : null
+  const { errors, params, options, parsed, when, found } = form
+  const pushed = found?.records ?? parsed?.length ?? null
+  const jobsEstimate = pushed === null ? null : Math.ceil(pushed / (p.records_per_job ?? 100))
 
   const curl = curlOf(
-    later ? dlqRequest(p.name, params, when, options) : { route: p.run_path, ...runRequest(p, params, mode, options) },
+    later
+      ? dlqRequest(p.name, params, when, options)
+      : found
+        ? { route: '/archaeologist/run', body: foundBody(p.name, found, params, mode, options) }
+        : { route: p.run_path, ...runRequest(p, params, mode, options) },
     token,
   )
 
@@ -92,7 +97,7 @@ function RunPipelineForm({ name }: { name: string }) {
           toast('ok', <>Queued in the DLQ for {new Date(when).toLocaleString('en-GB')}. <Link to="/dlq">Open DLQ</Link></>)
           navigate('/dlq')
         } else {
-          const id = await runPipeline(p.name, params, { mode, ...options })
+          const id = found ? await runFound(p.name, found, params, { mode, ...options }) : await runPipeline(p.name, params, { mode, ...options })
           toast('ok', `${p.name} accepted (202). Planning has started.`)
           navigate(`/executions/${id}`)
         }
@@ -163,7 +168,7 @@ function RunPipelineForm({ name }: { name: string }) {
             <dl className="kv">
               <dt>Route</dt>
               <dd className="mono" style={{ fontSize: 12 }}>
-                {later ? 'POST /dlq/schedule' : `POST ${p.run_path}`}
+                {later ? 'POST /dlq/schedule' : `POST ${found ? '/archaeologist/run' : p.run_path}`}
               </dd>
               <dt>Mode</dt>
               <dd>{(later ? null : mode) ?? `deployment default${deployed ? ` (${deployed})` : ''}`}</dd>
@@ -181,7 +186,7 @@ function RunPipelineForm({ name }: { name: string }) {
                 <>
                   <dt>Jobs</dt>
                   <dd className="num">
-                    {num(jobsEstimate)} ({num(parsed!.length)} records ÷ {p.records_per_job})
+                    {num(jobsEstimate)} ({num(pushed!)} records ÷ {p.records_per_job})
                   </dd>
                 </>
               )}

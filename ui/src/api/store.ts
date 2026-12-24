@@ -13,7 +13,9 @@ import {
   EXECUTIONS,
   PIPELINES,
   SCHEDULES,
+  SEARCHABLE,
   errorsFor as mockErrorsFor,
+  foundIn,
   jobAt,
   nextCron,
   rng,
@@ -816,6 +818,35 @@ export async function runPipeline(
   const p = state.pipelines.find((x) => x.name === name)
   if (!p) throw new ActionError(`Pipeline '${name}' not found (404)`)
   const r = await call(() => live.write.run(p, params, opts.mode, opts))
+  await refresh()
+  return r.execution_id
+}
+
+/** The Elasticsearch sources Archaeologist can search; null when this deployment does not have it
+ * (turned off, or a manager from before it). */
+export async function searchableSources(): Promise<A.SearchableSource[] | null> {
+  if (!isLive()) return SEARCHABLE
+  try {
+    const r = await live.read.searchableSources()
+    return r.enabled ? r.sources : null
+  } catch {
+    return null
+  }
+}
+
+export function searchRecords(search: live.RecordSearch): Promise<A.FoundRecords> {
+  return isLive() ? call(() => live.write.searchRecords(search)) : Promise.resolve(foundIn(search))
+}
+
+export async function runFound(
+  name: string,
+  found: A.FoundRecords,
+  params: Record<string, unknown>,
+  opts: RunOptions & { mode: ExecutionMode | null },
+): Promise<string> {
+  const { mode, ...options } = opts
+  if (!isLive()) return mock_runPipeline(name, { ...params, records: Array(found.records).fill({}) }, opts)
+  const r = await call(() => live.write.runFound(live.foundBody(name, found, params, mode, options)))
   await refresh()
   return r.execution_id
 }

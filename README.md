@@ -223,9 +223,9 @@ A plain function that returns a configured connector is all it takes. Put it in 
 ```python
 # sources/prod_elastic.py
 import os
-from reflowfy import elastic_source
+from reflowfy import BaseSource, elastic_source
 
-def prod_elastic(**overrides):
+def prod_elastic(**overrides) -> BaseSource:
     return elastic_source(
         url=os.getenv("ELASTIC_URL"),
         index="production-logs",

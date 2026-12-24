@@ -344,6 +344,16 @@ Notes:
   Tests: `tests/unit/test_push_pipeline_resolve_source.py`, `test_job_planning_scale.py`,
   `test_core_gaps.py::TestPushPipeline`; E2E `tests/e2e/test_push_pipeline.py`.
 
+### Archaeologist (a push run's records from Elasticsearch)
+
+The console's run page of a PushPipeline finds its records with a search (`reflow_manager/archaeologist.py`, `ElasticSource.find_ids`, routes `GET /archaeologist/sources`, `POST /archaeologist/search`, `POST /archaeologist/run`, all in `FORWARDED`). There is no registry of sources, so `searchable_sources` (each once per process; a function again while it fails) offers the functions of `sources/` modules annotated `-> BaseSource` that need no argument (no other is called: it could do anything; `NotAnnotated` in the log), the `ElasticSource` objects there and the pipelines whose `define_source` builds one from the defaults (`source_without_run`), as a connection only (`connection_only`).
+
+- **What was approved is what runs, and it never travels.** A search reads every value of the field on a point in time kept `KEPT_MINUTES` (30), and answers its `pit_id`, the count, a digest of the IDs and ten samples. The run names that search and the digest; the manager reads the values again there and refuses (409) other IDs (`now` is fixed in `range` clauses only) or a search that is gone. Closing a search waits `CLOSE_SECONDS` (2) at most, so a started run is never told as a failure.
+- One record per value, `{id_field: value}`: each once (`1`, `True` and `"1"` are three), documents without it counted and left out. At most `MAX_DOCUMENTS` (200 000) and `SEARCH_SECONDS` (20, under the proxy's 30).
+- What is typed is data: `find_ids` renders no template. An error of Elasticsearch gives its type and reason, never a login.
+- The run is an ordinary `/run` (`run_pipeline`), its `reason` naming the search. Not for the DLQ: the search would be gone.
+- Logs `archaeologist_searched` (`for_run`), `archaeologist_records_changed`, `archaeologist_search_failed`, `archaeologist_run_started`, `archaeologist_source_left_out`; no metric (a person's action). `ARCHAEOLOGIST_ENABLED=false` turns it off. Console: `components/Archaeologist.tsx`, `lib/runForm.ts` (`found`). Map: `docs/features/archaeologist.toml`.
+
 ### Starting a pipeline from a job: `start_pipeline`
 
 `start_pipeline(name, *, records=None, params=None, rate_limit=None)` (`core/pipeline_starts.py`,
