@@ -175,6 +175,7 @@ def test_a_wrong_setting_fails_the_job_with_what_is_wrong(manager, settings, mes
         ("list", "properties on record 1 of 20 must be a mapping of name to str, got list"),
         ("number", "property 'id' on record 1 of 20 is int; property values must be str"),
         ("text", "property 'name' on record 1 of 20 is not valid Unicode text"),
+        ("nul", "property 'name' on record 1 of 20 has a NUL character"),
     ],
 )
 def test_a_properties_function_that_is_wrong_writes_nothing(manager, queue, function, message):

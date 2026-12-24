@@ -485,6 +485,11 @@ class IBMMQDestination(BaseDestination):
                         f"ibm_mq_destination: property {name!r} on record {index + 1} of "
                         f"{total} is not valid Unicode text"
                     ) from e
+                if "\x00" in text:
+                    raise ValueError(
+                        f"ibm_mq_destination: property {name!r} on record {index + 1} of "
+                        f"{total} has a NUL character, where MQ would cut it off"
+                    )
             messages.append(message)
         return messages
 

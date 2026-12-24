@@ -380,6 +380,10 @@ class TestProperties:
             (lambda r: {"t": r.get("tenant", 5)}, "'t' on record 2 of 2 is int"),
             (lambda r: r.get("tenant") and {} or [1], "on record 1 of 2 must be a mapping"),
             (
+                lambda r: {"t": r.get("tenant", "a\x00b")},
+                "'t' on record 2 of 2 has a NUL character",
+            ),
+            (
                 lambda r: {"t": r.get("tenant", "\ud800")},
                 "'t' on record 2 of 2 is not valid Unicode",
             ),

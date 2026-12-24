@@ -106,6 +106,7 @@ BAD_FUNCTIONS: Dict[str, Callable[[Record], Any]] = {
     "list": lambda record: [record["id"]],
     "number": lambda record: {"id": record["id"]},
     "text": lambda record: {"name": "\ud800"},
+    "nul": lambda record: {"name": "a\x00b"},
 }
 
 
