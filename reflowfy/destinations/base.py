@@ -185,6 +185,15 @@ class BaseDestination(ABC):
         """
         return self.config
 
+    def record_place(self, record: Any) -> Optional[str]:
+        """Where inside this destination ``record`` goes, for content dedup.
+
+        For a destination that a function of the record steers: ``identity_config`` cannot
+        tell two such functions apart, and taking one place for another loses the record.
+        None (the default) when ``identity_config`` says it all.
+        """
+        return None
+
     def span_target(self) -> Dict[str, Any]:
         """Where this destination writes, for its span: a topic, a host, a pipeline.
 

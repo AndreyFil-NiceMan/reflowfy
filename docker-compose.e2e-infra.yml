@@ -108,6 +108,29 @@ services:
       retries: 5
 
   # ============================================================================
+  # RabbitMQ for the rabbitmq_destination tests
+  # ============================================================================
+
+  e2e-rabbitmq:
+    image: ${E2E_RABBITMQ_IMAGE:-rabbitmq:4.1-alpine}
+    container_name: reflofy-e2e-rabbitmq
+    ports:
+      - '5673:5672'
+    environment:
+      # Not `guest`: the broker takes that one from localhost only.
+      RABBITMQ_DEFAULT_USER: reflowfy
+      RABBITMQ_DEFAULT_PASS: e2e
+    networks:
+      - reflowfy-network
+    healthcheck:
+      # Not rabbitmq-diagnostics: run as root while the broker boots, it takes over the
+      # cookie file and the broker dies.
+      test: ['CMD', 'nc', '-z', '127.0.0.1', '5672']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # ============================================================================
   # ClickHouse (the analytics history; the manager syncs into it)
   # ============================================================================
 
