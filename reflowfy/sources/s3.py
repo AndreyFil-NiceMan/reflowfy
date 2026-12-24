@@ -4,11 +4,10 @@
 # pyright: reportTypedDictNotRequiredAccess=false
 """AWS S3 source with pagination support."""
 
-import inspect
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, cast
 import boto3
-from botocore.exceptions import BotoCoreError, ClientError
 from reflowfy.core.literal import literal
+from reflowfy.core.s3_settings import CALL_ERRORS, check_client_settings, client_settings
 from reflowfy.core.types import Records, wrap_as_record
 from reflowfy.sources.base import BaseSource
 from reflowfy.sources.step_fetch import shared_client
@@ -18,17 +17,6 @@ from reflowfy.core.health import log_unhealthy
 from reflowfy.observability.logging import get_logger
 
 logger = get_logger(__name__)
-
-# What a read raises: an answer that is an error, and (BotoCoreError) no whole answer: a
-# timeout, a dropped connection, a body cut short.
-_READ_ERRORS = (ClientError, BotoCoreError)
-
-# Keyword arguments of boto3's client() a source passes on beside its own parameters.
-CLIENT_SETTINGS = frozenset(inspect.signature(cast(Any, boto3).Session.client).parameters) - {
-    "self",
-    "service_name",
-}
-
 
 CONTENT_TYPES = ("json", "csv", "text", "binary")
 
@@ -104,12 +92,7 @@ class S3Source(BaseSource):
             **kwargs: Additional boto3 client params (``aws_session_token``,
                 ``verify``, ``use_ssl``…); a name boto3 does not take raises
         """
-        unknown = sorted(set(kwargs) - CLIENT_SETTINGS - {"keys"})  # keys: from split()
-        if unknown:
-            raise TypeError(
-                f"s3_source: unknown setting {', '.join(unknown)}; it takes its own parameters "
-                f"and those of boto3.client ({', '.join(sorted(CLIENT_SETTINGS))})"
-            )
+        check_client_settings("s3_source", set(kwargs) - {"keys"})  # keys: from split()
         _check_content_type(content_type)
         config = {
             "bucket": bucket,
@@ -129,14 +112,7 @@ class S3Source(BaseSource):
 
     def connection_settings(self, config: Dict[str, Any]) -> Dict[str, Any]:
         """The arguments of ``boto3.client``."""
-        key_id = config.get("aws_access_key_id") or None
-        return {
-            **{k: v for k, v in config.items() if k in CLIENT_SETTINGS},
-            "region_name": config["region_name"],
-            "aws_access_key_id": key_id,
-            "aws_secret_access_key": config["aws_secret_access_key"] if key_id else None,
-            "endpoint_url": config.get("endpoint_url") or None,
-        }
+        return client_settings(config)
 
     def disconnect(self) -> None:
         self._client = None
@@ -176,7 +152,7 @@ class S3Source(BaseSource):
         try:
             response = client.get_object(Bucket=bucket, Key=key)
             body = response["Body"].read()
-        except _READ_ERRORS as e:
+        except CALL_ERRORS as e:
             raise SourceError("s3", f"Failed to read object {key}: {e}", e)
 
         if content_type == "json" and not body.strip():
@@ -287,7 +263,7 @@ class S3Source(BaseSource):
 
             return records
 
-        except _READ_ERRORS as e:
+        except CALL_ERRORS as e:
             raise SourceError("s3", f"Failed to fetch data: {e}", e)
 
     def split(self, runtime_params: Dict[str, Any]) -> Iterator["S3Source"]:

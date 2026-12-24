@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 from reflowfy.cli.commands.preview_report import TestOptions
 from reflowfy.cli.commands.test import run_single
 from reflowfy.core.abstract_pipeline import AbstractPipeline
+from reflowfy.core.delivery import current_delivery
 from reflowfy.sources.mock import MockSource
 
 
@@ -55,6 +56,17 @@ def test_run_single_sends_once_per_job_not_once_for_the_batch():
     assert destination.send_with_retry.call_count == 3
     sent_record_batches = [call.args[0] for call in destination.send_with_retry.call_args_list]
     assert all(len(batch) == 1 for batch in sent_record_batches)
+
+
+def test_each_job_is_sent_as_a_delivery_of_its_own():
+    destination = _make_destination()
+    seen = []
+    destination.send_with_retry.side_effect = lambda *_: seen.append(current_delivery())
+
+    assert run_single(_SplittingPipeline(destination), {}, TestOptions(limit=100, dry_run=False)).ok
+
+    assert len({delivery.job_id for delivery in seen}) == 3
+    assert {delivery.position for delivery in seen} == {0}
 
 
 def test_run_single_dry_run_sends_nothing():

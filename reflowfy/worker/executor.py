@@ -27,6 +27,7 @@ from reflowfy.core.exceptions import (
 )
 from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.execution_context import build_flat_runtime_params_from_metadata
+from reflowfy.core.delivery import delivering
 from reflowfy.core.record_rate import RecordRateStopped, acknowledged_scope, delivery_scope
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.literal import literal, literal_params, unmark_records
@@ -1268,7 +1269,7 @@ class WorkerExecutor(JobParking):
                         records=len(transformed_records),
                     ):
                         observer = acknowledged if claimed_record_hashes else None
-                        with acknowledged_scope(observer):
+                        with acknowledged_scope(observer), delivering(job_id, offset):
                             async with delivery_scope(pacer, progress, pipeline=pipeline):
                                 await destination.send_with_retry(
                                     transformed_records, runtime_params

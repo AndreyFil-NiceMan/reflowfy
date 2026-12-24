@@ -18,6 +18,7 @@ import os
 import sys
 import threading
 import time
+import uuid
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, TypeGuard, cast
@@ -34,6 +35,7 @@ from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.planning import ResolvedPlan, chunk
+from reflowfy.core.delivery import delivering
 from reflowfy.core.record_rate import delivery_scope
 from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.record import RecordDestination
@@ -230,8 +232,9 @@ def _send_job(
                 paced["job_wait"] = await rates.wait_for_job()
                 paced["started"] = time.monotonic()
                 progress = pacer.progress(records, 0, len(records)) if pacer else None
-                async with delivery_scope(pacer, progress, pipeline=pipeline):
-                    await destination.send_with_retry(records, job_params)
+                with delivering(str(uuid.uuid4())):
+                    async with delivery_scope(pacer, progress, pipeline=pipeline):
+                        await destination.send_with_retry(records, job_params)
             finally:
                 # A duck-typed destination may have no close().
                 close = getattr(destination, "close", None)

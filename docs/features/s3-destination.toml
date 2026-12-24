@@ -1,0 +1,71 @@
+feature = "S3 destination: a job's records as one object, or one object per record"
+
+[[cover]]
+what = """s3_destination writes a job as one object (json, jsonl, csv, gzip) per distinct prefix, named
+after the job and its content, so a job sent again replaces its own object and never another's; or
+one object per record at key=. Everything is built before the first write, a retry leaves out what
+was written, a 4xx is not retried, and no error or log holds a key. The client's arguments are
+built in core/s3_settings.py, which s3_source uses too."""
+source = [
+    "reflowfy/destinations/s3.py",
+    "reflowfy/core/s3_settings.py",
+    "reflowfy/sources/s3.py",
+    "reflowfy/__init__.py",
+]
+unit = [
+    "tests/unit/test_s3_destination.py::TestJobObject::test_a_job_is_one_json_array",
+    "tests/unit/test_s3_destination.py::TestJobObject::test_csv_has_every_records_columns",
+    "tests/unit/test_s3_destination.py::TestJobObject::test_the_same_job_again_replaces_its_object",
+    "tests/unit/test_s3_destination.py::TestJobObject::test_no_send_replaces_an_object_with_other_records",
+    "tests/unit/test_s3_destination.py::TestPerRecord::test_the_last_of_the_records_with_one_key_is_written",
+    "tests/unit/test_s3_destination.py::TestFailures::test_a_retry_leaves_out_the_objects_written",
+    "tests/unit/test_s3_destination.py::TestFailures::test_a_refused_request_is_not_retried",
+    "tests/unit/test_s3_destination.py::TestFailures::test_a_connection_error_is_retryable_and_names_its_type",
+    "tests/unit/test_s3_destination.py::TestSettings::test_a_paced_job_is_still_one_object",
+    "tests/unit/test_s3_destination.py::TestSettings::test_dedup_knows_the_place_and_not_how_it_is_reached",
+    "tests/unit/test_s3_destination.py::TestClient::test_jobs_share_a_client_and_other_credentials_do_not",
+    "tests/unit/test_s3_destination.py::test_the_objects_written_are_logged_without_their_keys",
+    "tests/unit/sources/test_s3_source_stubbed.py::test_fetch_missing_object_names_the_key",
+]
+e2e = [
+    "tests/e2e/destinations/test_s3_destination.py::test_s3_source_reads_what_was_written",
+    "tests/e2e/destinations/test_s3_destination.py::test_csv",
+    "tests/e2e/destinations/test_s3_destination.py::test_a_placeholder_in_the_prefix_partitions_each_job",
+    "tests/e2e/destinations/test_s3_destination.py::test_an_object_per_record_at_its_own_key",
+    "tests/e2e/destinations/test_s3_destination.py::test_of_a_jobs_records_with_one_key_the_last_stays",
+    "tests/e2e/destinations/test_s3_destination.py::test_a_bucket_that_does_not_exist_fails_the_run_naming_it",
+    "tests/e2e/destinations/test_s3_destination.py::test_a_record_that_cannot_be_written_fails_its_job_with_nothing_written",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_s3_destination.py::test_every_record_of_many_jobs_is_in_exactly_one_object",
+    "tests/e2e_distributed/test_s3_destination.py::test_a_missing_bucket_fails_the_run_and_a_retry_writes_it_once",
+]
+
+[cover.observability]
+# A job's outcome, retries, records and destination_type are the ones every destination has.
+logs = ["s3_objects_written", "s3_key_repeated", "s3_bucket_probe_forbidden"]
+
+[[cover]]
+what = """A destination can read which job it is sending (core/delivery.current_delivery: the job id
+and, for a parked job's slice, the records sent before it). The worker and `reflowfy test` set it
+around the send."""
+source = [
+    "reflowfy/core/delivery.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/cli/commands/test.py",
+]
+unit = [
+    "tests/unit/test_record_rate_parking.py::test_each_slice_is_sent_as_its_jobs_delivery_from_its_position",
+    "tests/unit/test_cli_test_command_send.py::test_each_job_is_sent_as_a_delivery_of_its_own",
+]
+e2e = [
+    "tests/e2e/destinations/test_s3_destination.py::test_each_job_is_one_object_named_after_it[json]",
+    "tests/e2e/destinations/test_s3_destination.py::test_a_parked_jobs_equal_slices_are_all_kept",
+    "tests/e2e/cli/test_s3_destination_cli.py::test_reflowfy_test_writes_one_object_per_job",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_s3_destination.py::test_a_parked_jobs_equal_slices_are_all_kept_on_workers",
+]
+
+[cover.observability]
+none = "hands the job id the log lines already carry to the destination; no outcome, state or decision of its own"

@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from reflowfy.core.delivery import current_delivery
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.core.exceptions import PermanentDestinationError
@@ -351,6 +352,23 @@ def _parked() -> float:
 
 def _events(caplog, name: str) -> List[Any]:
     return [r for r in caplog.records if getattr(r, "event", None) == name]
+
+
+async def test_each_slice_is_sent_as_its_jobs_delivery_from_its_position(
+    db, db_file, monkeypatch
+) -> None:
+    seen: List[Any] = []
+
+    class Seeing(_Sent):
+        async def send(self, records: Any, metadata: Any = None) -> None:
+            seen.append(current_delivery())
+
+    _register(monkeypatch, Seeing())
+    for _ in range(3):
+        assert await _run(db_file, _payload()) is True
+
+    assert seen == [("j", 0), ("j", 5), ("j", 10)]
+    assert current_delivery() is None
 
 
 async def test_a_long_job_is_sent_in_slices_over_several_deliveries(
