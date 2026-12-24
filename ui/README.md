@@ -28,7 +28,7 @@ run it before `python -m build`. A wheel built without it has no `/ui`, and the 
 
 | Route | What it is for |
 | --- | --- |
-| `#/` Overview | Service strip, **run timeline** (6 h + next hour), **Now running**, throughput with 24 h totals, **Next scheduled runs**, needs attention, failures by error type, recently finished |
+| `#/` Overview | The time range, a zoomable **timeline** of every run with the jobs finished over time and each pipeline's failures and success, a run's details beside it, and the range's errors |
 | `#/executions` | Every run: state filter with counts, search, pipeline, trigger and time range filters, sortable columns, paging |
 | `#/executions/:id` | Kibana link, "synced Ns ago" once finished; job flow, checkpoints, in-flight capacity, rate limit, job_retry; tabs for jobs, errors (grouped, retry by error text), child pipelines (lineage), params, lifecycle hooks; job drawer (trace waterfall when kept, v2 job message, worker log, Kibana link); why it was started; send to the DLQ with its params and limits; pause, resume, retry failed, cancel, force fail |
 | `#/pipelines` | The registry by folder, each with its station plate, last run and schedule |

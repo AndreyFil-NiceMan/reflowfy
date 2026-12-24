@@ -4,7 +4,7 @@ feature = "S3 destination: a job's records as one object, or one object per reco
 what = """s3_destination writes a job as one object (json, jsonl, csv, gzip) per distinct prefix, named
 after the job and its content, so a job sent again replaces its own object and never another's; or
 one object per record at key=. Everything is built before the first write, a retry leaves out what
-was written, a 4xx is not retried, and no error or log holds a key. Before the send the health
+was written, a refused request is not retried, and no error or log holds a key. Before the send the health
 check asks for the bucket; not being allowed to look (403) is healthy and logged. A
 @destination(per_record=True) may return one per record. The client's arguments are
 built in core/s3_settings.py, which s3_source uses too."""
@@ -22,6 +22,7 @@ unit = [
     "tests/unit/test_s3_destination.py::TestPerRecord::test_the_last_of_the_records_with_one_key_is_written",
     "tests/unit/test_s3_destination.py::TestFailures::test_a_retry_leaves_out_the_objects_written",
     "tests/unit/test_s3_destination.py::TestFailures::test_a_refused_request_is_not_retried",
+    "tests/unit/test_s3_destination.py::TestFailures::test_only_a_temporary_redirect_is_tried_again",
     "tests/unit/test_s3_destination.py::TestFailures::test_a_connection_error_is_retryable_and_names_its_type",
     "tests/unit/test_s3_destination.py::TestFailures::test_a_failure_lets_the_writes_under_way_finish_and_starts_no_other",
     "tests/unit/test_s3_destination.py::TestHealth::test_the_bucket_answers",
@@ -59,7 +60,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_s3_destination.py::test_every_record_of_many_jobs_is_in_exactly_one_object",
     "tests/e2e_distributed/test_s3_destination.py::test_a_missing_bucket_fails_the_run_and_a_retry_writes_it_once",
 ]
-e2e_exempt = { "reflowfy/destinations/s3.py:206-208" = "a send outside every connection pool: the worker, local mode and `reflowfy test` always open one; unit-tested (test_the_authors_config_wins_over_the_defaults)", "reflowfy/destinations/s3.py:437-438" = "closing that client of the destination's own; unit-tested (the same test)", "reflowfy/__init__.py:81-82" = "boto3 not installed, which the stack's images and the host have; unit-tested (test_s3_source_without_boto3_says_how_to_install)" }
+e2e_exempt = { "reflowfy/destinations/s3.py:213-215" = "a send outside every connection pool: the worker, local mode and `reflowfy test` always open one; unit-tested (test_the_authors_config_wins_over_the_defaults)", "reflowfy/destinations/s3.py:444-445" = "closing that client of the destination's own; unit-tested (the same test)", "reflowfy/__init__.py:84-85" = "boto3 not installed, which the stack's images and the host have; unit-tested (test_s3_source_without_boto3_says_how_to_install)" }
 
 [cover.observability]
 # A job's outcome, retries, records and destination_type are the ones every destination has.

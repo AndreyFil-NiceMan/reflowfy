@@ -18,10 +18,15 @@ from aiokafka.errors import KafkaError
 from aiokafka.record.legacy_records import LegacyRecordBatchBuilder
 from reflowfy.core.kafka_settings import connection_kwargs
 from reflowfy.core.record_rate import observing_sends, report_sent
-from reflowfy.core.record_templates import fill, fill_value
-from reflowfy.core.record_templates import json_problem as _json_problem
+from reflowfy.core.record_templates import fill_value
 from reflowfy.destinations.delivered import mark_written, still_to_send
 from reflowfy.destinations.base import BaseDestination, RetryConfig
+from reflowfy.destinations.message_fields import (
+    build_headers,
+    check_headers,
+    computed,
+    json_value,
+)
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.core.health import log_unhealthy, note_unhealthy
 
@@ -46,6 +51,8 @@ KafkaKey = Union[str, KeyFn]
 """What ``kafka_destination(key=...)`` takes: a ``{field}`` template or a function."""
 
 _Headers = List[Tuple[str, Optional[bytes]]]
+
+_OWNER = "kafka_destination"
 
 
 @functools.lru_cache(maxsize=1)
@@ -176,7 +183,7 @@ class KafkaDestination(BaseDestination):
         _check_topic(topic)
         _check_compression(compression_type)
         _warn_unknown_settings(producer_config)
-        headers_fn, static_headers = _check_headers(headers)
+        headers_fn, static_headers = check_headers(headers, owner=_OWNER)
         key_fn, static_key = _check_key(key)
         config = {
             "bootstrap_servers": bootstrap_servers,
@@ -396,13 +403,6 @@ class KafkaDestination(BaseDestination):
             self._used_pool.forget_health(self.health_key())
             await self._used_pool.evict(self._connection_key(), producer)
 
-    def _payload(self, record: Any) -> Any:
-        """The message value: ``record[value_field]`` when set and present, else the record."""
-        value_field = self.config.get("value_field")
-        if value_field and isinstance(record, dict) and value_field in record:
-            return cast(Dict[str, Any], record)[value_field]
-        return record
-
     def check_messages(self, records: List[Any]) -> None:
         self._build_messages(records, [])
 
@@ -412,15 +412,12 @@ class KafkaDestination(BaseDestination):
         """Every record's headers, key and value, or the error the send fails with."""
         per_record = self._build_headers(records, base_headers)
         keys = self._build_keys(records)
+        value_field: Optional[str] = self.config.get("value_field")
         values: List[bytes] = []
         for index, record in enumerate(records):
-            try:
-                values.append(json.dumps(self._payload(record), allow_nan=False).encode("utf-8"))
-            except (TypeError, ValueError) as e:
-                raise ValueError(
-                    f"kafka_destination: record {index + 1} of {len(records)} is not JSON "
-                    f"serializable: {_json_problem(e)}"
-                ) from e
+            values.append(
+                json_value(record, value_field, owner=_OWNER, index=index, total=len(records))
+            )
             self._check_size(
                 keys[index] if keys is not None else None, values[-1], index, len(records)
             )
@@ -453,13 +450,9 @@ class KafkaDestination(BaseDestination):
         keys: List[Optional[bytes]] = []
         for index, record in enumerate(records):
             if self._key_fn is not None:
-                try:
-                    produced: Any = self._key_fn(record)
-                except Exception as e:
-                    raise ValueError(
-                        f"kafka_destination: key function failed on record "
-                        f"{index + 1} of {total}: {type(e).__name__}"
-                    ) from e
+                produced: Any = computed(
+                    self._key_fn, record, owner=_OWNER, what="key", index=index, total=total
+                )
             else:
                 assert static is not None
                 produced = fill_value(
@@ -485,39 +478,16 @@ class KafkaDestination(BaseDestination):
 
     def _build_headers(self, records: List[Any], base: _Headers) -> Optional[List[_Headers]]:
         """Each record's headers, or None when every message gets ``base`` unchanged."""
-        static: Optional[Dict[str, str]] = self.config.get("headers")
-        if self._headers_fn is None and not static:
+        built = build_headers(records, self._headers_fn, self.config.get("headers"), owner=_OWNER)
+        if built is None:
             return None
-        total = len(records)
         result: List[_Headers] = []
-        for index, record in enumerate(records):
-            if self._headers_fn is not None:
-                try:
-                    produced = self._headers_fn(record)
-                except Exception as e:
-                    raise ValueError(
-                        f"kafka_destination: headers function failed on record "
-                        f"{index + 1} of {total}: {type(e).__name__}"
-                    ) from e
-                own = _encode_headers(produced, index, total)
-            else:
-                assert static is not None
-                own = [
-                    (
-                        name,
-                        fill(
-                            template,
-                            record,
-                            owner="kafka_destination",
-                            what=f"header {name!r}",
-                            index=index,
-                            total=total,
-                        ).encode("utf-8"),
-                    )
-                    for name, template in static.items()
-                ]
-            names = {name for name, _ in own}
-            result.append([h for h in base if h[0] not in names] + own)
+        for own in built:
+            encoded: _Headers = [
+                (name, value.encode("utf-8") if isinstance(value, str) else value)
+                for name, value in own.items()
+            ]
+            result.append([h for h in base if h[0] not in own] + encoded)
         return result
 
     def identity_config(self) -> Dict[str, Any]:
@@ -639,32 +609,6 @@ def _check_topic(topic: object) -> None:
         )
 
 
-def _check_headers(headers: object) -> Tuple[Optional[HeadersFn], Optional[Dict[str, str]]]:
-    """Split ``headers=`` into (function, static mapping), rejecting bad shapes early.
-
-    Takes ``object``: the annotation on ``kafka_destination`` is not enforced for
-    untyped callers, and a wrong shape should fail here, not on the first send.
-    """
-    if headers is None:
-        return None, None
-    if callable(headers):
-        return cast(HeadersFn, headers), None
-    if not isinstance(headers, Mapping):
-        raise TypeError(
-            "kafka_destination: headers must be a mapping of name to string value, "
-            f"or a function of the record; got {type(headers).__name__}"
-        )
-    static: Dict[str, str] = {}
-    for name, value in cast(Mapping[Any, Any], headers).items():
-        if not isinstance(name, str) or not isinstance(value, str):
-            raise TypeError(
-                "kafka_destination: static headers must map str to str; use a "
-                "function of the record for bytes or null values"
-            )
-        static[name] = value
-    return None, static
-
-
 def _check_key(key: object) -> Tuple[Optional[KeyFn], Optional[str]]:
     """Split ``key=`` into (function, template), rejecting bad shapes early."""
     if key is None:
@@ -682,34 +626,6 @@ def _check_key(key: object) -> Tuple[Optional[KeyFn], Optional[str]]:
 def _object_key(value: Any) -> str:
     """JSON fallback for a connection key: an object (an ssl_context) is itself."""
     return f"{type(value).__name__}@{id(value)}"
-
-
-def _encode_headers(produced: Any, index: int, total: int) -> _Headers:
-    """A headers function's result as aiokafka's list of (name, bytes | None)."""
-    if produced is None:
-        return []
-    if not isinstance(produced, Mapping):
-        raise ValueError(
-            f"kafka_destination: headers function returned {type(produced).__name__} "
-            f"for record {index + 1} of {total}; expected a mapping or None"
-        )
-    encoded: _Headers = []
-    for name, value in cast(Mapping[Any, Any], produced).items():
-        if not isinstance(name, str):
-            raise ValueError(
-                f"kafka_destination: header name {type(name).__name__} on record "
-                f"{index + 1} of {total}; header names must be str"
-            )
-        if isinstance(value, str):
-            encoded.append((name, value.encode("utf-8")))
-        elif value is None or isinstance(value, bytes):
-            encoded.append((name, value))
-        else:
-            raise ValueError(
-                f"kafka_destination: header {name!r} on record {index + 1} of {total} "
-                f"is {type(value).__name__}; header values must be str, bytes or None"
-            )
-    return encoded
 
 
 def kafka_destination(

@@ -387,14 +387,6 @@ describe('toErrorGroups', () => {
   })
 })
 
-describe('toThroughput', () => {
-  it('counts each hour\'s finished jobs, a deduplicated one as done', () => {
-    const hour = { hour: '2026-12-01T10:00:00', completed: 3, deduplicated: 1, failed: 2, records_in: 0, records_out: 0 }
-    expect(live.toThroughput([hour])).toEqual([{ at: '2026-12-01T10:00:00Z', completed: 4, failed: 2 }])
-    expect(live.toThroughput([])).toEqual([])
-  })
-})
-
 describe('the manager\'s numbers on an execution', () => {
   it('takes the window and the per-minute rate from /stats, and a list poll keeps them', () => {
     const e = live.toExecution(execution(), undefined, none, none)
@@ -467,12 +459,11 @@ describe('read', () => {
     expect(api.sent('GET', /\/jobs$/)[1].query).toEqual({ offset: '0', limit: '25', compact: 'true' })
     expect(await live.read.errors('e-done-0002')).toHaveLength(1)
     expect(api.sent('GET', /\/errors$/)[0].query).toEqual({ group: 'error_type' })
-    // The last 24 hours: null from a manager without the routes, else hours and groups.
+    // The last 24 hours: null from a manager without the route.
     expect(await live.read.day()).toBeNull()
-    const hour = { hour: '2026-12-01T10:00:00', completed: 2, failed: 0, deduplicated: 0, records_in: 0, records_out: 0 }
     const group = errorGroup({ error_type: 'KeyError' })
-    api.db.day = { hourly: [hour], groups: [group] }
-    expect(await live.read.day()).toEqual({ hourly: [hour], errors: [group] })
+    api.db.day = { groups: [group] }
+    expect(await live.read.day()).toEqual({ errors: [group] })
     const since = Date.parse(String(api.sent('GET', /^\/stats\/errors$/)[1].query.since))
     expect(Math.abs(Date.now() - 24 * 3_600_000 - since)).toBeLessThan(60_000)
     expect(await live.read.dlq()).toHaveLength(1)

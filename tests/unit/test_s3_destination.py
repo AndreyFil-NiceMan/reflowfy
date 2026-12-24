@@ -285,6 +285,21 @@ class TestFailures:
                 await write(dest, ROWS)
         assert not isinstance(e.value, PermanentDestinationError)
 
+    @pytest.mark.parametrize(
+        "answer, puts", [((307, "TemporaryRedirect"), 2), ((301, "PermanentRedirect"), 1)]
+    )
+    async def test_only_a_temporary_redirect_is_tried_again(
+        self, s3: FakeS3, answer: Tuple[int, str], puts: int
+    ) -> None:
+        s3.answers["1"] = [answer]
+        sending = write(make(s3, per_record=True, key="{id}"), [{"id": 1}])
+        if puts == 1:
+            with pytest.raises(PermanentDestinationError, match=answer[1]):
+                await sending
+        else:
+            await sending
+        assert s3.puts == ["1"] * puts
+
     async def test_a_request_boto3_refuses_is_permanent(self, s3: FakeS3) -> None:
         with pytest.raises(PermanentDestinationError, match="ParamValidationError"):
             await write(make(s3, extra_args={"Metadata": "not a dict"}), ROWS)

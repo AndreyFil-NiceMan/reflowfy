@@ -48,9 +48,16 @@ MIME_TYPES = {
 MAX_KEY_BYTES = 1024
 """S3's own limit on an object key."""
 
-#: S3 answers these with a 4xx, and the same request succeeds later.
+#: S3 answers these with a 4xx (a new bucket's TemporaryRedirect is a 307), and the same
+#: request succeeds later.
 _RETRYABLE_CODES = frozenset(
-    {"RequestTimeout", "OperationAborted", "ConditionalRequestConflict", "IncompleteBody"}
+    {
+        "RequestTimeout",
+        "OperationAborted",
+        "ConditionalRequestConflict",
+        "IncompleteBody",
+        "TemporaryRedirect",
+    }
 )
 
 #: What says where a record goes, and as what. Not the key id (the framework tells accounts

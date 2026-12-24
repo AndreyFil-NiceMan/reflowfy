@@ -806,6 +806,17 @@ Tests: `tests/unit/test_kafka_destination_send.py::TestHeaders`; E2E
 `tests/e2e/destinations/test_kafka_destination_headers.py` (real broker: static, function and
 missing-field modes of `e2e_kafka_headers_test`, topic `e2e-kafka-headers`).
 
+### RabbitMQ destination
+
+`rabbitmq_destination` (`destinations/rabbitmq.py`, extra `reflowfy[rabbitmq]`, in the base image, a lazy top-level export) sends one message per record with publisher confirms. `queue=` is the default exchange with the queue's name as the routing key (a `{field}` template too); `exchange=` + `routing_key=` (template or function) routes. Values and headers are built by `destinations/message_fields.py`, **the one owner of `headers=`/`value_field=`** that Kafka uses too: a new message broker takes them from there. Nothing is ever declared on the broker.
+
+- **aio-pika's plain connection, not `connect_robust`**: it reconnects behind the pool's back and cannot say which messages were confirmed. So `_get_connection` replaces a connection the broker dropped (`connected`, not `is_closed`: that is only our own close), and a send that times out drops it.
+- **A channel per send** (the broker closes the whole channel over one bad message, and names none), windows of `CONFIRM_WINDOW` (1000) publishes in record order. Only what was not confirmed is sent again (`delivered.still_to_send`).
+- **Permanent** (`PermanentDestinationError`): a returned message (`mandatory`, on by default: RabbitMQ drops an unroutable one silently), no such exchange, no permission, over `max_message_size`. A nack (a full `reject-publish` queue), a lost connection and `timeout` seconds with **nothing** confirmed (a memory or disk alarm: the broker goes silent, it does not close) are retried.
+- Header values are `str`, `int`, `float`, `bool`, None: aio-pika on Python 3.10 (9.x, `uv.lock` has both versions) cannot send bytes. There, a connection lost while messages are being written can show only by the timeout. The client cancels its own futures when heartbeats stop: await it through `_settled`, or that reads as the job being stopped.
+- A routing function decides where a record goes, and nothing in `identity_config` can tell two functions apart: `BaseDestination.record_place(record)` gives the key it returned to the record's dedup hash (`content_dedup.with_place`). A destination steered by a function needs it.
+- `reflowfy.testing` refuses the connection in replay mode (`testing/rabbitmq_layer.py`), as Kafka's. Log `rabbitmq_batch_sent` (debug); outcomes are the job's own. Map: `docs/features/rabbitmq-destination.toml`; tests `tests/unit/test_rabbitmq_destination.py`, E2E `tests/e2e/destinations/test_rabbitmq_destination.py` (`tests/e2e/rabbitmq.py`: a proxy that cuts or silences one test's connection), distributed `tests/e2e_distributed/test_rabbitmq.py`. E2E broker: `e2e-rabbitmq`, host port 5673.
+
 ### S3 destination: an object per job or per record
 
 `destinations/s3.py` (`s3_destination`; optional boto3, so nothing imports it eagerly). `core/s3_settings.py` builds the client's arguments for the source and the destination.
@@ -813,7 +824,7 @@ missing-field modes of `e2e_kafka_headers_test`, topic `e2e-kafka-headers`).
 - **Per job (default)**: one object per distinct filled `prefix`, `content_type` `json` (an array, what `s3_source` reads), `jsonl` or `csv`, named `<job id>-<hash of position and content>`: a job run again with the same content replaces its own object, and no other (the hash also holds what sets apart two groups of a record destination: `_settings`, all but how the client connects). The job id is not in `runtime_params` (a pipeline may have a parameter of that name): a destination that names what it writes reads `core/delivery.current_delivery()`, which the worker and `reflowfy test` set around the send (`delivering(job_id, position)`; the position is that of a parked job's slice, so its equal slices do not replace each other).
 - **`per_record=True, key="users/{id}.json"`**: one object per record; of a job's records with one key only the last is written (warning `s3_key_repeated`).
 - Every object is built before the first write, and a retry leaves out the ones written. boto3 runs in threads; the client is pooled by its settings, like Kafka's producer.
-- Errors carry S3's code and the record's position, never the key (it can hold a record's value): boto3's own message quotes it. A 4xx is permanent but for the codes in `_RETRYABLE_CODES`.
+- Errors carry S3's code and the record's position, never the key (it can hold a record's value): boto3's own message quotes it. A redirect or a 4xx is permanent but for the codes in `_RETRYABLE_CODES`.
 - The health check takes a 403 as healthy (debug `s3_bucket_probe_forbidden`): write-only credentials may not HeadBucket.
 - A record rate limit paces the per-job form as a whole (`batch`), the per-record one in `slices`. Debug log `s3_objects_written`.
 - Map: `docs/features/s3-destination.toml`; tests `tests/unit/test_s3_destination.py`, E2E `tests/e2e/destinations/test_s3_destination.py`, distributed `tests/e2e_distributed/test_s3_destination.py`; the last two on the stack's moto (`e2e-s3`).
