@@ -5,15 +5,21 @@ Everything goes through the public API, as the console does it. The source is th
 ``test_pipelines/archaeologist_pipelines.py``.
 """
 
+import importlib
+import sys
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Dict, Iterator, List
 
 import httpx
 import pytest
 from elasticsearch import Elasticsearch
 from elasticsearch.helpers import bulk
+from fastapi.testclient import TestClient
 
+from reflowfy import elastic_source
+from reflowfy.reflow_manager import archaeologist
 from tests.e2e.conftest import API_URL
 from tests.e2e.polling import POLL_INTERVAL
 from tests.e2e.test_push_define_source import ES_URL, MOCK_URL
@@ -119,6 +125,10 @@ def test_the_projects_elasticsearch_sources_are_offered(api: httpx.Client) -> No
     # Its address comes from a parameter with no default.
     assert "e2e_arch_needs_run" not in offered
     assert PIPELINE not in offered
+    # The catalog describes a pipeline's source from the same defaults.
+    listed = {p["name"]: p for p in api.get("/pipelines").json()["pipelines"]}
+    assert listed["e2e_arch_reads"]["source"]["config"]["index"] == "e2e-arch"
+    assert listed["e2e_arch_needs_run"]["source"] is not None
 
 
 def test_every_match_is_counted_and_each_id_once(api: httpx.Client, index: str) -> None:
@@ -180,8 +190,22 @@ def test_what_is_refused_says_why(api: httpx.Client, index: str) -> None:
     assert _search(api, index, FEW, id_field="order*").status_code == 422
     assert _search(api, index, {"query": FEW, "size": 3}).status_code == 422
     assert _search(api, index, {"query": "few"}).status_code == 422
+    other = _search(api, index, FEW, source="e2e_arch_not_es")
+    assert other.status_code == 422 and "Elasticsearch refused the search" in other.text
     down = _search(api, index, FEW, source="e2e_arch_down")
     assert down.status_code == 503 and "Elasticsearch did not answer" in down.text
+
+
+def test_an_index_that_may_not_be_read_says_so(
+    api: httpx.Client, es: Elasticsearch, index: str
+) -> None:
+    es.indices.put_settings(index=index, settings={"index.blocks.read": True})
+    try:
+        refused = _search(api, index, FEW)
+    finally:
+        es.indices.put_settings(index=index, settings={"index.blocks.read": False})
+    assert refused.status_code == 422
+    assert "does not let example_elastic read this" in refused.text
 
 
 def test_a_run_that_is_refused_keeps_the_search(api: httpx.Client, index: str) -> None:
@@ -203,3 +227,72 @@ def test_a_new_search_closes_the_one_it_replaces(api: httpx.Client, index: str) 
     first = _found(api, index, FEW)
     _found(api, index, FEW, replaces={"source": "example_elastic", "pit_id": first["pit_id"]})
     assert _run(api, first, "arch-replaced").status_code == 409
+
+
+# What the deployed services cannot show (a setting of their own, 200 000 documents, a project's
+# mistakes): the manager's app in this process, on the same Elasticsearch.
+
+SOURCES = f"""
+from reflowfy import BaseSource, elastic_source
+
+archive = elastic_source(url="{ES_URL}", index="archive", base_query={{}})
+
+def orders() -> BaseSource:
+    return elastic_source(url="{ES_URL}", index="orders-*", base_query={{}})
+
+def plain():
+    raise AssertionError("called: " + str(elastic_source))
+"""
+
+
+@pytest.fixture
+def own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    """The manager of a project with the ``sources/`` above."""
+    (tmp_path / "sources").mkdir()
+    (tmp_path / "sources" / "arch_e2e.py").write_text(SOURCES)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    module = importlib.import_module("sources.arch_e2e")
+    from reflowfy.reflow_manager.app import app
+
+    yield TestClient(app)
+    for name in ("sources.arch_e2e", "sources"):
+        sys.modules.pop(name, None)
+    assert module.archive
+
+
+ASKED = {"source": "orders", "id_field": "order_id", "query": FEW}
+
+
+def test_a_function_without_an_annotation_is_not_called(own: TestClient) -> None:
+    offered = {s["name"]: s for s in own.get("/archaeologist/sources").json()["sources"]}
+    assert offered["archive"]["index"] == "archive" and offered["orders"]["index"] == "orders-*"
+    assert "plain" not in offered
+
+
+def test_a_deployment_can_turn_it_off(
+    own: TestClient, index: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ARCHAEOLOGIST_ENABLED", "false")
+    assert own.get("/archaeologist/sources").json() == {"enabled": False, "sources": []}
+    assert own.post("/archaeologist/search", json={**ASKED, "index": index}).status_code == 404
+
+
+def test_a_search_of_too_much_or_too_long_is_refused(
+    own: TestClient, index: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(archaeologist, "MAX_DOCUMENTS", 2)
+    response = own.post("/archaeologist/search", json={**ASKED, "index": index})
+    assert response.status_code == 422
+    assert "3 documents match; at most 2 can be pushed at once" in response.text
+    monkeypatch.setattr(archaeologist, "SEARCH_SECONDS", 0.0)
+    response = own.post("/archaeologist/search", json={**ASKED, "index": index})
+    assert response.status_code == 422 and "narrow the query" in response.text
+
+
+def test_the_jobs_of_a_pipeline_still_share_one_now(index: str) -> None:
+    """A search and a plan fix ``now`` the same way."""
+    query = {"query": {"range": {"at": {"gte": "now-1d"}}}, "sort": [{"at": "asc"}]}
+    source = elastic_source(url=ES_URL, index=index, base_query=query, docs_per_job=6_000)
+    jobs = list(source.split({}))
+    fixed = {j.config["base_query"]["query"]["range"]["at"]["gte"] for j in jobs}
+    assert len(jobs) == 3 and len(fixed) == 1 and "now" not in fixed.pop()

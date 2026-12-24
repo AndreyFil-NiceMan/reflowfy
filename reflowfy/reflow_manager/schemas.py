@@ -129,7 +129,8 @@ class LoadedSearch(BaseModel):
 
 class RunFoundRecordsRequest(BaseModel):
     """Run a push pipeline with what a search found (``POST /archaeologist/run``). The rest
-    is as in :class:`RunPipelineRequest`; ``runtime_params`` without ``records``."""
+    is as in :class:`RunPipelineRequest`, but for ``enable_duplicate_records`` (the pipeline's
+    own); ``runtime_params`` without ``records``."""
 
     model_config = ConfigDict(extra="forbid")
 

@@ -74,14 +74,16 @@ def enabled() -> bool:
 
 def _is_a_source_function(fn: Any) -> bool:
     """A function that can be called with nothing, and says it returns a source or names
-    ``elastic_source``."""
+    ``elastic_source`` or ``ElasticSource``."""
     if not inspect.isfunction(fn) or inspect.iscoroutinefunction(fn):
         return False
     optional = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
     for parameter in inspect.signature(fn).parameters.values():
         if parameter.default is parameter.empty and parameter.kind not in optional:
             return False
-    return _says_it_returns_one(fn) or "elastic_source" in fn.__code__.co_names
+    return _says_it_returns_one(fn) or bool(
+        {"elastic_source", "ElasticSource"} & set(fn.__code__.co_names)
+    )
 
 
 def _says_it_returns_one(fn: Any) -> bool:
@@ -137,30 +139,33 @@ def _same(source: ElasticSource) -> ElasticSource:
     return source
 
 
-# What each candidate gave, by (name, where): None for a source that is not Elasticsearch's.
-_known: Dict[Tuple[str, str], Optional[Searchable]] = {}
+# What each candidate gave, by (name, kind, where): None when that cannot be searched.
+_known: Dict[Tuple[str, str, str], Optional[Searchable]] = {}
 # Those left out, so that each is logged once.
-_left_out: Set[Tuple[str, str]] = set()
+_left_out: Set[Tuple[str, str, str]] = set()
 
 
 def searchable_sources() -> Dict[str, Searchable]:
     """The Elasticsearch sources of the project, by name. Each is asked for once per
-    process, as the pipelines' descriptions are: it calls the project's code. One that
-    fails is asked again: what it reads (a secret store) may be back."""
+    process, as the pipelines' descriptions are: it calls the project's code. A function
+    of ``sources/`` that fails is asked again: what it reads (a secret store) may be back.
+    A pipeline is not: most that fail need a run's parameters."""
     for name, kind, where, make, params in _candidates():
-        if (name, where) in _known:
+        key = (name, kind, where)
+        if key in _known:
             continue
         try:
             source: Any = make()
             if isinstance(source, ElasticSource):
                 connection = source.connection_only(params())
-                _known[name, where] = Searchable(kind, str(source.config["index"]), connection)
+                _known[key] = Searchable(kind, str(source.config["index"]), connection)
             else:
-                _known[name, where] = None
+                _known[key] = None
         except Exception as exc:
-            # A pipeline whose source needs a run's parameters is the usual one.
-            if (name, where) not in _left_out:
-                _left_out.add((name, where))
+            if kind == "pipeline":
+                _known[key] = None
+            if key not in _left_out:
+                _left_out.add(key)
                 logger.info(
                     "%s %s is not offered to Archaeologist: %s",
                     kind,
@@ -177,9 +182,10 @@ def searchable_sources() -> Dict[str, Searchable]:
 
 
 def _by_name() -> Dict[str, Searchable]:
-    """Those known, in the order they were found, so a name never moves to another."""
+    """Those known, in the order they were found: in this process, a name never moves to
+    another."""
     found: Dict[str, Searchable] = {}
-    for (name, where), searchable in list(_known.items()):
+    for (name, _, where), searchable in list(_known.items()):
         if searchable:
             # A pipeline called like a function, or two modules' functions.
             found[f"{name} ({where})" if name in found else name] = searchable
@@ -384,7 +390,7 @@ def _refused(name: str, exc: Exception) -> NoReturn:
         raise HTTPException(503, f"Elasticsearch did not answer ({type(exc).__name__})") from exc
     why = _reason_of(exc)
     if status in (401, 403):
-        raise HTTPException(422, f"Elasticsearch refused {name}'s login: {why}") from exc
+        raise HTTPException(422, f"Elasticsearch does not let {name} read this: {why}") from exc
     if status == 404 and "search context" in why:
         raise HTTPException(
             409,

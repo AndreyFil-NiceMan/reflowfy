@@ -294,9 +294,28 @@ def numbers() -> BaseSource:
         archaeologist.searchable_sources()
         assert sorted(shop.calls) == ["numbers", "orders", "orders", "orders", "steady"]
         # One that is known is found without asking for the others.
-        archaeologist._known.pop(("orders", "shop"))
+        archaeologist._known.pop(("orders", "function", "shop"))
         archaeologist._named("steady")
         assert shop.calls.count("orders") == 3
+
+    def test_a_pipeline_that_needs_a_run_is_asked_once(self, monkeypatch):
+        calls: List[int] = []
+
+        def source(self: Any, runtime_params: Any) -> Any:
+            calls.append(1)
+            raise KeyError("cluster")
+
+        monkeypatch.setattr(_ArchNeedsRun, "define_source", source)
+        archaeologist.searchable_sources()
+        archaeologist.searchable_sources()
+        assert calls == [1]
+
+    def test_a_pipeline_and_a_function_of_one_name_are_both_offered(self, monkeypatch):
+        """Even one in a module called ``pipeline``."""
+        _module(monkeypatch, "sources.pipeline", f"def arch_pull() -> BaseSource: return {ES}")
+        found = archaeologist.searchable_sources()
+        assert found["arch_pull"].kind == "function"
+        assert found["arch_pull (pipeline)"].kind == "pipeline"
 
     def test_a_pipeline_that_cannot_be_described_leaves_the_others(self, monkeypatch):
         def broken(self: Any) -> Any:
@@ -346,7 +365,7 @@ def client(factory, monkeypatch, es, dispatched) -> Iterator[TestClient]:
     monkeypatch.setattr(app_module, "get_pipeline_scheduler", lambda: None)
     monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
     shop = archaeologist.Searchable("function", "orders-*", source_over(es))
-    archaeologist._known["shop", "shop"] = shop
+    archaeologist._known["shop", "function", "shop"] = shop
 
     def db_override() -> Iterator[Session]:
         with factory() as session:
@@ -392,6 +411,7 @@ class TestSearchRoute:
         }
         (line,) = [r for r in caplog.records if getattr(r, "event", "") == "archaeologist_searched"]
         assert (line.source_name, line.records, line.documents) == ("shop", 2, 4)
+        assert line.for_run is False
 
     def test_a_pasted_search_body_gives_its_query(self, client, es):
         body = {
@@ -405,7 +425,7 @@ class TestSearchRoute:
     def test_a_replaced_search_is_closed_on_its_own_source(self, client, es):
         other = FakeElasticsearch([])
         crm = archaeologist.Searchable("function", "", source_over(other))
-        archaeologist._known["crm", "crm"] = crm
+        archaeologist._known["crm", "function", "crm"] = crm
         body = {**SEARCH, "replaces": {"source": "crm", "pit_id": "old"}}
         assert client.post("/archaeologist/search", json=body).status_code == 200
         assert other.closed == ["old"] and es.closed == []
@@ -438,7 +458,7 @@ class TestSearchRoute:
                 422,
                 "Elasticsearch refused the search: parsing: [trem]",
             ),
-            (api_error(403, {}), 422, "refused shop's login"),
+            (api_error(403, {}), 422, "does not let shop read this"),
             (api_error(503, {}), 503, "Elasticsearch did not answer (ApiError)"),
             (ConnectionError("http://u:pw@es"), 503, "did not answer (ConnectionError)"),
             (SourceError("elasticsearch", "Incomplete results"), 422, '"Incomplete results"'),
@@ -505,6 +525,8 @@ class TestRunRoute:
                 "INC-1; Archaeologist: shop, orders-*, order_id, " '{"term": {"status": "failed"}}'
             )
         assert es.closed == ["pit-1"]
+        reads = [r for r in caplog.records if getattr(r, "event", "") == "archaeologist_searched"]
+        assert [r.for_run for r in reads] == [False, True]
         (line,) = [
             r for r in caplog.records if getattr(r, "event", "") == "archaeologist_run_started"
         ]
@@ -531,8 +553,10 @@ class TestRunRoute:
             response = self._run(client, found)
         assert response.status_code == 409 and dispatched == []
         assert "does not find the 2 records loaded" in response.text
-        events = [getattr(r, "event", "") for r in caplog.records]
-        assert "archaeologist_records_changed" in events
+        (line,) = [
+            r for r in caplog.records if getattr(r, "event", "") == "archaeologist_records_changed"
+        ]
+        assert (line.source_name, line.pipeline_name, line.records) == ("shop", "arch_push", 2)
 
     def test_a_search_that_expired_says_so(self, client, es, dispatched):
         found = loaded(client)
