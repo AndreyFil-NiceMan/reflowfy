@@ -220,6 +220,7 @@ class TestSettings:
             ("a(1414), b(1415)", "a(1414),b(1415)"),
             (["a(1414)", "b(1415)"], "a(1414),b(1415)"),
             ("::1(1414)", "::1(1414)"),
+            ("q" * 264, "q" * 264),  # the longest MQ takes
         ],
     )
     def test_conn_name(self, given: Any, used: str) -> None:
@@ -255,7 +256,11 @@ class TestSettings:
                 {"conn_name": [f"{n}{'q' * 80}.example.com(1414)" for n in range(3)]},
                 "conn_name has 299 characters; MQ takes at most 264",
             ),
+            ({"conn_name": "q" * 265}, "conn_name has 265 characters; MQ takes at most 264"),
             ({"queue_manager": "Q" * 49}, "queue_manager has 49 characters; MQ takes at most 48"),
+            ({"cipher_spec": "C" * 33}, "cipher_spec has 33 characters; MQ takes at most 32"),
+            ({"key_repository": "k" * 257}, "key_repository has 257 characters; MQ takes at"),
+            ({"certificate_label": "l" * 65}, "certificate_label has 65 characters; MQ takes"),
             ({"properties": {"id": 7}}, "property 'id' is int"),
             ({"properties": "tenant"}, "must be a mapping of name to str, got str"),
         ],
@@ -383,9 +388,9 @@ class TestProperties:
         ]
 
     async def test_a_function_chooses_them(self, mq: FakeMQ) -> None:
-        chosen: Dict[int, Any] = {0: {"kind": "a", "none": None}, 1: None}
+        chosen: Dict[int, Any] = {0: {"kind": "é", "none": None}, 1: None}
         await destination(properties=lambda r: chosen[r["id"]]).send(records(2))
-        assert [m["properties"] for m in mq.queue] == [{"kind": "a"}, {}]
+        assert [m["properties"] for m in mq.queue] == [{"kind": "é"}, {}]
 
     @pytest.mark.parametrize(
         ("properties", "message"),

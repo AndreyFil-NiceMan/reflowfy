@@ -105,7 +105,7 @@ def test_every_record_arrives_once_in_order_with_its_properties(manager, queue):
     # Exactly these: no traceparent, though the job is traced.
     assert messages[4] == Message(
         {"run": "ibm-mq-static", "id": 5, "payload": {"n": 5}},
-        {"source": "reflowfy-e2e", "run": "ibm-mq-static", "record_id": "5"},
+        {"source": "réflowfy-e2e", "run": "ibm-mq-static", "record_id": "5"},
         True,
     )
     assert all(m.properties["record_id"] == str(m.body["id"]) for m in messages)

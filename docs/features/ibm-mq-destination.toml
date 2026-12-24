@@ -5,7 +5,8 @@ what = """ibm_mq_destination: one persistent JSON message per record, in order, 
 template or a function and nothing else added; user and password, TLS with a client certificate;
 units of work, so a failed send leaves whole units only and a retry (in the job or /retry-failed)
 goes on from the first one not written; errors name the records, the reason and whether a retry
-helps; the queue is checked before a job sends"""
+helps; the queue is checked before a job sends; a setting or property value that IBM's client would cut
+(too long, or a NUL) is refused, and a property's text arrives as it is whatever the locale"""
 source = [
     "reflowfy/destinations/ibm_mq.py",
     "reflowfy/destinations/message_fields.py",

@@ -50,6 +50,8 @@ class Queue:
         if response.status_code == 204:
             return None
         assert response.status_code == 200, f"{response.status_code}: {response.text}"
+        # Latin-1, as MQ writes it: httpx would read the bytes of a garbled "é" as UTF-8, right again.
+        response.headers.encoding = "iso-8859-1"
         return Message(
             json.loads(response.text),
             dict(_PROPERTY.findall(response.headers.get("ibm-mq-usr", ""))),

@@ -50,6 +50,10 @@ from reflowfy import (
 
 from tests.e2e.test_pipelines.ibm_mq_relay import Relay
 
+# IBM's client reads text in the process's character set, unless told which it is. Latin-1, as
+# in an image whose locale is not UTF-8: only a destination that says "UTF-8" sends "é" right.
+os.environ["MQCCSID"] = "819"
+
 CONN_NAME = os.getenv("E2E_IBM_MQ_CONN_NAME", "localhost(1415)")
 
 
@@ -190,7 +194,7 @@ class E2EIBMMQPipeline(AbstractPipeline[IBMMQParams]):
             "channel": "DEV.REFLOWFY.PLAIN",
             "username": "app",
             "password": "passw0rd",
-            "properties": {"source": "reflowfy-e2e", "run": "{run}", "record_id": "{id}"},
+            "properties": {"source": "réflowfy-e2e", "run": "{run}", "record_id": "{id}"},
         }
         if scenario == "tls":
             settings |= {
