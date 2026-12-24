@@ -85,19 +85,36 @@ function parameterError(x: PipelineParameter, v: string | boolean | undefined): 
   return null
 }
 
+/** JSON whose strings are in curly quotes, as phones and word processors type them, with straight
+ * ones. A string that is in straight quotes keeps whatever it holds. */
+const straightQuotes = (s: string) =>
+  s.replace(/"(?:[^"\\]|\\.)*"|[“”„]([^"“”„]*)[“”„]/g, (all, inner?: string) => (inner === undefined ? all : `"${inner}"`))
+
+/** The pushed records: a JSON list of any values, as the framework takes them. */
 function readRecords(text: string): { records: unknown[] | null; error: string | null } {
   const no = (error: string) => ({ records: null, error })
-  if (!text.trim()) return no('Paste the records to push: a JSON list of objects.')
+  if (!text.trim()) return no('Paste the records to push: a JSON list of objects or strings.')
   let j: unknown
   try {
     j = JSON.parse(text)
   } catch (e) {
-    return no(`Not valid JSON: ${(e as Error).message}`)
+    j = parseJson(straightQuotes(text))
+    if (j === undefined) return no(`Not valid JSON: ${(e as Error).message}`)
   }
-  if (!Array.isArray(j)) return no('records must be a JSON list, e.g. [{"order_id": "…"}].')
+  if (!Array.isArray(j)) return no('records must be a JSON list, e.g. [{"order_id": "…"}] or ["…", "…"].')
   if (j.length === 0) return no('records is empty: the API rejects an empty list.')
-  const bad = j.findIndex((r) => !isObject(r))
-  return bad >= 0 ? no(`Record ${bad + 1} is not a JSON object.`) : { records: j, error: null }
+  return { records: j, error: null }
+}
+
+/** What will be pushed, in words: "3 strings", or "2 objects and 1 string" when they are mixed. */
+export function describeRecords(records: unknown[]): string {
+  const counts = new Map<string, number>()
+  for (const r of records) {
+    const kind = r === null ? 'null' : Array.isArray(r) ? 'list' : typeof r
+    counts.set(kind, (counts.get(kind) ?? 0) + 1)
+  }
+  const parts = [...counts].map(([k, n]) => `${num(n)} ${k}${n === 1 ? '' : 's'}`)
+  return parts.join(', ').replace(/, ([^,]*)$/, ' and $1')
 }
 
 function coerce(x: PipelineParameter, v: string | boolean): unknown {
