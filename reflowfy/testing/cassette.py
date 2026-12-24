@@ -19,6 +19,7 @@ intercepted too, so a source used inside a step is answered without building its
 client (and covers sources that are not HTTP at all, like SQL).
 
 ``aiohttp`` is covered too, when it is installed (``reflowfy.testing.aiohttp_layer``).
+Kafka and RabbitMQ connections are not mocked: replay refuses them.
 
 Not covered: raw sockets and database drivers used directly. Freeze such a step
 instead (``--freeze-step``).
@@ -27,6 +28,7 @@ instead (``--freeze-step``).
 import base64
 import copy
 import hashlib
+import importlib
 import io
 import json as _json
 import threading
@@ -866,13 +868,14 @@ def patch_sources() -> None:
                 setattr(cls, attr, wrap(original))
 
 
-def _aiohttp_layer(action: str) -> None:
-    """Install or remove the aiohttp patch, when aiohttp is installed at all."""
-    try:
-        from reflowfy.testing import aiohttp_layer
-    except ImportError:  # aiohttp is optional: without it there is nothing to patch
-        return
-    getattr(aiohttp_layer, action)()
+def _optional_layers(action: str) -> None:
+    """Install or remove the patches of the optional clients that are installed at all."""
+    for name in ("aiohttp_layer", "rabbitmq_layer"):
+        try:
+            layer = importlib.import_module(f"reflowfy.testing.{name}")
+        except ImportError:  # without the client there is nothing to patch
+            continue
+        getattr(layer, action)()
 
 
 @contextmanager
@@ -891,7 +894,7 @@ def activate(session: Session) -> Generator[Session, None, None]:
         setattr(httpx.AsyncHTTPTransport, "handle_async_request", _async_handle)
         setattr(HTTPConnectionPool, "urlopen", _urlopen)
         setattr(AIOKafkaClient, "bootstrap", _kafka_connect)
-        _aiohttp_layer("install")
+        _optional_layers("install")
     patch_sources()
     try:
         yield session
@@ -902,7 +905,7 @@ def activate(session: Session) -> Generator[Session, None, None]:
             setattr(httpx.AsyncHTTPTransport, "handle_async_request", _httpx_async)
             setattr(HTTPConnectionPool, "urlopen", _urllib3_urlopen)
             setattr(AIOKafkaClient, "bootstrap", _kafka_bootstrap)
-            _aiohttp_layer("uninstall")
+            _optional_layers("uninstall")
             for (cls, attr), original in _patched_sources.items():
                 setattr(cls, attr, original)
             _patched_sources.clear()

@@ -161,6 +161,13 @@ def destination_identity(destination: Any) -> Dict[str, Any]:
     }
 
 
+def with_place(identity: Dict[str, Any], destination: Any, record: Any) -> Dict[str, Any]:
+    """``identity``, with where ``record`` goes inside ``destination`` when the record decides it."""
+    place_of = getattr(destination, "record_place", None)
+    place = place_of(record) if callable(place_of) else None
+    return identity if place is None else {**identity, "place": place}
+
+
 # Plan keys that only say which slice a job is. Two jobs can carry the same record
 # under different pushed_records (overlapping slices), and that must still dedup.
 _SLICE_PARAMS = ("pushed_records", "records")
