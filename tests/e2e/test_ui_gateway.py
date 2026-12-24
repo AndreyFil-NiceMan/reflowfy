@@ -129,8 +129,8 @@ class TestUiGatewayHistory:
         wide = {**errors, "since": long_ago, "until": future, "parts": 10}
         answer = api.get("/stats/errors", params=wide).json()
         assert answer["until"] < future  # a range ends now at the latest
-        [group] = answer["groups"]
-        assert group["over_time"][-1] == group["count"]  # the stack is younger than two days
+        [all_of_them] = answer["groups"]
+        assert all_of_them["over_time"][-1] == all_of_them["count"]  # the stack is younger than two days
 
         # The range before the run began has neither its failure nor the run itself.
         begun = datetime.fromisoformat(ended["created_at"]).replace(tzinfo=timezone.utc)

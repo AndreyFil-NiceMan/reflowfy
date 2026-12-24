@@ -231,7 +231,7 @@ export interface Counted {
 
 /** Bucket lengths each axis step is a whole number of, and the most buckets asked for. */
 const FINE = [10_000, 30_000, MIN, 5 * MIN]
-const MOST_BUCKETS = 480
+const MOST_BUCKETS = 450 // the server allows 500, and counts to its own now
 
 const totals = (j: { completed: number; failed: number; deduplicated: number; records_out: number }): Totals => ({ done: j.completed + j.deduplicated, failed: j.failed, records: j.records_out })
 
@@ -251,10 +251,12 @@ async function countedByManager(from: number, to: number | null, now: number): P
 }
 
 async function countedByHistory(from: number, to: number, oldest: number): Promise<Counted> {
-  const earlier = from - (to - from)
+  // The history counts whole hours: from the start of one, or it is counted in both periods.
+  const start = Math.max(Math.floor(from / HOUR) * HOUR, oldest)
+  const earlier = start - (to - start)
   const [current, before] = await Promise.all([
-    historyRead.jobsBetween({ from: iso(from), to: iso(to) }),
-    earlier >= oldest ? historyRead.jobsBetween({ from: iso(earlier), to: iso(from) }) : null,
+    historyRead.jobsBetween({ from: iso(start), to: iso(to) }),
+    earlier >= oldest ? historyRead.jobsBetween({ from: iso(earlier), to: iso(start) }) : null,
   ])
   return { total: current.total, before: before?.total ?? null, buckets: current.hours, step: HOUR, pipelines: current.pipelines, attempts: true }
 }

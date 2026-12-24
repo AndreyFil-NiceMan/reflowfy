@@ -305,24 +305,23 @@ GROUP BY pipeline_name""",
         )
         jobs = self.rows(
             "pipelines_jobs",
-            """SELECT pipeline_name, toStartOfDay(hour) AS day, countMerge(jobs) AS jobs,
-       quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_ms) AS q
-FROM {db}.pipeline_hourly
+            """SELECT pipeline_name, toStartOfDay(hour) AS day, countMerge(p.jobs) AS jobs,
+       countMergeIf(p.jobs, outcome = {failed:String}) AS failures
+FROM {db}.pipeline_hourly AS p
 WHERE hour >= toStartOfHour({start:DateTime64(3, 'UTC')})
   AND hour < {end:DateTime64(3, 'UTC')}
 GROUP BY pipeline_name, day
 ORDER BY day""",
-            window.params(),
+            {**window.params(), "failed": JobState.FAILED},
         )
         spread = self.rows(
             "pipelines_spread",
-            """SELECT pipeline_name, quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_ms) AS q,
-       countMergeIf(jobs, outcome = {failed:String}) AS failures
+            """SELECT pipeline_name, quantilesTDigestMerge(0.5, 0.95, 0.99)(duration_ms) AS q
 FROM {db}.pipeline_hourly
 WHERE hour >= toStartOfHour({start:DateTime64(3, 'UTC')})
   AND hour < {end:DateTime64(3, 'UTC')}
 GROUP BY pipeline_name""",
-            {**window.params(), "failed": JobState.FAILED},
+            window.params(),
         )
         found: Dict[str, Dict[str, Any]] = {}
 
@@ -358,10 +357,10 @@ GROUP BY pipeline_name""",
         for row in jobs:
             item = entry(str(row["pipeline_name"]))
             item["jobs"] += int(row["jobs"])
+            item["failures"] += int(row["failures"])
             item["daily_jobs"].append({"day": iso(row["day"]), "jobs": int(row["jobs"])})
         for row in spread:
             item = entry(str(row["pipeline_name"]))
-            item["failures"] = int(row["failures"])
             quantiles = cast(Sequence[Any], row["q"])
             item["job_p50_ms"], item["job_p95_ms"] = float_or_none(quantiles[0]), float_or_none(
                 quantiles[1]

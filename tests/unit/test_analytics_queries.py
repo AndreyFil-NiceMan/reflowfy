@@ -276,12 +276,12 @@ class TestPipelines:
             ],
             [{"pipeline_name": "orders", "last_state": "failed"}],
             [
-                {"pipeline_name": "orders", "day": day, "jobs": 5, "q": [1.0, 2.0, 3.0]},
-                {"pipeline_name": "idle", "day": day, "jobs": 1, "q": [1.0, 1.0, 1.0]},
+                {"pipeline_name": "orders", "day": day, "jobs": 5, "failures": 2},
+                {"pipeline_name": "idle", "day": day, "jobs": 1, "failures": 0},
             ],
             [
-                {"pipeline_name": "orders", "q": [10.0, 95.0, 99.0], "failures": 2},
-                {"pipeline_name": "idle", "q": [float("nan")] * 3, "failures": 0},
+                {"pipeline_name": "orders", "q": [10.0, 95.0, 99.0]},
+                {"pipeline_name": "idle", "q": [float("nan")] * 3},
             ],
         )
         idle, orders = queries.pipelines(WINDOW)["pipelines"]
@@ -355,7 +355,8 @@ class TestErrors:
         assert key["pipelines"] == ["orders", "refunds"] and key["over_time"] == [1, 0, 0, 2]
         assert "pw" not in key["sample_message"]
         assert (untyped["error_type"], untyped["over_time"]) == ("unknown", [0, 1, 0, 0])
-        [(_, parameters)] = client.asked  # one read, so the parts add up to the failures
+        [(sql, parameters)] = client.asked  # one read, so the parts add up to the failures
+        assert "ORDER BY failures DESC, error_type\nLIMIT 50" in sql
         assert parameters["parts"] == 4
         assert parameters["span_ms"] == (WINDOW.end - WINDOW.start).total_seconds() * 1000
 
