@@ -33,6 +33,7 @@ unit = [
     "tests/unit/test_job_timeline.py::TestOnTheJobRow::test_a_step_that_ignores_the_time_limit",
     "tests/unit/test_job_timeline.py::TestOnTheStats::test_a_job_that_ran_no_step_has_none",
     "tests/unit/test_job_timeline.py::TestOnTheStats::test_a_parked_jobs_is_the_last_deliverys",
+    "tests/unit/test_worker_executor_paths.py::TestOutcomes::test_unhealthy_destination_fails_without_sending",
     "tests/unit/test_job_spans.py::TestAJobsTrace::test_the_tree_from_the_fetch_to_each_destination",
     "tests/unit/test_job_spans.py::TestAJobsTrace::test_an_unhealthy_destination_is_a_destination_error",
 ]

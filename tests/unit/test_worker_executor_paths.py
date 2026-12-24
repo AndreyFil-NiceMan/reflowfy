@@ -298,6 +298,7 @@ class TestOutcomes:
         dest = FakeDest(healthy=False)
         register(FakePipeline("p2-unhealthy", dest))
         before = processed("p2-unhealthy", "failed")
+        by_type = {"pipeline": "p2-unhealthy", "error_type": "DestinationError"}
 
         with capture_logs() as logs:
             ok = await stub_worker.execute_job(_payload("p2-unhealthy"))
@@ -305,7 +306,8 @@ class TestOutcomes:
         assert ok is False
         (stats,) = stub_worker.updates
         assert stats.error == "Destination health check failed"
-        assert stats.error_type is None
+        assert stats.error_type == "DestinationError"
+        assert REGISTRY.get_sample_value("reflowfy_jobs_failed_total", by_type) == 1
         assert "Destination health check failed" in logs
         assert processed("p2-unhealthy", "failed") == before + 1
         assert dest.sent == [] and dest.closed

@@ -248,6 +248,15 @@ describe('the steps of an attempt', () => {
     expect(rows.at(-1)!.status).toBe('failed')
   })
 
+  it('name the health check for a history row whose message does', () => {
+    const { rows } = jobSteps(job({ state: 'failed', error_message: 'Destination health check failed: refused', stats: { records_input: 5, error_type: 'DestinationError' } }), null)
+    expect(rows.map((r) => [r.name, r.status])).toEqual([
+      ['Fetch', 'ok'],
+      ['Check the destination', 'failed'],
+      ['Send', 'not-run'],
+    ])
+  })
+
   it('keeps a span whose name it does not know, and what it cannot word', () => {
     const { rows } = jobSteps(null, [span('x', 'gone', 'something new', 0, 1, { attributes: { waiting: 'True' } })])
     expect(rows).toMatchObject([{ name: 'something new', details: [['waiting', 'True']] }])

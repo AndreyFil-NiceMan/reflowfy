@@ -1230,7 +1230,14 @@ class WorkerExecutor(JobParking):
                         check.failed(DestinationError.__name__)
                 if not healthy:
                     unhealthy = unhealthy_message(reasons)
-                    logger.error(unhealthy, extra={"event": "destination_unhealthy"})
+                    logger.error(
+                        unhealthy,
+                        extra={
+                            "event": "destination_unhealthy",
+                            "error_type": DestinationError.__name__,
+                            "failed_step": stats.failed_step,
+                        },
+                    )
                     stats.success = False
                     stats.error = mask_error_text(unhealthy)
                     stats.error_type = DestinationError.__name__

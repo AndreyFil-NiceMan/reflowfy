@@ -15,7 +15,6 @@ from reflowfy.observability.metrics import JobOutcome
 from reflowfy.observability.logging import get_logger
 from reflowfy.observability.tracing import decide_job_trace, job_spans_dropped
 from reflowfy.core.record_steps import count_skip_reason
-from reflowfy.core.exceptions import DestinationError
 from reflowfy.core.spans import OpenSpan
 from reflowfy.core.start_buffer import StartRequest
 from reflowfy.destinations.record import RecordDestination
@@ -333,9 +332,8 @@ def describe_outcome(span: OpenSpan, stats: JobStats) -> None:
         records_skipped=stats.records_skipped or None,
         spans_dropped=job_spans_dropped() or None,
     )
-    if stats.failed and (stats.error_type or stats.error):  # neither: not this delivery's
-        # A health check that failed raised nothing: it counts as a DestinationError.
-        span.failed(stats.error_type or DestinationError.__name__)
+    if stats.failed and stats.error_type:  # None: the failure is not this delivery's
+        span.failed(stats.error_type)
 
 
 def report_steps(applied: List[AppliedStep], stats: "JobStats", pipeline_name: str) -> None:

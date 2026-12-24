@@ -140,12 +140,14 @@ function fetchName(type: string | undefined): string {
 const sendName = (types: string | null | undefined) =>
   types ? `Send to ${[...new Set(types.split(',').map((t) => system(t.trim())))].join(', ')}` : 'Send'
 
+const HEALTH = 'Check the destination'
+
 function kindOf(span: TraceSpan): { kind: Kind; name: string } {
   const [first, ...rest] = span.name.split(' ')
   const name = rest.join(' ')
   if (first === 'source.fetch') return { kind: 'fetch', name: '' }
   if (first === 'dedup') return { kind: 'dedup', name: '' }
-  if (first === 'destination.health_check') return { kind: 'health', name: 'Check the destination' }
+  if (first === 'destination.health_check') return { kind: 'health', name: HEALTH }
   if (first === 'destination.send') return { kind: 'send', name: '' }
   if (first === 'record_type.validate') return { kind: 'check', name: 'record_type' }
   if (first === 'route') return { kind: 'route', name }
@@ -155,14 +157,14 @@ function kindOf(span: TraceSpan): { kind: Kind; name: string } {
 /** `told`: the timeline or the trace says which steps ran. */
 function fromStats(job: Job, told: boolean): Found[] {
   const s = job.stats
-  const failedToSend = !told && job.state === 'failed' && SEND_ERRORS.has(job.error_type ?? '')
   const steps = s.steps.map((stat): Found => ({ kind: stat.mode === 'route' ? 'route' : stat.mode === 'validate' ? 'check' : 'transform', name: stat.name, stat }))
   const ran = s.records_fetched > 0 || steps.length > 0 || job.state === 'completed' || job.state === 'deduplicated'
   return [
     ...(ran ? [{ kind: 'fetch' as const, name: '' }] : []),
     ...steps,
     ...(s.records_deduplicated > 0 ? [{ kind: 'dedup' as const, name: '' }] : []),
-    ...(s.records_sent > 0 || s.send_ms !== null || failedToSend ? [{ kind: 'send' as const, name: '' }] : []),
+    ...(!told && job.state === 'failed' && failedHealth(job) ? [{ kind: 'health' as const, name: HEALTH }] : []),
+    ...(s.records_sent > 0 || s.send_ms !== null || (!told && failedSend(job)) ? [{ kind: 'send' as const, name: '' }] : []),
   ]
 }
 
@@ -249,8 +251,11 @@ const bothRuns = (a: TraceSpan, b: TraceSpan): TraceSpan => ({
   events: [...a.events, ...b.events],
 })
 
-/** Only these are raised by the send alone, for a row that does not say which step failed. */
+/** For a row that does not say which step failed: these come from the send, or from the health
+ * check before it, which the worker's message names (`unhealthy_message`). */
 const SEND_ERRORS = new Set(['DestinationError', 'PermanentDestinationError'])
+const failedHealth = (job: Job) => job.error_message?.startsWith('Destination health check failed') ?? false
+const failedSend = (job: Job) => job.state === 'failed' && SEND_ERRORS.has(job.error_type ?? '') && !failedHealth(job)
 
 /** `left`: the records the steps before the duplicate check let through. */
 function toRow(f: Found, index: number, job: Job | null, spans: TraceSpan[], left: number | null): StepRow {
@@ -268,7 +273,7 @@ function toRow(f: Found, index: number, job: Job | null, spans: TraceSpan[], lef
   }[kind as 'fetch' | 'dedup' | 'send']?.() ?? [stat?.records_in ?? count(span, 'records_in'), stat?.records_out ?? count(span, 'records_out')]
 
   const mode = stat?.mode ?? (kind === 'route' ? 'route' : kind === 'check' ? 'validate' : span?.attributes.mode)
-  const failed = span ? span.failed : kind === 'send' && spans.length === 0 && job?.state === 'failed' && SEND_ERRORS.has(job.error_type ?? '')
+  const failed = span ? span.failed : kind === 'health' || (kind === 'send' && spans.length === 0 && job !== null && failedSend(job))
   const declined = mode === 'skipped'
   const reasons = Object.entries(stat?.skip_reasons ?? {})
   const skipped = reasons.reduce((total, [, n]) => total + n, 0) || (count(span, 'records_skipped') ?? 0)
