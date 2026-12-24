@@ -19,6 +19,14 @@ describe('Pipelines on the mock', () => {
     expect(screen.getAllByText('On demand').length).toBeGreaterThan(0)
     expect(row('customer_sync')).toHaveTextContent('1 of 2 paused')
 
+    // From and to: only icons, named when pointed at.
+    const from = within(row('customer_sync')).getByRole('img', { name: 'PostgreSQL' })
+    expect(within(row('customer_sync')).getByRole('img', { name: 'HTTP API' })).toBeInTheDocument()
+    expect(screen.queryByText('PostgreSQL')).not.toBeInTheDocument()
+    await user.hover(from)
+    expect(await screen.findByText('PostgreSQL')).toBeInTheDocument()
+    await user.unhover(from)
+
     // Failing: jobs of its last run failed, also while that run goes on.
     expect(state(/^Failing/)).toHaveTextContent('Failing2')
     await user.click(state(/^Failing/))

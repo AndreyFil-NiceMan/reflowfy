@@ -5,9 +5,9 @@ import { pipelineSummaries, rangeAllowed, type RangeKey } from '../api/analytics
 import * as historyRead from '../api/history'
 import { useLastRuns, useMaxRangeDays, useStore } from '../api/store'
 import type { PipelineHistory } from '../api/schema'
-import type { Pipeline } from '../api/types'
+import type { Connector, Pipeline } from '../api/types'
 import { useHistory } from '../api/useHistory'
-import { ConnectorIcon } from '../components/ConnectorIcon'
+import { ConnectorIcon, connectorName } from '../components/ConnectorIcon'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Spark, StateBadge } from '../components/bits'
 import { Pick, Segmented, Tip } from '../components/controls'
@@ -58,6 +58,18 @@ function NextRun({ p }: { p: Pipeline }) {
   )
 }
 
+/** One end of a pipeline: only its icon, named when pointed at. */
+function End({ of }: { of: Connector }) {
+  const name = connectorName(of)
+  return (
+    <Tip text={name}>
+      <span className="pipeline-end" role="img" aria-label={name}>
+        <ConnectorIcon of={of} />
+      </span>
+    </Tip>
+  )
+}
+
 const typesOf = (pipelines: Pipeline[], end: 'source' | 'destination') =>
   [...new Set(pipelines.map((p) => p[end].type))].sort((a, b) => a.localeCompare(b))
 
@@ -82,7 +94,7 @@ export function Pipelines() {
     const t = q.trim().toLowerCase()
     return pipelines.filter(
       (p) =>
-        (!t || `${p.name} ${p.folder} ${p.description} ${p.source.type} ${p.destination.type}`.toLowerCase().includes(t)) &&
+        (!t || `${p.name} ${p.folder} ${p.description} ${p.source.type} ${connectorName(p.source)} ${p.destination.type} ${connectorName(p.destination)}`.toLowerCase().includes(t)) &&
         (!source || p.source.type === source) &&
         (!destination || p.destination.type === destination),
     )
@@ -165,7 +177,7 @@ export function Pipelines() {
           <Table className="pipelines-table table-fixed">
             <colgroup>
               <col />
-              <col style={{ width: '15%' }} />
+              <col style={{ width: '11%' }} />
               <col style={{ width: '18%' }} />
               {history && <col style={{ width: '14%' }} />}
               <col style={{ width: '19%' }} />
@@ -223,7 +235,7 @@ export function Pipelines() {
                           </TableCell>
                           <TableCell>
                             <span className="pipeline-route">
-                              <ConnectorIcon of={p.source} /> {p.source.type} <ArrowRight aria-label="to" /> <ConnectorIcon of={p.destination} /> {p.destination.type}
+                              <End of={p.source} /> <ArrowRight aria-label="to" /> <End of={p.destination} />
                             </span>
                           </TableCell>
                           <TableCell>

@@ -21,6 +21,22 @@ const PRODUCTS: [string, Product][] = [
   ['duckdb', 'duckdb'],
 ]
 
+const PRODUCT_NAMES: Record<Product, string> = {
+  elasticsearch: 'Elasticsearch',
+  kafka: 'Kafka',
+  rabbitmq: 'RabbitMQ',
+  s3: 'S3',
+  postgresql: 'PostgreSQL',
+  mysql: 'MySQL',
+  mariadb: 'MariaDB',
+  oracle: 'Oracle',
+  sqlserver: 'SQL Server',
+  sqlite: 'SQLite',
+  snowflake: 'Snowflake',
+  clickhouse: 'ClickHouse',
+  duckdb: 'DuckDB',
+}
+
 /** Messages waiting in line between two rails: a message queue, such as IBM MQ. */
 const Queue = createLucideIcon('queue', [
   ['path', { d: 'M2 6h20', key: 'top' }],
@@ -31,21 +47,32 @@ const Queue = createLucideIcon('queue', [
 ])
 
 /** What is no product of its own, or cannot be told which. */
-const ICONS: [string, LucideIcon][] = [
-  ['sql', Database],
-  ['api', Globe],
+const ICONS: [string, LucideIcon, string?][] = [
+  ['sql', Database, 'SQL database'],
+  ['api', Globe, 'HTTP API'],
+  ['ibmmq', Queue, 'IBM MQ'],
   ['mq', Queue],
-  ['push', Inbox],
-  ['pipeline', Workflow],
-  ['console', Terminal],
-  ['fan', Boxes],
+  ['push', Inbox, 'Pushed records'],
+  ['pipeline', Workflow, 'Another pipeline'],
+  ['console', Terminal, 'Console'],
+  ['fan', Boxes, 'Several destinations'],
 ]
 
-const find = <T,>(list: [string, T][], name: string) => list.find(([part]) => name.toLowerCase().includes(part))?.[1]
+const find = <T extends [string, ...unknown[]]>(list: T[], name: string) => list.find(([part]) => name.toLowerCase().includes(part))
+const productOf = (of: Connector) => find(PRODUCTS, of.database ?? of.type)?.[1]
+
+/** What the icon stands for, in words. One of the project's own that fits nothing keeps its name. */
+export function connectorName(of: Connector): string {
+  // The API cannot tell these without a run (`live.ts`).
+  if (of.type === 'source') return 'Set when the run plans'
+  if (of.type === 'destination') return 'Chosen per job'
+  const product = productOf(of)
+  return product ? PRODUCT_NAMES[product] : (find(ICONS, of.type)?.[2] ?? of.type)
+}
 
 /** The product's own icon in the color of the text, else a plain icon of its kind. */
 export function ConnectorIcon({ of }: { of: Connector }) {
-  const product = find(PRODUCTS, of.database ?? of.type)
+  const product = productOf(of)
   if (product) {
     const { d, box = '0 0 24 24', weight }: ProductIcon = PRODUCT_ICONS[product]
     return (
@@ -54,7 +81,7 @@ export function ConnectorIcon({ of }: { of: Connector }) {
       </svg>
     )
   }
-  const Icon = find(ICONS, of.type) ?? Plug
+  const Icon = find(ICONS, of.type)?.[1] ?? Plug
   return <Icon aria-hidden="true" />
 }
 

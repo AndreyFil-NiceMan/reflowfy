@@ -2,7 +2,7 @@ import { render } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import type { Connector } from '../../src/api/types'
 import { toPipeline } from '../../src/api/live'
-import { ConnectorIcon } from '../../src/components/ConnectorIcon'
+import { ConnectorIcon, connectorName } from '../../src/components/ConnectorIcon'
 import { PIPELINE } from './fakeApi'
 
 const shown = (type: string, database?: string) => {
@@ -41,6 +41,20 @@ describe('ConnectorIcon', () => {
     ['PipelineDestination', 'lucide-workflow'],
     ['Ledger', 'lucide-plug'],
   ])('shows a plain icon for %s', (type, icon) => expect(shown(type)).toBe(icon))
+})
+
+describe('connectorName', () => {
+  it.each([
+    ['ElasticSource', undefined, 'Elasticsearch'],
+    ['SqlSource', 'postgresql', 'PostgreSQL'],
+    ['SqlSource', undefined, 'SQL database'],
+    ['IDBasedAPISource', undefined, 'HTTP API'],
+    ['IBMMQDestination', undefined, 'IBM MQ'],
+    ['ActiveMQDestination', undefined, 'ActiveMQDestination'],
+    ['Ledger', undefined, 'Ledger'],
+    ['source', undefined, 'Set when the run plans'],
+    ['destination', undefined, 'Chosen per job'],
+  ])('names %s (%s) as %s', (type, database, name) => expect(connectorName({ type, summary: type, database })).toBe(name))
 })
 
 describe('The database of an SQL source', () => {
