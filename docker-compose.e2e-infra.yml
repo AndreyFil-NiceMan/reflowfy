@@ -82,6 +82,34 @@ services:
       - reflowfy-network
 
   # ============================================================================
+  # IBM MQ (for ibm_mq_destination)
+  # ============================================================================
+
+  e2e-ibm-mq:
+    # IBM's image, free for development and testing: LICENSE=accept accepts its licence.
+    image: ${E2E_IBM_MQ_IMAGE:-icr.io/ibm-messaging/mq:10.0.1.0-r2}
+    platform: linux/amd64
+    container_name: reflofy-e2e-ibm-mq
+    ports:
+      - '1415:1414'
+      - '9444:9443' # its REST API, which the tests read the queues with
+    environment:
+      LICENSE: accept
+      MQ_QMGR_NAME: QM1
+      MQ_APP_PASSWORD: passw0rd
+    volumes:
+      # The key makes the image turn TLS on for its own channel (made by e2e_lib.sh)
+      - ./ibm-mq-pki:/etc/mqm/pki/keys/reflowfy:ro
+      - ./tests/e2e/ibm_mq.mqsc:/etc/mqm/30-reflowfy.mqsc:ro
+    networks:
+      - reflowfy-network
+    healthcheck:
+      test: ['CMD', 'chkmqready']
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  # ============================================================================
   # Mock API Server for API Source Tests
   # ============================================================================
 

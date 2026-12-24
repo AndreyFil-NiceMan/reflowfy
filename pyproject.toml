@@ -69,6 +69,12 @@ Issues = "https://github.com/AndreyFil-NiceMan/reflowfy/issues"
 clickhouse = [
     "clickhouse-connect>=0.8",
 ]
+# ibm_mq_destination. Installed in the base image; IBM's client library it loads is a
+# separate download. The marker: the platforms ibmmq has wheels for, which are also those
+# of IBM's redistributable client (elsewhere it compiles against an installed MQ SDK).
+ibmmq = [
+    "ibmmq>=2.1; (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'darwin' and platform_machine == 'arm64') or sys_platform == 'win32'",
+]
 # rabbitmq_destination. Installed in the base image; imported only when used.
 rabbitmq = [
     "aio-pika>=9.5",

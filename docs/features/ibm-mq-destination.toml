@@ -1,0 +1,91 @@
+feature = "IBM MQ destination: ibm_mq_destination writes one message per record to a queue"
+
+[[cover]]
+what = """ibm_mq_destination: one persistent JSON message per record, in order, with properties from a
+template or a function and nothing else added; user and password, TLS with a client certificate;
+units of work, so a failed send leaves whole units only and a retry (in the job or /retry-failed)
+goes on from the first one not written; errors name the records, the reason and whether a retry
+helps; the queue is checked before a job sends; a setting or property value that IBM's client would cut
+(too long, or a NUL) is refused, and a property's text arrives as it is whatever the locale"""
+source = [
+    "reflowfy/destinations/ibm_mq.py",
+    "reflowfy/destinations/message_fields.py",
+    "reflowfy/__init__.py",
+]
+unit = [
+    "tests/unit/test_ibm_mq_destination.py::TestSettings::test_it_is_exported",
+    "tests/unit/test_ibm_mq_destination.py::TestSettings::test_conn_name",
+    "tests/unit/test_ibm_mq_destination.py::TestSettings::test_a_wrong_setting_fails_when_the_destination_is_built",
+    "tests/unit/test_ibm_mq_destination.py::TestSettings::test_identity_is_where_records_go_not_how",
+    "tests/unit/test_ibm_mq_destination.py::TestSettings::test_the_password_is_in_no_repr_and_no_span",
+    "tests/unit/test_ibm_mq_destination.py::TestSend::test_one_persistent_json_message_per_record_in_order",
+    "tests/unit/test_ibm_mq_destination.py::TestSend::test_no_records_open_no_connection",
+    "tests/unit/test_ibm_mq_destination.py::TestSend::test_value_field_and_not_persistent",
+    "tests/unit/test_ibm_mq_destination.py::TestSend::test_the_connection_carries_the_settings",
+    "tests/unit/test_ibm_mq_destination.py::TestSend::test_optional_tls_settings_are_left_out",
+    "tests/unit/test_ibm_mq_destination.py::TestSend::test_records_are_committed_in_units",
+    "tests/unit/test_ibm_mq_destination.py::TestSend::test_a_unit_ends_at_its_size_too",
+    "tests/unit/test_ibm_mq_destination.py::TestSend::test_nothing_left_to_send_is_no_unit",
+    "tests/unit/test_ibm_mq_destination.py::TestSend::test_the_current_span_is_not_the_librarys_to_add",
+    "tests/unit/test_ibm_mq_destination.py::TestProperties::test_a_template_is_filled_from_each_record",
+    "tests/unit/test_ibm_mq_destination.py::TestProperties::test_a_function_chooses_them",
+    "tests/unit/test_ibm_mq_destination.py::TestProperties::test_a_bad_record_fails_before_anything_is_sent",
+    "tests/unit/test_ibm_mq_destination.py::TestProperties::test_a_record_json_cannot_hold_is_named",
+    "tests/unit/test_ibm_mq_destination.py::TestErrors::test_a_retry_sends_only_the_units_not_committed",
+    "tests/unit/test_ibm_mq_destination.py::TestErrors::test_the_error_names_the_records_and_the_reason",
+    "tests/unit/test_ibm_mq_destination.py::TestErrors::test_a_message_too_big_is_not_retried_and_named",
+    "tests/unit/test_ibm_mq_destination.py::TestErrors::test_one_record_is_named_by_itself",
+    "tests/unit/test_ibm_mq_destination.py::TestErrors::test_a_failed_unit_leaves_nothing_even_when_disconnecting",
+    "tests/unit/test_ibm_mq_destination.py::TestErrors::test_an_error_that_is_not_mqs_is_retried",
+    "tests/unit/test_ibm_mq_destination.py::TestErrors::test_connection_errors",
+    "tests/unit/test_ibm_mq_destination.py::TestErrors::test_a_server_that_never_answers_costs_other_jobs_nothing",
+    "tests/unit/test_ibm_mq_destination.py::TestErrors::test_a_send_stopped_before_its_commit_writes_nothing",
+    "tests/unit/test_ibm_mq_destination.py::TestErrors::test_closing_does_not_wait_for_a_call_that_hangs",
+    "tests/unit/test_ibm_mq_destination.py::TestErrors::test_a_job_stopped_while_connecting_leaves_no_connection",
+    "tests/unit/test_ibm_mq_destination.py::TestHealth::test_a_dead_server_and_a_refusal_are_asked_once",
+    "tests/unit/test_ibm_mq_destination.py::TestErrors::test_written_records_are_reported_by_unit",
+    "tests/unit/test_ibm_mq_destination.py::TestConnections::test_one_connection_for_the_queues_of_a_manager",
+    "tests/unit/test_ibm_mq_destination.py::TestConnections::test_a_pooled_connection_that_failed_is_replaced",
+    "tests/unit/test_ibm_mq_destination.py::TestHealth::test_a_connection_the_server_closed_is_not_unhealthy",
+    "tests/unit/test_ibm_mq_destination.py::TestHealth::test_unhealthy",
+    "tests/unit/test_ibm_mq_destination.py::TestHealth::test_a_check_that_is_stopped_leaves_its_connection_to_no_one",
+    "tests/unit/test_ibm_mq_destination.py::TestLoadingTheClient::test_a_send_without_it_is_not_retried",
+    "tests/unit/test_ibm_mq_destination.py::TestLoadingTheClient::test_without_it_the_error_says_what_to_install",
+    "tests/unit/test_ibm_mq_destination.py::TestLoadingTheClient::test_a_home_it_cannot_write_gets_another_folder",
+]
+e2e = [
+    "tests/e2e/destinations/test_ibm_mq_destination.py::test_every_record_arrives_once_in_order_with_its_properties",
+    "tests/e2e/destinations/test_ibm_mq_destination.py::test_tls_with_a_client_certificate_and_a_properties_function",
+    "tests/e2e/destinations/test_ibm_mq_destination.py::test_value_field_and_messages_that_are_not_persistent",
+    "tests/e2e/destinations/test_ibm_mq_destination.py::test_a_job_that_cannot_be_sent_says_why_and_writes_nothing",
+    "tests/e2e/destinations/test_ibm_mq_destination.py::test_a_wrong_setting_fails_the_job_with_what_is_wrong",
+    "tests/e2e/destinations/test_ibm_mq_destination.py::test_a_properties_function_that_is_wrong_writes_nothing",
+    "tests/e2e/destinations/test_ibm_mq_destination.py::test_a_server_that_never_answers_fails_the_job",
+    "tests/e2e/destinations/test_ibm_mq_destination.py::test_a_connection_closed_between_two_jobs_is_replaced",
+    "tests/e2e/destinations/test_ibm_mq_destination.py::test_a_job_stopped_half_way_leaves_whole_units_and_its_retry_the_rest",
+    "tests/e2e/destinations/test_ibm_mq_destination.py::test_a_job_stopped_while_it_connects_leaves_nothing",
+    "tests/e2e/destinations/test_ibm_mq_destination.py::test_a_job_stopped_in_its_check_sends_nothing",
+    "tests/e2e/destinations/test_ibm_mq_destination.py::test_a_message_too_large_for_the_queue_is_named_and_not_retried",
+    "tests/e2e/destinations/test_ibm_mq_destination.py::test_retry_failed_sends_only_what_a_full_queue_refused",
+    "tests/e2e/destinations/test_ibm_mq_destination.py::test_a_retried_send_goes_on_from_the_first_unit_not_written",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_ibm_mq_destination.py::test_jobs_of_several_workers_deliver_every_record_once",
+    "tests/e2e_distributed/test_ibm_mq_destination.py::test_a_full_queue_fails_the_job_and_the_retry_sends_the_rest",
+]
+e2e_exempt = { "reflowfy/destinations/ibm_mq.py:122" = "a HOME that cannot be written (OpenShift's random user): the image's own user can write its; unit-tested (test_a_home_it_cannot_write_gets_another_folder)", "reflowfy/destinations/ibm_mq.py:125-126" = "an image without IBM's client: the e2e image has it; unit-tested (test_a_send_without_it_is_not_retried)", "reflowfy/destinations/ibm_mq.py:307" = "the same error, of an image without IBM's client; unit-tested (test_a_send_without_it_is_not_retried)", "reflowfy/destinations/ibm_mq.py:310" = "an error of the client package that is not MQ's own: none is known for settings and messages checked before; unit-tested (test_an_error_that_is_not_mqs_is_retried)", "reflowfy/destinations/ibm_mq.py:457" = "the client gives a silent server up after 20 s (MQRCVBLKTO; e2e: test_a_server_that_never_answers_fails_the_job), before this limit of 30 s a server; unit-tested (test_a_server_that_never_answers_costs_other_jobs_nothing)", "reflowfy/destinations/ibm_mq.py:471-473" = "a destination outside any connection pool: the services and `reflowfy test` always open one; unit-tested (TestSend)", "reflowfy/destinations/ibm_mq.py:481-482" = "a destination outside any connection pool, as when the author's own code or a test sends with it: the services and `reflowfy test` always open a pool; unit-tested (TestSend, test_closing_does_not_wait_for_a_call_that_hangs)", "reflowfy/destinations/ibm_mq.py:669" = "a destination outside any connection pool, as when the author's own code or a test sends with it: the services and `reflowfy test` always open a pool; unit-tested (TestSend, test_closing_does_not_wait_for_a_call_that_hangs)", "reflowfy/destinations/ibm_mq.py:487" = "check_messages is what `reflowfy test --dry-run` calls, no service does; unit-tested (test_a_bad_record_fails_before_anything_is_sent)", "reflowfy/destinations/ibm_mq.py:565" = "a send of no records: the worker does not send for a job without any; unit-tested (test_no_records_open_no_connection)" }
+
+[cover.observability]
+logs = ["ibm_mq_sent"]
+
+[[cover]]
+what = "A replayed test never reaches a real queue manager"
+source = ["reflowfy/testing/cassette.py"]
+unit = [
+    "tests/unit/test_testing_cassette.py::TestIBMMQ::test_replay_refuses_an_ibm_mq_connection_and_keeps_the_refusal",
+    "tests/unit/test_testing_cassette.py::TestIBMMQ::test_passthrough_connects_as_the_destination_does",
+]
+e2e = ["tests/e2e/destinations/test_ibm_mq_destination.py::test_a_replayed_test_never_reaches_the_queue_manager"]
+e2e_dist = ["tests/e2e_distributed/test_ibm_mq_destination.py::test_a_replayed_run_of_the_same_pipeline_sends_nothing"]
+[cover.observability]
+none = "A test helper: the refusal is the error the test gets."

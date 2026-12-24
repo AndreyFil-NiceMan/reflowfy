@@ -251,6 +251,7 @@ No decorator is needed for this: a plain function is all it takes.
 |---|---|
 | One topic, one message per record | `kafka_destination(...)` |
 | A RabbitMQ queue or exchange, one message per record | `rabbitmq_destination(...)` |
+| One IBM MQ queue, one message per record | `ibm_mq_destination(...)` |
 | One request per job, a body you build | `api_destination(url=..., body=...)` |
 | One endpoint, one request per record | `api_destination(url=".../{id}", per_record=True)` |
 | What a message holds varies per record | `{field}` templates or functions (below) |
@@ -728,6 +729,8 @@ class Users(AsyncSource):
 - **S3** (`s3_destination`, needs `boto3`): one object per job (JSON, JSON lines or CSV, optionally
   gzipped, `{field}` partitions in `prefix=`), or `per_record=True` for one object per record at
   its own `key=`. Works with S3-compatible stores (`endpoint_url=`).
+- **IBM MQ** (`ibm_mq_destination`): one message per record on a queue, in units of work, with
+  TLS and per-record message properties. Needs `reflowfy[ibmmq]` and IBM's MQ client library.
 - **Console** (`console_destination`): structured output for local debugging.
 
 - **Another pipeline** (`pipeline_destination`, or a `PushPipeline` class): the job's records

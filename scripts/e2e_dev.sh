@@ -45,7 +45,7 @@ WORKSPACE="$PROJECT_ROOT/e2e_workspace"
 source "$PROJECT_ROOT/scripts/e2e_lib.sh"
 
 # Bump when the way the dependency image is built changes.
-DEPS_IMAGE_RECIPE=2
+DEPS_IMAGE_RECIPE=3
 DEV_COMPOSE=docker-compose.dev.yml
 DEV_INFRA_COMPOSE=docker-compose.dev-infra.yml
 DEV_DIST_COMPOSE=docker-compose.dev-dist.yml
@@ -167,7 +167,7 @@ ensure_deps_image() {
 _build_deps_image() {
     local ctx=$1
     cp "$PROJECT_ROOT/Dockerfile.base" "$ctx/"
-    uv export --project "$PROJECT_ROOT" --frozen --no-dev --extra clickhouse --extra rabbitmq --no-emit-project --no-hashes \
+    uv export --project "$PROJECT_ROOT" --frozen --no-dev --extra clickhouse --extra ibmmq --extra rabbitmq --no-emit-project --no-hashes \
         --no-header --quiet -o "$ctx/e2e-requirements.txt" || {
         log_error "uv export failed (is uv.lock in sync with pyproject.toml?)"
         return 1
@@ -181,6 +181,8 @@ _build_deps_image() {
         log_error "Could not rewrite Dockerfile.base's install line (did it change shape?)"
         return 1
     }
+
+    add_ibm_mq_client "$ctx" || return 1
 
     local args=()
     [[ -n "${E2E_PYTHON_IMAGE:-}" ]] && args+=(--build-arg "PYTHON_IMAGE=${E2E_PYTHON_IMAGE}")

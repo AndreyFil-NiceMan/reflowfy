@@ -45,6 +45,7 @@ E2E_MOCK_CONTAINERS=(reflofy-e2e-mock-http reflofy-e2e-mock-api)
 E2E_ES_URL="http://localhost:9201"
 E2E_CLICKHOUSE_URL="http://localhost:8124"
 E2E_CLICKHOUSE_PASSWORD="e2e"
+E2E_IBM_MQ_REST_URL="https://localhost:9444"
 E2E_MANAGER_URL="http://localhost:8002"
 E2E_API_URL="http://localhost:8003"
 
@@ -179,9 +180,43 @@ docker_preflight() {
     fi
 }
 
+# IBM's MQ client library, which ibm_mq_destination loads and reflowfy does not ship:
+# added to the base image by the step the docs give a user for their own Dockerfile.
+IBM_MQ_CLIENT_ARCHIVE="10.0.1.0-IBM-MQC-Redist-LinuxX64.tar.gz"
+IBM_MQ_CLIENT_SHA256="f8f467d5e42001cc5cbe780b07d971fd2b0850de321753c4814ceced5248915e"
+IBM_MQ_CLIENT_URL="${E2E_IBM_MQ_CLIENT_URL:-https://public.dhe.ibm.com/ibmdl/export/pub/software/websphere/messaging/mqdev/redist}"
+
+# add_ibm_mq_client <build context holding Dockerfile.base>
+add_ibm_mq_client() {
+    local context=$1 cache="${XDG_CACHE_HOME:-$HOME/.cache}/reflowfy-e2e"
+    local archive="$cache/$IBM_MQ_CLIENT_ARCHIVE"
+    if ! echo "$IBM_MQ_CLIENT_SHA256  $archive" | sha256sum --check --status 2> /dev/null; then
+        log_info "Downloading IBM's MQ client (76 MB, once)..."
+        mkdir -p "$cache"
+        curl -fsSL --retry 3 -o "$archive" "$IBM_MQ_CLIENT_URL/$IBM_MQ_CLIENT_ARCHIVE" || {
+            log_error "Could not download $IBM_MQ_CLIENT_URL/$IBM_MQ_CLIENT_ARCHIVE"
+            return 1
+        }
+        echo "$IBM_MQ_CLIENT_SHA256  $archive" | sha256sum --check --status || {
+            log_error "$archive is not the expected file (sha256)"
+            return 1
+        }
+    fi
+    cp "$archive" "$context/"
+    # Before reflowfy's own layers, so that a new wheel does not run it again
+    sed "s/@ARCHIVE@/$IBM_MQ_CLIENT_ARCHIVE/" "$PROJECT_ROOT/scripts/e2e_ibm_mq_client.dockerfile" \
+        > "$context/ibm-mq-client.dockerfile"
+    sed -i "/^RUN uv venv /r $context/ibm-mq-client.dockerfile" "$context/Dockerfile.base"
+    grep -q "^ENV LD_LIBRARY_PATH=/opt/mqm/lib64" "$context/Dockerfile.base" || {
+        log_error "Could not add the IBM MQ client to Dockerfile.base (did it change shape?)"
+        return 1
+    }
+}
+
 # ------------------------------------------------------------------------------
 # Waits
 # ------------------------------------------------------------------------------
+# wait_for_service <url> <name> [seconds] [curl options...]
 wait_for_service() {
     local url=$1
     local name=$2
@@ -193,7 +228,7 @@ wait_for_service() {
     # while other steps run, so most of these checks pass on the first try or soon after.
     local deadline=$((SECONDS + max_wait))
     while [ $SECONDS -lt $deadline ]; do
-        if curl -sf "$url" > /dev/null 2>&1; then
+        if curl -sf "${@:4}" "$url" > /dev/null 2>&1; then
             log_success "$name is ready"
             return 0
         fi
@@ -247,6 +282,9 @@ wait_for_stack() {
     # The API starts after the manager (depends_on): tests reach it from the first one.
     wait_for_service "$E2E_API_URL/health" "API" 60 || return 1
     wait_for_service "http://localhost:8091/health" "Mock HTTP server" 60 || return 1
+    # Its REST API starts last, some seconds after the queue manager
+    wait_for_service "$E2E_IBM_MQ_REST_URL/ibmmq/rest/v3/login" "IBM MQ" 120 \
+        --insecure --noproxy localhost --user app:passw0rd || return 1
     wait_for_service "http://localhost:8092/health" "Mock API server" 60 || {
         log_warning "Mock API server not available"
     }
@@ -329,7 +367,7 @@ reset_kafka_topics() {
 workspace_recipe_hash() {
     (
         cd "$PROJECT_ROOT" && \
-        find reflowfy/templates scripts/e2e_lib.sh docker-compose.e2e-infra.yml -type f ! -name '*.pyc' -print0 \
+        find reflowfy/templates scripts/e2e_lib.sh docker-compose.e2e-infra.yml tests/e2e/ibm_mq.mqsc -type f ! -name '*.pyc' -print0 \
             | LC_ALL=C sort -z | xargs -0 sha256sum
     ) | sha256sum | cut -c1-16
 }
@@ -405,6 +443,18 @@ configure_workspace() {
 
     # What the test pipelines read with secret(): compose gives it to the services
     printf 'E2E_PIPELINE_TOKEN=e2e-own-token\n' > .env.pipelines
+
+    # IBM MQ: a key and a self-signed certificate for the queue manager's TLS channel. The
+    # client shows the same one (its channel asks), so one file is its key and its trust.
+    log_info "Making the IBM MQ test certificate..."
+    mkdir -p ibm-mq-pki
+    openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=reflofy-e2e-ibm-mq" \
+        -keyout ibm-mq-pki/tls.key -out ibm-mq-pki/tls.crt 2> /dev/null || return 1
+    chmod 644 ibm-mq-pki/tls.key  # the image's own user reads it
+    printf 'E2E_IBM_MQ_CONN_NAME=reflofy-e2e-ibm-mq(1414)\nE2E_IBM_MQ_CLIENT_P12=%s\n' "$(
+        openssl pkcs12 -export -inkey ibm-mq-pki/tls.key -in ibm-mq-pki/tls.crt -name reflowfy \
+            -passout pass:e2e-trust | base64 | tr -d '\n'
+    )" >> .env.pipelines
 
     # Point Kafka to the internal e2e-kafka container
     sed -i "s|KAFKA_BOOTSTRAP_SERVERS: 'ignored:9092'|KAFKA_BOOTSTRAP_SERVERS: 'reflofy-e2e-kafka:29092'|g" docker-compose.yml

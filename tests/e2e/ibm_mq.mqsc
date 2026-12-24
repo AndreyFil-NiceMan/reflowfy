@@ -1,0 +1,14 @@
+* What the IBM MQ tests need beyond the image's developer defaults; the queue manager runs
+* this when it starts. Its user "app" may already use every DEV.** queue.
+DEFINE QLOCAL('DEV.REFLOWFY.E2E') REPLACE
+DEFINE QLOCAL('DEV.REFLOWFY.E2E.SECOND') REPLACE
+DEFINE QLOCAL('DEV.REFLOWFY.DIST') REPLACE
+* Full after one unit of work (500 messages) and part of the next
+DEFINE QLOCAL('DEV.REFLOWFY.E2E.SMALL') MAXDEPTH(700) MAXMSGL(2000) REPLACE
+DEFINE QLOCAL('DEV.REFLOWFY.DIST.SMALL') MAXDEPTH(700) MAXMSGL(2000) REPLACE
+* The image puts TLS on its own channel, DEV.APP.SVRCONN, once it is given a key: this
+* one stays without, and that one asks for the client's certificate too.
+DEFINE CHANNEL('DEV.REFLOWFY.PLAIN') CHLTYPE(SVRCONN) TRPTYPE(TCP) MCAUSER('app') REPLACE
+SET CHLAUTH('DEV.REFLOWFY.PLAIN') TYPE(ADDRESSMAP) ADDRESS('*') USERSRC(CHANNEL) CHCKCLNT(REQUIRED) ACTION(REPLACE)
+ALTER CHANNEL('DEV.APP.SVRCONN') CHLTYPE(SVRCONN) SSLCAUTH(REQUIRED)
+REFRESH SECURITY TYPE(SSL)

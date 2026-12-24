@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Reflowfy is a horizontally scalable data movement and transformation framework. Users define pipelines that fetch from **sources** (Elastic, SQL, HTTP API, S3), apply **transformations**, and write to **destinations** (Kafka, HTTP API, S3, Console). Work is sharded into independent **jobs** dispatched over Kafka and processed by a pool of workers, with PostgreSQL as the source of truth for execution state. It is also distributed as a `pip` package with a CLI (`reflowfy`) used to scaffold, run, and deploy user projects.
+Reflowfy is a horizontally scalable data movement and transformation framework. Users define pipelines that fetch from **sources** (Elastic, SQL, HTTP API, S3), apply **transformations**, and write to **destinations** (Kafka, RabbitMQ, IBM MQ, HTTP API, S3, Console). Work is sharded into independent **jobs** dispatched over Kafka and processed by a pool of workers, with PostgreSQL as the source of truth for execution state. It is also distributed as a `pip` package with a CLI (`reflowfy`) used to scaffold, run, and deploy user projects.
 
 ## Commands
 
@@ -816,9 +816,23 @@ Tests: `tests/unit/test_kafka_destination_send.py::TestHeaders`; E2E
 `tests/e2e/destinations/test_kafka_destination_headers.py` (real broker: static, function and
 missing-field modes of `e2e_kafka_headers_test`, topic `e2e-kafka-headers`).
 
+### IBM MQ destination
+
+`ibm_mq_destination` (`destinations/ibm_mq.py`, extra `reflowfy[ibmmq]`): one persistent JSON message per record on one queue. It uses IBM's `ibmmq` package, which loads IBM's C client (`libmqm_r.so`). **That library is not in the wheel or the base image** (its licence is IBM's): a project adds the MQ redistributable client to its own Dockerfile and `LD_LIBRARY_PATH`. Both load on the first connection, never on import.
+
+- **Units of work.** Messages are put under syncpoint, asynchronously, and committed together: at most `UNIT_MESSAGES` (500) or `UNIT_BYTES` (16 MiB). `MQSTAT` is read before the commit, or an asynchronous put that failed is lost silently. Any error backs out, since a disconnect commits. A retry (and `/retry-failed` with dedup) goes on from the first unit not written; only a connection lost, or a job stopped, at the moment of the commit can write a unit twice (a job stopped earlier backs its unit out: `_Stopped`).
+- One connection per queue manager and credentials (the pool's), and **one daemon thread per connection that makes all its calls**, never `run_in_thread`: a unit of work belongs to the connection, and a queue manager that stops answering holds a call for minutes (the channel's heartbeat interval), which would use up the threads every other job needs. The queue is opened per unit (a connection may hold only `MAXHANDS`, 256, open).
+- **Nothing is added to a message that the author did not ask for**: any property adds an RFH2 header, which older applications read as part of the body. So the job's metadata is not sent, and the put runs with no current span (`ibmmq` adds `traceparent` by itself otherwise).
+- **IBM's client cuts what does not fit and says nothing** (a setting over its field's length, a text at its first NUL) and reads a property's text in the process's locale: so `_LONGEST` and the NUL checks refuse it, and `SMPO.ValueCCSID` is 1208. Check any new setting the same way.
+- `_PERMANENT_REASONS` are the MQRC codes that a retry cannot fix (unknown queue, not authorized, too big). A full queue is retried.
+- MQ needs a writable data folder (`MQ_OVERRIDE_DATA_PATH`; a temporary one is made where HOME is not writable, as on OpenShift: without it every connect fails with 2009), and never gives up on a server that accepts the connection and does not answer: `MQRCVBLKTO` (set to 10 unless the environment has it) ends that after 20 s, `CONNECT_TIMEOUT_SECONDS` (30 per server of `conn_name`) stops waiting whatever the client does.
+- `reflowfy.testing` refuses the connection in replay mode, as Kafka's (`cassette._ibm_mq_connect` patches the destination: a test machine need not have IBM's client).
+- Log `ibm_mq_sent` (debug: `messages`, `units`); the rest is the send step's own observability.
+- Tests: `tests/unit/test_ibm_mq_destination.py` (a fake client); E2E `tests/e2e/destinations/test_ibm_mq_destination.py` and distributed `test_ibm_mq_destination.py` on a real queue manager (`e2e-ibm-mq`, queues in `tests/e2e/ibm_mq.mqsc`), read over MQ's REST API (`tests/e2e/ibm_mq_queue.py`), so the host needs no IBM client. `e2e_lib.sh` `add_ibm_mq_client` puts the client into the e2e base image with the documented step (`scripts/e2e_ibm_mq_client.dockerfile`). Map: `docs/features/ibm-mq-destination.toml`.
+
 ### RabbitMQ destination
 
-`rabbitmq_destination` (`destinations/rabbitmq.py`, extra `reflowfy[rabbitmq]`, in the base image, a lazy top-level export) sends one message per record with publisher confirms. `queue=` is the default exchange with the queue's name as the routing key (a `{field}` template too); `exchange=` + `routing_key=` (template or function) routes. Values and headers are built by `destinations/message_fields.py`, **the one owner of `headers=`/`value_field=`** that Kafka uses too: a new message broker takes them from there. Nothing is ever declared on the broker.
+`rabbitmq_destination` (`destinations/rabbitmq.py`, extra `reflowfy[rabbitmq]`, in the base image, a lazy top-level export) sends one message per record with publisher confirms. `queue=` is the default exchange with the queue's name as the routing key (a `{field}` template too); `exchange=` + `routing_key=` (template or function) routes. Values and headers are built by `destinations/message_fields.py`, **the one owner of `headers=`/`value_field=`** that Kafka uses too (IBM MQ: `value_field=` and the errors): a new message broker takes them from there. Nothing is ever declared on the broker.
 
 - **aio-pika's plain connection, not `connect_robust`**: it reconnects behind the pool's back and cannot say which messages were confirmed. So `_get_connection` replaces a connection the broker dropped (`connected`, not `is_closed`: that is only our own close), and a send that times out drops it.
 - **A channel per send** (the broker closes the whole channel over one bad message, and names none), windows of `CONFIRM_WINDOW` (1000) publishes in record order. Only what was not confirmed is sent again (`delivered.still_to_send`).
