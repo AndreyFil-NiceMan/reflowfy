@@ -4,6 +4,7 @@ manager directly (api/manager_proxy.py, GET /config, GET /pipelines, GET /execut
 import os
 import re
 from datetime import datetime, timedelta, timezone
+import time
 import uuid
 from typing import Iterator
 
@@ -116,6 +117,16 @@ class TestUiGatewayHistory:
         for key in ("completed", "failed", "deduplicated", "records_out"):
             assert sum(b[key] for b in answer["buckets"]) == answer["total"][key]
             assert sum(p[key] for p in answer["pipelines"]) == answer["total"][key]
+        # From just after its end on, the run is in the one just before.
+        started, end = (
+            datetime.fromisoformat(ended[at]).replace(tzinfo=timezone.utc)
+            for at in ("created_at", "completed_at")
+        )
+        later = {"since": (end + timedelta(milliseconds=1)).isoformat(), "step": 1}
+        time.sleep((end - started).total_seconds() + 1)  # a range longer than the run took
+        answered = api.get("/stats/timeline", params=later).json()
+        assert answered["before"]["completed"] >= 1 and answered["before"]["failed"] >= 1
+
         first, last = answer["buckets"][0]["at"], answer["buckets"][-1]["at"]
         assert first <= answer["since"] and last < answer["until"]
 
@@ -130,7 +141,8 @@ class TestUiGatewayHistory:
         answer = api.get("/stats/errors", params=wide).json()
         assert answer["until"] < future  # a range ends now at the latest
         [all_of_them] = answer["groups"]
-        assert all_of_them["over_time"][-1] == all_of_them["count"]  # the stack is younger than two days
+        # The stack is younger than two days, so all of them are in the last part.
+        assert all_of_them["over_time"][-1] == all_of_them["count"]
 
         # The range before the run began has neither its failure nor the run itself.
         begun = datetime.fromisoformat(ended["created_at"]).replace(tzinfo=timezone.utc)

@@ -15,6 +15,7 @@ source = [
     "reflowfy/api/manager_proxy.py",
 ]
 unit = [
+    "tests/unit/test_job_history.py::test_naive_utc",
     "tests/unit/test_job_history.py::test_timeline_counts_a_range_by_step_by_pipeline_and_the_one_before",
     "tests/unit/test_job_history.py::test_error_groups_until_a_time_and_over_the_range",
     "tests/unit/test_stats_routes.py::test_the_timeline_of_a_range",

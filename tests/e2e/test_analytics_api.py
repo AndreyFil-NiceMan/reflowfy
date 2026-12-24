@@ -209,7 +209,8 @@ class TestAFinishedRun:
         [error] = [e for e in answer["errors"] if e["error_type"] == "KeyError"]
         assert PIPELINE in error["pipelines"] and error["failed_jobs"] >= 1
         assert len(error["over_time"]) == 6 and sum(error["over_time"]) == error["failures"]
-        assert _mine(api, finished)["failures"] >= 1
+        mine = _mine(api, finished)  # its failed attempts, not all of them
+        assert 1 <= mine["failures"] < mine["jobs"]
         # Over the last 20 days, all of them are in the last of ten parts.
         long_ago = (_now() - timedelta(days=20)).isoformat()
         wide = _get(api, "/analytics/errors", parts=10, **{"from": long_ago})
