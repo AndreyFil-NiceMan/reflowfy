@@ -117,6 +117,15 @@ describe('A pipeline on the API', () => {
     await waitFor(() => expect(screen.getByRole('region', { name: 'Notifications' })).toHaveTextContent(/No such schedule/))
   })
 
+  it('leaves out a schedule its code no longer declares', async () => {
+    const api = fakeApi()
+    api.db.schedules.unshift({ ...api.db.schedules[0], schedule_name: 'old_name', enabled: false, next_run_at: '2026-12-01T03:00:00' })
+    await renderAt('/pipelines/orders_sync?tab=schedules')
+    await onSource('live')
+    await waitFor(() => expect(section('Schedules')).toHaveTextContent('nightly'))
+    expect(section('Schedules')).not.toHaveTextContent('old_name')
+  })
+
   it('reports a pause the API refused', async () => {
     const api = fakeApi()
     api.fail('POST', /\/pause$/, 502, {})

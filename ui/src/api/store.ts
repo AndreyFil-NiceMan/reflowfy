@@ -17,9 +17,10 @@ import {
   errorsFor as mockErrorsFor,
   foundIn,
   jobAt,
-  nextCron,
   rng,
+  upcoming,
 } from './mockData'
+import { scheduleStanding, schedulesOf } from '../lib/pipelines'
 import type {
   ArchivedDlqJob,
   DlqJob,
@@ -266,19 +267,19 @@ function mock_pauseSchedules(pipeline: string, schedule: string | null, reason: 
   return changed
 }
 
+/** As it stands once it has fired, or is resumed: its next times are counted from now. */
+function mock_countedFromNow(s: Schedule): Schedule {
+  const times = upcoming(s.cron, Date.now())
+  return { ...s, next_run_at: times[0], upcoming_runs: times }
+}
+
 function mock_resumeSchedules(pipeline: string, schedule: string | null): number {
   let changed = 0
   commit({
     schedules: state.schedules.map((s) => {
       if (s.pipeline_name !== pipeline || (schedule && s.schedule_name !== schedule) || !s.paused) return s
       changed++
-      return {
-        ...s,
-        paused: false,
-        paused_at: null,
-        paused_reason: null,
-        next_run_at: new Date(nextCron(s.cron, Date.now())).toISOString(),
-      }
+      return mock_countedFromNow({ ...s, paused: false, paused_at: null, paused_reason: null })
     }),
   })
   syncPipelineSchedules()
@@ -289,7 +290,7 @@ function syncPipelineSchedules() {
   commit({
     pipelines: state.pipelines.map((p) => ({
       ...p,
-      schedules: state.schedules.filter((s) => s.pipeline_name === p.name),
+      schedules: schedulesOf(p.name, state.schedules),
     })),
   })
 }
@@ -455,6 +456,11 @@ function startTicker() {
     if (document.hidden) return
     const synced = Date.now() - state.synced_at >= 10_000 ? { synced_at: Date.now() } : {}
     commit({ executions: state.executions.map((e) => advance(e, r)), ...synced })
+    const due = (s: Schedule) => scheduleStanding(s) === 'active' && Date.parse(s.next_run_at) <= Date.now()
+    if (state.schedules.some(due)) {
+      commit({ schedules: state.schedules.map((s) => (due(s) ? mock_countedFromNow(s) : s)) })
+      syncPipelineSchedules()
+    }
   }, 2000)
 }
 
@@ -506,8 +512,10 @@ async function pollExecutions() {
       !ids.has(e.execution_id) &&
       (e.execution_id === onScreen || pushedSince(e.execution_id, asked) || (followed.has(e.execution_id) && live.isOpen(e.state))),
   )
+  const fired = scheduleFired(rows)
   failed.executions = null
   commit({ executions: beside.length ? [...listed, ...beside].sort(newestFirst) : listed, poll_error: pollError() })
+  if (fired) void pollSchedules()
 }
 
 // ---- Live updates: GET /events -----------------------------------------------------------------
@@ -530,6 +538,7 @@ function onEvent(event: LiveEvent) {
     pushedAt.set(event.data.execution_id, pushes)
     return applyStats(event.data)
   }
+  const fired = scheduleFired(event.data)
   const all = new Map(state.executions.map((e) => [e.execution_id, e]))
   for (const row of event.data) {
     pushedAt.set(row.execution_id, pushes)
@@ -538,6 +547,7 @@ function onEvent(event: LiveEvent) {
   }
   failed.executions = null
   commit({ executions: [...all.values()].sort(newestFirst), poll_error: pollError() })
+  if (fired) void pollSchedules()
 }
 
 /** An execution's `/stats`, onto its row (or as a row of its own: a run older than the list). */
@@ -594,6 +604,23 @@ function putOnScreen(id: string | null) {
   if (!isLive()) return
   window.clearTimeout(reopen)
   reopen = window.setTimeout(openStream, 0)
+}
+
+/** Whether these rows hold a run, not heard of before, that a schedule started. */
+function scheduleFired(rows: A.ExecutionSummary[]): boolean {
+  const known = new Set(state.executions.map((e) => e.execution_id))
+  return state.loaded && rows.some((r) => r.triggered_by === 'schedule' && !known.has(r.execution_id))
+}
+
+/** Read the schedules now: one has fired, so its last and next run have changed. */
+async function pollSchedules() {
+  try {
+    const rows = await live.read.schedules()
+    commit({ schedules: rows.map((r) => live.toSchedule(r, state.executions)) })
+    syncPipelineSchedules()
+  } catch {
+    // The catalog is read again soon, and says it when that fails too.
+  }
 }
 
 async function pollCatalog() {

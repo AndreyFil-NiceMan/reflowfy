@@ -1,5 +1,15 @@
 import type { Execution, Pipeline, Schedule } from '../api/types'
 
+/** A schedule the manager did not find in the project at its last start keeps its row, with the
+ * time it would have run next. It never fires, paused or not. */
+export const scheduleStanding = (s: Schedule): 'active' | 'paused' | 'undeclared' => (!s.enabled ? 'undeclared' : s.paused ? 'paused' : 'active')
+
+/** The schedules a pipeline has in the code. */
+export const schedulesOf = (pipeline: string, all: Schedule[]) => all.filter((s) => s.pipeline_name === pipeline && scheduleStanding(s) !== 'undeclared')
+
+/** How a schedule's last run stands: the list of runs hears of a change before the schedules are read again. */
+export const lastRunState = (s: Schedule, runs: Execution[]) => runs.find((e) => e.execution_id === s.last_execution_id)?.state ?? s.last_state
+
 /** The schedule that runs next; none when all are paused, or there is none. */
 export function nextSchedule(p: Pipeline): Schedule | undefined {
   return p.schedules.filter((s) => !s.paused).sort((a, b) => Date.parse(a.next_run_at) - Date.parse(b.next_run_at))[0]

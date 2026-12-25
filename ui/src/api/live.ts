@@ -5,6 +5,7 @@
 // BACKEND_GAPS.md lists them.
 import { ApiError, api, call } from './client'
 import { stringify } from '../lib/exactJson'
+import { schedulesOf } from '../lib/pipelines'
 import type * as A from './schema'
 import type {
   ArchivedDlqJob,
@@ -108,7 +109,7 @@ export function toPipeline(r: A.ListedPipeline, schedules: Schedule[]): Pipeline
       : null,
     records_per_job: r.records_per_job ?? null,
     has_end_hook: r.has_end_hook,
-    schedules: schedules.filter((s) => s.pipeline_name === name),
+    schedules: schedulesOf(name, schedules),
     run_path: r.run_path,
   }
 }

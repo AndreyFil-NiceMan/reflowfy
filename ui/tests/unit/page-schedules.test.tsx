@@ -1,8 +1,8 @@
 import { screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { SCHEDULES } from '../../src/api/mockData'
-import { fakeApi, noApi } from './fakeApi'
-import { onSource, renderAt, titled, toastSays } from './render'
+import { ago, execution, fakeApi, noApi, SCHEDULE } from './fakeApi'
+import { closeToasts, onSource, renderAt, titled, toastSays } from './render'
 
 const rows = () => within(screen.getByRole('region', { name: 'Schedules' })).getAllByRole('row').slice(1)
 const rowOf = (text: string) => rows().find((r) => r.textContent?.includes(text))!
@@ -97,6 +97,25 @@ describe('Schedules on the mock', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'us_hourly' })).not.toBeInTheDocument())
     expect(router.state.location.search).toBe('')
   })
+
+  it('moves a schedule on when its time has come', async () => {
+    noApi()
+    await renderAt('/schedules')
+    await onSource('mock')
+    const nextOf = () => rowOf('eu_hourly').querySelectorAll('td')[2].textContent
+    const before = nextOf()
+    // The app's own copy: it is made when the module loads.
+    const mock = await import('../../src/api/mockData')
+    const at = Date.parse(mock.SCHEDULES.find((s) => s.schedule_name === 'eu_hourly')!.next_run_at) + 1000
+    vi.spyOn(Date, 'now').mockReturnValue(at)
+    await waitFor(
+      () => {
+        expect(nextOf()).not.toBe(before)
+        expect(nextOf()).toMatch(/^in 59 min/)
+      },
+      { timeout: 5000 },
+    )
+  })
 })
 
 describe('Schedules on the API', () => {
@@ -158,6 +177,74 @@ describe('Schedules on the API', () => {
     await user.click(within(rowOf('nightly')).getByRole('button', { name: paused ? /Resume/ : /^Pause/ }))
     if (!paused) await user.click(within(await pauseForm()).getByRole('button', { name: 'Pause' }))
     await toastSays(/No such schedule/)
+  })
+
+  it('keeps the form and its reason when a pause is refused, and checks the length', async () => {
+    const api = fakeApi()
+    const heal = api.fail('POST', /\/pause$/, 502, {})
+    const { user } = await renderAt('/schedules')
+    await onSource('live')
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    await user.click(within(rowOf('nightly')).getByRole('button', { name: /^Pause/ }))
+    const form = await pauseForm()
+    await user.click(screen.getByLabelText(/Reason/))
+    await user.paste('x'.repeat(501))
+    expect(form).toHaveTextContent('Keep it to 500 characters; this is 501.')
+    await user.keyboard('{Enter}')
+    expect(api.sent('POST', /\/pause$/)).toHaveLength(0)
+
+    await user.clear(screen.getByLabelText(/Reason/))
+    await user.type(screen.getByLabelText(/Reason/), ' db maintenance {Enter}')
+    await toastSays(/The manager is unavailable/)
+    expect(screen.getByLabelText(/Reason/)).toHaveValue(' db maintenance ')
+    heal()
+    await user.click(within(form).getByRole('button', { name: 'Pause' }))
+    await toastSays('1 schedule paused.')
+    expect(api.sent('POST', /\/pause$/).at(-1)!.body).toEqual({ reason: 'db maintenance' })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Pause/ })).not.toBeInTheDocument())
+    await closeToasts(user)
+  })
+
+  it('shows a schedule the code no longer declares as one that never runs', async () => {
+    const api = fakeApi()
+    api.db.schedules.push({ ...SCHEDULE, schedule_name: 'old_name', enabled: false, paused: true, next_run_at: ago(9000), upcoming_runs: [] })
+    const { user } = await renderAt('/schedules')
+    await onSource('live')
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    expect(rows()[1]).toHaveTextContent('old_namedaily at 02:00 UTCNot in the code any more')
+    expect(within(rows()[1]).queryByRole('button', { name: /Pause|Resume/ })).toBeNull()
+    expect(show(/Active/)).toHaveTextContent('1')
+    expect(show(/Paused/)).toHaveTextContent('0')
+
+    await user.click(within(rows()[1]).getByRole('button', { name: 'orders_sync' }))
+    const old = await panel('old_name')
+    expect(old).toHaveTextContent('Not in the code any more')
+    expect(old).not.toHaveTextContent('Next runs')
+    expect(within(old).queryByRole('button', { name: /Pause|Resume/ })).toBeNull()
+  })
+
+  it('says when the address names a schedule there is not', async () => {
+    fakeApi()
+    await renderAt('/schedules?schedule=nope%2Fx')
+    await onSource('live')
+    expect(await panel('nope/x')).toHaveTextContent('No schedule named nope/x')
+  })
+
+  it('follows the last run as it is pushed, and reads the schedules when one fires', async () => {
+    const api = fakeApi()
+    api.streams = []
+    const run = execution({ execution_id: 'e-tick-0001', pipeline_name: 'orders_sync', triggered_by: 'schedule', state: 'running' })
+    await renderAt('/schedules')
+    await onSource('live')
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    await waitFor(() => expect(api.streams).toHaveLength(1))
+    Object.assign(api.db.schedules[0], { last_execution_id: 'e-tick-0001', last_execution_state: 'running' })
+    api.streams[0].send('executions', [run])
+    await waitFor(() => expect(rowOf('nightly')).toHaveTextContent('Running'))
+    const asked = api.sent('GET', /^\/schedules$/).length
+    api.streams[0].send('executions', [{ ...run, state: 'completed' }])
+    await waitFor(() => expect(rowOf('nightly')).toHaveTextContent('Completed'))
+    expect(api.sent('GET', /^\/schedules$/)).toHaveLength(asked)
   })
 
   it('says when no schedule is declared', async () => {

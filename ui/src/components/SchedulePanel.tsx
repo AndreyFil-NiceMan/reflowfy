@@ -1,10 +1,11 @@
 // What one schedule does, when it runs next and how its last runs went.
 import { Link } from 'react-router-dom'
-import { ArrowUpRight, CalendarClock, Pause, Play } from 'lucide-react'
+import { ArrowUpRight, CalendarClock, CalendarOff, Pause, Play } from 'lucide-react'
 import { useExecutionPage, useStore } from '../api/store'
 import type { Schedule } from '../api/types'
 import { ago, clock, countdown, cronText, dayClock, dayWord, duration, num } from '../lib/format'
-import { ParamTags, Skeleton, StateBadge } from './bits'
+import { scheduleStanding } from '../lib/pipelines'
+import { Empty, ParamTags, Skeleton, StateBadge } from './bits'
 import { RunLink } from './RunLink'
 import { ExecutionPanel } from './ExecutionPanel'
 import { Drawer } from './overlays'
@@ -16,12 +17,13 @@ import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table'
 const NEXT_SHOWN = 5
 const RUNS_SHOWN = 5
 
-export function SchedulePanel({ schedule: s, now, onOpen, onClose }: { schedule: Schedule | null; now: number; onOpen: (s: Schedule) => void; onClose: () => void }) {
+/** `asked`: the pipeline/schedule the address names; `schedule` is null when there is none. */
+export function SchedulePanel({ asked, schedule: s, now, onOpen, onClose }: { asked: string | null; schedule: Schedule | null; now: number; onOpen: (s: Schedule) => void; onClose: () => void }) {
   return (
     <Drawer
-      open={s !== null}
+      open={asked !== null}
       onClose={onClose}
-      title={s?.schedule_name}
+      title={s?.schedule_name ?? asked}
       sub={s && `${s.pipeline_name} · ${cronText(s.cron)}`}
       actions={
         s && (
@@ -31,7 +33,11 @@ export function SchedulePanel({ schedule: s, now, onOpen, onClose }: { schedule:
         )
       }
     >
-      {s && <Details key={`${s.pipeline_name}/${s.schedule_name}`} s={s} now={now} onOpen={onOpen} />}
+      {s ? (
+        <Details key={`${s.pipeline_name}/${s.schedule_name}`} s={s} now={now} onOpen={onOpen} />
+      ) : (
+        <Empty title={`No schedule named ${asked}`}>The manager knows no such schedule. It may have been renamed.</Empty>
+      )}
       {/* A run opened from here, on top. */}
       <ExecutionPanel />
     </Drawer>
@@ -42,14 +48,23 @@ function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Sch
   const resume = useResume()
   const schedules = useStore((x) => x.schedules)
   const siblings = schedules.filter((x) => x.pipeline_name === s.pipeline_name && x.schedule_name !== s.schedule_name)
-  const alsoPaused = siblings.filter((x) => x.paused).length
+  const beside = (as: 'active' | 'paused') => siblings.filter((x) => scheduleStanding(x) === as).length
+  const alsoPaused = beside('paused')
   // A run does not say which schedule of its pipeline started it.
   const page = useExecutionPage({ state: 'all', pipeline: s.pipeline_name, trigger: 'schedule', hours: null, before: null }, RUNS_SHOWN)
   const next = s.upcoming_runs?.length ? s.upcoming_runs.slice(0, NEXT_SHOWN) : [s.next_run_at]
 
   return (
     <>
-      {s.paused ? (
+      {scheduleStanding(s) === 'undeclared' ? (
+        <Alert className="flex items-center gap-3">
+          <CalendarOff size={16} className="shrink-0" aria-hidden="true" />
+          <div>
+            <AlertTitle>Not in the code any more</AlertTitle>
+            <AlertDescription>The manager did not find it in the project when it last started, so it does not run. It was removed or renamed, or its file did not load.</AlertDescription>
+          </div>
+        </Alert>
+      ) : s.paused ? (
         <Alert className="flex items-center gap-3 border-warn/30 bg-warn-soft">
           <Pause size={16} className="shrink-0 text-warn" aria-hidden="true" />
           <div className="mr-auto">
@@ -72,7 +87,7 @@ function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Sch
             <AlertTitle className="num">Runs in {countdown(s.next_run_at, now)}</AlertTitle>
             <AlertDescription className="num">{dayClock(s.next_run_at)}</AlertDescription>
           </div>
-          <PauseSchedule schedule={s} others={siblings.filter((x) => !x.paused).length} button={<Button variant="outline" size="sm" />}>
+          <PauseSchedule schedule={s} others={beside('active')} button={<Button variant="outline" size="sm" />}>
             <Pause /> Pause
           </PauseSchedule>
         </Alert>
@@ -93,7 +108,7 @@ function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Sch
         <dd>
           <ParamTags params={s.params} />
         </dd>
-        {!s.paused && (
+        {scheduleStanding(s) === 'active' && (
           <>
             <dt>Next runs</dt>
             <dd className="num whitespace-normal">{next.map((at) => `${dayWord(at)} ${clock(at)}`.trim()).join(', ')}</dd>
@@ -149,7 +164,11 @@ function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Sch
               <Button key={x.schedule_name} variant="outline" className="h-10 justify-start" onClick={() => onOpen(x)}>
                 {x.schedule_name}
                 <span className="font-normal text-muted-foreground">{cronText(x.cron)}</span>
-                <span className={`ml-auto font-normal ${x.paused ? 'text-warn' : 'num'}`}>{x.paused ? 'Paused' : `in ${countdown(x.next_run_at, now)}`}</span>
+                {scheduleStanding(x) === 'undeclared' ? (
+                  <span className="ml-auto font-normal text-muted-foreground">Not in the code any more</span>
+                ) : (
+                  <span className={`ml-auto font-normal ${x.paused ? 'text-warn' : 'num'}`}>{x.paused ? 'Paused' : `in ${countdown(x.next_run_at, now)}`}</span>
+                )}
               </Button>
             ))}
           </div>
