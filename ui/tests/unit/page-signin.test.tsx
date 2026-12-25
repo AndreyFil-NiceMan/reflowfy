@@ -1,11 +1,13 @@
-import { screen, waitFor } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { act, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fakeApi, noApi } from './fakeApi'
 import { onSource, renderAt } from './render'
 
 const TOKEN_KEY = 'reflowfy.token'
 const field = () => screen.getByLabelText('API token')
 const submit = () => screen.getByRole('button', { name: /Sign in|Checking…/ })
+
+afterEach(() => vi.useRealTimers())
 
 async function waitForSource(text: RegExp | string) {
   await waitFor(() => expect(screen.getByRole('heading', { name: 'Sign in' }).parentElement).toHaveTextContent(text))
@@ -59,6 +61,57 @@ describe('Sign-in on the API', () => {
     await user.type(field(), 's3cret')
     await user.click(submit())
     await waitFor(() => expect(router.state.location).toMatchObject({ pathname, search }))
+  })
+
+  it('leaves no sign-in page behind for Back', async () => {
+    fakeApi({ token: 's3cret' })
+    const { user, router } = await renderAt('/pipelines')
+    await waitFor(() => expect(router.state.location).toMatchObject({ pathname: '/sign-in', search: '?to=%2Fpipelines' }))
+    await user.type(await screen.findByLabelText('API token'), 's3cret')
+    await user.click(submit())
+    await waitFor(() => expect(router.state.location.pathname).toBe('/pipelines'))
+    await act(() => router.navigate(-1))
+    expect(router.state.location.pathname).toBe('/pipelines')
+  })
+
+  it('asks for nothing until signed in, and stops when signed out', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const api = fakeApi({ token: 's3cret' })
+    api.streams = []
+    const { user, router } = await renderAt('/sign-in')
+    await waitForSource('reflowfy-api')
+    const idle = async () => {
+      const before = api.calls.length
+      await act(async () => vi.advanceTimersByTimeAsync(40_000))
+      return api.calls.length - before
+    }
+    expect(await idle()).toBe(0)
+    expect(api.calls).toHaveLength(1) // GET /config, which said a token is needed
+
+    await user.type(field(), 's3cret')
+    await user.click(submit())
+    await onSource('live')
+    await waitFor(() => expect(api.streams).toHaveLength(1))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Overview' })).toBeInTheDocument())
+    expect(await idle()).toBeGreaterThan(0)
+
+    await user.click(within(screen.getByRole('complementary', { name: 'Main' })).getByRole('link', { name: 'Sign out' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/sign-in'))
+    expect(api.streams.every((s) => !s.open)).toBe(true)
+    expect(await idle()).toBe(0)
+    // Nothing keeps the page up to date any more, so Back does not show it.
+    await act(() => router.navigate(-1))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/sign-in'))
+  })
+
+  it('goes on reading where no token is needed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const api = fakeApi()
+    await renderAt('/sign-in')
+    await waitForSource('reflowfy-api 9.9.9')
+    const before = api.calls.length
+    await act(async () => vi.advanceTimersByTimeAsync(10_000))
+    expect(api.calls.length).toBeGreaterThan(before)
   })
 
   it('refuses a token no header can hold', async () => {

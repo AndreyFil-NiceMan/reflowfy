@@ -25,7 +25,7 @@ describe('the shell on the mock', () => {
     expect(rail()).toHaveTextContent('reflowfy 1.1.14 (mock)')
     expect(within(rail()).queryByLabelText(/^Local time/)).not.toBeInTheDocument()
     const failing = EXECUTIONS.filter((e) => e.state === 'failed' && Date.parse(e.created_at) > Date.now() - 6 * 3600_000).length
-    if (failing > 0) expect(within(rail()).getByRole('link', { name: /failed in the last 6 h/ })).toHaveAttribute('href', '/executions?state=failed')
+    if (failing > 0) expect(within(rail()).getByRole('link', { name: /failed in the last 6 h/ })).toHaveAttribute('href', '/executions?state=failed&range=6h')
   })
 
   it('navigates from the rail', async () => {
@@ -86,6 +86,16 @@ describe('the command palette', () => {
     expect(palette()).not.toBeInTheDocument()
     input.remove()
     area.remove()
+  })
+
+  it('opens with the K key of a layout that is not Latin, and not with that of one that is', async () => {
+    noApi()
+    await renderAt('/')
+    await onSource('mock')
+    fireEvent.keyDown(window, { key: 'e', code: 'KeyK', ctrlKey: true }) // Colemak's Ctrl-E
+    expect(palette()).not.toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'ל', code: 'KeyK', ctrlKey: true })
+    expect(palette()).toBeInTheDocument()
   })
 
   it('lists the pages and recent runs, and moves with the arrow keys', async () => {

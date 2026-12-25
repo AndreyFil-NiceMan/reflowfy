@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
+import { Link, Navigate, NavLink, Outlet, useLocation } from 'react-router-dom'
 import {
   Activity,
   CalendarClock,
@@ -16,14 +16,15 @@ import {
   Sun,
   Workflow,
 } from 'lucide-react'
-import { failedRecently, useStore } from '../api/store'
+import { failedRecently, signOut, useStore } from '../api/store'
 import { CommandPalette } from './overlays'
 import { ExecutionPanel } from './ExecutionPanel'
 import { hasPanel } from '../lib/runAddress'
 import { GuideLesson, GuideMenu } from './Guide'
 import { guideMarks, markGuide, type Lesson } from '../lib/guide'
 import { pickTheme, useDark } from '../lib/theme'
-import { TOKEN_KEY } from '../api/client'
+import { isSignedOut } from '../api/client'
+import { usePageScroll } from '../lib/pageScroll'
 import { Empty, Skeleton, Logo } from './bits'
 import { Button } from '@/components/ui/button'
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider } from '@/components/ui/sidebar'
@@ -57,6 +58,7 @@ export function Shell() {
   }
   const closeGuide = useCallback(() => setGuide(null), [])
   const location = useLocation()
+  usePageScroll()
   const dark = useDark()
   const running = useStore((s) => s.executions.filter((e) => e.state === 'running' || e.state === 'pending').length)
   const failing = useStore(failedRecently)
@@ -72,7 +74,9 @@ export function Shell() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      // The key marked K, whatever it types: on a Hebrew or Russian layout that is no Latin letter.
+      const k = e.key.toLowerCase() === 'k' || (e.code === 'KeyK' && !/^[a-z]$/i.test(e.key))
+      if ((e.metaKey || e.ctrlKey) && k) {
         e.preventDefault()
         setPalette((p) => !p)
       } else if (e.key === '/' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
@@ -94,6 +98,8 @@ export function Shell() {
     </SidebarMenuItem>
   )
 
+  // Back from the sign-in page after signing out: what this page shows is no longer read.
+  if (source === 'live' && isSignedOut()) return <Navigate replace to={`/sign-in?to=${encodeURIComponent(location.pathname + location.search)}`} />
   return (
     <SidebarProvider>
       <Sidebar aria-label="Main">
@@ -135,7 +141,7 @@ export function Shell() {
               </SidebarMenuItem>
               {auth !== false && (
                 <SidebarMenuItem>
-                  <SidebarMenuButton render={<Link to="/sign-in" onClick={() => sessionStorage.removeItem(TOKEN_KEY)} />}>
+                  <SidebarMenuButton render={<Link to="/sign-in" onClick={signOut} />}>
                     <LogOut /> Sign out
                   </SidebarMenuButton>
                 </SidebarMenuItem>
@@ -147,7 +153,7 @@ export function Shell() {
           {(failing > 0 || source === 'mock' || stale) && (
             <div className="rail-foot grid gap-3 border-t pt-4">
               {failing > 0 && (
-                <Link to="/executions?state=failed" className="flex items-center gap-2 hover:text-foreground">
+                <Link to="/executions?state=failed&range=6h" className="flex items-center gap-2 hover:text-foreground">
                   <SidebarMenuBadge className="ml-0 bg-fail-soft text-fail">{failing}</SidebarMenuBadge> failed in the last 6 h
                 </Link>
               )}

@@ -37,11 +37,12 @@ export function SignIn() {
     setBusy(true)
     if (source === 'mock') {
       sessionStorage.setItem(TOKEN_KEY, 'mock')
-      navigate(to)
+      navigate(to, { replace: true })
       return
     }
     signIn(token.trim()).then(
-      () => navigate(to),
+      // In place of the form, so Back does not ask for the token again.
+      () => navigate(to, { replace: true }),
       (err: unknown) => {
         setBusy(false)
         setError(refusal(err))
