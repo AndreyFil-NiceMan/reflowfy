@@ -768,3 +768,35 @@ describe('A run Postgres no longer holds', () => {
     await screen.findByText('The jobs could not be read')
   })
 })
+
+describe('the panel of a job of this deployment', () => {
+  const openJob = async (row: Parameters<typeof jobRow>[0]) => {
+    const api = fakeApi()
+    api.db.jobs.set('e-run-0001', [jobRow(row)])
+    const view = await renderAt('/executions?run=e-run-0001&view=jobs&job=j-0001')
+    await onSource('live')
+    const drawer = await runOf(/^Job /)
+    return { ...view, drawer }
+  }
+
+  it('prints the stats as the row has them', async () => {
+    const stats = { records_input: 5, records_output: 5, throughput_records_per_second: 12.5, trace_kept: false, success: true }
+    const { user, drawer } = await openJob({ stats })
+    await user.click(within(drawer).getByRole('button', { name: /^Raw stats/ }))
+    expect(JSON.parse(drawer.querySelector('pre')!.textContent!)).toEqual(stats)
+  })
+
+  it('says by the state that an optional destination failed', async () => {
+    const { drawer } = await openJob({ stats: { records_input: 5, records_output: 5, destinations: 2, destinations_failed_optional: 1 } })
+    expect(drawer).toHaveTextContent('Completed')
+    expect(drawer.querySelector('.job-outcome')).toHaveTextContent('1 of 2 destinations failed. An optional destination does not fail the job.')
+  })
+
+  it('says that a cancelled job never ran, and gives it no time', async () => {
+    const { drawer } = await openJob({ state: 'cancelled', attempts: 0, stats: null })
+    expect(drawer).toHaveTextContent('Cancelled before it ran.')
+    expect(drawer.querySelector('.job-outcome strong')).toBeNull()
+    expect(within(drawer).queryByRole('button', { name: /^Raw stats/ })).toBeNull()
+    expect(document.querySelector('[role=tabpanel] tbody tr')).toHaveTextContent('Cancelled——')
+  })
+})

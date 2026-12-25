@@ -702,7 +702,7 @@ export function jobAt(e: Execution, index: number): Job {
     duration_ms: state === 'running' ? null : duration,
     error_type: err?.type ?? null,
     error_message: err?.message ?? null,
-    error_traceback: null,
+    error_traceback: err ? tracebackOf(e.pipeline_name, err) : null,
     source,
     payload: {
       schema_version: 2,
@@ -742,6 +742,14 @@ export function jobAt(e: Execution, index: number): Job {
     },
   }
 }
+
+const tracebackOf = (pipeline: string, err: { type: string; message: string }) =>
+  `Traceback (most recent call last):
+  File "/opt/venv/lib/python3.12/site-packages/reflowfy/execution/job_runner.py", line 412, in run_job_records_async
+    destination = await _resolve_destination(pipeline, records, runtime_params, applied_steps, timeline=timeline)
+  File "/app/src/pipelines/${pipeline}.py", line 57, in run
+    raise ${err.type}(describe(response), retry_after=retry_after_seconds(response.headers))
+${err.type}: ${err.message}`
 
 /** The fetch, each step, the duplicate check and the send, one after the other. */
 function timelineOf(steps: StepStat[], total: number, fetched: number, dedup: number, state: string): TimelineStep[] {

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { toJob } from '../../src/api/live'
 import { PIPELINES } from '../../src/api/mockData'
 import type { JobRow } from '../../src/api/schema'
-import { attemptsOf, jobSteps } from '../../src/lib/jobSteps'
+import { attemptsOf, jobSteps, recordsOf } from '../../src/lib/jobSteps'
 import { jobRow, span } from './fakeApi'
 
 const job = (over: Partial<JobRow> = {}) => toJob(jobRow({ job_id: 'j', execution_id: 'e', ...over }))
@@ -47,6 +47,33 @@ describe('the attempts of a job', () => {
     const traces = [{ trace_id: 't9', error_type: 'KeyError' }]
     expect(attemptsOf([job({ state: 'completed' })], traces).map((a) => a.trace_id)).toEqual(['t9'])
     expect(labels([job({ state: 'running' })], traces)).toEqual(['Attempt 1, last', 'Earlier run · KeyError'])
+  })
+
+  it('tells several earlier runs apart', () => {
+    const traces = ['t3', 't2', 't1'].map((trace_id) => ({ trace_id, error_type: 'KeyError' }))
+    expect(labels([job({ state: 'running' })], traces)).toEqual(['Attempt 1, last', 'Earlier run 3 · KeyError', 'Earlier run 2 · KeyError', 'Earlier run 1 · KeyError'])
+  })
+})
+
+describe('the records of a job', () => {
+  const said = (state: JobRow['state'], stats: JobRow['stats']) => recordsOf(job({ state, stats: { records_input: 60, ...stats } })).join(' · ')
+
+  it('are sent and to send while a job sent in slices waits for its next one', () => {
+    const parked = { records_output: 30, parked: true, records_left: 30 }
+    expect(said('pending', parked)).toBe('60 fetched · 30 sent · 30 to send')
+    expect(said('running', parked)).toBe('60 fetched · 30 sent · 30 to send')
+    expect(said('cancelled', parked)).toBe('60 fetched · 30 sent · 30 not sent')
+  })
+
+  it('are what was sent in every state', () => {
+    expect(said('completed', { records_output: 60 })).toBe('60 fetched · 60 sent')
+    expect(said('completed', { records_output: 0, records_skipped: 60 })).toBe('60 fetched · 60 skipped · 0 sent')
+    // Its slices before the one that failed.
+    expect(said('failed', { records_output: 30 })).toBe('60 fetched · 30 sent')
+    expect(said('failed', { records_output: 0 })).toBe('60 fetched')
+    expect(said('deduplicated', { records_output: 0, records_deduplicated: 60 })).toBe('60 fetched · 60 already sent')
+    expect(said('cancelled', { records_output: 10 })).toBe('60 fetched · 10 sent · the rest not sent')
+    expect(said('cancelled', { records_output: 0 })).toBe('60 fetched · none sent')
   })
 })
 
@@ -247,6 +274,18 @@ describe('the steps of an attempt', () => {
     const timeline = [{ step: 'destination.send', start_ms: 1, duration_ms: 5, failed: true }]
     const row = job({ state: 'failed', error_message: 'x', stats: { records_input: 5, records_output: 0, error_type: 'DestinationError', timeline: timeline as never } })
     expect(jobSteps(row, null).rows.at(-1)).toMatchObject({ status: 'failed', records_out: null })
+  })
+
+  it('count every slice of a job sent in slices, though its trace has the last one alone', () => {
+    const spans = [span('r', null, 'process_job', 0, 100), span('s', 'r', 'destination.send', 55, 45, { attributes: { records: '10' } })]
+    expect(jobSteps(job({ state: 'cancelled', stats: { records_input: 60, records_output: 20 } }), spans).rows.at(-1)!.records_out).toBe(20)
+  })
+
+  it('say on the send that an optional destination failed', () => {
+    const { rows } = jobSteps(job({ state: 'completed', stats: { records_input: 5, records_output: 5, destinations: 2, destinations_failed_optional: 1 } }), null)
+    expect(rows.at(-1)).toMatchObject({ status: 'ok', tag: '1 of 2 destinations failed', warn: true })
+    const fine = jobSteps(job({ state: 'completed', stats: { records_input: 5, records_output: 5, destinations: 2, destinations_failed_optional: 0 } }), null)
+    expect(fine.rows.at(-1)).toMatchObject({ tag: null, warn: false })
   })
 
   it('name the send for a history row that sent nothing and says no more than its error', () => {

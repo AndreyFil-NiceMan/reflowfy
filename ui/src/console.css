@@ -966,11 +966,6 @@ kbd {
 
 /* ---------- Job panel ---------- */
 
-.attempts {
-  flex-wrap: wrap;
-  justify-self: start;
-}
-
 .job-outcome {
   display: flex;
   flex-wrap: wrap;
@@ -987,6 +982,8 @@ kbd {
 
 .job-error {
   display: grid;
+  /* A traceback's long lines scroll in their own box. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   min-width: 0;
   overflow-wrap: anywhere;

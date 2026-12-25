@@ -358,7 +358,8 @@ export function toJob(r: A.JobRow): Job {
     duration_ms:
       typeof s.duration_seconds === 'number'
         ? Math.round(s.duration_seconds * 1000)
-        : started && ended
+        : // A job that never started waited until it was cancelled; it did not run that long.
+          r.attempts > 0 && started && ended
           ? Date.parse(ended) - Date.parse(started)
           : null,
     error_type: s.error_type ?? (r.error_message ? splitError(r.error_message).type : null),
@@ -367,9 +368,11 @@ export function toJob(r: A.JobRow): Job {
     source: sliceOf(r.job_payload),
     payload: Object.keys(r.job_payload).length > 0 ? r.job_payload : null,
     payload_truncated: obj(r.job_payload._truncated) as Record<string, number>,
+    stored: r.stats ?? null,
     stats: {
       records_fetched: s.records_input ?? 0,
       records_sent: s.records_output ?? 0,
+      records_left: typeof s.records_left === 'number' ? s.records_left : null,
       records_skipped: s.records_skipped ?? 0,
       records_deduplicated: s.records_deduplicated ?? 0,
       record_skip_reasons: s.record_skip_reasons ?? {},
@@ -403,6 +406,7 @@ export function toJob(r: A.JobRow): Job {
       skip_reason: s.skip_reason ?? null,
       started_pipelines: s.started_pipelines ?? {},
       destinations: s.destinations ?? null,
+      destinations_failed_optional: typeof s.destinations_failed_optional === 'number' ? s.destinations_failed_optional : null,
       destination_type: s.destination_type ?? null,
       send_ms: typeof s.destination_write_time === 'number' && s.destination_write_time > 0 ? Math.round(s.destination_write_time * 1000) : null,
     },
@@ -427,6 +431,7 @@ export function fromAttempt(a: A.HistoryJobAttempt): Job {
     source: null,
     payload: null,
     payload_truncated: {},
+    stored: a,
     stats: {
       records_fetched: a.records_input,
       records_sent: a.records_output,

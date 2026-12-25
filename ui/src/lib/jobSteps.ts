@@ -75,9 +75,10 @@ export function attemptsOf(rows: Job[], traces: TraceRef[] = []): Attempt[] {
   if (newest[0].trace_id === null && ['completed', 'failed', 'deduplicated'].includes(rows[0].state)) newest[0].trace_id = unnamed.shift()?.trace_id ?? null
   return [
     ...newest,
-    ...unnamed.map((t) => ({
+    ...unnamed.map((t, i) => ({
       key: t.trace_id,
-      label: `Earlier run${t.error_type ? ` · ${t.error_type}` : ''}`,
+      // They come newest first; when each ran is only in its trace.
+      label: `Earlier run${unnamed.length > 1 ? ` ${unnamed.length - i}` : ''}${t.error_type ? ` · ${t.error_type}` : ''}`,
       own: null,
       failed: t.error_type !== null,
       error: t.error_type ? { type: t.error_type, message: '' } : null,
@@ -86,6 +87,28 @@ export function attemptsOf(rows: Job[], traces: TraceRef[] = []): Attempt[] {
       next: 'Run again with “Retry failed jobs”.',
     })),
   ]
+}
+
+/** What became of the records a job fetched, in the words of its state. A failed send counts
+ * none: what arrived is not known. */
+export function recordsOf({ state, stats: s }: Job): string[] {
+  const left = s.records_left ?? null
+  return [
+    `${num(s.records_fetched)} fetched`,
+    s.records_skipped > 0 && `${num(s.records_skipped)} skipped`,
+    s.records_deduplicated > 0 && `${num(s.records_deduplicated)} already sent`,
+    (s.records_sent > 0 || state === 'completed') && `${num(s.records_sent)} sent`,
+    state === 'cancelled'
+      ? // Only a job with more to send is stopped by the end of its run.
+        left !== null ? `${num(left)} not sent` : s.records_sent > 0 ? 'the rest not sent' : 'none sent'
+      : left !== null && `${num(left)} to send`,
+  ].filter((x) => x !== false)
+}
+
+/** "1 of 2 destinations failed": those the job could do without; null when none did. */
+export function optionalFailed({ stats: s }: Job): string | null {
+  const failed = s.destinations_failed_optional ?? 0
+  return failed > 0 ? `${num(failed)} of ${num(s.destinations ?? failed)} destinations failed` : null
 }
 
 type Kind = 'fetch' | 'check' | 'transform' | 'route' | 'dedup' | 'health' | 'send'
@@ -271,8 +294,9 @@ function toRow(f: Found, index: number, job: Job | null, spans: TraceSpan[], lef
       const into = count(span, 'records_in') ?? left
       return [into, count(span, 'records_out') ?? (into === null ? null : into - (count(span, 'records_deduplicated') ?? deduplicated))]
     },
-    // A failed job counts none as sent, which says nothing of what its send was given.
-    send: () => [null, count(span, 'records') ?? (failed ? null : (s?.records_sent ?? null))],
+    // A failed job counts none as sent, which says nothing of what its send was given. The trace
+    // of a job sent in slices holds the last one alone.
+    send: () => [null, (failed ? null : s?.records_sent) || (count(span, 'records') ?? (failed ? null : (s?.records_sent ?? null)))],
   }[kind as 'fetch' | 'dedup' | 'send']?.() ?? [stat?.records_in ?? count(span, 'records_in'), stat?.records_out ?? count(span, 'records_out')]
 
   const mode = stat?.mode ?? (kind === 'route' ? 'route' : kind === 'check' ? 'validate' : span?.attributes.mode)
@@ -283,6 +307,7 @@ function toRow(f: Found, index: number, job: Job | null, spans: TraceSpan[], lef
   const retries = (job && retriesOf(job, f)) || events.filter(([k]) => k === 'Retried').length
   const dropped = kind === 'dedup' ? (count(span, 'records_deduplicated') ?? deduplicated) : 0
 
+  const lost = kind === 'send' && job ? optionalFailed(job) : null
   const chosen = count(span, 'destinations') ?? s?.destinations ?? null
 
   const details: [string, string][] = []
@@ -294,6 +319,7 @@ function toRow(f: Found, index: number, job: Job | null, spans: TraceSpan[], lef
   if (sends.length === 1) add('To', targetOf(sends[0]))
   else if (sends.length === 0 && span) add('To', targetOf(span))
   if (kind === 'send' && sends.length === 0 && s?.destinations) add('To', `${num(s.destinations)} ${s.destinations === 1 ? 'destination' : 'destinations'}`)
+  add('Failed', lost && `${lost}: optional, so the job went on without`)
   if (failed) add('Error', span?.attributes['exception.type'] ?? job?.error_type)
   if (dropped > 0) add(`Dropped ${num(dropped)}`, 'already sent by another job')
   for (const [reason, n] of reasons) add(`Skipped ${num(n)}`, reason)
@@ -307,7 +333,8 @@ function toRow(f: Found, index: number, job: Job | null, spans: TraceSpan[], lef
     skipped > 0 && `${num(skipped)} skipped`,
     dropped > 0 && `${num(dropped)} already sent`,
     retries > 0 && `${num(retries)} ${retries === 1 ? 'retry' : 'retries'}`,
-  ].filter((t) => t !== false)
+    lost,
+  ].filter((t) => t !== false && t !== null)
   return {
     key: `${index} ${kind} ${f.name}`,
     name: kind === 'fetch' ? fetchName(span?.attributes.source ?? job?.source?.type) : kind === 'dedup' ? 'Remove duplicates' : kind === 'send' ? sendName(span?.attributes.destination ?? s?.destination_type) : kind === 'check' ? 'Check records' : f.name,
@@ -317,7 +344,7 @@ function toRow(f: Found, index: number, job: Job | null, spans: TraceSpan[], lef
     ms: span?.duration_ms ?? stat?.duration_ms ?? (kind === 'send' ? (s?.send_ms ?? null) : null),
     status: failed ? 'failed' : declined ? 'declined' : 'ok',
     tag: tags.join(' · ') || null,
-    warn: !failed && retries > 0,
+    warn: !failed && (retries > 0 || lost !== null),
     details,
     sends:
       sends.length < 2
