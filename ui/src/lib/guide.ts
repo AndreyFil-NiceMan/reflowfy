@@ -169,7 +169,7 @@ export const LESSONS: Lesson[] = [
       },
       {
         title: 'Fill in its parameters',
-        text: 'The fields come from the pipeline itself. Required ones are marked, and mistakes are shown before anything is sent. Start now skips the steps below.',
+        text: 'The fields come from the pipeline itself. Required ones are marked, and mistakes are shown before anything is sent.',
         target: 'parameters',
         on: isRunForm,
         go: firstRunForm,

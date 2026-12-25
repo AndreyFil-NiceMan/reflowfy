@@ -295,7 +295,7 @@ One list in the job panel: a row per step with its records in and out, a time ba
 Run opens a side panel in steps (`RunDrawer`), never a page or a dialog, from the list, the pipeline's panel, search and "run again" on an execution. The address `/pipelines/<name>/run` opens it over the list.
 
 - **Steps** (`arch-steps`, as in Archaeologist): only the open one shows its fields. A step that is done shows one line of what it holds and Change. A pipeline without parameters opens at the last step.
-- **Start now** is in the first step, for a run on the defaults. A field that is wrong opens the step it is in.
+- **Starting** is only in the last step. A field that is wrong opens the step it is in.
 - **The reader stays where they were.** A message links to the run.
 
 ### Dialogs, side panel and command palette

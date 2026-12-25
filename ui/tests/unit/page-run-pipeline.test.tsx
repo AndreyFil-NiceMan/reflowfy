@@ -16,6 +16,12 @@ async function toRequest(user: UserEvent) {
   await press(user, 'Next: check and start')
   await press(user, 'Show request')
 }
+/** Through every step, and starts the run. */
+async function startRun(user: UserEvent, name: string) {
+  await toOptions(user)
+  await press(user, 'Next: check and start')
+  await user.click(start(name))
+}
 const change = (user: UserEvent, step: string) => press(user, `Change: ${step}`)
 /** The step that is open, and what a step that is done says it holds. */
 const step = () => document.querySelector<HTMLElement>('.arch-steps [aria-current="step"]')!
@@ -88,9 +94,10 @@ describe('Running a pull pipeline on the mock', () => {
     await toOptions(user)
 
     await user.type(screen.getByLabelText(/Job rate limit/), '-3')
-    // Its own step is not held up by a later one, but the start is.
+    // Its own step is not held up by a later one, but the last step is.
     await change(user, 'Parameters')
-    await press(user, 'Start now')
+    await toOptions(user)
+    await press(user, 'Next: check and start')
     expect(step()).toHaveTextContent('When and how')
     expect(screen.getByText('Enter a number of jobs per minute, 0 for no limit, or leave it empty.')).toBeInTheDocument()
     expect(screen.getByLabelText(/Job rate limit/)).toHaveFocus()
@@ -128,7 +135,7 @@ describe('Running a pull pipeline on the mock', () => {
     expect(curl()).not.toHaveTextContent('older_than_days')
     await change(user, 'Parameters')
     await user.type(screen.getByLabelText(/older_than_days/), '1.5')
-    await press(user, 'Start now')
+    await toOptions(user)
     expect(screen.getByText('Enter a whole number, e.g. 5000.')).toBeInTheDocument()
     expect(screen.getByLabelText(/older_than_days/)).toHaveAttribute('aria-invalid', 'true')
   })
@@ -249,7 +256,7 @@ describe('Running a pipeline on the API', () => {
     await onSource('live')
     await titled('Run orders_sync')
     await waitFor(() => expect(screen.getByLabelText(/region/)).toHaveTextContent(/^eu\b/))
-    await press(user, 'Start now')
+    await startRun(user, 'orders_sync')
     await toastSays('orders_sync started.')
     expect(screen.getByRole('link', { name: 'Open the run' })).toHaveAttribute('href', '/executions?run=e-new-0003')
     expect(router.state.location.pathname).toBe('/pipelines')
@@ -314,7 +321,7 @@ describe('Running a pipeline on the API', () => {
     undo()
     await waitFor(() => expect(screen.getByLabelText(/region/)).toHaveTextContent(/^eu\b/), { timeout: 5000 })
     expect(limit).toHaveValue('42')
-    await press(user, 'Start now')
+    await startRun(user, 'orders_sync')
     await toastSays(/started/)
     expect(api.sent('POST', /\/run$/)[0].query).toMatchObject({ region: 'eu', limit: '42' })
   })
@@ -369,12 +376,12 @@ describe('Running a pipeline on the API', () => {
     await pick(user, await screen.findByLabelText(/region/), 'us')
     await user.type(screen.getByLabelText(/tags/), 'hot, new')
     fireEvent.change(screen.getByLabelText(/filters/), { target: { value: '[1]' } })
-    await press(user, 'Start now')
+    await toOptions(user)
     expect(screen.getByText('Enter a JSON object, e.g. {"region": "eu"}.')).toBeInTheDocument()
     expect(api.sent('POST', /\/run$/)).toHaveLength(0)
 
     fireEvent.change(screen.getByLabelText(/filters/), { target: { value: '{"vip": true}' } })
-    await press(user, 'Start now')
+    await startRun(user, 'orders_sync')
     await toastSays('orders_sync started.')
     const [call] = api.sent('POST', /\/run$/)
     expect(call.query).toMatchObject({ region: 'us', limit: '100' })
@@ -387,7 +394,7 @@ describe('Running a pipeline on the API', () => {
     await onSource('live')
     await pick(user, await screen.findByLabelText(/region/), 'eu')
     fireEvent.change(screen.getByLabelText(/tags/), { target: { value: '["a,b", "c"]' } })
-    await press(user, 'Start now')
+    await startRun(user, 'orders_sync')
     await toastSays(/started/)
     expect(api.sent('POST', /\/run$/)[0].body).toEqual({ tags: ['a,b', 'c'] })
   })
@@ -399,7 +406,7 @@ describe('Running a pipeline on the API', () => {
     await titled('Run enrich_users')
     expect(screen.getAllByLabelText(/^records/)).toHaveLength(1)
     fireEvent.change(screen.getByLabelText(/^records/), { target: { value: '[{"id": 1}]' } })
-    await press(user, 'Start now')
+    await startRun(user, 'enrich_users')
     await toastSays(/started/)
     const [call] = api.sent('POST', /\/enrich_users\/run$/)
     expect(call.body).toEqual({ records: [{ id: 1 }] })
@@ -415,7 +422,7 @@ describe('Running a pipeline on the API', () => {
     await waitFor(() => expect(document.getElementById('p-region')).toHaveAttribute('aria-invalid', 'false'))
     await screen.findByText(/Filled in from execution/)
     await user.type(screen.getByLabelText(/ratio/), 'x')
-    await press(user, 'Start now')
+    await toOptions(user)
     expect(screen.getByText('Pick one of eu, us.')).toBeInTheDocument()
     expect(screen.getByText('Enter a number, e.g. 2.5.')).toBeInTheDocument()
     expect(document.getElementById('p-limit')).toHaveValue('100')
@@ -427,9 +434,9 @@ describe('Running a pipeline on the API', () => {
     const { user } = await renderAt('/pipelines/orders_sync/run')
     await onSource('live')
     await pick(user, screen.getByLabelText(/region/), 'us')
-    await press(user, 'Start now')
+    await startRun(user, 'orders_sync')
     expect(await screen.findByRole('alert')).toHaveTextContent(/region: field required/)
-    expect(screen.getByRole('button', { name: 'Start now' })).toBeEnabled()
+    expect(start('orders_sync')).toBeEnabled()
   })
 
   it('pushes a list of strings, in curly quotes too', async () => {
@@ -440,7 +447,7 @@ describe('Running a pipeline on the API', () => {
     expect(screen.getByText('Pushes 3 strings.')).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText(/^records/), { target: { value: '[“29282” ,”34455”,”44444”]' } })
     expect(screen.getByText('Pushes 3 strings.')).toBeInTheDocument()
-    await press(user, 'Start now')
+    await startRun(user, 'enrich_users')
     await waitFor(() => expect(api.sent('POST', /\/run$/)).toHaveLength(1))
     expect(api.sent('POST', /\/run$/)[0].body).toEqual({ records: ['29282', '34455', '44444'] })
   })
@@ -577,7 +584,6 @@ describe('Loading records with Archaeologist', () => {
     await change(user, 'Records and parameters')
     expect(screen.getByLabelText(/^records/)).toHaveValue('["a"]')
     expect(screen.queryByRole('group', { name: 'Records from Elasticsearch' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Start now' })).not.toBeInTheDocument()
   })
 
   it('says what is wrong with a query, here or in Elasticsearch', async () => {

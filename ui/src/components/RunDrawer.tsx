@@ -142,14 +142,7 @@ function RunSteps({ p, from, onClose }: { p: Pipeline; from?: string; onClose: (
       body: (
         <>
           <ParamFields p={p} form={form} />
-          <div className="flex gap-2">
-            <Button type="submit" className="flex-1">Next: when and how</Button>
-            {!later && (
-              <Button type="button" variant="outline" disabled={busy || waiting} onClick={() => go('send')}>
-                <Play /> Start now
-              </Button>
-            )}
-          </div>
+          <Button type="submit">Next: when and how</Button>
         </>
       ),
     },
