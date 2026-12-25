@@ -1,8 +1,9 @@
 // The guide: offered once, led by the reader or by itself, and never acting on its own.
 import { screen, waitFor, within } from '@testing-library/react'
+import type { UserEvent } from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { LESSONS } from '../../src/lib/guide'
-import { fakeApi, noApi } from './fakeApi'
+import { execution, fakeApi, noApi } from './fakeApi'
 import { onSource, renderAt } from './render'
 
 const card = () => screen.getByRole('dialog', { name: (_, el) => el.classList.contains('guide-card') })
@@ -73,6 +74,38 @@ describe('the guide', () => {
     expect(router.state.location.pathname).toBe('/schedules')
   })
 
+  const next = async (user: UserEvent, times: number) => {
+    for (let i = 0; i < times; i++) await user.click(within(card()).getByRole('button', { name: /^(Next|Do it for me|Finish)$/ }))
+  }
+
+  it('stays when the panel of its step is closed, points at nothing, and leads back', async () => {
+    const { user } = await lesson(/why a run failed/)
+    await says('Select Failed.')
+    await next(user, 2)
+    await says('How much of it failed')
+    const panel = await screen.findByRole('dialog', { name: 'customer_sync' })
+    await waitFor(() => expect(panel).toContainElement(card()))
+    await user.click(within(panel).getByRole('button', { name: 'Close' }))
+    await says('You have left the page')
+    expect(document.querySelector('.guide-spot')).toBeNull()
+    await user.click(within(card()).getByRole('button', { name: 'Take me back' }))
+    await says('Jobs are counted by state')
+    await waitFor(() => expect(document.querySelector('.guide-spot')).not.toBeNull())
+  })
+
+  it('starts the next lesson though the last one left a panel open', async () => {
+    const { user, router } = await lesson(/why a run failed/)
+    await says('Select Failed.')
+    for (let i = 1; i <= 6; i++) {
+      await says(`${i} of 6`)
+      await next(user, 1)
+    }
+    await user.click(await screen.findByRole('button', { name: /^Run a pipeline/ }))
+    await says('Choose a pipeline')
+    expect(router.state.location.pathname).toBe('/pipelines')
+    expect(router.state.location.search).toBe('')
+  })
+
   it('goes back a step, and closes on Escape', async () => {
     const { user } = await lesson(/Find your way around/)
     await says('1 of 5')
@@ -103,6 +136,20 @@ describe('the guide on a live deployment', () => {
     for (const _ of [1, 2]) await user.click(within(card()).getByRole('button', { name: 'Do it for me' }))
     await says('No run has failed recently')
     expect(api.calls.filter((c) => c.method !== 'GET')).toEqual([])
+  })
+
+  it('says so in the panel when a run has not what the step is about', async () => {
+    const api = fakeApi({ seed: false })
+    // It failed while it was planned: no failed job to retry.
+    api.db.executions.push(execution({ execution_id: 'e-broken', state: 'failed', plan_complete: false, total_jobs: 0, jobs_completed: 0, jobs_failed: 0, error_message: 'The plan broke.' }))
+    const { user } = await lesson(/why a run failed/)
+    await onSource('live')
+    for (let i = 1; i <= 5; i++) {
+      await says(`${i} of 6`)
+      await user.click(within(card()).getByRole('button', { name: /^(Next|Do it for me)$/ }))
+    }
+    await waitFor(() => expect(card()).toHaveTextContent('Retry failed jobs appears at the top'), { timeout: 4000 })
+    expect(document.querySelector('[data-slot=sheet-content]')).toContainElement(card())
   })
 
   it('warns that Start is real', () => {

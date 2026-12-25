@@ -156,6 +156,110 @@ describe('Executions on the mock', () => {
 })
 
 describe('Executions live', () => {
+  const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString().replace('Z', '')
+  const filterBox = () => screen.getByRole<HTMLInputElement>('textbox', { name: 'Filter this page by execution ID or pipeline' })
+
+  it('keeps every letter typed in the filter, however late the page renders', async () => {
+    noApi()
+    const { router } = await renderAt('/executions')
+    await onSource('mock')
+    const box = filterBox()
+    // As a browser does it: no `act`, which would render everything before the next key.
+    const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    const was = env.IS_REACT_ACT_ENVIRONMENT
+    env.IS_REACT_ACT_ENVIRONMENT = false
+    try {
+      for (const letter of 'orders') {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(box, box.value + letter)
+        box.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+      expect(box.value).toBe('orders')
+    } finally {
+      env.IS_REACT_ACT_ENVIRONMENT = was
+    }
+    expect(router.state.location.search).toBe('?q=orders')
+    await act(() => router.navigate('/executions?q=invoice'))
+    expect(filterBox()).toHaveValue('invoice')
+    await act(() => router.navigate(-1))
+    expect(filterBox()).toHaveValue('orders')
+  })
+
+  it('knows its page and the one before it after Back, also from another page', async () => {
+    const api = fakeApi({ seed: false })
+    for (let i = 0; i < 50; i++) api.db.executions.push(execution({ execution_id: `e-${String(i).padStart(2, '0')}`, created_at: minutesAgo(i + 1) }))
+    const { user, router } = await renderAt('/executions')
+    await onSource('live')
+    const next = () => user.click(screen.getByRole('button', { name: 'Next page' }))
+    await screen.findByText('1–15')
+    await next()
+    await screen.findByText('16–30')
+    await next()
+    await screen.findByText('31–45')
+
+    await user.click(screen.getAllByRole('link', { name: /^Executions/ })[0])
+    await screen.findByText('1–15')
+    await next()
+    await screen.findByText('16–30')
+    await act(() => router.navigate(-1))
+    await screen.findByText('31–45')
+    expect(screen.getByText('Page 3')).toBeInTheDocument()
+
+    await act(() => router.navigate('/settings'))
+    await act(() => router.navigate(-1))
+    await screen.findByText('31–45')
+    await user.click(screen.getByRole('button', { name: 'Previous page' }))
+    await screen.findByText('16–30')
+    expect(router.state.location.search).toBe('?before=e-14')
+  })
+
+  it('does not number a page reached from a link to a later one, and still goes back to it', async () => {
+    const api = fakeApi({ seed: false })
+    for (let i = 0; i < 40; i++) api.db.executions.push(execution({ execution_id: `e-${String(i).padStart(2, '0')}`, created_at: minutesAgo(i + 1) }))
+    const { user, router } = await renderAt('/executions?before=e-04')
+    await onSource('live')
+    await screen.findByText('15 older runs')
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
+    await waitFor(() => expect(router.state.location.search).toBe('?before=e-19'))
+    await screen.findByText('15 older runs')
+    expect(screen.queryByText(/^Page /)).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Previous page' }))
+    expect(router.state.location.search).toBe('?before=e-04')
+  })
+
+  it('tells the runs of one schedule apart, and finds one by the ID it shows', async () => {
+    const api = fakeApi({ seed: false })
+    for (const hex of ['1a2b3c4d', '5e6f7a8b']) api.db.executions.push(execution({ execution_id: `sched-every-hour-${hex}`, triggered_by: 'schedule' }))
+    const { user } = await renderAt('/executions')
+    await onSource('live')
+    await waitFor(() => expect(bodyRows()).toHaveLength(2))
+    expect(screen.getByText('1a2b3c4d')).toBeInTheDocument()
+    await user.type(filterBox(), '5e6f7a8b')
+    await waitFor(() => expect(bodyRows()).toHaveLength(1))
+    expect(bodyRows()[0]).toHaveTextContent('5e6f7a8b')
+
+    await user.click(screen.getByRole('button', { name: /^Search/ }))
+    await user.type(await screen.findByRole('combobox', { name: /Search pipelines/ }), '1a2b3c4d')
+    expect(await screen.findByRole('option', { name: /1a2b3c4d/ })).toBeInTheDocument()
+  })
+
+  it('filters the runs a hook chained', async () => {
+    const api = fakeApi()
+    const { user } = await renderAt('/executions')
+    await onSource('live')
+    await pick(user, screen.getByRole('combobox', { name: 'Started by' }), 'Chained by a hook')
+    await waitFor(() => expect(api.sent('GET', /^\/executions$/).some((c) => c.query.triggered_by === 'run_pipeline')).toBe(true))
+  })
+
+  it('says that it is loading, not that there are no results, and counts one run as one', async () => {
+    const api = fakeApi({ seed: false })
+    for (let i = 0; i < 2; i++) api.db.executions.push(execution({ execution_id: `e-${i}`, created_at: minutesAgo(i + 1), total_jobs: 1, jobs_completed: 1 }))
+    await renderAt('/executions?before=e-0')
+    expect(await screen.findByText('Loading…')).toBeInTheDocument()
+    expect(screen.queryByText('No results')).toBeNull()
+    expect(await screen.findByText('1 older run')).toBeInTheDocument()
+    expect(screen.getByText('1 job')).toBeInTheDocument()
+  })
+
   it('opens a run of the API in the panel, with its errors', async () => {
     const api = fakeApi()
     const failed = api.db.executions.find((e) => e.state === 'failed')!

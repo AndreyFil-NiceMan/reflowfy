@@ -4,6 +4,9 @@ const compact = new Intl.NumberFormat('en-GB', { notation: 'compact', maximumFra
 export const num = (n: number) => nf.format(n)
 export const short = (n: number) => (Math.abs(n) < 10_000 ? nf.format(n) : compact.format(n))
 
+/** A count with its noun: "1 job", "1,200 jobs". `many` is the noun's plural when it is not just an s. */
+export const plural = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 1 ? one : many}`
+
 export function clock(iso: string | number): string {
   const d = new Date(iso)
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
@@ -23,7 +26,7 @@ export function dayClock(iso: string): string {
       ? 'Yesterday'
       : same(d, tomorrow)
         ? 'Tomorrow'
-        : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+        : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' })
   return `${day} ${clock(iso)}`
 }
 
@@ -82,7 +85,14 @@ export function countdown(iso: string, now = Date.now()): string {
   return `${h} h ${String(m % 60).padStart(2, '0')}`
 }
 
-export const shortId = (id: string) => id.slice(0, 8)
+/** The eight characters that tell one id from the next. A schedule's run is `sched-<its name>-<8 hex>`
+ * and the DLQ's `dlq-<12 hex>`: how those begin is the same for every one of them. */
+export function shortId(id: string): string {
+  return (/^sched-.*-([0-9a-f]{8})$/.exec(id) ?? /^dlq-([0-9a-f]{8})/.exec(id))?.[1] ?? id.slice(0, 8)
+}
+
+/** Does `text` (lower case) begin the id, whole or as `shortId` shows it? */
+export const isIdOf = (id: string, text: string) => id.toLowerCase().startsWith(text) || shortId(id).toLowerCase().startsWith(text)
 
 export function pct(part: number, whole: number): number {
   return whole <= 0 ? 0 : Math.round((part / whole) * 1000) / 10
@@ -104,7 +114,11 @@ export function cronText(cron: string): string {
   if (h === '*') {
     if (!everyDay) return cron
     if (m === '*' || m === '*/1') return 'every minute'
-    if (/^\*\/\d+$/.test(m)) return `every ${m.slice(2)} min`
+    if (/^\*\/\d+$/.test(m)) {
+      // The minutes start again each hour: */45 is at :00 and :45, not every 45.
+      const step = Number(m.slice(2))
+      return step < 60 && 60 % step === 0 ? `every ${step} min` : cron
+    }
     return number(m) ? `hourly at :${m.padStart(2, '0')}` : cron
   }
   if (!number(m) || !number(h)) return cron

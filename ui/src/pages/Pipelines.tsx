@@ -17,7 +17,7 @@ import { LoadProblems } from '../components/LoadProblems'
 import { useLevel } from '../components/levels'
 import { PipelinePanel } from '../components/PipelinePanel'
 import { RunDrawer } from '../components/RunDrawer'
-import { ago, countdown, cronText, num, rate } from '../lib/format'
+import { ago, countdown, cronText, num, plural, rate } from '../lib/format'
 import { nextSchedule, olderOpen, stands, type Standing } from '../lib/pipelines'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -70,8 +70,8 @@ function LastRunCell({ p, runs }: { p: Pipeline; runs: LastRuns }) {
       {state && <StateBadge state={state} />}
       <span className="dim">
         {ago(at)}
-        {failed_jobs > 0 && <span className="sub text-fail">{num(failed_jobs)} jobs failed</span>}
-        {older > 0 && <span className="sub text-run">{older === 1 ? '1 older run' : `${num(older)} older runs`} open</span>}
+        {failed_jobs > 0 && <span className="sub text-fail">{plural(failed_jobs, 'job')} failed</span>}
+        {older > 0 && <span className="sub text-run">{plural(older, 'older run')} open</span>}
       </span>
     </span>
   )
@@ -151,7 +151,7 @@ export function Pipelines({ run = false }: { run?: boolean }) {
       <div className="page-head">
         <h1>Pipelines</h1>
         <span className="dim">
-          {num(pipelines.length)} in {new Set(pipelines.map((p) => p.folder)).size} folders
+          {num(pipelines.length)} in {plural(new Set(pipelines.map((p) => p.folder)).size, 'folder')}
         </span>
       </div>
 

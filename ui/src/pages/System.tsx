@@ -5,7 +5,7 @@ import * as analytics from '../api/history'
 import { useHistory, type HistoryRead } from '../api/useHistory'
 import { Skeleton, Spark, useNow } from '../components/bits'
 import { LEVEL_LABEL, NeedsLevel, useLevel, useLevelKnown } from '../components/levels'
-import { ago, num } from '../lib/format'
+import { ago, num, plural } from '../lib/format'
 import type { ProcessUsage, SystemPoint, SystemUsage } from '../api/schema'
 import type { SystemHealth } from '../api/types'
 import { Badge } from '@/components/ui/badge'
@@ -77,7 +77,7 @@ export function System() {
                 ? 'local mode: the manager runs the jobs'
                 : unread
                   ? 'could not be read'
-                  : [`${health.busy} busy`, health.partitions !== null && `${health.partitions} partitions`].filter(Boolean).join(' · ')
+                  : [`${health.busy} busy`, health.partitions !== null && plural(health.partitions, 'partition')].filter(Boolean).join(' · ')
               : mock
                 ? `${Math.min(6, busy)} busy · 6 partitions`
                 : 'the manager has not said'} />
@@ -122,7 +122,7 @@ export function System() {
                   </TableCell>
                   <TableCell className="mono">{s.table}</TableCell>
                   <TableCell className="num text-right">{s.lag_s} s</TableCell>
-                  <TableCell className="num text-right">{s.pending_rows ? `${num(s.pending_rows)} rows` : '—'}</TableCell>
+                  <TableCell className="num text-right">{s.pending_rows ? plural(s.pending_rows, 'row') : '—'}</TableCell>
                   <TableCell className="dim">{s.synced_until ? ago(s.synced_until, now) : 'nothing yet'}</TableCell>
                 </TableRow>
               ))}

@@ -7,7 +7,7 @@ import { copyText } from '../lib/clipboard'
 import { Empty as EmptyRoot, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton as Shimmer } from '@/components/ui/skeleton'
 import { stringify } from '../lib/exactJson'
-import { num, pct } from '../lib/format'
+import { num, pct, plural } from '../lib/format'
 import { jobCount, NO_JOBS_LABEL, noJobs } from '../lib/noJobs'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -181,7 +181,7 @@ export function JobBars({ days, per }: { days: { at: string; jobs: number; faile
   return (
     <div className="minibars" role="img" aria-label={`Job attempts per ${per}, failed in red`}>
       {days.map((d) => (
-        <span key={d.at} title={`${new Date(d.at).toLocaleString('en-GB')}: ${num(d.jobs)} ${d.jobs === 1 ? 'attempt' : 'attempts'}, ${num(d.failed)} failed`}>
+        <span key={d.at} title={`${new Date(d.at).toLocaleString('en-GB')}: ${plural(d.jobs, 'attempt')}, ${num(d.failed)} failed`}>
           <i className="ok" style={{ height: `${((d.jobs - d.failed) / max) * 100}%` }} />
           <i className="bad" style={{ height: `${(d.failed / max) * 100}%` }} />
         </span>

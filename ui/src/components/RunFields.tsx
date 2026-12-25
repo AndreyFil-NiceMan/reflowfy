@@ -5,7 +5,7 @@ import { Pickaxe } from 'lucide-react'
 import type { SearchableSource } from '../api/schema'
 import { searchableSources, useStore } from '../api/store'
 import type { Pipeline, PipelineParameter } from '../api/types'
-import { num } from '../lib/format'
+import { num, plural } from '../lib/format'
 import { asText, describeRecords, masked, REASON_MAX, unsetBool, type RunForm } from '../lib/runForm'
 import { Archaeologist } from './Archaeologist'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -112,7 +112,7 @@ export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
                 <strong>Pushes {describeRecords(form.parsed)}.</strong>{' '}
               </>
             )}
-            Split into jobs of {p.records_per_job} records. Each job gets its share as <span className="mono">pushed_records</span>. Insert an example:{' '}
+            Split into jobs of {plural(p.records_per_job!, 'record')}. Each job gets its share as <span className="mono">pushed_records</span>. Insert an example:{' '}
             <button type="button" className="copy" style={LINK} aria-label="Insert example objects" onClick={() => form.setRecords(EXAMPLE_RECORDS)}>
               objects
             </button>{' '}

@@ -439,7 +439,7 @@ function advance(e: Execution, r: () => number): Execution {
     jobs: j,
     state: done ? (j.failed > 0 ? 'failed' : 'completed') : 'running',
     completed_at: done ? nowIso() : null,
-    error_message: done && j.failed > 0 ? `${j.failed} jobs failed` : e.error_message,
+    error_message: done && j.failed > 0 ? `${j.failed} ${j.failed === 1 ? 'job' : 'jobs'} failed` : e.error_message,
     in_flight: j.running + j.dispatched,
     records_in: e.records_in + recIn,
     records_out: e.records_out + Math.round(recIn * 0.97),

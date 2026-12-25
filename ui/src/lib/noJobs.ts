@@ -1,5 +1,5 @@
 import type { Execution } from '../api/types'
-import { num } from './format'
+import { plural } from './format'
 
 /** Why a run counts 0 jobs: `planning`, they are still being created; `none`, the plan is whole
  * and holds none (the source had nothing); `unplanned`, the run ended before its plan was whole.
@@ -21,5 +21,5 @@ export const NO_JOBS_LABEL: Record<NoJobs, string> = {
 /** "1,200 jobs", or why there are none. */
 export function jobCount(e: Pick<Execution, 'state' | 'total_jobs' | 'plan_complete'>): string {
   const why = noJobs(e)
-  return why ? NO_JOBS_LABEL[why] : `${num(e.total_jobs)} jobs`
+  return why ? NO_JOBS_LABEL[why] : plural(e.total_jobs, 'job')
 }

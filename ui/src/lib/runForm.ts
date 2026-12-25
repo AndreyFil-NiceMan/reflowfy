@@ -6,7 +6,7 @@ import { useMemo, useState } from 'react'
 import type { FoundRecords } from '../api/schema'
 import type { Pipeline, PipelineParameter, RunOptions } from '../api/types'
 import { parse, stringify } from './exactJson'
-import { num } from './format'
+import { num, plural } from './format'
 
 export type Values = Record<string, string | boolean>
 
@@ -69,7 +69,7 @@ function initialRecords(records: unknown): { text: string; note: string | null }
   }
   const count = isObject(records) ? (records as { count?: unknown }).count : undefined
   if (typeof count !== 'number') return { text: '', note: null }
-  return { text: '', note: `That run pushed ${num(count)} records. Only their number is kept, so paste the records again.` }
+  return { text: '', note: `That run pushed ${plural(count, 'record')}. Only their number is kept, so paste the records again.` }
 }
 
 function parseJson(s: string): unknown {

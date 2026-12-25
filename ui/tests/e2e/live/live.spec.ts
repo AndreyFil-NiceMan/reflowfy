@@ -165,7 +165,7 @@ test('a run is paused, resumed and cancelled from the console', async ({ page })
 
   await page.getByRole('button', { name: 'Cancel', exact: true }).click()
   await page.getByRole('dialog', { name: 'Cancel this execution?' }).getByRole('button', { name: 'Cancel execution' }).click()
-  await expect(page.getByText(/jobs that had not started were cancelled/)).toBeVisible()
+  await expect(page.getByText(/jobs? that had not started (was|were) cancelled/)).toBeVisible()
   await expect(header(page)).toContainText('Cancelled', { timeout: 15_000 })
 })
 
@@ -178,7 +178,7 @@ test('a failed run shows its errors and retries them', async ({ page, request })
 
   await panel.getByRole('button', { name: /Retry these/ }).first().click()
   await page.getByRole('dialog', { name: 'Retry failed jobs' }).getByRole('button', { name: /Requeue matching jobs/ }).click()
-  await expect(page.getByText(/jobs requeued\. The execution is running again\./)).toBeVisible()
+  await expect(page.getByText(/jobs? requeued\. The execution is running again\./)).toBeVisible()
   // The panel keeps the first run's "Failed" until the next poll, so wait on the API for the
   // retry's own end: the route reopened the run before it answered.
   const id = runId(page)

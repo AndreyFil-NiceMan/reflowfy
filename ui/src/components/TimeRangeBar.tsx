@@ -18,7 +18,7 @@ import {
 } from '../lib/timeline'
 import { useAddressParams } from '../lib/addressParams'
 import { Tip } from './controls'
-import { clock, dayClock, duration } from '../lib/format'
+import { clock, dayClock, duration, plural } from '../lib/format'
 import { Calendar } from '@/components/ui/calendar'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Button } from '@/components/ui/button'
@@ -158,7 +158,7 @@ function RangeMenu({ time, history, onClose }: { time: TimeRange; history: boole
   const [to, setTo] = useState(() => hhmm(time.window[1]))
   const [error, setError] = useState<string | null>(null)
   const reach = Math.round(time.reach / DAY)
-  const kept = history ? `History is kept for ${reach} days.` : 'The last 24 hours can be shown. More needs ClickHouse history.'
+  const kept = history ? `History is kept for ${plural(reach, 'day')}.` : 'The last 24 hours can be shown. More needs ClickHouse history.'
   const first = days.from
   const last = days.to ?? days.from
   const apply = (e: FormEvent) => {
@@ -188,7 +188,7 @@ function RangeMenu({ time, history, onClose }: { time: TimeRange; history: boole
                   className="w-full justify-start font-normal aria-pressed:bg-main-soft aria-pressed:font-medium aria-pressed:text-link"
                   aria-pressed={'last' in time.range && time.range.last === q.last}
                   disabled={!ok}
-                  title={ok ? undefined : history ? `This deployment keeps ${reach} days of history` : NEEDS_HISTORY}
+                  title={ok ? undefined : history ? `This deployment keeps ${plural(reach, 'day')} of history` : NEEDS_HISTORY}
                   onClick={() => {
                     time.follow(q.last)
                     onClose()
