@@ -304,8 +304,9 @@ export interface SystemHealth {
   mode: ExecutionMode
   components: HealthComponent[]
   workers: WorkerProcess[]
-  /** The workers component's counts; zero in local mode. */
-  online: number
-  busy: number
-  partitions: number
+  /** The workers' and Kafka's counts; null where the manager could not read them, or has none
+   * (local mode). */
+  online: number | null
+  busy: number | null
+  partitions: number | null
 }

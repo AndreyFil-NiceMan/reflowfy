@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { CircleAlert, CircleCheck, Eye, EyeOff } from 'lucide-react'
 import { ThemePicker } from '../components/ThemePicker'
 import { ColorPicker } from '../components/ColorPicker'
@@ -115,7 +116,14 @@ function Session() {
   )
 }
 
+const bringUp = (id: string) => document.getElementById(id)?.scrollIntoView({ block: 'start' })
+
 export function Settings() {
+  // `/settings#data`: the browser does not follow it, since the hash holds the whole address.
+  const location = useLocation()
+  useEffect(() => {
+    if (location.hash) bringUp(location.hash.slice(1))
+  }, [location])
   const level = useStore((s) => s.level)
   const source = useStore((s) => s.source)
   const config = useStore((s) => s.config)
@@ -137,7 +145,7 @@ export function Settings() {
         {/* Buttons: under the hash router a #section link is another page. */}
         <nav className="sticky top-20 grid gap-0.5" aria-label="Settings sections">
           {SECTIONS.map(([id, label]) => (
-            <Button key={id} variant="ghost" className="justify-start text-muted-foreground" onClick={() => document.getElementById(id)?.scrollIntoView({ block: 'start' })}>
+            <Button key={id} variant="ghost" className="justify-start text-muted-foreground" onClick={() => bringUp(id)}>
               {label}
             </Button>
           ))}

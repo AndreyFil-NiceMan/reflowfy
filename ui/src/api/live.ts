@@ -558,9 +558,9 @@ export function toHealth(r: A.SystemHealth): SystemHealth {
     mode: r.mode === 'local' ? 'local' : 'distributed',
     components,
     workers,
-    online: workerPart?.online ?? 0,
-    busy: workerPart?.busy ?? 0,
-    partitions: kafka?.partitions?.length ?? 0,
+    online: workerPart?.online ?? null,
+    busy: workerPart?.busy ?? null,
+    partitions: kafka?.partitions?.length ?? null,
   }
 }
 

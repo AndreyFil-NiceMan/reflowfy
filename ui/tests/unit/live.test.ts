@@ -590,7 +590,7 @@ describe('toHealth', () => {
         workers: [],
       }),
     )
-    expect([h.mode, h.online, h.busy, h.partitions, h.checked_at]).toEqual(['distributed', 0, 0, 0, 'yesterdayZ'])
+    expect([h.mode, h.online, h.busy, h.partitions, h.checked_at]).toEqual(['distributed', null, null, null, 'yesterdayZ'])
     expect(h.components).toEqual([{ name: 'postgres', status: 'down', detail: '' }])
     expect(live.toHealth(systemHealth({ mode: 'local' })).mode).toBe('local')
   })
