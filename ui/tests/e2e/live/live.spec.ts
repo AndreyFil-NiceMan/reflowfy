@@ -107,7 +107,7 @@ test('a run started from the console completes with its record counts', async ({
   await expect(panel).toContainText('Records in4')
   await expect(panel).toContainText('Records out3')
   await expect(panel).toContainText('1 record skipped by its steps')
-  await expect(panel).toContainText(/Started\d/) // executions.started_at, not '—'
+  await expect(panel).toContainText(/Started(Today )?\d/) // executions.started_at, not '—'
 
   await page.getByRole('tab', { name: /^Jobs/ }).click()
   const jobs = page.getByRole('tabpanel', { name: /^Jobs/ })
@@ -233,7 +233,7 @@ test('a run queued for later sits in the DLQ until it is cancelled', async ({ pa
   await press(page, 'Queue run')
   await page.getByRole('link', { name: 'Open DLQ' }).click()
   await titled(page, 'DLQ')
-  const row = page.getByRole('row', { name: /1 Jan 09:00.*e2e_ui_gateway/ }).first()
+  const row = page.getByRole('row', { name: /1 Jan( 2099,?)? 09:00.*e2e_ui_gateway/ }).first()
   await expect(row).toContainText('600 records / min')
   await expect(row).toContainText('browser test: later')
 
@@ -322,7 +322,7 @@ test('the overview and the pipelines list read their trends from the history', a
   const timeline = page.getByRole('region', { name: 'Timeline' })
   await page.locator('.range-button').click()
   await page.getByRole('button', { name: 'Last 7 days' }).click()
-  await expect(timeline).toContainText(/Jobs finished[1-9]/)
+  await expect(page.getByRole('region', { name: 'Jobs finished' })).toContainText(/Finished[1-9]/)
   await expect(timeline.locator('[data-pipeline=e2e_ui_gateway]')).toBeVisible()
   await expect(timeline).not.toContainText('could not be read')
 })

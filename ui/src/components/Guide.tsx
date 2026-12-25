@@ -12,6 +12,8 @@ import { Button } from '@/components/ui/button'
 const PANEL = '[data-slot=sheet-content][data-open]'
 /** A dialog or side panel over the page. */
 const COVER = `[data-slot=dialog-content][data-open], ${PANEL}`
+/** One on its way out: until it is gone, it takes the focus and drops it again. */
+const LEAVING = '[data-slot=dialog-content][data-closed], [data-slot=sheet-content][data-closed]'
 const GAP = 14
 const EDGE = 16
 /** How long a page may take to show a step's element before the step says there is none. */
@@ -24,12 +26,12 @@ interface Box {
   height: number
 }
 
-const NOWHERE = { box: null, late: false, covered: false, panel: null }
+const NOWHERE = { box: null, late: false, covered: false, leaving: false, panel: null }
 
 /** Follows the element while the page scrolls, loads and resizes. No `name`: there is none to point
  * at, but a panel may still be open, and close. */
 function useSpot(name: string | null, key: string) {
-  const [spot, setSpot] = useState<{ key: string; box: Box | null; late: boolean; covered: boolean; panel: Element | null }>({ key: '', ...NOWHERE })
+  const [spot, setSpot] = useState<{ key: string; box: Box | null; late: boolean; covered: boolean; leaving: boolean; panel: Element | null }>({ key: '', ...NOWHERE })
   useEffect(() => {
     const began = performance.now()
     let scrolled = false
@@ -52,11 +54,12 @@ function useSpot(name: string | null, key: string) {
       const inside = el ? top?.contains(el) : top?.matches(PANEL) && (late || name === null)
       const panel = inside ? top : null
       const covered = top !== null && panel === null
-      const next = JSON.stringify([box, late, covered])
+      const leaving = document.querySelector(LEAVING) !== null
+      const next = JSON.stringify([box, late, covered, leaving])
       if (next !== last || panel !== lastPanel) {
         last = next
         lastPanel = panel
-        setSpot({ key, box, late, covered, panel })
+        setSpot({ key, box, late, covered, leaving, panel })
       }
       frame = requestAnimationFrame(look)
     }
@@ -131,11 +134,12 @@ export function GuideLesson({ lesson, onClose, onDone }: { lesson: Lesson; onClo
     heading.current?.focus({ preventScroll: true })
   }, [n, panel])
 
-  const hidden = spot.covered
-  // Back from behind a dialog, such as the closing menu it was picked in: it takes the focus unless something has it.
+  const { covered: hidden, leaving } = spot
+  // Back from behind a dialog, such as the closing menu it was picked in, or after the panel of the
+  // step before is gone: it takes the focus unless something has it.
   useEffect(() => {
-    if (!hidden && document.activeElement === document.body) heading.current?.focus({ preventScroll: true })
-  }, [hidden])
+    if (!hidden && !leaving && document.activeElement === document.body) heading.current?.focus({ preventScroll: true })
+  }, [hidden, leaving])
 
   useEffect(() => {
     const el = card.current
