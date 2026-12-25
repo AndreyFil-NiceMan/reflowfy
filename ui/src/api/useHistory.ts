@@ -14,7 +14,7 @@ export interface HistoryRead<T> {
 /** `load()` when live (again whenever `key` changes), `mock()` otherwise. `enabled` false reads
  * nothing: the screen is showing something else (history off, a range it cannot ask for).
  * `again` says how many ms after an answer (null: a read that failed) to read once more; what
- * is on the screen stays until the next answer. */
+ * is on the screen stays until the next answer, beside the error when a read fails. */
 export function useHistory<T>(
   key: string,
   load: () => Promise<T>,
@@ -35,7 +35,7 @@ export function useHistory<T>(
     let timer: number | undefined
     const answered = (data: T | null, error: string | null) => {
       if (!alive) return
-      setRead({ key, data, error })
+      setRead((was) => ({ key, data: error !== null && was?.key === key ? was.data : data, error }))
       const wait = latest.current.again(data)
       if (wait !== null) timer = window.setTimeout(ask, wait)
     }

@@ -36,6 +36,18 @@ it('reads again as long as it is told to, keeping what is shown meanwhile', asyn
   stop()
 })
 
+it('keeps what is shown, beside the error, when it cannot be read again', async () => {
+  const { useHistory, stop } = await live()
+  const load = vi.fn(async () => 1).mockResolvedValueOnce(1).mockRejectedValueOnce(new Error('No answer'))
+  const { result, unmount } = renderHook(() => useHistory('k', load, () => 0, true, () => 1_000))
+  await pass(1_000)
+  expect(result.current).toEqual({ data: 1, loading: false, error: 'No answer' })
+  await pass(1_000)
+  expect(result.current).toEqual({ data: 1, loading: false, error: null })
+  unmount()
+  stop()
+})
+
 it('stops with the screen', async () => {
   const { useHistory, stop } = await live()
   const load = vi.fn(async () => 1)
