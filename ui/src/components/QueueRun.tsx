@@ -1,6 +1,6 @@
 // The side panel that queues a run in the DLQ: from nothing, from an execution, or from a run that
 // was queued before.
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { CalendarClock, CircleAlert } from 'lucide-react'
 import { failure, scheduleDlq, useStore, useWatchExecution } from '../api/store'
@@ -58,6 +58,14 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
   const [chooseErr, setChooseErr] = useState(false)
   const [refused, setRefused] = useState('')
   const [busy, setBusy] = useState(false)
+  // Whether the panel is still open when the answer comes: another may be by then.
+  const open = useRef(true)
+  useEffect(() => {
+    open.current = true
+    return () => {
+      open.current = false
+    }
+  }, [])
   // A row of the list has no params: they come with the run's /stats.
   const copyRead = useWatchExecution(copyId)
 
@@ -97,8 +105,9 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
           {p.name} queued for {at.toLocaleString('en-GB')}. {warnings.join(' ')} <Link to="/dlq">Open DLQ</Link>
         </>,
       )
-      onClose()
+      if (open.current) onClose()
     } catch (e) {
+      if (!open.current) toast('fail', `${p.name} was not queued: ${failure(e)}`)
       setRefused(failure(e))
       setBusy(false)
     }

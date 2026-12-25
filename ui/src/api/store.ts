@@ -130,9 +130,9 @@ export function useStore<T>(select: (s: State) => T): T {
 }
 
 export class ActionError extends Error {
-  /** What the API answered; undefined when it did not, or for the demo. */
-  readonly status?: number
-  constructor(message: string, status?: number) {
+  /** What the API answered; 0 when it was not the API that refused. */
+  readonly status: number
+  constructor(message: string, status = 0) {
     super(message)
     this.status = status
   }
@@ -506,7 +506,7 @@ async function call<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn()
   } catch (err) {
-    const status = err instanceof ApiError && err.status ? err.status : undefined
+    const status = err instanceof ApiError ? err.status : 0
     throw new ActionError(status ? `${message(err)} (${status})` : message(err), status)
   }
 }
@@ -975,14 +975,15 @@ export async function runPipeline(
 }
 
 /** The Elasticsearch sources Archaeologist can search; null when this deployment does not have it
- * (turned off, or a manager from before it). */
+ * (turned off, or a manager from before it). Throws when they could not be read. */
 export async function searchableSources(): Promise<A.SearchableSource[] | null> {
   if (!isLive()) return SEARCHABLE
   try {
-    const r = await live.read.searchableSources()
+    const r = await call(live.read.searchableSources)
     return r.enabled ? r.sources : null
-  } catch {
-    return null
+  } catch (err) {
+    if (err instanceof ActionError && err.status === 404) return null
+    throw err
   }
 }
 

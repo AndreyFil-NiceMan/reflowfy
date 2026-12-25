@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefOb
 import { flushSync } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { CalendarClock, Check, ChevronDown, CircleAlert, CircleCheck, Pencil, Play } from 'lucide-react'
-import { failure, runFound, runPipeline, scheduleDlq, useStore, useWatchExecution } from '../api/store'
+import { ActionError, failure, runFound, runPipeline, scheduleDlq, useStore, useWatchExecution } from '../api/store'
 import type { Execution, ExecutionMode, Pipeline } from '../api/types'
 import { stringify } from '../lib/exactJson'
 import { num, shortId } from '../lib/format'
@@ -15,7 +15,7 @@ import { CopyText, Empty } from './bits'
 import { Segmented } from './controls'
 import { Drawer, useToast, useUnsaved } from './overlays'
 import { RunLink } from './RunLink'
-import { ExtraParams, LimitFields, ParamFields, ReasonField, WhenField } from './RunFields'
+import { ExtraParams, LimitFields, ParamFields, ReasonField, useRecordSearch, WhenField } from './RunFields'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -104,6 +104,14 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
   const form = useRunForm(p, prior && { params: prior.runtime_params, rate_limit: null, record_rate_limit: null, reason: null }, later)
   const { params, options, found } = form
   useUnsaved(form.typed && !busy)
+  // The search a run was refused for.
+  const [gone, setGone] = useState<string | null>(null)
+  // Other records: what the last try was refused for is over.
+  const setFound: typeof form.setFound = (v) => {
+    setRefused('')
+    form.setFound(v)
+  }
+  const search = useRecordSearch(p, { ...form, setFound }, gone)
 
   /** Opens a step, at the field that is wrong or else its first one. */
   const show = (step: Step['id'], field?: string) => {
@@ -134,6 +142,7 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
     } catch (e) {
       setRefused(failure(e))
       if (opening.current !== here) toast('fail', `${p.name} was not ${later ? 'queued' : 'started'}: ${failure(e)}`)
+      else if (found && e instanceof ActionError && e.status === 409) setGone(found.pit_id)
     }
     setBusy(false)
   }
@@ -173,7 +182,7 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
       said: [...(pushed === null ? [] : [records(pushed)]), ...given].join(' · ') || 'Defaults',
       body: (
         <>
-          <ParamFields p={p} form={form} />
+          <ParamFields p={p} form={form} search={search.box} />
           <Button type="submit">Next: when and how</Button>
         </>
       ),
@@ -270,54 +279,57 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
   ]
 
   return (
-    // A run without parameters has no step for them: the guide points at the whole form instead.
-    <form onSubmit={submit} onChange={() => setRefused('')} noValidate data-guide={asks ? undefined : 'parameters'}>
-      {from && reading !== 'read' && (
-        <Alert className="mb-4" variant={reading === 'loading' ? undefined : 'warning'} role="status">
-          <CircleAlert size={16} />
-          <AlertDescription>
-            {reading === 'loading' && <>Reading the parameters of execution {shortId(from)}…</>}
-            {reading === 'failed' && <>Execution {shortId(from)} could not be read, so its parameters are not filled in yet. Trying again…</>}
-            {reading === 'missing' && <>Execution {shortId(from)} is not there any more, so nothing is filled in from it.</>}
-          </AlertDescription>
-        </Alert>
-      )}
-      <ol className="arch-steps" ref={list}>
-        {steps
-          .filter((s) => order.includes(s.id))
-          .map((s, i) => {
-            const state = i < at ? 'done' : i === at ? 'now' : 'next'
-            return (
-              <li key={s.id} data-guide={s.id} data-state={state} aria-current={state === 'now' ? 'step' : undefined}>
-                <span className="arch-dot" aria-hidden="true">
-                  {state === 'done' ? <Check size={14} /> : i + 1}
-                </span>
-                <div className="arch-step">
-                  <div className="arch-step-head">
-                    <h3>{s.name}</h3>
-                    {state === 'done' && (
-                      <Button type="button" variant="outline" size="sm" aria-label={`Change: ${s.name}`} disabled={busy} onClick={() => change(s.id)}>
-                        <Pencil /> Change
-                      </Button>
-                    )}
-                  </div>
-                  {state === 'done' && <p className="mono arch-said">{s.said}</p>}
-                  {state === 'now' && (
-                    <div className="arch-form">
-                      {s.body}
-                      {refused && (
-                        <Alert variant="destructive" role="alert">
-                          <CircleAlert size={16} />
-                          <AlertDescription>{refused}</AlertDescription>
-                        </Alert>
+    <>
+      {/* A run without parameters has no step for them: the guide points at the whole form instead. */}
+      <form onSubmit={submit} onChange={() => setRefused('')} noValidate data-guide={asks ? undefined : 'parameters'}>
+        {from && reading !== 'read' && (
+          <Alert className="mb-4" variant={reading === 'loading' ? undefined : 'warning'} role="status">
+            <CircleAlert size={16} />
+            <AlertDescription>
+              {reading === 'loading' && <>Reading the parameters of execution {shortId(from)}…</>}
+              {reading === 'failed' && <>Execution {shortId(from)} could not be read, so its parameters are not filled in yet. Trying again…</>}
+              {reading === 'missing' && <>Execution {shortId(from)} is not there any more, so nothing is filled in from it.</>}
+            </AlertDescription>
+          </Alert>
+        )}
+        <ol className="arch-steps" ref={list}>
+          {steps
+            .filter((s) => order.includes(s.id))
+            .map((s, i) => {
+              const state = i < at ? 'done' : i === at ? 'now' : 'next'
+              return (
+                <li key={s.id} data-guide={s.id} data-state={state} aria-current={state === 'now' ? 'step' : undefined}>
+                  <span className="arch-dot" aria-hidden="true">
+                    {state === 'done' ? <Check size={14} /> : i + 1}
+                  </span>
+                  <div className="arch-step">
+                    <div className="arch-step-head">
+                      <h3>{s.name}</h3>
+                      {state === 'done' && (
+                        <Button type="button" variant="outline" size="sm" aria-label={`Change: ${s.name}`} disabled={busy} onClick={() => change(s.id)}>
+                          <Pencil /> Change
+                        </Button>
                       )}
                     </div>
-                  )}
-                </div>
-              </li>
-            )
-          })}
-      </ol>
-    </form>
+                    {state === 'done' && <p className="mono arch-said">{s.said}</p>}
+                    {state === 'now' && (
+                      <div className="arch-form">
+                        {s.body}
+                        {refused && (
+                          <Alert variant="destructive" role="alert">
+                            <CircleAlert size={16} />
+                            <AlertDescription>{refused}</AlertDescription>
+                          </Alert>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </li>
+              )
+            })}
+        </ol>
+      </form>
+      {search.panel}
+    </>
   )
 }

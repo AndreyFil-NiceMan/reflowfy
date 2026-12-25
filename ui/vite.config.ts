@@ -8,7 +8,7 @@ import { defineConfig } from 'vite'
 // it. REFLOWFY_API_URL=none proxies nothing, which puts the console on its demo data (the
 // browser tests' demo server).
 const API = process.env.REFLOWFY_API_URL ?? 'http://localhost:8003'
-const ROUTES = ['/config', '/pipelines', '/executions', '/events', '/schedules', '/dlq', '/archive', '/stats', '/system', '/analytics']
+const ROUTES = ['/config', '/pipelines', '/executions', '/events', '/schedules', '/dlq', '/archive', '/stats', '/system', '/analytics', '/archaeologist']
 const proxy = API === 'none' ? undefined : Object.fromEntries(ROUTES.map((r) => [r, { target: API, changeOrigin: true }]))
 
 // https://vite.dev/config/

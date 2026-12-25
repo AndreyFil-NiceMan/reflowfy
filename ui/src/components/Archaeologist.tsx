@@ -1,7 +1,7 @@
 // Archaeologist: find a push pipeline's records in Elasticsearch instead of pasting them. A side
 // panel of three steps; what the last one approves is loaded into the run form (lib/runForm.ts).
-import { useState, type FormEvent, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
+import { useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { createPortal, flushSync } from 'react-dom'
 import { Check, CircleAlert, CircleCheck, Pencil, Search } from 'lucide-react'
 import { failure, searchRecords } from '../api/store'
 import type { FoundRecords, SearchableSource } from '../api/schema'
@@ -41,24 +41,43 @@ interface Props {
   onClose: () => void
   /** What the form holds now, if it came from here. */
   loaded: FoundRecords | null
+  /** The search (its `pit_id`) that a run was refused for: Elasticsearch does not have it any more. */
+  gone: string | null
   onLoad: (found: FoundRecords) => void
 }
 
-export function Archaeologist({ p, sources, open, onClose, loaded, onLoad }: Props) {
-  const [step, setStep] = useState(0)
+export function Archaeologist({ p, sources, open, onClose, loaded, gone, onLoad }: Props) {
+  const [opened, setOpened] = useState(0)
   const [source, setSource] = useState('')
   const [index, setIndex] = useState('')
   const [idField, setIdField] = useState('')
   const [query, setQuery] = useState('')
-  const [found, setFound] = useState<FoundRecords | null>(null)
+  const [result, setResult] = useState<FoundRecords | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const list = useRef<HTMLOListElement>(null)
+  // A search that is gone has nothing to load: its query is there to be asked again.
+  const found = result?.pit_id === gone ? null : result
+  const step = opened === 2 && !found ? 1 : opened
+
+  /** Opens a step, at its first field or, when nothing was found, at the way back to the query. */
+  const show = (to: number) => {
+    flushSync(() => setOpened(to))
+    const at = list.current
+    ;(at?.querySelector<HTMLElement>('.arch-form :is(input, textarea, button)') ?? at?.querySelector<HTMLElement>('li:nth-child(2) button'))?.focus()
+  }
+
+  /** Where to look, as it is typed. What the last search said was about another place. */
+  const place = (set: (v: string) => void) => (v: string) => {
+    set(v)
+    setError('')
+  }
 
   const choose = (name: string) => {
     const own = (n: string) => sources.find((s) => s.name === n)?.index ?? ''
     // The source's own index is a start, unless one was typed.
     if (index === '' || index === own(source)) setIndex(own(name).includes('{') ? '' : own(name))
-    setSource(name)
+    place(setSource)(name)
   }
 
   const find = async () => {
@@ -69,20 +88,21 @@ export function Archaeologist({ p, sources, open, onClose, loaded, onLoad }: Pro
     try {
       // The search this one replaces is closed, unless its records are the ones loaded.
       const replaces = found && found.pit_id !== loaded?.pit_id ? { source: found.source, pit_id: found.pit_id } : null
-      setFound(null)
-      setFound(await searchRecords({ source, index: index.trim(), id_field: idField.trim(), query: read.query, replaces }))
-      setStep(2)
+      setResult(null)
+      const now = await searchRecords({ source, index: index.trim(), id_field: idField.trim(), query: read.query, replaces })
+      setResult(now)
+      setBusy(false)
+      show(2)
     } catch (e) {
       setError(failure(e))
+      setBusy(false)
+      show(1)
     }
-    setBusy(false)
   }
 
   const next = (ev: FormEvent) => {
     ev.preventDefault()
-    // The panel sits in the run's form for React, and only there.
-    ev.stopPropagation()
-    if (step === 0) setStep(1)
+    if (step === 0) show(1)
     else if (step === 1) void find()
     else if (found) {
       onLoad(found)
@@ -109,12 +129,12 @@ export function Archaeologist({ p, sources, open, onClose, loaded, onLoad }: Pro
       <div className="arch-two">
         <Field>
           <FieldLabel htmlFor="arch-index">Index</FieldLabel>
-          <Input id="arch-index" className="mono" required value={index} placeholder="orders-*" onChange={(e) => setIndex(e.target.value)} />
+          <Input id="arch-index" className="mono" required value={index} placeholder="orders-*" onChange={(e) => place(setIndex)(e.target.value)} />
           <FieldDescription>A name or a pattern.</FieldDescription>
         </Field>
         <Field>
           <FieldLabel htmlFor="arch-id">ID field</FieldLabel>
-          <Input id="arch-id" className="mono" required value={idField} placeholder="order_id" onChange={(e) => setIdField(e.target.value)} />
+          <Input id="arch-id" className="mono" required value={idField} placeholder="order_id" onChange={(e) => place(setIdField)(e.target.value)} />
           <FieldDescription>Only its values are pushed, as a list: <span className="mono">[2838, 2839, …]</span>.</FieldDescription>
         </Field>
       </div>
@@ -164,7 +184,7 @@ export function Archaeologist({ p, sources, open, onClose, loaded, onLoad }: Pro
         </Alert>
       ) : (
         <form onSubmit={next} noValidate>
-          <ol className="arch-steps">
+          <ol className="arch-steps" ref={list}>
             {STEPS.map((name, i) => {
               const state = i < step ? 'done' : i === step ? 'now' : 'next'
               return (
@@ -176,7 +196,7 @@ export function Archaeologist({ p, sources, open, onClose, loaded, onLoad }: Pro
                     <div className="arch-step-head">
                       <h3>{name}</h3>
                       {state === 'done' && (
-                        <Button type="button" variant="outline" size="sm" aria-label={`Change: ${name}`} disabled={busy} onClick={() => setStep(i)}>
+                        <Button type="button" variant="outline" size="sm" aria-label={`Change: ${name}`} aria-describedby={i === 1 ? 'arch-count' : undefined} disabled={busy} onClick={() => show(i)}>
                           <Pencil /> Change
                         </Button>
                       )}
@@ -201,7 +221,7 @@ function Found({ found }: { found: FoundRecords }) {
   const none = found.records === 0
   return (
     <>
-      <div className="arch-count" data-none={none || undefined}>
+      <div id="arch-count" className="arch-count" data-none={none || undefined}>
         {none ? <CircleAlert size={20} /> : <CircleCheck size={20} />}
         <div>
           <strong>{none ? 'No records found' : `${records(found.records)} to load`}</strong>
@@ -216,7 +236,7 @@ function Found({ found }: { found: FoundRecords }) {
         <>
           <Samples found={found} title={samples.length < found.records ? `First ${samples.length} ${id_field} values` : `${id_field} values`} />
           <div className="arch-go">
-            <Button type="submit">
+            <Button type="submit" aria-describedby="arch-count">
               <Check /> Approve and load {records(found.records)}
             </Button>
           </div>

@@ -85,6 +85,8 @@ describe('api', () => {
     await expect(api('/x')).rejects.toMatchObject({ status: 0, message: 'The API did not answer.' })
     const unknown = { status: 0, message: expect.stringContaining('not known whether this was done') as string }
     await expect(api('/x', { method: 'POST' })).rejects.toMatchObject(unknown)
+    // A search is a POST that changes nothing.
+    await expect(api('/x', { method: 'POST', reads: true })).rejects.toMatchObject({ status: 0, message: 'The API did not answer.' })
     // The run had started; its answer was cut off.
     const cut = new Response(new ReadableStream({ start: (to) => to.error(new TypeError('network error')) }), { status: 202 })
     vi.stubGlobal('fetch', vi.fn(async () => cut))
