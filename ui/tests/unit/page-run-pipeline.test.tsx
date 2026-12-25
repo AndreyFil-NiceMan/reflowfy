@@ -632,3 +632,36 @@ describe('Loading records with Archaeologist', () => {
     expect(screen.queryByRole('group', { name: 'Records from Elasticsearch' })).not.toBeInTheDocument()
   })
 })
+
+describe('Leaving the run form', () => {
+  const question = () => screen.queryByRole('dialog', { name: 'Discard what you typed?' })
+  const close = () => within(screen.getByRole('dialog', { name: 'Run catalog_snapshot' })).getByRole('button', { name: 'Close' })
+
+  it('asks once something is typed, in any step, and not after the run started', async () => {
+    noApi()
+    const { user, router } = await renderAt('/pipelines/catalog_snapshot/run')
+    await onSource('mock')
+    await toOptions(user)
+    await press(user, 'Next: check and start')
+    await user.type(screen.getByLabelText(/^Reason/), 'why')
+    await user.click(close())
+    expect(question()).toBeInTheDocument()
+    await press(user, 'Keep editing')
+    await waitFor(() => expect(question()).toBeNull())
+    expect(screen.getByLabelText(/^Reason/)).toHaveValue('why')
+    await user.click(start('catalog_snapshot'))
+    await toastSays('catalog_snapshot started.')
+    expect(question()).toBeNull()
+    await waitFor(() => expect(router.state.location.pathname).toBe('/pipelines'))
+  })
+
+  it('closes at once with nothing typed', async () => {
+    noApi()
+    const { user, router } = await renderAt('/pipelines/catalog_snapshot/run')
+    await onSource('mock')
+    await toOptions(user)
+    await user.click(close())
+    expect(question()).toBeNull()
+    expect(router.state.location.pathname).toBe('/pipelines')
+  })
+})

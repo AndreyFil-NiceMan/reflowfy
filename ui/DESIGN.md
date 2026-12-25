@@ -304,10 +304,10 @@ Run opens a side panel in steps (`RunDrawer`), never a page or a dialog, from th
 ### Dialogs, side panel and command palette
 - **Dialog**: only to confirm an action or ask for one or two values. Never one that a link or button of navigation opens.
 - **Small form** (`Popover`): one or two values for an action, under its button, so the page stays in view. Pausing a schedule is one (`PauseSchedule.tsx`).
-- **Side panel** (`Drawer`): a pipeline, a run, the details of a job or a schedule, or a longer form. What it shows is in the page's address, and its row stays on Main Wash. It opens at the right, over the page, 720px at first and from 400px to the window less 64px. Its left edge has a tab with dots: drag it, double-click it to go back to 720px, or use the arrow keys, Home and End. The button beside Close switches between the widest and the chosen width. The browser keeps the width.
-- **A panel opened from a panel** (a `Drawer` inside a `Drawer`: a run over its pipeline, a job over its run, Archaeologist) is 80px narrower for each one under it and darkens the one behind it, whose edge stays in sight. Closing it leaves the other open.
+- **Side panel** (`Drawer`): a pipeline, a run, the details of a job or a schedule, or a longer form. What it shows is in the page's address, and its row stays on Main Wash. It opens at the right, over the page, 720px at first and from 400px to the window less 64px. Its left edge has a tab with dots: drag it, double-click it to go back to 720px, or use the arrow keys, Home and End. The button beside Close switches between the widest and the chosen width. The browser keeps the width. A form in it that holds something typed is asked about before the panel closes (`useUnsaved`); an untouched one closes at once.
+- **A panel opened from a panel** (a `Drawer` inside a `Drawer`: a run over its pipeline, a job over its run, Archaeologist) is 80px narrower for each one under it and darkens the one behind it, whose edge stays in sight. They share one width: resizing either moves both, and at the least width the one behind is 80px wider. Closing it leaves the other open.
 - **Run panel** (Overview): part of the page, not a dialog; see above.
-- **Command palette** (Ctrl K or /): a search box over grouped results.
+- **Command palette** (Ctrl K or /): a search box over grouped results. Its pages are the sidebar's (`lib/pages.ts`).
 
 ### Alerts and messages
 An `Alert` stays on the page: plain, warning wash or failure wash, with an icon and at most one action. A message about an action just done is a toast at the bottom right, and may hold a link.

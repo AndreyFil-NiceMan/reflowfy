@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DLQ, EXECUTIONS, PIPELINES, SCHEDULES } from '../../src/api/mockData'
-import { fakeApi, noApi } from './fakeApi'
+import { ago, execution, fakeApi, noApi } from './fakeApi'
 import { onSource, renderAt, titled } from './render'
 
 const rail = () => screen.getByRole('complementary', { name: 'Main' })
@@ -93,7 +93,8 @@ describe('the command palette', () => {
     const { user, router } = await renderAt('/')
     await onSource('mock')
     await user.click(screen.getByRole('button', { name: 'Search (Ctrl K)' }))
-    expect(options()).toHaveLength(6 + 5)
+    // The pages, the guide and five runs.
+    expect(options()).toHaveLength(9 + 5)
     expect(options()[0]).toHaveAttribute('aria-selected', 'true')
 
     const input = palette()!
@@ -104,11 +105,11 @@ describe('the command palette', () => {
     expect(options()[2]).toHaveAttribute('aria-selected', 'true')
     expect(input).toHaveAttribute('aria-activedescendant', 'opt-2')
     for (let i = 0; i < 20; i++) fireEvent.keyDown(input, { key: 'ArrowDown' })
-    expect(options()[10]).toHaveAttribute('aria-selected', 'true')
+    expect(options()[13]).toHaveAttribute('aria-selected', 'true')
     fireEvent.keyDown(input, { key: 'Tab' })
 
-    fireEvent.mouseEnter(options()[3])
-    expect(options()[3]).toHaveAttribute('aria-selected', 'true')
+    await user.hover(options()[4])
+    expect(options()[4]).toHaveAttribute('aria-selected', 'true')
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(router.state.location.pathname).toBe('/schedules')
     expect(palette()).not.toBeInTheDocument()
@@ -146,6 +147,77 @@ describe('the command palette', () => {
     fireEvent.keyDown(palette()!, { key: 'Enter' })
     expect(router.state.location.pathname).toBe('/')
     expect(palette()).toBeInTheDocument()
+  })
+
+  it('finds every page of the sidebar, and the guide', async () => {
+    noApi()
+    const { user } = await renderAt('/')
+    await onSource('mock')
+    const pages = within(rail()).getAllByRole('link').filter((a) => a.dataset.guide?.startsWith('nav-'))
+    expect(pages.length).toBeGreaterThan(5)
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    await waitFor(() => expect(palette()).toHaveFocus())
+    for (const page of pages) {
+      const name = page.firstElementChild!.nextSibling!.textContent!
+      fireEvent.change(palette()!, { target: { value: name.toLowerCase() } })
+      expect(options()[0]).toHaveTextContent(name)
+    }
+    fireEvent.change(palette()!, { target: { value: 'guide' } })
+    await user.keyboard('{Enter}')
+    expect(await screen.findByRole('dialog', { name: 'What do you want to do?' })).toBeInTheDocument()
+  })
+
+  it('keeps the chosen run when a newer one starts', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const api = fakeApi()
+    api.db.executions = [1, 2, 3, 4, 5].map((n) => execution({ execution_id: `run-${n}`, pipeline_name: `p${n}`, created_at: ago(n) }))
+    const { router } = await renderAt('/')
+    await onSource('live')
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    for (let i = 0; i < 13; i++) fireEvent.keyDown(palette()!, { key: 'ArrowDown' })
+    const chosen = () => options().find((o) => o.getAttribute('aria-selected') === 'true')
+    expect(chosen()).toHaveTextContent('p5')
+
+    api.db.executions = [execution({ execution_id: 'run-new', pipeline_name: 'newest', created_at: ago(0) }), ...api.db.executions]
+    await act(async () => vi.advanceTimersByTimeAsync(10_000))
+    await waitFor(() => expect(screen.getByRole('listbox')).toHaveTextContent('newest'))
+    // It is past the five newest now, and still in the list.
+    expect(chosen()).toHaveTextContent('p5')
+    fireEvent.keyDown(palette()!, { key: 'Enter' })
+    expect(router.state.location.search).toBe('?run=run-5')
+    // The dialog's own frames run on these timers: one left waiting would stop those of the next test.
+    await act(async () => vi.advanceTimersByTimeAsync(1_000))
+  })
+
+  it.each(['0b9f7a52-1c1d-4b7e-9a55-6f0c2f3d9e11', 'sched-Nightly_eu-1a2b3c4d', 'dlq-0123456789ab'])('opens a run that is not in the list by its whole ID, %s', async (id) => {
+    noApi()
+    const { router } = await renderAt('/errors')
+    await onSource('mock')
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    fireEvent.change(palette()!, { target: { value: id.slice(0, -1) } })
+    expect(options()).toHaveLength(0)
+    expect(screen.getByRole('listbox')).toHaveTextContent('Only recent runs are searched')
+    fireEvent.change(palette()!, { target: { value: ` ${id} ` } })
+    expect(options().map((o) => o.textContent)).toEqual([`Open execution ${id}`])
+    fireEvent.keyDown(palette()!, { key: 'Enter' })
+    expect(router.state.location.pathname).toBe('/errors')
+    expect(router.state.location.search).toBe(`?run=${id}`)
+  })
+
+  it('gives the focus back to where it was in an open panel', async () => {
+    noApi()
+    const { user } = await renderAt('/pipelines')
+    await onSource('mock')
+    await user.click(await screen.findByRole('link', { name: PIPELINES[0].name }))
+    const tab = await screen.findByRole('tab', { name: /Runs/ })
+    // The panel takes the focus once it is open.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus())
+    await user.click(tab)
+    await user.keyboard('{Control>}k{/Control}')
+    await waitFor(() => expect(palette()).toHaveFocus())
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(palette()).not.toBeInTheDocument())
+    await waitFor(() => expect(tab).toHaveFocus())
   })
 })
 
