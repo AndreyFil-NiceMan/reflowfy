@@ -340,55 +340,6 @@ a.primary-cell:hover {
   color: var(--fail);
 }
 
-/* ---------- Plate: the fixed identity of a pipeline ---------- */
-
-.plate {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 0 var(--s-4);
-  align-items: center;
-}
-
-.plate-code {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  font-weight: 700;
-  font-family: var(--font-cond);
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-  background: var(--main-soft);
-  color: var(--main-text);
-  font-size: var(--t-14);
-  border-radius: calc(var(--radius) * 1.4);
-}
-
-.plate-name {
-  font-size: var(--t-16);
-  font-weight: 700;
-  color: var(--ink);
-  text-decoration: none;
-}
-
-a.plate-name:hover {
-  text-decoration: underline;
-}
-
-.plate-route {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--t-12);
-  color: var(--ink-3);
-  flex-wrap: wrap;
-  margin-top: 2px;
-}
-
-.plate-route .arrow {
-  color: var(--ink-3);
-}
-
 /* ---------- Key/value ---------- */
 
 .kv {
@@ -690,41 +641,10 @@ a.plate-name:hover {
 
 /* ---------- Run form ---------- */
 
-.run-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
-  gap: var(--s-5);
-  align-items: start;
-}
-
-.form-section {
-  display: grid;
-  gap: var(--s-4);
-  padding: var(--s-5);
-}
-
-.form-section + .form-section {
-  border-top: 1px solid var(--line);
-}
-
-.form-section h2 {
-  font-size: var(--t-14);
-  font-weight: 700;
-}
-
 .form-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--s-4);
-}
-
-.summary {
-  position: sticky;
-  top: 80px;
-}
-
-.summary .kv {
-  grid-template-columns: max-content minmax(0, 1fr);
 }
 
 /* ---------- Settings ---------- */

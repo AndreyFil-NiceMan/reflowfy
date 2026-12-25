@@ -1,6 +1,7 @@
 // The guide: short lessons that point at the real controls. The page stays usable all along, and
 // a lesson never starts, retries, pauses or cancels anything itself.
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ArrowLeft, ArrowRight, ChevronRight, CircleCheck, X } from 'lucide-react'
 import { useStore } from '../api/store'
@@ -22,14 +23,17 @@ interface Box {
   height: number
 }
 
+const NOWHERE = { box: null, late: false, covered: false, panel: null }
+
 /** Follows the element while the page scrolls, loads and resizes. */
 function useSpot(name: string | null, key: string) {
-  const [spot, setSpot] = useState<{ key: string; box: Box | null; late: boolean; covered: boolean }>({ key: '', box: null, late: false, covered: false })
+  const [spot, setSpot] = useState<{ key: string; box: Box | null; late: boolean; covered: boolean; panel: Element | null }>({ key: '', ...NOWHERE })
   useEffect(() => {
     if (!name) return
     const began = performance.now()
     let scrolled = false
     let last = ''
+    let lastPanel: Element | null = null
     let frame = 0
     const look = () => {
       const el = document.querySelector<HTMLElement>(`[data-guide="${name}"]`)
@@ -40,19 +44,23 @@ function useSpot(name: string | null, key: string) {
       const r = el?.getBoundingClientRect()
       const box = r ? { top: r.top, left: r.left, width: r.width, height: r.height } : null
       const late = !box && performance.now() - began > SETTLE_MS
-      // A dialog or drawer covers the page: the guide steps aside until it is closed.
-      const covered = document.querySelector(COVER) !== null
+      // A dialog or drawer covers the page: the guide steps aside until it is closed, unless the
+      // step is about something in it. Only what is inside a panel can be used while it is open.
+      const top = [...document.querySelectorAll(COVER)].at(-1) ?? null
+      const panel = top?.contains(el) ? top : null
+      const covered = top !== null && panel === null
       const next = JSON.stringify([box, late, covered])
-      if (next !== last) {
+      if (next !== last || panel !== lastPanel) {
         last = next
-        setSpot({ key, box, late, covered })
+        lastPanel = panel
+        setSpot({ key, box, late, covered, panel })
       }
       frame = requestAnimationFrame(look)
     }
     look()
     return () => cancelAnimationFrame(frame)
   }, [name, key])
-  return spot.key === key ? spot : { key, box: null, late: false, covered: false }
+  return spot.key === key ? spot : { key, ...NOWHERE }
 }
 
 /** Beside the element, wherever the card fits; over its corner when the element fills the page. */
@@ -110,9 +118,10 @@ export function GuideLesson({ lesson, onClose, onDone }: { lesson: Lesson; onClo
     }
   }, [here, n, reached, step, pathname, search, executions, pipelines, live, navigate])
 
+  const { panel } = spot
   useEffect(() => {
     heading.current?.focus({ preventScroll: true })
-  }, [n])
+  }, [n, panel])
 
   const hidden = spot.covered
   // Back from behind a dialog, such as the closing menu it was picked in: it takes the focus unless something has it.
@@ -144,7 +153,7 @@ export function GuideLesson({ lesson, onClose, onDone }: { lesson: Lesson; onClo
     if (to) navigate(to)
   }
 
-  return (
+  const shown = (
     <>
       {spot.box && (
         <div
@@ -197,6 +206,7 @@ export function GuideLesson({ lesson, onClose, onDone }: { lesson: Lesson; onClo
       </div>
     </>
   )
+  return panel ? createPortal(shown, panel) : shown
 }
 
 export function GuideMenu({ open, done, onClose, onPick }: { open: boolean; done: string[]; onClose: () => void; onPick: (lesson: Lesson) => void }) {

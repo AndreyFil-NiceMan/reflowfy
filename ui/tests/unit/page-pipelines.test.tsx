@@ -95,6 +95,10 @@ describe('Pipelines on the mock', () => {
     await act(async () => router.navigate('/pipelines'))
     await user.click(await screen.findByRole('link', { name: 'Run orders_to_kafka' }))
     expect(router.state.location.pathname).toBe('/pipelines/orders_to_kafka/run')
+    // The list stays as it was under the panel that runs it.
+    await user.click(within(await screen.findByRole('dialog', { name: 'Run orders_to_kafka' })).getByRole('button', { name: 'Close' }))
+    expect(router.state.location.pathname).toBe('/pipelines')
+    expect(screen.getByRole('textbox', { name: 'Filter pipelines', hidden: true })).toHaveValue('orders')
   })
 })
 

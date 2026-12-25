@@ -126,6 +126,6 @@ test('says clearly that a run had no jobs', async ({ page }) => {
   await openRun(page, row)
   await titled(page, /^invoice_export/)
   await expect(page.getByRole('note')).toContainText('This run has no jobs.')
-  await page.getByRole('link', { name: 'Change parameters and run again' }).click()
-  await expect(page).toHaveURL(/\/pipelines\/invoice_export\/run\?from=/)
+  await page.getByRole('button', { name: 'Change parameters and run again' }).click()
+  await expect(page.getByRole('dialog', { name: 'Run invoice_export' })).toContainText('Filled in from execution')
 })

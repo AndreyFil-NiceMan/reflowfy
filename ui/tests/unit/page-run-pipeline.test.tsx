@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import type { UserEvent } from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
 import { fakeApi, listedPipeline, noApi, stats, systemHealth } from './fakeApi'
@@ -6,7 +7,19 @@ import { onSource, pick, renderAt, titled, toastSays } from './render'
 
 const start = (name: string) => screen.getByRole('button', { name: `Start ${name}` })
 const curl = () => screen.getByLabelText('The same request with curl')
-const request = () => screen.getByRole('heading', { name: 'Request' }).closest('aside')!
+const press = (user: UserEvent, name: string | RegExp) => user.click(screen.getByRole('button', { name }))
+/** From the parameters to when and how the run goes. */
+const toOptions = (user: UserEvent) => press(user, 'Next: when and how')
+/** To the last step, with the request shown. */
+async function toRequest(user: UserEvent) {
+  if (screen.queryByRole('button', { name: 'Next: when and how' })) await toOptions(user)
+  await press(user, 'Next: check and start')
+  await press(user, 'Show request')
+}
+const change = (user: UserEvent, step: string) => press(user, `Change: ${step}`)
+/** The step that is open, and what a step that is done says it holds. */
+const step = () => document.querySelector<HTMLElement>('.arch-steps [aria-current="step"]')!
+const said = (name: string) => screen.getByRole('heading', { name }).closest('li')!.querySelector('.arch-said')!
 
 describe('What the run is sent', () => {
   const options = { required: false, description: '' }
@@ -26,6 +39,7 @@ describe('What the run is sent', () => {
     fireEvent.change(await screen.findByLabelText(/^records/), { target: { value: records } })
     await user.type(screen.getByLabelText(/^after/), '9007199254740993')
     await user.type(screen.getByLabelText(/^ids/), '9007199254740995, 7')
+    await toRequest(user)
     expect(curl()).toHaveTextContent('1234567890123456789')
     await user.click(start('big'))
     await waitFor(() => expect(api.sent('POST', /\/run$/)).toHaveLength(1))
@@ -42,73 +56,102 @@ describe('What the run is sent', () => {
     ] })]
     const { user } = await renderAt('/pipelines/flags/run')
     await onSource('live')
-    const dry = await screen.findByLabelText(/^dry/)
-    expect(curl()).not.toHaveTextContent('dry')
-    expect(curl()).toHaveTextContent('loud=true')
-    await pick(user, dry, 'false')
-    expect(curl()).toHaveTextContent('dry=false')
-    await pick(user, dry, 'true')
+    await screen.findByLabelText(/^dry/)
+    await toOptions(user)
+    expect(said('Parameters')).toHaveTextContent(/^loud=true$/)
+    await change(user, 'Parameters')
+    await pick(user, screen.getByLabelText(/^dry/), 'false')
+    await toOptions(user)
+    expect(said('Parameters')).toHaveTextContent('dry=false')
+    await change(user, 'Parameters')
+    await pick(user, screen.getByLabelText(/^dry/), 'true')
+    await toRequest(user)
     await user.click(start('flags'))
     await waitFor(() => expect(api.sent('POST', /\/run$/)[0]?.query).toMatchObject({ dry: 'true', loud: 'true' }))
   })
 })
 
 describe('Running a pull pipeline on the mock', () => {
-  it('refuses missing and bad fields, then starts the run', async () => {
+  it('refuses missing and bad fields, at the step they are in, then starts the run on the same page', async () => {
     noApi()
     const { user, router } = await renderAt('/pipelines/customer_sync/run')
     await onSource('mock')
     await titled('Run customer_sync')
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(step()).toHaveTextContent('Parameters')
 
-    await user.click(start('customer_sync'))
-    expect(screen.getByRole('alert')).toHaveTextContent('Fix this field first: tenant.')
+    await toOptions(user)
+    expect(step()).toHaveTextContent('Parameters')
     expect(screen.getByText('tenant is required.')).toBeInTheDocument()
     expect(screen.getByLabelText(/tenant/)).toHaveFocus()
-
-    await user.type(screen.getByLabelText(/Job rate limit/), '-3')
-    expect(screen.getByRole('alert')).toHaveTextContent('Fix these 2 fields first: tenant, job rate limit.')
-    expect(screen.getByText('Enter a number of jobs per minute, 0 for no limit, or leave it empty.')).toBeInTheDocument()
-    await user.clear(screen.getByLabelText(/Job rate limit/))
-    await user.type(screen.getByLabelText(/Job rate limit/), '30')
-    expect(request()).toHaveTextContent('30 jobs / min (this run)')
-
     await pick(user, screen.getByLabelText(/tenant/), 'apac')
     await user.click(document.getElementById('p-dry_run')!)
-    await user.click(screen.getByRole('button', { name: 'Local' }))
+    await toOptions(user)
+
+    await user.type(screen.getByLabelText(/Job rate limit/), '-3')
+    // Its own step is not held up by a later one, but the start is.
+    await change(user, 'Parameters')
+    await press(user, 'Start now')
+    expect(step()).toHaveTextContent('When and how')
+    expect(screen.getByText('Enter a number of jobs per minute, 0 for no limit, or leave it empty.')).toBeInTheDocument()
+    expect(screen.getByLabelText(/Job rate limit/)).toHaveFocus()
+    await user.clear(screen.getByLabelText(/Job rate limit/))
+    await user.type(screen.getByLabelText(/Job rate limit/), '30')
+    await press(user, 'Local')
     expect(screen.getByText(/Jobs run in the manager/)).toBeInTheDocument()
-    expect(request()).toHaveTextContent('local')
+    await toRequest(user)
+    expect(said('When and how')).toHaveTextContent('Now · local mode · 30 jobs / min')
     expect(curl()).toHaveTextContent('tenant=apac')
     expect(curl()).toHaveTextContent('dry_run=true')
-    expect(request()).toHaveTextContent('Records already sent by customer_id are dropped')
-    await user.click(screen.getByRole('button', { name: 'Distributed' }))
+    expect(step()).toHaveTextContent('Records already sent by customer_id are dropped')
+    await change(user, 'When and how')
+    await press(user, 'Distributed')
+    await press(user, 'Next: check and start')
 
     await user.click(start('customer_sync'))
-    await toastSays('customer_sync accepted (202). Planning has started.')
-    await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/executions\/[0-9a-f-]+$/))
+    await toastSays('customer_sync started.')
+    await waitFor(() => expect(router.state.location.pathname).toBe('/pipelines'))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Run customer_sync' })).not.toBeInTheDocument())
+    await user.click(screen.getByRole('link', { name: 'Open the run' }))
+    expect(router.state.location.pathname).toBe('/executions')
+    expect(router.state.location.search).toMatch(/^\?run=[0-9a-f-]+$/)
   })
 
   it('checks whole numbers and defaults, and shows the pipeline limit', async () => {
     noApi()
     const { user } = await renderAt('/pipelines/audit_log_archive/run')
     await onSource('mock')
-    expect(request()).toHaveTextContent('240 jobs / min (pipeline)')
     const days = screen.getByLabelText(/older_than_days/)
     expect(days).toHaveValue('30')
     await user.clear(days)
+    await toRequest(user)
+    expect(said('When and how')).toHaveTextContent('240 jobs / min')
     expect(curl()).not.toHaveTextContent('older_than_days')
-    await user.type(days, '1.5')
-    await user.click(start('audit_log_archive'))
+    await change(user, 'Parameters')
+    await user.type(screen.getByLabelText(/older_than_days/), '1.5')
+    await press(user, 'Start now')
     expect(screen.getByText('Enter a whole number, e.g. 5000.')).toBeInTheDocument()
-    expect(days).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByLabelText(/older_than_days/)).toHaveAttribute('aria-invalid', 'true')
   })
 
-  it('says a pipeline without parameters takes none, and that nothing limits it', async () => {
+  it('opens a pipeline without parameters at the last step', async () => {
     noApi()
-    await renderAt('/pipelines/fx_rates_ingest/run')
+    const { user } = await renderAt('/pipelines/fx_rates_ingest/run')
     await onSource('mock')
-    expect(screen.getByText('This pipeline takes no parameters.')).toBeInTheDocument()
-    expect(request()).toHaveTextContent('Job rate limitNoneRecord rate limitNone')
+    expect(step()).toHaveTextContent('Ready to start')
+    expect(step()).toHaveTextContent('This pipeline takes no parameters.')
+    expect(said('When and how')).toHaveTextContent('Now · default mode · no rate limit')
+    await user.click(start('fx_rates_ingest'))
+    await toastSays('fx_rates_ingest started.')
+  })
+
+  it('goes back to the panel it was opened from', async () => {
+    noApi()
+    const { user, router } = await renderAt('/pipelines/customer_sync?tab=runs')
+    await onSource('mock')
+    await user.click(within(screen.getByRole('dialog', { name: 'customer_sync' })).getByRole('link', { name: 'Run' }))
+    expect(router.state.location.pathname).toBe('/pipelines/customer_sync/run')
+    await user.click(within(await screen.findByRole('dialog', { name: 'Run customer_sync' })).getByRole('button', { name: 'Close' }))
+    expect(router.state.location.pathname + router.state.location.search).toBe('/pipelines/customer_sync?tab=runs')
   })
 
   it('prefills from an earlier execution with ?from=', async () => {
@@ -116,7 +159,7 @@ describe('Running a pull pipeline on the mock', () => {
     const from = EXECUTIONS[21]
     await renderAt(`/pipelines/returns_backfill/run?from=${from.execution_id}`)
     await onSource('mock')
-    expect(screen.getByText(from.execution_id.slice(0, 8))).toBeInTheDocument()
+    expect(screen.getByText(/Filled in from execution/)).toHaveTextContent(from.execution_id.slice(0, 8))
     for (const [k, v] of Object.entries(from.runtime_params)) {
       if (typeof v !== 'object' && screen.queryByLabelText(new RegExp(`^${k}`))) {
         expect(screen.getByLabelText(new RegExp(`^${k}`))).toHaveValue(String(v))
@@ -128,40 +171,42 @@ describe('Running a pull pipeline on the mock', () => {
     noApi()
     const { user, router } = await renderAt('/pipelines/catalog_snapshot/run')
     await onSource('mock')
-    await user.click(screen.getByRole('checkbox', { name: /Run later instead/ }))
-    expect(request()).toHaveTextContent('POST /dlq/schedule')
+    await toOptions(user)
+    await press(user, 'Later')
     // The DLQ takes both limits, but no mode.
     expect(screen.getByLabelText(/Job rate limit/)).toBeInTheDocument()
     expect(screen.getByLabelText(/Record rate limit/)).toBeInTheDocument()
     expect(screen.queryByRole('group', { name: 'Mode' })).not.toBeInTheDocument()
-    expect(curl()).toHaveTextContent('"pipeline_name": "catalog_snapshot"')
     fireEvent.change(screen.getByLabelText('Start at'), { target: { value: '2020-01-02T03:04' } })
-    await user.click(screen.getByRole('button', { name: 'Queue run' }))
+    await press(user, 'Next: check and start')
     expect(screen.getByText('This time has passed. Choose a later one.')).toBeInTheDocument()
-    await user.type(screen.getByLabelText(/^Reason/), 'after the freeze')
     fireEvent.change(screen.getByLabelText('Start at'), { target: { value: '2030-01-02T03:04' } })
-    await user.click(screen.getByRole('button', { name: 'Queue run' }))
-    await toastSays(/Queued in the DLQ for/)
-    await waitFor(() => expect(router.state.location.pathname).toBe('/dlq'))
+    await toRequest(user)
+    expect(curl()).toHaveTextContent('/dlq/schedule')
+    expect(curl()).toHaveTextContent('"pipeline_name": "catalog_snapshot"')
+    await user.type(screen.getByLabelText(/^Reason/), 'after the freeze')
+    await press(user, 'Queue run')
+    await toastSays(/catalog_snapshot queued in the DLQ for/)
+    await user.click(screen.getByRole('link', { name: 'Open DLQ' }))
+    expect(router.state.location.pathname).toBe('/dlq')
   })
 
   it('asks for a time when the one to run at cannot be read', async () => {
     noApi()
     const { user } = await renderAt('/pipelines/catalog_snapshot/run')
     await onSource('mock')
-    await user.click(screen.getByRole('checkbox', { name: /Run later instead/ }))
+    await toOptions(user)
+    await press(user, 'Later')
     fireEvent.change(screen.getByLabelText('Start at'), { target: { value: '' } })
-    await user.click(screen.getByRole('button', { name: 'Queue run' }))
+    await press(user, 'Next: check and start')
     expect(screen.getByText('Choose when it should run.')).toBeInTheDocument()
     expect(screen.getByLabelText('Start at')).toHaveFocus()
-    expect(screen.getByRole('button', { name: 'Queue run' })).toBeEnabled()
   })
 
   it('says an unknown pipeline is not found', async () => {
     noApi()
     await renderAt('/pipelines/nope/run')
     await onSource('mock')
-    await titled('Pipeline not found')
     expect(screen.getByText('No pipeline named nope')).toBeInTheDocument()
   })
 })
@@ -169,10 +214,10 @@ describe('Running a pull pipeline on the mock', () => {
 describe('Running a push pipeline on the mock', () => {
   it('checks the records and estimates the jobs', async () => {
     noApi()
-    const { user, router } = await renderAt('/pipelines/order_enrichment/run')
+    const { user } = await renderAt('/pipelines/order_enrichment/run')
     await onSource('mock')
     const records = screen.getByLabelText(/^records/)
-    await user.click(start('order_enrichment'))
+    await toOptions(user)
     expect(screen.getByText('Paste the records to push: a JSON list of objects or strings.')).toBeInTheDocument()
 
     const tries: [string, string | RegExp][] = [
@@ -185,28 +230,29 @@ describe('Running a push pipeline on the mock', () => {
       await user.type(records, text)
       expect(within(records.closest<HTMLElement>('[role="group"]')!).getByText(err)).toBeInTheDocument()
     }
-    expect(curl()).toHaveTextContent('"records": []')
 
     await user.click(screen.getByRole('button', { name: 'Insert example objects' }))
-    expect(request()).toHaveTextContent('1 (3 records ÷ 100)')
-    expect(curl()).toHaveTextContent('"order_id": "ORD-2026-48213"')
     await pick(user, screen.getByLabelText(/currency/), 'GBP')
+    await toRequest(user)
+    expect(said('Records and parameters')).toHaveTextContent('3 records · currency=GBP')
+    expect(step()).toHaveTextContent('3 records in 1 job.')
+    expect(curl()).toHaveTextContent('"order_id": "ORD-2026-48213"')
     await user.click(start('order_enrichment'))
-    await toastSays('order_enrichment accepted (202). Planning has started.')
-    await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/executions\//))
+    await toastSays('order_enrichment started.')
   })
 })
 
 describe('Running a pipeline on the API', () => {
-  it('posts to its run path and opens the new execution', async () => {
+  it('posts to its run path and links to the new execution', async () => {
     const api = fakeApi()
     const { user, router } = await renderAt('/pipelines/orders_sync/run?from=e-run-0001')
     await onSource('live')
     await titled('Run orders_sync')
     await waitFor(() => expect(screen.getByLabelText(/region/)).toHaveTextContent(/^eu\b/))
-    await user.click(start('orders_sync'))
-    await toastSays('orders_sync accepted (202). Planning has started.')
-    await waitFor(() => expect(router.state.location.pathname).toBe('/executions/e-new-0003'))
+    await press(user, 'Start now')
+    await toastSays('orders_sync started.')
+    expect(screen.getByRole('link', { name: 'Open the run' })).toHaveAttribute('href', '/executions?run=e-new-0003')
+    expect(router.state.location.pathname).toBe('/pipelines')
     const [call] = api.sent('POST', /\/pipelines\/sales\/orders_sync\/run$/)
     expect(call.query).toMatchObject({ region: 'eu', limit: '100' })
     // Not chosen: the manager's own EXECUTION_MODE decides.
@@ -220,17 +266,18 @@ describe('Running a pipeline on the API', () => {
     const { user } = await renderAt('/pipelines/orders_sync/run')
     await onSource('live')
     await pick(user, await screen.findByLabelText(/region/), 'eu')
+    await user.type(document.getElementById('p-reason')!, 'returned')
+    await toOptions(user)
     expect(screen.getByLabelText(/Record rate limit/)).toHaveAttribute('placeholder', 'Pipeline default: 5,000')
-    expect(request()).toHaveTextContent('5,000 records / min (pipeline)')
     await user.type(screen.getByLabelText(/Job rate limit/), '30')
     await user.type(screen.getByLabelText(/Record rate limit/), '0')
-    await user.type(document.getElementById('p-reason')!, 'returned')
+    await toRequest(user)
     await user.type(document.getElementById('reason')!, 'Replay INC-1')
-    expect(request()).toHaveTextContent('Job rate limit30 jobs / min (this run)Record rate limitNone (this run)ReasonReplay INC-1')
+    expect(said('When and how')).toHaveTextContent(/30 jobs \/ min$/)
     expect(curl()).toHaveTextContent('record_rate_limit=0')
     expect(curl()).toHaveTextContent('run_reason=Replay')
     await user.click(start('orders_sync'))
-    await toastSays(/accepted/)
+    await toastSays(/started/)
     expect(api.sent('POST', /\/run$/)[0].query).toMatchObject({ rate_limit: '30', record_rate_limit: '0', run_reason: 'Replay INC-1', reason: 'returned' })
   })
 
@@ -239,6 +286,7 @@ describe('Running a pipeline on the API', () => {
     const { user } = await renderAt('/pipelines/orders_sync/run')
     await onSource('live')
     await pick(user, await screen.findByLabelText(/region/), 'eu')
+    await toRequest(user)
     const reason = document.getElementById('reason')!
     fireEvent.change(reason, { target: { value: `${'é'.repeat(501)}  ` } })
     await user.click(start('orders_sync'))
@@ -247,10 +295,11 @@ describe('Running a pipeline on the API', () => {
     expect(reason).toHaveAttribute('aria-invalid', 'true')
     // 500 characters as the API counts them, though more in UTF-16.
     fireEvent.change(reason, { target: { value: '🚚'.repeat(500) } })
+    await change(user, 'When and how')
     await user.type(screen.getByLabelText(/Record rate limit/), 'fast')
-    await user.click(start('orders_sync'))
+    await press(user, 'Next: check and start')
     expect(screen.getByLabelText(/Record rate limit/)).toHaveFocus()
-    expect(screen.getByRole('alert')).toHaveTextContent('Fix this field first: record rate limit.')
+    expect(screen.getByLabelText(/Record rate limit/)).toHaveAttribute('aria-invalid', 'true')
     expect(api.sent('POST', /\/run$/)).toHaveLength(0)
   })
 
@@ -265,8 +314,8 @@ describe('Running a pipeline on the API', () => {
     undo()
     await waitFor(() => expect(screen.getByLabelText(/region/)).toHaveTextContent(/^eu\b/), { timeout: 5000 })
     expect(limit).toHaveValue('42')
-    await user.click(start('orders_sync'))
-    await toastSays(/accepted/)
+    await press(user, 'Start now')
+    await toastSays(/started/)
     expect(api.sent('POST', /\/run$/)[0].query).toMatchObject({ region: 'eu', limit: '42' })
   })
 
@@ -275,11 +324,13 @@ describe('Running a pipeline on the API', () => {
     api.db.health = systemHealth()
     const { user } = await renderAt('/pipelines/enrich_users/run')
     await onSource('live')
-    await waitFor(() => expect(request()).toHaveTextContent('deployment default (distributed)'))
-    await user.click(screen.getByRole('button', { name: 'Local' }))
-    fireEvent.change(screen.getByLabelText(/^records/), { target: { value: '[{"id": 1}]' } })
+    fireEvent.change(await screen.findByLabelText(/^records/), { target: { value: '[{"id": 1}]' } })
+    await toOptions(user)
+    await waitFor(() => expect(step()).toHaveTextContent('What this deployment is set to: distributed.'))
+    await press(user, 'Local')
+    await press(user, 'Next: check and start')
     await user.click(start('enrich_users'))
-    await toastSays(/accepted/)
+    await toastSays(/started/)
     expect(api.sent('POST', /\/run$/)[0].query).toMatchObject({ mode: 'local' })
   })
 
@@ -289,12 +340,16 @@ describe('Running a pipeline on the API', () => {
     await onSource('live')
     await pick(user, await screen.findByLabelText(/region/), 'eu')
     fireEvent.change(screen.getByLabelText(/tags/), { target: { value: `["it's"]` } })
+    await toRequest(user)
     // Auth is off here, so there is no header for a token.
     expect(curl().textContent).toBe(
       `curl -X POST "$REFLOWFY_URL"'/pipelines/sales/orders_sync/run?region=eu&limit=100' \\\n  -H "Content-Type: application/json" \\\n  -d '{\n  "tags": [\n    "it'\\''s"\n  ]\n}'`,
     )
+    await change(user, 'Parameters')
     fireEvent.change(screen.getByLabelText(/tags/), { target: { value: JSON.stringify(Array(300).fill('a long tag')) } })
+    await toRequest(user)
     expect(curl()).toHaveTextContent('-d @body.json')
+    expect(step()).toHaveTextContent(/body\.json is the [\d,]+-character body/)
   })
 
   it('prefills the lists and objects of an earlier run, but not a masked credential', async () => {
@@ -314,13 +369,13 @@ describe('Running a pipeline on the API', () => {
     await pick(user, await screen.findByLabelText(/region/), 'us')
     await user.type(screen.getByLabelText(/tags/), 'hot, new')
     fireEvent.change(screen.getByLabelText(/filters/), { target: { value: '[1]' } })
-    await user.click(start('orders_sync'))
+    await press(user, 'Start now')
     expect(screen.getByText('Enter a JSON object, e.g. {"region": "eu"}.')).toBeInTheDocument()
     expect(api.sent('POST', /\/run$/)).toHaveLength(0)
 
     fireEvent.change(screen.getByLabelText(/filters/), { target: { value: '{"vip": true}' } })
-    await user.click(start('orders_sync'))
-    await toastSays('orders_sync accepted (202). Planning has started.')
+    await press(user, 'Start now')
+    await toastSays('orders_sync started.')
     const [call] = api.sent('POST', /\/run$/)
     expect(call.query).toMatchObject({ region: 'us', limit: '100' })
     expect(call.body).toEqual({ tags: ['hot', 'new'], filters: { vip: true } })
@@ -332,8 +387,8 @@ describe('Running a pipeline on the API', () => {
     await onSource('live')
     await pick(user, await screen.findByLabelText(/region/), 'eu')
     fireEvent.change(screen.getByLabelText(/tags/), { target: { value: '["a,b", "c"]' } })
-    await user.click(start('orders_sync'))
-    await toastSays(/accepted/)
+    await press(user, 'Start now')
+    await toastSays(/started/)
     expect(api.sent('POST', /\/run$/)[0].body).toEqual({ tags: ['a,b', 'c'] })
   })
 
@@ -344,8 +399,8 @@ describe('Running a pipeline on the API', () => {
     await titled('Run enrich_users')
     expect(screen.getAllByLabelText(/^records/)).toHaveLength(1)
     fireEvent.change(screen.getByLabelText(/^records/), { target: { value: '[{"id": 1}]' } })
-    await user.click(start('enrich_users'))
-    await toastSays(/accepted/)
+    await press(user, 'Start now')
+    await toastSays(/started/)
     const [call] = api.sent('POST', /\/enrich_users\/run$/)
     expect(call.body).toEqual({ records: [{ id: 1 }] })
     expect(call.query).toMatchObject({ ratio: '0.5' })
@@ -358,9 +413,9 @@ describe('Running a pipeline on the API', () => {
     const { user } = await renderAt('/pipelines/orders_sync/run?from=e-run-0001')
     await onSource('live')
     await waitFor(() => expect(document.getElementById('p-region')).toHaveAttribute('aria-invalid', 'false'))
-    await screen.findByText(/Prefilled from execution/)
+    await screen.findByText(/Filled in from execution/)
     await user.type(screen.getByLabelText(/ratio/), 'x')
-    await user.click(start('orders_sync'))
+    await press(user, 'Start now')
     expect(screen.getByText('Pick one of eu, us.')).toBeInTheDocument()
     expect(screen.getByText('Enter a number, e.g. 2.5.')).toBeInTheDocument()
     expect(document.getElementById('p-limit')).toHaveValue('100')
@@ -372,9 +427,9 @@ describe('Running a pipeline on the API', () => {
     const { user } = await renderAt('/pipelines/orders_sync/run')
     await onSource('live')
     await pick(user, screen.getByLabelText(/region/), 'us')
-    await user.click(start('orders_sync'))
-    await waitFor(() => expect(screen.getByRole('region', { name: 'Notifications' })).toHaveTextContent(/region: field required/))
-    expect(start('orders_sync')).toBeEnabled()
+    await press(user, 'Start now')
+    expect(await screen.findByRole('alert')).toHaveTextContent(/region: field required/)
+    expect(screen.getByRole('button', { name: 'Start now' })).toBeEnabled()
   })
 
   it('pushes a list of strings, in curly quotes too', async () => {
@@ -385,29 +440,40 @@ describe('Running a pipeline on the API', () => {
     expect(screen.getByText('Pushes 3 strings.')).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText(/^records/), { target: { value: '[“29282” ,”34455”,”44444”]' } })
     expect(screen.getByText('Pushes 3 strings.')).toBeInTheDocument()
-    await user.click(start('enrich_users'))
+    await press(user, 'Start now')
     await waitFor(() => expect(api.sent('POST', /\/run$/)).toHaveLength(1))
     expect(api.sent('POST', /\/run$/)[0].body).toEqual({ records: ['29282', '34455', '44444'] })
   })
 
-  it('queues a push run in the DLQ', async () => {
+  it('takes parameters for a pipeline that declares none, only when it is queued', async () => {
     const api = fakeApi()
     api.db.pipelines.push(listedPipeline({ name: 'plain' }))
-    const plain = await renderAt('/pipelines/plain/run')
+    const { user } = await renderAt('/pipelines/plain/run')
     await onSource('live')
-    await plain.user.click(await screen.findByRole('checkbox', { name: /Run later instead/ }))
-    plain.unmount()
+    await change(user, 'When and how')
+    expect(screen.queryByLabelText(/^Parameters/)).not.toBeInTheDocument()
+    await press(user, 'Later')
+    fireEvent.change(screen.getByLabelText(/^Parameters/), { target: { value: '{"region": "eu"}' } })
+    await press(user, 'Next: check and start')
+    await press(user, 'Queue run')
+    await toastSays(/plain queued in the DLQ/)
+    expect(api.sent('POST', /\/dlq\/schedule$/)[0].body).toMatchObject({ job_payload: { region: 'eu' } })
+  })
 
-    const { user, router } = await renderAt('/pipelines/enrich_users/run')
+  it('queues a push run in the DLQ', async () => {
+    const api = fakeApi()
+    const { user } = await renderAt('/pipelines/enrich_users/run')
     await onSource('live')
-    await user.click(screen.getByRole('button', { name: 'Insert example objects' }))
-    await user.click(screen.getByRole('checkbox', { name: /Run later instead/ }))
+    await press(user, 'Insert example objects')
+    await toOptions(user)
+    await press(user, 'Later')
     await user.type(screen.getByLabelText(/Job rate limit/), '0')
     await user.type(screen.getByLabelText(/Record rate limit/), '600')
+    await toRequest(user)
     await user.type(screen.getByLabelText(/^Reason/), ' price fix ')
     expect(curl()).toHaveTextContent('"record_rate_limit": 600')
-    await user.click(screen.getByRole('button', { name: 'Queue run' }))
-    await waitFor(() => expect(router.state.location.pathname).toBe('/dlq'))
+    await press(user, 'Queue run')
+    await toastSays(/enrich_users queued in the DLQ/)
     const [call] = api.sent('POST', /\/dlq\/schedule$/)
     expect(call.body).toMatchObject({ pipeline_name: 'enrich_users', rate_limit: 0, record_rate_limit: 600, reason: 'price fix' })
   })
@@ -444,7 +510,7 @@ describe('Loading records with Archaeologist', () => {
   }
 
   it('finds them in three steps, and the run starts with the search', async () => {
-    const { api, user, router } = await searched()
+    const { api, user } = await searched()
     expect(now()).toHaveTextContent('Check and load')
     expect(panel()).toHaveTextContent('4 documents match. 1 repeated ID is loaded once. 1 has no order_id and is left out.')
     expect(within(within(panel()).getByRole('list', { name: 'order_id values' })).getAllByRole('listitem').map((x) => x.textContent)).toEqual(['A-1', 'A-2'])
@@ -454,12 +520,17 @@ describe('Loading records with Archaeologist', () => {
     expect(api.sent('POST', /run$/)).toHaveLength(0)
     expect(await box()).toHaveTextContent('2 records loaded from Elasticsearch')
     expect(screen.queryByLabelText(/^records/)).not.toBeInTheDocument()
-    expect(request()).toHaveTextContent('POST /archaeologist/run')
-    expect(request()).toHaveTextContent('1 (2 records ÷ 50)')
+    // The search is kept for half an hour, so the run cannot wait for later.
+    await toOptions(user)
+    expect(screen.queryByRole('button', { name: 'Later' })).not.toBeInTheDocument()
+    expect(step()).toHaveTextContent('kept for 30 minutes')
+    await toRequest(user)
+    expect(curl()).toHaveTextContent('/archaeologist/run')
+    expect(step()).toHaveTextContent('2 records in 1 job.')
 
     await user.type(document.getElementById('reason')!, 'INC-1')
     await user.click(start('enrich_users'))
-    await waitFor(() => expect(router.state.location.pathname).toBe('/executions/e-new-0003'))
+    await toastSays('enrich_users started.')
     const [run] = api.sent('POST', /\/archaeologist\/run$/)
     expect(run.body).toMatchObject({
       pipeline_name: 'enrich_users',
@@ -496,15 +567,17 @@ describe('Loading records with Archaeologist', () => {
     expect(api.sent('POST', /search$/)[1].body).toMatchObject({ source: 'orders_sync', replaces: { source: 'orders_archive', pit_id: 'pit-1' } })
   })
 
-  it('takes loaded records out again, and does not queue them for later', async () => {
+  it('takes loaded records out again, and is not offered for a run that is queued', async () => {
     const { user } = await searched()
     await user.click(within(panel()).getByRole('button', { name: /^Approve and load/ }))
-    await user.click(screen.getByRole('checkbox', { name: /Run later instead/ }))
-    expect(screen.queryByRole('group', { name: 'Records from Elasticsearch' })).not.toBeInTheDocument()
-    expect(screen.getByText(/cannot wait in the DLQ/)).toBeInTheDocument()
-    await user.click(screen.getByRole('checkbox', { name: /Run later instead/ }))
     await user.click(within(await box()).getByRole('button', { name: 'Remove' }))
-    expect(screen.getByLabelText(/^records/)).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText(/^records/), { target: { value: '["a"]' } })
+    await toOptions(user)
+    await press(user, 'Later')
+    await change(user, 'Records and parameters')
+    expect(screen.getByLabelText(/^records/)).toHaveValue('["a"]')
+    expect(screen.queryByRole('group', { name: 'Records from Elasticsearch' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Start now' })).not.toBeInTheDocument()
   })
 
   it('says what is wrong with a query, here or in Elasticsearch', async () => {

@@ -27,14 +27,29 @@ test.beforeEach(async ({ page }) => {
   if (TOKEN) await page.addInitScript((t) => sessionStorage.setItem('reflowfy.token', t), TOKEN)
 })
 
-/** Start `pipeline` from its run page and land on the new execution. */
-async function startRun(page: Page, pipeline: string, fill?: (page: Page) => Promise<void>) {
+const press = (page: Page, name: string | RegExp) => page.getByRole('button', { name }).click()
+
+/** From the parameters, for a pipeline that has any, or from the last step to when and how. */
+async function toOptions(page: Page) {
+  const next = page.getByRole('button', { name: 'Next: when and how' })
+  await next.or(page.getByRole('button', { name: 'Change: When and how' })).click()
+}
+
+/** Start `pipeline` from its run panel and open the page of the new execution. */
+async function startRun(page: Page, pipeline: string, { params, jobs, records, reason }: { params?: (page: Page) => Promise<void>; jobs?: string; records?: string; reason?: string } = {}) {
   await open(page, `/pipelines/${pipeline}/run`)
   await titled(page, `Run ${pipeline}`)
-  await page.getByRole('group', { name: 'Mode' }).getByRole('button', { name: /Local/ }).click()
-  if (fill) await fill(page)
-  await page.getByRole('button', { name: `Start ${pipeline}` }).click()
-  await expect(toast(page)).toContainText(`${pipeline} accepted (202)`)
+  if (params) await params(page)
+  await toOptions(page)
+  await press(page, 'Local')
+  if (jobs) await page.getByLabel(/^Job rate limit/).fill(jobs)
+  if (records) await page.getByLabel(/^Record rate limit/).fill(records)
+  await press(page, 'Next: check and start')
+  if (reason) await page.getByLabel(/^Reason/).fill(reason)
+  await press(page, `Start ${pipeline}`)
+  await expect(toast(page)).toContainText(`${pipeline} started.`)
+  await page.getByRole('link', { name: 'Open the run' }).click()
+  await page.getByRole('link', { name: 'Open full page' }).click()
   await titled(page, new RegExp(`^${pipeline} \\S{8} · Reflowfy$`))
 }
 
@@ -134,9 +149,7 @@ test('the executions list is the manager’s: its filters, and pages on its curs
 })
 
 test('a run is paused, resumed and cancelled from the console', async ({ page }) => {
-  await startRun(page, 'e2e_slow_rate', async (p) => {
-    await p.getByLabel(/^Job rate limit/).fill('2')
-  })
+  await startRun(page, 'e2e_slow_rate', { jobs: '2' })
   const pause = page.getByRole('button', { name: 'Pause' })
   await expect(pause).toBeVisible()
   await pause.click()
@@ -179,9 +192,7 @@ test('a failed run shows its errors and retries them', async ({ page, request })
 })
 
 test('a push run takes its records from the form', async ({ page }) => {
-  await startRun(page, 'e2e_push_pipeline_test', async (p) => {
-    await p.locator('#records').fill('[{"key": "ui_a"}, {"key": "ui_b"}]')
-  })
+  await startRun(page, 'e2e_push_pipeline_test', { params: (p) => p.locator('#records').fill('[{"key": "ui_a"}, {"key": "ui_b"}]') })
   await expect(header(page)).toContainText(/Completed|Failed/, { timeout: 30_000 })
   await page.getByRole('tab', { name: 'Parameters' }).click()
   await expect(page.getByRole('tabpanel')).toContainText('"count": 2')
@@ -209,11 +220,14 @@ test('a schedule is paused with a reason and resumed', async ({ page }) => {
 
 test('a run queued for later sits in the DLQ until it is cancelled', async ({ page }) => {
   await open(page, '/pipelines/e2e_ui_gateway/run')
-  await page.getByLabel(/Run later instead/).check()
+  await toOptions(page)
+  await press(page, 'Later')
   await page.getByLabel('Start at').fill('2099-01-01T09:00')
   await page.getByLabel(/^Record rate limit/).fill('600')
+  await press(page, 'Next: check and start')
   await page.getByLabel(/^Reason/).fill('browser test: later')
-  await page.getByRole('button', { name: 'Queue run' }).click()
+  await press(page, 'Queue run')
+  await page.getByRole('link', { name: 'Open DLQ' }).click()
   await titled(page, 'DLQ')
   const row = page.getByRole('row', { name: /1 Jan 09:00.*e2e_ui_gateway/ }).first()
   await expect(row).toContainText('600 records / min')
@@ -228,10 +242,7 @@ test('a run queued for later sits in the DLQ until it is cancelled', async ({ pa
 
 test('a run keeps its reason and record limit, and is sent to the DLQ again with them', async ({ page }) => {
   const reason = `browser test ${Date.now()}`
-  await startRun(page, 'e2e_ui_gateway', async (p) => {
-    await p.getByLabel(/^Record rate limit/).fill('6000')
-    await p.getByLabel(/^Reason/).fill(reason)
-  })
+  await startRun(page, 'e2e_ui_gateway', { records: '6000', reason })
   await expect(header(page)).toContainText(`Reason: ${reason}`)
   await expect(page.getByRole('region', { name: 'Jobs', exact: true })).toContainText('6,000 records / min')
   await expect(header(page)).toContainText('Completed', { timeout: 30_000 })
@@ -354,9 +365,11 @@ test('a run Postgres no longer holds opens its jobs from the history', async ({ 
 test('a failed job shows its trace, and a retried one the run that failed', async ({ page, request }) => {
   const status = await request.get(`${API}/analytics/status`, { failOnStatusCode: false })
   test.skip(!status.ok() || !(await status.json()).telemetry, 'this deployment has no telemetry (TELEMETRY_ENABLED is off)')
-  await startRun(page, 'e2e_traces', async (form) => {
-    for (const [name, value] of Object.entries({ run: `console-${Date.now()}`, jobs: '3', fail_job: '1', retry_job: '2' }))
-      await form.getByRole('textbox', { name: new RegExp(`^${name}\\b`) }).or(form.getByRole('spinbutton', { name: new RegExp(`^${name}\\b`) })).fill(value)
+  await startRun(page, 'e2e_traces', {
+    params: async (form) => {
+      for (const [name, value] of Object.entries({ run: `console-${Date.now()}`, jobs: '3', fail_job: '1', retry_job: '2' }))
+        await form.getByRole('textbox', { name: new RegExp(`^${name}\\b`) }).or(form.getByRole('spinbutton', { name: new RegExp(`^${name}\\b`) })).fill(value)
+    },
   })
   await expect(header(page)).toContainText('Failed', { timeout: 30_000 })
   const id = page.url().match(/executions\/([0-9a-f-]+)/)![1]

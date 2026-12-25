@@ -11,7 +11,6 @@ import { Overview } from './pages/Overview'
 import { Executions } from './pages/Executions'
 import { ExecutionDetail } from './pages/ExecutionDetail'
 import { Pipelines } from './pages/Pipelines'
-import { RunPipeline } from './pages/RunPipeline'
 import { Schedules } from './pages/Schedules'
 import { Dlq } from './pages/Dlq'
 import { Settings } from './pages/Settings'
@@ -54,9 +53,9 @@ export const routes: RouteObject[] = [
           { path: '/', element: <Overview /> },
           { path: '/executions', element: <Executions /> },
           { path: '/executions/:id', element: <ExecutionDetail /> },
-          // One route, so the list stays as it is while a pipeline's panel opens and closes over it.
+          // One page, so the list stays as it is while the panels of a pipeline open and close over it.
           { path: '/pipelines/:name?', element: <Pipelines /> },
-          { path: '/pipelines/:name/run', element: <RunPipeline /> },
+          { path: '/pipelines/:name/run', element: <Pipelines run /> },
           { path: '/schedules', element: <Schedules /> },
           { path: '/dlq', element: <Dlq /> },
           { path: '/errors', element: <Errors /> },

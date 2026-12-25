@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ago, clock, countdown, cronText, dayClock, dayWord, duration, fullTime, num, pct, short, shortId, stationCodes, stepModeLabel, triggerLabel } from '../../src/lib/format'
+import { ago, clock, countdown, cronText, dayClock, dayWord, duration, fullTime, num, pct, short, shortId, stepModeLabel, triggerLabel } from '../../src/lib/format'
 
 const NOON = new Date(2026, 11, 17, 12, 0, 0)
 
@@ -102,24 +102,6 @@ describe('cronText', () => {
     expect(cronText('0 6 * * 7')).toBe('Sundays at 06:00 UTC')
     expect(cronText('0 0 1 * *')).toBe('monthly on day 1 at 00:00 UTC')
     for (const other of ['0 1-5 * * 1', '0 6 1 1 *', '0 6 1 * 1', '*/5 * * * 1', '0,30 * * * *', '0 6 * * MON', '*/15 8 * * *', 'x']) expect(cronText(other)).toBe(other)
-  })
-})
-
-describe('stationCodes', () => {
-  it('gives every pipeline a different three-letter code, the same each time', () => {
-    const names = ['orders_sync', 'orders_backfill', 'os', 'order_stats_sync', 'one_simple_sync']
-    const codes = stationCodes(names)
-    expect(new Set(codes.values()).size).toBe(names.length)
-    for (const c of codes.values()) expect(c).toMatch(/^[A-Z]{2,3}$/)
-    // Codes go out in name order: the first name takes the initials.
-    expect(codes.get('one_simple_sync')).toBe('OSS')
-    expect(codes.get('order_stats_sync')).toBe('OSY')
-    expect(stationCodes([...names])).toBe(codes)
-  })
-
-  it('falls back to the first letters when every candidate is taken', () => {
-    const codes = stationCodes(['ab', 'a_b'])
-    expect(codes.get('a_b')).toBe('AB')
   })
 })
 

@@ -1,6 +1,6 @@
 // A pipeline beside the list it was opened from: what it does, how it goes, its runs, schedules and settings.
 import { useState, type ReactNode } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ArrowRight, CircleAlert, List, Pause, Play } from 'lucide-react'
 import { pipelineSummaries, dailyRuns, errorsExplorer, rangeAllowed, slowestSteps, type RangeKey } from '../api/analytics'
 import * as historyRead from '../api/history'
@@ -31,6 +31,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 const RUNS_READ = 50
 
 export function PipelinePanel({ name, onClose }: { name: string | undefined; onClose: () => void }) {
+  const { pathname, search } = useLocation()
   const p = useStore((s) => s.pipelines.find((x) => x.name === name))
   const problems = useStore((s) => s.problems)
   const last = useStore((s) => s.executions.find((e) => e.pipeline_name === name))
@@ -51,7 +52,7 @@ export function PipelinePanel({ name, onClose }: { name: string | undefined; onC
       }
       actions={
         p && (
-          <Link className={buttonVariants({ size: 'sm' })} to={`/pipelines/${p.name}/run`}>
+          <Link className={buttonVariants({ size: 'sm' })} to={`/pipelines/${p.name}/run`} state={{ back: pathname + search }}>
             <Play /> Run
           </Link>
         )

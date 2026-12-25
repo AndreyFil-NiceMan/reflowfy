@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowRight, ChevronsDownUp, ChevronsUpDown, Pause, Play, Search, X } from 'lucide-react'
 import { pipelineSummaries, rangeAllowed, type RangeKey } from '../api/analytics'
 import * as historyRead from '../api/history'
@@ -15,6 +15,7 @@ import { FolderToggle, useClosedFolders } from '../components/folders'
 import { LoadProblems } from '../components/LoadProblems'
 import { useLevel } from '../components/levels'
 import { PipelinePanel } from '../components/PipelinePanel'
+import { RunDrawer } from '../components/RunDrawer'
 import { ago, countdown, cronText, num, rate } from '../lib/format'
 import { nextSchedule, stands, type Standing } from '../lib/pipelines'
 import { Badge } from '@/components/ui/badge'
@@ -73,8 +74,12 @@ function End({ of }: { of: Connector }) {
 const typesOf = (pipelines: Pipeline[], end: 'source' | 'destination') =>
   [...new Set(pipelines.map((p) => p[end].type))].sort((a, b) => a.localeCompare(b))
 
-export function Pipelines() {
+/** `run`: the address asks for the panel that runs the pipeline, not the one that shows it. */
+export function Pipelines({ run = false }: { run?: boolean }) {
   const { name } = useParams()
+  const [search] = useSearchParams()
+  /** The panel the run was asked for in: closing goes back to it. */
+  const back = (useLocation().state as { back?: string } | null)?.back ?? '/pipelines'
   const navigate = useNavigate()
   const pipelines = useStore((s) => s.pipelines)
   const problems = useStore((s) => s.problems)
@@ -120,7 +125,10 @@ export function Pipelines() {
 
   return (
     <>
-      <Crumbs title={name ?? 'Pipelines'} items={name ? [{ label: 'Pipelines', to: '/pipelines' }, { label: name }] : [{ label: 'Pipelines' }]} />
+      <Crumbs
+        title={run ? `Run ${name}` : (name ?? 'Pipelines')}
+        items={name ? [{ label: 'Pipelines', to: '/pipelines' }, { label: name, to: run ? `/pipelines/${name}` : undefined }, ...(run ? [{ label: 'Run' }] : [])] : [{ label: 'Pipelines' }]}
+      />
       <div className="page-head">
         <h1>Pipelines</h1>
         <span className="dim">
@@ -270,7 +278,8 @@ export function Pipelines() {
         )}
       </Card>
 
-      <PipelinePanel name={name} onClose={() => navigate('/pipelines')} />
+      <RunDrawer name={run ? name : undefined} from={search.get('from') ?? undefined} onClose={() => navigate(back)} />
+      <PipelinePanel name={run ? undefined : name} onClose={() => navigate('/pipelines')} />
     </>
   )
 }
