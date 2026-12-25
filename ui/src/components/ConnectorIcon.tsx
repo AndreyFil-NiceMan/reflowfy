@@ -61,17 +61,23 @@ const ICONS: [string, LucideIcon, string?][] = [
 const find = <T extends [string, ...unknown[]]>(list: T[], name: string) => list.find(([part]) => name.toLowerCase().includes(part))
 const productOf = (of: Connector) => find(PRODUCTS, of.database ?? of.type)?.[1]
 
+/** Each class behind one end of a pipeline: the API joins those of a list of destinations. */
+export const connectorTypes = (of: Connector): string[] => [...new Set(of.type.split(', '))]
+
 /** What the icon stands for, in words. One of the project's own that fits nothing keeps its name. */
 export function connectorName(of: Connector): string {
   // The API cannot tell these without a run (`live.ts`).
   if (of.type === 'source') return 'Set when the run plans'
   if (of.type === 'destination') return 'Chosen per job'
+  if (of.type.includes(', ')) return `Several destinations: ${of.type.split(', ').map((type) => connectorName({ ...of, type })).join(', ')}`
   const product = productOf(of)
   return product ? PRODUCT_NAMES[product] : (find(ICONS, of.type)?.[2] ?? of.type)
 }
 
 /** The product's own icon in the color of the text, else a plain icon of its kind. */
 export function ConnectorIcon({ of }: { of: Connector }) {
+  // Not the first one's: it would hide the others.
+  if (of.type.includes(', ')) return <Boxes aria-hidden="true" />
   const product = productOf(of)
   if (product) {
     const { d, box = '0 0 24 24', weight }: ProductIcon = PRODUCT_ICONS[product]
