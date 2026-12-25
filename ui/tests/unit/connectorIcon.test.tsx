@@ -40,6 +40,7 @@ describe('ConnectorIcon', () => {
     ['IBMMQDestination', 'lucide-queue'],
     ['PipelineDestination', 'lucide-workflow'],
     ['Ledger', 'lucide-plug'],
+    ['KafkaDestination, S3Destination', 'lucide-boxes'],
   ])('shows a plain icon for %s', (type, icon) => expect(shown(type)).toBe(icon))
 })
 
@@ -52,6 +53,8 @@ describe('connectorName', () => {
     ['IBMMQDestination', undefined, 'IBM MQ'],
     ['ActiveMQDestination', undefined, 'ActiveMQDestination'],
     ['Ledger', undefined, 'Ledger'],
+    ['RabbitMQDestination, RabbitMQDestination', undefined, 'Several destinations: RabbitMQ, RabbitMQ'],
+    ['e2e_ac_route, AcChild', undefined, 'Several destinations: e2e_ac_route, AcChild'],
     ['source', undefined, 'Set when the run plans'],
     ['destination', undefined, 'Chosen per job'],
   ])('names %s (%s) as %s', (type, database, name) => expect(connectorName({ type, summary: type, database })).toBe(name))

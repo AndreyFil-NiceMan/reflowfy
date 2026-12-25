@@ -122,9 +122,10 @@ export interface JobsBetween {
   pipelines: Map<string, Totals>
 }
 
-/** Each pipeline's runs over the range, by its name: `GET /analytics/pipelines`. */
-export async function pipelines(range: RangeKey, maxDays: number): Promise<Map<string, A.PipelineHistory>> {
-  const answer = await call('GET /analytics/pipelines', none, { query: fromRange(range, maxDays) })
+/** Each pipeline's runs over the range, by its name; null: as far back as the history answers for.
+ * `GET /analytics/pipelines`. */
+export async function pipelines(range: RangeKey | null, maxDays: number): Promise<Map<string, A.PipelineHistory>> {
+  const answer = await call('GET /analytics/pipelines', none, { query: range ? fromRange(range, maxDays) : { from: since(null, maxDays) } })
   return new Map(answer.pipelines.map((p) => [p.pipeline, p]))
 }
 
