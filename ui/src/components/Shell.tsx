@@ -13,6 +13,7 @@ import { CommandPalette } from './overlays'
 import { ExecutionPanel } from './ExecutionPanel'
 import { PAGES, type ConsolePage } from '../lib/pages'
 import { hasPanel } from '../lib/runAddress'
+import { scheduleStanding } from '../lib/pipelines'
 import { GuideLesson, GuideMenu } from './Guide'
 import { guideMarks, markGuide, type Lesson } from '../lib/guide'
 import { pickTheme, useDark } from '../lib/theme'
@@ -56,7 +57,7 @@ export function Shell() {
   const running = useStore((s) => s.executions.filter((e) => e.state === 'running' || e.state === 'pending').length)
   const failing = useStore(failedRecently)
   const due = useStore((s) => s.dlq.filter((d) => Date.parse(d.scheduled_for) <= Date.now()).length)
-  const paused = useStore((s) => s.schedules.filter((x) => x.paused).length)
+  const paused = useStore((s) => s.schedules.filter((x) => scheduleStanding(x) === 'paused').length)
   const source = useStore((s) => s.source)
   const version = useStore((s) => s.config?.version)
   const pollError = useStore((s) => s.poll_error)

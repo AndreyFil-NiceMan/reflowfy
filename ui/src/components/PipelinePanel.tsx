@@ -13,7 +13,7 @@ import { useAddressParams } from '../lib/addressParams'
 import { stringify } from '../lib/exactJson'
 import { ago, countdown, cronText, dayClock, duration, num, plural, rate, stepModeLabel, triggerLabel } from '../lib/format'
 import { limitText } from '../lib/limits'
-import { nextSchedule, type LastRun } from '../lib/pipelines'
+import { lastRunState, nextSchedule, type LastRun } from '../lib/pipelines'
 import { CopyText, Empty, JobBars, JobsCell, Skeleton, StateBadge } from './bits'
 import { ConnectorIcon, StepIcon } from './ConnectorIcon'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from './levels'
@@ -284,6 +284,7 @@ function Runs({ p, page, noRuns }: { p: Pipeline; page: RunsPage; noRuns: string
 
 function Schedules({ p }: { p: Pipeline }) {
   const resume = useResume()
+  const runs = useStore((s) => s.executions)
   const active = p.schedules.filter((s) => !s.paused).length
   return (
     <Card className="pb-0" render={<section />} aria-labelledby="h-sched">
@@ -305,9 +306,9 @@ function Schedules({ p }: { p: Pipeline }) {
                   {!s.paused && <span> · next {dayClock(s.next_run_at)}, in {countdown(s.next_run_at)}</span>}
                 </p>
                 <span className="sub">{s.paused ? `${s.paused_reason ?? 'No reason given'} · ${ago(s.paused_at)}` : s.description}</span>
-                {s.last_execution_id && s.last_state && (
+                {s.last_execution_id && lastRunState(s, runs) && (
                   <RunLink id={s.last_execution_id} className="mt-2 inline-flex items-center gap-2 no-underline">
-                    <StateBadge state={s.last_state} /> <span className="dim">{ago(s.last_run_at)}</span>
+                    <StateBadge state={lastRunState(s, runs)!} /> <span className="dim">{ago(s.last_run_at)}</span>
                   </RunLink>
                 )}
               </div>

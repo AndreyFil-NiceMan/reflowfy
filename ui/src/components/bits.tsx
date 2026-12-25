@@ -11,6 +11,7 @@ import { num, pct, plural } from '../lib/format'
 import { jobCount, NO_JOBS_LABEL, noJobs } from '../lib/noJobs'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@/components/ui/popover'
 
 const STATE_LABEL: Record<ExecutionState | JobState, string> = {
   pending: 'Pending',
@@ -235,16 +236,36 @@ export function useNow(intervalMs = 1000): number {
   return now
 }
 
-/** Runtime params as key=value tags, so a long payload wraps between pairs, never inside one. */
+const PARAM_SHOWN = 40
+
+function ParamTag({ name, value }: { name: string; value: string }) {
+  const tag = (
+    <>
+      <span className="k">{name}</span>=<span className="v">{value.length > PARAM_SHOWN ? `${value.slice(0, PARAM_SHOWN)}…` : value}</span>
+    </>
+  )
+  if (value.length <= PARAM_SHOWN) return <span className="param-tag mono">{tag}</span>
+  return (
+    <Popover>
+      <PopoverTrigger className="param-tag mono" title="Show the whole value">
+        {tag}
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-96 p-4">
+        <PopoverTitle className="mono">{name}</PopoverTitle>
+        <pre className="mono max-h-72 overflow-y-auto text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{value}</pre>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+/** Runtime params as key=value tags, so a long payload wraps between pairs. A long value is cut; its tag opens the whole of it. */
 export function ParamTags({ params }: { params: Record<string, unknown> }) {
   const entries = Object.entries(params)
   if (entries.length === 0) return <span className="dim">no params</span>
   return (
     <span className="param-tags">
       {entries.map(([k, v]) => (
-        <span key={k} className="param-tag mono">
-          <span className="k">{k}</span>=<span className="v">{typeof v === 'string' ? v : stringify(v)}</span>
-        </span>
+        <ParamTag key={k} name={k} value={typeof v === 'string' ? v : stringify(v)} />
       ))}
     </span>
   )

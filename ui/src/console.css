@@ -554,8 +554,17 @@ a.primary-cell:hover {
   background: var(--surface-2);
   border-radius: var(--radius);
   font-size: var(--t-12);
-  white-space: nowrap;
+  text-align: left;
+  overflow-wrap: anywhere;
   color: var(--ink-3);
+}
+
+button.param-tag {
+  word-break: break-all;
+}
+
+button.param-tag:hover {
+  border-color: var(--ink-3);
 }
 
 .param-tag .k {

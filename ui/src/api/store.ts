@@ -18,9 +18,10 @@ import {
   errorsFor as mockErrorsFor,
   foundIn,
   jobAt,
-  nextCron,
   rng,
+  upcoming,
 } from './mockData'
+import { scheduleStanding, schedulesOf } from '../lib/pipelines'
 import type {
   ArchivedDlqJob,
   DlqJob,
@@ -43,6 +44,9 @@ export interface State {
   schedules: Schedule[]
   dlq: DlqJob[]
   archive: ArchivedDlqJob[]
+  /** How many more there are of each than were read. */
+  dlq_unread: number
+  archive_unread: number
   /** What the deployment has on: Postgres only, + ClickHouse history, + collector telemetry. */
   level: DataLevel
   /** Last history sync (ClickHouse), for "synced Ns ago". */
@@ -86,6 +90,8 @@ let state: State = {
   schedules: [],
   dlq: [],
   archive: [],
+  dlq_unread: 0,
+  archive_unread: 0,
   level: 'live',
   synced_at: Date.now(),
   source: 'probing',
@@ -282,19 +288,19 @@ function mock_pauseSchedules(pipeline: string, schedule: string | null, reason: 
   return changed
 }
 
+/** As it stands once it has fired, or is resumed: its next times are counted from now. */
+function mock_countedFromNow(s: Schedule): Schedule {
+  const times = upcoming(s.cron, Date.now())
+  return { ...s, next_run_at: times[0], upcoming_runs: times }
+}
+
 function mock_resumeSchedules(pipeline: string, schedule: string | null): number {
   let changed = 0
   commit({
     schedules: state.schedules.map((s) => {
       if (s.pipeline_name !== pipeline || (schedule && s.schedule_name !== schedule) || !s.paused) return s
       changed++
-      return {
-        ...s,
-        paused: false,
-        paused_at: null,
-        paused_reason: null,
-        next_run_at: new Date(nextCron(s.cron, Date.now())).toISOString(),
-      }
+      return mock_countedFromNow({ ...s, paused: false, paused_at: null, paused_reason: null })
     }),
   })
   syncPipelineSchedules()
@@ -305,7 +311,7 @@ function syncPipelineSchedules() {
   commit({
     pipelines: state.pipelines.map((p) => ({
       ...p,
-      schedules: state.schedules.filter((s) => s.pipeline_name === p.name),
+      schedules: schedulesOf(p.name, state.schedules),
     })),
   })
 }
@@ -471,6 +477,11 @@ function startTicker() {
     if (document.hidden) return
     const synced = Date.now() - state.synced_at >= 10_000 ? { synced_at: Date.now() } : {}
     commit({ executions: state.executions.map((e) => advance(e, r)), ...synced })
+    const due = (s: Schedule) => scheduleStanding(s) === 'active' && Date.parse(s.next_run_at) <= Date.now()
+    if (state.schedules.some(due)) {
+      commit({ schedules: state.schedules.map((s) => (due(s) ? mock_countedFromNow(s) : s)) })
+      syncPipelineSchedules()
+    }
   }, 2000)
 }
 
@@ -558,9 +569,11 @@ function putExecutions(rows: A.ExecutionRow[], asked: number) {
       !ids.has(e.execution_id) &&
       (e.execution_id === onScreen || pushedSince(e.execution_id, asked) || (followed.has(e.execution_id) && live.isOpen(e.state))),
   )
+  const fired = scheduleFired(rows)
   failed.executions = null
   haveRead.executions = true
   commit({ executions: beside.length ? [...listed, ...beside].sort(newestFirst) : listed, poll_error: pollError() })
+  if (fired) void pollCatalog()
 }
 
 // ---- Live updates: GET /events -----------------------------------------------------------------
@@ -583,6 +596,7 @@ function onEvent(event: LiveEvent) {
     pushedAt.set(event.data.execution_id, pushes)
     return applyStats(event.data)
   }
+  const fired = scheduleFired(event.data)
   const all = new Map(state.executions.map((e) => [e.execution_id, e]))
   for (const row of event.data) {
     pushedAt.set(row.execution_id, pushes)
@@ -591,6 +605,7 @@ function onEvent(event: LiveEvent) {
   }
   failed.executions = null
   commit({ executions: [...all.values()].sort(newestFirst), poll_error: pollError() })
+  if (fired) void pollCatalog()
 }
 
 /** An execution's `/stats`, onto its row (or as a row of its own: a run older than the list). */
@@ -649,26 +664,44 @@ function putOnScreen(id: string | null) {
   reopen = window.setTimeout(openStream, 0)
 }
 
+/** Whether these rows hold a run, not heard of before, that a schedule started: its last and next
+ * run have changed, so the catalog is read at once. */
+function scheduleFired(rows: A.ExecutionSummary[]): boolean {
+  const known = new Set(state.executions.map((e) => e.execution_id))
+  return state.loaded && rows.some((r) => r.triggered_by === 'schedule' && !known.has(r.execution_id))
+}
+
+const readCatalog = () =>
+  Promise.all([
+    live.read.pipelines(),
+    live.read.schedules(),
+    live.read.dlq('pending'),
+    live.read.dlq('completed'),
+    live.read.dlq('cancelled'),
+    live.read.archive(),
+  ])
+
 const pollCatalog = inOrder(async () => {
-  const answers = await Promise.all([live.read.pipelines(), live.read.schedules(), live.read.dlq(), live.read.archive()])
+  const answers = await readCatalog()
   return () => putCatalog(answers)
 }, notRead('catalog'))
 
-function putCatalog([{ pipelines, problems }, schedules, dlq, archive]: [A.PipelineList, A.ScheduleRow[], A.DLQJobResponse[], A.ArchivedRun[]]) {
+function putCatalog([{ pipelines, problems }, schedules, queued, ran, cancelled, archive]: Awaited<ReturnType<typeof readCatalog>>) {
   const sched = schedules.map((r) => live.toSchedule(r, state.executions))
-  const dlqRows = dlq.map(live.toDlq)
   startedBy = {
     schedule: new Set(sched.map((s) => s.last_execution_id).filter((x): x is string => Boolean(x))),
-    dlq: new Set(dlqRows.map((d) => d.execution_id).filter((x): x is string => Boolean(x))),
+    dlq: new Set(ran.jobs.map((d) => d.execution_id).filter((x): x is string => Boolean(x))),
   }
   commit({
     pipelines: pipelines.map((r) => live.toPipeline(r, sched)),
     schedules: sched,
-    dlq: dlqRows.filter((d) => d.status === 'pending'),
+    dlq: queued.jobs.map(live.toDlq),
+    dlq_unread: queued.total - queued.jobs.length,
     archive: [
-      ...dlq.filter((d) => d.status !== 'pending').map(live.toSettled),
-      ...archive.map(live.toArchived),
+      ...[...ran.jobs, ...cancelled.jobs].map(live.toSettled),
+      ...archive.jobs.map(live.toArchived),
     ].sort((a, b) => b.archived_at.localeCompare(a.archived_at)),
+    archive_unread: [ran, cancelled, archive].reduce((n, r) => n + r.total - r.jobs.length, 0),
     problems,
   })
   failed.catalog = null
@@ -986,14 +1019,13 @@ export async function resumeSchedules(pipeline: string, schedule: string | null)
 
 export async function cancelDlq(jobId: string) {
   if (!isLive()) return mock_cancelDlq(jobId)
-  await call(() => live.write.cancelDlq(jobId))
-  await refresh('all')
+  await call(() => live.write.cancelDlq(jobId)).finally(() => refresh('all'))
 }
 
 export async function dispatchDlq(jobId: string): Promise<string> {
   if (!isLive()) return mock_dispatchDlq(jobId)
-  const r = await call(() => live.write.dispatchDlq(jobId))
-  await refresh('all')
+  // Refused, too: it may have been started or cancelled elsewhere, or moved to a later time.
+  const r = await call(() => live.write.dispatchDlq(jobId)).finally(() => refresh('all'))
   const id = r.execution_id ?? r.execution_ids[0]
   if (!id) throw new ActionError('The DLQ job started no run')
   return id

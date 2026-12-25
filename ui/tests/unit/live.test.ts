@@ -503,9 +503,13 @@ describe('read', () => {
     await live.read.day('orders_sync')
     expect(api.sent('GET', /^\/stats\/errors$/).at(-1)!.query).toMatchObject({ pipeline: 'orders_sync', parts: '24' })
     expect(Math.abs(Date.now() - 24 * 3_600_000 - since)).toBeLessThan(60_000)
-    expect(await live.read.dlq()).toHaveLength(1)
-    expect(api.sent('GET', /^\/dlq\/jobs$/)[0].query).toEqual({ limit: '500' })
-    expect(await live.read.archive()).toEqual([])
+    expect((await live.read.dlq('pending')).jobs).toHaveLength(1)
+    expect((await live.read.dlq('completed')).jobs).toHaveLength(0)
+    expect(api.sent('GET', /^\/dlq\/jobs$/).map((c) => c.query)).toEqual([
+      { status_filter: 'pending', limit: '500' },
+      { status_filter: 'completed', limit: '200' },
+    ])
+    expect((await live.read.archive()).jobs).toEqual([])
   })
 })
 
@@ -580,8 +584,9 @@ describe('write', () => {
     vi.setSystemTime(new Date('2026-12-01T10:00:00Z'))
     const api = fakeApi()
 
+    api.db.dlq.push(dlqRow({ id: 8 }))
     await live.write.cancelDlq('7')
-    expect((await live.write.dispatchDlq('7')).execution_ids).toEqual(['e-dlq-0009'])
+    expect((await live.write.dispatchDlq('8')).execution_ids).toEqual(['e-dlq-0009'])
     await live.write.scheduleDlq('orders_sync', { region: 'us' }, '2026-12-01T10:30:30Z', { rate_limit: 0, record_rate_limit: 600, reason: 'upstream fix' })
     await live.write.scheduleDlq('orders_sync', {}, '2026-12-01T09:00:00Z', NO_OPTIONS)
     vi.useRealTimers()

@@ -330,10 +330,10 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
 
 const r = rng(20261216)
 
-/** The next `count` times a cron fires. */
-function upcoming(cron: string, count: number): string[] {
+/** The next five times a cron fires. */
+export function upcoming(cron: string, from: number): string[] {
   const times: string[] = []
-  for (let at = NOW; times.length < count; ) {
+  for (let at = from; times.length < 5; ) {
     at = nextCron(cron, at)
     times.push(iso(at))
   }
@@ -355,7 +355,7 @@ export const SCHEDULES: Schedule[] = PIPELINE_SEEDS.flatMap((p) =>
     last_execution_id: null,
     last_state: null,
     params: s.params,
-    upcoming_runs: s.paused ? [] : upcoming(s.cron, 5),
+    upcoming_runs: s.paused ? [] : upcoming(s.cron, NOW),
   })),
 )
 

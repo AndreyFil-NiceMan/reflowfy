@@ -5,6 +5,7 @@
 // BACKEND_GAPS.md lists them.
 import { ApiError, api, call, serverNow } from './client'
 import { stringify } from '../lib/exactJson'
+import { schedulesOf } from '../lib/pipelines'
 import type * as A from './schema'
 import { JOB_STATES } from './types'
 import type {
@@ -109,7 +110,7 @@ export function toPipeline(r: A.ListedPipeline, schedules: Schedule[]): Pipeline
       : null,
     records_per_job: r.records_per_job ?? null,
     has_end_hook: r.has_end_hook,
-    schedules: schedules.filter((s) => s.pipeline_name === name),
+    schedules: schedulesOf(name, schedules),
     run_path: r.run_path,
   }
 }
@@ -614,8 +615,9 @@ export const read = {
       throw err
     }
   },
-  dlq: () => call('GET /dlq/jobs', none, { query: { limit: 500 } }).then((r) => r.jobs),
-  archive: () => call('GET /archive/jobs', none, { query: { limit: 200 } }).then((r) => r.jobs),
+  /** One status at a time: the route's newest rows of all of them can leave out a run that still waits. */
+  dlq: (status: A.DLQJobResponse['status']) => call('GET /dlq/jobs', none, { query: { status_filter: status, limit: status === 'pending' ? 500 : 200 } }),
+  archive: () => call('GET /archive/jobs', none, { query: { limit: 200 } }),
   health: () => call('GET /system/health', none).then(toHealth),
   /** `GET /analytics/status`; null from a deployment with analytics off (the route is a 404). */
   historyStatus: async (): Promise<A.AnalyticsStatus | null> => {
@@ -659,7 +661,7 @@ export function scheduleBody(pipeline: string, params: Record<string, unknown>, 
   return {
     pipeline_name: pipeline,
     job_payload: params,
-    delay_minutes: Math.max(0, Math.ceil((at.getTime() - Date.now()) / 60_000)),
+    delay_minutes: Math.max(0, Math.ceil((at.getTime() - serverNow()) / 60_000)),
     ...(options.rate_limit === null ? {} : { rate_limit: options.rate_limit }),
     ...(options.record_rate_limit === null ? {} : { record_rate_limit: options.record_rate_limit }),
     ...(options.reason ? { reason: options.reason } : {}),
