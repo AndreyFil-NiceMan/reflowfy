@@ -11,7 +11,6 @@ import {
   ListOrdered,
   Moon,
   Pause,
-  Play,
   Search,
   Settings,
   Sun,
@@ -24,7 +23,7 @@ import { guideMarks, markGuide, type Lesson } from '../lib/guide'
 import { pickTheme, useDark } from '../lib/theme'
 import { TOKEN_KEY } from '../api/client'
 import { Empty, Skeleton, Logo } from './bits'
-import { Button, buttonVariants } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider } from '@/components/ui/sidebar'
 import { Kbd } from '@/components/ui/kbd'
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert'
@@ -85,7 +84,7 @@ export function Shell() {
 
   const link = (to: string, icon: ReactNode, label: string, count?: ReactNode) => (
     <SidebarMenuItem>
-      <SidebarMenuButton render={<NavLink to={to} end={to === '/'} />}>
+      <SidebarMenuButton render={<NavLink to={to} end={to === '/'} data-guide={`nav-${label.toLowerCase()}`} />}>
         {icon}
         {label}
         {count}
@@ -201,9 +200,6 @@ export function Shell() {
             >
               {dark ? <Sun /> : <Moon />}
             </Button>
-            <Link to="/pipelines" className={buttonVariants()} data-guide="run-pipeline">
-              <Play /> Run pipeline
-            </Link>
         </header>
         <main className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-6 p-6" id="main">
           {location.pathname === '/' && !marks.includes('seen') && (

@@ -8,6 +8,7 @@ import { onSource, renderAt, titled } from './render'
 const HOUR = 3_600_000
 const panel = (name: string) => screen.getByRole('region', { name })
 const timeline = () => panel('Timeline')
+const jobs = () => panel('Jobs finished')
 const plot = () => screen.getByRole('group', { name: /^Run timeline/ })
 const range = () => document.querySelector('.range-button')!
 const row = (pipeline: string) => document.querySelector<HTMLElement>(`[data-pipeline="${pipeline}"]`)!
@@ -37,12 +38,20 @@ describe('Overview on the mock', () => {
     noApi()
     await renderAt('/')
     await onSource('mock')
-    const rows = [...document.querySelectorAll('[data-pipeline]')]
-    const failed = rows.map((r) => r.querySelector('.rt-end .fail')!.textContent !== '')
-    expect(failed[0]).toBe(true)
-    expect(failed).toEqual(failed.toSorted((a, b) => Number(b) - Number(a)))
+    const failing = (rows: Element[]) => rows.map((r) => r.querySelector('.rt-end .fail')!.textContent !== '')
+    const folders = [...document.querySelectorAll('[data-folder]')]
+    expect(folders.length).toBeGreaterThan(2)
+    expect(failing(folders)[0]).toBe(true)
+    expect(failing(folders)).toEqual(failing(folders).toSorted((a, b) => Number(b) - Number(a)))
+    // A folder's pipelines follow it, in the same order.
+    const [first] = folders
+    const inside: Element[] = []
+    for (let next = first.nextElementSibling; next?.matches('[data-pipeline]'); next = next.nextElementSibling) inside.push(next)
+    expect(inside).toHaveLength(Number(first.querySelector('small')!.textContent))
+    expect(failing(inside)[0]).toBe(true)
     expect(row('customer_sync').querySelector('.rt-end')).toHaveTextContent(/^\d+\d+(\.\d)?%$/)
-    expect(timeline()).toHaveTextContent(/Jobs finished[\d,]+/)
+    expect(timeline()).not.toHaveTextContent('Jobs finished')
+    expect(jobs()).toHaveTextContent(/Finished[\d,]+Succeeded/)
   })
 
   it('opens a run beside the page, and Escape gives the bar its focus back', async () => {
@@ -182,22 +191,65 @@ describe('moving through time', () => {
     await user.click(range())
     await user.click(button('Last hour'))
     expect(range()).toHaveTextContent('Last hour')
-    expect(screen.queryByText('Exact range')).toBeNull()
+    expect(screen.queryByLabelText('From')).toBeNull()
     await waitFor(() => expect(router.state.location.search).toBe('?last=3600000'))
 
     await user.click(range())
-    const from = screen.getByLabelText('From')
-    const to = screen.getByLabelText('To')
-    fireEvent.change(from, { target: { value: '2020-01-02T00:00' } })
-    fireEvent.change(to, { target: { value: '2020-01-01T00:00' } })
+    const time = (end: string, value: string) => fireEvent.change(screen.getByLabelText(end), { target: { value } })
+    time('From', '12:00')
+    time('To', '11:00')
+    const day = (d: Date) => user.click(document.querySelector(`[data-day="${d.toLocaleDateString()}"]`)!)
+    const yesterday = new Date(Date.now() - 24 * HOUR)
+    // Two clicks on a day: that day, whole.
+    await day(yesterday)
+    await day(yesterday)
+    expect(screen.getByLabelText('From')).toHaveValue('00:00')
+    expect(screen.getByLabelText('To')).toHaveValue('23:59')
+    time('From', '12:00')
+    time('To', '11:00')
     await user.click(button('Apply'))
     expect(screen.getByRole('alert')).toHaveTextContent('“To” must be after “From”.')
-    fireEvent.change(from, { target: { value: '2019-01-01T00:00' } })
+    time('To', '14:30')
     await user.click(button('Apply'))
-    expect(screen.getByRole('alert')).toHaveTextContent('That is too long ago.')
+    expect(range()).toHaveTextContent(/12:00 to 14:30$/)
+    expect(timeline()).toHaveTextContent('2.5 hours in view')
+
+    await user.click(range())
     await user.keyboard('{Escape}')
-    expect(screen.queryByText('Exact range')).toBeNull()
+    expect(screen.queryByLabelText('From')).toBeNull()
     expect(range()).toHaveFocus()
+  })
+})
+
+describe('folders', () => {
+  const folder = (name: string) => document.querySelector<HTMLElement>(`[data-folder="${name}"]`)!
+
+  it('closes a folder to one line of when its pipelines ran, and remembers it', async () => {
+    noApi()
+    localStorage.clear()
+    const { user, unmount } = await renderAt('/')
+    await onSource('mock')
+    expect(row('customer_sync')).toBeInTheDocument()
+    expect(folder('crm').querySelector('.rt-strip')).toBeNull()
+    await user.click(button(/^crm\/, \d pipelines$/))
+    expect(button(/^crm\//)).toHaveAttribute('aria-expanded', 'false')
+    expect(row('customer_sync')).toBeNull()
+    expect(row('returns_backfill')).toBeInTheDocument()
+    expect(folder('crm').querySelector('.rt-strip.rt-failed')).toBeInTheDocument()
+
+    // What a filter finds shows in a closed folder too.
+    await user.type(screen.getByRole('searchbox', { name: 'Filter pipelines' }), 'customer')
+    expect(row('customer_sync')).toBeInTheDocument()
+    unmount()
+
+    const again = await renderAt('/')
+    await onSource('mock')
+    expect(row('customer_sync')).toBeNull()
+    await again.user.click(button('Close all folders'))
+    expect(document.querySelectorAll('[data-pipeline]')).toHaveLength(0)
+    await again.user.click(button('Open all folders'))
+    expect(row('customer_sync')).toBeInTheDocument()
+    expect(localStorage.getItem('reflowfy.overview.closed-folders')).toBe('[]')
   })
 })
 
@@ -219,33 +271,33 @@ describe('Overview live', () => {
   it('counts the jobs as the manager does: all of them, by pipeline and against the period before', async () => {
     const api = fakeApi()
     const minute = (n: number) => new Date(Date.now() - n * 60_000).toISOString().slice(0, 19)
-    const jobs = (completed: number, failed: number, records_out: number) => ({ completed, failed, deduplicated: 0, records_out })
+    const counts = (completed: number, failed: number, records_out: number) => ({ completed, failed, deduplicated: 0, records_out })
     api.db.timeline = {
       since: minute(360),
       until: minute(0),
       step_seconds: 60,
-      total: jobs(4990, 10, 70_000),
-      before: jobs(2400, 100, 9),
+      total: counts(4990, 10, 70_000),
+      before: counts(2400, 100, 9),
       buckets: [
-        { at: minute(120), ...jobs(4000, 0, 0) },
-        { at: minute(30), ...jobs(990, 10, 0) },
+        { at: minute(120), ...counts(4000, 0, 0) },
+        { at: minute(30), ...counts(990, 10, 0) },
       ],
-      pipelines: [{ pipeline: 'orders_sync', ...jobs(990, 10, 70_000) }],
+      pipelines: [{ pipeline: 'orders_sync', ...counts(990, 10, 70_000) }],
     }
     const { user } = await renderAt('/')
     await onSource('live')
-    await waitFor(() => expect(timeline()).toHaveTextContent('Jobs finished5,00070k records out100% more than the 6 hours before'))
-    expect(timeline()).toHaveTextContent('99.8%10 failedwas 96%')
+    await waitFor(() => expect(jobs()).toHaveTextContent('Finished5,000100% more than the 6 hours before'))
+    expect(jobs()).toHaveTextContent('Succeeded99.8%was 96%Failed10was 100Records out70k')
     expect(row('orders_sync').querySelector('.rt-end')).toHaveTextContent('1099%')
-    expect(timeline().querySelectorAll('.rt-bucket')).toHaveLength(2)
+    expect(jobs().querySelectorAll('.jobs-bar')).toHaveLength(2)
     expect(api.sent('GET', /^\/stats\/timeline$/)[0].query).toMatchObject({ step: '60' })
 
     // The 24 hours before the last 24 are purged: nothing honest to compare with.
     await user.click(range())
     await user.click(button('Last 24 hours'))
     await waitFor(() => expect(api.sent('GET', /^\/stats\/timeline$/).at(-1)!.query.step).toBe('300'))
-    await waitFor(() => expect(timeline()).toHaveTextContent('5,000'))
-    expect(timeline()).not.toHaveTextContent('before')
+    await waitFor(() => expect(jobs()).toHaveTextContent('5,000'))
+    expect(jobs()).not.toHaveTextContent('before')
   })
 
   it('asks once where a zoom with the wheel stops, for the runs and jobs under way there', async () => {
@@ -269,12 +321,12 @@ describe('Overview live', () => {
     ]
     const { user } = await renderAt('/')
     await onSource('live')
-    await waitFor(() => expect(timeline()).toHaveTextContent('20% more than the 6 hours before'))
-    expect(timeline()).toHaveTextContent('100%0 failedwas 50%')
+    await waitFor(() => expect(jobs()).toHaveTextContent('20% more than the 6 hours before'))
+    expect(jobs()).toHaveTextContent('100%was 50%Failed0was 5')
     // The 24 hours before the last 24 are purged: nothing honest to compare with.
     await user.click(range())
     await user.click(button('Last 24 hours'))
-    expect(timeline()).not.toHaveTextContent('before')
+    expect(jobs()).not.toHaveTextContent('before')
   })
 
   it('reads every page of a busy window, and what it moves back to', async () => {
@@ -342,8 +394,8 @@ describe('Overview with history', () => {
     })
     const { user } = await renderAt('/?last=604800000')
     await onSource('live')
-    await waitFor(() => expect(timeline()).toHaveTextContent('Jobs finished1,20045k records outsame as the 7 days before'))
-    expect(timeline()).toHaveTextContent('97.5%30 failed attemptswas 97.5%')
+    await waitFor(() => expect(jobs()).toHaveTextContent('Finished1,200same as the 7 days before'))
+    expect(jobs()).toHaveTextContent('Succeeded97.5%was 97.5%Failed attempts30')
     expect(row('orders_sync').querySelector('.rt-end')).toHaveTextContent('3097%')
     expect(row('enrich_users').querySelector('.rt-end')).toHaveTextContent('100%')
     await waitFor(() => expect(panel('Errors')).toHaveTextContent('SourceError'))

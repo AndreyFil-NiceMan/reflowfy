@@ -8,6 +8,7 @@ import type { Execution } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Skeleton, useNow } from '../components/bits'
 import { useLevel } from '../components/levels'
+import { JobsFinished } from '../components/JobsFinished'
 import { RunPanel } from '../components/RunPanel'
 import { RunTimeline } from '../components/RunTimeline'
 import { TimeRangeBar, rangeText, useTimeRange } from '../components/TimeRangeBar'
@@ -51,9 +52,9 @@ export function Overview() {
         <h1>Overview</h1>
         <TimeRangeBar time={time} history={history} />
       </div>
+      <JobsFinished runs={read.runs} since={read.since} counted={counted} time={time} />
       <RunTimeline
         runs={read.runs}
-        since={read.since}
         counted={counted}
         note={note}
         pipelines={pipelines}
