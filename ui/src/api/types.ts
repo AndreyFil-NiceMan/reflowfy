@@ -60,13 +60,20 @@ export interface Schedule {
   upcoming_runs?: string[]
 }
 
+export interface Connector {
+  type: string
+  summary: string
+  /** The database of an SQL source, as its connection URL names it; unset when a secret() holds the URL. */
+  database?: string
+}
+
 export interface Pipeline {
   name: string
   folder: string
   kind: 'pull' | 'push'
   description: string
-  source: { type: string; summary: string }
-  destination: { type: string; summary: string }
+  source: Connector
+  destination: Connector
   transformations: { name: string; mode: 'batch' | 'per_record' | 'async' }[]
   parameters: PipelineParameter[]
   /** Jobs per minute; null or 0: none. */

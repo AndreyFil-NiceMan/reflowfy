@@ -108,11 +108,11 @@ export const LESSONS: Lesson[] = [
       },
       {
         title: 'Open one',
-        text: 'The red part of a bar is the share of jobs that failed.',
+        text: 'The red part of a bar is the share of jobs that failed. A run opens in a panel first, with its errors.',
         target: 'runs',
         on: (at) => at.pathname === '/executions' && param(at, 'state') === 'failed',
         go: () => '/executions?state=failed',
-        task: { text: 'Select a run.', done: isRun },
+        task: { text: 'Select a run, then Open full page.', done: isRun },
         missing: NO_FAILED,
       },
       {
@@ -177,7 +177,7 @@ export const LESSONS: Lesson[] = [
       },
       {
         title: 'Decide how fast, and when',
-        text: 'A rate limit protects the system you write to. Run later queues the run in the DLQ for a time you set.',
+        text: 'The next step. A rate limit protects the system you write to. Later queues the run in the DLQ for a time you set.',
         target: 'run-options',
         on: isRunForm,
         go: firstRunForm,
@@ -187,8 +187,8 @@ export const LESSONS: Lesson[] = [
         title: 'Check it, then start',
         text: ({ live }) =>
           live
-            ? 'This is exactly what will be sent. Start runs it for real on this deployment, so the guide leaves that to you.'
-            : 'This is exactly what would be sent. You are on demo data, so you can press Start and nothing real happens.',
+            ? 'The last step says what will run, and shows the request itself. Start runs it for real on this deployment, so the guide leaves that to you.'
+            : 'The last step says what will run, and shows the request itself. You are on demo data, so you can press Start and nothing real happens.',
         target: 'request',
         on: isRunForm,
         go: firstRunForm,

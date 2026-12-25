@@ -1,0 +1,273 @@
+// Starts a run in a panel over the page it was asked for on, one step at a time: what it runs
+// with, when and how, and a last look. The page stays; a message links to the run.
+import { useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
+import { Link } from 'react-router-dom'
+import { CalendarClock, Check, ChevronDown, CircleAlert, CircleCheck, Pencil, Play } from 'lucide-react'
+import { failure, runFound, runPipeline, scheduleDlq, useStore, useWatchExecution } from '../api/store'
+import type { ExecutionMode, Pipeline } from '../api/types'
+import { stringify } from '../lib/exactJson'
+import { num, shortId } from '../lib/format'
+import { limitText } from '../lib/limits'
+import { useRunForm } from '../lib/runForm'
+import { curlOf, requestOf } from '../lib/runRequest'
+import { Empty } from './bits'
+import { Segmented } from './controls'
+import { Drawer, useToast } from './overlays'
+import { ExtraParams, LimitFields, ParamFields, ReasonField, WhenField } from './RunFields'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { Field, FieldDescription, FieldTitle } from '@/components/ui/field'
+
+interface Props {
+  /** The pipeline to run; undefined: closed. */
+  name: string | undefined
+  /** An earlier execution, whose parameters fill the form. */
+  from?: string
+  onClose: () => void
+}
+
+export function RunDrawer({ name, from, onClose }: Props) {
+  const p = useStore((s) => s.pipelines.find((x) => x.name === name))
+  return (
+    <Drawer
+      open={name !== undefined}
+      onClose={onClose}
+      title={`Run ${name}`}
+      sub={
+        <>
+          {p?.description} {from && <>Filled in from execution <span className="mono">{shortId(from)}</span>.</>}
+        </>
+      }
+    >
+      {/* Another pipeline is another form: nothing typed for one is sent to the next. */}
+      {p ? <RunSteps key={p.name} p={p} from={from} onClose={onClose} /> : <Empty title={`No pipeline named ${name}`} />}
+    </Drawer>
+  )
+}
+
+interface Step {
+  /** Also the name the guide points at it by. */
+  id: 'parameters' | 'run-options' | 'request'
+  name: string
+  /** What was chosen in it, once it is done. */
+  said: string
+  body: ReactNode
+}
+
+/** The step a field is in, by its id: every other field is one of the parameters. */
+const stepOf = (field: string): Step['id'] =>
+  field === 'reason' ? 'request' : ['when', 'rate', 'record-rate', 'extra-params'].includes(field) ? 'run-options' : 'parameters'
+
+const records = (n: number) => `${num(n)} ${n === 1 ? 'record' : 'records'}`
+
+function RunSteps({ p, from, onClose }: { p: Pipeline; from?: string; onClose: () => void }) {
+  const toast = useToast()
+  const asks = p.kind === 'push' || p.parameters.length > 0
+  const [now, setNow] = useState<Step['id']>(asks ? 'parameters' : 'request')
+  const [later, setLater] = useState(false)
+  const [mode, setMode] = useState<ExecutionMode | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [refused, setRefused] = useState('')
+  const list = useRef<HTMLOListElement>(null)
+  const deployed = useStore((s) => s.health?.mode)
+  const token = useStore((s) => s.config?.auth !== false)
+  const prior = useStore((s) => s.executions.find((e) => e.execution_id === from))
+  // Live, a listed run has no params until its /stats is read.
+  const priorRead = useWatchExecution(from ?? '')
+  const waiting = prior !== undefined && !prior.stats_read && priorRead !== 'missing'
+  // Its parameters only: the limits and the reason are chosen for each run.
+  const form = useRunForm(p, prior && { params: prior.runtime_params, rate_limit: null, record_rate_limit: null, reason: null }, later)
+  const { params, options, found } = form
+
+  /** Opens a step, at the field that is wrong or else its first one. */
+  const show = (step: Step['id'], field?: string) => {
+    flushSync(() => setNow(step))
+    const first = list.current?.querySelector<HTMLElement>('.arch-form :is(input, textarea, button)')
+    ;((field && document.getElementById(field)) || first)?.focus()
+  }
+
+  const send = async () => {
+    setBusy(true)
+    try {
+      if (later) {
+        const at = new Date(form.when)
+        const warnings = await scheduleDlq(p.name, params, at.toISOString(), options)
+        toast(warnings.length > 0 ? 'fail' : 'ok', <>{p.name} queued in the DLQ for {at.toLocaleString('en-GB')}. {warnings.join(' ')} <Link to="/dlq">Open DLQ</Link></>)
+      } else {
+        const id = found ? await runFound(p.name, found, params, { mode, ...options }) : await runPipeline(p.name, params, { mode, ...options })
+        toast('ok', <>{p.name} started. <Link to={`/executions?run=${id}`}>Open the run</Link></>)
+      }
+      onClose()
+    } catch (e) {
+      setRefused(failure(e))
+      setBusy(false)
+    }
+  }
+
+  const order: Step['id'][] = [...(asks ? ['parameters' as const] : []), 'run-options', 'request']
+  const at = order.indexOf(now)
+  /** On to the next step, or to `send`. What an earlier step still needs comes first. */
+  const go = (to: Step['id'] | 'send') => {
+    setRefused('')
+    form.check()
+    const wrong = form.errors.find((e) => to === 'send' || order.indexOf(stepOf(e.id)) < order.indexOf(to))
+    if (wrong) show(stepOf(wrong.id), wrong.id)
+    else if (to === 'send') void send()
+    else show(to)
+  }
+  const submit = (ev: FormEvent) => {
+    ev.preventDefault()
+    if (now === 'request') {
+      if (!waiting) go('send')
+    } else go(order[at + 1])
+  }
+
+  const pushed = found?.records ?? form.parsed?.length ?? null
+  const perJob = p.records_per_job ?? 100
+  const jobs = pushed === null ? 0 : Math.ceil(pushed / perJob)
+  const start = later ? new Date(form.when).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : 'Now'
+  const given = Object.entries(params).filter(([k]) => k !== 'records').map(([k, v]) => `${k}=${typeof v === 'object' ? stringify(v) : String(v)}`)
+  const jobRate = options.rate_limit ?? p.rate_limit
+  const recordRate = options.record_rate_limit ?? p.record_rate_limit
+  const limits = [...(jobRate ? [limitText(jobRate, 'jobs')] : []), ...(recordRate ? [limitText(recordRate, 'records')] : [])]
+  const curl = curlOf(requestOf(p, form, mode), token)
+
+  const steps: Step[] = [
+    {
+      id: 'parameters',
+      name: p.kind === 'push' ? 'Records and parameters' : 'Parameters',
+      said: [...(pushed === null ? [] : [records(pushed)]), ...given].join(' · ') || 'Defaults',
+      body: (
+        <>
+          <ParamFields p={p} form={form} />
+          <Button type="submit">Next: when and how</Button>
+        </>
+      ),
+    },
+    {
+      id: 'run-options',
+      name: 'When and how',
+      said: [start, `${(later ? null : mode) ?? 'default'} mode`, ...(limits.length > 0 ? limits : ['no rate limit'])].join(' · '),
+      body: (
+        <>
+          <Field>
+            <FieldTitle id="start-label">Start</FieldTitle>
+            {found ? (
+              <p>Now. Records from Archaeologist are kept for {found.minutes} minutes, so they cannot wait. To run later, paste the records.</p>
+            ) : (
+              <Segmented className="w-fit!" aria-labelledby="start-label" value={later ? 'later' : 'now'} onChange={(v) => setLater(v === 'later')} choices={[{ value: 'now', label: 'Now' }, { value: 'later', label: 'Later' }]} />
+            )}
+            {later && <FieldDescription>It waits in the DLQ until then.</FieldDescription>}
+          </Field>
+          {later ? (
+            <WhenField form={form} />
+          ) : (
+            <Field>
+              <FieldTitle id="mode-label">Mode</FieldTitle>
+              <Segmented
+                className="w-fit!"
+                aria-labelledby="mode-label"
+                value={mode ?? 'default'}
+                onChange={(m) => setMode(m === 'default' ? null : m)}
+                choices={[
+                  { value: 'default', label: 'Default' },
+                  { value: 'distributed', label: 'Distributed' },
+                  { value: 'local', label: 'Local' },
+                ]}
+              />
+              <FieldDescription>{mode === null ? `What this deployment is set to${deployed ? `: ${deployed}` : ' (EXECUTION_MODE)'}.` : mode === 'distributed' ? 'Jobs go to Kafka and the worker pool.' : 'Jobs run in the manager’s process. For small runs and debugging.'}</FieldDescription>
+            </Field>
+          )}
+          <LimitFields p={p} form={form} />
+          <ExtraParams p={p} form={form} />
+          <Button type="submit">Next: check and start</Button>
+        </>
+      ),
+    },
+    {
+      id: 'request',
+      name: 'Check and start',
+      said: '',
+      body: (
+        <>
+          <div className="arch-count">
+            <CircleCheck size={20} aria-hidden="true" />
+            <div>
+              <strong>Ready to {later ? 'queue' : 'start'}</strong>
+              <p>
+                {!asks && 'This pipeline takes no parameters. '}
+                {pushed !== null && `${records(pushed)} in ${num(jobs)} ${jobs === 1 ? 'job' : 'jobs'}. `}
+                {p.enable_duplicate_records === false && `Records already sent${p.dedup_key ? ` by ${p.dedup_key}` : ''} are dropped. `}
+                {later ? `It starts ${start}.` : 'It starts right away, and you stay on this page.'}
+              </p>
+            </div>
+          </div>
+          <ReasonField form={form} />
+          <Collapsible>
+            <CollapsibleTrigger render={<Button type="button" variant="ghost" size="sm" className="group -ml-2" />}>
+              <ChevronDown className="transition-transform group-aria-expanded:rotate-180" /> Show request
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+              <pre className="code code-wrap mt-2" aria-label="The same request with curl">
+                {curl.command}
+              </pre>
+              {curl.file && (
+                <p className="dim mt-2" style={{ fontSize: 12 }}>
+                  <span className="mono">body.json</span> is the {num(curl.file)}-character body: <span className="mono">{'{"records": […], …}'}</span>
+                </p>
+              )}
+            </CollapsibleContent>
+          </Collapsible>
+          <Button type="submit" disabled={busy || waiting}>
+            {later ? <CalendarClock /> : <Play />}
+            {busy ? 'Sending…' : waiting ? 'Reading that run’s parameters…' : later ? 'Queue run' : `Start ${p.name}`}
+          </Button>
+        </>
+      ),
+    },
+  ]
+
+  return (
+    // A run without parameters has no step for them: the guide points at the whole form instead.
+    <form onSubmit={submit} noValidate data-guide={asks ? undefined : 'parameters'}>
+      <ol className="arch-steps" ref={list}>
+        {steps
+          .filter((s) => order.includes(s.id))
+          .map((s, i) => {
+            const state = i < at ? 'done' : i === at ? 'now' : 'next'
+            return (
+              <li key={s.id} data-guide={s.id} data-state={state} aria-current={state === 'now' ? 'step' : undefined}>
+                <span className="arch-dot" aria-hidden="true">
+                  {state === 'done' ? <Check size={14} /> : i + 1}
+                </span>
+                <div className="arch-step">
+                  <div className="arch-step-head">
+                    <h3>{s.name}</h3>
+                    {state === 'done' && (
+                      <Button type="button" variant="outline" size="sm" aria-label={`Change: ${s.name}`} disabled={busy} onClick={() => show(s.id)}>
+                        <Pencil /> Change
+                      </Button>
+                    )}
+                  </div>
+                  {state === 'done' && <p className="mono arch-said">{s.said}</p>}
+                  {state === 'now' && (
+                    <div className="arch-form">
+                      {s.body}
+                      {refused && (
+                        <Alert variant="destructive" role="alert">
+                          <CircleAlert size={16} />
+                          <AlertDescription>{refused}</AlertDescription>
+                        </Alert>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </li>
+            )
+          })}
+      </ol>
+    </form>
+  )
+}

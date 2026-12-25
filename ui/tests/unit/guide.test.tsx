@@ -47,8 +47,9 @@ describe('the guide', () => {
     await says('Select Failed.')
     expect(router.state.location.pathname).toBe('/executions')
     await user.click(within(screen.getByRole('group', { name: 'State' })).getByRole('button', { name: 'Failed' }))
-    await says('Select a run.')
+    await says('Select a run, then Open full page.')
     await user.click((await screen.findAllByRole('row'))[1])
+    await user.click(await screen.findByRole('link', { name: 'Open full page' }))
     await says('How much of it failed')
   })
 
@@ -57,7 +58,7 @@ describe('the guide', () => {
     await says('Select Failed.')
     await user.click(within(card()).getByRole('button', { name: 'Do it for me' }))
     await waitFor(() => expect(router.state.location.search).toBe('?state=failed'))
-    await says('Select a run.')
+    await says('Select a run, then Open full page.')
   })
 
   it('says so when the reader wanders off, and leads back', async () => {
@@ -87,7 +88,8 @@ describe('the guide', () => {
   it('names only elements that a page has', () => {
     const files = import.meta.glob<string>('../../src/**/*.tsx', { eager: true, query: '?raw', import: 'default' })
     const source = Object.values(files).join('\n')
-    const built = ['tab-errors', 'nav-pipelines'] // from the tab's key, the link's label
+    // Built from the tab's key, the link's label, and the run panel's steps.
+    const built = ['tab-errors', 'nav-pipelines', 'parameters', 'run-options', 'request']
     for (const name of LESSONS.flatMap((l) => l.steps.map((s) => s.target))) {
       if (!built.includes(name)) expect(source, name).toContain(`data-guide="${name}"`)
     }

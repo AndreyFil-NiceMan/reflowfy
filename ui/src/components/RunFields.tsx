@@ -1,4 +1,4 @@
-// The fields of a run, shared by the run page and the DLQ's side panel (lib/runForm.ts holds what
+// The fields of a run, shared by the run panel and the DLQ's side panel (lib/runForm.ts holds what
 // is in them).
 import { useEffect, useState } from 'react'
 import { Pickaxe } from 'lucide-react'
@@ -142,6 +142,15 @@ export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
           ))}
         </div>
       )}
+      <ExtraParams p={p} form={form} />
+    </>
+  )
+}
+
+/** The parameters of a pipeline that declares none, and those of an earlier run that were left out. */
+export function ExtraParams({ p, form }: { p: Pipeline; form: RunForm }) {
+  return (
+    <>
       {form.extra !== null && (
         <Field>
           <FieldLabel htmlFor="extra-params">

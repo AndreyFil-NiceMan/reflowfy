@@ -202,13 +202,13 @@ describe('An execution on the mock', () => {
 
   it('offers to run a plan that crashed again', async () => {
     noApi()
-    await renderAt(at(21))
+    const { user, router } = await renderAt(at(21))
     await onSource('mock')
     expect(screen.getByText(/a plan cannot be continued/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Run again with the same params' })).toHaveAttribute(
-      'href',
-      `/pipelines/returns_backfill/run?from=${EXECUTIONS[21].execution_id}`,
-    )
+    await user.click(screen.getByRole('button', { name: 'Run again with the same params' }))
+    const run = await screen.findByRole('dialog', { name: 'Run returns_backfill' })
+    expect(run).toHaveTextContent(`Filled in from execution ${EXECUTIONS[21].execution_id.slice(0, 8)}`)
+    expect(router.state.location.pathname).toBe(at(21))
   })
 
   it('shows a cancelled run as a warning and a finished one with no hook', async () => {
@@ -247,7 +247,7 @@ describe('A run that counts 0 jobs', () => {
     expect(screen.getByRole('note')).toHaveTextContent('This run has no jobs. The source had nothing to process for these parameters')
     expect(screen.getByText('No jobs')).toBeInTheDocument()
     expect(head()).toHaveTextContent('none created · plan complete')
-    expect(screen.getByRole('link', { name: 'Change parameters and run again' })).toHaveAttribute('href', '/pipelines/orders_sync/run?from=e-zero-01')
+    expect(screen.getByRole('button', { name: 'Change parameters and run again' })).toBeInTheDocument()
     await waitFor(() => expect(panel()).toHaveTextContent('planning created none'))
     await user.click(tab(/Hooks/))
     expect(panel()).toHaveTextContent('Plan complete: no jobs')

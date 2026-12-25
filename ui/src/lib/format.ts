@@ -116,37 +116,6 @@ export function cronText(cron: string): string {
   return cron
 }
 
-/**
- * Three-letter station codes, unique across the registry: the word initials first,
- * then letters from the name in order until a free code turns up.
- */
-const codeCache = new Map<string, Map<string, string>>()
-export function stationCodes(names: string[]): Map<string, string> {
-  const key = names.join(',')
-  const hit = codeCache.get(key)
-  if (hit) return hit
-  const used = new Set<string>()
-  const out = new Map<string, string>()
-  for (const name of [...names].sort((a, b) => a.localeCompare(b))) {
-    const parts = name.split('_').filter(Boolean)
-    const letters = parts.join('').toUpperCase()
-    const initials = parts.map((w) => w[0].toUpperCase()).join('')
-    const candidates: string[] = []
-    if (initials.length >= 3) candidates.push(initials.slice(0, 3))
-    const last = parts[parts.length - 1].toUpperCase()
-    if (parts.length >= 2) {
-      for (let j = 1; j < last.length; j++) candidates.push(initials.slice(0, 2) + last[j])
-    }
-    for (let a = 1; a < letters.length; a++)
-      for (let b = a + 1; b < letters.length; b++) candidates.push(letters[0] + letters[a] + letters[b])
-    const code = candidates.find((c) => !used.has(c)) ?? letters.slice(0, 3)
-    used.add(code)
-    out.set(name, code)
-  }
-  codeCache.set(key, out)
-  return out
-}
-
 /** What started a run, as a list row says it (the execution page says it in a sentence). */
 export function triggerLabel(t: string | null): string {
   switch (t) {

@@ -24,6 +24,7 @@ import { Crumbs } from '../components/Crumbs'
 import { Capacity, CopyText, Empty, Flap, JobFlow, NoJobsCallout, NoJobsTag, Skeleton, StateBadge, stateLabel, useLoaded } from '../components/bits'
 import { Dialog, Drawer, useToast } from '../components/overlays'
 import { QueueRun } from '../components/QueueRun'
+import { RunDrawer } from '../components/RunDrawer'
 import { JobDetail } from '../components/JobDetail'
 import { JobLogs, KibanaLink, SyncedAgo } from '../components/levels'
 import { ExecutionHistory } from './ExecutionHistory'
@@ -66,6 +67,7 @@ export function ExecutionDetail() {
   const [retryType, setRetryType] = useState<string | null>(null)
   const [failMsg, setFailMsg] = useState('')
   const [queueing, setQueueing] = useState(false)
+  const [rerun, setRerun] = useState(false)
 
   const tab = (params.get('tab') ?? 'jobs') as Tab
   const jobFilter = (params.get('jobs') ?? 'all') as JobState | 'all'
@@ -233,9 +235,9 @@ export function ExecutionDetail() {
           </AlertDescription>
           {e.error_message.includes('planning') && pipeline && (
             <AlertAction>
-              <Link className={buttonVariants({ variant: 'outline', size: 'sm' })} to={`/pipelines/${pipeline.name}/run?from=${e.execution_id}`}>
+              <Button variant="outline" size="sm" onClick={() => setRerun(true)}>
                 Run again with the same params
-              </Link>
+              </Button>
             </AlertAction>
           )}
         </Alert>
@@ -246,9 +248,9 @@ export function ExecutionDetail() {
           action={
             terminal &&
             pipeline && (
-              <Link className={buttonVariants({ variant: 'outline', size: 'sm' })} to={`/pipelines/${pipeline.name}/run?from=${e.execution_id}`}>
+              <Button variant="outline" size="sm" onClick={() => setRerun(true)}>
                 Change parameters and run again
-              </Link>
+              </Button>
             )
           }
         />
@@ -401,6 +403,7 @@ export function ExecutionDetail() {
         )}
       </Drawer>
 
+      <RunDrawer name={rerun ? e.pipeline_name : undefined} from={e.execution_id} onClose={() => setRerun(false)} />
       <QueueRun from={queueing ? { kind: 'execution', execution: e } : null} onClose={() => setQueueing(false)} />
 
       <Dialog

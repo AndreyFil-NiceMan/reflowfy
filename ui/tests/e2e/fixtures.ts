@@ -49,3 +49,11 @@ export async function pick(page: Page, list: Locator, option: string | RegExp) {
   await popup.getByRole('option', { name: option }).first().click()
   await expect(popup).toBeHidden()
 }
+
+/** Open a run's own page from its row: a click opens the run in a panel, which leads there.
+ * The click is on the start time: the middle of a row can be its Copy ID button. */
+export async function openRun(page: Page, row: Locator) {
+  await row.getByRole('cell').first().click()
+  await page.getByRole('dialog').getByRole('link', { name: 'Open full page' }).click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+}

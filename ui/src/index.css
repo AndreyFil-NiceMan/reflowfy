@@ -6,6 +6,7 @@
    layer, so a Tailwind class on an element always wins. */
 @import './console.css' layer(components);
 @import './components/folders.css' layer(components);
+@import './components/pipeline-panel.css' layer(components);
 @import './components/run-timeline.css' layer(components);
 @import './components/queue-run.css' layer(components);
 @import './components/archaeologist.css' layer(components);
