@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { useSearchParams } from 'react-router-dom'
 import type { DateRange } from 'react-day-picker'
 import { Calendar as CalendarIcon, ChevronDown, ChevronLeft, ChevronRight, Minus, Plus, Undo2 } from 'lucide-react'
 import {
@@ -9,6 +8,7 @@ import {
   QUICK,
   SHORTEST,
   clampWindow,
+  floorTo,
   rangeFromSearch,
   rangeToSearch,
   windowOf,
@@ -16,6 +16,7 @@ import {
   type Range,
   type Window,
 } from '../lib/timeline'
+import { useAddressParams } from '../lib/addressParams'
 import { Tip } from './controls'
 import { clock, dayClock, duration } from '../lib/format'
 import { Calendar } from '@/components/ui/calendar'
@@ -41,16 +42,20 @@ export interface TimeRange {
 
 const MOST_STEPS = 50
 
+/** The range's own part of the address. The rest (an open run, its tab) is not its to read or change. */
+const OWN = ['last', 'from', 'to']
+const ownOf = (params: URLSearchParams) => new URLSearchParams([...params].filter(([k]) => OWN.includes(k))).toString()
+
 /** The range in view. The address holds it, so Back from a run returns to the same zoom. */
 export function useTimeRange(now: number, reach: number): TimeRange {
-  const [params, setParams] = useSearchParams()
+  const [params, change] = useAddressParams()
   const [range, setRange] = useState(() => rangeFromSearch(params))
   const [past, setPast] = useState<Range[]>([])
-  const written = useRef(params.toString())
+  const written = useRef(ownOf(params))
   const quietAt = useRef(0)
 
   // The address changed under the page (the sidebar's Overview link): it wins.
-  const search = params.toString()
+  const search = ownOf(params)
   useEffect(() => {
     if (search === written.current) return
     written.current = search
@@ -63,14 +68,19 @@ export function useTimeRange(now: number, reach: number): TimeRange {
       const next = new URLSearchParams(rangeToSearch(range))
       if (next.toString() === written.current) return
       written.current = next.toString()
-      setParams(next, { replace: true })
+      change((all) => {
+        for (const k of OWN) all.delete(k)
+        for (const [k, v] of next) all.set(k, v)
+      })
     }, 300)
     return () => window.clearTimeout(t)
-  }, [range, setParams])
+  }, [range, change])
 
   const following = 'last' in range && range.last <= reach + DAY / 24
-  const shown: Range = 'last' in range && !following ? DEFAULT_RANGE : range
-  const window_: Window = 'last' in shown ? windowOf(shown, now) : clampWindow([shown.from, shown.to], now, reach)
+  // At the edge of what is kept it moves with the clock, a minute at a time: each place is read anew.
+  const window_: Window = 'from' in range ? clampWindow([range.from, range.to], floorTo(now, MIN), reach) : windowOf(following ? range : DEFAULT_RANGE, now)
+  // What the page shows, in words too: the address may ask for days that are no longer kept.
+  const shown: Range = 'from' in range ? { from: window_[0], to: window_[1] } : following ? range : DEFAULT_RANGE
   const latest = useRef({ range: shown, window: window_, now, reach })
   useEffect(() => {
     latest.current = { range: shown, window: window_, now, reach }
@@ -159,6 +169,7 @@ function RangeMenu({ time, history, onClose }: { time: TimeRange; history: boole
     const b = atTime(last, to) + (to === '23:59' ? MIN : 0)
     if (!(b > a)) return setError('“To” must be after “From”.')
     if (b < time.now - time.reach) return setError(`That is too long ago. ${kept}`)
+    if (a >= latest) return setError(`That is too far ahead. Scheduled runs are shown until ${dayClock(new Date(latest).toISOString())}.`)
     // Cut to what can be shown, not moved into it.
     time.show([Math.max(a, earliest), Math.min(b, latest)])
     onClose()
