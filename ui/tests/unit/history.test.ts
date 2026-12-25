@@ -55,7 +55,7 @@ describe('error types', () => {
     expect(row).toMatchObject({ sample: null, message: '', pipelines: ['orders_sync'], retried: true, series: [] })
   })
 
-  it('are a type once across pipelines, with when it failed', async () => {
+  it('are a type once across pipelines, with when it failed and a count for each day', async () => {
     const api = fakeApi()
     const base = history()
     base.errors.enrich_users[0].first_seen = '2020-01-01T00:00:00.000Z'
@@ -65,7 +65,7 @@ describe('error types', () => {
       ['DestinationError', 6, 11, 3],
       ['KeyError', 1, 1, 1],
     ])
-    expect(rows[0]).toMatchObject({ first_seen: '2020-01-01T00:00:00.000Z', pipelines: ['orders_sync', 'enrich_users'], series: [0, 11] })
+    expect(rows[0]).toMatchObject({ first_seen: '2020-01-01T00:00:00.000Z', pipelines: ['orders_sync', 'enrich_users'], series: [...Array(29).fill(0), 11] })
     expect(api.sent('GET', /^\/analytics\//)).toHaveLength(1)
   })
 })

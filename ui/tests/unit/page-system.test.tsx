@@ -108,6 +108,23 @@ describe('System reads GET /system/health', () => {
     unmount()
   })
 
+  it('does not count workers it could not read', async () => {
+    const fake = fakeApi()
+    fake.db.health = systemHealth({
+      status: 'down',
+      components: [
+        { name: 'postgres', status: 'down', detail: 'probe failed: OperationalError' },
+        { name: 'workers', status: 'down', detail: 'unknown: worker rows unreadable' },
+      ],
+      workers: [],
+    })
+    await renderAt('/system')
+    await onSource('live')
+    expect(await within(region('Workers')).findByText(/The workers could not be read/)).toBeInTheDocument()
+    expect(region('Workers')).not.toHaveTextContent('No worker has reported')
+    expect(stat('Workers online')).toHaveTextContent('—could not be read')
+  })
+
   it('a manager without the route: no Workers panel, the API and manager strip', async () => {
     fakeApi()
     await renderAt('/system')

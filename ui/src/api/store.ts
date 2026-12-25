@@ -59,10 +59,10 @@ export interface State {
   /** The manager's last 24 hours (/stats/overview?since=, /stats/errors?since=); null in the
    * mock, before the first poll, or from a manager without those routes. */
   day: live.Day | null
+  /** The pipeline `day` is about (empty: every one); null: not read yet. */
+  day_of: string | null
   /** Why the last read of `day` failed; it then keeps what it said before. */
   day_error: string | null
-  /** Whether `day` has been asked for yet. */
-  day_asked: boolean
   /** What of the project did not load (`GET /pipelines` problems), one line each. */
   problems: string[]
   /** Runs of the last 6 hours that failed, also those older than the newest 200. */
@@ -94,8 +94,8 @@ let state: State = {
   loaded: false,
   pushed: false,
   day: null,
+  day_of: null,
   day_error: null,
-  day_asked: false,
   problems: [],
   failed_recently: [],
   health: null,
@@ -660,14 +660,21 @@ function putCatalog([{ pipelines, problems }, schedules, dlq, archive]: [A.Pipel
   haveRead.catalog = true
 }
 
+/** Whose last 24 hours the Errors page asks for: every pipeline's, or one's. */
+let dayOf = ''
+
 /** Apart from the catalog, which a slow count over a day's jobs must not hold back. */
-const pollDay = inOrder(
-  async () => {
-    const day = await live.read.day()
-    return () => commit({ day, day_error: null, day_asked: true })
-  },
-  (err) => commit({ day_error: message(err), day_asked: true }),
-)
+const pollDay = inOrder(async () => {
+  const pipeline = dayOf
+  const put = (change: Partial<State>) => () => {
+    if (pipeline === dayOf) commit(change)
+  }
+  try {
+    return put({ day: await live.read.day(pipeline), day_of: pipeline, day_error: null })
+  } catch (err) {
+    return put({ day_error: message(err) })
+  }
+})
 
 export const RECENT_HOURS = 6
 const pollFailed = inOrder(async () => {
@@ -713,11 +720,14 @@ export function useLastRuns(): Map<string, Execution> {
 
 /** Load the manager's last 24 hours now: the pages that show it call this when they open, so
  * they never show what the catalog poll last read (up to 15 s old) after a run just ended. */
-export function useDayOnOpen() {
+export function useDayOnOpen(pipeline = '') {
   useEffect(() => {
+    // The last failure was about another pipeline's day.
+    if (pipeline !== dayOf) commit({ day_error: null })
+    dayOf = pipeline
     if (!isLive()) return
     void pollDay()
-  }, [])
+  }, [pipeline])
 }
 
 /** Apart from the catalog: a manager without the route (or a probe that fails) must not stop

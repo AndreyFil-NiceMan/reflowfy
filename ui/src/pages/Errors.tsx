@@ -8,7 +8,7 @@ import { useDayOnOpen, useMaxRangeDays, useStore } from '../api/store'
 import { RunLink } from '../components/RunLink'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Skeleton, Spark, useLoaded } from '../components/bits'
-import { DayNotRead, useNoDay } from '../components/DayNotRead'
+import { DayNotRead } from '../components/DayNotRead'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel, useLevelKnown } from '../components/levels'
 import { useAddressParams } from '../lib/addressParams'
 import { ago, num } from '../lib/format'
@@ -18,20 +18,23 @@ import { Badge, badgeVariants } from '@/components/ui/badge'
 import { buttonVariants } from '@/components/ui/button'
 import { SearchPick } from '../components/controls'
 
-/** Error types across every pipeline: GET /analytics/pipelines/{name}/errors, merged. */
+/** Error types across every pipeline, or of one: GET /analytics/errors (or the pipeline's own),
+ * without history GET /stats/errors. */
 export function Errors() {
-  useDayOnOpen()
   const executions = useStore((s) => s.executions)
   const pipelines = useStore((s) => s.pipelines)
-  // Live: the manager's grouping of the last 24 hours, once it answered.
-  const day = useStore((s) => (s.source === 'live' ? s.day : null))
   const { history } = useLevel()
   const known = useLevelKnown()
-  const asked = useStore((s) => s.source !== 'live' || s.day_asked)
   // In the address, so Back from a job shows the same list.
   const [params, change] = useAddressParams()
   const range = (Object.keys(RANGE_HOURS) as RangeKey[]).find((r) => r === params.get('range')) ?? '24h'
   const pipeline = params.get('pipeline') ?? ''
+  useDayOnOpen(pipeline)
+  // Live: the manager's grouping of the last 24 hours, once it answered about this pipeline.
+  const live = useStore((s) => s.source === 'live')
+  const dayRead = useStore((s) => s.day_of === pipeline)
+  const day = useStore((s) => (s.source === 'live' && s.day_of === pipeline ? s.day : null))
+  const dayError = useStore((s) => s.day_error)
   const set = (name: string, value: string) =>
     change((p) => {
       if (value) p.set(name, value)
@@ -47,15 +50,21 @@ export function Errors() {
     () => historyRead.errors(effective, maxDays, pipeline),
     () => errorsExplorer(executions, effective).filter((r) => !pipeline || r.pipelines.includes(pipeline)),
     history,
+    // While the page is open it goes on: a day as often as the rest of the console, more rarely.
+    () => (effective === '24h' ? 15_000 : 60_000),
   )
   const fromManager = useMemo(
     () => (day ? errorsFromManager(day.errors) : errorsExplorer(executions, '24h')).filter((r) => !pipeline || r.pipelines.includes(pipeline)),
     [day, executions, pipeline],
   )
-  const noDay = useNoDay()
-  const rows = history ? (read.data ?? []) : noDay ? [] : fromManager
-  const answered = known && (history || asked)
-  const loaded = settled && answered && !read.loading
+  // null: there is no answer to show. The runs in hand are not those hours, so their sums must
+  // not stand in for it.
+  const answered = !known ? null : history ? read.data : !live || dayRead ? fromManager : null
+  const error = !known ? null : history ? read.error : live ? dayError : null
+  const rows = answered ?? []
+  const loaded = settled && (answered !== null || error !== null)
+  // One pipeline's types come from the history without their counts over time.
+  const trend = rows.some((r) => r.series.length > 0)
   const totalJobs = rows.reduce((a, r) => a + r.failed_jobs, 0)
 
   return (
@@ -84,20 +93,20 @@ export function Errors() {
         <CardHeader>
           <CardTitle><h2 id="h-errors">Error types</h2></CardTitle>
           <CardDescription className="num">
-            {!answered ? '' : !history && noDay ? 'not known' : `${rows.length} types · ${num(totalJobs)} failed jobs`}
+            {answered === null ? (error === null ? 'reading' : 'not known') : `${rows.length} types · ${num(totalJobs)} failed jobs`}
           </CardDescription>
           <CardAction>
             <span className="text-xs text-muted-foreground">Failed jobs = latest attempt per job · failures = every attempt</span>
           </CardAction>
         </CardHeader>
-        {effective === '24h' && <DayNotRead />}
+        {(answered !== null || !history) && <DayNotRead what={history ? 'The history' : 'The last 24 hours'} error={error} again={answered !== null} />}
         {!loaded ? (
           <CardContent>
             <Skeleton rows={6} />
           </CardContent>
-        ) : read.error ? (
-          <Empty title="The history could not be read">{read.error}</Empty>
-        ) : !history && noDay ? null : rows.length === 0 ? (
+        ) : answered === null ? (
+          history && <Empty title="The history could not be read">{error}</Empty>
+        ) : rows.length === 0 ? (
           <Empty title="No errors in this range">Widen the range or pick another pipeline.</Empty>
         ) : (
             <Table>
@@ -110,7 +119,7 @@ export function Errors() {
                   <TableHead scope="col" className="text-right">
                     Failures
                   </TableHead>
-                  <TableHead scope="col">Per {effective === '24h' ? 'hour' : 'day'}</TableHead>
+                  {trend && <TableHead scope="col">Per {effective === '24h' ? 'hour' : 'day'}</TableHead>}
                   <TableHead scope="col">Pipelines</TableHead>
                   <TableHead scope="col">Seen</TableHead>
                   <TableHead scope="col" />
@@ -133,9 +142,11 @@ export function Errors() {
                       {num(r.failed_jobs)}
                     </TableCell>
                     <TableCell className="num text-right">{num(r.failures)}</TableCell>
-                    <TableCell>
-                      {r.series.length ? <Spark values={r.series} width={96} height={22} color="var(--fail)" /> : <span className="dim">—</span>}
-                    </TableCell>
+                    {trend && (
+                      <TableCell>
+                        <Spark values={r.series} width={96} height={22} color="var(--fail)" />
+                      </TableCell>
+                    )}
                     <TableCell>
                       {r.pipelines.map((p) => (
                         <Link key={p} to={`/pipelines/${p}`} className={badgeVariants({ variant: 'secondary' })} style={{ marginRight: 4, textDecoration: 'none' }}>

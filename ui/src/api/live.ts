@@ -358,7 +358,8 @@ export function toJob(r: A.JobRow): Job {
     duration_ms:
       typeof s.duration_seconds === 'number'
         ? Math.round(s.duration_seconds * 1000)
-        : started && ended
+        : // A job that never started waited until it was cancelled; it did not run that long.
+          r.attempts > 0 && started && ended
           ? Date.parse(ended) - Date.parse(started)
           : null,
     error_type: s.error_type ?? (r.error_message ? splitError(r.error_message).type : null),
@@ -367,9 +368,11 @@ export function toJob(r: A.JobRow): Job {
     source: sliceOf(r.job_payload),
     payload: Object.keys(r.job_payload).length > 0 ? r.job_payload : null,
     payload_truncated: obj(r.job_payload._truncated) as Record<string, number>,
+    stored: r.stats ?? null,
     stats: {
       records_fetched: s.records_input ?? 0,
       records_sent: s.records_output ?? 0,
+      records_left: typeof s.records_left === 'number' ? s.records_left : null,
       records_skipped: s.records_skipped ?? 0,
       records_deduplicated: s.records_deduplicated ?? 0,
       record_skip_reasons: s.record_skip_reasons ?? {},
@@ -403,6 +406,7 @@ export function toJob(r: A.JobRow): Job {
       skip_reason: s.skip_reason ?? null,
       started_pipelines: s.started_pipelines ?? {},
       destinations: s.destinations ?? null,
+      destinations_failed_optional: typeof s.destinations_failed_optional === 'number' ? s.destinations_failed_optional : null,
       destination_type: s.destination_type ?? null,
       send_ms: typeof s.destination_write_time === 'number' && s.destination_write_time > 0 ? Math.round(s.destination_write_time * 1000) : null,
     },
@@ -427,6 +431,7 @@ export function fromAttempt(a: A.HistoryJobAttempt): Job {
     source: null,
     payload: null,
     payload_truncated: {},
+    stored: a,
     stats: {
       records_fetched: a.records_input,
       records_sent: a.records_output,
@@ -473,7 +478,8 @@ export function toErrorGroups(rows: A.ErrorGroup[]): ErrorGroup[] {
   })
 }
 
-/** What the manager says about the last 24 hours: `/stats/errors?since=`. */
+/** What the manager says about the last 24 hours, of every pipeline or of one:
+ * `/stats/errors?since=&pipeline=`, with each type's failures per hour. */
 export interface Day {
   errors: A.ErrorGroup[]
 }
@@ -558,9 +564,9 @@ export function toHealth(r: A.SystemHealth): SystemHealth {
     mode: r.mode === 'local' ? 'local' : 'distributed',
     components,
     workers,
-    online: workerPart?.online ?? 0,
-    busy: workerPart?.busy ?? 0,
-    partitions: kafka?.partitions?.length ?? 0,
+    online: workerPart?.online ?? null,
+    busy: workerPart?.busy ?? null,
+    partitions: kafka?.partitions?.length ?? null,
   }
 }
 
@@ -588,12 +594,12 @@ export const read = {
   /** Grouped by type (`group=error_type`), so the answer is the ErrorGroup half of the route's. */
   errors: (id: string) =>
     call('GET /executions/{execution_id}/errors', { execution_id: id }, { query: { group: 'error_type' } }) as Promise<A.ErrorGroup[]>,
-  /** The last 24 hours across every pipeline; null from a manager without these routes
+  /** The last 24 hours across every pipeline, or of the one named; null from a manager without these routes
    * (a 404). Any other failure is one: totals must not be made up while the manager is down. */
-  day: async (): Promise<Day | null> => {
+  day: async (pipeline = ''): Promise<Day | null> => {
     const since = new Date(serverNow() - 24 * 3_600_000).toISOString()
     try {
-      return { errors: (await call('GET /stats/errors', none, { query: { since } })).groups }
+      return { errors: (await call('GET /stats/errors', none, { query: { since, parts: 24, pipeline: pipeline || null } })).groups }
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) return null
       throw err

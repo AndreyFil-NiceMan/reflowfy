@@ -199,9 +199,15 @@ export interface Job {
   payload: Record<string, unknown> | null
   /** Lists the job view was sent cut short (`/jobs?compact=true`): path → full length. */
   payload_truncated: Record<string, number>
+  /** What `stats` is read from: the row's own JSON, or the whole attempt as the history has it.
+   * null: the row holds none. Unset on the demo's jobs, which have no row. */
+  stored?: unknown
   stats: {
     records_fetched: number
+    /** Of a job sent in slices: by all its slices so far. */
     records_sent: number
+    /** Only while a job sent in slices waits for its next one (or was cancelled then). */
+    records_left?: number | null
     records_skipped: number
     records_deduplicated: number
     record_skip_reasons: Record<string, number>
@@ -218,6 +224,8 @@ export interface Job {
     skip_reason: string | null
     started_pipelines: Record<string, { runs: number; records: number | null }>
     destinations: number | null
+    /** How many of them were optional and failed: the job went on without them. */
+    destinations_failed_optional?: number | null
     /** The destination class the job sent to (several, comma-separated, for a fan-out). */
     destination_type: string | null
     /** How long a finished send took; null: not saved (a failed send, or the history). */
@@ -304,8 +312,9 @@ export interface SystemHealth {
   mode: ExecutionMode
   components: HealthComponent[]
   workers: WorkerProcess[]
-  /** The workers component's counts; zero in local mode. */
-  online: number
-  busy: number
-  partitions: number
+  /** The workers' and Kafka's counts; null where the manager could not read them, or has none
+   * (local mode). */
+  online: number | null
+  busy: number | null
+  partitions: number | null
 }

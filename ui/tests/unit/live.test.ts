@@ -354,6 +354,9 @@ describe('toJob', () => {
   it('times a job from its dispatch to its end without stats, and names its error', () => {
     const j = live.toJob(jobRow({ job_id: 'j2', dispatched_at: '2026-12-01T10:00:00', completed_at: '2026-12-01T10:00:03', state: 'failed', error_message: 'KeyError: order_id' }))
     expect(j).toMatchObject({ duration_ms: 3000, error_type: 'KeyError', error_message: 'KeyError: order_id', stats: { destinations: null, destination_type: null, retry_in_seconds: null } })
+    // Cancelled before a worker took it: the time it waited is not how long it ran.
+    const never = { state: 'cancelled', attempts: 0, stats: null, dispatched_at: '2026-12-01T10:00:00', completed_at: '2026-12-01T10:00:09' } as const
+    expect(live.toJob(jobRow(never)).duration_ms).toBeNull()
     expect(live.toJob(jobRow({ job_id: 'j3', state: 'pending', stats: null, dispatched_at: null, created_at: null, completed_at: null }))).toMatchObject({
       duration_ms: null,
       error_type: null,
@@ -475,6 +478,8 @@ describe('read', () => {
     api.db.day = { groups: [group] }
     expect(await live.read.day()).toEqual({ errors: [group] })
     const since = Date.parse(String(api.sent('GET', /^\/stats\/errors$/)[1].query.since))
+    await live.read.day('orders_sync')
+    expect(api.sent('GET', /^\/stats\/errors$/).at(-1)!.query).toMatchObject({ pipeline: 'orders_sync', parts: '24' })
     expect(Math.abs(Date.now() - 24 * 3_600_000 - since)).toBeLessThan(60_000)
     expect(await live.read.dlq()).toHaveLength(1)
     expect(api.sent('GET', /^\/dlq\/jobs$/)[0].query).toEqual({ limit: '500' })
@@ -590,7 +595,7 @@ describe('toHealth', () => {
         workers: [],
       }),
     )
-    expect([h.mode, h.online, h.busy, h.partitions, h.checked_at]).toEqual(['distributed', 0, 0, 0, 'yesterdayZ'])
+    expect([h.mode, h.online, h.busy, h.partitions, h.checked_at]).toEqual(['distributed', null, null, null, 'yesterdayZ'])
     expect(h.components).toEqual([{ name: 'postgres', status: 'down', detail: '' }])
     expect(live.toHealth(systemHealth({ mode: 'local' })).mode).toBe('local')
   })
