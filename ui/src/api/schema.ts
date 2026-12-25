@@ -935,11 +935,9 @@ export interface ScheduleRow {
   [key: string]: unknown
 }
 
-/** An Elasticsearch the project reads: what a search takes from it is its address and login. */
+/** An Elasticsearch source of the project's `sources/` folder: what a search takes from it is its address and login. */
 export interface SearchableSource {
   name: string
-  /** A function of sources/, or a pipeline's source */
-  kind: 'function' | 'pipeline'
   url: string
   index: string
   [key: string]: unknown

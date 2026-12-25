@@ -65,7 +65,6 @@ KEPT_MINUTES = 30
 class Searchable(NamedTuple):
     """An Elasticsearch a search can name."""
 
-    kind: str
     own_index: str
     source: ElasticSource  # its address and login only
 
@@ -111,10 +110,8 @@ class _Candidate(NamedTuple):
     """Something that may be an Elasticsearch source."""
 
     name: str
-    kind: str
-    where: str
+    where: str  # its module in sources/
     make: Callable[[], Any]
-    params: Callable[[], Any]  # what its templates are filled from
 
 
 def _candidates() -> Iterator[_Candidate]:
@@ -126,58 +123,47 @@ def _candidates() -> Iterator[_Candidate]:
             if name.startswith("_"):
                 continue
             if isinstance(value, ElasticSource):
-                yield _Candidate(name, "function", where, partial(_same, value), dict)
+                yield _Candidate(name, where, partial(_same, value))
             elif _is_a_source_function(value) and value.__module__ == module_name:
-                yield _Candidate(name, "function", where, partial(_made_by, value), dict)
-    for pipeline in sorted(pipeline_registry.list_all(), key=lambda p: p.name):
-        yield _Candidate(
-            pipeline.name,
-            "pipeline",
-            "pipeline",
-            pipeline.source_without_run,
-            pipeline.describe_params,
-        )
+                yield _Candidate(name, where, partial(_made_by, value))
 
 
 def _same(source: ElasticSource) -> ElasticSource:
     return source
 
 
-# What each candidate gave, by (name, kind, where): None when that cannot be searched.
-_known: Dict[Tuple[str, str, str], Optional[Searchable]] = {}
+# What each candidate gave, by (name, module): None when that cannot be searched.
+_known: Dict[Tuple[str, str], Optional[Searchable]] = {}
 # Those left out, so that each is logged once.
-_left_out: Set[Tuple[str, str, str]] = set()
+_left_out: Set[Tuple[str, str]] = set()
 
 
 def searchable_sources() -> Dict[str, Searchable]:
-    """The Elasticsearch sources of the project, by name. Each is asked for once per
-    process, as the pipelines' descriptions are: it calls the project's code. A function
-    of ``sources/`` that fails is asked again: what it reads (a secret store) may be back.
-    A pipeline is not: most that fail need a run's parameters."""
-    for name, kind, where, make, params in _candidates():
-        key = (name, kind, where)
+    """The Elasticsearch sources of the project's ``sources/`` folder, by name; one that a
+    pipeline builds itself is not among them. Each is asked for once per process: it calls
+    the project's code. A function that fails is asked again: what it reads (a secret store)
+    may be back."""
+    for name, where, make in _candidates():
+        key = (name, where)
         if key in _known:
             continue
         try:
             source: Any = make()
             if isinstance(source, ElasticSource):
-                connection = source.connection_only(params())
-                _known[key] = Searchable(kind, str(source.config["index"]), connection)
+                connection = source.connection_only({})
+                _known[key] = Searchable(str(source.config["index"]), connection)
             else:
                 _known[key] = None
         except Exception as exc:
-            if kind == "pipeline":
-                _known[key] = None
             if key not in _left_out:
                 _left_out.add(key)
                 logger.info(
-                    "%s %s is not offered to Archaeologist: %s",
-                    kind,
+                    "sources.%s.%s is not offered to Archaeologist: %s",
+                    where,
                     name,
                     type(exc).__name__,
                     extra={
                         "event": "archaeologist_source_left_out",
-                        "source_kind": kind,
                         "source_name": name,
                         "error_type": type(exc).__name__,
                     },
@@ -189,11 +175,9 @@ def _by_name() -> Dict[str, Searchable]:
     """Those known, in the order they were found: in this process, a name never moves to
     another."""
     found: Dict[str, Searchable] = {}
-    for (name, kind, where), searchable in list(_known.items()):
+    for (name, where), searchable in list(_known.items()):
         if searchable:
-            # A pipeline called like a function, or two modules' functions.
-            shown = f"{name} ({kind if kind == 'pipeline' else f'sources.{where}'})"
-            found[shown if name in found else name] = searchable
+            found[f"{name} (sources.{where})" if name in found else name] = searchable
     return found
 
 
@@ -207,7 +191,6 @@ def list_sources() -> Dict[str, Any]:
     sources: List[Dict[str, Any]] = [
         {
             "name": name,
-            "kind": s.kind,
             "url": mask_url_password(str(s.source.config["url"])),
             "index": s.own_index,
         }
@@ -300,7 +283,7 @@ def loaded_run(request: RunFoundRecordsRequest) -> LoadedRun:
             f"This search does not find the {asked.records:,} records loaded any more. Find the "
             "records again. If the query says `now`, use it in a range query only.",
         )
-    params[RECORDS_PARAM] = [{asked.id_field: value} for value in found.ids]
+    params[RECORDS_PARAM] = found.ids
     where = f"Archaeologist: {name}, {asked.index}, {asked.id_field}, {json.dumps(asked.query)}"
     run = RunPipelineRequest(
         pipeline_name=request.pipeline_name,

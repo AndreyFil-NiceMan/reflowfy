@@ -1,6 +1,7 @@
 """Distributed E2E: the records Archaeologist finds in Elasticsearch, delivered by the workers.
 
-Pipelines: ``pipelines/dist_archaeologist_pipelines.py``. The test writes an index of its own to
+The pipeline is ``pipelines/dist_archaeologist_pipelines.py``, the source the scaffold's own
+(``example_elastic`` in ``src/sources/example_source.py``). The test writes an index of its own to
 the Elasticsearch that the manager reads (``ELASTICSEARCH_URL`` there, ``E2E_DIST_ES_URL`` here).
 """
 
@@ -37,11 +38,13 @@ def test_the_workers_deliver_each_record_found_once(
     manager: Manager, sink: Sink, channel: str, params: Callable[..., Dict[str, Any]], index: str
 ):
     search = {
-        "source": "dist_arch_reads",
+        "source": "example_elastic",
         "index": index,
         "id_field": "order.id",
         "query": {"match_all": {}},
     }
+    sources = httpx.get(f"{MANAGER_URL}/archaeologist/sources", timeout=60).json()["sources"]
+    assert [s["name"] for s in sources] == ["example_elastic"]  # none of the pipelines
     found = httpx.post(f"{MANAGER_URL}/archaeologist/search", json=search, timeout=60).json()
     assert (found["records"], found["documents"]) == (RECORDS, RECORDS * 2), found
 

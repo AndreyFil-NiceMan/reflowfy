@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
 import { fakeApi, listedPipeline, noApi, stats, systemHealth } from './fakeApi'
@@ -415,8 +415,8 @@ describe('Running a pipeline on the API', () => {
 
 describe('Loading records with Archaeologist', () => {
   const SOURCES = [
-    { name: 'orders_archive', kind: 'function' as const, url: 'http://es:9200', index: 'orders-*' },
-    { name: 'orders_sync', kind: 'pipeline' as const, url: 'http://crm:9200', index: 'sync-{{ day }}' },
+    { name: 'orders_archive', url: 'http://es:9200', index: 'orders-*' },
+    { name: 'crm_orders', url: 'http://crm:9200', index: 'sync-{{ day }}' },
   ]
   const box = () => screen.findByRole('group', { name: 'Records from Elasticsearch' })
   const panel = () => screen.getByRole('dialog', { name: /Archaeologist/ })
@@ -486,14 +486,14 @@ describe('Loading records with Archaeologist', () => {
   it('closes a replaced search on its own source, and keeps the query while it is searched', async () => {
     const { api, user } = await searched()
     await user.click(within(panel()).getByRole('button', { name: 'Change: Where to look' }))
-    await pick(user, within(panel()).getByLabelText('Elasticsearch source'), 'orders_sync (pipeline)')
+    await pick(user, within(panel()).getByLabelText('Elasticsearch source'), 'crm_orders')
     fireEvent.change(within(panel()).getByLabelText('Index'), { target: { value: 'crm' } })
     await user.click(within(panel()).getByRole('button', { name: 'Next: write the query' }))
     const query = within(panel()).getByLabelText(/^Query/)
     fireEvent.click(within(panel()).getByRole('button', { name: 'Find records' }))
     expect(query).toHaveAttribute('readonly')
     await within(panel()).findByText('2 records to load')
-    expect(api.sent('POST', /search$/)[1].body).toMatchObject({ source: 'orders_sync', replaces: { source: 'orders_archive', pit_id: 'pit-1' } })
+    expect(api.sent('POST', /search$/)[1].body).toMatchObject({ source: 'crm_orders', replaces: { source: 'orders_archive', pit_id: 'pit-1' } })
   })
 
   it('takes loaded records out again, and does not queue them for later', async () => {
@@ -511,7 +511,7 @@ describe('Loading records with Archaeologist', () => {
     const { api, user } = await opened()
     const source = within(panel()).getByLabelText('Elasticsearch source')
     // An index with a template in it is no start; one that was typed is kept.
-    await pick(user, source, 'orders_sync (pipeline)')
+    await pick(user, source, 'crm_orders')
     expect(within(panel()).getByLabelText('Index')).toHaveValue('')
     await user.type(within(panel()).getByLabelText('Index'), 'mine')
     await pick(user, source, 'orders_archive')
@@ -531,6 +531,18 @@ describe('Loading records with Archaeologist', () => {
     expect(api.sent('POST', /search$/)).toHaveLength(0)
     api.fail('POST', /search$/, 422, { detail: 'Elasticsearch refused the search: unknown query [trem]' })
     expect(await find('{"trem": {}}')).toContain('unknown query [trem]')
+  })
+
+  it('says that only the values are pushed, and how to add a source where there is none', async () => {
+    await opened()
+    expect(panel()).toHaveTextContent('Only its values are pushed, as a list: [2838, 2839, …].')
+    cleanup()
+    const api = fakeApi()
+    api.db.searchable = []
+    const { user } = await renderAt('/pipelines/enrich_users/run')
+    await onSource('live')
+    await user.click(within(await box()).getByRole('button', { name: 'Open Archaeologist' }))
+    expect(panel()).toHaveTextContent(/No Elasticsearch source to search\. Add a function to sources\//)
   })
 
   it('is not offered where the manager does not have it', async () => {
