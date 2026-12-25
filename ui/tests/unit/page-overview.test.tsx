@@ -78,9 +78,14 @@ describe('Overview on the mock', () => {
     await user.click(screen.getByRole('link', { name: 'Open run' }))
     expect(router.state.location.pathname).toBe('/')
     expect(router.state.location.search).toContain(`run=${e.execution_id}`)
-    // Back returns to the range it was opened from.
+    // It stays open, and the range it was opened from stays with it.
+    await act(() => new Promise((done) => setTimeout(done, 500)))
+    expect(router.state.location.search).toMatch(new RegExp(`^\\?from=\\d+&to=\\d+&run=${e.execution_id}$`))
+    expect(screen.getByRole('tablist', { name: 'Execution details' })).toBeInTheDocument()
+    // Back returns to that range.
     await act(async () => router.navigate(-1))
     expect(button('Back to live')).toBeInTheDocument()
+    expect(button('Back to the previous range')).toBeEnabled()
   })
 
   it('fades the pipelines an error did not hit', async () => {
@@ -219,6 +224,56 @@ describe('moving through time', () => {
     await user.keyboard('{Escape}')
     expect(screen.queryByLabelText('From')).toBeNull()
     expect(range()).toHaveFocus()
+  })
+})
+
+describe('a range that cannot be shown as asked', () => {
+  it('names the days it shows, not the older ones of the address', async () => {
+    fakeApi()
+    const from = Date.now() - 72 * HOUR
+    await renderAt(`/?from=${from}&to=${from + 2 * HOUR}`)
+    await onSource('live')
+    const yesterday = new Date(Date.now() - 24 * HOUR)
+    await waitFor(() => expect(range()).toHaveTextContent(`Yesterday ${String(yesterday.getHours()).padStart(2, '0')}:`))
+    expect(jobs().querySelector('[data-slot=card-description]')).toHaveTextContent(/^yesterday/)
+    expect(panel('Errors').querySelector('[data-slot=card-description]')).toHaveTextContent(/^yesterday/)
+  })
+
+  it('counts and reads what it shows once a minute, though the oldest day kept moves on', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: new Date(2026, 11, 17, 12, 0, 2) })
+    const api = fakeApi()
+    api.db.day = { groups: [errorGroup({ error_type: 'KeyError', count: 3, pipelines: ['orders_sync'] })] }
+    const from = Date.now() - 72 * HOUR
+    await renderAt(`/?from=${from}&to=${from + 2 * HOUR}`)
+    await onSource('live')
+    await waitFor(() => expect(panel('Errors')).toHaveTextContent('KeyError'))
+    const asked = () => api.sent('GET', /^\/stats\/(errors|timeline)$/).filter((c) => c.query.parts || c.query.step).length
+    const before = asked()
+    await act(async () => vi.advanceTimersByTimeAsync(20_000))
+    expect(asked()).toBe(before)
+    expect(panel('Errors')).toHaveTextContent('KeyError')
+    vi.useRealTimers()
+  })
+
+  it('says so when a time typed is later than anything it shows', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 17, 12, 0) })
+    fakeApi()
+    const { user } = await renderAt('/')
+    await onSource('live')
+    await user.click(range())
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: '20:00' } })
+    fireEvent.change(screen.getByLabelText('To'), { target: { value: '21:00' } })
+    await user.click(button('Apply'))
+    expect(screen.getByRole('alert')).toHaveTextContent('That is too far ahead. Scheduled runs are shown until Today 16:00.')
+    expect(range()).toHaveTextContent('Last 6 hours')
+    vi.useRealTimers()
+  })
+
+  it('shows the default range for times no clock can show', async () => {
+    noApi()
+    await renderAt('/?from=1e20&to=2e20')
+    await onSource('mock')
+    expect(range()).toHaveTextContent('Last 6 hours')
   })
 })
 
@@ -372,9 +427,91 @@ describe('Overview live', () => {
     fireEvent.click(button('Last hour'))
     await waitFor(() => expect(panel('Errors')).toHaveTextContent('The manager is unavailable'))
   })
+
+  it('has no errors to read in a range that has not begun', async () => {
+    const api = fakeApi()
+    api.db.day = { groups: [errorGroup({ error_type: 'KeyError', count: 3, pipelines: ['orders_sync'] })] }
+    await renderAt(`/?from=${Date.now() + HOUR}&to=${Date.now() + 2 * HOUR}`)
+    await onSource('live')
+    await waitFor(() => expect(panel('Errors')).toHaveTextContent('No job failed in this range.'))
+    await act(() => new Promise((done) => setTimeout(done, 400)))
+    expect(panel('Errors')).toHaveTextContent('No job failed in this range.')
+    expect(api.sent('GET', /^\/stats\/errors$/).filter((c) => c.query.parts)).toHaveLength(0)
+  })
+})
+
+describe('the bars and numbers of a row', () => {
+  const counts = (completed: number, failed: number) => ({ completed, failed, deduplicated: 0, records_out: 0 })
+  const end = (pipeline: string) => row(pipeline).querySelector('.rt-end')
+
+  it('are the server’s, none for a pipeline it does not name, and stay when rows are filtered', async () => {
+    const api = fakeApi()
+    const one = { state: 'completed' as const, created_at: ago(400), completed_at: ago(5), total_jobs: 10, jobs_completed: 10 }
+    api.db.executions = [
+      execution({ ...one, execution_id: 'a', pipeline_name: 'orders_sync' }),
+      // Under way in the range, but none of its jobs finished there.
+      execution({ ...one, execution_id: 'b', pipeline_name: 'enrich_users', state: 'failed', jobs_completed: 4, jobs_failed: 6 }),
+    ]
+    api.db.timeline = { since: ago(360), until: ago(0), step_seconds: 60, total: counts(97, 3), before: counts(0, 0), buckets: [], pipelines: [{ pipeline: 'orders_sync', ...counts(97, 3) }] }
+    const { user } = await renderAt('/')
+    await onSource('live')
+    await waitFor(() => expect(end('orders_sync')).toHaveTextContent(/^397%$/))
+    expect(end('enrich_users')).toHaveTextContent(/^—$/)
+    await user.type(screen.getByRole('searchbox', { name: 'Filter pipelines' }), 'orders')
+    expect(end('orders_sync')).toHaveTextContent(/^397%$/)
+    await user.click(within(timeline()).getByRole('button', { name: /^Cancelled/ }))
+    expect(end('orders_sync')).toHaveTextContent(/^397%$/)
+  })
+
+  it('draw a block of runs that were all cancelled as cancelled', async () => {
+    const api = fakeApi()
+    const block = (pipeline_name: string, states: ('cancelled' | 'completed')[]) =>
+      states.map((state, i) => execution({ execution_id: `${pipeline_name}-${i}`, pipeline_name, state, created_at: ago(60 + i / 50), completed_at: ago(60 + i / 50 - 0.01), total_jobs: 4, jobs_completed: 0 }))
+    const twelve = Array<'cancelled'>(12).fill('cancelled')
+    api.db.executions = [...block('orders_sync', twelve), ...block('enrich_users', [...twelve, 'completed'])]
+    await renderAt('/')
+    await onSource('live')
+    const bar = (pipeline: string) => row(pipeline).querySelector('.rt-bar.is-many')
+    await waitFor(() => expect(bar('orders_sync')).toHaveClass('rt-cancelled'))
+    expect(bar('orders_sync')).toHaveAccessibleName(/, 0 failed, \d+ cancelled\. Zoom in on them$/)
+    expect(bar('enrich_users')).toHaveClass('rt-completed')
+  })
 })
 
 describe('Overview with history', () => {
+  /** `n` runs, `every` minutes apart, the newest `first` minutes ago. */
+  const runs = (n: number, first: number, every: number) =>
+    Array.from({ length: n }, (_, i) => execution({ execution_id: `h${String(i).padStart(4, '0')}`, state: 'completed', created_at: ago(first + i * every), completed_at: ago(first + i * every - 0.5), jobs_completed: 1, total_jobs: 1 }))
+  const completed = () => within(timeline()).getByRole('button', { name: /^Completed/ })
+
+  it('reads the older days again on the way forward through them', async () => {
+    const api = fakeApi()
+    api.db.history = history()
+    api.db.executions = []
+    api.db.purged = runs(20 * 24, 24 * 60, 60)
+    const from = Date.now() - 15 * 24 * HOUR - HOUR / 2
+    const { user } = await renderAt(`/?from=${from}&to=${from + 48 * HOUR}`)
+    await onSource('live')
+    await waitFor(() => expect(completed()).toHaveTextContent('Completed 48'), { timeout: 3000 })
+    for (let i = 0; i < 2; i++) {
+      await user.click(button('Move forward in time'))
+      await waitFor(() => expect(completed()).toHaveTextContent('Completed 48'), { timeout: 3000 })
+    }
+    expect(timeline()).not.toHaveTextContent('zoom in for older ones')
+  })
+
+  it('says how far back it read a range with more runs than it reads', async () => {
+    const api = fakeApi()
+    api.db.history = history()
+    api.db.executions = []
+    api.db.purged = runs(2100, 24 * 60, 10)
+    await renderAt('/?last=2592000000')
+    await onSource('live')
+    await waitFor(() => expect(timeline()).toHaveTextContent('2,000 runs · 35 days in view · runs back to'), { timeout: 10_000 })
+  })
+})
+
+describe('Overview counted by the history', () => {
   it('counts a long range in ClickHouse: every job, by pipeline and against the range before', async () => {
     const api = fakeApi()
     const base = history().overview

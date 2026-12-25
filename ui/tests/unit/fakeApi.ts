@@ -538,6 +538,8 @@ export interface FakeApi {
     warnings: string[] | null
     schedules: A.ScheduleRow[]
     executions: A.ExecutionRow[]
+    /** Runs Postgres has purged: only the history lists them. */
+    purged: A.ExecutionRow[]
     stats: Map<string, A.ExecutionStats>
     jobs: Map<string, A.JobRow[]>
     /** `/executions/{id}/errors?group=error_type` rows. */
@@ -641,6 +643,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       health: null,
       history: null,
       searchable: null,
+      purged: [],
     },
     fail(method, route, status, body) {
       const failure = { method, route, status, body: body ?? { detail: `HTTP ${status}` } }
@@ -791,13 +794,14 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
         const states = (c.query.state ?? '').split(',').filter(Boolean)
         const from = c.query.from ? Date.parse(c.query.from) : 0
         const created = (e: A.ExecutionRow) => Date.parse(`${String(e.created_at)}Z`)
-        const rows = db.executions
+        const rows = [...db.executions, ...db.purged]
           .filter(
             (e) =>
               (!states.length || states.includes(String(e.state))) &&
               (!c.query.triggered_by || e.triggered_by === c.query.triggered_by) &&
               (!c.query.pipeline || e.pipeline_name === c.query.pipeline) &&
               created(e) >= from &&
+              (!c.query.active_since || !e.completed_at || Date.parse(`${e.completed_at}Z`) >= Date.parse(c.query.active_since)) &&
               (!c.query.to || created(e) <= Date.parse(c.query.to)),
           )
           .sort((a, b) => created(b) - created(a) || String(b.execution_id).localeCompare(String(a.execution_id)))
@@ -819,6 +823,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
     }
     if (c.method === 'GET' && c.path === '/system/health') return db.health ? ok('GET /system/health', db.health) : json(404, { detail: 'Not Found' })
     if (c.method === 'GET' && c.path === '/stats/timeline') return db.timeline ? ok('GET /stats/timeline', db.timeline) : json(404, { detail: 'Not Found' })
+    if (c.method === 'GET' && c.path === '/stats/errors' && c.query.parts && Date.parse(c.query.since) >= Date.now()) return json(422, { detail: 'since must be before until and now' })
     if (c.method === 'GET' && c.path === '/stats/errors')
       return db.day
         ? ok('GET /stats/errors', { since: c.query.since, total_failed_jobs: db.day.groups.reduce((n, g) => n + g.count, 0), groups: db.day.groups })
