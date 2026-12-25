@@ -153,7 +153,7 @@ export function Archaeologist({ p, sources, open, onClose, loaded, onLoad }: Pro
   ]
 
   return createPortal(
-    <Drawer onTop open={open} onClose={onClose} title="Archaeologist" sub={`Find records in Elasticsearch for ${p.name}`}>
+    <Drawer open={open} onClose={onClose} title="Archaeologist" sub={`Find records in Elasticsearch for ${p.name}`}>
       {sources.length === 0 ? (
         <Alert>
           <CircleAlert size={16} />

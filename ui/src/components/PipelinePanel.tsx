@@ -17,6 +17,9 @@ import { CopyText, Empty, JobBars, JobsCell, Skeleton, StateBadge } from './bits
 import { ConnectorIcon, StepIcon } from './ConnectorIcon'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from './levels'
 import { LoadProblems } from './LoadProblems'
+import { RunLink } from './RunLink'
+import { runAddress } from '../lib/runAddress'
+import { ExecutionPanel } from './ExecutionPanel'
 import { Drawer } from './overlays'
 import { PauseSchedule, useResume } from './PauseSchedule'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -65,6 +68,8 @@ export function PipelinePanel({ name, onClose }: { name: string | undefined; onC
           <LoadProblems problems={problems} />
         </>
       )}
+      {/* A run opened from here, on top. */}
+      <ExecutionPanel />
     </Drawer>
   )
 }
@@ -208,7 +213,7 @@ function Failure({ e }: { e: Execution }) {
           {num(e.jobs.failed)} {e.jobs.failed === 1 ? 'job' : 'jobs'} failed in the last run{top ? `, most with ${top.error_type}` : ''}
         </strong>
         {top && <p className="mono mb-1!">{top.message}</p>}
-        <Link to={`/executions/${e.execution_id}?tab=errors`}>See the errors</Link>
+        <RunLink id={e.execution_id} spot={{ view: 'errors' }}>See the errors</RunLink>
       </AlertDescription>
     </Alert>
   )
@@ -216,6 +221,8 @@ function Failure({ e }: { e: Execution }) {
 
 function RunsTable({ page, show }: { page: RunsPage; show: number }) {
   const navigate = useNavigate()
+  const at = useLocation()
+  const open = new URLSearchParams(at.search).get('run')
   if (page.error) return <p className="empty" role="alert">The runs could not be read: {page.error}</p>
   if (page.loading) return <Skeleton rows={3} />
   if (page.rows.length === 0) return <p className="empty">Never run here. Use Run to start the first execution.</p>
@@ -231,11 +238,11 @@ function RunsTable({ page, show }: { page: RunsPage; show: number }) {
       </TableHeader>
       <TableBody>
         {page.rows.slice(0, show).map((r) => (
-          <TableRow key={r.execution_id} className="cursor-pointer" onClick={() => navigate(`/executions/${r.execution_id}`)}>
+          <TableRow key={r.execution_id} className="run-row cursor-pointer" data-open={r.execution_id === open || undefined} onClick={() => navigate(runAddress(at, r.execution_id))}>
             <TableCell>
-              <Link className="primary-cell" to={`/executions/${r.execution_id}`} onClick={(ev) => ev.stopPropagation()}>
+              <RunLink id={r.execution_id} className="primary-cell" onClick={(ev) => ev.stopPropagation()}>
                 {dayClock(r.created_at)}
-              </Link>
+              </RunLink>
               <span className="sub">{triggerLabel(r.triggered_by)}</span>
             </TableCell>
             <TableCell style={{ minWidth: 160 }}>
@@ -293,9 +300,9 @@ function Schedules({ p }: { p: Pipeline }) {
                 </p>
                 <span className="sub">{s.paused ? `${s.paused_reason ?? 'No reason given'} · ${ago(s.paused_at)}` : s.description}</span>
                 {s.last_execution_id && s.last_state && (
-                  <Link to={`/executions?run=${s.last_execution_id}`} className="mt-2 inline-flex items-center gap-2 no-underline">
+                  <RunLink id={s.last_execution_id} className="mt-2 inline-flex items-center gap-2 no-underline">
                     <StateBadge state={s.last_state} /> <span className="dim">{ago(s.last_run_at)}</span>
-                  </Link>
+                  </RunLink>
                 )}
               </div>
               {s.paused ? (

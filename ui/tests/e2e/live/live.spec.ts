@@ -35,7 +35,7 @@ async function toOptions(page: Page) {
   await next.or(page.getByRole('button', { name: 'Change: When and how' })).click()
 }
 
-/** Start `pipeline` from its run panel and open the page of the new execution. */
+/** Start `pipeline` from its run panel and open the panel of the new execution. */
 async function startRun(page: Page, pipeline: string, { params, jobs, records, reason }: { params?: (page: Page) => Promise<void>; jobs?: string; records?: string; reason?: string } = {}) {
   await open(page, `/pipelines/${pipeline}/run`)
   await titled(page, `Run ${pipeline}`)
@@ -49,11 +49,14 @@ async function startRun(page: Page, pipeline: string, { params, jobs, records, r
   await press(page, `Start ${pipeline}`)
   await expect(toast(page)).toContainText(`${pipeline} started.`)
   await page.getByRole('link', { name: 'Open the run' }).click()
-  await page.getByRole('link', { name: 'Open full page' }).click()
-  await titled(page, new RegExp(`^${pipeline} \\S{8} · Reflowfy$`))
+  await expect(panelOf(page, pipeline).getByRole('tablist', { name: 'Execution details' })).toBeVisible()
 }
 
-const header = (page: Page) => page.locator('header.exec-head')
+const panelOf = (page: Page, pipeline: string) => page.getByRole('dialog', { name: pipeline, exact: true })
+/** The top of a run's panel, where its state and trigger are. */
+const header = (page: Page) => page.locator('[data-slot=sheet-content]').first()
+/** The ID of the run the address names. */
+const runId = (page: Page) => /[?&]run=([^&]+)/.exec(page.url())![1]
 
 test('the rail says the data is live and names the API version', async ({ page }) => {
   await open(page, '/')
@@ -99,26 +102,26 @@ test('the pipelines page lists the deployment’s pipelines', async ({ page }) =
 test('a run started from the console completes with its record counts', async ({ page }) => {
   await startRun(page, 'e2e_ui_gateway')
   await expect(header(page)).toContainText('Completed', { timeout: 30_000 })
-  await expect(header(page)).toContainText('Local (in-process)')
-  await expect(header(page)).toContainText('Started from the API') // executions.triggered_by
-  const records = page.getByRole('region', { name: 'Records' })
-  await expect(records).toContainText('Records in4')
-  await expect(records).toContainText('Records out3')
-  await expect(records).toContainText('Skipped1')
+  await expect(header(page)).toContainText('Manual / API') // executions.triggered_by
+  const panel = page.getByRole('tabpanel', { name: 'Overview' })
+  await expect(panel).toContainText('Records in4')
+  await expect(panel).toContainText('Records out3')
+  await expect(panel).toContainText('1 record skipped by its steps')
+  await expect(panel).toContainText(/Started\d/) // executions.started_at, not '—'
 
-  const panel = page.getByRole('tabpanel')
-  await expect(panel.getByRole('row')).toHaveCount(3)
-  await panel.getByRole('row').nth(1).click()
-  const drawer = page.getByRole('dialog')
+  await page.getByRole('tab', { name: /^Jobs/ }).click()
+  const jobs = page.getByRole('tabpanel', { name: /^Jobs/ })
+  await expect(jobs.getByRole('row')).toHaveCount(3)
+  await jobs.getByRole('row').nth(1).click()
+  const drawer = page.getByRole('dialog', { name: /^Job / })
   await expect(drawer).toContainText('Job details')
   // stats.steps: the per-record step's records either side (each job holds two).
   await expect(drawer).toContainText('ui_gateway_skip_three')
   await expect(drawer).toContainText(/2( → 1)?/)
   await drawer.getByRole('button', { name: 'Close' }).click()
 
-  await page.getByRole('tab', { name: 'Parameters' }).click()
-  await expect(page.getByRole('tabpanel')).toContainText('local')
-  await expect(page.getByRole('tabpanel')).toContainText(/Started\d/) // executions.started_at, not '—'
+  await page.getByRole('tab', { name: 'Configuration' }).click()
+  await expect(page.getByRole('tabpanel', { name: 'Configuration' })).toContainText('Local (in-process)')
 
   await open(page, '/executions?pipeline=e2e_ui_gateway')
   await expect(page.getByRole('table').getByRole('row').nth(1)).toContainText('e2e_ui_gateway')
@@ -136,14 +139,14 @@ test('the executions list is the manager’s: its filters, and pages on its curs
   const rows = page.getByRole('table').getByRole('row')
   await expect(rows).toHaveCount(16, { timeout: 30_000 }) // header + 15
   await expect(page.getByRole('table').getByText('Completed', { exact: true })).toHaveCount(15)
-  const last = await rows.nth(15).getByRole('link').getAttribute('href')
+  const last = /run=([^&]+)/.exec((await rows.nth(15).getByRole('link').first().getAttribute('href'))!)![1]
   await page.getByRole('button', { name: 'Next page' }).click()
   // The cursor is the manager's: the last run's id from Postgres, an opaque one with history on.
   await expect(page).toHaveURL(/before=[^&]+/)
   await expect(page.getByText('Page 2')).toBeVisible()
   await expect(rows.nth(1)).toContainText('e2e_ui_gateway')
   // Page 2 starts after page 1's last run: that run is not listed again.
-  await expect(page.getByRole('table').locator(`a[href="${last}"]`)).toHaveCount(0)
+  await expect(page.getByRole('table').locator(`a[href*="run=${last}"]`)).toHaveCount(0)
   await page.getByRole('button', { name: 'Previous page' }).click()
   await expect(page.getByText('Page 1')).toBeVisible()
 })
@@ -160,7 +163,7 @@ test('a run is paused, resumed and cancelled from the console', async ({ page })
   await expect(toast(page)).toContainText('Resumed.')
   await expect(header(page)).toContainText('Running')
 
-  await page.getByRole('button', { name: 'Cancel execution' }).click()
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
   await page.getByRole('dialog', { name: 'Cancel this execution?' }).getByRole('button', { name: 'Cancel execution' }).click()
   await expect(page.getByText(/jobs that had not started were cancelled/)).toBeVisible()
   await expect(header(page)).toContainText('Cancelled', { timeout: 15_000 })
@@ -170,15 +173,15 @@ test('a failed run shows its errors and retries them', async ({ page, request })
   await startRun(page, 'error_pipeline_test')
   await expect(header(page)).toContainText('Failed', { timeout: 30_000 })
   await page.getByRole('tab', { name: /Errors/ }).click()
-  const panel = page.getByRole('tabpanel')
+  const panel = page.getByRole('tabpanel', { name: /Errors/ })
   await expect(panel).toContainText('Intentional failure: error_pipeline_test transformation')
 
   await panel.getByRole('button', { name: /Retry these/ }).first().click()
   await page.getByRole('dialog', { name: 'Retry failed jobs' }).getByRole('button', { name: /Requeue matching jobs/ }).click()
   await expect(page.getByText(/jobs requeued\. The execution is running again\./)).toBeVisible()
-  // The header keeps the first run's "Failed" until the next poll, so wait on the API for the
+  // The panel keeps the first run's "Failed" until the next poll, so wait on the API for the
   // retry's own end: the route reopened the run before it answered.
-  const id = /#\/executions\/([^/?]+)/.exec(page.url())![1]
+  const id = runId(page)
   const auth = TOKEN ? { Authorization: `Bearer ${TOKEN}` } : undefined
   await expect
     .poll(async () => (await (await request.get(`${API}/executions/${id}/stats`, { headers: auth })).json()).state, { timeout: 30_000 })
@@ -194,8 +197,8 @@ test('a failed run shows its errors and retries them', async ({ page, request })
 test('a push run takes its records from the form', async ({ page }) => {
   await startRun(page, 'e2e_push_pipeline_test', { params: (p) => p.locator('#records').fill('[{"key": "ui_a"}, {"key": "ui_b"}]') })
   await expect(header(page)).toContainText(/Completed|Failed/, { timeout: 30_000 })
-  await page.getByRole('tab', { name: 'Parameters' }).click()
-  await expect(page.getByRole('tabpanel')).toContainText('"count": 2')
+  await page.getByRole('tab', { name: 'Configuration' }).click()
+  await expect(page.getByRole('tabpanel', { name: 'Configuration' })).toContainText('"count": 2')
 })
 
 test('a schedule is paused with a reason and resumed', async ({ page }) => {
@@ -244,9 +247,10 @@ test('a run queued for later sits in the DLQ until it is cancelled', async ({ pa
 test('a run keeps its reason and record limit, and is sent to the DLQ again with them', async ({ page }) => {
   const reason = `browser test ${Date.now()}`
   await startRun(page, 'e2e_ui_gateway', { records: '6000', reason })
-  await expect(header(page)).toContainText(`Reason: ${reason}`)
-  await expect(page.getByRole('region', { name: 'Jobs', exact: true })).toContainText('6,000 records / min')
+  await expect(header(page)).toContainText(reason)
   await expect(header(page)).toContainText('Completed', { timeout: 30_000 })
+  await page.getByRole('tab', { name: 'Configuration' }).click()
+  await expect(page.getByRole('tabpanel', { name: 'Configuration' })).toContainText('6,000 records / min')
 
   await page.getByRole('button', { name: 'More' }).click()
   await page.getByRole('menuitem', { name: /Send to DLQ/ }).click()
@@ -263,9 +267,10 @@ test('a run keeps its reason and record limit, and is sent to the DLQ again with
   await expect(row).toContainText('6,000 records / min')
   await row.getByRole('button', { name: 'Run now' }).click()
   await page.getByRole('link', { name: 'Open execution' }).click()
-  await expect(header(page)).toContainText(`Reason: ${reason} again`)
-  await expect(header(page)).toContainText('Started from the DLQ')
-  await expect(page.getByRole('region', { name: 'Jobs', exact: true })).toContainText('6,000 records / min')
+  await expect(header(page)).toContainText(`${reason} again`)
+  await expect(header(page)).toContainText('DLQ')
+  await page.getByRole('tab', { name: 'Configuration' }).click()
+  await expect(page.getByRole('tabpanel', { name: 'Configuration' })).toContainText('6,000 records / min')
 })
 
 test('the system page reads the manager’s health', async ({ page }) => {
@@ -327,7 +332,7 @@ test('a run Postgres no longer holds opens its jobs from the history', async ({ 
   test.skip(!status.ok(), 'this deployment keeps no history (ANALYTICS_ENABLED is off)')
   await startRun(page, 'e2e_ui_gateway')
   await expect(header(page)).toContainText('Completed', { timeout: 30_000 })
-  const id = /executions\/([^/?#]+)/.exec(page.url())![1]
+  const id = runId(page)
   await expect(async () => {
     expect((await request.get(`${API}/analytics/executions/${id}/jobs`)).ok()).toBe(true)
     expect((await (await request.get(`${API}/analytics/executions/${id}/jobs`)).json()).jobs).not.toHaveLength(0)
@@ -354,8 +359,9 @@ test('a run Postgres no longer holds opens its jobs from the history', async ({ 
   )
   await page.reload()
   await expect(page.getByRole('note')).toContainText('Shown from history')
+  await page.getByRole('tab', { name: /^Jobs/ }).click()
   await page.getByRole('button', { name: /^Open job/ }).first().click()
-  const job = page.getByRole('dialog')
+  const job = page.getByRole('dialog', { name: /^Job / })
   await expect(job).toContainText('ui_gateway_skip_three')
   await expect(job.getByRole('region', { name: 'Steps' })).toContainText('Send to the console')
   // The browser logs the 404s this test answered with; any other error still fails it.
@@ -373,21 +379,21 @@ test('a failed job shows its trace, and a retried one the run that failed', asyn
     },
   })
   await expect(header(page)).toContainText('Failed', { timeout: 30_000 })
-  const id = page.url().match(/executions\/([0-9a-f-]+)/)![1]
+  const id = runId(page)
   const jobs = await (await request.get(`${API}/executions/${id}/jobs?limit=10`)).json()
   const failed = jobs.find((j: { state: string }) => j.state === 'failed')
   const retried = jobs.find((j: { stats: { retry_count?: number } }) => j.stats.retry_count)
 
   // Its spans reach ClickHouse seconds after it ends: the drawer asks again until they have.
-  await open(page, `/executions/${id}?tab=jobs&job=${failed.job_id}`)
-  const panel = page.getByRole('dialog')
+  await open(page, `/executions?run=${id}&view=jobs&job=${failed.job_id}`)
+  const panel = page.getByRole('dialog', { name: /^Job / })
   const steps = panel.getByRole('region', { name: 'Steps' })
   await expect(steps.getByRole('listitem').filter({ hasText: 'e2e_traces_batch' })).toContainText('ValueError', { timeout: 30_000 })
   await expect(steps.getByRole('listitem').filter({ hasText: 'Read the job’s records' })).toContainText('5')
   // Its log is a link to the stack's KIBANA_URL, not lines the console made up.
   await expect(panel.getByRole('link', { name: 'View logs' })).toHaveAttribute('href', new RegExp(`^https://kibana\\.e2e\\.invalid/app/discover#.*${id}.*${failed.job_id}`))
 
-  await open(page, `/executions/${id}?tab=jobs&job=${retried.job_id}`)
+  await open(page, `/executions?run=${id}&view=jobs&job=${retried.job_id}`)
   // The stack keeps the traces of half of the runs that did not fail (one that failed always is
   // kept). Without one the row's own times are drawn, so either way every step has its time.
   for (const name of ['Read the job', 'Remove duplicates', 'Send to API'])
@@ -419,7 +425,7 @@ test('a run is followed live: one stream, and nothing asked for again', async ({
   })
   await startRun(page, 'e2e_ui_gateway')
   await expect(header(page)).toContainText('Completed')
-  const id = page.url().split('/').pop()!
+  const id = runId(page)
   await expect.poll(() => streams.at(-1)).toBe(`?execution=${id}`)
 
   // Started elsewhere, a run is on the screen without the page asking again and again.
@@ -431,7 +437,7 @@ test('a run is followed live: one stream, and nothing asked for again', async ({
     params: { mode: 'local' },
   })
   expect(answer.ok(), await answer.text()).toBe(true)
-  await open(page, `/executions/${(await answer.json()).execution_id}`)
+  await open(page, `/executions?run=${(await answer.json()).execution_id}`)
   await expect(header(page)).toContainText('Completed')
-  expect(stats.length - asked).toBeLessThanOrEqual(2) // the page's own first read
+  expect(stats.length - asked).toBeLessThanOrEqual(2) // the panel's own first read
 })

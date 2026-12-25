@@ -87,7 +87,7 @@ describe('Schedules on the mock', () => {
     await user.click(within(rowOf('eu_hourly')).getByText('hourly at :05'))
     const eu = await panel('eu_hourly')
     expect(eu).toHaveTextContent('tenant=eu-west')
-    expect(within(eu).getAllByRole('link', { name: /\d\d:\d\d/ })[0].getAttribute('href')).toMatch(/^\/executions\?run=./)
+    expect(within(eu).getAllByRole('link', { name: /\d\d:\d\d/ })[0].getAttribute('href')).toMatch(/^\/schedules\?schedule=customer_sync%2Feu_hourly&run=./)
     expect(within(eu).getByRole('link', { name: /Open pipeline/ })).toHaveAttribute('href', '/pipelines/customer_sync')
 
     await user.click(within(eu).getByRole('button', { name: /us_hourly/ }))
@@ -142,7 +142,7 @@ describe('Schedules on the API', () => {
     api.db.schedules[0].last_execution_id = 'e-done-0002'
     await renderAt('/schedules')
     await onSource('live')
-    await waitFor(() => expect(within(rowOf('nightly')).getByRole('link', { name: /ago/ })).toHaveAttribute('href', '/executions/e-done-0002'))
+    await waitFor(() => expect(within(rowOf('nightly')).getByRole('link', { name: /ago/ })).toHaveAttribute('href', '/schedules?run=e-done-0002'))
   })
 
   it.each([

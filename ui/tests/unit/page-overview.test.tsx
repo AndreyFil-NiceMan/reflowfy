@@ -64,7 +64,7 @@ describe('Overview on the mock', () => {
     const side = screen.getByRole('complementary', { name: `Run of ${e.pipeline_name}` })
     expect(side).toHaveTextContent('Failed jobs')
     expect(side).toHaveTextContent('Done at about')
-    expect(within(side).getByRole('link', { name: 'See errors' })).toHaveAttribute('href', `/executions/${e.execution_id}?tab=errors`)
+    expect(within(side).getByRole('link', { name: 'See errors' })).toHaveAttribute('href', `/?run=${e.execution_id}&view=errors`)
     expect(router.state.location.pathname).toBe('/')
 
     await user.keyboard('{Escape}')
@@ -76,7 +76,8 @@ describe('Overview on the mock', () => {
     expect(button('Back to live')).toBeInTheDocument()
     await waitFor(() => expect(router.state.location.search).toContain('from='))
     await user.click(screen.getByRole('link', { name: 'Open run' }))
-    expect(router.state.location.pathname).toBe(`/executions/${e.execution_id}`)
+    expect(router.state.location.pathname).toBe('/')
+    expect(router.state.location.search).toContain(`run=${e.execution_id}`)
     // Back returns to the range it was opened from.
     await act(async () => router.navigate(-1))
     expect(button('Back to live')).toBeInTheDocument()

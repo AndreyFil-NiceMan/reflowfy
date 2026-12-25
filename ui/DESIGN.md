@@ -271,7 +271,7 @@ Its own card above the timeline, so the numbers come first, always about every p
 A full-width table of the range: error type, latest message (opens the run it came from), pipelines, when (24 red bars, 20px high at most, for the failures over the range, with the time of the last) and failed jobs. Pointing at a row fades the pipelines it did not hit to 28% on the timeline.
 
 ### Stacked progress bar
-A pill track on Idle Wash, filled left to right by solid state segments: completed green, deduplicated teal, running blue, dispatched light blue, pending Hairline Strong, failed red, cancelled grey (`.seg-*`, also the dots of badges and legends). On the execution page a state legend under it doubles as a filter.
+A pill track on Idle Wash, filled left to right by solid state segments: completed green, deduplicated teal, running blue, dispatched light blue, pending Hairline Strong, failed red, cancelled grey (`.seg-*`, also the dots of badges and legends). In a run's panel the states under it are buttons that open its jobs in that state.
 
 ### Badges
 A state is an outline `Badge` with a dot in the state's color and its name in ink (`StateBadge`). Facts such as "No jobs" are a secondary badge. A warning such as "Paused" on a pipeline has the warning wash.
@@ -280,13 +280,13 @@ A state is an outline `Badge` with a dot in the state's color and its name in in
 A `Card` has a title, a muted line under it and its tools at the right. A table in a card runs edge to edge, with muted 12px sentence-case heads and hairlines between rows. Numbers align right. A row that opens something is highlighted on hover, and its main cell is a link or a button, so it can be reached from the keyboard. A figure is a `Stat`: muted name, 24px value, muted note; a failure is red.
 
 ### Lists that open a panel
-Pipelines and Executions are one full-width table. A click on a row opens the item in the side panel over the list, and the page's address says which one (`/pipelines/<name>`, `/executions?run=<id>`), so a link opens the same panel and Back closes it. The row that is open stays highlighted, and closing leaves the filters, the closed folders and the scroll as they were.
+Pipelines and Executions are one full-width table. A click on a row opens the item in the side panel over the list, and the page's address says which one (`/pipelines/<name>`, `?run=<id>`), so a link opens the same panel and Back closes it. The row that is open stays highlighted, and closing leaves the filters, the closed folders and the scroll as they were.
 
 - **Folders** (`folders.tsx`): a sunken row with an arrow, the folder's name and its count. A closed folder still says what is failing or running in it. The browser remembers the closed ones. A filter looks into closed folders too.
 - **Connector icons** (`ConnectorIcon`): beside the source and the destination, in "From and to" and "What a job does", and nowhere else: a pipeline's name has no icon. In "From and to" the icon stands alone, and its name ("PostgreSQL", "HTTP API") shows when it is pointed at (`connectorName`). A source or destination that is a product shows that product's icon in one color, the ink of the text beside it (`productIcons.ts`); IBM MQ shows a queue, and what is no product (an HTTP API, pushed records, another pipeline) shows a plain icon. Never a logo in its brand's colors: color is for state. An SQL source shows its database's icon when the connection URL names it, and a plain database when a `secret()` holds the URL.
 - **What needs a person first**: the state filter is a `Segmented` with counts, and a failure is written in the row, not only colored.
-- **The panel** starts with what stands now: for a failure, the alert with a link to it; then four facts. More is in tabs, kept in `?tab=`.
-- **A pipeline has no page of its own**; its panel holds everything. **A run has**: its panel is the summary, and "Open full page" leads to the jobs, errors and actions.
+- **The panel** starts with what stands now: for a failure, the alert with a link to it; then four facts. More is in tabs, kept in `?tab=` (a run's in `?view=`, since it opens over other panels). What can be done to it is at the top, beside Close: one main button, and the rest under More.
+- **A pipeline and a run have no page of their own**; the panel holds everything. A run (`ExecutionPanel`) opens over whatever page or panel links to it (`RunLink`, `runAddress`), so the reader never leaves where they were: from Errors at its errors, from a job link at that job. An old `/executions/<id>` link opens it over the list.
 
 ### Level notices and the synced stamp
 `NeedsLevel` replaces a panel the deployment cannot fill with one line of what it would show, what it needs, and a link to Settings. `SyncedAgo` is a muted "synced N s ago" with a history icon, shown only when history is on.
@@ -305,7 +305,7 @@ Run opens a side panel in steps (`RunDrawer`), never a page or a dialog, from th
 - **Dialog**: only to confirm an action or ask for one or two values. Never one that a link or button of navigation opens.
 - **Small form** (`Popover`): one or two values for an action, under its button, so the page stays in view. Pausing a schedule is one (`PauseSchedule.tsx`).
 - **Side panel** (`Drawer`): a pipeline, a run, the details of a job or a schedule, or a longer form. What it shows is in the page's address, and its row stays on Main Wash. It opens at the right, over the page, 720px at first and from 400px to the window less 64px. Its left edge has a tab with dots: drag it, double-click it to go back to 720px, or use the arrow keys, Home and End. The button beside Close switches between the widest and the chosen width. The browser keeps the width.
-- **A panel opened from a panel** (`Drawer onTop`: Archaeologist) is 80px narrower and darkens the one behind it, whose edge stays in sight. Closing it leaves the other open.
+- **A panel opened from a panel** (a `Drawer` inside a `Drawer`: a run over its pipeline, a job over its run, Archaeologist) is 80px narrower for each one under it and darkens the one behind it, whose edge stays in sight. Closing it leaves the other open.
 - **Run panel** (Overview): part of the page, not a dialog; see above.
 - **Command palette** (Ctrl K or /): a search box over grouped results.
 

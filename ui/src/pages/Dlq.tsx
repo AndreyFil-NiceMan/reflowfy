@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { CalendarPlus, Play, RotateCcw, X } from 'lucide-react'
 import { ActionError, cancelDlq, dispatchDlq, useStore } from '../api/store'
 import type { ArchivedDlqJob, DlqJob } from '../api/types'
+import { RunLink } from '../components/RunLink'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, ParamTags, StateBadge, useNow } from '../components/bits'
 import { Dialog, useToast } from '../components/overlays'
@@ -138,7 +139,7 @@ export function Dlq() {
                                 variant="outline" size="sm"
                                 onClick={() => {
                                   dispatchDlq(j.job_id).then(
-                                    (id) => toast('ok', <>Started {j.pipeline_name} now. <Link to={`/executions/${id}`}>Open execution</Link></>),
+                                    (id) => toast('ok', <>Started {j.pipeline_name} now. <RunLink id={id}>Open execution</RunLink></>),
                                     (e: unknown) => toast('fail', e instanceof ActionError ? e.message : 'Could not start it.'),
                                   )
                                 }}
@@ -196,9 +197,9 @@ export function Dlq() {
                       </TableCell>
                       <TableCell>
                         {a.execution_id ? (
-                          <Link className="mono" to={`/executions/${a.execution_id}`}>
+                          <RunLink id={a.execution_id} className="mono">
                             {shortId(a.execution_id)}
-                          </Link>
+                          </RunLink>
                         ) : (
                           <span className="dim whitespace-nowrap">None started</span>
                         )}

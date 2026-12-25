@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
 import { Pause, Play, Search } from 'lucide-react'
 import { useStore } from '../api/store'
 import type { Schedule } from '../api/types'
@@ -7,6 +6,7 @@ import { Crumbs } from '../components/Crumbs'
 import { Empty, StateBadge, useNow } from '../components/bits'
 import { Segmented } from '../components/controls'
 import { PauseSchedule, useResume } from '../components/PauseSchedule'
+import { RunLink } from '../components/RunLink'
 import { SchedulePanel } from '../components/SchedulePanel'
 import { useAddressParams } from '../lib/addressParams'
 import { ago, countdown, cronText, dayClock } from '../lib/format'
@@ -106,10 +106,10 @@ export function Schedules() {
                   </TableCell>
                   <TableCell>
                     {s.last_execution_id ? (
-                      <Link className="inline-flex items-center gap-2" to={`/executions/${s.last_execution_id}`} onClick={(e) => e.stopPropagation()}>
+                      <RunLink id={s.last_execution_id} className="inline-flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
                         {s.last_state && <StateBadge state={s.last_state} />}
                         <span className="dim">{ago(s.last_run_at, now)}</span>
-                      </Link>
+                      </RunLink>
                     ) : (
                       <span className="dim">Not yet</span>
                     )}

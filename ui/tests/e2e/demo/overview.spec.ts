@@ -34,7 +34,8 @@ test('drags and scrolls through time, and returns to where it was from a run', a
   const plot = (await page.locator('.rt').boundingBox())!
   expect(plot.x + plot.width).toBeLessThanOrEqual((await side.boundingBox())!.x)
   await side.getByRole('link', { name: 'Open run' }).click()
-  await expect(page).toHaveURL(/#\/executions\//)
+  await expect(page.getByRole('dialog').getByRole('tablist', { name: 'Execution details' })).toBeVisible()
+  await expect(page).toHaveURL(/#\/\?.*run=/)
   await page.goBack()
   await expect(page).toHaveURL(kept)
   await expect(range).toContainText(' to ')

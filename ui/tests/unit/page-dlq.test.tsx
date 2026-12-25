@@ -38,7 +38,7 @@ describe('The DLQ on the mock', () => {
     expect(router.state.location.search).toBe('?tab=archive')
     expect(rows()).toHaveLength(ARCHIVE.length)
     expect(rowOf('legacy_price_feed')).toHaveTextContent('None started')
-    expect(within(rowOf('catalog_snapshot')).getByRole('link')).toHaveAttribute('href', `/executions/${ARCHIVE[0].execution_id}`)
+    expect(within(rowOf('catalog_snapshot')).getByRole('link')).toHaveAttribute('href', `/dlq?tab=archive&run=${ARCHIVE[0].execution_id}`)
     await user.click(tab(/Queued/))
     expect(router.state.location.search).toBe('')
   })
@@ -51,7 +51,8 @@ describe('The DLQ on the mock', () => {
     await toastSays('Started invoice_export now. Open execution')
     expect(rows()).toHaveLength(DLQ.length - 1)
     await user.click(within(screen.getByRole('region', { name: 'Notifications' })).getByRole('link', { name: 'Open execution' }))
-    expect(router.state.location.pathname).toMatch(/^\/executions\//)
+    expect(router.state.location.pathname).toBe('/dlq')
+    expect(router.state.location.search).toMatch(/^\?run=[0-9a-f-]+$/)
   })
 
   it('cancels a queued run after asking, and keeping it changes nothing', async () => {

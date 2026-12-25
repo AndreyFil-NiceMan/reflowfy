@@ -131,7 +131,8 @@ describe('the command palette', () => {
     await user.type(palette()!, e.execution_id.slice(0, 8))
     expect(options()[0]).toHaveTextContent(e.pipeline_name)
     fireEvent.keyDown(palette()!, { key: 'Enter' })
-    expect(router.state.location.pathname).toBe(`/executions/${e.execution_id}`)
+    expect(router.state.location.pathname).not.toMatch(/^\/executions\//)
+    expect(router.state.location.search).toContain(`run=${e.execution_id}`)
   })
 
   it('says when nothing matches, and Enter then does nothing', async () => {

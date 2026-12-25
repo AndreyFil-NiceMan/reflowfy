@@ -50,7 +50,7 @@ and system panels are hidden, not shown as errors (§6.1 of the design).
 |---|---|---|
 | Overview `#/` | `/stats/overview`, `GET /executions?state=active`, `/schedules`, `/dlq` | `/analytics/overview` (24 h totals, failures by type, throughput), run timeline from `/analytics/executions?from=-6h` |
 | Executions `#/executions` | **new** `GET /executions` (paged, filters) | `/analytics/executions` (merged, any range ≤ 30 d) |
-| Execution `#/executions/:id` | `/executions/{id}/stats`, `/jobs`, `/errors` | `/analytics/executions/{id}`, `/jobs`, `/lineage` after the purge; **Retry failed** only while Postgres has it (D8, 7 days for failed runs, D12) |
+| Execution `?run=<id>` (side panel) | `/executions/{id}/stats`, `/jobs`, `/errors` | `/analytics/executions/{id}`, `/jobs`, `/lineage` after the purge; **Retry failed** only while Postgres has it (D8, 7 days for failed runs, D12) |
 | Job drawer | **phase 1** `steps` in `jobs.stats` | `/analytics/jobs/{id}`; `/analytics/jobs/{id}/trace` (L2) for the waterfall; Kibana link |
 | Pipelines `#/pipelines` | `GET /pipelines` (redacted) | `/analytics/pipelines` (success %, p95, 7-day sparkline) |
 | Pipeline `#/pipelines/:name` | `GET /pipelines/{name}`, `/schedules/{name}` | `/analytics/pipelines/{name}/timeseries`, `/errors`, `/steps`, `/skip-reasons` |

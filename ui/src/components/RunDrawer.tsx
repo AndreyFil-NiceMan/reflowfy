@@ -14,6 +14,7 @@ import { curlOf, requestOf } from '../lib/runRequest'
 import { Empty } from './bits'
 import { Segmented } from './controls'
 import { Drawer, useToast } from './overlays'
+import { RunLink } from './RunLink'
 import { ExtraParams, LimitFields, ParamFields, ReasonField, WhenField } from './RunFields'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -97,7 +98,7 @@ function RunSteps({ p, from, onClose }: { p: Pipeline; from?: string; onClose: (
         toast(warnings.length > 0 ? 'fail' : 'ok', <>{p.name} queued in the DLQ for {at.toLocaleString('en-GB')}. {warnings.join(' ')} <Link to="/dlq">Open DLQ</Link></>)
       } else {
         const id = found ? await runFound(p.name, found, params, { mode, ...options }) : await runPipeline(p.name, params, { mode, ...options })
-        toast('ok', <>{p.name} started. <Link to={`/executions?run=${id}`}>Open the run</Link></>)
+        toast('ok', <>{p.name} started. <RunLink id={id}>Open the run</RunLink></>)
       }
       onClose()
     } catch (e) {

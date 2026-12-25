@@ -38,16 +38,14 @@ test('the reader does the steps on the real page', async ({ page }) => {
   await expect(card).toContainText('Fill in its parameters')
 })
 
-test('the guide steps aside for the run panel and goes on from the run’s page', async ({ page }) => {
+test('the guide goes on in the panel of the run the reader selects', async ({ page }) => {
   await open(page, '/')
   await page.getByRole('button', { name: 'Guide', exact: true }).click()
   await page.getByRole('button', { name: /^Find out why a run failed/ }).click()
   const card = page.locator('.guide-card')
-  while (!(await card.innerText()).includes('Select a run, then Open full page.')) await card.getByRole('button', { name: /^(Next|Do it for me)$/ }).click()
+  while (!(await card.innerText()).includes('Select a run.')) await card.getByRole('button', { name: /^(Next|Do it for me)$/ }).click()
   await page.getByRole('table').getByRole('row').nth(1).getByRole('cell').first().click()
-  await expect(page.getByRole('dialog')).toBeVisible()
-  await expect(card).toBeHidden()
-  await page.getByRole('dialog').getByRole('link', { name: 'Open full page' }).click()
+  await expect(page.getByRole('dialog').getByRole('tablist', { name: 'Execution details' })).toBeVisible()
   await expect(card).toBeVisible()
   await expect(card).not.toContainText('Select a run')
 })

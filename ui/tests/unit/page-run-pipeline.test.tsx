@@ -119,7 +119,7 @@ describe('Running a pull pipeline on the mock', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/pipelines'))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Run customer_sync' })).not.toBeInTheDocument())
     await user.click(screen.getByRole('link', { name: 'Open the run' }))
-    expect(router.state.location.pathname).toBe('/executions')
+    expect(router.state.location.pathname).toBe('/pipelines')
     expect(router.state.location.search).toMatch(/^\?run=[0-9a-f-]+$/)
   })
 

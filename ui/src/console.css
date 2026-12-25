@@ -115,13 +115,6 @@ a.primary-cell:hover {
   align-items: start;
 }
 
-.grid-2-even {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--s-5);
-  align-items: start;
-}
-
 /* Values update in place: no flip, the drawing is redrawn. */
 .flap {
   display: inline-flex;
@@ -423,109 +416,7 @@ a.primary-cell:hover {
   color: var(--ink);
 }
 
-/* ---------- Detail pages ---------- */
-
-.exec-head {
-  display: grid;
-  gap: var(--s-4);
-}
-
-.exec-title {
-  display: flex;
-  align-items: center;
-  gap: var(--s-3);
-  flex-wrap: wrap;
-}
-
-.exec-title h1 {
-  font-size: var(--t-23);
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  line-height: 1.1;
-}
-
-.exec-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s-2) var(--s-5);
-  font-size: var(--t-13);
-  color: var(--ink-2);
-}
-
-.exec-meta span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.exec-actions {
-  display: flex;
-  gap: var(--s-2);
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.exec-actions .danger-zone {
-  margin-left: var(--s-6);
-  padding-left: var(--s-6);
-  border-left: 1px solid var(--line);
-  display: flex;
-  gap: var(--s-2);
-}
-
-.state-legend {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  border-top: 1px solid var(--line);
-}
-
-.state-legend button {
-  all: unset;
-  box-sizing: border-box;
-  display: grid;
-  gap: 2px;
-  padding: var(--s-3) var(--s-4);
-  border-right: 1px solid var(--line);
-  cursor: pointer;
-}
-
-.state-legend button:last-child {
-  border-right: 0;
-}
-
-.state-legend button:hover {
-  background: var(--surface-2);
-}
-
-.state-legend button:focus-visible {
-  outline: 2px solid var(--main-text);
-  outline-offset: -2px;
-}
-
-.state-legend .k {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--t-12);
-  color: var(--ink-3);
-  font-weight: 500;
-}
-
-.state-legend .k i {
-  display: inline-block;
-  background-repeat: no-repeat;
-  background-position: left center;
-  height: 8px;
-  width: 8px;
-  border-radius: 2px;
-  background-image: none;
-}
-
-.state-legend .v {
-  font-size: var(--t-19);
-  font-weight: 700;
-  font-family: var(--font-cond);
-}
+/* ---------- What a run holds ---------- */
 
 .checkpoints {
   display: flex;
@@ -597,18 +488,6 @@ a.primary-cell:hover {
   border-color: var(--ink-3);
 }
 
-.error-group {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--s-2) var(--s-4);
-  padding: var(--s-4);
-  border-bottom: 1px solid var(--line);
-}
-
-.error-group:last-child {
-  border-bottom: 0;
-}
-
 .error-type {
   display: flex;
   align-items: center;
@@ -628,15 +507,6 @@ a.primary-cell:hover {
   font-size: var(--t-12);
   color: var(--ink-2);
   overflow-wrap: anywhere;
-}
-
-.error-count {
-  font-size: var(--t-23);
-  font-weight: 700;
-  font-family: var(--font-cond);
-  color: var(--fail);
-  text-align: right;
-  line-height: 1;
 }
 
 /* ---------- Run form ---------- */

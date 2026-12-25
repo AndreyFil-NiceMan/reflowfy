@@ -22,8 +22,8 @@ describe('Errors on the mock', () => {
     expect(permanent).toHaveTextContent('never retried')
     expect(within(permanent).getByRole('link', { name: 'customer_sync' })).toHaveAttribute('href', '/pipelines/customer_sync')
     await user.click(within(permanent).getByRole('link', { name: /Open a failing job/ }))
-    expect(router.state.location.pathname).toMatch(/^\/executions\//)
-    expect(router.state.location.search).toMatch(/^\?tab=errors&job=/)
+    expect(router.state.location.pathname).toBe('/errors')
+    expect(router.state.location.search).toMatch(/^\?run=[0-9a-f-]+&view=errors&job=/)
   })
 
   it('widens the range and filters by pipeline', async () => {
@@ -86,8 +86,8 @@ describe('Errors on the API', () => {
     expect(section()).toHaveTextContent('1 types · 7 failed jobs')
     expect(within(row).getByRole('link', { name: 'enrich_users' })).toBeInTheDocument()
     await user.click(within(row).getByRole('link', { name: /Open a failing job/ }))
-    expect(router.state.location.pathname).toBe('/executions/e-done-0002')
-    expect(router.state.location.search).toBe('?tab=errors&job=j-k')
+    expect(router.state.location.pathname).toBe('/errors')
+    expect(router.state.location.search).toBe('?run=e-done-0002&view=errors&job=j-k')
   })
 
   it('keeps what it read, and says so, when the last 24 hours cannot be read again', async () => {
@@ -149,7 +149,7 @@ describe('Errors with history on', () => {
     expect(destination).toHaveTextContent('6')
     expect(destination).toHaveTextContent('11')
     // The sample is the newest failure's.
-    expect(within(destination).getByRole('link', { name: /Open a failing job/ })).toHaveAttribute('href', '/executions/e-hist-2?tab=errors&job=j-hist-2')
+    expect(within(destination).getByRole('link', { name: /Open a failing job/ })).toHaveAttribute('href', '/errors?run=e-hist-2&view=errors&job=j-hist-2')
     expect(rowOf('KeyError')).toHaveTextContent('never retried')
 
     await user.click(range('7 days'))

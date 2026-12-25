@@ -5,6 +5,8 @@ import { useExecutionPage, useStore } from '../api/store'
 import type { Schedule } from '../api/types'
 import { ago, clock, countdown, cronText, dayClock, dayWord, duration, num } from '../lib/format'
 import { ParamTags, Skeleton, StateBadge } from './bits'
+import { RunLink } from './RunLink'
+import { ExecutionPanel } from './ExecutionPanel'
 import { Drawer } from './overlays'
 import { PauseSchedule, useResume } from './PauseSchedule'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -30,6 +32,8 @@ export function SchedulePanel({ schedule: s, now, onOpen, onClose }: { schedule:
       }
     >
       {s && <Details key={`${s.pipeline_name}/${s.schedule_name}`} s={s} now={now} onOpen={onOpen} />}
+      {/* A run opened from here, on top. */}
+      <ExecutionPanel />
     </Drawer>
   )
 }
@@ -116,9 +120,9 @@ function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Sch
                 {page.rows.map((e) => (
                   <TableRow key={e.execution_id}>
                     <TableCell>
-                      <Link className="primary-cell num" to={`/executions?run=${e.execution_id}`}>
+                      <RunLink id={e.execution_id} className="primary-cell num">
                         {dayClock(e.created_at)}
-                      </Link>
+                      </RunLink>
                     </TableCell>
                     <TableCell>
                       <StateBadge state={e.state} />
