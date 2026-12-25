@@ -83,7 +83,7 @@ describe('Errors on the API', () => {
     const row = rowOf('KeyError')
     expect(row).toHaveTextContent("'id'")
     expect(row).toHaveTextContent('3 runs')
-    expect(section()).toHaveTextContent('1 types · 7 failed jobs')
+    expect(section()).toHaveTextContent('1 type · 7 failed jobs')
     expect(within(row).getByRole('link', { name: 'enrich_users' })).toBeInTheDocument()
     await user.click(within(row).getByRole('link', { name: /Open a failing job/ }))
     expect(router.state.location.pathname).toBe('/errors')
@@ -99,7 +99,7 @@ describe('Errors on the API', () => {
     api.fail('GET', /^\/stats\//, 502, {})
     await router.navigate('/errors')
     await waitFor(() => expect(section()).toHaveTextContent('The last 24 hours could not be read again: The manager is unavailable'))
-    expect(section()).toHaveTextContent('1 types · 3 failed jobs')
+    expect(section()).toHaveTextContent('1 type · 3 failed jobs')
   })
 
   it('makes up no totals when the last 24 hours were never read', async () => {

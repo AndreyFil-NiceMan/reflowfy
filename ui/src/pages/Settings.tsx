@@ -6,6 +6,7 @@ import { Crumbs } from '../components/Crumbs'
 import { useToast } from '../components/overlays'
 import { checkApi, refusal, setLevel, signIn, useStore } from '../api/store'
 import { LEVEL_LABEL, useKibanaUrl } from '../components/levels'
+import { plural } from '../lib/format'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Field, FieldDescription, FieldLabel, FieldTitle } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -220,7 +221,7 @@ export function Settings() {
                 {kept !== undefined && (
                   <>
                     <dt>Retention</dt>
-                    <dd className="num">History {kept} days (ANALYTICS_RETENTION_DAYS)</dd>
+                    <dd className="num">History {plural(kept, 'day')} (ANALYTICS_RETENTION_DAYS)</dd>
                   </>
                 )}
               </dl>

@@ -9,7 +9,7 @@ import { Kbd } from '@/components/ui/kbd'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { createToastManager, Toaster } from '@/components/ui/toast'
 import { useStore } from '../api/store'
-import { shortId } from '../lib/format'
+import { isIdOf, shortId } from '../lib/format'
 import { runAddress } from '../lib/runAddress'
 import { CopyText } from './bits'
 
@@ -283,7 +283,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     const all = [...pages, ...pipes, ...runs, ...execs]
     const t = q.trim().toLowerCase()
     if (!t) return [...pages, ...execs.slice(0, 5)]
-    const byId = executions.filter((e) => e.execution_id.startsWith(t)).map((e) => ({
+    const byId = executions.filter((e) => isIdOf(e.execution_id, t)).map((e) => ({
       group: 'Executions',
       label: `${e.pipeline_name} · ${shortId(e.execution_id)}`,
       sub: e.state,

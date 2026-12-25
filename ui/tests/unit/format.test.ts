@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ago, clock, countdown, cronText, dayClock, dayWord, duration, fullTime, num, pct, short, shortId, stepModeLabel, triggerLabel } from '../../src/lib/format'
+import { ago, clock, countdown, cronText, dayClock, dayWord, duration, fullTime, isIdOf, num, pct, plural, short, shortId, stepModeLabel, triggerLabel } from '../../src/lib/format'
 
 const NOON = new Date(2026, 11, 17, 12, 0, 0)
 
@@ -19,6 +19,20 @@ describe('numbers', () => {
 
   it('shortens an id to eight characters', () => {
     expect(shortId('0123456789abcdef')).toBe('01234567')
+  })
+
+  it('keeps of an id the part that tells runs apart, and finds the run by it', () => {
+    // As pipeline_scheduler.py and dlq_scheduler.py make them.
+    expect(shortId('sched-every-minute-1a2b3c4d')).toBe('1a2b3c4d')
+    expect(shortId('sched-sched-9f8e7d6c')).toBe('9f8e7d6c')
+    expect(shortId('dlq-0a1b2c3d4e5f')).toBe('0a1b2c3d')
+    for (const text of ['1a2b', '1a2b3c4d', 'sched-every', 'sched-every-minute-1a2b3c4d']) expect(isIdOf('sched-Every-minute-1a2b3c4d', text), text).toBe(true)
+    expect(isIdOf('sched-every-minute-1a2b3c4d', '2b3c')).toBe(false)
+  })
+
+  it('counts one of a thing without the s', () => {
+    expect([plural(1, 'job'), plural(0, 'job'), plural(1200, 'job')]).toEqual(['1 job', '0 jobs', '1,200 jobs'])
+    expect([plural(1, 'retry', 'retries'), plural(2, 'retry', 'retries')]).toEqual(['1 retry', '2 retries'])
   })
 })
 
@@ -46,6 +60,12 @@ describe('times', () => {
     expect(dayClock(at(-1))).toBe('Yesterday 09:05')
     expect(dayClock(at(1))).toBe('Tomorrow 09:05')
     expect(dayClock(at(-5))).toBe(`${new Date(at(-5)).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} 09:05`)
+  })
+
+  it('names the year when it is not this one', () => {
+    expect(dayClock(new Date(2027, 11, 31, 19, 0).toISOString())).toBe('31 Dec 2027 19:00')
+    expect(dayClock(new Date(2025, 11, 31, 19, 0).toISOString())).toBe('31 Dec 2025 19:00')
+    expect(dayWord(new Date(2027, 11, 31, 19, 0).toISOString())).toBe('31 Dec 2027')
   })
 
   it('leaves the day word out for today', () => {
@@ -101,6 +121,9 @@ describe('cronText', () => {
     expect(cronText('0 6 * * 1')).toBe('Mondays at 06:00 UTC')
     expect(cronText('0 6 * * 7')).toBe('Sundays at 06:00 UTC')
     expect(cronText('0 0 1 * *')).toBe('monthly on day 1 at 00:00 UTC')
+    expect(cronText('*/30 * * * *')).toBe('every 30 min')
+    // The minutes start again each hour, so these steps are uneven.
+    for (const other of ['*/45 * * * *', '*/7 * * * *', '*/60 * * * *', '*/0 * * * *']) expect(cronText(other)).toBe(other)
     for (const other of ['0 1-5 * * 1', '0 6 1 1 *', '0 6 1 * 1', '*/5 * * * 1', '0,30 * * * *', '0 6 * * MON', '*/15 8 * * *', 'x']) expect(cronText(other)).toBe(other)
   })
 })

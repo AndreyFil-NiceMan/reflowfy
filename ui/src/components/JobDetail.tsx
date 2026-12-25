@@ -7,7 +7,7 @@ import { useStore } from '../api/store'
 import type { Job } from '../api/types'
 import { useHistory } from '../api/useHistory'
 import { stringify } from '../lib/exactJson'
-import { duration, fullTime, num } from '../lib/format'
+import { duration, fullTime, num, plural } from '../lib/format'
 import { attemptsOf, jobSteps, type StepRow } from '../lib/jobSteps'
 import { CopyText, StateBadge } from './bits'
 import { useLevel } from './levels'
@@ -143,7 +143,7 @@ export function JobDetail({ runs, pipelineName }: { runs: Job[]; pipelineName?: 
                 <dt>{name}</dt>
                 <dd className="num">
                   {num(v.runs)} {v.runs === 1 ? 'run' : 'runs'}
-                  {v.records !== null && ` · ${num(v.records)} records`}
+                  {v.records !== null && ` · ${plural(v.records, 'record')}`}
                 </dd>
               </Fragment>
             ))}

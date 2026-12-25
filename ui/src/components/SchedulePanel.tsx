@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { ArrowUpRight, CalendarClock, Pause, Play } from 'lucide-react'
 import { useExecutionPage, useStore } from '../api/store'
 import type { Schedule } from '../api/types'
-import { ago, clock, countdown, cronText, dayClock, dayWord, duration, num } from '../lib/format'
+import { ago, clock, countdown, cronText, dayClock, dayWord, duration, plural } from '../lib/format'
 import { ParamTags, Skeleton, StateBadge } from './bits'
 import { RunLink } from './RunLink'
 import { ExecutionPanel } from './ExecutionPanel'
@@ -127,7 +127,7 @@ function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Sch
                     <TableCell>
                       <StateBadge state={e.state} />
                     </TableCell>
-                    <TableCell className="num text-right">{e.records_known ? `${num(e.records_out)} records` : ''}</TableCell>
+                    <TableCell className="num text-right">{e.records_known ? plural(e.records_out, 'record') : ''}</TableCell>
                     <TableCell className="num text-right text-muted-foreground">
                       {e.completed_at ? duration(Date.parse(e.completed_at) - Date.parse(e.started_at ?? e.created_at)) : 'Not finished'}
                     </TableCell>

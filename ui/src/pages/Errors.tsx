@@ -11,7 +11,7 @@ import { Empty, Skeleton, Spark, useLoaded } from '../components/bits'
 import { DayNotRead, useNoDay } from '../components/DayNotRead'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from '../components/levels'
 import { useAddressParams } from '../lib/addressParams'
-import { ago, num } from '../lib/format'
+import { ago, num, plural } from '../lib/format'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Badge, badgeVariants } from '@/components/ui/badge'
@@ -81,7 +81,7 @@ export function Errors() {
         <CardHeader>
           <CardTitle><h2 id="h-errors">Error types</h2></CardTitle>
           <CardDescription className="num">
-            {!history && noDay ? 'not known' : `${rows.length} types · ${num(totalJobs)} failed jobs`}
+            {!history && noDay ? 'not known' : `${plural(rows.length, 'type')} · ${plural(totalJobs, 'failed job')}`}
           </CardDescription>
           <CardAction>
             <span className="text-xs text-muted-foreground">Failed jobs = latest attempt per job · failures = every attempt</span>

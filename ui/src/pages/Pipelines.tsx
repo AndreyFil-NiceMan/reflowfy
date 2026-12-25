@@ -16,7 +16,7 @@ import { LoadProblems } from '../components/LoadProblems'
 import { useLevel } from '../components/levels'
 import { PipelinePanel } from '../components/PipelinePanel'
 import { RunDrawer } from '../components/RunDrawer'
-import { ago, countdown, cronText, num, rate } from '../lib/format'
+import { ago, countdown, cronText, num, plural, rate } from '../lib/format'
 import { nextSchedule, stands, type Standing } from '../lib/pipelines'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -132,7 +132,7 @@ export function Pipelines({ run = false }: { run?: boolean }) {
       <div className="page-head">
         <h1>Pipelines</h1>
         <span className="dim">
-          {num(pipelines.length)} in {new Set(pipelines.map((p) => p.folder)).size} folders
+          {num(pipelines.length)} in {plural(new Set(pipelines.map((p) => p.folder)).size, 'folder')}
         </span>
       </div>
 
@@ -252,7 +252,7 @@ export function Pipelines({ run = false }: { run?: boolean }) {
                                 <StateBadge state={last.state} />
                                 <span className="dim">
                                   {ago(last.created_at)}
-                                  {last.jobs.failed > 0 && <span className="sub text-fail">{num(last.jobs.failed)} jobs failed</span>}
+                                  {last.jobs.failed > 0 && <span className="sub text-fail">{plural(last.jobs.failed, 'job')} failed</span>}
                                 </span>
                               </span>
                             ) : (

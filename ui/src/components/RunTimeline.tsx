@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { ChevronsDownUp, ChevronsUpDown } from 'lucide-react'
 import type { Counted } from '../api/runs'
 import type { Execution, Pipeline, Schedule } from '../api/types'
-import { clock, countdown, dayClock, duration, num, rate, short, triggerLabel } from '../lib/format'
+import { clock, countdown, dayClock, duration, num, plural, rate, short, triggerLabel } from '../lib/format'
 import { jobCount, noJobs } from '../lib/noJobs'
 import {
   DAY,
@@ -101,7 +101,6 @@ export function spanText(ms: number): string {
   const n = Math.round((ms / unit) * 10) / 10
   return `${n} ${word}${n === 1 ? '' : 's'}`
 }
-const plural = (n: number, word: string) => `${num(n)} ${word}${n === 1 ? '' : 's'}`
 
 /** The width of an element, followed; a page with no layout (a test) gets a plausible one. */
 export function useWidth() {

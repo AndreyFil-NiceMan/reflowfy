@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom'
 import { ChevronRight, CircleAlert, Pause } from 'lucide-react'
 import { useStore, type errorsFor } from '../api/store'
 import { JOB_STATES, type Execution } from '../api/types'
-import { ago, dayClock, duration, num, short, shortId, triggerLabel } from '../lib/format'
+import { ago, dayClock, duration, num, plural, short, shortId, triggerLabel } from '../lib/format'
 import { noJobs } from '../lib/noJobs'
 import { Capacity, Flap, JobFlow, NoJobsCallout, ParamTags, stateLabel, useNow } from './bits'
 import type { SetSpot } from './ExecutionPanel'
@@ -72,7 +72,7 @@ export function RunOverview({ e, errors, set, ask }: { e: Execution; errors: Ret
         <Alert variant="warning">
           <Pause size={16} aria-hidden="true" />
           <AlertDescription>
-            <strong>Paused.</strong> {num(e.jobs.pending)} jobs wait as pending. Resume starts a new dispatch loop; nothing is lost.
+            <strong>Paused.</strong> {e.jobs.pending === 1 ? '1 job waits' : `${num(e.jobs.pending)} jobs wait`} as pending. Resume starts a new dispatch loop; nothing is lost.
           </AlertDescription>
         </Alert>
       )}
@@ -131,7 +131,7 @@ export function RunOverview({ e, errors, set, ask }: { e: Execution; errors: Ret
               {num(waited)} {waited === 1 ? 'job' : 'jobs'} waited for the record rate limit, {duration(e.record_rate!.wait_seconds * 1000)} in all
             </p>
           )}
-          {e.jobs_retry_scheduled > 0 && <p className="dim num text-xs">{num(e.jobs_retry_scheduled)} retries scheduled by job_retry</p>}
+          {e.jobs_retry_scheduled > 0 && <p className="dim num text-xs">{plural(e.jobs_retry_scheduled, 'retry', 'retries')} scheduled by job_retry</p>}
         </CardContent>
       </Card>
 
@@ -150,7 +150,7 @@ export function RunOverview({ e, errors, set, ask }: { e: Execution; errors: Ret
         <Card className="gap-1 pb-1" render={<section />} aria-labelledby="h-errors">
           <CardHeader>
             <CardTitle><h3 id="h-errors">Errors</h3></CardTitle>
-            <CardDescription className="num">{num(e.jobs.failed)} failed jobs</CardDescription>
+            <CardDescription className="num">{plural(e.jobs.failed, 'failed job')}</CardDescription>
             <CardAction>
               <Button variant="ghost" size="sm" onClick={() => set({ view: 'errors' })}>
                 All errors <ChevronRight />
@@ -164,7 +164,7 @@ export function RunOverview({ e, errors, set, ask }: { e: Execution; errors: Ret
                   <i aria-hidden="true" />
                   {r.error_type}
                 </span>
-                <span className="num">{num(r.count)} jobs</span>
+                <span className="num">{plural(r.count, 'job')}</span>
                 <span className="sub mono">{r.message}</span>
               </li>
             ))}

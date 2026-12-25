@@ -10,7 +10,7 @@ import { runAddress } from '../lib/runAddress'
 import { useLevel } from '../components/levels'
 import { CopyText, Empty, JobsCell, Skeleton, StateBadge, useLoaded } from '../components/bits'
 import { useAddressParams } from '../lib/addressParams'
-import { clock, dayWord, duration, num, shortId, triggerLabel } from '../lib/format'
+import { clock, dayWord, duration, isIdOf, num, plural, shortId, triggerLabel } from '../lib/format'
 import { Card } from '@/components/ui/card'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Button } from '@/components/ui/button'
@@ -25,6 +25,10 @@ const STATE_FILTERS: { value: ExecutionStateFilter; label: string }[] = [
 ]
 const RANGES: Record<string, number | null> = { '6h': 6, '24h': 24, '7d': 24 * 7, '30d': 24 * 30, all: null }
 const PAGE = 15
+/** For each later page that was paged to: the cursor of the page before it (null: the newest), so
+ * Previous goes back exactly, also after the browser's Back and from another page of the console.
+ * Keyed by the list as well, since one run's id can be a cursor of two lists. */
+const pageBefore = new Map<string, string | null>()
 
 function took(e: Execution, now: number) {
   const end = e.completed_at ? Date.parse(e.completed_at) : now
@@ -50,55 +54,48 @@ export function Executions() {
   const run = params.get('run')
   const at = useLocation()
   const navigate = useNavigate()
-  // The cursors of the pages before this one, so Previous goes back exactly; a link that
-  // opened a later page has none, and Previous goes to the newest page.
-  const [trail, setCursors] = useState<(string | null)[]>([])
-  // The newest page has no cursor, so nothing before it.
-  const cursors = before === null ? [] : trail
   // A cursor is one list's (Postgres's is a run's id, the history's its own): when the history
   // turns on or off under a later page, the cursor is dropped and the newest page read.
   const [cursorList, setCursorList] = useState<string | null>(null)
   const list = useExecutionList()
+  const pageKey = (cursor: string | null) => JSON.stringify([list, state, pipeline, trigger, range, cursor])
+  // The cursors of the pages before this one, the newest first. A link that opened a later page
+  // has none, and Previous goes to the newest page.
+  const cursors: (string | null)[] = []
+  for (let c = pageBefore.get(pageKey(before)); c !== undefined; c = pageBefore.get(pageKey(c))) cursors.unshift(c)
   const foreign = before !== null && cursorList !== null && cursorList !== list
   const page = useExecutionPage({ state, pipeline, trigger, hours: RANGES[range] ?? null, before: foreign ? null : before }, PAGE)
   const loaded = useLoaded(`${state}${pipeline}${trigger}${range}${before}`, 250) && !page.loading
 
   const set = (k: string, v: string) => {
-    const newList = k !== 'before' && k !== 'q'
-    if (newList) setCursors([])
     change((p) => {
       if (v) p.set(k, v)
       else p.delete(k)
-      if (newList) p.delete('before')
-    })
+      if (k !== 'before' && k !== 'q') p.delete('before')
+    }, k === 'q')
   }
-  const clear = () => {
-    setCursors([])
-    change((p) => [...p.keys()].forEach((k) => p.delete(k)))
-  }
+  const clear = () => change((p) => [...p.keys()].forEach((k) => p.delete(k)))
   const drop = useEffectEvent(() => set('before', ''))
   useEffect(() => {
     if (foreign) drop()
   }, [foreign])
   const older = () => {
-    setCursors([...cursors, before])
+    pageBefore.set(pageKey(page.next), before)
     setCursorList(list)
     set('before', page.next ?? '')
   }
-  const newer = () => {
-    set('before', cursors[cursors.length - 1] ?? '')
-    setCursors(cursors.slice(0, -1))
-  }
+  const newer = () => set('before', cursors[cursors.length - 1] ?? '')
 
   const now = Date.now()
   const rows = useMemo(() => {
     const t = q.trim().toLowerCase()
-    const found = page.rows.filter((e) => !t || e.execution_id.startsWith(t) || e.pipeline_name.toLowerCase().includes(t))
+    const found = page.rows.filter((e) => !t || isIdOf(e.execution_id, t) || e.pipeline_name.toLowerCase().includes(t))
     const key = (e: Execution) => (sort.key === 'started' ? Date.parse(e.created_at) : sort.key === 'took' ? took(e, now) : e.total_jobs)
     return found.sort((a, b) => (key(a) - key(b)) * sort.dir)
   }, [page.rows, q, sort, now])
 
-  const known = cursors.length > 0 || !before
+  // Its number is known only when the pages were turned from the newest one.
+  const known = before === null || cursors[0] === null
   const first = cursors.length * PAGE + 1
   const filtered = Boolean(pipeline || trigger || q || range !== 'all' || state !== 'all')
 
@@ -153,6 +150,7 @@ export function Executions() {
               { value: 'schedule', label: 'Schedule' },
               { value: 'dlq', label: 'DLQ' },
               { value: 'pipeline_start', label: 'Started by a job' },
+              { value: 'run_pipeline', label: 'Chained by a hook' },
             ]}
           />
           <Pick
@@ -165,10 +163,10 @@ export function Executions() {
               { value: '7d', label: `Last 7 days${history ? '' : ' (needs history)'}`, disabled: !history || maxDays < 7 },
               {
                 value: '30d',
-                label: `Last 30 days${history ? (maxDays < 30 ? ` (${maxDays} days kept)` : '') : ' (needs history)'}`,
+                label: `Last 30 days${history ? (maxDays < 30 ? ` (${plural(maxDays, 'day')} kept)` : '') : ' (needs history)'}`,
                 disabled: !history || maxDays < 30,
               },
-              { value: 'all', label: history ? `Any time (${maxDays} days kept)` : 'Any time (about a day kept)' },
+              { value: 'all', label: history ? `Any time (${plural(maxDays, 'day')} kept)` : 'Any time (about a day kept)' },
             ]}
           />
           {filtered && (
@@ -267,11 +265,15 @@ export function Executions() {
         )}
         <div className="table-foot">
           <span className="num">
-            {page.rows.length === 0
-              ? 'No results'
-              : known
-                ? `${num(first)}–${num(first + page.rows.length - 1)}${page.more ? '' : ` of ${num(first + page.rows.length - 1)}`}`
-                : `${num(page.rows.length)} older runs`}
+            {page.error
+              ? ''
+              : !loaded
+                ? 'Loading…'
+                : page.rows.length === 0
+                  ? 'No results'
+                  : known
+                    ? `${num(first)}–${num(first + page.rows.length - 1)}${page.more ? '' : ` of ${num(first + page.rows.length - 1)}`}`
+                    : plural(page.rows.length, 'older run')}
           </span>
           {sort.key !== 'started' && <span>Sorted within this page; pages go newest first.</span>}
           <div className="right">

@@ -6,7 +6,7 @@ import { JOB_STATES, type Execution, type Job, type JobState } from '../api/type
 import { useHistory } from '../api/useHistory'
 import { useAddressParams } from '../lib/addressParams'
 import { stringify } from '../lib/exactJson'
-import { ago, duration, fullTime, num, short, shortId } from '../lib/format'
+import { ago, duration, fullTime, num, plural, short, shortId } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { noJobs, type NoJobs } from '../lib/noJobs'
 import { Empty, Skeleton, StateBadge, stateLabel } from './bits'
@@ -217,7 +217,7 @@ export function ChildrenTab({ e }: { e: Execution }) {
                 <b>{c.pipeline_name}</b>
               )}
               <div className="dim num text-xs">
-                {num(c.records)} records pushed · depth {c.depth} · <span className="mono">{shortId(c.execution_id)}</span>
+                {plural(c.records, 'record')} pushed · depth {c.depth} · <span className="mono">{shortId(c.execution_id)}</span>
                 {c.status === 'pending' && ' · waiting for the start poller'}
                 {c.status === 'failed' && ' · could not start: params no longer valid for the target'}
               </div>
@@ -255,7 +255,7 @@ export function ConfigurationTab({ e }: { e: Execution }) {
             <dt>Record rate limit</dt>
             <dd className="num">{limitText(e.record_rate_limit, 'records')}</dd>
             <dt>In-flight window</dt>
-            <dd className="num">{num(e.max_in_flight)} jobs</dd>
+            <dd className="num">{plural(e.max_in_flight, 'job')}</dd>
             <dt>Total jobs</dt>
             <dd className="num">{num(e.total_jobs)}</dd>
             <dt>Plan complete</dt>
@@ -279,7 +279,7 @@ export function TimelineTab({ e }: { e: Execution }) {
   const events: { at: string | null; text: string; tone?: 'fail' | 'warn' }[] = [
     { at: e.created_at, text: `Execution created (${e.triggered_by === 'api' ? 'POST /run' : e.triggered_by})` },
     { at: e.started_at, text: 'Planning started: source split into jobs' },
-    ...(e.plan_complete ? [{ at: e.started_at, text: e.total_jobs === 0 ? 'Plan complete: no jobs' : `Plan complete: ${num(e.total_jobs)} jobs in ${e.checkpoints_total} checkpoints` }] : []),
+    ...(e.plan_complete ? [{ at: e.started_at, text: e.total_jobs === 0 ? 'Plan complete: no jobs' : `Plan complete: ${plural(e.total_jobs, 'job')} in ${plural(e.checkpoints_total, 'checkpoint')}` }] : []),
     ...(e.state === 'paused' ? [{ at: null, text: 'Paused by operator', tone: 'warn' as const }] : []),
     ...(e.completed_at ? [{ at: e.completed_at, text: `Execution ${e.state}`, tone: e.state === 'failed' ? ('fail' as const) : undefined }] : []),
     ...(hooks?.fired_at ? [{ at: hooks.fired_at, text: `on_execution_${e.state === 'completed' ? 'complete' : e.state} fired` }] : []),

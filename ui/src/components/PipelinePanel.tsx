@@ -10,7 +10,7 @@ import type { Execution, Pipeline } from '../api/types'
 import { useHistory } from '../api/useHistory'
 import { useAddressParams } from '../lib/addressParams'
 import { stringify } from '../lib/exactJson'
-import { ago, countdown, cronText, dayClock, duration, num, rate, stepModeLabel, triggerLabel } from '../lib/format'
+import { ago, countdown, cronText, dayClock, duration, num, plural, rate, stepModeLabel, triggerLabel } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { nextSchedule } from '../lib/pipelines'
 import { CopyText, Empty, JobBars, JobsCell, Skeleton, StateBadge } from './bits'
@@ -173,13 +173,13 @@ function Overview({ p, page, showRuns }: { p: Pipeline; page: RunsPage; showRuns
           <div>
             <dt>Succeeded, {range === '7d' ? '7 days' : '24 h'}</dt>
             <dd>{of && of.runs > 0 ? rate(of.success_rate) : '—'}</dd>
-            <dd>{past.error ? 'Could not be read' : of ? `${num(of.runs)} runs` : past.loading ? 'Reading' : 'No finished run'}</dd>
+            <dd>{past.error ? 'Could not be read' : of ? plural(of.runs, 'run') : past.loading ? 'Reading' : 'No finished run'}</dd>
           </div>
         )}
         <div>
           <dt>A run takes</dt>
           <dd>{took.length > 0 ? duration(took[Math.floor(took.length / 2)]) : '—'}</dd>
-          <dd>{took.length > 0 ? `typical of the last ${num(took.length)}` : 'No finished run'}</dd>
+          <dd>{took.length > 0 ? took.length === 1 ? 'the last run' : `typical of the last ${num(took.length)}` : 'No finished run'}</dd>
         </div>
         <div>
           <dt>Next run</dt>
@@ -379,13 +379,13 @@ function Configuration({ p }: { p: Pipeline }) {
             <dt>Record rate limit</dt>
             <dd className="num">{limitText(p.record_rate_limit, 'records')}</dd>
             <dt>Kind</dt>
-            <dd>{p.kind === 'push' ? `PushPipeline, ${p.records_per_job} records per job` : 'Pulls from its source'}</dd>
+            <dd>{p.kind === 'push' ? `PushPipeline, ${plural(p.records_per_job!, 'record')} per job` : 'Pulls from its source'}</dd>
             <dt>Content dedup</dt>
             <dd>{p.enable_duplicate_records ? 'Off (duplicates allowed)' : `On, by ${p.dedup_key ?? 'record content'}`}</dd>
             <dt>job_retry</dt>
             <dd>
               {p.job_retry
-                ? `${p.job_retry.max_retries} retries, ${p.job_retry.backoff_seconds}s × ${p.job_retry.multiplier} up to ${p.job_retry.max_backoff_seconds}s`
+                ? `${plural(p.job_retry.max_retries, 'retry', 'retries')}, ${p.job_retry.backoff_seconds}s × ${p.job_retry.multiplier} up to ${p.job_retry.max_backoff_seconds}s`
                 : 'Off: failed jobs stay failed'}
             </dd>
             <dt>End hook</dt>
@@ -496,7 +496,7 @@ export function PipelineHistory({ name }: { name: string }) {
                 <TableRow key={s.step}>
                   <TableCell>
                     <strong>{s.step}</strong>
-                    <span className="sub">{stepModeLabel(s.mode)} · {num(s.runs)} jobs</span>
+                    <span className="sub">{stepModeLabel(s.mode)} · {plural(s.runs, 'job')}</span>
                   </TableCell>
                   <TableCell style={{ minWidth: 140 }}>
                     <div className="hbar">
@@ -519,7 +519,7 @@ export function PipelineHistory({ name }: { name: string }) {
             <CardHeader>
               <CardTitle><h3 id="h-trend">Jobs per {range === '24h' ? 'hour' : 'day'}</h3></CardTitle>
               <CardDescription className="num">
-                {num(totalJobs)} jobs · {num(totalFailed)} failed
+                {plural(totalJobs, 'job')} · {num(totalFailed)} failed
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -545,7 +545,7 @@ export function PipelineHistory({ name }: { name: string }) {
                       <i aria-hidden="true" />
                       {r.error_type}
                     </span>
-                    <span className="num">{num(r.failed_jobs)} jobs</span>
+                    <span className="num">{plural(r.failed_jobs, 'job')}</span>
                     <span className="sub mono">{r.message}</span>
                   </li>
                 ))}

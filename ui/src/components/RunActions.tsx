@@ -4,7 +4,7 @@ import { Ban, CalendarPlus, ChevronDown, ExternalLink, OctagonX, Pause, Play, Ro
 import { kibanaLogsUrl } from '../api/analytics'
 import { cancelExecution, failure, forceFail, pauseExecution, resumeExecution, retryFailed, useStore, type errorsFor } from '../api/store'
 import type { Execution } from '../api/types'
-import { num, shortId } from '../lib/format'
+import { num, plural } from '../lib/format'
 import { ActionMenu, Pick, type Action } from './controls'
 import { useKibanaUrl } from './levels'
 import { Dialog, useToast } from './overlays'
@@ -86,6 +86,8 @@ export function RunActions({ e, ask }: { e: Execution; ask: (what: Ask) => void 
   )
 }
 
+const cancelled = (jobs: number) => `Cancelled. ${plural(jobs, 'job')} that had not started ${jobs === 1 ? 'was' : 'were'} cancelled.`
+
 /** Rendered inside the run's panel, so each opens on top of it. */
 export function RunDialogs({ e, errors, asked, ask }: { e: Execution; errors: ReturnType<typeof errorsFor>; asked: Ask | null; ask: (what: Ask | null) => void }) {
   const act = useAct()
@@ -111,7 +113,7 @@ export function RunDialogs({ e, errors, asked, ask }: { e: Execution; errors: Re
               variant="outline"
               onClick={() => {
                 close()
-                void act(async () => `Cancelled. ${num((await cancelExecution(e.execution_id)).jobs_cancelled)} jobs that had not started were cancelled.`)
+                void act(async () => cancelled((await cancelExecution(e.execution_id)).jobs_cancelled))
               }}
             >
               Cancel execution
@@ -120,8 +122,8 @@ export function RunDialogs({ e, errors, asked, ask }: { e: Execution; errors: Re
         }
       >
         <p>
-          The {num(e.jobs.pending + e.jobs.dispatched)} jobs no worker has started are marked cancelled and dispatch stops within a
-          second. The {num(e.jobs.running)} jobs already running cannot be interrupted and will finish, so a few more records may
+          Jobs no worker has started ({num(e.jobs.pending + e.jobs.dispatched)}) are marked cancelled and dispatch stops within a
+          second. Jobs already running ({num(e.jobs.running)}) cannot be interrupted and will finish, so a few more records may
           still arrive.
         </p>
         <p>This cannot be undone. A cancelled execution can not be resumed; start a new run instead.</p>
@@ -168,7 +170,7 @@ export function RunDialogs({ e, errors, asked, ask }: { e: Execution; errors: Re
             <Button
               onClick={() => {
                 close()
-                void act(async () => `${num((await retryFailed(e.execution_id, type)).requeued)} jobs requeued. The execution is running again.`)
+                void act(async () => `${plural((await retryFailed(e.execution_id, type)).requeued, 'job')} requeued. The execution is running again.`)
               }}
             >
               <RotateCcw /> Requeue {type === null ? 'all failed' : 'matching'} jobs
@@ -187,13 +189,13 @@ export function RunDialogs({ e, errors, asked, ask }: { e: Execution; errors: Re
             value={type === null ? 'any' : `type:${type}`}
             onChange={(v) => ask({ kind: 'retry', type: v === 'any' ? null : v.slice('type:'.length) })}
             options={[
-              { value: 'any', label: `Any error (${num(e.jobs.failed)} jobs)` },
+              { value: 'any', label: `Any error (${plural(e.jobs.failed, 'job')})` },
               ...errors
                 .filter((g) => g.retry_type !== null)
-                .map((g) => ({ value: `type:${g.retry_type}`, label: `${g.retry_type || 'Stored without an error type'} (${num(g.count)} jobs)` })),
+                .map((g) => ({ value: `type:${g.retry_type}`, label: `${g.retry_type || 'Stored without an error type'} (${plural(g.count, 'job')})` })),
             ]}
           />
-          <FieldDescription>Sent as POST /executions/{shortId(e.execution_id)}…/retry-failed{type === null ? '' : `?error_type=${type}`}</FieldDescription>
+          <FieldDescription className="wrap-anywhere">Sent as POST /executions/{e.execution_id}/retry-failed{type === null ? '' : `?error_type=${type}`}</FieldDescription>
         </Field>
       </Dialog>
     </>
