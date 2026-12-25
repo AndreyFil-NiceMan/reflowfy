@@ -31,7 +31,7 @@ function toErrorRow(pipeline: string, e: A.ErrorTypeHistory): ErrorRow {
     first_seen: e.first_seen,
     last_seen: e.last_seen,
     sample: e.sample_job_id ? { execution_id: e.sample_execution_id, job_id: e.sample_job_id } : null,
-    series: [],
+    series: e.over_time,
     retried: !NEVER_RETRIED.has(e.error_type),
   }
 }
@@ -39,8 +39,8 @@ function toErrorRow(pipeline: string, e: A.ErrorTypeHistory): ErrorRow {
 /** What a read is of: from a time on, until another or now. */
 export type Between = { from: string; to?: string }
 
-async function errorsOf(pipeline: string, query: Between): Promise<ErrorRow[]> {
-  const answer = await call('GET /analytics/pipelines/{pipeline_name}/errors', { pipeline_name: pipeline }, { query })
+async function errorsOf(pipeline: string, query: Between, parts: number | null = null): Promise<ErrorRow[]> {
+  const answer = await call('GET /analytics/pipelines/{pipeline_name}/errors', { pipeline_name: pipeline }, { query: { ...query, parts } })
   return answer.errors.map((e) => toErrorRow(pipeline, e))
 }
 
@@ -51,13 +51,12 @@ export const pipelineErrors = (pipeline: string, range: RangeKey, maxDays: numbe
 export const errors = (range: RangeKey, maxDays: number, pipeline: string) =>
   errorsBetween(fromRange(range, maxDays), pipeline, range === '24h' ? 24 : RANGE_HOURS[range] / 24)
 
-/** `parts`: how many counts each type's trend has (24 unless given). One pipeline's types have none: that route
- * does not count them over time. */
+/** `parts`: how many counts each type's trend has (24 unless given). */
 export async function errorsBetween(query: Between, pipeline = '', parts: number | null = null): Promise<ErrorRow[]> {
-  if (pipeline) return errorsOf(pipeline, query)
+  if (pipeline) return errorsOf(pipeline, query, parts)
   const answer = await call('GET /analytics/errors', none, { query: { ...query, parts } })
   return answer.errors
-    .map((e) => ({ ...toErrorRow('', e), pipelines: e.pipelines, series: e.over_time }))
+    .map((e) => ({ ...toErrorRow('', e), pipelines: e.pipelines }))
     .sort((a, b) => b.failed_jobs - a.failed_jobs || b.failures - a.failures)
 }
 

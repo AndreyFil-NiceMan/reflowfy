@@ -4,6 +4,7 @@ import { foundBody, runRequest, scheduleBody } from '../api/live'
 import type { ExecutionMode, Pipeline } from '../api/types'
 import { stringify } from './exactJson'
 import { num } from './format'
+import { noRoute } from './pipelines'
 import type { RunForm } from './runForm'
 
 interface Request {
@@ -19,6 +20,7 @@ export function requestOf(p: Pipeline, form: RunForm, mode: ExecutionMode | null
     return { route: '/dlq/schedule', body: scheduleBody(p.name, params, Number.isNaN(at) ? new Date() : new Date(at), options) }
   }
   if (found) return { route: '/archaeologist/run', body: foundBody(p.name, found, params, mode, options) }
+  if (p.run_path === null) throw new Error(noRoute(p.name))
   return { route: p.run_path, ...runRequest(p, params, mode, options) }
 }
 

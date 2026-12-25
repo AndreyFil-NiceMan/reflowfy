@@ -5,7 +5,7 @@
 // BACKEND_GAPS.md lists them.
 import { ApiError, api, call, serverNow } from './client'
 import { stringify } from '../lib/exactJson'
-import { schedulesOf } from '../lib/pipelines'
+import { noRoute, schedulesOf } from '../lib/pipelines'
 import type * as A from './schema'
 import { JOB_STATES } from './types'
 import type {
@@ -98,6 +98,8 @@ export function toPipeline(r: A.ListedPipeline, schedules: Schedule[]): Pipeline
       })),
     rate_limit: r.rate_limit ?? null,
     record_rate_limit: r.record_rate_limit ?? null,
+    computes_rate_limit: r.computes_rate_limit,
+    computes_record_rate_limit: r.computes_record_rate_limit,
     enable_duplicate_records: r.enable_duplicate_records,
     dedup_key: r.dedup_key ?? null,
     job_retry: retry
@@ -109,7 +111,7 @@ export function toPipeline(r: A.ListedPipeline, schedules: Schedule[]): Pipeline
         }
       : null,
     records_per_job: r.records_per_job ?? null,
-    has_end_hook: r.has_end_hook,
+    end_hooks: r.end_hooks,
     schedules: schedulesOf(name, schedules),
     run_path: r.run_path,
   }
@@ -698,6 +700,7 @@ export const write = {
     call('PATCH /executions/{execution_id}/state', { execution_id: id }, { body: { state: 'failed', error_message: message || null } }),
   run: (p: Pipeline, params: Record<string, unknown>, mode: ExecutionMode | null, options: RunOptions) => {
     // Each pipeline's own route (not in the generated document: added once pipelines load).
+    if (p.run_path === null) throw new Error(noRoute(p.name))
     return api<A.PipelineRunResponse>(p.run_path, { method: 'POST', ...runRequest(p, params, mode, options) })
   },
   pauseSchedules: (pipeline: string, schedule: string | null, reason: string) => {

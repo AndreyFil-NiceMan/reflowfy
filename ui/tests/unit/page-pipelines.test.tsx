@@ -306,3 +306,33 @@ describe('Pipelines with history', () => {
     expect(screen.queryByText(/^Success/)).toBeNull()
   })
 })
+
+describe('A pipeline without a run route', () => {
+  it('has no Run button, in the list or the palette', async () => {
+    const api = fakeApi()
+    api.db.pipelines[0].run_path = null
+    const { user } = await renderAt('/pipelines')
+    await onSource('live')
+    await waitFor(() => expect(row('orders_sync')).toHaveTextContent('No run route'))
+    expect(within(row('orders_sync')).queryByRole('link', { name: 'Run orders_sync' })).toBeNull()
+    expect(screen.getByRole('link', { name: 'Run enrich_users' })).toBeInTheDocument()
+
+    await user.keyboard('{Control>}k{/Control}')
+    await user.type(await screen.findByRole('combobox', { name: /Search/ }), 'orders_sync')
+    await waitFor(() => expect(screen.getAllByRole('option').length).toBeGreaterThan(0))
+    expect(screen.queryByRole('option', { name: /Run orders_sync/ })).toBeNull()
+  })
+
+  it('says so in its settings, with limits worked out for each run', async () => {
+    const api = fakeApi()
+    Object.assign(api.db.pipelines[0], { run_path: null, computes_rate_limit: true, computes_record_rate_limit: true, end_hooks: [] })
+    const { user } = await renderAt('/pipelines/orders_sync')
+    await onSource('live')
+    await user.click(await screen.findByRole('tab', { name: /Configuration/ }))
+    const settings = (await screen.findByRole('heading', { name: 'Settings' })).closest('section')!
+    expect(settings).toHaveTextContent('Decided for each run (define_rate_limit)')
+    expect(settings).toHaveTextContent('Decided for each run (define_record_rate_limit)')
+    expect(settings).toHaveTextContent('End hookNone')
+    expect(settings).toHaveTextContent('The API cannot run orders_sync')
+  })
+})

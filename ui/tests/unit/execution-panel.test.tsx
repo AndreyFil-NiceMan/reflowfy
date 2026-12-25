@@ -98,7 +98,7 @@ describe('An execution on the mock', () => {
     await fromMenu(user, /Force fail/)
     await user.type(screen.getByLabelText('Error message'), 'stuck')
     await user.click(within(dialog()).getByRole('button', { name: 'Mark failed' }))
-    await toastSays('Marked failed. Its on_execution_failed hook will run once.')
+    await toastSays('Marked failed.')
     await screen.findByText('stuck')
   })
 
@@ -719,12 +719,38 @@ describe('An execution on the API', () => {
   it('shows no hook for a pipeline that defines none, whatever the row says', async () => {
     const api = fakeApi()
     Object.assign(api.db.executions[1], { hooks_fired_at: '2026-12-01T10:00:00', hooks_finished_at: '2026-12-01T10:00:00' })
-    ;(api.db.pipelines[0] as { has_end_hook: boolean }).has_end_hook = false
+    api.db.pipelines[0].end_hooks = []
     const { user } = await renderAt(`/executions?run=${api.db.executions[1].execution_id}`)
     await onSource('live')
     await user.click(await screen.findByRole('tab', { name: /Timeline/ }))
     await waitFor(() => expect(panel()).toHaveTextContent('This pipeline defines no on_execution_* hook.'))
     expect(panel()).not.toHaveTextContent('Hook finished')
+  })
+
+  it('names no hook for an end the pipeline has none for', async () => {
+    const api = fakeApi()
+    const failed = api.db.executions[1]
+    Object.assign(failed, { state: 'failed', hooks_fired_at: '2026-12-01T10:00:00', hooks_finished_at: '2026-12-01T10:00:00' })
+    api.db.pipelines[0].end_hooks = ['on_execution_complete']
+    const { user } = await renderAt(`/executions?run=${failed.execution_id}`)
+    await onSource('live')
+    await user.click(await screen.findByRole('tab', { name: /Timeline/ }))
+    await waitFor(() => expect(panel()).toHaveTextContent('This pipeline defines no on_execution_failed hook.'))
+    expect(panel()).not.toHaveTextContent('on_execution_failed fired')
+  })
+
+  it.each([
+    [['on_execution_complete', 'on_execution_failed'], 'Marked failed. Its on_execution_failed hook will run once.'],
+    [['on_execution_complete'], 'Marked failed.'],
+  ])('names the hook after a force-fail only when it is defined: %j', async (hooks, said) => {
+    const api = fakeApi()
+    api.db.pipelines[0].end_hooks = hooks
+    const { user } = await renderAt('/executions?run=e-run-0001')
+    await onSource('live')
+    await screen.findByRole('button', { name: /Pause/ })
+    await fromMenu(user, /Force fail/)
+    await user.click(within(dialog()).getByRole('button', { name: 'Mark failed' }))
+    await toastSays(said)
   })
 
   it('reports what the manager refused', async () => {

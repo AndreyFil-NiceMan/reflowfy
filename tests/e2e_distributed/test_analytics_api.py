@@ -116,12 +116,37 @@ def test_the_jobs_the_workers_ran_are_the_history_the_api_answers(
     path = f"/analytics/pipelines/{PIPELINE}/timeseries"
     counted = _get(api, path, metric="jobs", interval="5m", **{"from": since})
     assert sum(p["value"] for p in counted["points"]) >= 10
-    errors = _get(api, f"/analytics/pipelines/{PIPELINE}/errors", **{"from": since})["errors"]
+    path = f"/analytics/pipelines/{PIPELINE}/errors"
+    errors = _get(api, path, parts=4, **{"from": since})["errors"]
     assert [e["error_type"] for e in errors] == ["KeyError"]
+    assert len(errors[0]["over_time"]) == 4
+    assert sum(errors[0]["over_time"]) == errors[0]["failures"]
     across = _get(api, "/analytics/errors", parts=4, **{"from": since})["errors"]
     [key] = [e for e in across if e["error_type"] == "KeyError"]
     assert PIPELINE in key["pipelines"] and sum(key["over_time"]) == key["failures"] >= 1
     assert_exactly_once(sink, channel, [r["id"] for r in records if r["id"] not in (6, 7)])
+
+
+def test_a_job_that_two_workers_failed_differently_counts_under_its_last_error(
+    manager: Manager, params: Params, api: httpx.Client
+) -> None:
+    pipeline = "dist_analytics_two_errors"
+    since = _since()
+    turns = time.time() + 5
+    records = [{"id": 1, "fail": True, "other_error_after": turns}]
+    execution_id = manager.run(pipeline, params(records=records))
+    assert manager.wait(execution_id, states=ENDED, timeout=180)["state"] == "failed"
+    [job] = manager.jobs(execution_id)
+    wait_until_copied([str(job["job_id"])], "job_outcomes", "job_id")
+    time.sleep(max(0.0, turns + 0.5 - time.time()))
+    assert api.post(f"/executions/{execution_id}/retry-failed").status_code == 200
+
+    def types() -> Dict[str, Any]:
+        answer = _get(api, f"/analytics/pipelines/{pipeline}/errors", **{"from": since})
+        return {e["error_type"]: (e["failures"], e["failed_jobs"]) for e in answer["errors"]}
+
+    found = _eventually(types, lambda t: len(t) == 2)
+    assert found == {"KeyError": (1, 0), "RuntimeError": (1, 1)}
 
 
 def test_a_pipeline_whose_runs_had_no_job_has_no_durations(

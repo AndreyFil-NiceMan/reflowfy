@@ -160,6 +160,7 @@ class TestTransformations:
         assert "a record, a list of records, or None" in (job["error_message"] or ""), job[
             "error_message"
         ]
+        assert "record 1: RecordContractError" in job["error_message"]  # the first, counted from 1
         assert _requests(run, "out") == []
 
 

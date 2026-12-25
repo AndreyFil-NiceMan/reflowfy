@@ -298,7 +298,7 @@ async def test_the_first_failing_record_fails_the_step_naming_it_and_cancels_the
     assert err.culprit_record == {"id": 2, "v": 2, "tag": "t"}
     assert err.step_index == 1
     assert isinstance(err.original_error, ValueError)
-    assert "record 2: ValueError: bad payload" in str(err)
+    assert "record 3: ValueError: bad payload" in str(err)
     # The other records in flight were cancelled; records 4-7 never started.
     assert sorted(cancelled) == [0, 1, 3]
 
@@ -689,7 +689,7 @@ async def test_a_failing_record_fails_the_worker_job_naming_it(monkeypatch: pyte
     assert dest.sent == []
     # Counted under what the step raised, not the wrapper.
     assert stats.error_type == "RuntimeError"
-    assert "record 1: RuntimeError: users API answered 500" in stats.error
+    assert "record 2: RuntimeError: users API answered 500" in stats.error
 
 
 async def test_the_worker_stores_and_counts_skipped_records(

@@ -180,7 +180,7 @@ export function RunDialogs({ e, errors, act, asked, ask }: { e: Execution; error
               disabled={act.busy}
               onClick={(ev) => {
                 close()
-                void act.send(ev, async () => (await forceFail(e.execution_id, failMsg), 'Marked failed. Its on_execution_failed hook will run once.'))
+                void act.send(ev, async () => (await forceFail(e.execution_id, failMsg), pipeline?.end_hooks.includes('on_execution_failed') ? 'Marked failed. Its on_execution_failed hook will run once.' : 'Marked failed.'))
               }}
             >
               Mark failed

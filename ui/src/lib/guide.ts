@@ -43,7 +43,10 @@ const failedRun = (view: RunView) => ({ executions }: Known, at: Place) => {
   const id = param(at, 'run') ?? executions.find((x) => x.state === 'failed')?.execution_id
   return id ? runAddress(isRun(at) ? at : { pathname: '/executions', search: '?state=failed' }, id, { view }) : null
 }
-const firstRunForm = ({ pipelines }: Known) => (pipelines[0] ? `/pipelines/${pipelines[0].name}/run` : null)
+const firstRunForm = ({ pipelines }: Known) => {
+  const p = pipelines.find((x) => x.run_path !== null)
+  return p ? `/pipelines/${p.name}/run` : null
+}
 
 const NO_FAILED = 'No run has failed recently, so there is none to open. Come back to this lesson when one does.'
 const NO_PIPELINE = 'This deployment has no pipelines yet. Once one is deployed, its form opens here.'

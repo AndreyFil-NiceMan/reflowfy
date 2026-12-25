@@ -266,7 +266,19 @@ class TestUiGateway:
         pushed = [p["source"] for p in listed.values() if p["kind"] == "push"]
         assert any(s and s["type"] == "pushed records" for s in pushed), pushed
         assert any(s and s["type"] != "pushed records" for s in pushed), pushed
-        assert any(p["has_end_hook"] for p in listed.values())
+        # The hooks defined, by name, and whether the limits are worked out for each run.
+        hooked = listed["e2e_gaps_hooks"]
+        assert hooked["has_end_hook"] is True
+        assert hooked["end_hooks"] == ["on_execution_complete", "on_execution_failed"]
+        assert (hooked["computes_rate_limit"], hooked["computes_record_rate_limit"]) == (
+            True,
+            False,
+        )
+        assert (pipeline["computes_rate_limit"], pipeline["end_hooks"]) == (False, [])
+        # A parameter named `mode`, as the run route's own: no route, so no path to one.
+        no_route = listed["e2e_fault_elastic"]
+        assert no_route["run_path"] is None
+        assert api.post("/pipelines/e2e_fault_elastic/run").status_code == 404
         # A source whose own describe() raises: that part needs a run, the rest is shown.
         undescribable = listed["e2e_ui_gateway_undescribable"]
         assert undescribable["source"] is None, undescribable

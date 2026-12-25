@@ -237,7 +237,7 @@ describe('Errors with history on', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
-  it('asks for a count per hour or per day, and has no trend for one pipeline', async () => {
+  it('asks for a count per hour or per day, of one pipeline too', async () => {
     const api = fakeApi()
     api.db.history = history()
     const { user } = await renderAt('/errors')
@@ -249,10 +249,10 @@ describe('Errors with history on', () => {
     await user.click(range('30 days'))
     await waitFor(() => expect(parts()).toBe('30'))
     expect(await screen.findByRole('columnheader', { name: 'Per day' })).toBeInTheDocument()
-    // The pipeline's own route does not count its types over time.
     await pick(user, screen.getByRole('combobox', { name: 'Pipeline' }), 'orders_sync')
     await waitFor(() => expect(rows()).toHaveLength(1))
-    expect(screen.queryByRole('columnheader', { name: 'Per day' })).toBeNull()
+    expect(screen.getByRole('columnheader', { name: 'Per day' })).toBeInTheDocument()
+    expect(api.sent('GET', /^\/analytics\/pipelines\/orders_sync\/errors$/).at(-1)?.query.parts).toBe('30')
   })
 
   it('reads again while it is open, and keeps the table when that fails', async () => {

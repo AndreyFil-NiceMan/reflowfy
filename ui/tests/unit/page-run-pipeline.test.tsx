@@ -289,6 +289,30 @@ describe('Running a pipeline on the API', () => {
     expect(api.sent('POST', /\/run$/)[0].query).toMatchObject({ rate_limit: '30', record_rate_limit: '0', run_reason: 'Replay INC-1', reason: 'returned' })
   })
 
+  it('claims no limit of a pipeline that works its limits out itself', async () => {
+    const api = fakeApi()
+    Object.assign(api.db.pipelines[0], { rate_limit: null, computes_rate_limit: true, computes_record_rate_limit: true })
+    const { user } = await renderAt('/pipelines/orders_sync/run')
+    await onSource('live')
+    await pick(user, await screen.findByLabelText(/region/), 'eu')
+    await toOptions(user)
+    expect(screen.getByLabelText(/Job rate limit/)).toHaveAttribute('placeholder', 'The pipeline decides')
+    expect(screen.getByLabelText(/Record rate limit/)).toHaveAttribute('placeholder', 'The pipeline decides')
+    await user.type(screen.getByLabelText(/Record rate limit/), '0')
+    await toRequest(user)
+    expect(said('When and how')).toHaveTextContent('Now · default mode · job rate limit decided by the pipeline')
+    expect(said('When and how')).not.toHaveTextContent(/no rate limit|record rate limit/)
+  })
+
+  it('says why a pipeline without a run route has no form', async () => {
+    const api = fakeApi()
+    api.db.pipelines[0].run_path = null
+    await renderAt('/pipelines/orders_sync/run')
+    await onSource('live')
+    expect(await screen.findByText(/^The API cannot run orders_sync: one of its parameters/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Start/ })).toBeNull()
+  })
+
   it('refuses a reason over 500 characters and a record limit that is no number', async () => {
     const api = fakeApi()
     const { user } = await renderAt('/pipelines/orders_sync/run')

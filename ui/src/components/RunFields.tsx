@@ -290,7 +290,7 @@ function ParamField({
 
 /** Both limits, each named by what it counts. */
 export function LimitFields({ p, form }: { p: Pipeline | undefined; form: RunForm }) {
-  const own = (n: number | null | undefined) => (n ? `Pipeline default: ${num(n)}` : 'No limit')
+  const own = (n: number | null | undefined, computed: boolean | undefined) => (computed ? 'The pipeline decides' : n ? `Pipeline default: ${num(n)}` : 'No limit')
   return (
     <div className="form-row">
       <LimitField
@@ -298,7 +298,7 @@ export function LimitFields({ p, form }: { p: Pipeline | undefined; form: RunFor
         label="Job rate limit"
         unit="jobs per minute"
         hint="How fast jobs are sent to the workers."
-        placeholder={own(p?.rate_limit)}
+        placeholder={own(p?.rate_limit, p?.computes_rate_limit)}
         value={form.rate}
         error={form.show('rate')}
         onChange={form.setRate}
@@ -308,7 +308,7 @@ export function LimitFields({ p, form }: { p: Pipeline | undefined; form: RunFor
         label="Record rate limit"
         unit="records per minute"
         hint="How fast records reach the destination, all workers together."
-        placeholder={own(p?.record_rate_limit)}
+        placeholder={own(p?.record_rate_limit, p?.computes_record_rate_limit)}
         value={form.recordRate}
         error={form.show('record-rate')}
         onChange={form.setRecordRate}

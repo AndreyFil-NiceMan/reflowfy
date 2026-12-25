@@ -168,7 +168,14 @@ def test_the_pipeline_metadata_carries_its_description(manager: Manager, ui: htt
     # not described; the jobs come from define_jobs, so there is no one source either.
     assert listed[PIPELINE]["steps"] == [{"name": "dist_behaviors", "mode": "sync"}]
     assert (listed[PIPELINE]["source"], listed[PIPELINE]["destination"]) == (None, None)
-    assert listed[PIPELINE]["has_end_hook"] is False
+    assert (listed[PIPELINE]["has_end_hook"], listed[PIPELINE]["end_hooks"]) == (False, [])
+    assert listed[PIPELINE]["computes_rate_limit"] is False
+    hooked = listed["dist_gaps_hooks"]
+    assert hooked["computes_rate_limit"] is True
+    assert "on_execution_failed" in hooked["end_hooks"]
+    assert "on_execution_cancelled" in listed["dist_cov_b_hooks"]["end_hooks"]
+    # Every one that has a run route says where, the two kinds alike.
+    assert listed[PIPELINE]["run_path"] == f"/pipelines/{PIPELINE}/run"
 
     # The schedule board, through the API. dist_scheduled is paused between runs, but
     # test_schedules.py resumes it for a while (that test checks both states); either way

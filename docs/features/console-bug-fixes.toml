@@ -1,0 +1,63 @@
+feature = "What the web console needed from the services to stop saying wrong things"
+
+[[cover]]
+what = """GET /pipelines says what the console had to guess. `computes_rate_limit` and
+`computes_record_rate_limit`: the pipeline works out each run's limit from its params, so the
+console no longer claims "no limit" for it. `end_hooks`: the end-of-run hooks it defines, by
+name; the manager marks every ended run's hook as fired, also where there was none, and the
+console said a hook ran that does not exist. `run_path` is null for a pipeline whose parameter
+clashes with one of the run route's own (it has no route): the console offered a Run button
+that ended in a 404."""
+source = [
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/contracts/pipelines.py",
+    "reflowfy/api/app.py",
+]
+unit = [
+    "tests/unit/test_console_metadata.py",
+    "tests/unit/test_api_app.py",
+    "tests/unit/test_console_types.py",
+]
+e2e = ["tests/e2e/test_ui_gateway.py::TestUiGateway::test_config_and_the_pipeline_list"]
+e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_the_pipeline_metadata_carries_its_description"]
+[cover.observability]
+none = "Read-only answers; a pipeline left without a run route is already logged at startup and listed in `problems`."
+
+[[cover]]
+what = """GET /analytics/pipelines/{name}/errors counts each error type over time (`parts`, as
+GET /analytics/errors does), so the Errors page keeps its trend with a pipeline picked. In both
+routes a job counts in `failed_jobs` under the type it failed with last: one that failed with
+two types was counted under each, and the types added up to more jobs than had failed."""
+source = [
+    "reflowfy/analytics/queries.py",
+    "reflowfy/contracts/analytics.py",
+    "reflowfy/reflow_manager/analytics_routes.py",
+]
+unit = ["tests/unit/test_analytics_queries.py", "tests/unit/test_analytics_routes.py"]
+e2e = [
+    "tests/e2e/test_analytics_api.py::TestAFinishedRun::test_its_errors",
+    "tests/e2e/test_analytics_api.py::TestARetriedFailure::test_a_job_that_failed_with_two_types_counts_under_its_last",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_analytics_api.py::test_the_jobs_the_workers_ran_are_the_history_the_api_answers",
+    "tests/e2e_distributed/test_analytics_api.py::test_a_job_that_two_workers_failed_differently_counts_under_its_last_error",
+]
+[cover.observability]
+none = "A read of the history; analytics_query and its metrics already time and count it."
+
+[[cover]]
+what = """The error of a per-record step counts its records from 1, as every other message about
+a record does ("record 1 of 50" on the destination side): the first record's failure read
+"record 0", so a reader who looked up "record 3" looked at the wrong one. `culprit_index`
+stays an index. `reflowfy test` prints "record 1 of N" beside the failing record."""
+source = ["reflowfy/transformations/base.py", "reflowfy/cli/commands/preview_report.py"]
+unit = [
+    "tests/unit/test_async_transformations.py",
+    "tests/unit/test_transformation_authoring.py",
+    "tests/unit/test_transformation_diagnostics.py",
+    "tests/unit/test_cli_gaps.py",
+]
+e2e = ["tests/e2e/test_framework_gaps.py::TestTransformations::test_a_per_record_step_returning_a_tuple_fails_the_job"]
+e2e_dist = ["tests/e2e_distributed/test_framework_gaps.py::TestTransformations::test_the_per_record_return_contract_fails_jobs"]
+[cover.observability]
+none = "The wording of an existing error."

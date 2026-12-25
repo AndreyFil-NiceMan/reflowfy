@@ -58,19 +58,25 @@ class DeclaredSchedule(Answer):
 
 class PipelineInfo(Answer):
     """A registered pipeline (``AbstractPipeline.to_dict``). ``steps``, ``source`` and
-    ``destination`` are None when they cannot be told without a run."""
+    ``destination`` are None when they cannot be told without a run. With
+    ``computes_rate_limit`` the pipeline works out each run's limit from its params
+    (``define_rate_limit``), so ``rate_limit`` is not what a run gets."""
 
     name: str
     description: Optional[str] = None
     parameters: List[ParameterInfo]
     rate_limit: Optional[float] = None
     record_rate_limit: Optional[float] = None
+    computes_rate_limit: bool
+    computes_record_rate_limit: bool
     config: Optional[Json] = None
     transformations: Optional[List[str]] = None
     steps: Optional[List[StepInfo]] = None
     source: Optional[SourceInfo] = None
     destination: Optional[DestinationInfo] = None
     has_end_hook: bool
+    #: Those it defines, by name (``on_execution_failed``).
+    end_hooks: List[str]
     enable_duplicate_records: bool
     job_retry: Optional[JobRetryInfo] = None
     dedup_key: Optional[str] = None
@@ -82,11 +88,12 @@ class PipelineInfo(Answer):
 
 
 class ListedPipeline(PipelineInfo):
-    """A pipeline as the API lists it: where its run route is."""
+    """A pipeline as the API lists it: where its run route is, None when it has none (a
+    parameter named like one of the route's own; ``problems`` says so)."""
 
     kind: str = one_of(("pull", "push"), "push: a PushPipeline, its records in the /run body")
     folder: str
-    run_path: str
+    run_path: Optional[str]
     runtime_parameters: List[str]
 
 

@@ -27,7 +27,7 @@ describe('A pipeline on the mock', () => {
     expect(section('Settings')).toHaveTextContent('600 jobs / min')
     expect(section('Settings')).toHaveTextContent('On, by order_id')
     expect(section('Settings')).toHaveTextContent('2 retries')
-    expect(section('Settings')).toHaveTextContent('on_execution_complete / _failed')
+    expect(section('Settings')).toHaveTextContent('on_execution_complete, on_execution_failed')
     expect(section('Parameters')).toHaveTextContent('active | inactive | all')
 
     await tab(user, /Performance/)
@@ -190,7 +190,7 @@ describe('A pipeline on the API', () => {
     expect(chain).toHaveTextContent('stampper record')
     expect(chain).toHaveTextContent('KafkaDestination')
     await tab(user, /Configuration/)
-    expect(screen.getByText('on_execution_complete / _failed')).toBeInTheDocument()
+    expect(screen.getByText('on_execution_complete, on_execution_failed')).toBeInTheDocument()
   })
 })
 

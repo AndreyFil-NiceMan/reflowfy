@@ -9,6 +9,7 @@ import type { Execution, ExecutionMode, Pipeline } from '../api/types'
 import { stringify } from '../lib/exactJson'
 import { num, shortId } from '../lib/format'
 import { limitText } from '../lib/limits'
+import { noRoute } from '../lib/pipelines'
 import { useRunForm } from '../lib/runForm'
 import { curlOf, requestOf } from '../lib/runRequest'
 import { CopyText, Empty } from './bits'
@@ -56,7 +57,13 @@ export function RunDrawer({ name, from, onClose }: Props) {
       }
     >
       {/* Another pipeline is another form: nothing typed for one is sent to the next. */}
-      {p ? <RunSteps key={p.name} p={p} from={from} prior={prior} reading={reading} opening={opening} onClose={onClose} /> : <Empty title={`No pipeline named ${name}`} />}
+      {!p ? (
+        <Empty title={`No pipeline named ${name}`} />
+      ) : p.run_path === null ? (
+        <Empty title="No run route">{noRoute(p.name)}</Empty>
+      ) : (
+        <RunSteps key={p.name} p={p} from={from} prior={prior} reading={reading} opening={opening} onClose={onClose} />
+      )}
     </Drawer>
   )
 }
@@ -76,6 +83,13 @@ interface Step {
 /** The step a field is in, by its id: every other field is one of the parameters. */
 const stepOf = (field: string): Step['id'] =>
   field === 'reason' ? 'request' : ['when', 'rate', 'record-rate', 'extra-params'].includes(field) ? 'run-options' : 'parameters'
+
+/** A limit as the closed step says it: the one asked for, else the pipeline's own. */
+function limitSaid(asked: number | null | undefined, own: number | null, computed: boolean, unit: 'jobs' | 'records'): string[] {
+  if ((asked ?? null) === null && computed) return [`${unit === 'jobs' ? 'job' : 'record'} rate limit decided by the pipeline`]
+  const limit = asked ?? own
+  return limit ? [limitText(limit, unit)] : []
+}
 
 const records = (n: number) => `${num(n)} ${n === 1 ? 'record' : 'records'}`
 
@@ -170,9 +184,10 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
   const jobs = pushed === null ? 0 : Math.ceil(pushed / perJob)
   const start = later ? new Date(form.when).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : 'Now'
   const given = Object.entries(params).filter(([k]) => k !== 'records').map(([k, v]) => `${k}=${typeof v === 'object' || String(v).trim() === '' ? stringify(v) : String(v)}`)
-  const jobRate = options.rate_limit ?? p.rate_limit
-  const recordRate = options.record_rate_limit ?? p.record_rate_limit
-  const limits = [...(jobRate ? [limitText(jobRate, 'jobs')] : []), ...(recordRate ? [limitText(recordRate, 'records')] : [])]
+  const limits = [
+    ...limitSaid(options.rate_limit, p.rate_limit, p.computes_rate_limit, 'jobs'),
+    ...limitSaid(options.record_rate_limit, p.record_rate_limit, p.computes_record_rate_limit, 'records'),
+  ]
   const curl = curlOf(requestOf(p, form, mode), token)
 
   const steps: Step[] = [

@@ -274,7 +274,7 @@ class TestRenderFailure:
 
         assert "Transformation #1 failed: enrich" in text
         assert "received" not in text  # records_in unknown
-        assert "Failing record (index 0):" in text  # no "of N" without a count
+        assert "Failing record (record 1):" in text  # no "of N" without a count
         assert "… (-v for the full record)" in text
 
     def test_a_skip_record_in_a_batch_step_shows_what_to_do_instead(self) -> None:

@@ -2,7 +2,8 @@
 
 Two records a job. A job holding a record with ``"fail": true`` fails (``KeyError`` from
 its step: not retried), one with ``"skip": true`` is dropped by ``SkipJob``, the others
-complete through two steps to the console; ``"seconds": n`` keeps a job running that long.
+complete through two steps to the console; ``"seconds": n`` keeps a job running that long,
+``"other_error_after": t`` fails it with a ``RuntimeError`` instead once the time is past ``t``.
 The history in ClickHouse is compared with
 the job rows in Postgres.
 """
@@ -29,6 +30,8 @@ def e2e_history_check(records: Records, runtime_params: Dict[str, Any]) -> Recor
     for record in records:
         if record.get("skip"):
             raise SkipJob("asked to skip")
+        if time.time() > record.get("other_error_after", float("inf")):
+            raise RuntimeError("failed with another error")
         if record.get("fail"):
             raise KeyError("missing_field")
         time.sleep(record.get("seconds", 0))
@@ -91,6 +94,12 @@ class E2EAnalyticsApi(PushPipeline[RuntimeParams]):
 
     def define_destination(self, records: Any, runtime_params: Any) -> Destinations:
         return e2e_console(max_records_display=1)
+
+
+class E2EAnalyticsTwoErrors(E2EAnalyticsApi):
+    """A job that fails with one error type and, retried, with another."""
+
+    name = "e2e_analytics_two_errors"
 
 
 class E2EAnalyticsIdle(AbstractPipeline[RuntimeParams]):

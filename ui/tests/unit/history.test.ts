@@ -52,7 +52,7 @@ describe('error types', () => {
     const api = fakeApi()
     api.db.history = history({ errors: { orders_sync: [errorHistory({ sample_job_id: '', sample_message: null })] } })
     const [row] = await historyRead.pipelineErrors('orders_sync', '24h', 30)
-    expect(row).toMatchObject({ sample: null, message: '', pipelines: ['orders_sync'], retried: true, series: [] })
+    expect(row).toMatchObject({ sample: null, message: '', pipelines: ['orders_sync'], retried: true })
   })
 
   it('are a type once across pipelines, with when it failed and a count for each day', async () => {

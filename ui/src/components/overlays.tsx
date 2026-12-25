@@ -335,7 +335,7 @@ export function CommandPalette({ open, onClose, onGuide }: { open: boolean; onCl
       ...PAGES.map((p) => ({ group: 'Go to', label: p.label, to: p.to })),
       { group: 'Go to', label: 'Guide', to: '', run: onGuide },
     ]
-    const runs: Item[] = pipelines.map((p) => ({ group: 'Run', label: `Run ${p.name}`, sub: p.folder, to: `/pipelines/${p.name}/run` }))
+    const runs: Item[] = pipelines.filter((p) => p.run_path !== null).map((p) => ({ group: 'Run', label: `Run ${p.name}`, sub: p.folder, to: `/pipelines/${p.name}/run` }))
     const pipes: Item[] = pipelines.map((p) => ({ group: 'Pipelines', label: p.name, sub: `${p.folder}/`, to: `/pipelines/${p.name}` }))
     const execs: Item[] = executions.slice(0, 40).map((e) => ({
       group: 'Executions',

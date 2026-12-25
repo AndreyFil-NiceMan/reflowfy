@@ -107,6 +107,8 @@ class ErrorTypeHistory(Answer):
     sample_message: Optional[str]
     sample_job_id: str
     sample_execution_id: str
+    #: Failures in each equal part of the range, oldest first.
+    over_time: List[int]
 
 
 class PipelineErrors(Answer):
@@ -119,8 +121,6 @@ class PipelineErrors(Answer):
 
 class ErrorTypeAcross(ErrorTypeHistory):
     pipelines: List[str]
-    #: Failures in each equal part of the range, oldest first.
-    over_time: List[int]
 
 
 class ErrorsHistory(Answer):

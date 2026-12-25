@@ -13,13 +13,14 @@ import { useAddressParams } from '../lib/addressParams'
 import { stringify } from '../lib/exactJson'
 import { ago, countdown, cronText, dayClock, duration, num, plural, rate, stepModeLabel, triggerLabel } from '../lib/format'
 import { limitText } from '../lib/limits'
-import { lastRunState, nextSchedule, type LastRun } from '../lib/pipelines'
+import { lastRunState, nextSchedule, noRoute, type LastRun } from '../lib/pipelines'
 import { CopyText, Empty, JobBars, JobsCell, Skeleton, StateBadge } from './bits'
 import { ConnectorIcon, StepIcon } from './ConnectorIcon'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from './levels'
 import { LoadProblems } from './LoadProblems'
 import { RunLink } from './RunLink'
 import { runAddress } from '../lib/runAddress'
+import { RunPipelineLink } from './RunPipelineLink'
 import { ExecutionPanel } from './ExecutionPanel'
 import { Drawer } from './overlays'
 import { PauseSchedule, useResume } from './PauseSchedule'
@@ -56,9 +57,7 @@ export function PipelinePanel({ name, lastRuns, onClose }: { name: string | unde
       }
       actions={
         p && (
-          <Link className={buttonVariants({ size: 'sm' })} to={`/pipelines/${p.name}/run`} state={{ back: pathname + search }}>
-            <Play /> Run
-          </Link>
+          <RunPipelineLink p={p} className={buttonVariants({ size: 'sm' })} state={{ back: pathname + search }} />
         )
       }
     >
@@ -382,9 +381,9 @@ function Configuration({ p }: { p: Pipeline }) {
         <CardContent>
           <dl className="kv">
             <dt>Job rate limit</dt>
-            <dd className="num">{limitText(p.rate_limit, 'jobs')}</dd>
+            <dd className="num">{p.computes_rate_limit ? 'Decided for each run (define_rate_limit)' : limitText(p.rate_limit, 'jobs')}</dd>
             <dt>Record rate limit</dt>
-            <dd className="num">{limitText(p.record_rate_limit, 'records')}</dd>
+            <dd className="num">{p.computes_record_rate_limit ? 'Decided for each run (define_record_rate_limit)' : limitText(p.record_rate_limit, 'records')}</dd>
             <dt>Kind</dt>
             <dd>{p.kind === 'push' ? `PushPipeline, ${plural(p.records_per_job!, 'record')} per job` : 'Pulls from its source'}</dd>
             <dt>Content dedup</dt>
@@ -396,9 +395,9 @@ function Configuration({ p }: { p: Pipeline }) {
                 : 'Off: failed jobs stay failed'}
             </dd>
             <dt>End hook</dt>
-            <dd>{p.has_end_hook ? 'on_execution_complete / _failed' : 'None'}</dd>
+            <dd>{p.end_hooks.join(', ') || 'None'}</dd>
             <dt>Run path</dt>
-            <dd><CopyText text={p.run_path} /></dd>
+            <dd>{p.run_path === null ? noRoute(p.name) : <CopyText text={p.run_path} />}</dd>
             <dt>Try it locally</dt>
             <dd><CopyText text={`reflowfy test ${p.name}`} /></dd>
           </dl>

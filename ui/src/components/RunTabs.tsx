@@ -9,6 +9,7 @@ import { stringify } from '../lib/exactJson'
 import { ago, duration, fullTime, num, plural, short, shortId } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { noJobs, type NoJobs } from '../lib/noJobs'
+import { endHook } from '../lib/pipelines'
 import { Empty, Skeleton, StateBadge, stateLabel } from './bits'
 import { Segmented } from './controls'
 import type { SetSpot } from './ExecutionPanel'
@@ -306,15 +307,17 @@ export function ConfigurationTab({ e, unread }: { e: Execution; unread: boolean 
 /** The manager marks every ended run's hooks as fired, whether or not there was one to call. */
 export function TimelineTab({ e }: { e: Execution }) {
   // null: the pipeline is no longer registered, so nothing says.
-  const hasHook = useStore((s) => s.pipelines.find((p) => p.name === e.pipeline_name)?.has_end_hook ?? null)
-  const hooks = hasHook === false ? null : e.hooks
+  const defined = useStore((s) => s.pipelines.find((p) => p.name === e.pipeline_name)?.end_hooks ?? null)
+  const called = endHook(e.state)
+  const none = defined === null ? false : defined.length === 0 || (e.completed_at !== null && !defined.includes(called))
+  const hooks = none ? null : e.hooks
   const events: { at: string | null; text: string; tone?: 'fail' | 'warn' }[] = [
     { at: e.created_at, text: `Execution created (${e.triggered_by === 'api' ? 'POST /run' : e.triggered_by})` },
     { at: e.started_at, text: 'Planning started: source split into jobs' },
     ...(e.plan_complete ? [{ at: e.started_at, text: e.total_jobs === 0 ? 'Plan complete: no jobs' : `Plan complete: ${plural(e.total_jobs, 'job')}${e.stats_read ? ` in ${plural(e.checkpoints_total, 'checkpoint')}` : ''}` }] : []),
     ...(e.state === 'paused' ? [{ at: null, text: 'Paused by operator', tone: 'warn' as const }] : []),
     ...(e.completed_at ? [{ at: e.completed_at, text: `Execution ${e.state}`, tone: e.state === 'failed' ? ('fail' as const) : undefined }] : []),
-    ...(hooks?.fired_at ? [{ at: hooks.fired_at, text: `on_execution_${e.state === 'completed' ? 'complete' : e.state} fired` }] : []),
+    ...(hooks?.fired_at ? [{ at: hooks.fired_at, text: `${called} fired` }] : []),
     ...(hooks?.finished_at
       ? [{ at: hooks.finished_at, text: hooks.error ? `Hook failed: ${hooks.error}` : 'Hook finished', tone: hooks.error ? ('fail' as const) : undefined }]
       : []),
@@ -352,8 +355,8 @@ export function TimelineTab({ e }: { e: Execution }) {
             </dl>
           ) : (
             <p className="dim">
-              {hasHook === false
-                ? 'This pipeline defines no on_execution_* hook.'
+              {none
+                ? `This pipeline defines no ${defined?.length ? called : 'on_execution_*'} hook.`
                 : 'Hooks run once, when the execution ends. A hook error never changes the execution’s state.'}
             </p>
           )}

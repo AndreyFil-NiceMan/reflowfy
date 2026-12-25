@@ -48,3 +48,10 @@ export function stands(p: Pipeline, runs: PipelineRuns | undefined, as: Standing
   if (as === 'running') return runs !== undefined && (runs.open > 0 || OPEN.has(runs.last?.state ?? null))
   return runs?.last !== undefined && (runs.last.state === 'failed' || runs.last.failed_jobs > 0)
 }
+
+/** The end-of-run hook that the manager calls for a run that ended so. */
+export const endHook = (state: ExecutionState) => `on_execution_${state === 'completed' ? 'complete' : state}`
+
+/** Why a pipeline without a run route cannot be started from here. */
+export const noRoute = (name: string) =>
+  `The API cannot run ${name}: one of its parameters has a name that the run route uses itself. Rename that parameter in the code.`

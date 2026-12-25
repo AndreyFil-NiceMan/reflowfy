@@ -63,7 +63,6 @@ export function Errors() {
   const error = !known ? null : history ? read.error : live ? dayError : null
   const rows = answered ?? []
   const loaded = settled && (answered !== null || error !== null)
-  // One pipeline's types come from the history without their counts over time.
   const trend = rows.some((r) => r.series.length > 0)
   const totalJobs = rows.reduce((a, r) => a + r.failed_jobs, 0)
 

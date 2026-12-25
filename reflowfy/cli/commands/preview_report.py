@@ -429,8 +429,8 @@ def render_failure(exc: BaseException, opts: TestOptions, indent: str = "") -> N
         if exc.records_in is not None:
             console.print(f"{indent}   [dim]received {exc.records_in} records[/dim]")
 
-        if exc.culprit_record is not None:
-            where = f"index {exc.culprit_index}"
+        if exc.culprit_record is not None and exc.culprit_index is not None:
+            where = f"record {exc.culprit_index + 1}"
             if exc.records_in:
                 where += f" of {exc.records_in}"
             console.print(f"\n{indent}   [bold]Failing record[/bold] [dim]({where})[/dim]:")

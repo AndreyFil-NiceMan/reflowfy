@@ -81,14 +81,19 @@ export interface Pipeline {
   rate_limit: number | null
   /** Records per minute, every worker of a run together; null or 0: none. */
   record_rate_limit: number | null
+  /** The pipeline works out each run's limit from its parameters: the one above is not what a run gets. */
+  computes_rate_limit: boolean
+  computes_record_rate_limit: boolean
   enable_duplicate_records: boolean
   dedup_key: string | null
   job_retry: JobRetryConfig | null
   records_per_job: number | null
-  has_end_hook: boolean
+  /** The end-of-run hooks it defines, by name (`on_execution_failed`). */
+  end_hooks: string[]
   schedules: Schedule[]
-  /** The API's typed run route (POST), e.g. /pipelines/billing/orders/run. */
-  run_path: string
+  /** The API's typed run route (POST), e.g. /pipelines/billing/orders/run. Null: it has none, as a
+   * parameter of the pipeline is named like one of the route's own. */
+  run_path: string | null
 }
 
 export interface ChildRun {

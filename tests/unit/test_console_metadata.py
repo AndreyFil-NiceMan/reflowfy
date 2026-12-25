@@ -146,7 +146,26 @@ def test_what_cannot_be_told_without_a_run_is_none() -> None:
 
     assert meta["steps"] == [] and meta["transformations"] == []
     assert meta["source"] is None and meta["destination"] is None
-    assert meta["has_end_hook"] is False
+    assert meta["has_end_hook"] is False and meta["end_hooks"] == []
+    assert meta["computes_rate_limit"] is False and meta["computes_record_rate_limit"] is False
+
+
+class _Computed(_Opaque):
+    name = "console_meta_computed"
+    rate_limit = 5
+
+    def define_rate_limit(self, runtime_params: Any) -> Any:
+        return 100
+
+    def on_execution_failed(self, summary: Any, runtime_params: Any) -> None: ...
+
+
+def test_a_limit_worked_out_for_each_run_and_the_hooks_defined_are_said() -> None:
+    meta = _Computed().to_dict()
+
+    # The attribute is not what a run gets, so the console must not claim it.
+    assert meta["computes_rate_limit"] is True and meta["computes_record_rate_limit"] is False
+    assert meta["has_end_hook"] is True and meta["end_hooks"] == ["on_execution_failed"]
 
 
 class _Nameless(_Opaque):

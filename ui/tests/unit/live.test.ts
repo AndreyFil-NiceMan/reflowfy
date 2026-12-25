@@ -25,7 +25,7 @@ describe('toPipeline', () => {
       dedup_key: 'order_id',
       job_retry: { max_retries: 2, backoff_seconds: 30, multiplier: 2, max_backoff_seconds: 600 },
       records_per_job: null,
-      has_end_hook: true,
+      end_hooks: ['on_execution_complete', 'on_execution_failed'],
       run_path: '/pipelines/sales/orders_sync/run',
       // Settings that are not text (params) stay out of the summary; credentials come masked.
       source: { type: 'SqlSource', summary: 'SqlSource · connection_url=*** query=SELECT * FROM orders id_column=id' },
@@ -44,7 +44,7 @@ describe('toPipeline', () => {
 
   it('files a root pipeline under pipelines/ and fills what is missing', () => {
     const p = live.toPipeline(PUSH_PIPELINE, [])
-    expect(p).toMatchObject({ folder: 'pipelines', kind: 'push', records_per_job: 50, job_retry: null, dedup_key: null, rate_limit: null, has_end_hook: false })
+    expect(p).toMatchObject({ folder: 'pipelines', kind: 'push', records_per_job: 50, job_retry: null, dedup_key: null, rate_limit: null, end_hooks: [] })
     // An API from before `steps`/`source`/`destination`: the names, and placeholders for the ends.
     expect(live.toPipeline({ ...PUSH_PIPELINE, steps: null, source: null, destination: null, transformations: ['a'] }, [])).toMatchObject({
       transformations: [{ name: 'a', mode: 'batch' }],

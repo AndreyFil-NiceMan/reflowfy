@@ -146,7 +146,10 @@ export const PIPELINE: A.ListedPipeline = {
   ],
   source: { type: 'SqlSource', config: { connection_url: '***', query: 'SELECT * FROM orders', id_column: 'id', params: {} } },
   destination: { type: 'KafkaDestination' },
+  computes_rate_limit: false,
+  computes_record_rate_limit: false,
   has_end_hook: true,
+  end_hooks: ['on_execution_complete', 'on_execution_failed'],
   enable_duplicate_records: false,
   dedup_key: 'order_id',
   job_retry: { max_retries: 2, backoff_seconds: 30, multiplier: 2, max_backoff_seconds: 600, retry_on: ['reflowfy.destinations.base.DestinationError'], never_retry: [] },
@@ -171,7 +174,10 @@ export const PUSH_PIPELINE: A.ListedPipeline = {
   steps: [],
   source: null,
   destination: null,
+  computes_rate_limit: false,
+  computes_record_rate_limit: false,
   has_end_hook: false,
+  end_hooks: [],
   enable_duplicate_records: true,
   dedup_key: null,
   job_retry: null,
@@ -285,7 +291,10 @@ export function listedPipeline(over: Partial<A.ListedPipeline> = {}): A.ListedPi
   return {
     name,
     parameters: [],
+    computes_rate_limit: false,
+    computes_record_rate_limit: false,
     has_end_hook: false,
+    end_hooks: [],
     enable_duplicate_records: true,
     schedules: [],
     is_scheduled: false,
@@ -449,6 +458,7 @@ export function errorHistory(over: Partial<A.ErrorTypeHistory> = {}): A.ErrorTyp
     sample_message: 'DestinationError: HTTP 503 Service Unavailable',
     sample_job_id: 'j-hist-1',
     sample_execution_id: 'e-hist-1',
+    over_time: [],
     ...over,
   }
 }
@@ -759,7 +769,11 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       if (c.path === '/analytics/pipelines') return ok('GET /analytics/pipelines', { window, pipelines: h.pipelines })
       if ((hit = m(/^\/analytics\/pipelines\/([^/]+)\/(errors|steps|timeseries)$/))) {
         const pipeline = decodeURIComponent(hit[1])
-        if (hit[2] === 'errors') return ok('GET /analytics/pipelines/{pipeline_name}/errors', { window, pipeline, errors: h.errors[pipeline] ?? [] })
+        if (hit[2] === 'errors') {
+          const parts = Number(c.query.parts ?? 24)
+          const errors = (h.errors[pipeline] ?? []).map((e) => ({ ...e, over_time: [...Array<number>(parts - 1).fill(0), e.failures] }))
+          return ok('GET /analytics/pipelines/{pipeline_name}/errors', { window, pipeline, errors })
+        }
         if (hit[2] === 'steps') return ok('GET /analytics/pipelines/{pipeline_name}/steps', { window, pipeline, steps: h.steps[pipeline] ?? [] })
         return ok('GET /analytics/pipelines/{pipeline_name}/timeseries', {
           window,

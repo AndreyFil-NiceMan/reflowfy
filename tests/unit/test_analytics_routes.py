@@ -107,8 +107,8 @@ class FakeQueries:
         self._check("timeseries", pipeline, metric, interval)
         return Queries("rf", _NoRows).timeseries(pipeline, metric, interval, window)
 
-    def errors(self, pipeline: str, window: Any) -> Dict[str, Any]:
-        self._check("errors", pipeline)
+    def errors(self, pipeline: str, window: Any, parts: int) -> Dict[str, Any]:
+        self._check("errors", pipeline, parts)
         return {"window": window.window(), "pipeline": pipeline, "errors": []}
 
     def errors_across(self, window: Any, parts: int) -> Dict[str, Any]:
@@ -375,6 +375,15 @@ class TestOnePipeline:
             response = client.get(f"/analytics/pipelines/orders/{path}")
             assert response.status_code == 200 and response.json()["pipeline"] == "orders"
         assert [call[0] for call in queries.asked] == ["errors", "steps", "skip_reasons"]
+
+    def test_errors_are_cut_into_the_parts_asked_for(
+        self, client: TestClient, queries: FakeQueries
+    ) -> None:
+        path = "/analytics/pipelines/orders/errors"
+        assert client.get(path, params={"parts": 6}).status_code == 200
+        assert client.get(path).status_code == 200
+        assert [call[2] for call in queries.asked] == [6, 24]
+        assert client.get(path, params={"parts": 0}).status_code == 422
 
     def test_a_metric_not_listed_is_a_422(self, client: TestClient) -> None:
         response = client.get("/analytics/pipelines/orders/timeseries", params={"metric": "x"})

@@ -92,6 +92,7 @@ NO_TELEMETRY = "telemetry is off: run the collector and set TELEMETRY_ENABLED=tr
 
 FROM = Query(None, alias="from", description="Start of the range (UTC); default: a day before `to`")
 TO = Query(None, alias="to", description="End of the range (UTC, exclusive); default: now")
+PARTS = Query(24, ge=1, le=100, description="`over_time` holds this many counts")
 
 
 def get_settings() -> AnalyticsSettings:
@@ -202,7 +203,7 @@ def analytics_overview(
 def analytics_errors(
     start: Optional[datetime] = FROM,
     end: Optional[datetime] = TO,
-    parts: int = Query(24, ge=1, le=100, description="`over_time` holds this many counts"),
+    parts: int = PARTS,
     settings: AnalyticsSettings = Depends(get_settings),
     queries: Queries = Depends(get_queries),
 ) -> Dict[str, Any]:
@@ -257,13 +258,15 @@ def analytics_pipeline_errors(
     pipeline_name: str,
     start: Optional[datetime] = FROM,
     end: Optional[datetime] = TO,
+    parts: int = PARTS,
     settings: AnalyticsSettings = Depends(get_settings),
     queries: Queries = Depends(get_queries),
 ) -> Dict[str, Any]:
     """The pipeline's failures by error type: counts, runs affected, first and last seen,
-    the latest message (masked) and the job it came from."""
+    the latest message (masked) and the job it came from, the failures in each equal part
+    of the range."""
     window = _window(settings, start, end)
-    return _ask(lambda: queries.errors(pipeline_name, window))
+    return _ask(lambda: queries.errors(pipeline_name, window, parts))
 
 
 @router.get(

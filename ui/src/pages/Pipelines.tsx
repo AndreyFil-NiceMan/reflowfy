@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowRight, ChevronsDownUp, ChevronsUpDown, Pause, Play, Search, X } from 'lucide-react'
+import { ArrowRight, ChevronsDownUp, ChevronsUpDown, Pause, Search, X } from 'lucide-react'
 import { pipelineSummaries, rangeAllowed, type RangeKey } from '../api/analytics'
 import * as historyRead from '../api/history'
 import { useLastRuns, type LastRuns } from '../api/lastRuns'
@@ -17,6 +17,7 @@ import { LoadProblems } from '../components/LoadProblems'
 import { useLevel } from '../components/levels'
 import { PipelinePanel } from '../components/PipelinePanel'
 import { RunDrawer } from '../components/RunDrawer'
+import { RunPipelineLink } from '../components/RunPipelineLink'
 import { ago, countdown, cronText, num, plural, rate } from '../lib/format'
 import { nextSchedule, olderOpen, stands, type Standing } from '../lib/pipelines'
 import { Badge } from '@/components/ui/badge'
@@ -277,9 +278,7 @@ export function Pipelines({ run = false }: { run?: boolean }) {
                             <NextRun p={p} />
                           </TableCell>
                           <TableCell className="text-right">
-                            <Link className={buttonVariants({ variant: 'outline', size: 'sm' })} to={`/pipelines/${p.name}/run`} aria-label={`Run ${p.name}`} onClick={(e) => e.stopPropagation()}>
-                              <Play /> Run
-                            </Link>
+                            <RunPipelineLink p={p} className={buttonVariants({ variant: 'outline', size: 'sm' })} aria-label={`Run ${p.name}`} onClick={(e) => e.stopPropagation()} />
                           </TableCell>
                         </TableRow>
                       )

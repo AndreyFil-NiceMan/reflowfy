@@ -71,7 +71,7 @@ interface ScheduleSeed {
   paused?: { reason: string; agoMin: number }
 }
 
-interface PipelineSeed extends Omit<Pipeline, 'schedules' | 'run_path'> {
+interface PipelineSeed extends Omit<Pipeline, 'schedules' | 'run_path' | 'computes_rate_limit' | 'computes_record_rate_limit'> {
   scheduleSeeds: ScheduleSeed[]
 }
 
@@ -106,7 +106,7 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     dedup_key: 'order_id',
     job_retry: { max_retries: 2, backoff_seconds: 30, multiplier: 2, max_backoff_seconds: 600 },
     records_per_job: null,
-    has_end_hook: true,
+    end_hooks: ['on_execution_complete', 'on_execution_failed'],
     scheduleSeeds: [
       {
         name: 'nightly',
@@ -143,7 +143,7 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     dedup_key: null,
     job_retry: null,
     records_per_job: 100,
-    has_end_hook: false,
+    end_hooks: [],
     scheduleSeeds: [],
   },
   {
@@ -174,7 +174,7 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     dedup_key: 'customer_id',
     job_retry: { max_retries: 3, backoff_seconds: 60, multiplier: 2, max_backoff_seconds: 900 },
     records_per_job: null,
-    has_end_hook: true,
+    end_hooks: ['on_execution_complete', 'on_execution_failed'],
     scheduleSeeds: [
       {
         name: 'eu_hourly',
@@ -206,7 +206,7 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     dedup_key: 'contact_id',
     job_retry: null,
     records_per_job: 250,
-    has_end_hook: false,
+    end_hooks: [],
     scheduleSeeds: [],
   },
   {
@@ -236,7 +236,7 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     dedup_key: null,
     job_retry: null,
     records_per_job: null,
-    has_end_hook: false,
+    end_hooks: [],
     scheduleSeeds: [
       { name: 'quarter_hourly', cron: '*/15 * * * *', description: 'Every market, every 15 minutes', params: { market: 'de' } },
     ],
@@ -262,7 +262,7 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     dedup_key: 'invoice_number',
     job_retry: { max_retries: 2, backoff_seconds: 120, multiplier: 2, max_backoff_seconds: 600 },
     records_per_job: null,
-    has_end_hook: true,
+    end_hooks: ['on_execution_complete', 'on_execution_failed'],
     scheduleSeeds: [
       { name: 'daily', cron: '10 3 * * *', description: 'Yesterday’s invoices', params: { date: 'yesterday' } },
     ],
@@ -282,7 +282,7 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     dedup_key: null,
     job_retry: { max_retries: 4, backoff_seconds: 10, multiplier: 2, max_backoff_seconds: 120 },
     records_per_job: null,
-    has_end_hook: false,
+    end_hooks: [],
     scheduleSeeds: [{ name: 'five_minutes', cron: '*/5 * * * *', description: 'Latest rates', params: {} }],
   },
   {
@@ -302,7 +302,7 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     dedup_key: null,
     job_retry: null,
     records_per_job: null,
-    has_end_hook: false,
+    end_hooks: [],
     scheduleSeeds: [{ name: 'hourly', cron: '45 * * * *', description: 'Rolling 30-day cut-off', params: {} }],
   },
   {
@@ -323,7 +323,7 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     dedup_key: 'return_id',
     job_retry: null,
     records_per_job: null,
-    has_end_hook: false,
+    end_hooks: [],
     scheduleSeeds: [],
   },
 ]
@@ -361,6 +361,8 @@ export const SCHEDULES: Schedule[] = PIPELINE_SEEDS.flatMap((p) =>
 
 export const PIPELINES: Pipeline[] = PIPELINE_SEEDS.map(({ scheduleSeeds: _seeds, ...p }) => ({
   ...p,
+  computes_rate_limit: false,
+  computes_record_rate_limit: false,
   schedules: SCHEDULES.filter((s) => s.pipeline_name === p.name),
   run_path: `/pipelines/${p.folder ? `${p.folder}/` : ''}${p.name}/run`,
 }))
@@ -516,7 +518,7 @@ RUNS.forEach((seed, i) => {
     parent_execution_id: seed.parent !== undefined ? EXECUTIONS[seed.parent]?.execution_id ?? null : null,
     children: [],
     child_counts: {},
-    hooks: finished && pipeline.has_end_hook
+    hooks: finished && pipeline.end_hooks.length > 0
       ? {
           fired_at: iso(created + seed.durationMin * MIN + 42_000),
           finished_at: iso(created + seed.durationMin * MIN + 44_500),

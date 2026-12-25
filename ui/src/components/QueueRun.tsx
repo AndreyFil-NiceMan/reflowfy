@@ -38,14 +38,14 @@ export function QueueRun({ from, onClose }: { from: QueueFrom | null; onClose: (
 }
 
 /** The limit a run went at, as the form says it. Once planned, null is "went without one": on a
- * pipeline that has a limit of its own that is 0, while empty would bring the pipeline's back. */
-const ranAt = (e: Execution, limit: number | null, own: number | null | undefined) => (limit === null && own && e.plan_complete ? 0 : limit)
+ * pipeline that has a limit of its own, or works one out, that is 0, while empty would bring the pipeline's back. */
+const ranAt = (e: Execution, limit: number | null, own: number | null | undefined, computed = false) => (limit === null && (own || computed) && e.plan_complete ? 0 : limit)
 
 /** An execution to fill the form from. Its reason was for that run, so it is not copied. */
 const fromExecution = (e: Execution, p: Pipeline | undefined): Prefill => ({
   params: e.runtime_params,
-  rate_limit: ranAt(e, e.rate_limit, p?.rate_limit),
-  record_rate_limit: ranAt(e, e.record_rate_limit, p?.record_rate_limit),
+  rate_limit: ranAt(e, e.rate_limit, p?.rate_limit, p?.computes_rate_limit),
+  record_rate_limit: ranAt(e, e.record_rate_limit, p?.record_rate_limit, p?.computes_record_rate_limit),
   reason: null,
 })
 

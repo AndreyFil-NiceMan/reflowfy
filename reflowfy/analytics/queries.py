@@ -94,9 +94,11 @@ _FAILED_IN_RANGE = """job_id IN (
 
 def _error_columns(jobs: str) -> str:
     """What the failures of one error type add up to, as ``_error_type`` reads them. A job of
-    ``failed_jobs`` is one (of those ``jobs`` names) whose latest outcome is the failure."""
-    return f"""error_type, count() AS failures, uniqExactIf(job_id, job_id IN (
-           SELECT job_id FROM {{db}}.job_outcomes
+    ``failed_jobs`` is one (of those ``jobs`` names) whose latest outcome is a failure of this
+    type: a job that failed first with another is in that one's ``failures`` alone, so the
+    types add up to the jobs that failed."""
+    return f"""error_type, count() AS failures, uniqExactIf(job_id, (job_id, error_type) IN (
+           SELECT job_id, argMax(error_type, completed_at) FROM {{db}}.job_outcomes
            WHERE {jobs}
              AND completed_at >= {{start:DateTime64(3, 'UTC')}}
            GROUP BY job_id
@@ -106,7 +108,16 @@ def _error_columns(jobs: str) -> str:
        max(completed_at) AS last_seen,
        argMax(error_message, completed_at) AS sample_message,
        argMax(job_id, completed_at) AS sample_job_id,
-       argMax(execution_id, completed_at) AS sample_execution_id"""
+       argMax(execution_id, completed_at) AS sample_execution_id,
+       sumMap([intDiv((toUnixTimestamp64Milli(completed_at)
+                       - toUnixTimestamp64Milli({{start:DateTime64(3, 'UTC')}})) * {{parts:UInt32}},
+                      {{span_ms:UInt64}})], [toUInt64(1)]) AS by_part"""
+
+
+def _parts_params(window: "TimeRange", parts: int) -> Dict[str, Any]:
+    """What ``_error_columns`` cuts the range into ``parts`` equal ones with."""
+    span_ms = (to_ms(window.end) - to_ms(window.start)) // timedelta(milliseconds=1)
+    return {"parts": parts, "span_ms": max(span_ms, 1)}
 
 
 #: What a run's row in a list holds, as ``history_execution`` reads it.
@@ -428,36 +439,23 @@ GROUP BY pipeline_name""",
     def errors_across(self, window: TimeRange, parts: int) -> Dict[str, Any]:
         """Every pipeline's failures by error type (the 50 most frequent types), with how
         many fell in each of ``parts`` equal parts of the range."""
-        span_ms = (to_ms(window.end) - to_ms(window.start)) // timedelta(milliseconds=1)
         rows = self.rows(
             "errors",
             """SELECT """ + _error_columns(_FAILED_IN_RANGE) + """,
-       arraySort(groupUniqArray(pipeline_name)) AS pipelines,
-       sumMap([intDiv((toUnixTimestamp64Milli(completed_at)
-                       - toUnixTimestamp64Milli({start:DateTime64(3, 'UTC')})) * {parts:UInt32},
-                      {span_ms:UInt64})], [toUInt64(1)]) AS by_part
+       arraySort(groupUniqArray(pipeline_name)) AS pipelines
 FROM {db}.job_outcomes
 WHERE completed_at >= {start:DateTime64(3, 'UTC')} AND completed_at < {end:DateTime64(3, 'UTC')}
   AND outcome = {failed:String}
 GROUP BY error_type
 ORDER BY failures DESC, error_type
 LIMIT 50""",
-            {
-                **window.params(),
-                "failed": JobState.FAILED,
-                "parts": parts,
-                "span_ms": max(span_ms, 1),
-            },
+            {**window.params(), **_parts_params(window, parts), "failed": JobState.FAILED},
         )
 
         def across(row: Mapping[str, Any]) -> Dict[str, Any]:
-            over_time = [0] * parts
-            for part, failures in zip(*cast(Sequence[Sequence[Any]], row["by_part"])):
-                over_time[int(part)] = int(failures)
             return {
-                **_error_type(row),
+                **_error_type(row, parts),
                 "pipelines": [str(name) for name in cast(Sequence[Any], row["pipelines"])],
-                "over_time": over_time,
             }
 
         return {"window": window.window(), "errors": [across(r) for r in rows]}
@@ -508,7 +506,7 @@ ORDER BY at"""
             "points": [{"at": iso(r["at"]), "value": float_or_none(r["value"])} for r in rows],
         }
 
-    def errors(self, pipeline: str, window: TimeRange) -> Dict[str, Any]:
+    def errors(self, pipeline: str, window: TimeRange, parts: int) -> Dict[str, Any]:
         rows = self.rows(
             "pipeline_errors",
             """SELECT """ + _error_columns("pipeline_name = {pipeline:String}") + """
@@ -519,12 +517,17 @@ WHERE pipeline_name = {pipeline:String}
 GROUP BY error_type
 ORDER BY failures DESC, error_type
 LIMIT 50""",
-            {**window.params(), "pipeline": pipeline, "failed": JobState.FAILED},
+            {
+                **window.params(),
+                **_parts_params(window, parts),
+                "pipeline": pipeline,
+                "failed": JobState.FAILED,
+            },
         )
         return {
             "window": window.window(),
             "pipeline": pipeline,
-            "errors": [_error_type(r) for r in rows],
+            "errors": [_error_type(r, parts) for r in rows],
         }
 
     def steps(self, pipeline: str, window: TimeRange) -> Dict[str, Any]:
@@ -910,7 +913,10 @@ _JOB_FIELDS = """job_id, execution_id, pipeline_name, outcome, error_type, error
        completed_at"""
 
 
-def _error_type(row: Mapping[str, Any]) -> Dict[str, Any]:
+def _error_type(row: Mapping[str, Any], parts: int) -> Dict[str, Any]:
+    over_time = [0] * parts
+    for part, failures in zip(*cast(Sequence[Sequence[Any]], row["by_part"])):
+        over_time[int(part)] = int(failures)
     return {
         "error_type": str(row["error_type"]) or NO_ERROR_TYPE,
         "failures": int(row["failures"]),
@@ -921,6 +927,7 @@ def _error_type(row: Mapping[str, Any]) -> Dict[str, Any]:
         "sample_message": mask_error_text(_blank_none(row["sample_message"])),
         "sample_job_id": str(row["sample_job_id"]),
         "sample_execution_id": str(row["sample_execution_id"]),
+        "over_time": over_time,
     }
 
 
