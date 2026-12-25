@@ -1,6 +1,6 @@
 import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
 import type { UserEvent } from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
 import { ago, errorGroup, execution, fakeApi, history, historyAttempt, historyStatus, jobRow, noApi, purgedRun, span, stats } from './fakeApi'
 import { onSource, pick, renderAt, toastSays } from './render'
@@ -751,6 +751,28 @@ describe('An execution on the API', () => {
     await fromMenu(user, /Force fail/)
     await user.click(within(dialog()).getByRole('button', { name: 'Mark failed' }))
     await toastSays(said)
+  })
+
+  it('leaves the question asked meanwhile open when a retry is answered', async () => {
+    const api = fakeApi()
+    const failed = api.db.executions.find((e) => e.state === 'failed')!
+    const { user } = await renderAt(`/executions?run=${failed.execution_id}`)
+    await onSource('live')
+    let release = () => {}
+    const held = new Promise<void>((done) => (release = done))
+    const answer = globalThis.fetch
+    vi.stubGlobal('fetch', async (...asked: Parameters<typeof fetch>) => {
+      if (String(asked[0]).includes('/retry-failed')) await held
+      return answer(...asked)
+    })
+    await user.click(await screen.findByRole('button', { name: /Retry failed jobs/ }))
+    await user.click(within(dialog()).getByRole('button', { name: /^Requeue/ }))
+    await user.click(within(dialog()).getByRole('button', { name: 'Back' }))
+    await fromMenu(user, /Send to DLQ/)
+    expect(await screen.findByRole('dialog', { name: 'Send to the DLQ' })).toBeInTheDocument()
+    release()
+    await toastSays(/requeued/)
+    expect(screen.getByRole('dialog', { name: 'Send to the DLQ' })).toBeInTheDocument()
   })
 
   it('reports what the manager refused', async () => {

@@ -94,11 +94,13 @@ _FAILED_IN_RANGE = """job_id IN (
 
 def _error_columns(jobs: str) -> str:
     """What the failures of one error type add up to, as ``_error_type`` reads them. A job of
-    ``failed_jobs`` is one (of those ``jobs`` names) whose latest outcome is a failure of this
-    type: a job that failed first with another is in that one's ``failures`` alone, so the
-    types add up to the jobs that failed."""
+    ``failed_jobs`` is one (of those ``jobs`` names) that is failed now, under the type of its
+    last failure in the range: one that failed first with another is in that one's ``failures``
+    alone, so the types add up to the jobs that failed."""
     return f"""error_type, count() AS failures, uniqExactIf(job_id, (job_id, error_type) IN (
-           SELECT job_id, argMax(error_type, completed_at) FROM {{db}}.job_outcomes
+           SELECT job_id, argMaxIf(error_type, completed_at, outcome = {{failed:String}}
+                                   AND completed_at < {{end:DateTime64(3, 'UTC')}})
+           FROM {{db}}.job_outcomes
            WHERE {jobs}
              AND completed_at >= {{start:DateTime64(3, 'UTC')}}
            GROUP BY job_id

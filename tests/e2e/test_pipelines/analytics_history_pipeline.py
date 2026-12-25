@@ -2,14 +2,15 @@
 
 Two records a job. A job holding a record with ``"fail": true`` fails (``KeyError`` from
 its step: not retried), one with ``"skip": true`` is dropped by ``SkipJob``, the others
-complete through two steps to the console; ``"seconds": n`` keeps a job running that long,
-``"other_error_after": t`` fails it with a ``RuntimeError`` instead once the time is past ``t``.
+complete through two steps to the console; ``"seconds": n`` keeps a job running that long.
 The history in ClickHouse is compared with
 the job rows in Postgres.
 """
 
 import time
 from typing import Any, Dict, Iterable
+
+from typing_extensions import Required
 
 from reflowfy import (
     AbstractPipeline,
@@ -20,9 +21,11 @@ from reflowfy import (
     SkipJob,
     SkipRecord,
     Transformations,
+    job,
     transformation,
 )
 from tests.e2e.test_pipelines.destinations import e2e_console
+from tests.e2e.test_pipelines.framework_gaps_pipelines import NO_RETRY, gap_destination
 
 
 @transformation("e2e_history_check")
@@ -30,8 +33,6 @@ def e2e_history_check(records: Records, runtime_params: Dict[str, Any]) -> Recor
     for record in records:
         if record.get("skip"):
             raise SkipJob("asked to skip")
-        if time.time() > record.get("other_error_after", float("inf")):
-            raise RuntimeError("failed with another error")
         if record.get("fail"):
             raise KeyError("missing_field")
         time.sleep(record.get("seconds", 0))
@@ -96,10 +97,26 @@ class E2EAnalyticsApi(PushPipeline[RuntimeParams]):
         return e2e_console(max_records_display=1)
 
 
-class E2EAnalyticsTwoErrors(E2EAnalyticsApi):
-    """A job that fails with one error type and, retried, with another."""
+class TwoErrorsParams(RuntimeParams, total=False):
+    run: Required[str]
+
+
+class E2EAnalyticsTwoErrors(AbstractPipeline[TwoErrorsParams]):
+    """A job that fails with one error type and, retried, with another: the mock answers the
+    first request with a 503 and the next with a 404."""
 
     name = "e2e_analytics_two_errors"
+
+    def define_jobs(self, runtime_params: TwoErrorsParams) -> Iterable[Any]:
+        yield job([{"id": 1}])
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Transformations:
+        return []
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Destinations:
+        return gap_destination(
+            runtime_params["run"], "two", status=404, fail_first=1, retry_config=NO_RETRY
+        )
 
 
 class E2EAnalyticsIdle(AbstractPipeline[RuntimeParams]):

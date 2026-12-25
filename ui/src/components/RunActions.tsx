@@ -1,5 +1,5 @@
 // What a person can do to a run: the buttons at the top of its panel, and what each asks first.
-import { useState, type MouseEvent } from 'react'
+import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { Ban, CalendarPlus, ChevronDown, ExternalLink, History, OctagonX, Pause, Play, RotateCcw } from 'lucide-react'
 import { kibanaLogsUrl } from '../api/analytics'
 import { cancelExecution, failure, forceFail, historyBehind, pauseExecution, resumeExecution, retryFailed, useStore } from '../api/store'
@@ -116,18 +116,28 @@ export function RunDialogs({ e, errors, act, asked, ask }: { e: Execution; error
   const type = asked?.kind === 'retry' ? asked.type : null
   const behind = asked?.kind === 'retry' && asked.behind === true
   const close = () => ask(null)
+  // The question open when an answer comes: the reader may have closed the one it was sent from,
+  // and opened another, which must stay.
+  const open = useRef<Ask | null>(null)
+  useEffect(() => {
+    open.current = asked
+    return () => {
+      open.current = null
+    }
+  }, [asked])
   const retry = (click: MouseEvent, force: boolean) =>
     void act.send(click, async () => {
+      const still = () => open.current === asked
       try {
         const { requeued } = await retryFailed(e.execution_id, type, force)
-        close()
+        if (still()) close()
         return `${plural(requeued, 'job')} requeued. The execution is running again.`
       } catch (err) {
-        if (historyBehind(err)) {
+        if (historyBehind(err) && still()) {
           ask({ kind: 'retry', type, behind: true })
           return null
         }
-        close()
+        if (still()) close()
         throw err
       }
     })

@@ -1170,13 +1170,19 @@ export function useExecutionPage(f: ExecutionFilters, size: number) {
   const all = useStore((s) => s.executions)
   const key = JSON.stringify(f)
   const [fetched, setFetched] = useState<{ key: string; rows: Execution[] | null; next: string | null; error: string | null } | null>(null)
+  const days = useStore((s) => s.history?.max_range_days ?? 0)
+  // Asked with the list's own query: a lighter one may be answered while this one still is not, and
+  // the page would go back and forth between the two stores.
   useEffect(() => {
     if (!down) return
-    const probe = () => !document.hidden && void live.read.historyExecutionPage({ limit: 1 }).then(() => commit({ history_down: false }), () => undefined)
+    const filters = JSON.parse(key) as ExecutionFilters
+    const probe = () =>
+      !document.hidden &&
+      void live.read.historyExecutionPage(historyExecutionQuery({ ...filters, before: null }, size, days, serverNow())).then(() => commit({ history_down: false }), () => undefined)
     probe()
     const t = window.setInterval(probe, 15_000)
     return () => window.clearInterval(t)
-  }, [down])
+  }, [down, key, size, days])
   useEffect(() => {
     if (!liveMode || !asked) return
     const filters = JSON.parse(key) as ExecutionFilters

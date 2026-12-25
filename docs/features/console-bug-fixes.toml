@@ -14,9 +14,9 @@ source = [
     "reflowfy/api/app.py",
 ]
 unit = [
-    "tests/unit/test_console_metadata.py",
-    "tests/unit/test_api_app.py",
-    "tests/unit/test_console_types.py",
+    "tests/unit/test_console_metadata.py::test_a_limit_worked_out_for_each_run_and_the_hooks_defined_are_said", "tests/unit/test_console_metadata.py::test_what_cannot_be_told_without_a_run_is_none",
+    "tests/unit/test_api_app.py::TestLifespan::test_a_pipeline_without_a_run_route_lists_no_path_to_it",
+    "tests/unit/test_console_types.py::test_the_committed_types_are_what_the_api_declares",
 ]
 e2e = ["tests/e2e/test_ui_gateway.py::TestUiGateway::test_config_and_the_pipeline_list"]
 e2e_dist = ["tests/e2e_distributed/test_ui_gateway.py::test_the_pipeline_metadata_carries_its_description"]
@@ -26,14 +26,17 @@ none = "Read-only answers; a pipeline left without a run route is already logged
 [[cover]]
 what = """GET /analytics/pipelines/{name}/errors counts each error type over time (`parts`, as
 GET /analytics/errors does), so the Errors page keeps its trend with a pipeline picked. In both
-routes a job counts in `failed_jobs` under the type it failed with last: one that failed with
+routes a job counts in `failed_jobs` under the type of its last failure in the range: one that failed with
 two types was counted under each, and the types added up to more jobs than had failed."""
 source = [
     "reflowfy/analytics/queries.py",
     "reflowfy/contracts/analytics.py",
     "reflowfy/reflow_manager/analytics_routes.py",
 ]
-unit = ["tests/unit/test_analytics_queries.py", "tests/unit/test_analytics_routes.py"]
+unit = [
+    "tests/unit/test_analytics_queries.py::TestOnePipeline::test_errors_mask_the_sample_and_name_an_untyped_one",
+    "tests/unit/test_analytics_routes.py::TestOnePipeline::test_errors_are_cut_into_the_parts_asked_for",
+]
 e2e = [
     "tests/e2e/test_analytics_api.py::TestAFinishedRun::test_its_errors",
     "tests/e2e/test_analytics_api.py::TestARetriedFailure::test_a_job_that_failed_with_two_types_counts_under_its_last",
@@ -52,12 +55,11 @@ a record does ("record 1 of 50" on the destination side): the first record's fai
 stays an index. `reflowfy test` prints "record 1 of N" beside the failing record."""
 source = ["reflowfy/transformations/base.py", "reflowfy/cli/commands/preview_report.py"]
 unit = [
-    "tests/unit/test_async_transformations.py",
-    "tests/unit/test_transformation_authoring.py",
-    "tests/unit/test_transformation_diagnostics.py",
-    "tests/unit/test_cli_gaps.py",
+    "tests/unit/test_async_transformations.py::test_the_first_failing_record_fails_the_step_naming_it_and_cancels_the_rest", "tests/unit/test_async_transformations.py::test_a_failing_record_fails_the_worker_job_naming_it",
+    "tests/unit/test_transformation_authoring.py::TestPerRecordStepContract::test_the_decorated_form_is_checked_too",
+    "tests/unit/test_cli_gaps.py::TestRenderFailure::test_the_failing_record_is_truncated_without_verbose",
 ]
-e2e = ["tests/e2e/test_framework_gaps.py::TestTransformations::test_a_per_record_step_returning_a_tuple_fails_the_job"]
+e2e = ["tests/e2e/test_framework_gaps.py::TestTransformations::test_a_per_record_step_returning_a_tuple_fails_the_job", "tests/e2e/cli/test_round10_cli.py::test_a_failing_record_is_shown"]
 e2e_dist = ["tests/e2e_distributed/test_framework_gaps.py::TestTransformations::test_the_per_record_return_contract_fails_jobs"]
 [cover.observability]
 none = "The wording of an existing error."

@@ -128,25 +128,29 @@ def test_the_jobs_the_workers_ran_are_the_history_the_api_answers(
 
 
 def test_a_job_that_two_workers_failed_differently_counts_under_its_last_error(
-    manager: Manager, params: Params, api: httpx.Client
+    manager: Manager, sink: Sink, channel: str, params: Params, api: httpx.Client
 ) -> None:
     pipeline = "dist_analytics_two_errors"
     since = _since()
-    turns = time.time() + 5
-    records = [{"id": 1, "fail": True, "other_error_after": turns}]
-    execution_id = manager.run(pipeline, params(records=records))
+    sink.rules(channel, fail_next=1000, fail_status=503)
+    execution_id = manager.run(pipeline, params(records=[{"id": 1}]))
     assert manager.wait(execution_id, states=ENDED, timeout=180)["state"] == "failed"
     [job] = manager.jobs(execution_id)
     wait_until_copied([str(job["job_id"])], "job_outcomes", "job_id")
-    time.sleep(max(0.0, turns + 0.5 - time.time()))
+
+    def types(**until: str) -> Dict[str, Any]:
+        path = f"/analytics/pipelines/{pipeline}/errors"
+        errors = _get(api, path, **{"from": since}, **until)["errors"]
+        return {e["error_type"]: (e["failures"], e["failed_jobs"]) for e in errors}
+
+    between = datetime.now(timezone.utc).isoformat()
+    assert types() == {"DestinationError": (1, 1)}
+    sink.rules(channel, fail_next=1000, fail_status=404)
     assert api.post(f"/executions/{execution_id}/retry-failed").status_code == 200
-
-    def types() -> Dict[str, Any]:
-        answer = _get(api, f"/analytics/pipelines/{pipeline}/errors", **{"from": since})
-        return {e["error_type"]: (e["failures"], e["failed_jobs"]) for e in answer["errors"]}
-
     found = _eventually(types, lambda t: len(t) == 2)
-    assert found == {"KeyError": (1, 0), "RuntimeError": (1, 1)}
+    assert found == {"DestinationError": (1, 0), "PermanentDestinationError": (1, 1)}
+    # Of a range before the retry, its failure there: it is still a failed job.
+    assert types(to=between) == {"DestinationError": (1, 1)}
 
 
 def test_a_pipeline_whose_runs_had_no_job_has_no_durations(

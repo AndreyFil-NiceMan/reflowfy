@@ -438,20 +438,22 @@ class TestARetriedFailure:
         """The types of a pipeline add up to its failed jobs: it was in both."""
         pipeline = "e2e_analytics_two_errors"
         since = (_now() - timedelta(seconds=5)).isoformat()
-        turns = time.time() + 5
-        records = [{"id": 1, "fail": True, "other_error_after": turns}]
-        execution_id = _start(pipeline, {"records": records})
+        execution_id = _start(pipeline, {"run": f"two-errors-{uuid.uuid4().hex[:8]}"})
         assert _ended(api, execution_id)["state"] == "failed"
         _copied(execution_id)
-        time.sleep(max(0.0, turns + 0.5 - time.time()))
+
+        def types(**until: str) -> Dict[str, Any]:
+            path = f"/analytics/pipelines/{pipeline}/errors"
+            errors = _get(api, path, **{"from": since}, **until)["errors"]
+            return {e["error_type"]: (e["failures"], e["failed_jobs"]) for e in errors}
+
+        between = _now().isoformat()
+        assert types() == {"DestinationError": (1, 1)}
         assert api.post(f"/executions/{execution_id}/retry-failed").status_code == 200
-
-        def types() -> Dict[str, Any]:
-            answer = _get(api, f"/analytics/pipelines/{pipeline}/errors", **{"from": since})
-            return {e["error_type"]: (e["failures"], e["failed_jobs"]) for e in answer["errors"]}
-
         found = _eventually(types, lambda t: len(t) == 2)
-        assert found == {"KeyError": (1, 0), "RuntimeError": (1, 1)}
+        assert found == {"DestinationError": (1, 0), "PermanentDestinationError": (1, 1)}
+        # Of a range before the retry, its failure there: it is still a failed job.
+        assert types(to=between) == {"DestinationError": (1, 1)}
 
 
 class TestAJobRetriedByItsPipeline:

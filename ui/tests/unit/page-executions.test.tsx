@@ -409,7 +409,7 @@ describe('Executions with history on', () => {
     api.db.history = history()
     api.ahead = 30 * 60_000
     // Begun 5 minutes ago, by the clock that wrote it.
-    api.db.executions[0].created_at = new Date(Date.now() + 25 * 60_000).toISOString().replace('Z', '')
+    api.db.executions[0].created_at = new Date(Date.now() + 24.5 * 60_000).toISOString().replace('Z', '')
     await renderAt('/executions')
     await onSource('live')
     await waitFor(() => expect(bodyRows()).toHaveLength(3))
@@ -441,6 +441,21 @@ describe('Executions with history on', () => {
     expect(screen.queryByText(/Only the runs Postgres/)).toBeNull()
     // Neither list was asked for the page after a cursor of the other.
     expect(api.sent('GET', /^\/analytics\/executions$/).every((c) => c.query.cursor === undefined)).toBe(true)
+  })
+
+  it('asks a ClickHouse that did not answer with the query it failed on, not a lighter one', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const api = fakeApi()
+    api.db.history = history()
+    api.fail('GET', /^\/analytics\/executions$/, 503, AWAY)
+    await renderAt('/executions?state=failed')
+    await onSource('live')
+    await screen.findByText(/Only the runs Postgres still holds/)
+    await act(async () => vi.advanceTimersByTimeAsync(16_000))
+    const asked = api.sent('GET', /^\/analytics\/executions$/).map((c) => [c.query.state, c.query.limit])
+    expect(new Set(asked.map(String)).size).toBe(1)
+    expect(asked[0][0]).toBe('failed')
+    expect(asked.length).toBeLessThan(6)
   })
 
   it('keeps the page shown when reading it again fails, and says it is the last answer', async () => {

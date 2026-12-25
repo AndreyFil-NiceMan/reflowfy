@@ -384,7 +384,7 @@ class TestOnePipeline:
         [(sql, parameters)] = client.asked
         assert (parameters["failed"], parameters["parts"]) == ("failed", 4)
         # A job counts under the type it failed with last, not under each it ever had.
-        assert "(job_id, error_type) IN (" in sql and "argMax(error_type, completed_at)" in sql
+        assert "(job_id, error_type) IN (" in sql and "argMaxIf(error_type, completed_at, outcome" in sql
 
     def test_steps_slowest_first_with_a_skip_rate(self) -> None:
         queries, _ = asking(
