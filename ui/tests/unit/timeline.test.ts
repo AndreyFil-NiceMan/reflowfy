@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { EXECUTIONS, SCHEDULES } from '../../src/api/mockData'
 import type { Execution, Schedule } from '../../src/api/types'
 import {
@@ -69,17 +69,47 @@ describe('the range', () => {
   it('goes through the address and back', () => {
     for (const range of [DEFAULT_RANGE, { last: DAY }, { from: NOW - HOUR, to: NOW }]) expect(rangeFromSearch(new URLSearchParams(rangeToSearch(range)))).toEqual(range)
     expect(rangeToSearch(DEFAULT_RANGE)).toEqual({})
-    for (const bad of ['last=x', 'last=5', 'from=9&to=3', 'from=abc', 'last=-1']) expect(rangeFromSearch(new URLSearchParams(bad))).toEqual(DEFAULT_RANGE)
+    for (const bad of ['last=x', 'last=5', 'from=9&to=3', 'from=abc', 'last=-1', 'from=1e20&to=2e20']) expect(rangeFromSearch(new URLSearchParams(bad))).toEqual(DEFAULT_RANGE)
   })
 })
 
 describe('the axis', () => {
   it('cuts a span into round steps of the reader’s clock', () => {
     expect(stepFor(6 * HOUR, 8)).toBe(HOUR)
-    expect(stepFor(400 * DAY, 3)).toBe(5 * DAY)
+    expect(stepFor(100 * DAY, 12)).toBe(10 * DAY)
+    expect(stepFor(400 * DAY, 3)).toBe(150 * DAY)
     expect(ticks([NOW - 90 * MIN, NOW], HOUR).map((t) => new Date(t).getMinutes())).toEqual([0])
     const midnight = floorTo(NOW, DAY)
     expect(new Date(midnight).getHours()).toBe(0)
+  })
+
+  it('never has more parts than fit, however long the range', () => {
+    for (const span of [90, 180, 365, 2000]) expect(ticks([NOW - span * DAY, NOW], stepFor(span * DAY, 12)).length).toBeLessThanOrEqual(13)
+  })
+
+  describe('over a change of the clock', () => {
+    const { TZ } = process.env
+    afterEach(() => {
+      if (TZ === undefined) delete process.env.TZ
+      else process.env.TZ = TZ
+    })
+
+    it.each([
+      ['America/New_York', '2026-11-01'],
+      ['Europe/Berlin', '2026-10-25'],
+      ['Europe/Berlin', '2026-03-29'],
+    ])('keeps to round times and whole days: %s, %s', (zone, day) => {
+      process.env.TZ = zone
+      const change = Date.parse(`${day}T12:00:00Z`)
+      const view: [number, number] = [change - 3 * DAY, change + 3 * DAY]
+      const days = ticks(view, DAY)
+      expect(days.map((t) => new Date(t).getHours())).toEqual([0, 0, 0, 0, 0, 0])
+      expect(new Set(days.map((t) => new Date(t).getDate())).size).toBe(6)
+      expect(ticks(view, 6 * HOUR).every((t) => new Date(t).getHours() % 6 === 0)).toBe(true)
+      // Each run is in the bucket of its own day.
+      const buckets = jobsOverTime(days.map((t) => run(t, t)), view, DAY, NOW)
+      expect(buckets.map((b) => b.done)).toEqual([0, 100, 100, 100, 100, 100, 100])
+    })
   })
 })
 
@@ -110,6 +140,23 @@ describe('finishAt', () => {
     expect(finishAt(half(), NOW)).toBe(NOW + 10 * MIN)
     expect(finishAt(half({ stats_read: true, rate_history: [0, 0, 25, 25, 25, 25, 25] }), NOW)).toBe(NOW + 2 * MIN)
     expect(finishAt(half({ stats_read: true, rate_history: [0, 0] }), NOW)).toBe(NOW + 10 * MIN)
+  })
+
+  /** The half hour that `/stats` gives, ending in these minutes. */
+  const minutes = (...last: number[]) => ({ stats_read: true, rate_history: [...Array(30 - last.length).fill(0), ...last] })
+
+  it('counts only the minutes a young run has had', () => {
+    const young = run(NOW - 1.5 * MIN, null, { jobs: { ...NO_JOBS, completed: 30 }, total_jobs: 90, ...minutes(10, 20) })
+    expect(finishAt(young, NOW)).toBe(NOW + 3 * MIN)
+  })
+
+  it('counts from when a run came back, after a pause or for a retry', () => {
+    const old = (over: Partial<Execution>) => run(NOW - 5 * HOUR, null, { jobs: { ...NO_JOBS, completed: 60 }, ...over })
+    expect(finishAt(old(minutes(20, 20)), NOW)).toBe(NOW + 2 * MIN)
+    // One job after a gap: as well a slow run.
+    expect(finishAt(old(minutes(1)), NOW)).toBe(NOW + 200 * MIN)
+    // None yet: nothing says how fast it goes now.
+    expect(finishAt(old(minutes()), NOW)).toBeNull()
   })
 
   it('says nothing of a run that is paused, planning, or has finished no job', () => {
@@ -186,7 +233,7 @@ describe('stripOf', () => {
 describe('firesIn', () => {
   const day: [number, number] = [NOW - DAY, NOW + DAY]
 
-  it('works out an even cron, however far ahead', () => {
+  it('works out a cron, however far ahead', () => {
     expect(firesIn(schedule({ cron: '*/5 * * * *' }), day, NOW)).toHaveLength(12 * 24)
     expect(firesIn(schedule({ cron: '* * * * *' }), [NOW, NOW + 10 * MIN], NOW)).toHaveLength(6)
     expect(firesIn(schedule({ cron: '5 * * * *' }), day, NOW)).toHaveLength(24)
@@ -194,9 +241,17 @@ describe('firesIn', () => {
     expect(firesIn(schedule({ cron: '5 * * * *' }), [NOW + 2 * HOUR, NOW + 4 * HOUR], NOW)[0]).toBe(NOW + 2 * HOUR + 5 * MIN)
   })
 
-  it('takes the times the manager named for any other', () => {
+  it('goes on past the twenty times the manager names', () => {
+    const upcoming_runs = Array.from({ length: 20 }, (_, i) => iso(NOW + (i + 1) * 2 * MIN))
+    // A Thursday noon to Friday noon, and a weekend with none.
+    const s = schedule({ cron: '*/2 * * * 1-5', next_run_at: upcoming_runs[0], upcoming_runs })
+    expect(firesIn(s, day, NOW)).toHaveLength(30 * 24)
+    expect(firesIn(s, [NOW + 2 * DAY, NOW + 3 * DAY], NOW)).toEqual([])
+  })
+
+  it('takes the times the manager named for a cron only it can read', () => {
     const named = [NOW + HOUR, NOW + 2 * HOUR, NOW + 3 * DAY].map(iso)
-    for (const cron of ['*/7 * * * *', '0 9 * * 1-5', '0 */2 * * *', '5,10 * * * *', 'odd']) {
+    for (const cron of ['0 9 * * 5#2', '0 0 l * *', '0 0 15w * *', 'odd']) {
       expect(firesIn(schedule({ cron, upcoming_runs: named }), day, NOW)).toEqual([NOW + HOUR, NOW + 2 * HOUR])
       expect(firesIn(schedule({ cron }), day, NOW)).toEqual([NOW + 5 * MIN])
     }

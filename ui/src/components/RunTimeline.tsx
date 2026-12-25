@@ -174,18 +174,17 @@ export function RunTimeline({
     if (times.length) fires.set(s.pipeline_name, [...(fires.get(s.pipeline_name) ?? []), ...times])
   }
 
-  // The server's counts are of every run: they stand only while nothing is filtered out.
-  const all = !wanted && !KINDS.some((k) => hidden.has(k))
-  const whole = all ? counted : null
+  // A row's numbers are of all its pipeline did in the range: the filters choose what is drawn.
   const byPipeline = new Map<string, Execution[]>()
-  for (const e of shown) {
+  for (const e of inView) {
     const mine = byPipeline.get(e.pipeline_name)
     if (mine) mine.push(e)
     else byPipeline.set(e.pipeline_name, [e])
   }
-  const names = new Set([...byPipeline.keys(), ...(hidden.has('scheduled') ? [] : fires.keys())])
+  const names = new Set([...shown.map((e) => e.pipeline_name), ...(hidden.has('scheduled') ? [] : fires.keys())])
   const rows: Row[] = [...names].map((name) => {
-    const mine = byPipeline.get(name) ?? []
+    const all = byPipeline.get(name) ?? []
+    const mine = all.filter((e) => !hidden.has(kindOf(e)))
     const due = hidden.has('scheduled') ? [] : (fires.get(name) ?? []).toSorted((a, b) => a.at - b.at)
     const groups = groupTimes(due.map((f) => f.at), view, width)
     let taken = 0
@@ -195,7 +194,8 @@ export function RunTimeline({
       runs: mine,
       ...layOut(mine, view, width, now),
       fires: groups.map((g) => due.slice(taken, (taken += g.length))),
-      totals: whole?.pipelines.get(name) ?? totalsOf(mine, view, now),
+      // The server names only the pipelines that finished a job.
+      totals: counted ? (counted.pipelines.get(name) ?? NOTHING) : totalsOf(all, view, now),
       active: mine.some((e) => !e.completed_at),
     }
   })
@@ -541,18 +541,20 @@ function One({ e, item, now, on, style, pointed, onOpen }: { e: Execution; item:
 
 function Many({ item, now, style, pointed, zoomTo }: { item: Item; now: number; style: CSSProperties; pointed: Pointed; zoomTo: (a: number, b: number) => void }) {
   const failed = item.runs.filter((e) => e.state === 'failed').length
+  const cancelled = item.runs.filter((e) => e.state === 'cancelled').length
+  const kind = failed + cancelled < item.runs.length ? 'completed' : failed > 0 ? 'failed' : 'cancelled'
   const first = item.runs[0]
   return (
     <button
       type="button"
-      className={`rt-bar ${failed === item.runs.length ? 'rt-failed' : 'rt-completed'} is-many num`}
+      className={`rt-bar rt-${kind} is-many num`}
       style={style}
-      aria-label={`${first.pipeline_name}: ${item.runs.length} runs from ${at(startOf(first))}, ${failed} failed. Zoom in on them`}
+      aria-label={`${first.pipeline_name}: ${item.runs.length} runs from ${at(startOf(first))}, ${failed} failed${cancelled ? `, ${cancelled} cancelled` : ''}. Zoom in on them`}
       onClick={() => zoomTo(startOf(first), Math.max(...item.runs.map((e) => endOf(e, now))))}
       {...pointed({ kind: 'runs', runs: item.runs })}
     >
       {item.width > 18 && num(item.runs.length)}
-      {failed > 0 && failed < item.runs.length && <u aria-hidden="true" />}
+      {failed > 0 && kind !== 'failed' && <u aria-hidden="true" />}
     </button>
   )
 }
@@ -621,6 +623,7 @@ function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
       return { ...sum, done: sum.done + t.done, failed: sum.failed + t.failed }
     }, NOTHING)
     const failed = over.runs.filter((r) => r.state === 'failed').length
+    const cancelled = over.runs.filter((r) => r.state === 'cancelled').length
     return (
       <>
         <b>{e.pipeline_name}</b>
@@ -628,6 +631,7 @@ function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
           of={[
             ['Runs', num(over.runs.length)],
             failed > 0 && ['Failed runs', bad(failed)],
+            cancelled > 0 && ['Cancelled runs', num(cancelled)],
             ['Jobs finished', num(total.done + total.failed)],
             ['From', at(startOf(e))],
             ['To', at(Math.max(...over.runs.map((r) => endOf(r, now))))],

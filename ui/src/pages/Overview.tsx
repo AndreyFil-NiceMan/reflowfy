@@ -37,7 +37,7 @@ export function Overview() {
     setOpened(null)
     if (open) document.querySelector<HTMLElement>(`[data-run="${CSS.escape(open.execution_id)}"]`)?.focus({ preventScroll: true })
   }
-  const cut = !read.loading && !read.error && read.since > time.window[0]
+  const cut = !read.loading && !read.error && read.since > Math.max(time.window[0], now - time.reach)
   const note = read.error ? (
     <span className="fail">older runs could not be read: {read.error}</span>
   ) : read.loading ? (

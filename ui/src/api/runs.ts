@@ -83,8 +83,9 @@ export function useRuns([from, to]: Window, now: number): RunsRead {
   const start = floorTo(from - span / 4, step)
   const lo = Math.max(start, now - reach)
   const hi = Math.min(to, now)
-  // The newest runs are in the store, so a window that follows the clock is read once.
-  const newest = inStore.length < PAGE ? -Infinity : startOf(inStore[PAGE - 1])
+  // Every run created since then is in the store, so a window that follows the clock is read once:
+  // it has the newest page of those Postgres holds, which keeps a finished run for a day.
+  const newest = Math.max(now - DAY, inStore.length < PAGE ? -Infinity : startOf(inStore[PAGE - 1]))
   // Cut short, a read covers only a window about as wide that ends where it did.
   const cut = read !== null && read.done && read.since > read.lo
   const covered =
@@ -209,7 +210,8 @@ export function useErrorsIn(window: Window, following: boolean, runs: Execution[
       return old ? historyRead.errorsBetween(ended ? { from: iso(since), to: iso(to) } : { from: iso(since) }) : managerErrors(since, ended ? to : null)
     },
     () => errorsOfRuns(runs, window, now),
-    settled,
+    // A range that has not begun has no errors yet, and the server refuses a start after its now.
+    settled && from < now,
     () => (ended ? null : old ? 60_000 : 10_000),
   )
   const rows = useMemo(() => [...(read.data ?? [])].sort((a, b) => b.failed_jobs - a.failed_jobs), [read.data])
