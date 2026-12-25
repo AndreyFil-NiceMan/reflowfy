@@ -1,49 +1,56 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Pause, Play } from 'lucide-react'
-import { failure, pauseSchedules, resumeSchedules, useStore } from '../api/store'
+import { Pause, Play, Search } from 'lucide-react'
+import { useStore } from '../api/store'
+import type { Schedule } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
-import { Flap, StateBadge, useNow } from '../components/bits'
-import { Dialog, useToast } from '../components/overlays'
-import { ago, clock, countdown, cronText, dayWord } from '../lib/format'
-import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
-import { Card, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Field, FieldLabel } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
+import { Empty, StateBadge, useNow } from '../components/bits'
 import { Segmented } from '../components/controls'
+import { PauseSchedule, useResume } from '../components/PauseSchedule'
+import { SchedulePanel } from '../components/SchedulePanel'
+import { useAddressParams } from '../lib/addressParams'
+import { ago, countdown, cronText, dayClock } from '../lib/format'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+
+const idOf = (s: Schedule) => `${s.pipeline_name}/${s.schedule_name}`
 
 export function Schedules() {
   const schedules = useStore((s) => s.schedules)
   const now = useNow(1000)
-  const toast = useToast()
-  const [target, setTarget] = useState<{ pipeline: string; schedule: string | null } | null>(null)
-  const [reason, setReason] = useState('')
-  const ask = (pipeline: string, schedule: string | null) => {
-    setReason('')
-    setTarget({ pipeline, schedule })
-  }
+  const resume = useResume()
+  const [address, changeAddress] = useAddressParams()
+  const [q, setQ] = useState('')
   const [filter, setFilter] = useState<'all' | 'active' | 'paused'>('all')
+  const open = schedules.find((s) => idOf(s) === address.get('schedule')) ?? null
+  const show = (s: Schedule | null) => changeAddress((p) => (s ? p.set('schedule', idOf(s)) : p.delete('schedule')))
 
-  const rows = [...schedules]
-    .filter((s) => (filter === 'all' ? true : filter === 'paused' ? s.paused : !s.paused))
-    .sort((a, b) => Date.parse(a.next_run_at) - Date.parse(b.next_run_at))
   const paused = schedules.filter((s) => s.paused).length
-  const pipelines = [...new Set(schedules.map((s) => s.pipeline_name))]
+  const text = q.trim().toLowerCase()
+  // What runs next is first; paused ones, which do not run, are last.
+  const rows = schedules
+    .filter((s) => filter === 'all' || s.paused === (filter === 'paused'))
+    .filter((s) => `${idOf(s)} ${s.description}`.toLowerCase().includes(text))
+    .sort((a, b) => Number(a.paused) - Number(b.paused) || Date.parse(a.next_run_at) - Date.parse(b.next_run_at))
+  const activeBeside = (s: Schedule) => schedules.filter((x) => x.pipeline_name === s.pipeline_name && x !== s && !x.paused).length
 
   return (
     <>
       <Crumbs title="Schedules" items={[{ label: 'Schedules' }]} />
       <div className="page-head">
-        <div>
-          <h1>Schedules</h1>
-          <p>
-            Cron schedules declared on pipeline classes. Pausing one keeps it paused across restarts; a manual run of the pipeline still
-            works.
-          </p>
-        </div>
-        <div className="actions">
+        <h1>Schedules</h1>
+      </div>
+
+      <Card render={<section />} aria-label="Schedules" className="[&>[data-slot=table-container]]:border-t-0!" data-guide="schedules">
+        <div className="filters" role="search">
+          <InputGroup className="w-72">
+            <InputGroupInput placeholder="Pipeline or schedule" aria-label="Filter schedules" value={q} onChange={(e) => setQ(e.target.value)} />
+            <InputGroupAddon>
+              <Search aria-hidden="true" />
+            </InputGroupAddon>
+          </InputGroup>
           <Segmented
             aria-label="Show"
             value={filter}
@@ -55,196 +62,78 @@ export function Schedules() {
             ]}
           />
         </div>
-      </div>
-
-      <Card render={<section />} aria-labelledby="h-next" data-guide="schedules">
-        <CardHeader>
-          <CardTitle>
-            <h2 id="h-next">Next scheduled runs</h2>
-          </CardTitle>
-          <CardDescription>times local, cron in UTC · {new Date(now).toLocaleTimeString('en-GB')}</CardDescription>
-        </CardHeader>
         {rows.length === 0 ? (
-          <p className="empty">{filter === 'paused' ? 'No schedule is paused.' : 'No schedules declared.'}</p>
+          <Empty title={schedules.length === 0 ? 'No pipeline has a schedule' : filter === 'paused' && !text ? 'No schedule is paused' : 'No schedule matches'} />
         ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead scope="col">Time</TableHead>
-                  <TableHead scope="col">Pipeline</TableHead>
-                  <TableHead scope="col">Runs</TableHead>
-                  <TableHead scope="col">Last run</TableHead>
-                  <TableHead scope="col">Departs in</TableHead>
-                  <TableHead scope="col">
-                    <span className="sr-only">Actions</span>
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {rows.map((s) => (
-                  <TableRow key={`${s.pipeline_name}/${s.schedule_name}`}>
-                    <TableCell>
-                      <span className={`num font-medium ${s.paused ? 'text-muted-foreground line-through' : ''}`}>
-                        {clock(s.next_run_at)}
-                      </span>
-                      {dayWord(s.next_run_at) && <span className="sub">{dayWord(s.next_run_at)}</span>}
-                    </TableCell>
-                    <TableCell>
-                      <Link className="primary-cell" to={`/pipelines/${s.pipeline_name}`}>
-                        {s.pipeline_name}
-                      </Link>
-                      <span className="sub">
-                        {s.schedule_name} · {s.description}
-                      </span>
-                    </TableCell>
-                    <TableCell>
-                      <span style={{ fontWeight: 600 }}>{cronText(s.cron)}</span>
-                      <span className="sub mono">{s.cron}</span>
-                    </TableCell>
-                    <TableCell>
-                      {s.last_execution_id ? (
-                        <Link className="inline-flex items-center gap-2" to={`/executions/${s.last_execution_id}`}>
-                          {s.last_state && <StateBadge state={s.last_state} />}
-                          <span className="dim">{ago(s.last_run_at)}</span>
-                        </Link>
-                      ) : (
-                        <span className="dim">Not yet</span>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      {s.paused ? (
-                        <div>
-                          <Badge variant="outline" className="border-warn/30 bg-warn-soft text-warn">
-                            <Pause size={13} aria-hidden="true" /> Paused {ago(s.paused_at)}
-                          </Badge>
-                          {s.paused_reason && <span className="sub max-w-72">{s.paused_reason}</span>}
-                        </div>
-                      ) : (
-                        <div>
-                          <span className="num font-medium">
-                            <Flap value={countdown(s.next_run_at, now)} />
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">Schedule</TableHead>
+                <TableHead scope="col">Repeats</TableHead>
+                <TableHead scope="col">Next run</TableHead>
+                <TableHead scope="col">Last run</TableHead>
+                <TableHead scope="col">
+                  <span className="sr-only">Actions</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((s) => (
+                <TableRow key={idOf(s)} className="h-12 cursor-pointer data-open:bg-(--main-soft)" data-open={s === open || undefined} onClick={() => show(s)}>
+                  <TableCell>
+                    <button type="button" className="primary-cell cursor-pointer hover:underline" aria-haspopup="dialog">
+                      {s.pipeline_name}
+                    </button>
+                    <span className="ml-2 text-muted-foreground">{s.schedule_name}</span>
+                  </TableCell>
+                  <TableCell>{cronText(s.cron)}</TableCell>
+                  <TableCell>
+                    {s.paused ? (
+                      <span className="flex items-center gap-1.5">
+                        <Pause size={13} className="shrink-0 text-warn" aria-hidden="true" />
+                        <span className="text-warn">Paused</span>
+                        {s.paused_reason && (
+                          <span className="max-w-64 truncate text-muted-foreground" title={s.paused_reason}>
+                            {s.paused_reason}
                           </span>
-                          {(s.upcoming_runs?.length ?? 0) > 1 && (
-                            <span className="sub num">then {s.upcoming_runs!.slice(1).map((at) => `${dayWord(at)} ${clock(at)}`.trim()).join(', ')}</span>
-                          )}
-                        </div>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      {s.paused ? (
-                        <Button
-                          size="sm"
-                          onClick={() => {
-                            resumeSchedules(s.pipeline_name, s.schedule_name).then(
-                              () => toast('ok', `${s.pipeline_name} / ${s.schedule_name} resumed. It runs at its next cron time, not at once.`),
-                              (err: unknown) => toast('fail', failure(err)),
-                            )
-                          }}
-                        >
-                          <Play /> Resume
-                        </Button>
-                      ) : (
-                        <Button variant="outline" size="sm" onClick={() => ask(s.pipeline_name, s.schedule_name)}>
-                          <Pause /> Pause
-                        </Button>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-        )}
-        <CardFooter className="flex-wrap justify-between gap-x-6 gap-y-1 text-xs text-muted-foreground">
-          <span>A paused schedule shows its next cron time struck through.</span>
-          <span>Resume picks the next cron time from now, so a missed run does not fire at once.</span>
-        </CardFooter>
-      </Card>
-
-      <Card render={<section />} aria-labelledby="h-by-pipeline">
-        <CardHeader>
-          <CardTitle><h2 id="h-by-pipeline">Pause every schedule of a pipeline</h2></CardTitle>
-          <CardDescription>POST /schedules/&#123;pipeline&#125;/pause</CardDescription>
-        </CardHeader>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead scope="col">Pipeline</TableHead>
-              <TableHead scope="col">Schedules</TableHead>
-              <TableHead scope="col" className="text-right">
-                <span className="sr-only">Actions</span>
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {pipelines.map((name) => {
-              const own = schedules.filter((s) => s.pipeline_name === name)
-              const p = own.filter((s) => s.paused).length
-              return (
-                <TableRow key={name}>
-                  <TableCell>
-                    <Link className="primary-cell" to={`/pipelines/${name}`}>
-                      {name}
-                    </Link>
+                        )}
+                      </span>
+                    ) : (
+                      <span className="num">
+                        in {countdown(s.next_run_at, now)} <span className="ml-1.5 text-muted-foreground">{dayClock(s.next_run_at)}</span>
+                      </span>
+                    )}
                   </TableCell>
                   <TableCell>
-                    {own.length} · {p === 0 ? 'all active' : p === own.length ? 'all paused' : `${p} paused`}
+                    {s.last_execution_id ? (
+                      <Link className="inline-flex items-center gap-2" to={`/executions/${s.last_execution_id}`} onClick={(e) => e.stopPropagation()}>
+                        {s.last_state && <StateBadge state={s.last_state} />}
+                        <span className="dim">{ago(s.last_run_at, now)}</span>
+                      </Link>
+                    ) : (
+                      <span className="dim">Not yet</span>
+                    )}
                   </TableCell>
-                  <TableCell className="text-right" style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-                    <Button variant="outline" size="sm" disabled={p === own.length} onClick={() => ask(name, null)}>
-                      <Pause /> Pause all
-                    </Button>
-                    <Button
-                      variant="outline" size="sm"
-                      disabled={p === 0}
-                      onClick={() => {
-                        resumeSchedules(name, null).then(
-                          (n) => toast('ok', `${n} ${n === 1 ? 'schedule' : 'schedules'} of ${name} resumed.`),
-                          (err: unknown) => toast('fail', failure(err)),
-                        )
-                      }}
-                    >
-                      <Play /> Resume all
-                    </Button>
+                  {/* The pause form is a child of the cell for React, so its clicks come through here too. */}
+                  <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
+                    {s.paused ? (
+                      <Button variant="outline" size="sm" onClick={() => resume(s)}>
+                        <Play /> Resume
+                      </Button>
+                    ) : (
+                      <PauseSchedule schedule={s} others={activeBeside(s)} button={<Button variant="outline" size="sm" />}>
+                        <Pause /> Pause
+                      </PauseSchedule>
+                    )}
                   </TableCell>
                 </TableRow>
-              )
-            })}
-          </TableBody>
-        </Table>
+              ))}
+            </TableBody>
+          </Table>
+        )}
       </Card>
 
-      <Dialog
-        open={target !== null}
-        onClose={() => setTarget(null)}
-        title={target?.schedule ? `Pause ${target.pipeline} / ${target.schedule}?` : `Pause every schedule of ${target?.pipeline}?`}
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setTarget(null)}>
-              Back
-            </Button>
-            <Button
-              onClick={() => {
-                if (!target) return
-                pauseSchedules(target.pipeline, target.schedule, reason).then(
-                  (n) => toast('ok', `${n} ${n === 1 ? 'schedule' : 'schedules'} paused. Manual runs still work.`),
-                  (err: unknown) => toast('fail', failure(err)),
-                )
-                setTarget(null)
-              }}
-            >
-              <Pause /> Pause
-            </Button>
-          </>
-        }
-      >
-        <p>The scheduler skips it until someone resumes it. Runs already started are not affected.</p>
-        <Field>
-          <FieldLabel htmlFor="sched-reason">
-            Reason <span className="font-normal text-muted-foreground">optional, shown to everyone</span>
-          </FieldLabel>
-          <Input id="sched-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. CRM maintenance until 14:00, INC-2291" />
-        </Field>
-      </Dialog>
+      <SchedulePanel schedule={open} now={now} onOpen={show} onClose={() => show(null)} />
     </>
   )
 }

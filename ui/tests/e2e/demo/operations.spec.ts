@@ -4,7 +4,7 @@ test('pauses a schedule with a reason and resumes it', async ({ page }) => {
   await open(page, '/schedules')
   await titled(page, 'Schedules')
   await page.getByRole('group', { name: 'Show' }).getByRole('button', { name: /Active/ }).click()
-  await page.getByRole('row', { name: /fx_rates_ingest/ }).first().getByRole('button', { name: 'Pause' }).click()
+  await page.getByRole('row', { name: /fx_rates_ingest/ }).first().getByRole('button', { name: /^Pause/ }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByLabel(/Reason/).fill('vendor outage')
   await dialog.getByRole('button', { name: /^Pause/ }).click()
@@ -15,6 +15,24 @@ test('pauses a schedule with a reason and resumes it', async ({ page }) => {
   await expect(row).toContainText('vendor outage')
   await row.getByRole('button', { name: 'Resume' }).click()
   await expect(toast(page)).toContainText('resumed. It runs at its next cron time, not at once.')
+})
+
+test('opens a schedule in the side panel, and its address opens it again', async ({ page }) => {
+  await open(page, '/schedules')
+  await page.getByRole('row', { name: /us_hourly/ }).getByText('hourly at :35').click()
+  const panel = page.getByRole('dialog')
+  await expect(panel).toContainText('CRM API returning 404 for merged contacts, INC-2291')
+  await page.reload()
+  await expect(panel).toContainText('tenant=us-east')
+
+  await panel.getByRole('button', { name: /eu_hourly/ }).click()
+  await panel.getByRole('button', { name: 'Pause', exact: true }).click()
+  await page.getByRole('dialog', { name: /^Pause/ }).getByRole('button', { name: 'Pause', exact: true }).click()
+  await expect(toast(page)).toContainText('1 schedule paused.')
+  await panel.getByRole('button', { name: 'Resume all 2' }).click()
+  await expect(toast(page)).toContainText('2 schedules of customer_sync resumed.')
+  await panel.getByRole('button', { name: 'Close' }).click()
+  await expect(page).toHaveURL(/#\/schedules$/)
 })
 
 test('runs a queued DLQ job now, cancels another and finds both in the archive', async ({ page }) => {
