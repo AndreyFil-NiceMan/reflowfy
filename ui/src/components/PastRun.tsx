@@ -41,7 +41,7 @@ export function PastRun({ run, set }: { run: Run; set: SetSpot }) {
         <TabsList variant="line" aria-label="Execution details" className="pipeline-tabs w-full *:px-2 justify-start px-0">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="jobs">
-            Jobs {(e.total_jobs ?? 0) > 0 && <Badge variant="secondary">{short(e.total_jobs ?? 0)}</Badge>}
+            Jobs {jobsOf(run) > 0 && <Badge variant="secondary">{short(jobsOf(run))}</Badge>}
           </TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="grid gap-5">
@@ -56,11 +56,16 @@ export function PastRun({ run, set }: { run: Run; set: SetSpot }) {
   )
 }
 
+/** A run whose planning failed has jobs, but its total was never written. */
+const jobsOf = (run: Run) => Math.max(run.execution.total_jobs ?? 0, Object.values(run.jobs_by_outcome).reduce((a, b) => a + b, 0))
+
 function Overview({ run, set }: { run: Run; set: SetSpot }) {
   const { execution: e, jobs_by_outcome: byOutcome, durations, slowest_jobs: slowest, failures } = run
   const begun = e.started_at ?? e.created_at
   // A run only completes on a whole plan: this one's held no job.
   const none = e.state === 'completed' && !e.total_jobs
+  // A cancelled job took no time: it never ran.
+  const slow = slowest.find((j) => j.outcome !== 'cancelled')
   return (
     <>
       <Alert variant="warning" role="note">
@@ -75,7 +80,7 @@ function Overview({ run, set }: { run: Run; set: SetSpot }) {
       <Card render={<section />} aria-labelledby="h-past-jobs">
         <CardHeader>
           <CardTitle><h3 id="h-past-jobs">Jobs</h3></CardTitle>
-          <CardDescription className="num">{none ? 'none created' : `${num(e.total_jobs ?? 0)} in all`}</CardDescription>
+          <CardDescription className="num">{none ? 'none created' : `${num(jobsOf(run))} in all`}</CardDescription>
           <CardAction>
             <Button variant="ghost" size="sm" onClick={() => set({ view: 'jobs' })}>
               See jobs <ChevronRight />
@@ -106,12 +111,12 @@ function Overview({ run, set }: { run: Run; set: SetSpot }) {
                 <dd className="num">{num(e.records_skipped ?? 0)}</dd>
               </>
             )}
-            {slowest.length > 0 && (
+            {slow && (
               <>
                 <dt>Slowest job</dt>
                 <dd>
-                  <RunLink id={e.execution_id} spot={{ job: slowest[0].job_id }} className="mono">
-                    {shortId(slowest[0].job_id)}
+                  <RunLink id={e.execution_id} spot={{ job: slow.job_id }} className="mono">
+                    {shortId(slow.job_id)}
                   </RunLink>
                 </dd>
               </>

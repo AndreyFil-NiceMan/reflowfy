@@ -6,6 +6,7 @@
 import { ApiError, api, call } from './client'
 import { stringify } from '../lib/exactJson'
 import type * as A from './schema'
+import { JOB_STATES } from './types'
 import type {
   ArchivedDlqJob,
   ChildRun,
@@ -166,7 +167,9 @@ export const isOpen = (state: Execution['state']) => state === 'running' || stat
 export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.ExecutionRow['runtime_params'] }, prev: Execution | undefined, scheduled: Set<string>, dlq: Set<string>): Execution {
   const id = r.execution_id
   const state = r.state
-  const total = r.total_jobs
+  const planned = r.plan_complete ?? (r.total_jobs > 0 || state === 'completed')
+  // The row counts its jobs once all are planned: until then keep what /stats counted.
+  const total = r.total_jobs || (planned ? 0 : (prev?.total_jobs ?? 0))
   const failed = r.jobs_failed
   const deduplicated = r.deduplicated_jobs
   // The row counts a deduplicated job as completed too; `/stats` and the console keep them apart.
@@ -212,7 +215,7 @@ export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.Executi
     completed_at: iso(r.completed_at),
     // History rows do not say. A run only completes on a whole plan; one that failed or was
     // cancelled with no job counted ended while planning.
-    plan_complete: r.plan_complete ?? (total > 0 || state === 'completed'),
+    plan_complete: planned,
     total_jobs: total,
     jobs,
     jobs_retry_scheduled: prev?.jobs_retry_scheduled ?? 0,
@@ -232,6 +235,7 @@ export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.Executi
     depth: r.depth ?? 0,
     parent_execution_id: parent,
     children: prev?.children ?? [],
+    child_counts: prev?.child_counts ?? {},
     hooks,
     error_message: r.error_message ?? null,
     // A list row has no runtime_params: keep what /stats gave rather than blank them each poll.
@@ -260,15 +264,19 @@ export function withStats(e: Execution, s: A.ExecutionStats): Execution {
     pipeline_name: c.pipeline_name,
     status: c.status,
     state: c.state ?? null,
-    records: c.records ?? 0,
+    records: c.records ?? null,
     depth: c.depth,
+    error: c.error ?? null,
   }))
   const hooks = s.hooks
   return {
     ...e,
     state: s.state,
     // With the state and plan it belongs to: the row this run was opened from may be older.
-    total_jobs: s.total_jobs,
+    started_at: s.started_at === undefined ? e.started_at : iso(s.started_at),
+    completed_at: iso(s.completed_at),
+    // total_jobs is 0 until every job is planned, and stays 0 when planning fails.
+    total_jobs: s.total_jobs || JOB_STATES.reduce((n, x) => n + jobs[x], 0),
     jobs,
     jobs_retry_scheduled: s.jobs_retry_scheduled,
     in_flight: jobs.dispatched + jobs.running,
@@ -279,7 +287,8 @@ export function withStats(e: Execution, s: A.ExecutionStats): Execution {
     checkpoints_total: s.checkpoints.length,
     checkpoints_done: s.checkpoints.filter((c) => c.state === 'completed').length,
     children,
-    hooks: hooks.fired_at || hooks.error ? { fired_at: iso(hooks.fired_at), finished_at: iso(hooks.finished_at), error: hooks.error } : e.hooks,
+    child_counts: s.child_pipelines.counts,
+    hooks: hooks.fired_at || hooks.error ? { fired_at: iso(hooks.fired_at), finished_at: iso(hooks.finished_at), error: hooks.error } : null,
     error_message: s.error_message ?? null,
     mode: s.mode === 'local' || s.mode === 'distributed' ? s.mode : e.mode,
     plan_complete: s.plan_complete ?? e.plan_complete,
@@ -674,8 +683,8 @@ export const write = {
   pause: (id: string) => call('POST /executions/{execution_id}/pause', { execution_id: id }),
   resume: (id: string) => call('POST /executions/{execution_id}/resume', { execution_id: id }),
   /** `errorType` null: every failed job; empty: those stored without a type. */
-  retryFailed: (id: string, errorType: string | null) =>
-    call('POST /executions/{execution_id}/retry-failed', { execution_id: id }, { query: { error_type: errorType } }),
+  retryFailed: (id: string, errorType: string | null, force = false) =>
+    call('POST /executions/{execution_id}/retry-failed', { execution_id: id }, { query: { error_type: errorType, force: force ? 'true' : null } }),
   forceFail: (id: string, message: string) =>
     call('PATCH /executions/{execution_id}/state', { execution_id: id }, { body: { state: 'failed', error_message: message || null } }),
   run: (p: Pipeline, params: Record<string, unknown>, mode: ExecutionMode | null, options: RunOptions) => {

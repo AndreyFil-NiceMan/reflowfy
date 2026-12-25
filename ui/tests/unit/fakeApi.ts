@@ -63,18 +63,22 @@ const checkpoint = (batch_number: number, state: A.Checkpoint['state']): A.Check
 })
 
 export function stats(e: A.ExecutionRow, over: Partial<A.ExecutionStats> = {}): A.ExecutionStats {
+  // Jobs no worker has finished: at most two of them running, or all cancelled once the run ended.
+  const left = Math.max(0, e.total_jobs - e.jobs_completed - e.jobs_failed)
+  const ended = ['completed', 'failed', 'cancelled'].includes(e.state)
+  const running = ended ? 0 : Math.min(2, left)
   return {
     ...e,
-    jobs_pending: 2,
-    jobs_running: 2,
-    jobs_cancelled: 0,
+    jobs_pending: ended ? 0 : left - running,
+    jobs_running: running,
+    jobs_cancelled: ended ? left : 0,
     jobs_retry_scheduled: 0,
     max_in_flight: 1000,
     jobs_per_minute: Array<number>(30).fill(0),
     current_checkpoint: 1,
     checkpoints: [checkpoint(0, 'completed'), checkpoint(1, 'in_progress')],
     child_pipelines: { counts: {}, runs: [] },
-    hooks: { fired_at: null, finished_at: null, error: null },
+    hooks: { fired_at: e.hooks_fired_at ?? null, finished_at: e.hooks_finished_at ?? null, error: e.hook_error ?? null },
     runtime_params: { region: 'eu' },
     ...over,
   }
@@ -838,7 +842,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       const requeued = e.jobs_failed
       e.state = 'running'
       e.jobs_failed = 0
-      e.error_message = null
+      Object.assign(e, { completed_at: null, error_message: null, hooks_fired_at: null, hooks_finished_at: null, hook_error: null })
       return ok('POST /executions/{execution_id}/retry-failed', { execution_id: e.execution_id, requeued })
     }
     if (c.method === 'PATCH' && (hit = m(/^\/executions\/([^/]+)\/state$/))) {
@@ -847,6 +851,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       const b = c.body as { state: A.ExecutionRow['state']; error_message: string | null }
       e.state = b.state
       e.error_message = b.error_message
+      e.completed_at = ago(0)
       return ok('PATCH /executions/{execution_id}/state', e)
     }
     if (c.method === 'POST' && (hit = m(/^\/pipelines\/(.+)\/run$/))) {

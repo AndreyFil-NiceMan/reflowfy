@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { useAddressParams } from '../lib/addressParams'
 import { call } from '../api/client'
-import { useErrors, useStore, useWatchExecution } from '../api/store'
+import { useErrorGroups, useStore, useWatchExecution } from '../api/store'
 import type { Execution } from '../api/types'
 import { useHistory } from '../api/useHistory'
 import { short, shortId, triggerLabel } from '../lib/format'
@@ -13,9 +13,9 @@ import { CopyText, Empty, NoJobsTag, Skeleton, StateBadge } from './bits'
 import { KibanaLink } from './levels'
 import { Drawer } from './overlays'
 import { PastRun } from './PastRun'
-import { RunActions, RunDialogs, type Ask } from './RunActions'
-import { RunOverview } from './RunOverview'
-import { ChildrenTab, ConfigurationTab, ErrorsTab, JobPanel, JobsTab, TimelineTab } from './RunTabs'
+import { RunActions, RunDialogs, useRunAct, type Ask, type RunAct } from './RunActions'
+import { RunOverview, Unread } from './RunOverview'
+import { childTotal, ChildrenTab, ConfigurationTab, ErrorsTab, JobPanel, JobsTab, TimelineTab } from './RunTabs'
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
@@ -32,6 +32,13 @@ export function ExecutionPanel() {
   const purged = id !== null && !e && watch === 'missing' && kept
   const past = useHistory(`run ${id}`, () => call('GET /analytics/executions/{execution_id}', { execution_id: id ?? '' }), () => null, purged)
   const [asked, setAsked] = useState<{ of: string; what: Ask } | null>(null)
+  // A question the reader left with the browser's Back is not asked again when the run is.
+  const [askedAt, setAskedAt] = useState(id)
+  if (id !== askedAt) {
+    setAskedAt(id)
+    setAsked(null)
+  }
+  const act = useRunAct(id)
   const ask = (what: Ask | null) => setAsked(what && id ? { of: id, what } : null)
 
   const set: SetSpot = (patch) =>
@@ -65,18 +72,20 @@ export function ExecutionPanel() {
       }
       actions={
         e ? (
-          <RunActions e={e} ask={ask} />
+          <RunActions e={e} act={act} ask={ask} />
         ) : (
           run && <KibanaLink filter={{ execution_id: run.execution_id }} from={run.started_at ?? run.created_at} to={run.completed_at ?? null} />
         )
       }
     >
       {e ? (
-        <Body key={e.execution_id} e={e} set={set} ask={ask} asked={asked?.of === e.execution_id ? asked.what : null} />
+        <Body key={e.execution_id} e={e} unread={watch === 'unread'} set={set} act={act} ask={ask} asked={asked?.of === e.execution_id ? asked.what : null} />
       ) : past.data ? (
         <PastRun key={id} run={past.data} set={set} />
       ) : watch === 'loading' || (purged && past.loading) ? (
         <Skeleton rows={6} />
+      ) : watch === 'unread' ? (
+        <Unread failed />
       ) : (
         <Empty title={`No execution ${shortId(id ?? '')}`}>
           {past.error ?? (kept ? 'It is not in Postgres and not in the history.' : 'It may belong to another environment, or the ID is mistyped.')}
@@ -86,11 +95,12 @@ export function ExecutionPanel() {
   )
 }
 
-function Body({ e, set, ask, asked }: { e: Execution; set: SetSpot; ask: (what: Ask | null) => void; asked: Ask | null }) {
+/** `unread`: the run's /stats could not be read, so only what its row in the list says is known. */
+function Body({ e, unread, set, act, ask, asked }: { e: Execution; unread: boolean; set: SetSpot; act: RunAct; ask: (what: Ask | null) => void; asked: Ask | null }) {
   const [params] = useAddressParams()
   const view = (params.get('view') ?? 'overview') as RunView
-  const errors = useErrors(e)
-  const runs = e.children.length + (e.parent_execution_id ? 1 : 0)
+  const errors = useErrorGroups(e)
+  const runs = e.stats_read ? childTotal(e) + (e.parent_execution_id ? 1 : 0) : 0
   return (
     <>
       <Tabs value={view} onValueChange={(v: RunView) => set({ view: v })} className="gap-5">
@@ -104,7 +114,7 @@ function Body({ e, set, ask, asked }: { e: Execution; set: SetSpot; ask: (what: 
             Errors {e.jobs.failed > 0 && <Badge variant="destructive">{short(e.jobs.failed)}</Badge>}
           </TabsTrigger>
           <TabsTrigger value="lineage">
-            Child runs {runs > 0 && <Badge variant="secondary">{runs}</Badge>}
+            Child runs {runs > 0 && <Badge variant="secondary">{short(runs)}</Badge>}
           </TabsTrigger>
           <TabsTrigger value="hooks">
             Timeline {e.hooks?.error && <Badge variant="destructive" aria-label="Its hook failed">!</Badge>}
@@ -112,26 +122,26 @@ function Body({ e, set, ask, asked }: { e: Execution; set: SetSpot; ask: (what: 
           <TabsTrigger value="params">Configuration</TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="grid gap-5">
-          <RunOverview e={e} errors={errors} set={set} ask={ask} />
+          <RunOverview e={e} unread={unread} errors={errors} set={set} ask={ask} />
         </TabsContent>
         <TabsContent value="jobs" className="grid gap-5">
-          <JobsTab e={e} set={set} />
+          <JobsTab e={e} unread={unread} set={set} />
         </TabsContent>
         <TabsContent value="errors" className="grid gap-5" data-guide="run-panel">
           <ErrorsTab e={e} errors={errors} ask={ask} set={set} />
         </TabsContent>
         <TabsContent value="lineage" className="grid gap-5">
-          <ChildrenTab e={e} />
+          <ChildrenTab e={e} unread={unread} />
         </TabsContent>
         <TabsContent value="hooks" className="grid gap-5">
           <TimelineTab e={e} />
         </TabsContent>
         <TabsContent value="params" className="grid gap-5">
-          <ConfigurationTab e={e} />
+          <ConfigurationTab e={e} unread={unread} />
         </TabsContent>
       </Tabs>
       <JobPanel e={e} set={set} />
-      <RunDialogs e={e} errors={errors} asked={asked} ask={ask} />
+      <RunDialogs e={e} errors={errors.groups ?? []} act={act} asked={asked} ask={ask} />
     </>
   )
 }

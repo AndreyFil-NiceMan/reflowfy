@@ -95,8 +95,11 @@ export interface ChildRun {
   pipeline_name: string
   status: 'pending' | 'started' | 'failed'
   state: ExecutionState | null
-  records: number
+  /** null: started with parameters only. */
+  records: number | null
   depth: number
+  /** Why it could not be started. */
+  error: string | null
 }
 
 export interface Execution {
@@ -131,7 +134,9 @@ export interface Execution {
   checkpoints_done: number
   depth: number
   parent_execution_id: string | null
+  /** The first 100; `child_counts` counts them all. */
   children: ChildRun[]
+  child_counts: Partial<Record<ChildRun['status'], number>>
   hooks: { fired_at: string | null; finished_at: string | null; error: string | null } | null
   error_message: string | null
   runtime_params: Record<string, unknown>

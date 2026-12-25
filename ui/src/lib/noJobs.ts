@@ -18,8 +18,9 @@ export const NO_JOBS_LABEL: Record<NoJobs, string> = {
   unplanned: 'Planning did not finish',
 }
 
-/** "1,200 jobs", or why there are none. */
+/** "1,200 jobs", "1,000 jobs so far" while they are being planned, or why there are none. */
 export function jobCount(e: Pick<Execution, 'state' | 'total_jobs' | 'plan_complete'>): string {
   const why = noJobs(e)
-  return why ? NO_JOBS_LABEL[why] : `${num(e.total_jobs)} jobs`
+  const planning = !e.plan_complete && e.state !== 'failed' && e.state !== 'cancelled'
+  return why ? NO_JOBS_LABEL[why] : `${num(e.total_jobs)} jobs${planning ? ' so far' : ''}`
 }

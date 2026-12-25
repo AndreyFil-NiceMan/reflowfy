@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as live from '../../src/api/live'
 import type { Execution, Pipeline } from '../../src/api/types'
-import { noJobs } from '../../src/lib/noJobs'
+import { jobCount, noJobs } from '../../src/lib/noJobs'
 import { PIPELINE, PUSH_PIPELINE, SCHEDULE, archivedRow, dlqRow, errorGroup, execution, fakeApi, jobRow, listedPipeline, stats, systemHealth } from './fakeApi'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -223,7 +223,7 @@ describe('withStats', () => {
       jobs_cancelled: 0,
       jobs_pending: 1,
       jobs_retry_scheduled: 2,
-      child_pipelines: { counts: { started: 1 }, runs: [{ execution_id: 'c1', pipeline_name: 'child', status: 'started', state: 'running', records: 5, depth: 1 }] },
+      child_pipelines: { counts: { started: 1, failed: 1 }, runs: [{ execution_id: 'c1', pipeline_name: 'child', status: 'started', state: 'running', records: 5, depth: 1 }, { execution_id: 'c2', pipeline_name: 'plain', status: 'failed', depth: 1, error: 'not found' }] },
       hooks: { fired_at: '2026-12-01T10:00:00', finished_at: '2026-12-01T10:00:01', error: null },
       error_message: 'oops',
       mode: 'local',
@@ -246,15 +246,37 @@ describe('withStats', () => {
       hooks: { fired_at: '2026-12-01T10:00:00Z', finished_at: '2026-12-01T10:00:01Z', error: null },
     })
     expect(e.children).toEqual([
-      { execution_id: 'c1', pipeline_name: 'child', status: 'started', state: 'running', records: 5, depth: 1 },
+      { execution_id: 'c1', pipeline_name: 'child', status: 'started', state: 'running', records: 5, depth: 1, error: null },
+      { execution_id: 'c2', pipeline_name: 'plain', status: 'failed', state: null, records: null, depth: 1, error: 'not found' },
     ])
+    expect(e.child_counts).toEqual({ started: 1, failed: 1 })
   })
 
   it('keeps what the row knew when /stats leaves it out', () => {
-    const base = live.toExecution(execution({ hooks_fired_at: '2026-12-01T10:00:00' }), undefined, none, none)
+    const base = live.toExecution(execution(), undefined, none, none)
     const e = live.withStats(base, stats(execution(), { mode: null, plan_complete: undefined, records_in: null, checkpoints: [], hooks: { fired_at: null, finished_at: null, error: null } }))
     expect(e).toMatchObject({ state: 'running', mode: 'distributed', plan_complete: true, records_known: false, checkpoints_total: 0, children: [] })
-    expect(e.hooks?.fired_at).toBe('2026-12-01T10:00:00Z')
+  })
+
+  it('takes when the run started, ended and fired its hook: the list may not hold the run', () => {
+    const listed = live.toExecution(execution(), undefined, none, none)
+    const over = execution({ state: 'failed', started_at: '2026-12-01T09:00:00', completed_at: '2026-12-01T10:00:00', hooks_fired_at: '2026-12-01T10:00:01' })
+    const ended = live.withStats(listed, stats(over))
+    expect(ended).toMatchObject({ started_at: '2026-12-01T09:00:00Z', completed_at: '2026-12-01T10:00:00Z', hooks: { fired_at: '2026-12-01T10:00:01Z' } })
+    // Retried: running again, so it has no end and no hook result yet.
+    const again = live.withStats(ended, stats(execution({ started_at: '2026-12-01T09:00:00' })))
+    expect(again).toMatchObject({ started_at: '2026-12-01T09:00:00Z', completed_at: null, hooks: null })
+  })
+
+  it('counts the jobs saved so far while the run is planned, and a list row keeps them', () => {
+    const planning = execution({ total_jobs: 0, jobs_dispatched: 0, jobs_completed: 0, plan_complete: false })
+    const e = live.withStats(live.toExecution(planning, undefined, none, none), stats(planning, { jobs_pending: 2000 }))
+    expect(e).toMatchObject({ total_jobs: 2000, jobs: { pending: 2000 } })
+    expect(jobCount(e)).toBe('2,000 jobs so far')
+    expect(live.toExecution(planning, e, none, none)).toMatchObject({ total_jobs: 2000, jobs: { pending: 2000 } })
+    const failed = live.toExecution({ ...planning, state: 'failed' }, e, none, none)
+    expect(failed).toMatchObject({ total_jobs: 2000, jobs: { pending: 0, cancelled: 2000 } })
+    expect(jobCount(failed)).toBe('2,000 jobs')
   })
 })
 
