@@ -153,20 +153,37 @@ def _dotenv_value(value: str) -> str:
     return re.split(r"\s#", value, maxsplit=1)[0].strip()
 
 
+#: How long Docker has to answer a question about an image. A working one takes well under a
+#: second; Docker Desktop waking up from its idle mode takes several.
+DOCKER_ANSWER_SECONDS = 20
+
+
 def warn_if_base_image_missing(image: str) -> None:
     """A yellow hint when ``image`` is not in the local Docker daemon.
 
     Without it the build failed with BuildKit's "pull access denied" dump for
     ``docker.io/library/reflowfy-base``, which says nothing about ``docker load``.
     Only a warning: the image may be in a registry the build pulls from.
+
+    Exits when Docker does not answer at all: the build would wait for it for ever, silently.
     """
     try:
         found = (
             _run_quietly(
-                ["docker", "image", "inspect", image], capture_output=True, check=False
+                ["docker", "image", "inspect", image],
+                capture_output=True,
+                check=False,
+                timeout=DOCKER_ANSWER_SECONDS,
             ).returncode
             == 0
         )
+    except subprocess.TimeoutExpired:
+        console.print(
+            f"❌ Docker is not responding: `docker image inspect {image}` got no answer in "
+            f"{DOCKER_ANSWER_SECONDS} seconds. Restart Docker and try again.",
+            style="red",
+        )
+        raise typer.Exit(code=1)
     except OSError:
         return  # docker could not be run at all: the build reports that itself
     if not found:
