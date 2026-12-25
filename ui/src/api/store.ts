@@ -42,6 +42,9 @@ export interface State {
   schedules: Schedule[]
   dlq: DlqJob[]
   archive: ArchivedDlqJob[]
+  /** How many more there are of each than were read. */
+  dlq_unread: number
+  archive_unread: number
   /** What the deployment has on: Postgres only, + ClickHouse history, + collector telemetry. */
   level: DataLevel
   /** Last history sync (ClickHouse), for "synced Ns ago". */
@@ -81,6 +84,8 @@ let state: State = {
   schedules: [],
   dlq: [],
   archive: [],
+  dlq_unread: 0,
+  archive_unread: 0,
   level: 'live',
   synced_at: Date.now(),
   source: 'probing',
@@ -592,26 +597,29 @@ function putOnScreen(id: string | null) {
 }
 
 async function pollCatalog() {
-  const [{ pipelines, problems }, schedules, dlq, archive] = await Promise.all([
+  const [{ pipelines, problems }, schedules, queued, ran, cancelled, archive] = await Promise.all([
     live.read.pipelines(),
     live.read.schedules(),
-    live.read.dlq(),
+    live.read.dlq('pending'),
+    live.read.dlq('completed'),
+    live.read.dlq('cancelled'),
     live.read.archive(),
   ])
   const sched = schedules.map((r) => live.toSchedule(r, state.executions))
-  const dlqRows = dlq.map(live.toDlq)
   startedBy = {
     schedule: new Set(sched.map((s) => s.last_execution_id).filter((x): x is string => Boolean(x))),
-    dlq: new Set(dlqRows.map((d) => d.execution_id).filter((x): x is string => Boolean(x))),
+    dlq: new Set(ran.jobs.map((d) => d.execution_id).filter((x): x is string => Boolean(x))),
   }
   commit({
     pipelines: pipelines.map((r) => live.toPipeline(r, sched)),
     schedules: sched,
-    dlq: dlqRows.filter((d) => d.status === 'pending'),
+    dlq: queued.jobs.map(live.toDlq),
+    dlq_unread: queued.total - queued.jobs.length,
     archive: [
-      ...dlq.filter((d) => d.status !== 'pending').map(live.toSettled),
-      ...archive.map(live.toArchived),
+      ...[...ran.jobs, ...cancelled.jobs].map(live.toSettled),
+      ...archive.jobs.map(live.toArchived),
     ].sort((a, b) => b.archived_at.localeCompare(a.archived_at)),
+    archive_unread: [ran, cancelled, archive].reduce((n, r) => n + r.total - r.jobs.length, 0),
     problems,
   })
 }
@@ -936,14 +944,13 @@ export async function resumeSchedules(pipeline: string, schedule: string | null)
 
 export async function cancelDlq(jobId: string) {
   if (!isLive()) return mock_cancelDlq(jobId)
-  await call(() => live.write.cancelDlq(jobId))
-  await refresh('all')
+  await call(() => live.write.cancelDlq(jobId)).finally(() => refresh('all'))
 }
 
 export async function dispatchDlq(jobId: string): Promise<string> {
   if (!isLive()) return mock_dispatchDlq(jobId)
-  const r = await call(() => live.write.dispatchDlq(jobId))
-  await refresh('all')
+  // Refused, too: it may have been started or cancelled elsewhere, or moved to a later time.
+  const r = await call(() => live.write.dispatchDlq(jobId)).finally(() => refresh('all'))
   const id = r.execution_id ?? r.execution_ids[0]
   if (!id) throw new ActionError('The DLQ job started no run')
   return id

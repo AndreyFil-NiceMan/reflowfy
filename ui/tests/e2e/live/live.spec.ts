@@ -219,7 +219,7 @@ test('a schedule is paused with a reason and resumed', async ({ page }) => {
   await expect(row.getByRole('button', { name: /^Pause/ })).toBeVisible()
   // Running again, its panel lists the fire times after the next one (it fires every minute).
   await row.getByRole('button', { name: 'e2e_scheduled_pause_test' }).click()
-  await expect(page.getByRole('dialog')).toContainText(/\d\d:\d\d, \d\d:\d\d/)
+  await expect(page.getByRole('dialog', { name: 'default', exact: true })).toContainText(/\d\d:\d\d, \d\d:\d\d/)
 })
 
 test('a run queued for later sits in the DLQ until it is cancelled', async ({ page }) => {
@@ -266,7 +266,7 @@ test('a run keeps its reason and record limit, and is sent to the DLQ again with
   const row = page.getByRole('row').filter({ hasText: `${reason} again` })
   await expect(row).toContainText('6,000 records / min')
   await row.getByRole('button', { name: 'Run now' }).click()
-  await page.getByRole('link', { name: 'Open execution' }).click()
+  await toast(page).getByRole('link', { name: 'Open execution' }).click()
   await expect(header(page)).toContainText(`${reason} again`)
   await expect(header(page)).toContainText('DLQ')
   await page.getByRole('tab', { name: 'Configuration' }).click()

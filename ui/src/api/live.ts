@@ -599,8 +599,9 @@ export const read = {
       throw err
     }
   },
-  dlq: () => call('GET /dlq/jobs', none, { query: { limit: 500 } }).then((r) => r.jobs),
-  archive: () => call('GET /archive/jobs', none, { query: { limit: 200 } }).then((r) => r.jobs),
+  /** One status at a time: the route's newest rows of all of them can leave out a run that still waits. */
+  dlq: (status: A.DLQJobResponse['status']) => call('GET /dlq/jobs', none, { query: { status_filter: status, limit: status === 'pending' ? 500 : 200 } }),
+  archive: () => call('GET /archive/jobs', none, { query: { limit: 200 } }),
   health: () => call('GET /system/health', none).then(toHealth),
   /** `GET /analytics/status`; null from a deployment with analytics off (the route is a 404). */
   historyStatus: async (): Promise<A.AnalyticsStatus | null> => {

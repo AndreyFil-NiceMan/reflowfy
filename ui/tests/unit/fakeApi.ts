@@ -871,9 +871,14 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       }
       return ok('POST /schedules/{pipeline_name}/pause', { pipeline_name: decodeURIComponent(p), changed: changed.map((x) => x.schedule_name), schedules: rows })
     }
-    if (c.method === 'GET' && c.path === '/dlq/jobs') return ok('GET /dlq/jobs', { jobs: db.dlq, total: db.dlq.length })
-    if (c.method === 'GET' && c.path === '/archive/jobs')
-      return ok('GET /archive/jobs', { jobs: db.archive, total: db.archive.length, limit: Number(c.query.limit ?? 100), offset: 0 })
+    if (c.method === 'GET' && c.path === '/dlq/jobs') {
+      const rows = db.dlq.filter((x) => !c.query.status_filter || x.status === c.query.status_filter).sort((a, b) => b.created_at.localeCompare(a.created_at))
+      return ok('GET /dlq/jobs', { jobs: rows.slice(0, Number(c.query.limit ?? 100)), total: rows.length })
+    }
+    if (c.method === 'GET' && c.path === '/archive/jobs') {
+      const limit = Number(c.query.limit ?? 100)
+      return ok('GET /archive/jobs', { jobs: db.archive.slice(0, limit), total: db.archive.length, limit, offset: 0 })
+    }
     if (c.method === 'DELETE' && (hit = m(/^\/dlq\/jobs\/([^/]+)$/))) {
       const j = db.dlq.find((x) => String(x.id) === decodeURIComponent(hit![1]))
       if (!j || j.status !== 'pending') return json(400, { detail: 'Only a pending DLQ job can be cancelled' })
@@ -883,6 +888,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
     if (c.method === 'POST' && (hit = m(/^\/dlq\/jobs\/([^/]+)\/dispatch$/))) {
       const j = db.dlq.find((x) => String(x.id) === decodeURIComponent(hit![1]))
       if (!j) return json(404, { detail: 'DLQ job not found' })
+      if (j.status !== 'pending') return json(400, { detail: `Job ${j.id} is not pending (status: ${j.status})` })
       j.status = 'completed'
       j.execution_id = 'e-dlq-0009'
       db.executions.unshift(execution({ execution_id: 'e-dlq-0009', pipeline_name: j.pipeline_name, state: 'pending', created_at: ago(0) }))

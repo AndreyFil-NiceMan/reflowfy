@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { ARCHIVE, DLQ, EXECUTIONS } from '../../src/api/mockData'
 import { shortId } from '../../src/lib/format'
-import { archivedRow, dlqRow, execution, fakeApi, noApi, stats } from './fakeApi'
+import { ago, archivedRow, dlqRow, execution, fakeApi, noApi, stats } from './fakeApi'
 import { closeToasts, onSource, pick, renderAt, titled, toastSays } from './render'
 
 const panel = () => screen.getByRole('tabpanel')
@@ -49,7 +49,11 @@ describe('The DLQ on the mock', () => {
     await onSource('mock')
     await user.click(within(rowOf('invoice_export')).getByRole('button', { name: /Run now/ }))
     await toastSays('Started invoice_export now. Open execution')
-    expect(rows()).toHaveLength(DLQ.length - 1)
+    // Its row stays where it was, so the next one does not come under the pointer.
+    expect(rows()).toHaveLength(DLQ.length)
+    expect(within(rowOf('invoice_export')).getByRole('status')).toHaveTextContent('Started')
+    expect(within(rowOf('invoice_export')).queryByRole('button')).toBeNull()
+    expect(tab(/Queued/)).toHaveTextContent(String(DLQ.length - 1))
     await user.click(within(screen.getByRole('region', { name: 'Notifications' })).getByRole('link', { name: 'Open execution' }))
     expect(router.state.location.pathname).toBe('/dlq')
     expect(router.state.location.search).toMatch(/^\?run=[0-9a-f-]+$/)
@@ -60,15 +64,19 @@ describe('The DLQ on the mock', () => {
     const { user } = await renderAt('/dlq')
     await onSource('mock')
     await user.click(within(rowOf('orders_to_kafka')).getByRole('button', { name: /Cancel/ }))
-    expect(dialog()).toHaveTextContent('"filter_status":"inactive"')
+    expect(dialog()).toHaveTextContent('filter_status=inactive')
     await user.click(within(dialog()).getByRole('button', { name: 'Keep it' }))
     expect(rows()).toHaveLength(DLQ.length)
 
     await user.click(within(rowOf('orders_to_kafka')).getByRole('button', { name: /Cancel/ }))
     await user.click(within(dialog()).getByRole('button', { name: 'Cancel run' }))
     await toastSays('Queued orders_to_kafka run cancelled and archived.')
-    expect(rows()).toHaveLength(DLQ.length - 1)
+    expect(within(rowOf('orders_to_kafka')).getByRole('status')).toHaveTextContent('Cancelled')
+    expect(tab(/Queued/)).toHaveTextContent(String(DLQ.length - 1))
     expect(tab(/Archive/)).toHaveTextContent(String(ARCHIVE.length + 1))
+    await user.click(tab(/Archive/))
+    await user.click(tab(/Queued/))
+    expect(rows()).toHaveLength(DLQ.length - 1)
   })
 
   it('shows the limits and the reason of queued and archived runs', async () => {
@@ -211,13 +219,92 @@ describe('The DLQ on the API', () => {
     await user.click(within(rows()[0]).getByRole('button', { name: /Run now/ }))
     await toastSays('Started orders_sync now.')
     await closeToasts(user)
-    await waitFor(() => expect(rows()).toHaveLength(1))
+    await waitFor(() => expect(tab(/Queued/)).toHaveTextContent('1'))
 
-    await user.click(within(rows()[0]).getByRole('button', { name: /Cancel/ }))
+    await user.click(within(rows()[1]).getByRole('button', { name: /Cancel/ }))
     await user.click(within(dialog()).getByRole('button', { name: 'Cancel run' }))
     await toastSays('Queued orders_sync run cancelled and archived.')
     expect(api.sent('DELETE', /^\/dlq\/jobs\//)).toHaveLength(1)
+    await user.click(tab(/Archive/))
+    await user.click(tab(/Queued/))
     await screen.findByText('Nothing queued')
+  })
+
+  it('sends one request for an entry, and keeps the next one from under the pointer', async () => {
+    const api = fakeApi()
+    api.db.dlq.push(dlqRow({ id: 8, pipeline_name: 'enrich_users', scheduled_at: ago(-60) }))
+    const { user } = await renderAt('/dlq')
+    await onSource('live')
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    await user.dblClick(within(rowOf('orders_sync')).getByRole('button', { name: /Run now/ }))
+    expect(within(rowOf('orders_sync')).getByRole('status')).toHaveTextContent(/Start/)
+    await toastSays('Started orders_sync now.')
+    expect(rows()[0]).toHaveTextContent('orders_sync')
+    expect(within(rows()[0]).getByRole('link', { name: 'Open execution' })).toHaveAttribute('href', '/dlq?run=e-dlq-0009')
+    expect(api.sent('POST', /\/dispatch$/).map((c) => c.path)).toEqual(['/dlq/jobs/7/dispatch'])
+    await closeToasts(user)
+
+    await user.click(within(rowOf('enrich_users')).getByRole('button', { name: /Cancel/ }))
+    await user.dblClick(within(dialog()).getByRole('button', { name: 'Cancel run' }))
+    await toastSays('Queued enrich_users run cancelled and archived.')
+    expect(api.sent('DELETE', /^\/dlq\/jobs\//)).toHaveLength(1)
+    expect(rows()[1]).toHaveTextContent('Cancelled')
+  })
+
+  it('says at once that an entry was cancelled elsewhere', async () => {
+    const api = fakeApi()
+    const { user } = await renderAt('/dlq')
+    await onSource('live')
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    api.db.dlq[0].status = 'cancelled'
+    await user.click(within(rows()[0]).getByRole('button', { name: /Run now/ }))
+    await toastSays(/is not pending/)
+    expect(within(rows()[0]).getByRole('status')).toHaveTextContent('Not queued any more')
+    expect(tab(/Archive/)).toHaveTextContent('1')
+  })
+
+  it('shows how the run of an archived entry stands, or that it was only started', async () => {
+    const api = fakeApi()
+    const ran = { status: 'completed' as const, processed_at: ago(5) }
+    api.db.executions.push(execution({ execution_id: 'e-bad-0001', state: 'failed' }))
+    api.db.dlq.push(dlqRow({ id: 8, ...ran, reason: 'went wrong', execution_id: 'e-bad-0001' }))
+    api.db.dlq.push(dlqRow({ id: 9, ...ran, reason: 'long ago', execution_id: 'e-old-0001' }))
+    await renderAt('/dlq?tab=archive')
+    await onSource('live')
+    await waitFor(() => expect(rowOf('went wrong')).toHaveTextContent('Failed'))
+    expect(rowOf('long ago')).toHaveTextContent('Started')
+    expect(panel()).not.toHaveTextContent('Completed')
+  })
+
+  it('lists what still waits behind any number of newer entries, and says when a list is cut', async () => {
+    const api = fakeApi({ seed: false })
+    api.db.dlq = Array.from({ length: 600 }, (_, i) => dlqRow({ id: 10 + i, status: 'completed', created_at: ago(5) }))
+    api.db.dlq.push(dlqRow({ id: 1, pipeline_name: 'waits', created_at: ago(9000) }))
+    const { user } = await renderAt('/dlq')
+    await onSource('live')
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    expect(rows()[0]).toHaveTextContent('waits')
+    expect(panel()).not.toHaveTextContent('Showing')
+    expect(tab(/Archive/)).toHaveTextContent('600')
+    await user.click(tab(/Archive/))
+    expect(panel()).toHaveTextContent('Showing 200 of 600.')
+  })
+
+  it('cuts a long parameter, and opens the whole of it', async () => {
+    const api = fakeApi()
+    const ids = Array.from({ length: 800 }, (_, i) => 100000 + i)
+    api.db.dlq[0].job_payload = { ids, records: [{ id: 1 }, { id: 2 }] }
+    const { user } = await renderAt('/dlq')
+    await onSource('live')
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    expect(panel()).not.toHaveTextContent('100799')
+    await user.click(within(rows()[0]).getByRole('button', { name: /ids/ }))
+    expect(await screen.findByRole('dialog', { name: 'ids' })).toHaveTextContent('100799')
+    await user.keyboard('{Escape}')
+    await user.click(within(rows()[0]).getByRole('button', { name: /Cancel/ }))
+    const ask = await screen.findByRole('dialog', { name: 'Cancel this queued run?' })
+    expect(ask).toHaveTextContent('records=2 pushed')
+    expect(ask).not.toHaveTextContent('100799')
   })
 
   it('copies a run whose parameters come later, without wiping what was typed', async () => {
