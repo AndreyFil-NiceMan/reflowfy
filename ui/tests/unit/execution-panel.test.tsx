@@ -293,7 +293,7 @@ describe('A run that counts 0 jobs', () => {
   it('says so when its source had nothing, and offers other parameters', async () => {
     const { user } = await show({ state: 'completed', no_data: true, completed_at: '2026-12-01T10:00:00' })
     expect(screen.getByRole('note')).toHaveTextContent('This run has no jobs. The source had nothing to process for these parameters')
-    expect(screen.getByText('No jobs')).toBeInTheDocument()
+    expect(within(dialog()).getByText('No jobs')).toBeInTheDocument()
     expect(head()).toHaveTextContent('none created · plan complete')
     expect(screen.getByRole('button', { name: 'Change parameters and run again' })).toBeInTheDocument()
     await user.click(tab(/Jobs/))

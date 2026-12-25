@@ -1,6 +1,6 @@
 // The console's reads of /analytics/* (run history in ClickHouse), each answer shaped as the
 // row the screens already draw. The mock's stand-ins for the same routes are in analytics.ts.
-import { call } from './client'
+import { call, serverNow } from './client'
 import { fromAttempt } from './live'
 import type * as A from './schema'
 import type { Job } from './types'
@@ -13,12 +13,12 @@ const HOUR = 3_600_000
 const DAY = 24 * HOUR
 
 /** Where a range starts: `hours` back, never further than the history the API answers for. */
-export function since(hours: number | null, maxDays: number, now = Date.now()): string {
+export function since(hours: number | null, maxDays: number, now = serverNow()): string {
   const most = maxDays * DAY - 60_000 // a minute inside, so `now` moving on is not past the limit
   return new Date(now - Math.min(hours === null ? most : hours * HOUR, most)).toISOString()
 }
 
-const fromRange = (range: RangeKey, maxDays: number, now = Date.now()) => ({ from: since(RANGE_HOURS[range], maxDays, now) })
+const fromRange = (range: RangeKey, maxDays: number, now = serverNow()) => ({ from: since(RANGE_HOURS[range], maxDays, now) })
 
 function toErrorRow(pipeline: string, e: A.ErrorTypeHistory): ErrorRow {
   return {
@@ -77,7 +77,7 @@ export async function steps(pipeline: string, range: RangeKey, maxDays: number):
 /** Jobs and failures per hour (24 h) or per day: two reads of
  * `GET /analytics/pipelines/{name}/timeseries`. An interval with no job is absent from the
  * answer and a zero here, so the bars keep their place in time. */
-export async function daily(pipeline: string, range: RangeKey, maxDays: number, now = Date.now()): Promise<DailyRow[]> {
+export async function daily(pipeline: string, range: RangeKey, maxDays: number, now = serverNow()): Promise<DailyRow[]> {
   const interval = range === '24h' ? '1h' : '1d'
   const step = range === '24h' ? HOUR : DAY
   const query = { ...fromRange(range, maxDays, now), interval }
@@ -136,5 +136,5 @@ export const jobTrace = (jobId: string, traceId: string | null): Promise<A.JobTr
   call('GET /analytics/jobs/{job_id}/trace', { job_id: jobId }, { query: { trace_id: traceId } })
 
 /** CPU, memory and dropped log lines of every process, over the last `hours`. */
-export const system = (hours: number, now = Date.now()): Promise<A.SystemUsage> =>
+export const system = (hours: number, now = serverNow()): Promise<A.SystemUsage> =>
   call('GET /analytics/system', none, { query: { from: new Date(now - hours * HOUR).toISOString() } })

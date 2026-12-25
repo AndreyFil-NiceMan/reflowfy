@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { Bucket, Totals, Window } from '../lib/timeline'
 import { DAY, HOUR, MIN, floorTo, jobsIn, startOf } from '../lib/timeline'
 import { errorsFromManager, NEVER_RETRIED, type ErrorRow } from './analytics'
-import { call } from './client'
+import { call, serverNow } from './client'
 import * as historyRead from './history'
 import * as live from './live'
 import { errorsFor, useMaxRangeDays, useStore } from './store'
@@ -103,10 +103,10 @@ export function useRuns([from, to]: Window, now: number): RunsRead {
     // Zooming with the wheel passes through many windows: the one it stops at is read.
     const t = window.setTimeout(() => {
       const runs = new Map<string, Execution>()
-      const earliest = Math.max(lo, Date.now() - reach)
+      const earliest = Math.max(lo, serverNow() - reach)
       const base = { lo, hi, runs, error: null }
       let since = hi
-      readPages(earliest, hi, Date.now() - reach, history, (rows, more) => {
+      readPages(earliest, hi, serverNow() - reach, history, (rows, more) => {
         if (!alive) return false
         for (const e of rows) runs.set(e.execution_id, e)
         since = more && rows.length ? startOf(rows[rows.length - 1]) : lo
@@ -205,7 +205,7 @@ export function useErrorsIn(window: Window, following: boolean, runs: Execution[
     `errors ${key} ${old}`,
     () => {
       // Asked again as time goes on, so the start is taken from the clock at each call.
-      const since = following ? Date.now() - (now - start) : start
+      const since = following ? serverNow() - (now - start) : start
       return old ? historyRead.errorsBetween(ended ? { from: iso(since), to: iso(to) } : { from: iso(since) }) : managerErrors(since, ended ? to : null)
     },
     () => errorsOfRuns(runs, window, now),
@@ -276,7 +276,7 @@ export function useCounted([from, to]: Window, following: boolean, now: number):
     key,
     () => {
       // Asked again as time goes on, so a window that follows the clock is taken from it.
-      const clock = Date.now()
+      const clock = serverNow()
       const since = following ? clock - (now - start) : start
       return byHistory ? countedByHistory(since, ended ? to : clock, clock - reach) : countedByManager(since, ended ? to : null, clock)
     },

@@ -1,9 +1,11 @@
-import { screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { act, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
 import { mockExecutionPage } from '../../src/api/store'
 import { execution, fakeApi, history, historyStatus, noApi } from './fakeApi'
 import { onSource, pick, renderAt, titled } from './render'
+
+afterEach(() => vi.useRealTimers())
 
 const table = () => screen.getByRole('table')
 const bodyRows = () => within(table()).getAllByRole('row').slice(1)
@@ -201,7 +203,7 @@ describe('Executions live', () => {
     await pick(user, screen.getByRole('combobox', { name: 'Started by' }), 'Schedule')
     await pick(user, screen.getByRole('combobox', { name: 'Time range' }), 'Last 24 hours')
     await waitFor(() => expect(bodyRows()[0]).toHaveTextContent('Schedule'))
-    const asked = api.sent('GET', /^\/executions$/).at(-1)!.query
+    const asked = api.sent('GET', /^\/executions$/).filter((c) => c.query.limit === '16').at(-1)!.query
     expect(asked).toMatchObject({ state: 'failed', triggered_by: 'schedule', limit: '16' })
     expect(Date.now() - Date.parse(asked.since)).toBeGreaterThanOrEqual(24 * 3600_000 - 60_000)
     expect(bodyRows()).toHaveLength(15)
@@ -296,6 +298,62 @@ describe('Executions with history on', () => {
     await waitFor(() => expect(router.state.location.search).not.toContain('before'))
     expect(api.sent('GET', /^\/analytics\/executions$/).every((c) => c.query.cursor === undefined)).toBe(true)
     await waitFor(() => expect(screen.getByText('Page 1')).toBeInTheDocument())
+  })
+
+  it('lists the runs on a computer whose clock is behind the server', async () => {
+    const api = fakeApi()
+    api.db.history = history()
+    api.ahead = 30 * 60_000
+    // Begun 5 minutes ago, by the clock that wrote it.
+    api.db.executions[0].created_at = new Date(Date.now() + 25 * 60_000).toISOString().replace('Z', '')
+    await renderAt('/executions')
+    await onSource('live')
+    await waitFor(() => expect(bodyRows()).toHaveLength(3))
+    expect(screen.queryByText('The executions could not be read')).toBeNull()
+    expect(bodyRows()[0]).toHaveTextContent(/5m\s?0?\ds?\s*so far/)
+  })
+
+  const AWAY = { detail: 'The history (ClickHouse) did not answer' }
+
+  it('lists what Postgres has while ClickHouse does not answer, and all again once it does', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const api = fakeApi()
+    api.db.history = history()
+    for (let i = 0; i < 20; i++) api.db.executions.push(execution({ execution_id: `e-${String(i).padStart(2, '0')}` }))
+    const mend = api.fail('GET', /^\/analytics\/executions$/, 503, AWAY)
+    const { user, router } = await renderAt('/executions')
+    await onSource('live')
+    await waitFor(() => expect(bodyRows()).toHaveLength(15))
+    expect(screen.getByRole('status')).toHaveTextContent('Only the runs Postgres still holds are listed: older ones are missing.')
+
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
+    await waitFor(() => expect(bodyRows()).toHaveLength(8))
+    expect(router.state.location.search).toContain('before=e-')
+
+    mend()
+    await act(async () => vi.advanceTimersByTimeAsync(16_000))
+    await waitFor(() => expect(router.state.location.search).toBe(''))
+    await waitFor(() => expect(bodyRows()).toHaveLength(15))
+    expect(screen.queryByText(/Only the runs Postgres/)).toBeNull()
+    // Neither list was asked for the page after a cursor of the other.
+    expect(api.sent('GET', /^\/analytics\/executions$/).every((c) => c.query.cursor === undefined)).toBe(true)
+  })
+
+  it('keeps the page shown when reading it again fails, and says it is the last answer', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const api = fakeApi()
+    api.db.history = history()
+    await renderAt('/executions')
+    await onSource('live')
+    await waitFor(() => expect(bodyRows()).toHaveLength(3))
+    const mend = api.fail('GET', /^\/analytics\/executions$/, 503, AWAY)
+    await act(async () => vi.advanceTimersByTimeAsync(3_100))
+    await screen.findByText('This is the last answer. The list could not be read again: The history (ClickHouse) did not answer')
+    expect(bodyRows()).toHaveLength(3)
+    mend()
+    await act(async () => vi.advanceTimersByTimeAsync(3_100))
+    await waitFor(() => expect(screen.queryByText(/This is the last answer/)).toBeNull())
+    expect(bodyRows()).toHaveLength(3)
   })
 
   it('limits the ranges to the days kept', async () => {

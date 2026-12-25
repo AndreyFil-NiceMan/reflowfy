@@ -37,7 +37,7 @@ async function following(api: FakeApi = fakeApi()) {
 }
 
 const pass = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms))
-const lists = (api: FakeApi) => api.sent('GET', /^\/executions$/).length
+const lists = (api: FakeApi) => api.sent('GET', /^\/executions$/).filter((c) => c.query.limit === '200').length
 const row = (over: Parameters<typeof execution>[0]) => {
   const { runtime_params: _, ...listed } = execution(over)
   return listed
@@ -312,5 +312,72 @@ describe('the run on the screen', () => {
     })
     expect(state().executions.find((e) => e.execution_id === 'e-run-0001')?.jobs.running).toBe(9)
     page.unmount()
+  })
+})
+
+describe('polling', () => {
+  /** Answers of a route (a path regex) wait, each until its function is called. */
+  function hold(route: RegExp) {
+    const waiting: (() => void)[] = []
+    let on = true
+    const real = vi.mocked(fetch).getMockImplementation()
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      const held = on && route.test(String(url))
+      const response = await real!(url, init)
+      if (held) await new Promise<void>((go) => waiting.push(go))
+      return response
+    })
+    return { waiting, off: () => (on = false) }
+  }
+  const answer = (go: () => void) =>
+    act(async () => {
+      go()
+      await vi.advanceTimersByTimeAsync(1)
+    })
+
+  it.each([/\/stats\/errors/, /\/system\/health/, /\/analytics\/status/, /state=failed/])('shows the lists while %s is slow, and does not pile it up', async (slow) => {
+    fakeApi()
+    const { waiting } = hold(slow)
+    vi.resetModules()
+    const store = await import('../../src/api/store')
+    const hook = renderHook(() => store.useStore((s) => s))
+    stop = store.start()
+    await waitFor(() => expect(hook.result.current.loaded).toBe(true))
+    await pass(20_000)
+    expect(waiting).toHaveLength(1)
+    // Taken for lost in the end, and asked for again.
+    await pass(20_000)
+    expect(waiting).toHaveLength(2)
+  })
+
+  it('does not undo a pause with an answer asked for before it', async () => {
+    const { store, state } = await following()
+    const { waiting, off } = hold(/\/archive\/jobs/)
+    await pass(16_000)
+    expect(waiting).toHaveLength(1)
+    off()
+    await act(async () => void (await store.pauseSchedules('orders_sync', 'nightly', '')))
+    expect(state().schedules[0].paused).toBe(true)
+    await answer(waiting[0])
+    expect(state().schedules[0].paused).toBe(true)
+  })
+
+  it('does not undo a cancel with a list asked for before it', async () => {
+    const api = fakeApi()
+    api.streams = null
+    vi.resetModules()
+    const store = await import('../../src/api/store')
+    const hook = renderHook(() => store.useStore((s) => s))
+    stop = store.start()
+    await waitFor(() => expect(hook.result.current.loaded).toBe(true))
+    const run = () => hook.result.current.executions.find((e) => e.execution_id === 'e-run-0001')?.state
+    const { waiting, off } = hold(/\/executions\?limit=200/)
+    await pass(3_100)
+    expect(waiting).toHaveLength(1)
+    off()
+    await act(async () => void (await store.cancelExecution('e-run-0001')))
+    expect(run()).toBe('cancelled')
+    await answer(waiting[0])
+    expect(run()).toBe('cancelled')
   })
 })

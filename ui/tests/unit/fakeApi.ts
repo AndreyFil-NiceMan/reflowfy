@@ -563,6 +563,8 @@ export interface FakeApi {
   /** `GET /events`: null, a 404, as an API from before the route; `[]`, served, and each open
    * stream is in it. */
   streams: Stream[] | null
+  /** How far the server's clock is ahead of the browser's, in ms (every answer has a `Date`). */
+  ahead: number
   /** The requests made to a route, method and path regex. */
   sent(method: string, route: RegExp): Call[]
   token: string | null
@@ -575,6 +577,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
   const failures: { method: string; route: RegExp; status: number; body: unknown }[] = []
   const api: FakeApi = {
     streams: null,
+    ahead: 0,
     calls: [],
     token: opts.token ?? null,
     db: {
@@ -651,7 +654,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
   }
 
   const json = (status: number, body: unknown) =>
-    new Response(body === undefined ? '' : JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+    new Response(body === undefined ? '' : JSON.stringify(body), { status, headers: { 'content-type': 'application/json', date: new Date(Date.now() + api.ahead).toUTCString() } })
   /** A success: the body is what the route's contract says it answers. */
   const ok = <R extends keyof A.Answers>(_route: R, body: A.Answers[R], status = 200) => json(status, body)
 
@@ -741,6 +744,9 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       if (!h) return json(404, { detail: 'Analytics is not enabled. Set ANALYTICS_ENABLED=true and CLICKHOUSE_URL.' })
       const window = { start: c.query.from ?? ago(24 * 60), end: ago(0) }
       if (c.path === '/analytics/status') return ok('GET /analytics/status', h.status)
+      const end = c.query.to ? Date.parse(c.query.to) : Date.now() + api.ahead
+      if (c.query.from && end - Date.parse(c.query.from) > h.status.max_range_days * 86_400_000)
+        return json(422, { detail: `the range is at most ${h.status.max_range_days} days (the history kept)` })
       if (c.path === '/analytics/overview') return ok('GET /analytics/overview', { ...h.overview, window })
       if (c.path === '/analytics/errors') return ok('GET /analytics/errors', { window, errors: errorsAcross(h) })
       if (c.path === '/analytics/pipelines') return ok('GET /analytics/pipelines', { window, pipelines: h.pipelines })

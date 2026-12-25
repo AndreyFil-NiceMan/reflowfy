@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, Copy, PackageOpen, X } from 'lucide-react'
+import { serverNow } from '../api/client'
 import type { Execution, ExecutionState, JobState } from '../api/types'
 import { JOB_STATES } from '../api/types'
 import { copyText } from '../lib/clipboard'
@@ -223,10 +224,11 @@ export function useLoaded(key: unknown, ms = 350): boolean {
   return loaded
 }
 
+/** The time now, by the server's clock: what it is compared with was written by that one. */
 export function useNow(intervalMs = 1000): number {
-  const [now, setNow] = useState(Date.now())
+  const [now, setNow] = useState(() => serverNow())
   useEffect(() => {
-    const t = window.setInterval(() => setNow(Date.now()), intervalMs)
+    const t = window.setInterval(() => setNow(serverNow()), intervalMs)
     return () => window.clearInterval(t)
   }, [intervalMs])
   return now

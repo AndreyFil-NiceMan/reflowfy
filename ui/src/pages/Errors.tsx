@@ -9,7 +9,7 @@ import { RunLink } from '../components/RunLink'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Skeleton, Spark, useLoaded } from '../components/bits'
 import { DayNotRead, useNoDay } from '../components/DayNotRead'
-import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from '../components/levels'
+import { NeedsLevel, RangePicker, SyncedAgo, useLevel, useLevelKnown } from '../components/levels'
 import { useAddressParams } from '../lib/addressParams'
 import { ago, num } from '../lib/format'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -26,6 +26,8 @@ export function Errors() {
   // Live: the manager's grouping of the last 24 hours, once it answered.
   const day = useStore((s) => (s.source === 'live' ? s.day : null))
   const { history } = useLevel()
+  const known = useLevelKnown()
+  const asked = useStore((s) => s.source !== 'live' || s.day_asked)
   // In the address, so Back from a job shows the same list.
   const [params, change] = useAddressParams()
   const range = (Object.keys(RANGE_HOURS) as RangeKey[]).find((r) => r === params.get('range')) ?? '24h'
@@ -52,7 +54,8 @@ export function Errors() {
   )
   const noDay = useNoDay()
   const rows = history ? (read.data ?? []) : noDay ? [] : fromManager
-  const loaded = settled && !read.loading
+  const answered = known && (history || asked)
+  const loaded = settled && answered && !read.loading
   const totalJobs = rows.reduce((a, r) => a + r.failed_jobs, 0)
 
   return (
@@ -81,7 +84,7 @@ export function Errors() {
         <CardHeader>
           <CardTitle><h2 id="h-errors">Error types</h2></CardTitle>
           <CardDescription className="num">
-            {!history && noDay ? 'not known' : `${rows.length} types · ${num(totalJobs)} failed jobs`}
+            {!answered ? '' : !history && noDay ? 'not known' : `${rows.length} types · ${num(totalJobs)} failed jobs`}
           </CardDescription>
           <CardAction>
             <span className="text-xs text-muted-foreground">Failed jobs = latest attempt per job · failures = every attempt</span>

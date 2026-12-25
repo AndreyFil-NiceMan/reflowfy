@@ -21,6 +21,9 @@ export function useLevel() {
   return { level, history: level !== 'live', telemetry: level === 'telemetry' }
 }
 
+/** Whether the API has said which level it is: until then "off" would be a guess. */
+export const useLevelKnown = () => useStore((s) => s.source !== 'live' || s.history_asked)
+
 /** "synced 4 s ago": finished data comes from ClickHouse, a few seconds behind Postgres. */
 export function SyncedAgo() {
   const synced = useStore((s) => s.synced_at)
@@ -37,6 +40,8 @@ export function SyncedAgo() {
 
 /** One line in place of a panel the deployment has not turned on. */
 export function NeedsLevel({ need, children }: { need: 'history' | 'telemetry'; children: ReactNode }) {
+  const known = useLevelKnown()
+  if (!known) return null
   return (
     <div className="flex items-start gap-3 px-4 text-sm">
       <Database className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />

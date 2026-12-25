@@ -4,7 +4,7 @@ import { Crumbs } from '../components/Crumbs'
 import * as analytics from '../api/history'
 import { useHistory, type HistoryRead } from '../api/useHistory'
 import { Skeleton, Spark, useNow } from '../components/bits'
-import { LEVEL_LABEL, NeedsLevel, useLevel } from '../components/levels'
+import { LEVEL_LABEL, NeedsLevel, useLevel, useLevelKnown } from '../components/levels'
 import { ago, num } from '../lib/format'
 import type { ProcessUsage, SystemPoint, SystemUsage } from '../api/schema'
 import type { SystemHealth } from '../api/types'
@@ -20,6 +20,7 @@ export function System() {
   const dlq = useStore((s) => s.dlq)
   const syncedAt = useStore((s) => s.synced_at)
   const { level, history, telemetry } = useLevel()
+  const known = useLevelKnown()
   const now = useNow(1000)
   const health = useStore((s) => s.health)
   const busy = executions.filter((e) => e.state === 'running').length
@@ -52,7 +53,7 @@ export function System() {
           <p>Is the platform itself healthy: services, the history sync, and each process.</p>
         </div>
         <div className="actions">
-          <Badge variant="secondary">{LEVEL_LABEL[level]}</Badge>
+          {known && <Badge variant="secondary">{LEVEL_LABEL[level]}</Badge>}
         </div>
       </div>
 
@@ -77,7 +78,7 @@ export function System() {
                 ? `${Math.min(6, busy)} busy · 6 partitions`
                 : 'the manager has not said'} />
         <Stat name="DLQ depth" value={dlq.filter((d) => d.status === 'pending').length} note={<>{due} due now</>} />
-        <Stat name="Log lines dropped · 24 h" value={dropped === null ? '—' : num(dropped)} bad={Boolean(dropped)} note={!telemetry
+        <Stat name="Log lines dropped · 24 h" value={dropped === null ? '—' : num(dropped)} bad={Boolean(dropped)} note={!known ? 'reading' : !telemetry
               ? 'needs telemetry'
               : day24.error
                 ? 'could not be read'
@@ -86,7 +87,7 @@ export function System() {
                   : dropped
                     ? 'Elasticsearch was slower than the logs, or down'
                     : 'none was lost'} />
-        <Stat name="History sync lag" value={history ? `${worstLag} s` : '—'} note={!history ? 'analytics off' : syncError ? `last pass failed: ${syncError}` : 'every 10 s, plus a nudge when a run ends'} />
+        <Stat name="History sync lag" value={history ? `${worstLag} s` : '—'} note={!known ? 'reading' : !history ? 'analytics off' : syncError ? `last pass failed: ${syncError}` : 'every 10 s, plus a nudge when a run ends'} />
       </div>
 
       <Card render={<section />} aria-labelledby="h-sync">

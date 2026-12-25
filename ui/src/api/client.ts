@@ -7,6 +7,30 @@ export type { ApiConfig }
 
 export const TOKEN_KEY = 'reflowfy.token'
 
+/** Whether the API wants a token: it refused what this tab sent, or the reader signed out. */
+let wanted = false
+/** Then nothing is asked until this tab holds one. */
+export const isSignedOut = () => wanted && !sessionStorage.getItem(TOKEN_KEY)
+
+export function dropToken() {
+  sessionStorage.removeItem(TOKEN_KEY)
+  wanted = true
+}
+
+/** How far the server's clock is ahead of this computer's, in ms, as its answers say. */
+let ahead = 0
+
+/** The time on the server. A range is asked for in its time: from a computer a few minutes behind,
+ * "30 days back" is more than the 30 days it answers for. */
+export const serverNow = (now = Date.now()) => now + ahead
+
+/** An answer was made somewhere between `sent` and now, in the second its `Date` header names. */
+function readClock(res: Response, sent: number) {
+  const date = Date.parse(res.headers.get('date') ?? '')
+  if (Number.isNaN(date)) return
+  ahead = Math.min(Math.max(ahead, date - Date.now()), date + 1000 - sent)
+}
+
 export class ApiError extends Error {
   readonly status: number
   constructor(status: number, message: string) {
@@ -80,6 +104,7 @@ export async function api<T>(route: string, call: Call = {}): Promise<T> {
   if (call.body !== undefined) headers['Content-Type'] = 'application/json'
   let res: Response
   let text: string
+  const sent = Date.now()
   try {
     res = await fetch(url(route, call.query), {
       method: call.method ?? 'GET',
@@ -87,6 +112,7 @@ export async function api<T>(route: string, call: Call = {}): Promise<T> {
       body: call.body === undefined ? undefined : stringify(call.body),
       credentials: 'omit',
     })
+    readClock(res, sent)
     text = await res.text()
   } catch {
     throw new ApiError(0, (call.method ?? 'GET') === 'GET' ? 'The API did not answer.' : UNKNOWN_OUTCOME)
@@ -97,11 +123,15 @@ export async function api<T>(route: string, call: Call = {}): Promise<T> {
   } catch {
     body = null
   }
-  if (res.status === 401 && call.token === undefined) {
-    // The token was revoked or rotated: back to sign-in, once.
-    sessionStorage.removeItem(TOKEN_KEY)
-    if (!location.hash.startsWith('#/sign-in')) location.hash = `#/sign-in?to=${encodeURIComponent(location.hash.slice(1) || '/')}`
+  // Only what was sent is refused: a token stored since (a sign-in) is another one.
+  if (res.status === 401 && call.token === undefined && token === sessionStorage.getItem(TOKEN_KEY)) {
+    // The token was revoked or rotated: back to sign-in, once. In place of the page, which Back
+    // would only leave again.
+    dropToken()
+    if (!location.hash.startsWith('#/sign-in')) location.replace(`#/sign-in?to=${encodeURIComponent(location.hash.slice(1) || '/')}`)
   }
+  // An API that answers without a token wants none.
+  if (res.ok && !token) wanted = false
   if (!res.ok) throw new ApiError(res.status, messageOf(res.status, body))
   return body as T
 }

@@ -3,7 +3,7 @@
 // (`schema.ts`, from reflowfy/contracts), so reading a field the API does not declare fails the
 // build. Fields the backend does not keep yet stay null or zero here, never invented;
 // BACKEND_GAPS.md lists them.
-import { ApiError, api, call } from './client'
+import { ApiError, api, call, serverNow } from './client'
 import { stringify } from '../lib/exactJson'
 import type * as A from './schema'
 import type {
@@ -591,7 +591,7 @@ export const read = {
   /** The last 24 hours across every pipeline; null from a manager without these routes
    * (a 404). Any other failure is one: totals must not be made up while the manager is down. */
   day: async (): Promise<Day | null> => {
-    const since = new Date(Date.now() - 24 * 3_600_000).toISOString()
+    const since = new Date(serverNow() - 24 * 3_600_000).toISOString()
     try {
       return { errors: (await call('GET /stats/errors', none, { query: { since } })).groups }
     } catch (err) {

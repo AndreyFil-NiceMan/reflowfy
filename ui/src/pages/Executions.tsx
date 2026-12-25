@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
+import { serverNow } from '../api/client'
 import { useExecutionList, useExecutionPage, useMaxRangeDays, useStore, type ExecutionStateFilter } from '../api/store'
 import type { Execution } from '../api/types'
 import { Pick, SearchPick, Segmented } from '../components/controls'
@@ -90,7 +91,7 @@ export function Executions() {
     setCursors(cursors.slice(0, -1))
   }
 
-  const now = Date.now()
+  const now = serverNow()
   const rows = useMemo(() => {
     const t = q.trim().toLowerCase()
     const found = page.rows.filter((e) => !t || e.execution_id.startsWith(t) || e.pipeline_name.toLowerCase().includes(t))
@@ -178,6 +179,11 @@ export function Executions() {
           )}
         </div>
 
+        {page.note && !page.error && (
+          <p role="status" className="px-4 py-2.5 text-sm text-warn">
+            {page.note}
+          </p>
+        )}
         {page.error ? (
           <Empty title="The executions could not be read">{page.error}</Empty>
         ) : !loaded ? (
