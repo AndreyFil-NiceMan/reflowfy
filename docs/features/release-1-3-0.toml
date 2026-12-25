@@ -1,0 +1,18 @@
+feature = "Release 1.3.0 (version bump)"
+
+[[cover]]
+what = "the package, the Helm chart and the running services all report 1.3.0"
+source = ["reflowfy/__init__.py"]
+unit = [
+  "tests/unit/test_release_version.py::test_this_tree_releases_1_3_0",
+  "tests/unit/test_release_version.py::test_the_chart_version_is_the_package_version",
+  "tests/unit/test_release_version.py::test_the_chart_app_version_is_the_package_version",
+]
+e2e = [
+  "tests/e2e/test_release_version.py::test_the_api_reports_the_released_version",
+  "tests/e2e/test_release_version.py::test_the_manager_reports_the_released_version",
+]
+e2e_dist = ["tests/e2e_distributed/test_release_version.py::test_the_manager_reports_the_released_version"]
+
+[cover.observability]
+none = "version bump: no new outcome or decision; the version already shows in /health and service_start"
