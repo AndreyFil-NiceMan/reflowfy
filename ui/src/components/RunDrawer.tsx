@@ -13,7 +13,7 @@ import { useRunForm } from '../lib/runForm'
 import { curlOf, requestOf } from '../lib/runRequest'
 import { Empty } from './bits'
 import { Segmented } from './controls'
-import { Drawer, useToast } from './overlays'
+import { Drawer, useToast, useUnsaved } from './overlays'
 import { RunLink } from './RunLink'
 import { ExtraParams, LimitFields, ParamFields, ReasonField, WhenField } from './RunFields'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -81,6 +81,7 @@ function RunSteps({ p, from, onClose }: { p: Pipeline; from?: string; onClose: (
   // Its parameters only: the limits and the reason are chosen for each run.
   const form = useRunForm(p, prior && { params: prior.runtime_params, rate_limit: null, record_rate_limit: null, reason: null }, later)
   const { params, options, found } = form
+  useUnsaved(form.typed && !busy)
 
   /** Opens a step, at the field that is wrong or else its first one. */
   const show = (step: Step['id'], field?: string) => {

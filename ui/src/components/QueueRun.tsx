@@ -7,11 +7,12 @@ import { failure, scheduleDlq, useStore, useWatchExecution } from '../api/store'
 import type { ArchivedDlqJob, Execution, Pipeline } from '../api/types'
 import { dayClock, shortId } from '../lib/format'
 import { useRunForm, type Prefill } from '../lib/runForm'
-import { Drawer, useToast } from './overlays'
+import { Drawer, useToast, useUnsaved } from './overlays'
 import { LimitFields, ParamFields, ReasonField, WhenField } from './RunFields'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Button } from '@/components/ui/button'
+import { SheetClose } from '@/components/ui/sheet'
 import { SearchPick } from './controls'
 
 export type QueueFrom = { kind: 'new' } | { kind: 'execution'; execution: Execution } | { kind: 'queued'; job: ArchivedDlqJob }
@@ -66,6 +67,7 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
   const waiting = source !== undefined && !source.stats_read && (copyId === '' || copyRead !== 'missing')
   const prefill: Prefill | undefined = from.kind === 'queued' ? { ...from.job, params: from.job.job_payload } : source && fromExecution(source, p)
   const form = useRunForm(p, prefill, true)
+  useUnsaved(form.typed && !busy)
 
   if (name && !p) {
     return (
@@ -175,9 +177,7 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
         </Alert>
       )}
       <div className="queue-run-foot">
-        <Button type="button" variant="outline" onClick={onClose}>
-          Cancel
-        </Button>
+        <SheetClose render={<Button type="button" variant="outline" />}>Cancel</SheetClose>
         <Button type="submit" disabled={busy || waiting}>
           <CalendarClock /> {busy ? 'Sending…' : 'Queue run'}
         </Button>

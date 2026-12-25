@@ -140,6 +140,24 @@ describe('The DLQ on the mock', () => {
     expect(screen.getByLabelText(/^Reason/)).toHaveValue('same again')
   })
 
+  it.each(['Cancel', 'Close'])('asks before %s discards what was typed in the form', async (button) => {
+    noApi()
+    const { user } = await renderAt('/dlq')
+    await onSource('mock')
+    await openForm(user)
+    await user.click(within(dialog()).getByRole('button', { name: button }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    await openForm(user)
+    await user.type(screen.getByLabelText(/^Reason/), 'later')
+    await user.click(within(dialog()).getByRole('button', { name: button }))
+    expect(screen.getByRole('dialog', { name: 'Discard what you typed?' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await openForm(user)
+    expect(screen.getByLabelText(/^Reason/)).toHaveValue('')
+  })
+
   it('queues an archived run again, and says when its pipeline is gone', async () => {
     noApi()
     const { user } = await renderAt('/dlq?tab=archive')

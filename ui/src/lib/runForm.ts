@@ -210,6 +210,8 @@ export interface RunForm {
   /** A field's error, once the reader has tried to send the form. */
   show: (id: string) => string | undefined
   touched: boolean
+  /** Whether it holds anything the reader put in, which closing it would lose. */
+  typed: boolean
   /** Marks the form as tried; false (and the first bad field focused) when it cannot be sent. */
   check: () => boolean
   /** What is sent. */
@@ -224,6 +226,7 @@ export interface RunForm {
 export function useRunForm(p: Pipeline | undefined, from: Prefill | undefined, later: boolean): RunForm {
   const [typed, setTyped] = useState<Typed>({ values: {} })
   const [when, setWhen] = useState(inAnHour)
+  const [offered] = useState(when)
   const [touched, setTouched] = useState(false)
   const type = (patch: Partial<Typed>) => setTyped((t) => ({ ...t, ...patch }))
 
@@ -272,6 +275,7 @@ export function useRunForm(p: Pipeline | undefined, from: Prefill | undefined, l
   if (prior.note) notes.records = prior.note
   if (typed.found && later) notes.records = 'Records from Archaeologist cannot wait in the DLQ: start the run now, or paste them here.'
 
+  const filledIn = p ? initialValues(p, from?.params) : {}
   return {
     values,
     setValue: (name, v) => setTyped((t) => ({ ...t, values: { ...t.values, [name]: v } })),
@@ -295,6 +299,10 @@ export function useRunForm(p: Pipeline | undefined, from: Prefill | undefined, l
     errors,
     show: (id) => (touched ? errors.find((e) => e.id === id)?.text : undefined),
     touched,
+    typed:
+      Object.entries(typed.values).some(([k, v]) => v !== filledIn[k]) ||
+      Object.entries(typed).some(([k, v]) => k !== 'values' && Boolean(v)) ||
+      when !== offered,
     check: () => {
       setTouched(true)
       if (errors.length > 0) document.getElementById(errors[0].id)?.focus()

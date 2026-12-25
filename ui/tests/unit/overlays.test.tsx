@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Dialog, Drawer, ToastProvider, useToast } from '../../src/components/overlays'
+import { Dialog, Drawer, ToastProvider, useToast, useUnsaved } from '../../src/components/overlays'
 
 function Toaster() {
   const toast = useToast()
@@ -132,6 +132,59 @@ describe('Drawer', () => {
       </Drawer>,
     )
     expect(screen.getByRole('dialog', { name: 'T' }).querySelector('[data-slot=sheet-description]')).toBeNull()
+  })
+})
+
+function Form() {
+  const [text, setText] = useState('')
+  useUnsaved(text !== '')
+  return <input aria-label="name" value={text} onChange={(e) => setText(e.target.value)} />
+}
+
+describe('a form in the drawer', () => {
+  const question = () => screen.queryByRole('dialog', { name: 'Discard what you typed?' })
+  const ways: [string, (user: ReturnType<typeof userEvent.setup>) => Promise<void>][] = [
+    ['Close', (user) => user.click(screen.getByRole('button', { name: 'Close' }))],
+    ['Esc', (user) => user.keyboard('{Escape}')],
+    ['a click beside it', (user) => user.click(backdrop())],
+  ]
+
+  it.each(ways)('is asked about before %s discards what was typed', async (_, leave) => {
+    const user = userEvent.setup()
+    const onClose = vi.fn()
+    render(
+      <Drawer open onClose={onClose} title="T">
+        <Form />
+      </Drawer>,
+    )
+    await user.type(screen.getByLabelText('name'), 'x')
+    await leave(user)
+    expect(onClose).not.toHaveBeenCalled()
+    expect(question()).toBeInTheDocument()
+
+    // Esc answers the question only.
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(question()).toBeNull())
+    expect(screen.getByLabelText('name')).toHaveValue('x')
+    expect(onClose).not.toHaveBeenCalled()
+
+    await leave(user)
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(ways)('closes at once by %s with nothing typed', async (_, leave) => {
+    const user = userEvent.setup()
+    const onClose = vi.fn()
+    render(
+      <Drawer open onClose={onClose} title="T">
+        <Form />
+      </Drawer>,
+    )
+    await user.type(screen.getByLabelText('name'), 'x{Backspace}')
+    await leave(user)
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(question()).toBeNull()
   })
 })
 
@@ -289,6 +342,33 @@ describe('the width of the drawer', () => {
     await gone()
     fireEvent.click(screen.getByRole('button', { name: 'open' }))
     expect(now()).toBe(820)
+  })
+
+  it.each([
+    ['a width saved in a larger window', 1800, 1216],
+    ['the least width', 400, 480],
+  ])('leaves the edge of the panel under it in sight at %s', (_, width, under) => {
+    localStorage.setItem(KEY, JSON.stringify({ width, expanded: false }))
+    render(
+      <Drawer open onClose={() => undefined} title="Run">
+        <Drawer open onClose={() => undefined} title="Job">
+          x
+        </Drawer>
+      </Drawer>,
+    )
+    const widths = () => screen.getAllByRole('dialog', { hidden: true }).map((d) => parseInt(d.style.width))
+    expect(widths()).toEqual([under, under - 80])
+
+    // Resizing the one on top takes the one under it along.
+    const edge = screen.getAllByRole('separator', { hidden: true })[1]
+    fireEvent.pointerDown(edge, { clientX: 1000, button: 0, pointerId: 1 })
+    fireEvent.pointerMove(edge, { clientX: 1000 - 700 + under, pointerId: 1 })
+    expect(widths()).toEqual([700, 620])
+    fireEvent.lostPointerCapture(edge, { pointerId: 1 })
+    expect(widths()).toEqual([700, 620])
+    expect(saved()).toEqual({ width: 700, expanded: false })
+    fireEvent.keyDown(edge, { key: 'Home' })
+    expect(widths()).toEqual([480, 400])
   })
 
   it.each(['not json', 'null', '7', '{"width":"wide"}', '{"width":null,"expanded":true}'])('ignores %s in the storage', (rubbish) => {

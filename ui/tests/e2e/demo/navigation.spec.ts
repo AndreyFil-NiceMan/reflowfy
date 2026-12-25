@@ -112,3 +112,24 @@ test('a page opens at its top, Back returns to where it was, and a panel moves n
   await expect(rows.first()).toContainText('Completed')
   expect(await at()).toBe(40)
 })
+
+test('the arrow keys keep the chosen result in sight', async ({ page }) => {
+  await open(page, '/')
+  await titled(page, 'Overview')
+  await page.keyboard.press('Control+k')
+  await page.getByRole('combobox', { name: 'Search pipelines, executions and pages' }).fill('e')
+  const results = page.getByRole('listbox', { name: 'Results' })
+  const inSight = () =>
+    results.evaluate((list) => {
+      const box = list.getBoundingClientRect()
+      const chosen = list.querySelector('[aria-selected=true]')!.getBoundingClientRect()
+      return chosen.top >= box.top && chosen.bottom <= box.bottom
+    })
+  for (let i = 0; i < 20; i++) await page.keyboard.press('ArrowDown')
+  await expect(results.getByRole('option').nth(20)).toHaveAttribute('aria-selected', 'true')
+  expect(await inSight()).toBe(true)
+  for (let i = 0; i < 20; i++) await page.keyboard.press('ArrowUp')
+  expect(await inSight()).toBe(true)
+  // With the name of its group.
+  expect(await results.evaluate((list) => list.scrollTop)).toBe(0)
+})

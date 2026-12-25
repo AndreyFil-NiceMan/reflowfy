@@ -1,24 +1,17 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Link, Navigate, NavLink, Outlet, useLocation } from 'react-router-dom'
 import {
-  Activity,
-  CalendarClock,
-  CircleAlert,
   CircleHelp,
   LogOut,
-  Inbox,
-  LayoutGrid,
-  ListOrdered,
   Moon,
   Pause,
   Search,
-  Settings,
   Sun,
-  Workflow,
 } from 'lucide-react'
 import { failedRecently, signOut, useStore } from '../api/store'
 import { CommandPalette } from './overlays'
 import { ExecutionPanel } from './ExecutionPanel'
+import { PAGES, type ConsolePage } from '../lib/pages'
 import { hasPanel } from '../lib/runAddress'
 import { GuideLesson, GuideMenu } from './Guide'
 import { guideMarks, markGuide, type Lesson } from '../lib/guide'
@@ -88,12 +81,22 @@ export function Shell() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  const link = (to: string, icon: ReactNode, label: string, count?: ReactNode) => (
-    <SidebarMenuItem>
+  /** What stands beside a page's name. */
+  const counts: Record<string, ReactNode> = {
+    '/executions': running > 0 && <SidebarMenuBadge aria-label={`${running} active`}>{running}</SidebarMenuBadge>,
+    '/schedules': paused > 0 && (
+      <SidebarMenuBadge className="bg-warn-soft text-warn" aria-label={`${paused} paused`}>
+        <Pause aria-hidden="true" /> {paused}
+      </SidebarMenuBadge>
+    ),
+    '/dlq': due > 0 && <SidebarMenuBadge aria-label={`${due} due`}>{due}</SidebarMenuBadge>,
+  }
+  const link = ({ to, label, icon: Icon }: ConsolePage) => (
+    <SidebarMenuItem key={to}>
       <SidebarMenuButton render={<NavLink to={to} end={to === '/'} data-guide={`nav-${label.toLowerCase()}`} />}>
-        {icon}
+        <Icon />
         {label}
-        {count}
+        {counts[to]}
       </SidebarMenuButton>
     </SidebarMenuItem>
   )
@@ -112,28 +115,13 @@ export function Shell() {
         <SidebarContent data-guide="nav">
           <SidebarGroup>
             <SidebarMenu>
-              {link('/', <LayoutGrid />, 'Overview')}
-              {link('/executions', <ListOrdered />, 'Executions', running > 0 ? <SidebarMenuBadge aria-label={`${running} active`}>{running}</SidebarMenuBadge> : undefined)}
-              {link('/pipelines', <Workflow />, 'Pipelines')}
-              {link('/errors', <CircleAlert />, 'Errors')}
-              {link(
-                '/schedules',
-                <CalendarClock />,
-                'Schedules',
-                paused > 0 ? (
-                  <SidebarMenuBadge className="bg-warn-soft text-warn" aria-label={`${paused} paused`}>
-                    <Pause aria-hidden="true" /> {paused}
-                  </SidebarMenuBadge>
-                ) : undefined,
-              )}
-              {link('/dlq', <Inbox />, 'DLQ', due > 0 ? <SidebarMenuBadge aria-label={`${due} due`}>{due}</SidebarMenuBadge> : undefined)}
+              {PAGES.filter((p) => !p.admin).map(link)}
             </SidebarMenu>
           </SidebarGroup>
           <SidebarGroup>
             <SidebarGroupLabel>Admin</SidebarGroupLabel>
             <SidebarMenu>
-              {link('/system', <Activity />, 'System')}
-              {link('/settings', <Settings />, 'Settings')}
+              {PAGES.filter((p) => p.admin).map(link)}
               <SidebarMenuItem>
                 <SidebarMenuButton type="button" onClick={openGuide}>
                   <CircleHelp /> Guide
@@ -231,7 +219,7 @@ export function Shell() {
       </div>
       {/* Over any page. A page whose own panel is open shows it inside that one. */}
       {read && !hasPanel(location) && <ExecutionPanel />}
-      <CommandPalette open={palette} onClose={() => setPalette(false)} />
+      <CommandPalette open={palette} onClose={() => setPalette(false)} onGuide={openGuide} />
       <GuideMenu open={guide === 'menu'} done={marks} onClose={() => setGuide((g) => (g === 'menu' ? null : g))} onPick={setGuide} />
       {guide !== null && guide !== 'menu' && (
         <GuideLesson
