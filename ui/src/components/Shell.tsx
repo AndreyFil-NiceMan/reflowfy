@@ -18,6 +18,8 @@ import {
 } from 'lucide-react'
 import { failedRecently, useStore } from '../api/store'
 import { CommandPalette } from './overlays'
+import { ExecutionPanel } from './ExecutionPanel'
+import { hasPanel } from '../lib/runAddress'
 import { GuideLesson, GuideMenu } from './Guide'
 import { guideMarks, markGuide, type Lesson } from '../lib/guide'
 import { pickTheme, useDark } from '../lib/theme'
@@ -221,6 +223,8 @@ export function Shell() {
           {read || showsItself(location.pathname, source) ? <Outlet /> : <Connecting error={pollError} />}
         </main>
       </div>
+      {/* Over any page. A page whose own panel is open shows it inside that one. */}
+      {read && !hasPanel(location) && <ExecutionPanel />}
       <CommandPalette open={palette} onClose={() => setPalette(false)} />
       <GuideMenu open={guide === 'menu'} done={marks} onClose={() => setGuide((g) => (g === 'menu' ? null : g))} onPick={setGuide} />
       {guide !== null && guide !== 'menu' && (

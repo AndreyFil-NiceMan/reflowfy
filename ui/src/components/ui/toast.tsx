@@ -17,12 +17,13 @@ function ToastPortal({ ...props }: ToastPrimitive.Portal.Props) {
   return <ToastPrimitive.Portal data-slot="toast-portal" {...props} />
 }
 
+/* Above the panels and dialogs (z-50): what is done in a panel is answered while it is open. */
 function ToastViewport({ className, ...props }: ToastPrimitive.Viewport.Props) {
   return (
     <ToastPrimitive.Viewport
       data-slot="toast-viewport"
       className={cn(
-        "pointer-events-none fixed right-4 bottom-4 z-50 flex w-96 flex-col-reverse gap-3 outline-none",
+        "pointer-events-none fixed right-4 bottom-4 z-[70] flex w-96 flex-col-reverse gap-3 outline-none",
         className
       )}
       {...props}

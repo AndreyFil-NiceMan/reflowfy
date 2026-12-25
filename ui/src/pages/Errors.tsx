@@ -5,6 +5,7 @@ import { errorsExplorer, errorsFromManager, rangeAllowed, RANGE_HOURS, type Rang
 import * as historyRead from '../api/history'
 import { useHistory } from '../api/useHistory'
 import { useDayOnOpen, useMaxRangeDays, useStore } from '../api/store'
+import { RunLink } from '../components/RunLink'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Skeleton, Spark, useLoaded } from '../components/bits'
 import { DayNotRead, useNoDay } from '../components/DayNotRead'
@@ -145,9 +146,9 @@ export function Errors() {
                     </TableCell>
                     <TableCell className="text-right">
                       {r.sample && (
-                        <Link className={buttonVariants({ variant: 'outline', size: 'sm' })} to={`/executions/${r.sample.execution_id}?tab=errors&job=${r.sample.job_id}`}>
+                        <RunLink id={r.sample.execution_id} spot={{ view: 'errors', job: r.sample.job_id }} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
                           Open a failing job <ArrowRight />
-                        </Link>
+                        </RunLink>
                       )}
                     </TableCell>
                   </TableRow>

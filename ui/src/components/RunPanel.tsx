@@ -1,10 +1,10 @@
 import { useEffect, useRef } from 'react'
-import { Link } from 'react-router-dom'
 import { X } from 'lucide-react'
 import { useErrors } from '../api/store'
 import type { Execution, Pipeline } from '../api/types'
 import { MIN, endOf, startOf, type Window } from '../lib/timeline'
 import { JobFlow, StateBadge } from './bits'
+import { RunLink } from './RunLink'
 import { Facts, runFacts } from './RunTimeline'
 import { Button, buttonVariants } from '@/components/ui/button'
 
@@ -51,13 +51,13 @@ export function RunPanel({ e, pipeline, now, onClose, onZoom }: { e: Execution; 
           </div>
         )}
         <div className="run-panel-actions">
-          <Link className={buttonVariants()} to={`/executions/${e.execution_id}`}>
+          <RunLink id={e.execution_id} className={buttonVariants()}>
             Open run
-          </Link>
+          </RunLink>
           {e.jobs.failed > 0 && (
-            <Link className={buttonVariants({ variant: 'outline' })} to={`/executions/${e.execution_id}?tab=errors`}>
+            <RunLink id={e.execution_id} spot={{ view: 'errors' }} className={buttonVariants({ variant: 'outline' })}>
               See errors
-            </Link>
+            </RunLink>
           )}
           <Button type="button" variant="outline" onClick={() => onZoom([start - margin, end + margin])}>
             Zoom to this run

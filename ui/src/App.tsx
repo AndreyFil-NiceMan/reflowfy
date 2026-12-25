@@ -1,15 +1,15 @@
 // The console's routes and its root: main.tsx mounts it, the tests render it on a memory router.
 import { useEffect, useMemo } from 'react'
-import { createHashRouter, Link, Outlet, RouterProvider, type RouteObject } from 'react-router-dom'
+import { createHashRouter, Link, Navigate, Outlet, RouterProvider, useLocation, useParams, type RouteObject } from 'react-router-dom'
 import { start } from './api/store'
 import { Shell } from './components/Shell'
 import { Crumbs } from './components/Crumbs'
 import { Empty } from './components/bits'
 import { ToastProvider } from './components/overlays'
+import { movedRun } from './lib/runAddress'
 import { buttonVariants } from '@/components/ui/button'
 import { Overview } from './pages/Overview'
 import { Executions } from './pages/Executions'
-import { ExecutionDetail } from './pages/ExecutionDetail'
 import { Pipelines } from './pages/Pipelines'
 import { Schedules } from './pages/Schedules'
 import { Dlq } from './pages/Dlq'
@@ -36,6 +36,12 @@ function NotFound() {
   )
 }
 
+/** A link saved while a run had a page of its own. */
+function MovedRun() {
+  const { id = '' } = useParams()
+  return <Navigate replace to={movedRun(id, useLocation().search)} />
+}
+
 /** Every screen: sign-in outside the shell, the rest inside it. */
 export const routes: RouteObject[] = [
   {
@@ -52,7 +58,7 @@ export const routes: RouteObject[] = [
         children: [
           { path: '/', element: <Overview /> },
           { path: '/executions', element: <Executions /> },
-          { path: '/executions/:id', element: <ExecutionDetail /> },
+          { path: '/executions/:id', element: <MovedRun /> },
           // One page, so the list stays as it is while the panels of a pipeline open and close over it.
           { path: '/pipelines/:name?', element: <Pipelines /> },
           { path: '/pipelines/:name/run', element: <Pipelines run /> },

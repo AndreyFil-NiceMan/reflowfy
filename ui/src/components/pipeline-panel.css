@@ -189,15 +189,18 @@
   font-size: var(--t-13);
 }
 
-.run-states a {
+.run-states button {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   color: var(--ink-2);
-  text-decoration: none;
 }
 
-.run-states a:hover {
+.run-states button:hover {
   text-decoration: underline;
 }
 
@@ -205,4 +208,32 @@
   width: 8px;
   height: 8px;
   border-radius: 2px;
+}
+
+.run-events {
+  display: grid;
+  gap: var(--s-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--t-13);
+}
+
+.run-events li {
+  display: grid;
+  grid-template-columns: 170px minmax(0, 1fr);
+  gap: var(--s-4);
+}
+
+.run-events li span:first-child {
+  color: var(--ink-3);
+}
+
+.run-events [data-tone] span:last-child {
+  font-weight: 600;
+  color: var(--warn);
+}
+
+.run-events [data-tone='fail'] span:last-child {
+  color: var(--fail);
 }

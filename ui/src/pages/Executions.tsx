@@ -1,11 +1,12 @@
 import { useEffect, useEffectEvent, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
 import { useExecutionList, useExecutionPage, useMaxRangeDays, useStore, type ExecutionStateFilter } from '../api/store'
 import type { Execution } from '../api/types'
 import { Pick, SearchPick, Segmented } from '../components/controls'
 import { Crumbs } from '../components/Crumbs'
-import { ExecutionPanel } from '../components/ExecutionPanel'
+import { RunLink } from '../components/RunLink'
+import { runAddress } from '../lib/runAddress'
 import { useLevel } from '../components/levels'
 import { CopyText, Empty, JobsCell, Skeleton, StateBadge, useLoaded } from '../components/bits'
 import { useAddressParams } from '../lib/addressParams'
@@ -47,11 +48,8 @@ export function Executions() {
   const q = params.get('q') ?? ''
   const before = params.get('before')
   const run = params.get('run')
-  const withRun = (id: string) => {
-    const to = new URLSearchParams(params)
-    to.set('run', id)
-    return to
-  }
+  const at = useLocation()
+  const navigate = useNavigate()
   // The cursors of the pages before this one, so Previous goes back exactly; a link that
   // opened a later page has none, and Previous goes to the newest page.
   const [trail, setCursors] = useState<(string | null)[]>([])
@@ -66,7 +64,7 @@ export function Executions() {
   const loaded = useLoaded(`${state}${pipeline}${trigger}${range}${before}`, 250) && !page.loading
 
   const set = (k: string, v: string) => {
-    const newList = k !== 'before' && k !== 'q' && k !== 'run'
+    const newList = k !== 'before' && k !== 'q'
     if (newList) setCursors([])
     change((p) => {
       if (v) p.set(k, v)
@@ -220,15 +218,15 @@ export function Executions() {
               </TableHeader>
               <TableBody>
                 {rows.map((e) => (
-                  <TableRow key={e.execution_id} className="run-row cursor-pointer" data-open={e.execution_id === run ? '' : undefined} onClick={() => set('run', e.execution_id)}>
+                  <TableRow key={e.execution_id} className="run-row cursor-pointer" data-open={e.execution_id === run ? '' : undefined} onClick={() => navigate(runAddress(at, e.execution_id))}>
                     <TableCell className="num">
                       {clock(e.created_at)}
                       {dayWord(e.created_at) && <span className="sub">{dayWord(e.created_at)}</span>}
                     </TableCell>
                     <TableCell>
-                      <Link className="primary-cell" to={`/executions?${withRun(e.execution_id)}`} onClick={(ev) => ev.stopPropagation()}>
+                      <RunLink id={e.execution_id} className="primary-cell" onClick={(ev) => ev.stopPropagation()}>
                         {e.pipeline_name}
-                      </Link>
+                      </RunLink>
                       <span className="sub">
                         {triggerLabel(e.triggered_by)}
                         {e.parent_execution_id && ` · depth ${e.depth}`}
@@ -287,8 +285,6 @@ export function Executions() {
           </div>
         </div>
       </Card>
-
-      <ExecutionPanel id={run} listed={page.rows.find((e) => e.execution_id === run)} onClose={() => set('run', '')} />
     </>
   )
 }

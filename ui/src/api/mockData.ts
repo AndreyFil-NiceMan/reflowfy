@@ -630,6 +630,8 @@ const NEVER_RETRY = new Set([
 
 export function jobAt(e: Execution, index: number): Job {
   const rand = rng(hash(e.execution_id) + index)
+  // Taken first: it stays the job's while a running demo's jobs change state.
+  const jobId = uuid(rand)
   const state = stateAt(e, index)
   const pipeline = PIPELINES.find((p) => p.name === e.pipeline_name)!
   const perJob = pipeline.kind === 'push' ? pipeline.records_per_job ?? 100 : 1800 + Math.floor(rand() * 900)
@@ -675,7 +677,6 @@ export function jobAt(e: Execution, index: number): Job {
   if (e.children.length && ran && state !== 'failed') {
     started[e.children[0].pipeline_name] = { runs: 1, records: Math.round(fetched * 0.4) }
   }
-  const jobId = uuid(rand)
   const source = {
     type: pipeline.source.type,
     slice:

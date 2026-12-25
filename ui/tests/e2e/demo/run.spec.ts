@@ -20,7 +20,8 @@ test('runs a pull pipeline from the list once its required params are set', asyn
   await expect(page).toHaveURL(/#\/pipelines$/)
   await expect(page.getByRole('dialog', { name: 'Run orders_to_kafka' })).toBeHidden()
   await page.getByRole('link', { name: 'Open the run' }).click()
-  await expect(page.getByRole('dialog').getByRole('link', { name: 'Open full page' })).toBeVisible()
+  await expect(page).toHaveURL(/#\/pipelines\?run=/)
+  await expect(page.getByRole('dialog', { name: 'orders_to_kafka', exact: true })).toBeVisible()
 })
 
 test('runs a push pipeline with the example records', async ({ page }) => {
@@ -52,12 +53,11 @@ test('starts a run with a reason and both limits, and shows them on the executio
   await expect(curl).toContainText('run_reason=Replay')
   await press(page, 'Start orders_to_kafka')
   await page.getByRole('link', { name: 'Open the run' }).click()
-  await page.getByRole('link', { name: 'Open full page' }).click()
-  await titled(page, /^orders_to_kafka \w{8}/)
-  await expect(page.locator('header.exec-head')).toContainText('Reason: Replay after the mapping fix')
-  const jobs = page.getByRole('region', { name: 'Jobs', exact: true })
-  await expect(jobs).toContainText('90 jobs / min')
-  await expect(jobs).toContainText('45,000 records / min')
+  const run = page.getByRole('dialog', { name: 'orders_to_kafka', exact: true })
+  await expect(run.getByRole('region', { name: 'Started with' })).toContainText('Replay after the mapping fix')
+  await run.getByRole('tab', { name: 'Configuration' }).click()
+  await expect(run.getByRole('tabpanel', { name: 'Configuration' })).toContainText('90 jobs / min')
+  await expect(run.getByRole('tabpanel', { name: 'Configuration' })).toContainText('45,000 records / min')
 })
 
 test('queues a run for later in the DLQ, with its limit and reason', async ({ page }) => {

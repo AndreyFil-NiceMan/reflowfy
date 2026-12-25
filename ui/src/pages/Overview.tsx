@@ -5,6 +5,7 @@ import type { ErrorRow } from '../api/analytics'
 import { useCounted, useErrorsIn, useReach, useRuns } from '../api/runs'
 import { useStatsOf, useStore } from '../api/store'
 import type { Execution } from '../api/types'
+import { RunLink } from '../components/RunLink'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Skeleton, useNow } from '../components/bits'
 import { useLevel } from '../components/levels'
@@ -113,7 +114,7 @@ function Errors({ window: view, following, label, runs, now, onLook }: { window:
                     </span>
                   </TableCell>
                   <TableCell className="error-latest">
-                    {r.sample ? <Link to={`/executions/${r.sample.execution_id}?tab=errors`}>{r.message || 'Open the run'}</Link> : r.message}
+                    {r.sample ? <RunLink id={r.sample.execution_id} spot={{ view: 'errors' }}>{r.message || 'Open the run'}</RunLink> : r.message}
                   </TableCell>
                   <TableCell>{r.pipelines.join(', ')}</TableCell>
                   <TableCell>

@@ -1,11 +1,7 @@
 // The guide's lessons: what each step points at, where it lives, and what moves it on.
 // A step points at an element by its `data-guide` name, so a restyled page keeps its lesson.
 import type { Execution, Pipeline } from '../api/types'
-
-export interface Place {
-  pathname: string
-  search: string
-}
+import { runAddress, type Place, type RunView } from './runAddress'
 
 /** What a step may read to find a page to show: a run in the right state, a pipeline to open. */
 export interface Known {
@@ -38,11 +34,14 @@ export interface Lesson {
 
 const param = (at: Place, name: string) => new URLSearchParams(at.search).get(name)
 const page = (path: string) => ({ on: (at: Place) => at.pathname === path, go: () => path })
-const isRun = (at: Place) => /^\/executions\/[^/]+$/.test(at.pathname)
+/** A run's panel is open, over whatever page. */
+const isRun = (at: Place) => param(at, 'run') !== null
+const isView = (at: Place, view: RunView) => isRun(at) && (param(at, 'view') ?? 'overview') === view
 const isRunForm = (at: Place) => /^\/pipelines\/[^/]+\/run$/.test(at.pathname)
-const failedRun = ({ executions }: Known) => {
-  const e = executions.find((x) => x.state === 'failed')
-  return e ? `/executions/${e.execution_id}` : null
+/** A tab of the run already open, or of one that failed. */
+const failedRun = (view: RunView) => ({ executions }: Known, at: Place) => {
+  const id = param(at, 'run') ?? executions.find((x) => x.state === 'failed')?.execution_id
+  return id ? runAddress(isRun(at) ? at : { pathname: '/executions', search: '?state=failed' }, id, { view }) : null
 }
 const firstRunForm = ({ pipelines }: Known) => (pipelines[0] ? `/pipelines/${pipelines[0].name}/run` : null)
 
@@ -108,39 +107,36 @@ export const LESSONS: Lesson[] = [
       },
       {
         title: 'Open one',
-        text: 'The red part of a bar is the share of jobs that failed. A run opens in a panel first, with its errors.',
+        text: 'The red part of a bar is the share of jobs that failed. Everything about a run is in the panel it opens in.',
         target: 'runs',
-        on: (at) => at.pathname === '/executions' && param(at, 'state') === 'failed',
+        on: (at) => at.pathname === '/executions' && param(at, 'state') === 'failed' && !isRun(at),
         go: () => '/executions?state=failed',
-        task: { text: 'Select a run, then Open full page.', done: isRun },
+        task: { text: 'Select a run.', done: isRun },
         missing: NO_FAILED,
       },
       {
         title: 'How much of it failed',
         text: 'Jobs are counted by state. Completed jobs have already sent their records; failed ones have not finished.',
         target: 'job-states',
-        on: isRun,
-        go: failedRun,
+        on: (at) => isView(at, 'overview'),
+        go: failedRun('overview'),
         missing: NO_FAILED,
       },
       {
         title: 'See the errors',
         text: 'Failed jobs are grouped by the kind of error, so a hundred failures usually come down to one or two causes.',
         target: 'tab-errors',
-        on: (at) => isRun(at) && param(at, 'tab') !== 'errors',
-        go: (known, at) => (isRun(at) ? at.pathname : failedRun(known)),
-        task: { text: 'Select the Errors tab.', done: (at) => isRun(at) && param(at, 'tab') === 'errors' },
+        on: (at) => isRun(at) && !isView(at, 'errors'),
+        go: failedRun('overview'),
+        task: { text: 'Select the Errors tab.', done: (at) => isView(at, 'errors') },
         missing: NO_FAILED,
       },
       {
         title: 'Read the message',
         text: 'A 404 or a missing field needs a fix first: retrying gives the same answer. A timeout often passes on a retry.',
         target: 'run-panel',
-        on: (at) => isRun(at) && param(at, 'tab') === 'errors',
-        go: (known, at) => {
-          const run = isRun(at) ? at.pathname : failedRun(known)
-          return run && `${run}?tab=errors`
-        },
+        on: (at) => isView(at, 'errors'),
+        go: failedRun('errors'),
         missing: NO_FAILED,
       },
       {
@@ -148,7 +144,7 @@ export const LESSONS: Lesson[] = [
         text: 'Only the failed jobs run again. Each starts from the beginning, so records it had already sent may be sent twice.',
         target: 'retry',
         on: isRun,
-        go: failedRun,
+        go: failedRun('errors'),
         missing: 'Retry failed jobs appears at the top of a run that has failed jobs and is not paused.',
       },
     ],
@@ -208,9 +204,9 @@ export const LESSONS: Lesson[] = [
         on: isRun,
         go: ({ executions }) => {
           const e = executions.find((x) => x.state === 'running')
-          return e ? `/executions/${e.execution_id}` : null
+          return e ? runAddress({ pathname: '/executions', search: '' }, e.execution_id) : null
         },
-        missing: 'Nothing is running now. On a run in progress, Pause and Cancel execution are at the top of its page.',
+        missing: 'Nothing is running now. On a run in progress, Pause and Cancel are at the top of its panel.',
       },
       {
         ...page('/schedules'),

@@ -1,13 +1,11 @@
 import type { Page } from '@playwright/test'
 import { expect, open, openRun, pick, test } from '../fixtures'
 
-async function openJob(page: Page) {
+async function openPanel(page: Page) {
   await open(page, '/executions?state=active')
   await pick(page, page.getByRole('combobox', { name: 'Pipeline' }), 'customer_sync')
   await openRun(page, page.getByRole('table').getByRole('row').nth(1))
-  await page.getByRole('group', { name: 'Job state' }).getByRole('button', { name: /Failed/ }).click()
-  await page.getByRole('tabpanel').getByRole('row').nth(1).click()
-  const drawer = page.getByRole('dialog').filter({ hasText: 'Job details' })
+  const drawer = page.getByRole('dialog', { name: 'customer_sync' })
   await expect(drawer).toBeVisible()
   // The slide-in moves it: measured once it is still.
   await drawer.evaluate((d) => Promise.all(d.getAnimations().map((a) => a.finished)))
@@ -26,7 +24,7 @@ async function dragTo(page: Page, x: number, y = 300) {
 }
 
 test('the drawer is dragged wider, stays open, and keeps its width over a reload', async ({ page }) => {
-  const drawer = await openJob(page)
+  const drawer = await openPanel(page)
   expect(await widthOf(page)).toBe(720)
   await drawer.evaluate((d) => {
     d.addEventListener('animationstart', () => (d.dataset.replayed = 'yes'))
@@ -47,7 +45,7 @@ test('the drawer is dragged wider, stays open, and keeps its width over a reload
 
   await dragTo(page, 380)
   await page.reload()
-  await openJob(page)
+  await openPanel(page)
   expect(await widthOf(page)).toBe(900)
 
   await handleOf(page).dblclick({ position: { x: 8, y: 300 } })
@@ -55,7 +53,7 @@ test('the drawer is dragged wider, stays open, and keeps its width over a reload
 })
 
 test('the drawer resizes from the keyboard, expands and comes back', async ({ page }) => {
-  const drawer = await openJob(page)
+  const drawer = await openPanel(page)
   await expect(drawer.getByRole('button', { name: 'Close' })).toBeFocused()
   await handleOf(page).focus()
   await page.keyboard.press('ArrowLeft')
@@ -80,4 +78,22 @@ test('the drawer resizes from the keyboard, expands and comes back', async ({ pa
   // A click beside it still closes it.
   await page.mouse.click(60, 300)
   await expect(drawer).toBeHidden()
+})
+
+test('a panel opened from another is narrower and leaves its edge in sight', async ({ page }) => {
+  await openPanel(page)
+  await page.getByRole('tab', { name: /^Jobs/ }).click()
+  await page.getByRole('tabpanel').getByRole('row').nth(1).click()
+  await expect(page.getByRole('dialog', { name: /^Job / })).toBeVisible()
+  await expect.poll(() => widthOf(page)).toBe(640)
+  // Nothing in it is cut off at the side.
+  expect(await page.getByRole('dialog').evaluate((d) => d.scrollWidth - d.clientWidth)).toBe(0)
+})
+
+test('a run opened over its pipeline shows all its tabs', async ({ page }) => {
+  await open(page, '/pipelines/customer_sync')
+  await page.getByRole('dialog').locator('tbody tr').first().getByRole('link').first().click()
+  const tabs = page.getByRole('tablist', { name: 'Execution details' })
+  await expect(tabs).toBeVisible()
+  expect(await tabs.evaluate((t) => t.scrollWidth - t.clientWidth)).toBeLessThanOrEqual(0)
 })

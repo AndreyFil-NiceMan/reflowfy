@@ -70,8 +70,6 @@ describe('Executions on the mock', () => {
 
     await user.click(bodyRows()[0])
     expect(router.state.location.search).toBe(`?q=${fifth.execution_id.slice(0, 8)}&run=${fifth.execution_id}`)
-    await user.click(await screen.findByRole('link', { name: 'Open full page' }))
-    expect(router.state.location.pathname).toBe(`/executions/${fifth.execution_id}`)
   })
 
   it('opens a run in a panel over the list, and closes it back to the same filters', async () => {
@@ -79,14 +77,11 @@ describe('Executions on the mock', () => {
     const { user, router } = await renderAt('/executions?state=failed&pipeline=customer_sync')
     await onSource('mock')
     await waitFor(() => expect(bodyRows().length).toBeGreaterThan(0))
-    const run = newest().find((e) => e.state === 'failed' && e.pipeline_name === 'customer_sync')!
     await user.click(within(bodyRows()[0]).getByRole('link', { name: 'customer_sync' }))
     const panel = await screen.findByRole('dialog', { name: 'customer_sync' })
-    const page = `/executions/${run.execution_id}`
-    expect(within(panel).getByRole('link', { name: 'Open full page' })).toHaveAttribute('href', page)
-    expect(within(panel).getByRole('link', { name: /See jobs/ })).toHaveAttribute('href', page)
-    expect(within(panel).getByRole('link', { name: /^Failed/ })).toHaveAttribute('href', `${page}?jobs=failed`)
-    expect(within(panel).getByRole('link', { name: /All errors/ })).toHaveAttribute('href', `${page}?tab=errors`)
+    await user.click(within(panel).getByRole('button', { name: /All errors/ }))
+    expect(within(panel).getByRole('tab', { name: /Errors/ })).toHaveAttribute('aria-selected', 'true')
+    await user.click(within(panel).getByRole('tab', { name: 'Overview' }))
     expect(within(panel).getByRole('link', { name: 'customer_sync' })).toHaveAttribute('href', '/pipelines/customer_sync')
     expect(panel).toHaveTextContent('tenant=')
     await user.click(within(panel).getByRole('button', { name: 'Close' }))
@@ -98,7 +93,7 @@ describe('Executions on the mock', () => {
     noApi()
     await renderAt('/executions?run=no-such-run')
     await onSource('mock')
-    expect(await screen.findByRole('dialog')).toHaveTextContent('No execution no-such- in this list')
+    expect(await screen.findByRole('dialog')).toHaveTextContent('No execution no-such-')
   })
 
   it('shows the reason of a run on one line, whole in its title', async () => {

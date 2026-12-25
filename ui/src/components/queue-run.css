@@ -1,19 +1,6 @@
-/* The run form's reason box, the reason where a run shows it, and the DLQ's side panel. */
+/* The run form's reason box, and the DLQ's side panel. */
 
-.exec-reason {
-  max-width: 90ch;
-  font-size: var(--t-14);
-  color: var(--ink-2);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.exec-reason strong {
-  font-weight: 600;
-  color: var(--ink);
-}
-
-/* One line in a list; the whole text is its title and on the execution page. */
+/* One line in a list; the whole text is its title and in the run's panel. */
 
 .reason-cell {
   max-width: 280px;

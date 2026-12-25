@@ -1,5 +1,5 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { CornerDownLeft, GripVertical, Maximize2, Minimize2, Search, X } from 'lucide-react'
 import { cn } from 'cn'
 import { Button } from '@/components/ui/button'
@@ -10,6 +10,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/
 import { createToastManager, Toaster } from '@/components/ui/toast'
 import { useStore } from '../api/store'
 import { shortId } from '../lib/format'
+import { runAddress } from '../lib/runAddress'
 import { CopyText } from './bits'
 
 // ---- Toasts --------------------------------------------------------------------------------
@@ -73,6 +74,8 @@ const DRAWER_MIN = 400
 const DRAWER_PAGE_STRIP = 64
 /** What stays in sight of a panel under another: its step numbers. */
 const PANEL_EDGE = 80
+/** How many panels a new one opens over. */
+const PanelDepth = createContext(0)
 
 /** `width` is the one the reader chose, kept as it is while the window is too small for it. */
 interface DrawerSize {
@@ -109,7 +112,6 @@ export function Drawer({
   copy,
   sub,
   actions,
-  onTop = false,
   children,
 }: {
   open: boolean
@@ -120,10 +122,11 @@ export function Drawer({
   sub?: ReactNode
   /** Buttons of what is shown, left of the panel's own. */
   actions?: ReactNode
-  /** Opened from another panel, whose edge stays in sight behind it. */
-  onTop?: boolean
   children: ReactNode
 }) {
+  // Opened from another panel: narrower, so the edge of each one behind it stays in sight.
+  const depth = useContext(PanelDepth)
+  const inset = depth * PANEL_EDGE
   const ref = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   const [size, setSize] = useState<DrawerSize>(() => savedSize() ?? { width: DRAWER_WIDTH, expanded: false })
@@ -174,7 +177,6 @@ export function Drawer({
   useEffect(() => {
     if (!open) endDrag() // Esc in the middle of a drag
   }, [open, endDrag])
-  const inset = onTop ? PANEL_EDGE : 0
   const wider = size.expanded ? 'Restore panel width' : 'Expand panel'
   return (
     <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
@@ -184,7 +186,7 @@ export function Drawer({
         showCloseButton={false}
         className="gap-0 shadow-2xl data-resizing:select-none data-[side=right]:w-auto data-[side=right]:max-w-[calc(100vw-64px)] data-[side=right]:min-w-[400px] data-[side=right]:sm:max-w-[calc(100vw-64px)]"
         style={{ width: size.expanded ? `calc(100vw - ${DRAWER_PAGE_STRIP + inset}px)` : size.width - inset }}
-        onTop={onTop}
+        onTop={depth > 0}
       >
         <Held open={open}>
           <div
@@ -228,7 +230,9 @@ export function Drawer({
               <X />
             </Button>
           </div>
-          <div className="grid flex-1 content-start gap-5 overflow-y-auto px-6 py-5">{children}</div>
+          <div className="grid flex-1 grid-cols-[minmax(0,1fr)] content-start gap-5 overflow-y-auto px-6 py-5">
+            <PanelDepth.Provider value={depth + 1}>{children}</PanelDepth.Provider>
+          </div>
         </Held>
       </SheetContent>
     </Sheet>
@@ -246,6 +250,7 @@ interface Item {
 
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const navigate = useNavigate()
+  const at = useLocation()
   const executions = useStore((s) => s.executions)
   const pipelines = useStore((s) => s.pipelines)
   const [q, setQ] = useState('')
@@ -273,7 +278,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       group: 'Executions',
       label: `${e.pipeline_name} · ${shortId(e.execution_id)}`,
       sub: e.state,
-      to: `/executions/${e.execution_id}`,
+      to: runAddress(at, e.execution_id),
     }))
     const all = [...pages, ...pipes, ...runs, ...execs]
     const t = q.trim().toLowerCase()
@@ -282,12 +287,12 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       group: 'Executions',
       label: `${e.pipeline_name} · ${shortId(e.execution_id)}`,
       sub: e.state,
-      to: `/executions/${e.execution_id}`,
+      to: runAddress(at, e.execution_id),
     }))
     const found = all.filter((i) => `${i.label} ${i.sub ?? ''}`.toLowerCase().includes(t))
     const seen = new Set<string>()
     return [...byId, ...found].filter((i) => (seen.has(i.to + i.label) ? false : (seen.add(i.to + i.label), true))).slice(0, 30)
-  }, [q, executions, pipelines])
+  }, [q, executions, pipelines, at])
 
   const go = (i: Item | undefined) => {
     if (!i) return
