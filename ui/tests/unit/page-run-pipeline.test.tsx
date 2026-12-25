@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { UserEvent } from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
@@ -357,6 +357,15 @@ describe('Running a pipeline on the API', () => {
     await toRequest(user)
     expect(curl()).toHaveTextContent('-d @body.json')
     expect(step()).toHaveTextContent(/body\.json is the [\d,]+-character body/)
+    const inShort = () => screen.getByLabelText('body.json in short')
+    expect(inShort().textContent).toBe('{\n  "tags": [… 300 items]\n}')
+    await change(user, 'When and how')
+    await press(user, 'Later')
+    await toRequest(user)
+    expect(JSON.parse(inShort().textContent.replace('[… 300 items]', '[]'))).toMatchObject({ pipeline_name: 'orders_sync', job_payload: { region: 'eu', tags: [] } })
+    await press(user, 'Copy body.json')
+    const copied = JSON.parse(await navigator.clipboard.readText()) as { job_payload: { tags: string[] } }
+    expect(copied.job_payload.tags).toHaveLength(300)
   })
 
   it('prefills the lists and objects of an earlier run, but not a masked credential', async () => {
@@ -437,6 +446,109 @@ describe('Running a pipeline on the API', () => {
     await startRun(user, 'orders_sync')
     expect(await screen.findByRole('alert')).toHaveTextContent(/region: field required/)
     expect(start('orders_sync')).toBeEnabled()
+  })
+
+  it('forgets a refusal once the form changes', async () => {
+    const api = fakeApi()
+    api.fail('POST', /\/run$/, 422, { detail: { error: 'refused' } })
+    const { user } = await renderAt('/pipelines/orders_sync/run')
+    await onSource('live')
+    await pick(user, screen.getByLabelText(/region/), 'us')
+    await startRun(user, 'orders_sync')
+    await screen.findByRole('alert')
+    await user.type(document.getElementById('reason')!, 'x')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    await user.click(start('orders_sync'))
+    await screen.findByRole('alert')
+    await change(user, 'Parameters')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['started', 'orders_sync started.', false],
+    ['refused', 'orders_sync was not started: not today', true],
+  ])('only says so when it is %s after its form was closed', async (_, says, refuse) => {
+    const api = fakeApi()
+    if (refuse) api.fail('POST', /\/run$/, 422, { detail: { error: 'not today' } })
+    const { user, router } = await renderAt('/pipelines/orders_sync/run')
+    await onSource('live')
+    await pick(user, screen.getByLabelText(/region/), 'us')
+    // The answer waits until another form is open.
+    let answer = () => {}
+    const waits = new Promise<void>((r) => (answer = r))
+    const real = globalThis.fetch
+    globalThis.fetch = async (...a) => {
+      if ((a[1] as RequestInit | undefined)?.method === 'POST') await waits
+      return real(...a)
+    }
+    await startRun(user, 'orders_sync')
+    await press(user, 'Close')
+    await waitFor(() => expect(router.state.location.pathname).toBe('/pipelines'))
+    await act(() => router.navigate('/pipelines/enrich_users/run'))
+    fireEvent.change(await screen.findByLabelText(/^records/), { target: { value: '["typed"]' } })
+    await act(async () => answer())
+    await toastSays(says)
+    expect(router.state.location.pathname).toBe('/pipelines/enrich_users/run')
+    expect(screen.getByLabelText(/^records/)).toHaveValue('["typed"]')
+  })
+
+  it('waits for the earlier run it is filled in from, and says when it cannot be read', async () => {
+    const api = fakeApi()
+    api.db.pipelines[0].parameters = [{ name: 'limit', type: 'integer', required: false, default: 100, description: '' }]
+    api.db.stats.set('e-run-0001', stats(api.db.executions[0], { runtime_params: { limit: 7 } }))
+    const undo = api.fail('GET', /\/stats$/, 503)
+    const { user } = await renderAt('/pipelines/orders_sync/run?from=e-run-0001')
+    await onSource('live')
+    expect(await screen.findByText(/Execution e-run-00 could not be read/)).toBeInTheDocument()
+    expect(screen.queryByText(/Filled in from/)).not.toBeInTheDocument()
+    await toRequest(user)
+    expect(screen.getByRole('button', { name: 'That run could not be read' })).toBeDisabled()
+    undo()
+    await waitFor(() => expect(start('orders_sync')).toBeEnabled(), { timeout: 5000 })
+    expect(screen.getByText(/Filled in from/)).toBeInTheDocument()
+    expect(said('Parameters')).toHaveTextContent('limit=7')
+  })
+
+  it('does not say it is filled in from a run that is gone', async () => {
+    fakeApi()
+    await renderAt('/pipelines/orders_sync/run?from=e-gone-001')
+    await onSource('live')
+    expect(await screen.findByText(/Execution e-gone-0 is not there any more/)).toBeInTheDocument()
+    expect(screen.queryByText(/Filled in from/)).not.toBeInTheDocument()
+  })
+
+  it('offers and sends mixed choices as they are, and an earlier run’s empty text', async () => {
+    const api = fakeApi()
+    api.db.pipelines[0].parameters = [
+      { name: 'verify', type: 'boolean', required: false, default: true, description: '', choices: [true, false, 'warn'] },
+      { name: 'word', type: 'string', required: false, default: 'ok', description: '' },
+    ]
+    api.db.stats.set('e-run-0001', stats(api.db.executions[0], { runtime_params: { verify: false, word: '' } }))
+    const { user } = await renderAt('/pipelines/orders_sync/run?from=e-run-0001')
+    await onSource('live')
+    const word = await screen.findByPlaceholderText('Empty text')
+    expect(screen.getByText('Given as empty text, as in that run.')).toBeInTheDocument()
+    expect(screen.getByLabelText(/^verify/)).toHaveTextContent('false')
+    await pick(user, screen.getByLabelText(/^verify/), 'warn')
+    await toRequest(user)
+    expect(said('Parameters')).toHaveTextContent('verify=warn · word=""')
+    await user.click(start('orders_sync'))
+    await toastSays(/started/)
+    expect(api.sent('POST', /\/run$/)[0].query).toMatchObject({ verify: 'warn', word: '' })
+    expect(word).not.toBeInTheDocument()
+  })
+
+  it('goes back to the default when the empty text is given up', async () => {
+    const api = fakeApi()
+    api.db.pipelines[0].parameters = [{ name: 'word', type: 'string', required: false, default: 'ok', description: '' }]
+    api.db.stats.set('e-run-0001', stats(api.db.executions[0], { runtime_params: { word: '' } }))
+    const { user } = await renderAt('/pipelines/orders_sync/run?from=e-run-0001')
+    await onSource('live')
+    await user.click(await screen.findByRole('button', { name: 'Use the default: word' }))
+    expect(screen.getByLabelText(/^word/)).toHaveAttribute('placeholder', 'Default: ok')
+    await startRun(user, 'orders_sync')
+    await toastSays(/started/)
+    expect(api.sent('POST', /\/run$/)[0].query).not.toHaveProperty('word')
   })
 
   it('pushes a list of strings, in curly quotes too', async () => {

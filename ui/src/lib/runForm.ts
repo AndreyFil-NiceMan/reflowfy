@@ -42,9 +42,33 @@ const asBool = (v: unknown) => (typeof v === 'string' ? !['false', 'f', 'no', 'n
 /** Whether an earlier run's value can stand in this field (the parameter may have changed since). */
 const fits = (x: PipelineParameter, v: unknown) => v !== undefined && v !== null && (typeof v !== 'object' || x.type === 'list' || x.type === 'dict')
 
+/** A parameter that is true or false. A bool with other choices is a list like any other. */
+export const isFlag = (x: PipelineParameter) => x.type === 'bool' && (!x.choices || (x.choices.length === 2 && x.choices.every((c) => typeof c === 'boolean')))
+
 /** An optional bool without a default is None until it is given, which is not false: its field has
  * a third answer, the empty one. */
-export const unsetBool = (x: PipelineParameter) => x.type === 'bool' && !x.required && x.default === undefined
+export const unsetBool = (x: PipelineParameter) => isFlag(x) && !x.required && x.default === undefined
+
+/** What a list of choices holds for one: its JSON, so that 1 and "1" stay apart. */
+export const choiceKey = (c: unknown) => stringify(c)
+
+/** A choice as it reads: as JSON where its text alone is blank or could be another choice. */
+export const choiceLabel = (x: PipelineParameter, c: unknown) =>
+  String(c).trim() === '' || x.choices!.filter((o) => String(o) === String(c)).length > 1 ? stringify(c) : String(c)
+
+/** The choice a value is, or names in text; one that is not offered (any more) stays its text. */
+function choiceValue(x: PipelineParameter, v: unknown): string {
+  const same = x.choices!.find((c) => stringify(c) === stringify(v)) ?? x.choices!.find((c) => String(c) === String(v))
+  return same === undefined ? asText(v) : choiceKey(same)
+}
+
+/** An earlier run's value that a field shows as nothing, though it was given: blank text or null.
+ * Undefined when there is none. `nullable`: whether what is started now can be given null. */
+function givenEmpty(x: PipelineParameter, v: unknown, nullable: boolean): string | null | undefined {
+  if (x.choices?.some((c) => c === v)) return undefined
+  if (v === null) return nullable && !x.required ? null : undefined
+  return typeof v === 'string' && v.trim() === '' && x.type === 'str' && !x.choices ? v : undefined
+}
 
 const boolField = (x: PipelineParameter, v: unknown): string | boolean => (unsetBool(x) ? (v === undefined ? '' : String(asBool(v))) : asBool(v))
 
@@ -52,10 +76,11 @@ export function initialValues(p: Pipeline, from: Record<string, unknown> | undef
   const v: Values = {}
   for (const x of p.parameters) {
     const prior = from?.[x.name]
-    if (masked(prior)) v[x.name] = x.type === 'bool' ? boolField(x, x.default) : ''
-    else if (fits(x, prior)) v[x.name] = x.type === 'bool' ? boolField(x, prior) : asText(prior)
-    else if (x.type === 'bool') v[x.name] = boolField(x, x.default)
-    else v[x.name] = x.default === undefined || masked(x.default) ? '' : asText(x.default)
+    const text = (value: unknown) => (x.choices ? choiceValue(x, value) : asText(value))
+    if (masked(prior)) v[x.name] = isFlag(x) ? boolField(x, x.default) : ''
+    else if (fits(x, prior)) v[x.name] = isFlag(x) ? boolField(x, prior) : text(prior)
+    else if (isFlag(x)) v[x.name] = boolField(x, x.default)
+    else v[x.name] = x.default === undefined || masked(x.default) ? '' : text(x.default)
   }
   return v
 }
@@ -83,10 +108,10 @@ function parseJson(s: string): unknown {
 const isObject = (v: unknown) => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 function parameterError(x: PipelineParameter, v: string | boolean | undefined): string | null {
-  if (x.type === 'bool') return null
+  if (isFlag(x)) return null
   const s = String(v ?? '').trim()
   if (!s) return x.required ? `${x.name} is required.` : null
-  if (x.choices && !x.choices.includes(s)) return `Pick one of ${x.choices.join(', ')}.`
+  if (x.choices) return x.choices.some((c) => choiceKey(c) === s) ? null : `Pick one of ${x.choices.map((c) => choiceLabel(x, c)).join(', ')}.`
   if (x.type === 'int' && !/^-?\d+$/.test(s)) return 'Enter a whole number, e.g. 5000.'
   if (x.type === 'float' && !Number.isFinite(Number(s))) return 'Enter a number, e.g. 2.5.'
   if (x.type === 'dict' && !isObject(parseJson(s))) return 'Enter a JSON object, e.g. {"region": "eu"}.'
@@ -142,6 +167,7 @@ export function describeRecords(records: unknown[]): string {
 }
 
 function coerce(x: PipelineParameter, v: string | boolean): unknown {
+  if (x.choices && !isFlag(x)) return x.choices.find((c) => choiceKey(c) === v)
   if (x.type === 'bool') return asBool(v)
   if (x.type === 'int') {
     const n = Number(v)
@@ -153,12 +179,18 @@ function coerce(x: PipelineParameter, v: string | boolean): unknown {
   return v
 }
 
+/** Between these a limit reads as it was typed (`num` keeps three decimals). */
+const LIMIT_MIN = 0.001
+const LIMIT_MAX = 1_000_000_000
+
 /** A limit as typed: null when empty (the pipeline's own), or why it is not one. */
 function readLimit(text: string, unit: 'jobs' | 'records'): { value: number | null; error: string | null } {
   const s = text.trim()
   if (!s) return { value: null, error: null }
   const n = Number(s)
-  if (!Number.isFinite(n) || n < 0) return { value: null, error: `Enter a number of ${unit} per minute, 0 for no limit, or leave it empty.` }
+  // Number() alone also reads 0x10 and 1e300.
+  if (!/^(\d+\.?\d*|\.\d+)$/.test(s)) return { value: null, error: `Enter a number of ${unit} per minute, 0 for no limit, or leave it empty.` }
+  if (n !== 0 && (n < LIMIT_MIN || n > LIMIT_MAX)) return { value: null, error: `Enter ${LIMIT_MIN} to ${num(LIMIT_MAX)} ${unit} per minute, 0 for no limit, or leave it empty.` }
   return { value: n, error: null }
 }
 
@@ -185,6 +217,9 @@ export interface RunForm {
   setValue: (name: string, v: string | boolean) => void
   /** Why a field was left empty although the earlier run had a value, by input id. */
   notes: Record<string, string>
+  /** What the earlier run gave where a field shows nothing, by parameter name. It is sent again
+   * until the field is changed. */
+  empties: Record<string, string>
   /** Params of the earlier run that were not copied: the pipeline does not declare them. */
   undeclared: string[]
   /** A pipeline that declares no parameters reads whatever it is given, and only the DLQ can give it
@@ -230,11 +265,20 @@ export function useRunForm(p: Pipeline | undefined, from: Prefill | undefined, l
   const [touched, setTouched] = useState(false)
   const type = (patch: Partial<Typed>) => setTyped((t) => ({ ...t, ...patch }))
 
-  const values = { ...(p ? initialValues(p, from?.params) : {}), ...typed.values }
+  const push = p?.kind === 'push'
+  // Queued, the run would start after the search is gone.
+  const found = push && !later ? (typed.found ?? null) : null
+  // Null goes in JSON only, and a pipeline's own run route takes its parameters in the query.
+  const nullable = later || found !== null
+  const kept = new Map<string, string | null>()
+  for (const x of p?.parameters ?? []) {
+    const v = x.name in typed.values ? undefined : givenEmpty(x, from?.params[x.name], nullable)
+    if (v !== undefined) kept.set(x.name, v)
+  }
+  const values = { ...(p ? initialValues(p, from?.params) : {}), ...Object.fromEntries([...kept].map(([k, v]) => [k, v ?? ''])), ...typed.values }
   // Read once per change: a push run's records can be megabytes.
   const prior = useMemo(() => initialRecords(from?.params.records), [from?.params.records])
   const records = typed.records ?? prior.text
-  const push = p?.kind === 'push'
   // What the earlier run had beyond the declared ones, but not what the DLQ adds itself.
   const declared = new Set([...(p?.parameters ?? []).map((x) => x.name), ...(push ? ['records'] : [])])
   const beyond = p ? Object.entries(from?.params ?? {}).filter(([k]) => !declared.has(k) && !k.startsWith('_dlq_')) : []
@@ -248,11 +292,9 @@ export function useRunForm(p: Pipeline | undefined, from: Prefill | undefined, l
 
   const errors: FieldError[] = []
   const add = (id: string, label: string, text: string | null) => text && errors.push({ id, label, text })
-  // Queued, the run would start after the search is gone.
-  const found = push && !later ? (typed.found ?? null) : null
   const read = useMemo(() => (push && !found ? readRecords(records) : { records: null, error: null }), [push, found, records])
   add('records', 'records', read.error)
-  for (const x of p?.parameters ?? []) add(`p-${x.name}`, x.name, parameterError(x, values[x.name]))
+  for (const x of p?.parameters ?? []) add(`p-${x.name}`, x.name, kept.has(x.name) ? null : parameterError(x, values[x.name]))
   add('extra-params', 'parameters', isObject(extraParams) ? null : 'Enter a JSON object, e.g. {"region": "eu"}.')
   if (later) add('when', 'start time', Number.isNaN(Date.parse(when)) ? 'Choose when it should run.' : Date.parse(when) <= Date.now() ? 'This time has passed. Choose a later one.' : null)
   const jobs = readLimit(rate, 'jobs')
@@ -265,9 +307,18 @@ export function useRunForm(p: Pipeline | undefined, from: Prefill | undefined, l
 
   const params: Record<string, unknown> = isObject(extraParams) ? { ...(extraParams as object) } : {}
   const notes: Record<string, string> = {}
+  const empties: Record<string, string> = {}
   for (const x of p?.parameters ?? []) {
     const v = values[x.name]
     if (masked(from?.params[x.name])) notes[`p-${x.name}`] = 'It holds a credential, which is masked here, so it was not copied. Enter it again.'
+    if (kept.has(x.name)) {
+      const given = kept.get(x.name)!
+      params[x.name] = given
+      empties[x.name] = given === null ? 'null' : given === '' ? 'Empty text' : 'Blank text'
+      continue
+    }
+    if (from?.params[x.name] === null && !nullable && x.default !== undefined && !(x.name in typed.values))
+      notes[`p-${x.name}`] = 'That run was given null. Only a queued run can be, so this is the default.'
     if (String(v).trim() === '') continue
     params[x.name] = coerce(x, v)
   }
@@ -280,6 +331,7 @@ export function useRunForm(p: Pipeline | undefined, from: Prefill | undefined, l
     values,
     setValue: (name, v) => setTyped((t) => ({ ...t, values: { ...t.values, [name]: v } })),
     notes,
+    empties,
     undeclared: beyond.filter((x) => !copied.includes(x)).map(([k]) => k),
     extra,
     setExtra: (v) => type({ extra: v }),

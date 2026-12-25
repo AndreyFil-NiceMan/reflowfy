@@ -6,7 +6,7 @@ import type { SearchableSource } from '../api/schema'
 import { searchableSources, useStore } from '../api/store'
 import type { Pipeline, PipelineParameter } from '../api/types'
 import { num, plural } from '../lib/format'
-import { asText, describeRecords, masked, REASON_MAX, unsetBool, type RunForm } from '../lib/runForm'
+import { asText, choiceKey, choiceLabel, describeRecords, isFlag, masked, REASON_MAX, unsetBool, type RunForm } from '../lib/runForm'
 import { Archaeologist } from './Archaeologist'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
@@ -136,6 +136,7 @@ export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
               x={x}
               value={form.values[x.name]}
               note={form.notes[`p-${x.name}`]}
+              empty={form.empties[x.name]}
               error={form.show(`p-${x.name}`)}
               onChange={(v) => form.setValue(x.name, v)}
             />
@@ -184,17 +185,24 @@ function ParamField({
   x,
   value,
   note,
+  empty,
   error,
   onChange,
 }: {
   x: PipelineParameter
   value: string | boolean
   note?: string
+  /** What the earlier run gave, where the field shows nothing. */
+  empty?: string
   error?: string
   onChange: (v: string | boolean) => void
 }) {
   const id = `p-${x.name}`
-  if (x.type === 'bool' && !unsetBool(x)) {
+  const hasDefault = x.default !== undefined && !masked(x.default)
+  // Given up, a list goes back to its default; an empty text field already means it.
+  const unset = !hasDefault ? '' : isFlag(x) ? x.default === true : x.choices ? choiceKey(x.default) : ''
+  // A checkbox has no way to show null.
+  if (isFlag(x) && !unsetBool(x) && !empty) {
     return (
       <Field>
         <FieldTitle className="mono">{x.name}</FieldTitle>
@@ -202,6 +210,11 @@ function ParamField({
           <Checkbox id={id} checked={Boolean(value)} onCheckedChange={onChange} />
           {x.description}
         </Label>
+        {note && (
+          <FieldDescription>
+            <strong>{note}</strong>
+          </FieldDescription>
+        )}
       </Field>
     )
   }
@@ -216,18 +229,18 @@ function ParamField({
         <span className="mono">{x.name}</span>
         <span className="font-normal text-muted-foreground">{x.required ? 'required' : 'optional'}</span>
       </FieldLabel>
-      {x.type === 'bool' || x.choices ? (
+      {isFlag(x) || x.choices ? (
         <Pick
           {...common}
           value={String(value)}
           onChange={onChange}
           options={
-            x.type === 'bool'
-              ? [{ value: '', label: 'Not set' }, ...['true', 'false'].map((v) => ({ value: v, label: v }))]
+            isFlag(x)
+              ? [{ value: '', label: empty ?? 'Not set' }, ...['true', 'false'].map((v) => ({ value: v, label: v }))]
               : [
-                  ...(!x.required && x.default === undefined ? [{ value: '', label: 'Not set' }] : []),
+                  ...(empty || (!x.required && x.default === undefined) ? [{ value: '', label: empty ?? 'Not set' }] : []),
                   ...(x.required && !value ? [{ value: '', label: 'Choose…' }] : []),
-                  ...x.choices!.map((c) => ({ value: c, label: c })),
+                  ...x.choices!.map((c) => ({ value: choiceKey(c), label: choiceLabel(x, c) })),
                 ]
           }
         />
@@ -237,7 +250,7 @@ function ParamField({
           type={x.type === 'date' ? 'date' : 'text'}
           inputMode={x.type === 'int' ? 'numeric' : x.type === 'float' ? 'decimal' : undefined}
           value={String(value)}
-          placeholder={x.default !== undefined && !masked(x.default) ? `Default: ${asText(x.default)}` : undefined}
+          placeholder={empty ?? (hasDefault ? `Default: ${asText(x.default)}` : undefined)}
           onChange={(e) => onChange(e.target.value)}
         />
       )}
@@ -245,7 +258,15 @@ function ParamField({
         {error ?? (
           <>
             {note && <strong>{note} </strong>}
-            {x.description} {x.type === 'int' || x.type === 'float' ? `(${x.type})` : ''}
+            {empty && (
+              <>
+                <strong>Given as {empty === 'null' ? empty : empty.toLowerCase()}, as in that run.</strong>{' '}
+                <button type="button" className="copy" style={LINK} aria-label={`${hasDefault ? 'Use the default' : 'Leave out'}: ${x.name}`} onClick={() => onChange(unset)}>
+                  {hasDefault ? 'Use the default' : 'Leave it out'}
+                </button>{' '}
+              </>
+            )}
+            {x.description} {!x.choices && (x.type === 'int' || x.type === 'float') ? `(${x.type})` : ''}
             {x.type === 'list' && 'Commas between the items; quote a number to send it as text.'}
           </>
         )}

@@ -548,7 +548,8 @@ describe('write', () => {
     expect(r.execution_id).toMatch(/^e-new-/)
     const [call] = api.sent('POST', /\/run$/)
     expect(call.path).toBe('/pipelines/sales/orders_sync/run')
-    expect(call.query).toEqual({ mode: 'local', rate_limit: '60', record_rate_limit: '0', run_reason: 'a & b', region: 'eu', limit: '5', obj: '{"x":1}' })
+    // Empty text is a value; null is none that a query can hold.
+    expect(call.query).toEqual({ mode: 'local', rate_limit: '60', record_rate_limit: '0', run_reason: 'a & b', region: 'eu', limit: '5', blank: '', obj: '{"x":1}' })
     expect(call.body).toEqual({ tags: ['a', 'b'] })
   })
 
