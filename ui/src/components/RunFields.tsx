@@ -1,9 +1,9 @@
 // The fields of a run, shared by the run panel and the DLQ's side panel (lib/runForm.ts holds what
 // is in them).
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Pickaxe } from 'lucide-react'
 import type { SearchableSource } from '../api/schema'
-import { searchableSources, useStore } from '../api/store'
+import { failure, searchableSources, useStore } from '../api/store'
 import type { Pipeline, PipelineParameter } from '../api/types'
 import { num } from '../lib/format'
 import { asText, describeRecords, masked, REASON_MAX, unsetBool, type RunForm } from '../lib/runForm'
@@ -26,24 +26,30 @@ const EXAMPLE_RECORDS = JSON.stringify(
 const LINK = { color: 'var(--main-text)', textDecoration: 'underline' }
 const EXAMPLE_STRINGS = JSON.stringify(['ORD-2026-48211', 'ORD-2026-48212', 'ORD-2026-48213'], null, 2)
 
-/** The way to records nobody has to paste, and what it loaded. Not for a queued run: a search is
- * kept for half an hour. Nothing is shown until the deployment says it has this. */
-function FromElasticsearch({ p, form }: { p: Pipeline; form: RunForm }) {
-  const [sources, setSources] = useState<SearchableSource[] | null>(null)
+/** The way to records nobody has to paste, and what it loaded: `box` stands above the records,
+ * `panel` is Archaeologist. The whole form holds them, not its first step, so a look at another
+ * step loses nothing of a search. Nothing is shown until the deployment says it has this.
+ * `gone`: the search a run was refused for. */
+export function useRecordSearch(p: Pipeline, form: RunForm, gone: string | null): { box: ReactNode; panel: ReactNode } {
+  const [asked, setAsked] = useState(1)
+  const [answer, setAnswer] = useState<{ to: number; sources: SearchableSource[] | null; unread: string }>({ to: 0, sources: null, unread: '' })
   const [open, setOpen] = useState(false)
   const from = useStore((s) => s.source)
+  const push = p.kind === 'push'
   useEffect(() => {
-    if (from === 'probing') return
-    let gone = false
-    void searchableSources().then((s) => !gone && setSources(s))
+    if (from === 'probing' || !push) return
+    let left = false
+    const read = (sources: SearchableSource[] | null, unread: string) => !left && setAnswer({ to: asked, sources, unread })
+    searchableSources().then((s) => read(s, ''), (e: unknown) => read(null, failure(e)))
     return () => {
-      gone = true
+      left = true
     }
-  }, [from])
-  if (!sources) return null
+  }, [from, push, asked])
+  const { sources, unread } = answer
+  if (!sources && !unread) return { box: null, panel: null }
   const found = form.found
-  return (
-    <>
+  return {
+    box: (
       <div className="arch-open" role="group" aria-label="Records from Elasticsearch">
         {found ? (
           <>
@@ -52,7 +58,7 @@ function FromElasticsearch({ p, form }: { p: Pipeline; form: RunForm }) {
                 {num(found.records)} {found.records === 1 ? 'record' : 'records'} loaded from Elasticsearch
               </strong>
               <p>
-                <span className="mono">{found.id_field}</span> of {found.source}, {found.index}. Start the run within {found.minutes} minutes.
+                <span className="mono">{found.id_field}</span> of {found.source}, {found.index}. {found.pit_id === gone ? 'This search is gone: find the records again.' : `Start the run within ${found.minutes} minutes.`}
               </p>
             </div>
             <div className="arch-open-tools">
@@ -68,27 +74,34 @@ function FromElasticsearch({ p, form }: { p: Pipeline; form: RunForm }) {
           <>
             <div>
               <strong>Records in Elasticsearch?</strong>
-              <p>Archaeologist finds them with a query, so you do not paste them.</p>
+              <p>{unread ? `The sources to search could not be read. ${unread}` : 'Archaeologist finds them with a query, so you do not paste them.'}</p>
             </div>
             <div className="arch-open-tools">
-              <Button type="button" variant="outline" onClick={() => setOpen(true)}>
-                <Pickaxe /> Open Archaeologist
-              </Button>
+              {unread ? (
+                <Button type="button" variant="outline" onClick={() => setAsked((n) => n + 1)}>
+                  {answer.to !== asked ? 'Reading…' : 'Try again'}
+                </Button>
+              ) : (
+                <Button type="button" variant="outline" onClick={() => setOpen(true)}>
+                  <Pickaxe /> Open Archaeologist
+                </Button>
+              )}
             </div>
           </>
         )}
       </div>
-      <Archaeologist p={p} sources={sources} open={open} onClose={() => setOpen(false)} loaded={found} onLoad={form.setFound} />
-    </>
-  )
+    ),
+    panel: sources && <Archaeologist p={p} sources={sources} open={open} onClose={() => setOpen(false)} loaded={found} gone={gone} onLoad={form.setFound} />,
+  }
 }
 
-/** The pushed records and a field for each declared parameter. */
-export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
+/** The pushed records and a field for each declared parameter. `search` finds the records instead;
+ * not for a queued run: a search is kept for half an hour. */
+export function ParamFields({ p, form, search }: { p: Pipeline; form: RunForm; search?: ReactNode }) {
   const error = form.show('records')
   return (
     <>
-      {p.kind === 'push' && !form.later && <FromElasticsearch p={p} form={form} />}
+      {!form.later && search}
       {p.parameters.length === 0 && p.kind !== 'push' && form.extra === null && <p className="dim">This pipeline takes no parameters.</p>}
       {p.kind === 'push' && !form.found && (
         <Field>
