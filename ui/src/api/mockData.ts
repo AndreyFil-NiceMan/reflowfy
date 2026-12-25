@@ -515,6 +515,7 @@ RUNS.forEach((seed, i) => {
     depth: seed.parent !== undefined ? 1 : 0,
     parent_execution_id: seed.parent !== undefined ? EXECUTIONS[seed.parent]?.execution_id ?? null : null,
     children: [],
+    child_counts: {},
     hooks: finished && pipeline.has_end_hook
       ? {
           fired_at: iso(created + seed.durationMin * MIN + 42_000),
@@ -532,7 +533,9 @@ RUNS.forEach((seed, i) => {
 
 // Lineage: the backfill's jobs start order_enrichment runs; contact_dedup starts customer_sync.
 function link(parentIdx: number, child: ChildRun) {
-  EXECUTIONS[parentIdx].children.push(child)
+  const parent = EXECUTIONS[parentIdx]
+  parent.children.push(child)
+  parent.child_counts[child.status] = (parent.child_counts[child.status] ?? 0) + 1
 }
 link(0, {
   execution_id: EXECUTIONS[3].execution_id,
@@ -541,6 +544,7 @@ link(0, {
   state: 'running',
   records: 6400,
   depth: 1,
+  error: null,
 })
 link(0, {
   execution_id: '7d1e0c55-3a2b-4c0e-9f61-0b9d2a4e8c11',
@@ -549,6 +553,7 @@ link(0, {
   state: null,
   records: 2100,
   depth: 1,
+  error: null,
 })
 link(10, {
   execution_id: EXECUTIONS[14].execution_id,
@@ -557,6 +562,7 @@ link(10, {
   state: 'completed',
   records: 1120,
   depth: 1,
+  error: null,
 })
 link(10, {
   execution_id: 'c5b0f2e7-1d84-4a37-8e2f-6a9d0b3c4e75',
@@ -565,6 +571,7 @@ link(10, {
   state: null,
   records: 18,
   depth: 1,
+  error: "Pipeline 'customer_sync': parameter 'tenant' is required",
 })
 
 // Last run per schedule

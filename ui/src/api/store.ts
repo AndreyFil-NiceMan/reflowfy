@@ -123,7 +123,20 @@ export function useStore<T>(select: (s: State) => T): T {
   return select(useSyncExternalStore(subscribe, () => state))
 }
 
-export class ActionError extends Error {}
+export class ActionError extends Error {
+  /** What the API answered; undefined when it did not, or for the demo. */
+  readonly status?: number
+  constructor(message: string, status?: number) {
+    super(message)
+    this.status = status
+  }
+}
+
+/** A retry refused because the history does not hold the failures yet: the one refusal that offers
+ * `force=true` (`_check_history_synced` in the manager). */
+export function historyBehind(err: unknown): boolean {
+  return err instanceof ActionError && err.status === 409 && /\bforce=true\b/.test(err.message)
+}
 
 /** What a toast says when an action failed. */
 export function failure(err: unknown): string {
@@ -242,6 +255,7 @@ function mock_runPipeline(
     depth: 0,
     parent_execution_id: null,
     children: [],
+    child_counts: {},
     hooks: null,
     error_message: null,
     runtime_params: shownParams,
@@ -481,7 +495,8 @@ async function call<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn()
   } catch (err) {
-    throw new ActionError(err instanceof ApiError && err.status ? `${err.message} (${err.status})` : message(err))
+    const status = err instanceof ApiError && err.status ? err.status : undefined
+    throw new ActionError(status ? `${message(err)} (${status})` : message(err), status)
   }
 }
 
@@ -898,9 +913,10 @@ export async function resumeExecution(id: string) {
   await refresh()
 }
 
-export async function retryFailed(id: string, errorType: string | null = null): Promise<{ requeued: number }> {
+/** `force`: also the failures the history does not hold yet, which it then never will. */
+export async function retryFailed(id: string, errorType: string | null = null, force = false): Promise<{ requeued: number }> {
   if (!isLive()) return mock_retryFailed(id, errorType)
-  const r = await call(() => live.write.retryFailed(id, errorType))
+  const r = await call(() => live.write.retryFailed(id, errorType, force))
   if (r.requeued === 0) throw new ActionError('No failed jobs match')
   await refresh()
   return r
@@ -1007,7 +1023,19 @@ export function errorsFor(e: Execution): ErrorGroup[] {
 }
 
 export function useErrors(e: Execution | undefined): ErrorGroup[] {
+  useErrorGroups(e)
+  return e ? errorsFor(e) : []
+}
+
+/** The error groups as `/errors` gives them: null until it has answered. */
+export function useErrorGroups(e: Execution | undefined): { groups: ErrorGroup[] | null; failed: boolean; again: () => void } {
   const [, bump] = useState(0)
+  const [unread, setUnread] = useState<string | null>(null)
+  const [asked, setAsked] = useState(0)
+  const again = () => {
+    setUnread(null)
+    setAsked((n) => n + 1)
+  }
   const id = e?.execution_id
   const failed = e?.jobs.failed ?? 0
   const liveMode = useStore((s) => s.source === 'live')
@@ -1019,13 +1047,15 @@ export function useErrors(e: Execution | undefined): ErrorGroup[] {
         errorCache.set(id, live.toErrorGroups(rows))
         if (alive) bump((n) => n + 1)
       },
-      () => undefined,
+      () => alive && setUnread(id),
     )
     return () => {
       alive = false
     }
-  }, [liveMode, id, failed])
-  return e ? errorsFor(e) : []
+  }, [liveMode, id, failed, asked])
+  if (!e || failed === 0) return { groups: [], failed: false, again }
+  const groups = liveMode ? (errorCache.get(e.execution_id) ?? null) : mockErrorsFor(e)
+  return { groups, failed: groups === null && unread === id, again }
 }
 
 // ---- The Executions list: one page of GET /executions ------------------------------------
@@ -1186,10 +1216,13 @@ export function useExecutionPage(f: ExecutionFilters, size: number) {
   }
 }
 
+/** How many jobs of a run the filter holds. */
+export const jobTotal = (e: Execution, filter: JobState | 'all') => (filter === 'all' ? e.total_jobs : e.jobs[filter])
+
 /** A page of an execution's jobs: derived in the mock, `GET …/jobs` when live. */
 export function useJobs(e: Execution | undefined, filter: JobState | 'all', offset: number, limit: number) {
   const liveMode = useStore((s) => s.source === 'live')
-  const total = e ? (filter === 'all' ? e.total_jobs : e.jobs[filter]) : 0
+  const total = e ? jobTotal(e, filter) : 0
   const mock = useMemo(() => (!liveMode && e ? mockJobs(e, filter, offset, limit) : null), [liveMode, e, filter, offset, limit])
   const [fetched, setFetched] = useState<{ key: string; jobs: Job[]; error: string | null } | null>(null)
   const id = e?.execution_id
@@ -1218,19 +1251,21 @@ export function useJobs(e: Execution | undefined, filter: JobState | 'all', offs
 }
 
 /** Keep an open execution current: its stats pushed, or `/stats` every 2 s while they are not.
- * 'missing' once it answers 404. */
-export function useWatchExecution(id: string): 'ready' | 'loading' | 'missing' {
+ * 'missing' once it answers 404, 'unread' while it only fails. */
+export function useWatchExecution(id: string): 'ready' | 'loading' | 'missing' | 'unread' {
   const liveMode = useStore((s) => s.source === 'live')
   const probing = useStore((s) => s.source === 'probing')
   const present = useStore((s) => s.executions.some((e) => e.execution_id === id))
+  const read = useStore((s) => s.executions.some((e) => e.execution_id === id && e.stats_read))
   const [missing, setMissing] = useState<string | null>(null)
+  const [unread, setUnread] = useState<string | null>(null)
   useEffect(() => {
     if (!liveMode || !id) return
     let alive = true
     putOnScreen(id)
     const tick = () =>
       readStats(id).catch((err: unknown) => {
-        if (alive && err instanceof ApiError && err.status === 404) setMissing(id)
+        if (alive) (err instanceof ApiError && err.status === 404 ? setMissing : setUnread)(id)
       })
     void tick()
     const t = window.setInterval(() => !document.hidden && !state.pushed && void tick(), 2000)
@@ -1243,6 +1278,7 @@ export function useWatchExecution(id: string): 'ready' | 'loading' | 'missing' {
   if (probing) return 'loading'
   if (!liveMode) return present ? 'ready' : 'missing'
   if (missing === id) return 'missing'
+  if (unread === id && !read) return 'unread'
   return present ? 'ready' : 'loading'
 }
 
