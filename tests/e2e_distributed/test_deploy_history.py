@@ -32,6 +32,10 @@ def test_the_values_a_deploy_sends_read_what_the_workers_did(
     channel: str,
     params: Callable[..., Dict[str, Any]],
 ) -> None:
+    env_file = project.path / ".env"
+    env_file.write_text(
+        env_file.read_text().replace('CLICKHOUSE_CLUSTER=""', "CLICKHOUSE_CLUSTER=main")
+    )
     values = deployed_values(
         project,
         tmp_path / "seen",
@@ -42,6 +46,7 @@ def test_the_values_a_deploy_sends_read_what_the_workers_did(
             "CLICKHOUSE_DATABASE": DATABASE,
         },
     )
+    assert values["clickhouse.cluster"] == "main"  # from the scaffolded .env
     execution_id = manager.run("dist_analytics", params(records=[{"id": i} for i in range(20)]))
     assert manager.wait(execution_id, timeout=180)["state"] == "completed"
     jobs = {str(j["job_id"]): str(j["state"]) for j in manager.jobs(execution_id)}

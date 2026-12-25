@@ -60,6 +60,7 @@ def test_the_scaffolded_compose_forwards_analytics_from_env() -> None:
     assert "profiles: ['analytics']" in compose
     assert compose.count("CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-reflowfy}") == 3
     assert "CLICKHOUSE_QUERY_USER: ${CLICKHOUSE_QUERY_USER:-}" in compose
+    assert "CLICKHOUSE_CLUSTER: ${CLICKHOUSE_CLUSTER:-}" in compose
     assert "CLICKHOUSE_QUERY_PASSWORD: ${CLICKHOUSE_QUERY_PASSWORD:-}" in compose
     assert "ANALYTICS_MAX_RESULT_ROWS: ${ANALYTICS_MAX_RESULT_ROWS:-100000}" in compose
     assert "ANALYTICS_QUERY_TIMEOUT_SECONDS: ${ANALYTICS_QUERY_TIMEOUT_SECONDS:-10}" in compose
