@@ -129,11 +129,11 @@ describe('Errors on the API', () => {
     api.db.day = { groups: [errorGroup({ error_type: 'KeyError', count: 7, pipelines: ['enrich_users', 'orders_sync'], sample_error_message: 'KeyError: x' })] }
     const { user } = await renderAt('/errors')
     await onSource('live')
-    await waitFor(() => expect(section()).toHaveTextContent('1 types · 7 failed jobs'))
+    await waitFor(() => expect(section()).toHaveTextContent('1 type · 7 failed jobs'))
     // What the manager answers for one pipeline.
     api.db.day = { groups: [errorGroup({ error_type: 'KeyError', count: 2, sample_job_id: 'j-own', sample_execution_id: 'e-own', sample_error_message: 'KeyError: x', over_time: [0, 2] })] }
     await pick(user, screen.getByRole('combobox', { name: 'Pipeline' }), 'orders_sync')
-    await waitFor(() => expect(section()).toHaveTextContent('1 types · 2 failed jobs'))
+    await waitFor(() => expect(section()).toHaveTextContent('1 type · 2 failed jobs'))
     expect(api.sent('GET', /^\/stats\/errors$/).at(-1)!.query).toMatchObject({ pipeline: 'orders_sync', parts: '24' })
     await waitFor(() => expect(rows()).toHaveLength(1))
     expect(within(rowOf('KeyError')).getByRole('link', { name: /Open a failing job/ })).toHaveAttribute('href', '/errors?pipeline=orders_sync&run=e-own&view=errors&job=j-own')

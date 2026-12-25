@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { ARCHIVE, DLQ, EXECUTIONS } from '../../src/api/mockData'
 import { shortId } from '../../src/lib/format'
@@ -402,6 +402,29 @@ describe('The DLQ on the API', () => {
     await pick(user, screen.getByLabelText(/^region/), 'eu')
     await user.click(within(dialog()).getByRole('button', { name: /Queue run/ }))
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent("Pipeline 'orders_sync' not found"))
+  })
+
+  it('says that a run was refused, though its form is closed and another is open', async () => {
+    const api = fakeApi()
+    api.fail('POST', /^\/dlq\/schedule$/, 404, { detail: 'not today' })
+    const { user } = await renderAt('/dlq')
+    await onSource('live')
+    await openForm(user)
+    await pick(user, screen.getByLabelText('Pipeline'), /\/orders_sync$/)
+    await pick(user, screen.getByLabelText(/^region/), 'eu')
+    let answer = () => {}
+    const waits = new Promise<void>((r) => (answer = r))
+    const real = globalThis.fetch
+    globalThis.fetch = async (...a) => {
+      if ((a[1] as RequestInit | undefined)?.method === 'POST') await waits
+      return real(...a)
+    }
+    await user.click(within(dialog()).getByRole('button', { name: /Queue run/ }))
+    await user.click(within(dialog()).getByRole('button', { name: 'Close' }))
+    await openForm(user)
+    await act(async () => answer())
+    await toastSays(/orders_sync was not queued: not today/)
+    expect(screen.getByRole('dialog', { name: 'Queue a run for later' })).toBeInTheDocument()
   })
 
   it('says when the manager does not answer', async () => {

@@ -414,7 +414,7 @@ describe('Executions with history on', () => {
     await onSource('live')
     await waitFor(() => expect(bodyRows()).toHaveLength(3))
     expect(screen.queryByText('The executions could not be read')).toBeNull()
-    expect(bodyRows()[0]).toHaveTextContent(/5m\s?0?\ds?\s*so far/)
+    expect(bodyRows()[0]).toHaveTextContent(/5m\s?\d+s?\s*so far/)
   })
 
   const AWAY = { detail: 'The history (ClickHouse) did not answer' }

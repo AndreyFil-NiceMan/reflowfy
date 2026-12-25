@@ -74,7 +74,7 @@ describe('Overview on the mock', () => {
     await user.click(bar)
     await user.click(button('Zoom to this run'))
     expect(button('Back to live')).toBeInTheDocument()
-    await waitFor(() => expect(router.state.location.search).toContain('from='))
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Open run' })).toHaveAttribute('href', expect.stringContaining('from=')))
     await user.click(screen.getByRole('link', { name: 'Open run' }))
     expect(router.state.location.pathname).toBe('/')
     expect(router.state.location.search).toContain(`run=${e.execution_id}`)
@@ -247,7 +247,7 @@ describe('a range that cannot be shown as asked', () => {
     await renderAt(`/?from=${from}&to=${from + 2 * HOUR}`)
     await onSource('live')
     await waitFor(() => expect(panel('Errors')).toHaveTextContent('KeyError'))
-    const asked = () => api.sent('GET', /^\/stats\/(errors|timeline)$/).filter((c) => c.query.parts || c.query.step).length
+    const asked = () => api.sent('GET', /^\/stats\/(errors|timeline)$/).filter((c) => c.query.until || c.query.step).length
     const before = asked()
     await act(async () => vi.advanceTimersByTimeAsync(20_000))
     expect(asked()).toBe(before)
@@ -436,7 +436,7 @@ describe('Overview live', () => {
     await waitFor(() => expect(panel('Errors')).toHaveTextContent('No job failed in this range.'))
     await act(() => new Promise((done) => setTimeout(done, 400)))
     expect(panel('Errors')).toHaveTextContent('No job failed in this range.')
-    expect(api.sent('GET', /^\/stats\/errors$/).filter((c) => c.query.parts)).toHaveLength(0)
+    expect(api.sent('GET', /^\/stats\/errors$/).filter((c) => Date.parse(c.query.since) > Date.now())).toHaveLength(0)
   })
 })
 

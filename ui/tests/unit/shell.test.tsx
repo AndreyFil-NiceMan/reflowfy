@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DLQ, EXECUTIONS, PIPELINES, SCHEDULES } from '../../src/api/mockData'
 import { ago, execution, fakeApi, noApi } from './fakeApi'
@@ -8,7 +8,13 @@ const rail = () => screen.getByRole('complementary', { name: 'Main' })
 const palette = () => screen.queryByRole('combobox', { name: 'Search pipelines, executions and pages' })
 const options = () => within(screen.getByRole('listbox', { name: 'Results' })).queryAllByRole('option')
 
-afterEach(() => vi.useRealTimers())
+afterEach(() => {
+  // jsdom draws its frames on these timers: one left waiting on a fake clock would stop every frame
+  // of the next test, and with them the focus of its dialogs.
+  cleanup()
+  if (vi.isFakeTimers()) vi.runOnlyPendingTimers()
+  vi.useRealTimers()
+})
 
 describe('the shell on the mock', () => {
   it('counts active runs, paused schedules, due DLQ jobs and recent failures', async () => {
@@ -195,8 +201,6 @@ describe('the command palette', () => {
     expect(chosen()).toHaveTextContent('p5')
     fireEvent.keyDown(palette()!, { key: 'Enter' })
     expect(router.state.location.search).toBe('?run=run-5')
-    // The dialog's own frames run on these timers: one left waiting would stop those of the next test.
-    await act(async () => vi.advanceTimersByTimeAsync(1_000))
   })
 
   it.each(['0b9f7a52-1c1d-4b7e-9a55-6f0c2f3d9e11', 'sched-Nightly_eu-1a2b3c4d', 'dlq-0123456789ab'])('opens a run that is not in the list by its whole ID, %s', async (id) => {
