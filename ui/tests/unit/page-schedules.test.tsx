@@ -87,7 +87,7 @@ describe('Schedules on the mock', () => {
     await user.click(within(rowOf('eu_hourly')).getByText('hourly at :05'))
     const eu = await panel('eu_hourly')
     expect(eu).toHaveTextContent('tenant=eu-west')
-    expect(within(eu).getAllByRole('link', { name: /\d\d:\d\d/ }).length).toBeGreaterThan(0)
+    expect(within(eu).getAllByRole('link', { name: /\d\d:\d\d/ })[0].getAttribute('href')).toMatch(/^\/executions\?run=./)
     expect(within(eu).getByRole('link', { name: /Open pipeline/ })).toHaveAttribute('href', '/pipelines/customer_sync')
 
     await user.click(within(eu).getByRole('button', { name: /us_hourly/ }))

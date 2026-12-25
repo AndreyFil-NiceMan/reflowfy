@@ -5,7 +5,8 @@ import { ago, execution, fakeApi, history, noApi } from './fakeApi'
 import { onSource, renderAt, titled, toastSays } from './render'
 
 const section = (name: string) => screen.getByRole('heading', { name, level: 3 }).closest('section')!
-const dialog = () => screen.getByRole('dialog', { name: /^Pause / })
+/** The small form under Pause, over the pipeline's own panel. */
+const pauseForm = () => screen.getByRole('dialog', { name: /^Pause / })
 const tab = (user: UserEvent, name: RegExp) => user.click(screen.getByRole('tab', { name }))
 
 describe('A pipeline on the mock', () => {
@@ -42,13 +43,12 @@ describe('A pipeline on the mock', () => {
     const { user } = await renderAt('/pipelines/orders_to_kafka?tab=schedules')
     await onSource('mock')
     await user.click(within(section('Schedules')).getByRole('button', { name: /Pause/ }))
-    expect(dialog()).toHaveTextContent('Pause nightly?')
-    await user.click(within(dialog()).getByRole('button', { name: 'Back' }))
+    await user.click(within(pauseForm()).getByRole('button', { name: 'Cancel' }))
 
     await user.click(within(section('Schedules')).getByRole('button', { name: /Pause/ }))
-    await user.type(screen.getByLabelText(/Reason/), 'maintenance')
-    await user.click(within(dialog()).getByRole('button', { name: /Pause schedule/ }))
-    await toastSays('nightly paused. A manual run still works.')
+    await user.type(within(pauseForm()).getByLabelText(/Reason/), 'maintenance')
+    await user.click(within(pauseForm()).getByRole('button', { name: 'Pause' }))
+    await toastSays('1 schedule paused. Manual runs still work.')
     await waitFor(() => expect(section('Schedules')).toHaveTextContent('maintenance'))
 
     await user.click(within(section('Schedules')).getByRole('button', { name: /Resume/ }))
@@ -107,8 +107,8 @@ describe('A pipeline on the API', () => {
     expect(within(section('Schedules')).queryByRole('link')).toBeNull() // it has not run yet
 
     await user.click(within(section('Schedules')).getByRole('button', { name: /Pause/ }))
-    await user.click(within(dialog()).getByRole('button', { name: /Pause schedule/ }))
-    await toastSays('nightly paused. A manual run still works.')
+    await user.click(within(pauseForm()).getByRole('button', { name: 'Pause' }))
+    await toastSays('1 schedule paused. Manual runs still work.')
     expect(api.sent('POST', /\/schedules\/orders_sync\/nightly\/pause$/)).toHaveLength(1)
     await waitFor(() => expect(section('Schedules')).toHaveTextContent('No reason given'))
 
@@ -124,7 +124,7 @@ describe('A pipeline on the API', () => {
     await onSource('live')
     await waitFor(() => expect(section('Schedules')).toHaveTextContent('nightly'))
     await user.click(within(section('Schedules')).getByRole('button', { name: /Pause/ }))
-    await user.click(within(dialog()).getByRole('button', { name: /Pause schedule/ }))
+    await user.click(within(pauseForm()).getByRole('button', { name: 'Pause' }))
     await waitFor(() => expect(screen.getByRole('region', { name: 'Notifications' })).not.toBeEmptyDOMElement())
   })
 
