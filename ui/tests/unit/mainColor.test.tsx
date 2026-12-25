@@ -84,6 +84,19 @@ describe('the picker in Settings', () => {
     expect(code()).toHaveValue('#7a35b0')
   })
 
+  it('resets to the default, and keeps no pick', async () => {
+    const { user } = await open()
+    const reset = screen.getByRole('button', { name: 'Reset to default' })
+    expect(reset).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Purple' }))
+    await user.click(reset)
+    expect(style('--main')).toBe(PRESETS[0].hex)
+    expect(code()).toHaveValue(PRESETS[0].hex)
+    expect(screen.getByRole('button', { name: 'Green' })).toHaveAttribute('aria-pressed', 'true')
+    expect(localStorage.getItem('reflowfy.color')).toBeNull()
+    expect(reset).toBeDisabled()
+  })
+
   it('takes a typed code once it is one, and puts back the color when it is not', async () => {
     const { user } = await open()
     await user.clear(code())

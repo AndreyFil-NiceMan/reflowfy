@@ -87,6 +87,8 @@ export function shades(hex: string) {
   return { main: hex, ink, deep: toHex(mix(rgb, ink === '#ffffff' ? BLACK : WHITE, 0.84)), text, wash, textDark, washDark }
 }
 
+export const DEFAULT_COLOR = PRESETS[0].hex
+
 const KEY = 'reflowfy.color'
 
 export function savedMainColor(): string {
@@ -96,7 +98,7 @@ export function savedMainColor(): string {
   } catch {
     // No storage: the default.
   }
-  return parseHex(saved ?? '') ?? PRESETS[0].hex
+  return parseHex(saved ?? '') ?? DEFAULT_COLOR
 }
 
 export function saveMainColor(hex: string) {
@@ -104,6 +106,15 @@ export function saveMainColor(hex: string) {
     localStorage.setItem(KEY, hex)
   } catch {
     // No storage: the color lasts as long as this page.
+  }
+}
+
+/** Back to no pick, not a pick of the default: this browser follows the default if it ever changes. */
+export function forgetMainColor() {
+  try {
+    localStorage.removeItem(KEY)
+  } catch {
+    // No storage: nothing was kept.
   }
 }
 

@@ -32,6 +32,12 @@ test('the main color is green, and one dragged in the picker stays after a reloa
   await page.reload()
   await expect(button).toHaveCSS('background-color', 'rgb(255, 204, 0)')
 
+  await open(page, '/settings')
+  await page.getByRole('button', { name: 'Reset to default' }).click()
+  await page.reload()
+  await open(page, '/dlq')
+  await expect(button).toHaveCSS('background-color', GREEN)
+
   // A running run keeps its state color.
   await open(page, '/executions')
   await expect(page.locator('[data-state=running] i').first()).toHaveCSS('background-color', 'rgb(36, 80, 184)')

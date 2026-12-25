@@ -1,6 +1,7 @@
 import { useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { Check } from 'lucide-react'
-import { applyMainColor, hexToHsv, hsvToHex, parseHex, PRESETS, saveMainColor, savedMainColor, type Hsv } from '../lib/mainColor'
+import { applyMainColor, DEFAULT_COLOR, forgetMainColor, hexToHsv, hsvToHex, parseHex, PRESETS, saveMainColor, savedMainColor, type Hsv } from '../lib/mainColor'
+import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldTitle } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 
@@ -109,6 +110,19 @@ export function ColorPicker() {
             </button>
           ))}
         </div>
+        <Button
+          variant="outline"
+          size="sm"
+          className="justify-self-start"
+          disabled={hex === DEFAULT_COLOR}
+          onClick={() => {
+            setTyped(DEFAULT_COLOR)
+            pickHex(DEFAULT_COLOR)
+            forgetMainColor()
+          }}
+        >
+          Reset to default
+        </Button>
       </div>
       <FieldDescription>
         For buttons, links and the current page. This browser remembers it. The colors of run and job states stay the same.

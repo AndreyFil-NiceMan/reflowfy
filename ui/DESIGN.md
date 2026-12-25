@@ -128,7 +128,7 @@ A cool neutral ground with one main color and a fixed set of state hues, each he
 - **Main Text** (Main, darkened, or lightened in dark, until it reads at 4.5:1 on the ground and on Main Wash): active nav text and icon, the logo, links, focus rings, the "now" line, trace bars, sparklines and "jobs finished" bars. CSS: `--main-text`.
 - **Main Wash** (Main at 10% on white; in dark, Main Text at 14% on Surface): active nav background, info callout, focused board row, "due" pill. CSS: `--main-soft`.
 
-**The picker.** Settings → Appearance takes any color (`src/components/ColorPicker.tsx`): a saturation and brightness area, a hue slider, a color code and eight quick colors. The choice is kept in the browser. `shades` in `src/lib/mainColor.ts` works out the rest, so every color stays readable (`tests/unit/mainColor.test.tsx`). Never write text or a thin line in `--main`: a reader may have picked yellow.
+**The picker.** Settings → Appearance takes any color (`src/components/ColorPicker.tsx`): a saturation and brightness area, a hue slider, a color code, eight quick colors and a "Reset to default" button. The choice is kept in the browser; a reset forgets it. `shades` in `src/lib/mainColor.ts` works out the rest, so every color stays readable (`tests/unit/mainColor.test.tsx`). Never write text or a thin line in `--main`: a reader may have picked yellow.
 
 ### Neutral
 - **Ground** (#f5f6f8): page background and sign-in background. CSS: `--ground` (also `--board-raised`).
