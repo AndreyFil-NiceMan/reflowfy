@@ -5,7 +5,7 @@ import { ArrowRight, CircleAlert, List, Pause, Play } from 'lucide-react'
 import { pipelineSummaries, dailyRuns, errorsExplorer, rangeAllowed, slowestSteps, type RangeKey } from '../api/analytics'
 import * as historyRead from '../api/history'
 import type { PipelineHistory as Rates } from '../api/schema'
-import { failure, pauseSchedules, resumeSchedules, useErrors, useExecutionPage, useMaxRangeDays, useStore } from '../api/store'
+import { useErrors, useExecutionPage, useMaxRangeDays, useStore } from '../api/store'
 import type { Execution, Pipeline } from '../api/types'
 import { useHistory } from '../api/useHistory'
 import { useAddressParams } from '../lib/addressParams'
@@ -17,13 +17,12 @@ import { CopyText, Empty, JobBars, JobsCell, Skeleton, StateBadge } from './bits
 import { ConnectorIcon, StepIcon } from './ConnectorIcon'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from './levels'
 import { LoadProblems } from './LoadProblems'
-import { Dialog, Drawer, useToast } from './overlays'
+import { Drawer } from './overlays'
+import { PauseSchedule, useResume } from './PauseSchedule'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Field, FieldLabel } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
@@ -271,86 +270,48 @@ function Runs({ p, page }: { p: Pipeline; page: RunsPage }) {
 }
 
 function Schedules({ p }: { p: Pipeline }) {
-  const toast = useToast()
-  const [pausing, setPausing] = useState<string | null>(null)
-  const [reason, setReason] = useState('')
+  const resume = useResume()
+  const active = p.schedules.filter((s) => !s.paused).length
   return (
-    <>
-      <Card className="pb-0" render={<section />} aria-labelledby="h-sched">
-        <CardHeader>
-          <CardTitle><h3 id="h-sched">Schedules</h3></CardTitle>
-          <CardDescription>declared in code; a pause survives restarts</CardDescription>
-        </CardHeader>
-        {p.schedules.length === 0 ? (
-          <p className="empty">Runs only on demand. Declare a schedule on the pipeline class to run it on cron.</p>
-        ) : (
-          <ul className="err-list">
-            {p.schedules.map((s) => (
-              <li key={s.schedule_name} className="items-center">
-                <div>
-                  <span className="primary-cell">{s.schedule_name}</span>
-                  {s.paused && <Badge variant="outline" className="ml-2 border-warn/30 bg-warn-soft text-warn">Paused</Badge>}
-                  <p>
-                    {cronText(s.cron)} <span className="mono dim">{s.cron}</span>
-                    {!s.paused && <span> · next {dayClock(s.next_run_at)}, in {countdown(s.next_run_at)}</span>}
-                  </p>
-                  <span className="sub">{s.paused ? `${s.paused_reason ?? 'No reason given'} · ${ago(s.paused_at)}` : s.description}</span>
-                  {s.last_execution_id && s.last_state && (
-                    <Link to={`/executions/${s.last_execution_id}`} className="mt-2 inline-flex items-center gap-2 no-underline">
-                      <StateBadge state={s.last_state} /> <span className="dim">{ago(s.last_run_at)}</span>
-                    </Link>
-                  )}
-                </div>
-                {s.paused ? (
-                  <Button variant="outline" size="sm" onClick={() => resumeSchedules(p.name, s.schedule_name).then(() => toast('ok', `${s.schedule_name} resumed. It runs at its next cron time, not at once.`), (err: unknown) => toast('fail', failure(err)))}>
-                    <Play /> Resume
-                  </Button>
-                ) : (
-                  <Button variant="outline" size="sm" onClick={() => {
-                    setReason('')
-                    setPausing(s.schedule_name)
-                  }}>
-                    <Pause /> Pause
-                  </Button>
+    <Card className="pb-0" render={<section />} aria-labelledby="h-sched">
+      <CardHeader>
+        <CardTitle><h3 id="h-sched">Schedules</h3></CardTitle>
+        <CardDescription>declared in code; a pause survives restarts</CardDescription>
+      </CardHeader>
+      {p.schedules.length === 0 ? (
+        <p className="empty">Runs only on demand. Declare a schedule on the pipeline class to run it on cron.</p>
+      ) : (
+        <ul className="err-list">
+          {p.schedules.map((s) => (
+            <li key={s.schedule_name} className="items-center">
+              <div>
+                <span className="primary-cell">{s.schedule_name}</span>
+                {s.paused && <Badge variant="outline" className="ml-2 border-warn/30 bg-warn-soft text-warn">Paused</Badge>}
+                <p>
+                  {cronText(s.cron)} <span className="mono dim">{s.cron}</span>
+                  {!s.paused && <span> · next {dayClock(s.next_run_at)}, in {countdown(s.next_run_at)}</span>}
+                </p>
+                <span className="sub">{s.paused ? `${s.paused_reason ?? 'No reason given'} · ${ago(s.paused_at)}` : s.description}</span>
+                {s.last_execution_id && s.last_state && (
+                  <Link to={`/executions?run=${s.last_execution_id}`} className="mt-2 inline-flex items-center gap-2 no-underline">
+                    <StateBadge state={s.last_state} /> <span className="dim">{ago(s.last_run_at)}</span>
+                  </Link>
                 )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </Card>
-      <Dialog
-        open={pausing !== null}
-        onClose={() => setPausing(null)}
-        title={`Pause ${pausing ?? ''}?`}
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setPausing(null)}>
-              Back
-            </Button>
-            <Button
-              onClick={() => {
-                const name = pausing
-                pauseSchedules(p.name, name, reason).then(
-                  () => toast('ok', `${name} paused. A manual run still works.`),
-                  (err: unknown) => toast('fail', failure(err)),
-                )
-                setPausing(null)
-              }}
-            >
-              <Pause /> Pause schedule
-            </Button>
-          </>
-        }
-      >
-        <p>The scheduler skips it until you resume. Runs already started are not affected.</p>
-        <Field>
-          <FieldLabel htmlFor="pause-reason">
-            Reason <span className="font-normal text-muted-foreground">optional, shown to everyone</span>
-          </FieldLabel>
-          <Input id="pause-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. CRM maintenance until 14:00, INC-2291" />
-        </Field>
-      </Dialog>
-    </>
+              </div>
+              {s.paused ? (
+                <Button variant="outline" size="sm" onClick={() => resume(s)}>
+                  <Play /> Resume
+                </Button>
+              ) : (
+                <PauseSchedule schedule={s} others={active - 1} button={<Button variant="outline" size="sm" />}>
+                  <Pause /> Pause
+                </PauseSchedule>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
   )
 }
 

@@ -116,7 +116,7 @@ function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Sch
                 {page.rows.map((e) => (
                   <TableRow key={e.execution_id}>
                     <TableCell>
-                      <Link className="primary-cell num" to={`/executions/${e.execution_id}`}>
+                      <Link className="primary-cell num" to={`/executions?run=${e.execution_id}`}>
                         {dayClock(e.created_at)}
                       </Link>
                     </TableCell>
