@@ -71,7 +71,7 @@ interface ScheduleSeed {
   paused?: { reason: string; agoMin: number }
 }
 
-interface PipelineSeed extends Omit<Pipeline, 'schedules' | 'run_path'> {
+interface PipelineSeed extends Omit<Pipeline, 'schedules' | 'run_path' | 'computes_rate_limit' | 'computes_record_rate_limit'> {
   scheduleSeeds: ScheduleSeed[]
 }
 
@@ -106,7 +106,7 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     dedup_key: 'order_id',
     job_retry: { max_retries: 2, backoff_seconds: 30, multiplier: 2, max_backoff_seconds: 600 },
     records_per_job: null,
-    has_end_hook: true,
+    end_hooks: ['on_execution_complete', 'on_execution_failed'],
     scheduleSeeds: [
       {
         name: 'nightly',
@@ -143,7 +143,7 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     dedup_key: null,
     job_retry: null,
     records_per_job: 100,
-    has_end_hook: false,
+    end_hooks: [],
     scheduleSeeds: [],
   },
   {
@@ -174,7 +174,7 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     dedup_key: 'customer_id',
     job_retry: { max_retries: 3, backoff_seconds: 60, multiplier: 2, max_backoff_seconds: 900 },
     records_per_job: null,
-    has_end_hook: true,
+    end_hooks: ['on_execution_complete', 'on_execution_failed'],
     scheduleSeeds: [
       {
         name: 'eu_hourly',
@@ -206,7 +206,7 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     dedup_key: 'contact_id',
     job_retry: null,
     records_per_job: 250,
-    has_end_hook: false,
+    end_hooks: [],
     scheduleSeeds: [],
   },
   {
@@ -236,7 +236,7 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     dedup_key: null,
     job_retry: null,
     records_per_job: null,
-    has_end_hook: false,
+    end_hooks: [],
     scheduleSeeds: [
       { name: 'quarter_hourly', cron: '*/15 * * * *', description: 'Every market, every 15 minutes', params: { market: 'de' } },
     ],
@@ -262,7 +262,7 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     dedup_key: 'invoice_number',
     job_retry: { max_retries: 2, backoff_seconds: 120, multiplier: 2, max_backoff_seconds: 600 },
     records_per_job: null,
-    has_end_hook: true,
+    end_hooks: ['on_execution_complete', 'on_execution_failed'],
     scheduleSeeds: [
       { name: 'daily', cron: '10 3 * * *', description: 'Yesterday’s invoices', params: { date: 'yesterday' } },
     ],
@@ -282,7 +282,7 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     dedup_key: null,
     job_retry: { max_retries: 4, backoff_seconds: 10, multiplier: 2, max_backoff_seconds: 120 },
     records_per_job: null,
-    has_end_hook: false,
+    end_hooks: [],
     scheduleSeeds: [{ name: 'five_minutes', cron: '*/5 * * * *', description: 'Latest rates', params: {} }],
   },
   {
@@ -302,7 +302,7 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     dedup_key: null,
     job_retry: null,
     records_per_job: null,
-    has_end_hook: false,
+    end_hooks: [],
     scheduleSeeds: [{ name: 'hourly', cron: '45 * * * *', description: 'Rolling 30-day cut-off', params: {} }],
   },
   {
@@ -323,17 +323,17 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
     dedup_key: 'return_id',
     job_retry: null,
     records_per_job: null,
-    has_end_hook: false,
+    end_hooks: [],
     scheduleSeeds: [],
   },
 ]
 
 const r = rng(20261216)
 
-/** The next `count` times a cron fires. */
-function upcoming(cron: string, count: number): string[] {
+/** The next five times a cron fires. */
+export function upcoming(cron: string, from: number): string[] {
   const times: string[] = []
-  for (let at = NOW; times.length < count; ) {
+  for (let at = from; times.length < 5; ) {
     at = nextCron(cron, at)
     times.push(iso(at))
   }
@@ -355,12 +355,14 @@ export const SCHEDULES: Schedule[] = PIPELINE_SEEDS.flatMap((p) =>
     last_execution_id: null,
     last_state: null,
     params: s.params,
-    upcoming_runs: s.paused ? [] : upcoming(s.cron, 5),
+    upcoming_runs: s.paused ? [] : upcoming(s.cron, NOW),
   })),
 )
 
 export const PIPELINES: Pipeline[] = PIPELINE_SEEDS.map(({ scheduleSeeds: _seeds, ...p }) => ({
   ...p,
+  computes_rate_limit: false,
+  computes_record_rate_limit: false,
   schedules: SCHEDULES.filter((s) => s.pipeline_name === p.name),
   run_path: `/pipelines/${p.folder ? `${p.folder}/` : ''}${p.name}/run`,
 }))
@@ -515,7 +517,8 @@ RUNS.forEach((seed, i) => {
     depth: seed.parent !== undefined ? 1 : 0,
     parent_execution_id: seed.parent !== undefined ? EXECUTIONS[seed.parent]?.execution_id ?? null : null,
     children: [],
-    hooks: finished && pipeline.has_end_hook
+    child_counts: {},
+    hooks: finished && pipeline.end_hooks.length > 0
       ? {
           fired_at: iso(created + seed.durationMin * MIN + 42_000),
           finished_at: iso(created + seed.durationMin * MIN + 44_500),
@@ -532,7 +535,9 @@ RUNS.forEach((seed, i) => {
 
 // Lineage: the backfill's jobs start order_enrichment runs; contact_dedup starts customer_sync.
 function link(parentIdx: number, child: ChildRun) {
-  EXECUTIONS[parentIdx].children.push(child)
+  const parent = EXECUTIONS[parentIdx]
+  parent.children.push(child)
+  parent.child_counts[child.status] = (parent.child_counts[child.status] ?? 0) + 1
 }
 link(0, {
   execution_id: EXECUTIONS[3].execution_id,
@@ -541,6 +546,7 @@ link(0, {
   state: 'running',
   records: 6400,
   depth: 1,
+  error: null,
 })
 link(0, {
   execution_id: '7d1e0c55-3a2b-4c0e-9f61-0b9d2a4e8c11',
@@ -549,6 +555,7 @@ link(0, {
   state: null,
   records: 2100,
   depth: 1,
+  error: null,
 })
 link(10, {
   execution_id: EXECUTIONS[14].execution_id,
@@ -557,6 +564,7 @@ link(10, {
   state: 'completed',
   records: 1120,
   depth: 1,
+  error: null,
 })
 link(10, {
   execution_id: 'c5b0f2e7-1d84-4a37-8e2f-6a9d0b3c4e75',
@@ -565,6 +573,7 @@ link(10, {
   state: null,
   records: 18,
   depth: 1,
+  error: "Pipeline 'customer_sync': parameter 'tenant' is required",
 })
 
 // Last run per schedule
@@ -702,7 +711,7 @@ export function jobAt(e: Execution, index: number): Job {
     duration_ms: state === 'running' ? null : duration,
     error_type: err?.type ?? null,
     error_message: err?.message ?? null,
-    error_traceback: null,
+    error_traceback: err ? tracebackOf(e.pipeline_name, err) : null,
     source,
     payload: {
       schema_version: 2,
@@ -742,6 +751,14 @@ export function jobAt(e: Execution, index: number): Job {
     },
   }
 }
+
+const tracebackOf = (pipeline: string, err: { type: string; message: string }) =>
+  `Traceback (most recent call last):
+  File "/opt/venv/lib/python3.12/site-packages/reflowfy/execution/job_runner.py", line 412, in run_job_records_async
+    destination = await _resolve_destination(pipeline, records, runtime_params, applied_steps, timeline=timeline)
+  File "/app/src/pipelines/${pipeline}.py", line 57, in run
+    raise ${err.type}(describe(response), retry_after=retry_after_seconds(response.headers))
+${err.type}: ${err.message}`
 
 /** The fetch, each step, the duplicate check and the send, one after the other. */
 function timelineOf(steps: StepStat[], total: number, fetched: number, dedup: number, state: string): TimelineStep[] {

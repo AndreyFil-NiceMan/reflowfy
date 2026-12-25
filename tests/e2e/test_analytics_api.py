@@ -203,6 +203,10 @@ class TestAFinishedRun:
         assert error["failures"] >= 1 and error["failed_jobs"] >= 1 and error["runs"] >= 1
         assert "missing_field" in error["sample_message"]
         assert error["first_seen"] <= error["last_seen"]
+        path = f"/analytics/pipelines/{PIPELINE}/errors"
+        parted = _get(api, path, parts=6, **{"from": finished.since})["errors"]
+        [error] = [e for e in parted if e["error_type"] == "KeyError"]
+        assert len(error["over_time"]) == 6 and sum(error["over_time"]) == error["failures"]
 
     def test_its_errors_among_every_pipelines(self, api: httpx.Client, finished: Finished) -> None:
         answer = _get(api, "/analytics/errors", parts=6, **{"from": finished.since})
@@ -427,6 +431,29 @@ class TestARetriedFailure:
             lambda answer: answer["failures"] == 2,
         )
         assert (detail["failures"], detail["jobs_by_outcome"]) == (2, {"failed": 1})
+
+    def test_a_job_that_failed_with_two_types_counts_under_its_last(
+        self, api: httpx.Client
+    ) -> None:
+        """The types of a pipeline add up to its failed jobs: it was in both."""
+        pipeline = "e2e_analytics_two_errors"
+        since = (_now() - timedelta(seconds=5)).isoformat()
+        execution_id = _start(pipeline, {"run": f"two-errors-{uuid.uuid4().hex[:8]}"})
+        assert _ended(api, execution_id)["state"] == "failed"
+        _copied(execution_id)
+
+        def types(**until: str) -> Dict[str, Any]:
+            path = f"/analytics/pipelines/{pipeline}/errors"
+            errors = _get(api, path, **{"from": since}, **until)["errors"]
+            return {e["error_type"]: (e["failures"], e["failed_jobs"]) for e in errors}
+
+        between = _now().isoformat()
+        assert types() == {"DestinationError": (1, 1)}
+        assert api.post(f"/executions/{execution_id}/retry-failed").status_code == 200
+        found = _eventually(types, lambda t: len(t) == 2)
+        assert found == {"DestinationError": (1, 0), "PermanentDestinationError": (1, 1)}
+        # Of a range before the retry, its failure there: it is still a failed job.
+        assert types(to=between) == {"DestinationError": (1, 1)}
 
 
 class TestAJobRetriedByItsPipeline:

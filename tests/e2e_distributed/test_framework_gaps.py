@@ -81,6 +81,10 @@ class TestTransformations:
             "a record, a list of records, or None" in (j["error_message"] or "")
             for j in manager.jobs(execution)
         )
+        # The first record of each job, counted from 1 as every message counts them.
+        assert all(
+            "record 1: RecordContractError" in j["error_message"] for j in manager.jobs(execution)
+        )
 
 
 class TestDestinations:

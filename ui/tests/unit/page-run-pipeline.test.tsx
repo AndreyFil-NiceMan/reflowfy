@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { UserEvent } from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
@@ -258,8 +258,9 @@ describe('Running a pipeline on the API', () => {
     await waitFor(() => expect(screen.getByLabelText(/region/)).toHaveTextContent(/^eu\b/))
     await startRun(user, 'orders_sync')
     await toastSays('orders_sync started.')
-    expect(screen.getByRole('link', { name: 'Open the run' })).toHaveAttribute('href', '/executions?run=e-new-0003')
-    expect(router.state.location.pathname).toBe('/pipelines')
+    // Once the form has closed, the link opens the run over the page it was on.
+    await waitFor(() => expect(router.state.location.pathname).toBe('/pipelines'))
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Open the run' })).toHaveAttribute('href', '/pipelines?run=e-new-0003'))
     const [call] = api.sent('POST', /\/pipelines\/sales\/orders_sync\/run$/)
     expect(call.query).toMatchObject({ region: 'eu', limit: '100' })
     // Not chosen: the manager's own EXECUTION_MODE decides.
@@ -286,6 +287,30 @@ describe('Running a pipeline on the API', () => {
     await user.click(start('orders_sync'))
     await toastSays(/started/)
     expect(api.sent('POST', /\/run$/)[0].query).toMatchObject({ rate_limit: '30', record_rate_limit: '0', run_reason: 'Replay INC-1', reason: 'returned' })
+  })
+
+  it('claims no limit of a pipeline that works its limits out itself', async () => {
+    const api = fakeApi()
+    Object.assign(api.db.pipelines[0], { rate_limit: null, computes_rate_limit: true, computes_record_rate_limit: true })
+    const { user } = await renderAt('/pipelines/orders_sync/run')
+    await onSource('live')
+    await pick(user, await screen.findByLabelText(/region/), 'eu')
+    await toOptions(user)
+    expect(screen.getByLabelText(/Job rate limit/)).toHaveAttribute('placeholder', 'The pipeline decides')
+    expect(screen.getByLabelText(/Record rate limit/)).toHaveAttribute('placeholder', 'The pipeline decides')
+    await user.type(screen.getByLabelText(/Record rate limit/), '0')
+    await toRequest(user)
+    expect(said('When and how')).toHaveTextContent('Now · default mode · job rate limit decided by the pipeline')
+    expect(said('When and how')).not.toHaveTextContent(/no rate limit|record rate limit/)
+  })
+
+  it('says why a pipeline without a run route has no form', async () => {
+    const api = fakeApi()
+    api.db.pipelines[0].run_path = null
+    await renderAt('/pipelines/orders_sync/run')
+    await onSource('live')
+    expect(await screen.findByText(/^The API cannot run orders_sync: one of its parameters/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Start/ })).toBeNull()
   })
 
   it('refuses a reason over 500 characters and a record limit that is no number', async () => {
@@ -357,6 +382,15 @@ describe('Running a pipeline on the API', () => {
     await toRequest(user)
     expect(curl()).toHaveTextContent('-d @body.json')
     expect(step()).toHaveTextContent(/body\.json is the [\d,]+-character body/)
+    const inShort = () => screen.getByLabelText('body.json in short')
+    expect(inShort().textContent).toBe('{\n  "tags": [… 300 items]\n}')
+    await change(user, 'When and how')
+    await press(user, 'Later')
+    await toRequest(user)
+    expect(JSON.parse(inShort().textContent.replace('[… 300 items]', '[]'))).toMatchObject({ pipeline_name: 'orders_sync', job_payload: { region: 'eu', tags: [] } })
+    await press(user, 'Copy body.json')
+    const copied = JSON.parse(await navigator.clipboard.readText()) as { job_payload: { tags: string[] } }
+    expect(copied.job_payload.tags).toHaveLength(300)
   })
 
   it('prefills the lists and objects of an earlier run, but not a masked credential', async () => {
@@ -437,6 +471,109 @@ describe('Running a pipeline on the API', () => {
     await startRun(user, 'orders_sync')
     expect(await screen.findByRole('alert')).toHaveTextContent(/region: field required/)
     expect(start('orders_sync')).toBeEnabled()
+  })
+
+  it('forgets a refusal once the form changes', async () => {
+    const api = fakeApi()
+    api.fail('POST', /\/run$/, 422, { detail: { error: 'refused' } })
+    const { user } = await renderAt('/pipelines/orders_sync/run')
+    await onSource('live')
+    await pick(user, screen.getByLabelText(/region/), 'us')
+    await startRun(user, 'orders_sync')
+    await screen.findByRole('alert')
+    await user.type(document.getElementById('reason')!, 'x')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    await user.click(start('orders_sync'))
+    await screen.findByRole('alert')
+    await change(user, 'Parameters')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['started', 'orders_sync started.', false],
+    ['refused', 'orders_sync was not started: not today', true],
+  ])('only says so when it is %s after its form was closed', async (_, says, refuse) => {
+    const api = fakeApi()
+    if (refuse) api.fail('POST', /\/run$/, 422, { detail: { error: 'not today' } })
+    const { user, router } = await renderAt('/pipelines/orders_sync/run')
+    await onSource('live')
+    await pick(user, screen.getByLabelText(/region/), 'us')
+    // The answer waits until another form is open.
+    let answer = () => {}
+    const waits = new Promise<void>((r) => (answer = r))
+    const real = globalThis.fetch
+    globalThis.fetch = async (...a) => {
+      if ((a[1] as RequestInit | undefined)?.method === 'POST') await waits
+      return real(...a)
+    }
+    await startRun(user, 'orders_sync')
+    await press(user, 'Close')
+    await waitFor(() => expect(router.state.location.pathname).toBe('/pipelines'))
+    await act(() => router.navigate('/pipelines/enrich_users/run'))
+    fireEvent.change(await screen.findByLabelText(/^records/), { target: { value: '["typed"]' } })
+    await act(async () => answer())
+    await toastSays(says)
+    expect(router.state.location.pathname).toBe('/pipelines/enrich_users/run')
+    expect(screen.getByLabelText(/^records/)).toHaveValue('["typed"]')
+  })
+
+  it('waits for the earlier run it is filled in from, and says when it cannot be read', async () => {
+    const api = fakeApi()
+    api.db.pipelines[0].parameters = [{ name: 'limit', type: 'integer', required: false, default: 100, description: '' }]
+    api.db.stats.set('e-run-0001', stats(api.db.executions[0], { runtime_params: { limit: 7 } }))
+    const undo = api.fail('GET', /\/stats$/, 503)
+    const { user } = await renderAt('/pipelines/orders_sync/run?from=e-run-0001')
+    await onSource('live')
+    expect(await screen.findByText(/Execution e-run-00 could not be read/)).toBeInTheDocument()
+    expect(screen.queryByText(/Filled in from/)).not.toBeInTheDocument()
+    await toRequest(user)
+    expect(screen.getByRole('button', { name: 'That run could not be read' })).toBeDisabled()
+    undo()
+    await waitFor(() => expect(start('orders_sync')).toBeEnabled(), { timeout: 5000 })
+    expect(screen.getByText(/Filled in from/)).toBeInTheDocument()
+    expect(said('Parameters')).toHaveTextContent('limit=7')
+  })
+
+  it('does not say it is filled in from a run that is gone', async () => {
+    fakeApi()
+    await renderAt('/pipelines/orders_sync/run?from=e-gone-001')
+    await onSource('live')
+    expect(await screen.findByText(/Execution e-gone-0 is not there any more/)).toBeInTheDocument()
+    expect(screen.queryByText(/Filled in from/)).not.toBeInTheDocument()
+  })
+
+  it('offers and sends mixed choices as they are, and an earlier run’s empty text', async () => {
+    const api = fakeApi()
+    api.db.pipelines[0].parameters = [
+      { name: 'verify', type: 'boolean', required: false, default: true, description: '', choices: [true, false, 'warn'] },
+      { name: 'word', type: 'string', required: false, default: 'ok', description: '' },
+    ]
+    api.db.stats.set('e-run-0001', stats(api.db.executions[0], { runtime_params: { verify: false, word: '' } }))
+    const { user } = await renderAt('/pipelines/orders_sync/run?from=e-run-0001')
+    await onSource('live')
+    const word = await screen.findByPlaceholderText('Empty text')
+    expect(screen.getByText('Given as empty text, as in that run.')).toBeInTheDocument()
+    expect(screen.getByLabelText(/^verify/)).toHaveTextContent('false')
+    await pick(user, screen.getByLabelText(/^verify/), 'warn')
+    await toRequest(user)
+    expect(said('Parameters')).toHaveTextContent('verify=warn · word=""')
+    await user.click(start('orders_sync'))
+    await toastSays(/started/)
+    expect(api.sent('POST', /\/run$/)[0].query).toMatchObject({ verify: 'warn', word: '' })
+    expect(word).not.toBeInTheDocument()
+  })
+
+  it('goes back to the default when the empty text is given up', async () => {
+    const api = fakeApi()
+    api.db.pipelines[0].parameters = [{ name: 'word', type: 'string', required: false, default: 'ok', description: '' }]
+    api.db.stats.set('e-run-0001', stats(api.db.executions[0], { runtime_params: { word: '' } }))
+    const { user } = await renderAt('/pipelines/orders_sync/run?from=e-run-0001')
+    await onSource('live')
+    await user.click(await screen.findByRole('button', { name: 'Use the default: word' }))
+    expect(screen.getByLabelText(/^word/)).toHaveAttribute('placeholder', 'Default: ok')
+    await startRun(user, 'orders_sync')
+    await toastSays(/started/)
+    expect(api.sent('POST', /\/run$/)[0].query).not.toHaveProperty('word')
   })
 
   it('pushes a list of strings, in curly quotes too', async () => {
@@ -630,5 +767,128 @@ describe('Loading records with Archaeologist', () => {
     await onSource('live')
     await waitFor(() => expect(api.sent('GET', /archaeologist\/sources$/)).toHaveLength(1))
     expect(screen.queryByRole('group', { name: 'Records from Elasticsearch' })).not.toBeInTheDocument()
+  })
+
+  it('is as it was left after a look at another step, loaded or not', async () => {
+    const { user } = await searched()
+    await user.click(within(panel()).getByRole('button', { name: 'Change: Which documents' }))
+    fireEvent.change(within(panel()).getByLabelText(/^Query/), { target: { value: '{"match_all": {}}' } })
+    await user.keyboard('{Escape}')
+    fireEvent.change(screen.getByLabelText(/^records/), { target: { value: '["a"]' } })
+    await toOptions(user)
+    await change(user, 'Records and parameters')
+    await user.click(within(await box()).getByRole('button', { name: 'Open Archaeologist' }))
+    expect(now()).toHaveTextContent('Which documents')
+    expect(within(panel()).getByLabelText(/^Query/)).toHaveValue('{"match_all": {}}')
+
+    await user.click(within(panel()).getByRole('button', { name: 'Find records' }))
+    await user.click(await within(panel()).findByRole('button', { name: /^Approve and load/ }))
+    await toOptions(user)
+    await change(user, 'Records and parameters')
+    await user.click(within(await box()).getByRole('button', { name: 'Change' }))
+    expect(now()).toHaveTextContent('Check and load')
+    expect(panel()).toHaveTextContent('orders_archive · orders-* · order_id')
+  })
+
+  it('asks the same query again when the search is gone', async () => {
+    const { api, user } = await searched()
+    await user.click(within(panel()).getByRole('button', { name: /^Approve and load/ }))
+    await toOptions(user)
+    await press(user, 'Next: check and start')
+    const kept = api.fail('POST', /archaeologist\/run$/, 409, { detail: 'The search is older than 30 minutes. Find the records again.' })
+    await user.click(start('enrich_users'))
+    expect(await within(step()).findByRole('alert')).toHaveTextContent('Find the records again. (409)')
+
+    await change(user, 'Records and parameters')
+    expect(await box()).toHaveTextContent('This search is gone: find the records again.')
+    await user.click(within(await box()).getByRole('button', { name: 'Change' }))
+    expect(now()).toHaveTextContent('Which documents')
+    expect(within(panel()).getByLabelText(/^Query/)).toHaveValue('{"term": {"status": "failed"}}')
+    await user.click(within(panel()).getByRole('button', { name: 'Find records' }))
+    await user.click(await within(panel()).findByRole('button', { name: /^Approve and load/ }))
+    expect(await box()).toHaveTextContent('Start the run within 30 minutes.')
+    expect(within(step()).queryByRole('alert')).not.toBeInTheDocument()
+    kept()
+    await startRun(user, 'enrich_users')
+    await toastSays('enrich_users started.')
+    expect(api.sent('POST', /archaeologist\/run$/)[1].body).toMatchObject({ found: { pit_id: 'pit-2' } })
+  })
+
+  it('forgets why a search failed once it looks elsewhere, and says that a lost one did nothing', async () => {
+    const { api, user } = await searched()
+    const refuses = api.fail('POST', /search$/, 422, { detail: 'Elasticsearch refused the search: no such index [orders-*]' })
+    await user.click(within(panel()).getByRole('button', { name: 'Change: Which documents' }))
+    await user.click(within(panel()).getByRole('button', { name: 'Find records' }))
+    expect(await within(panel()).findByRole('alert')).toHaveTextContent('no such index')
+    await user.click(within(panel()).getByRole('button', { name: 'Change: Where to look' }))
+    await user.type(within(panel()).getByLabelText('Index'), '2026')
+    await user.click(within(panel()).getByRole('button', { name: 'Next: write the query' }))
+    expect(within(panel()).queryByRole('alert')).not.toBeInTheDocument()
+
+    refuses()
+    // No Response can have this status: the request fails, as when the connection is lost.
+    api.fail('POST', /search$/, 0)
+    await user.click(within(panel()).getByRole('button', { name: 'Find records' }))
+    expect((await within(panel()).findByRole('alert')).textContent).toBe('The API did not answer.')
+  })
+
+  it('takes the keyboard along from step to step', async () => {
+    const { api, user } = await searched()
+    const inPanel = (name: string | RegExp) => within(panel()).getByRole('button', { name })
+    expect(inPanel(/^Approve and load/)).toHaveFocus()
+    expect(inPanel(/^Approve and load/)).toHaveAccessibleDescription(/2 records to load/)
+    await user.click(inPanel('Change: Where to look'))
+    expect(within(panel()).getByLabelText('Elasticsearch source')).toHaveFocus()
+    await user.click(inPanel('Next: write the query'))
+    expect(within(panel()).getByLabelText(/^Query/)).toHaveFocus()
+    api.fail('POST', /search$/, 503, { detail: 'Elasticsearch did not answer (ConnectionTimeout)' })
+    await user.click(inPanel('Find records'))
+    await within(panel()).findByRole('alert')
+    expect(within(panel()).getByLabelText(/^Query/)).toHaveFocus()
+  })
+
+  it('says that the sources could not be read, and reads them again', async () => {
+    const api = fakeApi()
+    api.db.searchable = SOURCES
+    const answers = api.fail('GET', /archaeologist\/sources$/, 502, { error: 'The manager is unavailable' })
+    const { user } = await renderAt('/pipelines/enrich_users/run')
+    await onSource('live')
+    expect(await box()).toHaveTextContent('The sources to search could not be read. The manager is unavailable (502)')
+    answers()
+    await user.click(within(await box()).getByRole('button', { name: 'Try again' }))
+    expect(await within(await box()).findByRole('button', { name: 'Open Archaeologist' })).toHaveFocus()
+  })
+})
+
+describe('Leaving the run form', () => {
+  const question = () => screen.queryByRole('dialog', { name: 'Discard what you typed?' })
+  const close = () => within(screen.getByRole('dialog', { name: 'Run catalog_snapshot' })).getByRole('button', { name: 'Close' })
+
+  it('asks once something is typed, in any step, and not after the run started', async () => {
+    noApi()
+    const { user, router } = await renderAt('/pipelines/catalog_snapshot/run')
+    await onSource('mock')
+    await toOptions(user)
+    await press(user, 'Next: check and start')
+    await user.type(screen.getByLabelText(/^Reason/), 'why')
+    await user.click(close())
+    expect(question()).toBeInTheDocument()
+    await press(user, 'Keep editing')
+    await waitFor(() => expect(question()).toBeNull())
+    expect(screen.getByLabelText(/^Reason/)).toHaveValue('why')
+    await user.click(start('catalog_snapshot'))
+    await toastSays('catalog_snapshot started.')
+    expect(question()).toBeNull()
+    await waitFor(() => expect(router.state.location.pathname).toBe('/pipelines'))
+  })
+
+  it('closes at once with nothing typed', async () => {
+    noApi()
+    const { user, router } = await renderAt('/pipelines/catalog_snapshot/run')
+    await onSource('mock')
+    await toOptions(user)
+    await user.click(close())
+    expect(question()).toBeNull()
+    expect(router.state.location.pathname).toBe('/pipelines')
   })
 })

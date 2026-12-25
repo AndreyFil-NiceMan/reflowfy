@@ -107,7 +107,7 @@ test('a run started from the console completes with its record counts', async ({
   await expect(panel).toContainText('Records in4')
   await expect(panel).toContainText('Records out3')
   await expect(panel).toContainText('1 record skipped by its steps')
-  await expect(panel).toContainText(/Started\d/) // executions.started_at, not '—'
+  await expect(panel).toContainText(/Started(Today )?\d/) // executions.started_at, not '—'
 
   await page.getByRole('tab', { name: /^Jobs/ }).click()
   const jobs = page.getByRole('tabpanel', { name: /^Jobs/ })
@@ -165,7 +165,7 @@ test('a run is paused, resumed and cancelled from the console', async ({ page })
 
   await page.getByRole('button', { name: 'Cancel', exact: true }).click()
   await page.getByRole('dialog', { name: 'Cancel this execution?' }).getByRole('button', { name: 'Cancel execution' }).click()
-  await expect(page.getByText(/jobs that had not started were cancelled/)).toBeVisible()
+  await expect(page.getByText(/jobs? that had not started (was|were) cancelled/)).toBeVisible()
   await expect(header(page)).toContainText('Cancelled', { timeout: 15_000 })
 })
 
@@ -178,7 +178,7 @@ test('a failed run shows its errors and retries them', async ({ page, request })
 
   await panel.getByRole('button', { name: /Retry these/ }).first().click()
   await page.getByRole('dialog', { name: 'Retry failed jobs' }).getByRole('button', { name: /Requeue matching jobs/ }).click()
-  await expect(page.getByText(/jobs requeued\. The execution is running again\./)).toBeVisible()
+  await expect(page.getByText(/jobs? requeued\. The execution is running again\./)).toBeVisible()
   // The panel keeps the first run's "Failed" until the next poll, so wait on the API for the
   // retry's own end: the route reopened the run before it answered.
   const id = runId(page)
@@ -219,7 +219,7 @@ test('a schedule is paused with a reason and resumed', async ({ page }) => {
   await expect(row.getByRole('button', { name: /^Pause/ })).toBeVisible()
   // Running again, its panel lists the fire times after the next one (it fires every minute).
   await row.getByRole('button', { name: 'e2e_scheduled_pause_test' }).click()
-  await expect(page.getByRole('dialog')).toContainText(/\d\d:\d\d, \d\d:\d\d/)
+  await expect(page.getByRole('dialog', { name: 'default', exact: true })).toContainText(/\d\d:\d\d, \d\d:\d\d/)
 })
 
 test('a run queued for later sits in the DLQ until it is cancelled', async ({ page }) => {
@@ -233,7 +233,7 @@ test('a run queued for later sits in the DLQ until it is cancelled', async ({ pa
   await press(page, 'Queue run')
   await page.getByRole('link', { name: 'Open DLQ' }).click()
   await titled(page, 'DLQ')
-  const row = page.getByRole('row', { name: /1 Jan 09:00.*e2e_ui_gateway/ }).first()
+  const row = page.getByRole('row', { name: /1 Jan( 2099,?)? 09:00.*e2e_ui_gateway/ }).first()
   await expect(row).toContainText('600 records / min')
   await expect(row).toContainText('browser test: later')
 
@@ -266,7 +266,7 @@ test('a run keeps its reason and record limit, and is sent to the DLQ again with
   const row = page.getByRole('row').filter({ hasText: `${reason} again` })
   await expect(row).toContainText('6,000 records / min')
   await row.getByRole('button', { name: 'Run now' }).click()
-  await page.getByRole('link', { name: 'Open execution' }).click()
+  await toast(page).getByRole('link', { name: 'Open execution' }).click()
   await expect(header(page)).toContainText(`${reason} again`)
   await expect(header(page)).toContainText('DLQ')
   await page.getByRole('tab', { name: 'Configuration' }).click()
@@ -322,7 +322,7 @@ test('the overview and the pipelines list read their trends from the history', a
   const timeline = page.getByRole('region', { name: 'Timeline' })
   await page.locator('.range-button').click()
   await page.getByRole('button', { name: 'Last 7 days' }).click()
-  await expect(timeline).toContainText(/Jobs finished[1-9]/)
+  await expect(page.getByRole('region', { name: 'Jobs finished' })).toContainText(/Finished[1-9]/)
   await expect(timeline.locator('[data-pipeline=e2e_ui_gateway]')).toBeVisible()
   await expect(timeline).not.toContainText('could not be read')
 })

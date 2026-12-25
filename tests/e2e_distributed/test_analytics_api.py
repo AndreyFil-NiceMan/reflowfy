@@ -116,12 +116,41 @@ def test_the_jobs_the_workers_ran_are_the_history_the_api_answers(
     path = f"/analytics/pipelines/{PIPELINE}/timeseries"
     counted = _get(api, path, metric="jobs", interval="5m", **{"from": since})
     assert sum(p["value"] for p in counted["points"]) >= 10
-    errors = _get(api, f"/analytics/pipelines/{PIPELINE}/errors", **{"from": since})["errors"]
+    path = f"/analytics/pipelines/{PIPELINE}/errors"
+    errors = _get(api, path, parts=4, **{"from": since})["errors"]
     assert [e["error_type"] for e in errors] == ["KeyError"]
+    assert len(errors[0]["over_time"]) == 4
+    assert sum(errors[0]["over_time"]) == errors[0]["failures"]
     across = _get(api, "/analytics/errors", parts=4, **{"from": since})["errors"]
     [key] = [e for e in across if e["error_type"] == "KeyError"]
     assert PIPELINE in key["pipelines"] and sum(key["over_time"]) == key["failures"] >= 1
     assert_exactly_once(sink, channel, [r["id"] for r in records if r["id"] not in (6, 7)])
+
+
+def test_a_job_that_two_workers_failed_differently_counts_under_its_last_error(
+    manager: Manager, sink: Sink, channel: str, params: Params, api: httpx.Client
+) -> None:
+    pipeline = "dist_analytics_two_errors"
+    since = _since()
+    sink.rules(channel, fail_next=1000, fail_status=503)
+    execution_id = manager.run(pipeline, params(records=[{"id": 1}]))
+    assert manager.wait(execution_id, states=ENDED, timeout=180)["state"] == "failed"
+    [job] = manager.jobs(execution_id)
+    wait_until_copied([str(job["job_id"])], "job_outcomes", "job_id")
+
+    def types(**until: str) -> Dict[str, Any]:
+        path = f"/analytics/pipelines/{pipeline}/errors"
+        errors = _get(api, path, **{"from": since}, **until)["errors"]
+        return {e["error_type"]: (e["failures"], e["failed_jobs"]) for e in errors}
+
+    between = datetime.now(timezone.utc).isoformat()
+    assert types() == {"DestinationError": (1, 1)}
+    sink.rules(channel, fail_next=1000, fail_status=404)
+    assert api.post(f"/executions/{execution_id}/retry-failed").status_code == 200
+    found = _eventually(types, lambda t: len(t) == 2)
+    assert found == {"DestinationError": (1, 0), "PermanentDestinationError": (1, 1)}
+    # Of a range before the retry, its failure there: it is still a failed job.
+    assert types(to=between) == {"DestinationError": (1, 1)}
 
 
 def test_a_pipeline_whose_runs_had_no_job_has_no_durations(

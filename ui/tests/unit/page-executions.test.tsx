@@ -1,9 +1,11 @@
-import { screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { act, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
 import { mockExecutionPage } from '../../src/api/store'
 import { execution, fakeApi, history, historyStatus, noApi } from './fakeApi'
 import { onSource, pick, renderAt, titled } from './render'
+
+afterEach(() => vi.useRealTimers())
 
 const table = () => screen.getByRole('table')
 const bodyRows = () => within(table()).getAllByRole('row').slice(1)
@@ -154,6 +156,110 @@ describe('Executions on the mock', () => {
 })
 
 describe('Executions live', () => {
+  const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString().replace('Z', '')
+  const filterBox = () => screen.getByRole<HTMLInputElement>('textbox', { name: 'Filter this page by execution ID or pipeline' })
+
+  it('keeps every letter typed in the filter, however late the page renders', async () => {
+    noApi()
+    const { router } = await renderAt('/executions')
+    await onSource('mock')
+    const box = filterBox()
+    // As a browser does it: no `act`, which would render everything before the next key.
+    const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    const was = env.IS_REACT_ACT_ENVIRONMENT
+    env.IS_REACT_ACT_ENVIRONMENT = false
+    try {
+      for (const letter of 'orders') {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(box, box.value + letter)
+        box.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+      expect(box.value).toBe('orders')
+    } finally {
+      env.IS_REACT_ACT_ENVIRONMENT = was
+    }
+    expect(router.state.location.search).toBe('?q=orders')
+    await act(() => router.navigate('/executions?q=invoice'))
+    expect(filterBox()).toHaveValue('invoice')
+    await act(() => router.navigate(-1))
+    expect(filterBox()).toHaveValue('orders')
+  })
+
+  it('knows its page and the one before it after Back, also from another page', async () => {
+    const api = fakeApi({ seed: false })
+    for (let i = 0; i < 50; i++) api.db.executions.push(execution({ execution_id: `e-${String(i).padStart(2, '0')}`, created_at: minutesAgo(i + 1) }))
+    const { user, router } = await renderAt('/executions')
+    await onSource('live')
+    const next = () => user.click(screen.getByRole('button', { name: 'Next page' }))
+    await screen.findByText('1–15')
+    await next()
+    await screen.findByText('16–30')
+    await next()
+    await screen.findByText('31–45')
+
+    await user.click(screen.getAllByRole('link', { name: /^Executions/ })[0])
+    await screen.findByText('1–15')
+    await next()
+    await screen.findByText('16–30')
+    await act(() => router.navigate(-1))
+    await screen.findByText('31–45')
+    expect(screen.getByText('Page 3')).toBeInTheDocument()
+
+    await act(() => router.navigate('/settings'))
+    await act(() => router.navigate(-1))
+    await screen.findByText('31–45')
+    await user.click(screen.getByRole('button', { name: 'Previous page' }))
+    await screen.findByText('16–30')
+    expect(router.state.location.search).toBe('?before=e-14')
+  })
+
+  it('does not number a page reached from a link to a later one, and still goes back to it', async () => {
+    const api = fakeApi({ seed: false })
+    for (let i = 0; i < 40; i++) api.db.executions.push(execution({ execution_id: `e-${String(i).padStart(2, '0')}`, created_at: minutesAgo(i + 1) }))
+    const { user, router } = await renderAt('/executions?before=e-04')
+    await onSource('live')
+    await screen.findByText('15 older runs')
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
+    await waitFor(() => expect(router.state.location.search).toBe('?before=e-19'))
+    await screen.findByText('15 older runs')
+    expect(screen.queryByText(/^Page /)).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Previous page' }))
+    expect(router.state.location.search).toBe('?before=e-04')
+  })
+
+  it('tells the runs of one schedule apart, and finds one by the ID it shows', async () => {
+    const api = fakeApi({ seed: false })
+    for (const hex of ['1a2b3c4d', '5e6f7a8b']) api.db.executions.push(execution({ execution_id: `sched-every-hour-${hex}`, triggered_by: 'schedule' }))
+    const { user } = await renderAt('/executions')
+    await onSource('live')
+    await waitFor(() => expect(bodyRows()).toHaveLength(2))
+    expect(screen.getByText('1a2b3c4d')).toBeInTheDocument()
+    await user.type(filterBox(), '5e6f7a8b')
+    await waitFor(() => expect(bodyRows()).toHaveLength(1))
+    expect(bodyRows()[0]).toHaveTextContent('5e6f7a8b')
+
+    await user.click(screen.getByRole('button', { name: /^Search/ }))
+    await user.type(await screen.findByRole('combobox', { name: /Search pipelines/ }), '1a2b3c4d')
+    expect(await screen.findByRole('option', { name: /1a2b3c4d/ })).toBeInTheDocument()
+  })
+
+  it('filters the runs a hook chained', async () => {
+    const api = fakeApi()
+    const { user } = await renderAt('/executions')
+    await onSource('live')
+    await pick(user, screen.getByRole('combobox', { name: 'Started by' }), 'Chained by a hook')
+    await waitFor(() => expect(api.sent('GET', /^\/executions$/).some((c) => c.query.triggered_by === 'run_pipeline')).toBe(true))
+  })
+
+  it('says that it is loading, not that there are no results, and counts one run as one', async () => {
+    const api = fakeApi({ seed: false })
+    for (let i = 0; i < 2; i++) api.db.executions.push(execution({ execution_id: `e-${i}`, created_at: minutesAgo(i + 1), total_jobs: 1, jobs_completed: 1 }))
+    await renderAt('/executions?before=e-0')
+    expect(await screen.findByText('Loading…')).toBeInTheDocument()
+    expect(screen.queryByText('No results')).toBeNull()
+    expect(await screen.findByText('1 older run')).toBeInTheDocument()
+    expect(screen.getByText('1 job')).toBeInTheDocument()
+  })
+
   it('opens a run of the API in the panel, with its errors', async () => {
     const api = fakeApi()
     const failed = api.db.executions.find((e) => e.state === 'failed')!
@@ -201,7 +307,7 @@ describe('Executions live', () => {
     await pick(user, screen.getByRole('combobox', { name: 'Started by' }), 'Schedule')
     await pick(user, screen.getByRole('combobox', { name: 'Time range' }), 'Last 24 hours')
     await waitFor(() => expect(bodyRows()[0]).toHaveTextContent('Schedule'))
-    const asked = api.sent('GET', /^\/executions$/).at(-1)!.query
+    const asked = api.sent('GET', /^\/executions$/).filter((c) => c.query.limit === '16').at(-1)!.query
     expect(asked).toMatchObject({ state: 'failed', triggered_by: 'schedule', limit: '16' })
     expect(Date.now() - Date.parse(asked.since)).toBeGreaterThanOrEqual(24 * 3600_000 - 60_000)
     expect(bodyRows()).toHaveLength(15)
@@ -296,6 +402,77 @@ describe('Executions with history on', () => {
     await waitFor(() => expect(router.state.location.search).not.toContain('before'))
     expect(api.sent('GET', /^\/analytics\/executions$/).every((c) => c.query.cursor === undefined)).toBe(true)
     await waitFor(() => expect(screen.getByText('Page 1')).toBeInTheDocument())
+  })
+
+  it('lists the runs on a computer whose clock is behind the server', async () => {
+    const api = fakeApi()
+    api.db.history = history()
+    api.ahead = 30 * 60_000
+    // Begun 5 minutes ago, by the clock that wrote it.
+    api.db.executions[0].created_at = new Date(Date.now() + 24.5 * 60_000).toISOString().replace('Z', '')
+    await renderAt('/executions')
+    await onSource('live')
+    await waitFor(() => expect(bodyRows()).toHaveLength(3))
+    expect(screen.queryByText('The executions could not be read')).toBeNull()
+    expect(bodyRows()[0]).toHaveTextContent(/5m\s?\d+s?\s*so far/)
+  })
+
+  const AWAY = { detail: 'The history (ClickHouse) did not answer' }
+
+  it('lists what Postgres has while ClickHouse does not answer, and all again once it does', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const api = fakeApi()
+    api.db.history = history()
+    for (let i = 0; i < 20; i++) api.db.executions.push(execution({ execution_id: `e-${String(i).padStart(2, '0')}` }))
+    const mend = api.fail('GET', /^\/analytics\/executions$/, 503, AWAY)
+    const { user, router } = await renderAt('/executions')
+    await onSource('live')
+    await waitFor(() => expect(bodyRows()).toHaveLength(15))
+    expect(screen.getByRole('status')).toHaveTextContent('Only the runs Postgres still holds are listed: older ones are missing.')
+
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
+    await waitFor(() => expect(bodyRows()).toHaveLength(8))
+    expect(router.state.location.search).toContain('before=e-')
+
+    mend()
+    await act(async () => vi.advanceTimersByTimeAsync(16_000))
+    await waitFor(() => expect(router.state.location.search).toBe(''))
+    await waitFor(() => expect(bodyRows()).toHaveLength(15))
+    expect(screen.queryByText(/Only the runs Postgres/)).toBeNull()
+    // Neither list was asked for the page after a cursor of the other.
+    expect(api.sent('GET', /^\/analytics\/executions$/).every((c) => c.query.cursor === undefined)).toBe(true)
+  })
+
+  it('asks a ClickHouse that did not answer with the query it failed on, not a lighter one', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const api = fakeApi()
+    api.db.history = history()
+    api.fail('GET', /^\/analytics\/executions$/, 503, AWAY)
+    await renderAt('/executions?state=failed')
+    await onSource('live')
+    await screen.findByText(/Only the runs Postgres still holds/)
+    await act(async () => vi.advanceTimersByTimeAsync(16_000))
+    const asked = api.sent('GET', /^\/analytics\/executions$/).map((c) => [c.query.state, c.query.limit])
+    expect(new Set(asked.map(String)).size).toBe(1)
+    expect(asked[0][0]).toBe('failed')
+    expect(asked.length).toBeLessThan(6)
+  })
+
+  it('keeps the page shown when reading it again fails, and says it is the last answer', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const api = fakeApi()
+    api.db.history = history()
+    await renderAt('/executions')
+    await onSource('live')
+    await waitFor(() => expect(bodyRows()).toHaveLength(3))
+    const mend = api.fail('GET', /^\/analytics\/executions$/, 503, AWAY)
+    await act(async () => vi.advanceTimersByTimeAsync(3_100))
+    await screen.findByText('This is the last answer. The list could not be read again: The history (ClickHouse) did not answer')
+    expect(bodyRows()).toHaveLength(3)
+    mend()
+    await act(async () => vi.advanceTimersByTimeAsync(3_100))
+    await waitFor(() => expect(screen.queryByText(/This is the last answer/)).toBeNull())
+    expect(bodyRows()).toHaveLength(3)
   })
 
   it('limits the ranges to the days kept', async () => {

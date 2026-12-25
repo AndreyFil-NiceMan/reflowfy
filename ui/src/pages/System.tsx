@@ -4,8 +4,8 @@ import { Crumbs } from '../components/Crumbs'
 import * as analytics from '../api/history'
 import { useHistory, type HistoryRead } from '../api/useHistory'
 import { Skeleton, Spark, useNow } from '../components/bits'
-import { LEVEL_LABEL, NeedsLevel, useLevel } from '../components/levels'
-import { ago, num } from '../lib/format'
+import { LEVEL_LABEL, NeedsLevel, useLevel, useLevelKnown } from '../components/levels'
+import { ago, num, plural } from '../lib/format'
 import type { ProcessUsage, SystemPoint, SystemUsage } from '../api/schema'
 import type { SystemHealth } from '../api/types'
 import { Badge } from '@/components/ui/badge'
@@ -20,6 +20,7 @@ export function System() {
   const dlq = useStore((s) => s.dlq)
   const syncedAt = useStore((s) => s.synced_at)
   const { level, history, telemetry } = useLevel()
+  const known = useLevelKnown()
   const now = useNow(1000)
   const health = useStore((s) => s.health)
   const busy = executions.filter((e) => e.state === 'running').length
@@ -39,6 +40,8 @@ export function System() {
         synced_until: st.synced_until,
       }))
     : syncStreams(syncedAt, now)
+  // Distributed, and the manager could not read the workers' rows: nothing is known of them.
+  const unread = health !== null && health.mode !== 'local' && health.online === null
   const worstLag = Math.max(0, ...streams.map((st) => st.lag_s))
   const syncError = status?.last_error_type ? `${status.last_error_type}${status.last_error_stream ? ` (${status.last_error_stream})` : ''}` : null
   const due = dlq.filter((d) => Date.parse(d.scheduled_for) <= now).length
@@ -52,7 +55,7 @@ export function System() {
           <p>Is the platform itself healthy: services, the history sync, and each process.</p>
         </div>
         <div className="actions">
-          <Badge variant="secondary">{LEVEL_LABEL[level]}</Badge>
+          {known && <Badge variant="secondary">{LEVEL_LABEL[level]}</Badge>}
         </div>
       </div>
 
@@ -69,15 +72,17 @@ export function System() {
       </div>
 
       <div className="grid grid-cols-4 gap-4">
-        <Stat name="Workers online" value={health ? (health.mode === 'local' ? '—' : health.online) : mock ? '6' : '—'} note={health
+        <Stat name="Workers online" value={health ? (health.online ?? '—') : mock ? '6' : '—'} note={health
               ? health.mode === 'local'
                 ? 'local mode: the manager runs the jobs'
-                : `${health.busy} busy · ${health.partitions} partitions`
+                : unread
+                  ? 'could not be read'
+                  : [`${health.busy} busy`, health.partitions !== null && plural(health.partitions, 'partition')].filter(Boolean).join(' · ')
               : mock
                 ? `${Math.min(6, busy)} busy · 6 partitions`
                 : 'the manager has not said'} />
         <Stat name="DLQ depth" value={dlq.filter((d) => d.status === 'pending').length} note={<>{due} due now</>} />
-        <Stat name="Log lines dropped · 24 h" value={dropped === null ? '—' : num(dropped)} bad={Boolean(dropped)} note={!telemetry
+        <Stat name="Log lines dropped · 24 h" value={dropped === null ? '—' : num(dropped)} bad={Boolean(dropped)} note={!known ? 'reading' : !telemetry
               ? 'needs telemetry'
               : day24.error
                 ? 'could not be read'
@@ -86,7 +91,7 @@ export function System() {
                   : dropped
                     ? 'Elasticsearch was slower than the logs, or down'
                     : 'none was lost'} />
-        <Stat name="History sync lag" value={history ? `${worstLag} s` : '—'} note={!history ? 'analytics off' : syncError ? `last pass failed: ${syncError}` : 'every 10 s, plus a nudge when a run ends'} />
+        <Stat name="History sync lag" value={history ? `${worstLag} s` : '—'} note={!known ? 'reading' : !history ? 'analytics off' : syncError ? `last pass failed: ${syncError}` : 'every 10 s, plus a nudge when a run ends'} />
       </div>
 
       <Card render={<section />} aria-labelledby="h-sync">
@@ -117,7 +122,7 @@ export function System() {
                   </TableCell>
                   <TableCell className="mono">{s.table}</TableCell>
                   <TableCell className="num text-right">{s.lag_s} s</TableCell>
-                  <TableCell className="num text-right">{s.pending_rows ? `${num(s.pending_rows)} rows` : '—'}</TableCell>
+                  <TableCell className="num text-right">{s.pending_rows ? plural(s.pending_rows, 'row') : '—'}</TableCell>
                   <TableCell className="dim">{s.synced_until ? ago(s.synced_until, now) : 'nothing yet'}</TableCell>
                 </TableRow>
               ))}
@@ -128,7 +133,7 @@ export function System() {
         )}
       </Card>
 
-      {health && <Workers health={health} now={now} />}
+      {health && <Workers health={health} unread={unread} now={now} />}
 
       <Card render={<section />} aria-labelledby="h-processes">
         <CardHeader>
@@ -150,7 +155,7 @@ const outcomeList = (outcomes: Record<string, number>): string =>
     .join(' · ')
 
 /** The worker processes' own rows: what each holds and runs now, and when it last beat. */
-function Workers({ health, now }: { health: SystemHealth; now: number }) {
+function Workers({ health, unread, now }: { health: SystemHealth; unread: boolean; now: number }) {
   return (
     <Card render={<section />} aria-labelledby="h-workers">
       <CardHeader>
@@ -159,6 +164,8 @@ function Workers({ health, now }: { health: SystemHealth; now: number }) {
       </CardHeader>
       {health.mode === 'local' ? (
         <p className="empty">Local mode: the manager runs every job itself, so there are no worker processes.</p>
+      ) : unread ? (
+        <p className="empty fail-text">The workers could not be read, so it is not known which are online.</p>
       ) : health.workers.length === 0 ? (
         <p className="empty">No worker has reported in the last hour.</p>
       ) : (

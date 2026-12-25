@@ -146,6 +146,25 @@ class TestLifespan:
         assert "/pipelines/app_reserved_param/run" not in paths
         assert "Pipeline 'app_reserved_param' has no API route" in caplog.text
 
+    def test_a_pipeline_without_a_run_route_lists_no_path_to_it(
+        self, monkeypatch, isolated_registry, executors, no_logging_setup
+    ):
+        from reflowfy import PipelineParameter
+
+        def discover() -> None:
+            _register(
+                "app_no_route",
+                define_parameters=lambda self: [PipelineParameter(name="mode")],
+            )
+            _register("app_with_route")
+
+        monkeypatch.setattr(api_app, "discover_and_load_pipelines", discover)
+        with TestClient(api_app.create_app()) as client:
+            listed = {
+                p["name"]: p["run_path"] for p in client.get("/pipelines").json()["pipelines"]
+            }
+        assert listed == {"app_no_route": None, "app_with_route": "/pipelines/app_with_route/run"}
+
     def test_pipelines_lists_the_projects_problems_with_url_passwords_hidden(
         self, monkeypatch, isolated_registry, executors, no_logging_setup
     ):

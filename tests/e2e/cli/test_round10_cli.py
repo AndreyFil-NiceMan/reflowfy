@@ -293,7 +293,7 @@ def _fails(project: Project, scenario: str) -> str:
 
 def test_a_failing_record_is_shown(project: Project) -> None:
     text = _fails(project, "record")
-    assert "Failing record (index 1 of 3)" in text, text
+    assert "Failing record (record 2 of 3)" in text, text
     assert '"id": 2' in text, text
 
 

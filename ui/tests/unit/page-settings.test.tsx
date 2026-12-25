@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { fakeApi, history, historyStatus, noApi } from './fakeApi'
 import { onSource, renderAt, titled, toastSays } from './render'
 
@@ -16,6 +16,21 @@ describe('Settings on the mock', () => {
     expect(screen.queryByRole('button', { name: 'Test connection' })).not.toBeInTheDocument()
     expect(about()).toHaveTextContent('Demo: there is no API behind this page')
     expect(about()).toHaveTextContent(/API\s*none/)
+  })
+
+  it('brings up the section its address names, also when it is open already', async () => {
+    noApi()
+    const seen: string[] = []
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(function (this: HTMLElement) {
+      seen.push(this.id)
+    })
+    const { router } = await renderAt('/system')
+    await onSource('mock')
+    await router.navigate('/settings#data')
+    await waitFor(() => expect(seen).toEqual(['data']))
+    await router.navigate('/settings#data')
+    await waitFor(() => expect(seen).toEqual(['data', 'data']))
+    scroll.mockRestore()
   })
 
   it('switches the data level the screens are shown at', async () => {

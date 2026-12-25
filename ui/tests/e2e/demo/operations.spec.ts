@@ -43,15 +43,19 @@ test('runs a queued DLQ job now, cancels another and finds both in the archive',
 
   await rows.nth(1).getByRole('button', { name: 'Run now' }).click()
   await expect(toast(page)).toContainText('now.')
-  await expect(rows).toHaveCount(4)
+  // It stays where it was: a second click there must not start the next one.
+  await expect(rows).toHaveCount(5)
+  await expect(rows.nth(1).getByRole('status')).toHaveText('Started')
 
-  await rows.nth(1).getByRole('button', { name: 'Cancel…' }).click()
+  await rows.nth(2).getByRole('button', { name: 'Cancel…' }).click()
   await page.getByRole('dialog', { name: 'Cancel this queued run?' }).getByRole('button', { name: /Cancel/ }).last().click()
   await expect(toast(page)).toContainText('cancelled and archived')
-  await expect(rows).toHaveCount(3)
+  await expect(rows.nth(2).getByRole('status')).toHaveText('Cancelled')
 
   await page.getByRole('tab', { name: /Archive/ }).click()
   await expect(page.getByRole('table').getByRole('row')).not.toHaveCount(1)
+  await page.getByRole('tab', { name: /Queued/ }).click()
+  await expect(rows).toHaveCount(3)
 })
 
 test('queues a new DLQ run from the form', async ({ page }) => {
@@ -72,6 +76,22 @@ test('queues a new DLQ run from the form', async ({ page }) => {
   await expect(toast(page)).toContainText('customer_sync queued for')
   await expect(panel).toBeHidden()
   await expect(page.getByRole('row', { name: /APAC contacts/ })).toContainText('No limit on jobs')
+})
+
+test('keeps the buttons of a run with a long parameter in sight', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await open(page, '/dlq')
+  await page.getByRole('button', { name: /Queue a run/ }).first().click()
+  const panel = page.getByRole('dialog', { name: 'Queue a run for later' })
+  await pick(page, panel.getByLabel('Pipeline'), 'orders_to_kafka')
+  await panel.getByLabel(/^since/).fill('2026-07-01')
+  await panel.getByLabel(/^docs_per_job/).fill('7'.repeat(600))
+  await panel.getByLabel(/^Reason/).fill('a long one')
+  await panel.getByRole('button', { name: 'Queue run' }).click()
+  const row = page.getByRole('row', { name: /a long one/ })
+  await expect(row.getByRole('button', { name: 'Cancel…' })).toBeInViewport({ ratio: 1 })
+  await row.getByRole('button', { name: /docs_per_job/ }).click()
+  await expect(page.getByRole('dialog', { name: 'docs_per_job' })).toContainText('7'.repeat(600))
 })
 
 test('fills a DLQ run in from an execution', async ({ page }) => {

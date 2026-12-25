@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as live from '../../src/api/live'
 import type { Execution, Pipeline } from '../../src/api/types'
-import { noJobs } from '../../src/lib/noJobs'
+import { jobCount, noJobs } from '../../src/lib/noJobs'
 import { PIPELINE, PUSH_PIPELINE, SCHEDULE, archivedRow, dlqRow, errorGroup, execution, fakeApi, jobRow, listedPipeline, stats, systemHealth } from './fakeApi'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -25,7 +25,7 @@ describe('toPipeline', () => {
       dedup_key: 'order_id',
       job_retry: { max_retries: 2, backoff_seconds: 30, multiplier: 2, max_backoff_seconds: 600 },
       records_per_job: null,
-      has_end_hook: true,
+      end_hooks: ['on_execution_complete', 'on_execution_failed'],
       run_path: '/pipelines/sales/orders_sync/run',
       // Settings that are not text (params) stay out of the summary; credentials come masked.
       source: { type: 'SqlSource', summary: 'SqlSource · connection_url=*** query=SELECT * FROM orders id_column=id' },
@@ -44,7 +44,7 @@ describe('toPipeline', () => {
 
   it('files a root pipeline under pipelines/ and fills what is missing', () => {
     const p = live.toPipeline(PUSH_PIPELINE, [])
-    expect(p).toMatchObject({ folder: 'pipelines', kind: 'push', records_per_job: 50, job_retry: null, dedup_key: null, rate_limit: null, has_end_hook: false })
+    expect(p).toMatchObject({ folder: 'pipelines', kind: 'push', records_per_job: 50, job_retry: null, dedup_key: null, rate_limit: null, end_hooks: [] })
     // An API from before `steps`/`source`/`destination`: the names, and placeholders for the ends.
     expect(live.toPipeline({ ...PUSH_PIPELINE, steps: null, source: null, destination: null, transformations: ['a'] }, [])).toMatchObject({
       transformations: [{ name: 'a', mode: 'batch' }],
@@ -223,7 +223,7 @@ describe('withStats', () => {
       jobs_cancelled: 0,
       jobs_pending: 1,
       jobs_retry_scheduled: 2,
-      child_pipelines: { counts: { started: 1 }, runs: [{ execution_id: 'c1', pipeline_name: 'child', status: 'started', state: 'running', records: 5, depth: 1 }] },
+      child_pipelines: { counts: { started: 1, failed: 1 }, runs: [{ execution_id: 'c1', pipeline_name: 'child', status: 'started', state: 'running', records: 5, depth: 1 }, { execution_id: 'c2', pipeline_name: 'plain', status: 'failed', depth: 1, error: 'not found' }] },
       hooks: { fired_at: '2026-12-01T10:00:00', finished_at: '2026-12-01T10:00:01', error: null },
       error_message: 'oops',
       mode: 'local',
@@ -246,15 +246,37 @@ describe('withStats', () => {
       hooks: { fired_at: '2026-12-01T10:00:00Z', finished_at: '2026-12-01T10:00:01Z', error: null },
     })
     expect(e.children).toEqual([
-      { execution_id: 'c1', pipeline_name: 'child', status: 'started', state: 'running', records: 5, depth: 1 },
+      { execution_id: 'c1', pipeline_name: 'child', status: 'started', state: 'running', records: 5, depth: 1, error: null },
+      { execution_id: 'c2', pipeline_name: 'plain', status: 'failed', state: null, records: null, depth: 1, error: 'not found' },
     ])
+    expect(e.child_counts).toEqual({ started: 1, failed: 1 })
   })
 
   it('keeps what the row knew when /stats leaves it out', () => {
-    const base = live.toExecution(execution({ hooks_fired_at: '2026-12-01T10:00:00' }), undefined, none, none)
+    const base = live.toExecution(execution(), undefined, none, none)
     const e = live.withStats(base, stats(execution(), { mode: null, plan_complete: undefined, records_in: null, checkpoints: [], hooks: { fired_at: null, finished_at: null, error: null } }))
     expect(e).toMatchObject({ state: 'running', mode: 'distributed', plan_complete: true, records_known: false, checkpoints_total: 0, children: [] })
-    expect(e.hooks?.fired_at).toBe('2026-12-01T10:00:00Z')
+  })
+
+  it('takes when the run started, ended and fired its hook: the list may not hold the run', () => {
+    const listed = live.toExecution(execution(), undefined, none, none)
+    const over = execution({ state: 'failed', started_at: '2026-12-01T09:00:00', completed_at: '2026-12-01T10:00:00', hooks_fired_at: '2026-12-01T10:00:01' })
+    const ended = live.withStats(listed, stats(over))
+    expect(ended).toMatchObject({ started_at: '2026-12-01T09:00:00Z', completed_at: '2026-12-01T10:00:00Z', hooks: { fired_at: '2026-12-01T10:00:01Z' } })
+    // Retried: running again, so it has no end and no hook result yet.
+    const again = live.withStats(ended, stats(execution({ started_at: '2026-12-01T09:00:00' })))
+    expect(again).toMatchObject({ started_at: '2026-12-01T09:00:00Z', completed_at: null, hooks: null })
+  })
+
+  it('counts the jobs saved so far while the run is planned, and a list row keeps them', () => {
+    const planning = execution({ total_jobs: 0, jobs_dispatched: 0, jobs_completed: 0, plan_complete: false })
+    const e = live.withStats(live.toExecution(planning, undefined, none, none), stats(planning, { jobs_pending: 2000 }))
+    expect(e).toMatchObject({ total_jobs: 2000, jobs: { pending: 2000 } })
+    expect(jobCount(e)).toBe('2,000 jobs so far')
+    expect(live.toExecution(planning, e, none, none)).toMatchObject({ total_jobs: 2000, jobs: { pending: 2000 } })
+    const failed = live.toExecution({ ...planning, state: 'failed' }, e, none, none)
+    expect(failed).toMatchObject({ total_jobs: 2000, jobs: { pending: 0, cancelled: 2000 } })
+    expect(jobCount(failed)).toBe('2,000 jobs')
   })
 })
 
@@ -354,6 +376,9 @@ describe('toJob', () => {
   it('times a job from its dispatch to its end without stats, and names its error', () => {
     const j = live.toJob(jobRow({ job_id: 'j2', dispatched_at: '2026-12-01T10:00:00', completed_at: '2026-12-01T10:00:03', state: 'failed', error_message: 'KeyError: order_id' }))
     expect(j).toMatchObject({ duration_ms: 3000, error_type: 'KeyError', error_message: 'KeyError: order_id', stats: { destinations: null, destination_type: null, retry_in_seconds: null } })
+    // Cancelled before a worker took it: the time it waited is not how long it ran.
+    const never = { state: 'cancelled', attempts: 0, stats: null, dispatched_at: '2026-12-01T10:00:00', completed_at: '2026-12-01T10:00:09' } as const
+    expect(live.toJob(jobRow(never)).duration_ms).toBeNull()
     expect(live.toJob(jobRow({ job_id: 'j3', state: 'pending', stats: null, dispatched_at: null, created_at: null, completed_at: null }))).toMatchObject({
       duration_ms: null,
       error_type: null,
@@ -475,10 +500,16 @@ describe('read', () => {
     api.db.day = { groups: [group] }
     expect(await live.read.day()).toEqual({ errors: [group] })
     const since = Date.parse(String(api.sent('GET', /^\/stats\/errors$/)[1].query.since))
+    await live.read.day('orders_sync')
+    expect(api.sent('GET', /^\/stats\/errors$/).at(-1)!.query).toMatchObject({ pipeline: 'orders_sync', parts: '24' })
     expect(Math.abs(Date.now() - 24 * 3_600_000 - since)).toBeLessThan(60_000)
-    expect(await live.read.dlq()).toHaveLength(1)
-    expect(api.sent('GET', /^\/dlq\/jobs$/)[0].query).toEqual({ limit: '500' })
-    expect(await live.read.archive()).toEqual([])
+    expect((await live.read.dlq('pending')).jobs).toHaveLength(1)
+    expect((await live.read.dlq('completed')).jobs).toHaveLength(0)
+    expect(api.sent('GET', /^\/dlq\/jobs$/).map((c) => c.query)).toEqual([
+      { status_filter: 'pending', limit: '500' },
+      { status_filter: 'completed', limit: '200' },
+    ])
+    expect((await live.read.archive()).jobs).toEqual([])
   })
 })
 
@@ -517,7 +548,8 @@ describe('write', () => {
     expect(r.execution_id).toMatch(/^e-new-/)
     const [call] = api.sent('POST', /\/run$/)
     expect(call.path).toBe('/pipelines/sales/orders_sync/run')
-    expect(call.query).toEqual({ mode: 'local', rate_limit: '60', record_rate_limit: '0', run_reason: 'a & b', region: 'eu', limit: '5', obj: '{"x":1}' })
+    // Empty text is a value; null is none that a query can hold.
+    expect(call.query).toEqual({ mode: 'local', rate_limit: '60', record_rate_limit: '0', run_reason: 'a & b', region: 'eu', limit: '5', blank: '', obj: '{"x":1}' })
     expect(call.body).toEqual({ tags: ['a', 'b'] })
   })
 
@@ -553,8 +585,9 @@ describe('write', () => {
     vi.setSystemTime(new Date('2026-12-01T10:00:00Z'))
     const api = fakeApi()
 
+    api.db.dlq.push(dlqRow({ id: 8 }))
     await live.write.cancelDlq('7')
-    expect((await live.write.dispatchDlq('7')).execution_ids).toEqual(['e-dlq-0009'])
+    expect((await live.write.dispatchDlq('8')).execution_ids).toEqual(['e-dlq-0009'])
     await live.write.scheduleDlq('orders_sync', { region: 'us' }, '2026-12-01T10:30:30Z', { rate_limit: 0, record_rate_limit: 600, reason: 'upstream fix' })
     await live.write.scheduleDlq('orders_sync', {}, '2026-12-01T09:00:00Z', NO_OPTIONS)
     vi.useRealTimers()
@@ -590,7 +623,7 @@ describe('toHealth', () => {
         workers: [],
       }),
     )
-    expect([h.mode, h.online, h.busy, h.partitions, h.checked_at]).toEqual(['distributed', 0, 0, 0, 'yesterdayZ'])
+    expect([h.mode, h.online, h.busy, h.partitions, h.checked_at]).toEqual(['distributed', null, null, null, 'yesterdayZ'])
     expect(h.components).toEqual([{ name: 'postgres', status: 'down', detail: '' }])
     expect(live.toHealth(systemHealth({ mode: 'local' })).mode).toBe('local')
   })

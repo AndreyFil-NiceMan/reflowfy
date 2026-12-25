@@ -2,11 +2,11 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { ChevronRight, CircleAlert, Pause } from 'lucide-react'
-import { useStore, type errorsFor } from '../api/store'
+import { useStore, type useErrorGroups } from '../api/store'
 import { JOB_STATES, type Execution } from '../api/types'
-import { ago, dayClock, duration, num, short, shortId, triggerLabel } from '../lib/format'
+import { ago, dayClock, duration, num, plural, short, shortId, triggerLabel } from '../lib/format'
 import { noJobs } from '../lib/noJobs'
-import { Capacity, Flap, JobFlow, NoJobsCallout, ParamTags, stateLabel, useNow } from './bits'
+import { Capacity, Empty, Flap, JobFlow, NoJobsCallout, ParamTags, Skeleton, stateLabel, useNow } from './bits'
 import type { SetSpot } from './ExecutionPanel'
 import { isOver, type Ask } from './RunActions'
 import { RunLink } from './RunLink'
@@ -20,12 +20,15 @@ const records = (n: number) => (n === 1 ? 'record' : 'records')
 const CHECKPOINTS_SHOWN = 30
 
 /** Why the run ended as it did. */
-export function EndedAlert({ state, message, action }: { state: string; message: string; action?: ReactNode }) {
+export function EndedAlert({ state, message, note, action }: { state: string; message: string; note?: ReactNode; action?: ReactNode }) {
   return (
     <Alert variant={state === 'cancelled' ? 'warning' : 'destructive'}>
       <CircleAlert aria-hidden="true" />
       <AlertTitle>{state === 'cancelled' ? 'Cancelled' : 'Failed'}</AlertTitle>
-      <AlertDescription>{message}</AlertDescription>
+      <AlertDescription>
+        {message}
+        {note && <p>{note}</p>}
+      </AlertDescription>
       {action && <AlertAction>{action}</AlertAction>}
     </Alert>
   )
@@ -41,16 +44,29 @@ export function Fact({ name, value, note }: { name: string; value: ReactNode; no
   )
 }
 
-export function RunOverview({ e, errors, set, ask }: { e: Execution; errors: ReturnType<typeof errorsFor>; set: SetSpot; ask: (what: Ask) => void }) {
+/** In place of what only the run's /stats says, until it has been read. */
+export function Unread({ failed }: { failed: boolean }) {
+  return failed ? <Empty title="This could not be read">The API or its manager did not answer. The console keeps asking.</Empty> : <Skeleton rows={4} />
+}
+
+/** The same for one value in a line. */
+export const UnreadValue = ({ failed }: { failed: boolean }) => <span className="dim">{failed ? 'Could not be read' : 'Reading…'}</span>
+
+/** The states its jobs are in. Until /stats is read, only those of the jobs that have ended are known. */
+export const jobStates = (e: Execution) => JOB_STATES.filter((s) => e.jobs[s] > 0 && (e.stats_read || isOver(e) || ['completed', 'failed', 'deduplicated'].includes(s)))
+
+export function RunOverview({ e, unread, errors, set, ask }: { e: Execution; unread: boolean; errors: ReturnType<typeof useErrorGroups>; set: SetSpot; ask: (what: Ask) => void }) {
   const pipeline = useStore((s) => s.pipelines.find((p) => p.name === e.pipeline_name))
   const parent = useStore((s) => s.executions.find((x) => x.execution_id === e.parent_execution_id))
-  const now = useNow(1000)
+  const clock = useNow(1000)
   // The first move to running; the creation time for a run still pending, or a row from before the column.
   const begun = e.started_at ?? e.created_at
+  // This computer's clock may be behind the manager's: a run never starts in the future.
+  const now = Math.max(clock, Date.parse(begun))
   const done = e.jobs.completed + e.jobs.failed + e.jobs.deduplicated
   const over = isOver(e)
   const empty = noJobs(e)
-  const unplanned = e.error_message?.includes('planning') === true
+  const unplanned = e.state === 'failed' && !e.plan_complete
   const waited = e.record_rate?.jobs_waited ?? 0
   const again = (label: string) =>
     pipeline && (
@@ -63,7 +79,8 @@ export function RunOverview({ e, errors, set, ask }: { e: Execution; errors: Ret
       {e.error_message && (
         <EndedAlert
           state={e.state}
-          message={unplanned ? `${e.error_message} The source position is not saved, so a plan cannot be continued.` : e.error_message}
+          message={e.error_message}
+          note={unplanned && 'The source position is not saved, so a plan cannot be continued.'}
           action={unplanned && again('Run again with the same params')}
         />
       )}
@@ -72,7 +89,7 @@ export function RunOverview({ e, errors, set, ask }: { e: Execution; errors: Ret
         <Alert variant="warning">
           <Pause size={16} aria-hidden="true" />
           <AlertDescription>
-            <strong>Paused.</strong> {num(e.jobs.pending)} jobs wait as pending. Resume starts a new dispatch loop; nothing is lost.
+            <strong>Paused.</strong> {!e.stats_read ? 'Unfinished jobs wait' : e.jobs.pending === 1 ? '1 job waits' : `${num(e.jobs.pending)} jobs wait`} as pending. Resume starts a new dispatch loop; nothing is lost.
           </AlertDescription>
         </Alert>
       )}
@@ -85,7 +102,12 @@ export function RunOverview({ e, errors, set, ask }: { e: Execution; errors: Ret
               'none created · plan complete'
             ) : (
               <>
-                <Flap value={num(done)} /> of {num(e.total_jobs)} finished · {e.plan_complete ? 'plan complete' : over ? 'plan incomplete' : 'planning…'}
+                {e.total_jobs > 0 && (
+                  <>
+                    <Flap value={num(done)} /> of {num(e.total_jobs)} finished ·{' '}
+                  </>
+                )}
+                {e.plan_complete ? 'plan complete' : over ? 'plan incomplete' : 'planning…'}
               </>
             )}
           </CardDescription>
@@ -98,7 +120,7 @@ export function RunOverview({ e, errors, set, ask }: { e: Execution; errors: Ret
         <CardContent className="grid gap-4">
           <JobFlow e={e} large />
           <ul className="run-states" aria-label="Jobs by state">
-            {JOB_STATES.filter((s) => e.jobs[s] > 0).map((s) => (
+            {jobStates(e).map((s) => (
               <li key={s}>
                 <button type="button" onClick={() => set({ view: 'jobs', jobs: s, jp: null })}>
                   <i className={`seg-${s}`} aria-hidden="true" />
@@ -107,7 +129,7 @@ export function RunOverview({ e, errors, set, ask }: { e: Execution; errors: Ret
               </li>
             ))}
           </ul>
-          {!over && <Capacity used={e.in_flight} max={e.max_in_flight} />}
+          {!over && e.stats_read && <Capacity used={e.in_flight} max={e.max_in_flight} />}
           {!over && e.checkpoints_total > 1 && (
             <div className="flex items-center gap-3">
               <span className="dim text-xs">Checkpoints</span>
@@ -131,12 +153,12 @@ export function RunOverview({ e, errors, set, ask }: { e: Execution; errors: Ret
               {num(waited)} {waited === 1 ? 'job' : 'jobs'} waited for the record rate limit, {duration(e.record_rate!.wait_seconds * 1000)} in all
             </p>
           )}
-          {e.jobs_retry_scheduled > 0 && <p className="dim num text-xs">{num(e.jobs_retry_scheduled)} retries scheduled by job_retry</p>}
+          {e.jobs_retry_scheduled > 0 && <p className="dim num text-xs">{plural(e.jobs_retry_scheduled, 'retry', 'retries')} scheduled by job_retry</p>}
         </CardContent>
       </Card>
 
       <dl className="pipeline-facts">
-        <Fact name="Started" value={dayClock(begun)} note={ago(begun)} />
+        <Fact name="Started" value={dayClock(begun)} note={ago(begun, now)} />
         <Fact
           name={e.completed_at ? 'Took' : 'Running for'}
           value={e.state === 'pending' ? '—' : duration((e.completed_at ? Date.parse(e.completed_at) : now) - Date.parse(begun))}
@@ -146,25 +168,30 @@ export function RunOverview({ e, errors, set, ask }: { e: Execution; errors: Ret
         <Fact name="Records out" value={e.records_known ? short(e.records_out) : '—'} note={`to ${pipeline?.destination.type ?? 'the destination'}`} />
       </dl>
 
-      {e.jobs.failed > 0 && errors.length > 0 && (
+      {e.jobs.failed > 0 && errors.groups?.length !== 0 && (
         <Card className="gap-1 pb-1" render={<section />} aria-labelledby="h-errors">
           <CardHeader>
             <CardTitle><h3 id="h-errors">Errors</h3></CardTitle>
-            <CardDescription className="num">{num(e.jobs.failed)} failed jobs</CardDescription>
+            <CardDescription className="num">{plural(e.jobs.failed, 'failed job')}</CardDescription>
             <CardAction>
               <Button variant="ghost" size="sm" onClick={() => set({ view: 'errors' })}>
                 All errors <ChevronRight />
               </Button>
             </CardAction>
           </CardHeader>
+          {errors.groups === null && (
+            <CardContent className="pb-3 text-sm">
+              <UnreadValue failed={errors.failed} />
+            </CardContent>
+          )}
           <ul className="err-list">
-            {errors.slice(0, ERRORS_SHOWN).map((r) => (
+            {errors.groups?.slice(0, ERRORS_SHOWN).map((r) => (
               <li key={`${r.error_type}:${r.message}`}>
                 <span className="error-type">
                   <i aria-hidden="true" />
                   {r.error_type}
                 </span>
-                <span className="num">{num(r.count)} jobs</span>
+                <span className="num">{plural(r.count, 'job')}</span>
                 <span className="sub mono">{r.message}</span>
               </li>
             ))}
@@ -203,7 +230,7 @@ export function RunOverview({ e, errors, set, ask }: { e: Execution; errors: Ret
             )}
             <dt>Parameters</dt>
             <dd>
-              <ParamTags params={e.runtime_params} />
+              {e.stats_read ? <ParamTags params={e.runtime_params} /> : <UnreadValue failed={unread} />}
             </dd>
           </dl>
         </CardContent>

@@ -225,8 +225,8 @@ export interface ErrorTypeAcross {
   sample_message: string | null
   sample_job_id: string
   sample_execution_id: string
-  pipelines: string[]
   over_time: number[]
+  pipelines: string[]
   [key: string]: unknown
 }
 
@@ -240,6 +240,7 @@ export interface ErrorTypeHistory {
   sample_message: string | null
   sample_job_id: string
   sample_execution_id: string
+  over_time: number[]
   [key: string]: unknown
 }
 
@@ -704,19 +705,22 @@ export interface LineageNode {
   [key: string]: unknown
 }
 
-/** A pipeline as the API lists it: where its run route is. */
+/** A pipeline as the API lists it: where its run route is, None when it has none (a parameter named like one of the route's own; `problems` says so). */
 export interface ListedPipeline {
   name: string
   description?: string | null
   parameters: ParameterInfo[]
   rate_limit?: number | null
   record_rate_limit?: number | null
+  computes_rate_limit: boolean
+  computes_record_rate_limit: boolean
   config?: Record<string, unknown> | null
   transformations?: string[] | null
   steps?: StepInfo[] | null
   source?: SourceInfo | null
   destination?: DestinationInfo | null
   has_end_hook: boolean
+  end_hooks: string[]
   enable_duplicate_records: boolean
   job_retry?: JobRetryInfo | null
   dedup_key?: string | null
@@ -727,7 +731,7 @@ export interface ListedPipeline {
   /** push: a PushPipeline, its records in the /run body */
   kind: 'pull' | 'push'
   folder: string
-  run_path: string
+  run_path: string | null
   runtime_parameters: string[]
   [key: string]: unknown
 }

@@ -1,11 +1,11 @@
 // The Overview's reads: every run of a time window, its jobs as the server counts them, and the
 // error types in it, from Postgres or, for older days, the ClickHouse history. The store holds the newest runs and
 // keeps them current; what a window needs beyond those is read here, page by page.
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Bucket, Totals, Window } from '../lib/timeline'
 import { DAY, HOUR, MIN, floorTo, jobsIn, startOf } from '../lib/timeline'
 import { errorsFromManager, NEVER_RETRIED, type ErrorRow } from './analytics'
-import { call } from './client'
+import { call, serverNow } from './client'
 import * as historyRead from './history'
 import * as live from './live'
 import { errorsFor, useMaxRangeDays, useStore } from './store'
@@ -37,6 +37,8 @@ interface Read {
   since: number
   done: boolean
   error: string | null
+  /** How many times the store had lost a run when this was asked for. */
+  losses: number
 }
 
 export interface RunsRead {
@@ -83,18 +85,34 @@ export function useRuns([from, to]: Window, now: number): RunsRead {
   const start = floorTo(from - span / 4, step)
   const lo = Math.max(start, now - reach)
   const hi = Math.min(to, now)
-  // The newest runs are in the store, so a window that follows the clock is read once.
-  const newest = inStore.length < PAGE ? -Infinity : startOf(inStore[PAGE - 1])
+  // Every run created since then is in the store, so a window that follows the clock is read once:
+  // it has the newest page of those Postgres holds, which keeps a finished run for a day.
+  const newest = Math.max(now - DAY, inStore.length < PAGE ? -Infinity : startOf(inStore[PAGE - 1]))
+  // Or for less (EXECUTION_RETENTION_HOURS): a run gone from the store that should still be there
+  // was purged, and only a new read has it, as it ended. So does one read while it was still open.
+  const [losses, setLosses] = useState(0)
+  const held = useRef(inStore)
+  useEffect(() => {
+    const here = new Set(inStore.map((e) => e.execution_id))
+    const outdated = (e: Execution) => {
+      const copy = read?.runs.get(e.execution_id)
+      return copy !== undefined && live.isOpen(copy.state)
+    }
+    if (held.current.some((e) => !here.has(e.execution_id) && (startOf(e) > newest || outdated(e)))) setLosses((n) => n + 1)
+    held.current = inStore
+    // Compared when the store changes, not as the clock moves on.
+  }, [inStore])
   // Cut short, a read covers only a window about as wide that ends where it did.
   const cut = read !== null && read.done && read.since > read.lo
   const covered =
     read !== null &&
     read.done &&
     read.error === null &&
+    read.losses === losses &&
     read.lo <= Math.max(from, now - reach) &&
     (read.hi >= hi || newest <= read.hi) &&
     (!cut || read.since <= from || (hi - lo > (read.hi - read.lo) * 0.8 && hi > read.hi - step))
-  const wanted = covered ? 'covered' : `${start} ${floorTo(hi, step)} ${attempt}`
+  const wanted = covered ? 'covered' : `${start} ${floorTo(hi, step)} ${attempt} ${losses}`
 
   useEffect(() => {
     if (!liveMode || !asked || covered) return
@@ -103,10 +121,10 @@ export function useRuns([from, to]: Window, now: number): RunsRead {
     // Zooming with the wheel passes through many windows: the one it stops at is read.
     const t = window.setTimeout(() => {
       const runs = new Map<string, Execution>()
-      const earliest = Math.max(lo, Date.now() - reach)
-      const base = { lo, hi, runs, error: null }
+      const earliest = Math.max(lo, serverNow() - reach)
+      const base = { lo, hi, runs, error: null, losses }
       let since = hi
-      readPages(earliest, hi, Date.now() - reach, history, (rows, more) => {
+      readPages(earliest, hi, serverNow() - reach, history, (rows, more) => {
         if (!alive) return false
         for (const e of rows) runs.set(e.execution_id, e)
         since = more && rows.length ? startOf(rows[rows.length - 1]) : lo
@@ -205,11 +223,12 @@ export function useErrorsIn(window: Window, following: boolean, runs: Execution[
     `errors ${key} ${old}`,
     () => {
       // Asked again as time goes on, so the start is taken from the clock at each call.
-      const since = following ? Date.now() - (now - start) : start
+      const since = following ? serverNow() - (now - start) : start
       return old ? historyRead.errorsBetween(ended ? { from: iso(since), to: iso(to) } : { from: iso(since) }) : managerErrors(since, ended ? to : null)
     },
     () => errorsOfRuns(runs, window, now),
-    settled,
+    // A range that has not begun has no errors yet, and the server refuses a start after its now.
+    settled && from < now,
     () => (ended ? null : old ? 60_000 : 10_000),
   )
   const rows = useMemo(() => [...(read.data ?? [])].sort((a, b) => b.failed_jobs - a.failed_jobs), [read.data])
@@ -276,7 +295,7 @@ export function useCounted([from, to]: Window, following: boolean, now: number):
     key,
     () => {
       // Asked again as time goes on, so a window that follows the clock is taken from it.
-      const clock = Date.now()
+      const clock = serverNow()
       const since = following ? clock - (now - start) : start
       return byHistory ? countedByHistory(since, ended ? to : clock, clock - reach) : countedByManager(since, ended ? to : null, clock)
     },

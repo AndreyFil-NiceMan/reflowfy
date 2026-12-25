@@ -87,6 +87,64 @@ describe('useRunForm', () => {
     expect(read('["a" "b"]')).toBeNull()
   })
 
+  describe('what an earlier run gave as empty', () => {
+    const base = PIPELINES.find((x) => x.name === 'customer_sync')!
+    const p = { ...base, parameters: [
+      { name: 'word', type: 'str' as const, required: false, description: '', default: 'ok' },
+      { name: 'top', type: 'int' as const, required: false, description: '', default: 5 },
+      { name: 'loud', type: 'bool' as const, required: false, description: '', default: true },
+      { name: 'who', type: 'str' as const, required: true, description: '' },
+    ] }
+    const copy = (params: Record<string, unknown>, later: boolean) =>
+      renderHook(() => useRunForm(p, { params, rate_limit: null, record_rate_limit: null, reason: null }, later)).result
+
+    it('is given again until it is changed, and is no missing value', () => {
+      for (const word of ['', ' ']) {
+        const form = copy({ word, who: word }, false)
+        expect(form.current.params).toMatchObject({ word, who: word })
+        expect(form.current.errors).toEqual([])
+        expect(form.current.empties).toMatchObject({ word: word ? 'Blank text' : 'Empty text' })
+      }
+      const form = copy({ word: '', who: 'me' }, false)
+      act(() => form.current.setValue('word', ''))
+      expect(form.current.params).not.toHaveProperty('word')
+      expect(form.current.empties).toEqual({})
+    })
+
+    it('is null only where null can be sent, and says so where it cannot', () => {
+      const nulls = { word: null, top: null, loud: null, who: 'me' }
+      expect(copy(nulls, true).current.params).toEqual(nulls)
+      const now = copy(nulls, false).current
+      expect(now.params).toEqual({ word: 'ok', top: 5, loud: true, who: 'me' })
+      expect(Object.keys(now.notes)).toEqual(['p-word', 'p-top', 'p-loud'])
+    })
+  })
+
+  it('keeps each choice as it was declared, whatever the first one is', () => {
+    const base = PIPELINES.find((x) => x.name === 'customer_sync')!
+    const values = (type: 'str' | 'int' | 'bool', choices: unknown[], from: unknown) => {
+      const p = { ...base, parameters: [{ name: 'level', type, required: false, description: '', default: choices[0], choices }] }
+      const { result } = renderHook(() => useRunForm(p, { params: { level: from }, rate_limit: null, record_rate_limit: null, reason: null }, true))
+      return result.current.errors[0]?.text ?? result.current.params.level
+    }
+    expect([1, '1', 'auto', true].map((v) => values('str', ['auto', 1, '1', true], v))).toEqual([1, '1', 'auto', true])
+    expect(values('int', [1, 2, 'auto'], 'auto')).toBe('auto')
+    expect(['warn', false, undefined].map((v) => values('bool', [true, false, 'warn'], v))).toEqual(['warn', false, true])
+    expect(values('str', ['auto', 1, '1', ''], 7)).toBe('Pick one of auto, 1, "1", "".')
+    // The API reads a queued "2" as the choice 2.
+    expect(values('int', [1, 2], '2')).toBe(2)
+  })
+
+  it('takes a limit as a plain number that reads as it was typed', () => {
+    const { result } = renderHook(() => useRunForm(PIPELINES[0], undefined, false))
+    const read = (text: string) => {
+      act(() => result.current.setRate(text))
+      return result.current.errors.some((e) => e.id === 'rate') ? 'refused' : result.current.options.rate_limit
+    }
+    expect(['30', ' 0.5 ', '.5', '0', '33.333333333333336', ''].map(read)).toEqual([30, 0.5, 0.5, 0, 33.333333333333336, null])
+    for (const bad of ['0x10', '1e-320', '1e300', '9'.repeat(300), '0.0001', '-1', 'abc', 'Infinity', '1,000']) expect(read(bad)).toBe('refused')
+  })
+
   it('says what will be pushed', () => {
     expect(describeRecords(['a'])).toBe('1 string')
     expect(describeRecords([{ id: 1 }, {}, 'a'])).toBe('2 objects and 1 string')

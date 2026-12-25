@@ -4,7 +4,7 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
-from typing import Any, AsyncGenerator, Dict, cast
+from typing import Any, AsyncGenerator, Dict, Set, cast
 from urllib.parse import quote
 
 import httpx
@@ -118,13 +118,14 @@ def create_app() -> FastAPI:
     @app.get("/pipelines", response_model=PipelineList, response_model_exclude_unset=True)
     def list_pipelines() -> Dict[str, Any]:
         pipelines = pipeline_registry.list_all()
+        no_route: Set[str] = getattr(app.state, "pipelines_without_route", set())
         return {
             "pipelines": [
                 {
                     **p.to_dict(),
                     "kind": "push" if isinstance(p, PushPipeline) else "pull",
                     "folder": pipeline_folder(p),
-                    "run_path": f"{pipeline_route_base(p)}/run",
+                    "run_path": (None if p.name in no_route else f"{pipeline_route_base(p)}/run"),
                     "runtime_parameters": p.get_runtime_parameters(),
                 }
                 for p in pipelines
@@ -228,12 +229,15 @@ def setup_pipeline_routes(app: FastAPI) -> None:
 
     # Create routes for each pipeline. Sorted by folder so Swagger lists the
     # top-level "pipelines" section first, then each subfolder's section.
+    no_route: Set[str] = set()
+    app.state.pipelines_without_route = no_route
     for pipeline in sorted(pipelines, key=lambda p: (pipeline_folder(p), p.name)):
         try:
             create_pipeline_routes(app=app, pipeline=pipeline, client=client)
         except ValueError as exc:
             # One misconfigured pipeline (e.g. a parameter named like a reserved route
             # parameter) must not take every other pipeline's routes down with it.
+            no_route.add(pipeline.name)
             logger.error(
                 "Pipeline '%s' has no API route: %s",
                 pipeline.name,

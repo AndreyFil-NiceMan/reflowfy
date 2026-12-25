@@ -10,6 +10,8 @@ the job rows in Postgres.
 import time
 from typing import Any, Dict, Iterable
 
+from typing_extensions import Required
+
 from reflowfy import (
     AbstractPipeline,
     Destinations,
@@ -19,9 +21,11 @@ from reflowfy import (
     SkipJob,
     SkipRecord,
     Transformations,
+    job,
     transformation,
 )
 from tests.e2e.test_pipelines.destinations import e2e_console
+from tests.e2e.test_pipelines.framework_gaps_pipelines import NO_RETRY, gap_destination
 
 
 @transformation("e2e_history_check")
@@ -91,6 +95,28 @@ class E2EAnalyticsApi(PushPipeline[RuntimeParams]):
 
     def define_destination(self, records: Any, runtime_params: Any) -> Destinations:
         return e2e_console(max_records_display=1)
+
+
+class TwoErrorsParams(RuntimeParams, total=False):
+    run: Required[str]
+
+
+class E2EAnalyticsTwoErrors(AbstractPipeline[TwoErrorsParams]):
+    """A job that fails with one error type and, retried, with another: the mock answers the
+    first request with a 503 and the next with a 404."""
+
+    name = "e2e_analytics_two_errors"
+
+    def define_jobs(self, runtime_params: TwoErrorsParams) -> Iterable[Any]:
+        yield job([{"id": 1}])
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Transformations:
+        return []
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Destinations:
+        return gap_destination(
+            runtime_params["run"], "two", status=404, fail_first=1, retry_config=NO_RETRY
+        )
 
 
 class E2EAnalyticsIdle(AbstractPipeline[RuntimeParams]):

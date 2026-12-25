@@ -1355,12 +1355,19 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             self._not_describable("steps", exc)
             return []
 
+    def _defines(self, hook: str) -> bool:
+        """Whether the pipeline has a hook of its own in place of the default one."""
+        return getattr(type(self), hook) is not getattr(AbstractPipeline, hook)
+
+    def _own_end_hooks(self) -> List[str]:
+        """The end-of-run hooks the pipeline defines (of ``on_execution_complete`` /
+        ``_failed`` / ``_cancelled``): the manager marks every ended run's hook as fired,
+        also where there was none to call."""
+        return [hook for hook in END_HOOKS if self._defines(hook)]
+
     def has_end_hook(self) -> bool:
-        """Whether the pipeline defines an end-of-run hook of its own
-        (``on_execution_complete`` / ``_failed`` / ``_cancelled``)."""
-        return any(
-            getattr(type(self), hook) is not getattr(AbstractPipeline, hook) for hook in END_HOOKS
-        )
+        """Whether the pipeline defines any end-of-run hook of its own."""
+        return bool(self._own_end_hooks())
 
     def describe_source(self) -> Optional[Dict[str, Any]]:
         """The source ``define_source`` builds from the parameters' defaults, as
@@ -1526,9 +1533,13 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             "parameters": [p.to_dict() for p in self.get_all_parameters()],
             "rate_limit": self.rate_limit,
             "record_rate_limit": self.record_rate_limit,
+            # The attributes above are then not what a run gets: that depends on its params.
+            "computes_rate_limit": self._defines("define_rate_limit"),
+            "computes_record_rate_limit": self._defines("define_record_rate_limit"),
             "config": redact_config(self.config),
             **copy.deepcopy(self._code_description),
             "has_end_hook": self.has_end_hook(),
+            "end_hooks": self._own_end_hooks(),
             "enable_duplicate_records": self.enable_duplicate_records,
             "job_retry": self.job_retry.to_dict() if self.job_retry is not None else None,
             "dedup_key": (

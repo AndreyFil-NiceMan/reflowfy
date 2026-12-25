@@ -4,6 +4,7 @@ import { ChevronDown, Database, ExternalLink, History } from 'lucide-react'
 import type { DataLevel } from '../api/store'
 import { useMaxRangeDays, useStore } from '../api/store'
 import { MOCK_KIBANA_URL, RANGE_HOURS, kibanaLogsUrl, logQuery, rangeAllowed, type LogFilter, type RangeKey } from '../api/analytics'
+import { plural } from '../lib/format'
 import { useNow } from './bits'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -21,6 +22,9 @@ export function useLevel() {
   return { level, history: level !== 'live', telemetry: level === 'telemetry' }
 }
 
+/** Whether the API has said which level it is: until then "off" would be a guess. */
+export const useLevelKnown = () => useStore((s) => s.source !== 'live' || s.history_asked)
+
 /** "synced 4 s ago": finished data comes from ClickHouse, a few seconds behind Postgres. */
 export function SyncedAgo() {
   const synced = useStore((s) => s.synced_at)
@@ -37,6 +41,8 @@ export function SyncedAgo() {
 
 /** One line in place of a panel the deployment has not turned on. */
 export function NeedsLevel({ need, children }: { need: 'history' | 'telemetry'; children: ReactNode }) {
+  const known = useLevelKnown()
+  if (!known) return null
   return (
     <div className="flex items-start gap-3 px-4 text-sm">
       <Database className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -65,7 +71,7 @@ export function RangePicker({ value, onChange, label = 'Time range' }: { value: 
           value: k,
           label: k === '24h' ? '24 h' : k === '7d' ? '7 days' : '30 days',
           disabled: !ok,
-          title: ok ? undefined : history ? `This deployment keeps ${maxDays} days of history` : 'Older than Postgres keeps finished runs: needs ClickHouse history',
+          title: ok ? undefined : history ? `This deployment keeps ${plural(maxDays, 'day')} of history` : 'Older than Postgres keeps finished runs: needs ClickHouse history',
         }
       })}
     />

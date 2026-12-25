@@ -1,17 +1,18 @@
 // The side panel that queues a run in the DLQ: from nothing, from an execution, or from a run that
 // was queued before.
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { CalendarClock, CircleAlert } from 'lucide-react'
 import { failure, scheduleDlq, useStore, useWatchExecution } from '../api/store'
 import type { ArchivedDlqJob, Execution, Pipeline } from '../api/types'
 import { dayClock, shortId } from '../lib/format'
 import { useRunForm, type Prefill } from '../lib/runForm'
-import { Drawer, useToast } from './overlays'
+import { Drawer, useToast, useUnsaved } from './overlays'
 import { LimitFields, ParamFields, ReasonField, WhenField } from './RunFields'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Button } from '@/components/ui/button'
+import { SheetClose } from '@/components/ui/sheet'
 import { SearchPick } from './controls'
 
 export type QueueFrom = { kind: 'new' } | { kind: 'execution'; execution: Execution } | { kind: 'queued'; job: ArchivedDlqJob }
@@ -37,14 +38,14 @@ export function QueueRun({ from, onClose }: { from: QueueFrom | null; onClose: (
 }
 
 /** The limit a run went at, as the form says it. Once planned, null is "went without one": on a
- * pipeline that has a limit of its own that is 0, while empty would bring the pipeline's back. */
-const ranAt = (e: Execution, limit: number | null, own: number | null | undefined) => (limit === null && own && e.plan_complete ? 0 : limit)
+ * pipeline that has a limit of its own, or works one out, that is 0, while empty would bring the pipeline's back. */
+const ranAt = (e: Execution, limit: number | null, own: number | null | undefined, computed = false) => (limit === null && (own || computed) && e.plan_complete ? 0 : limit)
 
 /** An execution to fill the form from. Its reason was for that run, so it is not copied. */
 const fromExecution = (e: Execution, p: Pipeline | undefined): Prefill => ({
   params: e.runtime_params,
-  rate_limit: ranAt(e, e.rate_limit, p?.rate_limit),
-  record_rate_limit: ranAt(e, e.record_rate_limit, p?.record_rate_limit),
+  rate_limit: ranAt(e, e.rate_limit, p?.rate_limit, p?.computes_rate_limit),
+  record_rate_limit: ranAt(e, e.record_rate_limit, p?.record_rate_limit, p?.computes_record_rate_limit),
   reason: null,
 })
 
@@ -57,6 +58,14 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
   const [chooseErr, setChooseErr] = useState(false)
   const [refused, setRefused] = useState('')
   const [busy, setBusy] = useState(false)
+  // Whether the panel is still open when the answer comes: another may be by then.
+  const open = useRef(true)
+  useEffect(() => {
+    open.current = true
+    return () => {
+      open.current = false
+    }
+  }, [])
   // A row of the list has no params: they come with the run's /stats.
   const copyRead = useWatchExecution(copyId)
 
@@ -66,6 +75,7 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
   const waiting = source !== undefined && !source.stats_read && (copyId === '' || copyRead !== 'missing')
   const prefill: Prefill | undefined = from.kind === 'queued' ? { ...from.job, params: from.job.job_payload } : source && fromExecution(source, p)
   const form = useRunForm(p, prefill, true)
+  useUnsaved(form.typed && !busy)
 
   if (name && !p) {
     return (
@@ -95,8 +105,9 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
           {p.name} queued for {at.toLocaleString('en-GB')}. {warnings.join(' ')} <Link to="/dlq">Open DLQ</Link>
         </>,
       )
-      onClose()
+      if (open.current) onClose()
     } catch (e) {
+      if (!open.current) toast('fail', `${p.name} was not queued: ${failure(e)}`)
       setRefused(failure(e))
       setBusy(false)
     }
@@ -175,9 +186,7 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
         </Alert>
       )}
       <div className="queue-run-foot">
-        <Button type="button" variant="outline" onClick={onClose}>
-          Cancel
-        </Button>
+        <SheetClose render={<Button type="button" variant="outline" />}>Cancel</SheetClose>
         <Button type="submit" disabled={busy || waiting}>
           <CalendarClock /> {busy ? 'Sending…' : 'Queue run'}
         </Button>

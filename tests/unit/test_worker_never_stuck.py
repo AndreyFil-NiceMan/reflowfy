@@ -238,7 +238,7 @@ class TestTheWorkerOutlivesTheCode:
             assert ok is True and stats.record_skip_reasons == {kind: 1}
         else:
             assert (ok, stats.error_type) == (False, kind)
-            assert "record 0" in stats.error
+            assert "record 1" in stats.error
 
     @pytest.mark.parametrize("fn", [leak_cancelled, leave_async])
     @pytest.mark.parametrize("where", ["send", "health_check", "close"])

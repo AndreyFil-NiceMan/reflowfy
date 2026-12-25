@@ -3,8 +3,9 @@
 // every action calls the real route; without one it is an in-memory stand-in for the manager:
 // the mock data, the actions the real routes take, and a ticker that moves runs forward.
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { ApiError, TOKEN_KEY, UNKNOWN_OUTCOME, api, isConfig, type ApiConfig } from './client'
+import { ApiError, TOKEN_KEY, UNKNOWN_OUTCOME, api, dropToken, isConfig, isSignedOut, serverNow, type ApiConfig } from './client'
 import { followEvents, type LiveEvent } from './events'
+import { since } from './history'
 import * as live from './live'
 import type * as A from './schema'
 import {
@@ -17,9 +18,10 @@ import {
   errorsFor as mockErrorsFor,
   foundIn,
   jobAt,
-  nextCron,
   rng,
+  upcoming,
 } from './mockData'
+import { scheduleStanding, schedulesOf } from '../lib/pipelines'
 import type {
   ArchivedDlqJob,
   DlqJob,
@@ -42,6 +44,9 @@ export interface State {
   schedules: Schedule[]
   dlq: DlqJob[]
   archive: ArchivedDlqJob[]
+  /** How many more there are of each than were read. */
+  dlq_unread: number
+  archive_unread: number
   /** What the deployment has on: Postgres only, + ClickHouse history, + collector telemetry. */
   level: DataLevel
   /** Last history sync (ClickHouse), for "synced Ns ago". */
@@ -58,6 +63,8 @@ export interface State {
   /** The manager's last 24 hours (/stats/overview?since=, /stats/errors?since=); null in the
    * mock, before the first poll, or from a manager without those routes. */
   day: live.Day | null
+  /** The pipeline `day` is about (empty: every one); null: not read yet. */
+  day_of: string | null
   /** Why the last read of `day` failed; it then keeps what it said before. */
   day_error: string | null
   /** What of the project did not load (`GET /pipelines` problems), one line each. */
@@ -70,6 +77,8 @@ export interface State {
   history: A.AnalyticsStatus | null
   /** Whether `/analytics/status` has been asked yet: until then nobody knows which store lists the runs. */
   history_asked: boolean
+  /** ClickHouse did not answer: the runs are listed from Postgres until it does. */
+  history_down: boolean
   version: number
 }
 
@@ -81,6 +90,8 @@ let state: State = {
   schedules: [],
   dlq: [],
   archive: [],
+  dlq_unread: 0,
+  archive_unread: 0,
   level: 'live',
   synced_at: Date.now(),
   source: 'probing',
@@ -89,12 +100,14 @@ let state: State = {
   loaded: false,
   pushed: false,
   day: null,
+  day_of: null,
   day_error: null,
   problems: [],
   failed_recently: [],
   health: null,
   history: null,
   history_asked: false,
+  history_down: false,
   version: 0,
 }
 
@@ -116,7 +129,20 @@ export function useStore<T>(select: (s: State) => T): T {
   return select(useSyncExternalStore(subscribe, () => state))
 }
 
-export class ActionError extends Error {}
+export class ActionError extends Error {
+  /** What the API answered; 0 when it was not the API that refused. */
+  readonly status: number
+  constructor(message: string, status = 0) {
+    super(message)
+    this.status = status
+  }
+}
+
+/** A retry refused because the history does not hold the failures yet: the one refusal that offers
+ * `force=true` (`_check_history_synced` in the manager). */
+export function historyBehind(err: unknown): boolean {
+  return err instanceof ActionError && err.status === 409 && /\bforce=true\b/.test(err.message)
+}
 
 /** What a toast says when an action failed. */
 export function failure(err: unknown): string {
@@ -235,6 +261,7 @@ function mock_runPipeline(
     depth: 0,
     parent_execution_id: null,
     children: [],
+    child_counts: {},
     hooks: null,
     error_message: null,
     runtime_params: shownParams,
@@ -261,19 +288,19 @@ function mock_pauseSchedules(pipeline: string, schedule: string | null, reason: 
   return changed
 }
 
+/** As it stands once it has fired, or is resumed: its next times are counted from now. */
+function mock_countedFromNow(s: Schedule): Schedule {
+  const times = upcoming(s.cron, Date.now())
+  return { ...s, next_run_at: times[0], upcoming_runs: times }
+}
+
 function mock_resumeSchedules(pipeline: string, schedule: string | null): number {
   let changed = 0
   commit({
     schedules: state.schedules.map((s) => {
       if (s.pipeline_name !== pipeline || (schedule && s.schedule_name !== schedule) || !s.paused) return s
       changed++
-      return {
-        ...s,
-        paused: false,
-        paused_at: null,
-        paused_reason: null,
-        next_run_at: new Date(nextCron(s.cron, Date.now())).toISOString(),
-      }
+      return mock_countedFromNow({ ...s, paused: false, paused_at: null, paused_reason: null })
     }),
   })
   syncPipelineSchedules()
@@ -284,7 +311,7 @@ function syncPipelineSchedules() {
   commit({
     pipelines: state.pipelines.map((p) => ({
       ...p,
-      schedules: state.schedules.filter((s) => s.pipeline_name === p.name),
+      schedules: schedulesOf(p.name, state.schedules),
     })),
   })
 }
@@ -432,7 +459,7 @@ function advance(e: Execution, r: () => number): Execution {
     jobs: j,
     state: done ? (j.failed > 0 ? 'failed' : 'completed') : 'running',
     completed_at: done ? nowIso() : null,
-    error_message: done && j.failed > 0 ? `${j.failed} jobs failed` : e.error_message,
+    error_message: done && j.failed > 0 ? `${j.failed} ${j.failed === 1 ? 'job' : 'jobs'} failed` : e.error_message,
     in_flight: j.running + j.dispatched,
     records_in: e.records_in + recIn,
     records_out: e.records_out + Math.round(recIn * 0.97),
@@ -450,6 +477,11 @@ function startTicker() {
     if (document.hidden) return
     const synced = Date.now() - state.synced_at >= 10_000 ? { synced_at: Date.now() } : {}
     commit({ executions: state.executions.map((e) => advance(e, r)), ...synced })
+    const due = (s: Schedule) => scheduleStanding(s) === 'active' && Date.parse(s.next_run_at) <= Date.now()
+    if (state.schedules.some(due)) {
+      commit({ schedules: state.schedules.map((s) => (due(s) ? mock_countedFromNow(s) : s)) })
+      syncPipelineSchedules()
+    }
   }, 2000)
 }
 
@@ -474,7 +506,8 @@ async function call<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn()
   } catch (err) {
-    throw new ActionError(err instanceof ApiError && err.status ? `${err.message} (${err.status})` : message(err))
+    const status = err instanceof ApiError ? err.status : 0
+    throw new ActionError(status ? `${message(err)} (${status})` : message(err), status)
   }
 }
 
@@ -484,10 +517,45 @@ let startedBy = { schedule: new Set<string>(), dlq: new Set<string>() }
 /** Why each read last failed: the runs' next answer does not mean the catalog came too. */
 const failed: { executions: string | null; catalog: string | null } = { executions: null, catalog: null }
 const pollError = () => failed.executions ?? failed.catalog
+/** Which of the lists have been read at all. */
+const haveRead = { executions: false, catalog: false }
 
-async function pollExecutions() {
+/** A request with no answer after this long is taken for lost (a laptop that slept). */
+const LOST_MS = 30_000
+
+/** A read that is asked again and again. `ask` resolves to what puts its answer on the screen. An
+ * answer that comes after that of a later request is older than what is shown, and is dropped. A
+ * `poll` waits for the request under way instead of adding another. */
+function inOrder(ask: () => Promise<() => void>, failed: (err: unknown) => void = () => undefined) {
+  let last = 0
+  let answered = 0
+  let at = 0
+  return async (poll = false) => {
+    if (poll && last > answered && Date.now() - at < LOST_MS) return
+    const mine = ++last
+    at = Date.now()
+    const put = (show: () => void) => {
+      if (mine < answered) return
+      answered = mine
+      show()
+    }
+    try {
+      put(await ask())
+    } catch (err) {
+      put(() => failed(err))
+    }
+  }
+}
+
+const notRead = (name: keyof typeof failed) => (err: unknown) => void (failed[name] = message(err))
+
+const pollExecutions = inOrder(async () => {
   const asked = pushes
   const rows = await live.read.executions()
+  return () => putExecutions(rows, asked)
+}, notRead('executions'))
+
+function putExecutions(rows: A.ExecutionRow[], asked: number) {
   const prev = new Map(state.executions.map((e) => [e.execution_id, e]))
   const listed = rows.map((r) => {
     const known = prev.get(r.execution_id)
@@ -501,8 +569,11 @@ async function pollExecutions() {
       !ids.has(e.execution_id) &&
       (e.execution_id === onScreen || pushedSince(e.execution_id, asked) || (followed.has(e.execution_id) && live.isOpen(e.state))),
   )
+  const fired = scheduleFired(rows)
   failed.executions = null
+  haveRead.executions = true
   commit({ executions: beside.length ? [...listed, ...beside].sort(newestFirst) : listed, poll_error: pollError() })
+  if (fired) void pollCatalog()
 }
 
 // ---- Live updates: GET /events -----------------------------------------------------------------
@@ -517,7 +588,7 @@ const pushedSince = (id: string, asked: number) => (pushedAt.get(id) ?? 0) > ask
  * run it never named has ended while there was no stream. */
 const followed = new Set<string>()
 
-const newestFirst = (a: Execution, b: Execution) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.execution_id.localeCompare(a.execution_id)
+export const newestFirst = (a: Execution, b: Execution) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.execution_id.localeCompare(a.execution_id)
 
 function onEvent(event: LiveEvent) {
   pushes += 1
@@ -525,6 +596,7 @@ function onEvent(event: LiveEvent) {
     pushedAt.set(event.data.execution_id, pushes)
     return applyStats(event.data)
   }
+  const fired = scheduleFired(event.data)
   const all = new Map(state.executions.map((e) => [e.execution_id, e]))
   for (const row of event.data) {
     pushedAt.set(row.execution_id, pushes)
@@ -533,6 +605,7 @@ function onEvent(event: LiveEvent) {
   }
   failed.executions = null
   commit({ executions: [...all.values()].sort(newestFirst), poll_error: pollError() })
+  if (fired) void pollCatalog()
 }
 
 /** An execution's `/stats`, onto its row (or as a row of its own: a run older than the list). */
@@ -558,7 +631,7 @@ function openStream() {
   stream?.abort()
   stream = null
   followed.clear()
-  if (!isLive() || document.hidden || refused) return commit({ pushed: false })
+  if (!isLive() || isSignedOut() || document.hidden || refused) return commit({ pushed: false })
   const mine = new AbortController()
   stream = mine
   // From the first event on, not from the opening: a manager that cannot read its database opens
@@ -591,50 +664,75 @@ function putOnScreen(id: string | null) {
   reopen = window.setTimeout(openStream, 0)
 }
 
-async function pollCatalog() {
-  const [{ pipelines, problems }, schedules, dlq, archive] = await Promise.all([
+/** Whether these rows hold a run, not heard of before, that a schedule started: its last and next
+ * run have changed, so the catalog is read at once. */
+function scheduleFired(rows: A.ExecutionSummary[]): boolean {
+  const known = new Set(state.executions.map((e) => e.execution_id))
+  return state.loaded && rows.some((r) => r.triggered_by === 'schedule' && !known.has(r.execution_id))
+}
+
+const readCatalog = () =>
+  Promise.all([
     live.read.pipelines(),
     live.read.schedules(),
-    live.read.dlq(),
+    live.read.dlq('pending'),
+    live.read.dlq('completed'),
+    live.read.dlq('cancelled'),
     live.read.archive(),
   ])
+
+const pollCatalog = inOrder(async () => {
+  const answers = await readCatalog()
+  return () => putCatalog(answers)
+}, notRead('catalog'))
+
+function putCatalog([{ pipelines, problems }, schedules, queued, ran, cancelled, archive]: Awaited<ReturnType<typeof readCatalog>>) {
   const sched = schedules.map((r) => live.toSchedule(r, state.executions))
-  const dlqRows = dlq.map(live.toDlq)
   startedBy = {
     schedule: new Set(sched.map((s) => s.last_execution_id).filter((x): x is string => Boolean(x))),
-    dlq: new Set(dlqRows.map((d) => d.execution_id).filter((x): x is string => Boolean(x))),
+    dlq: new Set(ran.jobs.map((d) => d.execution_id).filter((x): x is string => Boolean(x))),
   }
   commit({
     pipelines: pipelines.map((r) => live.toPipeline(r, sched)),
     schedules: sched,
-    dlq: dlqRows.filter((d) => d.status === 'pending'),
+    dlq: queued.jobs.map(live.toDlq),
+    dlq_unread: queued.total - queued.jobs.length,
     archive: [
-      ...dlq.filter((d) => d.status !== 'pending').map(live.toSettled),
-      ...archive.map(live.toArchived),
+      ...[...ran.jobs, ...cancelled.jobs].map(live.toSettled),
+      ...archive.jobs.map(live.toArchived),
     ].sort((a, b) => b.archived_at.localeCompare(a.archived_at)),
+    archive_unread: [ran, cancelled, archive].reduce((n, r) => n + r.total - r.jobs.length, 0),
     problems,
   })
+  failed.catalog = null
+  haveRead.catalog = true
 }
+
+/** Whose last 24 hours the Errors page asks for: every pipeline's, or one's. */
+let dayOf = ''
 
 /** Apart from the catalog, which a slow count over a day's jobs must not hold back. */
-async function pollDay() {
-  try {
-    commit({ day: await live.read.day(), day_error: null })
-  } catch (err) {
-    commit({ day_error: message(err) })
+const pollDay = inOrder(async () => {
+  const pipeline = dayOf
+  const put = (change: Partial<State>) => () => {
+    if (pipeline === dayOf) commit(change)
   }
-}
+  try {
+    return put({ day: await live.read.day(pipeline), day_of: pipeline, day_error: null })
+  } catch (err) {
+    return put({ day_error: message(err) })
+  }
+})
 
 export const RECENT_HOURS = 6
-async function pollFailed() {
-  const since = new Date(Date.now() - RECENT_HOURS * 3600_000).toISOString()
-  const rows = await live.read.failedSince(since).catch(() => null)
-  if (rows) commit({ failed_recently: rows.map((r) => ({ id: r.execution_id, at: live.iso(r.created_at) ?? '' })) })
-}
+const pollFailed = inOrder(async () => {
+  const rows = await live.read.failedSince(new Date(serverNow() - RECENT_HOURS * 3600_000).toISOString())
+  return () => commit({ failed_recently: rows.map((r) => ({ id: r.execution_id, at: live.iso(r.created_at) ?? '' })) })
+})
 
 /** How many runs of the last hours failed: those read for this, and what the list says since. */
 export function failedRecently(s: State): number {
-  const from = Date.now() - RECENT_HOURS * 3600_000
+  const from = serverNow() - RECENT_HOURS * 3600_000
   const ids = new Set(s.failed_recently.filter((r) => Date.parse(r.at) > from).map((r) => r.id))
   for (const e of s.executions) {
     if (e.state === 'failed' && Date.parse(e.created_at) > from) ids.add(e.execution_id)
@@ -643,91 +741,67 @@ export function failedRecently(s: State): number {
   return ids.size
 }
 
-/** The newest run of each pipeline. The list in hand holds the newest 200 of all of them, so a
- * daily pipeline beside a busy one looked as if it had never run. */
-export function useLastRuns(): Map<string, Execution> {
-  const executions = useStore((s) => s.executions)
-  const liveMode = useStore((s) => s.source === 'live')
-  const [read, setRead] = useState<Execution[]>([])
-  useEffect(() => {
-    if (!liveMode) return
-    let alive = true
-    live.read.lastRuns().then(
-      (rows) => alive && setRead(rows.map((r) => live.toExecution(r, undefined, startedBy.schedule, startedBy.dlq))),
-      () => undefined,
-    )
-    return () => {
-      alive = false
-    }
-  }, [liveMode])
-  return useMemo(() => {
-    const last = new Map<string, Execution>()
-    // Those in hand first: of a run that is in both, they are the newer reading.
-    for (const e of [...executions, ...read].sort(newestFirst)) if (!last.has(e.pipeline_name)) last.set(e.pipeline_name, e)
-    return last
-  }, [executions, read])
-}
-
 /** Load the manager's last 24 hours now: the pages that show it call this when they open, so
  * they never show what the catalog poll last read (up to 15 s old) after a run just ended. */
-export function useDayOnOpen() {
+export function useDayOnOpen(pipeline = '') {
   useEffect(() => {
+    // The last failure was about another pipeline's day.
+    if (pipeline !== dayOf) commit({ day_error: null })
+    dayOf = pipeline
     if (!isLive()) return
     void pollDay()
-  }, [])
+  }, [pipeline])
 }
 
 /** Apart from the catalog: a manager without the route (or a probe that fails) must not stop
  * the rest of the console from loading. */
-async function pollHealth() {
-  try {
-    commit({ health: await live.read.health() })
-  } catch {
-    commit({ health: null })
-  }
-}
+const pollHealth = inOrder(
+  async () => {
+    const health = await live.read.health()
+    return () => commit({ health })
+  },
+  () => commit({ health: null }),
+)
 
 /** The deployment's level, from `GET /analytics/status`: off (a 404) is live only. Apart from
  * the catalog, like the health probe: history failing must not blank the live screens, and a
  * status that could not be read leaves the level as it was. */
 let historyOff = false
-async function pollHistory() {
-  // Off (a 404) is a setting of the deployment, so it is asked once per page: the browser logs
-  // every 404, and a console polling for it would fill the log of a deployment without history.
-  if (historyOff) return
-  try {
+const pollHistory = inOrder(
+  async () => {
+    // Off (a 404) is a setting of the deployment, so it is asked once per page: the browser logs
+    // every 404, and a console polling for it would fill the log of a deployment without history.
+    if (historyOff) return () => undefined
     const status = await live.read.historyStatus()
     if (!status) {
       historyOff = true
-      return commit({ history: null, history_asked: true, level: 'live' })
+      return () => commit({ history: null, history_asked: true, level: 'live' })
     }
     const behind = Math.max(0, ...status.streams.map((s) => s.lag_seconds))
-    commit({ history: status, history_asked: true, level: status.telemetry ? 'telemetry' : 'history', synced_at: Date.now() - behind * 1000 })
-  } catch {
-    // not answered this time: the next poll asks again
-    commit({ history_asked: true })
-  }
-}
+    return () => commit({ history: status, history_asked: true, level: status.telemetry ? 'telemetry' : 'history', synced_at: serverNow() - behind * 1000 })
+  },
+  // not answered this time: the next poll asks again
+  () => commit({ history_asked: true }),
+)
 
 /** How many days back a history read may go (30 in the mock). */
 export function useMaxRangeDays(): number {
   return useStore((s) => s.history?.max_range_days ?? 30)
 }
 
-async function refresh(what: 'executions' | 'all' = 'executions') {
-  const read = async (name: keyof typeof failed, poll: () => Promise<void>) => {
-    try {
-      await poll()
-      failed[name] = null
-    } catch (err) {
-      failed[name] = message(err)
-    }
+async function refresh(what: 'executions' | 'all' = 'executions', poll = false) {
+  if (isSignedOut()) return
+  if (what === 'all') {
+    // Beside the lists, which wait for none of them: a slow one must not keep the console blank.
+    void pollDay(poll)
+    void pollFailed(poll)
+    void pollHealth(poll)
+    void pollHistory(poll)
+    // The catalog first: a run is told apart by what a schedule or the DLQ started.
+    await pollCatalog(poll)
   }
-  // The catalog first: a run is told apart by what a schedule or the DLQ started.
-  if (what === 'all') await Promise.all([read('catalog', pollCatalog), pollDay(), pollFailed(), pollHealth(), pollHistory()])
-  await read('executions', pollExecutions)
-  const error = pollError()
-  commit({ poll_error: error, loaded: state.loaded || (what === 'all' && error === null) })
+  await pollExecutions(poll)
+  commit({ poll_error: pollError(), loaded: state.loaded || (haveRead.executions && haveRead.catalog) })
 }
 
 /** The mock data and its ticker, for a page with no API behind it. */
@@ -764,14 +838,14 @@ export function start(): () => void {
     void refresh('all')
     openStream()
     document.addEventListener('visibilitychange', seen)
-    fast = window.setInterval(() => !document.hidden && !state.pushed && void refresh(), 3000)
+    fast = window.setInterval(() => !document.hidden && !state.pushed && void refresh('executions', true), 3000)
     // Until the lists have been read once there is nothing to show, so they are asked for sooner.
     let waited = 0
     slow = window.setInterval(() => {
       waited += 1
       if (document.hidden || (state.loaded && waited < 5)) return
       waited = 0
-      void refresh('all')
+      void refresh('all', true)
     }, 3000)
   }
   let again: number | undefined
@@ -827,6 +901,14 @@ export async function signIn(token: string): Promise<ApiConfig> {
   return cfg
 }
 
+/** Forget the token, and stop reading with it until the next sign-in. */
+export function signOut() {
+  dropToken()
+  window.clearTimeout(reopen)
+  stream?.abort()
+  stream = null
+}
+
 /** Why `checkApi` failed, for the person who typed the token. */
 export function refusal(err: unknown): string {
   if (err instanceof ApiError && err.status === 401) return 'The API refused this token. Check REFLOWFY_API_TOKEN on the api.'
@@ -864,9 +946,10 @@ export async function resumeExecution(id: string) {
   await refresh()
 }
 
-export async function retryFailed(id: string, errorType: string | null = null): Promise<{ requeued: number }> {
+/** `force`: also the failures the history does not hold yet, which it then never will. */
+export async function retryFailed(id: string, errorType: string | null = null, force = false): Promise<{ requeued: number }> {
   if (!isLive()) return mock_retryFailed(id, errorType)
-  const r = await call(() => live.write.retryFailed(id, errorType))
+  const r = await call(() => live.write.retryFailed(id, errorType, force))
   if (r.requeued === 0) throw new ActionError('No failed jobs match')
   await refresh()
   return r
@@ -892,14 +975,15 @@ export async function runPipeline(
 }
 
 /** The Elasticsearch sources Archaeologist can search; null when this deployment does not have it
- * (turned off, or a manager from before it). */
+ * (turned off, or a manager from before it). Throws when they could not be read. */
 export async function searchableSources(): Promise<A.SearchableSource[] | null> {
   if (!isLive()) return SEARCHABLE
   try {
-    const r = await live.read.searchableSources()
+    const r = await call(live.read.searchableSources)
     return r.enabled ? r.sources : null
-  } catch {
-    return null
+  } catch (err) {
+    if (err instanceof ActionError && err.status === 404) return null
+    throw err
   }
 }
 
@@ -936,14 +1020,13 @@ export async function resumeSchedules(pipeline: string, schedule: string | null)
 
 export async function cancelDlq(jobId: string) {
   if (!isLive()) return mock_cancelDlq(jobId)
-  await call(() => live.write.cancelDlq(jobId))
-  await refresh('all')
+  await call(() => live.write.cancelDlq(jobId)).finally(() => refresh('all'))
 }
 
 export async function dispatchDlq(jobId: string): Promise<string> {
   if (!isLive()) return mock_dispatchDlq(jobId)
-  const r = await call(() => live.write.dispatchDlq(jobId))
-  await refresh('all')
+  // Refused, too: it may have been started or cancelled elsewhere, or moved to a later time.
+  const r = await call(() => live.write.dispatchDlq(jobId)).finally(() => refresh('all'))
   const id = r.execution_id ?? r.execution_ids[0]
   if (!id) throw new ActionError('The DLQ job started no run')
   return id
@@ -973,7 +1056,19 @@ export function errorsFor(e: Execution): ErrorGroup[] {
 }
 
 export function useErrors(e: Execution | undefined): ErrorGroup[] {
+  useErrorGroups(e)
+  return e ? errorsFor(e) : []
+}
+
+/** The error groups as `/errors` gives them: null until it has answered. */
+export function useErrorGroups(e: Execution | undefined): { groups: ErrorGroup[] | null; failed: boolean; again: () => void } {
   const [, bump] = useState(0)
+  const [unread, setUnread] = useState<string | null>(null)
+  const [asked, setAsked] = useState(0)
+  const again = () => {
+    setUnread(null)
+    setAsked((n) => n + 1)
+  }
   const id = e?.execution_id
   const failed = e?.jobs.failed ?? 0
   const liveMode = useStore((s) => s.source === 'live')
@@ -985,13 +1080,15 @@ export function useErrors(e: Execution | undefined): ErrorGroup[] {
         errorCache.set(id, live.toErrorGroups(rows))
         if (alive) bump((n) => n + 1)
       },
-      () => undefined,
+      () => alive && setUnread(id),
     )
     return () => {
       alive = false
     }
-  }, [liveMode, id, failed])
-  return e ? errorsFor(e) : []
+  }, [liveMode, id, failed, asked])
+  if (!e || failed === 0) return { groups: [], failed: false, again }
+  const groups = liveMode ? (errorCache.get(e.execution_id) ?? null) : mockErrorsFor(e)
+  return { groups, failed: groups === null && unread === id, again }
 }
 
 // ---- The Executions list: one page of GET /executions ------------------------------------
@@ -1026,12 +1123,11 @@ export function executionQuery(f: ExecutionFilters, limit: number, now: number):
  * further back than the history answers for, which is also what "any time" means), and
  * `before` is the opaque `next_cursor` of the page before. */
 export function historyExecutionQuery(f: ExecutionFilters, limit: number, maxDays: number, now: number): Record<string, string | number | null> {
-  const most = maxDays * 24 * 3600_000 - 60_000
   return {
     state: f.state === 'all' ? null : f.state === 'active' ? ACTIVE_STATES.join(',') : f.state,
     pipeline: f.pipeline || null,
     triggered_by: f.trigger || null,
-    from: new Date(now - Math.min(f.hours === null ? most : f.hours * 3600_000, most)).toISOString(),
+    from: since(f.hours, maxDays, now),
     cursor: f.before,
     limit,
   }
@@ -1058,47 +1154,75 @@ export function mockExecutionPage(all: Execution[], f: ExecutionFilters, limit: 
 
 /** Which list `useExecutionPage` reads: a cursor of one means nothing to another. */
 export function useExecutionList(): 'mock' | 'postgres' | 'history' {
-  return useStore((s) => (s.source !== 'live' ? 'mock' : s.history ? 'history' : 'postgres'))
+  return useStore((s) => (s.source !== 'live' ? 'mock' : s.history && !s.history_down ? 'history' : 'postgres'))
 }
 
 /** A page of executions: the manager's when live (read again every 3 s), the mock's
- * otherwise. `more` says whether an older page exists (one row past the page is asked for). */
+ * otherwise. `more` says whether an older page exists (one row past the page is asked for);
+ * `note`, what the rows shown leave out. */
 export function useExecutionPage(f: ExecutionFilters, size: number) {
   const liveMode = useStore((s) => s.source === 'live')
   // With history on, the list is the merged one: any range the history keeps, one cursor. A
   // cursor belongs to the store that made it, so nothing is read before the store is known.
-  const maxDays = useStore((s) => (s.source === 'live' && s.history ? s.history.max_range_days : null))
+  const maxDays = useStore((s) => (s.source === 'live' && s.history && !s.history_down ? s.history.max_range_days : null))
+  const down = useStore((s) => s.source === 'live' && s.history !== null && s.history_down)
   const asked = useStore((s) => s.history_asked)
   const all = useStore((s) => s.executions)
   const key = JSON.stringify(f)
-  const [fetched, setFetched] = useState<{ key: string; rows: Execution[]; next: string | null; error: string | null } | null>(null)
+  const [fetched, setFetched] = useState<{ key: string; rows: Execution[] | null; next: string | null; error: string | null } | null>(null)
+  const days = useStore((s) => s.history?.max_range_days ?? 0)
+  // Asked with the list's own query: a lighter one may be answered while this one still is not, and
+  // the page would go back and forth between the two stores.
+  useEffect(() => {
+    if (!down) return
+    const filters = JSON.parse(key) as ExecutionFilters
+    const probe = () =>
+      !document.hidden &&
+      void live.read.historyExecutionPage(historyExecutionQuery({ ...filters, before: null }, size, days, serverNow())).then(() => commit({ history_down: false }), () => undefined)
+    probe()
+    const t = window.setInterval(probe, 15_000)
+    return () => window.clearInterval(t)
+  }, [down, key, size, days])
   useEffect(() => {
     if (!liveMode || !asked) return
     const filters = JSON.parse(key) as ExecutionFilters
     let alive = true
-    const failed = (err: unknown) => alive && setFetched({ key, rows: [], next: null, error: message(err) })
+    let shown = false
+    let read = { pushes, at: 0 }
+    const show = (rows: Execution[], next: string | null) => {
+      if (!alive) return
+      shown = true
+      setFetched({ key, rows, next, error: null })
+    }
+    const failed = (err: unknown) => {
+      if (!alive) return
+      // Only ClickHouse is away, and nothing is shown yet: Postgres still has the newest runs. A
+      // later page cannot go on there, for its cursor is the history's.
+      if (maxDays !== null && !shown && filters.before === null && err instanceof ApiError && err.status === 503) return commit({ history_down: true })
+      setFetched((last) => (last?.key === key ? { ...last, error: message(err) } : { key, rows: null, next: null, error: message(err) }))
+    }
     const known = () => new Map(state.executions.map((e) => [e.execution_id, e]))
-    const tick = () =>
-      maxDays === null
-        ? live.read.executionPage(executionQuery(filters, size + 1, Date.now())).then((rows) => {
-            if (!alive) return
-            const prev = known()
-            const page = rows.map((r) => live.toExecution(r, prev.get(String(r.execution_id)), startedBy.schedule, startedBy.dlq))
-            setFetched({ key, rows: page.slice(0, size), next: page.length > size ? page[size - 1].execution_id : null, error: null })
-          }, failed)
-        : live.read.historyExecutionPage(historyExecutionQuery(filters, size, maxDays, Date.now())).then((answer) => {
-            if (!alive) return
-            const prev = known()
-            const page = answer.executions.map((r) => live.fromHistory(r, prev.get(r.execution_id), startedBy.schedule, startedBy.dlq))
-            setFetched({ key, rows: page, next: answer.next_cursor, error: null })
-          }, failed)
+    const tick = inOrder(async () => {
+      read = { pushes, at: Date.now() }
+      if (maxDays === null) {
+        const rows = await live.read.executionPage(executionQuery(filters, size + 1, serverNow()))
+        return () => {
+          const prev = known()
+          const page = rows.map((r) => live.toExecution(r, prev.get(String(r.execution_id)), startedBy.schedule, startedBy.dlq))
+          show(page.slice(0, size), page.length > size ? page[size - 1].execution_id : null)
+        }
+      }
+      const answer = await live.read.historyExecutionPage(historyExecutionQuery(filters, size, maxDays, serverNow()))
+      return () => {
+        const prev = known()
+        show(answer.executions.map((r) => live.fromHistory(r, prev.get(r.execution_id), startedBy.schedule, startedBy.dlq)), answer.next_cursor)
+      }
+    }, failed)
     void tick()
-    let read = { pushes, at: Date.now() }
     const t = window.setInterval(() => {
       // Nothing changed since: only what no event tells (a purge, a page of older rows) is left.
       if (document.hidden || (state.pushed && read.pushes === pushes && Date.now() - read.at < 15_000)) return
-      read = { pushes, at: Date.now() }
-      void tick()
+      void tick(true)
     }, 3000)
     return () => {
       alive = false
@@ -1113,21 +1237,31 @@ export function useExecutionPage(f: ExecutionFilters, size: number) {
   // A row on the page is shown as it is now; the page itself is read again within 3 s.
   const now = useMemo(() => new Map(all.map((e) => [e.execution_id, e])), [all])
   const rows = mock ? mock.slice(0, size) : (answered?.rows ?? []).map((e) => now.get(e.execution_id) ?? e)
+  const error = mock ? null : (answered?.error ?? null)
   const next = mock ? (mock.length > size ? mock[size - 1].execution_id : null) : (answered?.next ?? null)
   return {
     rows,
     /** What `before` is for the page after this one; null on the last page. */
     next,
     more: next !== null,
-    loading: !mock && fetched?.key !== key,
-    error: mock ? null : fetched?.key === key ? fetched.error : null,
+    loading: !mock && !answered,
+    /** Why there is nothing to show. */
+    error: answered?.rows ? null : error,
+    note: error
+      ? `This is the last answer. The list could not be read again: ${error}`
+      : down
+        ? 'The run history (ClickHouse) does not answer. Only the runs Postgres still holds are listed: older ones are missing.'
+        : null,
   }
 }
+
+/** How many jobs of a run the filter holds. */
+export const jobTotal = (e: Execution, filter: JobState | 'all') => (filter === 'all' ? e.total_jobs : e.jobs[filter])
 
 /** A page of an execution's jobs: derived in the mock, `GET …/jobs` when live. */
 export function useJobs(e: Execution | undefined, filter: JobState | 'all', offset: number, limit: number) {
   const liveMode = useStore((s) => s.source === 'live')
-  const total = e ? (filter === 'all' ? e.total_jobs : e.jobs[filter]) : 0
+  const total = e ? jobTotal(e, filter) : 0
   const mock = useMemo(() => (!liveMode && e ? mockJobs(e, filter, offset, limit) : null), [liveMode, e, filter, offset, limit])
   const [fetched, setFetched] = useState<{ key: string; jobs: Job[]; error: string | null } | null>(null)
   const id = e?.execution_id
@@ -1156,19 +1290,21 @@ export function useJobs(e: Execution | undefined, filter: JobState | 'all', offs
 }
 
 /** Keep an open execution current: its stats pushed, or `/stats` every 2 s while they are not.
- * 'missing' once it answers 404. */
-export function useWatchExecution(id: string): 'ready' | 'loading' | 'missing' {
+ * 'missing' once it answers 404, 'unread' while it only fails. */
+export function useWatchExecution(id: string): 'ready' | 'loading' | 'missing' | 'unread' {
   const liveMode = useStore((s) => s.source === 'live')
   const probing = useStore((s) => s.source === 'probing')
   const present = useStore((s) => s.executions.some((e) => e.execution_id === id))
+  const read = useStore((s) => s.executions.some((e) => e.execution_id === id && e.stats_read))
   const [missing, setMissing] = useState<string | null>(null)
+  const [unread, setUnread] = useState<string | null>(null)
   useEffect(() => {
     if (!liveMode || !id) return
     let alive = true
     putOnScreen(id)
     const tick = () =>
       readStats(id).catch((err: unknown) => {
-        if (alive && err instanceof ApiError && err.status === 404) setMissing(id)
+        if (alive) (err instanceof ApiError && err.status === 404 ? setMissing : setUnread)(id)
       })
     void tick()
     const t = window.setInterval(() => !document.hidden && !state.pushed && void tick(), 2000)
@@ -1181,6 +1317,7 @@ export function useWatchExecution(id: string): 'ready' | 'loading' | 'missing' {
   if (probing) return 'loading'
   if (!liveMode) return present ? 'ready' : 'missing'
   if (missing === id) return 'missing'
+  if (unread === id && !read) return 'unread'
   return present ? 'ready' : 'loading'
 }
 

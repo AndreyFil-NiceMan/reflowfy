@@ -1,8 +1,8 @@
-import { act, renderHook, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
 import type { UserEvent } from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
-import { errorGroup, execution, fakeApi, history, historyAttempt, historyStatus, jobRow, noApi, purgedRun, span, stats } from './fakeApi'
+import { ago, errorGroup, execution, fakeApi, history, historyAttempt, historyStatus, jobRow, noApi, purgedRun, span, stats } from './fakeApi'
 import { onSource, pick, renderAt, toastSays } from './render'
 
 const at = (i: number) => `/executions?run=${EXECUTIONS[i].execution_id}`
@@ -23,7 +23,7 @@ describe('An execution on the mock', () => {
     noApi()
     const { user } = await renderAt(at(0))
     await onSource('mock')
-    expect(screen.getByText(/Finance needs Q3 returns rebuilt/)).toHaveTextContent(EXECUTIONS[0].reason!)
+    expect(within(dialog()).getByText(/Finance needs Q3 returns rebuilt/)).toHaveTextContent(EXECUTIONS[0].reason!)
     await user.click(tab('Configuration'))
     await waitFor(() => expect(panel()).toHaveTextContent('Job rate limit300 jobs / minRecord rate limit90,000 records / min'))
   })
@@ -98,7 +98,7 @@ describe('An execution on the mock', () => {
     await fromMenu(user, /Force fail/)
     await user.type(screen.getByLabelText('Error message'), 'stuck')
     await user.click(within(dialog()).getByRole('button', { name: 'Mark failed' }))
-    await toastSays('Marked failed. Its on_execution_failed hook will run once.')
+    await toastSays('Marked failed.')
     await screen.findByText('stuck')
   })
 
@@ -293,7 +293,7 @@ describe('A run that counts 0 jobs', () => {
   it('says so when its source had nothing, and offers other parameters', async () => {
     const { user } = await show({ state: 'completed', no_data: true, completed_at: '2026-12-01T10:00:00' })
     expect(screen.getByRole('note')).toHaveTextContent('This run has no jobs. The source had nothing to process for these parameters')
-    expect(screen.getByText('No jobs')).toBeInTheDocument()
+    expect(within(dialog()).getByText('No jobs')).toBeInTheDocument()
     expect(head()).toHaveTextContent('none created · plan complete')
     expect(screen.getByRole('button', { name: 'Change parameters and run again' })).toBeInTheDocument()
     await user.click(tab(/Jobs/))
@@ -327,7 +327,254 @@ describe('A run that counts 0 jobs', () => {
   })
 })
 
+describe('A run whose jobs are counted before its plan is whole', () => {
+  const planning = { execution_id: 'e-plan-01', total_jobs: 0, jobs_dispatched: 0, jobs_completed: 0, plan_complete: false }
+  const jobs = (state: 'pending' | 'cancelled') => Array.from({ length: 3 }, (_, i) => jobRow({ job_id: `j-${i}`, execution_id: 'e-plan-01', state }))
+
+  it('shows the jobs saved so far', async () => {
+    const api = fakeApi()
+    const e = execution(planning)
+    api.db.executions.unshift(e)
+    api.db.stats.set('e-plan-01', stats(e, { jobs_pending: 3 }))
+    api.db.jobs.set('e-plan-01', jobs('pending'))
+    const { user } = await renderAt('/executions?run=e-plan-01')
+    await onSource('live')
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Jobs' })).toHaveTextContent('0 of 3 finished · planning…'))
+    await user.click(tab(/Jobs/))
+    await waitFor(() => expect(within(panel()).getAllByRole('row')).toHaveLength(4))
+    expect(screen.getByRole('button', { name: /^All ?3$/ })).toBeInTheDocument()
+  })
+
+  it('shows those a failed plan had saved', async () => {
+    const api = fakeApi()
+    const e = execution({ ...planning, state: 'failed', error_message: 'SourceError: refused', completed_at: '2026-12-01T10:00:00' })
+    api.db.executions.unshift(e)
+    api.db.stats.set('e-plan-01', stats(e, { jobs_cancelled: 3 }))
+    api.db.jobs.set('e-plan-01', jobs('cancelled'))
+    const { user } = await renderAt('/executions?run=e-plan-01')
+    await onSource('live')
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Jobs' })).toHaveTextContent('0 of 3 finished · plan incomplete'))
+    expect(screen.getByText(/a plan cannot be continued/)).toBeInTheDocument()
+    await user.click(tab(/Jobs/))
+    await waitFor(() => expect(within(panel()).getAllByRole('row')).toHaveLength(4))
+  })
+
+  it('goes by the plan, not by a message that speaks of planning', async () => {
+    const api = fakeApi()
+    api.db.executions[1].error_message = 'Wrong region, planning a new run tomorrow'
+    await renderAt('/executions?run=e-done-0002')
+    await onSource('live')
+    expect(await screen.findByText('Wrong region, planning a new run tomorrow')).toBeInTheDocument()
+    expect(screen.queryByText(/a plan cannot be continued/)).not.toBeInTheDocument()
+  })
+})
+
+describe('What only the stats of a run say', () => {
+  const later = (route: RegExp) => {
+    const api = fakeApi()
+    const answer = api.fetch.getMockImplementation() as typeof fetch
+    let go = () => {}
+    const held = new Promise<void>((done) => (go = done))
+    api.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (route.test(url)) await held
+      return answer(url, init)
+    })
+    return { api, go }
+  }
+
+  it('is not made up until they have been read', async () => {
+    const { go } = later(/\/stats$/)
+    const { user } = await renderAt('/executions?run=e-run-0001')
+    await onSource('live')
+    await runOf('orders_sync')
+    expect(panel()).toHaveTextContent('ParametersReading…')
+    expect(screen.queryByRole('meter')).not.toBeInTheDocument()
+    expect(within(screen.getByRole('list', { name: 'Jobs by state' })).getAllByRole('button')).toHaveLength(1) // the completed ones
+    await user.click(tab(/Child runs/))
+    expect(within(panel()).getByLabelText('Loading')).toBeInTheDocument()
+    expect(panel()).not.toHaveTextContent('No child pipelines')
+    await user.click(tab('Configuration'))
+    expect(panel()).toHaveTextContent('In-flight windowReading…')
+    expect(panel()).toHaveTextContent('CheckpointsReading…')
+    expect(panel()).not.toHaveTextContent('{}')
+
+    await act(async () => go())
+    await waitFor(() => expect(panel()).toHaveTextContent('"region": "eu"'))
+    expect(panel()).toHaveTextContent('Checkpoints1 of 2')
+    await user.click(tab(/Child runs/))
+    expect(panel()).toHaveTextContent('No child pipelines')
+  })
+
+  it('is said to be unread when it cannot be', async () => {
+    const api = fakeApi()
+    api.fail('GET', /\/stats$/, 502, { error: 'The manager is unavailable' })
+    const { user, router } = await renderAt('/executions?run=e-run-0001&view=lineage')
+    await onSource('live')
+    await waitFor(() => expect(panel()).toHaveTextContent('This could not be read'))
+    await user.click(tab('Overview'))
+    expect(panel()).toHaveTextContent('ParametersCould not be read')
+    // A run the list does not hold.
+    await act(async () => router.navigate('/executions?run=e-far-0009'))
+    await waitFor(() => expect(dialog()).toHaveTextContent('This could not be read'))
+  })
+
+  it('shows no error type until the errors are read', async () => {
+    const { go } = later(/\/e-done-0002\/errors/)
+    const { user } = await renderAt('/executions?run=e-done-0002')
+    await onSource('live')
+    expect(await screen.findByRole('region', { name: 'Errors' })).toHaveTextContent('2 failed jobsAll errors Reading…')
+    await user.click(tab(/Errors/))
+    expect(within(panel()).getByLabelText('Loading')).toBeInTheDocument()
+    await act(async () => go())
+    await waitFor(() => expect(panel()).toHaveTextContent('DestinationError'))
+  })
+})
+
+describe('The errors of a run', () => {
+  it('are read again when asked, after they could not be', async () => {
+    const api = fakeApi()
+    const heal = api.fail('GET', /\/e-done-0002\/errors$/, 502)
+    const { user } = await renderAt('/executions?run=e-done-0002&view=errors')
+    await onSource('live')
+    await waitFor(() => expect(panel()).toHaveTextContent('The errors could not be read'))
+    heal()
+    await user.click(within(panel()).getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(panel()).toHaveTextContent('DestinationError'))
+  })
+})
+
+describe('An action on a run', () => {
+  /** Each POST waits until it is let go. */
+  const held = () => {
+    const api = fakeApi()
+    const answer = api.fetch.getMockImplementation() as typeof fetch
+    const waiting: (() => void)[] = []
+    api.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method && init.method !== 'GET') await new Promise<void>((go) => waiting.push(go))
+      return answer(url, init)
+    })
+    return { api, letGo: () => act(async () => waiting.splice(0).forEach((go) => go())) }
+  }
+
+  it('is sent once, however often its button is clicked', async () => {
+    const { api, letGo } = held()
+    await renderAt('/executions?run=e-run-0001')
+    await onSource('live')
+    const pause = await screen.findByRole('button', { name: /Pause/ })
+    fireEvent.click(pause, { detail: 1 })
+    expect(pause).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    fireEvent.click(pause, { detail: 1 })
+    await letGo()
+    const resume = await screen.findByRole('button', { name: /Resume/ })
+    await waitFor(() => expect(resume).toBeEnabled())
+    // The second click of the double click that paused it.
+    fireEvent.click(resume, { detail: 2 })
+    await letGo()
+    expect(api.sent('POST', /./).map((c) => c.path)).toEqual(['/executions/e-run-0001/pause'])
+    fireEvent.click(resume, { detail: 1 })
+    await letGo()
+    expect(api.sent('POST', /\/resume$/)).toHaveLength(1)
+  })
+
+  it('is not asked again after leaving its question with Back', async () => {
+    fakeApi()
+    const { user, router } = await renderAt('/executions?run=e-run-0001')
+    await onSource('live')
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+    await runOf('Cancel this execution?')
+    await act(async () => router.navigate('/executions'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await act(async () => router.navigate('/executions?run=e-run-0001'))
+    await runOf('orders_sync')
+    expect(onTop('Cancel this execution?')).not.toBeInTheDocument()
+  })
+
+  it('retries without the history when that is behind, once the reader says so', async () => {
+    const api = fakeApi()
+    const synced = api.fail('POST', /retry-failed$/, 409, {
+      detail: 'History of 2 failed job(s) is not synced yet; try again in a moment, or retry with force=true to leave them out of history',
+    })
+    const { user } = await renderAt('/executions?run=e-done-0002')
+    await onSource('live')
+    await user.click(await screen.findByRole('button', { name: /Retry failed jobs/ }))
+    await user.click(within(dialog()).getByRole('button', { name: /Requeue all/ }))
+    await waitFor(() => expect(dialog()).toHaveTextContent('left out of it for good'))
+    expect(screen.getByRole('region', { name: 'Notifications' })).toBeEmptyDOMElement()
+    await user.click(within(dialog()).getByRole('button', { name: 'Try again' }))
+    synced()
+    await waitFor(() => expect(within(dialog()).getByRole('button', { name: 'Requeue without history' })).toBeEnabled())
+    await user.click(within(dialog()).getByRole('button', { name: 'Requeue without history' }))
+    await toastSays(/jobs requeued/)
+    expect(api.sent('POST', /retry-failed/).map((c) => c.query)).toEqual([{}, {}, { force: 'true' }])
+  })
+
+  it('says the history is behind in its own words when the question is closed by then', async () => {
+    const api = fakeApi()
+    api.fail('POST', /retry-failed$/, 409, { detail: 'History of 2 failed job(s) is not synced yet; retry with force=true' })
+    const { user } = await renderAt('/executions?run=e-done-0002')
+    await onSource('live')
+    let release = () => {}
+    const held = new Promise<void>((done) => (release = done))
+    const answer = globalThis.fetch
+    vi.stubGlobal('fetch', async (...asked: Parameters<typeof fetch>) => {
+      if (String(asked[0]).includes('/retry-failed')) await held
+      return answer(...asked)
+    })
+    await user.click(await screen.findByRole('button', { name: /Retry failed jobs/ }))
+    await user.click(within(dialog()).getByRole('button', { name: /Requeue all/ }))
+    await user.click(within(dialog()).getByRole('button', { name: 'Back' }))
+    release()
+    await toastSays('Retry them again in a moment')
+    expect(screen.getByRole('region', { name: 'Notifications' })).not.toHaveTextContent('force=true')
+  })
+
+  it('offers no such retry for any other refusal', async () => {
+    const api = fakeApi()
+    api.fail('POST', /retry-failed$/, 409, { detail: "Execution 'e-done-0002' is paused; resume it first" })
+    const { user } = await renderAt('/executions?run=e-done-0002')
+    await onSource('live')
+    await user.click(await screen.findByRole('button', { name: /Retry failed jobs/ }))
+    await user.click(within(dialog()).getByRole('button', { name: /Requeue all/ }))
+    await toastSays('is paused; resume it first')
+    await waitFor(() => expect(onTop('Retry failed jobs')).not.toBeInTheDocument())
+  })
+})
+
 describe('An execution on the API', () => {
+  it('lists the first child runs of many, and why one could not start', async () => {
+    const api = fakeApi()
+    const e = api.db.executions[0]
+    const child = (i: number) => ({ execution_id: `c-${i}`, pipeline_name: 'plain', status: 'started' as const, state: 'completed' as const, records: null, depth: 1, params: { day: i }, error: null })
+    const runs = [{ ...child(0), status: 'failed' as const, state: null, error: "Pipeline 'plain' not found" }, ...Array.from({ length: 99 }, (_, i) => child(i + 1))]
+    api.db.stats.set(e.execution_id, stats(e, { child_pipelines: { counts: { started: 129, failed: 2 }, runs } }))
+    await renderAt(`/executions?run=${e.execution_id}&view=lineage`)
+    await onSource('live')
+    await waitFor(() => expect(panel()).toHaveTextContent('The first 100 of 131 child runs are listed · 2 could not start'))
+    expect(tab(/Child runs/)).toHaveTextContent('131')
+    expect(panel()).toHaveTextContent("could not start: Pipeline 'plain' not found")
+    expect(panel()).toHaveTextContent('parameters only · depth 1')
+    expect(panel()).not.toHaveTextContent('records pushed')
+  })
+
+  it('shows the last page there is when the filtered state shrinks', async () => {
+    const api = fakeApi()
+    api.db.jobs.set('e-run-0001', [jobRow({ job_id: 'j-left', state: 'pending' })])
+    await renderAt('/executions?run=e-run-0001&view=jobs&jobs=pending&jp=14')
+    await onSource('live')
+    await waitFor(() => expect(within(panel()).getAllByRole('row')).toHaveLength(2))
+    expect(panel()).toHaveTextContent('Page 1 of 1')
+    expect(api.sent('GET', /\/jobs$/).at(-1)!.query.offset).toBe('0')
+  })
+
+  it('never says a run began in the future', async () => {
+    const api = fakeApi()
+    Object.assign(api.db.executions[0], { started_at: ago(-1) })
+    await renderAt('/executions?run=e-run-0001')
+    await onSource('live')
+    await waitFor(() => expect(panel()).toHaveTextContent('Running for0 ms'))
+  })
+
   it('reads its stats, jobs and errors, and acts on it', async () => {
     const api = fakeApi()
     api.db.jobs.set('e-done-0002', [
@@ -492,12 +739,60 @@ describe('An execution on the API', () => {
   it('shows no hook for a pipeline that defines none, whatever the row says', async () => {
     const api = fakeApi()
     Object.assign(api.db.executions[1], { hooks_fired_at: '2026-12-01T10:00:00', hooks_finished_at: '2026-12-01T10:00:00' })
-    ;(api.db.pipelines[0] as { has_end_hook: boolean }).has_end_hook = false
+    api.db.pipelines[0].end_hooks = []
     const { user } = await renderAt(`/executions?run=${api.db.executions[1].execution_id}`)
     await onSource('live')
     await user.click(await screen.findByRole('tab', { name: /Timeline/ }))
     await waitFor(() => expect(panel()).toHaveTextContent('This pipeline defines no on_execution_* hook.'))
     expect(panel()).not.toHaveTextContent('Hook finished')
+  })
+
+  it('names no hook for an end the pipeline has none for', async () => {
+    const api = fakeApi()
+    const failed = api.db.executions[1]
+    Object.assign(failed, { state: 'failed', hooks_fired_at: '2026-12-01T10:00:00', hooks_finished_at: '2026-12-01T10:00:00' })
+    api.db.pipelines[0].end_hooks = ['on_execution_complete']
+    const { user } = await renderAt(`/executions?run=${failed.execution_id}`)
+    await onSource('live')
+    await user.click(await screen.findByRole('tab', { name: /Timeline/ }))
+    await waitFor(() => expect(panel()).toHaveTextContent('This pipeline defines no on_execution_failed hook.'))
+    expect(panel()).not.toHaveTextContent('on_execution_failed fired')
+  })
+
+  it.each([
+    [['on_execution_complete', 'on_execution_failed'], 'Marked failed. Its on_execution_failed hook will run once.'],
+    [['on_execution_complete'], 'Marked failed.'],
+  ])('names the hook after a force-fail only when it is defined: %j', async (hooks, said) => {
+    const api = fakeApi()
+    api.db.pipelines[0].end_hooks = hooks
+    const { user } = await renderAt('/executions?run=e-run-0001')
+    await onSource('live')
+    await screen.findByRole('button', { name: /Pause/ })
+    await fromMenu(user, /Force fail/)
+    await user.click(within(dialog()).getByRole('button', { name: 'Mark failed' }))
+    await toastSays(said)
+  })
+
+  it('leaves the question asked meanwhile open when a retry is answered', async () => {
+    const api = fakeApi()
+    const failed = api.db.executions.find((e) => e.state === 'failed')!
+    const { user } = await renderAt(`/executions?run=${failed.execution_id}`)
+    await onSource('live')
+    let release = () => {}
+    const held = new Promise<void>((done) => (release = done))
+    const answer = globalThis.fetch
+    vi.stubGlobal('fetch', async (...asked: Parameters<typeof fetch>) => {
+      if (String(asked[0]).includes('/retry-failed')) await held
+      return answer(...asked)
+    })
+    await user.click(await screen.findByRole('button', { name: /Retry failed jobs/ }))
+    await user.click(within(dialog()).getByRole('button', { name: /^Requeue/ }))
+    await user.click(within(dialog()).getByRole('button', { name: 'Back' }))
+    await fromMenu(user, /Send to DLQ/)
+    expect(await screen.findByRole('dialog', { name: 'Send to the DLQ' })).toBeInTheDocument()
+    release()
+    await toastSays(/requeued/)
+    expect(screen.getByRole('dialog', { name: 'Send to the DLQ' })).toBeInTheDocument()
   })
 
   it('reports what the manager refused', async () => {
@@ -660,6 +955,25 @@ describe('A run Postgres no longer holds', () => {
     expect(screen.getByText('none created')).toBeInTheDocument()
   })
 
+  it('counts the jobs of a failed plan, and calls none that never ran the slowest', async () => {
+    const api = fakeApi()
+    const run = purgedRun()
+    run.detail = {
+      ...run.detail,
+      execution: { ...run.detail.execution, total_jobs: 0, jobs_completed: 0, jobs_failed: 0 },
+      jobs_by_outcome: { cancelled: 2000 },
+      durations: { min_ms: null, p50_ms: null, p90_ms: null, p99_ms: null, max_ms: null },
+      slowest_jobs: [{ job_id: 'j-hist-07', outcome: 'cancelled', duration_ms: 0, records_output: 0, completed_at: `${ago(9)}Z` }],
+    }
+    api.db.history = history({ runs: { 'e-hist-1': run } })
+    await renderAt('/executions?run=e-hist-1')
+    await onSource('live')
+    await runOf('orders_sync')
+    expect(panel()).toHaveTextContent('2,000 in all')
+    expect(panel()).toHaveTextContent('No job finished')
+    expect(panel()).not.toHaveTextContent('Slowest job')
+  })
+
   it('is not found when the history does not hold it either', async () => {
     const api = fakeApi()
     api.db.history = history()
@@ -766,5 +1080,37 @@ describe('A run Postgres no longer holds', () => {
     await renderAt('/executions?run=e-hist-1&view=jobs')
     await onSource('live')
     await screen.findByText('The jobs could not be read')
+  })
+})
+
+describe('the panel of a job of this deployment', () => {
+  const openJob = async (row: Parameters<typeof jobRow>[0]) => {
+    const api = fakeApi()
+    api.db.jobs.set('e-run-0001', [jobRow(row)])
+    const view = await renderAt('/executions?run=e-run-0001&view=jobs&job=j-0001')
+    await onSource('live')
+    const drawer = await runOf(/^Job /)
+    return { ...view, drawer }
+  }
+
+  it('prints the stats as the row has them', async () => {
+    const stats = { records_input: 5, records_output: 5, throughput_records_per_second: 12.5, trace_kept: false, success: true }
+    const { user, drawer } = await openJob({ stats })
+    await user.click(within(drawer).getByRole('button', { name: /^Raw stats/ }))
+    expect(JSON.parse(drawer.querySelector('pre')!.textContent!)).toEqual(stats)
+  })
+
+  it('says by the state that an optional destination failed', async () => {
+    const { drawer } = await openJob({ stats: { records_input: 5, records_output: 5, destinations: 2, destinations_failed_optional: 1 } })
+    expect(drawer).toHaveTextContent('Completed')
+    expect(drawer.querySelector('.job-outcome')).toHaveTextContent('1 of 2 destinations failed. An optional destination does not fail the job.')
+  })
+
+  it('says that a cancelled job never ran, and gives it no time', async () => {
+    const { drawer } = await openJob({ state: 'cancelled', attempts: 0, stats: null })
+    expect(drawer).toHaveTextContent('Cancelled before it ran.')
+    expect(drawer.querySelector('.job-outcome strong')).toBeNull()
+    expect(within(drawer).queryByRole('button', { name: /^Raw stats/ })).toBeNull()
+    expect(document.querySelector('[role=tabpanel] tbody tr')).toHaveTextContent('Cancelled——')
   })
 })

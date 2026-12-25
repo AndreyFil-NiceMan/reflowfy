@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, Copy, PackageOpen, X } from 'lucide-react'
+import { serverNow } from '../api/client'
 import type { Execution, ExecutionState, JobState } from '../api/types'
 import { JOB_STATES } from '../api/types'
 import { copyText } from '../lib/clipboard'
 import { Empty as EmptyRoot, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton as Shimmer } from '@/components/ui/skeleton'
 import { stringify } from '../lib/exactJson'
-import { num, pct } from '../lib/format'
+import { num, pct, plural } from '../lib/format'
 import { jobCount, NO_JOBS_LABEL, noJobs } from '../lib/noJobs'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@/components/ui/popover'
 
 const STATE_LABEL: Record<ExecutionState | JobState, string> = {
   pending: 'Pending',
@@ -134,7 +136,8 @@ export function Capacity({ used, max, label }: { used: number; max: number; labe
   )
 }
 
-export function CopyText({ text, children }: { text: string; children?: ReactNode }) {
+/** `name`: what is copied, where the text is too long to be read out. */
+export function CopyText({ text, name, children }: { text: string; name?: string; children?: ReactNode }) {
   const [result, setResult] = useState<'copied' | 'failed' | null>(null)
   const reset = useRef(0)
   useEffect(() => () => window.clearTimeout(reset.current), [])
@@ -153,7 +156,7 @@ export function CopyText({ text, children }: { text: string; children?: ReactNod
         ev.stopPropagation()
         void copy(ev.currentTarget)
       }}
-      aria-label={said ?? `Copy ${text}`}
+      aria-label={said ?? `Copy ${name ?? text}`}
       title={said ?? 'Copy'}
     >
       {children ?? <span className="mono">{text}</span>}
@@ -173,13 +176,14 @@ export function Spark({ values, width = 96, height = 24, color }: { values: numb
   )
 }
 
-/** Finished jobs per interval, the failed ones on top of the bar. */
+/** Finished attempts of jobs per interval, the failed ones on top of the bar. A job that is retried
+ * counts once for each. */
 export function JobBars({ days, per }: { days: { at: string; jobs: number; failed: number }[]; per: 'hour' | 'day' }) {
   const max = Math.max(1, ...days.map((d) => d.jobs))
   return (
-    <div className="minibars" role="img" aria-label={`Jobs per ${per}, failed in red`}>
+    <div className="minibars" role="img" aria-label={`Job attempts per ${per}, failed in red`}>
       {days.map((d) => (
-        <span key={d.at} title={`${new Date(d.at).toLocaleString('en-GB')}: ${num(d.jobs)} jobs, ${num(d.failed)} failed`}>
+        <span key={d.at} title={`${new Date(d.at).toLocaleString('en-GB')}: ${plural(d.jobs, 'attempt')}, ${num(d.failed)} failed`}>
           <i className="ok" style={{ height: `${((d.jobs - d.failed) / max) * 100}%` }} />
           <i className="bad" style={{ height: `${(d.failed / max) * 100}%` }} />
         </span>
@@ -223,25 +227,46 @@ export function useLoaded(key: unknown, ms = 350): boolean {
   return loaded
 }
 
+/** The time now, by the server's clock: what it is compared with was written by that one. */
 export function useNow(intervalMs = 1000): number {
-  const [now, setNow] = useState(Date.now())
+  const [now, setNow] = useState(() => serverNow())
   useEffect(() => {
-    const t = window.setInterval(() => setNow(Date.now()), intervalMs)
+    const t = window.setInterval(() => setNow(serverNow()), intervalMs)
     return () => window.clearInterval(t)
   }, [intervalMs])
   return now
 }
 
-/** Runtime params as key=value tags, so a long payload wraps between pairs, never inside one. */
+const PARAM_SHOWN = 40
+
+function ParamTag({ name, value }: { name: string; value: string }) {
+  const tag = (
+    <>
+      <span className="k">{name}</span>=<span className="v">{value.length > PARAM_SHOWN ? `${value.slice(0, PARAM_SHOWN)}…` : value}</span>
+    </>
+  )
+  if (value.length <= PARAM_SHOWN) return <span className="param-tag mono">{tag}</span>
+  return (
+    <Popover>
+      <PopoverTrigger className="param-tag mono" title="Show the whole value">
+        {tag}
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-96 p-4">
+        <PopoverTitle className="mono">{name}</PopoverTitle>
+        <pre className="mono max-h-72 overflow-y-auto text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{value}</pre>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+/** Runtime params as key=value tags, so a long payload wraps between pairs. A long value is cut; its tag opens the whole of it. */
 export function ParamTags({ params }: { params: Record<string, unknown> }) {
   const entries = Object.entries(params)
   if (entries.length === 0) return <span className="dim">no params</span>
   return (
     <span className="param-tags">
       {entries.map(([k, v]) => (
-        <span key={k} className="param-tag mono">
-          <span className="k">{k}</span>=<span className="v">{typeof v === 'string' ? v : stringify(v)}</span>
-        </span>
+        <ParamTag key={k} name={k} value={typeof v === 'string' ? v : stringify(v)} />
       ))}
     </span>
   )

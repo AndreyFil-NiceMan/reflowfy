@@ -63,18 +63,22 @@ const checkpoint = (batch_number: number, state: A.Checkpoint['state']): A.Check
 })
 
 export function stats(e: A.ExecutionRow, over: Partial<A.ExecutionStats> = {}): A.ExecutionStats {
+  // Jobs no worker has finished: at most two of them running, or all cancelled once the run ended.
+  const left = Math.max(0, e.total_jobs - e.jobs_completed - e.jobs_failed)
+  const ended = ['completed', 'failed', 'cancelled'].includes(e.state)
+  const running = ended ? 0 : Math.min(2, left)
   return {
     ...e,
-    jobs_pending: 2,
-    jobs_running: 2,
-    jobs_cancelled: 0,
+    jobs_pending: ended ? 0 : left - running,
+    jobs_running: running,
+    jobs_cancelled: ended ? left : 0,
     jobs_retry_scheduled: 0,
     max_in_flight: 1000,
     jobs_per_minute: Array<number>(30).fill(0),
     current_checkpoint: 1,
     checkpoints: [checkpoint(0, 'completed'), checkpoint(1, 'in_progress')],
     child_pipelines: { counts: {}, runs: [] },
-    hooks: { fired_at: null, finished_at: null, error: null },
+    hooks: { fired_at: e.hooks_fired_at ?? null, finished_at: e.hooks_finished_at ?? null, error: e.hook_error ?? null },
     runtime_params: { region: 'eu' },
     ...over,
   }
@@ -142,7 +146,10 @@ export const PIPELINE: A.ListedPipeline = {
   ],
   source: { type: 'SqlSource', config: { connection_url: '***', query: 'SELECT * FROM orders', id_column: 'id', params: {} } },
   destination: { type: 'KafkaDestination' },
+  computes_rate_limit: false,
+  computes_record_rate_limit: false,
   has_end_hook: true,
+  end_hooks: ['on_execution_complete', 'on_execution_failed'],
   enable_duplicate_records: false,
   dedup_key: 'order_id',
   job_retry: { max_retries: 2, backoff_seconds: 30, multiplier: 2, max_backoff_seconds: 600, retry_on: ['reflowfy.destinations.base.DestinationError'], never_retry: [] },
@@ -167,7 +174,10 @@ export const PUSH_PIPELINE: A.ListedPipeline = {
   steps: [],
   source: null,
   destination: null,
+  computes_rate_limit: false,
+  computes_record_rate_limit: false,
   has_end_hook: false,
+  end_hooks: [],
   enable_duplicate_records: true,
   dedup_key: null,
   job_retry: null,
@@ -281,7 +291,10 @@ export function listedPipeline(over: Partial<A.ListedPipeline> = {}): A.ListedPi
   return {
     name,
     parameters: [],
+    computes_rate_limit: false,
+    computes_record_rate_limit: false,
     has_end_hook: false,
+    end_hooks: [],
     enable_duplicate_records: true,
     schedules: [],
     is_scheduled: false,
@@ -445,6 +458,7 @@ export function errorHistory(over: Partial<A.ErrorTypeHistory> = {}): A.ErrorTyp
     sample_message: 'DestinationError: HTTP 503 Service Unavailable',
     sample_job_id: 'j-hist-1',
     sample_execution_id: 'e-hist-1',
+    over_time: [],
     ...over,
   }
 }
@@ -469,7 +483,7 @@ export function pipelineHistory(pipeline: string, over: Partial<A.PipelineHistor
 }
 
 /** What the server adds up across pipelines: a type once, with its newest failure's sample. */
-function errorsAcross(h: History): A.ErrorTypeAcross[] {
+function errorsAcross(h: History, parts: number): A.ErrorTypeAcross[] {
   const types = new Map<string, A.ErrorTypeAcross>()
   for (const [pipeline, errors] of Object.entries(h.errors))
     for (const e of errors) {
@@ -482,7 +496,7 @@ function errorsAcross(h: History): A.ErrorTypeAcross[] {
         runs: e.runs + (seen?.runs ?? 0),
         first_seen: seen && seen.first_seen < e.first_seen ? seen.first_seen : e.first_seen,
         pipelines: [...(seen?.pipelines ?? []), pipeline],
-        over_time: [0, e.failures + (seen?.failures ?? 0)],
+        over_time: [...Array<number>(parts - 1).fill(0), e.failures + (seen?.failures ?? 0)],
       })
     }
   return [...types.values()]
@@ -538,6 +552,8 @@ export interface FakeApi {
     warnings: string[] | null
     schedules: A.ScheduleRow[]
     executions: A.ExecutionRow[]
+    /** Runs Postgres has purged: only the history lists them. */
+    purged: A.ExecutionRow[]
     stats: Map<string, A.ExecutionStats>
     jobs: Map<string, A.JobRow[]>
     /** `/executions/{id}/errors?group=error_type` rows. */
@@ -563,6 +579,8 @@ export interface FakeApi {
   /** `GET /events`: null, a 404, as an API from before the route; `[]`, served, and each open
    * stream is in it. */
   streams: Stream[] | null
+  /** How far the server's clock is ahead of the browser's, in ms (every answer has a `Date`). */
+  ahead: number
   /** The requests made to a route, method and path regex. */
   sent(method: string, route: RegExp): Call[]
   token: string | null
@@ -575,6 +593,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
   const failures: { method: string; route: RegExp; status: number; body: unknown }[] = []
   const api: FakeApi = {
     streams: null,
+    ahead: 0,
     calls: [],
     token: opts.token ?? null,
     db: {
@@ -638,6 +657,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       health: null,
       history: null,
       searchable: null,
+      purged: [],
     },
     fail(method, route, status, body) {
       const failure = { method, route, status, body: body ?? { detail: `HTTP ${status}` } }
@@ -651,7 +671,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
   }
 
   const json = (status: number, body: unknown) =>
-    new Response(body === undefined ? '' : JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+    new Response(body === undefined ? '' : JSON.stringify(body), { status, headers: { 'content-type': 'application/json', date: new Date(Date.now() + api.ahead).toUTCString() } })
   /** A success: the body is what the route's contract says it answers. */
   const ok = <R extends keyof A.Answers>(_route: R, body: A.Answers[R], status = 200) => json(status, body)
 
@@ -741,12 +761,19 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       if (!h) return json(404, { detail: 'Analytics is not enabled. Set ANALYTICS_ENABLED=true and CLICKHOUSE_URL.' })
       const window = { start: c.query.from ?? ago(24 * 60), end: ago(0) }
       if (c.path === '/analytics/status') return ok('GET /analytics/status', h.status)
+      const end = c.query.to ? Date.parse(c.query.to) : Date.now() + api.ahead
+      if (c.query.from && end - Date.parse(c.query.from) > h.status.max_range_days * 86_400_000)
+        return json(422, { detail: `the range is at most ${h.status.max_range_days} days (the history kept)` })
       if (c.path === '/analytics/overview') return ok('GET /analytics/overview', { ...h.overview, window })
-      if (c.path === '/analytics/errors') return ok('GET /analytics/errors', { window, errors: errorsAcross(h) })
+      if (c.path === '/analytics/errors') return ok('GET /analytics/errors', { window, errors: errorsAcross(h, Number(c.query.parts ?? 24)) })
       if (c.path === '/analytics/pipelines') return ok('GET /analytics/pipelines', { window, pipelines: h.pipelines })
       if ((hit = m(/^\/analytics\/pipelines\/([^/]+)\/(errors|steps|timeseries)$/))) {
         const pipeline = decodeURIComponent(hit[1])
-        if (hit[2] === 'errors') return ok('GET /analytics/pipelines/{pipeline_name}/errors', { window, pipeline, errors: h.errors[pipeline] ?? [] })
+        if (hit[2] === 'errors') {
+          const parts = Number(c.query.parts ?? 24)
+          const errors = (h.errors[pipeline] ?? []).map((e) => ({ ...e, over_time: [...Array<number>(parts - 1).fill(0), e.failures] }))
+          return ok('GET /analytics/pipelines/{pipeline_name}/errors', { window, pipeline, errors })
+        }
         if (hit[2] === 'steps') return ok('GET /analytics/pipelines/{pipeline_name}/steps', { window, pipeline, steps: h.steps[pipeline] ?? [] })
         return ok('GET /analytics/pipelines/{pipeline_name}/timeseries', {
           window,
@@ -785,13 +812,14 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
         const states = (c.query.state ?? '').split(',').filter(Boolean)
         const from = c.query.from ? Date.parse(c.query.from) : 0
         const created = (e: A.ExecutionRow) => Date.parse(`${String(e.created_at)}Z`)
-        const rows = db.executions
+        const rows = [...db.executions, ...db.purged]
           .filter(
             (e) =>
               (!states.length || states.includes(String(e.state))) &&
               (!c.query.triggered_by || e.triggered_by === c.query.triggered_by) &&
               (!c.query.pipeline || e.pipeline_name === c.query.pipeline) &&
               created(e) >= from &&
+              (!c.query.active_since || !e.completed_at || Date.parse(`${e.completed_at}Z`) >= Date.parse(c.query.active_since)) &&
               (!c.query.to || created(e) <= Date.parse(c.query.to)),
           )
           .sort((a, b) => created(b) - created(a) || String(b.execution_id).localeCompare(String(a.execution_id)))
@@ -813,6 +841,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
     }
     if (c.method === 'GET' && c.path === '/system/health') return db.health ? ok('GET /system/health', db.health) : json(404, { detail: 'Not Found' })
     if (c.method === 'GET' && c.path === '/stats/timeline') return db.timeline ? ok('GET /stats/timeline', db.timeline) : json(404, { detail: 'Not Found' })
+    if (c.method === 'GET' && c.path === '/stats/errors' && c.query.parts && Date.parse(c.query.since) >= Date.now()) return json(422, { detail: 'since must be before until and now' })
     if (c.method === 'GET' && c.path === '/stats/errors')
       return db.day
         ? ok('GET /stats/errors', { since: c.query.since, total_failed_jobs: db.day.groups.reduce((n, g) => n + g.count, 0), groups: db.day.groups })
@@ -838,7 +867,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       const requeued = e.jobs_failed
       e.state = 'running'
       e.jobs_failed = 0
-      e.error_message = null
+      Object.assign(e, { completed_at: null, error_message: null, hooks_fired_at: null, hooks_finished_at: null, hook_error: null })
       return ok('POST /executions/{execution_id}/retry-failed', { execution_id: e.execution_id, requeued })
     }
     if (c.method === 'PATCH' && (hit = m(/^\/executions\/([^/]+)\/state$/))) {
@@ -847,6 +876,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       const b = c.body as { state: A.ExecutionRow['state']; error_message: string | null }
       e.state = b.state
       e.error_message = b.error_message
+      e.completed_at = ago(0)
       return ok('PATCH /executions/{execution_id}/state', e)
     }
     if (c.method === 'POST' && (hit = m(/^\/pipelines\/(.+)\/run$/))) {
@@ -871,9 +901,14 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       }
       return ok('POST /schedules/{pipeline_name}/pause', { pipeline_name: decodeURIComponent(p), changed: changed.map((x) => x.schedule_name), schedules: rows })
     }
-    if (c.method === 'GET' && c.path === '/dlq/jobs') return ok('GET /dlq/jobs', { jobs: db.dlq, total: db.dlq.length })
-    if (c.method === 'GET' && c.path === '/archive/jobs')
-      return ok('GET /archive/jobs', { jobs: db.archive, total: db.archive.length, limit: Number(c.query.limit ?? 100), offset: 0 })
+    if (c.method === 'GET' && c.path === '/dlq/jobs') {
+      const rows = db.dlq.filter((x) => !c.query.status_filter || x.status === c.query.status_filter).sort((a, b) => b.created_at.localeCompare(a.created_at))
+      return ok('GET /dlq/jobs', { jobs: rows.slice(0, Number(c.query.limit ?? 100)), total: rows.length })
+    }
+    if (c.method === 'GET' && c.path === '/archive/jobs') {
+      const limit = Number(c.query.limit ?? 100)
+      return ok('GET /archive/jobs', { jobs: db.archive.slice(0, limit), total: db.archive.length, limit, offset: 0 })
+    }
     if (c.method === 'DELETE' && (hit = m(/^\/dlq\/jobs\/([^/]+)$/))) {
       const j = db.dlq.find((x) => String(x.id) === decodeURIComponent(hit![1]))
       if (!j || j.status !== 'pending') return json(400, { detail: 'Only a pending DLQ job can be cancelled' })
@@ -883,6 +918,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
     if (c.method === 'POST' && (hit = m(/^\/dlq\/jobs\/([^/]+)\/dispatch$/))) {
       const j = db.dlq.find((x) => String(x.id) === decodeURIComponent(hit![1]))
       if (!j) return json(404, { detail: 'DLQ job not found' })
+      if (j.status !== 'pending') return json(400, { detail: `Job ${j.id} is not pending (status: ${j.status})` })
       j.status = 'completed'
       j.execution_id = 'e-dlq-0009'
       db.executions.unshift(execution({ execution_id: 'e-dlq-0009', pipeline_name: j.pipeline_name, state: 'pending', created_at: ago(0) }))

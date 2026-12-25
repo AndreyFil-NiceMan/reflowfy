@@ -159,7 +159,7 @@ class TestCursors:
 class TestAsking:
     def test_values_are_parameters_and_the_database_is_the_settings(self) -> None:
         queries, client = asking([])
-        queries.errors("x'; DROP TABLE jobs --", WINDOW)
+        queries.errors("x'; DROP TABLE jobs --", WINDOW, 4)
         sql, parameters = client.asked[0]
         assert "DROP" not in sql and "FROM rf.job_outcomes" in sql
         assert parameters["pipeline"] == "x'; DROP TABLE jobs --"
@@ -177,7 +177,7 @@ class TestAsking:
             return made[-1]
 
         queries = Queries("rf", connect)
-        queries.errors("orders", WINDOW)
+        queries.errors("orders", WINDOW, 4)
         queries.skip_reasons("orders", WINDOW)  # two statements
         assert len(made) == 1 and len(made[0].asked) == 3 and made[0].closed == 0
         queries.close()
@@ -218,7 +218,7 @@ class TestAsking:
 
         before = count()
         with caplog.at_level(logging.DEBUG, logger=queries_module.__name__):
-            queries.errors("orders", WINDOW)
+            queries.errors("orders", WINDOW, 4)
         (record,) = [r for r in caplog.records if r.event == "analytics_query"]
         assert (record.query, record.rows) == ("pipeline_errors", 0)
         assert count() - before == 1
@@ -374,12 +374,20 @@ class TestOnePipeline:
             "sample_message": "postgresql://u:pw@h/db down",
             "sample_job_id": "j1",
             "sample_execution_id": "e1",
+            "by_part": ([3, 1], [2, 1]),
         }
         queries, client = asking([row])
-        (error,) = queries.errors("orders", WINDOW)["errors"]
+        (error,) = queries.errors("orders", WINDOW, 4)["errors"]
         assert error["error_type"] == "unknown" and "pw" not in error["sample_message"]
         assert (error["failures"], error["failed_jobs"], error["runs"]) == (3, 2, 1)
-        assert client.asked[0][1]["failed"] == "failed"
+        assert error["over_time"] == [0, 1, 0, 2]
+        [(sql, parameters)] = client.asked
+        assert (parameters["failed"], parameters["parts"]) == ("failed", 4)
+        # A job counts under the type it failed with last, not under each it ever had.
+        assert (
+            "(job_id, error_type) IN (" in sql
+            and "argMaxIf(error_type, completed_at, outcome" in sql
+        )
 
     def test_steps_slowest_first_with_a_skip_rate(self) -> None:
         queries, _ = asking(

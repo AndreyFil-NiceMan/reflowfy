@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { PIPELINES } from '../../src/api/mockData'
-import { ago, execution, fakeApi, history, noApi, pipelineHistory } from './fakeApi'
+import { ago, execution, fakeApi, history, listedPipeline, noApi, pipelineHistory } from './fakeApi'
 import { onSource, pick, renderAt, titled } from './render'
 
 const folders = () => screen.getAllByRole('button', { name: /\/, \d+ pipelines?$/ }).map((b) => b.getAttribute('aria-label')!.split(',')[0])
@@ -128,6 +128,69 @@ describe('Pipelines and what the list in hand leaves out', () => {
     expect(row('enrich_users')).not.toHaveTextContent('Never run')
   })
 
+  it('reads the last runs again after a failed read, and says none is known until then', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const api = fakeApi()
+      api.db.executions = [
+        ...Array.from({ length: 230 }, (_, i) => execution({ execution_id: `e-busy-${i}`, state: 'completed', created_at: ago(i / 10) })),
+        execution({ execution_id: 'e-daily', pipeline_name: 'enrich_users', state: 'failed', created_at: ago(600) }),
+      ]
+      let down = true
+      const answer = api.fetch.getMockImplementation() as typeof fetch
+      api.fetch.mockImplementation((url: string, init?: RequestInit) =>
+        down && String(url).includes('latest=true') ? Promise.resolve(new Response('{"detail":"The manager is unavailable"}', { status: 502 })) : answer(url, init),
+      )
+      await renderAt('/pipelines')
+      await onSource('live')
+      expect(await screen.findByText('Some last runs could not be read: The manager is unavailable')).toBeInTheDocument()
+      expect(row('enrich_users')).toHaveTextContent('Not read')
+      expect(state(/^Never run/)).toHaveTextContent(/run$/)
+      down = false
+      await act(() => vi.advanceTimersByTimeAsync(15_000))
+      await waitFor(() => expect(row('enrich_users')).toHaveTextContent('Failed'))
+      expect(screen.queryByRole('alert')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('counts a pipeline as running while an older run of it is open', async () => {
+    const api = fakeApi()
+    api.db.executions = [
+      execution({ execution_id: 'e-long', created_at: ago(20) }),
+      execution({ execution_id: 'e-short', state: 'completed', created_at: ago(2), completed_at: ago(1) }),
+    ]
+    const { user } = await renderAt('/pipelines')
+    await onSource('live')
+    await waitFor(() => expect(row('orders_sync')).toHaveTextContent('Completed2 min ago1 older run open'))
+    await user.click(state(/^Running/))
+    expect(state(/^Running/)).toHaveTextContent('Running1')
+    expect(row('orders_sync')).toBeInTheDocument()
+  })
+
+  it('shows every destination of a list, and finds it by each', async () => {
+    const api = fakeApi()
+    api.db.pipelines = [
+      listedPipeline({ name: 'both', destination: { type: 'KafkaDestination, S3Destination' } }),
+      listedPipeline({ name: 'twice', destination: { type: 'RabbitMQDestination, RabbitMQDestination' } }),
+      listedPipeline({ name: 'one', destination: { type: 'KafkaDestination' } }),
+    ]
+    const { user } = await renderAt('/pipelines')
+    await onSource('live')
+    await screen.findByText('both')
+    expect(within(row('both')).getByRole('img', { name: 'Several destinations: Kafka, S3' })).toBeInTheDocument()
+    const filter = screen.getByRole('combobox', { name: 'Destination' })
+    await pick(user, filter, 'S3Destination')
+    expect(screen.queryByText('one')).toBeNull()
+    expect(row('both')).toBeInTheDocument()
+    await pick(user, filter, 'RabbitMQDestination')
+    expect(row('twice')).toBeInTheDocument()
+    await pick(user, filter, 'KafkaDestination')
+    expect(row('both')).toBeInTheDocument()
+    expect(row('one')).toBeInTheDocument()
+  })
+
   it('shows what of the project did not load, in the list and on the page of a missing one', async () => {
     const api = fakeApi()
     api.db.problems = ["pipelines/broken.py: ModuleNotFoundError: No module named 'pandaz'", 'pipelines/b.py: two pipelines are named orders']
@@ -163,9 +226,66 @@ describe('Pipelines with history', () => {
     await waitFor(() => expect(row('orders_sync')).toHaveTextContent('99.9%'))
     expect(within(row('orders_sync')).getByTitle('999 of 1,000 runs completed')).toBeInTheDocument()
     expect(row('enrich_users')).toHaveTextContent('No finished run')
-    const reads = api.sent('GET', /^\/analytics\/pipelines$/)
-    expect(reads).toHaveLength(1)
-    expect(Math.round((Date.now() - Date.parse(reads[0].query.from)) / 86_400_000)).toBe(7)
+    // One read for the rates, and one as far back as the history goes for the last runs.
+    const days = api.sent('GET', /^\/analytics\/pipelines$/).map((r) => Math.round((Date.now() - Date.parse(r.query.from)) / 86_400_000))
+    expect(days.sort((a, b) => a - b)).toEqual([7, 30])
+  })
+
+  it('takes the last run from the history once Postgres has purged it', async () => {
+    const api = fakeApi()
+    api.db.pipelines.push(listedPipeline({ name: 'plain' }))
+    // Postgres keeps a failed run longer than those that went well after it.
+    api.db.executions = [execution({ execution_id: 'e-old', state: 'failed', jobs_failed: 2, created_at: ago(60 * 24 * 5), completed_at: ago(60 * 24 * 5 - 1) })]
+    api.db.history = history({
+      pipelines: [
+        pipelineHistory('orders_sync', { last_run_at: ago(60 * 24 * 2), last_state: 'completed' }),
+        pipelineHistory('enrich_users', { last_run_at: ago(60 * 24 * 3), last_state: 'failed' }),
+      ],
+    })
+    const { user } = await renderAt('/pipelines')
+    await onSource('live')
+    await waitFor(() => expect(row('enrich_users')).toHaveTextContent('Failed3 d ago'))
+    expect(row('orders_sync')).toHaveTextContent('Completed2 d ago')
+    expect(row('orders_sync')).not.toHaveTextContent('jobs failed')
+    // The history answers for 30 days, so no more is said.
+    expect(row('plain')).toHaveTextContent('No run in 30 days')
+    expect(state(/^Failing/)).toHaveTextContent('Failing1')
+    expect(state(/^No runs/)).toHaveAttribute('title', 'No run in 30 days')
+    await user.click(state(/^No runs/))
+    expect(screen.getAllByRole('link', { name: /^Run / })).toHaveLength(1)
+    expect(row('plain')).toBeInTheDocument()
+  })
+
+  it('does not call a pipeline without runs while the history cannot say', async () => {
+    const api = fakeApi()
+    api.db.executions = []
+    api.db.history = history()
+    api.fail('GET', /^\/analytics\/pipelines$/, 503, { detail: 'ClickHouse did not answer' })
+    await renderAt('/pipelines')
+    await onSource('live')
+    expect(await screen.findByText('Some last runs could not be read: ClickHouse did not answer')).toBeInTheDocument()
+    expect(within(row('enrich_users')).getAllByText('Not read')).toHaveLength(2)
+    expect(state(/^No runs/)).toHaveTextContent(/runs$/)
+  })
+
+  it('reads the rates again while the page is open, and keeps them when that fails', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const api = fakeApi()
+      api.db.history = history({ pipelines: [pipelineHistory('orders_sync', { runs: 0, runs_by_state: {}, success_rate: null })] })
+      await renderAt('/pipelines')
+      await onSource('live')
+      await waitFor(() => expect(row('orders_sync')).toHaveTextContent('No finished run'))
+      api.db.history.pipelines = [pipelineHistory('orders_sync', { success_rate: 0.5 })]
+      await act(() => vi.advanceTimersByTimeAsync(30_000))
+      await waitFor(() => expect(row('orders_sync')).toHaveTextContent('50%'))
+      api.fail('GET', /^\/analytics\/pipelines$/, 503, { detail: 'ClickHouse did not answer' })
+      await act(() => vi.advanceTimersByTimeAsync(30_000))
+      expect(await screen.findByRole('alert')).toHaveTextContent('Success rates could not be read again: ClickHouse did not answer')
+      expect(row('orders_sync')).toHaveTextContent('50%')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('says so when the rates cannot be read, and keeps the list', async () => {
@@ -184,5 +304,35 @@ describe('Pipelines with history', () => {
     await onSource('live')
     await screen.findByText('orders_sync')
     expect(screen.queryByText(/^Success/)).toBeNull()
+  })
+})
+
+describe('A pipeline without a run route', () => {
+  it('has no Run button, in the list or the palette', async () => {
+    const api = fakeApi()
+    api.db.pipelines[0].run_path = null
+    const { user } = await renderAt('/pipelines')
+    await onSource('live')
+    await waitFor(() => expect(row('orders_sync')).toHaveTextContent('No run route'))
+    expect(within(row('orders_sync')).queryByRole('link', { name: 'Run orders_sync' })).toBeNull()
+    expect(screen.getByRole('link', { name: 'Run enrich_users' })).toBeInTheDocument()
+
+    await user.keyboard('{Control>}k{/Control}')
+    await user.type(await screen.findByRole('combobox', { name: /Search/ }), 'orders_sync')
+    await waitFor(() => expect(screen.getAllByRole('option').length).toBeGreaterThan(0))
+    expect(screen.queryByRole('option', { name: /Run orders_sync/ })).toBeNull()
+  })
+
+  it('says so in its settings, with limits worked out for each run', async () => {
+    const api = fakeApi()
+    Object.assign(api.db.pipelines[0], { run_path: null, computes_rate_limit: true, computes_record_rate_limit: true, end_hooks: [] })
+    const { user } = await renderAt('/pipelines/orders_sync')
+    await onSource('live')
+    await user.click(await screen.findByRole('tab', { name: /Configuration/ }))
+    const settings = (await screen.findByRole('heading', { name: 'Settings' })).closest('section')!
+    expect(settings).toHaveTextContent('Decided for each run (define_rate_limit)')
+    expect(settings).toHaveTextContent('Decided for each run (define_record_rate_limit)')
+    expect(settings).toHaveTextContent('End hookNone')
+    expect(settings).toHaveTextContent('The API cannot run orders_sync')
   })
 })

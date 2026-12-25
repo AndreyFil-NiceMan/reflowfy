@@ -1,12 +1,12 @@
 // The fields of a run, shared by the run panel and the DLQ's side panel (lib/runForm.ts holds what
 // is in them).
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Pickaxe } from 'lucide-react'
 import type { SearchableSource } from '../api/schema'
-import { searchableSources, useStore } from '../api/store'
+import { failure, searchableSources, useStore } from '../api/store'
 import type { Pipeline, PipelineParameter } from '../api/types'
-import { num } from '../lib/format'
-import { asText, describeRecords, masked, REASON_MAX, unsetBool, type RunForm } from '../lib/runForm'
+import { num, plural } from '../lib/format'
+import { asText, choiceKey, choiceLabel, describeRecords, isFlag, masked, REASON_MAX, unsetBool, type RunForm } from '../lib/runForm'
 import { Archaeologist } from './Archaeologist'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
@@ -26,24 +26,30 @@ const EXAMPLE_RECORDS = JSON.stringify(
 const LINK = { color: 'var(--main-text)', textDecoration: 'underline' }
 const EXAMPLE_STRINGS = JSON.stringify(['ORD-2026-48211', 'ORD-2026-48212', 'ORD-2026-48213'], null, 2)
 
-/** The way to records nobody has to paste, and what it loaded. Not for a queued run: a search is
- * kept for half an hour. Nothing is shown until the deployment says it has this. */
-function FromElasticsearch({ p, form }: { p: Pipeline; form: RunForm }) {
-  const [sources, setSources] = useState<SearchableSource[] | null>(null)
+/** The way to records nobody has to paste, and what it loaded: `box` stands above the records,
+ * `panel` is Archaeologist. The whole form holds them, not its first step, so a look at another
+ * step loses nothing of a search. Nothing is shown until the deployment says it has this.
+ * `gone`: the search a run was refused for. */
+export function useRecordSearch(p: Pipeline, form: RunForm, gone: string | null): { box: ReactNode; panel: ReactNode } {
+  const [asked, setAsked] = useState(1)
+  const [answer, setAnswer] = useState<{ to: number; sources: SearchableSource[] | null; unread: string }>({ to: 0, sources: null, unread: '' })
   const [open, setOpen] = useState(false)
   const from = useStore((s) => s.source)
+  const push = p.kind === 'push'
   useEffect(() => {
-    if (from === 'probing') return
-    let gone = false
-    void searchableSources().then((s) => !gone && setSources(s))
+    if (from === 'probing' || !push) return
+    let left = false
+    const read = (sources: SearchableSource[] | null, unread: string) => !left && setAnswer({ to: asked, sources, unread })
+    searchableSources().then((s) => read(s, ''), (e: unknown) => read(null, failure(e)))
     return () => {
-      gone = true
+      left = true
     }
-  }, [from])
-  if (!sources) return null
+  }, [from, push, asked])
+  const { sources, unread } = answer
+  if (!sources && !unread) return { box: null, panel: null }
   const found = form.found
-  return (
-    <>
+  return {
+    box: (
       <div className="arch-open" role="group" aria-label="Records from Elasticsearch">
         {found ? (
           <>
@@ -52,7 +58,7 @@ function FromElasticsearch({ p, form }: { p: Pipeline; form: RunForm }) {
                 {num(found.records)} {found.records === 1 ? 'record' : 'records'} loaded from Elasticsearch
               </strong>
               <p>
-                <span className="mono">{found.id_field}</span> of {found.source}, {found.index}. Start the run within {found.minutes} minutes.
+                <span className="mono">{found.id_field}</span> of {found.source}, {found.index}. {found.pit_id === gone ? 'This search is gone: find the records again.' : `Start the run within ${found.minutes} minutes.`}
               </p>
             </div>
             <div className="arch-open-tools">
@@ -68,27 +74,34 @@ function FromElasticsearch({ p, form }: { p: Pipeline; form: RunForm }) {
           <>
             <div>
               <strong>Records in Elasticsearch?</strong>
-              <p>Archaeologist finds them with a query, so you do not paste them.</p>
+              <p>{unread ? `The sources to search could not be read. ${unread}` : 'Archaeologist finds them with a query, so you do not paste them.'}</p>
             </div>
             <div className="arch-open-tools">
-              <Button type="button" variant="outline" onClick={() => setOpen(true)}>
-                <Pickaxe /> Open Archaeologist
-              </Button>
+              {unread ? (
+                <Button type="button" variant="outline" onClick={() => setAsked((n) => n + 1)}>
+                  {answer.to !== asked ? 'Reading…' : 'Try again'}
+                </Button>
+              ) : (
+                <Button type="button" variant="outline" onClick={() => setOpen(true)}>
+                  <Pickaxe /> Open Archaeologist
+                </Button>
+              )}
             </div>
           </>
         )}
       </div>
-      <Archaeologist p={p} sources={sources} open={open} onClose={() => setOpen(false)} loaded={found} onLoad={form.setFound} />
-    </>
-  )
+    ),
+    panel: sources && <Archaeologist p={p} sources={sources} open={open} onClose={() => setOpen(false)} loaded={found} gone={gone} onLoad={form.setFound} />,
+  }
 }
 
-/** The pushed records and a field for each declared parameter. */
-export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
+/** The pushed records and a field for each declared parameter. `search` finds the records instead;
+ * not for a queued run: a search is kept for half an hour. */
+export function ParamFields({ p, form, search }: { p: Pipeline; form: RunForm; search?: ReactNode }) {
   const error = form.show('records')
   return (
     <>
-      {p.kind === 'push' && !form.later && <FromElasticsearch p={p} form={form} />}
+      {!form.later && search}
       {p.parameters.length === 0 && p.kind !== 'push' && form.extra === null && <p className="dim">This pipeline takes no parameters.</p>}
       {p.kind === 'push' && !form.found && (
         <Field>
@@ -112,7 +125,7 @@ export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
                 <strong>Pushes {describeRecords(form.parsed)}.</strong>{' '}
               </>
             )}
-            Split into jobs of {p.records_per_job} records. Each job gets its share as <span className="mono">pushed_records</span>. Insert an example:{' '}
+            Split into jobs of {plural(p.records_per_job!, 'record')}. Each job gets its share as <span className="mono">pushed_records</span>. Insert an example:{' '}
             <button type="button" className="copy" style={LINK} aria-label="Insert example objects" onClick={() => form.setRecords(EXAMPLE_RECORDS)}>
               objects
             </button>{' '}
@@ -136,6 +149,7 @@ export function ParamFields({ p, form }: { p: Pipeline; form: RunForm }) {
               x={x}
               value={form.values[x.name]}
               note={form.notes[`p-${x.name}`]}
+              empty={form.empties[x.name]}
               error={form.show(`p-${x.name}`)}
               onChange={(v) => form.setValue(x.name, v)}
             />
@@ -184,17 +198,24 @@ function ParamField({
   x,
   value,
   note,
+  empty,
   error,
   onChange,
 }: {
   x: PipelineParameter
   value: string | boolean
   note?: string
+  /** What the earlier run gave, where the field shows nothing. */
+  empty?: string
   error?: string
   onChange: (v: string | boolean) => void
 }) {
   const id = `p-${x.name}`
-  if (x.type === 'bool' && !unsetBool(x)) {
+  const hasDefault = x.default !== undefined && !masked(x.default)
+  // Given up, a list goes back to its default; an empty text field already means it.
+  const unset = !hasDefault ? '' : isFlag(x) ? x.default === true : x.choices ? choiceKey(x.default) : ''
+  // A checkbox has no way to show null.
+  if (isFlag(x) && !unsetBool(x) && !empty) {
     return (
       <Field>
         <FieldTitle className="mono">{x.name}</FieldTitle>
@@ -202,6 +223,11 @@ function ParamField({
           <Checkbox id={id} checked={Boolean(value)} onCheckedChange={onChange} />
           {x.description}
         </Label>
+        {note && (
+          <FieldDescription>
+            <strong>{note}</strong>
+          </FieldDescription>
+        )}
       </Field>
     )
   }
@@ -216,18 +242,18 @@ function ParamField({
         <span className="mono">{x.name}</span>
         <span className="font-normal text-muted-foreground">{x.required ? 'required' : 'optional'}</span>
       </FieldLabel>
-      {x.type === 'bool' || x.choices ? (
+      {isFlag(x) || x.choices ? (
         <Pick
           {...common}
           value={String(value)}
           onChange={onChange}
           options={
-            x.type === 'bool'
-              ? [{ value: '', label: 'Not set' }, ...['true', 'false'].map((v) => ({ value: v, label: v }))]
+            isFlag(x)
+              ? [{ value: '', label: empty ?? 'Not set' }, ...['true', 'false'].map((v) => ({ value: v, label: v }))]
               : [
-                  ...(!x.required && x.default === undefined ? [{ value: '', label: 'Not set' }] : []),
+                  ...(empty || (!x.required && x.default === undefined) ? [{ value: '', label: empty ?? 'Not set' }] : []),
                   ...(x.required && !value ? [{ value: '', label: 'Choose…' }] : []),
-                  ...x.choices!.map((c) => ({ value: c, label: c })),
+                  ...x.choices!.map((c) => ({ value: choiceKey(c), label: choiceLabel(x, c) })),
                 ]
           }
         />
@@ -237,7 +263,7 @@ function ParamField({
           type={x.type === 'date' ? 'date' : 'text'}
           inputMode={x.type === 'int' ? 'numeric' : x.type === 'float' ? 'decimal' : undefined}
           value={String(value)}
-          placeholder={x.default !== undefined && !masked(x.default) ? `Default: ${asText(x.default)}` : undefined}
+          placeholder={empty ?? (hasDefault ? `Default: ${asText(x.default)}` : undefined)}
           onChange={(e) => onChange(e.target.value)}
         />
       )}
@@ -245,7 +271,15 @@ function ParamField({
         {error ?? (
           <>
             {note && <strong>{note} </strong>}
-            {x.description} {x.type === 'int' || x.type === 'float' ? `(${x.type})` : ''}
+            {empty && (
+              <>
+                <strong>Given as {empty === 'null' ? empty : empty.toLowerCase()}, as in that run.</strong>{' '}
+                <button type="button" className="copy" style={LINK} aria-label={`${hasDefault ? 'Use the default' : 'Leave out'}: ${x.name}`} onClick={() => onChange(unset)}>
+                  {hasDefault ? 'Use the default' : 'Leave it out'}
+                </button>{' '}
+              </>
+            )}
+            {x.description} {!x.choices && (x.type === 'int' || x.type === 'float') ? `(${x.type})` : ''}
             {x.type === 'list' && 'Commas between the items; quote a number to send it as text.'}
           </>
         )}
@@ -256,7 +290,7 @@ function ParamField({
 
 /** Both limits, each named by what it counts. */
 export function LimitFields({ p, form }: { p: Pipeline | undefined; form: RunForm }) {
-  const own = (n: number | null | undefined) => (n ? `Pipeline default: ${num(n)}` : 'No limit')
+  const own = (n: number | null | undefined, computed: boolean | undefined) => (computed ? 'The pipeline decides' : n ? `Pipeline default: ${num(n)}` : 'No limit')
   return (
     <div className="form-row">
       <LimitField
@@ -264,7 +298,7 @@ export function LimitFields({ p, form }: { p: Pipeline | undefined; form: RunFor
         label="Job rate limit"
         unit="jobs per minute"
         hint="How fast jobs are sent to the workers."
-        placeholder={own(p?.rate_limit)}
+        placeholder={own(p?.rate_limit, p?.computes_rate_limit)}
         value={form.rate}
         error={form.show('rate')}
         onChange={form.setRate}
@@ -274,7 +308,7 @@ export function LimitFields({ p, form }: { p: Pipeline | undefined; form: RunFor
         label="Record rate limit"
         unit="records per minute"
         hint="How fast records reach the destination, all workers together."
-        placeholder={own(p?.record_rate_limit)}
+        placeholder={own(p?.record_rate_limit, p?.computes_record_rate_limit)}
         value={form.recordRate}
         error={form.show('record-rate')}
         onChange={form.setRecordRate}

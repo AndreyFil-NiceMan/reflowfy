@@ -3,9 +3,11 @@
 // (`schema.ts`, from reflowfy/contracts), so reading a field the API does not declare fails the
 // build. Fields the backend does not keep yet stay null or zero here, never invented;
 // BACKEND_GAPS.md lists them.
-import { ApiError, api, call } from './client'
+import { ApiError, api, call, serverNow } from './client'
 import { stringify } from '../lib/exactJson'
+import { noRoute, schedulesOf } from '../lib/pipelines'
 import type * as A from './schema'
+import { JOB_STATES } from './types'
 import type {
   ArchivedDlqJob,
   ChildRun,
@@ -92,10 +94,12 @@ export function toPipeline(r: A.ListedPipeline, schedules: Schedule[]): Pipeline
         required: p.required,
         description: p.description ?? '',
         default: p.default ?? undefined,
-        choices: p.choices ? p.choices.map(String) : undefined,
+        choices: p.choices ?? undefined,
       })),
     rate_limit: r.rate_limit ?? null,
     record_rate_limit: r.record_rate_limit ?? null,
+    computes_rate_limit: r.computes_rate_limit,
+    computes_record_rate_limit: r.computes_record_rate_limit,
     enable_duplicate_records: r.enable_duplicate_records,
     dedup_key: r.dedup_key ?? null,
     job_retry: retry
@@ -107,8 +111,8 @@ export function toPipeline(r: A.ListedPipeline, schedules: Schedule[]): Pipeline
         }
       : null,
     records_per_job: r.records_per_job ?? null,
-    has_end_hook: r.has_end_hook,
-    schedules: schedules.filter((s) => s.pipeline_name === name),
+    end_hooks: r.end_hooks,
+    schedules: schedulesOf(name, schedules),
     run_path: r.run_path,
   }
 }
@@ -166,7 +170,9 @@ export const isOpen = (state: Execution['state']) => state === 'running' || stat
 export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.ExecutionRow['runtime_params'] }, prev: Execution | undefined, scheduled: Set<string>, dlq: Set<string>): Execution {
   const id = r.execution_id
   const state = r.state
-  const total = r.total_jobs
+  const planned = r.plan_complete ?? (r.total_jobs > 0 || state === 'completed')
+  // The row counts its jobs once all are planned: until then keep what /stats counted.
+  const total = r.total_jobs || (planned ? 0 : (prev?.total_jobs ?? 0))
   const failed = r.jobs_failed
   const deduplicated = r.deduplicated_jobs
   // The row counts a deduplicated job as completed too; `/stats` and the console keep them apart.
@@ -212,7 +218,7 @@ export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.Executi
     completed_at: iso(r.completed_at),
     // History rows do not say. A run only completes on a whole plan; one that failed or was
     // cancelled with no job counted ended while planning.
-    plan_complete: r.plan_complete ?? (total > 0 || state === 'completed'),
+    plan_complete: planned,
     total_jobs: total,
     jobs,
     jobs_retry_scheduled: prev?.jobs_retry_scheduled ?? 0,
@@ -232,6 +238,7 @@ export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.Executi
     depth: r.depth ?? 0,
     parent_execution_id: parent,
     children: prev?.children ?? [],
+    child_counts: prev?.child_counts ?? {},
     hooks,
     error_message: r.error_message ?? null,
     // A list row has no runtime_params: keep what /stats gave rather than blank them each poll.
@@ -260,15 +267,19 @@ export function withStats(e: Execution, s: A.ExecutionStats): Execution {
     pipeline_name: c.pipeline_name,
     status: c.status,
     state: c.state ?? null,
-    records: c.records ?? 0,
+    records: c.records ?? null,
     depth: c.depth,
+    error: c.error ?? null,
   }))
   const hooks = s.hooks
   return {
     ...e,
     state: s.state,
     // With the state and plan it belongs to: the row this run was opened from may be older.
-    total_jobs: s.total_jobs,
+    started_at: s.started_at === undefined ? e.started_at : iso(s.started_at),
+    completed_at: iso(s.completed_at),
+    // total_jobs is 0 until every job is planned, and stays 0 when planning fails.
+    total_jobs: s.total_jobs || JOB_STATES.reduce((n, x) => n + jobs[x], 0),
     jobs,
     jobs_retry_scheduled: s.jobs_retry_scheduled,
     in_flight: jobs.dispatched + jobs.running,
@@ -279,7 +290,8 @@ export function withStats(e: Execution, s: A.ExecutionStats): Execution {
     checkpoints_total: s.checkpoints.length,
     checkpoints_done: s.checkpoints.filter((c) => c.state === 'completed').length,
     children,
-    hooks: hooks.fired_at || hooks.error ? { fired_at: iso(hooks.fired_at), finished_at: iso(hooks.finished_at), error: hooks.error } : e.hooks,
+    child_counts: s.child_pipelines.counts,
+    hooks: hooks.fired_at || hooks.error ? { fired_at: iso(hooks.fired_at), finished_at: iso(hooks.finished_at), error: hooks.error } : null,
     error_message: s.error_message ?? null,
     mode: s.mode === 'local' || s.mode === 'distributed' ? s.mode : e.mode,
     plan_complete: s.plan_complete ?? e.plan_complete,
@@ -358,7 +370,8 @@ export function toJob(r: A.JobRow): Job {
     duration_ms:
       typeof s.duration_seconds === 'number'
         ? Math.round(s.duration_seconds * 1000)
-        : started && ended
+        : // A job that never started waited until it was cancelled; it did not run that long.
+          r.attempts > 0 && started && ended
           ? Date.parse(ended) - Date.parse(started)
           : null,
     error_type: s.error_type ?? (r.error_message ? splitError(r.error_message).type : null),
@@ -367,9 +380,11 @@ export function toJob(r: A.JobRow): Job {
     source: sliceOf(r.job_payload),
     payload: Object.keys(r.job_payload).length > 0 ? r.job_payload : null,
     payload_truncated: obj(r.job_payload._truncated) as Record<string, number>,
+    stored: r.stats ?? null,
     stats: {
       records_fetched: s.records_input ?? 0,
       records_sent: s.records_output ?? 0,
+      records_left: typeof s.records_left === 'number' ? s.records_left : null,
       records_skipped: s.records_skipped ?? 0,
       records_deduplicated: s.records_deduplicated ?? 0,
       record_skip_reasons: s.record_skip_reasons ?? {},
@@ -403,6 +418,7 @@ export function toJob(r: A.JobRow): Job {
       skip_reason: s.skip_reason ?? null,
       started_pipelines: s.started_pipelines ?? {},
       destinations: s.destinations ?? null,
+      destinations_failed_optional: typeof s.destinations_failed_optional === 'number' ? s.destinations_failed_optional : null,
       destination_type: s.destination_type ?? null,
       send_ms: typeof s.destination_write_time === 'number' && s.destination_write_time > 0 ? Math.round(s.destination_write_time * 1000) : null,
     },
@@ -427,6 +443,7 @@ export function fromAttempt(a: A.HistoryJobAttempt): Job {
     source: null,
     payload: null,
     payload_truncated: {},
+    stored: a,
     stats: {
       records_fetched: a.records_input,
       records_sent: a.records_output,
@@ -473,7 +490,8 @@ export function toErrorGroups(rows: A.ErrorGroup[]): ErrorGroup[] {
   })
 }
 
-/** What the manager says about the last 24 hours: `/stats/errors?since=`. */
+/** What the manager says about the last 24 hours, of every pipeline or of one:
+ * `/stats/errors?since=&pipeline=`, with each type's failures per hour. */
 export interface Day {
   errors: A.ErrorGroup[]
 }
@@ -558,9 +576,9 @@ export function toHealth(r: A.SystemHealth): SystemHealth {
     mode: r.mode === 'local' ? 'local' : 'distributed',
     components,
     workers,
-    online: workerPart?.online ?? 0,
-    busy: workerPart?.busy ?? 0,
-    partitions: kafka?.partitions?.length ?? 0,
+    online: workerPart?.online ?? null,
+    busy: workerPart?.busy ?? null,
+    partitions: kafka?.partitions?.length ?? null,
   }
 }
 
@@ -588,19 +606,20 @@ export const read = {
   /** Grouped by type (`group=error_type`), so the answer is the ErrorGroup half of the route's. */
   errors: (id: string) =>
     call('GET /executions/{execution_id}/errors', { execution_id: id }, { query: { group: 'error_type' } }) as Promise<A.ErrorGroup[]>,
-  /** The last 24 hours across every pipeline; null from a manager without these routes
+  /** The last 24 hours across every pipeline, or of the one named; null from a manager without these routes
    * (a 404). Any other failure is one: totals must not be made up while the manager is down. */
-  day: async (): Promise<Day | null> => {
-    const since = new Date(Date.now() - 24 * 3_600_000).toISOString()
+  day: async (pipeline = ''): Promise<Day | null> => {
+    const since = new Date(serverNow() - 24 * 3_600_000).toISOString()
     try {
-      return { errors: (await call('GET /stats/errors', none, { query: { since } })).groups }
+      return { errors: (await call('GET /stats/errors', none, { query: { since, parts: 24, pipeline: pipeline || null } })).groups }
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) return null
       throw err
     }
   },
-  dlq: () => call('GET /dlq/jobs', none, { query: { limit: 500 } }).then((r) => r.jobs),
-  archive: () => call('GET /archive/jobs', none, { query: { limit: 200 } }).then((r) => r.jobs),
+  /** One status at a time: the route's newest rows of all of them can leave out a run that still waits. */
+  dlq: (status: A.DLQJobResponse['status']) => call('GET /dlq/jobs', none, { query: { status_filter: status, limit: status === 'pending' ? 500 : 200 } }),
+  archive: () => call('GET /archive/jobs', none, { query: { limit: 200 } }),
   health: () => call('GET /system/health', none).then(toHealth),
   /** `GET /analytics/status`; null from a deployment with analytics off (the route is a 404). */
   historyStatus: async (): Promise<A.AnalyticsStatus | null> => {
@@ -634,7 +653,8 @@ export function runRequest(p: Pipeline, params: Record<string, unknown>, mode: E
   const body: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(params)) {
     if (bodyNames.has(k)) body[k] = v
-    else if (v !== undefined && v !== null && v !== '') query[k] = typeof v === 'object' ? stringify(v) : String(v)
+    // Empty text is a value. Null has no text, so a query cannot say it.
+    else if (v !== undefined && v !== null) query[k] = typeof v === 'object' ? stringify(v) : String(v)
   }
   return { query, body: bodyNames.size ? body : undefined }
 }
@@ -644,7 +664,7 @@ export function scheduleBody(pipeline: string, params: Record<string, unknown>, 
   return {
     pipeline_name: pipeline,
     job_payload: params,
-    delay_minutes: Math.max(0, Math.ceil((at.getTime() - Date.now()) / 60_000)),
+    delay_minutes: Math.max(0, Math.ceil((at.getTime() - serverNow()) / 60_000)),
     ...(options.rate_limit === null ? {} : { rate_limit: options.rate_limit }),
     ...(options.record_rate_limit === null ? {} : { record_rate_limit: options.record_rate_limit }),
     ...(options.reason ? { reason: options.reason } : {}),
@@ -668,18 +688,19 @@ export function foundBody(pipeline: string, found: A.FoundRecords, params: Recor
 }
 
 export const write = {
-  searchRecords: (search: RecordSearch) => call('POST /archaeologist/search', none, { body: search }),
+  searchRecords: (search: RecordSearch) => call('POST /archaeologist/search', none, { body: search, reads: true }),
   runFound: (body: ReturnType<typeof foundBody>) => call('POST /archaeologist/run', none, { body }),
   cancel: (id: string) => call('POST /executions/{execution_id}/cancel', { execution_id: id }),
   pause: (id: string) => call('POST /executions/{execution_id}/pause', { execution_id: id }),
   resume: (id: string) => call('POST /executions/{execution_id}/resume', { execution_id: id }),
   /** `errorType` null: every failed job; empty: those stored without a type. */
-  retryFailed: (id: string, errorType: string | null) =>
-    call('POST /executions/{execution_id}/retry-failed', { execution_id: id }, { query: { error_type: errorType } }),
+  retryFailed: (id: string, errorType: string | null, force = false) =>
+    call('POST /executions/{execution_id}/retry-failed', { execution_id: id }, { query: { error_type: errorType, force: force ? 'true' : null } }),
   forceFail: (id: string, message: string) =>
     call('PATCH /executions/{execution_id}/state', { execution_id: id }, { body: { state: 'failed', error_message: message || null } }),
   run: (p: Pipeline, params: Record<string, unknown>, mode: ExecutionMode | null, options: RunOptions) => {
     // Each pipeline's own route (not in the generated document: added once pipelines load).
+    if (p.run_path === null) throw new Error(noRoute(p.name))
     return api<A.PipelineRunResponse>(p.run_path, { method: 'POST', ...runRequest(p, params, mode, options) })
   },
   pauseSchedules: (pipeline: string, schedule: string | null, reason: string) => {

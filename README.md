@@ -119,7 +119,7 @@ record that caused it — instead of a framework traceback:
 ❌ Transformation #2 failed: uppercase_last
    KeyError: 'last_name'
 
-   Failing record (index 7 of 12):
+   Failing record (record 8 of 12):
      {"id": 7, "first_name": "user7", "active": true}
 
    Where:

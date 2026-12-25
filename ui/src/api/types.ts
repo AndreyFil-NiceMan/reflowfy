@@ -32,7 +32,8 @@ export interface PipelineParameter {
   required: boolean
   description: string
   default?: unknown
-  choices?: string[]
+  /** As declared: text, numbers and booleans may be mixed. */
+  choices?: unknown[]
 }
 
 export interface JobRetryConfig {
@@ -80,14 +81,19 @@ export interface Pipeline {
   rate_limit: number | null
   /** Records per minute, every worker of a run together; null or 0: none. */
   record_rate_limit: number | null
+  /** The pipeline works out each run's limit from its parameters: the one above is not what a run gets. */
+  computes_rate_limit: boolean
+  computes_record_rate_limit: boolean
   enable_duplicate_records: boolean
   dedup_key: string | null
   job_retry: JobRetryConfig | null
   records_per_job: number | null
-  has_end_hook: boolean
+  /** The end-of-run hooks it defines, by name (`on_execution_failed`). */
+  end_hooks: string[]
   schedules: Schedule[]
-  /** The API's typed run route (POST), e.g. /pipelines/billing/orders/run. */
-  run_path: string
+  /** The API's typed run route (POST), e.g. /pipelines/billing/orders/run. Null: it has none, as a
+   * parameter of the pipeline is named like one of the route's own. */
+  run_path: string | null
 }
 
 export interface ChildRun {
@@ -95,8 +101,11 @@ export interface ChildRun {
   pipeline_name: string
   status: 'pending' | 'started' | 'failed'
   state: ExecutionState | null
-  records: number
+  /** null: started with parameters only. */
+  records: number | null
   depth: number
+  /** Why it could not be started. */
+  error: string | null
 }
 
 export interface Execution {
@@ -131,7 +140,9 @@ export interface Execution {
   checkpoints_done: number
   depth: number
   parent_execution_id: string | null
+  /** The first 100; `child_counts` counts them all. */
   children: ChildRun[]
+  child_counts: Partial<Record<ChildRun['status'], number>>
   hooks: { fired_at: string | null; finished_at: string | null; error: string | null } | null
   error_message: string | null
   runtime_params: Record<string, unknown>
@@ -199,9 +210,15 @@ export interface Job {
   payload: Record<string, unknown> | null
   /** Lists the job view was sent cut short (`/jobs?compact=true`): path → full length. */
   payload_truncated: Record<string, number>
+  /** What `stats` is read from: the row's own JSON, or the whole attempt as the history has it.
+   * null: the row holds none. Unset on the demo's jobs, which have no row. */
+  stored?: unknown
   stats: {
     records_fetched: number
+    /** Of a job sent in slices: by all its slices so far. */
     records_sent: number
+    /** Only while a job sent in slices waits for its next one (or was cancelled then). */
+    records_left?: number | null
     records_skipped: number
     records_deduplicated: number
     record_skip_reasons: Record<string, number>
@@ -218,6 +235,8 @@ export interface Job {
     skip_reason: string | null
     started_pipelines: Record<string, { runs: number; records: number | null }>
     destinations: number | null
+    /** How many of them were optional and failed: the job went on without them. */
+    destinations_failed_optional?: number | null
     /** The destination class the job sent to (several, comma-separated, for a fan-out). */
     destination_type: string | null
     /** How long a finished send took; null: not saved (a failed send, or the history). */
@@ -304,8 +323,9 @@ export interface SystemHealth {
   mode: ExecutionMode
   components: HealthComponent[]
   workers: WorkerProcess[]
-  /** The workers component's counts; zero in local mode. */
-  online: number
-  busy: number
-  partitions: number
+  /** The workers' and Kafka's counts; null where the manager could not read them, or has none
+   * (local mode). */
+  online: number | null
+  busy: number | null
+  partitions: number | null
 }

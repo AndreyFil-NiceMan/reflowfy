@@ -1,6 +1,7 @@
 // The run timeline's arithmetic: the range in view, how far one may look, and how runs become
 // bars, blocks, lanes and jobs over time. Nothing here draws or reads; times are epoch ms.
 import type { Execution, Schedule } from '../api/types'
+import { cronTimes } from './cron'
 
 export const MIN = 60_000
 export const HOUR = 60 * MIN
@@ -43,13 +44,16 @@ export function clampWindow([from, to]: Window, now: number, back: number): Wind
 /** Zoomed by `factor` (under 1: in), `at` staying where it is on the screen. */
 export const zoomed = ([from, to]: Window, factor: number, at: number): Window => [at - (at - from) * factor, at + (to - at) * factor]
 
+/** The last time a Date can hold. */
+const LAST_DATE = 8.64e15
+
 /** The range as the address keeps it (`?last=…`, `?from=…&to=…`), so Back returns to it. */
 export function rangeFromSearch(q: URLSearchParams): Range {
   const last = Number(q.get('last'))
   if (last >= SHORTEST) return { last }
   const from = Number(q.get('from'))
   const to = Number(q.get('to'))
-  return from > 0 && to - from >= SHORTEST - 1 ? { from, to } : DEFAULT_RANGE
+  return from > 0 && to <= LAST_DATE && to - from >= SHORTEST - 1 ? { from, to } : DEFAULT_RANGE
 }
 
 export function rangeToSearch(r: Range): Record<string, string> {
@@ -59,20 +63,27 @@ export function rangeToSearch(r: Range): Record<string, string> {
 
 // ---- The axis ----------------------------------------------------------------------------------
 
-const STEPS = [10_000, 30_000, MIN, 2 * MIN, 5 * MIN, 10 * MIN, 15 * MIN, 30 * MIN, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 5 * DAY]
+const STEPS = [10_000, 30_000, MIN, 2 * MIN, 5 * MIN, 10 * MIN, 15 * MIN, 30 * MIN, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 5 * DAY, 10 * DAY, 30 * DAY]
 
 /** The round step that cuts `span` into at most `most` parts. */
-export const stepFor = (span: number, most: number) => STEPS.find((s) => span / s <= most) ?? 5 * DAY
+export const stepFor = (span: number, most: number) => STEPS.find((s) => span / s <= most) ?? Math.ceil(span / most / (30 * DAY)) * 30 * DAY
 
 /** `t` down to a whole step of the reader's own clock. */
 export function floorTo(t: number, step: number): number {
   const offset = new Date(t).getTimezoneOffset() * MIN
-  return Math.floor((t - offset) / step) * step + offset
+  const local = Math.floor((t - offset) / step) * step
+  if (step <= HOUR) return local + offset
+  // The clock may have been changed since then: that midnight has an offset of its own.
+  const d = new Date(local)
+  return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds()).getTime()
 }
+
+/** The step after the one that begins at `t`: a day the clock is changed on is not 24 hours long. */
+export const nextStep = (t: number, step: number) => (step <= HOUR ? t + step : floorTo(t + step * 1.5, step))
 
 export function ticks([from, to]: Window, step: number): number[] {
   const out: number[] = []
-  for (let t = floorTo(from, step); t < to; t += step) if (t >= from) out.push(t)
+  for (let t = floorTo(from, step); t < to; t = nextStep(t, step)) if (t >= from) out.push(t)
   return out
 }
 
@@ -123,13 +134,17 @@ export interface Bucket {
 /** Jobs finished per `step`, each run's spread evenly over the time it took. */
 export function jobsOverTime(runs: Execution[], [from, to]: Window, step: number, now: number): Bucket[] {
   const first = floorTo(from, step)
-  const buckets = Array.from({ length: Math.ceil((to - first) / step) }, (_, i) => ({ at: first + i * step, done: 0, failed: 0 }))
+  const buckets: Bucket[] = []
+  for (let t = first; t < to; t = nextStep(t, step)) buckets.push({ at: t, done: 0, failed: 0 })
   for (const e of runs) {
     const start = startOf(e)
     const end = endOf(e, now)
     const length = Math.max(end - start, 1)
-    for (let i = Math.max(0, Math.floor((start - first) / step)); i < buckets.length && buckets[i].at < end + 1; i++) {
-      const share = end === start ? 1 : Math.max(0, Math.min(end, buckets[i].at + step) - Math.max(start, buckets[i].at)) / length
+    // One before too: a longer day leaves the count of steps one ahead.
+    for (let i = Math.max(0, Math.floor((start - first) / step) - 1); i < buckets.length && buckets[i].at < end + 1; i++) {
+      const until = buckets[i + 1]?.at ?? nextStep(buckets[i].at, step)
+      if (until <= start) continue
+      const share = end === start ? 1 : Math.max(0, Math.min(end, until) - Math.max(start, buckets[i].at)) / length
       buckets[i].done += finished(e) * share
       buckets[i].failed += e.jobs.failed * share
       if (end === start) break
@@ -138,13 +153,29 @@ export function jobsOverTime(runs: Execution[], [from, to]: Window, step: number
   return buckets
 }
 
+const PACE = 5
+
+/** Jobs a minute over the last five, or over as many as it has been at work: a run says when it
+ * first started, not when it was resumed or retried, so five idle minutes stand for that. */
+function recentRate(perMinute: number[], running: number): number {
+  const recent = perMinute.slice(-PACE)
+  const finished = recent.reduce((a, b) => a + b, 0)
+  const idle = recent.findIndex((n) => n > 0)
+  const before = perMinute.slice(0, perMinute.length - recent.length + idle).slice(-PACE)
+  // A few jobs after a gap may as well be a slow run.
+  const back = finished >= PACE && before.length === PACE && before.every((n) => n === 0)
+  return finished / Math.min(back ? recent.length - idle : recent.length, running) || 0
+}
+
 /** When a running run ends if it goes on as it does: null while nothing says how fast that is. */
 export function finishAt(e: Execution, now: number): number | null {
   const done = finished(e) + e.jobs.failed
   if (e.state !== 'running' || !e.plan_complete || done === 0) return null
-  const recent = e.stats_read ? e.rate_history.slice(-5) : []
-  const perMinute = recent.reduce((a, b) => a + b, 0) / Math.max(recent.length, 1)
-  const average = done / Math.max((now - Date.parse(e.started_at ?? e.created_at)) / MIN, 1 / 60)
+  const running = Math.max((now - Date.parse(e.started_at ?? e.created_at)) / MIN, 1 / 60)
+  const perMinute = e.stats_read ? recentRate(e.rate_history, running) : 0
+  // Nothing finished in the half hour the counts go back: it was paused, or has just been retried.
+  if (e.stats_read && perMinute === 0 && running > 30) return null
+  const average = done / running
   return now + (Math.max(0, e.total_jobs - done) / (perMinute || average)) * MIN
 }
 
@@ -229,33 +260,16 @@ export function stripOf(runs: Execution[], [from, to]: Window, width: number, no
     return parts
   })
 }
-/** The period of the crons that repeat evenly; null for any other. */
-function periodOf(cron: string): number | null {
-  const [m, h, ...rest] = cron.trim().split(/\s+/)
-  if (rest.length !== 3 || rest.some((f) => f !== '*')) return null
-  const every = /^\*(?:\/(\d+))?$/.exec(m)
-  if (every && h === '*') {
-    const n = Number(every[1] ?? 1)
-    return n > 0 && 60 % n === 0 ? n * MIN : null
-  }
-  if (!/^\d+$/.test(m)) return null
-  return h === '*' ? HOUR : /^\d+$/.test(h) ? DAY : null
-}
 
-/** When a schedule fires in the window: worked out for an even cron, else the next times the
- * manager named. */
+/** When a schedule fires in the window: worked out from its cron, or, for a cron only the manager
+ * can read, the next times it named. */
 export function firesIn(s: Schedule, [from, to]: Window, now: number): number[] {
   const next = Date.parse(s.next_run_at)
   if (s.paused || !s.enabled || Number.isNaN(next)) return []
-  const lo = Math.max(from, now)
-  const period = periodOf(s.cron)
-  if (period === null) {
-    const named = s.upcoming_runs?.length ? s.upcoming_runs.map((t) => Date.parse(t)) : [next]
-    return named.filter((t) => t >= lo && t <= to)
-  }
-  const out: number[] = []
-  for (let t = next + Math.max(0, Math.ceil((lo - next) / period)) * period; t <= to; t += period) out.push(t)
-  return out
+  const times = cronTimes(s.cron, Math.max(from, now, next), to)
+  if (times) return times
+  const named = s.upcoming_runs?.length ? s.upcoming_runs.map((t) => Date.parse(t)) : [next]
+  return named.filter((t) => t >= Math.max(from, now) && t <= to)
 }
 
 /** Fire times put together as short runs are. */

@@ -7,8 +7,8 @@ import { useStore } from '../api/store'
 import type { Job } from '../api/types'
 import { useHistory } from '../api/useHistory'
 import { stringify } from '../lib/exactJson'
-import { duration, fullTime, num } from '../lib/format'
-import { attemptsOf, jobSteps, type StepRow } from '../lib/jobSteps'
+import { duration, fullTime, num, plural } from '../lib/format'
+import { attemptsOf, jobSteps, optionalFailed, recordsOf, type StepRow } from '../lib/jobSteps'
 import { CopyText, StateBadge } from './bits'
 import { useLevel } from './levels'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -21,7 +21,7 @@ const notArrived = (t: JobTrace | null) => (t && !t.available && t.trace_id ? 5_
 /** A step may take microseconds; "0 ms" would read as nothing happened. */
 const took = (ms: number) => (ms < 1 ? '<1 ms' : duration(ms))
 
-const FINISHED = new Set(['completed', 'failed', 'deduplicated'])
+const FINISHED = new Set(['completed', 'failed', 'deduplicated', 'cancelled'])
 
 /** What one job did, attempt by attempt. `runs`: the job as it is now, or, for a run read from
  * the history, each finished attempt it holds, newest first (no batch, source slice or message:
@@ -49,6 +49,12 @@ export function JobDetail({ runs, pipelineName }: { runs: Job[]; pipelineName?: 
   const s = attempt.own?.stats
   const root = trace?.spans?.find((x) => x.name === 'process_job')
   const ms = attempt.own ? attempt.own.duration_ms : (root?.duration_ms ?? null)
+  const at = attempt.at ?? root?.started_at
+  const lost = attempt.own && optionalFailed(attempt.own)
+  // An attempt of the history is printed as the history has it: it keeps the row's stats as
+  // columns of its own.
+  const stored = attempt.own && (attempt.own.stored === undefined ? attempt.own.stats : attempt.own.stored)
+  const past = attempt.own?.batch_number === null
   const state = attempt.own?.state ?? (attempt.failed ? 'failed' : 'completed')
 
   let note = 'Click a step for its details'
@@ -70,6 +76,7 @@ export function JobDetail({ runs, pipelineName }: { runs: Job[]; pipelineName?: 
       {attempts.length > 1 && (
         <Segmented
           aria-label="Attempts of this job"
+          className="h-auto! flex-wrap *:h-[26px]!"
           value={attempt.key}
           choices={attempts.map((a) => ({ value: a.key, label: a.label }))}
           onChange={(key) => setChosen(key === attempts[0].key ? null : key)}
@@ -79,19 +86,9 @@ export function JobDetail({ runs, pipelineName }: { runs: Job[]; pipelineName?: 
       <div className="job-outcome">
         <StateBadge state={state} />
         {ms ? <strong className="num">{duration(ms)}</strong> : null}
-        {attempt.at && <span className="num dim">{fullTime(attempt.at)}</span>}
-        {s && s.records_fetched > 0 && (
-          <p className="num">
-            {[
-              `${num(s.records_fetched)} fetched`,
-              s.records_skipped > 0 && `${num(s.records_skipped)} skipped`,
-              s.records_deduplicated > 0 && `${num(s.records_deduplicated)} already sent`,
-              state === 'completed' ? `${num(s.records_sent)} sent` : s.records_sent > 0 && `${num(s.records_sent)} to send`,
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-          </p>
-        )}
+        {at && <span className="num dim">{fullTime(at)}</span>}
+        {attempt.own && attempt.own.stats.records_fetched > 0 && <p className="num">{recordsOf(attempt.own).join(' · ')}</p>}
+        {lost && <p style={{ color: 'var(--warn)' }}>{lost}. An optional destination does not fail the job.</p>}
         {s?.skip_reason && <p>Dropped by the pipeline: {s.skip_reason}</p>}
       </div>
 
@@ -143,7 +140,7 @@ export function JobDetail({ runs, pipelineName }: { runs: Job[]; pipelineName?: 
                 <dt>{name}</dt>
                 <dd className="num">
                   {num(v.runs)} {v.runs === 1 ? 'run' : 'runs'}
-                  {v.records !== null && ` · ${num(v.records)} records`}
+                  {v.records !== null && ` · ${plural(v.records, 'record')}`}
                 </dd>
               </Fragment>
             ))}
@@ -199,9 +196,9 @@ export function JobDetail({ runs, pipelineName }: { runs: Job[]; pipelineName?: 
             <pre className="code">{stringify(job.payload, 2)}</pre>
           </Fold>
         )}
-        {attempt.own && (
-          <Fold title="Raw stats" sub="the stored JSON">
-            <pre className="code">{stringify(attempt.own.stats, 2)}</pre>
+        {stored && (
+          <Fold title={past ? 'History row' : 'Raw stats'} sub={past ? 'this attempt as the run history keeps it' : 'the stored JSON'}>
+            <pre className="code">{stringify(stored, 2)}</pre>
           </Fold>
         )}
       </div>
@@ -211,6 +208,7 @@ export function JobDetail({ runs, pipelineName }: { runs: Job[]; pipelineName?: 
 
 function noSteps(own: Job | null, last: boolean, telemetry: boolean, trace: { loading: boolean; error: string | null } | null): string {
   if (own && last && !FINISHED.has(own.state)) return own.state === 'running' ? 'Running now. Its steps are saved when it ends.' : 'This job has not run yet.'
+  if (own?.state === 'cancelled' && own.attempts === 0) return 'Cancelled before it ran.'
   if (own) return 'No step was saved for this attempt.'
   if (!telemetry) return 'The steps of an earlier attempt come from its trace, and tracing is off on this deployment.'
   if (trace?.loading) return 'Reading the trace…'

@@ -1,29 +1,24 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
+import { Link, Navigate, NavLink, Outlet, useLocation } from 'react-router-dom'
 import {
-  Activity,
-  CalendarClock,
-  CircleAlert,
   CircleHelp,
   LogOut,
-  Inbox,
-  LayoutGrid,
-  ListOrdered,
   Moon,
   Pause,
   Search,
-  Settings,
   Sun,
-  Workflow,
 } from 'lucide-react'
-import { failedRecently, useStore } from '../api/store'
+import { failedRecently, signOut, useStore } from '../api/store'
 import { CommandPalette } from './overlays'
 import { ExecutionPanel } from './ExecutionPanel'
+import { PAGES, type ConsolePage } from '../lib/pages'
 import { hasPanel } from '../lib/runAddress'
+import { scheduleStanding } from '../lib/pipelines'
 import { GuideLesson, GuideMenu } from './Guide'
 import { guideMarks, markGuide, type Lesson } from '../lib/guide'
 import { pickTheme, useDark } from '../lib/theme'
-import { TOKEN_KEY } from '../api/client'
+import { isSignedOut } from '../api/client'
+import { usePageScroll } from '../lib/pageScroll'
 import { Empty, Skeleton, Logo } from './bits'
 import { Button } from '@/components/ui/button'
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider } from '@/components/ui/sidebar'
@@ -57,11 +52,12 @@ export function Shell() {
   }
   const closeGuide = useCallback(() => setGuide(null), [])
   const location = useLocation()
+  usePageScroll()
   const dark = useDark()
   const running = useStore((s) => s.executions.filter((e) => e.state === 'running' || e.state === 'pending').length)
   const failing = useStore(failedRecently)
   const due = useStore((s) => s.dlq.filter((d) => Date.parse(d.scheduled_for) <= Date.now()).length)
-  const paused = useStore((s) => s.schedules.filter((x) => x.paused).length)
+  const paused = useStore((s) => s.schedules.filter((x) => scheduleStanding(x) === 'paused').length)
   const source = useStore((s) => s.source)
   const version = useStore((s) => s.config?.version)
   const pollError = useStore((s) => s.poll_error)
@@ -72,7 +68,9 @@ export function Shell() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      // The key marked K, whatever it types: on a Hebrew or Russian layout that is no Latin letter.
+      const k = e.key.toLowerCase() === 'k' || (e.code === 'KeyK' && !/^[a-z]$/i.test(e.key))
+      if ((e.metaKey || e.ctrlKey) && k) {
         e.preventDefault()
         setPalette((p) => !p)
       } else if (e.key === '/' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
@@ -84,16 +82,28 @@ export function Shell() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  const link = (to: string, icon: ReactNode, label: string, count?: ReactNode) => (
-    <SidebarMenuItem>
+  /** What stands beside a page's name. */
+  const counts: Record<string, ReactNode> = {
+    '/executions': running > 0 && <SidebarMenuBadge aria-label={`${running} active`}>{running}</SidebarMenuBadge>,
+    '/schedules': paused > 0 && (
+      <SidebarMenuBadge className="bg-warn-soft text-warn" aria-label={`${paused} paused`}>
+        <Pause aria-hidden="true" /> {paused}
+      </SidebarMenuBadge>
+    ),
+    '/dlq': due > 0 && <SidebarMenuBadge aria-label={`${due} due`}>{due}</SidebarMenuBadge>,
+  }
+  const link = ({ to, label, icon: Icon }: ConsolePage) => (
+    <SidebarMenuItem key={to}>
       <SidebarMenuButton render={<NavLink to={to} end={to === '/'} data-guide={`nav-${label.toLowerCase()}`} />}>
-        {icon}
+        <Icon />
         {label}
-        {count}
+        {counts[to]}
       </SidebarMenuButton>
     </SidebarMenuItem>
   )
 
+  // Back from the sign-in page after signing out: what this page shows is no longer read.
+  if (source === 'live' && isSignedOut()) return <Navigate replace to={`/sign-in?to=${encodeURIComponent(location.pathname + location.search)}`} />
   return (
     <SidebarProvider>
       <Sidebar aria-label="Main">
@@ -106,28 +116,13 @@ export function Shell() {
         <SidebarContent data-guide="nav">
           <SidebarGroup>
             <SidebarMenu>
-              {link('/', <LayoutGrid />, 'Overview')}
-              {link('/executions', <ListOrdered />, 'Executions', running > 0 ? <SidebarMenuBadge aria-label={`${running} active`}>{running}</SidebarMenuBadge> : undefined)}
-              {link('/pipelines', <Workflow />, 'Pipelines')}
-              {link('/errors', <CircleAlert />, 'Errors')}
-              {link(
-                '/schedules',
-                <CalendarClock />,
-                'Schedules',
-                paused > 0 ? (
-                  <SidebarMenuBadge className="bg-warn-soft text-warn" aria-label={`${paused} paused`}>
-                    <Pause aria-hidden="true" /> {paused}
-                  </SidebarMenuBadge>
-                ) : undefined,
-              )}
-              {link('/dlq', <Inbox />, 'DLQ', due > 0 ? <SidebarMenuBadge aria-label={`${due} due`}>{due}</SidebarMenuBadge> : undefined)}
+              {PAGES.filter((p) => !p.admin).map(link)}
             </SidebarMenu>
           </SidebarGroup>
           <SidebarGroup>
             <SidebarGroupLabel>Admin</SidebarGroupLabel>
             <SidebarMenu>
-              {link('/system', <Activity />, 'System')}
-              {link('/settings', <Settings />, 'Settings')}
+              {PAGES.filter((p) => p.admin).map(link)}
               <SidebarMenuItem>
                 <SidebarMenuButton type="button" onClick={openGuide}>
                   <CircleHelp /> Guide
@@ -135,7 +130,7 @@ export function Shell() {
               </SidebarMenuItem>
               {auth !== false && (
                 <SidebarMenuItem>
-                  <SidebarMenuButton render={<Link to="/sign-in" onClick={() => sessionStorage.removeItem(TOKEN_KEY)} />}>
+                  <SidebarMenuButton render={<Link to="/sign-in" onClick={signOut} />}>
                     <LogOut /> Sign out
                   </SidebarMenuButton>
                 </SidebarMenuItem>
@@ -147,7 +142,7 @@ export function Shell() {
           {(failing > 0 || source === 'mock' || stale) && (
             <div className="rail-foot grid gap-3 border-t pt-4">
               {failing > 0 && (
-                <Link to="/executions?state=failed" className="flex items-center gap-2 hover:text-foreground">
+                <Link to="/executions?state=failed&range=6h" className="flex items-center gap-2 hover:text-foreground">
                   <SidebarMenuBadge className="ml-0 bg-fail-soft text-fail">{failing}</SidebarMenuBadge> failed in the last 6 h
                 </Link>
               )}
@@ -225,7 +220,7 @@ export function Shell() {
       </div>
       {/* Over any page. A page whose own panel is open shows it inside that one. */}
       {read && !hasPanel(location) && <ExecutionPanel />}
-      <CommandPalette open={palette} onClose={() => setPalette(false)} />
+      <CommandPalette open={palette} onClose={() => setPalette(false)} onGuide={openGuide} />
       <GuideMenu open={guide === 'menu'} done={marks} onClose={() => setGuide((g) => (g === 'menu' ? null : g))} onPick={setGuide} />
       {guide !== null && guide !== 'menu' && (
         <GuideLesson

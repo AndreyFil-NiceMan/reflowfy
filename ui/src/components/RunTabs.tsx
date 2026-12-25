@@ -1,14 +1,15 @@
 // The other tabs of a run's panel, and the panel of one of its jobs.
 import { ArrowRight, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react'
 import * as live from '../api/live'
-import { mockFindJob, useJobs, useStore, type errorsFor } from '../api/store'
-import { JOB_STATES, type Execution, type Job, type JobState } from '../api/types'
+import { jobTotal, mockFindJob, useJobs, useStore, type useErrorGroups } from '../api/store'
+import type { Execution, Job, JobState } from '../api/types'
 import { useHistory } from '../api/useHistory'
 import { useAddressParams } from '../lib/addressParams'
 import { stringify } from '../lib/exactJson'
-import { ago, duration, fullTime, num, short, shortId } from '../lib/format'
+import { ago, duration, fullTime, num, plural, short, shortId } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { noJobs, type NoJobs } from '../lib/noJobs'
+import { endHook } from '../lib/pipelines'
 import { Empty, Skeleton, StateBadge, stateLabel } from './bits'
 import { Segmented } from './controls'
 import type { SetSpot } from './ExecutionPanel'
@@ -17,6 +18,7 @@ import { JobLogs } from './levels'
 import { Drawer } from './overlays'
 import type { Ask } from './RunActions'
 import { RunLink } from './RunLink'
+import { jobStates, Unread, UnreadValue } from './RunOverview'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -27,23 +29,23 @@ const JOB_PAGE = 20
 const NO_JOBS: Record<NoJobs, { title: string; text: string }> = {
   planning: {
     title: 'No jobs planned yet',
-    text: 'The manager is running the source to plan this execution. Jobs appear as each checkpoint of 500 is saved.',
+    text: 'The manager is running the source to plan this execution. Jobs appear here as they are saved.',
   },
   none: { title: 'This run has no jobs', text: 'The source had nothing to process, so planning created none.' },
-  unplanned: { title: 'Planning did not finish', text: 'The run ended before all its jobs were created, and none of them ran.' },
+  unplanned: { title: 'Planning did not finish', text: 'The run ended before all its jobs were created, and none was saved.' },
 }
 
-/** The page of jobs the address asks for. */
+/** The page of jobs the address asks for, or the last one there is by now. */
 function useJobPage(e: Execution) {
   const [params] = useAddressParams()
   const filter = (params.get('jobs') ?? 'all') as JobState | 'all'
-  const page = Number(params.get('jp') ?? '1')
-  return { filter, page, ...useJobs(e, filter, (page - 1) * JOB_PAGE, JOB_PAGE) }
+  const pages = Math.max(1, Math.ceil(jobTotal(e, filter) / JOB_PAGE))
+  const page = Math.min(pages, Math.max(1, Math.trunc(Number(params.get('jp'))) || 1))
+  return { filter, page, pages, ...useJobs(e, filter, (page - 1) * JOB_PAGE, JOB_PAGE) }
 }
 
-export function JobsTab({ e, set }: { e: Execution; set: SetSpot }) {
-  const { filter, page, jobs, total, loading, error, again } = useJobPage(e)
-  const pages = Math.max(1, Math.ceil(total / JOB_PAGE))
+export function JobsTab({ e, unread, set }: { e: Execution; unread: boolean; set: SetSpot }) {
+  const { filter, page, pages, jobs, total, loading, error, again } = useJobPage(e)
   const empty = noJobs(e)
   return (
     <Card className="gap-0 py-0" render={<section />} aria-label="Jobs">
@@ -53,12 +55,14 @@ export function JobsTab({ e, set }: { e: Execution; set: SetSpot }) {
           value={filter}
           onChange={(v) => set({ jobs: v === 'all' ? null : v, jp: null })}
           choices={[
-            { value: 'all', label: 'All', count: short(e.total_jobs) },
-            ...JOB_STATES.filter((s) => e.jobs[s] > 0).map((s) => ({ value: s, label: stateLabel(s), count: short(e.jobs[s]) })),
+            { value: 'all', label: 'All', count: e.stats_read || e.plan_complete ? short(e.total_jobs) : undefined },
+            ...jobStates(e).map((s) => ({ value: s, label: stateLabel(s), count: short(e.jobs[s]) })),
           ]}
         />
       </div>
-      {total === 0 ? (
+      {total === 0 && !e.stats_read && empty !== 'none' ? (
+        <Unread failed={unread} />
+      ) : total === 0 ? (
         <Empty title={empty ? NO_JOBS[empty].title : `No ${filter} jobs`}>{empty ? NO_JOBS[empty].text : 'Pick another state above.'}</Empty>
       ) : loading ? (
         <Skeleton rows={6} />
@@ -134,11 +138,21 @@ export function JobsTab({ e, set }: { e: Execution; set: SetSpot }) {
   )
 }
 
-export function ErrorsTab({ e, errors, ask, set }: { e: Execution; errors: ReturnType<typeof errorsFor>; ask: (what: Ask) => void; set: SetSpot }) {
-  if (e.jobs.failed === 0 || errors.length === 0) {
+export function ErrorsTab({ e, errors, ask, set }: { e: Execution; errors: ReturnType<typeof useErrorGroups>; ask: (what: Ask) => void; set: SetSpot }) {
+  if (errors.failed) {
+    return (
+      <Empty title="The errors could not be read">
+        <Button variant="outline" size="sm" onClick={errors.again}>
+          Try again
+        </Button>
+      </Empty>
+    )
+  }
+  if (errors.groups === null) return <Unread failed={false} />
+  if (errors.groups.length === 0) {
     return <Empty title="No failed jobs">Every job of this execution that finished, finished without an error.</Empty>
   }
-  return errors.map((g) => (
+  return errors.groups.map((g) => (
     <Card key={`${g.error_type}:${g.message}`} render={<section />} aria-label={g.error_type}>
       <CardHeader>
         <CardTitle className="error-type">
@@ -172,9 +186,15 @@ export function ErrorsTab({ e, errors, ask, set }: { e: Execution; errors: Retur
   ))
 }
 
-export function ChildrenTab({ e }: { e: Execution }) {
+/** Every run its jobs asked for; /stats lists only the first of them. */
+export const childTotal = (e: Execution) => Object.values(e.child_counts).reduce((a, b) => a + b, 0)
+
+export function ChildrenTab({ e, unread }: { e: Execution; unread: boolean }) {
   const parent = useStore((s) => s.executions.find((x) => x.execution_id === e.parent_execution_id))
-  if (!e.parent_execution_id && e.children.length === 0) {
+  const total = childTotal(e)
+  const failed = e.child_counts.failed ?? 0
+  if (!e.parent_execution_id && !e.stats_read) return <Unread failed={unread} />
+  if (!e.parent_execution_id && total === 0) {
     return (
       <Empty title="No child pipelines">
         A job starts one with <span className="mono">start_pipeline()</span> or a <span className="mono">pipeline_destination</span>. Children
@@ -217,20 +237,33 @@ export function ChildrenTab({ e }: { e: Execution }) {
                 <b>{c.pipeline_name}</b>
               )}
               <div className="dim num text-xs">
-                {num(c.records)} records pushed · depth {c.depth} · <span className="mono">{shortId(c.execution_id)}</span>
+                {c.records === null ? 'parameters only' : `${plural(c.records, 'record')} pushed`} · depth {c.depth} · <span className="mono">{shortId(c.execution_id)}</span>
                 {c.status === 'pending' && ' · waiting for the start poller'}
-                {c.status === 'failed' && ' · could not start: params no longer valid for the target'}
+                {c.status === 'failed' && ` · could not start: ${c.error ?? 'no reason was kept'}`}
               </div>
             </div>
             {c.state ? <StateBadge state={c.state} /> : <Badge variant={c.status === 'failed' ? 'destructive' : 'outline'}>{c.status === 'failed' ? 'Start failed' : 'Not started'}</Badge>}
           </div>
         ))}
       </div>
+      {!e.stats_read && <Unread failed={unread} />}
+      {(total > e.children.length || failed > 0) && (
+        <div className="table-foot">
+          <span className="num">
+            {[
+              total > e.children.length ? `The first ${num(e.children.length)} of ${num(total)} child runs are listed` : `${num(total)} child runs`,
+              failed > 0 && `${num(failed)} could not start`,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </span>
+        </div>
+      )}
     </Card>
   )
 }
 
-export function ConfigurationTab({ e }: { e: Execution }) {
+export function ConfigurationTab({ e, unread }: { e: Execution; unread: boolean }) {
   return (
     <>
       <Card render={<section />} aria-labelledby="h-params">
@@ -239,7 +272,7 @@ export function ConfigurationTab({ e }: { e: Execution }) {
           <CardDescription>credentials are masked; a push run shows how many records, not the records</CardDescription>
         </CardHeader>
         <CardContent>
-          <pre className="code">{stringify(e.runtime_params, 2)}</pre>
+          {e.stats_read ? <pre className="code">{stringify(e.runtime_params, 2)}</pre> : <UnreadValue failed={unread} />}
         </CardContent>
       </Card>
       <Card render={<section />} aria-labelledby="h-plan">
@@ -255,14 +288,14 @@ export function ConfigurationTab({ e }: { e: Execution }) {
             <dt>Record rate limit</dt>
             <dd className="num">{limitText(e.record_rate_limit, 'records')}</dd>
             <dt>In-flight window</dt>
-            <dd className="num">{num(e.max_in_flight)} jobs</dd>
+            <dd className="num">{e.stats_read ? plural(e.max_in_flight, 'job') : <UnreadValue failed={unread} />}</dd>
             <dt>Total jobs</dt>
-            <dd className="num">{num(e.total_jobs)}</dd>
+            <dd className="num">{e.stats_read || e.plan_complete ? num(e.total_jobs) : <UnreadValue failed={unread} />}</dd>
             <dt>Plan complete</dt>
             <dd>{e.plan_complete ? 'Yes' : 'No'}</dd>
             <dt>Checkpoints</dt>
             <dd className="num">
-              {num(e.checkpoints_done)} of {num(e.checkpoints_total)}
+              {e.stats_read ? `${num(e.checkpoints_done)} of ${num(e.checkpoints_total)}` : <UnreadValue failed={unread} />}
             </dd>
           </dl>
         </CardContent>
@@ -274,15 +307,17 @@ export function ConfigurationTab({ e }: { e: Execution }) {
 /** The manager marks every ended run's hooks as fired, whether or not there was one to call. */
 export function TimelineTab({ e }: { e: Execution }) {
   // null: the pipeline is no longer registered, so nothing says.
-  const hasHook = useStore((s) => s.pipelines.find((p) => p.name === e.pipeline_name)?.has_end_hook ?? null)
-  const hooks = hasHook === false ? null : e.hooks
+  const defined = useStore((s) => s.pipelines.find((p) => p.name === e.pipeline_name)?.end_hooks ?? null)
+  const called = endHook(e.state)
+  const none = defined === null ? false : defined.length === 0 || (e.completed_at !== null && !defined.includes(called))
+  const hooks = none ? null : e.hooks
   const events: { at: string | null; text: string; tone?: 'fail' | 'warn' }[] = [
     { at: e.created_at, text: `Execution created (${e.triggered_by === 'api' ? 'POST /run' : e.triggered_by})` },
     { at: e.started_at, text: 'Planning started: source split into jobs' },
-    ...(e.plan_complete ? [{ at: e.started_at, text: e.total_jobs === 0 ? 'Plan complete: no jobs' : `Plan complete: ${num(e.total_jobs)} jobs in ${e.checkpoints_total} checkpoints` }] : []),
+    ...(e.plan_complete ? [{ at: e.started_at, text: e.total_jobs === 0 ? 'Plan complete: no jobs' : `Plan complete: ${plural(e.total_jobs, 'job')}${e.stats_read ? ` in ${plural(e.checkpoints_total, 'checkpoint')}` : ''}` }] : []),
     ...(e.state === 'paused' ? [{ at: null, text: 'Paused by operator', tone: 'warn' as const }] : []),
     ...(e.completed_at ? [{ at: e.completed_at, text: `Execution ${e.state}`, tone: e.state === 'failed' ? ('fail' as const) : undefined }] : []),
-    ...(hooks?.fired_at ? [{ at: hooks.fired_at, text: `on_execution_${e.state === 'completed' ? 'complete' : e.state} fired` }] : []),
+    ...(hooks?.fired_at ? [{ at: hooks.fired_at, text: `${called} fired` }] : []),
     ...(hooks?.finished_at
       ? [{ at: hooks.finished_at, text: hooks.error ? `Hook failed: ${hooks.error}` : 'Hook finished', tone: hooks.error ? ('fail' as const) : undefined }]
       : []),
@@ -320,8 +355,8 @@ export function TimelineTab({ e }: { e: Execution }) {
             </dl>
           ) : (
             <p className="dim">
-              {hasHook === false
-                ? 'This pipeline defines no on_execution_* hook.'
+              {none
+                ? `This pipeline defines no ${defined?.length ? called : 'on_execution_*'} hook.`
                 : 'Hooks run once, when the execution ends. A hook error never changes the execution’s state.'}
             </p>
           )}

@@ -35,7 +35,10 @@ test('drags and scrolls through time, and returns to where it was from a run', a
   expect(plot.x + plot.width).toBeLessThanOrEqual((await side.boundingBox())!.x)
   await side.getByRole('link', { name: 'Open run' }).click()
   await expect(page.getByRole('dialog').getByRole('tablist', { name: 'Execution details' })).toBeVisible()
-  await expect(page).toHaveURL(/#\/\?.*run=/)
+  // The address of the range is written a moment later: the run must outlive that.
+  await page.waitForTimeout(600)
+  await expect(page).toHaveURL(/#\/\?from=\d+&to=\d+&run=/)
+  await expect(page.getByRole('dialog').getByRole('tablist', { name: 'Execution details' })).toBeVisible()
   await page.goBack()
   await expect(page).toHaveURL(kept)
   await expect(range).toContainText(' to ')

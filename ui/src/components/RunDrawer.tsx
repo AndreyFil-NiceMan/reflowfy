@@ -1,21 +1,22 @@
 // Starts a run in a panel over the page it was asked for on, one step at a time: what it runs
 // with, when and how, and a last look. The page stays; a message links to the run.
-import { useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { CalendarClock, Check, ChevronDown, CircleAlert, CircleCheck, Pencil, Play } from 'lucide-react'
-import { failure, runFound, runPipeline, scheduleDlq, useStore, useWatchExecution } from '../api/store'
-import type { ExecutionMode, Pipeline } from '../api/types'
+import { ActionError, failure, runFound, runPipeline, scheduleDlq, useStore, useWatchExecution } from '../api/store'
+import type { Execution, ExecutionMode, Pipeline } from '../api/types'
 import { stringify } from '../lib/exactJson'
 import { num, shortId } from '../lib/format'
 import { limitText } from '../lib/limits'
+import { noRoute } from '../lib/pipelines'
 import { useRunForm } from '../lib/runForm'
 import { curlOf, requestOf } from '../lib/runRequest'
-import { Empty } from './bits'
+import { CopyText, Empty } from './bits'
 import { Segmented } from './controls'
-import { Drawer, useToast } from './overlays'
+import { Drawer, useToast, useUnsaved } from './overlays'
 import { RunLink } from './RunLink'
-import { ExtraParams, LimitFields, ParamFields, ReasonField, WhenField } from './RunFields'
+import { ExtraParams, LimitFields, ParamFields, ReasonField, useRecordSearch, WhenField } from './RunFields'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -31,6 +32,19 @@ interface Props {
 
 export function RunDrawer({ name, from, onClose }: Props) {
   const p = useStore((s) => s.pipelines.find((x) => x.name === name))
+  const prior = useStore((s) => s.executions.find((e) => e.execution_id === from))
+  // Live, a listed run has no params until its /stats is read.
+  const read = useWatchExecution(from ?? '')
+  const reading: Reading = !from || prior?.stats_read ? 'read' : read === 'missing' ? 'missing' : read === 'unread' ? 'failed' : 'loading'
+  // Which opening of the panel this is. An answer that comes after it was closed must not close
+  // whatever the reader has open by then.
+  const opening = useRef<object | null>(null)
+  useEffect(() => {
+    opening.current = name === undefined ? null : {}
+    return () => {
+      opening.current = null
+    }
+  }, [name, from])
   return (
     <Drawer
       open={name !== undefined}
@@ -38,15 +52,24 @@ export function RunDrawer({ name, from, onClose }: Props) {
       title={`Run ${name}`}
       sub={
         <>
-          {p?.description} {from && <>Filled in from execution <span className="mono">{shortId(from)}</span>.</>}
+          {p?.description} {from && reading === 'read' && <>Filled in from execution <span className="mono">{shortId(from)}</span>.</>}
         </>
       }
     >
       {/* Another pipeline is another form: nothing typed for one is sent to the next. */}
-      {p ? <RunSteps key={p.name} p={p} from={from} onClose={onClose} /> : <Empty title={`No pipeline named ${name}`} />}
+      {!p ? (
+        <Empty title={`No pipeline named ${name}`} />
+      ) : p.run_path === null ? (
+        <Empty title="No run route">{noRoute(p.name)}</Empty>
+      ) : (
+        <RunSteps key={p.name} p={p} from={from} prior={prior} reading={reading} opening={opening} onClose={onClose} />
+      )}
     </Drawer>
   )
 }
+
+/** Whether the parameters of the earlier run are here. */
+type Reading = 'read' | 'loading' | 'missing' | 'failed'
 
 interface Step {
   /** Also the name the guide points at it by. */
@@ -61,9 +84,25 @@ interface Step {
 const stepOf = (field: string): Step['id'] =>
   field === 'reason' ? 'request' : ['when', 'rate', 'record-rate', 'extra-params'].includes(field) ? 'run-options' : 'parameters'
 
+/** A limit as the closed step says it: the one asked for, else the pipeline's own. */
+function limitSaid(asked: number | null | undefined, own: number | null, computed: boolean, unit: 'jobs' | 'records'): string[] {
+  if ((asked ?? null) === null && computed) return [`${unit === 'jobs' ? 'job' : 'record'} rate limit decided by the pipeline`]
+  const limit = asked ?? own
+  return limit ? [limitText(limit, unit)] : []
+}
+
 const records = (n: number) => `${num(n)} ${n === 1 ? 'record' : 'records'}`
 
-function RunSteps({ p, from, onClose }: { p: Pipeline; from?: string; onClose: () => void }) {
+interface StepsProps {
+  p: Pipeline
+  from?: string
+  prior?: Execution
+  reading: Reading
+  opening: RefObject<object | null>
+  onClose: () => void
+}
+
+function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
   const toast = useToast()
   const asks = p.kind === 'push' || p.parameters.length > 0
   const [now, setNow] = useState<Step['id']>(asks ? 'parameters' : 'request')
@@ -74,13 +113,19 @@ function RunSteps({ p, from, onClose }: { p: Pipeline; from?: string; onClose: (
   const list = useRef<HTMLOListElement>(null)
   const deployed = useStore((s) => s.health?.mode)
   const token = useStore((s) => s.config?.auth !== false)
-  const prior = useStore((s) => s.executions.find((e) => e.execution_id === from))
-  // Live, a listed run has no params until its /stats is read.
-  const priorRead = useWatchExecution(from ?? '')
-  const waiting = prior !== undefined && !prior.stats_read && priorRead !== 'missing'
+  const waiting = reading === 'loading' || reading === 'failed'
   // Its parameters only: the limits and the reason are chosen for each run.
   const form = useRunForm(p, prior && { params: prior.runtime_params, rate_limit: null, record_rate_limit: null, reason: null }, later)
   const { params, options, found } = form
+  useUnsaved(form.typed && !busy)
+  // The search a run was refused for.
+  const [gone, setGone] = useState<string | null>(null)
+  // Other records: what the last try was refused for is over.
+  const setFound: typeof form.setFound = (v) => {
+    setRefused('')
+    form.setFound(v)
+  }
+  const search = useRecordSearch(p, { ...form, setFound }, gone)
 
   /** Opens a step, at the field that is wrong or else its first one. */
   const show = (step: Step['id'], field?: string) => {
@@ -89,7 +134,14 @@ function RunSteps({ p, from, onClose }: { p: Pipeline; from?: string; onClose: (
     ;((field && document.getElementById(field)) || first)?.focus()
   }
 
+  // What the server refused is about the form as it was sent, so any change clears it.
+  const change = (step: Step['id']) => {
+    setRefused('')
+    show(step)
+  }
+
   const send = async () => {
+    const here = opening.current
     setBusy(true)
     try {
       if (later) {
@@ -100,11 +152,13 @@ function RunSteps({ p, from, onClose }: { p: Pipeline; from?: string; onClose: (
         const id = found ? await runFound(p.name, found, params, { mode, ...options }) : await runPipeline(p.name, params, { mode, ...options })
         toast('ok', <>{p.name} started. <RunLink id={id}>Open the run</RunLink></>)
       }
-      onClose()
+      if (opening.current === here) onClose()
     } catch (e) {
       setRefused(failure(e))
-      setBusy(false)
+      if (opening.current !== here) toast('fail', `${p.name} was not ${later ? 'queued' : 'started'}: ${failure(e)}`)
+      else if (found && e instanceof ActionError && e.status === 409) setGone(found.pit_id)
     }
+    setBusy(false)
   }
 
   const order: Step['id'][] = [...(asks ? ['parameters' as const] : []), 'run-options', 'request']
@@ -129,10 +183,11 @@ function RunSteps({ p, from, onClose }: { p: Pipeline; from?: string; onClose: (
   const perJob = p.records_per_job ?? 100
   const jobs = pushed === null ? 0 : Math.ceil(pushed / perJob)
   const start = later ? new Date(form.when).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : 'Now'
-  const given = Object.entries(params).filter(([k]) => k !== 'records').map(([k, v]) => `${k}=${typeof v === 'object' ? stringify(v) : String(v)}`)
-  const jobRate = options.rate_limit ?? p.rate_limit
-  const recordRate = options.record_rate_limit ?? p.record_rate_limit
-  const limits = [...(jobRate ? [limitText(jobRate, 'jobs')] : []), ...(recordRate ? [limitText(recordRate, 'records')] : [])]
+  const given = Object.entries(params).filter(([k]) => k !== 'records').map(([k, v]) => `${k}=${typeof v === 'object' || String(v).trim() === '' ? stringify(v) : String(v)}`)
+  const limits = [
+    ...limitSaid(options.rate_limit, p.rate_limit, p.computes_rate_limit, 'jobs'),
+    ...limitSaid(options.record_rate_limit, p.record_rate_limit, p.computes_record_rate_limit, 'records'),
+  ]
   const curl = curlOf(requestOf(p, form, mode), token)
 
   const steps: Step[] = [
@@ -142,7 +197,7 @@ function RunSteps({ p, from, onClose }: { p: Pipeline; from?: string; onClose: (
       said: [...(pushed === null ? [] : [records(pushed)]), ...given].join(' · ') || 'Defaults',
       body: (
         <>
-          <ParamFields p={p} form={form} />
+          <ParamFields p={p} form={form} search={search.box} />
           <Button type="submit">Next: when and how</Button>
         </>
       ),
@@ -215,15 +270,23 @@ function RunSteps({ p, from, onClose }: { p: Pipeline; from?: string; onClose: (
                 {curl.command}
               </pre>
               {curl.file && (
-                <p className="dim mt-2" style={{ fontSize: 12 }}>
-                  <span className="mono">body.json</span> is the {num(curl.file)}-character body: <span className="mono">{'{"records": […], …}'}</span>
-                </p>
+                <>
+                  <p className="dim mt-2" style={{ fontSize: 12 }}>
+                    <span className="mono">body.json</span> is the {num(curl.file.text.length)}-character body, in short:{' '}
+                    <CopyText text={curl.file.text} name="body.json">
+                      <span className="underline">Copy all of it</span>
+                    </CopyText>
+                  </p>
+                  <pre className="code code-wrap mt-2" aria-label="body.json in short">
+                    {curl.file.brief}
+                  </pre>
+                </>
               )}
             </CollapsibleContent>
           </Collapsible>
           <Button type="submit" disabled={busy || waiting}>
             {later ? <CalendarClock /> : <Play />}
-            {busy ? 'Sending…' : waiting ? 'Reading that run’s parameters…' : later ? 'Queue run' : `Start ${p.name}`}
+            {busy ? 'Sending…' : waiting ? (reading === 'failed' ? 'That run could not be read' : 'Reading that run’s parameters…') : later ? 'Queue run' : `Start ${p.name}`}
           </Button>
         </>
       ),
@@ -231,44 +294,57 @@ function RunSteps({ p, from, onClose }: { p: Pipeline; from?: string; onClose: (
   ]
 
   return (
-    // A run without parameters has no step for them: the guide points at the whole form instead.
-    <form onSubmit={submit} noValidate data-guide={asks ? undefined : 'parameters'}>
-      <ol className="arch-steps" ref={list}>
-        {steps
-          .filter((s) => order.includes(s.id))
-          .map((s, i) => {
-            const state = i < at ? 'done' : i === at ? 'now' : 'next'
-            return (
-              <li key={s.id} data-guide={s.id} data-state={state} aria-current={state === 'now' ? 'step' : undefined}>
-                <span className="arch-dot" aria-hidden="true">
-                  {state === 'done' ? <Check size={14} /> : i + 1}
-                </span>
-                <div className="arch-step">
-                  <div className="arch-step-head">
-                    <h3>{s.name}</h3>
-                    {state === 'done' && (
-                      <Button type="button" variant="outline" size="sm" aria-label={`Change: ${s.name}`} disabled={busy} onClick={() => show(s.id)}>
-                        <Pencil /> Change
-                      </Button>
-                    )}
-                  </div>
-                  {state === 'done' && <p className="mono arch-said">{s.said}</p>}
-                  {state === 'now' && (
-                    <div className="arch-form">
-                      {s.body}
-                      {refused && (
-                        <Alert variant="destructive" role="alert">
-                          <CircleAlert size={16} />
-                          <AlertDescription>{refused}</AlertDescription>
-                        </Alert>
+    <>
+      {/* A run without parameters has no step for them: the guide points at the whole form instead. */}
+      <form onSubmit={submit} onChange={() => setRefused('')} noValidate data-guide={asks ? undefined : 'parameters'}>
+        {from && reading !== 'read' && (
+          <Alert className="mb-4" variant={reading === 'loading' ? undefined : 'warning'} role="status">
+            <CircleAlert size={16} />
+            <AlertDescription>
+              {reading === 'loading' && <>Reading the parameters of execution {shortId(from)}…</>}
+              {reading === 'failed' && <>Execution {shortId(from)} could not be read, so its parameters are not filled in yet. Trying again…</>}
+              {reading === 'missing' && <>Execution {shortId(from)} is not there any more, so nothing is filled in from it.</>}
+            </AlertDescription>
+          </Alert>
+        )}
+        <ol className="arch-steps" ref={list}>
+          {steps
+            .filter((s) => order.includes(s.id))
+            .map((s, i) => {
+              const state = i < at ? 'done' : i === at ? 'now' : 'next'
+              return (
+                <li key={s.id} data-guide={s.id} data-state={state} aria-current={state === 'now' ? 'step' : undefined}>
+                  <span className="arch-dot" aria-hidden="true">
+                    {state === 'done' ? <Check size={14} /> : i + 1}
+                  </span>
+                  <div className="arch-step">
+                    <div className="arch-step-head">
+                      <h3>{s.name}</h3>
+                      {state === 'done' && (
+                        <Button type="button" variant="outline" size="sm" aria-label={`Change: ${s.name}`} disabled={busy} onClick={() => change(s.id)}>
+                          <Pencil /> Change
+                        </Button>
                       )}
                     </div>
-                  )}
-                </div>
-              </li>
-            )
-          })}
-      </ol>
-    </form>
+                    {state === 'done' && <p className="mono arch-said">{s.said}</p>}
+                    {state === 'now' && (
+                      <div className="arch-form">
+                        {s.body}
+                        {refused && (
+                          <Alert variant="destructive" role="alert">
+                            <CircleAlert size={16} />
+                            <AlertDescription>{refused}</AlertDescription>
+                          </Alert>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </li>
+              )
+            })}
+        </ol>
+      </form>
+      {search.panel}
+    </>
   )
 }

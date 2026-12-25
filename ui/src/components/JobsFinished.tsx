@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { Counted } from '../api/runs'
 import type { Execution } from '../api/types'
 import { clock, num, rate, short } from '../lib/format'
-import { DAY, MIN, isIn, jobsOverTime, stepFor, successRate, totalsOf, type Bucket, type Totals } from '../lib/timeline'
+import { DAY, MIN, floorTo, isIn, jobsOverTime, nextStep, stepFor, successRate, totalsOf, type Bucket, type Totals } from '../lib/timeline'
 import { Facts, Ticks, Tip, at, bad, spanText, useWidth } from './RunTimeline'
 import { rangeText, type TimeRange } from './TimeRangeBar'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -75,7 +75,7 @@ export function JobsFinished({
             {buckets.map((b) => {
               const jobs = b.done + b.failed
               const left = Math.max(0, x(b.at))
-              const right = Math.min(width, x(Math.min(b.at + step, Math.max(now, b.at + 1))))
+              const right = Math.min(width, x(Math.min(nextStep(b.at, step), Math.max(now, b.at + 1))))
               if (jobs < 0.05 || right <= 0) return null
               return (
                 <div
@@ -98,7 +98,7 @@ export function JobsFinished({
       {over && (
         <Tip x={over.x} y={over.y}>
           <b>
-            {at(over.bucket.at)} – {step >= DAY ? at(over.bucket.at + step) : clock(over.bucket.at + step)}
+            {at(over.bucket.at)} – {(step >= DAY ? at : clock)(nextStep(over.bucket.at, step))}
           </b>
           <Facts of={[['Jobs finished', num(Math.round(over.bucket.done + over.bucket.failed))], ['Failed', over.bucket.failed >= 0.5 ? bad(over.bucket.failed) : '0']]} />
           {!counted && <p className="muted">A run's jobs are spread evenly over the time it took.</p>}
@@ -112,8 +112,7 @@ export function JobsFinished({
 function gathered(parts: Bucket[], step: number): Bucket[] {
   const out = new Map<number, Bucket>()
   for (const h of parts) {
-    const offset = new Date(h.at).getTimezoneOffset() * MIN
-    const start = Math.floor((h.at - offset) / step) * step + offset
+    const start = floorTo(h.at, step)
     const b = out.get(start) ?? { at: start, done: 0, failed: 0 }
     out.set(start, { at: start, done: b.done + h.done, failed: b.failed + h.failed })
   }

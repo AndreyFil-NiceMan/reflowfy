@@ -248,14 +248,15 @@ class RecordFailure(Exception):
     """One record of a :class:`RecordTransformation` failed.
 
     Carries the record's position so the runner can report exactly which record
-    broke the step, instead of guessing from the exception.
+    broke the step, instead of guessing from the exception. ``index`` counts from 0; the
+    message counts from 1, as every other message about a record does.
     """
 
     def __init__(self, index: int, record: Any, error: Exception):
         self.index = index
         self.record = record
         self.error = error
-        super().__init__(f"record {index}: {type(error).__name__}: {error}")
+        super().__init__(f"record {index + 1}: {type(error).__name__}: {error}")
 
 
 class _Skipped:

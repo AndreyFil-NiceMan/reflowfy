@@ -8,6 +8,9 @@ dist_analytics  a PushPipeline: ``records_per_job`` records per job, each delive
 dist_analytics_wide  the same with a second step, whose concurrency is more than its
                 history column holds.
 
+dist_analytics_two_errors  the same under a name of its own: the sink's answer decides which
+                error its job fails with.
+
 dist_analytics_idle  plans no job, so its runs end ``no_data``: a pipeline with runs and no
                 job durations in the history.
 
@@ -73,6 +76,11 @@ class DistAnalytics(PushPipeline[DistAnalyticsParams]):
         body: Dict[str, Any] = {"records": [{"id": r["id"]} for r in records]}
         url = f"{runtime_params.get('sink_url', SINK)}/ingest/{runtime_params['run']}"
         return api_destination(url=url, body=body)
+
+
+class DistAnalyticsTwoErrors(DistAnalytics):
+    name = "dist_analytics_two_errors"
+    description = "Distributed E2E: a job that fails with one error type, then another"
 
 
 class DistAnalyticsWide(DistAnalytics):

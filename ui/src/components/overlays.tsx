@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { CornerDownLeft, GripVertical, Maximize2, Minimize2, Search, X } from 'lucide-react'
 import { cn } from 'cn'
@@ -9,7 +9,8 @@ import { Kbd } from '@/components/ui/kbd'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
 import { createToastManager, Toaster } from '@/components/ui/toast'
 import { useStore } from '../api/store'
-import { shortId } from '../lib/format'
+import { isIdOf, shortId } from '../lib/format'
+import { PAGES } from '../lib/pages'
 import { runAddress } from '../lib/runAddress'
 import { CopyText } from './bits'
 
@@ -74,13 +75,34 @@ const DRAWER_MIN = 400
 const DRAWER_PAGE_STRIP = 64
 /** What stays in sight of a panel under another: its step numbers. */
 const PANEL_EDGE = 80
-/** How many panels a new one opens over. */
-const PanelDepth = createContext(0)
 
 /** `width` is the one the reader chose, kept as it is while the window is too small for it. */
 interface DrawerSize {
   width: number
   expanded: boolean
+}
+
+/** What a panel tells the one opened from it. They share one size, so that resizing either keeps
+ * the edge of the one under it in sight. */
+interface UnderPanel {
+  depth: number
+  size: DrawerSize
+  setSize: (size: DrawerSize) => void
+  /** How many panels are open over it now. */
+  setOver: (n: number) => void
+}
+const Under = createContext<UnderPanel | null>(null)
+
+/** What a form tells the panel it is in: whether it holds anything the reader put in. */
+const Unsaved = createContext<(typed: boolean) => void>(() => {})
+
+/** For a form in a `Drawer`: while `typed`, the panel asks before it is closed. */
+export function useUnsaved(typed: boolean) {
+  const tell = useContext(Unsaved)
+  useEffect(() => {
+    tell(typed)
+    return () => tell(false)
+  }, [tell, typed])
 }
 
 function savedSize(): DrawerSize | null {
@@ -125,28 +147,45 @@ export function Drawer({
   children: ReactNode
 }) {
   // Opened from another panel: narrower, so the edge of each one behind it stays in sight.
-  const depth = useContext(PanelDepth)
+  const under = useContext(Under)
+  const depth = under ? under.depth + 1 : 0
   const inset = depth * PANEL_EDGE
   const ref = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
-  const [size, setSize] = useState<DrawerSize>(() => savedSize() ?? { width: DRAWER_WIDTH, expanded: false })
+  const own = useState<DrawerSize>(() => savedSize() ?? { width: DRAWER_WIDTH, expanded: false })
+  const [size, setSize] = under ? [under.size, under.setSize] : own
+  const [over, setOver] = useState(0)
+  const setOverUnder = under?.setOver
+  useLayoutEffect(() => {
+    if (!open || !setOverUnder) return
+    setOverUnder(over + 1)
+    return () => setOverUnder(0)
+  }, [open, over, setOverUnder])
+
+  const [unsaved, setUnsaved] = useState(false)
+  const [asking, setAsking] = useState(false)
+  const leave = () => (unsaved ? setAsking(true) : onClose())
+
   const [wasOpen, setWasOpen] = useState(open)
   if (open !== wasOpen) {
     setWasOpen(open)
+    setAsking(false)
     // Another drawer may have been resized since.
-    if (open) setSize((s) => savedSize() ?? s)
+    if (open && !under) own[1]((s) => savedSize() ?? s)
   }
-  const max = Math.max(DRAWER_MIN, useSyncExternalStore(onWindowResize, () => window.innerWidth) - DRAWER_PAGE_STRIP)
-  const clamp = (width: number) => Math.round(Math.min(max, Math.max(DRAWER_MIN, width)))
+  // With the least width on top, each one under it is an edge wider.
+  const min = DRAWER_MIN + (depth + over) * PANEL_EDGE
+  const max = Math.max(min, useSyncExternalStore(onWindowResize, () => window.innerWidth) - DRAWER_PAGE_STRIP)
+  const clamp = (width: number) => Math.round(Math.min(max, Math.max(min, width)))
   const width = size.expanded ? max : clamp(size.width)
 
   const resize = useCallback((next: DrawerSize) => {
     setSize(next)
     saveSize(next)
-  }, [])
+  }, [setSize])
 
-  // While the edge is dragged the width goes straight to the element, so nothing in the drawer
-  // renders again; it becomes state when the drag ends.
+  // The width follows the pointer, and is saved when the drag ends. What is in the drawer does not
+  // render again: its elements stay the same.
   const drag = useRef<{ fromX: number; fromWidth: number; width: number | null } | null>(null)
   const endDrag = useCallback(() => {
     const dragged = drag.current?.width
@@ -164,11 +203,11 @@ export function Drawer({
     const d = drag.current
     if (!d || (d.width === null && e.clientX === d.fromX)) return
     d.width = clamp(d.fromWidth + d.fromX - e.clientX)
-    ref.current!.style.width = `${d.width - inset}px`
+    setSize({ width: d.width, expanded: false })
   }
   const onKeyDown = (e: KeyboardEvent) => {
     const step = e.shiftKey ? 100 : 20
-    const to = { ArrowLeft: width + step, ArrowRight: width - step, Home: DRAWER_MIN, End: max }[e.key]
+    const to = { ArrowLeft: width + step, ArrowRight: width - step, Home: min, End: max }[e.key]
     if (to === undefined) return
     e.preventDefault()
     resize({ width: clamp(to), expanded: false })
@@ -179,13 +218,13 @@ export function Drawer({
   }, [open, endDrag])
   const wider = size.expanded ? 'Restore panel width' : 'Expand panel'
   return (
-    <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
+    <Sheet open={open} onOpenChange={(o) => !o && leave()}>
       <SheetContent
         ref={ref}
         initialFocus={closeButton}
         showCloseButton={false}
         className="gap-0 shadow-2xl data-resizing:select-none data-[side=right]:w-auto data-[side=right]:max-w-[calc(100vw-64px)] data-[side=right]:min-w-[400px] data-[side=right]:sm:max-w-[calc(100vw-64px)]"
-        style={{ width: size.expanded ? `calc(100vw - ${DRAWER_PAGE_STRIP + inset}px)` : size.width - inset }}
+        style={{ width: width - inset }}
         onTop={depth > 0}
       >
         <Held open={open}>
@@ -196,7 +235,7 @@ export function Drawer({
             aria-label="Resize panel"
             aria-orientation="vertical"
             aria-valuenow={width}
-            aria-valuemin={DRAWER_MIN}
+            aria-valuemin={min}
             aria-valuemax={max}
             aria-valuetext={`${width} pixels wide`}
             title="Drag to resize, double-click to reset"
@@ -226,14 +265,33 @@ export function Drawer({
             <Button variant="ghost" size="icon" onClick={() => resize({ ...size, expanded: !size.expanded })} aria-label={wider} title={wider}>
               {size.expanded ? <Minimize2 /> : <Maximize2 />}
             </Button>
-            <Button ref={closeButton} variant="ghost" size="icon" onClick={onClose} aria-label="Close">
+            <Button ref={closeButton} variant="ghost" size="icon" onClick={leave} aria-label="Close">
               <X />
             </Button>
           </div>
           <div className="grid flex-1 grid-cols-[minmax(0,1fr)] content-start gap-5 overflow-y-auto px-6 py-5">
-            <PanelDepth.Provider value={depth + 1}>{children}</PanelDepth.Provider>
+            <Under.Provider value={{ depth, size, setSize, setOver }}>
+              <Unsaved.Provider value={setUnsaved}>{children}</Unsaved.Provider>
+            </Under.Provider>
           </div>
         </Held>
+        <Dialog
+          open={open && asking}
+          onClose={() => setAsking(false)}
+          title="Discard what you typed?"
+          footer={
+            <>
+              <Button variant="outline" onClick={() => setAsking(false)}>
+                Keep editing
+              </Button>
+              <Button variant="outline" onClick={onClose}>
+                Discard
+              </Button>
+            </>
+          }
+        >
+          <p>This form was not sent. Closing the panel clears it.</p>
+        </Dialog>
       </SheetContent>
     </Sheet>
   )
@@ -246,33 +304,38 @@ interface Item {
   label: string
   sub?: string
   to: string
+  /** What it does, when it is not an address. */
+  run?: () => void
 }
 
-export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
+const same = (a: Item, b: Item | null) => a.group === b?.group && a.label === b.label && a.to === b.to
+
+/** A whole execution ID: of a run from the API or a hook, of a schedule's, of the DLQ's. */
+const EXECUTION_ID = /^([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|sched-[\w.-]+-[0-9a-f]{8}|dlq-[0-9a-f]{12})$/
+
+export function CommandPalette({ open, onClose, onGuide }: { open: boolean; onClose: () => void; onGuide: () => void }) {
   const navigate = useNavigate()
   const at = useLocation()
   const executions = useStore((s) => s.executions)
   const pipelines = useStore((s) => s.pipelines)
   const [q, setQ] = useState('')
-  const [sel, setSel] = useState(0)
+  // The item itself, not its place: a run that starts meanwhile moves the others down.
+  const [sel, setSel] = useState<Item | null>(null)
+  const input = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     if (open) {
       setQ('')
-      setSel(0)
+      setSel(null)
     }
   }, [open])
 
-  const items = useMemo<Item[]>(() => {
+  const found = useMemo<Item[]>(() => {
     const pages: Item[] = [
-      { group: 'Go to', label: 'Overview', to: '/' },
-      { group: 'Go to', label: 'Executions', to: '/executions' },
-      { group: 'Go to', label: 'Pipelines', to: '/pipelines' },
-      { group: 'Go to', label: 'Schedules', to: '/schedules' },
-      { group: 'Go to', label: 'DLQ', to: '/dlq' },
-      { group: 'Go to', label: 'Settings', to: '/settings' },
+      ...PAGES.map((p) => ({ group: 'Go to', label: p.label, to: p.to })),
+      { group: 'Go to', label: 'Guide', to: '', run: onGuide },
     ]
-    const runs: Item[] = pipelines.map((p) => ({ group: 'Run', label: `Run ${p.name}`, sub: p.folder, to: `/pipelines/${p.name}/run` }))
+    const runs: Item[] = pipelines.filter((p) => p.run_path !== null).map((p) => ({ group: 'Run', label: `Run ${p.name}`, sub: p.folder, to: `/pipelines/${p.name}/run` }))
     const pipes: Item[] = pipelines.map((p) => ({ group: 'Pipelines', label: p.name, sub: `${p.folder}/`, to: `/pipelines/${p.name}` }))
     const execs: Item[] = executions.slice(0, 40).map((e) => ({
       group: 'Executions',
@@ -281,29 +344,44 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       to: runAddress(at, e.execution_id),
     }))
     const all = [...pages, ...pipes, ...runs, ...execs]
-    const t = q.trim().toLowerCase()
+    const id = q.trim()
+    const t = id.toLowerCase()
     if (!t) return [...pages, ...execs.slice(0, 5)]
-    const byId = executions.filter((e) => e.execution_id.startsWith(t)).map((e) => ({
+    const byId = executions.filter((e) => isIdOf(e.execution_id.toLowerCase(), t)).map((e) => ({
       group: 'Executions',
       label: `${e.pipeline_name} · ${shortId(e.execution_id)}`,
       sub: e.state,
       to: runAddress(at, e.execution_id),
     }))
-    const found = all.filter((i) => `${i.label} ${i.sub ?? ''}`.toLowerCase().includes(t))
-    const seen = new Set<string>()
-    return [...byId, ...found].filter((i) => (seen.has(i.to + i.label) ? false : (seen.add(i.to + i.label), true))).slice(0, 30)
-  }, [q, executions, pipelines, at])
+    // The list holds the newest runs only; the panel says so when there is no run with this ID.
+    if (EXECUTION_ID.test(id) && byId.length === 0) return [{ group: 'Executions', label: `Open execution ${id}`, to: runAddress(at, id) }]
+    const named = all.filter((i) => `${i.label} ${i.sub ?? ''}`.toLowerCase().includes(t))
+    return [...byId, ...named.filter((i) => !byId.some((x) => same(x, i)))].slice(0, 30)
+  }, [q, executions, pipelines, at, onGuide])
+
+  // Newer runs may push the chosen one off the end of the list: it stays, as the last.
+  const items = sel && !found.some((i) => same(i, sel)) ? [...found, sel] : found
+  if (open && !sel && items.length > 0) setSel(items[0])
+  const now = items.findIndex((i) => same(i, sel))
+  const move = (by: number) => {
+    const to = Math.min(items.length - 1, Math.max(0, now + by))
+    if (items.length === 0) return
+    setSel(items[to])
+    document.getElementById(`opt-${to}`)?.scrollIntoView({ block: 'nearest' })
+  }
 
   const go = (i: Item | undefined) => {
     if (!i) return
     onClose()
-    navigate(i.to)
+    if (i.run) i.run()
+    else navigate(i.to)
   }
 
   let lastGroup = ''
   return (
     <DialogRoot open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent showCloseButton={false} className="top-[14vh] translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-xl">
+      {/* Not autoFocus: it takes the focus before the dialog has seen where to give it back. */}
+      <DialogContent showCloseButton={false} initialFocus={input} className="top-[14vh] translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-xl">
         <DialogTitle className="sr-only">Search</DialogTitle>
         <div className="border-b p-2">
           <InputGroup className="h-9 border-0! bg-transparent ring-0! dark:bg-transparent">
@@ -311,28 +389,28 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
               <Search aria-hidden="true" />
             </InputGroupAddon>
             <InputGroupInput
-              autoFocus
+              ref={input}
               value={q}
               placeholder="Pipeline, execution ID or page"
               aria-label="Search pipelines, executions and pages"
               aria-controls="palette-list"
-              aria-activedescendant={items[sel] ? `opt-${sel}` : undefined}
+              aria-activedescendant={now >= 0 ? `opt-${now}` : undefined}
               role="combobox"
               aria-expanded="true"
               onChange={(e) => {
                 setQ(e.target.value)
-                setSel(0)
+                setSel(null)
               }}
               onKeyDown={(e) => {
                 if (e.key === 'ArrowDown') {
                   e.preventDefault()
-                  setSel((s) => Math.min(items.length - 1, s + 1))
+                  move(1)
                 } else if (e.key === 'ArrowUp') {
                   e.preventDefault()
-                  setSel((s) => Math.max(0, s - 1))
+                  move(-1)
                 } else if (e.key === 'Enter') {
                   e.preventDefault()
-                  go(items[sel])
+                  go(items[now])
                 }
               }}
             />
@@ -342,7 +420,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           </InputGroup>
         </div>
         <ul id="palette-list" role="listbox" aria-label="Results" className="max-h-[50vh] overflow-y-auto p-1">
-          {items.length === 0 && <li className="p-4 text-muted-foreground">Nothing matches “{q}”. Try a pipeline name or the first characters of an execution ID.</li>}
+          {items.length === 0 && <li className="p-4 text-muted-foreground">Nothing matches “{q}”. Try a pipeline name or the start of an execution ID. Only recent runs are searched: for an older one, paste its whole ID.</li>}
           {items.map((i, n) => {
             const head =
               i.group !== lastGroup ? (
@@ -354,12 +432,13 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
             return [
               head,
               <li
-                key={`${i.to}-${i.label}`}
+                key={`${i.group}-${i.label}-${i.to}`}
                 id={`opt-${n}`}
                 role="option"
-                aria-selected={n === sel}
-                className={cn('flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5', n === sel && 'bg-accent')}
-                onMouseEnter={() => setSel(n)}
+                aria-selected={n === now}
+                className={cn('flex cursor-pointer scroll-mt-9 items-center gap-2 rounded-md px-2 py-1.5', n === now && 'bg-accent')}
+                // Not onMouseEnter, which also comes when the list moves under a pointer at rest.
+                onMouseMove={() => setSel(i)}
                 onClick={() => go(i)}
               >
                 <span>{i.label}</span>

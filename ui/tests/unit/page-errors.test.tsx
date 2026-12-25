@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { errorGroup, fakeApi, history, historyStatus, noApi } from './fakeApi'
 import { onSource, pick, renderAt, titled } from './render'
 
@@ -83,7 +83,7 @@ describe('Errors on the API', () => {
     const row = rowOf('KeyError')
     expect(row).toHaveTextContent("'id'")
     expect(row).toHaveTextContent('3 runs')
-    expect(section()).toHaveTextContent('1 types · 7 failed jobs')
+    expect(section()).toHaveTextContent('1 type · 7 failed jobs')
     expect(within(row).getByRole('link', { name: 'enrich_users' })).toBeInTheDocument()
     await user.click(within(row).getByRole('link', { name: /Open a failing job/ }))
     expect(router.state.location.pathname).toBe('/errors')
@@ -99,7 +99,7 @@ describe('Errors on the API', () => {
     api.fail('GET', /^\/stats\//, 502, {})
     await router.navigate('/errors')
     await waitFor(() => expect(section()).toHaveTextContent('The last 24 hours could not be read again: The manager is unavailable'))
-    expect(section()).toHaveTextContent('1 types · 3 failed jobs')
+    expect(section()).toHaveTextContent('1 type · 3 failed jobs')
   })
 
   it('makes up no totals when the last 24 hours were never read', async () => {
@@ -122,6 +122,35 @@ describe('Errors on the API', () => {
     api.db.day = { groups: [errorGroup({ error_type: 'KeyError', sample_error_message: 'KeyError: x' })] }
     await router.navigate('/errors')
     await waitFor(() => expect(rowOf('KeyError')).toBeInTheDocument())
+  })
+
+  it('asks for the picked pipeline alone, so the counts and the sample are its own', async () => {
+    const api = fakeApi()
+    api.db.day = { groups: [errorGroup({ error_type: 'KeyError', count: 7, pipelines: ['enrich_users', 'orders_sync'], sample_error_message: 'KeyError: x' })] }
+    const { user } = await renderAt('/errors')
+    await onSource('live')
+    await waitFor(() => expect(section()).toHaveTextContent('1 type · 7 failed jobs'))
+    // What the manager answers for one pipeline.
+    api.db.day = { groups: [errorGroup({ error_type: 'KeyError', count: 2, sample_job_id: 'j-own', sample_execution_id: 'e-own', sample_error_message: 'KeyError: x', over_time: [0, 2] })] }
+    await pick(user, screen.getByRole('combobox', { name: 'Pipeline' }), 'orders_sync')
+    await waitFor(() => expect(section()).toHaveTextContent('1 type · 2 failed jobs'))
+    expect(api.sent('GET', /^\/stats\/errors$/).at(-1)!.query).toMatchObject({ pipeline: 'orders_sync', parts: '24' })
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    expect(within(rowOf('KeyError')).getByRole('link', { name: /Open a failing job/ })).toHaveAttribute('href', '/errors?pipeline=orders_sync&run=e-own&view=errors&job=j-own')
+    expect(screen.getByRole('columnheader', { name: 'Per hour' })).toBeInTheDocument()
+  })
+
+  it('shows no pipeline another one\'s numbers when its own cannot be read', async () => {
+    const api = fakeApi()
+    api.db.day = { groups: [errorGroup({ count: 7, pipelines: ['enrich_users', 'orders_sync'] })] }
+    const { user } = await renderAt('/errors')
+    await onSource('live')
+    await waitFor(() => expect(section()).toHaveTextContent('7 failed jobs'))
+    api.fail('GET', /^\/stats\/errors$/, 502, {})
+    await pick(user, screen.getByRole('combobox', { name: 'Pipeline' }), 'orders_sync')
+    await waitFor(() => expect(section()).toHaveTextContent('could not be read: The manager is unavailable'))
+    expect(section()).toHaveTextContent('not known')
+    expect(section()).not.toHaveTextContent('7')
   })
 
   it('says when nothing failed', async () => {
@@ -183,5 +212,67 @@ describe('Errors with history on', () => {
     await onSource('live')
     await screen.findByText('The history could not be read')
     expect(section()).toHaveTextContent('ClickHouse did not answer')
+    expect(section()).toHaveTextContent('not known')
+    expect(section()).not.toHaveTextContent('0 types')
+  })
+
+  it('counts nothing before the first answer', async () => {
+    const api = fakeApi()
+    api.db.history = history()
+    const answer = api.fetch.getMockImplementation() as typeof fetch
+    api.fetch.mockImplementation((...asked: Parameters<typeof fetch>) => (/\/analytics\/errors/.test(String(asked[0])) ? new Promise(() => undefined) : answer(...asked)))
+    await renderAt('/errors')
+    await onSource('live')
+    await waitFor(() => expect(section()).toHaveTextContent('reading'))
+    expect(section()).not.toHaveTextContent('0 types')
+  })
+
+  it('does not say that the last 24 hours of Postgres could not be read: it shows the history', async () => {
+    const api = fakeApi()
+    api.db.history = history()
+    api.fail('GET', /^\/stats\/errors$/, 502, {})
+    await renderAt('/errors')
+    await onSource('live')
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('asks for a count per hour or per day, of one pipeline too', async () => {
+    const api = fakeApi()
+    api.db.history = history()
+    const { user } = await renderAt('/errors')
+    await onSource('live')
+    const parts = () => api.sent('GET', /^\/analytics\/errors$/).at(-1)?.query.parts
+    await waitFor(() => expect(parts()).toBe('24'))
+    await user.click(range('7 days'))
+    await waitFor(() => expect(parts()).toBe('7'))
+    await user.click(range('30 days'))
+    await waitFor(() => expect(parts()).toBe('30'))
+    expect(await screen.findByRole('columnheader', { name: 'Per day' })).toBeInTheDocument()
+    await pick(user, screen.getByRole('combobox', { name: 'Pipeline' }), 'orders_sync')
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    expect(screen.getByRole('columnheader', { name: 'Per day' })).toBeInTheDocument()
+    expect(api.sent('GET', /^\/analytics\/pipelines\/orders_sync\/errors$/).at(-1)?.query.parts).toBe('30')
+  })
+
+  it('reads again while it is open, and keeps the table when that fails', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const api = fakeApi()
+      const h = history()
+      api.db.history = h
+      await renderAt('/errors')
+      await onSource('live')
+      await waitFor(() => expect(rowOf('KeyError')).toHaveTextContent('1'))
+      h.errors.enrich_users[1].failed_jobs = 55
+      await vi.advanceTimersByTimeAsync(16_000)
+      await waitFor(() => expect(rowOf('KeyError')).toHaveTextContent('55'))
+      api.fail('GET', /^\/analytics\/errors$/, 503, { detail: 'ClickHouse did not answer' })
+      await vi.advanceTimersByTimeAsync(16_000)
+      await waitFor(() => expect(section()).toHaveTextContent('The history could not be read again: ClickHouse did not answer'))
+      expect(rowOf('KeyError')).toHaveTextContent('55')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

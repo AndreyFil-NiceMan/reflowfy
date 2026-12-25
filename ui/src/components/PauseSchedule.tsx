@@ -2,9 +2,11 @@
 import { useState, type FormEvent, type ReactElement, type ReactNode } from 'react'
 import { failure, pauseSchedules, resumeSchedules } from '../api/store'
 import type { Schedule } from '../api/types'
+import { num } from '../lib/format'
+import { REASON_MAX } from '../lib/runForm'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Field, FieldLabel } from '@/components/ui/field'
+import { Field, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@/components/ui/popover'
 import { useToast } from './overlays'
@@ -17,13 +19,23 @@ export function PauseSchedule({ schedule: s, others, button, children }: { sched
   const [open, setOpen] = useState(false)
   const [reason, setReason] = useState('')
   const [all, setAll] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const length = [...reason.trim()].length
+  const tooLong = length > REASON_MAX
   const pause = (e: FormEvent) => {
     e.preventDefault()
-    setOpen(false)
-    pauseSchedules(s.pipeline_name, all ? null : s.schedule_name, reason).then(
-      (n) => toast('ok', `${many(n)} paused. Manual runs still work.`),
-      (err: unknown) => toast('fail', failure(err)),
-    )
+    if (busy || tooLong) return
+    setBusy(true)
+    pauseSchedules(s.pipeline_name, all ? null : s.schedule_name, reason.trim())
+      .then(
+        (n) => {
+          setOpen(false)
+          toast('ok', `${many(n)} paused. Manual runs still work.`)
+        },
+        // The form stays, with what was typed, for another try.
+        (err: unknown) => toast('fail', failure(err)),
+      )
+      .finally(() => setBusy(false))
   }
   return (
     <Popover
@@ -46,7 +58,19 @@ export function PauseSchedule({ schedule: s, others, button, children }: { sched
             <FieldLabel htmlFor="pause-reason">
               Reason <span className="font-normal text-muted-foreground">optional</span>
             </FieldLabel>
-            <Input id="pause-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. CRM maintenance until 14:00" />
+            <Input
+              id="pause-reason"
+              value={reason}
+              aria-invalid={tooLong}
+              aria-describedby={tooLong ? 'pause-reason-error' : undefined}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="e.g. CRM maintenance until 14:00"
+            />
+            {tooLong && (
+              <FieldError id="pause-reason-error">
+                Keep it to {REASON_MAX} characters; this is {num(length)}.
+              </FieldError>
+            )}
           </Field>
           {others > 0 && (
             <label className="flex items-center gap-2">
@@ -58,8 +82,8 @@ export function PauseSchedule({ schedule: s, others, button, children }: { sched
             <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit" size="sm">
-              Pause
+            <Button type="submit" size="sm" disabled={busy || tooLong}>
+              {busy ? 'Pausing…' : 'Pause'}
             </Button>
           </div>
         </form>

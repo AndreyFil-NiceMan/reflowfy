@@ -326,7 +326,7 @@ class TestPerRecordStepContract:
         error = info.value
         assert error.culprit_index == 1
         assert error.culprit_record == {"id": 1, "v": 1}
-        assert f"record 1: RecordContractError: returned {returned};" in str(error)
+        assert f"record 2: RecordContractError: returned {returned};" in str(error)
         assert "a per-record step returns a record, a list of records, or None" in str(error)
 
     async def test_on_error_skip_does_not_hide_it(self):
@@ -381,7 +381,7 @@ class TestPerRecordStepContract:
         async def explode(record: Any, runtime_params: Any) -> Any:
             return (record, record)
 
-        with pytest.raises(TransformationError, match="record 0: .*returned tuple"):
+        with pytest.raises(TransformationError, match="record 1: .*returned tuple"):
             await apply_transformations_iteratively_async(_Pipeline([explode()]), _records(1), {})
 
 
