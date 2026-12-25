@@ -48,11 +48,14 @@ async function errorsOf(pipeline: string, query: Between): Promise<ErrorRow[]> {
 export const pipelineErrors = (pipeline: string, range: RangeKey, maxDays: number) => errorsOf(pipeline, fromRange(range, maxDays))
 
 /** Error types across pipelines (`GET /analytics/errors`), or one pipeline's. */
-export const errors = (range: RangeKey, maxDays: number, pipeline: string) => errorsBetween(fromRange(range, maxDays), pipeline)
+export const errors = (range: RangeKey, maxDays: number, pipeline: string) =>
+  errorsBetween(fromRange(range, maxDays), pipeline, range === '24h' ? 24 : RANGE_HOURS[range] / 24)
 
-export async function errorsBetween(query: Between, pipeline = ''): Promise<ErrorRow[]> {
+/** `parts`: how many counts each type's trend has (24 unless given). One pipeline's types have none: that route
+ * does not count them over time. */
+export async function errorsBetween(query: Between, pipeline = '', parts: number | null = null): Promise<ErrorRow[]> {
   if (pipeline) return errorsOf(pipeline, query)
-  const answer = await call('GET /analytics/errors', none, { query })
+  const answer = await call('GET /analytics/errors', none, { query: { ...query, parts } })
   return answer.errors
     .map((e) => ({ ...toErrorRow('', e), pipelines: e.pipelines, series: e.over_time }))
     .sort((a, b) => b.failed_jobs - a.failed_jobs || b.failures - a.failures)

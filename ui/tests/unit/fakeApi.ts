@@ -469,7 +469,7 @@ export function pipelineHistory(pipeline: string, over: Partial<A.PipelineHistor
 }
 
 /** What the server adds up across pipelines: a type once, with its newest failure's sample. */
-function errorsAcross(h: History): A.ErrorTypeAcross[] {
+function errorsAcross(h: History, parts: number): A.ErrorTypeAcross[] {
   const types = new Map<string, A.ErrorTypeAcross>()
   for (const [pipeline, errors] of Object.entries(h.errors))
     for (const e of errors) {
@@ -482,7 +482,7 @@ function errorsAcross(h: History): A.ErrorTypeAcross[] {
         runs: e.runs + (seen?.runs ?? 0),
         first_seen: seen && seen.first_seen < e.first_seen ? seen.first_seen : e.first_seen,
         pipelines: [...(seen?.pipelines ?? []), pipeline],
-        over_time: [0, e.failures + (seen?.failures ?? 0)],
+        over_time: [...Array<number>(parts - 1).fill(0), e.failures + (seen?.failures ?? 0)],
       })
     }
   return [...types.values()]
@@ -742,7 +742,7 @@ export function fakeApi(opts: { token?: string | null; seed?: boolean } = {}): F
       const window = { start: c.query.from ?? ago(24 * 60), end: ago(0) }
       if (c.path === '/analytics/status') return ok('GET /analytics/status', h.status)
       if (c.path === '/analytics/overview') return ok('GET /analytics/overview', { ...h.overview, window })
-      if (c.path === '/analytics/errors') return ok('GET /analytics/errors', { window, errors: errorsAcross(h) })
+      if (c.path === '/analytics/errors') return ok('GET /analytics/errors', { window, errors: errorsAcross(h, Number(c.query.parts ?? 24)) })
       if (c.path === '/analytics/pipelines') return ok('GET /analytics/pipelines', { window, pipelines: h.pipelines })
       if ((hit = m(/^\/analytics\/pipelines\/([^/]+)\/(errors|steps|timeseries)$/))) {
         const pipeline = decodeURIComponent(hit[1])

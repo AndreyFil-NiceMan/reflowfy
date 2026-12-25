@@ -36,6 +36,25 @@ it('reads again as long as it is told to, keeping what is shown meanwhile', asyn
   stop()
 })
 
+it('keeps what it read beside the error of a read that fails, but not for another key', async () => {
+  const { useHistory, stop } = await live()
+  let n = 0
+  const load = vi.fn(async () => {
+    n += 1
+    if (n > 1) throw new Error('down')
+    return n
+  })
+  const { result, rerender, unmount } = renderHook(({ key }) => useHistory(key, load, () => 0, true, () => 1_000), { initialProps: { key: 'a' } })
+  await pass(0)
+  await pass(1_000)
+  expect(result.current).toEqual({ data: 1, loading: false, error: 'down' })
+  rerender({ key: 'b' })
+  await pass(0)
+  expect(result.current).toEqual({ data: null, loading: false, error: 'down' })
+  unmount()
+  stop()
+})
+
 it('stops with the screen', async () => {
   const { useHistory, stop } = await live()
   const load = vi.fn(async () => 1)

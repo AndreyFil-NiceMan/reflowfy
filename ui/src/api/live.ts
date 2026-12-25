@@ -473,7 +473,8 @@ export function toErrorGroups(rows: A.ErrorGroup[]): ErrorGroup[] {
   })
 }
 
-/** What the manager says about the last 24 hours: `/stats/errors?since=`. */
+/** What the manager says about the last 24 hours, of every pipeline or of one:
+ * `/stats/errors?since=&pipeline=`, with each type's failures per hour. */
 export interface Day {
   errors: A.ErrorGroup[]
 }
@@ -588,12 +589,12 @@ export const read = {
   /** Grouped by type (`group=error_type`), so the answer is the ErrorGroup half of the route's. */
   errors: (id: string) =>
     call('GET /executions/{execution_id}/errors', { execution_id: id }, { query: { group: 'error_type' } }) as Promise<A.ErrorGroup[]>,
-  /** The last 24 hours across every pipeline; null from a manager without these routes
+  /** The last 24 hours across every pipeline, or of the one named; null from a manager without these routes
    * (a 404). Any other failure is one: totals must not be made up while the manager is down. */
-  day: async (): Promise<Day | null> => {
+  day: async (pipeline = ''): Promise<Day | null> => {
     const since = new Date(Date.now() - 24 * 3_600_000).toISOString()
     try {
-      return { errors: (await call('GET /stats/errors', none, { query: { since } })).groups }
+      return { errors: (await call('GET /stats/errors', none, { query: { since, parts: 24, pipeline: pipeline || null } })).groups }
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) return null
       throw err

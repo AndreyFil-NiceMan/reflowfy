@@ -478,6 +478,8 @@ describe('read', () => {
     expect(Math.abs(Date.now() - 24 * 3_600_000 - since)).toBeLessThan(60_000)
     expect(await live.read.dlq()).toHaveLength(1)
     expect(api.sent('GET', /^\/dlq\/jobs$/)[0].query).toEqual({ limit: '500' })
+    await live.read.day('orders_sync')
+    expect(api.sent('GET', /^\/stats\/errors$/).at(-1)!.query).toMatchObject({ pipeline: 'orders_sync', parts: '24' })
     expect(await live.read.archive()).toEqual([])
   })
 })

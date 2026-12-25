@@ -58,6 +58,8 @@ export interface State {
   /** The manager's last 24 hours (/stats/overview?since=, /stats/errors?since=); null in the
    * mock, before the first poll, or from a manager without those routes. */
   day: live.Day | null
+  /** The pipeline `day` is about (empty: every one); null: not read yet. */
+  day_of: string | null
   /** Why the last read of `day` failed; it then keeps what it said before. */
   day_error: string | null
   /** What of the project did not load (`GET /pipelines` problems), one line each. */
@@ -89,6 +91,7 @@ let state: State = {
   loaded: false,
   pushed: false,
   day: null,
+  day_of: null,
   day_error: null,
   problems: [],
   failed_recently: [],
@@ -616,12 +619,17 @@ async function pollCatalog() {
   })
 }
 
+/** Whose last 24 hours the Errors page asks for: every pipeline's, or one's. */
+let dayOf = ''
+
 /** Apart from the catalog, which a slow count over a day's jobs must not hold back. */
 async function pollDay() {
+  const pipeline = dayOf
   try {
-    commit({ day: await live.read.day(), day_error: null })
+    const day = await live.read.day(pipeline)
+    if (pipeline === dayOf) commit({ day, day_of: pipeline, day_error: null })
   } catch (err) {
-    commit({ day_error: message(err) })
+    if (pipeline === dayOf) commit({ day_error: message(err) })
   }
 }
 
@@ -670,11 +678,14 @@ export function useLastRuns(): Map<string, Execution> {
 
 /** Load the manager's last 24 hours now: the pages that show it call this when they open, so
  * they never show what the catalog poll last read (up to 15 s old) after a run just ended. */
-export function useDayOnOpen() {
+export function useDayOnOpen(pipeline = '') {
   useEffect(() => {
+    // The last failure was about another pipeline's day.
+    if (pipeline !== dayOf) commit({ day_error: null })
+    dayOf = pipeline
     if (!isLive()) return
     void pollDay()
-  }, [])
+  }, [pipeline])
 }
 
 /** Apart from the catalog: a manager without the route (or a probe that fails) must not stop
