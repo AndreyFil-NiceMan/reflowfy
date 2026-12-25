@@ -1156,19 +1156,23 @@ export function useJobs(e: Execution | undefined, filter: JobState | 'all', offs
 }
 
 /** Keep an open execution current: its stats pushed, or `/stats` every 2 s while they are not.
- * 'missing' once it answers 404. */
-export function useWatchExecution(id: string): 'ready' | 'loading' | 'missing' {
+ * 'missing' once it answers 404, 'failed' while it cannot be read and never was. */
+export function useWatchExecution(id: string): 'ready' | 'loading' | 'missing' | 'failed' {
   const liveMode = useStore((s) => s.source === 'live')
   const probing = useStore((s) => s.source === 'probing')
   const present = useStore((s) => s.executions.some((e) => e.execution_id === id))
+  const read = useStore((s) => s.executions.some((e) => e.execution_id === id && e.stats_read))
   const [missing, setMissing] = useState<string | null>(null)
+  const [failed, setFailed] = useState<string | null>(null)
   useEffect(() => {
     if (!liveMode || !id) return
     let alive = true
     putOnScreen(id)
     const tick = () =>
       readStats(id).catch((err: unknown) => {
-        if (alive && err instanceof ApiError && err.status === 404) setMissing(id)
+        if (!alive) return
+        if (err instanceof ApiError && err.status === 404) setMissing(id)
+        else setFailed(id)
       })
     void tick()
     const t = window.setInterval(() => !document.hidden && !state.pushed && void tick(), 2000)
@@ -1181,6 +1185,7 @@ export function useWatchExecution(id: string): 'ready' | 'loading' | 'missing' {
   if (probing) return 'loading'
   if (!liveMode) return present ? 'ready' : 'missing'
   if (missing === id) return 'missing'
+  if (failed === id && !read) return 'failed'
   return present ? 'ready' : 'loading'
 }
 

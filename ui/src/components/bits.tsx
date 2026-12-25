@@ -134,7 +134,8 @@ export function Capacity({ used, max, label }: { used: number; max: number; labe
   )
 }
 
-export function CopyText({ text, children }: { text: string; children?: ReactNode }) {
+/** `name`: what is copied, where the text is too long to be read out. */
+export function CopyText({ text, name, children }: { text: string; name?: string; children?: ReactNode }) {
   const [result, setResult] = useState<'copied' | 'failed' | null>(null)
   const reset = useRef(0)
   useEffect(() => () => window.clearTimeout(reset.current), [])
@@ -153,7 +154,7 @@ export function CopyText({ text, children }: { text: string; children?: ReactNod
         ev.stopPropagation()
         void copy(ev.currentTarget)
       }}
-      aria-label={said ?? `Copy ${text}`}
+      aria-label={said ?? `Copy ${name ?? text}`}
       title={said ?? 'Copy'}
     >
       {children ?? <span className="mono">{text}</span>}

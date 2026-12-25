@@ -75,7 +75,7 @@ export function ExecutionPanel() {
         <Body key={e.execution_id} e={e} set={set} ask={ask} asked={asked?.of === e.execution_id ? asked.what : null} />
       ) : past.data ? (
         <PastRun key={id} run={past.data} set={set} />
-      ) : watch === 'loading' || (purged && past.loading) ? (
+      ) : watch === 'loading' || watch === 'failed' || (purged && past.loading) ? (
         <Skeleton rows={6} />
       ) : (
         <Empty title={`No execution ${shortId(id ?? '')}`}>
