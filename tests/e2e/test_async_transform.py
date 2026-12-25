@@ -70,9 +70,9 @@ def _jobs(client: httpx.Client, execution_id: str) -> List[Dict[str, Any]]:
 def _delivered(marker: str) -> List[Dict[str, Any]]:
     """Records the mock webhook received for this run only, in arrival order."""
     total = httpx.get(f"{MOCK_HTTP_URL}/records", params={"limit": 1}, timeout=10).json()["total"]
-    records = httpx.get(
-        f"{MOCK_HTTP_URL}/records", params={"limit": total}, timeout=30
-    ).json()["records"]
+    records = httpx.get(f"{MOCK_HTTP_URL}/records", params={"limit": total}, timeout=30).json()[
+        "records"
+    ]
     return [
         r["data"]
         for r in records
@@ -170,7 +170,7 @@ class TestAsyncTransformations:
         assert len(errors) == 1
         message = errors[0]["error_message"]
         assert "e2e_enrich_slow_user" in message
-        assert "record 6" in message  # id 7 is at index 6
+        assert "record 7: " in message  # id 7 is the seventh
 
     def test_skip_job_from_an_async_step_completes_with_nothing_delivered(self, client):
         marker = _marker("skip")

@@ -89,12 +89,16 @@ export function useRuns([from, to]: Window, now: number): RunsRead {
   // it has the newest page of those Postgres holds, which keeps a finished run for a day.
   const newest = Math.max(now - DAY, inStore.length < PAGE ? -Infinity : startOf(inStore[PAGE - 1]))
   // Or for less (EXECUTION_RETENTION_HOURS): a run gone from the store that should still be there
-  // was purged, and only a new read has it, as it ended.
+  // was purged, and only a new read has it, as it ended. So does one read while it was still open.
   const [losses, setLosses] = useState(0)
   const held = useRef(inStore)
   useEffect(() => {
     const here = new Set(inStore.map((e) => e.execution_id))
-    if (held.current.some((e) => startOf(e) > newest && !here.has(e.execution_id))) setLosses((n) => n + 1)
+    const outdated = (e: Execution) => {
+      const copy = read?.runs.get(e.execution_id)
+      return copy !== undefined && live.isOpen(copy.state)
+    }
+    if (held.current.some((e) => !here.has(e.execution_id) && (startOf(e) > newest || outdated(e)))) setLosses((n) => n + 1)
     held.current = inStore
     // Compared when the store changes, not as the clock moves on.
   }, [inStore])

@@ -97,7 +97,7 @@ class TestAsyncFailures:
     def test_a_failing_lookup_fails_its_job_naming_the_record_and_retry_failed_finishes(
         self, manager: Manager, sink: Sink, channel: str, params: Params
     ):
-        sink.api_rules(channel, status_by_id={"113": 500})  # job 2 (ids 101-150), index 12
+        sink.api_rules(channel, status_by_id={"113": 500})  # job 2 (ids 101-150), its 13th
         execution = manager.run(PIPELINE, params(total=200, per_job=50))
 
         stats = manager.wait(execution)
@@ -106,7 +106,7 @@ class TestAsyncFailures:
         assert (stats["jobs_completed"], stats["jobs_failed"]) == (3, 1), stats
         assert_exactly_once(sink, channel, [i for i in ids(200) if not 101 <= i <= 150])
         error = str(manager.errors(execution))
-        assert "dist_lookup_user" in error and "record 12" in error, error
+        assert "dist_lookup_user" in error and "record 13: " in error, error
 
         sink.api_rules(channel, status_by_id={})
         retry = manager.post(f"/executions/{execution}/retry-failed")
