@@ -668,7 +668,7 @@ export function foundBody(pipeline: string, found: A.FoundRecords, params: Recor
 }
 
 export const write = {
-  searchRecords: (search: RecordSearch) => call('POST /archaeologist/search', none, { body: search }),
+  searchRecords: (search: RecordSearch) => call('POST /archaeologist/search', none, { body: search, reads: true }),
   runFound: (body: ReturnType<typeof foundBody>) => call('POST /archaeologist/run', none, { body }),
   cancel: (id: string) => call('POST /executions/{execution_id}/cancel', { execution_id: id }),
   pause: (id: string) => call('POST /executions/{execution_id}/pause', { execution_id: id }),

@@ -21,6 +21,8 @@ export interface Call {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
   query?: Query
   body?: unknown
+  /** A POST that only reads: with no answer, nothing can have been done. */
+  reads?: boolean
   /** Sign-in checks a token before it is stored. */
   token?: string
 }
@@ -89,7 +91,7 @@ export async function api<T>(route: string, call: Call = {}): Promise<T> {
     })
     text = await res.text()
   } catch {
-    throw new ApiError(0, (call.method ?? 'GET') === 'GET' ? 'The API did not answer.' : UNKNOWN_OUTCOME)
+    throw new ApiError(0, call.reads || (call.method ?? 'GET') === 'GET' ? 'The API did not answer.' : UNKNOWN_OUTCOME)
   }
   let body: unknown = null
   try {
