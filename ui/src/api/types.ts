@@ -32,7 +32,8 @@ export interface PipelineParameter {
   required: boolean
   description: string
   default?: unknown
-  choices?: string[]
+  /** As declared: text, numbers and booleans may be mixed. */
+  choices?: unknown[]
 }
 
 export interface JobRetryConfig {

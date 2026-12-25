@@ -92,7 +92,7 @@ export function toPipeline(r: A.ListedPipeline, schedules: Schedule[]): Pipeline
         required: p.required,
         description: p.description ?? '',
         default: p.default ?? undefined,
-        choices: p.choices ? p.choices.map(String) : undefined,
+        choices: p.choices ?? undefined,
       })),
     rate_limit: r.rate_limit ?? null,
     record_rate_limit: r.record_rate_limit ?? null,
@@ -634,7 +634,8 @@ export function runRequest(p: Pipeline, params: Record<string, unknown>, mode: E
   const body: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(params)) {
     if (bodyNames.has(k)) body[k] = v
-    else if (v !== undefined && v !== null && v !== '') query[k] = typeof v === 'object' ? stringify(v) : String(v)
+    // Empty text is a value. Null has no text, so a query cannot say it.
+    else if (v !== undefined && v !== null) query[k] = typeof v === 'object' ? stringify(v) : String(v)
   }
   return { query, body: bodyNames.size ? body : undefined }
 }
