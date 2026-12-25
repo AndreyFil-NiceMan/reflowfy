@@ -1,7 +1,7 @@
 // The Overview's reads: every run of a time window, its jobs as the server counts them, and the
 // error types in it, from Postgres or, for older days, the ClickHouse history. The store holds the newest runs and
 // keeps them current; what a window needs beyond those is read here, page by page.
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Bucket, Totals, Window } from '../lib/timeline'
 import { DAY, HOUR, MIN, floorTo, jobsIn, startOf } from '../lib/timeline'
 import { errorsFromManager, NEVER_RETRIED, type ErrorRow } from './analytics'
@@ -37,6 +37,8 @@ interface Read {
   since: number
   done: boolean
   error: string | null
+  /** How many times the store had lost a run when this was asked for. */
+  losses: number
 }
 
 export interface RunsRead {
@@ -86,16 +88,27 @@ export function useRuns([from, to]: Window, now: number): RunsRead {
   // Every run created since then is in the store, so a window that follows the clock is read once:
   // it has the newest page of those Postgres holds, which keeps a finished run for a day.
   const newest = Math.max(now - DAY, inStore.length < PAGE ? -Infinity : startOf(inStore[PAGE - 1]))
+  // Or for less (EXECUTION_RETENTION_HOURS): a run gone from the store that should still be there
+  // was purged, and only a new read has it, as it ended.
+  const [losses, setLosses] = useState(0)
+  const held = useRef(inStore)
+  useEffect(() => {
+    const here = new Set(inStore.map((e) => e.execution_id))
+    if (held.current.some((e) => startOf(e) > newest && !here.has(e.execution_id))) setLosses((n) => n + 1)
+    held.current = inStore
+    // Compared when the store changes, not as the clock moves on.
+  }, [inStore])
   // Cut short, a read covers only a window about as wide that ends where it did.
   const cut = read !== null && read.done && read.since > read.lo
   const covered =
     read !== null &&
     read.done &&
     read.error === null &&
+    read.losses === losses &&
     read.lo <= Math.max(from, now - reach) &&
     (read.hi >= hi || newest <= read.hi) &&
     (!cut || read.since <= from || (hi - lo > (read.hi - read.lo) * 0.8 && hi > read.hi - step))
-  const wanted = covered ? 'covered' : `${start} ${floorTo(hi, step)} ${attempt}`
+  const wanted = covered ? 'covered' : `${start} ${floorTo(hi, step)} ${attempt} ${losses}`
 
   useEffect(() => {
     if (!liveMode || !asked || covered) return
@@ -105,7 +118,7 @@ export function useRuns([from, to]: Window, now: number): RunsRead {
     const t = window.setTimeout(() => {
       const runs = new Map<string, Execution>()
       const earliest = Math.max(lo, serverNow() - reach)
-      const base = { lo, hi, runs, error: null }
+      const base = { lo, hi, runs, error: null, losses }
       let since = hi
       readPages(earliest, hi, serverNow() - reach, history, (rows, more) => {
         if (!alive) return false

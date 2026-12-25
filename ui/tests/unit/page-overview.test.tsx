@@ -484,6 +484,18 @@ describe('Overview with history', () => {
     Array.from({ length: n }, (_, i) => execution({ execution_id: `h${String(i).padStart(4, '0')}`, state: 'completed', created_at: ago(first + i * every), completed_at: ago(first + i * every - 0.5), jobs_completed: 1, total_jobs: 1 }))
   const completed = () => within(timeline()).getByRole('button', { name: /^Completed/ })
 
+  it('keeps a run that Postgres purged within the day, as the history has it', async () => {
+    const api = fakeApi()
+    api.db.history = history()
+    api.db.executions = [execution({ execution_id: 'brief', state: 'running', created_at: ago(20), completed_at: null })]
+    await renderAt('/')
+    await onSource('live')
+    await waitFor(() => expect(within(timeline()).getByRole('button', { name: /^Running/ })).toHaveTextContent('Running 1'), { timeout: 3000 })
+    api.db.executions = []
+    api.db.purged = [execution({ execution_id: 'brief', state: 'completed', created_at: ago(20), completed_at: ago(0.1), jobs_completed: 1, total_jobs: 1 })]
+    await waitFor(() => expect(completed()).toHaveTextContent('Completed 1'), { timeout: 8000 })
+  }, 15_000)
+
   it('reads the older days again on the way forward through them', async () => {
     const api = fakeApi()
     api.db.history = history()

@@ -509,6 +509,26 @@ describe('An action on a run', () => {
     expect(api.sent('POST', /retry-failed/).map((c) => c.query)).toEqual([{}, {}, { force: 'true' }])
   })
 
+  it('says the history is behind in its own words when the question is closed by then', async () => {
+    const api = fakeApi()
+    api.fail('POST', /retry-failed$/, 409, { detail: 'History of 2 failed job(s) is not synced yet; retry with force=true' })
+    const { user } = await renderAt('/executions?run=e-done-0002')
+    await onSource('live')
+    let release = () => {}
+    const held = new Promise<void>((done) => (release = done))
+    const answer = globalThis.fetch
+    vi.stubGlobal('fetch', async (...asked: Parameters<typeof fetch>) => {
+      if (String(asked[0]).includes('/retry-failed')) await held
+      return answer(...asked)
+    })
+    await user.click(await screen.findByRole('button', { name: /Retry failed jobs/ }))
+    await user.click(within(dialog()).getByRole('button', { name: /Requeue all/ }))
+    await user.click(within(dialog()).getByRole('button', { name: 'Back' }))
+    release()
+    await toastSays('Retry them again in a moment')
+    expect(screen.getByRole('region', { name: 'Notifications' })).not.toHaveTextContent('force=true')
+  })
+
   it('offers no such retry for any other refusal', async () => {
     const api = fakeApi()
     api.fail('POST', /retry-failed$/, 409, { detail: "Execution 'e-done-0002' is paused; resume it first" })

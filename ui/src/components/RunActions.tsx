@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { Ban, CalendarPlus, ChevronDown, ExternalLink, History, OctagonX, Pause, Play, RotateCcw } from 'lucide-react'
 import { kibanaLogsUrl } from '../api/analytics'
-import { cancelExecution, failure, forceFail, historyBehind, pauseExecution, resumeExecution, retryFailed, useStore } from '../api/store'
+import { ActionError, cancelExecution, failure, forceFail, historyBehind, pauseExecution, resumeExecution, retryFailed, useStore } from '../api/store'
 import type { ErrorGroup, Execution } from '../api/types'
 import { num, plural } from '../lib/format'
 import { ActionMenu, Pick, type Action } from './controls'
@@ -138,6 +138,8 @@ export function RunDialogs({ e, errors, act, asked, ask }: { e: Execution; error
           return null
         }
         if (still()) close()
+        // The question that offers to go on without the history is closed by now.
+        if (historyBehind(err)) throw new ActionError('Not requeued: the history does not have all of these failures yet. Retry them again in a moment.', 409)
         throw err
       }
     })
