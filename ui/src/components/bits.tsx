@@ -173,13 +173,14 @@ export function Spark({ values, width = 96, height = 24, color }: { values: numb
   )
 }
 
-/** Finished jobs per interval, the failed ones on top of the bar. */
+/** Finished attempts of jobs per interval, the failed ones on top of the bar. A job that is retried
+ * counts once for each. */
 export function JobBars({ days, per }: { days: { at: string; jobs: number; failed: number }[]; per: 'hour' | 'day' }) {
   const max = Math.max(1, ...days.map((d) => d.jobs))
   return (
-    <div className="minibars" role="img" aria-label={`Jobs per ${per}, failed in red`}>
+    <div className="minibars" role="img" aria-label={`Job attempts per ${per}, failed in red`}>
       {days.map((d) => (
-        <span key={d.at} title={`${new Date(d.at).toLocaleString('en-GB')}: ${num(d.jobs)} jobs, ${num(d.failed)} failed`}>
+        <span key={d.at} title={`${new Date(d.at).toLocaleString('en-GB')}: ${num(d.jobs)} ${d.jobs === 1 ? 'attempt' : 'attempts'}, ${num(d.failed)} failed`}>
           <i className="ok" style={{ height: `${((d.jobs - d.failed) / max) * 100}%` }} />
           <i className="bad" style={{ height: `${(d.failed / max) * 100}%` }} />
         </span>

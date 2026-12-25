@@ -3,11 +3,12 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'reac
 import { ArrowRight, ChevronsDownUp, ChevronsUpDown, Pause, Play, Search, X } from 'lucide-react'
 import { pipelineSummaries, rangeAllowed, type RangeKey } from '../api/analytics'
 import * as historyRead from '../api/history'
-import { useLastRuns, useMaxRangeDays, useStore } from '../api/store'
+import { useLastRuns, type LastRuns } from '../api/lastRuns'
+import { useMaxRangeDays, useStore } from '../api/store'
 import type { PipelineHistory } from '../api/schema'
 import type { Connector, Pipeline } from '../api/types'
 import { useHistory } from '../api/useHistory'
-import { ConnectorIcon, connectorName } from '../components/ConnectorIcon'
+import { ConnectorIcon, connectorName, connectorTypes } from '../components/ConnectorIcon'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Spark, StateBadge } from '../components/bits'
 import { Pick, Segmented, Tip } from '../components/controls'
@@ -17,7 +18,7 @@ import { useLevel } from '../components/levels'
 import { PipelinePanel } from '../components/PipelinePanel'
 import { RunDrawer } from '../components/RunDrawer'
 import { ago, countdown, cronText, num, rate } from '../lib/format'
-import { nextSchedule, stands, type Standing } from '../lib/pipelines'
+import { nextSchedule, olderOpen, stands, type Standing } from '../lib/pipelines'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -59,6 +60,23 @@ function NextRun({ p }: { p: Pipeline }) {
   )
 }
 
+function LastRunCell({ p, runs }: { p: Pipeline; runs: LastRuns }) {
+  const of = runs.of.get(p.name)
+  const older = of ? olderOpen(of) : 0
+  if (!of?.last) return <span className="dim">{runs.known ? runs.none : runs.error ? 'Not read' : '…'}</span>
+  const { state, at, failed_jobs } = of.last
+  return (
+    <span className="flex items-center gap-2 whitespace-nowrap">
+      {state && <StateBadge state={state} />}
+      <span className="dim">
+        {ago(at)}
+        {failed_jobs > 0 && <span className="sub text-fail">{num(failed_jobs)} jobs failed</span>}
+        {older > 0 && <span className="sub text-run">{older === 1 ? '1 older run' : `${num(older)} older runs`} open</span>}
+      </span>
+    </span>
+  )
+}
+
 /** One end of a pipeline: only its icon, named when pointed at. */
 function End({ of }: { of: Connector }) {
   const name = connectorName(of)
@@ -72,7 +90,7 @@ function End({ of }: { of: Connector }) {
 }
 
 const typesOf = (pipelines: Pipeline[], end: 'source' | 'destination') =>
-  [...new Set(pipelines.map((p) => p[end].type))].sort((a, b) => a.localeCompare(b))
+  [...new Set(pipelines.flatMap((p) => connectorTypes(p[end])))].sort((a, b) => a.localeCompare(b))
 
 /** `run`: the address asks for the panel that runs the pipeline, not the one that shows it. */
 export function Pipelines({ run = false }: { run?: boolean }) {
@@ -92,7 +110,7 @@ export function Pipelines({ run = false }: { run?: boolean }) {
   const { history } = useLevel()
   const maxDays = useMaxRangeDays()
   const range: RangeKey = rangeAllowed('7d', history, maxDays) ? '7d' : '24h'
-  const past = useHistory(`pipelines ${range}`, () => historyRead.pipelines(range, maxDays), () => pipelineSummaries(pipelines, range), history)
+  const past = useHistory(`pipelines ${range}`, () => historyRead.pipelines(range, maxDays), () => pipelineSummaries(pipelines, range), history, () => 30_000)
 
   // All but the state, whose choices say how many of these each would leave.
   const found = useMemo(() => {
@@ -101,17 +119,18 @@ export function Pipelines({ run = false }: { run?: boolean }) {
       (p) =>
         (!t || `${p.name} ${p.folder} ${p.description} ${p.source.type} ${connectorName(p.source)} ${p.destination.type} ${connectorName(p.destination)}`.toLowerCase().includes(t)) &&
         (!source || p.source.type === source) &&
-        (!destination || p.destination.type === destination),
+        (!destination || connectorTypes(p.destination).includes(destination)),
     )
   }, [pipelines, q, source, destination])
-  const count = (as: Standing) => found.filter((p) => stands(p, lastRuns.get(p.name), as)).length
+  const count = (as: Standing) => found.filter((p) => stands(p, lastRuns.of.get(p.name), as)).length
 
   const groups = useMemo(() => {
     const map = new Map<string, Pipeline[]>()
-    for (const p of found) if (stands(p, lastRuns.get(p.name), standing)) map.set(p.folder, [...(map.get(p.folder) ?? []), p])
+    for (const p of found) if (stands(p, lastRuns.of.get(p.name), standing)) map.set(p.folder, [...(map.get(p.folder) ?? []), p])
     return [...map.entries()].sort(([a], [b]) => a.localeCompare(b))
-  }, [found, lastRuns, standing])
+  }, [found, lastRuns.of, standing])
 
+  const unread = !lastRuns.known && lastRuns.error !== null && pipelines.some((p) => !lastRuns.of.get(p.name)?.last)
   const filtered = Boolean(q.trim() || source || destination || standing !== 'all')
   const clear = () => {
     setQ('')
@@ -155,7 +174,7 @@ export function Pipelines({ run = false }: { run?: boolean }) {
               { value: 'failed', label: 'Failing', count: count('failed') },
               { value: 'running', label: 'Running', count: count('running') },
               { value: 'paused', label: 'Schedule paused', count: count('paused') },
-              { value: 'never', label: 'Never run', count: count('never') },
+              { value: 'never', label: history ? 'No runs' : 'Never run', title: lastRuns.none, count: lastRuns.known ? count('never') : undefined },
             ]}
           />
           <Pick label="Source" value={source} onChange={setSource} options={[{ value: '', label: 'Any source' }, ...typesOf(pipelines, 'source').map((t) => ({ value: t, label: t }))]} />
@@ -173,7 +192,12 @@ export function Pipelines({ run = false }: { run?: boolean }) {
         </div>
         {past.error && (
           <p className="fail-text" role="alert" style={{ fontSize: 13, padding: '8px 16px' }}>
-            Success rates could not be read: {past.error}
+            Success rates could not be read{past.data ? ' again' : ''}: {past.error}
+          </p>
+        )}
+        {unread && (
+          <p className="fail-text" role="alert" style={{ fontSize: 13, padding: '8px 16px' }}>
+            Some last runs could not be read: {lastRuns.error}
           </p>
         )}
 
@@ -206,8 +230,8 @@ export function Pipelines({ run = false }: { run?: boolean }) {
             {groups.map(([folder, list]) => {
               // A filter looks into closed folders too.
               const closed = !filtered && folders.closed.has(folder)
-              const failed = list.filter((p) => stands(p, lastRuns.get(p.name), 'failed')).length
-              const running = list.filter((p) => stands(p, lastRuns.get(p.name), 'running')).length
+              const failed = list.filter((p) => stands(p, lastRuns.of.get(p.name), 'failed')).length
+              const running = list.filter((p) => stands(p, lastRuns.of.get(p.name), 'running')).length
               return (
                 <TableBody key={folder}>
                   {folder && (
@@ -228,7 +252,6 @@ export function Pipelines({ run = false }: { run?: boolean }) {
                   )}
                   {!closed &&
                     list.map((p) => {
-                      const last = lastRuns.get(p.name)
                       return (
                         <TableRow key={p.name} className="pipeline-row cursor-pointer" data-open={p.name === name ? '' : undefined} onClick={() => open(p)}>
                           <TableCell>
@@ -247,19 +270,9 @@ export function Pipelines({ run = false }: { run?: boolean }) {
                             </span>
                           </TableCell>
                           <TableCell>
-                            {last ? (
-                              <span className="flex items-center gap-2 whitespace-nowrap">
-                                <StateBadge state={last.state} />
-                                <span className="dim">
-                                  {ago(last.created_at)}
-                                  {last.jobs.failed > 0 && <span className="sub text-fail">{num(last.jobs.failed)} jobs failed</span>}
-                                </span>
-                              </span>
-                            ) : (
-                              <span className="dim">Never run</span>
-                            )}
+                            <LastRunCell p={p} runs={lastRuns} />
                           </TableCell>
-                          {history && <TableCell>{past.error ? <span className="dim">Not read</span> : <Success of={past.data?.get(p.name)} loading={past.loading} />}</TableCell>}
+                          {history && <TableCell>{past.error && !past.data ? <span className="dim">Not read</span> : <Success of={past.data?.get(p.name)} loading={past.loading} />}</TableCell>}
                           <TableCell>
                             <NextRun p={p} />
                           </TableCell>
@@ -279,7 +292,7 @@ export function Pipelines({ run = false }: { run?: boolean }) {
       </Card>
 
       <RunDrawer name={run ? name : undefined} from={search.get('from') ?? undefined} onClose={() => navigate(back)} />
-      <PipelinePanel name={run ? undefined : name} onClose={() => navigate('/pipelines')} />
+      <PipelinePanel name={run ? undefined : name} lastRuns={lastRuns} onClose={() => navigate('/pipelines')} />
     </>
   )
 }

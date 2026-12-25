@@ -517,7 +517,7 @@ const pushedSince = (id: string, asked: number) => (pushedAt.get(id) ?? 0) > ask
  * run it never named has ended while there was no stream. */
 const followed = new Set<string>()
 
-const newestFirst = (a: Execution, b: Execution) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.execution_id.localeCompare(a.execution_id)
+export const newestFirst = (a: Execution, b: Execution) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.execution_id.localeCompare(a.execution_id)
 
 function onEvent(event: LiveEvent) {
   pushes += 1
@@ -641,31 +641,6 @@ export function failedRecently(s: State): number {
     else ids.delete(e.execution_id)
   }
   return ids.size
-}
-
-/** The newest run of each pipeline. The list in hand holds the newest 200 of all of them, so a
- * daily pipeline beside a busy one looked as if it had never run. */
-export function useLastRuns(): Map<string, Execution> {
-  const executions = useStore((s) => s.executions)
-  const liveMode = useStore((s) => s.source === 'live')
-  const [read, setRead] = useState<Execution[]>([])
-  useEffect(() => {
-    if (!liveMode) return
-    let alive = true
-    live.read.lastRuns().then(
-      (rows) => alive && setRead(rows.map((r) => live.toExecution(r, undefined, startedBy.schedule, startedBy.dlq))),
-      () => undefined,
-    )
-    return () => {
-      alive = false
-    }
-  }, [liveMode])
-  return useMemo(() => {
-    const last = new Map<string, Execution>()
-    // Those in hand first: of a run that is in both, they are the newer reading.
-    for (const e of [...executions, ...read].sort(newestFirst)) if (!last.has(e.pipeline_name)) last.set(e.pipeline_name, e)
-    return last
-  }, [executions, read])
 }
 
 /** Load the manager's last 24 hours now: the pages that show it call this when they open, so

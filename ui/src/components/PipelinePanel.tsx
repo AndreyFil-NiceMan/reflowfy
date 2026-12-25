@@ -4,6 +4,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ArrowRight, CircleAlert, List, Pause, Play } from 'lucide-react'
 import { pipelineSummaries, dailyRuns, errorsExplorer, rangeAllowed, slowestSteps, type RangeKey } from '../api/analytics'
 import * as historyRead from '../api/history'
+import type { LastRuns } from '../api/lastRuns'
 import type { PipelineHistory as Rates } from '../api/schema'
 import { useErrors, useExecutionPage, useMaxRangeDays, useStore } from '../api/store'
 import type { Execution, Pipeline } from '../api/types'
@@ -12,7 +13,7 @@ import { useAddressParams } from '../lib/addressParams'
 import { stringify } from '../lib/exactJson'
 import { ago, countdown, cronText, dayClock, duration, num, rate, stepModeLabel, triggerLabel } from '../lib/format'
 import { limitText } from '../lib/limits'
-import { nextSchedule } from '../lib/pipelines'
+import { nextSchedule, type LastRun } from '../lib/pipelines'
 import { CopyText, Empty, JobBars, JobsCell, Skeleton, StateBadge } from './bits'
 import { ConnectorIcon, StepIcon } from './ConnectorIcon'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from './levels'
@@ -32,11 +33,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 /** Its recent runs: the rates are over all of them. */
 const RUNS_READ = 50
 
-export function PipelinePanel({ name, onClose }: { name: string | undefined; onClose: () => void }) {
+/** `lastRuns`: as the list shows them, so the two agree. */
+export function PipelinePanel({ name, lastRuns, onClose }: { name: string | undefined; lastRuns: LastRuns; onClose: () => void }) {
   const { pathname, search } = useLocation()
   const p = useStore((s) => s.pipelines.find((x) => x.name === name))
   const problems = useStore((s) => s.problems)
-  const last = useStore((s) => s.executions.find((e) => e.pipeline_name === name))
+  const last = lastRuns.of.get(name ?? '')?.last
   return (
     <Drawer
       open={name !== undefined}
@@ -45,7 +47,7 @@ export function PipelinePanel({ name, onClose }: { name: string | undefined; onC
       sub={
         p && (
           <span className="mt-1 flex items-center gap-2">
-            {last && <StateBadge state={last.state} />}
+            {last?.state && <StateBadge state={last.state} />}
             <span>{p.folder ? `${p.folder}/` : 'No folder'}</span>
             <span aria-hidden="true">·</span>
             <span>{p.kind === 'push' ? 'Records are pushed to it' : 'Pulls from its source'}</span>
@@ -61,7 +63,7 @@ export function PipelinePanel({ name, onClose }: { name: string | undefined; onC
       }
     >
       {p ? (
-        <Body key={p.name} p={p} />
+        <Body key={p.name} p={p} lastRuns={lastRuns} />
       ) : (
         <>
           <Empty title={`No pipeline named ${name}`}>{problems.length === 0 ? 'No file of the project registers it.' : 'It may be in one of the files that did not load.'}</Empty>
@@ -74,12 +76,16 @@ export function PipelinePanel({ name, onClose }: { name: string | undefined; onC
   )
 }
 
-function Body({ p }: { p: Pipeline }) {
+function Body({ p, lastRuns }: { p: Pipeline; lastRuns: LastRuns }) {
   const [params, change] = useAddressParams()
   const page = useExecutionPage({ state: 'all', pipeline: p.name, trigger: '', hours: null, before: null }, RUNS_READ)
   const tab = params.get('tab') ?? 'overview'
   const show = (to: string) => change((q) => (to === 'overview' ? q.delete('tab') : q.set('tab', to)))
   const paused = p.schedules.filter((s) => s.paused).length
+  const last = lastRuns.of.get(p.name)?.last
+  const none = lastRuns.known ? lastRuns.none : 'Not known'
+  // When the last run was is known for longer than the run is kept.
+  const noRuns = !last ? `${none}. Use Run to start one.` : last.kept ? 'Reading the runs' : `No run is kept any more: the last was ${ago(last.at)}.`
   return (
     <Tabs value={tab} onValueChange={(v) => show(String(v))} className="gap-5">
       <TabsList variant="line" aria-label="Pipeline details" className="pipeline-tabs w-full justify-start px-0">
@@ -93,10 +99,10 @@ function Body({ p }: { p: Pipeline }) {
         <TabsTrigger value="configuration">Configuration</TabsTrigger>
       </TabsList>
       <TabsContent value="overview" className="grid gap-5">
-        <Overview p={p} page={page} showRuns={() => show('runs')} />
+        <Overview p={p} page={page} last={last} noRuns={noRuns} none={none} showRuns={() => show('runs')} />
       </TabsContent>
       <TabsContent value="runs" className="grid gap-5">
-        <Runs p={p} page={page} />
+        <Runs p={p} page={page} noRuns={noRuns} />
       </TabsContent>
       <TabsContent value="performance" className="grid gap-5">
         <PipelineHistory name={p.name} />
@@ -128,12 +134,12 @@ const parts = (summary: string) => {
   return { first, rest: rest.join(' · ') }
 }
 
-function Overview({ p, page, showRuns }: { p: Pipeline; page: RunsPage; showRuns: () => void }) {
+function Overview({ p, page, last, noRuns, none, showRuns }: { p: Pipeline; page: RunsPage; last: LastRun | undefined; noRuns: string; none: string; showRuns: () => void }) {
   const { history } = useLevel()
   const maxDays = useMaxRangeDays()
   const range: RangeKey = rangeAllowed('7d', history, maxDays) ? '7d' : '24h'
   const pipelines = useStore((s) => s.pipelines)
-  const past = useHistory(`pipelines ${range}`, () => historyRead.pipelines(range, maxDays), () => pipelineSummaries(pipelines, range), history)
+  const past = useHistory(`pipelines ${range}`, () => historyRead.pipelines(range, maxDays), () => pipelineSummaries(pipelines, range), history, () => 30_000)
   const of: Rates | undefined = past.data?.get(p.name)
   const newest = page.rows[0]
   const failed = newest !== undefined && newest.jobs.failed > 0 ? newest : undefined
@@ -166,14 +172,14 @@ function Overview({ p, page, showRuns }: { p: Pipeline; page: RunsPage; showRuns
       <dl className="pipeline-facts">
         <div>
           <dt>Last run</dt>
-          <dd>{newest ? ago(newest.created_at) : 'Never run'}</dd>
-          <dd>{newest ? triggerLabel(newest.triggered_by) : 'Use Run to start it'}</dd>
+          <dd>{newest ? ago(newest.created_at) : last ? ago(last.at) : page.loading || page.error ? '—' : none}</dd>
+          <dd>{newest ? triggerLabel(newest.triggered_by) : last ? (last.kept ? 'Reading' : 'No longer kept') : page.error ? 'Could not be read' : page.loading ? 'Reading' : 'Use Run to start it'}</dd>
         </div>
         {history && (
           <div>
             <dt>Succeeded, {range === '7d' ? '7 days' : '24 h'}</dt>
             <dd>{of && of.runs > 0 ? rate(of.success_rate) : '—'}</dd>
-            <dd>{past.error ? 'Could not be read' : of ? `${num(of.runs)} runs` : past.loading ? 'Reading' : 'No finished run'}</dd>
+            <dd>{past.error && !past.data ? 'Could not be read' : of ? `${num(of.runs)} runs` : past.loading ? 'Reading' : 'No finished run'}</dd>
           </div>
         )}
         <div>
@@ -197,7 +203,7 @@ function Overview({ p, page, showRuns }: { p: Pipeline; page: RunsPage; showRuns
             </Button>
           </CardAction>
         </CardHeader>
-        <RunsTable page={page} show={5} />
+        <RunsTable page={page} show={5} none={noRuns} />
       </Card>
     </>
   )
@@ -219,13 +225,13 @@ function Failure({ e }: { e: Execution }) {
   )
 }
 
-function RunsTable({ page, show }: { page: RunsPage; show: number }) {
+function RunsTable({ page, show, none }: { page: RunsPage; show: number; none: string }) {
   const navigate = useNavigate()
   const at = useLocation()
   const open = new URLSearchParams(at.search).get('run')
   if (page.error) return <p className="empty" role="alert">The runs could not be read: {page.error}</p>
   if (page.loading) return <Skeleton rows={3} />
-  if (page.rows.length === 0) return <p className="empty">Never run here. Use Run to start the first execution.</p>
+  if (page.rows.length === 0) return <p className="empty">{none}</p>
   return (
     <Table>
       <TableHeader>
@@ -259,7 +265,7 @@ function RunsTable({ page, show }: { page: RunsPage; show: number }) {
   )
 }
 
-function Runs({ p, page }: { p: Pipeline; page: RunsPage }) {
+function Runs({ p, page, noRuns }: { p: Pipeline; page: RunsPage; noRuns: string }) {
   return (
     <Card className="pb-0" render={<section />} aria-labelledby="h-runs">
       <CardHeader>
@@ -271,7 +277,7 @@ function Runs({ p, page }: { p: Pipeline; page: RunsPage }) {
           </Link>
         </CardAction>
       </CardHeader>
-      <RunsTable page={page} show={RUNS_READ} />
+      <RunsTable page={page} show={RUNS_READ} none={noRuns} />
     </Card>
   )
 }
@@ -496,7 +502,7 @@ export function PipelineHistory({ name }: { name: string }) {
                 <TableRow key={s.step}>
                   <TableCell>
                     <strong>{s.step}</strong>
-                    <span className="sub">{stepModeLabel(s.mode)} · {num(s.runs)} jobs</span>
+                    <span className="sub">{stepModeLabel(s.mode)} · {num(s.runs)} {s.runs === 1 ? 'attempt' : 'attempts'}</span>
                   </TableCell>
                   <TableCell style={{ minWidth: 140 }}>
                     <div className="hbar">
@@ -517,9 +523,9 @@ export function PipelineHistory({ name }: { name: string }) {
         <div className="grid gap-5">
           <Card render={<section />} aria-labelledby="h-trend">
             <CardHeader>
-              <CardTitle><h3 id="h-trend">Jobs per {range === '24h' ? 'hour' : 'day'}</h3></CardTitle>
+              <CardTitle><h3 id="h-trend">Job attempts per {range === '24h' ? 'hour' : 'day'}</h3></CardTitle>
               <CardDescription className="num">
-                {num(totalJobs)} jobs · {num(totalFailed)} failed
+                {num(totalJobs)} {totalJobs === 1 ? 'attempt' : 'attempts'} · {num(totalFailed)} failed
               </CardDescription>
             </CardHeader>
             <CardContent>

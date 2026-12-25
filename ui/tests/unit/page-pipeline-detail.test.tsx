@@ -32,10 +32,10 @@ describe('A pipeline on the mock', () => {
 
     await tab(user, /Performance/)
     expect(section('Slowest steps')).toHaveTextContent('p95')
-    expect(section('Jobs per day')).toHaveTextContent('jobs')
+    expect(section('Job attempts per day')).toHaveTextContent('attempts')
 
     await user.click(within(screen.getByRole('group', { name: 'Time range' })).getByRole('button', { name: '24 h' }))
-    expect(screen.getByRole('heading', { name: 'Jobs per hour' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Job attempts per hour' })).toBeInTheDocument()
   })
 
   it('pauses a schedule with a reason, and goes back without pausing', async () => {
@@ -137,7 +137,7 @@ describe('A pipeline on the API', () => {
     await renderAt('/pipelines/enrich_users')
     await onSource('live')
     await waitFor(() => expect(section('Recent runs')).toHaveTextContent('Completed'))
-    expect(section('Recent runs')).not.toHaveTextContent('Never run here')
+    expect(section('Recent runs')).not.toHaveTextContent('Never run')
   })
 
   it('counts over the newest runs, and says when they cannot be read', async () => {
@@ -153,7 +153,7 @@ describe('A pipeline on the API', () => {
     expect(within(section('Runs')).getByRole('link', { name: /Open in Executions/ })).toHaveAttribute('href', '/executions?pipeline=orders_sync')
 
     await act(async () => router.navigate('/pipelines/enrich_users'))
-    await waitFor(() => expect(section('Recent runs')).toHaveTextContent('Never run here.'))
+    await waitFor(() => expect(section('Recent runs')).toHaveTextContent('Never run. Use Run to start one.'))
     api.fail('GET', /^\/executions$/, 500, { detail: 'Internal Server Error' })
     await act(async () => router.navigate('/pipelines/orders_sync'))
     await waitFor(() => expect(section('Recent runs')).toHaveTextContent('The runs could not be read: Internal Server Error'))
@@ -165,7 +165,7 @@ describe('A pipeline on the API', () => {
     await renderAt('/pipelines/enrich_users')
     await onSource('live')
     await titled('enrich_users')
-    expect(section('Recent runs')).toHaveTextContent('Never run here.')
+    expect(section('Recent runs')).toHaveTextContent('Never run. Use Run to start one.')
     expect(screen.getByRole('dialog')).toHaveTextContent('Last runNever run')
   })
 
@@ -182,6 +182,46 @@ describe('A pipeline on the API', () => {
     expect(chain).toHaveTextContent('KafkaDestination')
     await tab(user, /Configuration/)
     expect(screen.getByText('on_execution_complete / _failed')).toBeInTheDocument()
+  })
+})
+
+describe('The last run of a pipeline in its panel', () => {
+  const header = () => screen.getByRole('dialog').querySelector('[data-slot=sheet-description]')
+
+  it('is the one the list shows, however many newer ones other pipelines have', async () => {
+    const api = fakeApi()
+    api.db.executions = [
+      ...Array.from({ length: 230 }, (_, i) => execution({ execution_id: `e-busy-${i}`, state: 'completed', created_at: ago(i / 10) })),
+      execution({ execution_id: 'e-daily', pipeline_name: 'enrich_users', state: 'failed', created_at: ago(600), completed_at: ago(598) }),
+    ]
+    await renderAt('/pipelines/enrich_users')
+    await onSource('live')
+    await waitFor(() => expect(header()).toHaveTextContent('Failed'))
+  })
+
+  it('comes from its schedule once the run is purged and there is no history', async () => {
+    const api = fakeApi()
+    api.db.executions = []
+    api.db.schedules[0].last_execution_id = 'sched-gone'
+    await renderAt('/pipelines/orders_sync')
+    await onSource('live')
+    await titled('orders_sync')
+    await waitFor(() => expect(section('Recent runs')).toHaveTextContent('No run is kept any more: the last was 22 h ago.'))
+    expect(screen.getByRole('dialog')).toHaveTextContent('Last run22 h agoNo longer kept')
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('Never run')
+  })
+
+  it('is not said to be none when the runs cannot be read', async () => {
+    const api = fakeApi()
+    const { router } = await renderAt('/pipelines')
+    await onSource('live')
+    await screen.findByText('enrich_users')
+    api.db.executions = []
+    api.fail('GET', /^\/executions$/, 502, { detail: 'The manager is unavailable' })
+    await act(async () => router.navigate('/pipelines/enrich_users'))
+    await waitFor(() => expect(section('Recent runs')).toHaveTextContent('The runs could not be read'))
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('Last run—Use Run')
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('Never run')
   })
 })
 
@@ -203,18 +243,19 @@ describe('A pipeline with history on', () => {
     await onSource('live')
     await waitFor(() => expect(section('Slowest steps')).toHaveTextContent('stamp'))
     const steps = within(section('Slowest steps')).getAllByRole('row').slice(1)
-    expect(steps.map((r) => r.textContent)).toEqual(['stampper record · 12 jobs900 ms40 ms1s4', 'add_taxbatch · 12 jobs12 ms3 ms20 ms—'])
+    expect(steps.map((r) => r.textContent)).toEqual(['stampper record · 12 attempts900 ms40 ms1s4', 'add_taxbatch · 12 attempts12 ms3 ms20 ms—'])
     // Seven days, a bar each: a day with no job is an empty bar, not a gap.
-    expect(section('Jobs per day')).toHaveTextContent('50 jobs · 4 failed')
-    const bars = within(section('Jobs per day')).getByRole('img').children
+    expect(section('Job attempts per day')).toHaveTextContent('50 attempts · 4 failed')
+    const bars = within(section('Job attempts per day')).getByRole('img').children
     expect(bars.length).toBeGreaterThanOrEqual(7)
+    expect(within(section('Job attempts per day')).getByTitle(/: 40 attempts, 4 failed$/)).toBeInTheDocument()
     expect(section('Top errors')).toHaveTextContent('DestinationError')
     expect(section('Top errors')).toHaveTextContent('4 jobs')
     expect(api.sent('GET', /\/timeseries$/).at(-1)!.query).toMatchObject({ interval: '1d' })
 
     api.db.history.points = { jobs: [{ at: new Date(hour).toISOString(), value: 3 }] }
     await user.click(within(screen.getByRole('group', { name: 'Time range' })).getByRole('button', { name: '24 h' }))
-    await waitFor(() => expect(section('Jobs per hour')).toHaveTextContent('3 jobs · 0 failed'))
+    await waitFor(() => expect(section('Job attempts per hour')).toHaveTextContent('3 attempts · 0 failed'))
     expect(api.sent('GET', /\/timeseries$/).at(-1)!.query).toMatchObject({ interval: '1h' })
   })
 
@@ -224,7 +265,7 @@ describe('A pipeline with history on', () => {
     await renderAt('/pipelines/enrich_users?tab=performance')
     await onSource('live')
     await screen.findByText('No job ran a step in this range.')
-    expect(section('Jobs per day')).toHaveTextContent('0 jobs · 0 failed')
+    expect(section('Job attempts per day')).toHaveTextContent('0 attempts · 0 failed')
   })
 
   it('says so when the history does not answer', async () => {
