@@ -165,7 +165,7 @@ def test_the_record_without_the_field_is_named_past_one_that_is_text(project: Pr
     failed = project.cli("test", "cli_service_odd", "--no-input", env=env)
     said = " ".join(failed.text.split())
     assert failed.code == 1 and "currency" in said, str(failed)
-    assert "record 2" in said or "Record 2" in said or "index 2" in said, str(failed)
+    assert "record 3 of 3" in said, said
     sent = project.cli("test", "cli_service_keyed", "--no-input", env=env)
     assert sent.code == 0, str(sent)
 

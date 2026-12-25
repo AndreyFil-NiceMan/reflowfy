@@ -58,9 +58,9 @@ unit = [
     "tests/unit/test_async_transformations.py::test_the_first_failing_record_fails_the_step_naming_it_and_cancels_the_rest", "tests/unit/test_async_transformations.py::test_a_failing_record_fails_the_worker_job_naming_it",
     "tests/unit/test_transformation_authoring.py::TestPerRecordStepContract::test_the_decorated_form_is_checked_too",
     "tests/unit/test_cli_gaps.py::TestRenderFailure::test_the_failing_record_is_truncated_without_verbose",
-    "tests/unit/test_worker_never_stuck.py",
+    "tests/unit/test_worker_never_stuck.py::TestTheWorkerOutlivesTheCode::test_a_per_record_step",
 ]
-e2e = ["tests/e2e/test_framework_gaps.py::TestTransformations::test_a_per_record_step_returning_a_tuple_fails_the_job", "tests/e2e/cli/test_round10_cli.py::test_a_failing_record_is_shown", "tests/e2e/test_async_transform.py::TestAsyncTransformations::test_a_500_fails_the_job_naming_the_transformation_and_the_record"]
+e2e = ["tests/e2e/test_framework_gaps.py::TestTransformations::test_a_per_record_step_returning_a_tuple_fails_the_job", "tests/e2e/cli/test_round10_cli.py::test_a_failing_record_is_shown", "tests/e2e/cli/test_service_faults_cli.py::test_the_record_without_the_field_is_named_past_one_that_is_text", "tests/e2e/test_async_transform.py::TestAsyncTransformations::test_a_500_fails_the_job_naming_the_transformation_and_the_record"]
 e2e_dist = ["tests/e2e_distributed/test_framework_gaps.py::TestTransformations::test_the_per_record_return_contract_fails_jobs", "tests/e2e_distributed/test_async_pipelines.py::TestAsyncFailures::test_a_failing_lookup_fails_its_job_naming_the_record_and_retry_failed_finishes"]
 [cover.observability]
 none = "The wording of an existing error."
