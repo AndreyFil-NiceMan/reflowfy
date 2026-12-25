@@ -38,13 +38,11 @@ describe('the shell on the mock', () => {
     expect(router.state.location.pathname).toBe('/')
   })
 
-  it('leads to the pipelines from the top bar and signs out', async () => {
+  it('has no run button in the top bar, and signs out', async () => {
     noApi()
     const { user, router } = await renderAt('/')
     await onSource('mock')
-    await user.click(screen.getByRole('link', { name: 'Run pipeline' }))
-    expect(router.state.location.pathname + router.state.location.search).toBe('/pipelines')
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Run pipeline' })).toBeNull()
     sessionStorage.setItem('reflowfy.token', 't')
     await user.click(within(rail()).getByRole('link', { name: /Sign out/ }))
     expect(router.state.location.pathname).toBe('/sign-in')

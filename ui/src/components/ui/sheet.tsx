@@ -41,14 +41,17 @@ function SheetContent({
   children,
   side = "right",
   showCloseButton = true,
+  onTop = false,
   ...props
 }: SheetPrimitive.Popup.Props & {
   side?: "top" | "right" | "bottom" | "left"
   showCloseButton?: boolean
+  /** Over another sheet, which gets darker. */
+  onTop?: boolean
 }) {
   return (
     <SheetPortal>
-      <SheetOverlay />
+      <SheetOverlay forceRender={onTop} className={onTop ? "bg-black/25" : undefined} />
       <SheetPrimitive.Popup
         data-slot="sheet-content"
         data-side={side}

@@ -2,6 +2,7 @@
 project's preview prints and locks."""
 
 import json
+import socket
 import subprocess
 import uuid
 from pathlib import Path
@@ -92,6 +93,23 @@ def check_run_build_and_addresses(project: Any) -> None:
 
 def test_run_reuses_the_build_cache_and_says_where_the_stack_is(project):
     check_run_build_and_addresses(project)
+
+
+def check_a_silent_docker_ends_the_build(project: Any) -> None:
+    """The real docker client against an address that takes the connection and never answers:
+    `build` and `run --build` say so and exit. They used to wait for ever."""
+    (project.path / "uv.lock").write_text("version = 1\n")
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        env = {"DOCKER_HOST": f"tcp://127.0.0.1:{silent.getsockname()[1]}"}
+        for args in (["build", "--registry", "r.local", "--no-push"], ["run", "--build"]):
+            done = project.cli(*args, env=env)
+            said = " ".join(done.text.split())
+            assert done.code == 1 and "Docker is not responding" in said, str(done)
+            assert "Traceback" not in said, str(done)
+
+
+def test_a_docker_that_never_answers_ends_the_build(project):
+    check_a_silent_docker_ends_the_build(project)
 
 
 def test_the_preview_adds_the_jobs_up_and_repeats_no_execution_id(project):

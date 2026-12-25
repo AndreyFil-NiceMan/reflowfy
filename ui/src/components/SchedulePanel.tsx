@@ -1,0 +1,156 @@
+// What one schedule does, when it runs next and how its last runs went.
+import { Link } from 'react-router-dom'
+import { ArrowUpRight, CalendarClock, Pause, Play } from 'lucide-react'
+import { useExecutionPage, useStore } from '../api/store'
+import type { Schedule } from '../api/types'
+import { ago, clock, countdown, cronText, dayClock, dayWord, duration, num } from '../lib/format'
+import { ParamTags, Skeleton, StateBadge } from './bits'
+import { Drawer } from './overlays'
+import { PauseSchedule, useResume } from './PauseSchedule'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table'
+
+const NEXT_SHOWN = 5
+const RUNS_SHOWN = 5
+
+export function SchedulePanel({ schedule: s, now, onOpen, onClose }: { schedule: Schedule | null; now: number; onOpen: (s: Schedule) => void; onClose: () => void }) {
+  return (
+    <Drawer
+      open={s !== null}
+      onClose={onClose}
+      title={s?.schedule_name}
+      sub={s && `${s.pipeline_name} · ${cronText(s.cron)}`}
+      actions={
+        s && (
+          <Link className={buttonVariants({ variant: 'outline', size: 'sm' })} to={`/pipelines/${s.pipeline_name}`}>
+            Open pipeline <ArrowUpRight />
+          </Link>
+        )
+      }
+    >
+      {s && <Details key={`${s.pipeline_name}/${s.schedule_name}`} s={s} now={now} onOpen={onOpen} />}
+    </Drawer>
+  )
+}
+
+function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Schedule) => void }) {
+  const resume = useResume()
+  const schedules = useStore((x) => x.schedules)
+  const siblings = schedules.filter((x) => x.pipeline_name === s.pipeline_name && x.schedule_name !== s.schedule_name)
+  const alsoPaused = siblings.filter((x) => x.paused).length
+  // A run does not say which schedule of its pipeline started it.
+  const page = useExecutionPage({ state: 'all', pipeline: s.pipeline_name, trigger: 'schedule', hours: null, before: null }, RUNS_SHOWN)
+  const next = s.upcoming_runs?.length ? s.upcoming_runs.slice(0, NEXT_SHOWN) : [s.next_run_at]
+
+  return (
+    <>
+      {s.paused ? (
+        <Alert className="flex items-center gap-3 border-warn/30 bg-warn-soft">
+          <Pause size={16} className="shrink-0 text-warn" aria-hidden="true" />
+          <div className="mr-auto">
+            <AlertTitle>Paused {ago(s.paused_at, now)}</AlertTitle>
+            <AlertDescription>{s.paused_reason ?? 'No reason given'}</AlertDescription>
+          </div>
+          {alsoPaused > 0 && (
+            <Button variant="outline" size="sm" onClick={() => resume(s, true)}>
+              Resume all {alsoPaused + 1}
+            </Button>
+          )}
+          <Button size="sm" onClick={() => resume(s)}>
+            <Play /> Resume
+          </Button>
+        </Alert>
+      ) : (
+        <Alert className="flex items-center gap-3">
+          <CalendarClock size={16} className="shrink-0" aria-hidden="true" />
+          <div className="mr-auto">
+            <AlertTitle className="num">Runs in {countdown(s.next_run_at, now)}</AlertTitle>
+            <AlertDescription className="num">{dayClock(s.next_run_at)}</AlertDescription>
+          </div>
+          <PauseSchedule schedule={s} others={siblings.filter((x) => !x.paused).length} button={<Button variant="outline" size="sm" />}>
+            <Pause /> Pause
+          </PauseSchedule>
+        </Alert>
+      )}
+
+      <dl className="kv border-t pt-5">
+        {s.description && (
+          <>
+            <dt>Description</dt>
+            <dd>{s.description}</dd>
+          </>
+        )}
+        <dt>Cron</dt>
+        <dd>
+          <span className="mono">{s.cron}</span> <span className="dim ml-1">UTC</span>
+        </dd>
+        <dt>Parameters</dt>
+        <dd>
+          <ParamTags params={s.params} />
+        </dd>
+        {!s.paused && (
+          <>
+            <dt>Next runs</dt>
+            <dd className="num whitespace-normal">{next.map((at) => `${dayWord(at)} ${clock(at)}`.trim()).join(', ')}</dd>
+          </>
+        )}
+      </dl>
+
+      <section className="section" aria-labelledby="h-runs">
+        <h3 id="h-runs" style={{ fontSize: 14 }}>
+          Recent runs {siblings.length > 0 && <span className="font-normal text-muted-foreground">from all schedules of this pipeline</span>}
+        </h3>
+        {page.error ? (
+          <p className="fail-text" role="alert">
+            The runs could not be read: {page.error}
+          </p>
+        ) : page.loading ? (
+          <Skeleton rows={3} />
+        ) : page.rows.length === 0 ? (
+          <p className="dim">No scheduled run is kept.</p>
+        ) : (
+          <div className="overflow-hidden rounded-lg border">
+            <Table>
+              <TableBody>
+                {page.rows.map((e) => (
+                  <TableRow key={e.execution_id}>
+                    <TableCell>
+                      <Link className="primary-cell num" to={`/executions/${e.execution_id}`}>
+                        {dayClock(e.created_at)}
+                      </Link>
+                    </TableCell>
+                    <TableCell>
+                      <StateBadge state={e.state} />
+                    </TableCell>
+                    <TableCell className="num text-right">{e.records_known ? `${num(e.records_out)} records` : ''}</TableCell>
+                    <TableCell className="num text-right text-muted-foreground">
+                      {e.completed_at ? duration(Date.parse(e.completed_at) - Date.parse(e.started_at ?? e.created_at)) : 'Not finished'}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </section>
+
+      {siblings.length > 0 && (
+        <section className="section" aria-labelledby="h-siblings">
+          <h3 id="h-siblings" style={{ fontSize: 14 }}>
+            Other schedules of this pipeline
+          </h3>
+          <div className="grid gap-2">
+            {siblings.map((x) => (
+              <Button key={x.schedule_name} variant="outline" className="h-10 justify-start" onClick={() => onOpen(x)}>
+                {x.schedule_name}
+                <span className="font-normal text-muted-foreground">{cronText(x.cron)}</span>
+                <span className={`ml-auto font-normal ${x.paused ? 'text-warn' : 'num'}`}>{x.paused ? 'Paused' : `in ${countdown(x.next_run_at, now)}`}</span>
+              </Button>
+            ))}
+          </div>
+        </section>
+      )}
+    </>
+  )
+}

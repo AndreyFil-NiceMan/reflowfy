@@ -116,20 +116,15 @@ def _arrived(run: str) -> List[Any]:
 FEW = {"term": {"status": "few"}}
 
 
-def test_the_projects_elasticsearch_sources_are_offered(api: httpx.Client) -> None:
+def test_only_the_sources_folder_is_offered(api: httpx.Client) -> None:
     answer = api.get("/archaeologist/sources").json()
     assert answer["enabled"] is True
     offered = {s["name"]: s for s in answer["sources"]}
-    assert offered["example_elastic"]["kind"] == "function"
     assert offered["example_elastic"]["index"] == "logs-*"
-    assert offered["e2e_arch_reads"]["kind"] == "pipeline"
-    # Its address comes from a parameter with no default.
-    assert "e2e_arch_needs_run" not in offered
-    assert PIPELINE not in offered
-    # The catalog describes a pipeline's source from the same defaults.
+    # A pipeline that reads Elasticsearch is listed as a pipeline, not as a source.
+    assert not {"e2e_arch_reads", PIPELINE} & set(offered)
     listed = {p["name"]: p for p in api.get("/pipelines").json()["pipelines"]}
     assert listed["e2e_arch_reads"]["source"]["config"]["index"] == "e2e-arch"
-    assert listed["e2e_arch_needs_run"]["source"] is not None
 
 
 def test_every_match_is_counted_and_each_id_once(api: httpx.Client, index: str) -> None:
@@ -172,8 +167,7 @@ def test_the_run_gets_exactly_what_was_loaded(
         es.delete(index=index, id="late", refresh=True)
 
     assert stats["state"] == "completed" and stats["records_in"] == 3, stats
-    ids = sorted(r["customer.id"] for r in _arrived(run))
-    assert ids == [2**62 + i for i in range(3)]
+    assert sorted(_arrived(run)) == [2**62 + i for i in range(3)]
     assert stats["reason"].startswith(
         f"INC-7; Archaeologist: example_elastic, {index}, customer.id"
     )
@@ -191,10 +185,6 @@ def test_what_is_refused_says_why(api: httpx.Client, index: str) -> None:
     assert _search(api, index, FEW, id_field="order*").status_code == 422
     assert _search(api, index, {"query": FEW, "size": 3}).status_code == 422
     assert _search(api, index, {"query": "few"}).status_code == 422
-    other = _search(api, index, FEW, source="e2e_arch_not_es")
-    assert other.status_code == 422 and "Elasticsearch refused the search" in other.text
-    down = _search(api, index, FEW, source="e2e_arch_down")
-    assert down.status_code == 503 and "Elasticsearch did not answer" in down.text
 
 
 def test_an_index_that_may_not_be_read_says_so(
@@ -221,7 +211,7 @@ def test_a_run_that_is_refused_keeps_the_search(api: httpx.Client, index: str) -
 
     assert accepted.status_code == 202, accepted.text
     assert _wait(api, accepted.json()["execution_id"])["state"] == "completed"
-    assert sorted(r["order_id"] for r in _arrived(run)) == ["few-0", "few-1", "few-2"]
+    assert sorted(_arrived(run)) == ["few-0", "few-1", "few-2"]
 
 
 def test_a_new_search_closes_the_one_it_replaces(api: httpx.Client, index: str) -> None:
@@ -240,6 +230,12 @@ archive = elastic_source(url="{ES_URL}", index="archive", base_query={{}})
 
 def orders() -> BaseSource:
     return elastic_source(url="{ES_URL}", index="orders-*", base_query={{}})
+
+def down() -> BaseSource:
+    return elastic_source(url="http://127.0.0.1:9", index="x", base_query={{}})
+
+def not_elasticsearch() -> BaseSource:
+    return elastic_source(url="{MOCK_URL}", index="x", base_query={{}})
 
 called = []
 
@@ -271,6 +267,16 @@ def test_a_function_without_an_annotation_is_not_called(own: TestClient) -> None
     assert offered["archive"]["index"] == "archive" and offered["orders"]["index"] == "orders-*"
     assert "plain" not in offered
     assert sys.modules["sources.arch_e2e"].called == []
+
+
+def test_a_source_that_does_not_answer_as_elasticsearch_says_so(
+    own: TestClient, index: str
+) -> None:
+    asked = {**ASKED, "index": index}
+    other = own.post("/archaeologist/search", json={**asked, "source": "not_elasticsearch"})
+    assert other.status_code == 422 and "Elasticsearch refused the search" in other.text
+    down = own.post("/archaeologist/search", json={**asked, "source": "down"})
+    assert down.status_code == 503 and "Elasticsearch did not answer" in down.text
 
 
 def test_a_deployment_can_turn_it_off(

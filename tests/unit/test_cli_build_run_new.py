@@ -769,6 +769,19 @@ class TestBaseImage:
         result = cli("run", "--build", "-d")
         assert result.exit_code == 0 and "is not loaded" not in result.output
 
+    @pytest.mark.parametrize("args", [("build", "--registry", "reg"), ("run", "--build")])
+    def test_docker_that_never_answers_ends_the_command(self, docker, commands, monkeypatch, args):
+        # Both printed their first line and then waited for ever.
+        def silent(cmd: List[str], *, timeout: float, **kwargs: Any) -> None:
+            raise subprocess.TimeoutExpired(cmd, timeout)
+
+        monkeypatch.setattr(utils, "_run_quietly", silent)
+        result = cli(*args)
+
+        assert result.exit_code == 1, result.output
+        assert "Docker is not responding" in result.output and "Restart Docker" in result.output
+        assert docker.build.call_count == 0 and commands == []
+
     def test_build_uses_the_image_from_dot_env(self, docker, tmp_path, monkeypatch):
         (tmp_path / ".env").write_text("REFLOWFY_BASE_IMAGE=base:from-env-file\n")
         monkeypatch.setattr(

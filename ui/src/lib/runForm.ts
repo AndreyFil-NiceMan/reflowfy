@@ -1,5 +1,5 @@
 // What a run is started with, as a form holds it: the parameters a pipeline declares, the records
-// of a push pipeline, both limits, the reason and the time. The run page and the DLQ's side panel
+// of a push pipeline, both limits, the reason and the time. The run panel and the DLQ's side panel
 // share it. Fields and their errors go by the id of their input (`p-<name>` for a parameter), so a
 // parameter called `reason` is not the run's reason.
 import { useMemo, useState } from 'react'

@@ -1,10 +1,12 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
+import type { UserEvent } from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { ago, execution, fakeApi, history, noApi } from './fakeApi'
 import { onSource, renderAt, titled, toastSays } from './render'
 
-const section = (name: string) => screen.getByRole('heading', { name, level: 2 }).closest('section')!
-const dialog = () => screen.getByRole('dialog')
+const section = (name: string) => screen.getByRole('heading', { name, level: 3 }).closest('section')!
+const dialog = () => screen.getByRole('dialog', { name: /^Pause / })
+const tab = (user: UserEvent, name: RegExp) => user.click(screen.getByRole('tab', { name }))
 
 describe('A pipeline on the mock', () => {
   it('shows what a job does, its class, settings, history and recent runs', async () => {
@@ -13,6 +15,10 @@ describe('A pipeline on the mock', () => {
     await onSource('mock')
     await titled('orders_to_kafka')
     expect(section('What a job does')).toHaveTextContent('elastic')
+    expect(section('Recent runs')).toHaveTextContent('Records out')
+    expect(screen.getByRole('dialog')).toHaveTextContent(/Succeeded, 7 days\d/)
+
+    await tab(user, /Configuration/)
     expect(screen.getByText('reflowfy test orders_to_kafka')).toBeInTheDocument()
     // The API does not send a pipeline's code, so the page must not show any as if it did.
     expect(screen.queryByText('Pipeline class')).not.toBeInTheDocument()
@@ -22,7 +28,8 @@ describe('A pipeline on the mock', () => {
     expect(section('Settings')).toHaveTextContent('2 retries')
     expect(section('Settings')).toHaveTextContent('on_execution_complete / _failed')
     expect(section('Parameters')).toHaveTextContent('active | inactive | all')
-    expect(section('Recent runs')).toHaveTextContent(/runs? ·/)
+
+    await tab(user, /Performance/)
     expect(section('Slowest steps')).toHaveTextContent('p95')
     expect(section('Jobs per day')).toHaveTextContent('jobs')
 
@@ -32,7 +39,7 @@ describe('A pipeline on the mock', () => {
 
   it('pauses a schedule with a reason, and goes back without pausing', async () => {
     noApi()
-    const { user } = await renderAt('/pipelines/orders_to_kafka')
+    const { user } = await renderAt('/pipelines/orders_to_kafka?tab=schedules')
     await onSource('mock')
     await user.click(within(section('Schedules')).getByRole('button', { name: /Pause/ }))
     expect(dialog()).toHaveTextContent('Pause nightly?')
@@ -50,7 +57,7 @@ describe('A pipeline on the mock', () => {
 
   it('shows a push pipeline with its records parameter and no schedules', async () => {
     noApi()
-    await renderAt('/pipelines/order_enrichment')
+    const { user } = await renderAt('/pipelines/order_enrichment?tab=configuration')
     await onSource('mock')
     expect(section('Parameters')).toHaveTextContent('plus records, the pushed list')
     expect(section('Parameters')).toHaveTextContent('The pushed records, split into jobs of 100.')
@@ -58,44 +65,46 @@ describe('A pipeline on the mock', () => {
     expect(section('Settings')).toHaveTextContent('Off (duplicates allowed)')
     expect(section('Settings')).toHaveTextContent('Off: failed jobs stay failed')
     expect(section('Settings')).toHaveTextContent('Record rate limit3,000 records / min')
+    await tab(user, /Schedules/)
     expect(section('Schedules')).toHaveTextContent('Runs only on demand.')
   })
 
   it('says when a pipeline takes no parameters', async () => {
     noApi()
-    await renderAt('/pipelines/fx_rates_ingest')
+    await renderAt('/pipelines/fx_rates_ingest?tab=configuration')
     await onSource('mock')
     expect(section('Parameters')).toHaveTextContent('This pipeline takes no parameters.')
   })
 
   it('asks for the history level when it is off', async () => {
     noApi()
-    const { store } = await renderAt('/pipelines/customer_sync')
+    const { store, user } = await renderAt('/pipelines/customer_sync?tab=performance')
     await onSource('mock')
     act(() => store.setLevel('live'))
     await waitFor(() => expect(section('History')).toHaveTextContent('Needs analytics (ClickHouse history)'))
+    await tab(user, /Schedules/)
     expect(section('Schedules')).toHaveTextContent('Paused')
+    await tab(user, /Overview/)
+    expect(screen.queryByText(/^Succeeded/)).toBeNull()
   })
 
   it('says an unknown pipeline is not found', async () => {
     noApi()
     await renderAt('/pipelines/nope')
     await onSource('mock')
-    await titled('Pipeline not found')
-    expect(screen.getByText('No pipeline named nope')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'All pipelines' })).toHaveAttribute('href', '/pipelines')
+    expect(await screen.findByText('No pipeline named nope')).toBeInTheDocument()
+    expect(screen.getByText('No file of the project registers it.')).toBeInTheDocument()
   })
 })
 
 describe('A pipeline on the API', () => {
   it('pauses and resumes its schedule through the API', async () => {
     const api = fakeApi()
-    const { user } = await renderAt('/pipelines/orders_sync')
+    const { user } = await renderAt('/pipelines/orders_sync?tab=schedules')
     await onSource('live')
     await titled('orders_sync')
     await waitFor(() => expect(section('Schedules')).toHaveTextContent('nightly'))
-    expect(section('Schedules')).toHaveTextContent('Not yet')
-    expect(section('Recent runs')).toHaveTextContent('2 runs')
+    expect(within(section('Schedules')).queryByRole('link')).toBeNull() // it has not run yet
 
     await user.click(within(section('Schedules')).getByRole('button', { name: /Pause/ }))
     await user.click(within(dialog()).getByRole('button', { name: /Pause schedule/ }))
@@ -111,7 +120,7 @@ describe('A pipeline on the API', () => {
   it('reports a pause the API refused', async () => {
     const api = fakeApi()
     api.fail('POST', /\/pause$/, 502, {})
-    const { user } = await renderAt('/pipelines/orders_sync')
+    const { user } = await renderAt('/pipelines/orders_sync?tab=schedules')
     await onSource('live')
     await waitFor(() => expect(section('Schedules')).toHaveTextContent('nightly'))
     await user.click(within(section('Schedules')).getByRole('button', { name: /Pause/ }))
@@ -127,16 +136,21 @@ describe('A pipeline on the API', () => {
     ]
     await renderAt('/pipelines/enrich_users')
     await onSource('live')
-    await waitFor(() => expect(section('Recent runs')).toHaveTextContent('1 run · 100% of finished runs completed'))
+    await waitFor(() => expect(section('Recent runs')).toHaveTextContent('Completed'))
     expect(section('Recent runs')).not.toHaveTextContent('Never run here')
   })
 
   it('counts over the newest runs, and says when they cannot be read', async () => {
     const api = fakeApi()
     api.db.executions = Array.from({ length: 60 }, (_, i) => execution({ execution_id: `e-${i}`, state: 'completed', created_at: ago(i), completed_at: ago(i) }))
-    const { router } = await renderAt('/pipelines/orders_sync')
+    const { router, user } = await renderAt('/pipelines/orders_sync')
     await onSource('live')
-    await waitFor(() => expect(section('Recent runs')).toHaveTextContent('Newest 50 runs'))
+    await waitFor(() => expect(within(section('Recent runs')).getAllByRole('row')).toHaveLength(6))
+    expect(screen.getByRole('dialog')).toHaveTextContent('typical of the last 50')
+    await user.click(screen.getByRole('button', { name: /More runs/ }))
+    expect(section('Runs')).toHaveTextContent('Newest 50')
+    expect(within(section('Runs')).getAllByRole('row')).toHaveLength(51)
+    expect(within(section('Runs')).getByRole('link', { name: /Open in Executions/ })).toHaveAttribute('href', '/executions?pipeline=orders_sync')
 
     await act(async () => router.navigate('/pipelines/enrich_users'))
     await waitFor(() => expect(section('Recent runs')).toHaveTextContent('Never run here.'))
@@ -152,12 +166,12 @@ describe('A pipeline on the API', () => {
     await onSource('live')
     await titled('enrich_users')
     expect(section('Recent runs')).toHaveTextContent('Never run here.')
-    expect(section('Recent runs')).toHaveTextContent('0 runs')
+    expect(screen.getByRole('dialog')).toHaveTextContent('Last runNever run')
   })
 
   it('shows the source, how each step runs and the destination the API describes', async () => {
     fakeApi()
-    await renderAt('/pipelines/orders_sync')
+    const { user } = await renderAt('/pipelines/orders_sync')
     await onSource('live')
     await titled('orders_sync')
     const chain = section('What a job does')
@@ -166,6 +180,7 @@ describe('A pipeline on the API', () => {
     expect(chain).toHaveTextContent('add_taxbatch')
     expect(chain).toHaveTextContent('stampper record')
     expect(chain).toHaveTextContent('KafkaDestination')
+    await tab(user, /Configuration/)
     expect(screen.getByText('on_execution_complete / _failed')).toBeInTheDocument()
   })
 })
@@ -184,7 +199,7 @@ describe('A pipeline with history on', () => {
         failures: [{ at: new Date(day).toISOString(), value: 4 }],
       },
     })
-    const { user } = await renderAt('/pipelines/orders_sync')
+    const { user } = await renderAt('/pipelines/orders_sync?tab=performance')
     await onSource('live')
     await waitFor(() => expect(section('Slowest steps')).toHaveTextContent('stamp'))
     const steps = within(section('Slowest steps')).getAllByRole('row').slice(1)
@@ -206,7 +221,7 @@ describe('A pipeline with history on', () => {
   it('says when no job ran, and when the history does not answer', async () => {
     const api = fakeApi()
     api.db.history = history()
-    await renderAt('/pipelines/enrich_users')
+    await renderAt('/pipelines/enrich_users?tab=performance')
     await onSource('live')
     await screen.findByText('No job ran a step in this range.')
     expect(section('Jobs per day')).toHaveTextContent('0 jobs · 0 failed')
@@ -216,7 +231,7 @@ describe('A pipeline with history on', () => {
     const api = fakeApi()
     api.db.history = history()
     api.fail('GET', /\/steps$/, 503, { detail: 'ClickHouse did not answer' })
-    await renderAt('/pipelines/orders_sync')
+    await renderAt('/pipelines/orders_sync?tab=performance')
     await onSource('live')
     await screen.findByText('The history could not be read')
     expect(screen.getByText('ClickHouse did not answer')).toBeInTheDocument()

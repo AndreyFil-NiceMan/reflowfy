@@ -1,0 +1,17 @@
+feature = "build says when Docker does not respond"
+
+[[cover]]
+what = """`reflowfy build` and `run --build` ask Docker for the base image first. When Docker takes the
+question and never answers, they say so after 20 seconds and exit 1; they used to wait for ever
+after their first line."""
+source = ["reflowfy/cli/utils.py"]
+unit = [
+    "tests/unit/test_cli_build_run_new.py::TestBaseImage::test_docker_that_never_answers_ends_the_command",
+]
+e2e = ["tests/e2e/cli/test_run_stack.py::test_a_docker_that_never_answers_ends_the_build"]
+e2e_dist = [
+    "tests/e2e_distributed/test_cli_cancel.py::test_a_docker_that_never_answers_ends_the_build",
+]
+
+[cover.observability]
+none = "a CLI command run by hand: the message on the terminal and the exit code are the result, no service or job is involved"

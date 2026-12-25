@@ -108,11 +108,10 @@ export function jobsIn(e: Execution, [from, to]: Window, now: number): Totals {
   return { done: part(finished(e)), failed: part(e.jobs.failed), records: part(e.records_out) }
 }
 
+export const added = (a: Totals, b: Totals): Totals => ({ done: a.done + b.done, failed: a.failed + b.failed, records: a.records + b.records })
+
 export function totalsOf(runs: Execution[], window: Window, now: number): Totals {
-  return runs.reduce((sum, e) => {
-    const t = jobsIn(e, window, now)
-    return { done: sum.done + t.done, failed: sum.failed + t.failed, records: sum.records + t.records }
-  }, NOTHING)
+  return runs.reduce((sum, e) => added(sum, jobsIn(e, window, now)), NOTHING)
 }
 
 export interface Bucket {
@@ -213,6 +212,23 @@ export function layOut(runs: Execution[], [from, to]: Window, width: number, now
   return { items: items.toSorted((a, b) => startOf(a.runs[0]) - startOf(b.runs[0])), lanes: Math.min(Math.max(lanes.length, 1), MOST_LANES) }
 }
 
+const STRIP = ['cancelled', 'completed', 'paused', 'running', 'failed'] as const
+
+/** The runs of many pipelines as one thin strip: when any ran, per state, the failed ones on top. */
+export function stripOf(runs: Execution[], [from, to]: Window, width: number, now: number): { kind: Kind; left: number; width: number }[] {
+  const x = (t: number) => ((Math.min(Math.max(t, from), to) - from) / (to - from)) * width
+  return STRIP.flatMap((kind) => {
+    const parts: { kind: Kind; left: number; width: number }[] = []
+    for (const e of runs.filter((r) => kindOf(r) === kind).toSorted((a, b) => startOf(a) - startOf(b))) {
+      const left = x(startOf(e))
+      const right = Math.max(x(endOf(e, now)), left + 4)
+      const open = parts.at(-1)
+      if (open && left <= open.left + open.width + 1) open.width = Math.max(open.width, right - open.left)
+      else parts.push({ kind, left, width: right - left })
+    }
+    return parts
+  })
+}
 /** The period of the crons that repeat evenly; null for any other. */
 function periodOf(cron: string): number | null {
   const [m, h, ...rest] = cron.trim().split(/\s+/)

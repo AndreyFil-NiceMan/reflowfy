@@ -14,7 +14,8 @@ test('the job ID is copied from the side panel, also where the browser has no cl
   await page.goto(`${HOST}/#/executions?state=completed`)
   expect(await page.evaluate(() => 'clipboard' in navigator)).toBe(false)
 
-  await page.locator('tbody a[href*="#/executions/"]').first().click()
+  await page.locator('tbody tr').first().click()
+  await page.getByRole('link', { name: 'Open full page' }).click()
   await page.locator('tbody tr').filter({ hasText: 'Completed' }).first().click()
   // Beside the title, which shows only the start of the ID.
   const copy = page.getByRole('dialog').locator('button.copy').first()

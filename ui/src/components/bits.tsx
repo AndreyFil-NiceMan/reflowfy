@@ -1,14 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Link } from 'react-router-dom'
 import { Check, Copy, PackageOpen, X } from 'lucide-react'
-import type { Execution, ExecutionState, JobState, Pipeline } from '../api/types'
+import type { Execution, ExecutionState, JobState } from '../api/types'
 import { JOB_STATES } from '../api/types'
-import { useStore } from '../api/store'
 import { copyText } from '../lib/clipboard'
 import { Empty as EmptyRoot, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton as Shimmer } from '@/components/ui/skeleton'
 import { stringify } from '../lib/exactJson'
-import { num, pct, stationCodes } from '../lib/format'
+import { num, pct } from '../lib/format'
 import { jobCount, NO_JOBS_LABEL, noJobs } from '../lib/noJobs'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -132,42 +130,6 @@ export function Capacity({ used, max, label }: { used: number; max: number; labe
         <div className="capacity-fill" style={{ width: `${Math.min(100, pct(used, max))}%` }} />
       </div>
       <span className="capacity-label num">{label ?? `${num(used)} / ${num(max)} in flight`}</span>
-    </div>
-  )
-}
-
-/** The pipeline's fixed station code, unique across the registry. */
-export function usePlateCode(name: string): string {
-  // Joined so the selector returns a stable string; no pipelines yet (a list that answered
-  // before the catalog) is no names, not one empty name.
-  const names = useStore((s) => s.pipelines.map((x) => x.name).join(','))
-  return stationCodes(names ? names.split(',') : []).get(name) ?? name.slice(0, 3).toUpperCase()
-}
-
-export function Plate({ p, link = true }: { p: Pipeline; link?: boolean }) {
-  const code = usePlateCode(p.name)
-  return (
-    <div className="plate">
-      <div className="plate-code" aria-hidden="true">
-        {code}
-      </div>
-      <div>
-        {link ? (
-          <Link className="plate-name" to={`/pipelines/${p.name}`}>
-            {p.name}
-          </Link>
-        ) : (
-          <span className="plate-name">{p.name}</span>
-        )}
-        <div className="plate-route">
-          <span className="mono">{p.folder}/</span>
-          <span>·</span>
-          <span>{p.source.type}</span>
-          <span className="arrow" aria-label="to">→</span>
-          <span>{p.destination.type}</span>
-          {p.kind === 'push' && <Badge variant="secondary">push</Badge>}
-        </div>
-      </div>
     </div>
   )
 }

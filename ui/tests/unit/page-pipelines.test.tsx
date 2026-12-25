@@ -1,49 +1,104 @@
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { PIPELINES } from '../../src/api/mockData'
 import { ago, execution, fakeApi, history, noApi, pipelineHistory } from './fakeApi'
-import { onSource, renderAt, titled } from './render'
+import { onSource, pick, renderAt, titled } from './render'
 
-const folders = () => screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)
+const folders = () => screen.getAllByRole('button', { name: /\/, \d+ pipelines?$/ }).map((b) => b.getAttribute('aria-label')!.split(',')[0])
+const row = (name: string) => screen.getByRole('link', { name }).closest('tr')!
+const state = (name: RegExp) => within(screen.getByRole('group', { name: 'State' })).getByRole('button', { name })
 
 describe('Pipelines on the mock', () => {
-  it('groups them by folder and filters by text and kind', async () => {
+  it('groups them by folder and filters by state, source, destination and text', async () => {
     noApi()
     const { user } = await renderAt('/pipelines')
     await onSource('mock')
     await titled('Pipelines')
-    expect(screen.getByText(`${PIPELINES.length} pipelines in 5 folders`)).toBeInTheDocument()
+    expect(screen.getByText(`${PIPELINES.length} in 5 folders`)).toBeInTheDocument()
     expect(folders()).toEqual(['crm/', 'finance/', 'ops/', 'orders/', 'search/'])
     expect(screen.getAllByText('On demand').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('Paused').length).toBeGreaterThan(0)
-    expect(screen.getByText('+1')).toBeInTheDocument()
+    expect(row('customer_sync')).toHaveTextContent('1 of 2 paused')
 
-    await user.click(screen.getByRole('button', { name: 'Push' }))
+    // From and to: only icons, named when pointed at.
+    const from = within(row('customer_sync')).getByRole('img', { name: 'PostgreSQL' })
+    expect(within(row('customer_sync')).getByRole('img', { name: 'HTTP API' })).toBeInTheDocument()
+    expect(screen.queryByText('PostgreSQL')).not.toBeInTheDocument()
+    await user.hover(from)
+    expect(await screen.findByText('PostgreSQL')).toBeInTheDocument()
+    await user.unhover(from)
+
+    // Failing: jobs of its last run failed, also while that run goes on.
+    expect(state(/^Failing/)).toHaveTextContent('Failing2')
+    await user.click(state(/^Failing/))
     expect(folders()).toEqual(['crm/', 'orders/'])
-    expect(screen.getAllByText('1 pipeline')).toHaveLength(2)
-    await user.click(screen.getByRole('button', { name: 'Pull' }))
-    expect(screen.queryByText('order_enrichment')).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Scheduled' }))
-    expect(screen.queryByText('returns_backfill')).not.toBeInTheDocument()
+    expect(row('customer_sync')).toHaveTextContent(/Running.*jobs failed/)
+    expect(screen.queryByText('contact_dedup')).not.toBeInTheDocument()
+    await user.click(state(/^Schedule paused/))
+    expect(folders()).toEqual(['crm/'])
+    await user.click(state(/^All/))
 
-    await user.type(screen.getByRole('textbox', { name: 'Filter pipelines' }), 'nothing-like-this')
-    expect(screen.getByText('No pipeline matches')).toBeInTheDocument()
+    await pick(user, screen.getByRole('combobox', { name: 'Source' }), 'push')
+    expect(folders()).toEqual(['crm/', 'orders/'])
+    await pick(user, screen.getByRole('combobox', { name: 'Destination' }), 'pipeline')
+    expect(folders()).toEqual(['crm/'])
+    expect(state(/^All/)).toHaveTextContent('All1')
     await user.click(screen.getByRole('button', { name: 'Clear filters' }))
     expect(folders()).toHaveLength(5)
 
+    await user.type(screen.getByRole('textbox', { name: 'Filter pipelines' }), 'nothing-like-this')
+    expect(screen.getByText('No pipeline matches')).toBeInTheDocument()
+    await user.click(screen.getAllByRole('button', { name: 'Clear filters' })[1])
     await user.type(screen.getByRole('textbox', { name: 'Filter pipelines' }), 'kafka')
     await waitFor(() => expect(screen.queryByText('customer_sync')).not.toBeInTheDocument())
   })
 
-  it('links to a pipeline, its run form and its last run', async () => {
+  it('closes folders, says what is wrong in a closed one, and remembers it', async () => {
+    noApi()
+    const { user, unmount } = await renderAt('/pipelines')
+    await onSource('mock')
+    await user.click(screen.getByRole('button', { name: 'crm/, 2 pipelines' }))
+    expect(screen.queryByText('customer_sync')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'crm/, 2 pipelines' }).closest('tr')).toHaveTextContent('1 failing1 running')
+
+    // A filter finds what is in a closed folder too.
+    await user.type(screen.getByRole('textbox', { name: 'Filter pipelines' }), 'customer')
+    expect(row('customer_sync')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+    expect(screen.queryByText('customer_sync')).not.toBeInTheDocument()
+
+    unmount()
+    await renderAt('/pipelines')
+    await onSource('mock')
+    expect(screen.queryByText('customer_sync')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Close all folders' }))
+    expect(screen.queryByText('orders_to_kafka')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Open all folders' }))
+    expect(row('customer_sync')).toBeInTheDocument()
+  })
+
+  it('opens a pipeline in a panel over the list, which stays as it was', async () => {
     noApi()
     const { user, router } = await renderAt('/pipelines')
     await onSource('mock')
-    await user.click(screen.getAllByRole('link', { name: 'Details' })[0])
-    expect(router.state.location.pathname).toMatch(/^\/pipelines\/[a-z_]+$/)
-    await router.navigate('/pipelines')
-    await user.click(screen.getAllByRole('link', { name: /Run/ }).find((a) => a.getAttribute('href')?.endsWith('/run'))!)
-    expect(router.state.location.pathname).toMatch(/\/run$/)
+    await user.type(screen.getByRole('textbox', { name: 'Filter pipelines' }), 'orders')
+    await user.click(screen.getByText('orders_to_kafka'))
+    expect(router.state.location.pathname).toBe('/pipelines/orders_to_kafka')
+    const panel = await screen.findByRole('dialog', { name: 'orders_to_kafka' })
+    await titled('orders_to_kafka')
+    await user.click(within(panel).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(router.state.location.pathname).toBe('/pipelines')
+    expect(screen.getByRole('textbox', { name: 'Filter pipelines' })).toHaveValue('orders')
+
+    await user.click(within(row('orders_to_kafka')).getAllByRole('cell')[1])
+    expect(router.state.location.pathname).toBe('/pipelines/orders_to_kafka')
+    await act(async () => router.navigate('/pipelines'))
+    await user.click(await screen.findByRole('link', { name: 'Run orders_to_kafka' }))
+    expect(router.state.location.pathname).toBe('/pipelines/orders_to_kafka/run')
+    // The list stays as it was under the panel that runs it.
+    await user.click(within(await screen.findByRole('dialog', { name: 'Run orders_to_kafka' })).getByRole('button', { name: 'Close' }))
+    expect(router.state.location.pathname).toBe('/pipelines')
+    expect(screen.getByRole('textbox', { name: 'Filter pipelines', hidden: true })).toHaveValue('orders')
   })
 })
 
@@ -55,7 +110,8 @@ describe('Pipelines on the API', () => {
     await onSource('live')
     await screen.findByText('orders_sync')
     expect(screen.getByText('enrich_users')).toBeInTheDocument()
-    expect(screen.getAllByText('Never run')).toHaveLength(1)
+    expect(row('enrich_users')).toHaveTextContent('Never run')
+    expect(row('orders_sync')).not.toHaveTextContent('Never run')
   })
 })
 
@@ -68,8 +124,8 @@ describe('Pipelines and what the list in hand leaves out', () => {
     ]
     await renderAt('/pipelines')
     await onSource('live')
-    await waitFor(() => expect(screen.getByText('enrich_users').closest('.pipe-row')).toHaveTextContent('Failed'))
-    expect(screen.queryByText('Never run')).not.toBeInTheDocument()
+    await waitFor(() => expect(row('enrich_users')).toHaveTextContent('Failed'))
+    expect(row('enrich_users')).not.toHaveTextContent('Never run')
   })
 
   it('shows what of the project did not load, in the list and on the page of a missing one', async () => {
@@ -92,8 +148,6 @@ describe('Pipelines and what the list in hand leaves out', () => {
 })
 
 describe('Pipelines with history', () => {
-  const row = (name: string) => screen.getByText(name).closest('.pipe-row') as HTMLElement
-
   it('shows how each one went over 7 days, from one read', async () => {
     const api = fakeApi()
     api.db.history = history({
@@ -106,8 +160,8 @@ describe('Pipelines with history', () => {
     await renderAt('/pipelines')
     await onSource('live')
     // Rounded down: 100% would say that no run failed.
-    await waitFor(() => expect(row('orders_sync')).toHaveTextContent('Succeeded · 7 days99.9%p95 2s'))
-    expect(row('orders_sync').querySelector('[title="999 of 1,000 runs completed"]')).toHaveClass('fail-text')
+    await waitFor(() => expect(row('orders_sync')).toHaveTextContent('99.9%'))
+    expect(within(row('orders_sync')).getByTitle('999 of 1,000 runs completed')).toBeInTheDocument()
     expect(row('enrich_users')).toHaveTextContent('No finished run')
     const reads = api.sent('GET', /^\/analytics\/pipelines$/)
     expect(reads).toHaveLength(1)
@@ -129,6 +183,6 @@ describe('Pipelines with history', () => {
     await renderAt('/pipelines')
     await onSource('live')
     await screen.findByText('orders_sync')
-    expect(screen.queryByText(/^Succeeded/)).toBeNull()
+    expect(screen.queryByText(/^Success/)).toBeNull()
   })
 })

@@ -1,7 +1,6 @@
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router-dom'
-import { PIPELINES } from '../../src/api/mockData'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   Capacity,
@@ -10,7 +9,6 @@ import {
   Flap,
   JobFlow,
   ParamTags,
-  Plate,
   Skeleton,
   Spark,
   StateBadge,
@@ -86,22 +84,6 @@ describe('sparklines', () => {
     expect(container.querySelector('path')?.getAttribute('d')).toBe('M0.0,18.0 L50.0,10.0 L100.0,2.0')
     rerender(<Spark values={[3]} />)
     expect(container.querySelector('path')?.getAttribute('d')).toMatch(/^M0\.0,/)
-  })
-})
-
-describe('plates', () => {
-  it('give each pipeline its station code and route', () => {
-    const push = PIPELINES.find((p) => p.kind === 'push')!
-    inRouter(
-      <>
-        <Plate p={push} />
-        <Plate p={PIPELINES[0]} link={false} />
-      </>,
-    )
-    expect(screen.getByRole('link', { name: push.name })).toHaveAttribute('href', `/pipelines/${push.name}`)
-    expect(screen.getAllByText('push', { selector: '[data-slot=badge]' })).toHaveLength(1)
-    expect(screen.queryByRole('link', { name: PIPELINES[0].name })).not.toBeInTheDocument()
-    expect(screen.getByText(PIPELINES[0].name)).toHaveClass('plate-name')
   })
 })
 

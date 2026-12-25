@@ -127,6 +127,9 @@
 }
 
 .rt-axis .rt-name {
+  flex-direction: row;
+  align-items: center;
+  gap: 2px;
   padding: 3px var(--s-2);
 }
 
@@ -173,52 +176,94 @@
   color: var(--main-text);
 }
 
-.rt-jobs .rt-track {
-  height: 96px;
+/* ---- Folders ---- */
+.rt-folder {
+  background: var(--surface-2);
 }
 
-.rt-jobs .rt-name,
-.rt-jobs .rt-end {
-  gap: 3px;
-  font-size: var(--t-12);
+.rt-folder .rt-name {
+  padding: 0;
 }
 
-.rt-jobs .rt-end {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  justify-content: center;
+.is-inside .rt-name {
+  padding-left: 32px;
 }
 
-.rt-jobs b {
-  font-size: var(--t-19);
-  font-weight: 600;
-  line-height: 1.1;
-}
-
-.rt-peak {
+.rt-strip {
   position: absolute;
-  left: 6px;
-  top: 4px;
-  z-index: 1;
-  padding: 0 3px;
-  background: var(--surface);
-  font-size: var(--t-11);
+  top: 12px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+/* ---- Jobs finished ---- */
+.jobs-body {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  gap: var(--s-5);
+  padding: 0 var(--card-spacing);
+}
+
+.jobs-facts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s-4);
+  align-content: start;
+  margin: 0;
+}
+
+.jobs-facts dt,
+.jobs-facts dd + dd {
+  font-size: var(--t-12);
   color: var(--ink-3);
 }
 
-.rt-bucket {
+.jobs-facts dd {
+  margin: 0;
+}
+
+.jobs-facts dt + dd {
+  font-size: var(--t-23);
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.jobs-facts .fail {
+  color: var(--fail);
+}
+
+.jobs-chart {
+  min-width: 0;
+}
+
+.jobs-peak {
+  font-size: var(--t-12);
+  color: var(--ink-3);
+}
+
+.jobs-bars {
+  position: relative;
+  margin-top: var(--s-2);
+  border-bottom: 1px solid var(--line-strong);
+}
+
+.jobs-axis {
+  position: relative;
+  height: 26px;
+}
+
+.jobs-bar {
   position: absolute;
   bottom: 0;
   border-radius: 2px 2px 0 0;
   background: var(--ok);
 }
 
-.rt-bucket i {
+.jobs-bar i {
   position: absolute;
   inset: 0 0 auto;
   border-radius: 2px 2px 0 0;
-  background: var(--rt-hatch);
+  background: repeating-linear-gradient(135deg, var(--fail) 0 3px, color-mix(in srgb, var(--fail) 62%, var(--surface)) 3px 6px);
 }
 
 .rt-line {

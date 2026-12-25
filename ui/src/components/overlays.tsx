@@ -71,6 +71,8 @@ const DRAWER_WIDTH = 720
 // The same limits as the panel's own classes below, which hold it to them whatever width is asked for.
 const DRAWER_MIN = 400
 const DRAWER_PAGE_STRIP = 64
+/** What stays in sight of a panel under another: its step numbers. */
+const PANEL_EDGE = 80
 
 /** `width` is the one the reader chose, kept as it is while the window is too small for it. */
 interface DrawerSize {
@@ -107,6 +109,7 @@ export function Drawer({
   copy,
   sub,
   actions,
+  onTop = false,
   children,
 }: {
   open: boolean
@@ -117,6 +120,8 @@ export function Drawer({
   sub?: ReactNode
   /** Buttons of what is shown, left of the panel's own. */
   actions?: ReactNode
+  /** Opened from another panel, whose edge stays in sight behind it. */
+  onTop?: boolean
   children: ReactNode
 }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -156,7 +161,7 @@ export function Drawer({
     const d = drag.current
     if (!d || (d.width === null && e.clientX === d.fromX)) return
     d.width = clamp(d.fromWidth + d.fromX - e.clientX)
-    ref.current!.style.width = `${d.width}px`
+    ref.current!.style.width = `${d.width - inset}px`
   }
   const onKeyDown = (e: KeyboardEvent) => {
     const step = e.shiftKey ? 100 : 20
@@ -169,6 +174,7 @@ export function Drawer({
   useEffect(() => {
     if (!open) endDrag() // Esc in the middle of a drag
   }, [open, endDrag])
+  const inset = onTop ? PANEL_EDGE : 0
   const wider = size.expanded ? 'Restore panel width' : 'Expand panel'
   return (
     <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
@@ -176,8 +182,9 @@ export function Drawer({
         ref={ref}
         initialFocus={closeButton}
         showCloseButton={false}
-        className="gap-0 data-resizing:select-none data-[side=right]:w-auto data-[side=right]:max-w-[calc(100vw-64px)] data-[side=right]:min-w-[400px] data-[side=right]:sm:max-w-[calc(100vw-64px)]"
-        style={{ width: size.expanded ? '100vw' : size.width }}
+        className="gap-0 shadow-2xl data-resizing:select-none data-[side=right]:w-auto data-[side=right]:max-w-[calc(100vw-64px)] data-[side=right]:min-w-[400px] data-[side=right]:sm:max-w-[calc(100vw-64px)]"
+        style={{ width: size.expanded ? `calc(100vw - ${DRAWER_PAGE_STRIP + inset}px)` : size.width - inset }}
+        onTop={onTop}
       >
         <Held open={open}>
           <div

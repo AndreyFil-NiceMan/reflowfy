@@ -1,14 +1,14 @@
 import type { Page } from '@playwright/test'
-import { expect, open, pick, test } from '../fixtures'
+import { expect, open, openRun, pick, test } from '../fixtures'
 
 async function openJob(page: Page) {
   await open(page, '/executions?state=active')
   await pick(page, page.getByRole('combobox', { name: 'Pipeline' }), 'customer_sync')
-  await page.getByRole('table').getByRole('row').nth(1).click()
+  await openRun(page, page.getByRole('table').getByRole('row').nth(1))
   await page.getByRole('group', { name: 'Job state' }).getByRole('button', { name: /Failed/ }).click()
   await page.getByRole('tabpanel').getByRole('row').nth(1).click()
-  const drawer = page.getByRole('dialog')
-  await expect(drawer).toContainText('Job details')
+  const drawer = page.getByRole('dialog').filter({ hasText: 'Job details' })
+  await expect(drawer).toBeVisible()
   // The slide-in moves it: measured once it is still.
   await drawer.evaluate((d) => Promise.all(d.getAnimations().map((a) => a.finished)))
   return drawer

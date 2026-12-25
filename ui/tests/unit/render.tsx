@@ -20,10 +20,11 @@ export async function titled(title: string) {
   await waitFor(() => expect(document.title).toBe(`${title} · Reflowfy`))
 }
 
-/** Wait for the rail to say where the data comes from: this deployment, or the demo. */
+/** Wait for the rail to say where the data comes from: this deployment, or the demo. An open panel
+ * hides the page behind it from screen readers. */
 export async function onSource(source: 'live' | 'mock') {
   const word = source === 'live' ? 'Live' : 'Demo'
-  await waitFor(() => expect(screen.getByRole('complementary', { name: 'Main' })).toHaveTextContent(word))
+  await waitFor(() => expect(screen.getByRole('complementary', { name: 'Main', hidden: true })).toHaveTextContent(word))
 }
 
 /** The first toast's text. */
