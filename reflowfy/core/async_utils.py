@@ -4,6 +4,7 @@ import asyncio
 import concurrent.futures
 import contextvars
 import inspect
+import sys
 import threading
 import time
 from typing import Any, Awaitable, Callable, Coroutine, List, Optional, Sequence, Set, TypeVar
@@ -24,10 +25,6 @@ _NOT_FROM_A_THREAD = (
     asyncio.CancelledError,
     concurrent.futures.CancelledError,
 )
-
-
-# ``Task.cancelling()``, Python 3.11: whether someone asked a task to stop.
-_KNOWS_CANCELLING = hasattr(asyncio.Task, "cancelling")
 
 
 class CountedThreads(concurrent.futures.ThreadPoolExecutor):
@@ -77,11 +74,7 @@ async def wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
 
     A ``TimeoutError`` the call raises itself (a connect timeout, say) is passed on as it
     is: since Python 3.11 the two are one class, and the call's own was reported as this one.
-    A cancellation of the caller wins over a result: Python 3.11's ``asyncio.wait_for`` drops
-    one that lands together with it, and a job stopped at its time limit went on to send.
     """
-    caller: Any = asyncio.current_task()
-    cancels = caller.cancelling() if _KNOWS_CANCELLING else 0
     own: List[BaseException] = []
 
     async def call() -> T:
@@ -92,15 +85,17 @@ async def wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
             raise
 
     try:
-        result = await _wait_for(call, timeout)
+        return await _wait_for(call, timeout)
     except asyncio.TimeoutError as exc:
         if exc in own:
             raise
         # The bare asyncio.TimeoutError says nothing on its own.
         raise TimeoutError(f"timed out after {timeout}s") from exc
-    if _KNOWS_CANCELLING and caller.cancelling() > cancels:
-        raise asyncio.CancelledError()
-    return result
+
+
+# Before Python 3.12 ``asyncio.wait_for`` drops a cancellation that lands together with the
+# call's end: a job stopped at its time limit went on to send. ``asyncio.wait`` never does.
+_WAIT_FOR_DROPS_A_STOP = sys.version_info < (3, 12)
 
 
 async def _wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
@@ -111,7 +106,7 @@ async def _wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
 
     Raises ``asyncio.TimeoutError``, as ``asyncio.wait_for`` does.
     """
-    if not following():
+    if not following() and not _WAIT_FOR_DROPS_A_STOP:
         return await asyncio.wait_for(make(), timeout)
     started, followed = time.monotonic(), follow_seconds()
     task = asyncio.ensure_future(make())
@@ -182,6 +177,10 @@ def call_user_code(fn: Callable[..., T], *args: Any) -> T:
         return fn(*args)
     except _NOT_FROM_A_THREAD as exc:
         raise UserCodeError(exc) from exc
+
+
+# ``Task.cancelling()``, Python 3.11: whether someone asked a task to stop.
+_KNOWS_CANCELLING = hasattr(asyncio.Task, "cancelling")
 
 
 async def await_user_code(call: Awaitable[T]) -> T:

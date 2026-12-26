@@ -111,23 +111,21 @@ class TestBatchTimeout:
         with pytest.raises(asyncio.CancelledError):
             await job
 
-    async def test_a_stop_that_the_wait_did_not_raise_is_raised(self):
-        """What Python 3.11's wait_for does with a stop that lands with the result."""
-        sent: List[str] = []
+    async def test_a_library_that_ends_its_own_wait_by_cancelling_is_no_stop(self):
+        """aiohttp before 3.10.6 times out so, without ``uncancel()``; the step goes on."""
 
-        async def job() -> None:
+        @transformation("ut_to_own_cancel", per_record=True, timeout=30)
+        async def falls_back(record: Any, runtime_params: Any) -> Any:
             this = asyncio.current_task()
             assert this is not None
+            asyncio.get_running_loop().call_later(0.02, this.cancel)
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                return {**record, "fallback": True}
 
-            async def step() -> str:
-                this.cancel()
-                return "result"
-
-            sent.append(await async_utils.wait_for(step, 30))
-
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.ensure_future(job())
-        assert sent == []
+        records, _ = await _apply(falls_back, 1)
+        assert records == [{"id": 1, "fallback": True}]
 
     async def test_a_class_that_extends_the_step_sets_its_own(self):
         @transformation("ut_to_batch_base")
