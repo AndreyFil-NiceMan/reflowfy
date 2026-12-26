@@ -58,7 +58,7 @@ e2e = [
 ]
 
 [cover.observability]
-stats = ["error_record"]
+none = "no new outcome: the job_failed and record_failed lines carry record_key beside their other fields"
 
 [[cover]]
 what = """The worker stores a job's failed records once, in the commit that finishes the job, within
