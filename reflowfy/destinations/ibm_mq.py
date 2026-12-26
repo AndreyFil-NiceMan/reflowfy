@@ -37,10 +37,10 @@ from opentelemetry import trace
 from reflowfy.core.async_utils import run_in_thread
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.core.health import log_unhealthy
-from reflowfy.core.record_templates import fill
+from reflowfy.core.record_templates import RecordAt
 from reflowfy.destinations.base import BaseDestination, RetryConfig
 from reflowfy.destinations.delivered import still_to_send
-from reflowfy.destinations.message_fields import computed, json_value
+from reflowfy.destinations.record_fields import computed, filled, json_value
 from reflowfy.observability.logging import get_logger
 
 logger = get_logger(__name__)
@@ -490,53 +490,32 @@ class IBMMQDestination(BaseDestination):
         value_field = self.config["value_field"]
         messages: List[_Message] = []
         for index, record in enumerate(records):
-            body = json_value(
-                record, value_field, owner="ibm_mq_destination", index=index, total=total
-            )
-            message = _Message(body, self._properties_of(record, index, total))
+            at = RecordAt("ibm_mq_destination", index, total)
+            body = json_value(record, value_field, at=at)
+            message = _Message(body, self._properties_of(record, at))
             for name, text in message.properties.items():
                 try:
                     text.encode("utf-8")
                 except UnicodeEncodeError as e:
                     raise ValueError(
-                        f"ibm_mq_destination: property {name!r} on record {index + 1} of "
-                        f"{total} is not valid Unicode text"
+                        f"ibm_mq_destination: property {name!r} on {at} is not valid Unicode text"
                     ) from e
                 if "\x00" in text:
                     raise ValueError(
-                        f"ibm_mq_destination: property {name!r} on record {index + 1} of "
-                        f"{total} has a NUL character, where MQ would cut it off"
+                        f"ibm_mq_destination: property {name!r} on {at} has a NUL character, "
+                        "where MQ would cut it off"
                     )
             messages.append(message)
         return messages
 
-    def _properties_of(self, record: Any, index: int, total: int) -> Dict[str, str]:
+    def _properties_of(self, record: Any, at: RecordAt) -> Dict[str, str]:
         if self._properties_fn is None:
             static: Dict[str, str] = self.config.get("properties") or {}
-            return {
-                name: fill(
-                    template,
-                    record,
-                    owner="ibm_mq_destination",
-                    what=f"property {name!r}",
-                    index=index,
-                    total=total,
-                )
-                for name, template in static.items()
-            }
-        produced = computed(
-            self._properties_fn,
-            record,
-            owner="ibm_mq_destination",
-            what="properties",
-            index=index,
-            total=total,
-        )
+            return filled(static, record, what="property", at=at)
+        produced = computed(self._properties_fn, record, what="properties", at=at)
         if isinstance(produced, Mapping):
             produced = {name: value for name, value in produced.items() if value is not None}
-        return _checked_properties(
-            {} if produced is None else produced, f" on record {index + 1} of {total}"
-        )
+        return _checked_properties({} if produced is None else produced, f" on {at}")
 
     # ------------------------------------------------------------ send
 

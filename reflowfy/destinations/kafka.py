@@ -17,15 +17,10 @@ from aiokafka import AIOKafkaProducer
 from aiokafka.errors import KafkaError
 from aiokafka.record.legacy_records import LegacyRecordBatchBuilder
 from reflowfy.core.kafka_settings import connection_kwargs
-from reflowfy.core.record_templates import fill_value
+from reflowfy.core.record_templates import RecordAt, fill_value
 from reflowfy.destinations.delivered import still_to_send
 from reflowfy.destinations.base import BaseDestination, RetryConfig
-from reflowfy.destinations.message_fields import (
-    build_headers,
-    check_headers,
-    computed,
-    json_value,
-)
+from reflowfy.destinations.record_fields import check_headers, computed, json_value, message_headers
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.core.health import log_unhealthy, note_unhealthy
 
@@ -337,7 +332,7 @@ class KafkaDestination(BaseDestination):
                 "kafka", f"Could not start a producer for topic '{topic}': {e}", e
             ) from e
         # On a retry, only the messages the failed attempt did not get acknowledged.
-        pending = still_to_send(self, total, "kafka_destination")
+        pending = still_to_send(self, total, _OWNER)
         futures: List["asyncio.Future[Any]"] = []
         try:
             try:
@@ -404,15 +399,12 @@ class KafkaDestination(BaseDestination):
         value_field: Optional[str] = self.config.get("value_field")
         values: List[bytes] = []
         for index, record in enumerate(records):
-            values.append(
-                json_value(record, value_field, owner=_OWNER, index=index, total=len(records))
-            )
-            self._check_size(
-                keys[index] if keys is not None else None, values[-1], index, len(records)
-            )
+            at = RecordAt(_OWNER, index, len(records))
+            values.append(json_value(record, value_field, at=at))
+            self._check_size(keys[index] if keys is not None else None, values[-1], at)
         return per_record, keys, values
 
-    def _check_size(self, key: Optional[bytes], value: bytes, index: int, total: int) -> None:
+    def _check_size(self, key: Optional[bytes], value: bytes, at: RecordAt) -> None:
         """Refuse a message aiokafka would (``AIOKafkaProducer._serialize``), before any is sent.
 
         Its rule: key + value + the record overhead over ``max_request_size``, before
@@ -424,7 +416,7 @@ class KafkaDestination(BaseDestination):
         if size > limit:
             raise PermanentDestinationError(
                 "kafka",
-                f"record {index + 1} of {total} is {size} bytes as a message for topic "
+                f"{at} is {size} bytes as a message for topic "
                 f"'{self.config['topic']}', over max_request_size ({limit}): not sent, nor "
                 "retried (split or shrink it, or raise max_request_size and the topic's "
                 "max.message.bytes)",
@@ -435,23 +427,14 @@ class KafkaDestination(BaseDestination):
         static: Optional[str] = self.config.get("key")
         if self._key_fn is None and static is None:
             return None
-        total = len(records)
         keys: List[Optional[bytes]] = []
         for index, record in enumerate(records):
+            at = RecordAt(_OWNER, index, len(records))
             if self._key_fn is not None:
-                produced: Any = computed(
-                    self._key_fn, record, owner=_OWNER, what="key", index=index, total=total
-                )
+                produced: Any = computed(self._key_fn, record, what="key", at=at)
             else:
                 assert static is not None
-                produced = fill_value(
-                    static,
-                    record,
-                    owner="kafka_destination",
-                    what="key",
-                    index=index,
-                    total=total,
-                )
+                produced = fill_value(static, record, what="key", at=at)
                 # "{customer_id}" of None is no key, not the key "None" (one partition).
                 produced = None if produced is None else str(produced)
             if produced is None or isinstance(produced, bytes):
@@ -460,14 +443,14 @@ class KafkaDestination(BaseDestination):
                 keys.append(produced.encode("utf-8"))
             else:
                 raise ValueError(
-                    f"kafka_destination: key for record {index + 1} of {total} is "
+                    f"{_OWNER}: key for {at} is "
                     f"{type(produced).__name__}; keys must be str, bytes or None"
                 )
         return keys
 
     def _build_headers(self, records: List[Any], base: _Headers) -> Optional[List[_Headers]]:
         """Each record's headers, or None when every message gets ``base`` unchanged."""
-        built = build_headers(records, self._headers_fn, self.config.get("headers"), owner=_OWNER)
+        built = message_headers(records, self._headers_fn, self.config.get("headers"), owner=_OWNER)
         if built is None:
             return None
         result: List[_Headers] = []

@@ -661,7 +661,5 @@ async def test_large_bodies_are_not_held_encoded_until_the_job_ends() -> None:
     large, small, raw = [r.body for r in destination._build_requests(rows)]
     assert large.content is None and small.content == b'{"v":"y"}'
     assert raw.content is rows[2]["text"]  # the record's own bytes: nothing to save
-    assert (
-        await large.bytes_to_send() == json.dumps(rows[0]["text"], separators=(",", ":")).encode()
-    )
-    assert await small.bytes_to_send() == small.content
+    assert large.encoded() == json.dumps(rows[0]["text"], separators=(",", ":")).encode()
+    assert small.encoded() == small.content

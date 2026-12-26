@@ -37,16 +37,11 @@ from yarl import URL
 
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.core.health import log_unhealthy
-from reflowfy.core.record_templates import fill, has_placeholders
+from reflowfy.core.record_templates import RecordAt, fill, has_placeholders
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.destinations.base import BaseDestination, RetryConfig
 from reflowfy.destinations.delivered import still_to_send
-from reflowfy.destinations.message_fields import (
-    build_headers,
-    check_headers,
-    computed,
-    json_value,
-)
+from reflowfy.destinations.record_fields import check_headers, computed, json_value, message_headers
 from reflowfy.observability.logging import get_logger
 
 logger = get_logger(__name__)
@@ -422,8 +417,7 @@ class RabbitMQDestination(BaseDestination):
 
     def _build_messages(self, records: List[Any], base: Dict[str, str]) -> List[_Outgoing]:
         """Every record's message and routing key, or the error the send fails with."""
-        total = len(records)
-        built = build_headers(
+        built = message_headers(
             records,
             self._headers_fn,
             self.config.get("headers"),
@@ -439,49 +433,31 @@ class RabbitMQDestination(BaseDestination):
         for index, record in enumerate(records):
             own = built[index] if built is not None else {}
             headers = {**base, **own}
-            _check_header_table(headers, f"record {index + 1} of {total}")
-            body = json_value(
-                record, self.config["value_field"], owner=_OWNER, index=index, total=total
-            )
+            at = RecordAt(_OWNER, index, len(records))
+            _check_header_table(headers, str(at))
+            body = json_value(record, self.config["value_field"], at=at)
             message = aio_pika.Message(
                 body,
                 headers=headers,
                 content_type="application/json",
                 delivery_mode=mode,
             )
-            messages.append(_Outgoing(message, self._routing_key(record, index, total)))
+            messages.append(_Outgoing(message, self._routing_key(record, at)))
         return messages
 
-    def _routing_key(self, record: Any, index: int, total: int) -> str:
+    def _routing_key(self, record: Any, at: RecordAt) -> str:
         if self._routing_fn is not None:
-            made = cast(
-                object,
-                computed(
-                    self._routing_fn,
-                    record,
-                    owner=_OWNER,
-                    what="routing_key",
-                    index=index,
-                    total=total,
-                ),
-            )
+            made = cast(object, computed(self._routing_fn, record, what="routing_key", at=at))
             if not isinstance(made, str):
                 raise ValueError(
-                    f"{_OWNER}: routing_key for record {index + 1} of {total} is "
-                    f"{type(made).__name__}; it must be a str"
+                    f"{_OWNER}: routing_key for {at} is {type(made).__name__}; it must be a str"
                 )
             key = made
         else:
             key = fill(
-                self.config["routing_key"],
-                record,
-                owner=_OWNER,
-                what="routing_key",
-                index=index,
-                total=total,
-                encode=_key_part,
+                self.config["routing_key"], record, what="routing_key", at=at, encode=_key_part
             )
-        _check_text(key, _MAX_SHORT_STRING, f"routing_key for record {index + 1} of {total}")
+        _check_text(key, _MAX_SHORT_STRING, f"routing_key for {at}")
         return key
 
     # ------------------------------------------------------- what the worker asks
