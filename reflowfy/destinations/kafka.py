@@ -124,17 +124,14 @@ class KafkaDestination(ConnectedDestination[AIOKafkaProducer]):
         topic: str,
         compression_type: str = "gzip",
         retry_config: Optional[RetryConfig] = None,
-        # SASL Authentication
         security_protocol: Optional[str] = None,
         sasl_mechanism: Optional[str] = None,
         sasl_username: Optional[str] = None,
         sasl_password: Optional[str] = None,
-        # Lag health check
         lag_health_check_enabled: bool = False,
         consumer_group_id: Optional[str] = None,
         lag_threshold: int = 10000,
         lag_check_timeout: float = 10.0,
-        # What each message holds, its key and its headers
         value_field: Optional[str] = None,
         key: Optional[KafkaKey] = None,
         headers: Optional[KafkaHeaders] = None,
@@ -202,7 +199,6 @@ class KafkaDestination(ConnectedDestination[AIOKafkaProducer]):
         if static_key is not None:
             config["key"] = static_key
 
-        # Parse bootstrap_servers if it's a comma-separated string
         if isinstance(bootstrap_servers, str) and "," in bootstrap_servers:
             config["bootstrap_servers"] = [
                 s.strip() for s in bootstrap_servers.split(",") if s.strip()

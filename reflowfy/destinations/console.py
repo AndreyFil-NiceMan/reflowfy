@@ -60,7 +60,6 @@ class ConsoleDestination(BaseDestination):
                 print(metadata)
             print()
 
-        # Display records
         records_to_show = records[:max_display]
 
         print(f"📦 Records (showing {len(records_to_show)} of {len(records)}):\n")
