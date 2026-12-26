@@ -402,6 +402,10 @@ class RecordTransformation(AsyncTransformation):
             return default_record_concurrency()
         return check_record_concurrency(f"{type(self).__name__}.concurrency", self.concurrency)
 
+    def reported_concurrency(self) -> Optional[int]:
+        """Records in flight at once, as the step's report says it; None: one at a time."""
+        return self.effective_concurrency()
+
     async def _call_one(self, record: Any, runtime_params: Dict[str, Any]) -> Any:
         if self.timeout is None:
             return await await_user_code(self.apply_record(record, runtime_params))
@@ -533,6 +537,9 @@ class SyncRecordTransformation(RecordTransformation):
 
     def effective_concurrency(self) -> int:
         return 1
+
+    def reported_concurrency(self) -> Optional[int]:
+        return None
 
     async def _apply_all(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
         return await run_in_thread(self._apply_all_sync, records, runtime_params)

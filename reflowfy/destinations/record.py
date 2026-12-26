@@ -226,6 +226,12 @@ class RecordDestination(BaseDestination):
         # made the job's request budget a semaphore no request could ever acquire.
         return check_concurrency(f"{type(self).__name__}.concurrency", self.concurrency)
 
+    def reported_concurrency(self) -> Optional[int]:
+        """Records routed at once, for an ``async def`` function; None: one at a time."""
+        if not inspect.iscoroutinefunction(self.destination_for_record):
+            return None
+        return self.effective_concurrency()
+
     # ------------------------------------------------------------------ routing
 
     @property
