@@ -657,6 +657,25 @@ class TestChaos:
         assert stats["state"] == "completed", stats
         assert_exactly_once(sink, channel, ids(100))
 
+    @pytest.mark.exclusive_manager
+    def test_a_database_that_goes_away_loses_nothing(
+        self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any
+    ):
+        """PostgreSQL stops in the middle of a run: the manager and the workers wait for it.
+        Jobs write what they have in hand, then save it once the database is back."""
+        execution = manager.run(PIPELINE, params(total=100, per_job=1), rate_limit=600)
+        manager.wait_jobs(execution, at_least=10)
+
+        chaos.stop_postgres()
+        try:
+            time.sleep(10)
+        finally:
+            chaos.start_postgres()
+
+        stats = manager.wait(execution, timeout=600)
+        assert stats["state"] == "completed", stats
+        assert_exactly_once(sink, channel, ids(100))
+
     def test_a_manager_stopped_by_sigterm_does_not_wait_for_its_run_and_its_run_is_taken_over(
         self, manager: Manager, sink: Sink, channel: str, params: Params, chaos: Any
     ):
