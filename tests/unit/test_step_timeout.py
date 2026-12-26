@@ -96,6 +96,39 @@ class TestBatchTimeout:
         records, _ = await _apply(late_once)
         assert (len(records), calls) == (4, [4, 4])
 
+    async def test_a_job_stopped_while_the_batch_ends_stays_stopped(self):
+        """JOB_TIMEOUT_SECONDS ends the job as the step returns: it must not go on to send."""
+
+        @transformation("ut_to_batch_stopped", timeout=30)
+        async def ends_as_it_is_stopped(records: Any, runtime_params: Any) -> Any:
+            await asyncio.sleep(0)
+            time.sleep(0.2)  # the stop is due meanwhile
+            await asyncio.sleep(0)
+            return records
+
+        job = asyncio.ensure_future(_apply(ends_as_it_is_stopped))
+        asyncio.get_running_loop().call_later(0.1, job.cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await job
+
+    async def test_a_stop_that_the_wait_did_not_raise_is_raised(self):
+        """What Python 3.11's wait_for does with a stop that lands with the result."""
+        sent: List[str] = []
+
+        async def job() -> None:
+            this = asyncio.current_task()
+            assert this is not None
+
+            async def step() -> str:
+                this.cancel()
+                return "result"
+
+            sent.append(await async_utils.wait_for(step, 30))
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.ensure_future(job())
+        assert sent == []
+
     async def test_a_class_that_extends_the_step_sets_its_own(self):
         @transformation("ut_to_batch_base")
         async def base(records: Any, runtime_params: Any) -> Any:

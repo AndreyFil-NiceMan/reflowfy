@@ -4,6 +4,7 @@ feature = "timeout= on whole-batch async steps, and a step that blocks the event
 what = "timeout= bounds a whole-batch `async def` step (each retry attempt gets it in full); on a plain def it is a TypeError"
 crosses = "nothing"
 source = [
+    "reflowfy/core/async_utils.py",
     "reflowfy/transformations/decorators.py",
     "reflowfy/core/record_steps.py",
     "reflowfy/core/start_buffer.py",
@@ -14,6 +15,8 @@ unit = [
     "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_batch_within_it_gets_its_options_and_returns",
     "tests/unit/test_step_timeout.py::TestBatchTimeout::test_every_attempt_gets_the_full_timeout",
     "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_plain_def_is_refused_since_a_thread_cannot_be_stopped",
+    "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_job_stopped_while_the_batch_ends_stays_stopped",
+    "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_stop_that_the_wait_did_not_raise_is_raised",
     "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_class_that_extends_the_step_sets_its_own",
     "tests/unit/test_step_timeout.py::TestBatchTimeout::test_it_must_be_over_zero",
 ]
@@ -25,6 +28,7 @@ e2e = [
 e2e_dist = [
     "tests/e2e_distributed/test_step_timeout.py::test_a_batch_step_past_its_timeout_fails_its_job_only_once",
 ]
+e2e_exempt = { "reflowfy/core/async_utils.py:102" = "a stop that asyncio.wait_for drops, which only Python 3.11 does: the services run 3.12; unit-tested (test_a_stop_that_the_wait_did_not_raise_is_raised)" }
 
 [cover.observability]
 none = "a timeout is an ordinary step failure: the job_failed line, stats.error_type and jobs_failed_total already say TimeoutError"
