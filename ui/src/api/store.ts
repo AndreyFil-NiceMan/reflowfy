@@ -790,9 +790,13 @@ export function useStatsOf(rows: Execution[]) {
       if (document.hidden) return
       for (const id of ids.split(',')) void readStats(id).catch(() => undefined)
     }
-    tick()
+    // Zooming and moving pass over many runs: those it stops at are asked for.
+    const first = window.setTimeout(tick, 250)
     const t = window.setInterval(tick, 10_000)
-    return () => window.clearInterval(t)
+    return () => {
+      window.clearTimeout(first)
+      window.clearInterval(t)
+    }
   }, [liveMode, ids])
 }
 

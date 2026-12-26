@@ -90,8 +90,21 @@ export function ticks([from, to]: Window, step: number): number[] {
 
 // ---- Runs in a window ----------------------------------------------------------------------------
 
-export const startOf = (e: Execution) => Date.parse(e.created_at)
-export const endOf = (e: Execution, now: number) => (e.completed_at ? Date.parse(e.completed_at) : Math.max(now, startOf(e)))
+/** The times of each run, read from their text once: a move of the range asks for them many times over. */
+const read = new WeakMap<Execution, { created: string; start: number; completed: string | null; end: number }>()
+function timesOf(e: Execution) {
+  let t = read.get(e)
+  if (t?.created !== e.created_at || t.completed !== e.completed_at) {
+    t = { created: e.created_at, start: Date.parse(e.created_at), completed: e.completed_at, end: e.completed_at ? Date.parse(e.completed_at) : NaN }
+    read.set(e, t)
+  }
+  return t
+}
+export const startOf = (e: Execution) => timesOf(e).start
+export const endOf = (e: Execution, now: number) => {
+  const { start, completed, end } = timesOf(e)
+  return completed ? end : Math.max(now, start)
+}
 export const isIn = (e: Execution, [from, to]: Window, now: number) => startOf(e) <= to && endOf(e, now) >= from
 
 /** The state a run is drawn as: one that is planning is under way, and one that got through all its

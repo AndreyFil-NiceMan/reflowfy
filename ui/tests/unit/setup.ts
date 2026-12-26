@@ -20,8 +20,9 @@ Object.defineProperty(navigator, 'clipboard', {
   configurable: true,
   value: { writeText: vi.fn(() => Promise.resolve()) },
 })
-if (!('ResizeObserver' in window)) {
-  ;(window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+for (const name of ['ResizeObserver', 'IntersectionObserver'] as const) {
+  if (name in window) continue
+  ;(window as unknown as Record<string, unknown>)[name] = class {
     observe() {}
     unobserve() {}
     disconnect() {}
