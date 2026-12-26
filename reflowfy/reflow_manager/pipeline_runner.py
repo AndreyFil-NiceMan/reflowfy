@@ -455,7 +455,6 @@ class PipelineRunner(Recovery):
         if self._stopped_while_planning(execution_id, plan_span):
             return
 
-        # Set total_jobs correctly (once, after all jobs saved)
         self._set_total_jobs(execution_id, job_count)
         # The plan is whole: from here on a restarted manager may safely dispatch it.
         self.execution_manager.mark_plan_complete(execution_id, distributed=mode == "distributed")
@@ -485,19 +484,4 @@ class PipelineRunner(Recovery):
         self._total_batches[execution_id] = total_batches
 
         # Phase 2: keep the in-flight window full until every job has finished
-        drive_counts = self._drive_execution(execution_id, pipeline_name, effective_rate_limit)
-        if drive_counts is None:
-            return  # handed over to the next manager (dispatch_handed_over)
-        dispatched, completed, failed = drive_counts
-        logger.info(
-            "Execution drive ended: %d dispatched, %d completed, %d failed",
-            dispatched,
-            completed,
-            failed,
-            extra={
-                "event": "execution_drive_end",
-                "jobs_dispatched": dispatched,
-                "jobs_completed": completed,
-                "jobs_failed": failed,
-            },
-        )
+        self._drive_execution(execution_id, pipeline_name, effective_rate_limit)

@@ -694,6 +694,15 @@ def test_a_lease_that_cannot_be_released_does_not_fail_the_run(db, monkeypatch, 
     assert any("Could not release dispatch lease" in r.getMessage() for r in caplog.records)
 
 
+def test_a_run_taken_over_by_the_supervisor_logs_its_end_too(db, caplog):
+    _execution(db, driver_id="me", driver_heartbeat_at=_now())
+    _add_jobs(db, 2, state="completed")
+    with caplog.at_level(logging.INFO, logger="reflowfy.reflow_manager"):
+        _runner(db).drive_claimed("e", "p", None, "me")
+    [ended] = [r for r in caplog.records if getattr(r, "event", "") == "execution_drive_end"]
+    assert ended.__dict__["jobs_completed"] == 2
+
+
 # ----- _drive_step ----------------------------------------------------------------
 
 
@@ -869,6 +878,11 @@ def test_send_jobs_hands_control_back_when_the_chunk_runs_out(db, monkeypatch):
 # ----- _finalize_execution_state --------------------------------------------------
 
 
+def _finalize(runner: PipelineRunner, planned: int) -> Any:
+    counts = runner.job_manager.get_job_counts("e")
+    return runner._finalize_execution_state("e", {**counts, "total": planned})
+
+
 @pytest.mark.parametrize(
     "jobs, expected_state, expected_counts",
     [
@@ -885,7 +899,7 @@ def test_finalize_sets_the_terminal_state_from_the_jobs(db, jobs, expected_state
     for state, n in jobs.items():
         _add_jobs(db, n, state=state)
 
-    result = _runner(db)._finalize_execution_state("e", 3, (0, 0, 0))
+    result = _finalize(_runner(db), 3)
 
     assert result == expected_counts
     execution = _exec(db)
@@ -899,7 +913,7 @@ def test_finalize_fails_an_execution_with_jobs_missing(db, caplog):
     _add_jobs(db, 2, state="completed")  # the third planned job has no row
 
     with caplog.at_level(logging.WARNING, logger="reflowfy.reflow_manager"):
-        assert _runner(db)._finalize_execution_state("e", 3, (0, 0, 0)) == (2, 2, 0)
+        assert _finalize(_runner(db), 3) == (2, 2, 0)
 
     assert _exec(db).state == "failed"
     assert any("Only 2 of 3 jobs finished" in r.getMessage() for r in caplog.records)
@@ -922,7 +936,7 @@ def test_a_failed_run_says_why_on_the_execution(db, jobs, expected_message):
     for state, n in jobs.items():
         _add_jobs(db, n, state=state)
 
-    _runner(db)._finalize_execution_state("e", 3, (0, 0, 0))
+    _finalize(_runner(db), 3)
 
     execution = _exec(db)
     assert execution.state == ("completed" if expected_message is None else "failed")
@@ -930,46 +944,42 @@ def test_a_failed_run_says_why_on_the_execution(db, jobs, expected_message):
 
 
 @pytest.mark.parametrize(
-    "fallback, expected_message",
+    "jobs, expected_message",
     [
-        ((5, 5, 0), None),
-        ((5, 4, 1), "1 of 5 jobs failed; see /executions/e/errors"),
-        ((5, 3, 0), "Only 3 of 5 jobs finished; see /executions/e/stats"),
+        ({"completed": 5}, None),
+        ({"completed": 4, "failed": 1}, "1 of 5 jobs failed; see /executions/e/errors"),
+        ({"completed": 3, "cancelled": 2}, "Only 3 of 5 jobs finished; see /executions/e/stats"),
     ],
 )
-def test_the_reason_comes_from_the_in_memory_counts_when_the_sync_fails(
-    db, monkeypatch, fallback, expected_message
+def test_a_database_error_while_settling_is_retried_by_the_loop(
+    db, monkeypatch, caplog, jobs, expected_message
 ):
+    """It settled the run from the counts it had in memory; the loop waits the outage out
+    and settles it from the database's."""
     _execution(db)
+    for state, n in jobs.items():
+        _add_jobs(db, n, state=state)
     runner = _runner(db)
+    real = runner.execution_manager.store_job_counts
+    calls: List[str] = []
 
-    def broken_sync(_execution_id):
-        raise _db_error()
+    def failing_once(execution_id: str, counts: Any) -> Any:
+        calls.append(execution_id)
+        if len(calls) == 1:
+            raise _db_error()
+        return real(execution_id, counts)
 
-    monkeypatch.setattr(runner, "_sync_counts_from_db", broken_sync)
+    monkeypatch.setattr(runner.execution_manager, "store_job_counts", failing_once)
+    monkeypatch.setattr(loop_mod, "next_backoff", lambda *_: 0)
+    with caplog.at_level(logging.INFO, logger="reflowfy.reflow_manager"):
+        runner._drive_execution("e", "p", None)
 
-    runner._finalize_execution_state("e", 5, fallback)
-
-    assert _exec(db).error_message == expected_message
-
-
-@pytest.mark.parametrize(
-    "fallback, expected_state",
-    [((5, 5, 0), "completed"), ((5, 4, 1), "failed"), ((5, 3, 0), "failed")],
-)
-def test_finalize_falls_back_to_in_memory_counts_when_the_sync_fails(
-    db, monkeypatch, fallback, expected_state
-):
-    _execution(db)
-    runner = _runner(db)
-
-    def broken_sync(_execution_id):
-        raise _db_error()
-
-    monkeypatch.setattr(runner, "_sync_counts_from_db", broken_sync)
-
-    assert runner._finalize_execution_state("e", 5, fallback) == fallback
-    assert _exec(db).state == expected_state
+    execution = _exec(db)
+    assert len(calls) == 2
+    assert execution.state == ("completed" if expected_message is None else "failed")
+    assert execution.error_message == expected_message
+    [ended] = [r for r in caplog.records if getattr(r, "event", "") == "execution_drive_end"]
+    assert ended.__dict__["jobs_completed"] == jobs["completed"]
 
 
 # ----- run_pipeline_jobs ------------------------------------------
@@ -1314,7 +1324,7 @@ def test_finalize_marks_a_run_that_fetched_no_record(db, caplog, jobs, expected_
     before = _no_data_count("no_records")
 
     with caplog.at_level(logging.INFO, logger="reflowfy.reflow_manager"):
-        _runner(db)._finalize_execution_state("e", len(jobs), (0, 0, 0))
+        _finalize(_runner(db), len(jobs))
 
     execution = _exec(db)
     assert (execution.state, execution.no_data) == (expected_state, no_data)
@@ -1350,7 +1360,7 @@ def test_a_failed_no_data_check_still_settles_the_run_as_an_ordinary_success(
 
     monkeypatch.setattr(runner.job_manager, "any_records_fetched", broken)
     with caplog.at_level(logging.WARNING, logger="reflowfy.reflow_manager"):
-        assert runner._finalize_execution_state("e", 1, (0, 0, 0)) == (1, 1, 0)
+        assert _finalize(runner, 1) == (1, 1, 0)
 
     execution = _exec(db)
     assert (execution.state, execution.no_data) == ("completed", False)

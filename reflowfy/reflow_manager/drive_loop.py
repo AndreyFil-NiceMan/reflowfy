@@ -12,7 +12,7 @@ import math
 import os
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from reflowfy.execution.record_rate import LEASE_MAX, SINGLE_SLOT_RPM
 from reflowfy.observability import metrics
@@ -254,7 +254,6 @@ class DriveLoop:
             result: Optional[Tuple[int, int, int]] = _run_async(
                 self._drive_async(execution_id, pipeline_name, effective_rate_limit, driver_id)
             )
-            return result
         finally:
             self._rollback()  # an error may have left the session broken
             try:
@@ -265,6 +264,21 @@ class DriveLoop:
                     exc_info=True,
                     extra={"event": "driver_release_error"},
                 )
+        if result is not None:  # not handed over (dispatch_handed_over)
+            dispatched, completed, failed = result
+            logger.info(
+                "Execution drive ended: %d dispatched, %d completed, %d failed",
+                dispatched,
+                completed,
+                failed,
+                extra={
+                    "event": "execution_drive_end",
+                    "jobs_dispatched": dispatched,
+                    "jobs_completed": completed,
+                    "jobs_failed": failed,
+                },
+            )
+        return result
 
     def _rollback(self) -> None:
         """End the session's transaction, giving its pooled connection back. After an error
@@ -680,9 +694,7 @@ class DriveLoop:
         counts = self.job_manager.get_job_counts(execution_id)
         in_flight = counts[JobState.DISPATCHED] + counts[JobState.RUNNING]
         if counts[JobState.PENDING] == 0 and in_flight == 0:
-            return self._finalize_execution_state(
-                execution_id, counts["total"], self._sync_counts_from_db(execution_id)
-            )
+            return self._finalize_execution_state(execution_id, counts)
 
         finished = _finished_count(
             counts[JobState.COMPLETED], counts[JobState.FAILED], counts[JobState.DEDUPLICATED]
@@ -922,40 +934,26 @@ class DriveLoop:
     def _finalize_execution_state(
         self,
         execution_id: str,
-        expected_total: int,
-        fallback_counts: Tuple[int, int, int],
+        counts: Mapping[str, int],
     ) -> Optional[Tuple[int, int, int]]:
         """
-        Sync final counts from the DB and set the terminal execution state.
+        Store the final counts and set the terminal execution state.
 
         None when the execution is still running with unfinished jobs (``/retry-failed``
         requeued some after they were counted): the drive loop goes on.
 
         Args:
             execution_id: Execution identifier
-            expected_total: Number of jobs that should have finished
-            fallback_counts: (dispatched, completed, failed) to use if the DB sync fails
+            counts: Its jobs per state (``get_job_counts``), none of them unfinished
 
         Returns:
             The (dispatched, completed, failed) counts, or None (see above).
         """
-        try:
-            dispatched, completed, failed = self._sync_counts_from_db(execution_id)
-            counts = self.job_manager.get_job_counts(execution_id)
-            total_finished = _finished_count(
-                counts.get(JobState.COMPLETED, 0),
-                counts.get(JobState.FAILED, 0),
-                counts.get(JobState.DEDUPLICATED, 0),
-            )
-        except Exception:
-            logger.warning(
-                "Could not sync counts; using in-memory totals",
-                exc_info=True,
-                extra={"event": "sync_counts_error"},
-            )
-            dispatched, completed, failed = fallback_counts
-            # completed from the loop already includes any deduplicated jobs.
-            total_finished = completed + failed
+        expected_total = counts["total"]
+        dispatched, completed, failed = self.execution_manager.store_job_counts(
+            execution_id, counts
+        )
+        total_finished = completed + failed  # deduplicated jobs count as completed
 
         error_message: Optional[str] = None
         if total_finished == expected_total:

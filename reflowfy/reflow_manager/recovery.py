@@ -10,7 +10,7 @@ import time
 from typing import Any, Dict
 
 from reflowfy.observability.context import bind_log_context
-from reflowfy.reflow_manager.execution import ExecutionManager, count_columns
+from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.store.db_clock import database_now
 from reflowfy.store.db_errors import PERMANENT_DB_ERRORS, TRANSIENT_DB_ERRORS, next_backoff
 from reflowfy.store.states import JobState, ExecutionState
@@ -108,12 +108,7 @@ class Recovery(DriveLoop):
                 "Execution has no unfinished jobs, syncing state",
                 extra={"event": "resume_nothing_to_do", "jobs_total": counts["total"]},
             )
-            seen = count_columns(counts)
-            self._finalize_execution_state(
-                execution_id,
-                counts["total"],
-                (seen["jobs_dispatched"], seen["jobs_completed"], seen["jobs_failed"]),
-            )
+            self._finalize_execution_state(execution_id, counts)
             return
 
         # The rate the plan resolved is persisted on the execution, None meaning unlimited:
@@ -141,22 +136,7 @@ class Recovery(DriveLoop):
                 "jobs_in_flight": counts[JobState.DISPATCHED] + counts[JobState.RUNNING],
             },
         )
-        drive_counts = self._drive_execution(execution_id, pipeline_name, effective_rate_limit)
-        if drive_counts is None:
-            return  # handed over to the next manager (dispatch_handed_over)
-        dispatched, completed, failed = drive_counts
-        logger.info(
-            "Resumed execution drive ended: %d dispatched, %d completed, %d failed",
-            dispatched,
-            completed,
-            failed,
-            extra={
-                "event": "execution_drive_end",
-                "jobs_dispatched": dispatched,
-                "jobs_completed": completed,
-                "jobs_failed": failed,
-            },
-        )
+        self._drive_execution(execution_id, pipeline_name, effective_rate_limit)
 
     @bind_log_context("execution_id")
     def fail_abandoned_plan(self, execution_id: str) -> bool:

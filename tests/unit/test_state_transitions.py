@@ -204,7 +204,7 @@ def test_finalize_does_not_overwrite_a_cancel(db):
     _execution(db, "cancelled")
     _job(db, "completed")
 
-    assert _runner(db)._finalize_execution_state("e", 1, (1, 1, 0)) == (1, 1, 0)
+    assert _runner(db)._finalize_execution_state("e", {"total": 1, "completed": 1}) == (1, 1, 0)
     assert _state(db) == "cancelled"
 
 
@@ -213,7 +213,7 @@ def test_finalize_keeps_driving_when_jobs_were_requeued_meanwhile(db):
     _execution(db)
     _job(db, "pending")
 
-    assert _runner(db)._finalize_execution_state("e", 1, (1, 0, 1)) is None
+    assert _runner(db)._finalize_execution_state("e", {"total": 1, "failed": 1}) is None
     assert _state(db) == "running"
 
 
