@@ -32,6 +32,7 @@ from reflowfy.execution.job_runner import run_job_records_async
 from reflowfy.sources.base import AsyncSource, BaseSource
 from reflowfy.sources.static import StaticSource
 from reflowfy.worker import job_store, job_timeout, parking
+from reflowfy.store.db_errors import is_unreachable
 from reflowfy.store.token_bucket import Grant
 from reflowfy.worker.consumer import KafkaJobConsumer
 from reflowfy.worker.executor import WorkerExecutor
@@ -391,8 +392,8 @@ async def test_a_limited_job_whose_claim_fails_is_left_to_its_lease(worker, monk
 
 
 def test_a_connect_timeout_is_an_outage_on_every_python():
-    assert job_store._connection_error(asyncio.TimeoutError())
-    assert not job_store._connection_error(ValueError())
+    assert is_unreachable(asyncio.TimeoutError())
+    assert not is_unreachable(ValueError())
 
 
 @pytest.mark.real_claim

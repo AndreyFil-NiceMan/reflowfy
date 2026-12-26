@@ -39,6 +39,7 @@ from reflowfy.core.record_rate import RecordRateStopped
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.observability.logging import get_logger
 from reflowfy.store import token_bucket
+from reflowfy.store.db_errors import sqlstate
 
 logger = get_logger("worker.record_rate")
 
@@ -62,8 +63,7 @@ HOLD_SECONDS = 1.0  # how long a worker keeps a run's unused tokens for its next
 def database_error_fields(error: Exception) -> Dict[str, str]:
     """Extract the driver's SQLSTATE without serializing SQL, parameters or the DSN."""
     driver = getattr(error, "orig", error)
-    state = getattr(driver, "sqlstate", None) or getattr(driver, "pgcode", None)
-    return {"db_error_type": type(driver).__name__, "db_sqlstate": str(state or "unknown")}
+    return {"db_error_type": type(driver).__name__, "db_sqlstate": sqlstate(error) or "unknown"}
 
 
 def tokens_for(destination: Any, records: List[Any]) -> int:

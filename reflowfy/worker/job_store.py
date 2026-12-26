@@ -29,7 +29,7 @@ from typing import (
     cast,
 )
 
-from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeout
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 
@@ -54,6 +54,7 @@ from reflowfy.destinations.record import RecordDestination
 from reflowfy.observability.logging import get_logger
 from reflowfy.observability.tracing import inject_trace_context
 from reflowfy.store.db_clock import utc_in, utc_now
+from reflowfy.store.db_errors import is_deadlock, is_unreachable
 from reflowfy.store.db_settings import async_engine_settings
 from reflowfy.store.db_settings import database_url as env_database_url
 from reflowfy.store.pool_settings import pool_settings
@@ -74,9 +75,6 @@ PAUSED_EXECUTION = "execution_paused"
 # The longest wait between two looks at another job's records (_wait_for_other_job).
 DEDUP_WAIT_MAX_SECONDS = 30.0
 
-DEADLOCK = "40P01"  # PostgreSQL's deadlock_detected
-
-
 # Job states that end a parked job's plan (failed and pending ones send on from it).
 _PLAN_DONE = (JobState.COMPLETED, JobState.DEDUPLICATED, JobState.CANCELLED)
 
@@ -89,21 +87,6 @@ class JobWrite(Enum):
     SUPERSEDED = auto()
     EXECUTION_ENDED = auto()
     UNSAVED = auto()
-
-
-def _connection_error(error: Exception) -> bool:
-    """Disconnect, pool timeout or PostgreSQL refusing connections during restart."""
-    # asyncio.TimeoutError: the driver's connect timeout (an OSError only since Python 3.11).
-    if isinstance(error, (OSError, asyncio.TimeoutError, PoolTimeout)):
-        return True
-    driver = getattr(error, "orig", error)
-    code = getattr(driver, "sqlstate", None) or getattr(driver, "pgcode", "") or ""
-    return (
-        isinstance(error, DBAPIError)
-        and error.connection_invalidated
-        or code.startswith("08")
-        or code in {"53300", "57P01", "57P02", "57P03"}
-    )
 
 
 #: The content-dedup hashes a job claimed: by destination, then by record (``id()`` of each).
@@ -233,7 +216,7 @@ class JobStore:
                 with not_counted():
                     value = await operation()
             except Exception as error:
-                if not _connection_error(error):
+                if not is_unreachable(error):
                     raise
                 attempt += 1
                 delay = random.uniform(backoff / 2, backoff)
@@ -265,6 +248,18 @@ class JobStore:
                     )
                 return value
 
+    async def _before_the_job(self, operation: Callable[[], Awaitable[T]], name: str) -> T:
+        """:meth:`_retry_db_operation` for a job not started yet: asked to stop while
+        PostgreSQL is away, the worker leaves it to another (:class:`ClaimAbandoned`)."""
+        try:
+            return await self._retry_db_operation(operation, name)
+        except Exception as error:
+            if is_unreachable(error):
+                raise ClaimAbandoned("PostgreSQL is unreachable and the worker is stopping") from (
+                    error
+                )
+            raise
+
     async def close(self) -> None:
         """Close database connections."""
         if self._engine:
@@ -288,14 +283,7 @@ class JobStore:
                     )
                 ).scalar_one_or_none()
 
-        try:
-            payload = await self._retry_db_operation(read, "load_job_payload")
-        except Exception as error:
-            if _connection_error(error):
-                raise ClaimAbandoned("PostgreSQL is unreachable and the worker is stopping") from (
-                    error
-                )
-            raise
+        payload = await self._before_the_job(read, "load_job_payload")
         if isinstance(payload, EncodedJson):  # large: decoded off the event loop
             payload = await asyncio.to_thread(json.loads, payload)
         return cast(Optional[Dict[str, Any]], payload)
@@ -317,16 +305,9 @@ class JobStore:
         its run has a record rate limit.
         """
         token = uuid.uuid4().hex
-        try:
-            return await self._retry_db_operation(
-                lambda: self._claim_job_once(job_id, stats, token), "claim_job"
-            )
-        except Exception as error:
-            if _connection_error(error):
-                raise ClaimAbandoned("PostgreSQL is unreachable and the worker is stopping") from (
-                    error
-                )
-            raise
+        return await self._before_the_job(
+            lambda: self._claim_job_once(job_id, stats, token), "claim_job"
+        )
 
     async def _claim_job_once(
         self, job_id: str, stats: Optional["JobStats"], token: str
@@ -429,7 +410,7 @@ class JobStore:
                 await db.commit()
                 return state
         except Exception as error:
-            if _connection_error(error):
+            if is_unreachable(error):
                 raise
             if stats is not None and (stats.scheduler_url or stats.record_rate_limit):
                 raise
@@ -583,7 +564,7 @@ class JobStore:
                 stats.outcome_saved = written is JobWrite.SAVED
                 return written
             except Exception as e:
-                if delay is None or _connection_error(e):  # given up on: the worker stops
+                if delay is None or is_unreachable(e):  # given up on: the worker stops
                     # Left `running`: once its heartbeat stops, the lease sweep puts it
                     # back to pending after JOB_RUNNING_LEASE_SECONDS and it runs again.
                     logger.error(
@@ -593,7 +574,7 @@ class JobStore:
                         exc_info=True,
                         extra={"event": "job_outcome_not_saved", "attempts": attempt},
                     )
-                    if stats.success and not (stats.parked or _connection_error(e)):
+                    if stats.success and not (stats.parked or is_unreachable(e)):
                         return await self._save_refused_outcome(execution_id, job_id, stats, e)
                     return JobWrite.UNSAVED
                 logger.warning(
@@ -1096,7 +1077,7 @@ class JobStore:
         except DBAPIError as error:
             # Two jobs taking over abandoned claims can still meet in opposite orders, and
             # PostgreSQL ends one of them. Nothing was claimed: look again later.
-            if getattr(error.orig, "sqlstate", None) != DEADLOCK:
+            if not is_deadlock(error):
                 raise
             await self._wait_for_other_job(job_id, stats, RecordsInFlight(0, []))
         return None
