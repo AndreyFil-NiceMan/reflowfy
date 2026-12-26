@@ -32,6 +32,8 @@ dist-ssr
 test-results/
 playwright-report/
 coverage/
+coverage-e2e*/
+dist-coverage/
 
 # The root .gitignore ignores lib/ (Python build output); this one is source.
 !src/lib/

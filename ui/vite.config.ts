@@ -16,6 +16,8 @@ export default defineConfig({
   base: './',
   plugins: [react(), tailwindcss()],
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
+  // The browser tests' coverage build: its own folder, not minified, source maps inside.
+  build: process.env.E2E_COVERAGE ? { outDir: 'dist-coverage', minify: false, sourcemap: 'inline' } : {},
   server: { proxy },
   preview: { proxy },
 })

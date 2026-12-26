@@ -1,10 +1,50 @@
-// Shared by both projects: a page that fails the test on any console error or uncaught exception,
+// Shared by every project: a page that fails the test on any console error or uncaught exception,
 // so a crash the user would see as a blank panel is a failure here too.
 import { test as base, expect, type Locator, type Page } from '@playwright/test'
+import { deployment, type FakeApi } from '../fake/api'
+import { COVERAGE, report } from './coverage'
+import { serve, type Served } from './server'
 
 const API_ROUTE = /^\/(config|pipelines|executions|events|schedules|dlq|archive|stats)\b/
 
-export const test = base.extend<{ errors: string[] }>({
+interface Fixtures {
+  errors: string[]
+  covered: void
+  /** The token the deployment wants (`test.use({ token: 'secret' })`); null: none. */
+  token: string | null
+  /** Whether the deployment starts with the pipelines, runs, schedule and queued run of
+   * tests/fake/api.ts; false: empty. */
+  seed: boolean
+  /** The deployment behind the page in the `api` project: change `api.db`, refuse a route
+   * (`api.fail`), read what the console sent (`api.sent`). */
+  api: FakeApi
+  /** The server in front of it: `down()`, `up()`, `hold()`. */
+  server: Served
+}
+
+export const test = base.extend<Fixtures>({
+  token: [null, { option: true }],
+  seed: [true, { option: true }],
+  api: async ({ token, seed }, use) => {
+    const api = deployment({ token, seed })
+    // As a deployment of this version, which serves live updates.
+    api.streams = []
+    await use(api)
+  },
+  server: async ({ api }, use) => {
+    const server = await serve(api)
+    await use(server)
+    await server.down()
+  },
+  covered: [
+    async ({ page, browserName }, use) => {
+      const on = COVERAGE && browserName === 'chromium'
+      if (on) await page.coverage.startJSCoverage({ resetOnNavigation: false })
+      await use()
+      if (on) await report().add(await page.coverage.stopJSCoverage())
+    },
+    { auto: true },
+  ],
   errors: [
     async ({ page }, use, info) => {
       const demo = info.project.name === 'demo'
@@ -19,6 +59,8 @@ export const test = base.extend<{ errors: string[] }>({
         if (demo && missing && API_ROUTE.test(new URL(from).pathname)) return
         // A deployment without history answers 404 once, to the console's one question about it.
         if (missing && new URL(from).pathname === '/analytics/status') return
+        // A test of the `api` project decides what the deployment answers, refusals included.
+        if (info.project.name === 'api' && missing && !new URL(from).pathname.startsWith('/ui')) return
         errors.push(`console: ${m.text()} (${from})`)
       })
       await use(errors)
@@ -30,9 +72,9 @@ export const test = base.extend<{ errors: string[] }>({
 
 export { expect }
 
-/** Open a console route (the console uses a hash router). */
-export async function open(page: Page, route: string) {
-  await page.goto(`/#${route}`)
+/** Open a console route (the console uses a hash router); of `server`, in the `api` project. */
+export async function open(page: Page, route: string, server?: Served) {
+  await page.goto(`${server?.url ?? '/'}#${route}`)
 }
 
 /** The page's title as the breadcrumbs set it. */
