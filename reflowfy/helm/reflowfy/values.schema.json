@@ -115,6 +115,7 @@
       "additionalProperties": false,
       "properties": {
         "enabled": {
+          "description": "Not used; accepted so that an older values file still installs.",
           "$ref": "#/definitions/switch"
         },
         "topic": {

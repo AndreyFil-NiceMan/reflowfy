@@ -561,6 +561,13 @@ def _check_postgres_takes_an_existing_secret(tmp_path: Path) -> None:
     assert ("Secret", "smoke-postgresql") not in objects
 
 
+def _check_a_switch_for_a_kafka_there_is_not_does_nothing(tmp_path: Path) -> None:
+    """It pointed every service at a <release>-kafka that nobody creates."""
+    objects = _render_file(tmp_path, "kafka: {enabled: true, external: {bootstrapServers: k:1}}")
+    for service in ("api", "reflow-manager", "worker"):
+        assert _variables(objects, service)["KAFKA_BOOTSTRAP_SERVERS"] == "k:1", service
+
+
 def _check_a_misspelled_setting_is_refused() -> None:
     assert _helm is not None
     _objects("kafka.sasl.username=123")  # --set makes a number of it
@@ -608,7 +615,7 @@ def test_the_schema_knows_every_setting_of_the_chart():
 
     documented = keys(yaml.safe_load((chart / "values.yaml").read_text()))
     assert documented <= known, documented - known
-    # Asked for by the templates only: Helm's usual pair, and a switch for a Kafka there is not.
+    # Asked for by the templates only: Helm's usual pair. And a switch that older files may have.
     assert known - documented == {"nameOverride", "fullnameOverride", "kafka.enabled"}
 
     text = "".join(p.read_text() for p in (chart / "templates").iterdir())
@@ -655,6 +662,7 @@ def test_helm_lint_and_template(
         _check_a_fixed_port_only_where_kubernetes_takes_one(tmp_path)
         _check_keda_takes_every_setting(tmp_path)
         _check_postgres_takes_an_existing_secret(tmp_path)
+        _check_a_switch_for_a_kafka_there_is_not_does_nothing(tmp_path)
         _check_a_misspelled_setting_is_refused()
 
 

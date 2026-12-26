@@ -121,14 +121,10 @@ postgresql://{{ include "reflowfy.postgresql.username" . }}:$(DATABASE_PASSWORD)
 {{- end }}
 
 {{/*
-Kafka bootstrap servers - returns internal service name if deployed, external servers otherwise
+Kafka bootstrap servers
 */}}
 {{- define "reflowfy.kafka.bootstrapServers" -}}
-{{- if .Values.kafka.enabled }}
-{{- printf "%s-kafka:9092" .Release.Name }}
-{{- else }}
 {{- .Values.kafka.external.bootstrapServers }}
-{{- end }}
 {{- end }}
 
 {{/*
