@@ -22,6 +22,7 @@ import {
   upcoming,
 } from './mockData'
 import { scheduleStanding, schedulesOf } from '../lib/pipelines'
+import { OPEN_RUN, isOpen, isOver } from '../lib/states'
 import type {
   ArchivedDlqJob,
   DlqJob,
@@ -159,14 +160,13 @@ function find(id: string): Execution {
   return e
 }
 
-const TERMINAL = new Set(['completed', 'failed', 'cancelled'])
 const nowIso = () => new Date().toISOString()
 
 // ---- Execution actions (POST /executions/{id}/…) -------------------------------------------
 
 function mock_cancelExecution(id: string): { jobs_cancelled: number } {
   const e = find(id)
-  if (TERMINAL.has(e.state)) throw new ActionError(`Execution is already ${e.state} (409)`)
+  if (isOver(e.state)) throw new ActionError(`Execution is already ${e.state} (409)`)
   const n = e.jobs.pending + e.jobs.dispatched
   patchExecution(id, (x) => ({
     ...x,
@@ -211,7 +211,7 @@ function mock_retryFailed(id: string, errorType: string | null): { requeued: num
 
 function mock_forceFail(id: string, message: string) {
   const e = find(id)
-  if (TERMINAL.has(e.state)) throw new ActionError(`Execution is already ${e.state}`)
+  if (isOver(e.state)) throw new ActionError(`Execution is already ${e.state}`)
   patchExecution(id, (x) => ({ ...x, state: 'failed', completed_at: nowIso(), error_message: message || 'Force-failed by operator' }))
 }
 
@@ -567,7 +567,7 @@ function putExecutions(rows: A.ExecutionRow[], asked: number) {
   const beside = state.executions.filter(
     (e) =>
       !ids.has(e.execution_id) &&
-      (e.execution_id === onScreen || pushedSince(e.execution_id, asked) || (followed.has(e.execution_id) && live.isOpen(e.state))),
+      (e.execution_id === onScreen || pushedSince(e.execution_id, asked) || (followed.has(e.execution_id) && isOpen(e.state))),
   )
   const fired = scheduleFired(rows)
   failed.executions = null
@@ -1105,12 +1105,10 @@ export interface ExecutionFilters {
   before: string | null
 }
 
-const ACTIVE_STATES: ExecutionState[] = ['pending', 'running', 'paused']
-
 /** The filters as `GET /executions` query parameters; `since` is taken at the call. */
 export function executionQuery(f: ExecutionFilters, limit: number, now: number): Record<string, string | number | null> {
   return {
-    state: f.state === 'all' ? null : f.state === 'active' ? ACTIVE_STATES.join(',') : f.state,
+    state: f.state === 'all' ? null : f.state === 'active' ? OPEN_RUN.join(',') : f.state,
     pipeline: f.pipeline || null,
     triggered_by: f.trigger || null,
     since: f.hours === null ? null : new Date(now - f.hours * 3600_000).toISOString(),
@@ -1124,7 +1122,7 @@ export function executionQuery(f: ExecutionFilters, limit: number, now: number):
  * `before` is the opaque `next_cursor` of the page before. */
 export function historyExecutionQuery(f: ExecutionFilters, limit: number, maxDays: number, now: number): Record<string, string | number | null> {
   return {
-    state: f.state === 'all' ? null : f.state === 'active' ? ACTIVE_STATES.join(',') : f.state,
+    state: f.state === 'all' ? null : f.state === 'active' ? OPEN_RUN.join(',') : f.state,
     pipeline: f.pipeline || null,
     triggered_by: f.trigger || null,
     from: since(f.hours, maxDays, now),
@@ -1326,7 +1324,7 @@ const BOARD_RUNS = 8
  * much of a run is in flight, nor how fast it goes. */
 export function useStatsOf(rows: Execution[]) {
   const liveMode = useStore((s) => s.source === 'live')
-  const ids = rows.filter((e) => live.isOpen(e.state)).slice(0, BOARD_RUNS).map((e) => e.execution_id).join(',')
+  const ids = rows.filter((e) => isOpen(e.state)).slice(0, BOARD_RUNS).map((e) => e.execution_id).join(',')
   useEffect(() => {
     if (!liveMode || !ids) return
     const tick = () => {

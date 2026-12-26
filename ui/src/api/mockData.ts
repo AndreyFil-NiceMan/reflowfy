@@ -16,6 +16,7 @@ import type {
   TimelineStep,
 } from './types'
 import { neverRetried } from '../lib/errorTypes'
+import { isOver } from '../lib/states'
 
 export function rng(seed: number): () => number {
   let a = seed >>> 0
@@ -481,7 +482,7 @@ RUNS.forEach((seed, i) => {
   const id = uuid(r)
   const created = NOW - seed.agoMin * MIN - 20_000
   const counts = jobCounts(seed)
-  const finished = ['completed', 'failed', 'cancelled'].includes(seed.state)
+  const finished = isOver(seed.state)
   const pipeline = PIPELINES.find((p) => p.name === seed.pipeline)!
   const perJob = pipeline.kind === 'push' ? pipeline.records_per_job ?? 100 : 1800 + Math.floor(r() * 900)
   const doneJobs = counts.completed + counts.failed + counts.deduplicated

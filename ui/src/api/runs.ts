@@ -3,6 +3,7 @@
 // keeps them current; what a window needs beyond those is read here, page by page.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { neverRetried } from '../lib/errorTypes'
+import { isOpen } from '../lib/states'
 import type { Bucket, Totals, Window } from '../lib/timeline'
 import { DAY, HOUR, MIN, floorTo, jobsIn, startOf } from '../lib/timeline'
 import { errorsFromManager, type ErrorRow } from './errorRows'
@@ -97,7 +98,7 @@ export function useRuns([from, to]: Window, now: number): RunsRead {
     const here = new Set(inStore.map((e) => e.execution_id))
     const outdated = (e: Execution) => {
       const copy = read?.runs.get(e.execution_id)
-      return copy !== undefined && live.isOpen(copy.state)
+      return copy !== undefined && isOpen(copy.state)
     }
     if (held.current.some((e) => !here.has(e.execution_id) && (startOf(e) > newest || outdated(e)))) setLosses((n) => n + 1)
     held.current = inStore
