@@ -488,7 +488,12 @@ def register(app: typer.Typer) -> None:
         kafka_group_id = kafka_group_id or "reflowfy-workers"
 
         registry = require_registry(registry)
-        values = HelmValues(ctx, values_files, set_options)
+        try:
+            chart_path = get_helm_chart_path()
+        except FileNotFoundError as e:
+            console.print(f"❌ {e}", style="red")
+            raise typer.Exit(code=1)
+        values = HelmValues(ctx, values_files, set_options, chart_path)
 
         if not values.get("kafka.external.bootstrapServers", kafka, "kafka"):
             console.print(
@@ -555,12 +560,7 @@ def register(app: typer.Typer) -> None:
             )
         )
 
-        try:
-            chart_path = get_helm_chart_path()
-            console.print(f"📦 Using Helm chart at: {chart_path}", style="dim")
-        except FileNotFoundError as e:
-            console.print(f"❌ {e}", style="red")
-            raise typer.Exit(code=1)
+        console.print(f"📦 Using Helm chart at: {chart_path}", style="dim")
 
         typed = [name for name in names_images if values.typed(name)]
         images_from = typed[0] if typed else "registry"

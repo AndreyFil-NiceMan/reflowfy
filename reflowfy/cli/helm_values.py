@@ -15,7 +15,7 @@ import typer
 import yaml
 
 from reflowfy.cli import SHELL_ENV
-from reflowfy.cli.utils import console, get_package_path
+from reflowfy.cli.utils import console
 from reflowfy.core.secrets import mask_url_passwords_in_text
 
 #: Read by every deploy when the project has it; `reflowfy init` writes it.
@@ -102,10 +102,9 @@ def read_values(path: Path) -> Dict[str, Any]:
     return cast(Dict[str, Any], loaded)
 
 
-def chart_sections() -> Set[str]:
+def chart_sections(chart: Path) -> Set[str]:
     """The keys of the chart that hold other settings, such as ``worker.keda``."""
-    chart = get_package_path() / "helm" / "reflowfy" / "values.yaml"
-    keys = flatten(yaml.safe_load(chart.read_text(encoding="utf-8")))
+    keys = flatten(read_values(chart / "values.yaml"))
     sections = {key[: dot.start()] for key in keys for dot in re.finditer(r"(?<!\\)\.", key)}
     # The chart copies these as they are, so `limits:` with nothing below it means "no limits".
     return {key for key in sections if _parts(key)[-1] not in _COPIED}
@@ -148,7 +147,9 @@ def flatten(values: Dict[str, Any], prefix: str = "") -> Dict[str, Any]:
 class HelmValues:
     """The settings of one deploy, each from the strongest place that has it."""
 
-    def __init__(self, ctx: typer.Context, files: List[Path], set_options: List[str]) -> None:
+    def __init__(
+        self, ctx: typer.Context, files: List[Path], set_options: List[str], chart: Path
+    ) -> None:
         self.files = [VALUES_FILE, *files] if VALUES_FILE.is_file() else list(files)
         self._ctx = ctx
         self._env = {p.name: str(getattr(p, "envvar", None)) for p in ctx.command.params}
@@ -166,11 +167,10 @@ class HelmValues:
                 self._from_files[key] = (value, path.as_posix())
         self._set = [pair for option in set_options for pair in parse_set(option)]
         self._sent: Dict[str, Tuple[Any, str]] = {}
-        self._refuse_what_helm_ignores()
+        self._refuse_what_helm_ignores(chart_sections(chart))
 
-    def _refuse_what_helm_ignores(self) -> None:
+    def _refuse_what_helm_ignores(self, sections: Set[str]) -> None:
         """Mistakes that Helm drops without a word, or answers with an error of its own code."""
-        sections = chart_sections()
         for key, (value, path) in self._from_files.items():
             if key in sections and not isinstance(value, dict):
                 _no_settings_below(path, key)

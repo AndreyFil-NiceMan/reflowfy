@@ -371,6 +371,16 @@ class TestMistakes:
         assert result.exit_code == 1 and reason in flat(result) and calls == []
         assert "hunter2" not in result.output
 
+    def test_a_file_is_judged_by_the_chart_that_is_installed(self, calls, monkeypatch, tmp_path):
+        """A project with a chart of its own had its file judged by the packaged one."""
+        chart = tmp_path / "helm/reflowfy"
+        chart.mkdir(parents=True)
+        (chart / "values.yaml").write_text("mine: {size: 1}\n")
+        monkeypatch.setattr(deploy_mod, "get_helm_chart_path", lambda: chart)
+        write("mine:\n")
+        result = deploy(*NO_SASL)
+        assert result.exit_code == 1 and "mine has no settings below it" in flat(result)
+
     def test_a_later_file_replaces_a_section_or_fills_a_value(self, calls):
         write("worker: {keda: {pollingInterval: 9}}\nextra: 1\n")
         write("worker: {keda: 0}\nextra: {a: 1}\n", "b.yaml")
