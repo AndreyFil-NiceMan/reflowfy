@@ -170,8 +170,8 @@ async def test_each_wait_is_longer_up_to_the_cap(db, db_file, no_limit, monkeypa
     assert _job(db).stats["dedup_waits"] == 7
 
 
-async def _hold(db_file: str, job_id: str, records: int) -> None:
-    """``job_id`` claims the first records as a worker does, and gets no further."""
+async def _hold(db_file: str, job_id: str, records: int, first: int = 0) -> None:
+    """``job_id`` claims those records as a worker does, and gets no further."""
     from reflowfy.execution.content_dedup import compute_record_hash, destination_identity
 
     where = destination_identity(_Sent())
@@ -179,7 +179,7 @@ async def _hold(db_file: str, job_id: str, records: int) -> None:
     try:
         await claim_record_hashes(
             async_sessionmaker(engine, expire_on_commit=False),
-            [compute_record_hash(PIPE, {"id": i}, where) for i in range(records)],
+            [compute_record_hash(PIPE, {"id": i}, where) for i in range(first, records)],
             job_id,
         )
     finally:
@@ -292,6 +292,23 @@ async def test_a_job_whose_execution_ended_does_not_wait(db, db_file, monkeypatc
     # The failed records it was to run again wait again: it sent none.
     assert db.query(FailedRecord).one().retry_job_id is None
     assert db.query(Execution).filter_by(execution_id="e").one().records_failed == 1
+
+
+async def test_nor_are_records_given_back_that_it_may_have_sent(db, db_file, monkeypatch) -> None:
+    destination = _Sent()
+    _register(monkeypatch, destination)
+    _add_job(db, "first", state="running", execution_id="e1")
+    await _hold(db_file, "first", 7, first=5)  # in the second slice
+    failed = {"transformation": "t", "error_type": "E", "error_message": "m", "size_bytes": 9}
+    db.add(FailedRecord(job_id="o", position=4, execution_id="e", retry_job_id="j", **failed))
+    db.commit()
+    assert await _run(db_file, _payload(dedup_check=True)) is True
+    assert (_job(db).state, _ids(destination.sent)) == ("pending", list(range(5)))
+    _set(db, (Execution, Execution.execution_id == "e"), state="failed")
+    _due(db)
+    assert await _run(db_file, _payload(dedup_check=True)) is True
+    assert (_job(db).state, _ids(destination.sent)) == ("cancelled", list(range(5)))
+    assert db.query(FailedRecord).one().retry_job_id == "j"
 
 
 async def test_a_slice_sent_as_its_run_was_cancelled_stays_sent(db, db_file, monkeypatch) -> None:

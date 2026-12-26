@@ -162,6 +162,7 @@ unit = [
     "tests/unit/test_failed_records.py::TestRunningThemAgain::test_one_cancelled_half_way_sends_none_twice",
     "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_retry_in_hand_as_its_run_ends_gives_them_back_if_it_sent_none",
     "tests/unit/test_dedup_in_flight.py::test_a_job_whose_execution_ended_does_not_wait",
+    "tests/unit/test_dedup_in_flight.py::test_nor_are_records_given_back_that_it_may_have_sent",
 ]
 e2e = [
     "tests/e2e/test_failed_records.py::test_only_the_records_that_timed_out_run_again",

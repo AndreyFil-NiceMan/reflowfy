@@ -996,13 +996,14 @@ class JobStore:
                         **without_plan(),
                     )
                     await db.execute(drop_chunks(job_id))
-                    if not stats.parked_sent:
-                        await self._failed_records_wait_again(db, row[2], job_id)
                 result = await db.execute(
                     update(Job).where(*self._owned(job_id, stats.claim_token)).values(**values)
                 )
+                written = bool(getattr(result, "rowcount", 0))
+                if written and ended and not stats.parked_sent:
+                    await self._failed_records_wait_again(db, row[2], job_id)
                 await db.commit()
-                return values["state"] if getattr(result, "rowcount", 0) else None
+                return values["state"] if written else None
 
         state = await self._retry_db_operation(write, "wait_for_other_job")
         if state is None:
