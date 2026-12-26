@@ -99,6 +99,19 @@ class KafkaSettings:
             sasl_password=os.getenv("KAFKA_SASL_PASSWORD"),
         )
 
+    def connection_kwargs(self) -> Dict[str, Any]:
+        """The aiokafka arguments for this connection (see :func:`connection_kwargs`)."""
+        servers: Any = self.bootstrap_servers
+        if "," in servers:
+            servers = [s.strip() for s in servers.split(",") if s.strip()]
+        return connection_kwargs(
+            servers,
+            security_protocol=self.security_protocol,
+            sasl_mechanism=self.sasl_mechanism,
+            sasl_username=self.sasl_username,
+            sasl_password=self.sasl_password,
+        )
+
     @property
     def uses_sasl(self) -> bool:
         return bool(self.sasl_username and self.sasl_password)

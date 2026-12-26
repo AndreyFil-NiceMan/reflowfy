@@ -6,11 +6,11 @@ import logging
 import json
 import asyncio
 from abc import ABC, abstractmethod
-from typing import Callable, Dict, Any, List, Optional, Union
+from typing import Callable, Dict, Any, List, Optional
 from aiokafka import AIOKafkaProducer
 from aiokafka.errors import KafkaError, MessageSizeTooLargeError
 
-from reflowfy.core.kafka_settings import connection_kwargs
+from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.reflow_manager.rate_limiter import RateLimiter
 from reflowfy.store.job_reference import reference_to
 
@@ -78,35 +78,9 @@ class KafkaDispatcher(BaseDispatcher):
 
     mode = "distributed"
 
-    def __init__(
-        self,
-        kafka_bootstrap_servers: Union[str, List[str]],
-        kafka_topic: str,
-        rate_limiter: RateLimiter,
-        # SASL Authentication
-        security_protocol: Optional[str] = None,
-        sasl_mechanism: Optional[str] = None,
-        sasl_username: Optional[str] = None,
-        sasl_password: Optional[str] = None,
-    ):
+    def __init__(self, kafka: KafkaSettings, rate_limiter: RateLimiter):
         super().__init__(rate_limiter)
-
-        # Handle comma-separated string
-        if isinstance(kafka_bootstrap_servers, str) and "," in kafka_bootstrap_servers:
-            self.kafka_bootstrap_servers: Union[str, List[str]] = [
-                s.strip() for s in kafka_bootstrap_servers.split(",") if s.strip()
-            ]
-        else:
-            self.kafka_bootstrap_servers = kafka_bootstrap_servers
-
-        self.kafka_topic = kafka_topic
-
-        # SASL config
-        self.security_protocol = security_protocol
-        self.sasl_mechanism = sasl_mechanism
-        self.sasl_username = sasl_username
-        self.sasl_password = sasl_password
-
+        self.kafka = kafka
         self._producer: Optional[AIOKafkaProducer] = None
         self._producer_loop: Optional[asyncio.AbstractEventLoop] = None
         self._started = False
@@ -133,17 +107,11 @@ class KafkaDispatcher(BaseDispatcher):
 
         if self._producer is None or not self._started:
             producer_kwargs: Dict[str, Any] = {
-                **connection_kwargs(
-                    self.kafka_bootstrap_servers,
-                    security_protocol=self.security_protocol,
-                    sasl_mechanism=self.sasl_mechanism,
-                    sasl_username=self.sasl_username,
-                    sasl_password=self.sasl_password,
-                ),
+                **self.kafka.connection_kwargs(),
                 "compression_type": "gzip",
             }
-            if self.sasl_username and self.sasl_password:
-                producer_kwargs["client_id"] = self.sasl_username
+            if self.kafka.uses_sasl:
+                producer_kwargs["client_id"] = self.kafka.sasl_username
 
             self._producer = AIOKafkaProducer(**producer_kwargs)
             await self._producer.start()
@@ -193,7 +161,6 @@ class KafkaDispatcher(BaseDispatcher):
             if should_stop and should_stop(chunk=False):
                 break
 
-            # Dispatch
             try:
                 await self._send(producer, job)
                 dispatched += 1
@@ -238,11 +205,11 @@ class KafkaDispatcher(BaseDispatcher):
         """
         value = json.dumps(job).encode("utf-8")
         try:
-            await producer.send_and_wait(topic=self.kafka_topic, value=value)
+            await producer.send_and_wait(topic=self.kafka.topic, value=value)
             return
         except MessageSizeTooLargeError:
             reference = json.dumps(reference_to(job)).encode("utf-8")
-        await producer.send_and_wait(topic=self.kafka_topic, value=reference)
+        await producer.send_and_wait(topic=self.kafka.topic, value=reference)
         first = self._by_reference != job.get("execution_id")
         self._by_reference = job.get("execution_id")
         logger.log(

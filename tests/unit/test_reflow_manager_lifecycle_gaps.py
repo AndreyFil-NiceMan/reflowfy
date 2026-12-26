@@ -85,8 +85,7 @@ def test_a_mode_override_selects_the_dispatcher(
 
     assert isinstance(default.dispatcher, LocalDispatcher)
     assert isinstance(distributed.dispatcher, KafkaDispatcher)
-    assert distributed.execution_mode == "distributed"
-    assert distributed.kafka_bootstrap_servers == "kafka-1:9092"
+    assert distributed.dispatcher.kafka.bootstrap_servers == "kafka-1:9092"
 
 
 def test_the_request_dependency_builds_a_manager_on_the_request_session(

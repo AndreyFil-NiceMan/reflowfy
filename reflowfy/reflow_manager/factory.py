@@ -5,7 +5,7 @@ Shared by the FastAPI app and :func:`reflowfy.reflow_manager.lifecycle.run_pipel
 """
 
 import os
-from typing import Any, Dict, Optional
+from typing import Optional
 
 from sqlalchemy.orm import Session
 
@@ -22,20 +22,6 @@ def execution_mode() -> str:
     return "local" if os.getenv("EXECUTION_MODE") == "local" else "distributed"
 
 
-def manager_config_from_env() -> Dict[str, Any]:
-    """Kafka/execution configuration from environment variables (including SASL)."""
-    kafka = KafkaSettings.from_env()
-    return {
-        "kafka_bootstrap_servers": kafka.bootstrap_servers,
-        "kafka_topic": kafka.topic,
-        "execution_mode": execution_mode(),
-        "kafka_security_protocol": kafka.security_protocol,
-        "kafka_sasl_mechanism": kafka.sasl_mechanism,
-        "kafka_sasl_username": kafka.sasl_username,
-        "kafka_sasl_password": kafka.sasl_password,
-    }
-
-
 #: The host ``reflowfy init``'s compose file gives a local-mode stack, which has no Kafka.
 PLACEHOLDER_KAFKA_HOST = "ignored"
 
@@ -47,27 +33,22 @@ def distributed_unavailable(mode: Optional[str]) -> Optional[str]:
     a distributed run was accepted (202) there and then failed with a bare
     ``KafkaConnectionError: Unable to bootstrap from [('ignored', 9092, …)]``.
     """
-    config = manager_config_from_env()
-    if (mode or config["execution_mode"]) != "distributed":
+    if (mode or execution_mode()) != "distributed":
         return None
-    hosts = {
-        server.strip().rsplit(":", 1)[0]
-        for server in str(config["kafka_bootstrap_servers"]).split(",")
-        if server.strip()
-    }
+    servers = KafkaSettings.from_env().bootstrap_servers
+    hosts = {server.strip().rsplit(":", 1)[0] for server in servers.split(",") if server.strip()}
     if hosts != {PLACEHOLDER_KAFKA_HOST}:
         return None
     return (
         "mode=distributed needs Kafka, and this manager has none "
         f"(KAFKA_BOOTSTRAP_SERVERS is the local stack's placeholder "
-        f"'{config['kafka_bootstrap_servers']}'): run with mode=local, or set "
+        f"'{servers}'): run with mode=local, or set "
         "KAFKA_BOOTSTRAP_SERVERS and start workers"
     )
 
 
 def make_manager(db: Session, mode: Optional[str] = None) -> ReflowManager:
     """A ReflowManager on ``db`` from environment config, optionally overriding the mode."""
-    config = manager_config_from_env()
-    if mode:
-        config["execution_mode"] = mode
-    return ReflowManager(db_session=db, **config)
+    return ReflowManager(
+        db, execution_mode=mode or execution_mode(), kafka=KafkaSettings.from_env()
+    )

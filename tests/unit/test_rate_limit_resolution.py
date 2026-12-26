@@ -10,6 +10,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from manager_fakes import FakeDispatcher
+from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.registry import pipeline_registry
@@ -196,7 +197,7 @@ async def test_kafka_dispatch_without_a_rate_takes_no_token() -> None:
         def consume_tokens(self, *args: Any) -> bool:
             raise AssertionError("no bucket for an unlimited execution")
 
-    dispatcher = KafkaDispatcher("k:9092", "t", _Limiter())  # type: ignore[arg-type]
+    dispatcher = KafkaDispatcher(KafkaSettings(bootstrap_servers="k:9092", topic="t"), _Limiter())  # type: ignore[arg-type]
 
     class _Producer:
         async def send_and_wait(self, **kwargs: Any) -> None:

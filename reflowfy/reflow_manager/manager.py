@@ -13,6 +13,7 @@ import logging
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple, Union
 from sqlalchemy.orm import Session
 
+from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.store.models import Execution
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
@@ -45,39 +46,22 @@ class ReflowManager:
     def __init__(
         self,
         db_session: Session,
-        kafka_bootstrap_servers: str = "localhost:9092",
-        kafka_topic: str = "reflow.jobs",
-        execution_mode: str = "distributed",  # "distributed" or "local"
-        # SASL Authentication
-        kafka_security_protocol: Optional[str] = None,
-        kafka_sasl_mechanism: Optional[str] = None,
-        kafka_sasl_username: Optional[str] = None,
-        kafka_sasl_password: Optional[str] = None,
+        execution_mode: str = "distributed",
+        kafka: KafkaSettings = KafkaSettings(),
     ):
         """
         Initialize ReflowManager.
 
         Args:
             db_session: SQLAlchemy database session
-            kafka_bootstrap_servers: Kafka broker addresses
-            kafka_topic: Topic for job dispatch
-            execution_mode: "distributed" (Kafka) or "local" (In-process)
-            kafka_security_protocol: SASL security protocol (e.g., "SASL_PLAINTEXT")
-            kafka_sasl_mechanism: SASL mechanism (e.g., "SCRAM-SHA-256")
-            kafka_sasl_username: SASL username
-            kafka_sasl_password: SASL password
+            execution_mode: "distributed" (Kafka) or "local" (in-process)
+            kafka: The job topic and how to reach it (distributed mode)
         """
         self.db = db_session
-        self.kafka_bootstrap_servers = kafka_bootstrap_servers
-        self.kafka_topic = kafka_topic
-        self.execution_mode = execution_mode
-
-        # Initialize component managers
         self.execution_manager = ExecutionManager(db_session)
         self.job_manager = JobManager(db_session)
         self.rate_limiter = RateLimiter(db_session)
 
-        # Select dispatcher based on mode
         if execution_mode == "local":
             logger.debug(
                 "ReflowManager initialized in LOCAL mode (in-process dispatch)",
@@ -89,18 +73,10 @@ class ReflowManager:
         else:
             logger.debug(
                 "ReflowManager initialized in DISTRIBUTED mode (Kafka: %s)",
-                kafka_bootstrap_servers,
+                kafka.bootstrap_servers,
                 extra={"event": "manager_init"},
             )
-            self.dispatcher = KafkaDispatcher(
-                kafka_bootstrap_servers,
-                kafka_topic,
-                self.rate_limiter,
-                security_protocol=kafka_security_protocol,
-                sasl_mechanism=kafka_sasl_mechanism,
-                sasl_username=kafka_sasl_username,
-                sasl_password=kafka_sasl_password,
-            )
+            self.dispatcher = KafkaDispatcher(kafka, self.rate_limiter)
 
         self.pipeline_runner = PipelineRunner(
             self.execution_manager,
@@ -212,12 +188,10 @@ class ReflowManager:
         if not execution:
             return None
 
-        # Get total job counts from jobs table
         job_counts = self.job_manager.get_job_counts(execution_id)
 
         checkpoints = self._get_batch_checkpoint_stats(execution_id)
 
-        # Find current checkpoint (first non-completed batch)
         current_checkpoint = None
         for cp in checkpoints:
             if cp["state"] != JobState.COMPLETED:
@@ -332,7 +306,6 @@ class ReflowManager:
         from reflowfy.store.models import Job
         from sqlalchemy import func, case
 
-        # Query unified Job table directly
         results = (
             self.db.query(
                 Job.batch_number,

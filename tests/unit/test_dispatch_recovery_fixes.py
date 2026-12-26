@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from manager_fakes import FakeDispatcher
 import reflowfy.reflow_manager.drive_loop as loop_mod
+from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Base, Execution, Job
@@ -788,7 +789,9 @@ def _kafka_dispatcher(producer: _Producer):
 
     rate_limiter = MagicMock()
     rate_limiter.acquire_token.return_value = True
-    dispatcher = KafkaDispatcher("kafka:9092", "reflow.jobs", rate_limiter)
+    dispatcher = KafkaDispatcher(
+        KafkaSettings(bootstrap_servers="kafka:9092", topic="reflow.jobs"), rate_limiter
+    )
 
     async def get_producer():
         return producer

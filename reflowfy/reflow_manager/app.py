@@ -235,7 +235,6 @@ async def health_check() -> Any:
 async def system_health() -> Dict[str, Any]:
     """The platform part by part: this manager, Postgres, Kafka and the workers
     (distributed mode), each ok / degraded / down (``system_health.py``)."""
-    from reflowfy.core.kafka_settings import KafkaSettings, connection_kwargs
     from reflowfy.reflow_manager import system_health
 
     failed = _components_failing()
@@ -258,13 +257,7 @@ async def system_health() -> Dict[str, Any]:
         settings = KafkaSettings.from_env()
         kafka = {
             # Called by the probe: settings it refuses are Kafka's part of the report.
-            "connect": lambda: connection_kwargs(
-                settings.bootstrap_servers,
-                security_protocol=settings.security_protocol,
-                sasl_mechanism=settings.sasl_mechanism,
-                sasl_username=settings.sasl_username,
-                sasl_password=settings.sasl_password,
-            ),
+            "connect": settings.connection_kwargs,
             "topic": settings.topic,
             "group_id": settings.group_id,
         }
