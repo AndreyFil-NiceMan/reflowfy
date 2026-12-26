@@ -22,7 +22,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from reflowfy.observability.metrics import dispatch_recoveries
 from reflowfy.reflow_manager.drive_loop import DRIVER_LEASE_SECONDS
-from reflowfy.reflow_manager.factory import make_manager
+from reflowfy.reflow_manager.factory import execution_mode, make_manager
 from reflowfy.reflow_manager.lease_keeper import live_plans
 from reflowfy.reflow_manager.start import on_thread_of_its_own
 from reflowfy.store.models import Execution
@@ -141,7 +141,7 @@ def _fail_plans(sessions: Sessions, suspects: set[str]) -> set[str]:
 async def _watch(sessions: Sessions) -> None:
     active: dict[str, threading.Thread] = {}
     suspects: set[str] = set()
-    distributed = os.getenv("EXECUTION_MODE", "distributed") == "distributed"
+    distributed = execution_mode() == "distributed"
     while True:
         await asyncio.sleep(30)
         try:

@@ -144,3 +144,42 @@ async def test_supervisor_lifetime(monkeypatch, mode):
         started = asyncio.all_tasks() - before
         assert len(started) == 1  # local mode too: it fails plans whose planner is gone
     assert all(t.done() for t in started)
+
+
+@pytest.mark.parametrize(
+    "value, mode",
+    [
+        (None, "distributed"),
+        ("distributed", "distributed"),
+        ("local", "local"),
+        ("Kafka", "distributed"),
+    ],
+)
+def test_every_reader_of_execution_mode_agrees(monkeypatch, value, mode):
+    """A misspelt value sent the jobs to Kafka, while the supervisor and the health report
+    took the manager for a local one."""
+    from reflowfy.reflow_manager import factory
+
+    if value is None:
+        monkeypatch.delenv("EXECUTION_MODE", raising=False)
+    else:
+        monkeypatch.setenv("EXECUTION_MODE", value)
+    assert factory.execution_mode() == mode
+    assert factory.make_manager(Mock()).dispatcher.mode == mode
+
+
+async def test_a_misspelt_mode_is_supervised_as_a_distributed_one(monkeypatch):
+    monkeypatch.setenv("EXECUTION_MODE", "Kafka")
+    swept = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    real_sleep = asyncio.sleep
+
+    def candidates(*_args):
+        loop.call_soon_threadsafe(swept.set)
+        return []
+
+    monkeypatch.setattr(sup, "_fail_plans", lambda *_args: set())
+    monkeypatch.setattr(sup, "_candidates", candidates)
+    monkeypatch.setattr(sup.asyncio, "sleep", lambda _seconds: real_sleep(0.01))
+    async with sup.supervise(Mock()):
+        await asyncio.wait_for(swept.wait(), 5)

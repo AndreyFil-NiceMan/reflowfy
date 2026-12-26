@@ -24,6 +24,7 @@ from sqlalchemy.exc import DataError, OperationalError, PendingRollbackError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session, sessionmaker
 
+from manager_fakes import FakeDispatcher
 from reflowfy import AbstractPipeline, RuntimeParams, pipeline_registry
 from reflowfy.reflow_manager import content_dedup_scheduler as sweep_mod
 from reflowfy.reflow_manager import drive_loop as loop_mod
@@ -34,7 +35,6 @@ from reflowfy.reflow_manager import supervisor as sup
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.lease_keeper import LeaseKeeper, renew_every
-from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner, _PlanLease
 from reflowfy.reflow_manager.rate_limiter import RateLimiter
 from reflowfy.sources.static import StaticSource
@@ -140,11 +140,11 @@ def _events(caplog) -> List[str]:
     return [getattr(record, "event", "") for record in caplog.records]
 
 
-class _Worker:
+class _Worker(FakeDispatcher):
     """A dispatcher whose jobs finish at once. ``fail_with`` ends the first send."""
 
     def __init__(self, db: Session, fail_with: Any = None) -> None:
-        self.db = db
+        super().__init__(db)
         self.fail_with = fail_with
 
     async def dispatch_jobs_batch(self, jobs, on_sent, **_kwargs) -> int:
@@ -163,12 +163,8 @@ class _Worker:
         pass
 
 
-class _LocalWorker(LocalDispatcher, _Worker):
-    def __init__(self, db: Session) -> None:
-        _Worker.__init__(self, db)
-
-    dispatch_jobs_batch = _Worker.dispatch_jobs_batch
-    close = _Worker.close
+class _LocalWorker(_Worker):
+    mode = "local"
 
 
 def _runner(db: Session, dispatcher: Any = None) -> PipelineRunner:

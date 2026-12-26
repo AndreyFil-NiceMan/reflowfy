@@ -40,6 +40,8 @@ class LocalDispatcher(BaseDispatcher):
     belongs to the loop that started it.
     """
 
+    mode = "local"
+
     def _create_executor(self) -> "WorkerExecutor":
         """Create a fresh WorkerExecutor instance."""
         from reflowfy.worker.executor import WorkerExecutor

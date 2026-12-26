@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from manager_fakes import FakeDispatcher
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.job_retry import JobRetryConfig
 from reflowfy.core.runtime_params import RuntimeParams
@@ -131,7 +132,7 @@ def _plan(db: Session, monkeypatch) -> list:
     monkeypatch.setattr(
         PipelineRunner, "_drive_execution", lambda *a, **k: driven.append(1) or (0, 0, 0)
     )
-    runner = PipelineRunner(ExecutionManager(db), JobManager(db), dispatcher=None)  # type: ignore[arg-type]
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
     runner.run_pipeline_jobs("e", _OneJob.name, {})
     return driven
 
@@ -163,7 +164,7 @@ def test_a_pause_before_planning_starts_plans_but_stays_paused(db, monkeypatch):
 
 
 def _runner(db: Session) -> PipelineRunner:
-    return PipelineRunner(ExecutionManager(db), JobManager(db), dispatcher=None)  # type: ignore[arg-type]
+    return PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
 
 
 def test_finalize_does_not_overwrite_a_cancel(db):

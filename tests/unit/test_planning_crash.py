@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from manager_fakes import FakeDispatcher
 import reflowfy.reflow_manager.drive_loop as loop_mod
 import reflowfy.reflow_manager.pipeline_runner as runner_mod
 import reflowfy.reflow_manager.recovery as recovery_mod
@@ -74,9 +75,9 @@ def _jobs(db: Session, n: int) -> List[str]:
     return ids
 
 
-class _Dispatcher:
+class _Dispatcher(FakeDispatcher):
     def __init__(self, db: Session):
-        self.db = db
+        super().__init__(db)
         self.sent: List[str] = []
 
     async def dispatch_jobs_batch(self, jobs, pipeline_name, rate_limit=None,

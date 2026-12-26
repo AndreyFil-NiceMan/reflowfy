@@ -27,6 +27,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from manager_fakes import FakeDispatcher
 import reflowfy.reflow_manager.drive_loop as loop_mod
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
@@ -76,11 +77,11 @@ def _states(db: Session) -> Dict[str, str]:
     return {j.job_id: j.state for j in db.query(Job).all()}
 
 
-class _FakeDispatcher:
+class _FakeDispatcher(FakeDispatcher):
     """Sends in order; optionally completes each job (an instant worker)."""
 
     def __init__(self, db: Session, send_limit: int = 10**9, complete: bool = True):
-        self.db = db
+        super().__init__(db)
         self.send_limit = send_limit
         self.complete = complete
         self.calls: List[int] = []

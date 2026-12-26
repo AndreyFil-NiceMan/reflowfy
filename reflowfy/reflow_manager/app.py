@@ -33,7 +33,7 @@ from reflowfy.reflow_manager.manager import ReflowManager  # noqa: E402
 from reflowfy.reflow_manager.execution import ExecutionManager  # noqa: E402
 from reflowfy.reflow_manager import lifecycle  # noqa: E402
 from reflowfy.core.kafka_settings import KafkaSettings  # noqa: E402
-from reflowfy.reflow_manager.factory import make_manager  # noqa: E402
+from reflowfy.reflow_manager.factory import execution_mode, make_manager  # noqa: E402
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner  # noqa: E402
 from reflowfy.reflow_manager.schemas import (  # noqa: E402
     ChangeRateLimitsRequest,
@@ -235,8 +235,6 @@ async def health_check() -> Any:
 async def system_health() -> Dict[str, Any]:
     """The platform part by part: this manager, Postgres, Kafka and the workers
     (distributed mode), each ok / degraded / down (``system_health.py``)."""
-    import os
-
     from reflowfy.core.kafka_settings import KafkaSettings, connection_kwargs
     from reflowfy.reflow_manager import system_health
 
@@ -254,7 +252,7 @@ async def system_health() -> Dict[str, Any]:
         "failed_components": failed,
         "detail": detail,
     }
-    mode = os.getenv("EXECUTION_MODE", "distributed")
+    mode = execution_mode()
     kafka: Optional[Dict[str, Any]] = None
     if mode == "distributed":
         settings = KafkaSettings.from_env()
@@ -270,9 +268,11 @@ async def system_health() -> Dict[str, Any]:
             "topic": settings.topic,
             "group_id": settings.group_id,
         }
-    return await system_health.collect(
+    report = await system_health.collect(
         mode=mode, manager=component, session_factory=SessionLocal, kafka=kafka
     )
+    # The variable as set, so a misspelt one shows.
+    return {**report, "mode": os.getenv("EXECUTION_MODE", mode)}
 
 
 # ===== Pipeline Registry =====
@@ -1005,7 +1005,7 @@ def run_pipeline(
             "execution_id": execution_id,
             "pipeline_name": request.pipeline_name,
             # The mode the run uses: the request's, else this manager's EXECUTION_MODE.
-            "mode": request.mode or factory.manager_config_from_env()["execution_mode"],
+            "mode": request.mode or execution_mode(),
             "state": ExecutionState.PENDING,  # "running" once the background task starts
             "message": "Pipeline execution accepted. Jobs are being dispatched in background.",
             "status_url": f"/executions/{execution_id}/stats",

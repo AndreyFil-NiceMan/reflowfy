@@ -29,6 +29,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
+from manager_fakes import FakeDispatcher
 import reflowfy.reflow_manager.lease_keeper as lease_keeper
 import reflowfy.reflow_manager.drive_loop as loop_mod
 import reflowfy.reflow_manager.pipeline_runner as runner_mod
@@ -39,7 +40,6 @@ from reflowfy.execution.job_runner import job
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
-from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.store import token_bucket
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner, _PlanLease
@@ -111,13 +111,13 @@ def _exec(db: Session) -> Execution:
     return db.query(Execution).one()
 
 
-class _Dispatcher:
+class _Dispatcher(FakeDispatcher):
     """Sends ``per_call`` jobs per call; ``complete`` plays an instant worker.
 
     ``after_send`` runs once after each call, to change the world mid-loop."""
 
     def __init__(self, db: Session, complete: bool = True, per_call: int = 10**9) -> None:
-        self.db = db
+        super().__init__(db)
         self.complete = complete
         self.per_call = per_call
         self.sent: List[str] = []
@@ -153,14 +153,8 @@ class _Dispatcher:
         self.closed = True
 
 
-class _LocalDispatcher(LocalDispatcher, _Dispatcher):
-    """A LocalDispatcher (for the isinstance check) that behaves like _Dispatcher."""
-
-    def __init__(self, db: Session) -> None:
-        _Dispatcher.__init__(self, db)
-
-    dispatch_jobs_batch = _Dispatcher.dispatch_jobs_batch
-    close = _Dispatcher.close
+class _LocalDispatcher(_Dispatcher):
+    mode = "local"
 
 
 def _runner(db: Session, dispatcher: Any = None) -> PipelineRunner:

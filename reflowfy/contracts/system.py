@@ -64,7 +64,7 @@ class SystemHealth(Answer):
 
     status: str = one_of(_STATUSES, "The worst part's status")
     checked_at: str
-    # The manager's EXECUTION_MODE as set: anything but "distributed" runs jobs in the manager.
+    # The manager's EXECUTION_MODE as set: only "local" runs jobs in the manager.
     mode: str
     # Parts in order: manager, postgres, kafka (distributed mode), workers.
     components: List[HealthComponent]

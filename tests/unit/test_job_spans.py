@@ -20,6 +20,7 @@ from opentelemetry.trace import SpanContext, StatusCode, TraceFlags
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from manager_fakes import FakeDispatcher
 from reflowfy import (
     AbstractPipeline,
     RetryConfig,
@@ -550,8 +551,7 @@ class TestAPlansTrace:
                         )
                     )
                 db.commit()
-                dispatcher: Any = None
-                runner = PipelineRunner(ExecutionManager(db), JobManager(db), dispatcher)
+                runner = PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
                 runner.run_pipeline_jobs("e", Planned.name, params)
                 return [row.job_payload for row in db.query(Job).all()]
 

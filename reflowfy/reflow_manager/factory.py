@@ -13,14 +13,22 @@ from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.reflow_manager.manager import ReflowManager
 
 
+def execution_mode() -> str:
+    """How this deployment runs jobs: ``local`` (in the manager) or ``distributed`` (Kafka).
+
+    ``EXECUTION_MODE`` set to anything but ``local`` is ``distributed``: that is where such
+    a manager has always sent its jobs.
+    """
+    return "local" if os.getenv("EXECUTION_MODE") == "local" else "distributed"
+
+
 def manager_config_from_env() -> Dict[str, Any]:
     """Kafka/execution configuration from environment variables (including SASL)."""
     kafka = KafkaSettings.from_env()
     return {
         "kafka_bootstrap_servers": kafka.bootstrap_servers,
         "kafka_topic": kafka.topic,
-        # Execution mode: "distributed" (Kafka) or "local" (in-process)
-        "execution_mode": os.getenv("EXECUTION_MODE", "distributed"),
+        "execution_mode": execution_mode(),
         "kafka_security_protocol": kafka.security_protocol,
         "kafka_sasl_mechanism": kafka.sasl_mechanism,
         "kafka_sasl_username": kafka.sasl_username,

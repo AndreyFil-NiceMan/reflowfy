@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from manager_fakes import FakeDispatcher
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.runtime_params import RuntimeParams
 from reflowfy.execution.job_runner import job
@@ -81,7 +82,7 @@ def test_simultaneous_executions_each_get_their_own_jobs(tmp_path, monkeypatch, 
     def run(k: int) -> None:
         try:
             with Session() as db:
-                runner = PipelineRunner(ExecutionManager(db), JobManager(db), dispatcher=None)  # type: ignore[arg-type]
+                runner = PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
                 runner.run_pipeline_jobs(f"e{k}", _Counting.name, {"n": k})
         except BaseException as exc:  # surfaced below, not lost in the thread
             errors.append(exc)

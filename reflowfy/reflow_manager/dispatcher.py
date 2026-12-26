@@ -42,6 +42,9 @@ TOKEN_WAIT_SECONDS = 30.0
 class BaseDispatcher(ABC):
     """Abstract base class for job dispatchers."""
 
+    #: The execution mode its runs are recorded with: ``local`` or ``distributed``.
+    mode: str
+
     def __init__(self, rate_limiter: RateLimiter):
         self.rate_limiter = rate_limiter
 
@@ -72,6 +75,8 @@ class KafkaDispatcher(BaseDispatcher):
     """
     Dispatches jobs to Kafka with rate limiting using aiokafka.
     """
+
+    mode = "distributed"
 
     def __init__(
         self,

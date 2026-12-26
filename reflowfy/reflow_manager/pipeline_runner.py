@@ -26,7 +26,6 @@ from reflowfy.observability.context import bind_log_context
 from reflowfy.observability.tracing import inject_trace_context, linked_span
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.lease_keeper import LeaseKeeper, live_plans, renew_every
-from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.store.models import PipelineStart
 from reflowfy.store.states import ExecutionState
 
@@ -290,7 +289,7 @@ class PipelineRunner(Recovery):
 
         # Count the execution here (the convergence point for both the API /run
         # path and run_pipeline / scheduler paths).
-        mode = "local" if isinstance(self.dispatcher, LocalDispatcher) else "distributed"
+        mode = self.dispatcher.mode
         metrics.pipeline_executions_total.labels(pipeline=pipeline_name, mode=mode).inc()
         self.execution_manager.set_mode(execution_id, mode)
         logger.info(

@@ -13,6 +13,7 @@ from reflowfy import AbstractPipeline, RuntimeParams, console_destination
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
+from reflowfy.reflow_manager.dispatcher import KafkaDispatcher
 from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.reflow_manager.manager import ReflowManager
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
@@ -398,7 +399,10 @@ class _Planned(AbstractPipeline[RuntimeParams]):
 
 @pytest.mark.parametrize(
     "dispatcher, mode",
-    [(None, "distributed"), (LocalDispatcher.__new__(LocalDispatcher), "local")],
+    [
+        (KafkaDispatcher.__new__(KafkaDispatcher), "distributed"),
+        (LocalDispatcher.__new__(LocalDispatcher), "local"),
+    ],
 )
 def test_the_planner_records_the_mode_it_dispatches_in(
     db: Session,

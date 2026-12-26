@@ -21,7 +21,6 @@ from reflowfy.observability import metrics
 from reflowfy.observability.context import bind_log_context
 from reflowfy.reflow_manager.dispatcher import BaseDispatcher, DispatchUnavailable
 from reflowfy.reflow_manager.execution import ExecutionManager
-from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.reflow_manager.rate_scheduler import RateScheduler
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.lease_keeper import LeaseKeeper, renew_every
@@ -340,7 +339,7 @@ class DriveLoop:
                 driver_id,
                 renew_every(DRIVER_LEASE_SECONDS),
             )
-            if isinstance(self.dispatcher, LocalDispatcher)
+            if self.dispatcher.mode == "local"
             else None
         )
         ready = False
