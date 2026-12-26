@@ -14,6 +14,7 @@ from reflowfy import (
     Record,
     Records,
     RuntimeParams,
+    SkipJob,
     Transformations,
     transformation,
 )
@@ -23,7 +24,7 @@ from tests.e2e.test_pipelines.sources import e2e_mock
 
 class StepTimeoutParams(RuntimeParams, total=False):
     marker: Required[str]
-    mode: Annotated[NotRequired[Literal["blocks", "batch_late"]], Param(default="blocks")]
+    mode: Annotated[NotRequired[Literal["blocks", "batch_late", "drops"]], Param(default="blocks")]
 
 
 @transformation("e2e_blocking_step", per_record=True, timeout=0.6, on_error="skip")
@@ -42,6 +43,12 @@ async def e2e_late_batch(records: Records, runtime_params: StepTimeoutParams) ->
     return records
 
 
+@transformation("e2e_blocking_drop")
+async def e2e_blocking_drop(records: Records, runtime_params: StepTimeoutParams) -> Records:
+    time.sleep(1.2)
+    raise SkipJob("nothing to send")
+
+
 class E2EStepTimeoutPipeline(AbstractPipeline[StepTimeoutParams]):
     name = "e2e_step_timeout"
     description = "E2E: a batch step past its timeout, and a step that blocks the event loop"
@@ -53,8 +60,10 @@ class E2EStepTimeoutPipeline(AbstractPipeline[StepTimeoutParams]):
     def define_transformations(
         self, records: Records, runtime_params: StepTimeoutParams
     ) -> Transformations:
-        late = runtime_params.get("mode") == "batch_late"
-        return [e2e_late_batch if late else e2e_blocking_step]
+        mode = runtime_params.get("mode")
+        if mode == "drops":
+            return [e2e_blocking_drop]
+        return [e2e_late_batch if mode == "batch_late" else e2e_blocking_step]
 
     def define_destination(
         self, records: Records, runtime_params: StepTimeoutParams

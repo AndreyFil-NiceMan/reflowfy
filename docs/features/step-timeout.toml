@@ -55,6 +55,7 @@ unit = [
 ]
 e2e = [
     "tests/e2e/test_step_timeout.py::test_the_row_says_which_step_blocked_when_its_other_records_timed_out",
+    "tests/e2e/test_step_timeout.py::test_a_job_dropped_by_a_step_that_blocked_still_says_so",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_step_timeout.py::test_every_job_says_which_step_blocked",
