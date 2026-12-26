@@ -590,9 +590,9 @@ class TestElasticWindowMode:
             elastic_source(url="http://es", index="i", base_query={}, window_mode="rnage")
 
     def test_a_template_is_checked_once_resolved(self) -> None:
-        from reflowfy.sources.elastic import _check_window_mode
+        from reflowfy.sources.elastic import elastic_source
 
-        _check_window_mode("{{ mode }}")
-        _check_window_mode("range")
+        source = elastic_source(url="http://es", index="i", base_query={}, window_mode="{{ mode }}")
+        assert source.resolve_parameters({"mode": "range"})["window_mode"] == "range"
         with pytest.raises(ValueError, match="got 'Range'"):
-            _check_window_mode("Range")
+            source.resolve_parameters({"mode": "Range"})

@@ -6,12 +6,19 @@ from urllib.parse import quote
 
 import httpx
 
+from reflowfy.core.execution_context import parameter_resolver
 from reflowfy.core.http_errors import describe_response, log_response_body
 from reflowfy.core.record_templates import key_names
 from reflowfy.core.types import Records, wrap_as_record
 from reflowfy.http_auth import build_auth_headers, check_auth_type, with_query
 from reflowfy.observability.logging import get_logger
-from reflowfy.sources.base import WHOLE_RECORD_HINT, BaseSource, SourceContractError
+from reflowfy.sources.base import (
+    WHOLE_RECORD_HINT,
+    BaseSource,
+    SourceContractError,
+    with_positive_ints,
+    without_templates,
+)
 from reflowfy.sources.step_fetch import shared_client
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
@@ -127,9 +134,6 @@ class IDBasedAPISource(BaseSource):
             health_check_enabled: Enable/disable source health check.
         """
         check_auth_type(auth_type)
-        if isinstance(batch_size, bool) or batch_size < 1:
-            # Below 0 it planned no jobs at all, and the run completed with nothing.
-            raise ValueError(f"id_based_api: batch_size must be an int >= 1, got {batch_size!r}")
         config = {
             "base_url": base_url,
             "endpoint_template": endpoint_template,
@@ -145,6 +149,7 @@ class IDBasedAPISource(BaseSource):
             "params": params or {},
             "health_check_enabled": health_check_enabled,
         }
+        self._checked_config(without_templates(config))
         super().__init__(config)
         self._client: Optional[httpx.Client] = None
 
@@ -156,6 +161,9 @@ class IDBasedAPISource(BaseSource):
     def _is_per_id_mode(config: Dict[str, Any]) -> bool:
         """True when the endpoint template contains ``{id}`` (not Jinja's ``{{id}}``)."""
         return "{id}" in config["endpoint_template"].replace("{{id}}", "")
+
+    def _checked_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
+        return with_positive_ints("id_based_api", config, "batch_size")
 
     def connection_settings(self, config: Dict[str, Any]) -> Dict[str, Any]:
         """The arguments of ``httpx.Client``."""
@@ -358,7 +366,8 @@ class IDBasedAPISource(BaseSource):
             return
 
         ids = self._get_all_ids(self.config, runtime_params)
-        size = self.config["batch_size"]
+        batch_size = parameter_resolver.resolve(self.config["batch_size"], runtime_params)
+        size = self._checked_config({"batch_size": batch_size})["batch_size"]
         for i in range(0, len(ids), size):
             yield IDBasedAPISource.from_config({**self.config, "ids": ids[i : i + size]})
 

@@ -4,6 +4,7 @@ import copy
 import inspect
 import json
 import logging
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -12,7 +13,7 @@ from typing import Any, ClassVar, Dict, Iterator, List, Optional, Sized, Tuple, 
 from reflowfy.core.execution_context import parameter_resolver
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.secrets import redact_config
-from reflowfy.core.literal import literal
+from reflowfy.core.literal import has_template, literal
 from reflowfy.core.types import Records
 from reflowfy.sources.step_fetch import in_fetch_thread, wrap_source_class
 
@@ -33,6 +34,31 @@ class SourceJob:
 
     records: Records
     metadata: Dict[str, Any]
+
+
+def without_templates(config: Dict[str, Any]) -> Dict[str, Any]:
+    """The settings that can be checked before the runtime params are known."""
+    return {k: v for k, v in config.items() if not (isinstance(v, str) and has_template(v))}
+
+
+def with_positive_ints(owner: str, config: Dict[str, Any], *names: str) -> Dict[str, Any]:
+    """``config`` with each of ``names`` it holds as an int of at least 1; whole-number
+    text (a filled template) is its number.
+
+    0 or less used to plan no jobs at all, windows forever, or one job for the whole query.
+    """
+    checked = dict(config)
+    for name in names:
+        if name not in config:
+            continue
+        value: object = config[name]
+        number = value
+        if isinstance(value, str) and re.fullmatch(r"\s*-?\d+\s*", value):
+            number = int(value)
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            raise ValueError(f"{owner}: {name} must be an int >= 1, got {value!r}")
+        checked[name] = number
+    return checked
 
 
 class BaseSource(ABC):
@@ -123,7 +149,16 @@ class BaseSource(ABC):
         Returns:
             Resolved configuration
         """
-        return cast(Dict[str, Any], parameter_resolver.resolve(self.config, runtime_params))
+        return self._checked_config(parameter_resolver.resolve(self.config, runtime_params))
+
+    def _checked_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
+        """``config`` with its numbers as numbers (a filled template is text), or a
+        ``ValueError`` for a setting this source cannot use.
+
+        Given every setting once the templates are filled, and :func:`without_templates`
+        when the source is built: a setting left out is not checked.
+        """
+        return config
 
     def connection_settings(self, config: Dict[str, Any]) -> Any:
         """What this source's connection is built from, out of ``config``.

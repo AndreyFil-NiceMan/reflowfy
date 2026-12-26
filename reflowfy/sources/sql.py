@@ -27,7 +27,7 @@ from sqlalchemy.sql.elements import BindParameter, TextClause
 from reflowfy.core.execution_context import parameter_resolver
 from reflowfy.core.literal import unmarked
 from reflowfy.core.types import Records, wrap_as_record
-from reflowfy.sources.base import BaseSource
+from reflowfy.sources.base import BaseSource, with_positive_ints, without_templates
 from reflowfy.sources.step_fetch import MAX_THREADS, shared_client
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
@@ -453,19 +453,6 @@ def _rows(result: Any, names: Iterable[str]) -> Records:
     ]
 
 
-def _check_batch_size(value: object) -> int:
-    """``batch_size`` as a positive int: 0 or less planned windows forever.
-
-    A templated one (``"{{ size }}"``) arrives rendered, as text: whole-number text is
-    read as its number.
-    """
-    if isinstance(value, str) and re.fullmatch(r"\s*-?\d+\s*", value):
-        value = int(value)
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"sql_source: batch_size must be an int >= 1, got {value!r}")
-    return value
-
-
 def _int_id(id_column: str, value: Any) -> int:
     """An ``id_column`` value rounded down, or an error naming the column (not the value).
 
@@ -613,8 +600,6 @@ class SqlSource(BaseSource):
                 rendered SQL and its binds with ``template=False``.
             **engine_kwargs: Additional SQLAlchemy engine parameters
         """
-        if not isinstance(batch_size, str):  # a template is checked once resolved
-            _check_batch_size(batch_size)
         if time_column is not None and time_column not in _TIME_COLUMN_WARNED:
             # Once per process and column: the source is rebuilt per job and per check.
             _TIME_COLUMN_WARNED.add(time_column)
@@ -634,6 +619,7 @@ class SqlSource(BaseSource):
             "template": template,
             **engine_kwargs,
         }
+        self._checked_config(without_templates(config))
         super().__init__(config)
         self._engine: Optional[Engine] = None
 
@@ -715,7 +701,10 @@ class SqlSource(BaseSource):
                     f"returns it, without a table prefix (id_column="
                     f"{id_column.rsplit('.', 1)[-1]!r}; alias it in the SELECT if needed)"
                 )
-        return resolved
+        return self._checked_config(resolved)
+
+    def _checked_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
+        return with_positive_ints("sql_source", config, "batch_size")
 
     def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
         """
@@ -782,7 +771,7 @@ class SqlSource(BaseSource):
                 yield self
             return
 
-        batch_size = _check_batch_size(resolved.get("batch_size", 1000))
+        batch_size = resolved["batch_size"]
         counts = (
             f"SELECT MIN({id_column}) AS lo, MAX({id_column}) AS hi, COUNT({id_column}) AS n, "
             f"COUNT(*) - COUNT({id_column}) AS nulls FROM ({base_query}\n) AS sub"

@@ -2,7 +2,7 @@
 
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence
 from reflowfy.core.types import Records, wrap_as_record
-from reflowfy.sources.base import BaseSource
+from reflowfy.sources.base import BaseSource, with_positive_ints
 
 
 class MockSource(BaseSource):
@@ -28,7 +28,7 @@ class MockSource(BaseSource):
             "data": data,
             "batch_size": batch_size,
         }
-        super().__init__(config)
+        super().__init__(with_positive_ints("mock_source", config, "batch_size"))
 
     def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
         """

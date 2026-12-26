@@ -9,7 +9,7 @@ import boto3
 from reflowfy.core.literal import literal
 from reflowfy.core.s3_settings import CALL_ERRORS, check_client_settings, client_settings
 from reflowfy.core.types import Records, wrap_as_record
-from reflowfy.sources.base import BaseSource
+from reflowfy.sources.base import BaseSource, with_positive_ints, without_templates
 from reflowfy.sources.step_fetch import shared_client
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
@@ -23,19 +23,6 @@ logger = get_logger(__name__)
 CSV_EXTRA_FIELDS = "_extra"
 
 CONTENT_TYPES = ("json", "csv", "text", "binary")
-
-
-def _check_content_type(content_type: Any) -> None:
-    """Refuse a type that is not one of :data:`CONTENT_TYPES` (or a template of one).
-
-    ``"JSON"`` and ``"jsonl"`` used to be read as binary, and each file arrived as one
-    record holding its text.
-    """
-    if content_type in CONTENT_TYPES or "{" in str(content_type):
-        return
-    raise ValueError(
-        f"s3_source: content_type {content_type!r} is not one of {', '.join(CONTENT_TYPES)}"
-    )
 
 
 class S3ContentError(SourceError, ValueError):
@@ -97,7 +84,6 @@ class S3Source(BaseSource):
                 ``verify``, ``use_ssl``…); a name boto3 does not take raises
         """
         check_client_settings("s3_source", set(kwargs) - {"keys"})  # keys: from split()
-        _check_content_type(content_type)
         config = {
             "bucket": bucket,
             "prefix": prefix,
@@ -111,8 +97,20 @@ class S3Source(BaseSource):
             "endpoint_url": endpoint_url,
             **kwargs,
         }
+        self._checked_config(without_templates(config))
         super().__init__(config)
         self._client: "Optional[S3Client]" = None
+
+    def _checked_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
+        # "JSON" and "jsonl" used to be read as binary: each file was one record of text.
+        if "content_type" in config and config["content_type"] not in CONTENT_TYPES:
+            raise ValueError(
+                f"s3_source: content_type {config['content_type']!r} is not one of "
+                f"{', '.join(CONTENT_TYPES)}"
+            )
+        if config.get("page_size") is None:  # boto3's own page size
+            return config
+        return with_positive_ints("s3_source", config, "page_size")
 
     def connection_settings(self, config: Dict[str, Any]) -> Dict[str, Any]:
         """The arguments of ``boto3.client``."""
@@ -151,7 +149,6 @@ class S3Source(BaseSource):
         """Read and parse object content."""
         bucket = resolved["bucket"]
         content_type = resolved["content_type"]
-        _check_content_type(content_type)  # a template, resolved
 
         try:
             response = client.get_object(Bucket=bucket, Key=key)
@@ -296,7 +293,7 @@ class S3Source(BaseSource):
         resolved = self.resolve_parameters(runtime_params)
         client = self.filled(resolved)._get_client()
         pattern = resolved.get("file_pattern")
-        page_size = resolved.get("page_size", 1000)
+        page_size = resolved["page_size"]
         paginator = client.get_paginator("list_objects_v2")
         pages = paginator.paginate(
             Bucket=resolved["bucket"],

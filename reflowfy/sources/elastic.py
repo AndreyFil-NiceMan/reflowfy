@@ -17,7 +17,13 @@ from reflowfy.core.literal import literal
 from reflowfy.core.record_templates import key_names
 from reflowfy.core.types import Record, Records, wrap_as_record
 from reflowfy.observability.logging import get_logger
-from reflowfy.sources.base import WHOLE_RECORD_HINT, BaseSource, SourceContractError
+from reflowfy.sources.base import (
+    WHOLE_RECORD_HINT,
+    BaseSource,
+    SourceContractError,
+    with_positive_ints,
+    without_templates,
+)
 from reflowfy.sources.step_fetch import MAX_THREADS, is_lookup, shared_client
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
@@ -359,18 +365,6 @@ def _windows(count: int, docs_per_job: int, max_slices: int) -> Tuple[int, int]:
     return windows, size
 
 
-def _check_positive_int(name: str, value: Any) -> None:
-    """0 or a negative number used to plan one job for the whole query (docs_per_job,
-    max_slices) or to read nothing at all (size), silently."""
-    if value is None or (isinstance(value, str) and "{{" in value):
-        return  # unset, or a template checked once split() has resolved it
-    number: Any = value
-    if isinstance(value, str):  # a rendered template is text: "10"
-        number = int(value) if value.strip().isdigit() else None
-    if isinstance(number, bool) or not isinstance(number, int) or number < 1:
-        raise ValueError(f"elastic_source: {name} must be an int >= 1, got {value!r}")
-
-
 class _Bucket:
     """Documents with a sort value in ``[lo, hi)``: one histogram bucket, clipped."""
 
@@ -535,17 +529,6 @@ def _prune_to_path(aggs: Dict[str, Any], path: Tuple[str, ...]) -> List[str]:
     return dropped
 
 
-def _check_window_mode(mode: Any) -> None:
-    """A mode other than snapshot or range (a typo: "rnage") used to plan snapshot jobs."""
-    if isinstance(mode, str) and "{{" in mode:
-        return  # a template: checked once split() has resolved it
-    if mode not in (WINDOW_SNAPSHOT, WINDOW_RANGE, None):
-        raise ValueError(
-            f"elastic_source: window_mode must be {WINDOW_SNAPSHOT!r} or {WINDOW_RANGE!r}, "
-            f"got {mode!r}"
-        )
-
-
 def _refuse_objects_in_terms(query: Any) -> None:
     """A whole record in the list of a ``terms`` query, where a value belongs.
 
@@ -665,12 +648,24 @@ class ElasticSource(BaseSource):
             "verify_certs": verify_certs,
             **kwargs,
         }
-        _check_window_mode(config.get("window_mode", WINDOW_SNAPSHOT))
         _refuse_objects_in_terms(base_query)
-        for name in ("docs_per_job", "max_slices", "size"):
-            _check_positive_int(name, config.get(name))
+        self._checked_config(without_templates(config))
         super().__init__(config)
         self._client: Optional[Elasticsearch] = None
+
+    def _checked_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
+        mode = config.get("window_mode")
+        if mode not in (WINDOW_SNAPSHOT, WINDOW_RANGE, None):  # "rnage" planned snapshot jobs
+            raise ValueError(
+                f"elastic_source: window_mode must be {WINDOW_SNAPSHOT!r} or {WINDOW_RANGE!r}, "
+                f"got {mode!r}"
+            )
+        names = ("docs_per_job", "max_slices", "size")
+        given = [name for name in names if config.get(name) is not None]
+        checked = with_positive_ints("elastic_source", config, *given)
+        if config.get("num_slices") is not None:  # 0 is one job
+            checked["num_slices"] = int(config["num_slices"])
+        return checked
 
     def connection_settings(self, config: Dict[str, Any]) -> Dict[str, Any]:
         """The arguments of the ``Elasticsearch`` client."""
@@ -1161,7 +1156,7 @@ class ElasticSource(BaseSource):
             after, upto = window.get("after"), window.get("upto")
             clause = _range_clause(field, order, after, upto, window.get("format"))
             base["query"] = _and(user_query, clause)
-        page_size = int(resolved["size"])
+        page_size = resolved["size"]
         pit_id: Optional[str] = None
         try:
             pit_id = client.open_point_in_time(
@@ -1206,8 +1201,8 @@ class ElasticSource(BaseSource):
         their own (``window["missing"]``), and the windows are sized on the rest.
         """
         field, order = _first_sort_key(resolved["base_query"])
-        docs_per_job = int(resolved["docs_per_job"])
-        max_slices = int(resolved.get("max_slices", 1024))
+        docs_per_job: int = resolved["docs_per_job"]
+        max_slices: int = resolved.get("max_slices", 1024)
         if min(ceil(count / docs_per_job), max_slices) <= 1:
             yield self  # one job, no range: it reads every document
             return
@@ -1244,7 +1239,7 @@ class ElasticSource(BaseSource):
                 scanned = _with_sort_options(resolved, field, order, format=date_format)
             boundaries = self._scan_boundaries(client, scanned, field, window_size, num_windows)
             boundaries = _fitting_edges(boundaries, types, field)
-            method, requests = "scan", planned.requests + ceil(present / int(resolved["size"]))
+            method, requests = "scan", planned.requests + ceil(present / resolved["size"])
             if boundaries and not self._count_window(
                 client, resolved, field, order, boundaries[-1], date_format
             ):
@@ -1514,13 +1509,13 @@ class ElasticSource(BaseSource):
         resolved = _with_fixed_now(resolved)
         path = _composite_path(resolved["base_query"])
         source = self.filled(resolved)
+        docs_per_job: Optional[int] = resolved.get("docs_per_job")
         if path:
-            if int(resolved.get("num_slices") or 1) > 1:
+            if (resolved.get("num_slices") or 1) > 1:
                 logger.warning(
                     "elastic source: num_slices is ignored for composite aggregations",
                     extra={"event": "source_option_ignored"},
                 )
-            docs_per_job = int(resolved.get("docs_per_job") or 0)
             if docs_per_job:
                 client = source._get_client()
                 yield from self._split_on_pit(
@@ -1536,15 +1531,11 @@ class ElasticSource(BaseSource):
         if count == 0:
             return
 
-        for name in ("docs_per_job", "max_slices", "size"):  # templates, resolved
-            _check_positive_int(name, resolved.get(name))
-        docs_per_job = int(resolved.get("docs_per_job") or 0)
-        _check_window_mode(resolved.get("window_mode", WINDOW_SNAPSHOT))  # a template, resolved
         if docs_per_job and resolved.get("window_mode") == WINDOW_RANGE:
             yield from self._split_range_windows(client, resolved, count)
             return
         if docs_per_job:
-            max_slices = int(resolved.get("max_slices", 1024))
+            max_slices: int = resolved.get("max_slices", 1024)
             if min(ceil(count / docs_per_job), max_slices) <= 1:
                 yield self
                 return
@@ -1555,7 +1546,7 @@ class ElasticSource(BaseSource):
             )
             return
 
-        num_slices = int(resolved.get("num_slices", 1))
+        num_slices: int = resolved.get("num_slices", 1)
         if num_slices <= 1:
             yield self
             return
@@ -1657,7 +1648,7 @@ class ElasticSource(BaseSource):
         base["pit"] = {"id": pit_id, "keep_alive": _pit_keep_alive(resolved)}
         base.setdefault("sort", ["_shard_doc"])
         base["_source"] = False
-        page_size = int(resolved["size"])
+        page_size = resolved["size"]
         cursors: List[Any] = [None]  # window 0 starts at the beginning
         seen = 0
         search_after = None
