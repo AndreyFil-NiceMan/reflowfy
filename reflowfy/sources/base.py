@@ -9,6 +9,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, ClassVar, Dict, Iterator, List, Optional, Sized, Tuple, Type, TypeVar, cast
 
+from reflowfy.core.authoring_checks import declared_at
 from reflowfy.core.execution_context import parameter_resolver
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.secrets import redact_config
@@ -343,19 +344,14 @@ def register_source_type(type_name: str, source_class: Type[BaseSource]) -> None
     """Register ``source_class`` under ``type_name``; a different class of that name replaces it."""
     previous = source_types.get(type_name)
     if previous is not None and previous is not source_class:
-        same_place = (previous.__module__, previous.__qualname__) == (
-            source_class.__module__,
-            source_class.__qualname__,
-        )
-        if not same_place:  # a module re-imported redefines the same class
+        old, new = declared_at(previous), declared_at(source_class)
+        if old != new:  # a module re-imported redefines the same class
             logger.warning(
-                "Source type %r registered twice (%s.%s replaces %s.%s): jobs of "
+                "Source type %r registered twice (%s replaces %s): jobs of "
                 "either rebuild as the later one; give one a different class name",
                 type_name,
-                source_class.__module__,
-                source_class.__qualname__,
-                previous.__module__,
-                previous.__qualname__,
+                new,
+                old,
                 extra={"event": "source_type_replaced", "source_type": type_name},
             )
     source_types[type_name] = source_class

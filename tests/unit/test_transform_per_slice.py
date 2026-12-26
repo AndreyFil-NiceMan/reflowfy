@@ -19,7 +19,7 @@ from reflowfy.core.registry import pipeline_registry
 from reflowfy.destinations.decorators import destination as record_destination
 from reflowfy.destinations.pipeline import pipeline_destination
 from reflowfy.execution.job_runner import JobSlices, _copy, run_job_records_async
-from reflowfy.execution.transformation_runner import AppliedStep, add_pass
+from reflowfy.execution.transformation_runner import AppliedStep, add_pass, per_record_steps
 from reflowfy.sources.static import StaticSource
 from reflowfy.transformations.base import RecordTransformation
 from reflowfy.store.models import Job, JobRecordChunk, PipelineStart
@@ -783,6 +783,24 @@ async def test_a_step_that_remembers_records_keeps_the_job_whole(db, db_file, mo
     _use(monkeypatch, out, lambda records, params: steps)
     assert (await _finish(db, db_file, _payload())).state == "completed"
     assert _ids(out.sent) == list(range(6))
+
+
+async def test_a_class_that_extends_a_decorated_step_keeps_the_job_whole():
+    """It may keep state across the records; the function alone does not."""
+
+    @transformation("ut_slice_extended", per_record=True)
+    def plain(record, runtime_params):
+        return record
+
+    class Extended(plain):
+        pass
+
+    async def names(step):
+        pipeline = SimpleNamespace(define_transformations=lambda records, params: [step])
+        return await per_record_steps(pipeline, [{"id": 1}, {"id": 2}], {}, 1)
+
+    assert await names(plain) == ["ut_slice_extended"]
+    assert await names(Extended) is None
 
 
 async def test_an_answer_kept_in_the_pushed_records_keeps_the_job_whole(db, db_file, monkeypatch):

@@ -16,7 +16,7 @@ from reflowfy.observability.tracing import decide_job_trace, job_spans_dropped
 from reflowfy.core.record_steps import StepMode, count_skip_reason
 from reflowfy.core.spans import OpenSpan
 from reflowfy.core.start_buffer import StartRequest
-from reflowfy.destinations.record import RecordDestination
+from reflowfy.destinations.record import all_targets
 from reflowfy.sources.step_fetch import add_fetches
 from reflowfy.store.states import JobState
 
@@ -417,11 +417,8 @@ def destination_type(destination: Any) -> Optional[str]:
     no record was left to send."""
     if destination is None:
         return None
-    if isinstance(destination, RecordDestination):
-        chosen = sorted({type(d).__name__ for d in destination.destinations})
-        if chosen:
-            return ", ".join(chosen)
-    return type(destination).__name__
+    chosen = sorted({type(d).__name__ for d in all_targets(destination)})
+    return ", ".join(chosen) or type(destination).__name__
 
 
 # What a parked job's deliveries add up (summed into the row's stats); every other field

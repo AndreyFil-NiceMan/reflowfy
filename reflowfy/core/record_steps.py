@@ -1,13 +1,34 @@
 """Shared by every step of a job (transformations, record destinations, the worker).
 
-How a step ran, what a per-record one does with a record that fails, how many records are
-in flight at once, and how the reasons records were skipped are counted. Kept in core so
+How a step ran, how the function is called for each record (:func:`call_each_record`), how
+many are in flight at once, and how the reasons records were skipped are counted. Kept in core so
 destinations and the worker need not import transformations.
 """
 
 import logging
 import os
-from typing import Any, Dict, Literal, Mapping, Optional, cast
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    Sequence,
+    cast,
+)
+
+from reflowfy.core.async_utils import (
+    await_user_code,
+    call_user_code,
+    for_each_concurrently,
+    run_in_thread,
+    wait_for,
+)
+from reflowfy.core.exceptions import SkipJob, SkipRecord, error_name
+from reflowfy.core.spans import add_event
 
 
 class StepMode:
@@ -35,6 +56,12 @@ def check_on_error(owner: str, on_error: object) -> None:
     """Raise ``ValueError`` unless ``on_error`` is ``"fail"`` or ``"skip"``."""
     if on_error not in ("fail", "skip"):
         raise ValueError(f"{owner}: on_error must be 'fail' or 'skip', got {on_error!r}")
+
+
+def check_timeout(owner: str, timeout: Optional[float]) -> None:
+    """Raise ``ValueError`` unless a decorator's ``timeout`` is over 0 seconds (or None)."""
+    if timeout is not None and timeout <= 0:
+        raise ValueError(f"{owner}: timeout must be > 0")
 
 
 DEFAULT_RECORD_CONCURRENCY = 16
@@ -151,3 +178,94 @@ def log_record_skipped(
             },
         ),
     )
+
+
+class Skipped:
+    """A record a per-record step dropped, and why."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+
+
+async def await_within(
+    timeout: Optional[float], call: Callable[..., Awaitable[Any]], *args: Any
+) -> Any:
+    """Await a pipeline's ``async def`` for one record, for ``timeout`` seconds at most
+    (None: no limit)."""
+    if timeout is None:
+        return await await_user_code(call(*args))
+    return await wait_for(lambda: await_user_code(call(*args)), timeout)
+
+
+async def call_each_record(
+    records: List[Any],
+    call: Callable[[Any], Any],
+    *,
+    concurrency: Optional[int],
+    accept: Callable[[int, Any], Any],
+    fail: Callable[[int, Exception], Exception],
+    on_error: OnError,
+    step: str,
+    log: Any,
+    positions: Optional[Sequence[int]] = None,
+) -> List[Any]:
+    """What ``call`` gave for each of ``records``, in their order, or why it was :class:`Skipped`.
+
+    ``concurrency`` records at once when ``call`` is async; None when it is not: the
+    records go one after another, in one thread (off the event loop, which the worker's
+    Kafka heartbeat needs).
+
+    A record is skipped by ``SkipRecord``, and by any other exception with
+    ``on_error="skip"``; else the first one that raised ends the step with the error
+    ``fail(index, exc)`` makes. ``accept(index, result)`` gives what to keep of a result; what
+    it raises is a bug of the step, not a bad record, so ``on_error`` does not apply. A
+    ``SkipJob`` takes along the reasons of the records skipped before it.
+
+    ``positions``: where ``records`` sit in the job, for reports, when they are a part of it.
+    """
+    results: List[Any] = [None] * len(records)
+
+    def raised(index: int, exc: Exception) -> Skipped:
+        position = index if positions is None else positions[index]
+        if isinstance(exc, SkipRecord):
+            log_record_skipped(log, step, position, str(exc), exc.extra)
+            return Skipped(str(exc))
+        add_event("record_failed", record_index=position, error_type=type(exc).__name__)
+        if on_error == "skip":
+            # The type, not the message: a message can carry record values, and
+            # reasons are counted.
+            return Skipped(error_name(exc))
+        raise fail(index, exc) from exc
+
+    async def call_one(index: int, record: Any) -> None:
+        try:
+            result = await call(record)
+        except SkipJob:
+            raise
+        except Exception as exc:
+            results[index] = raised(index, exc)
+        else:
+            results[index] = accept(index, result)
+
+    def call_all() -> None:
+        for index, record in enumerate(records):
+            try:
+                result = call_user_code(call, record)
+            except SkipJob:
+                raise
+            except Exception as exc:
+                results[index] = raised(index, exc)
+            else:
+                results[index] = accept(index, result)
+
+    try:
+        if concurrency is None:
+            await run_in_thread(call_all)
+        else:
+            await for_each_concurrently(records, concurrency, call_one)
+    except SkipJob as drop:
+        for result in results:
+            if isinstance(result, Skipped):
+                count_skip_reason(drop.step_skip_reasons, result.reason)
+        raise
+    return results

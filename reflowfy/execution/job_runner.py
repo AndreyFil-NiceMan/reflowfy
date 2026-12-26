@@ -101,15 +101,6 @@ Not a transformation: reported as a step so its time and skipped records show up
 wherever a transformation's do."""
 
 
-def _route_concurrency(destination: RecordDestination) -> Optional[int]:
-    """Records routed at once, for an ``async def`` destination function; else None."""
-    import inspect
-
-    if not inspect.iscoroutinefunction(destination.destination_for_record):
-        return None
-    return destination.effective_concurrency()
-
-
 def check_record_type(pipeline: Any, records: List[Any]) -> Tuple[List[Any], AppliedStep]:
     """Check fetched ``records`` against ``pipeline.record_type``.
 
@@ -414,7 +405,7 @@ async def resolve_destination_async(
             records_out=len(routed.records),
             records_skipped=len(sending) - len(routed.records),
             destinations=len(destination.destinations),
-            concurrency=_route_concurrency(destination),
+            concurrency=destination.reported_concurrency(),
         )
     step = AppliedStep(
         name=destination.name,
@@ -422,7 +413,7 @@ async def resolve_destination_async(
         records_in=len(sending),
         records_out=len(routed.records),
         mode=ROUTE_MODE,
-        concurrency=_route_concurrency(destination),
+        concurrency=destination.reported_concurrency(),
         skip_reasons=routed.skip_reasons or None,
     )
     return routed.records, destination, step

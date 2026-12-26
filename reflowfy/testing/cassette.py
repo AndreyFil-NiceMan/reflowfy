@@ -65,11 +65,10 @@ from urllib3.connectionpool import HTTPConnectionPool
 from urllib3.response import HTTPResponse
 
 from reflowfy.core.literal import literal
-from reflowfy.core.secrets import REDACTED, mask_url_password
+from reflowfy.core.secrets import REDACTED, mask_url_password, without_secrets
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.core.types import wrap_as_record
 from reflowfy.destinations.ibm_mq import IBMMQDestination
-from reflowfy.execution.content_dedup import without_secrets
 from reflowfy.sources.base import BaseSource, materialize_fetch
 
 

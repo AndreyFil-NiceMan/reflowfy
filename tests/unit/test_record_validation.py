@@ -628,3 +628,11 @@ def test_a_list_output_type_is_refused_when_the_class_is_defined(declared: Any):
 def test_a_record_or_dict_output_type_is_still_accepted():
     assert step_output_type(Explicit()) is Order
     assert ExplicitDict.output_type == Dict[str, Any]
+
+
+def test_a_step_that_is_no_base_transformation_promises_nothing():
+    class DuckTyped:
+        def apply(self, records: List[Order], runtime_params: Any) -> List[Order]:
+            return records
+
+    assert step_output_type(DuckTyped()) is None

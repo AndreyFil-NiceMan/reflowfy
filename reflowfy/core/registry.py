@@ -4,7 +4,7 @@ import logging
 import threading
 from typing import TYPE_CHECKING, Dict, List, Optional
 
-from reflowfy.core.authoring_checks import failure_reason
+from reflowfy.core.authoring_checks import declared_at, failure_reason
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +92,7 @@ class PipelineRegistry:
         with self._registry_lock:
             existing = self._pipelines.get(pipeline.name)
             if existing is not None:
-                first, second = _location(existing), _location(pipeline)
+                first, second = declared_at(type(existing)), declared_at(type(pipeline))
                 if first != second:
                     places = self._conflicts.setdefault(pipeline.name, [first])
                     if second not in places:
@@ -199,12 +199,6 @@ class PipelineRegistry:
             self._pipelines.clear()
             self._failures.clear()
             self._conflicts.clear()
-
-
-def _location(pipeline: "AbstractPipeline") -> str:
-    """Where a pipeline's class is defined: ``module.QualName``."""
-    cls = type(pipeline)
-    return f"{cls.__module__}.{cls.__qualname__}"
 
 
 pipeline_registry = PipelineRegistry()
