@@ -20,6 +20,7 @@ import reflowfy.destinations.kafka as kafka_mod
 import reflowfy.destinations.record as record_mod
 from reflowfy.destinations.api import api_destination
 from reflowfy.destinations.base import ConnectionPool
+from reflowfy.destinations.fan_out import fan_out
 from reflowfy.destinations.kafka import KafkaDestination, kafka_destination
 
 # ---------------------------------------------------------------- fakes
@@ -445,10 +446,13 @@ class TestConnectionPool:
             await pool.close()
         assert sorted(closed) == ["a", "b"] and len(pool) == 0
 
-    def test_no_budget_without_a_limit(self):
-        assert ConnectionPool().requests is None
-        pool = ConnectionPool(request_limit=3)
-        assert pool.requests is pool.requests  # one semaphore for the job
+    async def test_every_group_of_a_job_has_the_same_budget(self):
+        router = fan_out(*(kafka_destination("k:9092", t) for t in ("a", "b")))
+        await router.route([{"id": 1}], {})
+        first, second = router.destinations
+        assert first.request_budget is not None
+        assert first.request_budget is second.request_budget
+        assert first.request_budget.limit == router.effective_concurrency()
 
     async def test_a_record_destination_reports_a_pool_close_error(self, producers, monkeypatch):
         @destination("pool_close_error", per_record=True)

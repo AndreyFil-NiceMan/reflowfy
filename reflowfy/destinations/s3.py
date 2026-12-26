@@ -1,7 +1,6 @@
 """S3 destination: a job's records as one object, or one object per record."""
 
 import asyncio
-import contextlib
 import csv
 import gzip
 import hashlib
@@ -19,7 +18,6 @@ from reflowfy.core.delivery import current_delivery
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.core.health import log_unhealthy
 from reflowfy.core.http_errors import is_permanent
-from reflowfy.core.record_steps import default_record_concurrency
 from reflowfy.core.record_templates import RecordAt, fill, has_placeholders
 from reflowfy.core.s3_settings import (
     CALL_ERRORS,
@@ -327,13 +325,12 @@ class S3Destination(BaseDestination):
         left = set(still_to_send(self, total, _OWNER))
         pending = [o for o in objects if o.positions[0] in left]
         client = await self._get_client()
-        budget = self.connection_pool.requests if self.connection_pool is not None else None
         sizes: List[int] = []
         failures: List[DestinationError] = []
 
         async def write(_: int, item: _Object) -> None:
             # A record destination's limit covers all its destinations together.
-            async with budget if budget is not None else contextlib.nullcontext():
+            async with self._request_slot():
                 if failures:
                     return
                 try:
@@ -345,8 +342,7 @@ class S3Destination(BaseDestination):
                     return
             await self._acknowledged(records, item.positions, metadata)
 
-        concurrency = self.send_concurrency or default_record_concurrency()
-        await for_each_concurrently(pending, concurrency, write)
+        await for_each_concurrently(pending, self._concurrency(), write)
         if failures:
             raise failures[0]
         logger.debug(

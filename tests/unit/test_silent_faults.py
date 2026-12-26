@@ -49,6 +49,7 @@ from reflowfy.core.secrets import (
     redact_config,
 )
 from reflowfy.core.serialization import to_json_safe
+from reflowfy.destinations.base import RequestBudget
 from reflowfy.destinations.record import _group_key
 from reflowfy.sources import elastic
 from reflowfy.sources.static import StaticSource
@@ -485,7 +486,7 @@ class TestGroups:
 
     def test_what_a_group_sets_is_not_part_of_it(self) -> None:
         joined, fresh = _Table("t"), _Table("t")
-        joined.send_concurrency = 4
+        joined.request_budget = RequestBudget(4)
         assert _group_key(joined) == _group_key(fresh)
 
     def test_lists_in_the_config(self) -> None:

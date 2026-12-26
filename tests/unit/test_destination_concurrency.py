@@ -12,7 +12,7 @@ from reflowfy.core.async_utils import for_each_concurrently
 from reflowfy.destinations.api import api_destination
 from reflowfy.core.exceptions import DestinationError
 from reflowfy.destinations.kafka import kafka_destination
-from reflowfy.destinations.base import ConnectionPool
+from reflowfy.destinations.base import RequestBudget
 from reflowfy.execution.content_dedup import destination_identity
 
 
@@ -136,19 +136,18 @@ class TestApiRequestsInFlight:
     async def test_a_record_destination_sets_it(self):
         seen = InFlight()
         dest, _ = _api(seen)
-        dest.send_concurrency = 3
+        dest.request_budget = RequestBudget(3)
         await dest.send([{"id": i} for i in range(20)])
         assert seen.peak == 3
 
-    async def test_a_pool_budget_caps_several_destinations_together(self):
+    async def test_a_request_budget_caps_several_destinations_together(self):
         """Two destinations of one record destination share one limit, not one each."""
         seen = InFlight()
-        pool = ConnectionPool(request_limit=4)
+        budget = RequestBudget(4)
         dests = []
         for host in ("a", "b"):
             dest, _ = _api(seen, url=f"https://{host}.example.com/{{id}}")
-            dest.connection_pool = pool
-            dest.send_concurrency = 4
+            dest.request_budget = budget
             dests.append(dest)
         records = [{"id": i} for i in range(20)]
         await asyncio.gather(*(d.send(records) for d in dests))

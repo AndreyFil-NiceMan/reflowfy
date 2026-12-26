@@ -32,7 +32,7 @@ from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.runtime_params import RuntimeParams
 from reflowfy.destinations.api import ApiDestination
-from reflowfy.destinations.base import BaseDestination
+from reflowfy.destinations.base import BaseDestination, RequestBudget
 from reflowfy.destinations.console import ConsoleDestination
 from reflowfy.destinations.fan_out import fan_out
 from reflowfy.destinations.kafka import KafkaDestination
@@ -1602,7 +1602,7 @@ async def test_api_progress_only_after_success(monkeypatch, caplog):
     caplog.set_level(logging.INFO)
     records = [{"id": 1}, {"id": 2}]
     dest = ApiDestination(url="http://x/items", per_record=True, retry_config=_NO_WAIT)
-    dest.send_concurrency = 1
+    dest.request_budget = RequestBudget(1)
     attempts = []
 
     async def request(built):
@@ -1648,7 +1648,7 @@ async def test_hook_skips_failed_requests_and_does_not_leak(monkeypatch):
     observed = []
     attempts = []
     dest = ApiDestination(url="http://x/items", per_record=True, retry_config=_NO_WAIT)
-    dest.send_concurrency = 1
+    dest.request_budget = RequestBudget(1)
 
     async def request(built):
         attempts.append(json.loads(built.body.content)["id"])
@@ -1722,7 +1722,7 @@ async def test_first_failure_interrupts_pending_payments_but_drains_active_reque
     dest = ApiDestination(
         url="http://example.test", per_record=True, retry_config=RetryConfig(max_attempts=1)
     )
-    dest.send_concurrency = 4
+    dest.request_budget = RequestBudget(4)
     monkeypatch.setattr(dest, "_request", request)
     with record_rate_scope(Slow()), pytest.raises(DestinationError):
         await asyncio.wait_for(dest.send_with_retry([1, 2, 3, 4]), 1)

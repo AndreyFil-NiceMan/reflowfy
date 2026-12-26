@@ -243,7 +243,7 @@ class TestEviction:
     async def test_a_job_pool_evicts_from_the_loop_pool(self):
         closed: List[Any] = []
         async with loop_pool_scope() as shared:
-            job_pool = ConnectionPool(request_limit=2)
+            job_pool = ConnectionPool()
             item = await job_pool.get("k", lambda: _make("v"), _closer(closed))
             assert len(shared) == 1 and len(job_pool) == 0
             await job_pool.evict("k", item)
@@ -407,7 +407,7 @@ class TestHealthCache:
 
         async with loop_pool_scope():
             for _ in range(2):
-                job_pool = ConnectionPool(request_limit=4)
+                job_pool = ConnectionPool()
                 assert await job_pool.cached_health("k", probe)
                 await job_pool.close()
         assert probes == [1]

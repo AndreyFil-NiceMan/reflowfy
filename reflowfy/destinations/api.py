@@ -1,7 +1,6 @@
 """API destination for webhooks and REST endpoints."""
 
 import asyncio
-import contextlib
 import functools
 import json
 import logging
@@ -57,7 +56,6 @@ from reflowfy.destinations.record_fields import (
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.http_auth import build_auth_headers, check_auth_type, with_query
 from reflowfy.observability.logging import get_logger
-from reflowfy.core.record_steps import default_record_concurrency
 from reflowfy.core.health import log_unhealthy, note_unhealthy
 
 logger = get_logger(__name__)
@@ -403,11 +401,6 @@ class ApiDestination(BaseDestination):
             sort_keys=True,
         )
 
-    def _concurrency(self) -> int:
-        """Requests in flight per job: the record destination's limit, else the default."""
-
-        return self.send_concurrency or default_record_concurrency()
-
     def _new_client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
             headers=wire_headers(self._client_headers()),
@@ -501,7 +494,6 @@ class ApiDestination(BaseDestination):
         requests = await asyncio.to_thread(self._build_requests, records)
         total = len(requests)
         concurrency = self._concurrency()
-        budget = self.connection_pool.requests if self.connection_pool is not None else None
         # A bare send() is one attempt: send_with_retry is what retries.
         retry = self.retry_config if in_one_send(self) else None
         pending = still_to_send(self, total, _OWNER)
@@ -520,7 +512,7 @@ class ApiDestination(BaseDestination):
             async def attempt() -> bool:
                 """Whether the record was written; False: no longer worth trying again."""
                 # A record destination's limit covers all its destinations together.
-                async with budget if budget is not None else contextlib.nullcontext():
+                async with self._request_slot():
                     (retried if index in tried else tried).add(index)
                     waiting.discard(task)
                     try:

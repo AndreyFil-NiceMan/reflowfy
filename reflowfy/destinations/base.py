@@ -1,9 +1,12 @@
 """Base destination interface with retry logic."""
 
+import asyncio
+import contextlib
 from abc import ABC, abstractmethod
 from typing import (
     TYPE_CHECKING,
     Any,
+    AsyncContextManager,
     Awaitable,
     Callable,
     Dict,
@@ -24,6 +27,7 @@ from reflowfy.core.record_rate import (
     current_pacer,
     first_attempts,
 )
+from reflowfy.core.record_steps import default_record_concurrency
 from reflowfy.core.spans import annotate
 from reflowfy.core.retry import RetryConfig, destination_defaults, retry_async
 from reflowfy.core.secrets import redact_config
@@ -51,6 +55,14 @@ T = TypeVar("T")
 # worth of records per token request; "per_request" takes one per request itself (in
 # send, through core.record_rate.pay_once); "none" takes none; "refuse" cannot follow one.
 RecordPacing = Literal["batch", "slices", "per_request", "none", "refuse"]
+
+
+class RequestBudget:
+    """At most ``limit`` requests in flight over all the destinations of one job."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.slots = asyncio.Semaphore(limit)
 
 
 class BaseDestination(ABC):
@@ -86,11 +98,24 @@ class BaseDestination(ABC):
         # Set by a @destination(per_record=True): connections shared with the job's other
         # destinations. None: this destination opens and closes its own.
         self.connection_pool: Optional[ConnectionPool] = None
-        # Set by a @destination(per_record=True): requests in flight at once, for destinations
-        # that send one request per record. None: the destination's default.
-        self.send_concurrency: Optional[int] = None
+        # Set by a @destination(per_record=True): requests in flight at once over all the
+        # job's destinations. None: the default, for this destination alone.
+        self.request_budget: Optional[RequestBudget] = None
         # The pool this destination took a connection from, released by close().
         self._used_pool: Optional[ConnectionPool] = None
+
+    def _concurrency(self) -> int:
+        """How many records' requests to work on at once, for a destination that sends one
+        per record. Each request also takes a :meth:`_request_slot`."""
+        if self.request_budget is None:
+            return default_record_concurrency()
+        return self.request_budget.limit
+
+    def _request_slot(self) -> AsyncContextManager[None]:
+        """Held while one request is on the wire: the job's destinations share the slots."""
+        if self.request_budget is None:
+            return contextlib.nullcontext()
+        return self.request_budget.slots
 
     def _active_pool(self) -> Optional[ConnectionPool]:
         """Where this destination's connections come from: its job's pool, else the loop's.

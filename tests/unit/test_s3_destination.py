@@ -26,7 +26,7 @@ from reflowfy.core.record_rate import record_rate_scope
 from reflowfy.core.record_templates import TemplateError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.secrets import SecretRef
-from reflowfy.destinations.base import BaseDestination
+from reflowfy.destinations.base import BaseDestination, RequestBudget
 from reflowfy.destinations.decorators import destination
 from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.s3 import S3Destination, s3_destination
@@ -243,7 +243,7 @@ class TestFailures:
         told: List[Any] = []
         records = [{"id": n} for n in range(4)]
         dest = make(s3, per_record=True, key="{id}")
-        dest.send_concurrency = 1
+        dest.request_budget = RequestBudget(1)
         with acknowledged_scope(lambda _dest, sent: told.extend(r["id"] for r in sent)):
             await write(dest, records)
 
@@ -257,7 +257,7 @@ class TestFailures:
         s3.slow = {"1"}
         told: List[Any] = []
         dest = make(s3, per_record=True, key="{id}")
-        dest.send_concurrency = 2
+        dest.request_budget = RequestBudget(2)
         with acknowledged_scope(lambda _dest, sent: told.extend(r["id"] for r in sent)):
             with pytest.raises(PermanentDestinationError, match="record 1 of 9: AccessDenied"):
                 await write(dest, [{"id": n} for n in range(9)])

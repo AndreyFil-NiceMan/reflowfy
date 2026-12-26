@@ -24,6 +24,7 @@ from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.core.record_rate import record_rate_scope
 from reflowfy.core.record_templates import TemplateError
 from reflowfy.core.retry import count_retries
+from reflowfy.destinations.base import RequestBudget
 from reflowfy.destinations.api import ApiDestination
 from reflowfy.destinations.pool import loop_pool, loop_pool_scope
 
@@ -283,7 +284,7 @@ async def test_the_first_job_does_not_size_the_client_for_later_ones() -> None:
         await first.send([{"id": "first"}])
         await first.close()
         dest = api_destination(url=server.url, per_record=True)
-        dest.send_concurrency = 120
+        dest.request_budget = RequestBudget(120)
         sending = asyncio.ensure_future(dest.send([{"id": i} for i in range(120)]))
         for _ in range(500):  # all 120 must be open together: httpx's cap was 100
             if len(server.requests) == 121:
@@ -327,7 +328,7 @@ async def test_each_request_has_its_own_attempts(caplog: pytest.LogCaptureFixtur
 async def test_a_request_that_fails_every_attempt_fails_the_job_once() -> None:
     async with Server(failing({2: [503] * 9})) as server:
         dest = api_destination(url=server.url, per_record=True, retry_config=NO_WAIT)
-        dest.send_concurrency = 1
+        dest.request_budget = RequestBudget(1)
         with pytest.raises(DestinationError, match="record 3 of 5: HTTP 503"):
             await dest.send_with_retry([{"id": i} for i in range(5)])
         await dest.close()
