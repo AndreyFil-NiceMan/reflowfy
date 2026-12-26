@@ -77,8 +77,7 @@ function Host({ kind }: { kind: 'dialog' | 'drawer' }) {
   )
 }
 
-/** Of the one opened last. */
-const backdrop = () => [...document.querySelectorAll<HTMLElement>('[data-slot=dialog-overlay], [data-slot=sheet-overlay]')].at(-1)!
+const backdrop = () => document.querySelector<HTMLElement>('[data-slot=dialog-overlay], [data-slot=sheet-overlay]')!
 const gone = () => waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
 describe('Dialog', () => {
@@ -345,6 +344,33 @@ describe('the width of the drawer', () => {
     expect(now()).toBe(820)
   })
 
+  it.each([
+    ['a width saved in a larger window', 1800, 1216],
+    ['the least width', 400, 480],
+  ])('leaves the edge of the panel under it in sight at %s', (_, width, under) => {
+    localStorage.setItem(KEY, JSON.stringify({ width, expanded: false }))
+    render(
+      <Drawer open onClose={() => undefined} title="Run">
+        <Drawer open onClose={() => undefined} title="Job">
+          x
+        </Drawer>
+      </Drawer>,
+    )
+    const widths = () => screen.getAllByRole('dialog', { hidden: true }).map((d) => parseInt(d.style.width))
+    expect(widths()).toEqual([under, under - 80])
+
+    // Resizing the one on top takes the one under it along.
+    const edge = screen.getAllByRole('separator', { hidden: true })[1]
+    fireEvent.pointerDown(edge, { clientX: 1000, button: 0, pointerId: 1 })
+    fireEvent.pointerMove(edge, { clientX: 1000 - 700 + under, pointerId: 1 })
+    expect(widths()).toEqual([700, 620])
+    fireEvent.lostPointerCapture(edge, { pointerId: 1 })
+    expect(widths()).toEqual([700, 620])
+    expect(saved()).toEqual({ width: 700, expanded: false })
+    fireEvent.keyDown(edge, { key: 'Home' })
+    expect(widths()).toEqual([480, 400])
+  })
+
   it.each(['not json', 'null', '7', '{"width":"wide"}', '{"width":null,"expanded":true}'])('ignores %s in the storage', (rubbish) => {
     localStorage.setItem(KEY, rubbish)
     show()
@@ -364,87 +390,5 @@ describe('the width of the drawer', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     fireEvent.click(screen.getByRole('button', { name: 'open' }))
     expect(now()).toBe(740)
-  })
-})
-
-describe('a drawer opened from another', () => {
-  function Pair({ form = false, onClosed = () => undefined }: { form?: boolean; onClosed?: () => void }) {
-    const [run, setRun] = useState(true)
-    const [job, setJob] = useState(false)
-    return (
-      <Drawer
-        open={run}
-        onClose={() => {
-          setRun(false)
-          onClosed()
-        }}
-        title="Run 7"
-      >
-        {form && <Form />}
-        <button onClick={() => setJob(true)}>open job</button>
-        <Drawer open={job} onClose={() => setJob(false)} title="Job 1">
-          x
-        </Drawer>
-      </Drawer>
-    )
-  }
-  // Not by its name: what is hidden has none.
-  const run = () => document.querySelector<HTMLElement>('[data-slot=sheet-content]')
-  const job = () => screen.queryByRole('dialog', { name: 'Job 1' })
-  const openJob = async (user: ReturnType<typeof userEvent.setup>) => {
-    await user.click(screen.getByRole('button', { name: 'open job' }))
-    await waitFor(() => expect(job()).toBeInTheDocument())
-  }
-
-  it.each([
-    ['Back', (user: ReturnType<typeof userEvent.setup>) => user.click(screen.getByRole('button', { name: 'Back to Run 7' }))],
-    ['Esc', (user: ReturnType<typeof userEvent.setup>) => user.keyboard('{Escape}')],
-  ])('replaces it at the same width, and %s returns to it as it was left', async (_, back) => {
-    const user = userEvent.setup()
-    render(<Pair form />)
-    expect(screen.queryByRole('button', { name: /^Back/ })).toBeNull()
-    await user.type(screen.getByLabelText('name'), 'eu')
-    await openJob(user)
-    expect(run()).toHaveClass('invisible')
-    expect(job()!.style.width).toBe(run()!.style.width)
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Back to Run 7' })).toHaveFocus())
-
-    await back(user)
-    await waitFor(() => expect(job()).toBeNull())
-    expect(run()).not.toHaveClass('invisible')
-    expect(screen.getByLabelText('name')).toHaveValue('eu')
-    await waitFor(() => expect(screen.getByRole('button', { name: 'open job' })).toHaveFocus())
-  })
-
-  const all: [string, (user: ReturnType<typeof userEvent.setup>) => Promise<void>][] = [
-    ['Close', (user) => user.click(screen.getByRole('button', { name: 'Close' }))],
-    ['a click beside it', (user) => user.click(backdrop())],
-  ]
-  it.each(all)('is closed together with it by %s, which does not show again', async (_, close) => {
-    const user = userEvent.setup()
-    render(<Pair />)
-    await openJob(user)
-    const under = run()!
-    await close(user)
-    expect(under).toHaveClass('invisible')
-    await gone()
-  })
-
-  it.each(all)('asks before %s discards what was typed in the first', async (_, close) => {
-    const user = userEvent.setup()
-    const onClosed = vi.fn()
-    render(<Pair form onClosed={onClosed} />)
-    await user.type(screen.getByLabelText('name'), 'eu')
-    await openJob(user)
-    await close(user)
-    await user.click(screen.getByRole('button', { name: 'Keep editing' }))
-    await waitFor(() => expect(screen.queryByText('Discard what you typed?')).toBeNull())
-    expect(job()).toBeInTheDocument()
-    expect(onClosed).not.toHaveBeenCalled()
-
-    await close(user)
-    await user.click(screen.getByRole('button', { name: 'Discard' }))
-    await gone()
-    expect(onClosed).toHaveBeenCalledTimes(1)
   })
 })

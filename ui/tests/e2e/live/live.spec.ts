@@ -118,7 +118,7 @@ test('a run started from the console completes with its record counts', async ({
   // stats.steps: the per-record step's records either side (each job holds two).
   await expect(drawer).toContainText('ui_gateway_skip_three')
   await expect(drawer).toContainText(/2( → 1)?/)
-  await drawer.getByRole('button', { name: /^Back to / }).click()
+  await drawer.getByRole('button', { name: 'Close' }).click()
 
   await page.getByRole('tab', { name: 'Configuration' }).click()
   await expect(page.getByRole('tabpanel', { name: 'Configuration' })).toContainText('Local (in-process)')

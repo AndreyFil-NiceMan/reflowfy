@@ -21,7 +21,7 @@ test('lists, menus, panels and dialogs open under the policy the API sends', asy
   await page.getByRole('button', { name: 'More' }).click()
   await page.getByRole('menuitem', { name: /Send to DLQ/ }).click()
   const queue = page.getByRole('dialog', { name: 'Send to the DLQ' })
-  await queue.getByRole('button', { name: /^Back to / }).click()
+  await queue.getByRole('button', { name: 'Close' }).click()
   await expect(queue).toBeHidden()
   await page.getByRole('button', { name: 'Cancel', exact: true }).click()
   await page.getByRole('dialog', { name: 'Cancel this execution?' }).getByRole('button', { name: 'Cancel execution' }).click()

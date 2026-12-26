@@ -80,38 +80,14 @@ test('the drawer resizes from the keyboard, expands and comes back', async ({ pa
   await expect(drawer).toBeHidden()
 })
 
-test('a panel opened from another takes its place, and leads back to it', async ({ page }) => {
-  const run = await openPanel(page)
+test('a panel opened from another is narrower and leaves its edge in sight', async ({ page }) => {
+  await openPanel(page)
   await page.getByRole('tab', { name: /^Jobs/ }).click()
-  const row = page.getByRole('tabpanel').getByRole('row').nth(1)
-  await row.scrollIntoViewIfNeeded()
-  const scroller = run.locator('> div').last()
-  const scrolled = await scroller.evaluate((d) => d.scrollTop)
-  await row.click()
-  const job = page.getByRole('dialog', { name: /^Job / })
-  await expect(job).toBeVisible()
-  // One panel on the screen, as wide as the first; the page is no darker than under one.
-  const shown = () => page.locator('[data-slot=sheet-content]').evaluateAll((all) => all.filter((d) => getComputedStyle(d).visibility === 'visible').length)
-  expect(await shown()).toBe(1)
-  expect(await widthOf(page)).toBe(720)
-  expect(await page.locator('[data-slot=sheet-overlay]').evaluateAll((all) => all.map((o) => getComputedStyle(o).backgroundColor).filter((c) => c !== 'rgba(0, 0, 0, 0)').length)).toBe(1)
+  await page.getByRole('tabpanel').getByRole('row').nth(1).click()
+  await expect(page.getByRole('dialog', { name: /^Job / })).toBeVisible()
+  await expect.poll(() => widthOf(page)).toBe(640)
   // Nothing in it is cut off at the side.
-  expect(await job.evaluate((d) => d.scrollWidth - d.clientWidth)).toBe(0)
-
-  await dragTo(page, 1280 - 820)
-  expect(await widthOf(page)).toBe(820)
-  expect(await shown()).toBe(1)
-  await job.getByRole('button', { name: 'Back to customer_sync' }).click()
-  await expect(job).toBeHidden()
-  await expect(run).toBeVisible()
-  expect(await widthOf(page)).toBe(820)
-  expect(await scroller.evaluate((d) => d.scrollTop)).toBe(scrolled)
-
-  // A click beside the second closes both.
-  await row.click()
-  await expect(job).toBeVisible()
-  await page.mouse.click(60, 300)
-  await expect(page.locator('[data-slot=sheet-content]')).toHaveCount(0)
+  expect(await page.getByRole('dialog').evaluate((d) => d.scrollWidth - d.clientWidth)).toBe(0)
 })
 
 test('a run opened over its pipeline shows all its tabs', async ({ page }) => {

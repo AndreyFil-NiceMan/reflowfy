@@ -38,7 +38,7 @@ export function SchedulePanel({ asked, schedule: s, now, onOpen, onClose }: { as
       ) : (
         <Empty title={`No schedule named ${asked}`}>The manager knows no such schedule. It may have been renamed.</Empty>
       )}
-      {/* A run opened from here, in its place. */}
+      {/* A run opened from here, on top. */}
       <ExecutionPanel />
     </Drawer>
   )

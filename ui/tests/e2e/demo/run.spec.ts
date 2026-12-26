@@ -106,12 +106,9 @@ test('loads the records of a push pipeline from Elasticsearch, then runs it', as
   await panel.getByLabel(/^Query/).fill('{"term": {"status": "failed"}}')
   await panel.getByRole('button', { name: 'Find records' }).click()
   await expect(panel.getByRole('list', { name: 'First 10 order_id values' }).getByRole('listitem')).toHaveCount(10)
-  // In the place of the run's panel, and back in it as it was left.
-  const run = page.getByRole('dialog', { name: 'Run order_enrichment' })
-  await expect(run).toBeHidden()
-  await panel.getByRole('button', { name: 'Back to Run order_enrichment' }).click()
-  await expect(run).toBeVisible()
-  await run.getByRole('button', { name: 'Open Archaeologist' }).click()
+  // On top of the run's panel, whose steps stay in sight: closing it leaves that one open.
+  const run = page.getByRole('dialog', { name: 'Run order_enrichment', includeHidden: true })
+  expect((await run.boundingBox())!.x).toBeLessThan((await panel.boundingBox())!.x - 60)
   await panel.getByRole('button', { name: 'Approve and load 12,480 records' }).click()
   await expect(panel).toBeHidden()
   await expect(page.getByText('12,480 records loaded from Elasticsearch')).toBeVisible()

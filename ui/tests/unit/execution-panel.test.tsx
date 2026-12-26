@@ -128,7 +128,7 @@ describe('An execution on the mock', () => {
     await waitFor(() => expect(within(panel()).getAllByRole('button', { name: /Open a sample job/ }).length).toBeGreaterThan(0))
     await user.click(within(panel()).getAllByRole('button', { name: /Open a sample job/ })[0])
     expect(router.state.location.search).toMatch(/job=/)
-    await user.click(screen.getByRole('button', { name: /^Back to / }))
+    await user.click(screen.getByRole('button', { name: 'Close' }))
     expect(router.state.location.search).not.toMatch(/job=/)
 
     await user.click(within(panel()).getAllByRole('button', { name: 'List failed jobs' })[0])
@@ -246,7 +246,7 @@ describe('Where a run opens', () => {
     await user.click((await screen.findAllByRole('link', { name: /Open a failing job/ }))[0])
     expect(router.state.location.pathname).toBe('/errors')
     expect(await runOf(/^Job /)).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: /^Back to / }))
+    await user.click(screen.getByRole('button', { name: 'Close' }))
     await waitFor(() => expect(onTop(/^Job /)).toBeNull())
     expect(tab(/Errors/)).toHaveAttribute('aria-selected', 'true')
     await user.click(screen.getByRole('button', { name: 'Close' }))
@@ -254,7 +254,7 @@ describe('Where a run opens', () => {
     expect(router.state.location.search).toBe('?range=24h')
   })
 
-  it('takes the place of its pipeline\'s panel, and Esc goes back to that one', async () => {
+  it('is on top of a pipeline\'s panel, and closing it leaves that one', async () => {
     noApi()
     const { user, router } = await renderAt('/pipelines/customer_sync?tab=runs')
     await onSource('mock')
@@ -264,19 +264,6 @@ describe('Where a run opens', () => {
     await user.keyboard('{Escape}')
     expect(await screen.findByRole('tablist', { name: 'Pipeline details' })).toBeInTheDocument()
     expect(router.state.location.search).toBe('?tab=runs')
-  })
-
-  it.each([
-    ['a pipeline', '/pipelines/customer_sync?tab=runs', '/pipelines', ''],
-    ['a schedule', '/schedules?schedule=customer_sync/eu_hourly', '/schedules', ''],
-    ['the list', '/executions?state=failed', '/executions', '?state=failed'],
-  ])('is closed with the panels it was opened from: %s', async (_, from, path, search) => {
-    noApi()
-    const { user, router } = await renderAt(`${from}&run=${failed.execution_id}&view=jobs&job=nope`)
-    await onSource('mock')
-    await user.click(within(await runOf(/^Job /)).getByRole('button', { name: 'Close' }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(router.state.location.pathname + router.state.location.search).toBe(path + search)
   })
 
   it.each([
@@ -603,7 +590,7 @@ describe('An execution on the API', () => {
     await waitFor(() => expect(within(panel()).getAllByRole('row')).toHaveLength(3))
     await user.click(within(panel()).getAllByRole('row')[2])
     expect(await screen.findByRole('dialog')).toHaveTextContent('ConnectError')
-    await user.click(screen.getByRole('button', { name: /^Back to / }))
+    await user.click(screen.getByRole('button', { name: 'Close' }))
 
     await user.click(screen.getByRole('button', { name: /Retry failed jobs/ }))
     await user.click(within(dialog()).getByRole('button', { name: /Requeue all failed jobs/ }))
@@ -1074,7 +1061,7 @@ describe('A run Postgres no longer holds', () => {
     expect(dialog()).toHaveTextContent('Traceback (most recent call last): send')
     await waitFor(() => expect(steps()).toHaveTextContent('Send'))
 
-    await user.click(within(dialog()).getByRole('button', { name: /^Back to / }))
+    await user.click(within(dialog()).getByRole('button', { name: 'Close' }))
     await waitFor(() => expect(router.state.location.search).toBe('?run=e-hist-1&view=jobs'))
   })
 

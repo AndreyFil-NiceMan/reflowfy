@@ -69,7 +69,7 @@ export function PipelinePanel({ name, lastRuns, onClose }: { name: string | unde
           <LoadProblems problems={problems} />
         </>
       )}
-      {/* A run opened from here, in its place. */}
+      {/* A run opened from here, on top. */}
       <ExecutionPanel />
     </Drawer>
   )
