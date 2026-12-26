@@ -25,8 +25,8 @@ from reflowfy import __version__  # noqa: E402
 
 from reflowfy.core.api_auth import install_api_auth  # noqa: E402
 from reflowfy.reflow_manager.redaction import public_row, redact_row  # noqa: E402
+from reflowfy.observability import process  # noqa: E402
 from reflowfy.observability.context import bind_log_context  # noqa: E402
-from reflowfy.observability.logging import setup_logging  # noqa: E402
 from reflowfy.reflow_manager.database import get_db, init_db, engine, SessionLocal  # noqa: E402
 from reflowfy.reflow_manager.rate_scheduler import router as budget_router  # noqa: E402
 from reflowfy.reflow_manager.manager import ReflowManager  # noqa: E402
@@ -158,7 +158,7 @@ _include_archaeologist_routes()
 # Observability: expose Prometheus /metrics and instrument tracing.
 from fastapi import Response  # noqa: E402
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest  # noqa: E402
-from reflowfy.observability.tracing import init_tracing, instrument_fastapi  # noqa: E402
+from reflowfy.observability.tracing import instrument_fastapi  # noqa: E402
 from reflowfy.store.leases import JobLeases  # noqa: E402
 from reflowfy.store.states import ExecutionState, JobState  # noqa: E402
 from reflowfy.reflow_manager.start import (  # noqa: E402
@@ -1127,8 +1127,7 @@ def get_execution_stats(
 
 async def _startup() -> None:
     """Initialize database and load pipelines on startup."""
-    setup_logging(service_name="reflow-manager")
-    init_tracing(service_name="reflow-manager")  # after logging: it logs its settings
+    process.start("reflow-manager")
     logger.info(
         "Starting ReflowManager service (version %s)",
         __version__,
@@ -1317,15 +1316,11 @@ def main() -> None:
     from reflowfy.core.serving import serve
 
     serve(app, host, port)
-    from reflowfy.observability.tracing import flush_tracing
-
     # Leave now, without Python's own shutdown: it refuses new threads while a run that
     # outlasted the hand-over still goes on in its own, so in local mode the job in hand ended
     # `failed` ("cannot schedule new futures after shutdown"). Cut off instead, it is requeued
     # by the next manager.
-    flush_tracing()
-    logging.shutdown()
-    os._exit(0)
+    process.leave(0)
 
 
 if __name__ == "__main__":

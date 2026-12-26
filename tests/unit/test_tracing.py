@@ -20,7 +20,7 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from reflowfy.core import spans
-from reflowfy.observability import tracing
+from reflowfy.observability import process, tracing
 from test_worker_executor_paths import capture_logs
 
 
@@ -144,12 +144,21 @@ class TestShutdownTracing:
 
         order: List[str] = []
         monkeypatch.setattr(api_app, "discover_and_load_pipelines", lambda: None)
-        monkeypatch.setattr(api_app, "setup_logging", lambda **_: order.append("logging"))
-        monkeypatch.setattr(api_app, "init_tracing", lambda **k: order.append(k["service_name"]))
+        monkeypatch.setattr(process, "setup_logging", lambda **_: order.append("logging"))
+        monkeypatch.setattr(process, "init_tracing", lambda **k: order.append(k["service_name"]))
         monkeypatch.setattr(api_app, "shutdown_tracing", lambda: order.append("flushed"))
         with TestClient(api_app.create_app()):
             order.append("served")
         assert order == ["logging", "api", "served", "flushed"]
+
+
+def test_leaving_sends_the_spans_then_the_logs_and_ends_the_process(monkeypatch) -> None:
+    calls: List[Any] = []
+    monkeypatch.setattr(process, "flush_tracing", lambda: calls.append("spans"))
+    monkeypatch.setattr(process.logging, "shutdown", lambda: calls.append("logs"))
+    monkeypatch.setattr(process.os, "_exit", calls.append)
+    process.leave(1)
+    assert calls == ["spans", "logs", 1]
 
 
 class TestInstrumentFastapi:

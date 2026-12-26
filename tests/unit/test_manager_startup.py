@@ -99,7 +99,7 @@ def startup_spies(monkeypatch, factory) -> Dict[str, Any]:
         calls["order"].append("recover")
 
     monkeypatch.setattr(app_module, "_db_ready", False)
-    monkeypatch.setattr(app_module, "setup_logging", record("logging"))
+    monkeypatch.setattr(app_module.process, "start", record("logging"))
     monkeypatch.setattr(app_module, "init_db", record("init_db"))
     monkeypatch.setattr(pipeline_discovery, "discover_and_load_pipelines", record("discover"))
     monkeypatch.setattr(app_module, "_recover_interrupted_executions", recover)

@@ -90,8 +90,7 @@ def harness(monkeypatch):
     handlers: Dict[int, Callable[..., Any]] = {}
     ports: List[int] = []
 
-    monkeypatch.setattr(main_mod, "setup_logging", lambda **kw: calls.append("logging"))
-    monkeypatch.setattr(main_mod, "init_tracing", lambda **kw: calls.append("tracing"))
+    monkeypatch.setattr(main_mod.process, "start", calls.append)
     monkeypatch.setattr(main_mod, "start_http_server", lambda port: ports.append(port))
     monkeypatch.setattr(main_mod, "discover_and_load_pipelines", lambda: calls.append("discover"))
 
@@ -173,7 +172,7 @@ def test_env_overrides(harness, monkeypatch):
 
 def test_observability_and_discovery_run_before_the_consumer(harness):
     main_mod.main()
-    assert harness.calls == ["logging", "tracing", "discover", "consumer"]
+    assert harness.calls == ["worker", "discover", "consumer"]
 
 
 def test_startup_log_names_the_db_host_but_never_credentials(harness, monkeypatch):

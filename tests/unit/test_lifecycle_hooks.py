@@ -626,7 +626,7 @@ async def test_startup_installs_the_hooks(monkeypatch, caplog) -> None:
     # The removed MAX_JOBS_PER_MINUTE setting is not read, and not warned about.
     monkeypatch.setenv("MAX_JOBS_PER_MINUTE", "6000")
     monkeypatch.setattr(app_module, "init_db", lambda: None)
-    monkeypatch.setattr(app_module, "setup_logging", lambda **kw: None)
+    monkeypatch.setattr(app_module.process, "start", lambda service: None)
     monkeypatch.setattr(
         "reflowfy.core.pipeline_discovery.discover_and_load_pipelines", lambda: None
     )
