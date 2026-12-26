@@ -143,8 +143,6 @@ def test_the_list_is_forwarded_with_its_filters_and_paging(client, monkeypatch, 
             "state": "failed",
             "jobs": "failed,none",
             "id": "e",
-            "sort": "jobs",
-            "order": "asc",
             "limit": 5,
             "offset": 10,
         },
@@ -157,8 +155,6 @@ def test_the_list_is_forwarded_with_its_filters_and_paging(client, monkeypatch, 
     assert {k: v for k, v in request.url.params.items() if k != "pipeline"} == {
         "limit": "5",
         "offset": "10",
-        "sort": "jobs",
-        "order": "asc",
         "state": "failed",
         "jobs": "failed,none",
         "id": "e",
@@ -185,8 +181,6 @@ def test_the_list_forwards_the_time_range_and_the_cursor(client, monkeypatch, se
     assert dict(sent[0].url.params) == {
         "limit": "50",
         "offset": "0",
-        "sort": "created_at",
-        "order": "desc",
         "state": "failed,running",
         "triggered_by": "schedule,dlq",
         "since": "2026-12-01T10:00:00+02:00",  # the offset reaches the manager, which converts it
@@ -215,8 +209,6 @@ def test_the_list_without_filters_sends_only_the_paging(client, monkeypatch, sen
     assert dict(sent[0].url.params) == {
         "limit": "50",
         "offset": "0",
-        "sort": "created_at",
-        "order": "desc",
     }
 
 
@@ -231,9 +223,17 @@ def test_the_counts_are_forwarded_with_every_pipeline(client, monkeypatch, sent)
         assert sent[-1].url.params.get_list("pipeline") == ["orders", "refunds"]
 
 
-@pytest.mark.parametrize(
-    "params", [{"limit": 0}, {"limit": 501}, {"offset": -1}, {"sort": "state"}, {"order": "up"}]
-)
+def test_a_page_in_another_order_is_forwarded(client, monkeypatch, sent):
+    page = {"items": [{"execution_id": "e1"}], "next_cursor": "abc"}
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=page))
+    app = TestClient(api_app.create_app(), headers={"Authorization": "Bearer tok"})
+    asked = {"sort": "jobs", "order": "asc", "cursor": "xyz"}
+    response = app.get("/executions/page", params=asked)
+    assert (response.status_code, response.json()) == (200, page)
+    assert sent[-1].url.path == "/executions/page" and dict(sent[-1].url.params) == asked
+
+
+@pytest.mark.parametrize("params", [{"limit": 0}, {"limit": 501}, {"offset": -1}])
 def test_list_paging_out_of_range_is_refused_before_the_manager(client, monkeypatch, sent, params):
     _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=[]))
     assert client.get("/executions", params=params).status_code == 422

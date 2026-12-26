@@ -242,7 +242,7 @@ describe('the Executions page', () => {
     const { api, store, streams } = await following()
     await send(streams[0], 'executions', [row({})])
     const page = renderHook(() => store.useExecutionPage(EVERY_RUN, 15))
-    const reads = () => api.sent('GET', /^\/executions$/).filter((c) => c.query.limit === '16').length
+    const reads = () => api.sent('GET', /^\/executions\/page$/).filter((c) => c.query.limit === '15').length
     const shown = () => page.result.current.rows.map((e) => e.execution_id)
     await waitFor(() => expect(shown()).toEqual(['e-run-0001', 'e-done-0002', 'e-old-0003']))
     await pass(3_100) // whatever came before the page opened is read by now

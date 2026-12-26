@@ -260,6 +260,13 @@ export interface ExecutionAction {
   [key: string]: unknown
 }
 
+/** `GET /executions/page`. */
+export interface ExecutionListPage {
+  items: ExecutionSummary[]
+  next_cursor: string | null
+  [key: string]: unknown
+}
+
 /** An execution row with its runtime parameters (redacted; a push run's records as `{"count": n}`). */
 export interface ExecutionRow {
   execution_id: string
@@ -1202,6 +1209,7 @@ export interface Answers {
   'GET /events': unknown
   'GET /executions': ExecutionSummary[]
   'GET /executions/counts': RunCounts
+  'GET /executions/page': ExecutionListPage
   'POST /executions/{execution_id}/cancel': ExecutionAction
   'GET /executions/{execution_id}/errors': ErrorGroup[] | FailedJob[]
   'GET /executions/{execution_id}/errors/page': FailedJobPage

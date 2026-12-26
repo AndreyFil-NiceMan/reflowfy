@@ -140,7 +140,13 @@ class FakeQueries:
         return {"window": window.window(), "pipeline": pipeline, "records": [], "jobs": []}
 
     def executions(
-        self, window: Any, filters: RunFilters, order: RunOrder, position: Any, limit: int
+        self,
+        window: Any,
+        filters: RunFilters,
+        order: RunOrder,
+        position: Any,
+        limit: int,
+        now: datetime,
     ) -> List[Dict[str, Any]]:
         self._check("executions", filters, order, position, limit)
         rows = [((HISTORY_VALUES[order.sort](r), r["execution_id"]), r) for r in self.history]
@@ -507,14 +513,48 @@ class TestExecutions:
         ]
         (hidden,) = [r for r in caplog.records if r.event == "analytics_stale_rows_hidden"]
         assert hidden.runs == 1
-        # the page is still cut where the stores were read to, so no later run is skipped
+        # A copy that is left out leaves no gap: the page goes on to the next run.
         page = client.get("/analytics/executions", params={"state": "failed", "limit": 1}).json()
-        assert page["executions"] == [] and page["next_cursor"] is not None
-        after = client.get(
-            "/analytics/executions",
-            params={"state": "failed", "limit": 1, "cursor": page["next_cursor"]},
-        )
-        assert after.status_code == 200
+        assert [r["execution_id"] for r in page["executions"]] == ["ended"]
+        assert page["next_cursor"] is None
+
+    @pytest.mark.parametrize("order", ["asc", "desc"])
+    @pytest.mark.parametrize("sort", ["created_at", "duration", "records_out"])
+    @pytest.mark.parametrize("limit", [2, 5])
+    def test_runs_reopened_since_their_copy_leave_no_run_out(
+        self,
+        client: TestClient,
+        queries: FakeQueries,
+        db: Session,
+        sort: str,
+        order: str,
+        limit: int,
+    ) -> None:
+        """A reopened run has another place in the order than its copy: taking the page's end
+        from it left every finished run between the two on no page."""
+        copied_until(db, ago(minutes=5))
+        ids = [f"r{i:02}" for i in range(20)]
+        for i, run_id in enumerate(ids):
+            created = ago(minutes=60 - i)
+            queries.history.append(
+                {
+                    **history_row(run_id, created, state="failed"),
+                    "completed_at": (created + timedelta(seconds=i + 1)).isoformat(),
+                    "records_out": i,
+                }
+            )
+            if i in (1, 2, 3, 4, 5, 6, 12):
+                add_execution(db, run_id, "running", created, records_out=1000 + i)
+        seen: List[str] = []
+        params: Dict[str, Any] = {"sort": sort, "order": order, "limit": limit}
+        while True:
+            page = client.get("/analytics/executions", params=params).json()
+            seen += [r["execution_id"] for r in page["executions"]]
+            if page["next_cursor"] is None:
+                break
+            assert len(page["executions"]) == limit
+            params["cursor"] = page["next_cursor"]
+        assert sorted(seen) == ids
 
     def test_runs_of_one_millisecond_are_paged_by_id_as_history_orders_them(
         self, client: TestClient, queries: FakeQueries, db: Session
@@ -675,6 +715,22 @@ class TestExecutions:
                 params["cursor"] = page["next_cursor"]
             assert seen == expected, order
 
+    def test_a_run_that_ends_between_two_pages_keeps_its_place(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        for run_id, minutes in (("long", 9), ("ends", 6), ("short", 3)):
+            add_execution(db, run_id, "running", ago(minutes=minutes))
+        params: Dict[str, Any] = {"sort": "duration", "limit": 1}
+        first = client.get("/analytics/executions", params=params).json()
+        # By the time it ended it had lasted longer than the run the page before ended with.
+        db.query(Execution).filter_by(execution_id="ends").update(
+            {"state": "completed", "completed_at": ago(minutes=-5)}
+        )
+        db.commit()
+        params["cursor"] = first["next_cursor"]
+        second = client.get("/analytics/executions", params=params).json()
+        assert [p["executions"][0]["execution_id"] for p in (first, second)] == ["long", "ends"]
+
     def test_oldest_first_keeps_every_run_of_one_millisecond(
         self, client: TestClient, queries: FakeQueries, db: Session
     ) -> None:
@@ -726,6 +782,12 @@ class TestExecutions:
         assert (only["total"], only["pipelines"]) == (1, {"orders": 1})
         assert only["states"] == counts["states"]  # what choosing another state would show
         assert client.get("/analytics/executions/counts?state=done").status_code == 422
+
+    def test_before_the_first_copy_every_run_is_counted_once(
+        self, client: TestClient, db: Session
+    ) -> None:
+        add_execution(db, "open", "running", ago(minutes=1))
+        assert client.get("/analytics/executions/counts").json()["total"] == 1
 
     def test_a_cursor_no_answer_gave_is_a_422(self, client: TestClient) -> None:
         response = client.get("/analytics/executions", params={"cursor": "%%%"})

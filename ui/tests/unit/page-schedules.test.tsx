@@ -143,14 +143,14 @@ describe('Schedules on the API', () => {
     await renderAt('/schedules?schedule=orders_sync%2Fnightly')
     await onSource('live')
     expect(await panel('nightly')).toHaveTextContent(/(\w+ )*\d\d:\d\d, (\w+ )*\d\d:\d\d/)
-    await waitFor(() => expect(api.sent('GET', /^\/executions$/).some((c) => c.query.triggered_by === 'schedule' && c.query.pipeline === 'orders_sync')).toBe(true))
+    await waitFor(() => expect(api.sent('GET', /^\/executions\/page$/).some((c) => c.query.triggered_by === 'schedule' && c.query.pipeline === 'orders_sync')).toBe(true))
   })
 
   it('says when the runs of a schedule could not be read', async () => {
     const api = fakeApi()
     await renderAt('/schedules')
     await onSource('live')
-    api.fail('GET', /^\/executions$/, 502, { detail: 'The manager is unavailable' })
+    api.fail('GET', /^\/executions\/page$/, 502, { detail: 'The manager is unavailable' })
     await waitFor(() => expect(rows()).toHaveLength(1))
     rowOf('nightly').click()
     expect(await within(await panel('nightly')).findByRole('alert')).toHaveTextContent('The runs could not be read')

@@ -19,7 +19,7 @@ export interface ExecutionFilters {
   hours: number | null
   sort: RunSort
   order: 'desc' | 'asc'
-  /** The last execution id of the page before (the manager's `before=` cursor). */
+  /** The `next_cursor` of the page before. */
   before: string | null
 }
 
@@ -27,12 +27,12 @@ export const EVERY_RUN: ExecutionFilters = { states: [], pipelines: [], triggers
 
 const listed = (values: string[]) => (values.length ? values.join(',') : null)
 const filters = (f: ExecutionFilters): Query => ({ state: listed(f.states), pipeline: f.pipelines, triggered_by: listed(f.triggers), jobs: listed(f.jobs), id: f.id || null })
-const page = (f: ExecutionFilters, limit: number): Query => ({ sort: f.sort, order: f.order, limit })
+const page = (f: ExecutionFilters, limit: number): Query => ({ sort: f.sort, order: f.order, limit, cursor: f.before })
 const created = (f: ExecutionFilters, now: number) => (f.hours === null ? null : new Date(now - f.hours * 3600_000).toISOString())
 
-/** The filters as `GET /executions` query parameters; `since` is taken at the call. */
+/** The filters as `GET /executions/page` query parameters; `since` is taken at the call. */
 export function executionQuery(f: ExecutionFilters, limit: number, now: number): Query {
-  return { ...countsQuery(f, now), ...page(f, limit), before: f.before }
+  return { ...countsQuery(f, now), ...page(f, limit) }
 }
 
 /** The filters alone, which is what `GET /executions/counts` reads. */
@@ -41,10 +41,9 @@ export function countsQuery(f: ExecutionFilters, now: number): Query {
 }
 
 /** The same filters as `GET /analytics/executions` reads them: a range is `from` (never
- * further back than the history answers for, which is also what "any time" means), and
- * `before` is the opaque `next_cursor` of the page before. */
+ * further back than the history answers for, which is also what "any time" means). */
 export function historyExecutionQuery(f: ExecutionFilters, limit: number, maxDays: number, now: number): Query {
-  return { ...historyCountsQuery(f, maxDays, now), ...page(f, limit), cursor: f.before }
+  return { ...historyCountsQuery(f, maxDays, now), ...page(f, limit) }
 }
 
 export function historyCountsQuery(f: ExecutionFilters, maxDays: number, now: number): Query {

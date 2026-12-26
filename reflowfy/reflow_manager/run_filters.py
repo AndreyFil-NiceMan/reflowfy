@@ -51,7 +51,7 @@ def run_filters(
     ),
 ) -> RunFilters:
     return RunFilters(
-        pipelines=tuple(pipeline or ()),
+        pipelines=tuple(name for name in pipeline or () if name),
         states=_listed("state", state, ExecutionState.ALL),
         triggers=_listed("triggered_by", triggered_by, ExecutionTrigger.ALL),
         jobs=_listed("jobs", jobs, JOB_FILTERS),

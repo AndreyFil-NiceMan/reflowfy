@@ -475,23 +475,16 @@ class TestAJobRetriedByItsPipeline:
 
 
 def _pages(api: httpx.Client, path: str, **params: Any) -> List[Dict[str, Any]]:
-    """Every run of a list, two to a page: by the cursor of the history's, or after the last
-    run seen of the manager's own."""
+    """Every run of a list, two to a page."""
     rows: List[Dict[str, Any]] = []
     while True:
         answer = api.get(path, params={**params, "limit": 2})
         assert answer.status_code == 200, answer.text
         page = answer.json()
-        listed = page if isinstance(page, list) else page["executions"]
-        rows += listed
-        if isinstance(page, list):
-            if not listed:
-                return rows
-            params["before"] = listed[-1]["execution_id"]
-        elif page["next_cursor"] is None:
+        rows += page["items" if path == "/executions/page" else "executions"]
+        if page["next_cursor"] is None:
             return rows
-        else:
-            params["cursor"] = page["next_cursor"]
+        params["cursor"] = page["next_cursor"]
 
 
 class TestTheListsOfRuns:
@@ -509,8 +502,8 @@ class TestTheListsOfRuns:
             "four": _run(api, [{"id": n} for n in range(1, 9)]),
             "empty": _start("e2e_analytics_idle", {}),
         }
-        for execution_id in ended.values():
-            _ended(api, execution_id)
+        rows = [_ended(api, execution_id) for execution_id in ended.values()]
+        longest = max(_utc(r["completed_at"]) - _utc(r["created_at"]) for r in rows)
         wait_until_copied(list(ended.values()))
         # One run that Postgres has and the history has not: paused, so it stays open.
         params = {"run": f"open-{uuid.uuid4().hex[:8]}", "jobs": 60, "plan_seconds": 0.5}
@@ -519,14 +512,17 @@ class TestTheListsOfRuns:
         assert httpx.post(f"{run}/pause", timeout=60).status_code == 200
         stats = f"/executions/{opened}/stats"
         _eventually(lambda: _get(api, stats)["jobs_running"], lambda running: running == 0)
+        # It lasts until now, so by now longer than any that ended.
+        began = _utc(_get(api, stats)["created_at"])
+        _eventually(lambda: _now() - began, lambda lasted: lasted > longest)
         yield {**ended, "open": opened, "since": since}
         assert httpx.post(f"{run}/cancel", timeout=60).status_code == 200
 
-    @pytest.mark.parametrize("path", ["/executions", "/analytics/executions"])
+    @pytest.mark.parametrize("path", ["/executions/page", "/analytics/executions"])
     def test_any_order_lists_each_run_once(
         self, api: httpx.Client, runs: Dict[str, Any], path: str
     ) -> None:
-        start = "since" if path == "/executions" else "from"
+        start = "since" if path == "/executions/page" else "from"
         asked = {"pipeline": self.PIPELINES, start: runs["since"]}
         name = {v: k for k, v in runs.items()}
         listed = {r["execution_id"]: r for r in _pages(api, path, **asked)}
@@ -541,7 +537,7 @@ class TestTheListsOfRuns:
             column = {"pipeline": "pipeline_name", "jobs": "total_jobs"}.get(sort, sort)
             return row[column] or 0
 
-        for sort in ("pipeline", "jobs", "records_out", "duration"):
+        for sort in ("created_at", "pipeline", "jobs", "records_out", "duration"):
             for order in ("desc", "asc"):
                 rows = _pages(api, path, sort=sort, order=order, **asked)
                 ids = [r["execution_id"] for r in rows]
@@ -551,16 +547,18 @@ class TestTheListsOfRuns:
                 ]
                 assert values == sorted(values, reverse=order == "desc"), (sort, order)
 
-    @pytest.mark.parametrize("path", ["/executions", "/analytics/executions"])
+    @pytest.mark.parametrize("path", ["/executions/page", "/analytics/executions"])
     def test_filters_and_counts_agree(
         self, api: httpx.Client, runs: Dict[str, Any], path: str
     ) -> None:
-        start = "since" if path == "/executions" else "from"
+        start = "since" if path == "/executions/page" else "from"
         asked = {"pipeline": self.PIPELINES, start: runs["since"]}
+
+        counted = f"{path.removesuffix('/page')}/counts"
 
         def ids(**params: Any) -> List[str]:
             found = [r["execution_id"] for r in _pages(api, path, **{**asked, **params})]
-            counts = _get(api, f"{path}/counts", **{**asked, **params})
+            counts = _get(api, counted, **{**asked, **params})
             assert counts["total"] == len(found), params
             return found
 
@@ -575,10 +573,15 @@ class TestTheListsOfRuns:
             runs["open"],
         }
         # Each filter's counts leave out that filter itself.
-        counts = _get(api, f"{path}/counts", state="failed", **asked)
+        counts = _get(api, counted, state="failed", **asked)
         assert counts["total"] == 1 and counts["pipelines"] == {PIPELINE: 1}
         assert sum(counts["states"].values()) == len(everything)
         assert counts["states"]["paused"] == 1 and counts["jobs"] == {"failed": 1, "none": 0}
+        for wrong in ({"active_since": "1900-01-01T00:00:00"}, {"cursor": "no-cursor"}):
+            assert api.get(path, params=wrong).status_code == 422, wrong
+        cursor = _get(api, path, sort="jobs", limit=1, **asked)["next_cursor"]
+        refused = api.get(path, params={"sort": "duration", "cursor": cursor})
+        assert refused.status_code == 422 and "another order" in refused.text
 
     def test_a_reopened_run_is_counted_once(self, api: httpx.Client) -> None:
         """``/retry-failed`` takes back a run that the history already has."""
@@ -592,6 +595,8 @@ class TestTheListsOfRuns:
         for _ in range(20):
             counts = _get(api, "/analytics/executions/counts", **asked)
             assert counts["total"] == 1 and sum(counts["states"].values()) == 1, counts
+            rows = _pages(api, "/analytics/executions", sort="duration", order="asc", **asked)
+            assert [r["execution_id"] for r in rows] == [execution_id]
         assert _ended(api, execution_id)["state"] == "failed"
 
 

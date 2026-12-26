@@ -85,6 +85,7 @@ from reflowfy.reflow_manager.database import DBRoute, get_db
 from reflowfy.reflow_manager.execution import live_rows
 from reflowfy.reflow_manager.execution_list import (
     MILLISECOND,
+    RUN_ID,
     after,
     created_in,
     in_order,
@@ -355,17 +356,17 @@ def _live_executions(
         *created_in(naive_utc(window.start), naive_utc(window.end)),
         *passing(filters),
     )
-    value = sort_value(db, order, naive_utc(now))
+    value = sort_value(order, naive_utc(now))
     by_creation = order.sort == "created_at"
     if position is not None and by_creation:
         at, last_id = naive_utc(to_ms(position.value)), position.execution_id
         in_it = and_(Execution.created_at >= at, Execution.created_at < at + MILLISECOND)
         if order.descending:
-            past = or_(Execution.created_at < at, and_(in_it, Execution.execution_id < last_id))
+            past = or_(Execution.created_at < at, and_(in_it, RUN_ID < last_id))
         else:
             past = or_(
                 Execution.created_at >= at + MILLISECOND,
-                and_(in_it, Execution.execution_id > last_id),
+                and_(in_it, RUN_ID > last_id),
             )
         query = query.where(past)
     elif position is not None:
@@ -413,7 +414,9 @@ def _position(row: Mapping[str, Any], order: RunOrder, now: datetime) -> RunPosi
         value = datetime.fromisoformat(row["created_at"])
         if order.sort == "duration":
             ended = row["completed_at"]
-            end = datetime.fromisoformat(ended) if ended else to_ms(now)
+            end = to_ms(now)
+            if ended:
+                end = min(end, datetime.fromisoformat(ended))
             value = (end - value) // MILLISECOND
     return RunPosition(value, row["execution_id"])
 
@@ -449,28 +452,48 @@ def analytics_executions(
         if cursor is None
         else _ask(lambda: decode_run_cursor(cursor, by))
     )
-    live = _live_executions(db, window, filters, by, position, limit + 1, now)
-    history = _ask(lambda: queries.executions(window, filters, by, position, limit + 1))
-    # A run both stores returned is shown as Postgres has it. A run only history returned
-    # that Postgres holds newer (it no longer passes the filters there) is not shown.
-    stale = _changed_since_copied(db, [row["execution_id"] for row in history])
-    merged: Dict[str, Dict[str, Any]] = {row["execution_id"]: row for row in history}
-    merged.update({row["execution_id"]: row for row in live})
-    shown = {row["execution_id"] for row in live}
-    ordered = _in_order(merged.values(), by, now)
-    read = ordered[:limit]
-    more = len(ordered) > limit
-    page = [row for row in read if row["execution_id"] in shown or row["execution_id"] not in stale]
-    if len(page) < len(read):
+
+    def read(
+        since: Optional[RunPosition], rows: int
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        return (
+            _live_executions(db, window, filters, by, since, rows, now),
+            _ask(lambda: queries.executions(window, filters, by, since, rows, now)),
+        )
+
+    found: List[Dict[str, Any]] = []
+    rows, more, hidden = limit + 1, True, 0
+    while more and len(found) <= limit:
+        live, history = read(position, rows)
+        # A run both stores returned is shown as Postgres has it. A run only history returned
+        # that Postgres holds newer is not shown: it is elsewhere in this order, or no longer
+        # passes the filters. Its copy still says how far history was read.
+        newer = {row["execution_id"] for row in live}
+        newer |= _changed_since_copied(db, [row["execution_id"] for row in history])
+        ends = [_position(r[-1], by, now) for r in (live, history) if len(r) == rows]
+        more = bool(ends)
+        # Past the nearer end, one store may have runs that were not read yet.
+        position = (max(ends) if by.descending else min(ends)) if more else None
+        for row in _in_order([*live, *history], by, now):
+            here = _position(row, by, now)
+            if position and (here < position if by.descending else here > position):
+                break
+            if row["source"] == "history" and row["execution_id"] in newer:
+                hidden += 1
+            else:
+                found.append(row)
+        rows = MAX_PAGE + 1  # read again only when copies filled the page: longer, to end sooner
+    if hidden:
         logger.debug(
             "History list: %d run(s) changed since their copy left out",
-            len(read) - len(page),
-            extra={"event": "analytics_stale_rows_hidden", "runs": len(read) - len(page)},
+            hidden,
+            extra={"event": "analytics_stale_rows_hidden", "runs": hidden},
         )
+    page, rest = found[:limit], found[limit:]
     return {
         "window": window.window(),
         "executions": page,
-        "next_cursor": encode_run_cursor(_position(read[-1], by, now), by, now) if more else None,
+        "next_cursor": encode_run_cursor(_position(page[-1], by, now), by, now) if rest else None,
     }
 
 

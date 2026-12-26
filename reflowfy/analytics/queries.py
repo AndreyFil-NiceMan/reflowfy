@@ -148,7 +148,8 @@ RUN_SORTS: Dict[RunSort, Tuple[str, str]] = {
     "jobs": ("toInt64(total_jobs)", "Int64"),
     "records_out": ("toInt64(records_out)", "Int64"),
     "duration": (
-        "(toUnixTimestamp64Milli(completed_at) - toUnixTimestamp64Milli(created_at))",
+        "(toUnixTimestamp64Milli(least(completed_at, {now:DateTime64(3, 'UTC')}))"
+        " - toUnixTimestamp64Milli(created_at))",
         "Int64",
     ),
 }
@@ -646,12 +647,15 @@ LIMIT 100""",
         order: RunOrder,
         position: Optional[RunPosition],
         limit: int,
+        now: datetime,
     ) -> List[Dict[str, Any]]:
         """Finished runs created in the range, in ``order``, after ``position`` when given;
-        ``limit`` rows at most."""
+        ``limit`` rows at most. A run that ended after ``now`` lasted until then."""
         value, kind = RUN_SORTS[order.sort]
         past, way = ("<", "DESC") if order.descending else (">", "ASC")
         params = {**window.params(), **_run_params(filters), "limit": limit}
+        if order.sort == "duration":
+            params["now"] = at(now)
         after = ""
         if position is not None:
             by_time = isinstance(position.value, datetime)
@@ -1088,6 +1092,8 @@ def decode_run_cursor(cursor: str, order: RunOrder) -> Tuple[RunPosition, dateti
         kind = str if by_time or order.sort == "pipeline" else int
         if type(value) is not kind or type(run_id) is not str:
             raise ValueError("another type")
+        if "\0" in f"{value}{run_id}".encode().decode():
+            raise ValueError("a text neither store holds")
         value = asked(datetime.fromisoformat(str(value))) if by_time else value
         return RunPosition(value, run_id), asked(datetime.fromisoformat(now))
     except (binascii.Error, UnicodeDecodeError, ValueError, TypeError, RecursionError):

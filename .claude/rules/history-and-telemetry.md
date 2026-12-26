@@ -156,8 +156,10 @@ Postgres's microseconds left a run on no page), and a history row of a run Postg
 its copy (reopened by `/retry-failed`) is dropped (`_changed_since_copied`), so a state filter
 cannot list a run by its old state. That is the order by creation; `sort=` orders by another value
 (`execution_list.sort_value` for Postgres and `queries.RUN_SORTS` for ClickHouse must give the same
-number for a run, or a page skips it), and the cursor carries the order and the time open runs are
-measured to. `/analytics/executions/counts` adds the counts of both stores and takes off what the
+number for a run, or a page skips it), and the cursor carries the order, the value its last run was
+listed with (never looked up again: it changes) and the time open runs are measured to. Ids go by
+their bytes (`by_bytes`), as ClickHouse orders them. The copy of a reopened run is left out but
+still says how far history was read: it has another place in the order than the run. `/analytics/executions/counts` adds the counts of both stores and takes off what the
 history still counts of a reopened run. Times are sent as text (`queries.at`): older clickhouse-connect
 sent a `datetime` to the second. Off: every route is a 404 with the setup hint; a bad range (times
 are 1970 to 2298), metric, interval, cursor, state, `triggered_by` or `outcome` a 422 (`_listed`: a

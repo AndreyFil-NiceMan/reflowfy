@@ -21,13 +21,23 @@ from reflowfy.reflow_manager import env_file as env_file
 from reflowfy import __version__
 from reflowfy.core.registry import PipelineNotFoundError
 from reflowfy.core.request_checks import install_request_checks
-from reflowfy.contracts import RunCounts
+from reflowfy.analytics.times import aware
+from reflowfy.contracts import ExecutionListPage, RunCounts
 from reflowfy.contracts.requests import ChangeRateLimits
-from reflowfy.contracts.run_list import RunFilters, RunOrder, RunSort, SortOrder, count_runs
+from reflowfy.analytics.queries import QueryError, decode_run_cursor, encode_run_cursor
+from reflowfy.contracts.run_list import (
+    RunFilters,
+    RunOrder,
+    RunPosition,
+    RunSort,
+    SortOrder,
+    count_runs,
+)
 from reflowfy.core.api_auth import install_api_auth
 from reflowfy.reflow_manager.redaction import public_row, redact_row
 from reflowfy.observability import process
 from reflowfy.observability.context import bind_log_context
+from reflowfy.store.db_clock import database_now
 from reflowfy.reflow_manager.database import get_db, init_db, engine, SessionLocal
 from reflowfy.reflow_manager.rate_scheduler import router as budget_router
 from reflowfy.reflow_manager.manager import ReflowManager
@@ -547,26 +557,23 @@ def list_executions(
     filters: RunFilters = Depends(run_filters),
     since: Optional[datetime] = _SINCE,
     until: Optional[datetime] = _UNTIL,
-    sort: RunSort = Query("created_at", description="duration: until its end, or now"),
-    order: SortOrder = Query("desc"),
     limit: int = Query(50, ge=1, le=EXECUTION_PAGE_MAX),
     offset: int = Query(0, ge=0),
     before: Optional[str] = Query(None, description="Only executions listed after this one"),
     latest: bool = Query(False, description="Only the newest execution of each pipeline"),
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> List[Dict[str, Any]]:
-    """Executions, newest first unless ``sort`` and ``order`` say otherwise; ``pipeline``,
-    ``state``, ``triggered_by``, ``jobs``, ``id``, ``since``, ``until`` and ``active_since``
-    filter, ``limit``/``offset`` page.
+    """Executions, newest first; ``pipeline``, ``state``, ``triggered_by``, ``jobs``, ``id``,
+    ``since``, ``until`` and ``active_since`` filter, ``limit``/``offset`` page.
+    ``/executions/page`` lists them in other orders.
 
-    ``before`` (the last execution id of the previous page) pages on that run's place in
-    the order instead, so a run started while you page does not shift the pages.
+    ``before`` (the last execution id of the previous page) pages on creation time instead,
+    so a run started while you page does not shift the pages.
     Without this route an execution was reachable only by an id kept from its ``/run``
     answer. Rows leave out ``runtime_params`` (``/executions/{id}/stats`` has them).
     """
     page = ExecutionPage(
         filters=filters,
-        order=RunOrder(sort, order == "desc"),
         since=naive_utc(since) if since else None,
         until=naive_utc(until) if until else None,
         before=before,
@@ -577,6 +584,41 @@ def list_executions(
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
     return live_rows(manager.db, [redact_row(row.summary_dict()) for row in rows])
+
+
+@app.get("/executions/page", response_model=ExecutionListPage, response_model_exclude_unset=True)
+def page_of_executions(
+    filters: RunFilters = Depends(run_filters),
+    since: Optional[datetime] = _SINCE,
+    until: Optional[datetime] = _UNTIL,
+    sort: RunSort = Query("created_at", description="duration: until its end, or now"),
+    order: SortOrder = Query("desc"),
+    limit: int = Query(50, ge=1, le=EXECUTION_PAGE_MAX),
+    cursor: Optional[str] = Query(
+        None, description="`next_cursor` of the page before, in the same order"
+    ),
+    manager: ReflowManager = Depends(get_reflow_manager),
+) -> Dict[str, Any]:
+    """The rows of ``GET /executions`` in any order, with the cursor of the next page."""
+    by = RunOrder(sort, order == "desc")
+    # An open run lasts until the first page was read, on every page after it too.
+    position: Optional[RunPosition] = None
+    now = aware(database_now(manager.db))
+    if cursor is not None:
+        try:
+            position, now = decode_run_cursor(cursor, by)
+        except QueryError as error:
+            raise HTTPException(422, str(error)) from None
+        if isinstance(position.value, datetime):
+            position = position._replace(value=naive_utc(position.value))
+    created = created_in(naive_utc(since) if since else None, naive_utc(until) if until else None)
+    found = manager.execution_manager.executions_in_order(
+        filters, created, by, position, limit + 1, naive_utc(now)
+    )
+    rows, last = [redact_row(row.summary_dict()) for row, _ in found[:limit]], None
+    if len(found) > limit:
+        last = encode_run_cursor(found[limit - 1][1], by, now)
+    return {"items": live_rows(manager.db, rows), "next_cursor": last}
 
 
 @app.get("/executions/counts", response_model=RunCounts)

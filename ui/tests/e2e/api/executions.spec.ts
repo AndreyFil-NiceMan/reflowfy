@@ -7,10 +7,10 @@ const chips = (page: Page) => page.getByRole('group', { name: 'Filters' })
 const sortBy = (page: Page, says: string) => page.getByRole('button', { name: `Sort by ${says}`, exact: true }).click()
 const next = (page: Page) => page.getByRole('button', { name: 'Next page' })
 const previous = (page: Page) => page.getByRole('button', { name: 'Previous page' })
-const LIST = /^\/executions$/
+const LIST = /^\/executions\/page$/
 const HISTORY = /^\/analytics\/executions$/
 /** What the page asked of the list, not the console's own poll of the newest runs. */
-const asked = (api: FakeApi) => api.sent('GET', LIST).filter((c) => c.query.limit === '16').map((c) => c.query)
+const asked = (api: FakeApi) => api.sent('GET', LIST).filter((c) => c.query.limit === '15').map((c) => c.query)
 const search = (page: Page) => new URL(page.url()).hash.split('?')[1] ?? ''
 
 /** `n` runs named e-00, e-01…, the first the newest. */
@@ -124,7 +124,7 @@ test.describe('the list', () => {
       await expect(column(name)).toHaveAttribute('aria-sort', sent.endsWith('desc') ? 'descending' : 'ascending')
       await expect(column('Started')).toHaveAttribute('aria-sort', 'none')
       await expect.poll(() => asked(api).at(-1)).toMatchObject({ sort: sent.split(' ')[0], order: sent.split(' ')[1] })
-      await expect.poll(() => asked(api).at(-1)!.before).toBeUndefined()
+      await expect.poll(() => asked(api).at(-1)!.cursor).toBeUndefined()
       await expect(page.getByText('Page 1 of 2')).toBeVisible()
     }
     expect(search(page)).toBe('sort=duration&order=asc')
@@ -255,7 +255,7 @@ test.describe('the filters', () => {
     await menu.getByRole('button', { name: 'Select all 2 found' }).click()
     await expect(rows(page)).toHaveCount(2)
     expect(search(page)).toBe('pipeline=enrich_users&pipeline=UsersEU')
-    await expect.poll(() => api.sent('GET', LIST).filter((c) => c.query.limit === '16').at(-1)!.pipelines).toEqual(['enrich_users', 'UsersEU'])
+    await expect.poll(() => api.sent('GET', LIST).filter((c) => c.query.limit === '15').at(-1)!.pipelines).toEqual(['enrich_users', 'UsersEU'])
     await box.fill('')
     // What is ticked was not taken away by the search, and the others still count their runs.
     await expect(menu.getByRole('checkbox', { checked: true })).toHaveCount(2)
@@ -273,6 +273,31 @@ test.describe('the filters', () => {
   test('many pipelines are shortened above the list', async ({ page, server }) => {
     await open(page, '/executions?pipeline=a&pipeline=b&pipeline=c&pipeline=d', server)
     await expect(chips(page)).toContainText('Pipeline: a, b and 2 more')
+  })
+
+  test('a long name leaves the button that clears it in reach', async ({ page, server }) => {
+    await open(page, `/executions?pipeline=${'long_name_'.repeat(20)}`, server)
+    await page.getByRole('button', { name: 'Clear Pipeline' }).click()
+    expect(search(page)).toBe('')
+  })
+
+  test('more pipelines than an address can hold are not selected at once, and the menu says so', async ({ page, api, server }) => {
+    for (let i = 0; i < 101; i++) api.db.executions.push(execution({ execution_id: `m-${i}`, pipeline_name: `mass_${i}`, created_at: ago(30 + i) }))
+    await open(page, '/executions', server)
+    const menu = await openFilter(page, 'Pipeline')
+    const box = menu.getByRole('textbox', { name: 'Search pipelines or folders' })
+    await box.fill('mass')
+    await expect(menu).toContainText('101 found. Search for fewer than 101 to select all at once.')
+    await expect(menu.getByRole('button', { name: /^Select all/ })).toBeHidden()
+    await box.fill('mass_1')
+    await expect(menu.getByRole('button', { name: 'Select all 12 found' })).toBeVisible()
+  })
+
+  test('an order or a range no list has is the usual one', async ({ page, api, server }) => {
+    await open(page, '/executions?sort=toString&range=toString', server)
+    await expect(page.getByText('Sorted by start, newest first, over all pages')).toBeVisible()
+    await expect(chips(page)).toBeHidden()
+    expect(asked(api).at(-1)).toMatchObject({ sort: 'created_at', order: 'desc' })
   })
 
   test('a run is found by its ID on any page, asked once the typing stops', async ({ page, api, server }) => {
@@ -321,7 +346,7 @@ test.describe('the filters', () => {
     await filterBy(page, 'Pipeline', /orders_sync/)
     await sortBy(page, 'jobs, most first')
     await expect.poll(() => asked(api).at(-1)).toMatchObject({ state: 'failed', triggered_by: 'schedule', pipeline: 'orders_sync' })
-    await expect.poll(() => asked(api).at(-1)!.before).toBeUndefined()
+    await expect.poll(() => asked(api).at(-1)!.cursor).toBeUndefined()
     for (const text of ['20 runs', 'Started: Last 24 hours', 'Pipeline: orders_sync', 'Started by: Schedule', 'State: Failed']) await expect(chips(page)).toContainText(text)
     await page.getByRole('button', { name: 'Clear State' }).click()
     await expect.poll(() => search(page)).not.toContain('state=')
@@ -342,7 +367,7 @@ test.describe('the pages', () => {
     await expect(page.getByText('16–30 of 40 runs')).toBeVisible()
     await expect(page.getByText(/^Page 2/)).toBeVisible()
     expect(search(page)).toBe('before=e-14')
-    await expect.poll(() => asked(api).at(-1)!.before).toBe('e-14')
+    await expect.poll(() => asked(api).at(-1)!.cursor).toBe('e-14')
     await next(page).click()
     await expect(page.getByText('31–40 of 40 runs')).toBeVisible()
     await expect(rows(page)).toHaveCount(10)
@@ -508,7 +533,7 @@ test.describe('when the list cannot be read', () => {
     await open(page, '/executions?before=e-gone', server)
     const section = page.locator('section').filter({ has: page.getByRole('heading', { name: 'The executions could not be read' }) })
     await expect(section).toContainText('before: no execution e-gone')
-    await expect(section.getByText(/Loading|No results| runs?$/)).toBeHidden()
+    await expect(section.getByText(/Loading|No results| runs?$|Page \d+ of/)).toBeHidden()
     mend()
     api.db.executions.push(execution({ execution_id: 'e-gone', created_at: ago(50) }))
     await expect(rows(page)).toHaveCount(1)
@@ -602,8 +627,8 @@ test.describe('live', () => {
     await open(page, `/executions?run=${far.execution_id}`, server)
     const panel = page.getByRole('dialog', { name: 'far_away' })
     await expect(panel).toBeVisible()
-    const read = api.sent('GET', LIST).filter((c) => c.query.limit === '200').length
-    await expect.poll(() => api.sent('GET', LIST).filter((c) => c.query.limit === '200').length).toBeGreaterThan(read + 1)
+    const read = api.sent('GET', /^\/executions$/).filter((c) => c.query.limit === '200').length
+    await expect.poll(() => api.sent('GET', /^\/executions$/).filter((c) => c.query.limit === '200').length).toBeGreaterThan(read + 1)
     await expect(panel).toBeVisible()
   })
 })

@@ -591,6 +591,8 @@ export const read = {
   executions: (limit = 200) => call('GET /executions', none, { query: { limit } }),
   /** One page of `GET /executions`: the filters as the manager reads them. */
   executionPage: (query: Query) => call('GET /executions', none, { query }),
+  /** The same runs in any order, with the cursor of the next page. */
+  sortedExecutionPage: (query: Query) => call('GET /executions/page', none, { query }),
   /** How many runs the list has with these filters, and with each other choice of one. */
   runCounts: (query: Query) => call('GET /executions/counts', none, { query }),
   /** The newest run of each pipeline, however many runs are newer. */

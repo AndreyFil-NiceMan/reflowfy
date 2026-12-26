@@ -775,8 +775,16 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
     if (c.method === 'GET' && c.path === '/pipelines') return ok('GET /pipelines', { pipelines: db.pipelines, problems: db.problems })
     if (c.method === 'GET' && c.path === '/schedules') return ok('GET /schedules', { schedules: db.schedules, total: db.schedules.length })
     if (c.method === 'GET' && c.path === '/executions/counts') return ok('GET /executions/counts', countRuns(db.executions, c))
+    if (c.method === 'GET' && c.path === '/executions/page') {
+      // As the manager answers: every filter, in the order asked for; the cursor says how far.
+      const rows = listRuns(db.executions, c)
+      const start = c.query.cursor ? rows.findIndex((e) => e.execution_id === c.query.cursor) + 1 : 0
+      if (c.query.cursor && start === 0) return json(422, { detail: 'cursor is not one an answer gave' })
+      const items = rows.slice(start, start + Number(c.query.limit ?? 50)).map(({ runtime_params: _, ...row }) => row)
+      return ok('GET /executions/page', { items, next_cursor: start + items.length < rows.length ? items[items.length - 1].execution_id : null })
+    }
     if (c.method === 'GET' && c.path === '/executions') {
-      // As the manager answers: every filter, in the order asked for, then the rows after
+      // As the manager answers: every filter, newest first, then the rows after
       // `before` (422 for an id it does not list).
       const rows = listRuns(db.executions, c).filter((e, i, all) => c.query.latest !== 'true' || all.findIndex((x) => x.pipeline_name === e.pipeline_name) === i)
       let from = 0

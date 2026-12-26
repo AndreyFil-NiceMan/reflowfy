@@ -607,7 +607,7 @@ export function useErrorGroups(e: Execution | undefined): { groups: ErrorGroup[]
   return { groups, failed: groups === null && unread === id, again }
 }
 
-// ---- The Executions list: one page of GET /executions ------------------------------------
+// ---- The Executions list: one page of GET /executions/page -------------------------------
 
 /** Which list `useExecutionPage` reads: a cursor of one means nothing to another. */
 export function useExecutionList(): 'mock' | 'postgres' | 'history' {
@@ -615,8 +615,7 @@ export function useExecutionList(): 'mock' | 'postgres' | 'history' {
 }
 
 /** A page of executions: the manager's when live (read again every 3 s), the mock's
- * otherwise. `more` says whether an older page exists (one row past the page is asked for);
- * `note`, what the rows shown leave out. */
+ * otherwise. `more` says whether there is a page after it; `note`, what the rows shown leave out. */
 export function useExecutionPage(f: ExecutionFilters, size: number) {
   const liveMode = useStore((s) => s.source === 'live')
   // With history on, the list is the merged one: any range the history keeps, one cursor. A
@@ -662,11 +661,10 @@ export function useExecutionPage(f: ExecutionFilters, size: number) {
     const tick = inOrder(async () => {
       read = { pushes, at: Date.now() }
       if (maxDays === null) {
-        const rows = await live.read.executionPage(executionQuery(filters, size + 1, serverNow()))
+        const answer = await live.read.sortedExecutionPage(executionQuery(filters, size, serverNow()))
         return () => {
           const prev = known()
-          const page = rows.map((r) => live.toExecution(r, prev.get(String(r.execution_id)), startedBy.schedule, startedBy.dlq))
-          show(page.slice(0, size), page.length > size ? page[size - 1].execution_id : null)
+          show(answer.items.map((r) => live.toExecution(r, prev.get(String(r.execution_id)), startedBy.schedule, startedBy.dlq)), answer.next_cursor)
         }
       }
       const answer = await live.read.historyExecutionPage(historyExecutionQuery(filters, size, maxDays, serverNow()))

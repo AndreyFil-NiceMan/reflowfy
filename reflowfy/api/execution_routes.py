@@ -24,7 +24,6 @@ from reflowfy.contracts import (
     RetryFailedAnswer,
 )
 from reflowfy.contracts.requests import SHORT_FORWARD_TIMEOUT_SECONDS, ChangeRateLimits
-from reflowfy.contracts.run_list import RunSort, SortOrder
 
 logger = logging.getLogger("reflowfy.api.execution_routes")
 
@@ -81,14 +80,12 @@ async def list_executions(
     since: Optional[datetime] = None,
     until: Optional[datetime] = None,
     active_since: Optional[datetime] = None,
-    sort: RunSort = "created_at",
-    order: SortOrder = "desc",
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     before: Optional[str] = None,
     latest: bool = False,
 ) -> Any:
-    """Executions, newest first unless ``sort`` and ``order`` say otherwise. ``pipeline``
+    """Executions, newest first (``/executions/page``: in any order). ``pipeline``
     (repeated for several), ``state``, ``triggered_by`` and ``jobs`` (each comma-separated for
     several), ``id`` (how it begins), ``since`` and ``until`` (when it was created) and
     ``active_since`` (still open, or ended from then on) filter, ``limit``/``offset`` page, or
@@ -98,7 +95,7 @@ async def list_executions(
     Each row is the execution without its runtime params (``/executions/{id}/status``).
     ``/executions/counts`` says how many there are.
     """
-    query: Dict[str, Any] = {"limit": limit, "offset": offset, "sort": sort, "order": order}
+    query: Dict[str, Any] = {"limit": limit, "offset": offset}
     for key, value in (
         ("pipeline", pipeline),
         ("state", state),

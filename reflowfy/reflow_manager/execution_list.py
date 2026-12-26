@@ -1,19 +1,22 @@
 """The Postgres side of a list of runs: filters, any order, pages and counts.
 
-``GET /executions`` is all of it; ``GET /analytics/executions`` merges it with ClickHouse's
+``GET /executions/page`` is all of it; ``GET /analytics/executions`` merges it with ClickHouse's
 (``analytics.queries``), so a value a list is sorted by is the same number in both: times to
-the millisecond, a missing record count 0, names by their bytes.
+the millisecond, a missing record count 0, names and ids by their bytes. A page goes on
+after the value its last run had when it was listed (the cursor holds it), not the value the
+run has by then: records and jobs of an open run change, and the runs between the two values
+would be on no page.
 """
 
 from datetime import datetime, timedelta
 from typing import Any, List, Optional, Sequence, Tuple
 
-from sqlalchemy import ColumnElement, and_, case, collate, exists, func, literal, or_, select
+from sqlalchemy import ColumnElement, and_, case, exists, func, literal, or_, select
 from sqlalchemy import DateTime as SqlDateTime
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.expression import FunctionElement
-from sqlalchemy.types import BigInteger
+from sqlalchemy.types import BigInteger, String
 
 from reflowfy.contracts.run_list import (
     WITH_FAILED_JOBS,
@@ -51,6 +54,30 @@ def _postgres_millis_between(element: millis_between, compiler: Any, **kw: Any) 
 def _sqlite_millis_between(element: millis_between, compiler: Any, **kw: Any) -> str:
     start, end = (compiler.process(clause, **kw) for clause in element.clauses)
     return f"CAST(round((julianday({end}) - julianday({start})) * 86400000) AS INTEGER)"
+
+
+class by_bytes(FunctionElement[str]):
+    """A text in the order of its bytes, as ClickHouse and Python order it: the database's own
+    collation may put "_" and capitals elsewhere."""
+
+    type = String()
+    inherit_cache = True
+    name = "by_bytes"
+
+
+@compiles(by_bytes, "postgresql")
+def _postgres_by_bytes(element: by_bytes, compiler: Any, **kw: Any) -> str:
+    return f'({compiler.process(element.clauses, **kw)} COLLATE "C")'
+
+
+@compiles(by_bytes)
+def _sqlite_by_bytes(element: by_bytes, compiler: Any, **kw: Any) -> str:
+    text: str = compiler.process(element.clauses, **kw)
+    return text
+
+
+#: What runs with the same value go by.
+RUN_ID = by_bytes(Execution.execution_id)
 
 
 def _with_failed_jobs() -> ColumnElement[bool]:
@@ -104,34 +131,35 @@ def passing(filters: RunFilters) -> List[ColumnElement[bool]]:
     return where
 
 
-def sort_value(db: Session, order: RunOrder, now: datetime) -> ColumnElement[Any]:
-    """What ``order`` sorts by; an open run has lasted until ``now``."""
+def sort_value(order: RunOrder, now: datetime) -> ColumnElement[Any]:
+    """What ``order`` sorts by. A run lasts until its end, and until ``now`` at most, so a run
+    that ends between two pages keeps its place."""
     if order.sort == "pipeline":
-        # The database's own collation puts "_" and capitals where ClickHouse does not.
-        name: ColumnElement[Any] = Execution.pipeline_name.expression
-        return collate(name, "C") if db.get_bind().dialect.name == "postgresql" else name
+        return by_bytes(Execution.pipeline_name)
     if order.sort == "jobs":
         return Execution.total_jobs.expression
     if order.sort == "records_out":
         return func.coalesce(Execution.records_out, 0)
     if order.sort == "duration":
-        end = func.coalesce(Execution.completed_at, literal(now, SqlDateTime()))
-        return millis_between(Execution.created_at, end)
+        ended = Execution.completed_at
+        return millis_between(
+            Execution.created_at, case((ended < now, ended), else_=literal(now, SqlDateTime()))
+        )
     return Execution.created_at.expression
 
 
 def in_order(value: ColumnElement[Any], order: RunOrder) -> Tuple[ColumnElement[Any], ...]:
-    """Newest first is the order of ``idx_executions_created_at``, so it needs no sort."""
-    run_id = Execution.execution_id
-    return (value.desc(), run_id.desc()) if order.descending else (value.asc(), run_id.asc())
+    """Newest first is the order of ``idx_executions_created_at``: only runs created in the
+    same moment are left to sort."""
+    return (value.desc(), RUN_ID.desc()) if order.descending else (value.asc(), RUN_ID.asc())
 
 
 def after(value: ColumnElement[Any], position: RunPosition, order: RunOrder) -> ColumnElement[bool]:
     """The runs listed after ``position``."""
     at, run_id = position
     if order.descending:
-        return or_(value < at, and_(value == at, Execution.execution_id < run_id))
-    return or_(value > at, and_(value == at, Execution.execution_id > run_id))
+        return or_(value < at, and_(value == at, RUN_ID < run_id))
+    return or_(value > at, and_(value == at, RUN_ID > run_id))
 
 
 def run_groups(db: Session, filters: RunFilters, where: Sequence[Any]) -> List[RunGroup]:

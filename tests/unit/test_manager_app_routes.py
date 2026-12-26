@@ -1316,6 +1316,16 @@ def various(db):
     return db
 
 
+def _page(client, **params):
+    answer = client.get("/executions/page", params=params)
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+def _sorted(client, **params):
+    return [row["execution_id"] for row in _page(client, **params)["items"]]
+
+
 @pytest.mark.parametrize(
     "sort, most_first",
     [
@@ -1329,18 +1339,56 @@ def various(db):
 def test_executions_are_sorted_over_every_page(client, various, sort, most_first):
     """The console sorted only the page it had, so "most jobs first" was the most of 50."""
     for order, expected in (("desc", most_first), ("asc", most_first[::-1])):
-        assert _ids(client, sort=sort, order=order) == expected
-        seen, last = [], {}
-        while page := _ids(client, sort=sort, order=order, limit=1, **last):
-            seen += page
-            last = {"before": page[-1]}
+        assert _sorted(client, sort=sort, order=order) == expected
+        seen, params = [], {"sort": sort, "order": order, "limit": 1}
+        while page := _page(client, **params):
+            seen += [row["execution_id"] for row in page["items"]]
+            params["cursor"] = page["next_cursor"]
+            if page["next_cursor"] is None:
+                break
         assert seen == expected
 
 
 def test_an_open_execution_lasts_until_now(client, various):
     _execution(various, "running", "open", created_at=_at(5))
-    assert _ids(client, sort="duration") == ["open", "aa1", "bb1", "aa2", "bb2"]
-    assert _ids(client, sort="duration", before="open", limit=1) == ["aa1"]
+    assert _sorted(client, sort="duration") == ["open", "aa1", "bb1", "aa2", "bb2"]
+
+
+@pytest.mark.parametrize("sort", ["records_out", "jobs"])
+def test_a_page_goes_on_from_the_value_its_last_run_was_listed_with(client, various, sort):
+    """Fewest first ends its page on an open run, which has nothing yet. When that run ends
+    with more than any other, the page after it must not start there."""
+    _execution(various, "running", "open", created_at=_at(1), records_out=0, total_jobs=0)
+    params = {"sort": sort, "order": "asc"}
+    before = _sorted(client, **params)
+    first = _page(client, limit=before.index("open") + 1, **params)
+    various.query(Execution).filter_by(execution_id="open").update(
+        {"records_out": 10**6, "total_jobs": 10**6}
+    )
+    various.commit()
+    rest = _sorted(client, cursor=first["next_cursor"], **params)
+    assert [r["execution_id"] for r in first["items"]] + rest == [*before, "open"]
+
+
+def test_an_open_execution_keeps_its_place_as_time_goes_on(client, various, monkeypatch):
+    """It lasts until the first page was read, not until each page is: 2 s longer by then, the
+    run between was on no page."""
+    clock = [_at(5) + timedelta(seconds=100)]
+    monkeypatch.setattr(app_module, "database_now", lambda db: clock[0])
+    _execution(various, "running", "open", created_at=_at(5))
+    _finished(various, "near", "alpha", 9, 101)
+    params = {"sort": "duration", "order": "asc"}
+    first = _page(client, limit=5, **params)
+    assert first["items"][-1]["execution_id"] == "open"
+    clock[0] += timedelta(seconds=2)
+    assert _sorted(client, cursor=first["next_cursor"], **params) == ["near"]
+
+
+def test_a_cursor_of_another_order_is_refused(client, various):
+    cursor = _page(client, sort="jobs", limit=1)["next_cursor"]
+    for params in ({"sort": "duration", "cursor": cursor}, {"cursor": "zz"}):
+        answer = client.get("/executions/page", params=params)
+        assert answer.status_code == 422 and "cursor" in answer.json()["detail"]
 
 
 def test_executions_filter_by_several_pipelines_jobs_and_id(client, various):
@@ -1350,6 +1398,7 @@ def test_executions_filter_by_several_pipelines_jobs_and_id(client, various):
     assert _ids(client, jobs="failed,none", id="AA") == ["aa2"]
     assert _ids(client, id="a%") == [] and _ids(client, id="_a") == []
     assert client.get("/executions?jobs=some").status_code == 422
+    assert len(_ids(client, pipeline="")) == 4  # blank is no filter, as in the others
 
 
 def test_an_execution_is_found_by_the_part_of_its_id_that_is_shown(client, db):
@@ -1385,6 +1434,10 @@ def test_the_counts_say_what_each_choice_would_show(client, various):
     assert chosen["jobs"] == {"failed": 0, "none": 1}
     since = client.get("/executions/counts", params={"since": _at(8).isoformat(), "id": "b"})
     assert since.json()["total"] == 2
+    # A run from before its trigger was kept is in the total, under no choice.
+    _finished(various, "old", "gamma", 60, 5, triggered_by=None)
+    counts = client.get("/executions/counts").json()
+    assert (counts["total"], counts["triggers"]) == (5, {"api": 3, "schedule": 1})
 
 
 def test_an_empty_state_filter_lists_everything(client, db):

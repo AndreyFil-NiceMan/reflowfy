@@ -2,11 +2,13 @@ feature = "The Executions page: filters and order from the columns, over every r
 no_plan = "a console change with a small addition to the list routes that exist; the user approved its mock on 2026-12-26"
 
 [[cover]]
-what = """GET /executions and GET /analytics/executions list the runs in any of five orders (start,
-pipeline, jobs, records out, duration; both ways), page by page, each run once whichever store has
-it. Both stores give a run the same value: times to the millisecond, names by their bytes, a missing
-record count 0. An open run lasts until now, and in the merged list until the first page was read,
-which the cursor carries with its order; a cursor of another order is a 422."""
+what = """GET /executions/page and GET /analytics/executions list the runs in any of five orders
+(start, pipeline, jobs, records out, duration; both ways), page by page, each run once whichever
+store has it. Both stores give a run the same value: times to the millisecond, names and ids by
+their bytes, a missing record count 0. An open run lasts until the first page was read; the cursor
+carries that time, its order and the value its last run was listed with, so a run that changes
+between two pages does not hide others, and neither does a run reopened since its copy. A cursor
+of another order is a 422."""
 crosses = "services"
 source = [
     "reflowfy/contracts/run_list.py",
@@ -15,11 +17,22 @@ source = [
     "reflowfy/reflow_manager/analytics_routes.py",
     "reflowfy/reflow_manager/app.py",
     "reflowfy/analytics/queries.py",
-    "reflowfy/api/execution_routes.py",
+    "reflowfy/api/manager_proxy.py",
+    "reflowfy/contracts/executions.py",
+    "reflowfy/contracts/__init__.py",
 ]
 unit = [
     "tests/unit/test_manager_app_routes.py::test_executions_are_sorted_over_every_page",
     "tests/unit/test_manager_app_routes.py::test_an_open_execution_lasts_until_now",
+    "tests/unit/test_manager_app_routes.py::test_a_page_goes_on_from_the_value_its_last_run_was_listed_with",
+    "tests/unit/test_manager_app_routes.py::test_an_open_execution_keeps_its_place_as_time_goes_on",
+    "tests/unit/test_manager_app_routes.py::test_a_cursor_of_another_order_is_refused",
+    "tests/unit/test_execution_list.py::test_runs_with_one_value_go_by_the_bytes_of_their_id",
+    "tests/unit/test_execution_list.py::test_a_run_lasts_whole_milliseconds_and_until_now_at_most",
+    "tests/unit/test_api_execution_routes.py::test_a_page_in_another_order_is_forwarded",
+    "tests/unit/test_analytics_queries.py::TestRuns::test_a_run_lasts_until_the_list_was_first_read_at_most",
+    "tests/unit/test_analytics_routes.py::TestExecutions::test_a_run_that_ends_between_two_pages_keeps_its_place",
+    "tests/unit/test_analytics_routes.py::TestExecutions::test_runs_reopened_since_their_copy_leave_no_run_out",
     "tests/unit/test_analytics_routes.py::TestExecutions::test_any_order_is_paged_across_both_stores",
     "tests/unit/test_analytics_routes.py::TestExecutions::test_oldest_first_keeps_every_run_of_one_millisecond",
     "tests/unit/test_analytics_routes.py::TestExecutions::test_a_cursor_of_another_order_is_a_422",
@@ -28,6 +41,7 @@ unit = [
     "tests/unit/test_analytics_queries.py::TestRuns::test_a_cursor_no_answer_gave_is_refused",
 ]
 e2e = ["tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_any_order_lists_each_run_once"]
+e2e_exempt = { "reflowfy/reflow_manager/execution_list.py:55-56" = "the SQLite form of the duration; the services run on Postgres; unit tests run on SQLite", "reflowfy/reflow_manager/execution_list.py:75-76" = "the SQLite form of the bytewise order; the services run on Postgres; unit tests run on SQLite" }
 
 [cover.observability]
 none = "read-only listing routes: no new outcome, state or decision to observe"
@@ -56,7 +70,10 @@ unit = [
     "tests/unit/test_analytics_routes.py::TestExecutions::test_filters_reach_both_stores",
     "tests/unit/test_api_execution_routes.py::test_the_list_is_forwarded_with_its_filters_and_paging",
 ]
-e2e = ["tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_filters_and_counts_agree"]
+e2e = [
+    "tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_filters_and_counts_agree",
+    "tests/e2e/test_live_updates.py::test_a_run_started_is_told_as_the_list_has_it_once_it_ended",
+]
 
 [cover.observability]
 none = "read-only listing routes: no new outcome, state or decision to observe"
@@ -80,6 +97,7 @@ source = [
 unit = [
     "tests/unit/test_manager_app_routes.py::test_the_counts_say_what_each_choice_would_show",
     "tests/unit/test_analytics_routes.py::TestExecutions::test_the_counts_are_of_both_stores_each_run_once",
+    "tests/unit/test_analytics_routes.py::TestExecutions::test_before_the_first_copy_every_run_is_counted_once",
     "tests/unit/test_analytics_queries.py::TestRuns::test_the_runs_are_counted_by_what_a_list_is_filtered_by",
     "tests/unit/test_api_execution_routes.py::test_the_counts_are_forwarded_with_every_pipeline",
 ]
@@ -87,6 +105,7 @@ e2e = [
     "tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_filters_and_counts_agree",
     "tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_a_reopened_run_is_counted_once",
 ]
+e2e_exempt = { "reflowfy/reflow_manager/analytics_routes.py:509" = "no watermark yet: a fresh history before its first copy; the e2e sync has copied runs before; unit-tested (test_before_the_first_copy_every_run_is_counted_once)" }
 
 [cover.observability]
 none = "read-only counting routes: no new outcome, state or decision to observe"

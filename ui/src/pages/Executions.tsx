@@ -41,7 +41,7 @@ const PAGE = 15
 const SELECT_ALL_MAX = 100
 /** For each later page that was paged to: the cursor of the page before it (null: the newest), so
  * Previous goes back exactly, also after the browser's Back and from another page of the console.
- * Keyed by the list as well, since one run's id can be a cursor of two lists. */
+ * Keyed by the list as well, for a cursor is one list's. */
 const pageBefore = new Map<string, string | null>()
 
 const took = (e: Execution, now: number) => (e.completed_at ? Date.parse(e.completed_at) : now) - Date.parse(e.created_at)
@@ -94,7 +94,11 @@ function PipelineMenu({ chosen, counts, onChange }: { chosen: string[]; counts: 
             <span className="truncate" title={p.name}>
               {p.name}
             </span>
-            {p.folder && <span className="text-xs text-muted-foreground">{p.folder}</span>}
+            {p.folder && (
+              <span className="max-w-[40%] shrink-0 truncate text-xs text-muted-foreground" title={p.folder}>
+                {p.folder}
+              </span>
+            )}
           </Choice>
         ))}
         {found.length === 0 && <p className="px-2 py-3 text-sm text-muted-foreground">No pipeline matches.</p>}
@@ -108,12 +112,17 @@ function PipelineMenu({ chosen, counts, onChange }: { chosen: string[]; counts: 
           Select all {num(found.length)} found
         </button>
       )}
+      {wanted && found.length > SELECT_ALL_MAX && (
+        <p className="px-2 pt-2 text-xs text-muted-foreground">
+          {num(found.length)} found. Search for fewer than {num(SELECT_ALL_MAX + 1)} to select all at once.
+        </p>
+      )}
     </>
   )
 }
 
 /** One page of the manager's list at a time. The filters, the order and the counts are the
- * manager's (`GET /executions`, `/executions/counts`, or the history's), so they are of every run
+ * manager's (`GET /executions/page`, `/executions/counts`, or the history's), so they are of every run
  * and not of the page shown. */
 export function Executions() {
   const { history } = useLevel()
@@ -121,9 +130,9 @@ export function Executions() {
   const [params, change] = useAddressParams()
 
   const { state: states, pipeline: pipelines, trigger: triggers, jobs } = picked(params)
-  const range = params.get('range') ?? ''
+  const range = Object.keys(RANGES).find((r) => r === params.get('range')) ?? ''
   const id = params.get('id') ?? ''
-  const sort = SORTS[params.get('sort') as RunSort] ? (params.get('sort') as RunSort) : 'created_at'
+  const sort = (Object.keys(SORTS) as RunSort[]).find((s) => s === params.get('sort')) ?? 'created_at'
   const order: Direction = params.get('order') === 'asc' ? 'asc' : 'desc'
   const before = params.get('before')
   const run = params.get('run')
@@ -131,7 +140,7 @@ export function Executions() {
   const navigate = useNavigate()
 
   const chosen: ExecutionFilters = { states, pipelines, triggers, jobs, id: useSettled(id.trim()), hours: RANGES[range]?.hours ?? null, sort, order, before: null }
-  // A cursor is one list's (Postgres's is a run's id, the history's its own): when the history
+  // A cursor is one list's (it says how far each store was read): when the history
   // turns on or off under a later page, the cursor is dropped and the newest page read.
   const [cursorList, setCursorList] = useState<string | null>(null)
   const list = useExecutionList()
@@ -186,7 +195,8 @@ export function Executions() {
   const first = cursors.length * PAGE + 1
   const last = first + page.rows.length - 1
   // The counts are read apart from the page, and less often: they never contradict it.
-  const total = known && !page.more ? last : counted === null ? null : Math.max(counted, known ? last + 1 : page.rows.length)
+  const read = loaded && !page.error
+  const total = read && known && !page.more ? last : counted === null ? null : Math.max(counted, !known ? page.rows.length : read ? last + 1 : first)
 
   const chips = [
     { name: 'Started', param: 'range', text: RANGES[range]?.label ?? '' },
@@ -232,11 +242,14 @@ export function Executions() {
       <Card render={<section />} className="gap-0 py-0">
         {chips.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5 text-sm" role="group" aria-label="Filters">
-            {total !== null && loaded && !page.error && <b className="mr-1 font-medium tabular-nums">{plural(total, 'run')}</b>}
+            {total !== null && read && <b className="mr-1 font-medium tabular-nums">{plural(total, 'run')}</b>}
             {chips.map((c) => (
-              <span key={c.name} className="inline-flex h-7 items-center gap-1.5 rounded-full border bg-muted/50 pr-1 pl-3">
-                <span className="text-muted-foreground">{c.name}:</span> {c.text}
-                <button type="button" aria-label={`Clear ${c.name}`} className="grid size-5 cursor-pointer place-items-center rounded-full hover:bg-accent" onClick={() => set(c.param)}>
+              <span key={c.name} className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-full border bg-muted/50 pr-1 pl-3">
+                <span className="shrink-0 text-muted-foreground">{c.name}:</span>{' '}
+                <span className="max-w-[60ch] truncate" title={c.text}>
+                  {c.text}
+                </span>
+                <button type="button" aria-label={`Clear ${c.name}`} className="grid size-5 shrink-0 cursor-pointer place-items-center rounded-full hover:bg-accent" onClick={() => set(c.param)}>
                   <X size={13} />
                 </button>
               </span>
@@ -258,7 +271,7 @@ export function Executions() {
                 label="Started"
                 sort={sortBy('created_at')}
                 filter={{
-                  on: range in RANGES,
+                  on: range !== '',
                   onClear: () => set('range'),
                   menu: times.map((t) => (
                     <button

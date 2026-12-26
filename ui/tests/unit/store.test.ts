@@ -639,7 +639,7 @@ describe('the Executions list query', () => {
   const NOW = Date.parse('2026-12-20T12:00:00Z')
 
   it('sends the filters as the manager reads them, and a repeated one for each pipeline', async () => {
-    expect(executionQuery(EVERY_RUN, 16, NOW)).toEqual({ state: null, pipeline: [], triggered_by: null, jobs: null, id: null, since: null, before: null, sort: 'created_at', order: 'desc', limit: 16 })
+    expect(executionQuery(EVERY_RUN, 16, NOW)).toEqual({ state: null, pipeline: [], triggered_by: null, jobs: null, id: null, since: null, cursor: null, sort: 'created_at', order: 'desc', limit: 16 })
     const asked = executionQuery({ states: ['pending', 'failed'], pipelines: ['p', 'q r'], triggers: ['dlq'], jobs: ['failed', 'none'], id: 'e', hours: 6, sort: 'jobs', order: 'asc', before: 'e1' }, 16, NOW)
     expect(asked).toEqual({
       state: 'pending,failed',
@@ -650,7 +650,7 @@ describe('the Executions list query', () => {
       since: '2026-12-20T06:00:00.000Z',
       sort: 'jobs',
       order: 'asc',
-      before: 'e1',
+      cursor: 'e1',
       limit: 16,
     })
     expect(url('/executions', { pipeline: asked.pipeline, state: null })).toBe('/executions?pipeline=p&pipeline=q+r')

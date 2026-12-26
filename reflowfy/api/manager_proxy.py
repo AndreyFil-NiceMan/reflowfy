@@ -30,6 +30,7 @@ from reflowfy.contracts import (
     JobsTimeline,
     Overview,
     RunAccepted,
+    ExecutionListPage,
     RunCounts,
     SearchableSources,
     SystemHealth,
@@ -65,6 +66,7 @@ router = APIRouter()
 #: API's OpenAPI document (the console's generated client) says what is forwarded.
 FORWARDED: Tuple[Tuple[str, str, Any], ...] = (
     # Executions
+    ("GET", "/executions/page", ExecutionListPage),
     ("GET", "/executions/counts", RunCounts),
     ("GET", "/executions/{execution_id}/stats", ExecutionStats),
     ("GET", "/executions/{execution_id}/jobs", List[JobRow]),

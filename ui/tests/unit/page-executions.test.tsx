@@ -274,7 +274,7 @@ describe('Executions live', () => {
     const { user } = await renderAt('/executions')
     await onSource('live')
     await filterBy(user, 'Started by', /Chained by a hook/)
-    await waitFor(() => expect(api.sent('GET', /^\/executions$/).some((c) => c.query.triggered_by === 'run_pipeline')).toBe(true))
+    await waitFor(() => expect(api.sent('GET', /^\/executions\/page$/).some((c) => c.query.triggered_by === 'run_pipeline')).toBe(true))
   })
 
   it('says that it is loading, not that there are no results, and counts one run as one', async () => {
@@ -338,8 +338,8 @@ describe('Executions live', () => {
     await filterBy(user, 'Started by', /Schedule/)
     await filterBy(user, 'Started', 'Last 24 hours')
     await waitFor(() => expect(bodyRows()[0]).toHaveTextContent('Schedule'))
-    const asked = api.sent('GET', /^\/executions$/).filter((c) => c.query.limit === '16').at(-1)!.query
-    expect(asked).toMatchObject({ state: 'failed', triggered_by: 'schedule', limit: '16' })
+    const asked = api.sent('GET', /^\/executions\/page$/).filter((c) => c.query.limit === '15').at(-1)!.query
+    expect(asked).toMatchObject({ state: 'failed', triggered_by: 'schedule', limit: '15' })
     expect(Date.now() - Date.parse(asked.since)).toBeGreaterThanOrEqual(24 * 3600_000 - 60_000)
     expect(bodyRows()).toHaveLength(15)
     expect(await screen.findByText('1–15 of 20 runs')).toBeInTheDocument()
@@ -348,7 +348,7 @@ describe('Executions live', () => {
     expect(router.state.location.search).toContain('before=e-sched-14')
     await waitFor(() => expect(bodyRows()).toHaveLength(5))
     // The last page asked for, not the poll of the newest runs.
-    expect(api.sent('GET', /^\/executions$/).filter((c) => c.query.limit === '16').at(-1)!.query.before).toBe('e-sched-14')
+    expect(api.sent('GET', /^\/executions\/page$/).filter((c) => c.query.limit === '15').at(-1)!.query.cursor).toBe('e-sched-14')
     expect(screen.getByText('16–20 of 20 runs')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Clear Started by' }))
@@ -366,7 +366,7 @@ describe('Executions live', () => {
 
   it('says so when the manager refuses the page', async () => {
     const api = fakeApi()
-    api.fail('GET', /^\/executions$/, 422, { detail: 'before: no execution e-gone' })
+    api.fail('GET', /^\/executions\/page$/, 422, { detail: 'before: no execution e-gone' })
     await renderAt('/executions?before=e-gone')
     await onSource('live')
     const title = await screen.findByText('The executions could not be read')

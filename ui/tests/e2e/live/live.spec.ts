@@ -344,12 +344,12 @@ test('a run Postgres no longer holds opens its jobs from the history', async ({ 
     (route) => route.fulfill({ status: 404, json: { detail: 'Execution not found' } }),
   )
   await page.route(
-    (url) => url.pathname === '/analytics/executions' || url.pathname === '/executions',
+    (url) => ['/analytics/executions', '/executions/page', '/executions'].includes(url.pathname),
     async (route) => {
       const answer = await route.fetch()
       const body = await answer.json()
       const left = (rows: { execution_id: string }[]) => rows.filter((e) => e.execution_id !== id)
-      await route.fulfill({ response: answer, json: Array.isArray(body) ? left(body) : { ...body, executions: left(body.executions) } })
+      await route.fulfill({ response: answer, json: Array.isArray(body) ? left(body) : body.items ? { ...body, items: left(body.items) } : { ...body, executions: left(body.executions) } })
     },
   )
   // Nor is it pushed: an ended stream, so the console asks for the lists above.
