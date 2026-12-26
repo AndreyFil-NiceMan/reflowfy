@@ -22,6 +22,7 @@ from aiokafka.structs import TopicPartition
 from aiokafka.errors import CommitFailedError, KafkaConnectionError
 
 import reflowfy.worker.consumer as consumer_mod
+from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.observability import metrics
 from reflowfy.worker.consumer import KafkaJobConsumer
 
@@ -128,9 +129,7 @@ def _fake_consumer_sleep(monkeypatch: Any, sleep: Callable[[float], Any]) -> Non
 
 def _worker(**kwargs: Any) -> KafkaJobConsumer:
     kwargs.setdefault("bootstrap_servers", "k:9092")
-    kwargs.setdefault("topic", "reflow.jobs")
-    kwargs.setdefault("database_url", "postgresql://x/y")
-    worker = KafkaJobConsumer(**kwargs)
+    worker = KafkaJobConsumer(KafkaSettings(**kwargs), database_url="postgresql://x/y")
     worker.executor.execute_job = AsyncMock(return_value=True)  # type: ignore[method-assign]
     worker.executor.close = AsyncMock()  # type: ignore[method-assign]
     return worker
@@ -157,8 +156,9 @@ async def _run(worker: KafkaJobConsumer, messages: List[Any]) -> FakeKafkaConsum
 
 
 class TestStart:
-    def test_comma_separated_servers_are_split(self):
-        assert _worker(bootstrap_servers="a:1, b:2,").bootstrap_servers == ["a:1", "b:2"]
+    async def test_comma_separated_servers_are_split(self, fake_kafka):
+        consumer = await _run(_worker(bootstrap_servers="a:1, b:2,"), [])
+        assert consumer.kwargs["bootstrap_servers"] == ["a:1", "b:2"]
 
     async def test_subscribes_with_manual_commit_and_one_record_per_poll(self, fake_kafka):
         consumer = await _run(_worker(group_id="g1"), [])

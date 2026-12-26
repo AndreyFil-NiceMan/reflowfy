@@ -28,13 +28,13 @@ database error is waited out (with backoff): the limit is never exceeded.
 
 import asyncio
 import math
-import os
 import random
 import threading
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
 from reflowfy.core.exceptions import PipelineError
+from reflowfy.core.kafka_settings import max_poll_interval_ms
 from reflowfy.core.record_rate import RecordRateStopped
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.observability.logging import get_logger
@@ -259,7 +259,7 @@ class HeldTokens:
 
 def max_poll_seconds() -> float:
     """How long a worker may spend on one Kafka message before the broker evicts it."""
-    return int(os.getenv("KAFKA_MAX_POLL_INTERVAL_MS", "3600000")) / 1000
+    return max_poll_interval_ms() / 1000
 
 
 class JobPacer:

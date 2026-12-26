@@ -10,7 +10,7 @@ from typing import Callable, Dict, Any, List, Optional, Union
 from aiokafka import AIOKafkaProducer
 from aiokafka.errors import KafkaError, MessageSizeTooLargeError
 
-from reflowfy.core.kafka_settings import connection_kwargs
+from reflowfy.core.kafka_settings import connection_kwargs, split_brokers
 from reflowfy.reflow_manager.rate_limiter import RateLimiter
 from reflowfy.store.job_reference import reference_to
 
@@ -86,14 +86,7 @@ class KafkaDispatcher(BaseDispatcher):
     ):
         super().__init__(rate_limiter)
 
-        # Handle comma-separated string
-        if isinstance(kafka_bootstrap_servers, str) and "," in kafka_bootstrap_servers:
-            self.kafka_bootstrap_servers: Union[str, List[str]] = [
-                s.strip() for s in kafka_bootstrap_servers.split(",") if s.strip()
-            ]
-        else:
-            self.kafka_bootstrap_servers = kafka_bootstrap_servers
-
+        self.kafka_bootstrap_servers = split_brokers(kafka_bootstrap_servers)
         self.kafka_topic = kafka_topic
 
         # SASL config

@@ -13,6 +13,7 @@ from aiokafka.structs import TopicPartition
 from sqlalchemy import create_engine, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.observability.metrics import JobOutcome
 from reflowfy.store.models import Base, WorkerProcess
 from reflowfy.worker import presence as presence_mod
@@ -253,7 +254,9 @@ class TestTheConsumerBeats:
     async def test_the_consumer_reports_its_job_and_partitions(self) -> None:
         from reflowfy.worker.consumer import KafkaJobConsumer
 
-        worker = KafkaJobConsumer("k:9092", "t", database_url="sqlite+aiosqlite:///:memory:")
+        worker = KafkaJobConsumer(
+            KafkaSettings("k:9092", "t"), database_url="sqlite+aiosqlite:///:memory:"
+        )
         assert worker.partitions() == []
         fake = SimpleNamespace(
             assignment=lambda: {TopicPartition("t", 4), TopicPartition("t", 1)},
@@ -295,7 +298,9 @@ class TestTheConsumerBeats:
         sync = create_engine(f"sqlite:///{path}")
         Base.metadata.create_all(sync)
         sync.dispose()
-        worker = KafkaJobConsumer("k:9092", "t", database_url=f"sqlite+aiosqlite:///{path}")
+        worker = KafkaJobConsumer(
+            KafkaSettings("k:9092", "t"), database_url=f"sqlite+aiosqlite:///{path}"
+        )
         message = SimpleNamespace(
             value=json.dumps({"schema_version": 2, "job_id": "j1", "execution_id": "e"}).encode()
         )
@@ -356,7 +361,9 @@ class TestTheConsumerBeats:
     async def test_a_job_that_raises_is_no_longer_in_hand(self) -> None:
         from reflowfy.worker.consumer import KafkaJobConsumer
 
-        worker = KafkaJobConsumer("k:9092", "t", database_url="sqlite+aiosqlite:///:memory:")
+        worker = KafkaJobConsumer(
+            KafkaSettings("k:9092", "t"), database_url="sqlite+aiosqlite:///:memory:"
+        )
 
         async def execute_job(payload: Any) -> bool:
             raise RuntimeError("boom")

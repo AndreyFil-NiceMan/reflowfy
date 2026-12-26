@@ -46,7 +46,6 @@ def main() -> None:
         extra={"event": "service_start", "build_version": build_version or "unknown"},
     )
 
-    # Auto-discover and load pipelines (module from PIPELINE_MODULE env)
     discover_and_load_pipelines()
 
     kafka = KafkaSettings.from_env()
@@ -72,16 +71,7 @@ def main() -> None:
     if kafka.sasl_username:
         logger.info("SASL enabled: %s", kafka.describe_auth(), extra={"event": "service_config"})
 
-    consumer = KafkaJobConsumer(
-        bootstrap_servers=kafka.bootstrap_servers,
-        topic=kafka.topic,
-        group_id=kafka.group_id,
-        database_url=database_url,
-        security_protocol=kafka.security_protocol,
-        sasl_mechanism=kafka.sasl_mechanism,
-        sasl_username=kafka.sasl_username,
-        sasl_password=kafka.sasl_password,
-    )
+    consumer = KafkaJobConsumer(kafka, database_url=database_url)
 
     def handle_shutdown(signum: int, frame: Optional[FrameType]) -> None:
         """Drain: stop taking messages, let the current job finish and commit, exit.
@@ -110,7 +100,6 @@ def main() -> None:
         # This process is one active worker; Prometheus sums the gauge across
         # all scraped worker replicas.
         metrics.active_workers.set(1)
-        # Run async consumer in event loop
         asyncio.run(consumer.start())
     except KeyboardInterrupt:
         logger.info("Worker stopped by user", extra={"event": "service_stop"})

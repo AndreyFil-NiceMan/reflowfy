@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from reflowfy import transformation
+from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.core import async_utils
 from reflowfy.core.async_utils import call_hook, run_in_thread
 from reflowfy.core.exceptions import (
@@ -448,7 +449,7 @@ class TestPostgresAway:
         monkeypatch.setattr(on_db, "_stop_db_wait_seconds", 0.0)
         dest = Dest()
         register(monkeypatch, Pipe(destination=dest))
-        consumer = KafkaJobConsumer("k:1", "t", database_url=rows[0])
+        consumer = KafkaJobConsumer(KafkaSettings("k:1", "t"), database_url=rows[0])
         consumer.executor, consumer.consumer = on_db, AsyncMock()
         count = Mock()
         monkeypatch.setattr(on_db, "record_job_metrics", count)
@@ -625,7 +626,7 @@ class TestAJobThatNeverReturns:
         message = SimpleNamespace(value=json.dumps(payload("never_stuck")).encode())
         kafka.getmany.return_value = {"p": [message]}
         monkeypatch.setattr("reflowfy.worker.consumer.AIOKafkaConsumer", lambda *_, **__: kafka)
-        consumer = KafkaJobConsumer("k:1", "t")
+        consumer = KafkaJobConsumer(KafkaSettings("k:1", "t"))
         consumer.executor = limit
 
         with caplog.at_level("INFO"):
