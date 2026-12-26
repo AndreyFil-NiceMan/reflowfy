@@ -356,6 +356,13 @@ class TestEviction:
         await dest.close()
         assert client.is_closed
 
+    async def test_a_connection_that_fails_after_close_is_let_be(self):
+        """A send cut short by the close still reports it: there is no pool left to tell."""
+        async with loop_pool_scope() as pool:
+            dest = kafka_destination("k:9092", "t")
+            await dest._replace(object())  # type: ignore[arg-type]
+            assert len(pool) == 0
+
     async def test_a_pooled_connection_does_not_keep_its_destination(self):
         """Its config can hold a whole job's body."""
         async with loop_pool_scope() as pool:

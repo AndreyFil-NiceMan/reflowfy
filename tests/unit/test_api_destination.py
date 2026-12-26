@@ -486,6 +486,18 @@ class TestPerRecord:
         assert calls[0]["json"] == {"x": 1}
         assert calls[0]["params"] == {"a": "1"}
 
+    async def test_a_large_body_is_not_kept_encoded_and_arrives_whole(
+        self, mock_response, monkeypatch
+    ):
+        from reflowfy.destinations import record_fields
+
+        monkeypatch.setattr(record_fields, "KEEP_ENCODED_BYTES", 8)
+        dest = api_destination(url="https://api.example.com", per_record=True)
+        calls = await self._capture(dest, mock_response)
+        record = {"name": "é" * 20}
+        await dest.send([record])
+        assert [json.loads(call["content"]) for call in calls] == [record]
+
     async def test_params_field_not_a_dict_fails_without_request(self, mock_response):
         dest = api_destination(url="https://api.example.com", per_record=True, params_field="q")
         calls = await self._capture(dest, mock_response)
