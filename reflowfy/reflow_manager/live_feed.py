@@ -18,6 +18,7 @@ from pydantic import TypeAdapter
 from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session
 
+from reflowfy.contracts.run_list import RunFilters
 from reflowfy.observability.logging import get_logger
 from reflowfy.observability.metrics import live_feed_read_seconds, live_streams
 from reflowfy.reflow_manager.execution import ExecutionPage, with_live_counts
@@ -169,7 +170,7 @@ class LiveFeed:
             manager = make_manager(db)
             find = manager.execution_manager.list_executions
             newest = find(ExecutionPage(), limit=EXECUTIONS_FOLLOWED)
-            still_open = find(ExecutionPage(states=list(ExecutionState.ACTIVE)), limit=None)
+            still_open = find(ExecutionPage(RunFilters(states=ExecutionState.ACTIVE)), limit=None)
             read = {e.execution_id: e.summary_dict() for e in [*still_open, *newest]}
             # An older run that ended is in neither: its end, and what its jobs in hand did
             # after it, are told too.

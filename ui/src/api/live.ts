@@ -3,7 +3,7 @@
 // (`schema.ts`, from reflowfy/contracts), so reading a field the API does not declare fails the
 // build. Fields the backend does not keep yet stay null or zero here, never invented;
 // BACKEND_GAPS.md lists them.
-import { ApiError, api, call, serverNow } from './client'
+import { ApiError, api, call, serverNow, type Query } from './client'
 import { stringify } from '../lib/exactJson'
 import { noRoute, schedulesOf } from '../lib/pipelines'
 import { isOpen } from '../lib/states'
@@ -590,7 +590,11 @@ export const read = {
   /** Newest first; the list is a plain array (`before` = the last id pages on from it). */
   executions: (limit = 200) => call('GET /executions', none, { query: { limit } }),
   /** One page of `GET /executions`: the filters as the manager reads them. */
-  executionPage: (query: Record<string, string | number | null>) => call('GET /executions', none, { query }),
+  executionPage: (query: Query) => call('GET /executions', none, { query }),
+  /** The same runs in any order, with the cursor of the next page. */
+  sortedExecutionPage: (query: Query) => call('GET /executions/page', none, { query }),
+  /** How many runs the list has with these filters, and with each other choice of one. */
+  runCounts: (query: Query) => call('GET /executions/counts', none, { query }),
   /** The newest run of each pipeline, however many runs are newer. */
   lastRuns: () => call('GET /executions', none, { query: { latest: 'true', limit: 500 } }),
   /** The runs created since then that failed. */
@@ -630,7 +634,8 @@ export const read = {
   },
   /** One page of `GET /analytics/executions`: live runs from Postgres and finished ones from
    * ClickHouse, newest first, under one cursor. */
-  historyExecutionPage: (query: Record<string, string | number | null>) => call('GET /analytics/executions', none, { query }),
+  historyExecutionPage: (query: Query) => call('GET /analytics/executions', none, { query }),
+  historyRunCounts: (query: Query) => call('GET /analytics/executions/counts', none, { query }),
 }
 
 // ---- Writes ----------------------------------------------------------------------------------

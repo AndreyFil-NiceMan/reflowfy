@@ -16,6 +16,7 @@ attempt and are read as stored.
 
 import base64
 import binascii
+import json
 import logging
 import math
 import time
@@ -27,6 +28,15 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 from reflowfy.analytics.client import QueryClient
 from reflowfy.analytics.facts import SKIPPED
 from reflowfy.analytics.times import at, aware, iso, maybe_iso, to_ms
+from reflowfy.contracts.run_list import (
+    WITH_FAILED_JOBS,
+    WITHOUT_JOBS,
+    RunFilters,
+    RunGroup,
+    RunOrder,
+    RunPosition,
+    RunSort,
+)
 from reflowfy.core.secrets import (
     mask_error_text,
     mask_url_passwords_in,
@@ -132,6 +142,44 @@ RUN_COLUMNS = """execution_id, pipeline_name, state, triggered_by, mode,
        parent_execution_id, depth, total_jobs, jobs_completed, jobs_failed,
        jobs_deduplicated, jobs_skipped, records_in, records_out, records_skipped, records_deduplicated,
        error_message, created_at, started_at, completed_at"""
+
+
+#: What a list of runs is sorted by, and the type of the value (``sort_value`` of
+#: ``reflow_manager.execution_list`` is the same for Postgres).
+RUN_SORTS: Dict[RunSort, Tuple[str, str]] = {
+    "created_at": ("created_at", "DateTime64(3, 'UTC')"),
+    "pipeline": ("pipeline_name", "String"),
+    "jobs": ("toInt64(total_jobs)", "Int64"),
+    "records_out": ("toInt64(records_out)", "Int64"),
+    "duration": (
+        "(toUnixTimestamp64Milli(least(completed_at, {now:DateTime64(3, 'UTC')}))"
+        " - toUnixTimestamp64Milli(created_at))",
+        "Int64",
+    ),
+}
+_IN_RANGE = """created_at >= {start:DateTime64(3, 'UTC')}
+  AND created_at < {end:DateTime64(3, 'UTC')}
+  AND completed_at >= {active_since:DateTime64(3, 'UTC')}
+  AND (startsWith(lower(execution_id), {id_prefix:String})
+       OR startsWith(execution_id, concat('dlq-', {id_prefix:String}))
+       OR (startsWith(execution_id, 'sched-')
+           AND startsWith(right(execution_id, 8), {id_prefix:String})))"""
+_WITH_FAILED = "jobs_failed > 0"
+_WITHOUT_JOBS = "(state = {completed:String} AND total_jobs = 0)"
+
+
+def _run_params(filters: RunFilters) -> Dict[str, Any]:
+    return {
+        "active_since": at(filters.active_since or datetime(YEARS.start, 1, 1)),
+        "id_prefix": filters.id_prefix.lower(),
+        "pipelines": list(filters.pipelines),
+        "states": list(filters.states),
+        "triggers": list(filters.triggers),
+        "jobs": list(filters.jobs),
+        "with_failed": WITH_FAILED_JOBS,
+        "without_jobs": WITHOUT_JOBS,
+        "completed": ExecutionState.COMPLETED,
+    }
 
 
 class QueryError(RuntimeError):
@@ -583,44 +631,74 @@ LIMIT 100""",
     def executions(
         self,
         window: TimeRange,
-        *,
-        pipeline: Optional[str],
-        states: Sequence[str],
-        triggered_by: Optional[str],
-        before: Optional[Tuple[datetime, str]],
+        filters: RunFilters,
+        order: RunOrder,
+        position: Optional[RunPosition],
         limit: int,
-        active_since: Optional[datetime] = None,
+        now: datetime,
     ) -> List[Dict[str, Any]]:
-        """Finished runs created in the range (and ended from ``active_since`` on), newest
-        first (``created_at``, then id), after ``before`` when given; ``limit`` rows at most."""
-        params: Dict[str, Any] = {
-            **window.params(),
-            "pipeline": pipeline or "",
-            "states": list(states),
-            "trigger": triggered_by or "",
-            "active_since": at(active_since or datetime(YEARS.start, 1, 1)),
-            "limit": limit,
-            "before_at": at(before[0] if before else window.end),
-            "before_id": before[1] if before else "",
-            "paged": 1 if before else 0,
-        }
+        """Finished runs created in the range, in ``order``, after ``position`` when given;
+        ``limit`` rows at most. A run that ended after ``now`` lasted until then."""
+        value, kind = RUN_SORTS[order.sort]
+        past, way = ("<", "DESC") if order.descending else (">", "ASC")
+        params = {**window.params(), **_run_params(filters), "limit": limit}
+        if order.sort == "duration":
+            params["now"] = at(now)
+        after = ""
+        if position is not None:
+            by_time = isinstance(position.value, datetime)
+            params["last"] = at(position.value) if by_time else position.value
+            params["last_id"] = position.execution_id
+            after = f"""
+  AND ({value} {past} {{last:{kind}}}
+       OR ({value} = {{last:{kind}}} AND execution_id {past} {{last_id:String}}))"""
         rows = self.rows(
             "executions",
-            """SELECT """ + RUN_COLUMNS + """
-FROM {db}.executions FINAL
-WHERE created_at >= {start:DateTime64(3, 'UTC')} AND created_at < {end:DateTime64(3, 'UTC')}
-  AND completed_at >= {active_since:DateTime64(3, 'UTC')}
-  AND ({pipeline:String} = '' OR pipeline_name = {pipeline:String})
-  AND (empty({states:Array(String)}) OR has({states:Array(String)}, state))
-  AND ({trigger:String} = '' OR triggered_by = {trigger:String})
-  AND ({paged:UInt8} = 0
-       OR (created_at, execution_id)
-          < ({before_at:DateTime64(3, 'UTC')}, {before_id:String}))
-ORDER BY created_at DESC, execution_id DESC
-LIMIT {limit:UInt32}""",
+            f"""SELECT {RUN_COLUMNS}
+FROM {{db}}.executions FINAL
+WHERE {_IN_RANGE}
+  AND (empty({{pipelines:Array(String)}}) OR has({{pipelines:Array(String)}}, pipeline_name))
+  AND (empty({{states:Array(String)}}) OR has({{states:Array(String)}}, state))
+  AND (empty({{triggers:Array(String)}}) OR has({{triggers:Array(String)}}, triggered_by))
+  AND (empty({{jobs:Array(String)}})
+       OR (has({{jobs:Array(String)}}, {{with_failed:String}}) AND {_WITH_FAILED})
+       OR (has({{jobs:Array(String)}}, {{without_jobs:String}}) AND {_WITHOUT_JOBS})){after}
+ORDER BY {value} {way}, execution_id {way}
+LIMIT {{limit:UInt32}}""",
             params,
         )
         return [history_execution(r) for r in rows]
+
+    def run_groups(
+        self, window: TimeRange, filters: RunFilters, ids: Optional[Sequence[str]] = None
+    ) -> List[RunGroup]:
+        """The finished runs of the range that pass the filters on id and time (of these
+        ``ids`` when given), counted by everything else a list is filtered by."""
+        params = {**window.params(), **_run_params(filters)}
+        among = ""
+        if ids is not None:
+            params["ids"] = list(ids)
+            among = "\n  AND has({ids:Array(String)}, execution_id)"
+        rows = self.rows(
+            "execution_counts",
+            f"""SELECT pipeline_name, state, triggered_by, {_WITH_FAILED} AS failed,
+       {_WITHOUT_JOBS} AS none, count() AS runs
+FROM {{db}}.executions FINAL
+WHERE {_IN_RANGE}{among}
+GROUP BY pipeline_name, state, triggered_by, failed, none""",
+            params,
+        )
+        return [
+            RunGroup(
+                r["pipeline_name"],
+                r["state"],
+                _blank_none(r["triggered_by"]),
+                bool(r["failed"]),
+                bool(r["none"]),
+                int(r["runs"]),
+            )
+            for r in rows
+        ]
 
     def execution(self, execution_id: str) -> Optional[Dict[str, Any]]:
         rows = self.rows(
@@ -998,4 +1076,30 @@ def decode_cursor(cursor: str) -> Tuple[datetime, str]:
         at, _, key = text.partition("|")
         return asked(datetime.fromisoformat(at)), key
     except (binascii.Error, UnicodeDecodeError, ValueError):
+        raise QueryError("cursor is not one an answer gave") from None
+
+
+def encode_run_cursor(position: RunPosition, order: RunOrder, now: datetime) -> str:
+    """The position after a run in a list, with the order it is a position of and the time
+    open runs are measured to, as an opaque string."""
+    value = position.value.isoformat() if order.sort == "created_at" else position.value
+    parts = [order.sort, order.descending, value, position.execution_id, iso(now)]
+    return base64.urlsafe_b64encode(json.dumps(parts).encode()).decode().rstrip("=")
+
+
+def decode_run_cursor(cursor: str, order: RunOrder) -> Tuple[RunPosition, datetime]:
+    try:
+        text = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+        sort, descending, value, run_id, now = json.loads(text)
+        if (sort, descending) != (order.sort, order.descending):
+            raise QueryError("cursor is of a list in another order")
+        by_time = order.sort == "created_at"
+        kind = str if by_time or order.sort == "pipeline" else int
+        if type(value) is not kind or type(run_id) is not str:
+            raise ValueError("another type")
+        if "\0" in f"{value}{run_id}".encode().decode():
+            raise ValueError("a text neither store holds")
+        value = asked(datetime.fromisoformat(str(value))) if by_time else value
+        return RunPosition(value, run_id), asked(datetime.fromisoformat(now))
+    except (binascii.Error, UnicodeDecodeError, ValueError, TypeError, RecursionError):
         raise QueryError("cursor is not one an answer gave") from None

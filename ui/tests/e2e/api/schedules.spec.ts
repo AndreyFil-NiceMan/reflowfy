@@ -296,7 +296,7 @@ test.describe('the panel of a schedule', () => {
     await expect(nightly).toContainText('Runs in 2 h 00Today 14:00')
     await expect(nightly.locator('dl')).toHaveText('Cron0 2 * * * UTCParametersregion=euNext runs14:00, Tomorrow 02:00, 19 Dec 02:00, 20 Dec 02:00, 21 Dec 02:00')
     await expect(nightly.getByRole('table').getByRole('row')).toHaveText(['Today 11:00Running1 recordNot finished', 'Today 02:00Completed1,200 records30m 00s', 'Yesterday 02:00Failed1h 00m'])
-    expect(api.sent('GET', /^\/executions$/).find((c) => c.query.triggered_by)!.query).toEqual({ pipeline: 'orders_sync', triggered_by: 'schedule', limit: '6' })
+    expect(api.sent('GET', /^\/executions\/page$/).find((c) => c.query.triggered_by)!.query).toEqual({ pipeline: 'orders_sync', triggered_by: 'schedule', sort: 'created_at', order: 'desc', limit: '5' })
 
     // A run opens on top of the panel, and Back leaves the panel.
     await nightly.getByRole('link', { name: 'Today 02:00' }).click()
@@ -351,7 +351,7 @@ test.describe('the panel of a schedule', () => {
     await open(page, '/schedules', server)
     await expect(rows(page)).toHaveCount(1)
     const nightly = panel(page, 'nightly')
-    const release = server.hold('GET', /^\/executions$/)
+    const release = server.hold('GET', /^\/executions\/page$/)
     await row(page, /nightly/).getByRole('button', { name: 'orders_sync' }).click()
     await expect(nightly.getByLabel('Loading')).toBeVisible()
     release()
@@ -359,7 +359,7 @@ test.describe('the panel of a schedule', () => {
     await page.keyboard.press('Escape')
     await expect(nightly).toBeHidden()
 
-    const heal = api.fail('GET', /^\/executions$/, 502, {})
+    const heal = api.fail('GET', /^\/executions\/page$/, 502, {})
     await row(page, /nightly/).getByRole('button', { name: 'orders_sync' }).click()
     await expect(nightly).toContainText('The runs could not be read: ')
     heal()

@@ -137,17 +137,27 @@ def test_the_list_is_forwarded_with_its_filters_and_paging(client, monkeypatch, 
     _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=rows))
 
     response = client.get(
-        "/executions", params={"pipeline": "orders", "state": "failed", "limit": 5, "offset": 10}
+        "/executions",
+        params={
+            "pipeline": ["orders", "refunds"],
+            "state": "failed",
+            "jobs": "failed,none",
+            "id": "e",
+            "limit": 5,
+            "offset": 10,
+        },
     )
 
     assert (response.status_code, response.json()) == (200, rows)
     (request,) = sent
     assert (request.method, request.url.path) == ("GET", "/executions")
-    assert dict(request.url.params) == {
+    assert request.url.params.get_list("pipeline") == ["orders", "refunds"]
+    assert {k: v for k, v in request.url.params.items() if k != "pipeline"} == {
         "limit": "5",
         "offset": "10",
-        "pipeline": "orders",
         "state": "failed",
+        "jobs": "failed,none",
+        "id": "e",
     }
     assert request.headers["authorization"] == "Bearer tok"
 
@@ -196,7 +206,31 @@ def test_a_time_that_is_not_one_is_refused_before_the_manager(client, monkeypatc
 def test_the_list_without_filters_sends_only_the_paging(client, monkeypatch, sent):
     _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=[]))
     assert client.get("/executions").json() == []
-    assert dict(sent[0].url.params) == {"limit": "50", "offset": "0"}
+    assert dict(sent[0].url.params) == {
+        "limit": "50",
+        "offset": "0",
+    }
+
+
+def test_the_counts_are_forwarded_with_every_pipeline(client, monkeypatch, sent):
+    counts = {"total": 3, "pipelines": {"orders": 3}, "states": {}, "triggers": {}, "jobs": {}}
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=counts))
+    app = TestClient(api_app.create_app(), headers={"Authorization": "Bearer tok"})
+    for route in ("/executions/counts", "/analytics/executions/counts"):
+        response = app.get(route, params={"pipeline": ["orders", "refunds"], "jobs": "none"})
+        assert (response.status_code, response.json()) == (200, counts)
+        assert sent[-1].url.path == route
+        assert sent[-1].url.params.get_list("pipeline") == ["orders", "refunds"]
+
+
+def test_a_page_in_another_order_is_forwarded(client, monkeypatch, sent):
+    page = {"items": [{"execution_id": "e1"}], "next_cursor": "abc"}
+    _manager(monkeypatch, sent, lambda request: httpx.Response(200, json=page))
+    app = TestClient(api_app.create_app(), headers={"Authorization": "Bearer tok"})
+    asked = {"sort": "jobs", "order": "asc", "cursor": "xyz"}
+    response = app.get("/executions/page", params=asked)
+    assert (response.status_code, response.json()) == (200, page)
+    assert sent[-1].url.path == "/executions/page" and dict(sent[-1].url.params) == asked
 
 
 @pytest.mark.parametrize("params", [{"limit": 0}, {"limit": 501}, {"offset": -1}])

@@ -7,6 +7,7 @@ import * as historyRead from '../api/history'
 import type { LastRuns } from '../api/lastRuns'
 import type { PipelineHistory as Rates } from '../api/schema'
 import { useErrors, useExecutionPage, useMaxRangeDays, useStore } from '../api/store'
+import { EVERY_RUN } from '../api/executionQuery'
 import type { Execution, Pipeline } from '../api/types'
 import { useHistory } from '../api/useHistory'
 import { useAddressParams } from '../lib/addressParams'
@@ -77,7 +78,7 @@ export function PipelinePanel({ name, lastRuns, onClose }: { name: string | unde
 
 function Body({ p, lastRuns }: { p: Pipeline; lastRuns: LastRuns }) {
   const [params, change] = useAddressParams()
-  const page = useExecutionPage({ state: 'all', pipeline: p.name, trigger: '', hours: null, before: null }, RUNS_READ)
+  const page = useExecutionPage({ ...EVERY_RUN, pipelines: [p.name] }, RUNS_READ)
   const tab = params.get('tab') ?? 'overview'
   const show = (to: string) => change((q) => (to === 'overview' ? q.delete('tab') : q.set('tab', to)))
   const paused = p.schedules.filter((s) => s.paused).length

@@ -2,8 +2,9 @@
 // polls the API and calls the real routes. Each test loads the store fresh.
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mockExecutionPage } from '../../src/api/demo'
-import { executionQuery } from '../../src/api/executionQuery'
+import { url } from '../../src/api/client'
+import { mockExecutionPage, mockRunCounts } from '../../src/api/demo'
+import { EVERY_RUN, executionQuery, type ExecutionFilters } from '../../src/api/executionQuery'
 import { ago, archivedRow, dlqRow, errorGroup, execution, fakeApi, history, historyStatus, jobRow, noApi, type FakeApi } from './fakeApi'
 
 const NO_OPTIONS = { rate_limit: null, record_rate_limit: null, reason: null }
@@ -635,18 +636,48 @@ describe('module state', () => {
 })
 
 describe('the Executions list query', () => {
-  const filters = { state: 'all' as const, pipeline: '', trigger: '', hours: null, before: null }
+  const NOW = Date.parse('2026-12-20T12:00:00Z')
 
-  it('sends the filters as the manager reads them, active as its three states', async () => {
-    const now = Date.parse('2026-12-20T12:00:00Z')
-    expect(executionQuery(filters, 16, now)).toEqual({ state: null, pipeline: null, triggered_by: null, since: null, before: null, limit: 16 })
-    expect(executionQuery({ state: 'active', pipeline: 'p', trigger: 'dlq', hours: 6, before: 'e1' }, 16, now)).toEqual({
-      state: 'pending,running,paused',
-      pipeline: 'p',
+  it('sends the filters as the manager reads them, and a repeated one for each pipeline', async () => {
+    expect(executionQuery(EVERY_RUN, 16, NOW)).toEqual({ state: null, pipeline: [], triggered_by: null, jobs: null, id: null, since: null, cursor: null, sort: 'created_at', order: 'desc', limit: 16 })
+    const asked = executionQuery({ states: ['pending', 'failed'], pipelines: ['p', 'q r'], triggers: ['dlq'], jobs: ['failed', 'none'], id: 'e', hours: 6, sort: 'jobs', order: 'asc', before: 'e1' }, 16, NOW)
+    expect(asked).toEqual({
+      state: 'pending,failed',
+      pipeline: ['p', 'q r'],
       triggered_by: 'dlq',
+      jobs: 'failed,none',
+      id: 'e',
       since: '2026-12-20T06:00:00.000Z',
-      before: 'e1',
+      sort: 'jobs',
+      order: 'asc',
+      cursor: 'e1',
       limit: 16,
+    })
+    expect(url('/executions', { pipeline: asked.pipeline, state: null })).toBe('/executions?pipeline=p&pipeline=q+r')
+  })
+
+  it('sorts and counts the mock as the manager does', async () => {
+    const { mock } = await load()
+    const run = (id: string, over: object) => ({ ...mock.EXECUTIONS[0], execution_id: id, state: 'completed' as const, created_at: '2026-12-20T10:00:00.000Z', completed_at: '2026-12-20T10:01:00.000Z', triggered_by: 'api' as const, ...over })
+    const none = { ...mock.EXECUTIONS[0].jobs, failed: 0 }
+    const runs = [
+      run('a', { pipeline_name: 'x', total_jobs: 3, records_out: 1, jobs: none }),
+      run('b', { pipeline_name: 'y', total_jobs: 0, records_out: 5, jobs: none, completed_at: null }),
+      run('sched-x-c0ffee00', { pipeline_name: 'x', state: 'failed', total_jobs: 9, records_out: 2, jobs: { ...none, failed: 1 }, triggered_by: null }),
+    ]
+    const ids = (over: Partial<ExecutionFilters>) => mockExecutionPage(runs, { ...EVERY_RUN, ...over }, 10, NOW).map((e) => e.execution_id[0])
+    expect(ids({ sort: 'jobs' })).toEqual(['s', 'a', 'b'])
+    expect(ids({ sort: 'jobs', order: 'asc' })).toEqual(['b', 'a', 's'])
+    expect(ids({ sort: 'records_out' })).toEqual(['b', 's', 'a'])
+    expect(ids({ sort: 'duration' })).toEqual(['b', 's', 'a'])
+    expect(ids({ sort: 'pipeline', order: 'asc' })).toEqual(['a', 's', 'b'])
+    expect(ids({ id: 'C0FF' })).toEqual(['s'])
+    expect(mockRunCounts(runs, { ...EVERY_RUN, jobs: ['failed', 'none'], pipelines: ['x'] }, NOW)).toEqual({
+      total: 1,
+      pipelines: { x: 1, y: 1 },
+      states: { failed: 1 },
+      triggers: {},
+      jobs: { failed: 1, none: 0 },
     })
   })
 
@@ -654,9 +685,12 @@ describe('the Executions list query', () => {
     const { mock } = await load()
     const at = '2026-12-20T10:00:00.000Z'
     const runs = ['a', 'c', 'b'].map((id) => ({ ...mock.EXECUTIONS[0], execution_id: id, created_at: at }))
-    const page = (before: string | null) => mockExecutionPage(runs, { ...filters, before }, 10, Date.parse(at)).map((e) => e.execution_id)
+    const page = (before: string | null) => mockExecutionPage(runs, { ...EVERY_RUN, before }, 10, Date.parse(at)).map((e) => e.execution_id)
     expect(page(null)).toEqual(['c', 'b', 'a'])
     expect(page('c')).toEqual(['b', 'a'])
+    // The run it goes on from may have left the list meanwhile.
+    const left = ['a', 'd', 'c', 'b'].map((id) => ({ ...runs[0], execution_id: id, state: id === 'c' ? ('running' as const) : ('failed' as const) }))
+    expect(mockExecutionPage(left, { ...EVERY_RUN, states: ['failed'], before: 'c' }, 10, Date.parse(at)).map((e) => e.execution_id)).toEqual(['b', 'a'])
   })
 })
 

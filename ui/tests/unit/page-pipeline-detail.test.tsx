@@ -163,7 +163,7 @@ describe('A pipeline on the API', () => {
 
     await act(async () => router.navigate('/pipelines/enrich_users'))
     await waitFor(() => expect(section('Recent runs')).toHaveTextContent('Never run. Use Run to start one.'))
-    api.fail('GET', /^\/executions$/, 500, { detail: 'Internal Server Error' })
+    api.fail('GET', /^\/executions\/page$/, 500, { detail: 'Internal Server Error' })
     await act(async () => router.navigate('/pipelines/orders_sync'))
     await waitFor(() => expect(section('Recent runs')).toHaveTextContent('The runs could not be read: Internal Server Error'))
   })
@@ -226,7 +226,7 @@ describe('The last run of a pipeline in its panel', () => {
     await onSource('live')
     await screen.findByText('enrich_users')
     api.db.executions = []
-    api.fail('GET', /^\/executions$/, 502, { detail: 'The manager is unavailable' })
+    api.fail('GET', /^\/executions\/page$/, 502, { detail: 'The manager is unavailable' })
     await act(async () => router.navigate('/pipelines/enrich_users'))
     await waitFor(() => expect(section('Recent runs')).toHaveTextContent('The runs could not be read'))
     expect(screen.getByRole('dialog')).not.toHaveTextContent('Last run—Use Run')

@@ -159,7 +159,8 @@ def client(factory, monkeypatch, background):
 
 def _execution(db: Session, state: str, eid: str = "e", **cols: Any) -> None:
     cols.setdefault("plan_complete", True)
-    db.add(Execution(execution_id=eid, pipeline_name=PIPE, state=state, **cols))
+    cols.setdefault("pipeline_name", PIPE)
+    db.add(Execution(execution_id=eid, state=state, **cols))
     db.commit()
 
 
@@ -1290,6 +1291,157 @@ def test_executions_with_an_unknown_state_or_cursor_are_422(client, query, fragm
 
     assert response.status_code == 422
     assert fragment in response.json()["detail"]
+
+
+def _finished(db, eid: str, pipeline: str, minutes: int, lasted: int, **columns: Any) -> None:
+    started = _at(minutes)
+    columns.setdefault("triggered_by", "api")
+    _execution(
+        db,
+        columns.pop("state", "completed"),
+        eid,
+        pipeline_name=pipeline,
+        created_at=started,
+        completed_at=started + timedelta(seconds=lasted),
+        **columns,
+    )
+
+
+@pytest.fixture
+def various(db):
+    _finished(db, "aa1", "Beta", 9, 30, total_jobs=5, records_out=7)
+    _finished(db, "aa2", "alpha", 8, 10, total_jobs=0)
+    _finished(db, "bb1", "alpha", 7, 20, state="failed", total_jobs=9, jobs_failed=2, records_out=7)
+    _job(db, "bb1-j", "failed", eid="bb1")
+    _finished(db, "bb2", "gamma", 6, 5, total_jobs=1, records_out=1, triggered_by="schedule")
+    return db
+
+
+def _page(client, **params):
+    answer = client.get("/executions/page", params=params)
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+def _sorted(client, **params):
+    return [row["execution_id"] for row in _page(client, **params)["items"]]
+
+
+@pytest.mark.parametrize(
+    "sort, most_first",
+    [
+        ("created_at", ["bb2", "bb1", "aa2", "aa1"]),
+        ("pipeline", ["bb2", "bb1", "aa2", "aa1"]),
+        ("jobs", ["bb1", "aa1", "bb2", "aa2"]),
+        ("records_out", ["bb1", "aa1", "bb2", "aa2"]),
+        ("duration", ["aa1", "bb1", "aa2", "bb2"]),
+    ],
+)
+def test_executions_are_sorted_over_every_page(client, various, sort, most_first):
+    """The console sorted only the page it had, so "most jobs first" was the most of 50."""
+    for order, expected in (("desc", most_first), ("asc", most_first[::-1])):
+        assert _sorted(client, sort=sort, order=order) == expected
+        seen, params = [], {"sort": sort, "order": order, "limit": 1}
+        while page := _page(client, **params):
+            seen += [row["execution_id"] for row in page["items"]]
+            params["cursor"] = page["next_cursor"]
+            if page["next_cursor"] is None:
+                break
+        assert seen == expected
+
+
+def test_an_open_execution_lasts_until_now(client, various):
+    _execution(various, "running", "open", created_at=_at(5))
+    assert _sorted(client, sort="duration") == ["open", "aa1", "bb1", "aa2", "bb2"]
+
+
+@pytest.mark.parametrize("sort", ["records_out", "jobs"])
+def test_a_page_goes_on_from_the_value_its_last_run_was_listed_with(client, various, sort):
+    """Fewest first ends its page on an open run, which has nothing yet. When that run ends
+    with more than any other, the page after it must not start there."""
+    _execution(various, "running", "open", created_at=_at(1), records_out=0, total_jobs=0)
+    params = {"sort": sort, "order": "asc"}
+    before = _sorted(client, **params)
+    first = _page(client, limit=before.index("open") + 1, **params)
+    various.query(Execution).filter_by(execution_id="open").update(
+        {"records_out": 10**6, "total_jobs": 10**6}
+    )
+    various.commit()
+    rest = _sorted(client, cursor=first["next_cursor"], **params)
+    assert [r["execution_id"] for r in first["items"]] + rest == [*before, "open"]
+
+
+def test_an_open_execution_keeps_its_place_as_time_goes_on(client, various, monkeypatch):
+    """It lasts until the first page was read, not until each page is: 2 s longer by then, the
+    run between was on no page."""
+    clock = [_at(5) + timedelta(seconds=100)]
+    monkeypatch.setattr(app_module, "database_now", lambda db: clock[0])
+    _execution(various, "running", "open", created_at=_at(5))
+    _finished(various, "near", "alpha", 9, 101)
+    params = {"sort": "duration", "order": "asc"}
+    first = _page(client, limit=5, **params)
+    assert first["items"][-1]["execution_id"] == "open"
+    clock[0] += timedelta(seconds=2)
+    assert _sorted(client, cursor=first["next_cursor"], **params) == ["near"]
+
+
+def test_a_cursor_of_another_order_is_refused(client, various):
+    cursor = _page(client, sort="jobs", limit=1)["next_cursor"]
+    for params in ({"sort": "duration", "cursor": cursor}, {"cursor": "zz"}):
+        answer = client.get("/executions/page", params=params)
+        assert answer.status_code == 422 and "cursor" in answer.json()["detail"]
+
+
+def test_executions_filter_by_several_pipelines_jobs_and_id(client, various):
+    assert _ids(client, pipeline=["alpha", "gamma"]) == ["bb2", "bb1", "aa2"]
+    assert _ids(client, jobs="failed") == ["bb1"]
+    assert _ids(client, jobs="none") == ["aa2"]
+    assert _ids(client, jobs="failed,none", id="AA") == ["aa2"]
+    assert _ids(client, id="a%") == [] and _ids(client, id="_a") == []
+    assert client.get("/executions?jobs=some").status_code == 422
+    assert len(_ids(client, pipeline="")) == 4  # blank is no filter, as in the others
+
+
+def test_an_execution_is_found_by_the_part_of_its_id_that_is_shown(client, db):
+    # Every run of a schedule begins with its name, so the console shows how the id ends.
+    for eid in ("sched-nightly-5e6f7a8b", "dlq-5e6f7a8b9c0d", "5e6f7a8b-1111", "x-5e6f7a8b"):
+        _execution(db, "completed", eid)
+    shown = {"sched-nightly-5e6f7a8b", "dlq-5e6f7a8b9c0d", "5e6f7a8b-1111"}
+    assert set(_ids(client, id="5E6F")) == shown
+    assert _ids(client, id="sched-n") == ["sched-nightly-5e6f7a8b"]
+
+
+@pytest.mark.parametrize("state", ["running", "cancelled", "failed"])
+def test_a_run_has_failed_jobs_when_its_jobs_say_so(client, various, state):
+    """Its own count is behind while it is open, and stays so when jobs in hand fail after a
+    cancel or the run broke while it sent them: the list showed 1 failed, the filter 0."""
+    _execution(various, state, "behind", created_at=_at(1), total_jobs=2)
+    _job(various, "j", "failed", eid="behind")
+    assert _ids(client, jobs="failed") == ["behind", "bb1"]
+    counts = client.get("/executions/counts?jobs=failed").json()
+    assert (counts["total"], counts["jobs"]["failed"]) == (2, 2)
+
+
+def test_the_counts_say_what_each_choice_would_show(client, various):
+    counts = client.get("/executions/counts").json()
+    assert counts == {
+        "total": 4,
+        "pipelines": {"Beta": 1, "alpha": 2, "gamma": 1},
+        "states": {"completed": 3, "failed": 1},
+        "triggers": {"api": 3, "schedule": 1},
+        "jobs": {"failed": 1, "none": 1},
+    }
+    # One filter leaves out itself and keeps the others.
+    chosen = client.get("/executions/counts?pipeline=alpha&state=completed&jobs=none").json()
+    assert chosen["total"] == 1
+    assert chosen["pipelines"] == {"alpha": 1} and chosen["states"] == {"completed": 1}
+    assert chosen["jobs"] == {"failed": 0, "none": 1}
+    since = client.get("/executions/counts", params={"since": _at(8).isoformat(), "id": "b"})
+    assert since.json()["total"] == 2
+    # A run from before its trigger was kept is in the total, under no choice.
+    _finished(various, "old", "gamma", 60, 5, triggered_by=None)
+    counts = client.get("/executions/counts").json()
+    assert (counts["total"], counts["triggers"]) == (5, {"api": 3, "schedule": 1})
 
 
 def test_an_empty_state_filter_lists_everything(client, db):

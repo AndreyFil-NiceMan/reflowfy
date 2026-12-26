@@ -29,7 +29,7 @@ run it before `python -m build`. A wheel built without it has no `/ui`, and the 
 | Route | What it is for |
 | --- | --- |
 | `#/` Overview | The time range, a zoomable **timeline** of every run with the jobs finished over time and each pipeline's failures and success, a run's details beside it, and the range's errors |
-| `#/executions` | Every run: state filter with counts, search, pipeline, trigger and time range filters, sortable columns, paging |
+| `#/executions` | Every run: a column's name opens its filter (time range, pipelines, what started it, ID, jobs, state, with counts), its arrow sorts, over all pages |
 | `?run=<id>` on any page | A run, in the side panel: Kibana link; job flow, checkpoints, in-flight capacity, rate limit, job_retry; tabs for jobs, errors (grouped, retry by error text), child pipelines (lineage), timeline and hooks, configuration; job panel (trace waterfall when kept, v2 job message, worker log, Kibana link); why it was started; send to the DLQ with its params and limits; pause, resume, retry failed, cancel, force fail. A run Postgres no longer holds opens there from history. `#/executions/:id` leads to it |
 | `#/pipelines` | The registry by folder, each with its station plate, last run and schedule |
 | `#/pipelines/:name` | What a job does, **history** (slowest steps, jobs per day, top errors), parameters, settings, schedules with pause and resume, recent runs |

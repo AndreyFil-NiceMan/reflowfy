@@ -14,7 +14,7 @@ test('the job ID is copied from the side panel, also where the browser has no cl
   await page.goto(`${HOST}/#/executions?state=completed`)
   expect(await page.evaluate(() => 'clipboard' in navigator)).toBe(false)
 
-  await page.locator('tbody tr').first().click()
+  await page.locator('tbody tr').first().locator('td').first().click()
   await page.getByRole('dialog').getByRole('tab', { name: /^Jobs/ }).click()
   await page.getByRole('tabpanel').locator('tbody tr').first().click()
   // Beside the title, which shows only the start of the ID.

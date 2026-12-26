@@ -1,9 +1,9 @@
 import type { Page } from '@playwright/test'
-import { expect, open, openRun, pick, test } from '../fixtures'
+import { expect, filterBy, open, openRun, test } from '../fixtures'
 
 async function openPanel(page: Page) {
   await open(page, '/executions?state=active')
-  await pick(page, page.getByRole('combobox', { name: 'Pipeline' }), 'customer_sync')
+  await filterBy(page, 'Pipeline', /customer_sync/)
   await openRun(page, page.getByRole('table').getByRole('row').nth(1))
   const drawer = page.getByRole('dialog', { name: 'customer_sync' })
   await expect(drawer).toBeVisible()

@@ -679,7 +679,7 @@ describe('An execution on the API', () => {
     ])
     const { user } = await renderAt('/executions?run=e-done-0002&view=jobs')
     await onSource('live')
-    expect(await screen.findByText(/Chained by a hook/)).toBeInTheDocument()
+    expect(await screen.findByText(/Chained by a hook/, { selector: 'span' })).toBeInTheDocument()
 
     await waitFor(() => expect(within(panel()).getAllByRole('row')).toHaveLength(2))
     await user.click(within(panel()).getAllByRole('row')[1])

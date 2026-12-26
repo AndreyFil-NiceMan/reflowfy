@@ -1,9 +1,11 @@
 // The demo: an in-memory stand-in for the manager, for a page with no API behind it. The demo
 // data, the actions the real routes take, and a ticker that moves runs forward.
 import { scheduleStanding, schedulesOf } from '../lib/pipelines'
+import { isIdOf } from '../lib/format'
 import { isOver } from '../lib/states'
-import { executionQuery, type ExecutionFilters } from './executionQuery'
+import type { ExecutionFilters, JobFilter } from './executionQuery'
 import { ARCHIVE, DLQ, EXECUTIONS, PIPELINES, SCHEDULES, SEARCHABLE, errorsFor, foundIn, jobAt, rng, upcoming } from './mockData'
+import type { RunCounts } from './schema'
 import { ActionError, commit, state, type Actions } from './state'
 import type { ArchivedDlqJob, DlqJob, Execution, ExecutionMode, HealthComponent, Job, JobState, RunOptions, Schedule } from './types'
 
@@ -292,23 +294,52 @@ export const MOCK_SERVICES: HealthComponent[] = [
   { name: 'Postgres', status: 'ok', detail: '31 of 200 conns' },
 ]
 
-/** The mock answering as the manager does: the same filters, newest first (ties by id,
- * descending), then the rows after `before`. */
+const mockTook = (e: Execution, now: number) => (e.completed_at ? Date.parse(e.completed_at) : now) - Date.parse(e.created_at)
+const byJobs = (e: Execution): JobFilter[] => [...(e.jobs.failed > 0 ? ['failed' as const] : []), ...(e.state === 'completed' && e.total_jobs === 0 ? ['none' as const] : [])]
+
+/** The runs that pass every filter but the one named. */
+function mockPassing(all: Execution[], f: ExecutionFilters, now: number, but?: 'pipelines' | 'states' | 'triggers' | 'jobs'): Execution[] {
+  const one = (name: typeof but, chosen: string[], has: string[]) => name === but || chosen.length === 0 || has.some((x) => chosen.includes(x))
+  return all.filter(
+    (e) =>
+      one('pipelines', f.pipelines, [e.pipeline_name]) &&
+      one('states', f.states, [e.state]) &&
+      one('triggers', f.triggers, [e.triggered_by ?? '']) &&
+      one('jobs', f.jobs, byJobs(e)) &&
+      (!f.id || isIdOf(e.execution_id, f.id.toLowerCase())) &&
+      (f.hours === null || Date.parse(e.created_at) >= now - f.hours * 3600_000),
+  )
+}
+
+/** The mock answering as the manager does: the same filters and order (ties by id, in the same
+ * direction), then the rows after `before`. */
 export function mockExecutionPage(all: Execution[], f: ExecutionFilters, limit: number, now: number): Execution[] {
-  const q = executionQuery(f, limit, now)
-  const states = q.state ? String(q.state).split(',') : null
-  const since = q.since ? Date.parse(String(q.since)) : null
-  const rows = all
-    .filter(
-      (e) =>
-        (!states || states.includes(e.state)) &&
-        (!f.pipeline || e.pipeline_name === f.pipeline) &&
-        (!f.trigger || e.triggered_by === f.trigger) &&
-        (since === null || Date.parse(e.created_at) >= since),
-    )
-    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.execution_id.localeCompare(a.execution_id))
-  const from = f.before ? rows.findIndex((e) => e.execution_id === f.before) + 1 : 0
-  return rows.slice(from, from + limit)
+  const value = (e: Execution) => ({ created_at: Date.parse(e.created_at), pipeline: e.pipeline_name, jobs: e.total_jobs, records_out: e.records_out, duration: mockTook(e, now) })[f.sort]
+  const compare = (a: string | number, b: string | number) => (a < b ? -1 : a > b ? 1 : 0)
+  const way = f.order === 'desc' ? -1 : 1
+  const inOrder = (a: Execution, b: Execution) => way * (compare(value(a), value(b)) || compare(a.execution_id, b.execution_id))
+  // It goes on after that run also when the run no longer passes the filters.
+  const last = f.before ? all.find((e) => e.execution_id === f.before) : undefined
+  return mockPassing(all, f, now)
+    .sort(inOrder)
+    .filter((e) => !last || inOrder(e, last) > 0)
+    .slice(0, limit)
+}
+
+/** What `GET /executions/counts` answers: each filter's counts leave out that filter itself. */
+export function mockRunCounts(all: Execution[], f: ExecutionFilters, now: number): RunCounts {
+  const count = (but: 'pipelines' | 'states' | 'triggers' | 'jobs', of: (e: Execution) => (string | null)[]) => {
+    const found: Record<string, number> = {}
+    for (const e of mockPassing(all, f, now, but)) for (const value of of(e)) if (value) found[value] = (found[value] ?? 0) + 1
+    return found
+  }
+  return {
+    total: mockPassing(all, f, now).length,
+    pipelines: count('pipelines', (e) => [e.pipeline_name]),
+    states: count('states', (e) => [e.state]),
+    triggers: count('triggers', (e) => [e.triggered_by]),
+    jobs: { failed: 0, none: 0, ...count('jobs', byJobs) },
+  }
 }
 
 // ---- The ticker -------------------------------------------------------------------------------
