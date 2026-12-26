@@ -401,7 +401,7 @@ export function Executions() {
                   {!e.completed_at && <span className="sub">so far</span>}
                 </TableCell>
                 <TableCell>
-                  <span className="flex items-center gap-1.5">
+                  <span className="flex flex-col items-start gap-1">
                     <StateBadge state={e.state} />
                     {e.records_failed > 0 && <FailedRecordsTag count={e.records_failed} />}
                   </span>
