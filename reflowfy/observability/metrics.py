@@ -76,6 +76,12 @@ records_skipped_total = Counter(
     ["pipeline", "transformation"],
 )
 
+records_failed_total = Counter(
+    "reflowfy_records_failed_total",
+    'Records a per-record transformation failed on and set aside (on_error="keep")',
+    ["pipeline", "transformation"],
+)
+
 # A step (source fetch, transformation, destination send) retried a failed call
 # in the job (its RetryConfig). step: "source:<Class>", the transformation's name,
 # or "destination:<Class>" — names from code, never values.

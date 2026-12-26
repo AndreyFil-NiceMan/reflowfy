@@ -38,6 +38,7 @@ from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.record import targets_of
 from reflowfy.execution.job_runner import (
     log_job_dropped,
+    log_failed_records,
     log_skipped_records,
     plan_slices,
     preview_runtime_params,
@@ -268,12 +269,13 @@ def setup_problem(exc: Optional[BaseException]) -> Optional[BaseException]:
 
 
 def _log_job(job: JobResult, logger: Any = logger) -> None:
-    """The worker's ``records_skipped`` / ``job_dropped`` lines, so ``caplog`` sees them.
+    """The worker's ``records_skipped`` / ``record_failed`` / ``job_dropped`` lines, so ``caplog`` sees them.
 
     In the worker's order: records skipped before a ``SkipJob``, then the drop.
     """
     for step in job.steps:
         log_skipped_records(logger, step)
+        log_failed_records(logger, step)
     if job.skip_reason:
         log_job_dropped(logger, str(job.skip_reason), job.params.get("skip_extra"))
 

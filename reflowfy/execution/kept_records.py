@@ -33,6 +33,11 @@ class KeptRecord:
     error: TransformationError
     """What the job would have failed with; its ``culprit_key`` names the record."""
 
+    def refused(self, why: str) -> TransformationError:
+        """The error the job fails with after all, as this record cannot be kept."""
+        self.error.args = (f"{self.error}; on_error='keep' cannot keep it: {why}",)
+        return self.error
+
 
 class Lineage:
     """Which fetched record each record of the running chain came from."""

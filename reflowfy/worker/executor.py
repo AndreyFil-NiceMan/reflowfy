@@ -668,6 +668,7 @@ class WorkerExecutor(JobParking):
 
     async def _park_slice(
         self,
+        execution_id: str,
         job_id: str,
         stats: JobStats,
         destination: Any,
@@ -711,13 +712,16 @@ class WorkerExecutor(JobParking):
             runtime_params=runtime_params,
             starts=starts.requests if starts is not None else [],
         )
-        if not await self._save_park_plan(job_id, stats.claim_token, saved):
+        if not await self._save_park_plan(
+            job_id, stats.claim_token, saved, execution_id=execution_id, kept=stats.kept
+        ):
             if remainder:
                 raise RuntimeError(
                     "Cannot send a partial routing window without saving its remaining records"
                 )
             return records, None
         stats.parked_sent = 0
+        stats.kept = []  # saved with the plan: the later deliveries do not transform again
         return records[:size], _Park(sent=size, total=saved.total, resume_in=resume_delay(rate))
 
     async def _park(
@@ -1035,6 +1039,8 @@ class WorkerExecutor(JobParking):
                 extra={"event": "job_processing", "records_in": len(records)},
             )
             report_steps(applied, stats, pipeline_name)
+            if stats.kept:
+                await self._check_kept(execution_id, stats.kept)
 
             plan_total = (
                 plan.total if plan is not None else len(transformed_records) + len(remainder)
@@ -1049,6 +1055,7 @@ class WorkerExecutor(JobParking):
                         record_bucket_key(pipeline_name, execution_id), metadata, stats=stats
                     )
                 transformed_records, more = await self._park_slice(
+                    execution_id,
                     job_id,
                     stats,
                     destination,
@@ -1384,6 +1391,7 @@ class WorkerExecutor(JobParking):
                 "event": "job_failed",
                 "error_type": failure_type(e),
                 "failed_step": stats.failed_step,
+                **({"record_key": key} if (key := getattr(e, "culprit_key", None)) else {}),
             },
         )
 

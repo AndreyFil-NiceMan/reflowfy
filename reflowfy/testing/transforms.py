@@ -4,6 +4,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple, cast
 
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.types import Record, Records, wrap_as_record
+from reflowfy.execution.kept_records import KeptRecord
 from reflowfy.execution.transformation_runner import (
     AppliedStep,
     apply_transformations_iteratively_async,
@@ -35,12 +36,17 @@ def run_step(
     return out, applied[0]
 
 
-class StepResult(NamedTuple):
-    """What one transformation returned. Unpacks as ``records, skip_reasons``."""
-
+class _Output(NamedTuple):
     records: List[Any]
     skip_reasons: Dict[str, int]
     """``SkipRecord`` reason -> records dropped for it (per-record steps only)."""
+
+
+class StepResult(_Output):
+    """What one transformation returned. Unpacks as ``records, skip_reasons``."""
+
+    failed: Tuple[KeptRecord, ...] = ()
+    """The records it failed on and set aside (``on_error="keep"``)."""
 
 
 def apply_transformation(
@@ -90,7 +96,9 @@ def apply_transformation(
     # One the step swallowed (on_error="skip", its own try) is still the test's problem.
     for refusal in active.refused[refused_before:]:
         raise refusal
-    return StepResult(out, dict(applied.skip_reasons or {}))
+    result = StepResult(out, dict(applied.skip_reasons or {}))
+    result.failed = applied.kept
+    return result
 
 
 def record(data: Any, **extra: Any) -> Record:

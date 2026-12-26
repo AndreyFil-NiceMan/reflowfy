@@ -117,7 +117,9 @@ def build_summary(db: Session, execution: Execution) -> ExecutionSummary:
         if not isinstance(stats, dict):
             continue
         job_stats = cast(Dict[str, Any], stats)
+        # Those set aside (on_error="keep") are counted by the job that runs them again.
         totals["records_in"] += int(job_stats.get("records_input") or 0)
+        totals["records_in"] -= int(job_stats.get("records_failed") or 0)
         totals["records_skipped"] += int(job_stats.get("records_skipped") or 0)
         totals["records_deduplicated"] += int(job_stats.get("records_deduplicated") or 0)
         totals["retries"] += int(job_stats.get("retry_count") or 0)
@@ -154,6 +156,7 @@ def build_summary(db: Session, execution: Execution) -> ExecutionSummary:
         records_out=totals["records_out"],
         records_skipped=totals["records_skipped"],
         records_deduplicated=totals["records_deduplicated"],
+        records_failed=execution.records_failed or 0,
         retries=totals["retries"],
         duration_seconds=duration,
         created_at=_iso(execution.created_at),

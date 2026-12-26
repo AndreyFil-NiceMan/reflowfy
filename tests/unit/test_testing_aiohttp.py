@@ -154,14 +154,20 @@ class TestRecorded:
                 texts = await asyncio.gather(
                     *(client.get(f"{server.url}/text?i={i}") for i in range(4))
                 )
-                return [payload, json.loads(again), await second.json(), [await t.text() for t in texts]]
+                return [
+                    payload,
+                    json.loads(again),
+                    await second.json(),
+                    [await t.text() for t in texts],
+                ]
 
         recorded = recording()
         with activate(recorded):
             first = asyncio.run(call())
         exchanges = recorded.recorded_http
         assert [e["request"]["url"] for e in exchanges][:2] == [
-            f"{server.url}/json/a?q=1", f"{server.url}/json/b",
+            f"{server.url}/json/a?q=1",
+            f"{server.url}/json/b",
         ]
         assert exchanges[1]["request"]["body_sha256"] is not None
         assert "set-cookie" not in exchanges[0]["response"]["headers"]

@@ -19,7 +19,9 @@ from reflowfy.cli.utils import console, masked
 from reflowfy.core.authoring_checks import HookResultError
 from reflowfy.core.exceptions import DestinationError, PipelineError, SkipRecord
 from reflowfy.destinations.record import RecordDestinationError
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.core.start_buffer import StartRequest
+from reflowfy.execution.kept_records import KeptRecord
 from reflowfy.execution.transformation_runner import SKIPPED_MODE, AppliedStep
 from reflowfy.core.exceptions import TransformationError
 
@@ -31,6 +33,9 @@ REPR_BUDGET = 160
 
 # Records shown in the sample block, by verbosity level.
 SAMPLE_SIZE = {0: 3, 1: 10}
+
+# Records a step set aside (on_error="keep") that are listed under it.
+FAILED_RECORDS_SHOWN = 5
 
 
 # Where the framework lives, so its frames can be dropped from tracebacks.
@@ -120,6 +125,11 @@ class BatchReport:
         """Records the batch's steps skipped (SkipRecord, a record_type check, a route)."""
         return sum(s.records_skipped for s in self.applied)
 
+    @property
+    def failed_records(self) -> List[KeptRecord]:
+        """Records a step failed on and set aside (``on_error="keep"``)."""
+        return [kept for step in self.applied for kept in step.kept]
+
     def to_dict(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {
             "label": self.label,
@@ -127,6 +137,14 @@ class BatchReport:
             "records_fetched": self.fetched,
             "records_out": len(self.transformed),
             "records_skipped": self.skipped,
+            "failed_records": [
+                {
+                    "position": kept.position,
+                    "record_key": kept.error.culprit_key,
+                    "error": mask_error_text(str(kept.error)),
+                }
+                for kept in self.failed_records
+            ],
             "sent": self.sent,
             "sent_count": self.sent_count,
             "records_sent": self.records_sent,
@@ -314,6 +332,7 @@ def total_steps(job_steps: List[List[AppliedStep]]) -> List[StepTotal]:
                 records_in=total.step.records_in + step.records_in,
                 records_out=total.step.records_out + step.records_out,
                 skip_reasons=reasons,
+                kept=total.step.kept + step.kept,
             )
             total.jobs += 1
             total.emptied += _emptied(step)
@@ -380,6 +399,17 @@ def _render_step_lines(totals: List[StepTotal], jobs: int, opts: TestOptions, in
         console.print(line)
         for reason, times in sorted((step.skip_reasons or {}).items(), key=lambda kv: -kv[1]):
             console.print(f"{indent}    [dim]skipped {times}: {reason}[/dim]")
+        if step.kept:
+            console.print(
+                f"{indent}    [yellow]set {len(step.kept)} failed record(s) aside "
+                f"(on_error='keep'):[/yellow]"
+            )
+        for kept in step.kept[:FAILED_RECORDS_SHOWN]:
+            console.print(
+                f"{indent}      [yellow]{escape(mask_error_text(str(kept.error)) or '')}[/yellow]"
+            )
+        if len(step.kept) > FAILED_RECORDS_SHOWN:
+            console.print(f"{indent}      [dim]… --json lists them all[/dim]")
 
         # An empty batch after a step is the most common silent bug: everything
         # downstream is a no-op and the run still "succeeds".

@@ -50,6 +50,7 @@ from reflowfy.reflow_manager import (
     supervisor,
 )
 from reflowfy.core.kafka_settings import KafkaSettings
+from reflowfy.reflow_manager.failed_records import failed_records, retry_failed_records
 from reflowfy.reflow_manager.factory import execution_mode, make_manager
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.reflow_manager.schemas import (
@@ -60,9 +61,11 @@ from reflowfy.reflow_manager.schemas import (
     ExecutionSummary,
     FailedJob,
     FailedJobPage,
+    FailedRecord,
     JobRow,
     PipelineInfo,
     RetryFailedAnswer,
+    RetryFailedRecordsAnswer,
     RunAccepted,
     RunFoundRecordsRequest,
     SystemHealth,
@@ -492,6 +495,55 @@ def retry_failed_jobs(
     if reopened:
         _resume_on_thread_of_its_own(execution_id)
     return {"execution_id": execution_id, "requeued": requeued}
+
+
+@app.get(
+    "/executions/{execution_id}/failed-records",
+    response_model=List[FailedRecord],
+    response_model_exclude_unset=True,
+)
+def get_failed_records(
+    execution_id: str,
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+    manager: ReflowManager = Depends(get_reflow_manager),
+) -> List[Dict[str, Any]]:
+    """The records that ``on_error="keep"`` set aside, those not run again yet first. Which
+    ones and why; never their contents."""
+    rows = failed_records(manager.db, execution_id, limit, offset)
+    if not rows:
+        manager.require_execution(execution_id)
+    return rows
+
+
+@app.post(
+    "/executions/{execution_id}/retry-failed-records",
+    response_model=RetryFailedRecordsAnswer,
+    response_model_exclude_unset=True,
+)
+def retry_records(
+    execution_id: str, manager: ReflowManager = Depends(get_reflow_manager)
+) -> Dict[str, Any]:
+    """Run the records that ``on_error="keep"`` set aside again, and only those: each runs
+    every step from the start, in a new job of this execution, which opens again.
+
+    At most 1000 a call; ``left`` says how many still wait.
+    """
+    execution = manager.require_execution(execution_id)
+    planning = execution.state in ExecutionState.ACTIVE and not execution.plan_complete
+    if planning or execution.state == ExecutionState.PAUSED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Execution '{execution_id}' is still planning its jobs; try again in a moment"
+                if planning
+                else f"Execution '{execution_id}' is paused; resume it first"
+            ),
+        )
+    retried = retry_failed_records(manager.db, execution_id)
+    if retried.reopened:
+        _resume_on_thread_of_its_own(execution_id)
+    return {"execution_id": execution_id, "requeued": retried.requeued, "left": retried.left}
 
 
 def _check_history_synced(

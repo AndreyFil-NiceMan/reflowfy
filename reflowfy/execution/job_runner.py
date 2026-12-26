@@ -52,6 +52,7 @@ from reflowfy.core.exceptions import (
     RecordValidationError,
     SkipJob,
     TransformationError,
+    failure_type,
     pipeline_step,
 )
 from reflowfy.core.literal import literal, literal_params, own_records, unmark_records
@@ -61,6 +62,7 @@ from reflowfy.core.runtime_params import FRAMEWORK_KEYS, PUSHED_RECORDS
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import retry_async
 from reflowfy.core.spans import open_step
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.core.start_buffer import (
     ORIGIN_DEFINE_DESTINATION,
     attempt_scope,
@@ -165,6 +167,22 @@ def log_skipped_records(log: Any, step: AppliedStep) -> None:
             "records_skipped": step.records_skipped,
         },
     )
+
+
+def log_failed_records(log: Any, step: AppliedStep) -> None:
+    """A ``record_failed`` line for each record a step failed on and set aside."""
+    for kept in step.kept:
+        log.warning(
+            "%s; the job goes on without it",
+            mask_error_text(str(kept.error)),
+            extra={
+                "event": "record_failed",
+                "transformation": step.name,
+                "record_index": kept.position,
+                "record_key": kept.error.culprit_key,
+                "error_type": failure_type(kept.error),
+            },
+        )
 
 
 def job(records: List[Any], **params: Any) -> PlannedJob:

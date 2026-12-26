@@ -48,6 +48,8 @@ from reflowfy.store.leases import JobLeases
 from reflowfy.store.states import JobState, ExecutionState, PipelineStartStatus
 from reflowfy.store.storable import storable
 
+from reflowfy.execution.kept_records import KeptRecord
+from reflowfy.worker.failed_records import check_room, insert_failed, kept_so_far
 from reflowfy.worker.job_stats import JobStats, merge_parked_stats
 from reflowfy.worker.job_timeout import not_counted
 from reflowfy.worker.record_claims import Claimed
@@ -60,8 +62,9 @@ PAUSED_EXECUTION = "execution_paused"
 # The longest wait between two looks at another job's records (_wait_for_other_job).
 DEDUP_WAIT_MAX_SECONDS = 30.0
 
+_FINISHED = (JobState.COMPLETED, JobState.DEDUPLICATED)
 # Job states that end a parked job's plan (failed and pending ones send on from it).
-_PLAN_DONE = (JobState.COMPLETED, JobState.DEDUPLICATED, JobState.CANCELLED)
+_PLAN_DONE = (*_FINISHED, JobState.CANCELLED)
 
 
 T = TypeVar("T")
@@ -603,6 +606,8 @@ class JobStore:
 
                 state = stats.stored_state
                 parked = stats.ending is JobOutcome.PARKED
+                if not parked and (state not in _FINISHED or stats.ending is JobOutcome.SKIPPED):
+                    stats.forget_kept()  # the whole job runs again, or was dropped whole
                 now = utc_now()
 
                 stats.decide_trace()
@@ -708,8 +713,11 @@ class JobStore:
                 if plan_done:
                     await db.execute(drop_chunks(job_id))
 
-                if retry_in is None and state in (JobState.COMPLETED, JobState.DEDUPLICATED):
+                if retry_in is None and state in _FINISHED:
                     await self._add_record_counts(db, execution_id, stats_dict)
+
+                if stats.kept:
+                    await insert_failed(db, execution_id, job_id, stats.kept)
 
                 if stats.claims is not None:
                     await stats.claims.settle(db)
@@ -749,7 +757,10 @@ class JobStore:
             update(Execution)
             .where(Execution.execution_id == execution_id)
             .values(
-                records_in=Execution.records_in + (stats.get("records_input") or 0),
+                # Without those set aside: the job that runs them again counts them.
+                records_in=Execution.records_in
+                + (stats.get("records_input") or 0)
+                - (stats.get("records_failed") or 0),
                 records_out=Execution.records_out + (stats.get("records_output") or 0),
                 records_skipped=Execution.records_skipped + (stats.get("records_skipped") or 0),
                 records_deduplicated=Execution.records_deduplicated
@@ -795,6 +806,16 @@ class JobStore:
             .values(rows)
             .on_conflict_do_nothing(index_elements=["execution_id"])
         )
+
+    async def _check_kept(self, execution_id: str, kept: List[KeptRecord]) -> None:
+        """Fail the job, before it sends, when the records its steps set aside cannot be."""
+
+        async def waiting() -> Tuple[int, int]:
+            async with self._async_session() as db:
+                return await kept_so_far(db, execution_id)
+
+        records, size = await self._retry_db_operation(waiting, "count_failed_records")
+        check_room(kept, records, size)
 
     async def _finish_failed_job(
         self,
@@ -917,6 +938,7 @@ class JobStore:
 
         delay = min(2.0**stats.dedup_waits, DEDUP_WAIT_MAX_SECONDS) * random.uniform(0.5, 1.0)
         stats.dedup_waits += 1
+        stats.forget_kept()
         stats.success = True
         stats.records_output = 0
         stats.end_time = time.time()

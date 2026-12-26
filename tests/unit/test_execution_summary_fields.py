@@ -130,6 +130,7 @@ async def test_each_finished_job_adds_its_records_to_the_execution(
         "records_out": 1,
         "records_skipped": 0,
         "records_deduplicated": 0,
+        "records_failed": 0,
     }
 
     assert await _run(db_file, _payload("j2", [4, 6])) is True
@@ -149,6 +150,7 @@ async def test_a_failed_job_adds_nothing(
         "records_out": 0,
         "records_skipped": 0,
         "records_deduplicated": 0,
+        "records_failed": 0,
     }
 
 
@@ -162,6 +164,7 @@ async def test_totals_not_kept_for_an_older_execution_stay_unknown(
             "records_out": None,
             "records_skipped": None,
             "records_deduplicated": None,
+            "records_failed": None,
         }
     )
     db.commit()
@@ -174,6 +177,7 @@ async def test_totals_not_kept_for_an_older_execution_stay_unknown(
         "records_out": None,
         "records_skipped": None,
         "records_deduplicated": None,
+        "records_failed": None,
     }
 
 
@@ -218,6 +222,7 @@ async def test_each_total_lands_in_its_own_column_and_a_deduplicated_job_counts(
         "records_out": 6,
         "records_skipped": 2,
         "records_deduplicated": 12,
+        "records_failed": 0,
     }
 
 
@@ -237,6 +242,7 @@ async def test_a_delivery_that_lost_its_job_adds_nothing(db: Session, db_file: s
         "records_out": 6,
         "records_skipped": 1,
         "records_deduplicated": 3,
+        "records_failed": 0,
     }
 
 
@@ -294,6 +300,7 @@ def test_a_new_execution_starts_its_totals_at_zero(db: Session) -> None:
         "records_out": 0,
         "records_skipped": 0,
         "records_deduplicated": 0,
+        "records_failed": 0,
     }
     assert fresh.mode is None
     assert fresh.triggered_by is None  # not said: direct creates
@@ -439,6 +446,7 @@ def test_the_row_and_the_stats_carry_the_mode_and_the_records(db: Session) -> No
             "records_out": 8,
             "records_skipped": 1,
             "records_deduplicated": 1,
+            "records_failed": 1,
         }
     )
     db.commit()
@@ -449,6 +457,7 @@ def test_the_row_and_the_stats_carry_the_mode_and_the_records(db: Session) -> No
         "records_out": 8,
         "records_skipped": 1,
         "records_deduplicated": 1,
+        "records_failed": 1,
     }
 
     row = public_row(_execution(db))

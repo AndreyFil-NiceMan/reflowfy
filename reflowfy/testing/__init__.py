@@ -48,6 +48,7 @@ from reflowfy.testing.fixtures import (
     run_fixture,
     update_fixture,
 )
+from reflowfy.execution.kept_records import KeptRecord
 from reflowfy.testing.result import JobResult, PipelineResult
 from reflowfy.testing.runner import make_params, run_pipeline
 from reflowfy.testing.transforms import StepResult, apply_transformation, make_records, record
@@ -55,6 +56,7 @@ from reflowfy.testing.transforms import StepResult, apply_transformation, make_r
 __all__ = [
     # Running
     "run_pipeline",
+    "KeptRecord",
     "PipelineResult",
     "JobResult",
     "apply_transformation",

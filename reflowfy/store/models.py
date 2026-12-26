@@ -128,6 +128,9 @@ class Execution(Base):
     records_deduplicated: Mapped[Optional[int]] = mapped_column(
         BigInteger, nullable=True, default=0
     )
+    # Records set aside with on_error="keep" (FailedRecord) and not run again since. Not in
+    # records_in: the job that runs one again counts it, as a failed job's retry does.
+    records_failed: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, default=0)
 
     jobs: Mapped[List["Job"]] = relationship(
         "Job", back_populates="execution", cascade="all, delete-orphan"
@@ -147,6 +150,7 @@ class Execution(Base):
             "records_out": self.records_out,
             "records_skipped": self.records_skipped,
             "records_deduplicated": self.records_deduplicated,
+            "records_failed": self.records_failed,
         }
 
     def to_dict(self) -> Dict[str, Any]:
@@ -462,6 +466,48 @@ class ProcessedRecord(Base):
         nullable=False,
         index=True,
     )
+
+
+class FailedRecord(Base):
+    """A record that a per-record step failed on and its job went on without
+    (``on_error="keep"``).
+
+    Written by the worker with the outcome of the job that sent the others. Running it again
+    (``/retry-failed-records``) puts it in a new job, ``retry_job_id``, and clears ``record``:
+    the job carries it then.
+    """
+
+    __tablename__ = "failed_records"
+
+    job_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    # Its place among the records the job fetched.
+    position: Mapped[int] = mapped_column(Integer, primary_key=True)
+    execution_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    # What the pipeline's record_key calls it ("order_id 123"); None without one.
+    record_key: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
+    transformation: Mapped[str] = mapped_column(StorableText, nullable=False)
+    error_type: Mapped[str] = mapped_column(StorableText, nullable=False)
+    error_message: Mapped[str] = mapped_column(StorableText, nullable=False)
+    # As the source gave it. Deferred: no list of failed records shows it.
+    record: Mapped[Optional[Any]] = mapped_column(
+        JSON(none_as_null=True), nullable=True, deferred=True
+    )
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now())
+    retry_job_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+
+    def to_dict(self) -> Dict[str, Any]:
+        """The row without the record."""
+        return {
+            "job_id": self.job_id,
+            "position": self.position,
+            "record_key": self.record_key,
+            "transformation": self.transformation,
+            "error_type": self.error_type,
+            "error_message": self.error_message,
+            "created_at": self.created_at.isoformat(),
+            "retry_job_id": self.retry_job_id,
+        }
 
 
 class PipelineStart(Base):

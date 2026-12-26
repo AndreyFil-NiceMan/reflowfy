@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from reflowfy.core.start_buffer import StartRequest
+from reflowfy.execution.kept_records import KeptRecord
 from reflowfy.execution.transformation_runner import AppliedStep
 from reflowfy.core.record_steps import count_skip_reason
 
@@ -94,6 +95,12 @@ class PipelineResult:
         return sum(self.skip_reasons.values())
 
     @property
+    def failed_records(self) -> List[KeptRecord]:
+        """Records a step failed on and set aside (``on_error="keep"``): each one's
+        ``record`` as it was fetched, and its ``error``."""
+        return [kept for step in self.steps for kept in step.kept]
+
+    @property
     def jobs_dropped(self) -> List[str]:
         """The reason of every job the pipeline dropped with ``SkipJob``."""
         return [job.skip_reason for job in self.jobs if job.skip_reason is not None]
@@ -113,5 +120,6 @@ class PipelineResult:
         state = "ok" if self.ok else f"failed: {type(self.error).__name__}: {self.error}"
         return (
             f"<PipelineResult {self.pipeline} {state}; {len(self.jobs)} job(s), "
-            f"{self.fetched} fetched, {len(self.sent)} sent, {self.records_skipped} skipped>"
+            f"{self.fetched} fetched, {len(self.sent)} sent, {self.records_skipped} skipped"
+            + (f", {len(self.failed_records)} failed>" if self.failed_records else ">")
         )

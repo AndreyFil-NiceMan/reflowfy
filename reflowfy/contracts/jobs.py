@@ -65,6 +65,8 @@ class JobStats(Answer):
     records_skipped: Optional[int] = None
     records_deduplicated: Optional[int] = None
     record_skip_reasons: Optional[Dict[str, int]] = None
+    #: Set aside by a step with ``on_error="keep"``; the job sent the others.
+    records_failed: Optional[int] = None
     duration_seconds: Optional[float] = None
     transformation_times: Optional[Dict[str, float]] = None
     steps: Optional[List[StepStats]] = None
@@ -137,6 +139,23 @@ class FailedJob(Answer):
     error_message: Optional[str]
     error_traceback: Optional[str]
     failed_at: Timestamp
+
+
+class FailedRecord(Answer):
+    """One record that ``on_error="keep"`` set aside, without its contents
+    (``store.models.FailedRecord``)."""
+
+    job_id: str
+    #: Its place among the records its job fetched, from 0.
+    position: int
+    #: What the pipeline's ``record_key`` calls it (``order_id 123``).
+    record_key: Optional[str]
+    transformation: str
+    error_type: str
+    error_message: str
+    created_at: Timestamp
+    #: The job that ran it again (None: it still waits).
+    retry_job_id: Optional[str]
 
 
 class FailedJobPage(Answer):

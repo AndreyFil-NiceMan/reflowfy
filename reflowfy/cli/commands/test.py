@@ -696,6 +696,7 @@ def register(app: typer.Typer) -> None:
         failed = [r for r in reports if not r.tree_ok]
         total_records = sum(len(r.transformed) for r in reports)
         total_skipped = sum(r.skipped for r in reports)
+        records_failed = sum(len(r.failed_records) for r in reports)
         # Nothing came from the source: say so, as the manager does (execution_no_data),
         # rather than reporting "0 records sent" like an ordinary run. A job the pipeline
         # dropped (SkipJob) is its decision, not an empty source, there as here.
@@ -728,6 +729,7 @@ def register(app: typer.Typer) -> None:
                 "batches": [r.to_dict() for r in reports],
                 "records_out": total_records,
                 "records_skipped": total_skipped,
+                "records_failed": records_failed,
                 "no_data": no_data,
                 "ok": not failed,
             }
@@ -756,6 +758,8 @@ def register(app: typer.Typer) -> None:
                 + ", ".join(f"{name}: {n}" for name, n in by_step.items())
                 + ")"
             )
+        if records_failed:
+            outcome += f", {records_failed} failed and set aside"
         # A dropped job was only in its own batch's line; "N skipped" beside it counts
         # records, which read as if it counted the drops.
         dropped = sum(len(r.jobs_dropped) for r in reports)
@@ -785,7 +789,7 @@ def register(app: typer.Typer) -> None:
                 "nothing was sent[/bold yellow]"
             )
             return
-        colour = "yellow" if failed_optional else "green"
+        colour = "yellow" if failed_optional or records_failed else "green"
         console.print(
             f"\n[bold {colour}]✅ Test complete: {total_records} {outcome}[/bold {colour}]"
         )

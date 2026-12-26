@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union, cast
 
 import reflowfy
 from reflowfy.core.authoring_checks import refuse_unplannable
+from reflowfy.core.exceptions import failure_type
 from reflowfy.core.literal import literal_params
 from reflowfy.core.runtime_params import FRAMEWORK_KEYS
 from reflowfy.core.serialization import to_json_safe
@@ -165,7 +166,12 @@ def _destination_shown(destination: Any) -> Dict[str, Any]:
 
 def expected_from(result: PipelineResult) -> Dict[str, Any]:
     """The part of a run a fixture pins down, in JSON form."""
+    failed = [
+        {"position": kept.position, "error_type": failure_type(kept.error)}
+        for kept in result.failed_records
+    ]
     return {
+        **({"failed_records": failed} if failed else {}),
         "sent": to_json_safe([job.records if job.sent else [] for job in result.jobs]),
         "records_skipped": result.records_skipped,
         "skip_reasons": dict(result.skip_reasons),
@@ -269,6 +275,12 @@ def diff_fixture(result: PipelineResult, fixture: PipelineFixture) -> List[str]:
                 expected["started_pipelines"], actual["started_pipelines"], "started_pipelines"
             )
         )
+    # Only in the fixtures of runs that set records aside (on_error="keep").
+    lines.extend(
+        diff_values(
+            expected.get("failed_records", []), actual.get("failed_records", []), "failed_records"
+        )
+    )
     return lines
 
 

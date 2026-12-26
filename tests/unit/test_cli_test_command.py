@@ -666,6 +666,7 @@ class TestRun:
             "batches",
             "records_out",
             "records_skipped",
+            "records_failed",
             "no_data",
             "ok",
         }

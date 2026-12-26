@@ -164,6 +164,8 @@ def _apply_column_migrations() -> None:
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS records_out BIGINT",
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS records_skipped BIGINT",
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS records_deduplicated BIGINT",
+        # Records set aside with on_error="keep" and not run again since
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS records_failed BIGINT",
         # Schedules paused through the API (POST /schedules/.../pause); the startup sync
         # leaves these alone, so a pause survives restarts
         "ALTER TABLE pipeline_schedules ADD COLUMN IF NOT EXISTS paused BOOLEAN NOT NULL "

@@ -237,6 +237,7 @@ def _patch(monkeypatch, engine: _FakeEngine, missing: str = "") -> None:
             "records_out",
             "records_skipped",
             "records_deduplicated",
+            "records_failed",
             "no_data",
             "reason",
         ],
@@ -431,6 +432,7 @@ def test_a_url_without_the_password_is_left_alone(monkeypatch: pytest.MonkeyPatc
         ("records_out", "records_out BIGINT"),
         ("records_skipped", "records_skipped BIGINT"),
         ("records_deduplicated", "records_deduplicated BIGINT"),
+        ("records_failed", "records_failed BIGINT"),
     ],
 )
 def test_a_missing_console_column_is_added_alone_with_a_lock_timeout(monkeypatch, column, ddl):
@@ -614,6 +616,8 @@ CREATED_WITH_THE_TABLE = {
     "error_message created_at archived_at",
     "executions": "execution_id pipeline_name state total_jobs jobs_dispatched jobs_completed "
     "jobs_failed runtime_params error_message created_at updated_at completed_at",
+    "failed_records": "job_id position execution_id record_key transformation error_type "
+    "error_message record size_bytes created_at retry_job_id",
     "job_record_chunks": "job_id first_record records",
     "jobs": "job_id execution_id batch_number state job_payload processed_records stats "
     "error_message created_at updated_at dispatched_at completed_at",

@@ -26,6 +26,8 @@ class ExecutionSummary:
         records_out: Records sent.
         records_skipped: Records dropped with a reason (``SkipRecord``, invalid records).
         records_deduplicated: Records not sent because another job already had.
+        records_failed: Records set aside by a step with ``on_error="keep"`` and not run again
+            since. Not in ``records_in``.
         retries: Job retries scheduled by ``job_retry`` over the whole execution.
         duration_seconds: From the execution's creation to its end.
         created_at: ISO time the execution was created.
@@ -58,6 +60,7 @@ class ExecutionSummary:
     first_errors: List[str] = field(default_factory=lambda: [])
     parent_execution_id: Optional[str] = None
     no_data: bool = False
+    records_failed: int = 0
 
     @property
     def succeeded(self) -> bool:

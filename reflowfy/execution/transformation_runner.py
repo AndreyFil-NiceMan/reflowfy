@@ -104,13 +104,12 @@ class AppliedStep(NamedTuple):
     """Records in flight at once, for a ``"per_record"`` step."""
     skip_reasons: Optional[Dict[str, int]] = None
     """``SkipRecord`` reason -> records dropped for it, for a ``"per_record"`` step."""
+    blocked_seconds: Optional[float] = None
+    """How long an ``async def`` step held the event loop, when that was worth a warning."""
     kept: Tuple[KeptRecord, ...] = ()
     """The fetched records this step failed on and set aside (``on_error="keep"``)."""
     records_failed: int = 0
     """How many those are; without the records once the job's row is read back."""
-
-    blocked_seconds: Optional[float] = None
-    """How long an ``async def`` step held the event loop, when that was worth a warning."""
 
     def moved(self, by: int) -> "AppliedStep":
         """The step of a slice that starts at record ``by`` of its job."""

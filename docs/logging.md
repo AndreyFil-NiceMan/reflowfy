@@ -68,7 +68,7 @@ Every log line is one ECS-shaped JSON object (`LOG_JSON=false` gives text with t
 - `destinations/record.py`: `destination_optional_failed`, `destination_optional_unhealthy`, `destination_per_record`, `records_all_skipped`, `records_routed`, `records_skipped`
 - `destinations/s3.py`: `s3_bucket_probe_forbidden`, `s3_key_repeated`, `s3_objects_written`
 - `execution/content_dedup.py`: `dedup_account_unknown`, `dedup_literal_credential`
-- `execution/job_runner.py`: `job_dropped`, `records_skipped`, `skipjob_raised`
+- `execution/job_runner.py`: `job_dropped`, `record_failed`, `records_skipped`, `skipjob_raised`
 - `execution/record_rate.py`: `record_rate_db_error`, `record_rate_give_back_failed`, `record_rate_paced`, `record_rate_planned`, `record_rate_sent`, `record_rate_wait`, `record_rate_waiting`
 - `execution/transformation_runner.py`: `step_blocks_event_loop`, `transform_declined`, `transform_per_record_start`
 - `factories/source_factory.py`: `literal_secret_serialized`, `source_config_incomplete`
@@ -84,6 +84,7 @@ Every log line is one ECS-shaped JSON object (`LOG_JSON=false` gives text with t
 - `reflow_manager/dlq_scheduler.py`: `dlq_archived`, `dlq_dispatch_error`, `dlq_dispatched`, `dlq_due`, `dlq_job_due`, `dlq_poll_error`, `dlq_process`, `dlq_rescheduled`
 - `reflow_manager/drive_loop.py`: `dispatch_db_error`, `dispatch_handed_over`, `dispatch_queue_unavailable`, `dispatch_skipped`, `dispatch_stalled`, `dispatch_stopped`, `dispatcher_close_error`, `driver_claim_db_error`, `driver_release_error`, `driver_replaced`, `driver_standby`, `empty_plan_settle_deferred`, `execution_drive_end`, `execution_finished`, `execution_no_data`, `execution_no_records`, `jobs_missing`, `lease_expired`, `mark_sent_error`, `no_data_check_error`, `orphaned_jobs_requeued`, `rate_bucket_cleanup_error`, `record_rate_in_flight_capped`, `record_rate_in_flight_uncapped`, `rollback_error`, `sent_jobs_unmarked`
 - `reflow_manager/execution.py`: `execution_created`, `execution_transition_refused`, `terminal_listener_error`
+- `reflow_manager/failed_records.py`: `failed_records_requeued`
 - `reflow_manager/job_manager.py`: `unstarted_jobs_cancelled`
 - `reflow_manager/lease_keeper.py`: `driver_heartbeat_error`
 - `reflow_manager/lifecycle.py`: `execution_chained`, `hook_failed`, `hook_fired`, `hook_lost`, `hook_recovered`, `hook_sweep_error`, `hooks_already_fired`, `rate_bucket_cleanup_error`, `record_rate_summary`, `record_rate_summary_error`
