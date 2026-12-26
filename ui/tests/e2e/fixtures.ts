@@ -2,7 +2,7 @@
 // so a crash the user would see as a blank panel is a failure here too.
 import { test as base, expect, type Locator, type Page } from '@playwright/test'
 import { deployment, type FakeApi } from '../fake/api'
-import { COVERAGE, report } from './coverage'
+import { added, COVERAGE, report, type Ran } from './coverage'
 import { serve, type Served } from './server'
 
 const API_ROUTE = /^\/(config|pipelines|executions|events|schedules|dlq|archive|stats)\b/
@@ -22,26 +22,34 @@ interface Fixtures {
   server: Served
 }
 
-export const test = base.extend<Fixtures>({
+export const test = base.extend<Fixtures, { ran: Ran }>({
   token: [null, { option: true }],
   seed: [true, { option: true }],
-  api: async ({ token, seed }, use) => {
+  api: async ({ token, seed }, provide) => {
     const api = deployment({ token, seed })
     // As a deployment of this version, which serves live updates.
     api.streams = []
-    await use(api)
+    await provide(api)
   },
-  server: async ({ api }, use) => {
+  server: async ({ api }, provide) => {
     const server = await serve(api)
-    await use(server)
+    await provide(server)
     await server.down()
   },
+  // Added up test by test: kept one by one, the coverage of the whole suite took 8 GB at the end.
+  ran: [
+    async ({}, provide) => {
+      const ran: Ran = { entries: [] }
+      await provide(ran)
+      if (ran.entries.length) await report().add(ran.entries)
+    },
+    { scope: 'worker' },
+  ],
   covered: [
-    async ({ page, browserName }, use) => {
-      const on = COVERAGE && browserName === 'chromium'
-      if (on) await page.coverage.startJSCoverage({ resetOnNavigation: false })
-      await use()
-      if (on) await report().add(await page.coverage.stopJSCoverage())
+    async ({ page, ran }, provide) => {
+      if (COVERAGE) await page.coverage.startJSCoverage({ resetOnNavigation: false })
+      await provide()
+      if (COVERAGE) ran.entries = added(ran.entries, await page.coverage.stopJSCoverage())
     },
     { auto: true },
   ],
@@ -97,4 +105,18 @@ export async function pick(page: Page, list: Locator, option: string | RegExp) {
 export async function openRun(page: Page, row: Locator) {
   await row.getByRole('cell').first().click()
   await expect(page.getByRole('dialog').getByRole('tablist', { name: 'Execution details' })).toBeVisible()
+}
+
+/** Stop the page's clock and the deployment's at `now`, before opening: what is drawn then does not
+ * depend on when the test runs. Timers go on. */
+export async function stopClocks(page: Page, api: FakeApi, now: number) {
+  Object.defineProperty(api, 'ahead', { get: () => now - Date.now(), configurable: true })
+  await page.clock.setFixedTime(now)
+}
+
+/** The demo's clock at `time`, before opening: it goes on from there, and `page.clock` takes it
+ * forward. The demo server's answer has a `Date`, which the console would take for the time. */
+export async function demoAt(page: Page, time: string) {
+  await page.route((url) => url.pathname === '/config', (route) => route.fulfill({ status: 404, headers: {}, body: '' }))
+  await page.clock.install({ time: new Date(time) })
 }

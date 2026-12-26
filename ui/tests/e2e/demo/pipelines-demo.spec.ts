@@ -1,0 +1,120 @@
+import type { Page } from '@playwright/test'
+import { expect, open, test, titled, toast } from '../fixtures'
+
+const section = (page: Page, name: string | RegExp) => page.getByRole('region', { name, exact: true })
+const row = (page: Page, name: string) => page.getByRole('row').filter({ has: page.getByRole('link', { name, exact: true }) })
+const names = (page: Page) => page.locator('.pipeline-row').getByRole('link').filter({ hasNotText: 'Run' })
+const tab = (page: Page, name: RegExp) => page.getByRole('tablist', { name: 'Pipeline details' }).getByRole('tab', { name })
+const press = (page: Page, name: string | RegExp) => page.getByRole('button', { name, exact: typeof name === 'string' }).click()
+
+/** Settings has the level the demo shows itself at. */
+async function level(page: Page, name: RegExp) {
+  await open(page, '/settings')
+  await page.getByRole('group', { name: 'Data level' }).getByRole('button', { name }).click()
+}
+
+test('lists the demo project by folder, each pipeline with how its runs went', async ({ page }) => {
+  await open(page, '/pipelines')
+  await titled(page, 'Pipelines')
+  await expect(page.getByText('9 in 5 folders')).toBeVisible()
+  await expect(names(page)).toHaveCount(9)
+  await expect(page.getByRole('columnheader', { name: 'Success, 7 days' })).toBeVisible()
+  await expect(row(page, 'orders_to_kafka')).toContainText(/\d+(\.\d)?%/)
+  await expect(row(page, 'customer_sync')).toContainText('1 of 2 paused')
+  await expect(row(page, 'returns_backfill')).toContainText('On demand')
+  await page.getByRole('textbox', { name: 'Filter pipelines' }).fill('crm')
+  await expect(names(page)).toHaveText(['customer_sync', 'contact_dedup'])
+  await page.getByRole('group', { name: 'State' }).getByRole('button', { name: /^Schedule paused/ }).click()
+  await expect(names(page)).toHaveText(['customer_sync'])
+})
+
+test('a pipeline shows its flow, configuration and history', async ({ page }) => {
+  await open(page, '/pipelines/orders_to_kafka')
+  await titled(page, 'orders_to_kafka')
+  await expect(section(page, 'What a job does').getByRole('listitem')).toHaveCount(5)
+  await expect(page.locator('.pipeline-facts')).toContainText(/Succeeded, 7 days\d/)
+  await expect(section(page, 'Recent runs').getByRole('row')).not.toHaveCount(0)
+
+  await tab(page, /^Configuration/).click()
+  await expect(section(page, 'Parameters')).toContainText('active | inactive | all')
+  await expect(section(page, 'Settings')).toContainText('600 jobs / min')
+  await expect(section(page, 'Settings')).toContainText('On, by order_id')
+
+  await tab(page, /^Performance/).click()
+  await expect(section(page, 'Slowest steps').getByRole('row')).toHaveCount(6)
+  await expect(section(page, 'Job attempts per day')).toContainText(/\d attempts · /)
+  await page.getByRole('group', { name: 'Time range' }).getByRole('button', { name: '24 h' }).click()
+  await expect(section(page, 'Job attempts per hour')).toBeVisible()
+})
+
+test('one without parameters, and one that takes records, say so', async ({ page }) => {
+  await open(page, '/pipelines/fx_rates_ingest?tab=configuration')
+  await expect(section(page, 'Parameters')).toContainText('This pipeline takes no parameters.')
+  await open(page, '/pipelines/order_enrichment?tab=configuration')
+  await expect(section(page, 'Parameters')).toContainText('The pushed records, split into jobs of 100.')
+  await expect(section(page, 'Settings')).toContainText('3,000 records / min')
+  await open(page, '/pipelines/customer_sync?tab=performance')
+  await expect(section(page, 'Top errors').getByRole('listitem').first()).toContainText('PermanentDestinationError')
+})
+
+test('without the history, the list and a pipeline have no trends', async ({ page }) => {
+  await level(page, /^Live only/)
+  await page.getByRole('link', { name: 'Pipelines', exact: true }).first().click()
+  await expect(names(page)).toHaveCount(9)
+  await expect(page.getByRole('columnheader', { name: /^Success/ })).toHaveCount(0)
+  await page.getByRole('link', { name: 'customer_sync', exact: true }).click()
+  await expect(page.locator('.pipeline-facts')).toContainText('Last run')
+  await expect(page.locator('.pipeline-facts')).not.toContainText('Succeeded')
+  await tab(page, /^Performance/).click()
+  await expect(section(page, 'History')).toContainText('Needs analytics (ClickHouse history)')
+})
+
+test('pauses both schedules of a pipeline, and resumes one', async ({ page }) => {
+  await open(page, '/pipelines/customer_sync?tab=schedules')
+  const card = section(page, 'Schedules')
+  await expect(card.getByRole('listitem')).toHaveCount(2)
+  await card.getByRole('button', { name: 'Resume' }).click()
+  await expect(toast(page)).toContainText('resumed. It runs at its next cron time, not at once.')
+  await card.getByRole('button', { name: 'Pause' }).first().click()
+  const form = page.getByRole('dialog', { name: /^Pause / })
+  await form.getByRole('checkbox').click()
+  await form.getByRole('button', { name: 'Pause' }).click()
+  await expect(toast(page)).toContainText('2 schedules paused.')
+  await expect(card.getByText('No reason given')).toHaveCount(2)
+  await expect(tab(page, /^Schedules/).getByLabel('2 paused')).toBeVisible()
+})
+
+test('a run in local mode, unlimited, starts and heads the runs of its pipeline', async ({ page }) => {
+  await open(page, '/pipelines/fx_rates_ingest/run')
+  await press(page, 'Change: When and how')
+  await page.getByRole('group', { name: 'Mode' }).getByRole('button', { name: 'Local' }).click()
+  await page.getByLabel(/^Job rate limit/).fill('0')
+  await press(page, /^Next: check and start/)
+  await press(page, 'Start fx_rates_ingest')
+  await expect(toast(page)).toContainText('fx_rates_ingest started.')
+  await page.getByRole('link', { name: 'fx_rates_ingest', exact: true }).click()
+  await expect(section(page, 'Recent runs').getByRole('row').nth(1)).toContainText(/Pending|Running/)
+  await expect(page.locator('.pipeline-facts')).toContainText(/Last run(just now|\d+s ago)Manual/)
+})
+
+test('Archaeologist finds the same IDs in the demo index each time it looks', async ({ page }) => {
+  await open(page, '/pipelines/contact_dedup/run')
+  await press(page, 'Open Archaeologist')
+  const panel = page.getByRole('dialog', { name: /Archaeologist/ })
+  await panel.getByLabel('Elasticsearch source').click()
+  await expect(page.getByRole('option')).toHaveText([/^Choose|^Pick|^Select/, /^orders_archive/, /^customers/])
+  await page.getByRole('option', { name: /customers/ }).click()
+  await expect(panel.getByLabel('Index')).toHaveValue('customers')
+  await panel.getByLabel('ID field').fill('contact_id')
+  await panel.getByRole('button', { name: 'Next: write the query' }).click()
+  await panel.getByLabel(/^Query/).fill('{"match_all": {}}')
+  await panel.getByRole('button', { name: 'Find records' }).click()
+  const found = panel.getByRole('list', { name: 'First 10 contact_id values' })
+  await expect(found.getByRole('listitem')).toHaveCount(10)
+  const first = await found.getByRole('listitem').allInnerTexts()
+  await panel.getByRole('button', { name: 'Change: Which documents' }).click()
+  await panel.getByRole('button', { name: 'Find records' }).click()
+  await expect(found.getByRole('listitem')).toHaveText(first)
+  await panel.getByRole('button', { name: /^Approve and load/ }).click()
+  await expect(page.getByText('12,480 records loaded from Elasticsearch')).toBeVisible()
+})

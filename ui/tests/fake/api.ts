@@ -5,6 +5,7 @@
 // browser tests a real HTTP server (tests/e2e/server.ts).
 import type * as A from '../../src/api/schema'
 import type { RecordSearch } from '../../src/api/live'
+import { stringify } from '../../src/lib/exactJson'
 
 type Row = Record<string, unknown>
 
@@ -672,7 +673,8 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
   }
 
   const json = (status: number, body: unknown) =>
-    new Response(body === undefined ? '' : JSON.stringify(body), { status, headers: { 'content-type': 'application/json', date: new Date(Date.now() + api.ahead).toUTCString() } })
+    // A BigInt is written as the whole number it is, as Python writes any.
+    new Response(body === undefined ? '' : stringify(body), { status, headers: { 'content-type': 'application/json', date: new Date(Date.now() + api.ahead).toUTCString() } })
   /** A success: the body is what the route's contract says it answers. */
   const ok = <R extends keyof A.Answers>(_route: R, body: A.Answers[R], status = 200) => json(status, body)
 
