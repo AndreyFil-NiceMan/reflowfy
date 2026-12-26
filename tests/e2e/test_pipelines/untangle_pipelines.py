@@ -8,11 +8,11 @@
 - ``e2e_untangle_ends``: a job dropped without a reason, and an end-of-run hook that fails
   with an error quoting a database URL.
 - ``e2e_untangle_mistakes``: a mistake of the author's that only the running job can tell
-  (``how``): an ``on_record_sent`` that raises or exits, headers that are not text, a chain of
-  steps with no end.
+  (``how``): an ``on_record_sent`` that raises, exits or hangs, headers that are not text, a chain
+  of steps with no end, a Kafka message that only the broker can tell is too large.
 - ``e2e_untangle_overlap``: runs that share records under duplicate protection (``how``): the
   destination is another one for the records left, or the run is cancelled while its job is in a
-  step (``late``, ``retry``) or a send.
+  step (``late``, ``retry``) or a send. ``cut``: its lookup fails once and asks for four seconds.
 - ``e2e_untangle_slow_park``: one record every ten seconds, each send held for three: cancelled
   there, the job is not parked again.
 """
@@ -42,6 +42,7 @@ from reflowfy import (
     console_destination,
     destination,
     fan_out,
+    kafka_destination,
     mock_source,
     transformation,
 )
@@ -163,7 +164,14 @@ class UntangleEnds(AbstractPipeline[RuntimeParams]):
 
 class MistakesParams(RuntimeParams, total=False):
     run: Annotated[Required[str], Param("Key the records are filed under")]
-    how: Literal["hook_raises", "hook_exits", "hook_hangs", "headers", "endless"]
+    how: Literal[
+        "hook_raises",
+        "hook_exits",
+        "hook_hangs",
+        "headers",
+        "endless",
+        "kafka",
+    ]
     chain: NotRequired[int]
 
 
@@ -192,9 +200,19 @@ class UntangleMistakes(AbstractPipeline[MistakesParams]):
         def number_header(record: Any) -> Any:
             return {"X-Id": record["data"]["id"]}
 
+        how = runtime_params.get("how")
+        if how == "kafka":
+            return kafka_destination(
+                bootstrap_servers=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9094"),
+                topic="e2e-untangle",
+                # Over the broker's 1 MB; the client counts no headers.
+                headers={"note": "x" * 2_000_000},
+                compression_type=None,
+                retry_config=RetryConfig(max_attempts=1),
+            )
         return _items(
             f"/items/{runtime_params.get('run')}/{{data.id}}",
-            number_header if runtime_params.get("how") == "headers" else None,
+            number_header if how == "headers" else None,
         )
 
     @override
@@ -230,9 +248,16 @@ class HeldItems(ApiDestination):
 class OverlapParams(RuntimeParams, total=False):
     run: Annotated[Required[str], Param("Key the records are filed under")]
     how: Annotated[
-        NotRequired[Literal["plain", "hold", "late", "retry"]], Param("What the run is for")
+        NotRequired[Literal["plain", "hold", "late", "retry", "cut"]], Param("What the run is for")
     ]
     last: Annotated[NotRequired[int], Param("The records are 1 to this", default=3)]
+
+
+class Lookup:
+    """A client of the author's, with its error inside, as many libraries have it."""
+
+    class Cut(Exception):
+        retry_after = 4
 
 
 @transformation
@@ -242,6 +267,8 @@ def untangle_slow(records: Records, runtime_params: OverlapParams) -> Records:
         time.sleep(4)
     if how == "retry":
         raise ConnectionError("the lookup was cut off")
+    if how == "cut" and not runtime_params.get("is_retry"):
+        raise Lookup.Cut("too many lookups")
     return records
 
 
@@ -255,7 +282,9 @@ def untangle_leftovers(record: Any, runtime_params: OverlapParams) -> BaseDestin
 class UntangleOverlap(AbstractPipeline[OverlapParams]):
     name = "e2e_untangle_overlap"
     enable_duplicate_records = False
-    job_retry = JobRetryConfig(max_retries=3, backoff_seconds=1, retry_on=(ConnectionError,))
+    job_retry = JobRetryConfig(
+        max_retries=3, backoff_seconds=1, retry_on=(ConnectionError, Lookup.Cut)
+    )
 
     @override
     def define_source(self, runtime_params: OverlapParams) -> BaseSource:

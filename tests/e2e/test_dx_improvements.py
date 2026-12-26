@@ -33,6 +33,7 @@ MAX_WAIT = 90
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _run(client: httpx.Client, pipeline_name: str, **extra) -> str:
     body = {"pipeline_name": pipeline_name, **extra}
     r = client.post("/run", json=body)
@@ -56,6 +57,7 @@ def _wait(client: httpx.Client, execution_id: str, max_wait: int = MAX_WAIT) -> 
 # Fixtures
 # ---------------------------------------------------------------------------
 
+
 @pytest.fixture(scope="module")
 def client(check_reflow_manager):
     with httpx.Client(base_url=REFLOW_MANAGER_URL, timeout=120.0) as c:
@@ -65,6 +67,7 @@ def client(check_reflow_manager):
 # ---------------------------------------------------------------------------
 # P1.1 – Worker Error Propagation
 # ---------------------------------------------------------------------------
+
 
 class TestWorkerErrorPropagation:
     """P1.1: failed jobs expose error_message and error_traceback via /errors."""
@@ -122,6 +125,7 @@ class TestWorkerErrorPropagation:
 # P1.2 – Checkpoint / Job Terminology
 # ---------------------------------------------------------------------------
 
+
 class TestJobsEndpoint:
     """P1.2: /jobs lists an execution's jobs."""
 
@@ -147,6 +151,7 @@ class TestJobsEndpoint:
 # P1.3 – Cron Validation at Class Definition
 # ---------------------------------------------------------------------------
 
+
 class TestCronValidation:
     """P1.3: invalid cron expression raises ValueError at class-definition time."""
 
@@ -158,6 +163,7 @@ class TestCronValidation:
         from reflowfy.destinations.console import ConsoleDestination
 
         with pytest.raises(ValueError, match="invalid cron"):
+
             class BadCronPipeline(AbstractPipeline):
                 name = "bad_cron_test_pipeline_dx"
                 schedules = [ScheduledRun(name="default", cron="not-a-cron")]
@@ -203,6 +209,7 @@ class TestCronValidation:
         from reflowfy.destinations.console import ConsoleDestination
 
         with pytest.raises(ValueError, match="invalid cron"):
+
             class SixFieldCronPipeline(AbstractPipeline):
                 name = "six_field_cron_pipeline_dx"
                 # 6 fields — Quartz style, not valid in croniter
@@ -221,6 +228,7 @@ class TestCronValidation:
 # ---------------------------------------------------------------------------
 # P1.4 – Deduplication Audit Trail
 # ---------------------------------------------------------------------------
+
 
 class TestDeduplicationAuditTrail:
     """P1.4: deduplicated_jobs count is surfaced in execution stats."""
@@ -257,6 +265,7 @@ class TestDeduplicationAuditTrail:
 # P2.3 – Async/Sync Bridging Fix
 # ---------------------------------------------------------------------------
 
+
 class TestAsyncSyncBridging:
     """P2.3: a run's event loop doesn't break the service's."""
 
@@ -274,6 +283,7 @@ class TestAsyncSyncBridging:
 # P2.5 – ExecutionContext Enrichment
 # ---------------------------------------------------------------------------
 
+
 class TestExecutionContextEnrichment:
     """P2.5: job metadata includes batch_number and total_batches."""
 
@@ -288,9 +298,9 @@ class TestExecutionContextEnrichment:
         for job in jobs:
             payload = job.get("job_payload") or {}
             metadata = payload.get("metadata", {}) if isinstance(payload, dict) else {}
-            assert "batch_number" in metadata, (
-                f"Job {job['job_id']} missing batch_number in metadata"
-            )
+            assert (
+                "batch_number" in metadata
+            ), f"Job {job['job_id']} missing batch_number in metadata"
 
     @pytest.mark.dx
     def test_job_metadata_has_total_batches(self, client):
@@ -303,9 +313,9 @@ class TestExecutionContextEnrichment:
         for job in jobs:
             payload = job.get("job_payload") or {}
             metadata = payload.get("metadata", {}) if isinstance(payload, dict) else {}
-            assert "total_batches" in metadata, (
-                f"Job {job['job_id']} missing total_batches in metadata"
-            )
+            assert (
+                "total_batches" in metadata
+            ), f"Job {job['job_id']} missing total_batches in metadata"
 
     @pytest.mark.dx
     def test_batch_numbers_are_consistent(self, client):
@@ -320,9 +330,9 @@ class TestExecutionContextEnrichment:
             bn = metadata.get("batch_number", 0)
             tb = metadata.get("total_batches", 0)
             if tb > 0:
-                assert 1 <= bn <= tb, (
-                    f"batch_number={bn} out of range [1, {tb}] for job {job['job_id']}"
-                )
+                assert (
+                    1 <= bn <= tb
+                ), f"batch_number={bn} out of range [1, {tb}] for job {job['job_id']}"
 
     @pytest.mark.dx
     def test_execution_context_has_new_fields(self):
@@ -345,6 +355,7 @@ class TestExecutionContextEnrichment:
 # ---------------------------------------------------------------------------
 # P3.1 – Scheduling HA (distributed lock already in place)
 # ---------------------------------------------------------------------------
+
 
 class TestSchedulingHA:
     """P3.1: PipelineScheduler uses SELECT FOR UPDATE SKIP LOCKED."""

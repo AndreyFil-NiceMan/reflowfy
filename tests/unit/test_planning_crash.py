@@ -71,8 +71,13 @@ def _jobs(db: Session, n: int) -> List[str]:
     ids = [f"j{i}" for i in range(n)]
     for job_id in ids:
         db.add(
-            Job(job_id=job_id, execution_id="e", job_payload={"job_id": job_id},
-                batch_number=1, state="pending")
+            Job(
+                job_id=job_id,
+                execution_id="e",
+                job_payload={"job_id": job_id},
+                batch_number=1,
+                state="pending",
+            )
         )
     db.commit()
     return ids
@@ -83,8 +88,15 @@ class _Dispatcher(FakeDispatcher):
         super().__init__(db)
         self.sent: List[str] = []
 
-    async def dispatch_jobs_batch(self, jobs, pipeline_name, rate_limit=None,
-                                  on_sent=None, should_stop=None, on_unsendable=None):
+    async def dispatch_jobs_batch(
+        self,
+        jobs,
+        pipeline_name,
+        rate_limit=None,
+        on_sent=None,
+        should_stop=None,
+        on_unsendable=None,
+    ):
         for payload in jobs:
             self.sent.append(payload["job_id"])
             on_sent(payload)
@@ -238,8 +250,13 @@ def test_a_just_created_execution_is_not_mistaken_for_an_orphan(db, monkeypatch)
 
 def test_recovery_finds_pending_executions_with_unfinished_plans(db):
     for i, (state, flag) in enumerate(
-        [("pending", False), ("pending", True), ("running", True), ("running", False),
-         ("completed", False)]
+        [
+            ("pending", False),
+            ("pending", True),
+            ("running", True),
+            ("running", False),
+            ("completed", False),
+        ]
     ):
         db.add(Execution(execution_id=f"e{i}", pipeline_name="p", state=state, plan_complete=flag))
     db.commit()
@@ -306,8 +323,14 @@ def test_a_finished_plan_flips_the_flag_and_releases_the_lease(db, engine, monke
 
     monkeypatch.undo()  # use the real registry for this one
     assert pipeline_registry.get("planning_crash_tiny") is not None
-    db.add(Execution(execution_id="e", pipeline_name="planning_crash_tiny", state="pending",
-                     plan_complete=False))
+    db.add(
+        Execution(
+            execution_id="e",
+            pipeline_name="planning_crash_tiny",
+            state="pending",
+            plan_complete=False,
+        )
+    )
     db.commit()
     runner = _runner(db)
     monkeypatch.setattr(PipelineRunner, "_drive_execution", lambda *a, **k: (0, 0, 0))

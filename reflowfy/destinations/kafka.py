@@ -122,7 +122,7 @@ class KafkaDestination(ConnectedDestination[AIOKafkaProducer]):
         self,
         bootstrap_servers: Union[str, List[str]],
         topic: str,
-        compression_type: str = "gzip",
+        compression_type: Optional[str] = "gzip",
         retry_config: Optional[RetryConfig] = None,
         security_protocol: Optional[str] = None,
         sasl_mechanism: Optional[str] = None,
@@ -556,7 +556,7 @@ def _object_key(value: Any) -> str:
 def kafka_destination(
     bootstrap_servers: Union[str, List[str]],
     topic: str,
-    compression_type: str = "gzip",
+    compression_type: Optional[str] = "gzip",
     retry_config: Optional[RetryConfig] = None,
     security_protocol: Optional[str] = None,
     sasl_mechanism: Optional[str] = None,

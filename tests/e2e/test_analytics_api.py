@@ -171,9 +171,11 @@ class TestAFinishedRun:
         overview = _get(api, "/analytics/overview", **{"from": finished.since})
         by_outcome = overview["jobs_by_outcome"]
         assert min(by_outcome[o] for o in ("completed", "failed", "skipped")) >= 1
-        assert overview["jobs"] == sum(by_outcome.values())
+        # A job cancelled before it ran, by a test beside this one, is no job that ended by running.
+        assert overview["jobs"] == sum(by_outcome.values()) - by_outcome.get("cancelled", 0)
         assert overview["failures"] == by_outcome["failed"]
-        assert sum(sum(h["jobs"].values()) for h in overview["hourly"]) == overview["jobs"]
+        by_hour = sum(sum(h["jobs"].values()) for h in overview["hourly"])
+        assert by_hour == sum(by_outcome.values())
         assert (
             PIPELINE in [p["pipeline"] for p in overview["top_failing"]]
             or len(overview["top_failing"]) == 10

@@ -141,7 +141,11 @@ def test_an_on_record_sent_that_fails_never_fails_the_write(api, wait_for_pipeli
 
 @pytest.mark.parametrize(
     "how, told",
-    [("headers", "record 1 of 3 must map str to str"), ("endless", "append without bound")],
+    [
+        ("headers", "record 1 of 3 must map str to str"),
+        ("endless", "append without bound"),
+        ("kafka", "Failed to send to topic 'e2e-untangle': record 1 of 3"),
+    ],
 )
 def test_a_mistake_only_the_job_can_tell_fails_it_with_what_is_wrong(
     api, wait_for_pipeline_completion, how, told
@@ -168,12 +172,13 @@ def test_the_records_left_by_an_earlier_run_go_where_the_hook_now_sends_them(
     api, wait_for_pipeline_completion
 ):
     """The hook is asked again for the records left and answers a router, which leaves one out:
-    only what it routed is claimed, so a later run still sends the other."""
+    only what it routed is claimed, so the third run asks about the other again."""
     run = f"untangle-{uuid.uuid4().hex[:10]}"
-    for last in (3, 6):
+    for last, known, skipped in ((3, 0, 0), (6, 3, 1), (6, 5, 1)):
         stats = wait_for_pipeline_completion(_run("e2e_untangle_overlap", run=run, last=last))
         assert stats["state"] == "completed", stats
-    assert (stats["records_deduplicated"], stats["records_skipped"]) == (3, 1), stats
+        counts = (stats["records_deduplicated"], stats["records_skipped"])
+        assert counts == (known, skipped), stats
     assert (_received(run), _received(f"{run}-left")) == ([1, 2, 3], [4, 6])
 
 
@@ -206,3 +211,15 @@ def test_a_limited_job_whose_run_is_cancelled_during_a_send_is_not_parked_again(
     assert job["state"] == "cancelled", job
     assert "7 of its records were not sent" in job["error_message"], job
     assert _received(run) == [1]
+
+
+def test_a_step_that_asks_for_a_wait_is_retried_after_it(api, wait_for_pipeline_completion):
+    """``job_retry`` would wait one second; the error, a class inside another, asks for four."""
+    run = f"untangle-{uuid.uuid4().hex[:10]}"
+    started = time.time()
+    execution_id = _run("e2e_untangle_overlap", run=run, how="cut")
+    stats = wait_for_pipeline_completion(execution_id)
+    assert stats["state"] == "completed" and time.time() - started >= 4, stats
+    [job] = _jobs(api, execution_id)
+    assert job["stats"]["retry_count"] == 1, job
+    assert _received(run) == [1, 2, 3]

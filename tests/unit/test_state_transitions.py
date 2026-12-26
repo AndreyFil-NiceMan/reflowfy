@@ -129,7 +129,9 @@ def test_ending_an_execution_cancels_what_no_worker_started_then_tells(
     monkeypatch.setattr(
         ExecutionManager,
         "_notify_terminal",
-        lambda self, key, to: told.append((key, to, db.query(Job).filter_by(state="cancelled").count())),
+        lambda self, key, to: told.append(
+            (key, to, db.query(Job).filter_by(state="cancelled").count())
+        ),
     )
     ended = ExecutionManager(db).end_execution("e", state)
     assert (ended.execution.state, ended.cancelled_jobs) == (state, cancelled)

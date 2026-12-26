@@ -61,8 +61,14 @@ def test_simultaneous_executions_each_get_their_own_jobs(tmp_path, monkeypatch, 
     Session = sessionmaker(bind=engine)
     with Session() as db:
         for k in range(1, executions + 1):
-            db.add(Execution(execution_id=f"e{k}", pipeline_name=_Counting.name, state="pending",
-                             plan_complete=False))
+            db.add(
+                Execution(
+                    execution_id=f"e{k}",
+                    pipeline_name=_Counting.name,
+                    state="pending",
+                    plan_complete=False,
+                )
+            )
         db.commit()
 
     # Hold every execution right after its resolve(), so all of them have resolved before
@@ -97,4 +103,6 @@ def test_simultaneous_executions_each_get_their_own_jobs(tmp_path, monkeypatch, 
             k: db.query(Job).filter(Job.execution_id == f"e{k}").count()
             for k in range(1, executions + 1)
         }
-    assert planned == {k: k for k in range(1, executions + 1)}, f"jobs planned per execution: {planned}"
+    assert planned == {
+        k: k for k in range(1, executions + 1)
+    }, f"jobs planned per execution: {planned}"
