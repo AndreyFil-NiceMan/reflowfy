@@ -23,7 +23,7 @@ from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.store.states import ExecutionState, JobState
-from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.executor import WorkerExecutor, _Park
 from reflowfy.worker.job_store import JobWrite
 from reflowfy.worker.job_stats import JobStats
 
@@ -447,3 +447,45 @@ def test_once_lost_nothing_more_is_written(db, db_path):
     stats.success = True
     assert _run(worker._save_outcome("e", "j", stats)) is JobWrite.SUPERSEDED
     assert _job_row(db).state == "running"  # still the claim's; nothing written
+
+
+def test_a_claim_whose_answer_was_lost_is_still_this_deliverys(db, db_path):
+    """The commit went through before the connection did: asked again, it finds its token."""
+    _execution(db)
+    _job(db, state="dispatched", stats={"retry_count": 2})
+    worker = _worker(db_path)
+    first, again = JobStats(), JobStats()
+    assert _run(worker._claim_job_once("j", first, "token")) is None
+    assert _run(worker._claim_job_once("j", again, "token")) is None
+    for stats in (first, again):
+        assert stats.claim_token == "token" and stats.parked_sent is None
+        assert stats.earlier is not None and stats.earlier.retries == 2
+
+
+def test_a_parked_job_does_not_go_on_without_proof_that_it_is_held(monkeypatch, db_path):
+    worker = _worker(db_path)
+
+    def broken() -> Any:
+        raise RuntimeError("refused")
+
+    monkeypatch.setattr(worker, "_async_session", broken)
+    stats = JobStats()
+    stats.claim_token = "token"
+    assert _run(worker._still_owns("j", stats)) is True  # an ordinary job goes ahead
+    stats.parked_sent = 1
+    with pytest.raises(RuntimeError):
+        _run(worker._still_owns("j", stats))
+
+
+@pytest.mark.parametrize("writes", [1, 2], ids=["park", "cancelled_instead"])
+def test_a_slice_whose_position_is_not_saved_is_no_success(monkeypatch, db_path, writes):
+    worker = _worker(db_path)
+    answers = [JobWrite.EXECUTION_ENDED, JobWrite.UNSAVED][-writes:]
+
+    async def save(*args: Any, **kwargs: Any) -> JobWrite:
+        return answers.pop(0)
+
+    monkeypatch.setattr(worker, "_save_outcome", save)
+    stats = JobStats()
+    assert _run(worker._park("e", "j", stats, _Park(sent=1, total=2, resume_in=1.0), "p")) is False
+    assert (stats.ending, stats.success, answers) == (None, False, [])
