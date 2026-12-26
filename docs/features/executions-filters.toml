@@ -42,7 +42,7 @@ unit = [
 ]
 e2e = [
     "tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_any_order_lists_each_run_once",
-    "tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_a_page_of_failed_runs_is_full_while_one_is_retried",
+    "tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_a_page_is_full_while_a_run_of_it_is_retried",
 ]
 e2e_exempt = { "reflowfy/reflow_manager/execution_list.py:55-56" = "the SQLite form of the duration; the services run on Postgres; unit tests run on SQLite", "reflowfy/reflow_manager/execution_list.py:75-76" = "the SQLite form of the bytewise order; the services run on Postgres; unit tests run on SQLite" }
 

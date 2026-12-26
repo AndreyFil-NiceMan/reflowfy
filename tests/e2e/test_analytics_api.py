@@ -21,7 +21,7 @@ import subprocess
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import httpx
 import pytest
@@ -613,23 +613,35 @@ class TestTheListsOfRuns:
             assert [r["execution_id"] for r in rows] == [execution_id]
         assert _ended(api, execution_id)["state"] == "failed"
 
-    def test_a_page_of_failed_runs_is_full_while_one_is_retried(self, api: httpx.Client) -> None:
-        """The copy of the retried run still says failed; the page goes on to the run after it."""
+    def test_a_page_is_full_while_a_run_of_it_is_retried(self, api: httpx.Client) -> None:
+        """The copy of the retried run still says failed, and that it was the shorter one: each
+        page goes on to the run after it."""
         since = (_now() - timedelta(seconds=1)).isoformat()
-        older = _run(api, [{"id": 1, "fail": True}])
-        assert _ended(api, older)["state"] == "failed"
+        older = _run(api, [{"id": 1, "seconds": 8}, {"id": 2, "fail": True}])
+        ended = _ended(api, older)
+        lasted = _utc(ended["completed_at"]) - _utc(ended["created_at"])
         # Its job runs for some seconds each time, so that it is running while the list is read.
         retried = _run(api, [{"id": 1, "seconds": 5}, {"id": 2, "fail": True}])
-        assert _ended(api, retried)["state"] == "failed"
+        began = _utc(_ended(api, retried)["created_at"])
         wait_until_copied([older, retried])
-        asked = {"pipeline": PIPELINE, "from": since, "state": "failed", "limit": 1}
-        first = _get(api, "/analytics/executions", **asked)
-        assert [r["execution_id"] for r in first["executions"]] == [retried]
+        asked = {"pipeline": PIPELINE, "from": since, "limit": 1}
+        shortest = {**asked, "sort": "duration", "order": "asc"}
+
+        def page(**params: Any) -> Tuple[List[str], Optional[str]]:
+            answer = _get(api, "/analytics/executions", **params)
+            return [r["execution_id"] for r in answer["executions"]], answer["next_cursor"]
+
+        assert page(**asked, state="failed")[0] == [retried]
+        assert page(**shortest)[0] == [retried]
+        # Open again it lasts until now, which is longer than the other one.
+        _eventually(lambda: _now() - began, lambda so_far: so_far > lasted)
         assert api.post(f"/executions/{retried}/retry-failed").status_code == 200
-        page = _get(api, "/analytics/executions", **asked)
+        failed, first = page(**asked, state="failed"), page(**shortest)
+        second = page(**shortest, cursor=first[1])
         assert _get(api, f"/executions/{retried}/stats")["state"] == "running"
-        assert [r["execution_id"] for r in page["executions"]] == [older]
-        assert page["next_cursor"] is None
+        assert failed == ([older], None)
+        assert first[0] == [older] and first[1]
+        assert second == ([retried], None)
         assert _ended(api, retried)["state"] == "failed"
 
 
