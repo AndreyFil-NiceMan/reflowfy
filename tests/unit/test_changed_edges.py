@@ -15,7 +15,7 @@ from reflowfy.destinations.api import origin
 from reflowfy.destinations.fan_out import fan_out
 from reflowfy.core.record_templates import json_problem as _json_problem
 from reflowfy.destinations.record import RecordDestinationError
-from reflowfy.execution.distributed_executor import _rejection
+from reflowfy.api.run_client import _rejection
 from reflowfy.reflow_manager.dispatcher import KafkaDispatcher
 from reflowfy.reflow_manager.lifecycle import _chained_depth
 from reflowfy.reflow_manager.redaction import _redact_stats

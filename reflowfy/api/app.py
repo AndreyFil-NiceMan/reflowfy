@@ -26,6 +26,7 @@ from reflowfy.observability.logging import setup_logging
 from reflowfy.observability.tracing import init_tracing, instrument_fastapi, shutdown_tracing
 from reflowfy.contracts.requests import SHORT_FORWARD_TIMEOUT_SECONDS
 from reflowfy.api.manager_client import manager_url
+from reflowfy.api.run_client import RunClient
 from reflowfy.api.routes import create_pipeline_routes, pipeline_folder, pipeline_route_base
 from reflowfy.api.manager_proxy import router as manager_router
 from reflowfy.api.event_routes import router as event_router
@@ -33,7 +34,6 @@ from reflowfy.api.execution_routes import router as execution_router
 from reflowfy.api.schedule_routes import router as schedule_router
 from reflowfy.api.ui import mount_ui
 from reflowfy.core.push_pipeline import PushPipeline
-from reflowfy.execution.distributed_executor import DistributedExecutor
 
 # Named explicitly: the Dockerfiles start this with `python -m`, where __name__ is "__main__" and a
 # logger named after it sits outside the "reflowfy" logger the JSON/Elasticsearch handlers hang off.
@@ -224,7 +224,7 @@ def setup_pipeline_routes(app: FastAPI) -> None:
 
     # One client for every route: each run names its mode (local = the manager's
     # in-process dispatcher, distributed = Kafka + workers).
-    client = DistributedExecutor(reflow_manager_url=manager_url())
+    client = RunClient(manager_url())
 
     # Create routes for each pipeline. Sorted by folder so Swagger lists the
     # top-level "pipelines" section first, then each subfolder's section.

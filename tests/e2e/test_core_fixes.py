@@ -376,43 +376,39 @@ class TestRecordRateOnTheWorker:
 
 
 class TestApiToManagerErrors:
-    """The API's client for the manager's ``/run`` (``DistributedExecutor``), driven from
+    """The API's client for the manager's ``/run`` (``RunClient``), driven from
     here against the stack's manager."""
 
-    class _Pipeline:
-        name = "e2e_gc_child"
+    _PIPELINE = "e2e_gc_child"
 
     def test_a_manager_422_with_a_list_detail_is_the_answer(self, manager):
-        from reflowfy.execution.distributed_executor import DistributedExecutor
+        from reflowfy.api.run_client import RunClient, RunRefused
 
-        client = DistributedExecutor(reflow_manager_url=REFLOW_MANAGER_URL)
+        client = RunClient(REFLOW_MANAGER_URL)
         try:
-            status = client.execute(
-                self._Pipeline(), {"run": _run_key("gc422")}, rate_limit_override=-1.0
-            )
+            with pytest.raises(RunRefused) as refused:
+                client.start(self._PIPELINE, {"run": _run_key("gc422")}, rate_limit=-1.0)
         finally:
             client.close()
 
-        assert status.state == "failed"
-        assert status.metadata.get("rejected") is True, status.metadata
+        assert refused.value.execution_id is None  # none was created
         # FastAPI's validation detail is a list: it is passed on as JSON, not dropped.
-        assert status.error_message.startswith("[{"), status.error_message
-        assert "greater_than_equal" in status.error_message
-        assert "rate_limit" in status.error_message
+        message = str(refused.value)
+        assert message.startswith("[{"), message
+        assert "greater_than_equal" in message
+        assert "rate_limit" in message
 
     def test_an_unreachable_manager_is_an_upstream_error_with_nothing_created(self):
-        from reflowfy.execution.distributed_executor import DistributedExecutor
+        from reflowfy.api.run_client import ManagerFailed, RunClient
 
-        client = DistributedExecutor(reflow_manager_url="http://127.0.0.1:9", timeout=5)
+        client = RunClient("http://127.0.0.1:9", timeout=5)
         try:
-            status = client.execute(self._Pipeline(), {"run": "never"})
+            with pytest.raises(ManagerFailed, match="^ReflowManager HTTP error: ") as failed:
+                client.start(self._PIPELINE, {"run": "never"})
         finally:
             client.close()
 
-        assert status.state == "failed"
-        assert status.error_message.startswith("ReflowManager HTTP error: "), status
-        assert status.metadata.get("upstream_error") is True, status.metadata
-        assert status.metadata.get("not_created") is True, status.metadata
+        assert failed.value.execution_id is None  # none was created
 
 
 class TestOpenApiDocument:

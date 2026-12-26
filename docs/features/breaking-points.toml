@@ -69,7 +69,7 @@ what = "The API waits for the manager's /run in a thread, not on its event loop"
 source = [
     "reflowfy/api/app.py",
     "reflowfy/api/routes.py",
-    "reflowfy/execution/distributed_executor.py",
+    "reflowfy/api/run_client.py",
 ]
 unit = ["tests/unit/test_manager_never_locks_up.py::test_a_manager_that_does_not_answer_leaves_the_api_answering"]
 e2e = ["tests/e2e/test_manager_never_locks_up.py::test_open_runs_leave_every_route_answering"]

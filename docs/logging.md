@@ -38,6 +38,7 @@ Every log line is one ECS-shaped JSON object (`LOG_JSON=false` gives text with t
 
 - `api/app.py`: `no_pipelines`, `pipeline_route_failed`, `routes_ready`, `routes_setup`, `service_listen`, `service_start`, `status_manager_unreachable`
 - `api/routes.py`: `route_registered`, `run_failed`, `run_finished`, `run_requested`
+- `api/run_client.py` (logger `reflowfy.execution.distributed_executor`): `execution_submit`, `execution_submit_confirmed`, `execution_submit_error`, `execution_submit_rejected`, `execution_submitted`
 - `core/abstract_pipeline.py`: `pipeline_register_failed`
 - `core/api_auth.py`: `auth_configured`, `auth_rejected`
 - `core/health.py`: `health_check_failed`
@@ -50,7 +51,6 @@ Every log line is one ECS-shaped JSON object (`LOG_JSON=false` gives text with t
 - `destinations/pool.py`: `pool_closed`, `pool_config_invalid`, `pool_connection_close_error`, `pool_connection_created`, `pool_connection_evicted`, `pool_connection_reused`, `pool_opened`
 - `core/retry.py`: `step_retry`
 - `destinations/record.py`: `destination_optional_failed`, `destination_optional_unhealthy`, `destination_per_record`, `records_all_skipped`, `records_routed`, `records_skipped`
-- `execution/distributed_executor.py`: `execution_submit`, `execution_submit_error`, `execution_submit_rejected`, `execution_submitted`
 - `core/spans.py`: `span_not_described`
 - `execution/job_runner.py`: `job_dropped`, `records_skipped`, `skipjob_raised`
 - `execution/transformation_runner.py`: `transform_declined`, `transform_per_record_start`

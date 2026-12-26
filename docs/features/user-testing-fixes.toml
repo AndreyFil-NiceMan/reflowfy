@@ -924,17 +924,17 @@ a 502 naming REFLOWFY_API_TOKEN), answers with the manager's reason and no execu
 source = [
     "reflowfy/core/pipeline_starts.py",
     "reflowfy/api/routes.py",
-    "reflowfy/execution/distributed_executor.py",
+    "reflowfy/api/run_client.py",
 ]
 unit = [
     "tests/unit/test_pipeline_starts.py::test_a_request_that_can_never_run_fails_at_the_call",
     "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_a_run_the_manager_refused_names_no_execution",
     "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_a_run_the_manager_never_got_names_no_execution",
     "tests/unit/test_api_routes_unit.py::TestForwardingToManager::test_manager_error_response_fails_the_run",
-    "tests/unit/test_distributed_executor.py::TestExecute::test_a_refusal_carries_the_managers_reason_not_its_address",
-    "tests/unit/test_distributed_executor.py::TestExecute::test_the_manager_refusing_the_apis_token_is_an_upstream_error",
-    "tests/unit/test_distributed_executor.py::TestExecute::test_a_refusal_without_a_text_reason",
-    "tests/unit/test_distributed_executor.py::TestExecute::test_a_refusal_that_is_not_json_keeps_the_http_error",
+    "tests/unit/test_run_client.py::TestExecute::test_a_refusal_carries_the_managers_reason_not_its_address",
+    "tests/unit/test_run_client.py::TestExecute::test_the_manager_refusing_the_apis_token_is_an_upstream_error",
+    "tests/unit/test_run_client.py::TestExecute::test_a_refusal_without_a_text_reason",
+    "tests/unit/test_run_client.py::TestExecute::test_a_refusal_that_is_not_json_keeps_the_http_error",
 ]
 e2e = [
     "tests/e2e/test_round3_fixes.py::TestStartPipelineRecords::test_records_that_are_not_a_list_fail_the_job_that_asked",
@@ -946,7 +946,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_round3_fixes.py::test_a_run_the_manager_refuses_answers_its_reason_with_no_execution_id",
     "tests/e2e_distributed/test_review32_h.py::test_a_run_sent_while_the_manager_is_down_is_a_502_naming_no_execution",
 ]
-e2e_exempt = { "reflowfy/execution/distributed_executor.py:248-253" = "the manager refusing the API's own token: both stacks give the API and the manager one REFLOWFY_API_TOKEN, unit-tested", "reflowfy/execution/distributed_executor.py:327-327" = "_rejection is only asked about a non-upstream error, and an httpx error that is neither a TransportError nor an HTTPStatusError (DecodingError, TooManyRedirects) needs a manager that answers with a broken body or redirects, which the stack's manager never does, unit-tested", "reflowfy/execution/distributed_executor.py:330-331" = "a 4xx from /run whose body is not JSON: the manager (FastAPI) always answers its 4xx in JSON, unit-tested" }
+e2e_exempt = { "reflowfy/api/run_client.py:216-220" = "the manager refusing the API's own token: both stacks give the API and the manager one REFLOWFY_API_TOKEN, unit-tested", "reflowfy/api/run_client.py:260-260" = "_rejection is only asked about a non-upstream error, and an httpx error that is neither a TransportError nor an HTTPStatusError (DecodingError, TooManyRedirects) needs a manager that answers with a broken body or redirects, which the stack's manager never does, unit-tested", "reflowfy/api/run_client.py:269-270" = "a 4xx from /run whose body is not JSON: the manager (FastAPI) always answers its 4xx in JSON, unit-tested" }
 
 [cover.observability]
 none = "a refusal: the API answers 422/502 with the manager's reason; the job fails as an ordinary PipelineStartError"
@@ -1165,7 +1165,7 @@ what = """A run through the API without ?mode uses the manager's EXECUTION_MODE 
 says which (it forced distributed, which failed on the local stack)."""
 source = [
     "reflowfy/api/routes.py",
-    "reflowfy/execution/distributed_executor.py",
+    "reflowfy/api/run_client.py",
     "reflowfy/reflow_manager/app.py",
     "reflowfy/reflow_manager/schemas.py",
 ]
@@ -1173,8 +1173,8 @@ unit = [
     "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_no_mode_leaves_it_to_the_manager_and_rate_limit_is_forwarded",
     "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_the_answer_names_the_mode_the_manager_runs",
     "tests/unit/test_api_routes_unit.py::TestForwardingToManager::test_a_run_without_mode_sends_none_and_answers_with_the_managers_mode",
-    "tests/unit/test_distributed_executor.py::TestExecute::test_the_mode_the_manager_answers_is_kept_on_the_status",
-    "tests/unit/test_distributed_executor.py::TestExecute::test_a_named_mode_is_sent_and_an_answer_without_one_adds_none",
+    "tests/unit/test_run_client.py::TestExecute::test_the_mode_the_manager_answers_is_kept_on_the_status",
+    "tests/unit/test_run_client.py::TestExecute::test_a_named_mode_is_sent_and_an_answer_without_one_adds_none",
     "tests/unit/test_manager_app_routes.py::test_run_answers_with_the_managers_mode_when_the_request_names_none",
     "tests/unit/test_manager_app_routes.py::test_run_answers_with_the_requests_mode_when_it_names_one",
 ]

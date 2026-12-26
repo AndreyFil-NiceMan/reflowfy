@@ -3,7 +3,7 @@
 import json
 import logging
 import types
-from typing import Any, Dict, Iterator, List, Literal
+from typing import Any, Dict, Iterator, List, Literal, Optional
 from unittest.mock import MagicMock
 
 import httpx
@@ -20,8 +20,7 @@ from reflowfy.api.routes import (
     pipeline_folder,
 )
 from reflowfy.core.abstract_pipeline import PipelineParameter
-from reflowfy.execution.distributed_executor import DistributedExecutor, ExecutionStatus
-from reflowfy.store.states import ExecutionState
+from reflowfy.api.run_client import AcceptedRun, ManagerFailed, RunClient, RunRefused
 
 
 class RouteParams(RuntimeParams, total=False):
@@ -95,19 +94,15 @@ def make_pipeline() -> Iterator[Any]:
         pipeline_registry.unregister(name)
 
 
-def _executor(state: ExecutionState = ExecutionState.RUNNING, error: str = "") -> MagicMock:
+def _executor(error: Optional[Exception] = None) -> MagicMock:
     executor = MagicMock()
 
-    def execute(pipeline, runtime_params, **kwargs):  # type: ignore[no-untyped-def]
-        return ExecutionStatus(
-            execution_id="exec-1",
-            pipeline_name=pipeline.name,
-            state=state,
-            total_jobs=4,
-            error_message=error or None,
-        )
+    def start(pipeline_name: str, **kwargs: Any) -> AcceptedRun:
+        if error is not None:
+            raise error
+        return AcceptedRun("exec-1", pipeline_name, "http://manager")
 
-    executor.execute.side_effect = execute
+    executor.start.side_effect = start
     return executor
 
 
@@ -143,7 +138,7 @@ class TestNonStringChoices:
     ) -> None:
         response, client = self._run(make_pipeline, query)
         assert response.status_code == 200, response.text
-        sent = client.execute.call_args.kwargs["runtime_params"]
+        sent = client.start.call_args.kwargs["runtime_params"]
         assert {k: sent[k] for k in expected} == expected
         assert type(sent["shard"]) is int  # not the text "1"
 
@@ -156,7 +151,7 @@ class TestNonStringChoices:
     def test_a_value_not_listed_or_missing_is_a_422(self, make_pipeline: Any, query: str) -> None:
         response, client = self._run(make_pipeline, query)
         assert response.status_code == 422
-        client.execute.assert_not_called()
+        client.start.assert_not_called()
 
     def test_swagger_still_offers_the_choices(self, make_pipeline: Any) -> None:
         pipeline = make_pipeline("routes_choice_kinds", ChoiceKindParams)
@@ -267,11 +262,11 @@ class TestRunRouteRequests:
         assert body["mode"] == "local"
         assert body["pipeline_name"] == "routes_run_local"
         assert body["rate_limit"] is None
-        assert body["status"]["total_jobs"] == 4
-        kwargs = manager.execute.call_args.kwargs
+        assert body["status"]["total_jobs"] == 0
+        kwargs = manager.start.call_args.kwargs
         assert kwargs["mode"] == "local"
-        assert kwargs["pipeline"] is pipeline
-        assert kwargs["rate_limit_override"] is None
+        assert kwargs["pipeline_name"] == pipeline.name
+        assert kwargs["rate_limit"] is None
         assert kwargs["runtime_params"] == {
             "env": "prod",
             "tags": ["a", "b"],
@@ -288,9 +283,9 @@ class TestRunRouteRequests:
         # The manager did not say (an executor that reports no mode): the old default.
         assert resp.json()["mode"] == "distributed"
         assert resp.json()["rate_limit"] == 120
-        kwargs = manager.execute.call_args.kwargs
+        kwargs = manager.start.call_args.kwargs
         assert kwargs["mode"] is None
-        assert kwargs["rate_limit_override"] == 120
+        assert kwargs["rate_limit"] == 120
         assert kwargs["runtime_params"] == {"verbose": True}  # env: the manager's default
 
     @pytest.mark.parametrize(
@@ -307,14 +302,10 @@ class TestRunRouteRequests:
     ):
         manager = _executor()
 
-        def execute(pipeline: Any, runtime_params: Any, **kwargs: Any) -> ExecutionStatus:
-            status = ExecutionStatus(
-                execution_id="exec-1", pipeline_name=pipeline.name, state=ExecutionState.RUNNING
-            )
-            status.metadata["mode"] = manager_mode
-            return status
+        def start(pipeline_name: str, **kwargs: Any) -> AcceptedRun:
+            return AcceptedRun("exec-1", pipeline_name, "http://manager", mode=manager_mode)
 
-        manager.execute.side_effect = execute
+        manager.start.side_effect = start
         pipeline = make_pipeline("routes_run_mode", ScalarParams)
 
         resp = TestClient(_app(pipeline, manager)).post(f"/pipelines/routes_run_mode/run{query}")
@@ -322,7 +313,7 @@ class TestRunRouteRequests:
         assert resp.status_code == 200, resp.text
         assert resp.json()["mode"] == answered
         expected_sent = query.partition("=")[2] or None
-        assert manager.execute.call_args.kwargs["mode"] == expected_sent
+        assert manager.start.call_args.kwargs["mode"] == expected_sent
 
     @pytest.mark.parametrize(
         "sent, forwarded", [(None, None), ("  month-end fix ", "month-end fix"), ("   ", None)]
@@ -340,7 +331,7 @@ class TestRunRouteRequests:
             resp = TestClient(app).post("/pipelines/routes_run_reason/run", params=query)
 
         assert resp.status_code == 200, resp.text
-        call = manager.execute.call_args.kwargs
+        call = manager.start.call_args.kwargs
         assert call["reason"] == forwarded
         assert call["runtime_params"] == {"reason": "theirs"}
         (requested,) = [r for r in caplog.records if getattr(r, "event", "") == "run_requested"]
@@ -352,7 +343,7 @@ class TestRunRouteRequests:
         client = TestClient(_app(make_pipeline("routes_run_reason_long", ScalarParams), manager))
         url = "/pipelines/routes_run_reason_long/run"
         assert client.post(url, params={"run_reason": "x" * 501}).status_code == 422
-        manager.execute.assert_not_called()
+        manager.start.assert_not_called()
         assert client.post(url, params={"run_reason": f" {'x' * 500} "}).status_code == 200
 
     def test_record_rate_limit_is_forwarded_and_documented(self, make_pipeline):
@@ -367,7 +358,7 @@ class TestRunRouteRequests:
 
         assert resp.status_code == 200, resp.text
         assert resp.json()["record_rate_limit"] == 30
-        assert manager.execute.call_args.kwargs["record_rate_limit_override"] == 30
+        assert manager.start.call_args.kwargs["record_rate_limit"] == 30
         bad = TestClient(app).post("/pipelines/routes_run_records/run?record_rate_limit=-1")
         assert bad.status_code == 422
 
@@ -389,11 +380,11 @@ class TestRunRouteRequests:
         resp = client.post(f"/pipelines/routes_invalid/run?{query}", json=body)
 
         assert resp.status_code == 422
-        manager.execute.assert_not_called()
+        manager.start.assert_not_called()
 
     def test_executor_exception_is_a_500_with_the_message(self, make_pipeline):
         broken = MagicMock()
-        broken.execute.side_effect = RuntimeError("no answer from http://u:p4ss@manager")
+        broken.start.side_effect = RuntimeError("no answer from http://u:p4ss@manager")
         pipeline = make_pipeline("routes_raises", ScalarParams)
         client = TestClient(_app(pipeline, broken))
 
@@ -403,7 +394,7 @@ class TestRunRouteRequests:
         assert resp.json()["detail"] == "no answer from http://u:***@manager"
 
     def test_failed_execution_is_a_422_naming_the_execution(self, make_pipeline):
-        failing = _executor(ExecutionState.FAILED, error="source unreachable")
+        failing = _executor(RunRefused("source unreachable", "exec-1"))
         pipeline = make_pipeline("routes_failed", ScalarParams)
         client = TestClient(_app(pipeline, failing))
 
@@ -416,15 +407,7 @@ class TestRunRouteRequests:
         }
 
     def test_a_run_the_manager_refused_names_no_execution(self, make_pipeline):
-        refused = _executor(ExecutionState.FAILED, error="Parameter 'records' must not be empty")
-        execute = refused.execute.side_effect
-
-        def rejected(pipeline: Any, runtime_params: Any, **kwargs: Any) -> Any:
-            status = execute(pipeline, runtime_params, **kwargs)
-            status.metadata["rejected"] = True
-            return status
-
-        refused.execute.side_effect = rejected
+        refused = _executor(RunRefused("Parameter 'records' must not be empty"))
         pipeline = make_pipeline("routes_refused", ScalarParams)
         client = TestClient(_app(pipeline, refused))
 
@@ -435,15 +418,7 @@ class TestRunRouteRequests:
 
     def test_a_run_the_manager_never_got_names_no_execution(self, make_pipeline):
         # The manager refused the API's own token: a 502 named an id whose /status was 404.
-        failed = _executor(ExecutionState.FAILED, error="The manager refused the API's token")
-        execute = failed.execute.side_effect
-
-        def never_created(pipeline: Any, runtime_params: Any, **kwargs: Any) -> Any:
-            status = execute(pipeline, runtime_params, **kwargs)
-            status.metadata.update(upstream_error=True, not_created=True)
-            return status
-
-        failed.execute.side_effect = never_created
+        failed = _executor(ManagerFailed("The manager refused the API's token"))
         pipeline = make_pipeline("routes_never_created", ScalarParams)
         client = TestClient(_app(pipeline, failed))
 
@@ -463,7 +438,7 @@ class TestRunRouteRequests:
         pipeline = make_pipeline("routes_body_default", BodyDefaultParams)
         resp = TestClient(_app(pipeline, manager)).post("/pipelines/routes_body_default/run")
         assert resp.status_code == 200, resp.text
-        assert manager.execute.call_args.kwargs["runtime_params"] == {}
+        assert manager.start.call_args.kwargs["runtime_params"] == {}
         assert pipeline.resolve({}).params["tags"] == ["a"]
 
     def test_an_optional_body_parameter_left_out_is_not_sent_as_null(self, make_pipeline):
@@ -473,7 +448,7 @@ class TestRunRouteRequests:
         TestClient(_app(pipeline, manager)).post(
             "/pipelines/routes_body_null/run", json={"tags": ["b"]}
         )
-        assert manager.execute.call_args.kwargs["runtime_params"] == {"tags": ["b"]}
+        assert manager.start.call_args.kwargs["runtime_params"] == {"tags": ["b"]}
 
     def test_a_body_without_the_optional_list_keeps_what_it_sends(self, make_pipeline):
         manager = _executor()
@@ -482,7 +457,7 @@ class TestRunRouteRequests:
             "/pipelines/routes_body_given/run", json={"tags": ["b"]}
         )
         assert resp.status_code == 200, resp.text
-        assert manager.execute.call_args.kwargs["runtime_params"]["tags"] == ["b"]
+        assert manager.start.call_args.kwargs["runtime_params"]["tags"] == ["b"]
 
     def test_an_undeclared_query_parameter_is_refused(self, make_pipeline):
         manager = _executor()
@@ -496,7 +471,7 @@ class TestRunRouteRequests:
             "error": "unknown query parameter(s) ['evn']",
             "declared_parameters": ["env", "verbose"],
         }
-        manager.execute.assert_not_called()
+        manager.start.assert_not_called()
 
     def test_a_body_parameter_sent_in_the_query_string_says_where_it_goes(self, make_pipeline):
         manager = _executor()
@@ -510,7 +485,7 @@ class TestRunRouteRequests:
         assert "go in the JSON request body" in detail["error"]
         assert "'tags'" in detail["error"]
         assert detail["declared_parameters"] == ["tags"]
-        manager.execute.assert_not_called()
+        manager.start.assert_not_called()
 
     def test_a_body_sent_to_a_query_only_pipeline_is_refused(self, make_pipeline):
         manager = _executor()
@@ -524,7 +499,7 @@ class TestRunRouteRequests:
         not_json = client.post("/pipelines/routes_scalar_body/run", content=b"env=prod")
         assert not_json.status_code == 422
         assert "(?" not in not_json.json()["detail"]["error"]
-        manager.execute.assert_not_called()
+        manager.start.assert_not_called()
 
     @pytest.mark.parametrize("empty", [b"", b"  ", b"{}", b"null"])
     def test_an_empty_body_is_fine(self, make_pipeline, empty):
@@ -541,16 +516,16 @@ class TestRunRouteRequests:
         resp = client.post("/pipelines/routes_typo_body/run?env=dev", json={"tags": [], "tgas": []})
 
         assert resp.status_code == 422
-        manager.execute.assert_not_called()
+        manager.start.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
-# Forwarding to the ReflowManager (real DistributedExecutor, mocked httpx)
+# Forwarding to the ReflowManager (real RunClient, mocked httpx)
 # ---------------------------------------------------------------------------
 
 
-def _distributed(handler: Any) -> DistributedExecutor:
-    executor = DistributedExecutor(reflow_manager_url="http://manager:8001/")
+def _distributed(handler: Any) -> RunClient:
+    executor = RunClient("http://manager:8001/")
     executor._client = httpx.Client(transport=httpx.MockTransport(handler))
     return executor
 
@@ -690,4 +665,4 @@ class TestPipelineFolders:
         assert response.status_code == 200, response.text
         assert response.json()["pipeline_name"] == "folders_both"
         assert client.post("/pipelines/folders_both/run?mode=local").status_code == 404
-        assert executor.execute.call_count == 1
+        assert executor.start.call_count == 1
