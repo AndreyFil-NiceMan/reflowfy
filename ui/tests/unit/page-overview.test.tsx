@@ -105,7 +105,7 @@ describe('Overview on the mock', () => {
     await onSource('mock')
     await user.type(screen.getByRole('searchbox', { name: 'Filter pipelines' }), 'finance')
     expect([...document.querySelectorAll('[data-pipeline]')].map((r) => r.getAttribute('data-pipeline')).toSorted()).toEqual(['fx_rates_ingest', 'invoice_export'])
-    for (const state of [/^Completed/, /^Failed/, /^Running/, /^Scheduled/]) await user.click(within(timeline()).getByRole('button', { name: state }))
+    for (const state of [/^Completed/, /^No jobs/, /^Failed/, /^Running/, /^Scheduled/]) await user.click(within(timeline()).getByRole('button', { name: state }))
     expect(timeline()).toHaveTextContent('No run in this range matches the filters.')
     await user.click(within(timeline()).getByRole('button', { name: /^Failed/ }))
     expect(row('fx_rates_ingest')).toBeInTheDocument()
@@ -291,7 +291,7 @@ describe('folders', () => {
     expect(button(/^crm\//)).toHaveAttribute('aria-expanded', 'false')
     expect(row('customer_sync')).toBeNull()
     expect(row('returns_backfill')).toBeInTheDocument()
-    expect(folder('crm').querySelector('.rt-strip.rt-failed')).toBeInTheDocument()
+    expect(folder('crm').querySelector('.rt-strip.rt-partial')).toBeInTheDocument()
 
     // What a filter finds shows in a closed folder too.
     await user.type(screen.getByRole('searchbox', { name: 'Filter pipelines' }), 'customer')
