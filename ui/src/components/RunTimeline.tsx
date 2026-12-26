@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { Fragment, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { Link } from 'react-router-dom'
 import { ChevronsDownUp, ChevronsUpDown } from 'lucide-react'
 import type { Counted } from '../api/runs'
@@ -62,9 +62,7 @@ interface Row {
   name: string
   folder: string
   runs: Execution[]
-  items: Item[]
-  lanes: number
-  fires: Fire[][]
+  fires: Fire[]
   totals: Totals
   active: boolean
   /** All its runs in the range had no jobs. */
@@ -111,16 +109,15 @@ export function RunTimeline({
   const [axis, width] = useWidth()
   const [hidden, setHidden] = useState<ReadonlySet<Bar>>(new Set())
   const [filter, setFilter] = useState('')
-  const [over, setOver] = useState<Over | null>(null)
   const { closed, toggle, setAll } = useClosedFolders('overview')
 
-  const x = (t: number) => ((t - from) / (to - from)) * width
   const span = to - from
-  const nowIn = now > from && now < to
 
   // Oldest first: bars are laid out in the order they started.
   const sorted = useMemo(() => runs.toSorted((a, b) => startOf(a) - startOf(b)), [runs])
   const wanted = filter.trim().toLowerCase()
+  // Made anew only when the clock or the range moves: a row is drawn again when its fires are.
+  const due = useMemo(() => schedules.map((s) => ({ pipeline: s.pipeline_name, fires: firesIn(s, [from, to], now).map((t): Fire => ({ at: t, schedule: s.schedule_name })) })), [schedules, from, to, now])
   const catalog = useMemo(() => new Map(pipelines.map((p) => [p.name, p])), [pipelines])
   const named = (name: string) => !wanted || name.toLowerCase().includes(wanted) || (catalog.get(name)?.folder ?? '').toLowerCase().includes(wanted)
 
@@ -130,11 +127,10 @@ export function RunTimeline({
   const count: Record<Bar, number> = { completed: 0, empty: 0, running: 0, partial: 0, failed: 0, paused: 0, cancelled: 0, scheduled: 0 }
   for (const e of inView) count[kindOf(e)]++
   const fires = new Map<string, Fire[]>()
-  for (const s of schedules) {
-    if (!named(s.pipeline_name)) continue
-    const times = firesIn(s, view, now).map((t) => ({ at: t, schedule: s.schedule_name }))
-    count.scheduled += times.length
-    if (times.length) fires.set(s.pipeline_name, [...(fires.get(s.pipeline_name) ?? []), ...times])
+  for (const s of due) {
+    if (!named(s.pipeline)) continue
+    count.scheduled += s.fires.length
+    if (s.fires.length) fires.set(s.pipeline, [...(fires.get(s.pipeline) ?? []), ...s.fires])
   }
 
   // A row's numbers are of all its pipeline did in the range: the filters choose what is drawn.
@@ -148,15 +144,11 @@ export function RunTimeline({
   const rows: Row[] = [...names].map((name) => {
     const all = byPipeline.get(name) ?? []
     const mine = all.filter((e) => !hidden.has(kindOf(e)))
-    const due = hidden.has('scheduled') ? [] : (fires.get(name) ?? []).toSorted((a, b) => a.at - b.at)
-    const groups = groupTimes(due.map((f) => f.at), view, width)
-    let taken = 0
     return {
       name,
       folder: catalog.get(name)?.folder ?? '',
       runs: mine,
-      ...layOut(mine, view, width, now),
-      fires: groups.map((g) => due.slice(taken, (taken += g.length))),
+      fires: hidden.has('scheduled') ? [] : (fires.get(name) ?? []).toSorted((a, b) => a.at - b.at),
       // The server names only the pipelines that finished a job.
       totals: counted ? (counted.pipelines.get(name) ?? NOTHING) : totalsOf(all, view, now),
       active: mine.some((e) => !e.completed_at),
@@ -176,9 +168,117 @@ export function RunTimeline({
   const isClosed = (folder: string) => !wanted && closed.has(folder)
   const allClosed = folders.every((f) => closed.has(f))
 
-  const tick = stepFor(span, width / 88)
-  const grid = ticks(view, tick)
-  // ---- pointer, wheel and keys ----
+  // The same functions at every render, for the rows are drawn again only when what they show changes.
+  const latest = useRef({ time, onOpen })
+  useEffect(() => {
+    latest.current = { time, onOpen }
+  })
+  const openRun = useCallback((e: Execution) => latest.current.onOpen(e), [])
+  const zoomTo = useCallback((a: number, b: number) => {
+    const margin = Math.max((b - a) * 0.08, MIN / 2)
+    latest.current.time.show([a - margin, b + margin])
+  }, [])
+
+  return (
+    <Card className="rt pb-0" render={<section />} aria-labelledby="h-timeline" data-guide="timeline">
+      {/* The legend stays on one line; the note beside it wraps instead. */}
+      <CardHeader className="has-data-[slot=card-action]:grid-cols-[minmax(150px,1fr)_minmax(0,max-content)]">
+        <CardTitle><h2 id="h-timeline">Timeline</h2></CardTitle>
+        <CardDescription className="num whitespace-normal">
+          {plural(shown.length, 'run')} · {spanText(span)} in view{note && <> · {note}</>}
+        </CardDescription>
+        <CardAction className="rt-legend" role="group" aria-label="Show runs by state">
+          {BARS.map((k) => (
+            <button
+              key={k}
+              type="button"
+              aria-pressed={!hidden.has(k)}
+              title={hidden.has(k) ? `Show ${barLabel(k).toLowerCase()} runs` : `Hide ${barLabel(k).toLowerCase()} runs`}
+              onClick={() => {
+                const next = new Set(hidden)
+                if (!next.delete(k)) next.add(k)
+                setHidden(next)
+              }}
+            >
+              <i className={`rt-${k}`} aria-hidden="true" />
+              {barLabel(k)} <span className="num">{num(count[k])}</span>
+            </button>
+          ))}
+        </CardAction>
+      </CardHeader>
+
+      <Plot time={time} axis={axis} width={width}>
+        <div className="rt-row rt-axis">
+          <div className="rt-name">
+            <Input type="search" placeholder="Filter pipelines" aria-label="Filter pipelines" value={filter} onChange={(e) => setFilter(e.target.value)} />
+            {folders.length > 1 && (
+              <Tip text={allClosed ? 'Open all folders' : 'Close all folders'}>
+                <Button variant="ghost" size="icon" aria-label={allClosed ? 'Open all folders' : 'Close all folders'} disabled={Boolean(wanted)} onClick={() => setAll(folders, !allClosed)}>
+                  {allClosed ? <ChevronsUpDown aria-hidden="true" /> : <ChevronsDownUp aria-hidden="true" />}
+                </Button>
+              </Tip>
+            )}
+          </div>
+          <div className="rt-track" ref={axis}>
+            <Ticks view={view} width={width} now={now} />
+            {now > from && now < to && (
+              <span className="rt-flag is-now" style={{ left: ((now - from) / span) * width }}>
+                Now
+              </span>
+            )}
+          </div>
+          <div className="rt-end">
+            <span>Failed</span>
+            <span>Success</span>
+          </div>
+        </div>
+
+        {groups.map((g) => (
+          <Fragment key={g.folder ? `${g.folder}/` : g.rows[0].name}>
+            {g.folder && (
+              <FolderRow group={g} closed={isClosed(g.folder)} fixed={Boolean(wanted)} dim={Boolean(look && !g.rows.some((r) => look.includes(r.name)))} view={view} width={width} now={now} onToggle={() => toggle(g.folder)} />
+            )}
+            {!isClosed(g.folder) &&
+              g.rows.map((r) => (
+                <PipelineRow key={r.name} {...r} dim={Boolean(look && !look.includes(r.name))} view={view} width={width} now={now} selected={r.runs.some((e) => e.execution_id === selected) ? selected : null} zoomTo={zoomTo} onOpen={openRun} />
+              ))}
+          </Fragment>
+        ))}
+        {rows.length === 0 && (
+          <p className="empty">No run in this range{wanted || hidden.size > 0 ? ' matches the filters' : ''}. Zoom out or go back to live.</p>
+        )}
+      </Plot>
+
+      <p className="rt-foot">
+        <span>
+          <Kbd>Drag</Kbd> across the timeline to zoom in
+        </span>
+        <span>
+          <Kbd>Ctrl</Kbd> + <Kbd>scroll</Kbd> zoom at the pointer
+        </span>
+        <span>
+          <Kbd>Shift</Kbd> + <Kbd>scroll</Kbd> move in time
+        </span>
+        <span>
+          <Kbd>Double-click</Kbd> zoom out
+        </span>
+      </p>
+    </Card>
+  )
+}
+
+/** What the bars tell the plot when the pointer is over one. */
+const TellOver = createContext<(o: Over | null) => void>(() => undefined)
+
+/** The plot and all the pointer does on it: the line under it, the range it draws, its tip, the
+ * wheel and the keys. What the pointer does is state of this part alone, and the rows (`children`)
+ * are made by its parent, so they are not drawn again at every move. */
+function Plot({ time, axis, width, children }: { time: TimeRange; axis: RefObject<HTMLDivElement | null>; width: number; children: ReactNode }) {
+  const { window: view, now } = time
+  const [from, to] = view
+  const span = to - from
+  const x = (t: number) => ((t - from) / span) * width
+  const [over, setOver] = useState<Over | null>(null)
   const plot = useRef<HTMLDivElement>(null)
   const [pointer, setPointer] = useState<{ x: number; clientX: number; clientY: number } | null>(null)
   const [drag, setDrag] = useState<{ x: number; at: number; on: boolean } | null>(null)
@@ -249,95 +349,10 @@ export function RunTimeline({
     e.preventDefault()
     does[e.key]()
   }
-
-  const zoomTo = (a: number, b: number) => {
-    const margin = Math.max((b - a) * 0.08, MIN / 2)
-    time.show([a - margin, b + margin])
-  }
-  const pointed = (o: Over) => ({ onPointerEnter: () => !drag?.on && setOver(o), onPointerLeave: () => setOver(null) })
-  const place = (left: number, w: number, lane = 0): CSSProperties => ({ left, width: w, top: BAR_TOP + lane * LANE })
-  const lines = grid.map((t) => <i key={t} className="rt-line" style={{ left: x(t) }} />)
   const fine = (t: number) => (span < HOUR ? seconds(t) : at(t))
 
-  const pipelineRow = (r: Row) => (
-    <div key={r.name} className={`rt-row${r.folder ? ' is-inside' : ''}${look && !look.includes(r.name) ? ' is-dim' : ''}`} data-pipeline={r.name}>
-      <div className="rt-name">
-        <Link to={`/pipelines/${r.name}`} title={r.name}>
-          {r.name}
-        </Link>
-      </div>
-      <div className="rt-track" style={{ height: 14 + r.lanes * LANE }}>
-        {lines}
-        {nowIn &&
-          r.items.map((i) => {
-            const end = i.runs.length === 1 ? finishAt(i.runs[0], now) : null
-            if (end === null || end - now < 20_000) return null
-            const left = x(now)
-            const cut = x(end) > width
-            const w = Math.min(x(end), width) - left
-            return (
-              <span key={i.runs[0].execution_id} className={`rt-eta num${cut ? ' is-cut' : ''}`} style={place(left, w, i.lane)} aria-hidden="true">
-                {w > 66 && `${cut ? 'until' : 'done'} ${at(end)}`}
-              </span>
-            )
-          })}
-        {r.items.map((i) =>
-          i.runs.length > 1 ? (
-            <Many key={i.runs[0].execution_id} item={i} now={now} style={place(i.left, i.width, i.lane)} pointed={pointed} zoomTo={zoomTo} />
-          ) : (
-            <One key={i.runs[0].execution_id} e={i.runs[0]} item={i} now={now} on={selected === i.runs[0].execution_id} style={place(i.left, i.width, i.lane)} pointed={pointed} onOpen={onOpen} />
-          ),
-        )}
-        {r.fires.map((f) => {
-          const last = f[f.length - 1].at
-          const w = f.length > 1 ? Math.max(x(last) - x(f[0].at) + 8, 12) : 10
-          return (
-            <button
-              key={f[0].at}
-              type="button"
-              className="rt-bar rt-scheduled is-many num"
-              style={place(x(f[0].at), w)}
-              aria-label={`${r.name}: ${f.length > 1 ? `${f.length} scheduled runs from` : 'scheduled at'} ${at(f[0].at)}`}
-              onClick={() => (f.length > 1 ? zoomTo(f[0].at, last) : undefined)}
-              {...pointed({ kind: 'fires', pipeline: r.name, fires: f })}
-            >
-              {f.length > 1 && w > 20 && num(f.length)}
-            </button>
-          )
-        })}
-      </div>
-      <End totals={r.totals} empty={r.empty} />
-    </div>
-  )
-
   return (
-    <Card className="rt pb-0" render={<section />} aria-labelledby="h-timeline" data-guide="timeline">
-      {/* The legend stays on one line; the note beside it wraps instead. */}
-      <CardHeader className="has-data-[slot=card-action]:grid-cols-[minmax(150px,1fr)_minmax(0,max-content)]">
-        <CardTitle><h2 id="h-timeline">Timeline</h2></CardTitle>
-        <CardDescription className="num whitespace-normal">
-          {plural(shown.length, 'run')} · {spanText(span)} in view{note && <> · {note}</>}
-        </CardDescription>
-        <CardAction className="rt-legend" role="group" aria-label="Show runs by state">
-          {BARS.map((k) => (
-            <button
-              key={k}
-              type="button"
-              aria-pressed={!hidden.has(k)}
-              title={hidden.has(k) ? `Show ${barLabel(k).toLowerCase()} runs` : `Hide ${barLabel(k).toLowerCase()} runs`}
-              onClick={() => {
-                const next = new Set(hidden)
-                if (!next.delete(k)) next.add(k)
-                setHidden(next)
-              }}
-            >
-              <i className={`rt-${k}`} aria-hidden="true" />
-              {barLabel(k)} <span className="num">{num(count[k])}</span>
-            </button>
-          ))}
-        </CardAction>
-      </CardHeader>
-
+    <TellOver value={setOver}>
       {/* The plot takes the keys once it is clicked, and from any bar in it that has the focus. The
           buttons of the range bar do the same. */}
       <div
@@ -363,46 +378,10 @@ export function RunTimeline({
         }}
         onKeyDown={keys}
       >
-        <div className="rt-row rt-axis">
-          <div className="rt-name">
-            <Input type="search" placeholder="Filter pipelines" aria-label="Filter pipelines" value={filter} onChange={(e) => setFilter(e.target.value)} />
-            {folders.length > 1 && (
-              <Tip text={allClosed ? 'Open all folders' : 'Close all folders'}>
-                <Button variant="ghost" size="icon" aria-label={allClosed ? 'Open all folders' : 'Close all folders'} disabled={Boolean(wanted)} onClick={() => setAll(folders, !allClosed)}>
-                  {allClosed ? <ChevronsUpDown aria-hidden="true" /> : <ChevronsDownUp aria-hidden="true" />}
-                </Button>
-              </Tip>
-            )}
-          </div>
-          <div className="rt-track" ref={axis}>
-            <Ticks view={view} width={width} now={now} />
-            {nowIn && (
-              <span className="rt-flag is-now" style={{ left: x(now) }}>
-                Now
-              </span>
-            )}
-          </div>
-          <div className="rt-end">
-            <span>Failed</span>
-            <span>Success</span>
-          </div>
-        </div>
-
-        {groups.map((g) => (
-          <Fragment key={g.folder ? `${g.folder}/` : g.rows[0].name}>
-            {g.folder && (
-              <FolderRow group={g} closed={isClosed(g.folder)} fixed={Boolean(wanted)} dim={Boolean(look && !g.rows.some((r) => look.includes(r.name)))} view={view} width={width} now={now} lines={lines} onToggle={() => toggle(g.folder)} />
-            )}
-            {!isClosed(g.folder) && g.rows.map(pipelineRow)}
-          </Fragment>
-        ))}
-        {rows.length === 0 && (
-          <p className="empty">No run in this range{wanted || hidden.size > 0 ? ' matches the filters' : ''}. Zoom out or go back to live.</p>
-        )}
-
+        {children}
         <div className="rt-over" aria-hidden="true">
           {now < to && <div className="rt-future" style={{ left: Math.max(0, x(now)) }} />}
-          {nowIn && <div className="rt-now" style={{ left: x(now) }} />}
+          {now > from && now < to && <div className="rt-now" style={{ left: x(now) }} />}
           {pointer && !drag?.on && <div className="rt-cross" style={{ left: pointer.x }} />}
           {pointer && drag?.on && <div className="rt-brush" style={{ left: Math.min(pointer.x, drag.x), width: Math.abs(pointer.x - drag.x) }} />}
         </div>
@@ -410,7 +389,7 @@ export function RunTimeline({
           <div className="rt-over is-axis" aria-hidden="true">
             {drag?.on ? (
               <Flag at={(pointer.x + drag.x) / 2} width={width}>
-                {fine(from + (Math.min(pointer.x, drag.x) / width) * span)} – {fine(from + (Math.max(pointer.x, drag.x) / width) * span)}
+                {`${fine(from + (Math.min(pointer.x, drag.x) / width) * span)} – ${fine(from + (Math.max(pointer.x, drag.x) / width) * span)}`}
               </Flag>
             ) : (
               <Flag at={pointer.x} width={width}>
@@ -420,32 +399,130 @@ export function RunTimeline({
           </div>
         )}
       </div>
-
-      <p className="rt-foot">
-        <span>
-          <Kbd>Drag</Kbd> across the timeline to zoom in
-        </span>
-        <span>
-          <Kbd>Ctrl</Kbd> + <Kbd>scroll</Kbd> zoom at the pointer
-        </span>
-        <span>
-          <Kbd>Shift</Kbd> + <Kbd>scroll</Kbd> move in time
-        </span>
-        <span>
-          <Kbd>Double-click</Kbd> zoom out
-        </span>
-      </p>
       {over && pointer && !drag?.on && (
         <ChartTip x={pointer.clientX} y={pointer.clientY}>
           <Told over={over} now={now} view={view} />
         </ChartTip>
       )}
-    </Card>
+    </TellOver>
   )
 }
 
+/** Whether two arrays or plain objects hold the same things. */
+const alike = (a: unknown, b: unknown): boolean => {
+  if (Object.is(a, b)) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false
+  const [mine, other] = [Object.entries(a), b as Record<string, unknown>]
+  return mine.length === Object.keys(b).length && mine.every(([k, v]) => Object.is(v, other[k]))
+}
+/** The lists of a row are made anew at each render of the page, of the same runs. */
+const sameRow = (a: PipelineRowProps, b: PipelineRowProps) => (Object.keys(a) as (keyof PipelineRowProps)[]).every((k) => alike(a[k], b[k]))
+
+interface PipelineRowProps extends Row {
+  dim: boolean
+  view: Window
+  width: number
+  now: number
+  /** The run whose panel is open, when it is one of this row's. */
+  selected: string | null
+  zoomTo: (a: number, b: number) => void
+  onOpen: (e: Execution) => void
+}
+
+/** The scheduled runs too close together to be told apart, as one. */
+function firesTogether(fires: Fire[], view: Window, width: number): Fire[][] {
+  let taken = 0
+  return groupTimes(fires.map((f) => f.at), view, width).map((g) => fires.slice(taken, (taken += g.length)))
+}
+
+/** One pipeline's runs. An event about another's, every second while anything runs, leaves it as it is. */
+const PipelineRow = memo(function PipelineRow({ name, folder, runs, fires, totals, empty, dim, view, width, now, selected, zoomTo, onOpen }: PipelineRowProps) {
+  const [from, to] = view
+  const x = (t: number) => ((t - from) / (to - from)) * width
+  const { items, lanes } = layOut(runs, view, width, now)
+  const place = (left: number, w: number, lane = 0): CSSProperties => ({ left, width: w, top: BAR_TOP + lane * LANE })
+  const pointed = usePointed()
+  const row = useAway()
+  const height = 14 + lanes * LANE
+
+  return (
+    <div className={`rt-row${folder ? ' is-inside' : ''}${dim ? ' is-dim' : ''}`} data-pipeline={name} ref={row} style={{ containIntrinsicHeight: height }}>
+      <div className="rt-name">
+        <Link to={`/pipelines/${name}`} title={name}>
+          {name}
+        </Link>
+      </div>
+      <div className="rt-track" style={{ height }}>
+        <Lines view={view} width={width} />
+        {now > from &&
+          now < to &&
+          items.map((i) => {
+            const end = i.runs.length === 1 ? finishAt(i.runs[0], now) : null
+            if (end === null || end - now < 20_000) return null
+            const left = x(now)
+            const cut = x(end) > width
+            const w = Math.min(x(end), width) - left
+            return (
+              <span key={i.runs[0].execution_id} className={`rt-eta num${cut ? ' is-cut' : ''}`} style={place(left, w, i.lane)} aria-hidden="true">
+                {w > 66 && `${cut ? 'until' : 'done'} ${at(end)}`}
+              </span>
+            )
+          })}
+        {items.map((i) =>
+          i.runs.length > 1 ? (
+            <Many key={i.runs[0].execution_id} item={i} now={now} style={place(i.left, i.width, i.lane)} pointed={pointed} zoomTo={zoomTo} />
+          ) : (
+            <One key={i.runs[0].execution_id} e={i.runs[0]} item={i} now={now} on={selected === i.runs[0].execution_id} style={place(i.left, i.width, i.lane)} pointed={pointed} onOpen={onOpen} />
+          ),
+        )}
+        {firesTogether(fires, view, width).map((f) => {
+          const last = f[f.length - 1].at
+          const w = f.length > 1 ? Math.max(x(last) - x(f[0].at) + 8, 12) : 10
+          return (
+            <button
+              key={f[0].at}
+              type="button"
+              className="rt-bar rt-scheduled is-many num"
+              style={place(x(f[0].at), w)}
+              aria-label={`${name}: ${f.length > 1 ? `${f.length} scheduled runs from` : 'scheduled at'} ${at(f[0].at)}`}
+              onClick={() => (f.length > 1 ? zoomTo(f[0].at, last) : undefined)}
+              {...pointed({ kind: 'fires', pipeline: name, fires: f })}
+            >
+              {f.length > 1 && w > 20 && num(f.length)}
+            </button>
+          )
+        })}
+      </div>
+      <End totals={totals} empty={empty} />
+    </div>
+  )
+}, sameRow)
+
+/** The round times, down a row. */
+function Lines({ view, width }: { view: Window; width: number }) {
+  const [from, to] = view
+  return ticks(view, stepFor(to - from, width / 88)).map((t) => <i key={t} className="rt-line" style={{ left: ((t - from) / (to - from)) * width }} />)
+}
+
+/** Marks a row that is far off the screen: the browser then leaves its bars alone (run-timeline.css). */
+function useAway() {
+  const row = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const seen = new IntersectionObserver((all) => row.current?.toggleAttribute('data-away', !all.at(-1)!.isIntersecting), { rootMargin: '300px' })
+    seen.observe(row.current!)
+    return () => seen.disconnect()
+  }, [])
+  return row
+}
+
+/** What a bar does under the pointer. */
+function usePointed(): Pointed {
+  const tell = useContext(TellOver)
+  return (o) => ({ onPointerEnter: () => tell(o), onPointerLeave: () => tell(null) })
+}
+
 /** A folder of pipelines: closed, it says when any of them ran and whether one failed. */
-function FolderRow({ group, closed, fixed, dim, view, width, now, lines, onToggle }: { group: Group; closed: boolean; fixed: boolean; dim: boolean; view: Window; width: number; now: number; lines: ReactNode; onToggle: () => void }) {
+function FolderRow({ group, closed, fixed, dim, view, width, now, onToggle }: { group: Group; closed: boolean; fixed: boolean; dim: boolean; view: Window; width: number; now: number; onToggle: () => void }) {
   const { folder, rows } = group
   const totals = rows.reduce((sum, r) => added(sum, r.totals), NOTHING)
   return (
@@ -454,7 +531,7 @@ function FolderRow({ group, closed, fixed, dim, view, width, now, lines, onToggl
         <FolderToggle folder={folder} count={rows.length} closed={closed} disabled={fixed} onToggle={onToggle} />
       </div>
       <div className="rt-track">
-        {lines}
+        <Lines view={view} width={width} />
         {closed && stripOf(rows.flatMap((r) => r.runs), view, width, now).map((b) => <i key={`${b.kind}${b.left}`} className={`rt-strip rt-${b.kind}`} style={{ left: b.left, width: b.width }} />)}
       </div>
       <End totals={totals} />
@@ -483,7 +560,11 @@ function One({ e, item, now, on, style, pointed, onOpen }: { e: Execution; item:
   const kind = kindOf(e)
   const done = e.jobs.completed + e.jobs.deduplicated + e.jobs.failed
   const counts = !e.completed_at && !noJobs(e) && e.total_jobs > 0
-  const label = `${e.pipeline_name}: ${e.state === 'pending' ? 'Planning' : barLabel(kind)}, started ${at(startOf(e))}, ${duration(endOf(e, now) - startOf(e))}${kind === 'empty' ? '' : `, ${jobCount(e)}`}${e.jobs.failed ? `, ${num(e.jobs.failed)} failed` : ''}`
+  // Words, not places: they stay while the range moves.
+  const label = useMemo(
+    () => `${e.pipeline_name}: ${e.state === 'pending' ? 'Planning' : barLabel(kindOf(e))}, started ${at(startOf(e))}, ${duration(endOf(e, now) - startOf(e))}${kindOf(e) === 'empty' ? '' : `, ${jobCount(e)}`}${e.jobs.failed ? `, ${num(e.jobs.failed)} failed` : ''}`,
+    [e, now],
+  )
   return (
     <button type="button" className={`rt-bar rt-${kind}${on ? ' is-on' : ''}`} style={style} aria-label={label} aria-pressed={on} data-run={e.execution_id} onClick={() => onOpen(e)} {...pointed({ kind: 'runs', runs: [e] })}>
       {counts && item.width > 96 && <span className="num">{`${num(done)} / ${num(e.total_jobs)}`}</span>}
@@ -515,12 +596,13 @@ function Many({ item, now, style, pointed, zoomTo }: { item: Item; now: number; 
 }
 
 /** A time on the axis, kept inside it. */
-function Flag({ at: px, width, children }: { at: number; width: number; children: ReactNode }) {
+function Flag({ at: px, width, children }: { at: number; width: number; children: string }) {
   const ref = useRef<HTMLSpanElement>(null)
   const [half, setHalf] = useState(24)
   useLayoutEffect(() => {
     if (ref.current?.offsetWidth) setHalf(ref.current.offsetWidth / 2 + 2)
-  }, [children])
+    // Its figures are all as wide as each other, so it is measured only when it has more of them.
+  }, [children.length])
   return (
     <span ref={ref} className="rt-flag num" style={{ left: Math.min(Math.max(px, half), width - half) }}>
       {children}

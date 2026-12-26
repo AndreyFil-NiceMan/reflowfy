@@ -73,6 +73,12 @@
   transition: opacity 0.15s;
 }
 
+/* Off the screen a row costs nothing but its height, which it says itself. Not on it: this would
+   make a layer of the row, under the lines of the plot. */
+.rt-row[data-away] {
+  content-visibility: auto;
+}
+
 .rt-row.is-dim {
   opacity: 0.28;
 }

@@ -419,6 +419,22 @@ test.describe('the rows', () => {
     await expect(bar(page, 'late')).toBeVisible()
   })
 
+  test('far below the screen are left undrawn, as high as they are, until the page is scrolled to them', async ({ page, api, server }) => {
+    const names = Array.from({ length: 60 }, (_, i) => `p${String(i).padStart(2, '0')}`)
+    // Two at once in each, so a row is higher than one lane.
+    await show(page, api, server, names.flatMap((n) => [run(`${n}-a`, 300, 100, { pipeline_name: n }), run(`${n}-b`, 280, 90, { pipeline_name: n })]))
+    const last = row(page, 'p59')
+    await expect(last).toHaveAttribute('data-away')
+    await expect(row(page, 'p00')).not.toHaveAttribute('data-away')
+    const height = async (name: string) => (await row(page, name).boundingBox())!.height
+    expect(await height('p59')).toBe(await height('p00'))
+    await last.scrollIntoViewIfNeeded()
+    await expect(last).not.toHaveAttribute('data-away')
+    await expect(row(page, 'p00')).toHaveAttribute('data-away')
+    await bar(page, 'p59-b').click()
+    await expect(page.getByRole('complementary', { name: 'Run of p59' })).toBeVisible()
+  })
+
   test('are none in a range nothing ran in', async ({ page, api, server }) => {
     await show(page, api, server, [])
     await expect(timeline(page)).toContainText('No run in this range. Zoom out or go back to live.')
