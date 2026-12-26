@@ -416,6 +416,7 @@ def _applied(entry: Dict[str, Any]) -> AppliedStep:
         mode=entry["mode"],
         concurrency=entry.get("concurrency"),
         skip_reasons=entry.get("skip_reasons"),
+        blocked_seconds=entry.get("blocked_ms", 0) / 1000 or None,
     )
 
 
@@ -436,6 +437,8 @@ def step_entry(step: AppliedStep) -> Dict[str, Any]:
         entry["concurrency"] = step.concurrency
     if step.skip_reasons:
         entry["skip_reasons"] = dict(step.skip_reasons)
+    if step.blocked_seconds:
+        entry["blocked_ms"] = round(step.blocked_seconds * 1000, 1)
     return entry
 
 

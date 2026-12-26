@@ -399,7 +399,7 @@ def follow_start(request: StartRequest, depth: int, opts: TestOptions) -> None:
             _follow_noted.add(True)
             console.print(
                 f"\n{indent}[dim]Pipelines it starts run at the call; their time does not "
-                "count toward a per-record timeout (--no-follow-starts to only list "
+                "count toward a step's timeout (--no-follow-starts to only list "
                 "them).[/dim]"
             )
         how = "pipeline_destination" if request.origin == ORIGIN_DESTINATION else "start_pipeline"
