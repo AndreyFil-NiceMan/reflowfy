@@ -13,7 +13,12 @@ from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import reflowfy
-from reflowfy.cli.deploy_values import CHART_VALUES, chart_values, pipelines_env_note
+from reflowfy.cli.deploy_values import (
+    CHART_VALUES,
+    chart_values,
+    pipelines_env_note,
+    values_file_note,
+)
 from reflowfy.cli.helm_values import HelmValues, env_source, fail, hide_secrets, storage_bytes
 from reflowfy.cli.history_values import history_notes, history_values, is_on
 from reflowfy.cli.utils import ask_cluster, console, get_helm_chart_path, require_tool
@@ -751,9 +756,13 @@ def register(app: typer.Typer) -> None:
             # A typed one is added to the project's own list, not merged into its first item.
             index = values.length("extraEnvFrom") if values.typed("env_from_secret") else 0
             values.put(f"extraEnvFrom[{index}].secretRef.name", env_from_secret, "env_from_secret")
-        own = pipelines_env_note(Path("."), *values.pipeline_env())
-        if own:
-            console.print(own, style="yellow" if own.startswith("⚠️") else "blue", markup=False)
+        for note in (
+            pipelines_env_note(Path("."), *values.pipeline_env()),
+            values_file_note(Path("."), values.sets),
+        ):
+            if note:
+                style = "yellow" if note.startswith("⚠️") else "blue"
+                console.print(note, style=style, markup=False)
 
         # The token is a chart value: without one here, the release's token (if any)
         # was dropped and both Routes below answered anyone.

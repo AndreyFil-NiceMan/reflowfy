@@ -1,15 +1,16 @@
-"""What `reflowfy deploy` sends the chart from the environment or ``.env`` besides its
-options, and which variables of the project are the user's own (their pipelines read them).
+"""Where each variable that Reflowfy reads goes when a project is deployed, and which variables
+of the project are the user's own (their pipelines read them).
 
 Helm starts from the chart's defaults on every deploy, so a setting that is only in ``.env``
-is one the cluster never sees: each name in ``.env.template`` is an option of ``deploy``, in
-``CHART_VALUES``, read by ``history_values`` or ``LOCAL_ONLY`` (test_cli_deploy_values.py).
+is one the cluster never sees: each name of the framework is in one of the tables here, or
+`reflowfy deploy` says that it is not sent (test_cli_deploy_values.py compares them with the
+chart, ``.env.template`` and the options).
 """
 
 import os
 import re
 from pathlib import Path
-from typing import AbstractSet, Dict, FrozenSet, List, Optional, Tuple
+from typing import AbstractSet, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from dotenv import dotenv_values, load_dotenv
 
@@ -18,6 +19,52 @@ from reflowfy.cli.project import template_path
 #: The variables the user's pipelines read (``secret("ORDERS_DB_URL")``): the CLI, docker
 #: compose and, as a Secret made from it, the cluster's pods get the same file.
 PIPELINES_ENV = ".env.pipelines"
+
+#: Variable of an option of `deploy` -> the chart value it sets.
+OPTIONS: Dict[str, str] = {
+    "INGRESS_API_HOST": "ingress.apiHost",
+    "INGRESS_MANAGER_HOST": "ingress.managerHost",
+    "INGRESS_CLASS": "ingress.className",
+    "INGRESS_TLS_SECRET": "ingress.tlsSecret",
+    "KAFKA_BOOTSTRAP_SERVERS": "kafka.external.bootstrapServers",
+    "KAFKA_TOPIC": "kafka.topic",
+    "KAFKA_GROUP_ID": "kafka.groupId",
+    "KAFKA_SASL_ENABLED": "kafka.sasl.enabled",
+    "KAFKA_SASL_USERNAME": "kafka.sasl.username",
+    "KAFKA_SASL_PASSWORD": "kafka.sasl.password",
+    "KAFKA_SASL_EXISTING_SECRET": "kafka.sasl.existingSecret",
+    "BUSYBOX_IMAGE": "busybox.image",
+    "IMAGE_PULL_SECRET": "global.imagePullSecrets[0].name",
+    "DEPLOY_POSTGRES": "postgresql.enabled",
+    "POSTGRES_ROUTE_ENABLED": "postgresql.route.enabled",
+    "POSTGRES_PASSWORD": "postgresql.auth.password",
+    "KEDA_ENABLED": "worker.keda.enabled",
+    "KEDA_MIN_REPLICAS": "worker.keda.minReplicaCount",
+    "KEDA_MAX_REPLICAS": "worker.keda.maxReplicaCount",
+    "KEDA_LAG_THRESHOLD": "worker.keda.lagThreshold",
+    "WORKERS": "worker.replicaCount",
+    "LOG_DESTINATION": "observability.logDestination",
+    "ELASTIC_LOG_URL": "observability.elasticLog.url",
+    "ELASTIC_LOG_USERNAME": "observability.elasticLog.username",
+    "ELASTIC_LOG_PASSWORD": "observability.elasticLog.password",
+    "KIBANA_URL": "observability.kibanaUrl",
+    "REFLOWFY_API_TOKEN": "auth.apiToken",
+    "REFLOWFY_API_TOKEN_SECRET": "auth.existingSecret",
+}
+
+#: Read by `deploy` for something else than one chart value: where to deploy, or several values.
+DEPLOY_ONLY: FrozenSet[str] = frozenset(
+    {
+        "DEPLOY_PLATFORM",
+        "NAMESPACE",
+        "REGISTRY",
+        "PROJECT",
+        "IMAGE_TAG",
+        "POSTGRES_IMAGE",
+        "DATABASE_URL",
+        "PIPELINE_ENV_SECRET",
+    }
+)
 
 #: Variable -> the chart value it sets, sent as set; the chart has the defaults.
 CHART_VALUES: Dict[str, str] = {
@@ -39,10 +86,55 @@ CHART_VALUES: Dict[str, str] = {
     "REFLOWFY_TRACE_SLOW_JOB_SECONDS": "observability.otel.jobs.slowJobSeconds",
     "REFLOWFY_TRACE_STEPS": "observability.otel.jobs.steps",
     "REFLOWFY_TRACE_MAX_BUFFERED_SPANS": "observability.otel.jobs.maxBufferedSpans",
+    "JOB_TIMEOUT_SECONDS": "worker.jobTimeoutSeconds",
+    "REFLOWFY_PARK_CHUNKS": "worker.parkChunks",
 }
 
-#: In ``.env`` for this machine only: building images and the compose stack. The chart fixes
-#: the workers' metrics port, the services' names and the sampler.
+#: Run history and telemetry: sent by ``history_values`` when the release has them on.
+HISTORY_VALUES: Dict[str, str] = {
+    "ANALYTICS_ENABLED": "analytics.enabled",
+    "ANALYTICS_RETENTION_DAYS": "analytics.retentionDays",
+    "ANALYTICS_TRACEBACK_MAX_CHARS": "analytics.tracebackMaxChars",
+    "ANALYTICS_SYNC_INTERVAL_SECONDS": "analytics.syncIntervalSeconds",
+    "ANALYTICS_SYNC_BATCH": "analytics.syncBatch",
+    "ANALYTICS_SYNC_OVERLAP_SECONDS": "analytics.syncOverlapSeconds",
+    "ANALYTICS_SYNC_LEASE_SECONDS": "analytics.syncLeaseSeconds",
+    "ANALYTICS_MAX_HOLD_HOURS": "analytics.maxHoldHours",
+    "ANALYTICS_MAX_RANGE_DAYS": "analytics.maxRangeDays",
+    "ANALYTICS_QUERY_TIMEOUT_SECONDS": "analytics.queryTimeoutSeconds",
+    "ANALYTICS_MAX_RESULT_ROWS": "analytics.maxResultRows",
+    "CLICKHOUSE_URL": "clickhouse.endpoint",
+    "CLICKHOUSE_DATABASE": "clickhouse.database",
+    "CLICKHOUSE_CLUSTER": "clickhouse.cluster",
+    "CLICKHOUSE_CA_SECRET": "clickhouse.caSecret",
+    "CLICKHOUSE_USER": "clickhouse.users.writer",
+    "CLICKHOUSE_QUERY_USER": "clickhouse.users.reader",
+    "CLICKHOUSE_COLLECTOR_USER": "clickhouse.users.collector",
+    "CLICKHOUSE_EXISTING_SECRET": "clickhouse.existingSecret",
+    "CLICKHOUSE_PASSWORD": "clickhouse.writerPassword",
+    "CLICKHOUSE_QUERY_PASSWORD": "clickhouse.readerPassword",
+    "CLICKHOUSE_COLLECTOR_PASSWORD": "clickhouse.collectorPassword",
+    "TELEMETRY_ENABLED": "telemetry.enabled",
+    "TELEMETRY_DATABASE": "telemetry.database",
+    "TELEMETRY_RETENTION_DAYS": "telemetry.retentionDays",
+    "OTEL_COLLECTOR_IMAGE": "telemetry.collector.image",
+    "OTLP_TOKEN_SECRET": "telemetry.existingSecret",
+    "OTLP_TOKEN": "telemetry.token",
+}
+
+#: Never sent, and useless in a Secret: the chart gives the services a value of its own, which
+#: beats the Secret's. -> the chart values to set instead.
+VALUES_FILE_ONLY: Dict[str, Tuple[str, ...]] = {
+    "DB_POOL_SIZE": ("reflowManager.dbPool.size", "worker.dbPool.size"),
+    "DB_MAX_OVERFLOW": ("reflowManager.dbPool.maxOverflow", "worker.dbPool.maxOverflow"),
+    "PIPELINE_MODULE": ("reflowManager.pipelineModule",),
+    "REFLOWFY_RATE_SCHEDULER": ("reflowManager.rateScheduler",),
+    "REFLOWFY_RATE_SCHEDULER_TOKEN": ("reflowManager.rateSchedulerSecret",),
+}
+
+#: In ``.env`` for this machine only: building images, the compose stack and the CLI. The chart
+#: fixes the workers' metrics port, the services' names and the sampler; ``history_notes`` says
+#: what a cluster needs in place of ``CLICKHOUSE_CA_CERTS``.
 LOCAL_ONLY: FrozenSet[str] = frozenset(
     {
         "PYTHON_IMAGE",
@@ -52,11 +144,15 @@ LOCAL_ONLY: FrozenSet[str] = frozenset(
         "METRICS_PORT",
         "OTEL_SERVICE_NAME",
         "OTEL_TRACES_SAMPLER",
+        "CLICKHOUSE_IMAGE",
+        "CLICKHOUSE_CA_CERTS",
+        "REFLOWFY_DOCS_URL",
+        "REFLOWFY_NO_MENU",
     }
 )
 
-#: Reflowfy's own, whatever follows: options and ``history_values`` name each.
-_FRAMEWORK_PREFIXES = ("REFLOWFY_", "ANALYTICS_", "CLICKHOUSE_", "TELEMETRY_", "OTLP_", "OTEL_")
+#: Every name Reflowfy has a meaning for; any other is the user's own.
+_KNOWN: FrozenSet[str] = LOCAL_ONLY | DEPLOY_ONLY | {*OPTIONS, *CHART_VALUES, *HISTORY_VALUES}
 
 
 def chart_values(telemetry: bool) -> Dict[str, str]:
@@ -68,21 +164,14 @@ def chart_values(telemetry: bool) -> Dict[str, str]:
     # What `reflowfy init` used to write for this machine: a cluster is never "local".
     if values[CHART_VALUES["ENVIRONMENT"]] == "local":
         del values[CHART_VALUES["ENVIRONMENT"]]
+    parks = CHART_VALUES["REFLOWFY_PARK_CHUNKS"]
+    if values[parks]:  # the worker takes 1 for true, the chart does not
+        values[parks] = str(values[parks].lower() in ("1", "true")).lower()
     return {key: value for key, value in values.items() if value}
 
 
 def _names(path: Path) -> List[str]:
     return list(dotenv_values(path, interpolate=False)) if path.is_file() else []
-
-
-def _known() -> FrozenSet[str]:
-    """Every name the scaffold's files have a meaning for."""
-    compose = template_path("docker-compose.yml").read_text()
-    return LOCAL_ONLY | {
-        *CHART_VALUES,
-        *_names(template_path(".env.template")),
-        *re.findall(r"\$\{([A-Z][A-Z0-9_]*)", compose),
-    }
 
 
 def _compose_text(root: Path) -> str:
@@ -124,12 +213,7 @@ def load_pipelines_env(root: Path) -> None:
 
 def own_variables(root: Path) -> Tuple[List[str], List[str]]:
     """The names only the user's code can read: in ``.env``, and in ``.env.pipelines``."""
-    known = _known()
-    in_env = [
-        name
-        for name in _names(root / ".env")
-        if name not in known and not name.startswith(_FRAMEWORK_PREFIXES)
-    ]
+    in_env = [name for name in _names(root / ".env") if name not in _KNOWN]
     return in_env, _names(root / PIPELINES_ENV)
 
 
@@ -140,7 +224,11 @@ def pipelines_env_note(
     Secrets and ConfigMaps the services take whole; ``sent``: the
     ones that deploy/values.yaml gives the services by name (``extraEnv``)."""
     in_env, in_file = own_variables(root)
-    names = ", ".join(name for name in dict.fromkeys(in_file + in_env) if name not in sent)
+    names = ", ".join(
+        name
+        for name in dict.fromkeys(in_file + in_env)
+        if name not in sent and name not in VALUES_FILE_ONLY
+    )
     if whole:
         holds = f"; it must hold {names}" if names else ""
         return f"The pipelines' variables come from {whole}{holds}."
@@ -154,8 +242,45 @@ def pipelines_env_note(
     )
 
 
+def values_file_note(root: Path, is_set: Callable[[str], bool]) -> Optional[str]:
+    """The project's variables that only a chart value can set. ``is_set``: whether this deploy
+    gives the chart a value for that key."""
+    in_env, in_file = own_variables(root)
+    ignored = [
+        f"{name} (set {' and '.join(VALUES_FILE_ONLY[name])})"
+        for name in dict.fromkeys(in_file + in_env)
+        if name in VALUES_FILE_ONLY and not any(map(is_set, VALUES_FILE_ONLY[name]))
+    ]
+    if not ignored:
+        return None
+    return (
+        f"⚠️  Not used by the cluster: {', '.join(ignored)}. The chart has values of its own for "
+        "these, which also beat a Secret's: put yours in deploy/values.yaml."
+    )
+
+
+def _scaffold_passes() -> Set[str]:
+    """The variables that ``init``'s compose file gives the services from ``.env``."""
+    compose = template_path("docker-compose.yml").read_text(encoding="utf-8")
+    return set(re.findall(r"^ +([A-Z][A-Z0-9_]*): \$\{\1\b", compose, re.MULTILINE))
+
+
+def _changed_settings(root: Path) -> List[str]:
+    """Reflowfy's own settings that the project's ``.env`` sets to something else than
+    ``init`` wrote there."""
+    scaffold = dotenv_values(template_path(".env.template"), interpolate=False)
+    path = root / ".env"
+    values = dotenv_values(path, interpolate=False) if path.is_file() else {}
+    return [
+        name
+        for name, value in values.items()
+        if name in _KNOWN and value and value != scaffold.get(name)
+    ]
+
+
 def compose_env_note(root: Path) -> Optional[str]:
-    """The user's own variables that `reflowfy run`'s containers do not get, if any."""
+    """The variables that `reflowfy run`'s containers do not get, if any: the user's own, and
+    settings that an older project's compose file does not pass on."""
     compose = _compose_text(root)
     passed = set(re.findall(r"\w+", compose))
     in_env, in_file = own_variables(root)
@@ -163,6 +288,8 @@ def compose_env_note(root: Path) -> Optional[str]:
     missing = [name for name in in_env if name not in in_file and name not in passed]
     if not reads_file:
         missing += [name for name in in_file if name not in passed]
+    settings = _scaffold_passes() - passed - set(in_file)
+    missing += [name for name in _changed_settings(root) if name in settings]
     if not missing:
         return _expanded_note(root) if reads_file else None
     fix = f"put them in {PIPELINES_ENV}"
