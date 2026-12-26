@@ -1,7 +1,7 @@
 """Lifecycle hooks and chaining (``run_pipeline``).
 
 When an execution reaches a terminal state (``completed``, ``failed``, ``cancelled``),
-:meth:`ExecutionManager.update_execution_state` tells its terminal listeners; the
+:meth:`ExecutionManager.end_execution` tells its terminal listeners; the
 manager service installs :func:`on_terminal` as one at startup (:func:`install`). Every
 terminal transition goes through there: the drive loop's end, ``/cancel``, ``PATCH
 /executions/{id}/state``, planning-crash recovery, a run that raised.

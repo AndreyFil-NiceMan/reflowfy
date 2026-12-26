@@ -356,7 +356,7 @@ def test_started_at_is_the_first_move_to_running_and_survives_resume_and_reopen(
     executions.update_execution_state("s", ExecutionState.PAUSED)
     executions.update_execution_state("s", ExecutionState.RUNNING)  # /resume
     assert started() == first
-    executions.update_execution_state("s", ExecutionState.FAILED)
+    executions.end_execution("s", ExecutionState.FAILED)
     executions.reopen_execution("s")  # /retry-failed
     assert started() == first
 

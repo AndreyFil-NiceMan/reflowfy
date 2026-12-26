@@ -1014,7 +1014,7 @@ class DriveLoop:
         # Compare-and-set, and only while no job is unfinished: a /cancel or a force-fail
         # since the caller saw `running`, or jobs /retry-failed requeued since it counted
         # them, win over this. It used to overwrite them.
-        settled = self.execution_manager.update_execution_state(
+        settled = self.execution_manager.end_execution(
             execution_id,
             final_state,
             error_message=error_message,
@@ -1022,7 +1022,7 @@ class DriveLoop:
             no_data=no_data,
         )
         if settled is None:
-            # Logged by update_execution_state (execution_transition_refused).
+            # Logged by _move (execution_transition_refused).
             if self._execution_state(execution_id) == ExecutionState.RUNNING:
                 return None  # jobs were requeued meanwhile: keep driving
             return dispatched, completed, failed
@@ -1042,7 +1042,7 @@ class DriveLoop:
             },
         )
         if no_data:
-            self._report_no_data(settled.pipeline_name, expected_total)
+            self._report_no_data(settled.execution.pipeline_name, expected_total)
         return dispatched, completed, failed
 
     def _any_records_fetched(self, execution_id: str) -> bool:
@@ -1072,7 +1072,7 @@ class DriveLoop:
         no jobs the same way, instead of failing an empty run on a Postgres blip.
         """
         try:
-            settled = self.execution_manager.update_execution_state(
+            settled = self.execution_manager.end_execution(
                 execution_id, ExecutionState.COMPLETED, unless_jobs_unfinished=True, no_data=True
             )
         except TRANSIENT_DB_ERRORS:
@@ -1084,7 +1084,7 @@ class DriveLoop:
             self._rollback()
             return False
         if settled is None:
-            return True  # logged by update_execution_state (execution_transition_refused)
+            return True  # logged by _move (execution_transition_refused)
         # The same end line as every other run, so a query for finished runs finds it.
         logger.info(
             "Execution completed: no jobs",

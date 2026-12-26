@@ -77,7 +77,7 @@ class _FakeExecMgr:
     def create_execution(self, execution_id, pipeline_name, runtime_params):
         self._rec.created.append(execution_id)
 
-    def update_execution_state(self, execution_id, state, error_message=None):
+    def end_execution(self, execution_id, state, error_message=None):
         self._rec.failed.append((execution_id, state))
 
 

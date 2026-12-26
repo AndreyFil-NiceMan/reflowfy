@@ -10,12 +10,12 @@ This is a slim coordinator that composes the following modules:
 """
 
 import logging
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 from sqlalchemy.orm import Session
 
 from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.store.models import Execution
-from reflowfy.reflow_manager.execution import ExecutionManager
+from reflowfy.reflow_manager.execution import EndedExecution, ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.rate_limiter import RateLimiter, change_rate_limits
 from reflowfy.reflow_manager.dispatcher import KafkaDispatcher
@@ -26,13 +26,6 @@ from reflowfy.reflow_manager.job_history import finished_per_minute
 from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
 
 logger = logging.getLogger(__name__)
-
-
-class CancelResult(NamedTuple):
-    """What cancelling an execution did."""
-
-    execution: Execution
-    cancelled_jobs: int
 
 
 class ReflowManager:
@@ -119,16 +112,12 @@ class ReflowManager:
 
     # ===== Job/Checkpoint Management (delegated to unified JobManager) =====
 
-    def cancel_execution(self, execution_id: str) -> Optional["CancelResult"]:
+    def cancel_execution(self, execution_id: str) -> Optional[EndedExecution]:
         """Cancel an execution: stop dispatching and planning, cancel every job no worker
         has started. Jobs already running finish. None if it is unknown or already finished."""
-        execution = self.execution_manager.cancel_execution(execution_id, notify=False)
-        if not execution:
-            return None
-        cancelled = self.job_manager.cancel_unstarted_jobs(execution_id, only_if_ended=True)
-        # After the jobs: the lifecycle hooks' summary counts them as cancelled.
-        self.execution_manager.notify_terminal(execution_id, ExecutionState.CANCELLED)
-        return CancelResult(execution=execution, cancelled_jobs=cancelled)
+        return self.execution_manager.end_execution(
+            execution_id, ExecutionState.CANCELLED, "Cancelled"
+        )
 
     def retry_failed(
         self, execution_id: str, error_contains: Optional[str], error_type: Optional[str]
@@ -144,19 +133,14 @@ class ReflowManager:
 
     def force_fail_execution(
         self, execution_id: str, error_message: Optional[str]
-    ) -> Optional["CancelResult"]:
+    ) -> Optional[EndedExecution]:
         """Fail an execution by hand, cancelling every job no worker has started, as
         :meth:`cancel_execution` does. They stayed ``pending`` with no loop to run them:
         ``/resume`` said "not paused", ``/retry-failed`` requeued none, ``/cancel`` said
         "already finished". None if it is unknown or already finished."""
-        execution = self.execution_manager.update_execution_state(
-            execution_id, ExecutionState.FAILED, error_message, notify=False
+        return self.execution_manager.end_execution(
+            execution_id, ExecutionState.FAILED, error_message
         )
-        if not execution:
-            return None
-        cancelled = self.job_manager.cancel_unstarted_jobs(execution_id, only_if_ended=True)
-        self.execution_manager.notify_terminal(execution_id, ExecutionState.FAILED)
-        return CancelResult(execution=execution, cancelled_jobs=cancelled)
 
     # ===== Pipeline Execution (delegated) =====
 

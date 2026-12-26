@@ -16,7 +16,7 @@ from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
 logger = logging.getLogger(__name__)
 
 # Called as fn(bind, execution_id, state) right after an execution was moved to a terminal
-# state by update_execution_state — the one place every terminal transition goes through
+# state by end_execution — the one place every terminal transition goes through
 # (drive loop, /cancel, PATCH state, planning-crash recovery, a run that raised). The
 # manager service registers the lifecycle hooks here at startup (lifecycle.install());
 # nothing is registered elsewhere (unit tests, the CLI).
@@ -118,6 +118,13 @@ class DriverSnapshot(NamedTuple):
 
     def dispatch_rate(self, planned: Optional[float]) -> Optional[float]:
         return (self.job_rate if self.changed else planned) or None
+
+
+class EndedExecution(NamedTuple):
+    """What ending an execution did."""
+
+    execution: Execution
+    cancelled_jobs: int
 
 
 class ExecutionManager:
@@ -320,16 +327,91 @@ class ExecutionManager:
         )
 
     def update_execution_state(
+        self, execution_id: str, state: str, from_states: Optional[Tuple[str, ...]] = None
+    ) -> Optional[Execution]:
+        """Move an execution to an open ``state`` (``running``, ``paused``) if it may get
+        there from where it is now; :meth:`end_execution` is for the terminal ones.
+
+        ``from_states`` narrows the states it may come from (within
+        ``ExecutionState.FROM[state]``): the planner moves ``pending -> running`` only, so a
+        pause that landed first is not taken for a /resume.
+
+        Returns the updated Execution, or None if it does not exist or the transition was
+        refused (the execution is in a state ``state`` cannot be entered from).
+        """
+        if state in self.TERMINAL_STATES:
+            raise ValueError(f"{state!r} ends an execution: use end_execution")
+        extra: Dict[str, Any] = {}
+        if state == ExecutionState.RUNNING:
+            # The first time only: a resume or a reopen keeps when the run began.
+            extra["started_at"] = func.coalesce(Execution.started_at, utc_now())
+        return self._move(execution_id, state, extra, from_states=from_states)
+
+    def end_execution(
         self,
         execution_id: str,
         state: str,
         error_message: Optional[str] = None,
-        notify: bool = True,
+        *,
         unless_jobs_unfinished: bool = False,
         from_states: Optional[Tuple[str, ...]] = None,
         no_data: bool = False,
+    ) -> Optional[EndedExecution]:
+        """End an execution in the terminal ``state``: the one way a run ends.
+
+        Then cancels every job no worker has started (unless it ``completed``: it has none)
+        and tells the terminal listeners, in that order: the lifecycle hooks' summary counts
+        the cancelled jobs. Jobs already running finish.
+
+        Args:
+            execution_id: Execution identifier
+            state: One of ``ExecutionState.TERMINAL``
+            error_message: Why, if it did not complete
+            unless_jobs_unfinished: Refuse while any job is pending, dispatched or
+                running — the drive loop's end, so jobs requeued by ``/retry-failed``
+                after it counted them keep the execution open.
+            from_states: Narrow the states it may come from.
+            no_data: Whether the execution had nothing to move (``no_data``), written
+                in the same write as the state, so the end hooks see it.
+
+        Returns:
+            The execution and how many jobs were cancelled, or None if it does not exist or
+            has already ended (or, see above, may not end yet).
+        """
+        if state not in self.TERMINAL_STATES:
+            raise ValueError(f"{state!r} does not end an execution")
+        # no_data on every end, so the flag always describes the latest one (a run
+        # reopened by /retry-failed that then fetches records is no longer no_data).
+        extra: Dict[str, Any] = {"completed_at": utc_now(), "no_data": no_data}
+        if error_message:
+            extra["error_message"] = error_message
+        execution = self._move(
+            execution_id,
+            state,
+            extra,
+            from_states=from_states,
+            unless_jobs_unfinished=unless_jobs_unfinished,
+        )
+        if execution is None:
+            return None
+        cancelled = 0
+        if state != ExecutionState.COMPLETED:
+            # Nothing will send the jobs no worker has started: left pending, neither
+            # /retry-failed nor /cancel reached them.
+            cancelled = JobManager(self.db).cancel_unstarted_jobs(execution_id, only_if_ended=True)
+        self._notify_terminal(execution_id, state)
+        return EndedExecution(execution, cancelled)
+
+    def _move(
+        self,
+        execution_id: str,
+        state: str,
+        extra: Dict[str, Any],
+        *,
+        from_states: Optional[Tuple[str, ...]] = None,
+        unless_jobs_unfinished: bool = False,
     ) -> Optional[Execution]:
-        """Move an execution to ``state`` if it may get there from where it is now.
+        """Write ``state`` and ``extra`` if the execution may enter ``state`` from where it is.
 
         One compare-and-set — ``UPDATE … WHERE state IN ExecutionState.FROM[state]`` — so
         of two concurrent transitions only a legal one lands. It used to read, then write
@@ -337,44 +419,13 @@ class ExecutionManager:
         overwritten (the cancelled run went ahead in full), a pause racing the end of a run
         turned ``completed`` back into ``paused``, and the drive loop's final state could
         overwrite a cancel.
-
-        Args:
-            execution_id: Execution identifier
-            state: New state (one of ``ExecutionState.ALL``)
-            error_message: Optional error message if failed
-            notify: Tell the terminal listeners (lifecycle hooks) when the state is
-                terminal. False when the caller finishes the transition first (cancel
-                also cancels the jobs) and calls :meth:`notify_terminal` itself.
-            unless_jobs_unfinished: Refuse while any job is pending, dispatched or
-                running — the drive loop's end, so jobs requeued by ``/retry-failed``
-                after it counted them keep the execution open.
-            from_states: Narrow the states it may come from (within
-                ``ExecutionState.FROM[state]``): the planner moves ``pending -> running``
-                only, so a pause that landed first is not taken for a /resume.
-            no_data: Whether the execution had nothing to move (``no_data``), written
-                with any terminal state in the same write, so the end hooks see it.
-
-        Returns:
-            The updated Execution, or None if it does not exist or the transition was
-            refused (the execution is in a state ``state`` cannot be entered from).
         """
         allowed = ExecutionState.FROM.get(state)
         if allowed is None:
             raise ValueError(f"Unknown execution state {state!r}")
         if from_states is not None:
             allowed = tuple(s for s in allowed if s in from_states)
-        values: Dict[Any, Any] = {"state": state, "updated_at": utc_now()}
-        if error_message:
-            values["error_message"] = error_message
-        if state == ExecutionState.RUNNING:
-            # The first time only: a resume or a reopen keeps when the run began.
-            values["started_at"] = func.coalesce(Execution.started_at, utc_now())
-        if state in self.TERMINAL_STATES:
-            values["completed_at"] = utc_now()
-            # Written on every end, so the flag always describes the latest one (a run
-            # reopened by /retry-failed that then fetches records is no longer no_data).
-            values["no_data"] = no_data
-
+        values: Dict[Any, Any] = {"state": state, "updated_at": utc_now(), **extra}
         query = self.db.query(Execution).filter(
             Execution.execution_id == execution_id, Execution.state.in_(allowed)
         )
@@ -409,16 +460,9 @@ class ExecutionManager:
             )
             return None
 
-        if notify and state in self.TERMINAL_STATES:
-            if state != ExecutionState.COMPLETED:
-                # Nothing will send the jobs no worker has started: left pending, neither
-                # /retry-failed nor /cancel reached them. Before the hooks, which count them.
-                JobManager(self.db).cancel_unstarted_jobs(execution_id, only_if_ended=True)
-            self.notify_terminal(execution_id, state)
-
         return execution
 
-    def notify_terminal(self, execution_id: str, state: str) -> None:
+    def _notify_terminal(self, execution_id: str, state: str) -> None:
         """Tell the terminal listeners (lifecycle hooks); never raises into the caller."""
         for listener in list(_terminal_listeners):
             try:
@@ -534,19 +578,6 @@ class ExecutionManager:
     STATES = ExecutionState.ALL
     TERMINAL_STATES = ExecutionState.TERMINAL
 
-    def cancel_execution(self, execution_id: str, notify: bool = True) -> Optional[Execution]:
-        """Mark a pending, running or paused execution ``cancelled``.
-
-        Returns None if it does not exist or is already finished. Cancelling its jobs
-        is the caller's job (see ``JobManager.cancel_unstarted_jobs``): this only moves the
-        execution, which is what stops its dispatch loop and its planner. A caller that
-        cancels the jobs passes ``notify=False`` and calls :meth:`notify_terminal` after,
-        so the hooks' summary counts them.
-        """
-        return self.update_execution_state(
-            execution_id, ExecutionState.CANCELLED, error_message="Cancelled", notify=notify
-        )
-
     def mark_plan_complete(self, execution_id: str, *, distributed: Optional[bool] = None) -> None:
         """Record that every job of the execution is saved (planning finished).
 
@@ -583,7 +614,7 @@ class ExecutionManager:
                 {
                     "state": ExecutionState.RUNNING,
                     # Kept: the retry is the same run. Filled only on a row from before
-                    # the column, like update_execution_state's move to running.
+                    # the column, like update_execution_state.
                     "started_at": func.coalesce(Execution.started_at, utc_now()),
                     "completed_at": None,
                     "error_message": None,

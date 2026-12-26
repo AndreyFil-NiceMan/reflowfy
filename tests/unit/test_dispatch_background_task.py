@@ -22,7 +22,7 @@ class TestDispatchFailureMarksExecution:
             app._dispatch_pipeline_jobs("exec-1", "my_pipeline", {})
 
         em_cls.assert_called_once_with(fake_db)
-        args, _ = exec_manager.update_execution_state.call_args
+        args, _ = exec_manager.end_execution.call_args
         assert args[0] == "exec-1"
         assert args[1] == "failed"
         fake_db.close.assert_called_once()

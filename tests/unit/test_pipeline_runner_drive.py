@@ -277,7 +277,7 @@ def test_resume_cancelled_mid_loop_stops_and_stays_cancelled(db, registry):
     dispatcher = _Dispatcher(db, per_call=1)
 
     def cancel() -> None:
-        if ExecutionManager(db).cancel_execution("e"):
+        if ExecutionManager(db).end_execution("e", "cancelled"):
             JobManager(db).cancel_unstarted_jobs("e")
 
     dispatcher.after_send = cancel
@@ -317,7 +317,7 @@ def test_resume_does_not_overwrite_a_cancelled_execution(db, registry):
     _execution(db)
     _add_jobs(db, 1, state="completed")
     _add_jobs(db, 3)
-    ExecutionManager(db).cancel_execution("e")
+    ExecutionManager(db).end_execution("e", "cancelled")
     JobManager(db).cancel_unstarted_jobs("e")
 
     _runner(db).resume_execution("e")
@@ -564,7 +564,7 @@ def test_a_database_error_while_claiming_is_retried(db, monkeypatch):
 
 def test_drive_loop_that_never_gets_the_lease_returns_synced_counts(db):
     _execution(db, driver_id="other", driver_heartbeat_at=_now())
-    ExecutionManager(db).cancel_execution("e")
+    ExecutionManager(db).end_execution("e", "cancelled")
     _add_jobs(db, 2, state="completed")
     _add_jobs(db, 1, state="failed")
     dispatcher = _Dispatcher(db)
@@ -1180,7 +1180,7 @@ def test_an_empty_plan_cancelled_before_it_ends_stays_cancelled(db, monkeypatch)
 
     def cancel_meanwhile(execution_id: str, *, distributed: bool) -> None:
         real_mark(execution_id, distributed=distributed)
-        runner.execution_manager.update_execution_state(execution_id, "cancelled")
+        runner.execution_manager.end_execution(execution_id, "cancelled")
 
     monkeypatch.setattr(runner.execution_manager, "mark_plan_complete", cancel_meanwhile)
     before = _no_data_count("no_jobs")
@@ -1221,16 +1221,16 @@ def test_an_empty_plan_whose_end_hits_a_database_error_is_settled_by_the_loop(
     # which retries database errors, finds no jobs and completes it as no_data.
     _pending_counted_plan(db)
     runner = _runner(db)
-    real_update = runner.execution_manager.update_execution_state
+    real_end = runner.execution_manager.end_execution
     calls = {"n": 0}
 
     def blip_on_the_empty_end(execution_id: str, state: str, **kwargs: Any) -> Any:
         if state == "completed" and kwargs.get("no_data") and calls["n"] == 0:
             calls["n"] += 1
             raise _db_error()
-        return real_update(execution_id, state, **kwargs)
+        return real_end(execution_id, state, **kwargs)
 
-    monkeypatch.setattr(runner.execution_manager, "update_execution_state", blip_on_the_empty_end)
+    monkeypatch.setattr(runner.execution_manager, "end_execution", blip_on_the_empty_end)
     with caplog.at_level(logging.INFO, logger="reflowfy.reflow_manager"):
         runner.run_pipeline_jobs("e", _CountedPlan.name, {"n": 0})
 
@@ -1254,7 +1254,7 @@ def test_no_data_describes_the_latest_end_of_a_reopened_run(db):
     )
     db.commit()
     manager = ExecutionManager(db)
-    manager.update_execution_state("e", "completed", no_data=True)
+    manager.end_execution("e", "completed", no_data=True)
     assert _exec(db).no_data is True
 
     # /retry-failed reopens it: the flag is cleared until its next end decides again.
@@ -1264,7 +1264,7 @@ def test_no_data_describes_the_latest_end_of_a_reopened_run(db):
     # Every end writes the flag, so a stale True cannot outlive an end with data.
     db.query(Execution).filter_by(execution_id="e").update({"no_data": True})
     db.commit()
-    manager.update_execution_state("e", "completed")
+    manager.end_execution("e", "completed")
     assert (_exec(db).state, _exec(db).no_data) == ("completed", False)
 
 

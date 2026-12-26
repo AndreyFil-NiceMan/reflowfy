@@ -84,7 +84,7 @@ class Recovery(DriveLoop):
                 "Pipeline not in registry, marking execution as failed",
                 extra={"event": "resume_pipeline_missing", "pipeline_name": pipeline_name},
             )
-            self.execution_manager.update_execution_state(
+            self.execution_manager.end_execution(
                 execution_id,
                 ExecutionState.FAILED,
                 error_message=(
@@ -184,7 +184,7 @@ class Recovery(DriveLoop):
             # A fragment of a plan is never run, so its jobs are not left pending. They go
             # first: a run already failed when the database goes away is not looked at again.
             self.job_manager.cancel_unstarted_jobs(execution_id)
-            failed = manager.update_execution_state(
+            failed = manager.end_execution(
                 execution_id,
                 ExecutionState.FAILED,
                 error_message=(
@@ -193,11 +193,9 @@ class Recovery(DriveLoop):
                     "run it again."
                 ),
                 from_states=(ExecutionState.PENDING, ExecutionState.RUNNING),
-                notify=False,
             )
             if failed is None:
                 return False
-            manager.notify_terminal(execution_id, ExecutionState.FAILED)
         finally:
             manager.release_driver(execution_id, recovery_id)
         logger.warning(

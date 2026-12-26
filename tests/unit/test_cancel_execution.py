@@ -322,7 +322,7 @@ def test_a_run_that_ends_early_leaves_no_job_pending(db, monkeypatch, state):
     monkeypatch.setattr(execution_mod, "_terminal_listeners", [])
     execution_mod.add_terminal_listener(lambda *a: seen.append(_by_state(db)))
 
-    ExecutionManager(db).update_execution_state("e", state, error_message="boom")
+    ExecutionManager(db).end_execution("e", state, error_message="boom")
 
     left = {"cancelled": 4, "running": 1, "completed": 1}
     assert _by_state(db) == left

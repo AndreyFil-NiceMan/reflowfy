@@ -121,7 +121,7 @@ def test_runtime_params_still_load_when_read(db, statements):
 
 def test_a_reopened_execution_is_read_fresh(db):
     manager = ExecutionManager(db)
-    assert manager.update_execution_state("e", "completed") is not None
+    assert manager.end_execution("e", "completed") is not None
 
     reopened = manager.reopen_execution("e")
 
@@ -447,7 +447,7 @@ def test_the_end_hook_still_gets_the_records(file_engine):
     _HookedPush.seen.clear()
     with sessionmaker(bind=file_engine)() as s:
         _create(s, "p5", _HookedPush.name, records=RECORDS)
-        ExecutionManager(s).update_execution_state("p5", "completed")
+        ExecutionManager(s).end_execution("p5", "completed")
 
     assert lifecycle.fire_execution_hooks(file_engine, "p5") is True
     assert _HookedPush.seen == [RECORDS]

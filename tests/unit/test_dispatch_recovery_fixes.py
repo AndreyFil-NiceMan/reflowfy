@@ -751,7 +751,7 @@ def test_retry_failed_then_drive_loop_finishes_the_execution(db):
     """A failed execution, retried, runs its failed jobs and ends completed."""
     _add_jobs(db, 2, state="completed")
     _add_jobs(db, 3, state="failed", attempts=1, error_message="boom")
-    ExecutionManager(db).update_execution_state("e", "failed", error_message="1 failed")
+    ExecutionManager(db).end_execution("e", "failed", error_message="1 failed")
     assert JobManager(db).requeue_failed("e") == 3
     execution = ExecutionManager(db).reopen_execution("e")
     assert execution is not None and execution.state == "running"

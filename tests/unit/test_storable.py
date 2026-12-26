@@ -86,7 +86,7 @@ def test_the_managers_writes_are_storable(tmp_path: Any) -> None:
         db.commit()
 
         JobManager(db).update_job_state("j1", JobState.FAILED, error_message=ODD)
-        ExecutionManager(db).update_execution_state("e1", ExecutionState.FAILED, error_message=ODD)
+        ExecutionManager(db).end_execution("e1", ExecutionState.FAILED, error_message=ODD)
         db.expire_all()
 
         job, execution = db.get(Job, "j1"), db.get(Execution, "e1")

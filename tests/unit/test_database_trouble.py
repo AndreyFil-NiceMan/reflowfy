@@ -248,7 +248,7 @@ def test_a_healthy_run_outlives_a_database_error(db, monkeypatch, error, where) 
 @pytest.mark.parametrize("error", TRANSIENT, ids=lambda e: type(e).__name__)
 def test_an_empty_plan_is_left_to_the_loop_when_the_database_fails(db, monkeypatch, error) -> None:
     _execution(db)
-    _failing_first(monkeypatch, ExecutionManager, "update_execution_state", error)
+    _failing_first(monkeypatch, ExecutionManager, "end_execution", error)
     assert _runner(db)._finish_empty_plan("e", "p") is False
 
 
@@ -347,7 +347,7 @@ def _drive_and_fail(db: Session, error: Exception) -> None:
 def test_a_failed_run_is_recorded_once_the_database_answers(db, monkeypatch, waits, caplog):
     _execution(db, plan_complete=False)
     _jobs(db, "pending")
-    _failing_first(monkeypatch, ExecutionManager, "update_execution_state", *TRANSIENT)
+    _failing_first(monkeypatch, ExecutionManager, "end_execution", *TRANSIENT)
 
     _drive_and_fail(db, ValueError("no such table"))
 

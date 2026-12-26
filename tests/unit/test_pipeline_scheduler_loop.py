@@ -410,7 +410,7 @@ def test_dispatch_thread_swallows_errors_while_recording_the_failure(sync_thread
     runner = SimpleNamespace(
         run_pipeline_jobs=broken,
         execution_manager=SimpleNamespace(
-            update_execution_state=broken, db=SimpleNamespace(close=broken, rollback=broken)
+            end_execution=broken, db=SimpleNamespace(close=broken, rollback=broken)
         ),
     )
 

@@ -219,7 +219,7 @@ def fail_run(db: Session, execution_id: str, error: str, log: logging.Logger) ->
                     )
             else:
                 jobs.cancel_unstarted_jobs(execution_id)
-            manager.update_execution_state(execution_id, ExecutionState.FAILED, error_message=error)
+            manager.end_execution(execution_id, ExecutionState.FAILED, error_message=error)
             return
         except TRANSIENT_DB_ERRORS:
             backoff = next_backoff(backoff)

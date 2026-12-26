@@ -102,11 +102,11 @@ class TestTheManagersWrites:
         monkeypatch.setattr(execution_mod, "datetime", _BehindClock)
         before = _utc()
 
-        ended = ExecutionManager(db).update_execution_state("e", "completed")
+        ended = ExecutionManager(db).end_execution("e", "completed")
 
         assert ended is not None
-        _on_the_database_clock(ended.completed_at, before)
-        _on_the_database_clock(ended.updated_at, before)  # the supervisor compares it
+        _on_the_database_clock(ended.execution.completed_at, before)
+        _on_the_database_clock(ended.execution.updated_at, before)  # the supervisor compares it
 
     def test_an_execution_starts_on_the_database_clock(self, db, monkeypatch):
         """started_at and completed_at time the run: they must come from one clock."""

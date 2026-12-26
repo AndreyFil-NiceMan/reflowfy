@@ -321,7 +321,7 @@ def test_installed_listener_fires_on_terminal_transitions_and_drops_the_bucket(d
     )
     db.commit()
 
-    ExecutionManager(db).update_execution_state("e", "completed")
+    ExecutionManager(db).end_execution("e", "completed")
     assert lifecycle.wait_for_hooks(timeout=10)
 
     assert [c[0] for c in CALLS.calls] == ["complete"]
@@ -366,7 +366,7 @@ def test_a_listener_that_raises_does_not_break_the_transition(db, caplog) -> Non
     add_terminal_listener(broken)
     try:
         _execution(db, "running")
-        assert ExecutionManager(db).update_execution_state("e", "failed") is not None
+        assert ExecutionManager(db).end_execution("e", "failed") is not None
     finally:
         remove_terminal_listener(broken)
         remove_terminal_listener(broken)  # no-op the second time
@@ -584,7 +584,7 @@ def test_drive_child_survives_a_failure_to_mark_failed(engine, monkeypatch, capl
     monkeypatch.setattr(factory, "make_manager", broken_manager)
     monkeypatch.setattr(
         ExecutionManager,
-        "update_execution_state",
+        "end_execution",
         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db down")),
     )
     lifecycle._drive_child(engine, "e", PIPE, {}, None)
