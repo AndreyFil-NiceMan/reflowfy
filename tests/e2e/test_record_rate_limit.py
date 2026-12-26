@@ -28,6 +28,7 @@ from typing import Any, Dict, List
 import httpx
 import pytest
 from aiokafka import AIOKafkaConsumer
+
 from tests.e2e.conftest import SQL_CONNECTION_URL
 from tests.e2e.polling import POLL_INTERVAL
 from tests.e2e.received_traces import attribute, job_traces, root
@@ -557,14 +558,16 @@ def _manager_events(execution_id: str, *events: str) -> Dict[str, List[Dict[str,
 
 class TestInFlightCapAndLogs:
     def test_the_run_caps_its_jobs_in_flight_and_logs_what_the_limit_did(self, manager, run_key):
-        # 3 jobs of 20 records at 600/min: the cap is 2 jobs (per 6000 records/min). The
-        # bucket holds 10 records, so each job waits, however late the machine starts it.
-        stats = _run_and_wait(manager, {"run": run_key, "count": 60, "batch_size": 20})
+        # 3 jobs of 4 records at 120/min: the cap is 2 jobs (per 6000 records/min). The bucket
+        # holds 2 records and refills one in half a second, so each job waits. At 10 a second
+        # a loaded machine sent them no faster than the bucket refilled, and none did.
+        params = {"run": run_key, "count": 12, "batch_size": 4}
+        stats = _run_and_wait(manager, params, record_rate_limit=120)
 
         assert stats["state"] == "completed", stats
         totals = stats["record_rate"]
         assert totals["jobs_limited"] == 3, totals
-        assert totals["records"] == 60, totals
+        assert totals["records"] == 12, totals
         waits = [
             j["stats"]["record_rate_wait_seconds"] for j in _jobs(manager, stats["execution_id"])
         ]
@@ -578,16 +581,16 @@ class TestInFlightCapAndLogs:
             "record_rate_paced",
             "record_rate_summary",
         )
-        # 2 jobs until one finished, then 5 s of 10 records a second in jobs of 20: 3.
+        # 2 jobs until one finished, then 5 s of 2 records a second in jobs of 4: 3.
         capped = sorted(events["record_rate_in_flight_capped"], key=lambda e: e["@timestamp"])
         assert [c["in_flight_cap"] for c in capped] == [2, 3], capped
-        assert all(c["record_rate_limit"] == 600 for c in capped), capped
-        assert capped[-1]["records_per_job"] == 20, capped
+        assert all(c["record_rate_limit"] == 120 for c in capped), capped
+        assert capped[-1]["records_per_job"] == 4, capped
         paced = events["record_rate_paced"]
-        assert all(p["record_rate_limit"] == 600 for p in paced), paced
+        assert all(p["record_rate_limit"] == 120 for p in paced), paced
         assert all(p["records_per_minute"] > 0 and p["send_seconds"] > 0 for p in paced), paced
         (summary,) = events["record_rate_summary"]
-        assert summary["record_rate_records"] == 60, summary
+        assert summary["record_rate_records"] == 12, summary
         assert summary["record_rate_jobs_limited"] == 3, summary
         assert summary["record_rate_wait_seconds"] == totals["wait_seconds"], summary
 

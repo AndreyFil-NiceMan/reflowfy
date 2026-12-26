@@ -30,8 +30,8 @@ from reflowfy import (
     BaseDestination,
     BaseSource,
     Destinations,
-    JobRetryConfig,
     ExecutionSummary,
+    JobRetryConfig,
     Param,
     Records,
     RetryConfig,
@@ -76,7 +76,7 @@ class ForgetfulElastic(ElasticSource):
 
 class Old:
     class TwinMock(MockSource):
-        """The project's other source of this name; the last one defined rebuilds the jobs."""
+        """The project's other source of this name: a warning in the log, not an error."""
 
 
 class New:
