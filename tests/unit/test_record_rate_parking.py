@@ -204,16 +204,15 @@ def test_a_plan_round_trips_through_json() -> None:
     plan = ParkPlan(records=[{"id": (1, 2)}], runtime_params={"x": 1}, starts=[start])
     value = plan.to_json()
     assert value["records"] == [{"id": [1, 2]}]  # as the column will hold it
-    back = ParkPlan.from_json(value, {"records_output": 3})
+    back = ParkPlan.from_json(value)
     assert back is not None
     assert back.records == [{"id": [1, 2]}] and back.runtime_params == {"x": 1}
-    assert back.starts == [start] and back.previous_stats == {"records_output": 3}
-    assert ParkPlan.from_json(value, "not stats").previous_stats is None
+    assert back.starts == [start]
 
 
 @pytest.mark.parametrize("value", [None, [], {"records": "x", "runtime_params": {}}, {}])
 def test_a_column_without_a_plan_reads_as_none(value) -> None:
-    assert ParkPlan.from_json(value, None) is None
+    assert ParkPlan.from_json(value) is None
 
 
 @pytest.mark.parametrize("bad", [{"when": object()}, {"x": float("nan")}])

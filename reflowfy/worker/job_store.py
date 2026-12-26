@@ -11,7 +11,6 @@ import json
 import random
 import time
 import uuid
-from datetime import datetime
 from enum import Enum, auto
 from typing import (
     Any,
@@ -19,7 +18,6 @@ from typing import (
     Callable,
     Dict,
     List,
-    NamedTuple,
     Optional,
     Tuple,
     TypeVar,
@@ -346,14 +344,14 @@ class JobStore:
                         claimed_by=token,
                     )
                     # A job parked by its record rate limit resumes where it stopped.
-                    .returning(Job.parked_sent)
+                    # Its row's stats: what earlier deliveries left.
+                    .returning(Job.parked_sent, Job.stats, utc_now())
                 )
                 claimed = result.first()
                 if claimed is not None:
                     await db.commit()
                     if stats is not None:
-                        stats.claim_token = token
-                        stats.parked_sent = claimed[0]
+                        stats.claimed(token, *claimed)
                     return None
                 # Paused: the whole backlog may already be in Kafka (up to
                 # MAX_IN_FLIGHT_JOBS), so a pause that only stopped the manager's sends
@@ -374,9 +372,9 @@ class JobStore:
                 else:
                     current = (
                         await db.execute(
-                            select(Job.state, Job.claimed_by, Job.parked_sent).where(
-                                Job.job_id == job_id
-                            )
+                            select(
+                                Job.state, Job.claimed_by, Job.parked_sent, Job.stats, utc_now()
+                            ).where(Job.job_id == job_id)
                         )
                     ).first()
                     state = current[0] if current is not None else None
@@ -384,8 +382,7 @@ class JobStore:
                         # The claim committed before the disconnect. This invocation
                         # still owns it, including the saved position and reservation.
                         if stats is not None:
-                            stats.claim_token = token
-                            stats.parked_sent = current[2]
+                            stats.claimed(token, *current[2:])
                         state = None
                 await db.commit()
                 return state
@@ -527,9 +524,9 @@ class JobStore:
             return JobWrite.SUPERSEDED
         if stats.job_retry_enabled and stats.retry_count is None:
             # Not a failure (those set it): keep what earlier runs of this job recorded.
-            previous = await self._previous_retries(job_id)
-            if previous is not None and previous.retries:
-                stats.retry_count, stats.error_history = previous.retries, previous.history
+            if stats.earlier is not None and stats.earlier.retries:
+                stats.retry_count = stats.earlier.retries
+                stats.error_history = stats.earlier.error_history
 
         parked = stats.ending is JobOutcome.PARKED
 
@@ -814,53 +811,6 @@ class JobStore:
             .on_conflict_do_nothing(index_elements=["execution_id"])
         )
 
-    async def _previous_retries(self, job_id: str) -> Optional["PreviousRetries"]:
-        """The retry count and error history earlier runs of this job left in its stats,
-        and the database's time, read in the same statement, for a new history entry.
-
-        ``None`` when they cannot be read: the caller must not guess. Counting from
-        zero made every failure look like the first, so ``max_retries`` was never
-        reached while the read kept failing.
-        """
-        from sqlalchemy import select
-
-        async def read() -> Tuple[datetime, Any]:
-            async with self._async_session() as db:
-                now, saved = (
-                    await db.execute(
-                        select(
-                            utc_now(),
-                            select(Job.stats).where(Job.job_id == job_id).scalar_subquery(),
-                        )
-                    )
-                ).one()
-                return now, saved
-
-        try:
-            read_at, previous = await self._retry_db_operation(read, "read_job_retries")
-        except Exception:
-            logger.warning(
-                "Could not read the job's earlier retries",
-                exc_info=True,
-                extra={"event": "job_retry_read_error"},
-            )
-            return None
-        at = read_at.isoformat()
-        if not isinstance(previous, dict):
-            return PreviousRetries(0, [], at)
-        stats_dict = cast(Dict[str, Any], previous)
-        count: Any = stats_dict.get("retry_count")
-        history: Any = stats_dict.get("error_history")
-        return PreviousRetries(
-            count if isinstance(count, int) and not isinstance(count, bool) else 0,
-            (
-                [cast(Dict[str, str], h) for h in cast(List[Any], history) if isinstance(h, dict)]
-                if isinstance(history, list)
-                else []
-            ),
-            at,
-        )
-
     async def _finish_failed_job(
         self,
         job_payload: Dict[str, Any],
@@ -889,8 +839,8 @@ class JobStore:
             await self._update_job_in_db(execution_id, job_id, stats)
             return
 
-        previous = await self._previous_retries(job_id)
-        if previous is None:
+        earlier = stats.earlier
+        if earlier is None:  # not claimed: the count is unknown, and must not start at zero
             logger.warning(
                 "Job failed (%s), not retried: its earlier retries could not be read",
                 failure_type(error),
@@ -899,11 +849,11 @@ class JobStore:
             stats.error_history = [_history_entry(error, None, stats)]  # no database time
             await self._update_job_in_db(execution_id, job_id, stats)
             return
-        previous_count, history = previous.retries, previous.history
+        previous_count = earlier.retries
         stats.retry_count = previous_count
-        stats.error_history = (history + [_history_entry(error, previous.at, stats)])[
-            -ERROR_HISTORY_MAX:
-        ]
+        stats.error_history = (
+            earlier.error_history + [_history_entry(error, earlier.time_now(), stats)]
+        )[-ERROR_HISTORY_MAX:]
         error_type = failure_type(error)
         if retry.should_retry(error) and previous_count < retry.max_retries:
             retry_number = previous_count + 1
@@ -955,7 +905,7 @@ class JobStore:
     ) -> Optional[Claimed]:
         """What ``claim`` (``RecordClaims.claim``) claimed, or None once the job went back to the queue
         because another running job holds some of its records."""
-        stats.dedup_waits = await self._read_dedup_waits(job_id)
+        stats.dedup_waits = stats.earlier.dedup_waits if stats.earlier is not None else 0
         try:
             return await claim()
         except RecordsInFlight as busy:
@@ -967,29 +917,6 @@ class JobStore:
                 raise
             await self._wait_for_other_job(job_id, stats, RecordsInFlight(0, []))
         return None
-
-    async def _read_dedup_waits(self, job_id: str) -> int:
-        """How often this job already waited for another job's records (from its row).
-
-        Only a count: unreadable, it starts over and the job goes on.
-        """
-        from sqlalchemy import select
-
-        try:
-            async with self._async_session() as db:
-                saved: Any = (
-                    await db.execute(select(Job.stats).where(Job.job_id == job_id))
-                ).scalar_one_or_none()
-        except Exception:
-            logger.warning(
-                "Could not read how often the job waited",
-                exc_info=True,
-                extra={"event": "dedup_waits_read_error"},
-            )
-            return 0
-        if not isinstance(saved, dict):
-            return 0
-        return int(cast(Dict[str, Any], saved).get("dedup_waits") or 0)
 
     async def _wait_for_other_job(
         self, job_id: str, stats: JobStats, busy: RecordsInFlight
@@ -1077,18 +1004,10 @@ class JobStore:
         )
 
 
-class PreviousRetries(NamedTuple):
-    """What earlier runs of a job left in its stats, and the database's time now."""
-
-    retries: int
-    history: List[Dict[str, str]]
-    at: str  # naive UTC ISO time, from the database's clock like completed_at
-
-
 def _history_entry(error: BaseException, at: Optional[str], stats: JobStats) -> Dict[str, str]:
     """One ``error_history`` entry: the error's type and short message, and when it
-    failed (``at``, the database's UTC time). Without one (the read failed, or an entry
-    from before ``at`` was kept) the entry has no ``at``: never this process's clock.
+    failed (``at``, the database's UTC time). Without one (the job was not claimed, or an
+    entry from before ``at`` was kept) the entry has no ``at``: never this process's clock.
     ``trace_id``: that run's trace, when kept (the row's own is its last run's)."""
     stats.decide_trace()
     return {

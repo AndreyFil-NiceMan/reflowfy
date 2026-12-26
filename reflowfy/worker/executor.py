@@ -456,21 +456,17 @@ class WorkerExecutor(JobParking):
                 },
             )
 
-    async def _set_retry_params(
-        self, job_id: str, stats: "JobStats", runtime_params: Dict[str, Any]
-    ) -> None:
+    @staticmethod
+    def _set_retry_params(stats: "JobStats", runtime_params: Dict[str, Any]) -> None:
         """``retry_count``/``is_retry`` for a job that ``job_retry`` sent again.
 
         The manager plans every job as a first attempt (``retry_count`` 0); the retries
-        a job already used live in its row's stats, so a retried job reads them here and
-        its hooks see ``retry_count`` n and ``is_retry`` True. Only for a ``job_retry``
-        pipeline: nothing else retries a job with a count. Unreadable: a first attempt.
+        a job already used live in its row's stats, so a retried job's hooks see
+        ``retry_count`` n and ``is_retry`` True. Only for a ``job_retry`` pipeline:
+        nothing else retries a job with a count.
         """
-        if not stats.job_retry_enabled:
-            return
-        previous = await self._previous_retries(job_id)
-        if previous is not None and previous.retries:
-            runtime_params["retry_count"] = previous.retries
+        if stats.job_retry_enabled and stats.earlier is not None and stats.earlier.retries:
+            runtime_params["retry_count"] = stats.earlier.retries
             runtime_params["is_retry"] = True
 
     @staticmethod
@@ -507,8 +503,8 @@ class WorkerExecutor(JobParking):
         # Keep the original source count even when a transform changed the size.
         if plan.records_input is not None:
             stats.records_input = plan.records_input
-        stats.previous_stats = plan.previous_stats
-        parks: Any = (plan.previous_stats or {}).get("record_rate_parks")
+        stats.previous_stats = stats.earlier.stats if stats.earlier is not None else None
+        parks: Any = (stats.previous_stats or {}).get("record_rate_parks")
         stats.record_rate_parks = parks if isinstance(parks, int) else 0
         return plan
 
@@ -1004,7 +1000,7 @@ class WorkerExecutor(JobParking):
             if plan is not None:
                 pipeline = self._pipeline_of(pipeline_name)
                 runtime_params = plan.runtime_params
-                await self._set_retry_params(job_id, stats, runtime_params)
+                self._set_retry_params(stats, runtime_params)
                 resume = _Resume(window=window_limit or plan.total, rate=rate, seconds=seconds)
                 if plan.untransformed:
                     # The plan is kept as it is: every slice starts from these params.
@@ -1026,7 +1022,7 @@ class WorkerExecutor(JobParking):
                     )
             else:
                 runtime_params = build_flat_runtime_params_from_metadata(metadata)
-                await self._set_retry_params(job_id, stats, runtime_params)
+                self._set_retry_params(stats, runtime_params)
 
                 # Rebuild the planned source slice the manager assigned to this job.
                 source = SourceFactory.from_descriptor(source_descriptor)

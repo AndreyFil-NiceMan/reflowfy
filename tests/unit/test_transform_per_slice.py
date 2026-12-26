@@ -437,7 +437,7 @@ def test_a_worker_from_before_refuses_the_plan() -> None:
     plan = ParkPlan([{"id": 1}], {}, [], untransformed=True)
     assert "records" not in plan.to_json()
     assert plan.to_json(chunked=True)["format"] == "source-chunks-v1"
-    back = ParkPlan.from_json(plan.to_json(), None)
+    back = ParkPlan.from_json(plan.to_json())
     assert back is not None and back.untransformed and back.records == [{"id": 1}]
     assert back.with_starts([]) is None
 

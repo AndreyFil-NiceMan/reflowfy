@@ -21,6 +21,8 @@ from reflowfy.observability import metrics
 from reflowfy.store.models import Execution, Job, JobRecordChunk, ProcessedRecord
 from reflowfy.worker import job_store, record_claims
 from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.job_stats import JobStats
+from reflowfy.worker.record_claims import Claimed
 
 # As pytest names it (no package here): a second name would register its steps twice.
 import test_record_rate_parking as parking_tests
@@ -328,25 +330,31 @@ async def test_a_job_taken_over_meanwhile_is_left_alone(
     _register(monkeypatch, _Sent())
     _add_job(db, "first", state="running")
     await _hold(db_file, "first", 2)
-    real = WorkerExecutor._read_dedup_waits
+    real = WorkerExecutor._claim_or_wait
 
-    async def lose_the_job(self: Any, job_id: str) -> int:
+    async def lose_the_job(self: Any, job_id: str, *args: Any) -> Any:
         _set(db, (Job, Job.job_id == job_id), claimed_by="another delivery")
-        return await real(self, job_id)
+        return await real(self, job_id, *args)
 
-    monkeypatch.setattr(WorkerExecutor, "_read_dedup_waits", lose_the_job)
+    monkeypatch.setattr(WorkerExecutor, "_claim_or_wait", lose_the_job)
     assert await _run(db_file, _small(2)) is True
     assert (_job(db).state, _job(db).claimed_by) == ("running", "another delivery")
     assert _events(caplog, "job_claim_lost") and not _events(caplog, "dedup_waiting")
 
 
-async def test_a_wait_count_that_cannot_be_read_starts_over(caplog) -> None:
+async def test_a_job_that_was_not_claimed_counts_its_waits_from_none() -> None:
     worker = WorkerExecutor(database_url="sqlite+aiosqlite:////no/such/folder/x.db")
+    stats = JobStats()
+    stats.dedup_waits = 9
+
+    async def claim() -> Claimed:
+        return Claimed([], False)
+
     try:
-        assert await worker._read_dedup_waits("j") == 0
+        assert await worker._claim_or_wait("j", stats, claim) == ([], False)
     finally:
         await worker.close()
-    assert _events(caplog, "dedup_waits_read_error")
+    assert stats.dedup_waits == 0
 
 
 async def test_a_wait_stands_when_the_cleanup_after_it_times_out(

@@ -123,7 +123,6 @@ class ParkPlan:
     records: List[Any]
     runtime_params: Dict[str, Any]
     starts: List[StartRequest]
-    previous_stats: Optional[Dict[str, Any]] = None
 
     offset: int = 0
     plan_size: Optional[int] = None
@@ -180,7 +179,7 @@ class ParkPlan:
         return {**self.saved, "starts": value}
 
     @classmethod
-    def from_json(cls, value: Any, previous_stats: Any) -> Optional["ParkPlan"]:
+    def from_json(cls, value: Any) -> Optional["ParkPlan"]:
         """The plan in a row's column (None if it holds none)."""
         if not isinstance(value, dict):
             return None
@@ -199,9 +198,6 @@ class ParkPlan:
             steps=raw.get("steps"),
             saved=raw,
             starts=[StartRequest(**cast(Dict[str, Any], s)) for s in cast(List[Any], starts)],
-            previous_stats=(
-                cast(Dict[str, Any], previous_stats) if isinstance(previous_stats, dict) else None
-            ),
         )
 
 
@@ -324,7 +320,7 @@ class JobParking(JobStore):
     async def _load_park_plan(
         self, job_id: str, offset: int = 0, limit: Optional[int] = None
     ) -> Optional[ParkPlan]:
-        """The plan a parked job resumes from, with the stats its deliveries saved."""
+        """The plan a parked job resumes from."""
         return await self._retry_db_operation(
             lambda: self._read_park_plan(job_id, offset, limit), "load_park_plan"
         )
@@ -338,12 +334,9 @@ class JobParking(JobStore):
             # The whole column, sliced here. Projecting the window in SQL took PostgreSQL
             # about 24 times the plan's size per resume (json_array_elements copies every
             # record, and each -> de-TOASTs the column again); reading it takes 3 times.
-            row = (
-                await db.execute(select(Job.parked_records, Job.stats).where(Job.job_id == job_id))
-            ).first()
-            if row is None:
-                return None
-            value, stats = row
+            value: Any = (
+                await db.execute(select(Job.parked_records).where(Job.job_id == job_id))
+            ).scalar_one_or_none()
             if isinstance(value, EncodedJson):
                 value = await asyncio.to_thread(decode_json, value)
             total = None
@@ -356,7 +349,7 @@ class JobParking(JobStore):
                 records = await record_chunks.load_records(db, job_id, offset, stop)
                 key = "source_records" if "source_records" in header else "records"
                 value = {**header, key: records}
-            plan = ParkPlan.from_json(value, stats)
+            plan = ParkPlan.from_json(value)
             if plan is not None and total is not None:
                 plan.offset, plan.plan_size, plan.saved = offset, total, header
             return plan

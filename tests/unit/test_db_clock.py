@@ -25,6 +25,7 @@ from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store import db_clock as db_clock_mod
 from reflowfy.store.db_clock import utc_now
 from reflowfy.store.models import Base, Execution, Job, PipelineStart
+from reflowfy.worker import job_stats as job_stats_mod
 from reflowfy.worker import job_store as job_store_mod
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.job_stats import JobStats
@@ -177,7 +178,7 @@ def test_a_worker_whose_clock_runs_behind_stamps_the_database_time(db, db_path, 
     worker = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_path}")
     try:
         stats = JobStats()
-        monkeypatch.setattr(job_store_mod, "datetime", _BehindClock)
+        monkeypatch.setattr(db_clock_mod, "datetime", _BehindClock)
         assert asyncio.run(worker._claim_job("j", stats)) is None
         before = _utc()
         stats.success = True
@@ -226,17 +227,18 @@ def test_a_new_jobs_updated_at_is_the_databases(db, monkeypatch):
 def test_a_retried_errors_time_is_the_databases_too(db, db_path, monkeypatch):
     """error_history[].at sits on the console's timeline beside completed_at."""
     _execution(db)
-    _job(db, "running", stats={"retry_count": 1, "error_history": []})
+    _job(db, "dispatched", stats={"retry_count": 1, "error_history": []})
     worker = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_path}")
-    monkeypatch.setattr(job_store_mod, "datetime", _BehindClock)
+    monkeypatch.setattr(job_stats_mod, "datetime", _BehindClock)
     before = _utc()
+    stats = JobStats()
     try:
-        previous = asyncio.run(worker._previous_retries("j"))
+        assert asyncio.run(worker._claim_job("j", stats)) is None
     finally:
         asyncio.run(worker.close())
 
-    assert previous is not None and previous.retries == 1
-    entry = job_store_mod._history_entry(KeyError("k"), previous.at, JobStats())
+    assert stats.earlier is not None and stats.earlier.retries == 1
+    entry = job_store_mod._history_entry(KeyError("k"), stats.earlier.time_now(), stats)
     _on_the_database_clock(datetime.fromisoformat(entry["at"]), before)
 
 

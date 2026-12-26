@@ -3,6 +3,8 @@
 
 import os
 import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from enum import Enum, auto
 from typing import Any, Dict, List, Optional, cast
 
@@ -35,6 +37,37 @@ STORED_STATE: Dict[JobOutcome, str] = {
     JobOutcome.RECORD_RATE_STOPPED: JobState.CANCELLED,
     JobOutcome.FAILED: JobState.FAILED,
 }
+
+
+@dataclass(frozen=True)
+class Earlier:
+    """What earlier deliveries left on the job's row, as this delivery's claim read it: while
+    the claim holds, nobody else writes the row."""
+
+    stats: Optional[Dict[str, Any]]
+    at: datetime  # the database's time at the claim
+    monotonic: float = field(default_factory=time.monotonic)
+
+    @property
+    def retries(self) -> int:
+        """The ``job_retry`` retries used."""
+        count: Any = (self.stats or {}).get("retry_count")
+        return count if isinstance(count, int) and not isinstance(count, bool) else 0
+
+    @property
+    def error_history(self) -> List[Dict[str, str]]:
+        history: Any = (self.stats or {}).get("error_history")
+        if not isinstance(history, list):
+            return []
+        return [cast(Dict[str, str], h) for h in cast(List[Any], history) if isinstance(h, dict)]
+
+    @property
+    def dedup_waits(self) -> int:
+        return int((self.stats or {}).get("dedup_waits") or 0)
+
+    def time_now(self) -> str:
+        """The database's time now (naive UTC, ISO), like ``completed_at``."""
+        return (self.at + timedelta(seconds=time.monotonic() - self.monotonic)).isoformat()
 
 
 class JobStats:
@@ -105,6 +138,8 @@ class JobStats:
         # The token this delivery's claim wrote to jobs.claimed_by (None: the job has no
         # row, or the claim failed open). Not stored: it fences this delivery's writes.
         self.claim_token: Optional[str] = None
+        # What the claim found on the row (None: as claim_token).
+        self.earlier: Optional[Earlier] = None
         # The job was taken from this delivery before it saved its outcome (lease
         # expired and another delivery claimed it, or it was cancelled / failed by the
         # lease sweep): the row is not ours to write, however this delivery ended.
@@ -154,6 +189,16 @@ class JobStats:
         self.parked_plan: Optional[Dict[str, Any]] = None
         # The row's stats before this delivery of a parked job (merged into what it saves).
         self.previous_stats: Optional[Dict[str, Any]] = None
+
+    def claimed(
+        self, token: str, parked_sent: Optional[int], saved: Any, database_time: datetime
+    ) -> None:
+        """This delivery has the job; the rest is what its row held."""
+        self.claim_token = token
+        self.parked_sent = parked_sent
+        self.earlier = Earlier(
+            cast(Dict[str, Any], saved) if isinstance(saved, dict) else None, database_time
+        )
 
     @property
     def outcome(self) -> JobOutcome:
