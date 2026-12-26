@@ -374,8 +374,9 @@ class TestFailures:
     ) -> None:
         broker.refuse = lambda n: _returned()
         dest = _dest(retry_config=RetryConfig(max_attempts=3, min_wait_seconds=0), **kwargs)
-        with pytest.raises(PermanentDestinationError, match=error):
+        with pytest.raises(PermanentDestinationError, match=error) as failed:
             await dest.send_with_retry(_records(1))
+        assert "record 1 of 1" in str(failed.value)
         assert broker.publishes == 1
 
     async def test_a_closed_channel_that_no_retry_fixes_wins_over_its_followers(

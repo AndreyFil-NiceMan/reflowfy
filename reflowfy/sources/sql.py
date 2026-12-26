@@ -641,6 +641,8 @@ class SqlSource(ConnectedSource[Engine]):
     def _connect(self, settings: Tuple[str, Dict[str, Any]], shared: bool) -> Engine:
         url = make_url(settings[0])
         engine_kwargs: Dict[str, Any] = {"pool_pre_ping": True, **settings[1]}
+        # Unless asked for, SQLAlchemy adds no list of the bound values to an error.
+        hide_parameters = engine_kwargs.pop("hide_parameters", True)
         connect_args = _connect_args(url, engine_kwargs.get("connect_args") or {})
         if connect_args:
             engine_kwargs["connect_args"] = connect_args
@@ -653,7 +655,7 @@ class SqlSource(ConnectedSource[Engine]):
             # A step's concurrent fetches each get a connection: at the default 15 the
             # others would wait, and fail after 30 s behind slow queries.
             engine_kwargs["max_overflow"] = MAX_THREADS
-        return create_engine(url, **engine_kwargs)
+        return create_engine(url, hide_parameters=hide_parameters, **engine_kwargs)
 
     def _close(self, client: Engine) -> None:
         client.dispose()

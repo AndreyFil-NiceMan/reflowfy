@@ -50,6 +50,44 @@ def test_an_exception_quoting_a_url_is_logged_without_its_password():
     assert "SEKRET1" not in text and "u:***@db" in text
 
 
+@pytest.mark.parametrize("formatter", [ECSJSONFormatter, TextFormatter])
+@pytest.mark.parametrize(
+    "message, args, kept",
+    [
+        ("refused: %s", (ValueError("bad postgresql://u:SEKRET1@db/x"),), "u:***@db/x"),
+        ("refused: bad postgresql://u:SEKRET1@db/x", (), "u:***@db/x"),
+        ("failed: %s", (RuntimeError("no table\n[parameters: ('SEKRET1',)]"),), "no table"),
+        ("%(n)s jobs", ({"n": 3},), "3 jobs"),
+        ("%(e)s", ({"e": RuntimeError("no table\n[parameters: ('SEKRET1',)]")},), "no table"),
+    ],
+)
+def test_the_message_itself_quotes_no_password(formatter, message, args, kept):
+    # `logger.warning("...: %s", exc)` was written as it is; only exc_info was masked.
+    rec = logging.LogRecord("reflowfy", logging.WARNING, __file__, 1, message, args, None)
+    line = formatter().format(rec)
+    assert "SEKRET1" not in line and kept in line
+
+
+def test_the_fields_of_a_line_quote_no_password():
+    # `skip_reason` beside a masked message still held it.
+    rec = _record("Job dropped")
+    rec.skip_reason = "db down: postgresql://u:SEKRET1@db/x"
+    rec.tried = [{"url": "https://h/x?api_key=SEKRET1"}]
+    rec.cause = RuntimeError("no table\n[parameters: ('SEKRET1',)]")
+    line = ECSJSONFormatter().format(rec)
+    out = json.loads(line)
+    assert "SEKRET1" not in line and out["cause"] == "no table"
+    assert out["skip_reason"] == "db down: postgresql://u:***@db/x"
+
+
+def test_the_fields_a_text_line_shows_quote_no_password():
+    rec = _record("Job dropped")
+    rec.tried = "postgresql://u:SEKRET1@db/x"
+    rec.cause = RuntimeError("no table\n[parameters: ('SEKRET1',)]")
+    rec._text_fields = ("tried", "cause")
+    assert TextFormatter().format(rec).endswith("tried=postgresql://u:***@db/x cause=no table]")
+
+
 def test_ecs_formatter_keeps_a_scalar_named_like_an_ecs_object_as_a_label():
     """extra={"service": "api"} beside service.name made Elasticsearch reject the
     document ("object mapping for [service] tried to parse field [service] as object"),

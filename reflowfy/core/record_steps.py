@@ -28,6 +28,7 @@ from reflowfy.core.async_utils import (
     wait_for,
 )
 from reflowfy.core.exceptions import SkipJob, SkipRecord, error_name
+from reflowfy.core.secrets import mask_url_passwords_in_text
 from reflowfy.core.spans import add_event
 
 
@@ -102,7 +103,8 @@ OTHER_SKIP_REASON = "(other reasons)"
 
 def count_skip_reason(reasons: Dict[str, int], reason: str, times: int = 1) -> None:
     """Add ``times`` skips for ``reason`` to ``reasons``, keeping the dict bounded."""
-    reason = reason[:MAX_SKIP_REASON_LENGTH] or "(no reason)"
+    # Masked before the cut: half a URL has no `@` to tell its password by.
+    reason = (mask_url_passwords_in_text(reason) or "")[:MAX_SKIP_REASON_LENGTH] or "(no reason)"
     if reason not in reasons and len(reasons) >= MAX_SKIP_REASONS:
         reason = OTHER_SKIP_REASON
     reasons[reason] = reasons.get(reason, 0) + times
