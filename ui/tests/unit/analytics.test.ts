@@ -3,16 +3,15 @@ import {
   dailyRuns,
   errorsExplorer,
   jobTrace,
-  kibanaLogsUrl,
-  rangeAllowed,
-  RANGE_HOURS,
   slowestSteps,
   syncStreams,
   systemUsage,
   traceIdOf,
-} from '../../src/api/analytics'
+} from '../../src/api/mockAnalytics'
 import { EXECUTIONS, hash, jobAt, PIPELINES } from '../../src/api/mockData'
 import type { Job } from '../../src/api/types'
+import { kibanaLogsUrl } from '../../src/lib/kibana'
+import { rangeAllowed, RANGE_HOURS } from '../../src/lib/range'
 
 const job = (over: Partial<Job> = {}, stats: Partial<Job['stats']> = {}): Job => {
   const base = jobAt(EXECUTIONS[1], 0)

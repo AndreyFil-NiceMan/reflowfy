@@ -74,7 +74,7 @@ Every screen works with ClickHouse off (D10 of the ClickHouse design). Settings 
 switches the mock between **live only** (Postgres: ~24 h, no traces), **history**
 (30 days, errors explorer, slowest steps) and **telemetry** (trace waterfalls, processes).
 Panels a level does not have are replaced by one line saying what turns them on.
-Mock answers for `/analytics/*` live in `src/api/analytics.ts`.
+The demo's answers for `/analytics/*` live in `src/api/mockAnalytics.ts`.
 
 ## Design
 
