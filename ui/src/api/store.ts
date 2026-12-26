@@ -1,143 +1,20 @@
 // The console's one store. Against a deployment (`GET /config` answers) it follows the API's
 // live updates (GET /events), polls it for the rest and whenever they are not to be had, and
-// every action calls the real route; without one it is an in-memory stand-in for the manager:
-// the mock data, the actions the real routes take, and a ticker that moves runs forward.
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+// every action calls the real route; without one the demo (demo.ts) takes its place.
+import { useEffect, useMemo, useState } from 'react'
 import { ApiError, TOKEN_KEY, UNKNOWN_OUTCOME, api, dropToken, isConfig, isSignedOut, serverNow, type ApiConfig } from './client'
+import { MOCK_SERVICES, demoActions, mockExecutionPage, mockJobs, showDemo, stopTicker } from './demo'
 import { followEvents, type LiveEvent } from './events'
-import { since } from './history'
+import { executionQuery, historyExecutionQuery, type ExecutionFilters } from './executionQuery'
 import * as live from './live'
+import { errorsFor as demoErrorsFor } from './mockData'
 import type * as A from './schema'
-import {
-  ARCHIVE,
-  DLQ,
-  EXECUTIONS,
-  PIPELINES,
-  SCHEDULES,
-  SEARCHABLE,
-  errorsFor as mockErrorsFor,
-  foundIn,
-  jobAt,
-  rng,
-  upcoming,
-} from './mockData'
-import { scheduleStanding, schedulesOf } from '../lib/pipelines'
-import { OPEN_RUN, isOpen, isOver } from '../lib/states'
-import type {
-  ArchivedDlqJob,
-  DlqJob,
-  ErrorGroup,
-  Execution,
-  ExecutionMode,
-  ExecutionState,
-  HealthComponent,
-  Job,
-  JobState,
-  Pipeline,
-  RunOptions,
-  Schedule,
-  SystemHealth,
-} from './types'
+import { isOpen } from '../lib/states'
+import { ActionError, commit, state, useStore, type Actions, type DataLevel, type State } from './state'
+import type { ErrorGroup, Execution, HealthComponent, Job, JobState, SystemHealth } from './types'
 
-export interface State {
-  executions: Execution[]
-  pipelines: Pipeline[]
-  schedules: Schedule[]
-  dlq: DlqJob[]
-  archive: ArchivedDlqJob[]
-  /** How many more there are of each than were read. */
-  dlq_unread: number
-  archive_unread: number
-  /** What the deployment has on: Postgres only, + ClickHouse history, + collector telemetry. */
-  level: DataLevel
-  /** Last history sync (ClickHouse), for "synced Ns ago". */
-  synced_at: number
-  /** 'probing' until GET /config answers (or does not): then the API, or the mock. */
-  source: 'probing' | 'live' | 'mock'
-  config: ApiConfig | null
-  /** The last read that failed (`/config` while probing), shown until it succeeds. */
-  poll_error: string | null
-  /** The lists have been read once. Until then an empty one says nothing about the deployment. */
-  loaded: boolean
-  /** The executions are being pushed (GET /events); false: they are polled. */
-  pushed: boolean
-  /** The manager's last 24 hours (/stats/overview?since=, /stats/errors?since=); null in the
-   * mock, before the first poll, or from a manager without those routes. */
-  day: live.Day | null
-  /** The pipeline `day` is about (empty: every one); null: not read yet. */
-  day_of: string | null
-  /** Why the last read of `day` failed; it then keeps what it said before. */
-  day_error: string | null
-  /** What of the project did not load (`GET /pipelines` problems), one line each. */
-  problems: string[]
-  /** Runs of the last 6 hours that failed, also those older than the newest 200. */
-  failed_recently: { id: string; at: string }[]
-  /** GET /system/health; null in the mock, before it answers, or from a manager without it. */
-  health: SystemHealth | null
-  /** GET /analytics/status; null in the mock and from a deployment with analytics off. */
-  history: A.AnalyticsStatus | null
-  /** Whether `/analytics/status` has been asked yet: until then nobody knows which store lists the runs. */
-  history_asked: boolean
-  /** ClickHouse did not answer: the runs are listed from Postgres until it does. */
-  history_down: boolean
-  version: number
-}
-
-export type DataLevel = 'live' | 'history' | 'telemetry'
-
-let state: State = {
-  executions: [],
-  pipelines: [],
-  schedules: [],
-  dlq: [],
-  archive: [],
-  dlq_unread: 0,
-  archive_unread: 0,
-  level: 'live',
-  synced_at: Date.now(),
-  source: 'probing',
-  config: null,
-  poll_error: null,
-  loaded: false,
-  pushed: false,
-  day: null,
-  day_of: null,
-  day_error: null,
-  problems: [],
-  failed_recently: [],
-  health: null,
-  history: null,
-  history_asked: false,
-  history_down: false,
-  version: 0,
-}
-
-const listeners = new Set<() => void>()
-
-function commit(next: Partial<State>) {
-  state = { ...state, ...next, version: state.version + 1 }
-  listeners.forEach((l) => l())
-}
-
-function subscribe(l: () => void) {
-  listeners.add(l)
-  return () => listeners.delete(l)
-}
-
-/** Subscribes to the whole state object (a stable snapshot) and derives in render, so a selector
- * that builds a new array cannot loop, and one that closes over props is never stale. */
-export function useStore<T>(select: (s: State) => T): T {
-  return select(useSyncExternalStore(subscribe, () => state))
-}
-
-export class ActionError extends Error {
-  /** What the API answered; 0 when it was not the API that refused. */
-  readonly status: number
-  constructor(message: string, status = 0) {
-    super(message)
-    this.status = status
-  }
-}
+export { ActionError, useStore, type DataLevel, type State } from './state'
+export { mockFindJob } from './demo'
 
 /** A retry refused because the history does not hold the failures yet: the one refusal that offers
  * `force=true` (`_check_history_synced` in the manager). */
@@ -148,341 +25,6 @@ export function historyBehind(err: unknown): boolean {
 /** What a toast says when an action failed. */
 export function failure(err: unknown): string {
   return err instanceof ActionError ? err.message : UNKNOWN_OUTCOME
-}
-
-function patchExecution(id: string, fn: (e: Execution) => Execution) {
-  commit({ executions: state.executions.map((e) => (e.execution_id === id ? fn(e) : e)) })
-}
-
-function find(id: string): Execution {
-  const e = state.executions.find((x) => x.execution_id === id)
-  if (!e) throw new ActionError(`Execution '${id}' not found`)
-  return e
-}
-
-const nowIso = () => new Date().toISOString()
-
-// ---- Execution actions (POST /executions/{id}/…) -------------------------------------------
-
-function mock_cancelExecution(id: string): { jobs_cancelled: number } {
-  const e = find(id)
-  if (isOver(e.state)) throw new ActionError(`Execution is already ${e.state} (409)`)
-  const n = e.jobs.pending + e.jobs.dispatched
-  patchExecution(id, (x) => ({
-    ...x,
-    state: 'cancelled',
-    completed_at: nowIso(),
-    in_flight: x.jobs.running,
-    error_message: 'Cancelled by operator',
-    jobs: { ...x.jobs, cancelled: x.jobs.cancelled + n, pending: 0, dispatched: 0 },
-  }))
-  return { jobs_cancelled: n }
-}
-
-function mock_pauseExecution(id: string) {
-  const e = find(id)
-  if (e.state !== 'running' && e.state !== 'pending') throw new ActionError(`Cannot pause a ${e.state} execution`)
-  patchExecution(id, (x) => ({ ...x, state: 'paused' }))
-}
-
-function mock_resumeExecution(id: string) {
-  const e = find(id)
-  if (e.state !== 'paused') throw new ActionError(`Cannot resume a ${e.state} execution`)
-  patchExecution(id, (x) => ({ ...x, state: 'running' }))
-}
-
-function mock_retryFailed(id: string, errorType: string | null): { requeued: number } {
-  const e = find(id)
-  if (e.state === 'paused') throw new ActionError('Execution is paused: resume it first (409)')
-  const groups = mockErrorsFor(e)
-  const matched = groups.filter((g) => errorType === null || g.retry_type === errorType)
-  const n = Math.min(e.jobs.failed, matched.reduce((a, g) => a + g.count, 0))
-  if (n === 0) throw new ActionError('No failed jobs match')
-  patchExecution(id, (x) => ({
-    ...x,
-    state: 'running',
-    completed_at: null,
-    error_message: null,
-    hooks: null,
-    jobs: { ...x.jobs, failed: x.jobs.failed - n, pending: x.jobs.pending + n },
-  }))
-  return { requeued: n }
-}
-
-function mock_forceFail(id: string, message: string) {
-  const e = find(id)
-  if (isOver(e.state)) throw new ActionError(`Execution is already ${e.state}`)
-  patchExecution(id, (x) => ({ ...x, state: 'failed', completed_at: nowIso(), error_message: message || 'Force-failed by operator' }))
-}
-
-// ---- Runs (POST /pipelines/{folder}/{name}/run) --------------------------------------------
-
-let runSeq = 0
-
-function mock_runPipeline(
-  name: string,
-  params: Record<string, unknown>,
-  opts: RunOptions & { mode: ExecutionMode | null },
-): string {
-  const p = state.pipelines.find((x) => x.name === name)
-  if (!p) throw new ActionError(`Pipeline '${name}' not found (404)`)
-  // A counter beside the clock: two runs started in the same millisecond got the same id.
-  const r = rng(Date.now() + ++runSeq * 7919)
-  const id = `${(r() * 1e8).toString(16).slice(0, 8)}-${(r() * 1e4).toString(16).slice(0, 4)}-4${(r() * 1e3).toString(16).slice(0, 3)}-a${(r() * 1e3).toString(16).slice(0, 3)}-${(r() * 1e15).toString(16).slice(0, 12)}`.replace(/\./g, '0')
-  const records = Array.isArray(params.records) ? params.records.length : null
-  const total =
-    p.kind === 'push' ? Math.ceil((records ?? 1) / (p.records_per_job ?? 100)) : 120 + Math.floor(r() * 400)
-  const shownParams = records !== null ? { ...params, records: { count: records } } : params
-  const e: Execution = {
-    execution_id: id,
-    pipeline_name: name,
-    state: 'pending',
-    mode: opts.mode ?? 'distributed',
-    triggered_by: 'api',
-    created_at: nowIso(),
-    started_at: null,
-    completed_at: null,
-    plan_complete: false,
-    total_jobs: total,
-    jobs: { pending: 0, dispatched: 0, running: 0, completed: 0, failed: 0, deduplicated: 0, cancelled: 0 },
-    jobs_retry_scheduled: 0,
-    records_known: true,
-    records_in: 0,
-    records_out: 0,
-    records_skipped: 0,
-    records_deduplicated: 0,
-    rate_limit: opts.rate_limit ?? p.rate_limit,
-    record_rate_limit: opts.record_rate_limit ?? p.record_rate_limit,
-    reason: opts.reason,
-    in_flight: 0,
-    max_in_flight: 1000,
-    checkpoints_total: Math.max(1, Math.ceil(total / 500)),
-    checkpoints_done: 0,
-    depth: 0,
-    parent_execution_id: null,
-    children: [],
-    child_counts: {},
-    hooks: null,
-    error_message: null,
-    runtime_params: shownParams,
-    rate_history: Array(30).fill(0),
-    record_rate: null,
-    stats_read: true,
-  }
-  commit({ executions: [e, ...state.executions] })
-  return id
-}
-
-// ---- Schedules ---------------------------------------------------------------------------------
-
-function mock_pauseSchedules(pipeline: string, schedule: string | null, reason: string): number {
-  let changed = 0
-  commit({
-    schedules: state.schedules.map((s) => {
-      if (s.pipeline_name !== pipeline || (schedule && s.schedule_name !== schedule) || s.paused) return s
-      changed++
-      return { ...s, paused: true, paused_at: nowIso(), paused_reason: reason || null }
-    }),
-  })
-  syncPipelineSchedules()
-  return changed
-}
-
-/** As it stands once it has fired, or is resumed: its next times are counted from now. */
-function mock_countedFromNow(s: Schedule): Schedule {
-  const times = upcoming(s.cron, Date.now())
-  return { ...s, next_run_at: times[0], upcoming_runs: times }
-}
-
-function mock_resumeSchedules(pipeline: string, schedule: string | null): number {
-  let changed = 0
-  commit({
-    schedules: state.schedules.map((s) => {
-      if (s.pipeline_name !== pipeline || (schedule && s.schedule_name !== schedule) || !s.paused) return s
-      changed++
-      return mock_countedFromNow({ ...s, paused: false, paused_at: null, paused_reason: null })
-    }),
-  })
-  syncPipelineSchedules()
-  return changed
-}
-
-function syncPipelineSchedules() {
-  commit({
-    pipelines: state.pipelines.map((p) => ({
-      ...p,
-      schedules: schedulesOf(p.name, state.schedules),
-    })),
-  })
-}
-
-// ---- DLQ -------------------------------------------------------------------------------------
-
-const settled = (j: DlqJob, outcome: ArchivedDlqJob['outcome'], execution_id: string | null): ArchivedDlqJob => ({
-  job_id: j.job_id,
-  pipeline_name: j.pipeline_name,
-  archived_at: nowIso(),
-  outcome,
-  rate_limit: j.rate_limit,
-  record_rate_limit: j.record_rate_limit,
-  reason: j.reason,
-  error: j.error,
-  execution_id,
-  job_payload: j.job_payload,
-})
-
-function mock_cancelDlq(jobId: string) {
-  const j = state.dlq.find((x) => x.job_id === jobId)
-  if (!j || j.status !== 'pending') throw new ActionError('Only a pending DLQ job can be cancelled (400)')
-  commit({
-    dlq: state.dlq.filter((x) => x.job_id !== jobId),
-    archive: [
-      settled(j, 'cancelled', null),
-      ...state.archive,
-    ],
-  })
-}
-
-function mock_dispatchDlq(jobId: string): string {
-  const j = state.dlq.find((x) => x.job_id === jobId)
-  if (!j || j.status !== 'pending') throw new ActionError('Only a pending DLQ job can be dispatched')
-  const id = mock_runPipeline(j.pipeline_name, j.job_payload, {
-    mode: 'distributed',
-    rate_limit: j.rate_limit,
-    record_rate_limit: j.record_rate_limit,
-    reason: j.reason,
-  })
-  patchExecution(id, (x) => ({ ...x, triggered_by: 'dlq' }))
-  commit({
-    dlq: state.dlq.filter((x) => x.job_id !== jobId),
-    archive: [
-      settled(j, 'completed', id),
-      ...state.archive,
-    ],
-  })
-  return id
-}
-
-function mock_scheduleDlq(pipeline: string, payload: Record<string, unknown>, at: string, options: RunOptions): string[] {
-  if (!state.pipelines.some((p) => p.name === pipeline)) throw new ActionError(`Pipeline '${pipeline}' not found (404)`)
-  const r = rng(Date.now())
-  commit({
-    dlq: [
-      ...state.dlq,
-      {
-        job_id: `dlq-${Math.floor(r() * 1e9).toString(16)}`,
-        pipeline_name: pipeline,
-        status: 'pending',
-        scheduled_for: at,
-        created_at: nowIso(),
-        ...options,
-        error: null,
-        job_payload: payload,
-        execution_id: null,
-      },
-    ],
-  })
-  return []
-}
-
-// ---- Reads -------------------------------------------------------------------------------------
-
-function mockJobs(e: Execution, filter: JobState | 'all', offset: number, limit: number): { jobs: Job[]; total: number } {
-  // The real route pages oldest first; here every position is derived on demand.
-  const out: Job[] = []
-  const total = filter === 'all' ? e.total_jobs : e.jobs[filter]
-  if (e.total_jobs === 0) return { jobs: [], total: 0 }
-  let seen = 0
-  for (let i = 0; i < e.total_jobs && out.length < limit; i++) {
-    const j = jobAt(e, i)
-    if (filter !== 'all' && j.state !== filter) continue
-    if (seen++ < offset) continue
-    out.push(j)
-  }
-  return { jobs: out, total }
-}
-
-export function mockFindJob(e: Execution, jobId: string): Job | null {
-  for (let i = 0; i < Math.min(e.total_jobs, 20000); i++) {
-    const j = jobAt(e, i)
-    if (j.job_id === jobId) return j
-  }
-  return null
-}
-
-
-const MOCK_SERVICES: HealthComponent[] = [
-  { name: 'API', status: 'ok', detail: '2 replicas · p95 41 ms' },
-  { name: 'Manager', status: 'ok', detail: 'leader pod 0 · 6 drive loops' },
-  { name: 'Workers', status: 'ok', detail: '6 online · 4 busy' },
-  { name: 'Kafka', status: 'degraded', detail: 'reflow.jobs lag 2,184' },
-  { name: 'Postgres', status: 'ok', detail: '31 of 200 conns' },
-]
-
-// ---- Live ticker -------------------------------------------------------------------------------
-
-function advance(e: Execution, r: () => number): Execution {
-  if (e.state === 'pending') {
-    if (r() < 0.5) return e
-    const total = e.total_jobs || 210
-    return {
-      ...e,
-      state: 'running',
-      started_at: nowIso(),
-      plan_complete: true,
-      total_jobs: total,
-      checkpoints_total: Math.max(1, Math.ceil(total / 500)),
-      jobs: { ...e.jobs, pending: total },
-    }
-  }
-  if (e.state !== 'running') return e
-  const j = { ...e.jobs }
-  const step = Math.max(1, Math.round(e.total_jobs * (0.004 + r() * 0.01)))
-  const finish = Math.min(j.running, step)
-  const failRate = e.pipeline_name === 'customer_sync' ? 0.09 : e.pipeline_name === 'returns_backfill' ? 0.001 : 0
-  const failedNow = Math.round(finish * failRate)
-  j.running -= finish
-  j.completed += finish - failedNow
-  j.failed += failedNow
-  const promote = Math.min(j.dispatched, step)
-  j.dispatched -= promote
-  j.running += promote
-  const send = Math.min(j.pending, step)
-  j.pending -= send
-  j.dispatched += send
-  const perJob = e.records_in / Math.max(1, e.jobs.completed + e.jobs.failed + e.jobs.deduplicated) || 1500
-  const recIn = Math.round(finish * perJob)
-  const left = j.pending + j.dispatched + j.running
-  const done = left === 0
-  return {
-    ...e,
-    jobs: j,
-    state: done ? (j.failed > 0 ? 'failed' : 'completed') : 'running',
-    completed_at: done ? nowIso() : null,
-    error_message: done && j.failed > 0 ? `${j.failed} ${j.failed === 1 ? 'job' : 'jobs'} failed` : e.error_message,
-    in_flight: j.running + j.dispatched,
-    records_in: e.records_in + recIn,
-    records_out: e.records_out + Math.round(recIn * 0.97),
-    records_skipped: e.records_skipped + Math.round(recIn * 0.006),
-    checkpoints_done: Math.min(e.checkpoints_total, Math.floor(((e.total_jobs - left) / Math.max(1, e.total_jobs)) * e.checkpoints_total)),
-    rate_history: [...e.rate_history.slice(1), finish * 30],
-  }
-}
-
-let ticker: number | undefined
-function startTicker() {
-  if (ticker !== undefined) return
-  const r = rng(7)
-  ticker = window.setInterval(() => {
-    if (document.hidden) return
-    const synced = Date.now() - state.synced_at >= 10_000 ? { synced_at: Date.now() } : {}
-    commit({ executions: state.executions.map((e) => advance(e, r)), ...synced })
-    const due = (s: Schedule) => scheduleStanding(s) === 'active' && Date.parse(s.next_run_at) <= Date.now()
-    if (state.schedules.some(due)) {
-      commit({ schedules: state.schedules.map((s) => (due(s) ? mock_countedFromNow(s) : s)) })
-      syncPipelineSchedules()
-    }
-  }, 2000)
 }
 
 // ---- Deployment level (GET /analytics/status) ------------------------------------------------
@@ -804,23 +346,6 @@ async function refresh(what: 'executions' | 'all' = 'executions', poll = false) 
   commit({ poll_error: pollError(), loaded: state.loaded || (haveRead.executions && haveRead.catalog) })
 }
 
-/** The mock data and its ticker, for a page with no API behind it. */
-function showDemo() {
-  commit({
-    source: 'mock',
-    executions: EXECUTIONS,
-    pipelines: PIPELINES,
-    schedules: SCHEDULES,
-    dlq: DLQ,
-    archive: ARCHIVE,
-    level: 'telemetry',
-    synced_at: Date.now(),
-    poll_error: null,
-    loaded: true,
-  })
-  startTicker()
-}
-
 let started = false
 /** Find out whether an API is behind this page, then poll it (or run the mock ticker). */
 export function start(): () => void {
@@ -871,8 +396,7 @@ export function start(): () => void {
   return () => {
     stopped = true
     started = false // React's strict mode leaves a page and opens it again
-    window.clearInterval(ticker)
-    ticker = undefined
+    stopTicker()
     window.clearTimeout(again)
     window.clearInterval(fast)
     window.clearInterval(slow)
@@ -925,120 +449,112 @@ export function reloadLive() {
   }
 }
 
-// ---- Actions: the real route when live, the stand-in otherwise -------------------------------
+// ---- Actions ----------------------------------------------------------------------------------
 
-export async function cancelExecution(id: string): Promise<{ jobs_cancelled: number }> {
-  if (!isLive()) return mock_cancelExecution(id)
-  const r = await call(() => live.write.cancel(id))
-  await refresh()
-  return { jobs_cancelled: typeof r.cancelled_jobs === 'number' ? r.cancelled_jobs : 0 }
+const liveActions: Actions = {
+  async cancelExecution(id) {
+    const r = await call(() => live.write.cancel(id))
+    await refresh()
+    return { jobs_cancelled: typeof r.cancelled_jobs === 'number' ? r.cancelled_jobs : 0 }
+  },
+
+  async pauseExecution(id) {
+    await call(() => live.write.pause(id))
+    await refresh()
+  },
+
+  async resumeExecution(id) {
+    await call(() => live.write.resume(id))
+    await refresh()
+  },
+
+  async retryFailed(id, errorType = null, force = false) {
+    const r = await call(() => live.write.retryFailed(id, errorType, force))
+    if (r.requeued === 0) throw new ActionError('No failed jobs match')
+    await refresh()
+    return r
+  },
+
+  async forceFail(id, msg) {
+    await call(() => live.write.forceFail(id, msg))
+    await refresh()
+  },
+
+  async runPipeline(name, params, opts) {
+    const p = state.pipelines.find((x) => x.name === name)
+    if (!p) throw new ActionError(`Pipeline '${name}' not found (404)`)
+    const r = await call(() => live.write.run(p, params, opts.mode, opts))
+    await refresh()
+    return r.execution_id
+  },
+
+  async searchableSources() {
+    try {
+      const r = await call(live.read.searchableSources)
+      return r.enabled ? r.sources : null
+    } catch (err) {
+      if (err instanceof ActionError && err.status === 404) return null
+      throw err
+    }
+  },
+
+  async searchRecords(search) {
+    return call(() => live.write.searchRecords(search))
+  },
+
+  async runFound(name, found, params, opts) {
+    const { mode, ...options } = opts
+    const r = await call(() => live.write.runFound(live.foundBody(name, found, params, mode, options)))
+    await refresh()
+    return r.execution_id
+  },
+
+  async pauseSchedules(pipeline, schedule, reason) {
+    const r = await call(() => live.write.pauseSchedules(pipeline, schedule, reason))
+    await refresh('all')
+    return r.changed.length
+  },
+
+  async resumeSchedules(pipeline, schedule) {
+    const r = await call(() => live.write.resumeSchedules(pipeline, schedule))
+    await refresh('all')
+    return r.changed.length
+  },
+
+  async cancelDlq(jobId) {
+    await call(() => live.write.cancelDlq(jobId)).finally(() => refresh('all'))
+  },
+
+  async dispatchDlq(jobId) {
+    // Refused, too: it may have been started or cancelled elsewhere, or moved to a later time.
+    const r = await call(() => live.write.dispatchDlq(jobId)).finally(() => refresh('all'))
+    const id = r.execution_id ?? r.execution_ids[0]
+    if (!id) throw new ActionError('The DLQ job started no run')
+    return id
+  },
+
+  async scheduleDlq(pipeline, payload, at, options) {
+    const r = await call(() => live.write.scheduleDlq(pipeline, payload, at, options))
+    await refresh('all')
+    return r.warnings ?? []
+  },
 }
 
-export async function pauseExecution(id: string) {
-  if (!isLive()) return mock_pauseExecution(id)
-  await call(() => live.write.pause(id))
-  await refresh()
-}
-
-export async function resumeExecution(id: string) {
-  if (!isLive()) return mock_resumeExecution(id)
-  await call(() => live.write.resume(id))
-  await refresh()
-}
-
-/** `force`: also the failures the history does not hold yet, which it then never will. */
-export async function retryFailed(id: string, errorType: string | null = null, force = false): Promise<{ requeued: number }> {
-  if (!isLive()) return mock_retryFailed(id, errorType)
-  const r = await call(() => live.write.retryFailed(id, errorType, force))
-  if (r.requeued === 0) throw new ActionError('No failed jobs match')
-  await refresh()
-  return r
-}
-
-export async function forceFail(id: string, msg: string) {
-  if (!isLive()) return mock_forceFail(id, msg)
-  await call(() => live.write.forceFail(id, msg))
-  await refresh()
-}
-
-export async function runPipeline(
-  name: string,
-  params: Record<string, unknown>,
-  opts: RunOptions & { mode: ExecutionMode | null },
-): Promise<string> {
-  if (!isLive()) return mock_runPipeline(name, params, opts)
-  const p = state.pipelines.find((x) => x.name === name)
-  if (!p) throw new ActionError(`Pipeline '${name}' not found (404)`)
-  const r = await call(() => live.write.run(p, params, opts.mode, opts))
-  await refresh()
-  return r.execution_id
-}
-
-/** The Elasticsearch sources Archaeologist can search; null when this deployment does not have it
- * (turned off, or a manager from before it). Throws when they could not be read. */
-export async function searchableSources(): Promise<A.SearchableSource[] | null> {
-  if (!isLive()) return SEARCHABLE
-  try {
-    const r = await call(live.read.searchableSources)
-    return r.enabled ? r.sources : null
-  } catch (err) {
-    if (err instanceof ActionError && err.status === 404) return null
-    throw err
-  }
-}
-
-export function searchRecords(search: live.RecordSearch): Promise<A.FoundRecords> {
-  return isLive() ? call(() => live.write.searchRecords(search)) : Promise.resolve(foundIn(search))
-}
-
-export async function runFound(
-  name: string,
-  found: A.FoundRecords,
-  params: Record<string, unknown>,
-  opts: RunOptions & { mode: ExecutionMode | null },
-): Promise<string> {
-  const { mode, ...options } = opts
-  if (!isLive()) return mock_runPipeline(name, { ...params, records: Array(found.records).fill({}) }, opts)
-  const r = await call(() => live.write.runFound(live.foundBody(name, found, params, mode, options)))
-  await refresh()
-  return r.execution_id
-}
-
-export async function pauseSchedules(pipeline: string, schedule: string | null, reason: string): Promise<number> {
-  if (!isLive()) return mock_pauseSchedules(pipeline, schedule, reason)
-  const r = await call(() => live.write.pauseSchedules(pipeline, schedule, reason))
-  await refresh('all')
-  return r.changed.length
-}
-
-export async function resumeSchedules(pipeline: string, schedule: string | null): Promise<number> {
-  if (!isLive()) return mock_resumeSchedules(pipeline, schedule)
-  const r = await call(() => live.write.resumeSchedules(pipeline, schedule))
-  await refresh('all')
-  return r.changed.length
-}
-
-export async function cancelDlq(jobId: string) {
-  if (!isLive()) return mock_cancelDlq(jobId)
-  await call(() => live.write.cancelDlq(jobId)).finally(() => refresh('all'))
-}
-
-export async function dispatchDlq(jobId: string): Promise<string> {
-  if (!isLive()) return mock_dispatchDlq(jobId)
-  // Refused, too: it may have been started or cancelled elsewhere, or moved to a later time.
-  const r = await call(() => live.write.dispatchDlq(jobId)).finally(() => refresh('all'))
-  const id = r.execution_id ?? r.execution_ids[0]
-  if (!id) throw new ActionError('The DLQ job started no run')
-  return id
-}
-
-/** Queue a run; what the manager noticed about it (a parameter it will ignore). */
-export async function scheduleDlq(pipeline: string, payload: Record<string, unknown>, at: string, options: RunOptions): Promise<string[]> {
-  if (!isLive()) return mock_scheduleDlq(pipeline, payload, at, options)
-  const r = await call(() => live.write.scheduleDlq(pipeline, payload, at, options))
-  await refresh('all')
-  return r.warnings ?? []
-}
+const actions = () => (isLive() ? liveActions : demoActions)
+export const cancelExecution: Actions['cancelExecution'] = (...args) => actions().cancelExecution(...args)
+export const pauseExecution: Actions['pauseExecution'] = (...args) => actions().pauseExecution(...args)
+export const resumeExecution: Actions['resumeExecution'] = (...args) => actions().resumeExecution(...args)
+export const retryFailed: Actions['retryFailed'] = (...args) => actions().retryFailed(...args)
+export const forceFail: Actions['forceFail'] = (...args) => actions().forceFail(...args)
+export const runPipeline: Actions['runPipeline'] = (...args) => actions().runPipeline(...args)
+export const searchableSources: Actions['searchableSources'] = (...args) => actions().searchableSources(...args)
+export const searchRecords: Actions['searchRecords'] = (...args) => actions().searchRecords(...args)
+export const runFound: Actions['runFound'] = (...args) => actions().runFound(...args)
+export const pauseSchedules: Actions['pauseSchedules'] = (...args) => actions().pauseSchedules(...args)
+export const resumeSchedules: Actions['resumeSchedules'] = (...args) => actions().resumeSchedules(...args)
+export const cancelDlq: Actions['cancelDlq'] = (...args) => actions().cancelDlq(...args)
+export const dispatchDlq: Actions['dispatchDlq'] = (...args) => actions().dispatchDlq(...args)
+export const scheduleDlq: Actions['scheduleDlq'] = (...args) => actions().scheduleDlq(...args)
 
 // ---- Reads that are routes of their own when live ----------------------------------------------
 
@@ -1046,7 +562,7 @@ const errorCache = new Map<string, ErrorGroup[]>()
 
 /** The error groups of an execution: `/errors` once fetched (useErrors), else its error message. */
 export function errorsFor(e: Execution): ErrorGroup[] {
-  if (!isLive()) return mockErrorsFor(e)
+  if (!isLive()) return demoErrorsFor(e)
   const cached = errorCache.get(e.execution_id)
   if (cached) return cached
   if (e.jobs.failed === 0 && !e.error_message) return []
@@ -1087,68 +603,11 @@ export function useErrorGroups(e: Execution | undefined): { groups: ErrorGroup[]
     }
   }, [liveMode, id, failed, asked])
   if (!e || failed === 0) return { groups: [], failed: false, again }
-  const groups = liveMode ? (errorCache.get(e.execution_id) ?? null) : mockErrorsFor(e)
+  const groups = liveMode ? (errorCache.get(e.execution_id) ?? null) : demoErrorsFor(e)
   return { groups, failed: groups === null && unread === id, again }
 }
 
 // ---- The Executions list: one page of GET /executions ------------------------------------
-
-export type ExecutionStateFilter = 'all' | 'active' | ExecutionState
-
-export interface ExecutionFilters {
-  state: ExecutionStateFilter
-  pipeline: string
-  trigger: string
-  /** Hours back from now, or null for any time. */
-  hours: number | null
-  /** The last execution id of the page before (the manager's `before=` cursor). */
-  before: string | null
-}
-
-/** The filters as `GET /executions` query parameters; `since` is taken at the call. */
-export function executionQuery(f: ExecutionFilters, limit: number, now: number): Record<string, string | number | null> {
-  return {
-    state: f.state === 'all' ? null : f.state === 'active' ? OPEN_RUN.join(',') : f.state,
-    pipeline: f.pipeline || null,
-    triggered_by: f.trigger || null,
-    since: f.hours === null ? null : new Date(now - f.hours * 3600_000).toISOString(),
-    before: f.before,
-    limit,
-  }
-}
-
-/** The same filters as `GET /analytics/executions` reads them: a range is `from` (never
- * further back than the history answers for, which is also what "any time" means), and
- * `before` is the opaque `next_cursor` of the page before. */
-export function historyExecutionQuery(f: ExecutionFilters, limit: number, maxDays: number, now: number): Record<string, string | number | null> {
-  return {
-    state: f.state === 'all' ? null : f.state === 'active' ? OPEN_RUN.join(',') : f.state,
-    pipeline: f.pipeline || null,
-    triggered_by: f.trigger || null,
-    from: since(f.hours, maxDays, now),
-    cursor: f.before,
-    limit,
-  }
-}
-
-/** The mock answering as the manager does: the same filters, newest first (ties by id,
- * descending), then the rows after `before`. */
-export function mockExecutionPage(all: Execution[], f: ExecutionFilters, limit: number, now: number): Execution[] {
-  const q = executionQuery(f, limit, now)
-  const states = q.state ? String(q.state).split(',') : null
-  const since = q.since ? Date.parse(String(q.since)) : null
-  const rows = all
-    .filter(
-      (e) =>
-        (!states || states.includes(e.state)) &&
-        (!f.pipeline || e.pipeline_name === f.pipeline) &&
-        (!f.trigger || e.triggered_by === f.trigger) &&
-        (since === null || Date.parse(e.created_at) >= since),
-    )
-    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.execution_id.localeCompare(a.execution_id))
-  const from = f.before ? rows.findIndex((e) => e.execution_id === f.before) + 1 : 0
-  return rows.slice(from, from + limit)
-}
 
 /** Which list `useExecutionPage` reads: a cursor of one means nothing to another. */
 export function useExecutionList(): 'mock' | 'postgres' | 'history' {

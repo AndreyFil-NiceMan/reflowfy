@@ -1,0 +1,400 @@
+// The demo: an in-memory stand-in for the manager, for a page with no API behind it. The demo
+// data, the actions the real routes take, and a ticker that moves runs forward.
+import { scheduleStanding, schedulesOf } from '../lib/pipelines'
+import { isOver } from '../lib/states'
+import { executionQuery, type ExecutionFilters } from './executionQuery'
+import { ARCHIVE, DLQ, EXECUTIONS, PIPELINES, SCHEDULES, SEARCHABLE, errorsFor, foundIn, jobAt, rng, upcoming } from './mockData'
+import { ActionError, commit, state, type Actions } from './state'
+import type { ArchivedDlqJob, DlqJob, Execution, ExecutionMode, HealthComponent, Job, JobState, RunOptions, Schedule } from './types'
+
+function patchExecution(id: string, fn: (e: Execution) => Execution) {
+  commit({ executions: state.executions.map((e) => (e.execution_id === id ? fn(e) : e)) })
+}
+
+function find(id: string): Execution {
+  const e = state.executions.find((x) => x.execution_id === id)
+  if (!e) throw new ActionError(`Execution '${id}' not found`)
+  return e
+}
+
+const nowIso = () => new Date().toISOString()
+
+// ---- Execution actions (POST /executions/{id}/…) -------------------------------------------
+
+async function cancelExecution(id: string): Promise<{ jobs_cancelled: number }> {
+  const e = find(id)
+  if (isOver(e.state)) throw new ActionError(`Execution is already ${e.state} (409)`)
+  const n = e.jobs.pending + e.jobs.dispatched
+  patchExecution(id, (x) => ({
+    ...x,
+    state: 'cancelled',
+    completed_at: nowIso(),
+    in_flight: x.jobs.running,
+    error_message: 'Cancelled by operator',
+    jobs: { ...x.jobs, cancelled: x.jobs.cancelled + n, pending: 0, dispatched: 0 },
+  }))
+  return { jobs_cancelled: n }
+}
+
+async function pauseExecution(id: string) {
+  const e = find(id)
+  if (e.state !== 'running' && e.state !== 'pending') throw new ActionError(`Cannot pause a ${e.state} execution`)
+  patchExecution(id, (x) => ({ ...x, state: 'paused' }))
+}
+
+async function resumeExecution(id: string) {
+  const e = find(id)
+  if (e.state !== 'paused') throw new ActionError(`Cannot resume a ${e.state} execution`)
+  patchExecution(id, (x) => ({ ...x, state: 'running' }))
+}
+
+async function retryFailed(id: string, errorType: string | null = null): Promise<{ requeued: number }> {
+  const e = find(id)
+  if (e.state === 'paused') throw new ActionError('Execution is paused: resume it first (409)')
+  const groups = errorsFor(e)
+  const matched = groups.filter((g) => errorType === null || g.retry_type === errorType)
+  const n = Math.min(e.jobs.failed, matched.reduce((a, g) => a + g.count, 0))
+  if (n === 0) throw new ActionError('No failed jobs match')
+  patchExecution(id, (x) => ({
+    ...x,
+    state: 'running',
+    completed_at: null,
+    error_message: null,
+    hooks: null,
+    jobs: { ...x.jobs, failed: x.jobs.failed - n, pending: x.jobs.pending + n },
+  }))
+  return { requeued: n }
+}
+
+async function forceFail(id: string, message: string) {
+  const e = find(id)
+  if (isOver(e.state)) throw new ActionError(`Execution is already ${e.state}`)
+  patchExecution(id, (x) => ({ ...x, state: 'failed', completed_at: nowIso(), error_message: message || 'Force-failed by operator' }))
+}
+
+// ---- Runs (POST /pipelines/{folder}/{name}/run) --------------------------------------------
+
+let runSeq = 0
+
+function newRun(
+  name: string,
+  params: Record<string, unknown>,
+  opts: RunOptions & { mode: ExecutionMode | null },
+): string {
+  const p = state.pipelines.find((x) => x.name === name)
+  if (!p) throw new ActionError(`Pipeline '${name}' not found (404)`)
+  // A counter beside the clock: two runs started in the same millisecond got the same id.
+  const r = rng(Date.now() + ++runSeq * 7919)
+  const id = `${(r() * 1e8).toString(16).slice(0, 8)}-${(r() * 1e4).toString(16).slice(0, 4)}-4${(r() * 1e3).toString(16).slice(0, 3)}-a${(r() * 1e3).toString(16).slice(0, 3)}-${(r() * 1e15).toString(16).slice(0, 12)}`.replace(/\./g, '0')
+  const records = Array.isArray(params.records) ? params.records.length : null
+  const total =
+    p.kind === 'push' ? Math.ceil((records ?? 1) / (p.records_per_job ?? 100)) : 120 + Math.floor(r() * 400)
+  const shownParams = records !== null ? { ...params, records: { count: records } } : params
+  const e: Execution = {
+    execution_id: id,
+    pipeline_name: name,
+    state: 'pending',
+    mode: opts.mode ?? 'distributed',
+    triggered_by: 'api',
+    created_at: nowIso(),
+    started_at: null,
+    completed_at: null,
+    plan_complete: false,
+    total_jobs: total,
+    jobs: { pending: 0, dispatched: 0, running: 0, completed: 0, failed: 0, deduplicated: 0, cancelled: 0 },
+    jobs_retry_scheduled: 0,
+    records_known: true,
+    records_in: 0,
+    records_out: 0,
+    records_skipped: 0,
+    records_deduplicated: 0,
+    rate_limit: opts.rate_limit ?? p.rate_limit,
+    record_rate_limit: opts.record_rate_limit ?? p.record_rate_limit,
+    reason: opts.reason,
+    in_flight: 0,
+    max_in_flight: 1000,
+    checkpoints_total: Math.max(1, Math.ceil(total / 500)),
+    checkpoints_done: 0,
+    depth: 0,
+    parent_execution_id: null,
+    children: [],
+    child_counts: {},
+    hooks: null,
+    error_message: null,
+    runtime_params: shownParams,
+    rate_history: Array(30).fill(0),
+    record_rate: null,
+    stats_read: true,
+  }
+  commit({ executions: [e, ...state.executions] })
+  return id
+}
+
+// ---- Schedules ---------------------------------------------------------------------------------
+
+async function pauseSchedules(pipeline: string, schedule: string | null, reason: string): Promise<number> {
+  let changed = 0
+  commit({
+    schedules: state.schedules.map((s) => {
+      if (s.pipeline_name !== pipeline || (schedule && s.schedule_name !== schedule) || s.paused) return s
+      changed++
+      return { ...s, paused: true, paused_at: nowIso(), paused_reason: reason || null }
+    }),
+  })
+  syncPipelineSchedules()
+  return changed
+}
+
+/** As it stands once it has fired, or is resumed: its next times are counted from now. */
+function countedFromNow(s: Schedule): Schedule {
+  const times = upcoming(s.cron, Date.now())
+  return { ...s, next_run_at: times[0], upcoming_runs: times }
+}
+
+async function resumeSchedules(pipeline: string, schedule: string | null): Promise<number> {
+  let changed = 0
+  commit({
+    schedules: state.schedules.map((s) => {
+      if (s.pipeline_name !== pipeline || (schedule && s.schedule_name !== schedule) || !s.paused) return s
+      changed++
+      return countedFromNow({ ...s, paused: false, paused_at: null, paused_reason: null })
+    }),
+  })
+  syncPipelineSchedules()
+  return changed
+}
+
+function syncPipelineSchedules() {
+  commit({
+    pipelines: state.pipelines.map((p) => ({
+      ...p,
+      schedules: schedulesOf(p.name, state.schedules),
+    })),
+  })
+}
+
+// ---- DLQ -------------------------------------------------------------------------------------
+
+const settled = (j: DlqJob, outcome: ArchivedDlqJob['outcome'], execution_id: string | null): ArchivedDlqJob => ({
+  job_id: j.job_id,
+  pipeline_name: j.pipeline_name,
+  archived_at: nowIso(),
+  outcome,
+  rate_limit: j.rate_limit,
+  record_rate_limit: j.record_rate_limit,
+  reason: j.reason,
+  error: j.error,
+  execution_id,
+  job_payload: j.job_payload,
+})
+
+async function cancelDlq(jobId: string) {
+  const j = state.dlq.find((x) => x.job_id === jobId)
+  if (!j || j.status !== 'pending') throw new ActionError('Only a pending DLQ job can be cancelled (400)')
+  commit({
+    dlq: state.dlq.filter((x) => x.job_id !== jobId),
+    archive: [
+      settled(j, 'cancelled', null),
+      ...state.archive,
+    ],
+  })
+}
+
+async function dispatchDlq(jobId: string): Promise<string> {
+  const j = state.dlq.find((x) => x.job_id === jobId)
+  if (!j || j.status !== 'pending') throw new ActionError('Only a pending DLQ job can be dispatched')
+  const id = newRun(j.pipeline_name, j.job_payload, {
+    mode: 'distributed',
+    rate_limit: j.rate_limit,
+    record_rate_limit: j.record_rate_limit,
+    reason: j.reason,
+  })
+  patchExecution(id, (x) => ({ ...x, triggered_by: 'dlq' }))
+  commit({
+    dlq: state.dlq.filter((x) => x.job_id !== jobId),
+    archive: [
+      settled(j, 'completed', id),
+      ...state.archive,
+    ],
+  })
+  return id
+}
+
+async function scheduleDlq(pipeline: string, payload: Record<string, unknown>, at: string, options: RunOptions): Promise<string[]> {
+  if (!state.pipelines.some((p) => p.name === pipeline)) throw new ActionError(`Pipeline '${pipeline}' not found (404)`)
+  const r = rng(Date.now())
+  commit({
+    dlq: [
+      ...state.dlq,
+      {
+        job_id: `dlq-${Math.floor(r() * 1e9).toString(16)}`,
+        pipeline_name: pipeline,
+        status: 'pending',
+        scheduled_for: at,
+        created_at: nowIso(),
+        ...options,
+        error: null,
+        job_payload: payload,
+        execution_id: null,
+      },
+    ],
+  })
+  return []
+}
+
+export const demoActions: Actions = {
+  cancelExecution,
+  pauseExecution,
+  resumeExecution,
+  retryFailed,
+  forceFail,
+  runPipeline: async (name, params, opts) => newRun(name, params, opts),
+  searchableSources: async () => SEARCHABLE,
+  searchRecords: async (search) => foundIn(search),
+  runFound: async (name, found, params, opts) => newRun(name, { ...params, records: Array(found.records).fill({}) }, opts),
+  pauseSchedules,
+  resumeSchedules,
+  cancelDlq,
+  dispatchDlq,
+  scheduleDlq,
+}
+
+// ---- Reads -------------------------------------------------------------------------------------
+
+export function mockJobs(e: Execution, filter: JobState | 'all', offset: number, limit: number): { jobs: Job[]; total: number } {
+  // The real route pages oldest first; here every position is derived on demand.
+  const out: Job[] = []
+  const total = filter === 'all' ? e.total_jobs : e.jobs[filter]
+  if (e.total_jobs === 0) return { jobs: [], total: 0 }
+  let seen = 0
+  for (let i = 0; i < e.total_jobs && out.length < limit; i++) {
+    const j = jobAt(e, i)
+    if (filter !== 'all' && j.state !== filter) continue
+    if (seen++ < offset) continue
+    out.push(j)
+  }
+  return { jobs: out, total }
+}
+
+export function mockFindJob(e: Execution, jobId: string): Job | null {
+  for (let i = 0; i < Math.min(e.total_jobs, 20000); i++) {
+    const j = jobAt(e, i)
+    if (j.job_id === jobId) return j
+  }
+  return null
+}
+
+export const MOCK_SERVICES: HealthComponent[] = [
+  { name: 'API', status: 'ok', detail: '2 replicas · p95 41 ms' },
+  { name: 'Manager', status: 'ok', detail: 'leader pod 0 · 6 drive loops' },
+  { name: 'Workers', status: 'ok', detail: '6 online · 4 busy' },
+  { name: 'Kafka', status: 'degraded', detail: 'reflow.jobs lag 2,184' },
+  { name: 'Postgres', status: 'ok', detail: '31 of 200 conns' },
+]
+
+/** The mock answering as the manager does: the same filters, newest first (ties by id,
+ * descending), then the rows after `before`. */
+export function mockExecutionPage(all: Execution[], f: ExecutionFilters, limit: number, now: number): Execution[] {
+  const q = executionQuery(f, limit, now)
+  const states = q.state ? String(q.state).split(',') : null
+  const since = q.since ? Date.parse(String(q.since)) : null
+  const rows = all
+    .filter(
+      (e) =>
+        (!states || states.includes(e.state)) &&
+        (!f.pipeline || e.pipeline_name === f.pipeline) &&
+        (!f.trigger || e.triggered_by === f.trigger) &&
+        (since === null || Date.parse(e.created_at) >= since),
+    )
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.execution_id.localeCompare(a.execution_id))
+  const from = f.before ? rows.findIndex((e) => e.execution_id === f.before) + 1 : 0
+  return rows.slice(from, from + limit)
+}
+
+// ---- The ticker -------------------------------------------------------------------------------
+
+function advance(e: Execution, r: () => number): Execution {
+  if (e.state === 'pending') {
+    if (r() < 0.5) return e
+    const total = e.total_jobs || 210
+    return {
+      ...e,
+      state: 'running',
+      started_at: nowIso(),
+      plan_complete: true,
+      total_jobs: total,
+      checkpoints_total: Math.max(1, Math.ceil(total / 500)),
+      jobs: { ...e.jobs, pending: total },
+    }
+  }
+  if (e.state !== 'running') return e
+  const j = { ...e.jobs }
+  const step = Math.max(1, Math.round(e.total_jobs * (0.004 + r() * 0.01)))
+  const finish = Math.min(j.running, step)
+  const failRate = e.pipeline_name === 'customer_sync' ? 0.09 : e.pipeline_name === 'returns_backfill' ? 0.001 : 0
+  const failedNow = Math.round(finish * failRate)
+  j.running -= finish
+  j.completed += finish - failedNow
+  j.failed += failedNow
+  const promote = Math.min(j.dispatched, step)
+  j.dispatched -= promote
+  j.running += promote
+  const send = Math.min(j.pending, step)
+  j.pending -= send
+  j.dispatched += send
+  const perJob = e.records_in / Math.max(1, e.jobs.completed + e.jobs.failed + e.jobs.deduplicated) || 1500
+  const recIn = Math.round(finish * perJob)
+  const left = j.pending + j.dispatched + j.running
+  const done = left === 0
+  return {
+    ...e,
+    jobs: j,
+    state: done ? (j.failed > 0 ? 'failed' : 'completed') : 'running',
+    completed_at: done ? nowIso() : null,
+    error_message: done && j.failed > 0 ? `${j.failed} ${j.failed === 1 ? 'job' : 'jobs'} failed` : e.error_message,
+    in_flight: j.running + j.dispatched,
+    records_in: e.records_in + recIn,
+    records_out: e.records_out + Math.round(recIn * 0.97),
+    records_skipped: e.records_skipped + Math.round(recIn * 0.006),
+    checkpoints_done: Math.min(e.checkpoints_total, Math.floor(((e.total_jobs - left) / Math.max(1, e.total_jobs)) * e.checkpoints_total)),
+    rate_history: [...e.rate_history.slice(1), finish * 30],
+  }
+}
+
+let ticker: number | undefined
+function startTicker() {
+  if (ticker !== undefined) return
+  const r = rng(7)
+  ticker = window.setInterval(() => {
+    if (document.hidden) return
+    const synced = Date.now() - state.synced_at >= 10_000 ? { synced_at: Date.now() } : {}
+    commit({ executions: state.executions.map((e) => advance(e, r)), ...synced })
+    const due = (s: Schedule) => scheduleStanding(s) === 'active' && Date.parse(s.next_run_at) <= Date.now()
+    if (state.schedules.some(due)) {
+      commit({ schedules: state.schedules.map((s) => (due(s) ? countedFromNow(s) : s)) })
+      syncPipelineSchedules()
+    }
+  }, 2000)
+}
+
+export function stopTicker() {
+  window.clearInterval(ticker)
+  ticker = undefined
+}
+
+/** The mock data and its ticker, for a page with no API behind it. */
+export function showDemo() {
+  commit({
+    source: 'mock',
+    executions: EXECUTIONS,
+    pipelines: PIPELINES,
+    schedules: SCHEDULES,
+    dlq: DLQ,
+    archive: ARCHIVE,
+    level: 'telemetry',
+    synced_at: Date.now(),
+    poll_error: null,
+    loaded: true,
+  })
+  startTicker()
+}
