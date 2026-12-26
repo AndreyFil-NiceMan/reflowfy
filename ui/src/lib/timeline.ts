@@ -93,10 +93,15 @@ export const startOf = (e: Execution) => Date.parse(e.created_at)
 export const endOf = (e: Execution, now: number) => (e.completed_at ? Date.parse(e.completed_at) : Math.max(now, startOf(e)))
 export const isIn = (e: Execution, [from, to]: Window, now: number) => startOf(e) <= to && endOf(e, now) >= from
 
-/** The state a run is drawn as: one that is planning is under way. */
-export type Kind = 'completed' | 'running' | 'failed' | 'paused' | 'cancelled'
-export const KINDS: Kind[] = ['completed', 'running', 'failed', 'paused', 'cancelled']
-export const kindOf = (e: Execution): Kind => (e.state === 'pending' ? 'running' : e.state)
+/** The state a run is drawn as: one that is planning is under way, and one that got through all its
+ * jobs with only some of them failed is partly failed. */
+export type Kind = 'completed' | 'running' | 'partial' | 'failed' | 'paused' | 'cancelled'
+export const KINDS: Kind[] = ['completed', 'running', 'partial', 'failed', 'paused', 'cancelled']
+export function kindOf(e: Execution): Kind {
+  if (e.state === 'pending') return 'running'
+  const partly = e.state === 'failed' && e.jobs.failed > 0 && finished(e) > 0 && finished(e) + e.jobs.failed >= e.total_jobs
+  return partly ? 'partial' : e.state
+}
 
 export interface Totals {
   done: number
@@ -243,7 +248,7 @@ export function layOut(runs: Execution[], [from, to]: Window, width: number, now
   return { items: items.toSorted((a, b) => startOf(a.runs[0]) - startOf(b.runs[0])), lanes: Math.min(Math.max(lanes.length, 1), MOST_LANES) }
 }
 
-const STRIP = ['cancelled', 'completed', 'paused', 'running', 'failed'] as const
+const STRIP = ['cancelled', 'completed', 'paused', 'running', 'partial', 'failed'] as const
 
 /** The runs of many pipelines as one thin strip: when any ran, per state, the failed ones on top. */
 export function stripOf(runs: Execution[], [from, to]: Window, width: number, now: number): { kind: Kind; left: number; width: number }[] {

@@ -56,14 +56,14 @@ test.describe('a run as a bar', () => {
   test('is as long as it took, named by its state, start, length and jobs', async ({ page, api, server }) => {
     await show(page, api, server, [
       run('a', 300, 270),
-      run('b', 240, 180, { state: 'failed', jobs_completed: 7, jobs_failed: 3, pipeline_name: 'billing' }),
+      run('b', 240, 180, { state: 'failed', jobs_completed: 0, jobs_failed: 10, pipeline_name: 'billing' }),
       run('c', 120, 60, { state: 'cancelled', jobs_completed: 2, pipeline_name: 'crm_sync' }),
       run('d', 30, null, { state: 'paused', jobs_completed: 4, pipeline_name: 'invoices' }),
       run('e', 10, null, { state: 'pending', total_jobs: 0, jobs_dispatched: 0, jobs_completed: 0, plan_complete: false, pipeline_name: 'planned' }),
     ])
     for (const [id, name] of [
       ['a', 'orders_sync: Completed, started 07:00, 30m 00s, 10 jobs'],
-      ['b', 'billing: Failed, started 08:00, 1h 00m, 10 jobs, 3 failed'],
+      ['b', 'billing: Failed, started 08:00, 1h 00m, 10 jobs, 10 failed'],
       ['c', 'crm_sync: Cancelled, started 10:00, 1h 00m, 10 jobs'],
       ['d', 'invoices: Paused, started 11:30, 30m 00s, 10 jobs'],
       ['e', 'planned: Planning, started 11:50, 10m 00s, Planning jobs…'],
@@ -76,6 +76,33 @@ test.describe('a run as a bar', () => {
     expect(Math.abs(b.x + b.width - axis.x(NOW - 3 * HOUR))).toBeLessThan(2)
     for (const [state, n] of [['Completed', 1], ['Running', 1], ['Failed', 1], ['Paused', 1], ['Cancelled', 1], ['Scheduled', 0]] as const) await expect(legend(page, state)).toHaveText(`${state} ${n}`)
     await expect(timeline(page)).toContainText('5 runs · 7 hours in view')
+  })
+
+  test('is red only as far as its jobs failed, when the others went well', async ({ page, api, server }) => {
+    const partly = (id: string, jobs_failed: number, began = 300, ended = 100) => run(id, began, ended, { pipeline_name: id, state: 'failed', total_jobs: 1000, jobs_completed: 1000 - jobs_failed, jobs_failed })
+    await show(page, api, server, [partly('few', 4), partly('half', 500), partly('brief', 4, 60, 50), run('cut', 300, 100, { pipeline_name: 'cut', state: 'failed', total_jobs: 1000, jobs_completed: 500, jobs_failed: 4 })])
+    const red = async (id: string) => (await bar(page, id).locator('u').boundingBox())!.width / (await boxOf(page, id)).width
+    await expect(bar(page, 'few')).toHaveClass(/rt-partial/)
+    await expect(bar(page, 'few')).toHaveAccessibleName('few: Partly failed, started 07:00, 3h 20m, 1,000 jobs, 4 failed')
+    await expect(bar(page, 'few')).toHaveText('4 failed')
+    // Four of a thousand is less than a pixel: still there to see.
+    expect((await bar(page, 'few').locator('u').boundingBox())!.width).toBe(6)
+    expect(await red('half')).toBeCloseTo(0.5, 2)
+    await expect(bar(page, 'brief')).toHaveText('')
+    await expect(bar(page, 'brief').locator('u')).toBeVisible()
+    // Half its jobs never ran: that run failed as a whole.
+    await expect(bar(page, 'cut')).toHaveClass(/rt-failed/)
+
+    await bar(page, 'few').hover()
+    await expect(tip(page)).toContainText('Partly failed')
+    await expect(tip(page)).toContainText('Failed jobs4')
+    await bar(page, 'few').click()
+    await expect(page.getByRole('complementary', { name: 'Run of few' })).toContainText('Partly failed')
+
+    await expect(legend(page, 'Partly failed')).toHaveText('Partly failed 3')
+    await legend(page, 'Partly failed').click()
+    await expect(bar(page, 'few')).toHaveCount(0)
+    await expect(bar(page, 'cut')).toBeVisible()
   })
 
   test('counts the jobs of a run under way as far as it has room, and says when it will be done', async ({ page, api, server }) => {
@@ -158,9 +185,9 @@ test.describe('a run as a bar', () => {
 
 test.describe('many short runs', () => {
   /** Twenty runs of a second, 12 s apart, from two hours ago. */
-  const burst = (pipeline_name: string, stateOf: (i: number) => ExecutionRow['state']) =>
+  const burst = (pipeline_name: string, stateOf: (i: number) => ExecutionRow['state'], failed = 10) =>
     Array.from({ length: 20 }, (_, i) =>
-      run(`${pipeline_name}-${i}`, 119.5 - i / 5, 119.5 - i / 5 - 1 / 60, { pipeline_name, state: stateOf(i), jobs_completed: stateOf(i) === 'completed' ? 10 : 8, jobs_failed: stateOf(i) === 'failed' ? 2 : 0 }),
+      run(`${pipeline_name}-${i}`, 119.5 - i / 5, 119.5 - i / 5 - 1 / 60, { pipeline_name, state: stateOf(i), jobs_completed: { completed: 10, failed: 10 - failed }[stateOf(i) as string] ?? 8, jobs_failed: stateOf(i) === 'failed' ? failed : 0 }),
     )
 
   test('are one block that says how many and how they went, and zooms in on them', async ({ page, api, server }) => {
@@ -191,7 +218,18 @@ test.describe('many short runs', () => {
     await block.click()
     await expect(row(page, 'orders_sync').getByRole('button')).toHaveCount(20)
     await expect(range(page)).toHaveText('Today 10:00 to 10:04')
-    await expect(bar(page, 'orders_sync-3')).toHaveAccessibleName(/: Failed, started 10:01, 1s, 10 jobs, 2 failed$/)
+    await expect(bar(page, 'orders_sync-3')).toHaveAccessibleName(/: Failed, started 10:01, 1s, 10 jobs, 10 failed$/)
+  })
+
+  test('that failed in part are a green block with a red foot, which says so', async ({ page, api, server }) => {
+    await show(page, api, server, burst('orders_sync', () => 'failed', 1))
+    const block = row(page, 'orders_sync').getByRole('button')
+    await expect(block).toHaveClass(/rt-completed/)
+    await expect(block.locator('u')).toBeAttached()
+    await expect(block).toHaveAccessibleName('orders_sync: 20 runs from 10:00, 0 failed, 20 partly failed. Zoom in on them')
+    await block.hover()
+    await expect(tip(page)).toContainText('Partly failed runs20')
+    await expect(tip(page)).not.toContainText('Failed runs')
   })
 
   test('that all went well are said to have, with none failed or cancelled', async ({ page, api, server }) => {
@@ -256,7 +294,7 @@ test.describe('the rows', () => {
     await sales.click()
     await expect(row(page, 'returns')).toHaveCount(0)
     await expect(row(page, 'invoices')).toBeVisible()
-    await expect(folder(page, 'sales').locator('.rt-strip.rt-failed')).toHaveCount(1)
+    await expect(folder(page, 'sales').locator('.rt-strip.rt-partial')).toHaveCount(1)
     await expect(folder(page, 'sales').locator('.rt-strip.rt-completed')).toHaveCount(2)
 
     await page.reload()
@@ -326,7 +364,7 @@ test.describe('the rows', () => {
     await expect(end(page, 'returns')).toHaveText('480%')
     // How many there are is said of those that are hidden too.
     await expect(legend(page, 'Completed')).toHaveText('Completed 5')
-    await legend(page, 'Failed').click()
+    await legend(page, 'Partly failed').click()
     await legend(page, 'Running').click()
     await expect(timeline(page)).toContainText('No run in this range matches the filters.')
     await legend(page, 'Completed').click()

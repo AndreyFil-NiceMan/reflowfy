@@ -165,6 +165,10 @@ a.primary-cell:hover {
   background-color: var(--fail);
 }
 
+.seg-partial {
+  background: linear-gradient(90deg, var(--ok) 50%, var(--fail) 0);
+}
+
 .seg-paused {
   background-color: var(--warn);
 }

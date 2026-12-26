@@ -13,6 +13,7 @@ import {
   floorTo,
   groupTimes,
   jobsIn,
+  kindOf,
   jobsOverTime,
   layOut,
   rangeFromSearch,
@@ -130,6 +131,26 @@ describe('jobs in a window', () => {
     const buckets = jobsOverTime([e, run(NOW - 30 * MIN, NOW - 30 * MIN)], [NOW - 3 * HOUR, NOW], 30 * MIN, NOW)
     expect(buckets.map((b) => b.done)).toEqual([0, 0, 40, 40, 0, 100])
     expect(buckets.map((b) => b.failed)).toEqual([0, 0, 10, 10, 0, 0])
+  })
+})
+
+describe('kindOf', () => {
+  const ended = (state: Execution['state'], jobs: Partial<Execution['jobs']>) => kindOf(run(NOW - HOUR, NOW, { state, total_jobs: 1000, jobs: { ...NO_JOBS, ...jobs } }))
+
+  it('is partly failed when all jobs ended and some went well', () => {
+    expect(ended('failed', { completed: 996, failed: 4 })).toBe('partial')
+    expect(ended('failed', { deduplicated: 1, failed: 999 })).toBe('partial')
+  })
+
+  it('is failed when no job went well, none failed, or some never ran', () => {
+    expect(ended('failed', { failed: 1000 })).toBe('failed')
+    expect(ended('failed', { completed: 1000 })).toBe('failed')
+    expect(ended('failed', { completed: 500, failed: 4, cancelled: 496 })).toBe('failed')
+  })
+
+  it('is the state of any other run', () => {
+    expect(ended('running', { completed: 996, failed: 4 })).toBe('running')
+    expect(ended('pending', {})).toBe('running')
   })
 })
 

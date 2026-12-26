@@ -26,6 +26,7 @@ import {
   ticks,
   totalsOf,
   type Item,
+  type Kind,
   type Totals,
   type Window,
 } from '../lib/timeline'
@@ -124,7 +125,7 @@ export function RunTimeline({
   const known = sorted.filter((e) => named(e.pipeline_name))
   const inView = known.filter((e) => isIn(e, view, now))
   const shown = inView.filter((e) => !hidden.has(kindOf(e)))
-  const count: Record<Bar, number> = { completed: 0, running: 0, failed: 0, paused: 0, cancelled: 0, scheduled: 0 }
+  const count: Record<Bar, number> = { completed: 0, running: 0, partial: 0, failed: 0, paused: 0, cancelled: 0, scheduled: 0 }
   for (const e of inView) count[kindOf(e)]++
   const fires = new Map<string, Fire[]>()
   for (const s of schedules) {
@@ -466,6 +467,12 @@ function End({ totals }: { totals: Totals }) {
   )
 }
 
+/** How many of these runs ended badly, and how. */
+function endsOf(runs: Execution[]) {
+  const of = (kind: Kind) => runs.filter((e) => kindOf(e) === kind).length
+  return { failed: of('failed'), partly: of('partial'), cancelled: of('cancelled') }
+}
+
 type Pointed = (o: Over) => { onPointerEnter: () => void; onPointerLeave: () => void }
 
 function One({ e, item, now, on, style, pointed, onOpen }: { e: Execution; item: Item; now: number; on: boolean; style: CSSProperties; pointed: Pointed; onOpen: (e: Execution) => void }) {
@@ -477,14 +484,14 @@ function One({ e, item, now, on, style, pointed, onOpen }: { e: Execution; item:
     <button type="button" className={`rt-bar rt-${kind}${on ? ' is-on' : ''}`} style={style} aria-label={label} aria-pressed={on} data-run={e.execution_id} onClick={() => onOpen(e)} {...pointed({ kind: 'runs', runs: [e] })}>
       {counts && item.width > 96 && <span className="num">{`${num(done)} / ${num(e.total_jobs)}`}</span>}
       {counts && item.width > 46 && item.width <= 96 && <span className="num">{`${Math.floor((done / e.total_jobs) * 100)}%`}</span>}
-      {e.jobs.failed > 0 && kind !== 'failed' && <u aria-hidden="true" />}
+      {kind === 'partial' && item.width > 72 && <span className="num">{num(e.jobs.failed)} failed</span>}
+      {e.jobs.failed > 0 && kind !== 'failed' && <u aria-hidden="true" style={kind === 'partial' ? { width: `${(e.jobs.failed / done) * 100}%` } : undefined} />}
     </button>
   )
 }
 
 function Many({ item, now, style, pointed, zoomTo }: { item: Item; now: number; style: CSSProperties; pointed: Pointed; zoomTo: (a: number, b: number) => void }) {
-  const failed = item.runs.filter((e) => e.state === 'failed').length
-  const cancelled = item.runs.filter((e) => e.state === 'cancelled').length
+  const { failed, partly, cancelled } = endsOf(item.runs)
   const kind = failed + cancelled < item.runs.length ? 'completed' : failed > 0 ? 'failed' : 'cancelled'
   const first = item.runs[0]
   return (
@@ -492,12 +499,12 @@ function Many({ item, now, style, pointed, zoomTo }: { item: Item; now: number; 
       type="button"
       className={`rt-bar rt-${kind} is-many num`}
       style={style}
-      aria-label={`${first.pipeline_name}: ${item.runs.length} runs from ${at(startOf(first))}, ${failed} failed${cancelled ? `, ${cancelled} cancelled` : ''}. Zoom in on them`}
+      aria-label={`${first.pipeline_name}: ${item.runs.length} runs from ${at(startOf(first))}, ${failed} failed${partly ? `, ${partly} partly failed` : ''}${cancelled ? `, ${cancelled} cancelled` : ''}. Zoom in on them`}
       onClick={() => zoomTo(startOf(first), Math.max(...item.runs.map((e) => endOf(e, now))))}
       {...pointed({ kind: 'runs', runs: item.runs })}
     >
       {item.width > 18 && num(item.runs.length)}
-      {failed > 0 && kind !== 'failed' && <u aria-hidden="true" />}
+      {failed + partly > 0 && kind !== 'failed' && <u aria-hidden="true" />}
     </button>
   )
 }
@@ -535,8 +542,7 @@ function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
       const t = jobsIn(r, view, now)
       return { ...sum, done: sum.done + t.done, failed: sum.failed + t.failed }
     }, NOTHING)
-    const failed = over.runs.filter((r) => r.state === 'failed').length
-    const cancelled = over.runs.filter((r) => r.state === 'cancelled').length
+    const { failed, partly, cancelled } = endsOf(over.runs)
     return (
       <>
         <b>{e.pipeline_name}</b>
@@ -544,6 +550,7 @@ function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
           of={[
             ['Runs', num(over.runs.length)],
             failed > 0 && ['Failed runs', bad(failed)],
+            partly > 0 && ['Partly failed runs', bad(partly)],
             cancelled > 0 && ['Cancelled runs', num(cancelled)],
             ['Jobs finished', num(total.done + total.failed)],
             ['From', at(startOf(e))],
@@ -558,7 +565,7 @@ function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
     <>
       <div className="rt-tip-head">
         <b>{e.pipeline_name}</b>
-        <StateBadge state={e.state} />
+        <StateBadge state={kindOf(e)} />
       </div>
       <Facts of={runFacts(e, now)} />
     </>

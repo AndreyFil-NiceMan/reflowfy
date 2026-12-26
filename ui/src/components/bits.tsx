@@ -13,13 +13,17 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@/components/ui/popover'
 
-const STATE_LABEL: Record<ExecutionState | JobState, string> = {
+/** `partial`: a failed run, some of whose jobs went well (`kindOf`). */
+type Shown = ExecutionState | JobState | 'partial'
+
+const STATE_LABEL: Record<Shown, string> = {
   pending: 'Pending',
   dispatched: 'Dispatched',
   running: 'Running',
   paused: 'Paused',
   completed: 'Completed',
   failed: 'Failed',
+  partial: 'Partly failed',
   cancelled: 'Cancelled',
   deduplicated: 'Deduplicated',
 }
@@ -35,7 +39,7 @@ export function Logo() {
   )
 }
 
-export function StateBadge({ state }: { state: ExecutionState | JobState }) {
+export function StateBadge({ state }: { state: Shown }) {
   return (
     <Badge variant="outline" className="gap-1.5" data-state={state}>
       <i className={`seg-${state} size-1.5 rounded-full`} aria-hidden="true" />
@@ -44,7 +48,7 @@ export function StateBadge({ state }: { state: ExecutionState | JobState }) {
   )
 }
 
-export const stateLabel = (s: ExecutionState | JobState) => STATE_LABEL[s]
+export const stateLabel = (s: Shown) => STATE_LABEL[s]
 
 /** Characters that changed since the last render flip in, like a split-flap board. */
 export function Flap({ value, className }: { value: string; className?: string }) {

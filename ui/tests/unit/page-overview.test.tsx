@@ -291,7 +291,7 @@ describe('folders', () => {
     expect(button(/^crm\//)).toHaveAttribute('aria-expanded', 'false')
     expect(row('customer_sync')).toBeNull()
     expect(row('returns_backfill')).toBeInTheDocument()
-    expect(folder('crm').querySelector('.rt-strip.rt-failed')).toBeInTheDocument()
+    expect(folder('crm').querySelector('.rt-strip.rt-partial')).toBeInTheDocument()
 
     // What a filter finds shows in a closed folder too.
     await user.type(screen.getByRole('searchbox', { name: 'Filter pipelines' }), 'customer')
