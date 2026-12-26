@@ -21,7 +21,6 @@ import pickle
 import threading
 import time
 import weakref
-from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
 from contextlib import contextmanager
 from typing import (
@@ -38,7 +37,7 @@ from typing import (
     cast,
 )
 
-from reflowfy.core.async_utils import call_user_code, run_in_thread
+from reflowfy.core.async_utils import CountedThreads, call_user_code, run_in_thread
 from reflowfy.core.literal import literal
 from reflowfy.core.retry import retry_async, retry_sync
 from reflowfy.observability.logging import get_logger
@@ -54,7 +53,7 @@ MAX_THREADS = 32
 """Fetches of ``fetch_async`` running at once in a process. Its own pool: asyncio's has
 CPU count + 4 threads, which would cap a step's concurrency on a small pod."""
 
-_threads = ThreadPoolExecutor(max_workers=MAX_THREADS, thread_name_prefix="source-fetch")
+fetch_threads = CountedThreads(max_workers=MAX_THREADS, thread_name_prefix="source-fetch")
 _MISSING: Any = object()
 
 
@@ -262,7 +261,7 @@ async def in_fetch_thread(call: Callable[[], T]) -> T:
     with _set(_in_pool, True):
         context = copy_context()
     return await asyncio.get_running_loop().run_in_executor(
-        _threads, lambda: context.run(call_user_code, call)
+        fetch_threads, lambda: context.run(call_user_code, call)
     )
 
 
