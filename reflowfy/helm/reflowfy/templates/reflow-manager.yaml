@@ -1,22 +1,11 @@
 {{/* The variables the chart itself gives the container; `extraEnv` can replace any of them. */}}
 {{- define "reflowfy.reflow-manager.env" }}
-            {{- if not (or (kindIs "invalid" .Values.reflowManager.dbPool.size) (eq (toString .Values.reflowManager.dbPool.size) "")) }}
-            - name: DB_POOL_SIZE
-              value: {{ .Values.reflowManager.dbPool.size | quote }}
-            {{- end }}
-            {{- if not (or (kindIs "invalid" .Values.reflowManager.dbPool.maxOverflow) (eq (toString .Values.reflowManager.dbPool.maxOverflow) "")) }}
-            - name: DB_MAX_OVERFLOW
-              value: {{ .Values.reflowManager.dbPool.maxOverflow | quote }}
-            {{- end }}
+            {{- include "reflowfy.dbPool.env" .Values.reflowManager.dbPool | nindent 12 }}
             {{- include "reflowfy.observability.env" . | nindent 12 }}
             {{- include "reflowfy.auth.env" . | nindent 12 }}
             {{- include "reflowfy.proxy.env" . | nindent 12 }}
             {{- if .Values.reflowManager.rateScheduler }}
-            - name: REFLOWFY_RATE_SCHEDULER_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.reflowManager.rateSchedulerSecret | default (printf "%s-rate-scheduler" .Release.Name) | quote }}
-                  key: token
+            {{- include "reflowfy.rateScheduler.tokenEnv" . | nindent 12 }}
             - name: REFLOWFY_RATE_SCHEDULER
               value: "1"
             {{- end }}
@@ -24,13 +13,7 @@
               value: "0.0.0.0"
             - name: PORT
               value: "8001"
-            - name: DATABASE_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "reflowfy.postgresql.secretName" . }}
-                  key: {{ include "reflowfy.postgresql.secretKey" . }}
-            - name: DATABASE_URL
-              value: {{ include "reflowfy.databaseUrl" . | quote }}
+            {{- include "reflowfy.database.env" . | nindent 12 }}
             - name: KAFKA_BOOTSTRAP_SERVERS
               value: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
             - name: KAFKA_TOPIC
@@ -60,22 +43,7 @@ spec:
       app.kubernetes.io/instance: {{ .Release.Name }}
   template:
     metadata:
-      {{- if or .Values.deployTimestamp .Values.reflowManager.podAnnotations }}
-      annotations:
-        {{- if .Values.deployTimestamp }}
-        reflowfy.io/restartedAt: {{ .Values.deployTimestamp | quote }}
-        {{- end }}
-        {{- with .Values.reflowManager.podAnnotations }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
-      {{- end }}
-      labels:
-        app: reflowfy-reflow-manager
-        app.kubernetes.io/instance: {{ .Release.Name }}
-        app.kubernetes.io/component: reflow-manager
-        {{- with omit (.Values.reflowManager.podLabels | default dict) "app" "app.kubernetes.io/instance" "app.kubernetes.io/component" }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
+      {{- include "reflowfy.podMetadata" (dict "root" . "service" .Values.reflowManager "name" "reflow-manager") | nindent 6 }}
     spec:
       {{- $volumes := .Values.reflowManager.extraVolumes | default list }}
       {{- $mounts := .Values.reflowManager.extraVolumeMounts | default list }}
@@ -84,56 +52,14 @@ spec:
       {{- $mounts = prepend $mounts (dict "name" "clickhouse-ca" "mountPath" "/etc/reflowfy/clickhouse-ca" "readOnly" true) }}
       {{- end }}
       {{- include "reflowfy.placement" (merge (dict "extraVolumes" $volumes) .Values.reflowManager) | nindent 6 }}
-      {{- include "reflowfy.drain.podSpec" . | nindent 6 }}
-      {{- with .Values.hostAliases }}
-      hostAliases:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
       terminationGracePeriodSeconds: {{ .Values.reflowManager.terminationGracePeriodSeconds | default 120 }}
-      initContainers:
-        - name: wait-for-dependencies
-          image: {{ .Values.busybox.image }}
-          command:
-            - sh
-            - -c
-            - |
-              echo "Waiting for PostgreSQL at $DATABASE_HOST:$DATABASE_PORT..."
-              until nc -w 1 $DATABASE_HOST $DATABASE_PORT </dev/null; do
-                echo "PostgreSQL not ready, sleeping 2s..."
-                sleep 2
-              done
-              echo "PostgreSQL is ready!"
-
-              echo "Waiting for Kafka at $KAFKA_BOOTSTRAP_SERVERS..."
-              # Extract host and port from bootstrap servers string (handles "host:port")
-              # Extract host and port from the first broker in the list
-              first_broker=$(echo $KAFKA_BOOTSTRAP_SERVERS | cut -d, -f1)
-              host=$(echo $first_broker | cut -d: -f1)
-              port=$(echo $first_broker | cut -d: -f2)
-              until nc -w 1 $host $port </dev/null; do
-                echo "Kafka not ready ($host:$port), sleeping 2s..."
-                sleep 2
-              done
-              echo "Kafka is ready!"
-          env:
-            - name: DATABASE_HOST
-              value: {{ include "reflowfy.postgresql.host" . | quote }}
-            - name: DATABASE_PORT
-              value: {{ include "reflowfy.postgresql.port" . | quote }}
-            - name: KAFKA_BOOTSTRAP_SERVERS
-              value: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
+      {{- include "reflowfy.podCommon" . | nindent 6 }}
+      {{- include "reflowfy.waitFor" (dict "root" . "for" (list "database" "kafka")) | nindent 6 }}
       containers:
         - name: reflow-manager
           image: "{{ .Values.reflowManager.image.repository }}:{{ include "reflowfy.text" .Values.reflowManager.image.tag }}"
           imagePullPolicy: {{ .Values.reflowManager.image.pullPolicy }}
-          {{- with .Values.securityContext }}
-          securityContext:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+          {{- include "reflowfy.containerSecurity" . | nindent 10 }}
           ports:
             - name: http
               containerPort: 8001
@@ -164,10 +90,6 @@ spec:
             failureThreshold: 3
           resources:
             {{- toYaml .Values.reflowManager.resources | nindent 12 }}
-      {{- with .Values.global.imagePullSecrets }}
-      imagePullSecrets:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
 ---
 apiVersion: v1
 kind: Service

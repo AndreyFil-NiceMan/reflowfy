@@ -91,9 +91,6 @@ postgresql:
 #####################################
 # INFRASTRUCTURE - KAFKA
 #####################################
-#####################################
-# INFRASTRUCTURE - KAFKA
-#####################################
 kafka:
   # Topic that the ReflowManager produces jobs to and workers consume from.
   topic: 'reflow.jobs'
@@ -120,10 +117,6 @@ kafka:
     existingSecret: ''
     existingSecretUsernameKey: 'username'
     existingSecretPasswordKey: 'password'
-
-  # Common settings
-  topic: 'reflow.jobs'
-  groupId: 'reflowfy-workers'
 
 #####################################
 # REFLOWFY COMPONENTS

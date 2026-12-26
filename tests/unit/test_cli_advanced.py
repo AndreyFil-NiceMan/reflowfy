@@ -21,9 +21,11 @@ from unittest.mock import patch, MagicMock
 from typer.testing import CliRunner
 
 from reflowfy.cli.main import app
+from reflowfy.cli.utils import get_package_path
 
 pytestmark = [pytest.mark.e2e]
 runner = CliRunner()
+CHART = get_package_path() / "helm" / "reflowfy"
 
 
 @pytest.fixture
@@ -178,7 +180,7 @@ class TestCliDeployAdvanced:
         """--no-deploy-postgres without DATABASE_URL env var → exit 1."""
         env = _strip_env("DATABASE_URL", "REGISTRY", "KAFKA_BOOTSTRAP_SERVERS")
 
-        with patch("reflowfy.cli.commands.deploy.get_helm_chart_path", return_value="/fake"):
+        with patch("reflowfy.cli.commands.deploy.get_helm_chart_path", return_value=CHART):
             with patch("reflowfy.cli.commands.deploy.subprocess") as mock_sub:
                 mock_sub.run.return_value = MagicMock(returncode=0)
                 mock_sub.CalledProcessError = Exception
@@ -212,7 +214,7 @@ class TestCliDeployAdvanced:
             "DATABASE_URL": "postgresql://admin:secret@db.internal:5432/mydb",
         }
 
-        with patch("reflowfy.cli.commands.deploy.get_helm_chart_path", return_value="/fake"):
+        with patch("reflowfy.cli.commands.deploy.get_helm_chart_path", return_value=CHART):
             with patch("reflowfy.cli.commands.deploy.subprocess") as mock_sub:
                 mock_sub.run.return_value = MagicMock(returncode=0)
                 mock_sub.CalledProcessError = Exception
@@ -244,7 +246,7 @@ class TestCliDeployAdvanced:
 
     def test_keda_min_max_in_helm_command(self, temp_workspace):
         """--keda --keda-min 2 --keda-max 20 should emit the correct replica --set flags."""
-        with patch("reflowfy.cli.commands.deploy.get_helm_chart_path", return_value="/fake"):
+        with patch("reflowfy.cli.commands.deploy.get_helm_chart_path", return_value=CHART):
             with patch("reflowfy.cli.commands.deploy.subprocess") as mock_sub:
                 mock_sub.run.return_value = MagicMock(returncode=0)
                 mock_sub.CalledProcessError = Exception
@@ -279,7 +281,7 @@ class TestCliDeployAdvanced:
 
     def test_no_keda_workers_flag_sets_replica_count(self, temp_workspace):
         """--no-keda --workers 4 should set worker.replicaCount=4."""
-        with patch("reflowfy.cli.commands.deploy.get_helm_chart_path", return_value="/fake"):
+        with patch("reflowfy.cli.commands.deploy.get_helm_chart_path", return_value=CHART):
             with patch("reflowfy.cli.commands.deploy.subprocess") as mock_sub:
                 mock_sub.run.return_value = MagicMock(returncode=0)
                 mock_sub.CalledProcessError = Exception

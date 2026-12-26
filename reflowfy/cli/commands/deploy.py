@@ -13,7 +13,12 @@ from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import reflowfy
-from reflowfy.cli.deploy_values import CHART_VALUES, chart_values, pipelines_env_note
+from reflowfy.cli.deploy_values import (
+    CHART_VALUES,
+    chart_values,
+    pipelines_env_note,
+    values_file_note,
+)
 from reflowfy.cli.helm_values import HelmValues, env_source, fail, hide_secrets, storage_bytes
 from reflowfy.cli.history_values import history_notes, history_values, is_on
 from reflowfy.cli.utils import ask_cluster, console, get_helm_chart_path, require_tool
@@ -144,7 +149,7 @@ def put_history(values: HelmValues) -> bool:
             ("telemetry.token", "telemetry.existingSecret"),
         ):
             values.put_credential(
-                key, history.pop(key, None), None, secret, history.pop(secret, None), source=source
+                key, secret, history.pop(key, None), history.pop(secret, None), source=source
             )
         for key, value in history.items():
             values.put(key, value, source=source)
@@ -378,14 +383,14 @@ def register(app: typer.Typer) -> None:
             envvar="KEDA_LAG_THRESHOLD",
             help="Kafka consumer lag per replica that triggers scale-up (or set KEDA_LAG_THRESHOLD in .env)",
         ),
-        kafka_topic: Optional[str] = typer.Option(
-            None,
+        kafka_topic: str = typer.Option(
+            "reflow.jobs",
             "--kafka-topic",
             envvar="KAFKA_TOPIC",
             help="Kafka topic name (or set KAFKA_TOPIC in .env)",
         ),
-        kafka_group_id: Optional[str] = typer.Option(
-            None,
+        kafka_group_id: str = typer.Option(
+            "reflowfy-workers",
             "--kafka-group-id",
             envvar="KAFKA_GROUP_ID",
             help="Kafka consumer group ID for workers (or set KAFKA_GROUP_ID in .env)",
@@ -476,29 +481,32 @@ def register(app: typer.Typer) -> None:
         """
         from rich.panel import Panel
 
+        # `values` knows the options of deploy_values.OPTIONS by their chart keys: ask it, not the
+        # parameter, which says nothing about the project's values files.
         namespace = namespace or "reflowfy"
         names_images = ["registry", "project"] if project else ["registry", "namespace"]
         project = project or namespace
-        kafka_topic = kafka_topic or "reflow.jobs"
-        kafka_group_id = kafka_group_id or "reflowfy-workers"
 
         registry = require_registry(registry)
-        values = HelmValues(ctx, values_files, set_options)
+        try:
+            chart_path = get_helm_chart_path()
+        except FileNotFoundError as e:
+            console.print(f"❌ {e}", style="red")
+            raise typer.Exit(code=1)
+        values = HelmValues(ctx, values_files, set_options, chart_path)
 
-        if not values.get("kafka.external.bootstrapServers", kafka, "kafka"):
+        if not values.get("kafka.external.bootstrapServers"):
             console.print(
                 "❌ Kafka is required. Set --kafka or KAFKA_BOOTSTRAP_SERVERS in .env", style="red"
             )
             raise typer.Exit(code=1)
 
         # Kafka SASL: when enabled and not using an existing secret, the chart needs a password
-        kafka_sasl = values.flag("kafka.sasl.enabled", kafka_sasl, "kafka_sasl")
+        kafka_sasl = values.is_on("kafka.sasl.enabled")
         if (
             kafka_sasl
-            and not values.get(
-                "kafka.sasl.existingSecret", kafka_existing_secret, "kafka_existing_secret"
-            )
-            and not values.get("kafka.sasl.password", kafka_password, "kafka_password")
+            and not values.get("kafka.sasl.existingSecret")
+            and not values.get("kafka.sasl.password")
         ):
             console.print(
                 "❌ Kafka SASL is enabled but no password was provided. "
@@ -508,8 +516,8 @@ def register(app: typer.Typer) -> None:
             )
             raise typer.Exit(code=1)
 
-        deploy_postgres = values.flag("postgresql.enabled", deploy_postgres, "deploy_postgres")
-        pg_route = values.is_on("postgresql.route.enabled", pg_route, "pg_route")
+        deploy_postgres = values.is_on("postgresql.enabled")
+        pg_route = values.is_on("postgresql.route.enabled")
         if platform is Platform.kubernetes and deploy_postgres and pg_route:
             console.print(
                 "❌ --pg-route creates an OpenShift Route, which this platform does not have. Use "
@@ -518,13 +526,8 @@ def register(app: typer.Typer) -> None:
                 style="red",
             )
             raise typer.Exit(code=1)
-        ingress = {
-            "apiHost": api_host,
-            "managerHost": manager_host,
-            "className": ingress_class,
-            "tlsSecret": ingress_tls_secret,
-        }
-        if platform is Platform.openshift and any(ingress.values()):
+        asks_for_ingress = any((api_host, manager_host, ingress_class, ingress_tls_secret))
+        if platform is Platform.openshift and asks_for_ingress:
             console.print(
                 "❌ --api-host, --manager-host, --ingress-class and --ingress-tls-secret configure "
                 "an Ingress: add --platform kubernetes (or DEPLOY_PLATFORM=kubernetes in .env). On "
@@ -532,10 +535,10 @@ def register(app: typer.Typer) -> None:
                 style="red",
             )
             raise typer.Exit(code=1)
-        api_host = values.get("ingress.apiHost", api_host, "api_host")
-        manager_host = values.get("ingress.managerHost", manager_host, "manager_host")
-        tls_secret = values.get("ingress.tlsSecret", ingress_tls_secret, "ingress_tls_secret")
-        if any(ingress.values()) and not (api_host or manager_host):
+        api_host = values.get("ingress.apiHost")
+        manager_host = values.get("ingress.managerHost")
+        tls_secret = values.get("ingress.tlsSecret")
+        if asks_for_ingress and not (api_host or manager_host):
             console.print(
                 "❌ An Ingress needs a host: add --api-host and/or --manager-host "
                 "(or INGRESS_API_HOST / INGRESS_MANAGER_HOST in .env).",
@@ -543,27 +546,21 @@ def register(app: typer.Typer) -> None:
             )
             raise typer.Exit(code=1)
         image_tag = tag or getattr(reflowfy, "__version__", "latest")
+        services = {"api": "api", "reflow-manager": "reflowManager", "worker": "worker"}
+        tags = [values.get(f"{key}.image.tag", image_tag, "tag") for key in services.values()]
+        shown_tag = ", ".join(dict.fromkeys(map(str, tags)))
 
         console.print(
             Panel(
-                f"🚀 Deploying Reflowfy (tag: {image_tag}) to namespace: [bold cyan]{namespace}[/bold cyan]"
+                f"🚀 Deploying Reflowfy (tag: {shown_tag}) to namespace: [bold cyan]{namespace}[/bold cyan]"
             )
         )
 
-        try:
-            chart_path = get_helm_chart_path()
-            console.print(f"📦 Using Helm chart at: {chart_path}", style="dim")
-        except FileNotFoundError as e:
-            console.print(f"❌ {e}", style="red")
-            raise typer.Exit(code=1)
+        console.print(f"📦 Using Helm chart at: {chart_path}", style="dim")
 
         typed = [name for name in names_images if values.typed(name)]
         images_from = typed[0] if typed else "registry"
-        for service, key in (
-            ("api", "api"),
-            ("reflow-manager", "reflowManager"),
-            ("worker", "worker"),
-        ):
+        for service, key in services.items():
             repository = image_repository(registry, project, service)
             values.put(f"{key}.image.repository", repository, images_from)
             values.put(f"{key}.image.tag", image_tag, "tag")
@@ -571,11 +568,6 @@ def register(app: typer.Typer) -> None:
         # Fresh timestamp on every deploy mutates the pod template so K8s rolls
         # the deployments even when the image tag is unchanged (pulls latest image).
         values.put("deployTimestamp", datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
-        if kafka:
-            values.put("kafka.external.bootstrapServers", kafka, "kafka")
-        values.put("kafka.topic", kafka_topic, "kafka_topic")
-        values.put("kafka.groupId", kafka_group_id, "kafka_group_id")
-        values.put("busybox.image", busybox_image, "busybox_image")
         values.put("api.service.type", "ClusterIP")
         values.put("reflowManager.service.type", "ClusterIP")
 
@@ -583,33 +575,20 @@ def register(app: typer.Typer) -> None:
             # OpenShift gives every pod an fsGroup; elsewhere the volume stays root's and
             # PostgreSQL, which is not root, cannot create its data directory.
             values.put("postgresql.primary.podSecurityContext.enabled", "true")
-            for key, value, option in (
-                ("apiHost", ingress["apiHost"], "api_host"),
-                ("managerHost", ingress["managerHost"], "manager_host"),
-                ("className", ingress["className"], "ingress_class"),
-                ("tlsSecret", ingress["tlsSecret"], "ingress_tls_secret"),
-            ):
-                if value:
-                    values.put(f"ingress.{key}", value, option)
 
-        # Image pull secret
-        if image_pull_secret:
-            values.put("global.imagePullSecrets[0].name", image_pull_secret, "image_pull_secret")
-
-        # Kafka SASL credentials
+        # The Route goes with the server's TLS, below.
+        no_use = {"postgresql.route.enabled"}
+        if values.is_on("worker.keda.enabled"):
+            no_use.add("worker.replicaCount")
+        else:
+            no_use |= {"worker.keda.minReplicaCount", "worker.keda.maxReplicaCount"}
+            no_use.add("worker.keda.lagThreshold")
         if kafka_sasl:
-            if kafka_username:
-                values.put("kafka.sasl.username", kafka_username, "kafka_username")
-            values.put_credential(
-                "kafka.sasl.password",
-                kafka_password,
-                "kafka_password",
-                "kafka.sasl.existingSecret",
-                kafka_existing_secret,
-                "kafka_existing_secret",
-            )
+            values.put_credential("kafka.sasl.password", "kafka.sasl.existingSecret")
+        else:
+            no_use.add("kafka.sasl.username")
+        values.put_options(leave_out=no_use)
 
-        # PostgreSQL configuration
         if deploy_postgres:
             if postgres_image:
                 repo, _, pg_tag = postgres_image.partition(":")
@@ -631,13 +610,8 @@ def register(app: typer.Typer) -> None:
             # set them together - otherwise closing one leaves the other open.
             # One Secret of the user's holds both, so it is used for both or for neither.
             auth = "postgresql.auth"
-            values.put_credential(
-                f"{auth}.password",
-                postgres_password,
-                "postgres_password",
-                f"{auth}.existingSecret",
-            )
-            password = values.get(f"{auth}.password", postgres_password, "postgres_password")
+            values.put_credential(f"{auth}.password", f"{auth}.existingSecret")
+            password = values.get(f"{auth}.password")
             if password and not values.sets(f"{auth}.existingSecret"):
                 values.put(
                     f"{auth}.postgresPassword",
@@ -704,9 +678,8 @@ def register(app: typer.Typer) -> None:
                     values.put(f"postgresql.external.{key}", part, source=source)
                 if not values.put_credential(
                     "postgresql.external.password",
-                    password,
-                    None,
                     "postgresql.external.existingSecret",
+                    password,
                     source=source,
                 ):
                     values.put("postgresql.external.password", "", source=source)
@@ -714,30 +687,8 @@ def register(app: typer.Typer) -> None:
             port = values.get("postgresql.external.port", external["port"])
             console.print(f"🔗 Configuring external PostgreSQL: {host}:{port}", style="blue")
 
-        # KEDA configuration
-        keda = values.flag("worker.keda.enabled", keda, "keda")
-        if keda:
-            values.put("worker.keda.minReplicaCount", keda_min, "keda_min")
-            values.put("worker.keda.maxReplicaCount", keda_max, "keda_max")
-            values.put("worker.keda.lagThreshold", keda_lag_threshold, "keda_lag_threshold")
-        else:
-            values.put("worker.replicaCount", workers, "workers")
-
-        # Observability — forward log-shipping config from .env so prod ships to
-        # Elasticsearch. Without these the chart falls back to values.yaml defaults.
-        for key, value, option in (
-            ("logDestination", log_destination, "log_destination"),
-            ("elasticLog.url", elastic_log_url, "elastic_log_url"),
-            ("elasticLog.username", elastic_log_username, "elastic_log_username"),
-            ("kibanaUrl", (kibana_url or "").strip(), "kibana_url"),
-        ):
-            if value:
-                values.put(f"observability.{key}", value, option)
         values.put_credential(
-            "observability.elasticLog.password",
-            elastic_log_password,
-            "elastic_log_password",
-            "observability.elasticLog.existingSecret",
+            "observability.elasticLog.password", "observability.elasticLog.existingSecret"
         )
 
         # Helm starts from the chart's defaults on every deploy, so what is not sent here
@@ -751,20 +702,18 @@ def register(app: typer.Typer) -> None:
             # A typed one is added to the project's own list, not merged into its first item.
             index = values.length("extraEnvFrom") if values.typed("env_from_secret") else 0
             values.put(f"extraEnvFrom[{index}].secretRef.name", env_from_secret, "env_from_secret")
-        own = pipelines_env_note(Path("."), *values.pipeline_env())
-        if own:
-            console.print(own, style="yellow" if own.startswith("⚠️") else "blue", markup=False)
+        whole, named = values.pipeline_env()
+        for note in (
+            pipelines_env_note(Path("."), whole, named),
+            values_file_note(Path("."), values.sets, named),
+        ):
+            if note:
+                style = "yellow" if note.startswith("⚠️") else "blue"
+                console.print(note, style=style, markup=False)
 
         # The token is a chart value: without one here, the release's token (if any)
         # was dropped and both Routes below answered anyone.
-        if not values.put_credential(
-            "auth.apiToken",
-            (api_token or "").strip(),
-            "api_token",
-            "auth.existingSecret",
-            api_token_secret,
-            "api_token_secret",
-        ):
+        if not values.put_credential("auth.apiToken", "auth.existingSecret"):
             exposure = "is reachable by every pod in the cluster"
             if platform is Platform.openshift:
                 exposure = "exposes both as OpenShift Routes"
