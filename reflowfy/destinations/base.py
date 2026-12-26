@@ -113,6 +113,13 @@ class BaseDestination(ABC):
             return contextlib.nullcontext()
         return self.request_budget.slots
 
+    def why_not_parked(self) -> Optional[str]:
+        """Why a job sending here must not stop between slices to wait for a record rate
+        limit (None: it may). Logged as the ``reason`` of ``record_rate_park_unavailable``."""
+        if self.record_pacing == "refuse":
+            return "its destination cannot be paced per record"
+        return None
+
     @abstractmethod
     async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
         """

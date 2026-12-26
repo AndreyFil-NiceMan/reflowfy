@@ -98,7 +98,6 @@ class RabbitMQDestination(ConnectedDestination[AbstractConnection]):
     once the broker has taken each of its messages.
     """
 
-    # A record rate limit sends the job in slices of about a second's worth of records.
     record_pacing = "slices"
     mocked_by_its_client = True
 

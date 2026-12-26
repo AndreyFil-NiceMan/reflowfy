@@ -189,6 +189,10 @@ async def test_a_fan_out_to_a_pipeline_is_not_parked() -> None:
     both = fan_out(_Sent(), pipeline_destination(_PushChild.name))
     await both.route([{"id": 1}], {})
     assert parking.why_not_parked(both) == "it sends to a pipeline"
+    # A destination of the project says so itself.
+    alone = _Sent()
+    alone.why_not_parked = lambda: "it writes one file per job"  # type: ignore[method-assign]
+    assert parking.why_not_parked(alone) == "it writes one file per job"
 
 
 def test_resume_delay_is_a_token_away_a_little_early() -> None:

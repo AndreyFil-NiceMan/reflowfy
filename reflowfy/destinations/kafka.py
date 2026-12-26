@@ -115,7 +115,6 @@ class KafkaDestination(ConnectedDestination[AIOKafkaProducer]):
     - Consumer lag health check (opt-in)
     """
 
-    # A record rate limit sends the job in slices of about a second's worth of records.
     record_pacing = "slices"
     mocked_by_its_client = True
 

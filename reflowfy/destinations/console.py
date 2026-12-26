@@ -13,7 +13,6 @@ class ConsoleDestination(BaseDestination):
     Prints records to console - perfect for local testing without external systems.
     """
 
-    # A record rate limit sends the job in slices of about a second's worth of records.
     record_pacing = "slices"
 
     def __init__(

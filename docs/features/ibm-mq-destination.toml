@@ -9,6 +9,7 @@ helps; the queue is checked before a job sends; a setting or property value that
 (too long, or a NUL) is refused, and a property's text arrives as it is whatever the locale"""
 source = [
     "reflowfy/destinations/ibm_mq.py",
+    "reflowfy/destinations/connected.py",
     "reflowfy/destinations/record_fields.py",
     "reflowfy/__init__.py",
 ]

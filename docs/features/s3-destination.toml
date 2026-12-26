@@ -10,6 +10,7 @@ check asks for the bucket; not being allowed to look (403) is healthy and logged
 built in core/s3_settings.py, which s3_source uses too."""
 source = [
     "reflowfy/destinations/s3.py",
+    "reflowfy/destinations/connected.py",
     "reflowfy/core/s3_settings.py",
     "reflowfy/sources/s3.py",
     "reflowfy/__init__.py",
