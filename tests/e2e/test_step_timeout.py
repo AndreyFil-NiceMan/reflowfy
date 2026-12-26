@@ -56,3 +56,12 @@ def test_the_row_says_which_step_blocked_when_its_other_records_timed_out(client
     assert step["skip_reasons"] == {"TimeoutError": 3}
     assert step["records_out"] == 1
     assert step["blocked_ms"] >= 1000
+
+
+def test_a_job_dropped_by_a_step_that_blocked_still_says_so(client):
+    job = _run(client, "drops")
+
+    assert (job["state"], job["stats"]["skip_reason"]) == ("completed", "nothing to send")
+    (step,) = job["stats"]["steps"]
+    assert step["name"] == "e2e_blocking_drop"
+    assert step["blocked_ms"] >= 1000
