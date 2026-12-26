@@ -24,6 +24,14 @@ first and the expensive ones last, on the code you mean to ship, or all at once 
 python3 scripts/feature_gate.py status      # what is required, what passed, what is stale
 ```
 
+**What changed is measured from where the branch left `origin/main`.** A clone that cannot
+tell (no `main`, a shallow history, a `REFLOWFY_GATE_BASE` it does not have) fails every
+command, the push and the stop with `cannot tell what changed`, and the message says what to
+fetch or unset. It used to count as "nothing changed", which passes: a base ref that only one
+clone had, set in the shared settings, switched every gate off from 2026-12-20 to 2026-12-26.
+Never put `REFLOWFY_GATE_BASE` in `.claude/settings.json`; set it in the shell of the one
+clone that needs it.
+
 ## Stages
 
 Each stage lists what it takes in, what it produces, and its check.
@@ -208,6 +216,11 @@ containers' names): run it after, then ponytail and docs.
 
 ## Outside Claude Code
 
+- **On GitHub** (`.github/workflows/tests.yml`), for every pull request: the Python jobs; `console`,
+  which lints, type-checks, builds and tests the web console (unit tests, and the browser tests
+  that need no backend, with their coverage limits); and `gate-check`, which runs
+  `feature_gate.py check`: the coverage map, added skip/ignore markers and changed check
+  settings. The gates that need Docker or a reviewer do not run there.
 - **git pre-push.** `python3 scripts/feature_gate.py install-git-hook` (once per clone) sets
   `core.hooksPath` to `scripts/git-hooks/`, whose `pre-push` runs `verify --before-push` (every gate but `pr`). Every push from
   that clone is checked, whatever tool or agent makes it. `git push --no-verify` skips it.

@@ -113,20 +113,37 @@ def git(*args: str) -> str:
     return out.stdout.strip() if out.returncode == 0 else ""
 
 
+class NothingToCompare(Exception):
+    """git cannot say what changed. Never the same as "nothing changed": that passes."""
+
+
 def base_ref() -> str:
     explicit = os.environ.get("REFLOWFY_GATE_BASE")
     if explicit:
-        return explicit
+        commit = git("rev-parse", "--verify", "--quiet", f"{explicit}^{{commit}}")
+        if not commit:
+            raise NothingToCompare(f"REFLOWFY_GATE_BASE is {explicit!r}, which this clone does "
+                                   "not have: unset it to compare with origin/main")
+        return commit
     for ref in ("origin/main", "main"):
         mb = git("merge-base", "HEAD", ref)
         if mb:
             return mb
-    return "HEAD"
+    raise NothingToCompare("this branch shares no commit with origin/main or main in this "
+                           "clone: run `git fetch origin main` (`git fetch --unshallow` in a "
+                           "shallow clone)")
+
+
+def git_names(*args: str) -> set[str]:
+    out = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+    if out.returncode != 0:
+        raise NothingToCompare(f"`git {args[0]}` failed: {out.stderr.strip()}")
+    return set(out.stdout.splitlines())
 
 
 def changed_files(base: str) -> list[str]:
-    names = set(git("diff", "--name-only", base).splitlines())
-    names |= set(git("ls-files", "--others", "--exclude-standard").splitlines())
+    names = git_names("diff", "--name-only", base)
+    names |= git_names("ls-files", "--others", "--exclude-standard")
     return sorted(n for n in names if n and not n.startswith(".feature-gates/"))
 
 
@@ -977,8 +994,11 @@ def static_problems(base: str, files: list[str]) -> list[str]:
 def problems(before_push: bool = False) -> list[str]:
     """What stands between the change and done; ``before_push`` leaves out the gates that
     need the branch pushed (what `git push` waits for)."""
-    base = base_ref()
-    files = changed_files(base)
+    try:
+        base = base_ref()
+        files = changed_files(base)
+    except NothingToCompare as exc:
+        return [f"cannot tell what changed: {exc}"]
     if not source_changed(files):
         return []
     found = static_problems(base, files)
@@ -1206,8 +1226,11 @@ def hook_stop() -> int:
     # Block once per state of the work (the changes and what is missing), not on every turn:
     # while a gate cannot pass yet, blocking each reply 3 times made the agent loop on every
     # message. A new edit, or a gate passing or going stale, is a new state and blocks again.
-    key = hashlib.sha256((fingerprint(changed_files(base_ref())) + "\n" + "\n".join(issues))
-                         .encode()).hexdigest()
+    try:
+        work = fingerprint(changed_files(base_ref()))
+    except NothingToCompare:
+        work = "unknown"
+    key = hashlib.sha256((work + "\n" + "\n".join(issues)).encode()).hexdigest()
     try:
         seen = json.loads(counter.read_text())
     except (OSError, ValueError):
@@ -1258,4 +1281,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except NothingToCompare as exc:
+        sys.exit(f"feature gates: cannot tell what changed: {exc}")
