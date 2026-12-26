@@ -17,14 +17,13 @@ from typing import Any, Callable, Coroutine, Dict, List, Optional, cast
 import httpx
 
 from reflowfy.worker.rate_budget import BudgetClient, JobBudget
-from reflowfy.core.async_utils import await_user_code, call_hook
+from reflowfy.core.async_utils import await_user_code
 from reflowfy.core.exceptions import (
     ForcedExit,
     JobTimeoutError,
     SkipJob,
     UserCodeError,
     failure_type,
-    pipeline_step,
 )
 from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.execution_context import build_flat_runtime_params_from_metadata
@@ -38,14 +37,11 @@ from reflowfy.core.spans import JOB_KIND, open_root, open_step, record_timeline
 from reflowfy.core.start_buffer import (
     ORIGIN_CALL,
     ORIGIN_DEFINE_DESTINATION,
-    StartBuffer,
     collect_starts,
     current_buffer,
-    origin_scope,
     summarize,
 )
 from reflowfy.core.exceptions import DestinationUnhealthy
-from reflowfy.destinations.fan_out import as_destination
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.record_rate import (
     HeldTokens,
@@ -65,6 +61,7 @@ from reflowfy.execution.job_runner import (
     log_job_dropped,
     note_job_dropped,
     places_of,
+    resolve_again_async,
     resume_job_slice_async,
     resume_whole_job_async,
     run_job_records_async,
@@ -1164,36 +1161,19 @@ class WorkerExecutor(JobParking):
                     in_slices = slices is not None and slices.active
                     parked_whole = (more is not None or plan is not None) and not in_slices
                     if kept and not parked_whole and not isinstance(destination, RecordDestination):
-                        asked = StartBuffer(stats.start_depth)
-                        skipped: Optional[SkipJob] = None
-                        chosen: Any = None
                         try:
-                            with (
-                                pipeline_step("define_destination", pipeline_name),
-                                origin_scope(ORIGIN_DEFINE_DESTINATION),
-                                collect_starts(buffer=asked),
-                                job_fetches(),
-                            ):
-                                # User code: off the loop, like the first call (job_runner).
-                                chosen = as_destination(
-                                    await call_hook(
-                                        pipeline.define_destination, literal(kept), runtime_params
-                                    )
+                            routed, chosen, route, asked = await resolve_again_async(
+                                pipeline, kept, runtime_params, stats.start_depth
+                            )
+                        except SkipJob as skipped:
+                            if not in_slices:
+                                # Not worth sending without the ones another job sent. They
+                                # are not sent, so their claims go back.
+                                await claims.release()
+                                note_job_dropped(pipeline, skipped, runtime_params)
+                                return await self._finish_dropped(
+                                    execution_id, job_id, stats, pipeline_name, runtime_params
                                 )
-                        except SkipJob as exc:
-                            skipped = exc
-                        if skipped is None:
-                            # Its starts replace the first call's: whoever sent the dropped
-                            # records asked for theirs. Not when that was a failed run of this
-                            # job (its starts were dropped with it): the first call's stay.
-                            job_starts = current_buffer()
-                            if job_starts is not None and not sent_before:
-                                job_starts.drop_origin(ORIGIN_DEFINE_DESTINATION)
-                                job_starts.extend(asked.requests)
-                            claims.move(destination, chosen)
-                            first_choice, destination = destination, chosen
-                            await first_choice.close()
-                        elif in_slices:
                             # It saw what is left of one slice, not of the job: dropping the
                             # job would lose its later slices.
                             logger.info(
@@ -1204,13 +1184,23 @@ class WorkerExecutor(JobParking):
                                 extra={"event": "slice_drop_ignored", "records": len(kept)},
                             )
                         else:
-                            # Not worth sending without the ones another job sent. They are
-                            # not sent, so their claims go back.
-                            await claims.release()
-                            note_job_dropped(pipeline, skipped, runtime_params)
-                            return await self._finish_dropped(
-                                execution_id, job_id, stats, pipeline_name, runtime_params
-                            )
+                            # Its starts replace the first call's: whoever sent the dropped
+                            # records asked for theirs. Not when that was a failed run of this
+                            # job (its starts were dropped with it): the first call's stay.
+                            job_starts = current_buffer()
+                            if job_starts is not None and not sent_before:
+                                job_starts.drop_origin(ORIGIN_DEFINE_DESTINATION)
+                                job_starts.extend(asked.requests)
+                            if route is not None:  # it chose a record destination this time
+                                report_steps([route], stats, pipeline_name)
+                                sending = {id(record) for record in routed}
+                                await claims.release_records(
+                                    destination, [r for r in kept if id(r) not in sending]
+                                )
+                                kept = routed
+                            claims.move(destination, chosen)
+                            first_choice, destination = destination, chosen
+                            await first_choice.close()
                 transformed_records = kept
                 stats.records_output = len(kept)
 

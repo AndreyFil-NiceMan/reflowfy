@@ -177,14 +177,24 @@ class RecordClaims:
             released.extend(h for h in held if h not in self.sent)
         if not released:
             return
-        gone = set(released)
-        self.hashes = [h for h in self.hashes if h not in gone]
-        await self._give_back(released)
+        await self._let_go(released)
         logger.info(
             "Gave back %d content-dedup claims of failed optional destinations",
             len(released),
             extra={"event": "dedup_optional_released", "claims": len(released)},
         )
+
+    async def release_records(self, target: Any, records: List[Any]) -> None:
+        """Give back the claims of ``records``, which are not sent to ``target`` after all."""
+        held = self._by_target.get(id(target), {})
+        released = [held.pop(id(r)) for r in records if id(r) in held]
+        if released:
+            await self._let_go(released)
+
+    async def _let_go(self, released: List[bytes]) -> None:
+        gone = set(released)
+        self.hashes = [h for h in self.hashes if h not in gone]
+        await self._give_back(released)
 
     async def _give_back(
         self, record_hashes: Sequence[bytes], sent: Collection[bytes] = ()

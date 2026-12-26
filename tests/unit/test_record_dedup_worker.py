@@ -15,9 +15,10 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.runtime_params import RuntimeParams
-from reflowfy.core.exceptions import DestinationError
+from reflowfy.core.exceptions import DestinationError, SkipRecord
 from reflowfy.core.record_rate import report_sent
 from reflowfy.destinations.base import BaseDestination, RetryConfig
+from reflowfy.destinations.decorators import destination
 from reflowfy.destinations.fan_out import fan_out
 from reflowfy.destinations.kafka import KafkaDestination
 from reflowfy.execution import content_dedup
@@ -606,3 +607,71 @@ async def test_a_sent_claim_is_found_past_the_first_chunk(worker, monkeypatch):
     assert not await content_dedup.any_sent_by_job(session, hashes, "other")
     assert await content_dedup.claim_record_hashes(session, hashes, "j") == {hashes[0]}
     assert len(content_dedup.sent_holder("a" * 100)) == 36  # processed_records.job_id
+
+
+# ----- define_destination asked again answers something else ---------------------------
+
+
+async def test_a_hook_that_returns_nothing_for_the_records_left_is_named(add, worker):
+    """It failed later with "'NoneType' object has no attribute 'health_check'"."""
+
+    class Forgets(FakePipeline):
+        def define_destination(self, records: List[Any], params: Dict[str, Any]) -> Any:
+            return FakeDest() if len(records) > 1 else None
+
+    add(Forgets("rd-forgets", FakeDest()))
+    await _run(worker, "rd-forgets", "a", _ids(1, 2))
+    failed = await _run(worker, "rd-forgets", "b", _ids(2, 3))
+
+    assert failed.error_type == "HookResultError"
+    assert "define_destination" in (failed.error or "")
+
+
+async def test_a_hook_that_answers_a_router_for_the_records_left_is_routed(
+    add, worker, monkeypatch
+):
+    """Under a record rate limit its tokens were counted before it was routed: KeyError."""
+    first, rest = _Kept("a"), _Kept("a")
+
+    def choose(record: Any, params: Any) -> Any:
+        if record["id"] == 4:
+            raise SkipRecord("not wanted")
+        return rest
+
+    router = destination("rd_rest", per_record=True)(choose)
+
+    class Changes(FakePipeline):
+        def define_destination(self, records: List[Any], params: Dict[str, Any]) -> Any:
+            return first if len(records) > 2 else router()
+
+    tokens: List[int] = []
+
+    async def no_pacer(*args: Any) -> None:
+        tokens.append(args[-1]())
+
+    add(Changes("rd-changes", FakeDest()))
+    await _run(worker, "rd-changes", "a", _ids(1, 3))
+    monkeypatch.setattr(worker, "_pacer_for", no_pacer)
+    stats = await _run(worker, "rd-changes", "b", _ids(2, 4) + _ids(5, 5))
+
+    assert _sent_ids(first) == [1, 2, 3] and _sent_ids(rest) == [5]
+    assert tokens == [1] and stats.records_output == 1 and stats.destinations == 1
+    assert stats.record_skip_reasons == {"not wanted": 1}
+    assert [(s["name"], s["mode"]) for s in stats.steps][-1] == ("rd_rest", "route")
+    # The skipped record's claim went back: a job that wants it sends it.
+    again = await _run(worker, "rd-changes", "c", _ids(3, 5))
+    assert again.records_deduplicated == 2
+
+
+async def test_a_router_for_the_records_left_that_skips_none_keeps_every_claim(add, worker):
+    first, rest = _Kept("a"), _Kept("a")
+
+    class Changes(FakePipeline):
+        def define_destination(self, records: List[Any], params: Dict[str, Any]) -> Any:
+            return first if len(records) > 1 else [rest]
+
+    add(Changes("rd-list", FakeDest()))
+    await _run(worker, "rd-list", "a", _ids(1, 2))
+    await _run(worker, "rd-list", "b", _ids(2, 3))
+    assert _sent_ids(rest) == [3]
+    assert (await _run(worker, "rd-list", "c", _ids(3, 3))).outcome == "deduplicated"
