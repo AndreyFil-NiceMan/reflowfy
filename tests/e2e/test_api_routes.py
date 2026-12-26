@@ -16,31 +16,19 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from reflowfy.api.routes import create_pipeline_routes
+from reflowfy.api.run_client import AcceptedRun, RunRefused
 from reflowfy.core.abstract_pipeline import AbstractPipeline, PipelineParameter
 from reflowfy.core.push_pipeline import PushPipeline
-from reflowfy.execution.distributed_executor import ExecutionStatus
-from reflowfy.store.states import ExecutionState
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
 
-def _make_status(state: ExecutionState, error: str | None = None) -> ExecutionStatus:
-    return ExecutionStatus(
-        execution_id="test-exec-id",
-        pipeline_name="test",
-        state=state,
-        total_jobs=1,
-        completed_jobs=1 if state == ExecutionState.COMPLETED else 0,
-        failed_jobs=1 if state == ExecutionState.FAILED else 0,
-        error_message=error,
-    )
-
-
-def _make_executor(state: ExecutionState = ExecutionState.COMPLETED, error: str | None = None):
+def _make_executor(error: Exception | None = None) -> MagicMock:
     executor = MagicMock()
-    executor.execute.return_value = _make_status(state, error)
+    executor.start.side_effect = error
+    executor.start.return_value = AcceptedRun("test-exec-id", "test", "http://manager")
     return executor
 
 
@@ -183,7 +171,7 @@ class TestNoParmsPipeline:
         assert body["pipeline_name"] == "_test_no_params"
         assert body["mode"] == "local"
         assert "execution_id" in body
-        assert body["status"]["state"] == "completed"
+        assert body["status"]["state"] == "running"
 
     def test_status_endpoint_is_gone(self, no_params_client):
         client, _, _ = no_params_client
@@ -193,13 +181,13 @@ class TestNoParmsPipeline:
         client, manager, _ = no_params_client
         manager.reset_mock()
         client.post("/pipelines/_test_no_params/run", params={"mode": "distributed"})
-        assert manager.execute.call_args.kwargs["mode"] == "distributed"
+        assert manager.start.call_args.kwargs["mode"] == "distributed"
 
     def test_local_mode_is_forwarded(self, no_params_client):
         client, manager, _ = no_params_client
         manager.reset_mock()
         client.post("/pipelines/_test_no_params/run", params={"mode": "local"})
-        assert manager.execute.call_args.kwargs["mode"] == "local"
+        assert manager.start.call_args.kwargs["mode"] == "local"
 
 
 # ---------------------------------------------------------------------------
@@ -216,7 +204,7 @@ class TestTypedQueryParams:
             params={"mode": "local", "flag": "true"},
         )
         assert r.status_code == 200
-        _, kwargs = local.execute.call_args
+        _, kwargs = local.start.call_args
         assert kwargs["runtime_params"]["flag"] is True
 
     def test_bool_false_accepted(self, typed_client):
@@ -227,7 +215,7 @@ class TestTypedQueryParams:
             params={"mode": "local", "flag": "false"},
         )
         assert r.status_code == 200
-        _, kwargs = local.execute.call_args
+        _, kwargs = local.start.call_args
         assert kwargs["runtime_params"]["flag"] is False
 
     def test_invalid_bool_rejected(self, typed_client):
@@ -246,7 +234,7 @@ class TestTypedQueryParams:
             params={"mode": "local", "flag": "true", "count": "42"},
         )
         assert r.status_code == 200
-        _, kwargs = local.execute.call_args
+        _, kwargs = local.start.call_args
         assert kwargs["runtime_params"]["count"] == 42
         assert isinstance(kwargs["runtime_params"]["count"], int)
 
@@ -266,7 +254,7 @@ class TestTypedQueryParams:
             params={"mode": "local", "flag": "true", "threshold": "0.75"},
         )
         assert r.status_code == 200
-        _, kwargs = local.execute.call_args
+        _, kwargs = local.start.call_args
         assert abs(kwargs["runtime_params"]["threshold"] - 0.75) < 1e-9
 
     def test_str_param_passed_through(self, typed_client):
@@ -277,7 +265,7 @@ class TestTypedQueryParams:
             params={"mode": "local", "flag": "true", "label": "staging"},
         )
         assert r.status_code == 200
-        _, kwargs = local.execute.call_args
+        _, kwargs = local.start.call_args
         assert kwargs["runtime_params"]["label"] == "staging"
 
     def test_missing_required_param_rejected(self, typed_client):
@@ -324,7 +312,7 @@ class TestPushRouteBody:
             params={"mode": "local"},
             json={"records": [10, 20, 30]},
         )
-        _, kwargs = local.execute.call_args
+        _, kwargs = local.start.call_args
         assert kwargs["runtime_params"]["records"] == [10, 20, 30]
 
     def test_extra_scalar_param_passed_as_query(self, push_client):
@@ -336,7 +324,7 @@ class TestPushRouteBody:
             params={"mode": "local", "env": "staging"},
             json={"records": [1]},
         )
-        _, kwargs = local.execute.call_args
+        _, kwargs = local.start.call_args
         assert kwargs["runtime_params"]["env"] == "staging"
 
     def test_missing_records_rejected(self, push_client):
@@ -367,7 +355,7 @@ class TestPushRouteBody:
             json={"records": ["a", "b"]},
         )
         assert r.status_code == 200
-        _, kwargs = local.execute.call_args
+        _, kwargs = local.start.call_args
         assert kwargs["runtime_params"]["records"] == ["a", "b"]
 
     def test_records_can_be_strings(self, push_client):
@@ -400,7 +388,7 @@ class TestFailureResponse:
     def _make_failing_app(self, pipeline):
         app = FastAPI()
         create_pipeline_routes(
-            app, pipeline, _make_executor(ExecutionState.FAILED, "Something went wrong")
+            app, pipeline, _make_executor(RunRefused("Something went wrong", "test-exec-id"))
         )
         return TestClient(app)
 
@@ -458,12 +446,12 @@ class TestRateLimit:
             "/pipelines/_test_no_params/run",
             params={"mode": "local", "rate_limit": "5.0"},
         )
-        _, kwargs = local.execute.call_args
-        assert kwargs["rate_limit_override"] == 5.0
+        _, kwargs = local.start.call_args
+        assert kwargs["rate_limit"] == 5.0
 
     def test_no_rate_limit_passes_none(self, no_params_client):
         client, local, _ = no_params_client
         local.reset_mock()
         client.post("/pipelines/_test_no_params/run", params={"mode": "local"})
-        _, kwargs = local.execute.call_args
-        assert kwargs["rate_limit_override"] is None
+        _, kwargs = local.start.call_args
+        assert kwargs["rate_limit"] is None

@@ -44,6 +44,7 @@ from reflowfy.core.literal import literal_params
 from reflowfy.core.execution_summary import ExecutionSummary
 from reflowfy.core.pipeline_starts import PipelineStartError, check_rate_limit, max_depth
 from reflowfy.core.runtime_params import RECORDS_PARAM
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.reflow_manager.execution import (
     ExecutionManager,
     add_terminal_listener,
@@ -210,14 +211,15 @@ def _run_hook(
         return error
     if "error" in outcome:
         exc = outcome["error"]
+        message = mask_error_text(str(exc))
         logger.warning(
             "Lifecycle hook %s failed: %s",
             hook_name,
-            exc,
+            message,
             exc_info=(type(exc), exc, exc.__traceback__),
             extra={**extra, "event": "hook_failed", "error_type": type(exc).__name__},
         )
-        return f"{hook_name} raised {type(exc).__name__}: {exc}"
+        return f"{hook_name} raised {type(exc).__name__}: {message}"
     logger.info(
         "Lifecycle hook %s ran (%dms)",
         hook_name,

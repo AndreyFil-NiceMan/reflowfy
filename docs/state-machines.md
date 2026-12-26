@@ -42,7 +42,7 @@ checked.
 | 11 | Transformation cursor | `applied_count` in `apply_transformations_iteratively_async` | none | invariant unchecked |
 | 12 | SQL template scanner | `_BindPlacer.state` | string (`code`/`quote`/`dquote`/`line_comment`/`block_comment`) | explicit lexer |
 | 13 | Background threads | `PeriodicTask._running`, `ElasticLogHandler._stop`, `LeaseKeeper._stop` | bools/events | thread-local |
-| 14 | API-side execution status | `ExecutionStatus.state` (`distributed_executor.py`) | `ExecutionState` | client-side only |
+| 14 | API-side execution status | `AcceptedRun.state` (`api/run_client.py`) | `ExecutionState.RUNNING` | client-side only |
 
 Machines 1 and 2 are the core: they are the source of truth that every service
 coordinates through. 1a–1d and 3–4 are sub-machines tied to them. The rest are local
@@ -323,11 +323,11 @@ which shutdown waits on.
 
 ## 14. API-side execution status
 
-`execution/distributed_executor.py`: the API builds an `ExecutionStatus` in `running`
-before it posts `/run`, keeps `running` on a 2xx (the manager row is `pending` at that
-point), and turns it into `failed` on an HTTP error — except that after a timeout, a
-dropped connection or a 5xx it first asks the manager whether the execution exists
-(`_was_accepted`), and reports it accepted if so.
+`api/run_client.py`: `RunClient.start` posts `/run` and answers an `AcceptedRun`, always
+`running` (the manager row is `pending` at that point), or raises `RunRefused` (the API
+answers 422) or `ManagerFailed` (502). After a timeout, a dropped connection or a 5xx it
+first asks the manager whether the execution exists (`_was_accepted`), and reports it
+accepted if so.
 
 ---
 

@@ -12,7 +12,7 @@ from starlette.routing import Route
 
 import reflowfy.reflow_manager.app as manager_app
 from reflowfy.api import app as api_app
-from reflowfy.api import manager_proxy
+from reflowfy.api import manager_client, manager_proxy
 
 Handler = Callable[[httpx.Request], httpx.Response]
 
@@ -40,7 +40,7 @@ def _manager(monkeypatch, sent: List[httpx.Request], handler: Handler) -> None:
         return handler(request)
 
     monkeypatch.setattr(
-        manager_proxy.httpx,
+        manager_client.httpx,
         "AsyncClient",
         lambda **kw: real(transport=httpx.MockTransport(record), **kw),
     )

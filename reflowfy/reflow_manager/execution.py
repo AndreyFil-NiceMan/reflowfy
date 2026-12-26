@@ -3,7 +3,7 @@
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Callable, Dict, Any, List, Mapping, NamedTuple, Optional, Tuple, cast
+from typing import Callable, Dict, Any, List, Mapping, NamedTuple, Optional, Sequence, Tuple, cast
 from reflowfy.core.runtime_params import RECORDS_PARAM
 from reflowfy.store.db_clock import utc_now
 from sqlalchemy import and_, exists, func, null, or_, select, update
@@ -15,6 +15,21 @@ from reflowfy.store.models import Execution, Job, PipelineStart
 from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
 
 logger = logging.getLogger(__name__)
+
+
+class ExecutionNotFound(Exception):
+    """No execution has this id (a 404: ``route_errors``)."""
+
+    def __init__(self, execution_id: str) -> None:
+        super().__init__(f"Execution '{execution_id}' not found")
+
+
+class ExecutionFinished(Exception):
+    """The execution has ended, so it can no longer change (a 409: ``route_errors``)."""
+
+    def __init__(self, execution_id: str) -> None:
+        super().__init__(f"Execution '{execution_id}' has already finished")
+
 
 # Called as fn(bind, execution_id, state) right after an execution was moved to a terminal
 # state by end_execution — the one place every terminal transition goes through
@@ -87,6 +102,12 @@ def live_job_counts(db: Session, execution_ids: List[str]) -> Dict[str, Dict[str
     """:func:`count_columns` of each execution, read from the jobs table now."""
     counts = JobManager(db).counts_by_execution(execution_ids)
     return {key: count_columns(counts.get(key, {})) for key in execution_ids}
+
+
+def live_rows(db: Session, rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """These executions' dicts, each :func:`with_live_counts`: one query for them all."""
+    live = live_job_counts(db, [row["execution_id"] for row in rows])
+    return [{**row, **live[row["execution_id"]]} for row in rows]
 
 
 @dataclass(frozen=True)
@@ -449,7 +470,7 @@ class ExecutionManager:
             query = query.filter(
                 ~exists().where(
                     Job.execution_id == execution_id,
-                    Job.state.in_(JobState.UNSTARTED + (JobState.RUNNING,)),
+                    Job.state.in_(JobState.UNFINISHED),
                 )
             )
         won = query.update(values, synchronize_session=False)

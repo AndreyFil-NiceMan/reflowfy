@@ -11,32 +11,29 @@ import json
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 
+from reflowfy.api.run_client import ManagerFailed, RunClient, RunNotStarted
 from reflowfy.contracts import PipelineRunResponse
 from reflowfy.core.abstract_pipeline import RESERVED_ROUTE_PARAMS, names_choice
 from reflowfy.core.run_reason import RUN_REASON_PARAM, RunReason
-from reflowfy.store.states import ExecutionState
+from reflowfy.core.secrets import mask_error_text
 
 logger = logging.getLogger(__name__)
 
 
-def _check_status(status: Any) -> None:
-    """Raise HTTP 422 if the execution failed, 502 if the ReflowManager did."""
-    if status.state == ExecutionState.FAILED:
-        raise HTTPException(
-            status_code=502 if status.metadata.get("upstream_error") else 422,
-            detail=(
-                # The manager refused it, or never got it: no execution exists under the
-                # id we picked (a 502 used to name it, and its /status answered 404).
-                {"error": status.error_message}
-                if status.metadata.get("rejected") or status.metadata.get("not_created")
-                else {"error": status.error_message, "execution_id": status.execution_id}
-            ),
-        )
+def _http_error(error: RunNotStarted) -> HTTPException:
+    """422 for a run the manager refused, 502 if the manager failed; naming the execution
+    only when it may exist (a 502 used to name one whose ``/status`` answered 404)."""
+    detail = {"error": str(error)}
+    if error.execution_id is not None:
+        detail["execution_id"] = error.execution_id
+    return HTTPException(
+        status_code=502 if isinstance(error, ManagerFailed) else 422, detail=detail
+    )
 
 
 def _run_body(
     pipeline: Any,
-    client: Any,
+    client: RunClient,
     runtime_params_dict: Dict[str, Any],
     mode: Optional[str],
     rate_limit: float | None,
@@ -69,43 +66,43 @@ def _run_body(
     )
 
     try:
-        status = client.execute(
-            pipeline=pipeline,
+        run = client.start(
+            pipeline_name=pipeline_name,
             runtime_params=runtime_params_dict,
-            rate_limit_override=rate_limit,
-            record_rate_limit_override=record_rate_limit,
+            rate_limit=rate_limit,
+            record_rate_limit=record_rate_limit,
             reason=reason,
             mode=mode_label,
         )
+    except RunNotStarted as e:
+        raise _http_error(e) from e
     except Exception as e:
         logger.exception(
             "Execution raised for pipeline %s",
             pipeline_name,
             extra={"event": "run_failed", "pipeline_name": pipeline_name},
         )
-        raise HTTPException(status_code=500, detail=str(e))
-
-    _check_status(status)
+        raise HTTPException(status_code=500, detail=mask_error_text(str(e)))
 
     logger.info(
         "Execution %s accepted (state=%s)",  # the run goes on: "completed" misled
-        status.execution_id,
-        status.state,
+        run.execution_id,
+        run.state,
         extra={
             "event": "run_finished",
-            "execution_id": status.execution_id,
+            "execution_id": run.execution_id,
             "pipeline_name": pipeline_name,
-            "state": status.state,
+            "state": run.state,
         },
     )
 
     return PipelineRunResponse(
-        execution_id=status.execution_id,
+        execution_id=run.execution_id,
         pipeline_name=pipeline_name,
-        mode=status.metadata.get("mode") or mode_label or "distributed",
+        mode=run.mode or mode_label or "distributed",
         rate_limit=rate_limit,
         record_rate_limit=record_rate_limit,
-        status=status.to_dict(),
+        status=run.to_dict(),
     )
 
 
@@ -224,7 +221,7 @@ def _is_body_param(p: Any) -> bool:
     return p.choices is None and p.param_type in _BODY_PARAM_TYPES
 
 
-def _create_run_route(app: FastAPI, pipeline: Any, client: Any, params: Any) -> None:
+def _create_run_route(app: FastAPI, pipeline: Any, client: RunClient, params: Any) -> None:
     """
     Register the POST /pipelines/{name}/run route for a pipeline.
 
@@ -438,7 +435,7 @@ def _record_rate_limit_description(pipeline: Any) -> str:
     return text
 
 
-def create_pipeline_routes(app: FastAPI, pipeline: Any, client: Any) -> None:
+def create_pipeline_routes(app: FastAPI, pipeline: Any, client: RunClient) -> None:
     """
     Create the dynamic POST /pipelines[/{folder}]/{name}/run route for a pipeline.
 

@@ -288,6 +288,18 @@ def test_a_failing_hook_is_stored_and_never_changes_the_state(db, engine, caplog
     assert "hook_failed" in [getattr(r, "event", None) for r in caplog.records]
 
 
+def test_a_hooks_error_is_kept_without_the_passwords_it_quotes(db, engine, caplog) -> None:
+    CALLS.raise_error = RuntimeError("cannot connect to postgresql://app:hunter2@db:5432/x")
+    _execution(db, "completed")
+
+    lifecycle.fire_execution_hooks(engine, "e")
+
+    stored = _row(db).hook_error or ""
+    assert "hunter2" not in stored and "app:***@db" in stored
+    (line,) = [r for r in caplog.records if getattr(r, "event", None) == "hook_failed"]
+    assert "hunter2" not in line.getMessage()
+
+
 def test_a_hook_that_calls_sys_exit_does_not_end_the_manager(db, engine) -> None:
     CALLS.raise_error = SystemExit(1)
     _execution(db, "failed")

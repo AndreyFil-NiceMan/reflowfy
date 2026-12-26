@@ -32,6 +32,8 @@ class JobState:
     )
     # No worker has started it: a worker may claim it, a cancel may drop it.
     UNSTARTED: Tuple[str, ...] = (PENDING, DISPATCHED)
+    # Not over: its count can still move.
+    UNFINISHED: Tuple[str, ...] = (PENDING, DISPATCHED, RUNNING)
     IN_FLIGHT: Tuple[str, ...] = (DISPATCHED, RUNNING)
     # A worker reported an outcome.
     FINISHED: Tuple[str, ...] = (COMPLETED, FAILED, DEDUPLICATED)
@@ -103,6 +105,38 @@ class ExecutionTrigger:
     RUN_PIPELINE = "run_pipeline"  # reflowfy.run_pipeline (from a lifecycle hook, mostly)
 
     ALL: Tuple[str, ...] = (API, SCHEDULE, DLQ, PIPELINE_START, RUN_PIPELINE)
+
+
+class CheckpointState:
+    """A planning batch of an execution's jobs (its "checkpoint"), counted from them."""
+
+    PENDING = "pending"
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+    ALL: Tuple[str, ...] = (PENDING, IN_PROGRESS, COMPLETED, FAILED)
+
+
+class HealthStatus:
+    """One part of the platform, or all of it (``GET /system/health``)."""
+
+    OK = "ok"
+    DEGRADED = "degraded"
+    DOWN = "down"
+
+    #: From the best to the worst.
+    ALL: Tuple[str, ...] = (OK, DEGRADED, DOWN)
+
+
+class WorkerStatus:
+    """A worker process, judged from its ``worker_processes`` row."""
+
+    ONLINE = "online"
+    STALE = "stale"  # it stopped beating without saying so
+    STOPPED = "stopped"  # drained
+
+    ALL: Tuple[str, ...] = (ONLINE, STALE, STOPPED)
 
 
 class ScheduleEnabled:

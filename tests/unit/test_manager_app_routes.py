@@ -929,6 +929,13 @@ def test_execution_stats_route(client, with_jobs):
     assert [c["batch_number"] for c in body["checkpoints"]] == [1, 2]
 
 
+def test_execution_stats_route_masks_a_hooks_error(client, db):
+    _execution(db, "completed", eid="hooked", hook_error="https://u:p4ss@h/x failed")
+    answer = client.get("/executions/hooked/stats")
+    assert answer.status_code == 200 and "p4ss" not in answer.text
+    assert answer.json()["hooks"]["error"] == "https://u:***@h/x failed"
+
+
 def test_execution_stats_route_errors(client, monkeypatch):
     assert client.get("/executions/nope/stats").status_code == 404
 

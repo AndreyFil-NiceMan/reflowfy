@@ -925,9 +925,9 @@ class TestTheRestOfTheManager:
         self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
     ) -> None:
         from reflowfy.analytics.client import connection_kwargs
-        from reflowfy.api.execution_routes import MANAGER_TIMEOUT_SECONDS
+        from reflowfy.contracts.requests import SHORT_FORWARD_TIMEOUT_SECONDS
 
-        assert analytics_sync.RETRY_CHECK_SECONDS < MANAGER_TIMEOUT_SECONDS
+        assert analytics_sync.RETRY_CHECK_SECONDS < SHORT_FORWARD_TIMEOUT_SECONDS
         add_execution(db)
         add_job(db, "j1", state="failed")
         sync = make_sync(factory, clickhouse)  # a lease of 60 s: requests of up to 30

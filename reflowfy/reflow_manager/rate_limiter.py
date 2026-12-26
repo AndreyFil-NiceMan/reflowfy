@@ -6,6 +6,7 @@ from typing import Any, Dict, NamedTuple, Optional, Tuple
 from sqlalchemy.orm import Session
 from reflowfy.core.abstract_pipeline import rate_value
 from reflowfy.core.exceptions import pipeline_step
+from reflowfy.reflow_manager.execution import ExecutionFinished, ExecutionNotFound
 from reflowfy.store import db_clock
 from reflowfy.store.insert_missing import insert_missing
 from reflowfy.store.models import Execution, Job, RateLimitState
@@ -325,14 +326,6 @@ def resolve_record_rate_limit(
 # ----- changing a running execution's rates -------------------------------------------
 
 
-class RateChangeRefused(Exception):
-    """The execution has ended (or does not exist): its rates can no longer change."""
-
-    def __init__(self, message: str, status_code: int) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-
-
 def _move_bucket(limiter: RateLimiter, key: str, rate: Optional[float]) -> None:
     """Set the bucket to a changed rate, in the caller's transaction.
 
@@ -368,10 +361,10 @@ def change_rate_limits(
     )
     if execution is None:
         db.rollback()
-        raise RateChangeRefused(f"Execution '{execution_id}' not found", 404)
+        raise ExecutionNotFound(execution_id)
     if execution.state in ExecutionState.TERMINAL:
         db.rollback()
-        raise RateChangeRefused(f"Execution '{execution_id}' has already finished", 409)
+        raise ExecutionFinished(execution_id)
     old = {"rate_limit": execution.rate_limit, "record_rate_limit": execution.record_rate_limit}
     new = dict(old)
     for field, value in changes.items():

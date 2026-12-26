@@ -1,14 +1,14 @@
 """Schedule management routes for ReflowManager."""
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from reflowfy.contracts import ArchiveList, ScheduleChange, ScheduleList
+from reflowfy.contracts.requests import PauseScheduleRequest
 from reflowfy.contracts.schedules import ArchivedRun
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.reflow_manager.database import DBRoute, get_db
@@ -21,14 +21,6 @@ from reflowfy.store.states import ExecutionState, ScheduleEnabled
 logger = logging.getLogger(__name__)
 
 router = APIRouter(route_class=DBRoute)
-
-
-class PauseScheduleRequest(BaseModel):
-    """Optional body of a pause: why, shown on the schedule until it is resumed."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    reason: Optional[str] = Field(default=None, max_length=500)
 
 
 #: How many fire times ``GET /schedules?upcoming=`` may ask for, per schedule.
@@ -49,12 +41,7 @@ def list_schedules(
     """List all pipeline schedule entries, each with the state of the execution it last
     started (``last_execution_state``, None before its first run or once that execution
     is purged)."""
-    rows = (
-        db.query(PipelineSchedule, Execution.state)
-        .outerjoin(Execution, Execution.execution_id == PipelineSchedule.last_execution_id)
-        .order_by(PipelineSchedule.pipeline_name, PipelineSchedule.schedule_name)
-        .all()
-    )
+    rows = _with_last_state(db)
     schedules: List[Dict[str, Any]] = []
     for row, last_state in rows:
         data = public_row(row)
@@ -63,6 +50,26 @@ def list_schedules(
             data["upcoming_runs"] = _upcoming(row, upcoming)
         schedules.append(data)
     return {"schedules": schedules, "total": len(rows)}
+
+
+def _with_last_state(
+    db: Session, pipeline_name: Optional[str] = None
+) -> List[Tuple[PipelineSchedule, Optional[str]]]:
+    """The schedules (of one pipeline: a 404 when it has none), each with the state of the
+    execution it last started (None: none yet, or it is purged)."""
+    query = (
+        db.query(PipelineSchedule, Execution.state)
+        .outerjoin(Execution, Execution.execution_id == PipelineSchedule.last_execution_id)
+        .order_by(PipelineSchedule.pipeline_name, PipelineSchedule.schedule_name)
+    )
+    if pipeline_name is None:
+        return [(row, state) for row, state in query]
+    rows = [
+        (row, state) for row, state in query.filter(PipelineSchedule.pipeline_name == pipeline_name)
+    ]
+    if not rows:
+        raise HTTPException(status_code=404, detail=f"Schedule '{pipeline_name}' not found")
+    return rows
 
 
 def _upcoming(row: PipelineSchedule, count: int) -> List[str]:
@@ -81,27 +88,17 @@ def _upcoming(row: PipelineSchedule, count: int) -> List[str]:
 @router.get("/schedules/{pipeline_name}")
 def get_schedule(pipeline_name: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
     """Get all named schedules for a pipeline, each with last-execution enrichment."""
-    rows = (
-        db.query(PipelineSchedule)
-        .filter(PipelineSchedule.pipeline_name == pipeline_name)
-        .order_by(PipelineSchedule.schedule_name)
-        .all()
-    )
-    if not rows:
-        raise HTTPException(status_code=404, detail=f"Schedule '{pipeline_name}' not found")
+    rows = _with_last_state(db, pipeline_name)
 
+    live = live_job_counts(db, [row.last_execution_id for row, _ in rows if row.last_execution_id])
     schedules: List[Dict[str, Any]] = []
-    for row in rows:
+    for row, last_state in rows:
         data = public_row(row)
-        if row.last_execution_id:
-            exec_row = (
-                db.query(Execution).filter(Execution.execution_id == row.last_execution_id).first()
-            )
-            if exec_row:
-                counts = live_job_counts(db, [row.last_execution_id])[row.last_execution_id]
-                data["last_execution_state"] = exec_row.state
-                data["last_execution_jobs_completed"] = counts["jobs_completed"]
-                data["last_execution_jobs_failed"] = counts["jobs_failed"]
+        if last_state is not None and row.last_execution_id:
+            counts = live[row.last_execution_id]
+            data["last_execution_state"] = last_state
+            data["last_execution_jobs_completed"] = counts["jobs_completed"]
+            data["last_execution_jobs_failed"] = counts["jobs_failed"]
         schedules.append(data)
 
     return {"pipeline_name": pipeline_name, "schedules": schedules}
@@ -110,14 +107,7 @@ def get_schedule(pipeline_name: str, db: Session = Depends(get_db)) -> Dict[str,
 @router.get("/schedules/{pipeline_name}/stats")
 def get_schedule_stats(pipeline_name: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
     """Execution history stats for a scheduled pipeline, across all its named schedules."""
-    rows = (
-        db.query(PipelineSchedule)
-        .filter(PipelineSchedule.pipeline_name == pipeline_name)
-        .order_by(PipelineSchedule.schedule_name)
-        .all()
-    )
-    if not rows:
-        raise HTTPException(status_code=404, detail=f"Schedule '{pipeline_name}' not found")
+    rows = _with_last_state(db, pipeline_name)
 
     # Execution counts have no schedule_name, so they stay pipeline-wide.
     counts = (
@@ -129,29 +119,19 @@ def get_schedule_stats(pipeline_name: str, db: Session = Depends(get_db)) -> Dic
     by_state = {state: cnt for state, cnt in counts}
     total = sum(by_state.values())
 
+    shown = (
+        "schedule_name",
+        "cron_expression",
+        "next_run_at",
+        "enabled",
+        "paused",
+        "last_execution_id",
+        "last_triggered_at",
+    )
     schedules: List[Dict[str, Any]] = []
-    for row in rows:
-        last_exec_state = None
-        if row.last_execution_id:
-            exec_row = (
-                db.query(Execution).filter(Execution.execution_id == row.last_execution_id).first()
-            )
-            last_exec_state = exec_row.state if exec_row else None
-
-        schedules.append(
-            {
-                "schedule_name": row.schedule_name,
-                "cron_expression": row.cron_expression,
-                "next_run_at": row.next_run_at.isoformat() if row.next_run_at else None,
-                "enabled": row.enabled == ScheduleEnabled.TRUE,
-                "paused": bool(row.paused),
-                "last_execution_id": row.last_execution_id,
-                "last_execution_state": last_exec_state,
-                "last_triggered_at": (
-                    row.last_triggered_at.isoformat() if row.last_triggered_at else None
-                ),
-            }
-        )
+    for row, last_state in rows:
+        data = public_row(row)
+        schedules.append({**{k: data[k] for k in shown}, "last_execution_state": last_state})
 
     return {
         "pipeline_name": pipeline_name,

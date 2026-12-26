@@ -24,6 +24,7 @@ load_dotenv()
 
 from reflowfy import __version__  # noqa: E402
 
+from reflowfy.contracts.requests import ChangeRateLimits  # noqa: E402
 from reflowfy.core.api_auth import install_api_auth  # noqa: E402
 from reflowfy.reflow_manager.redaction import public_row, redact_row  # noqa: E402
 from reflowfy.observability.context import bind_log_context  # noqa: E402
@@ -31,7 +32,16 @@ from reflowfy.observability.logging import setup_logging  # noqa: E402
 from reflowfy.reflow_manager.database import get_db, init_db, engine, SessionLocal  # noqa: E402
 from reflowfy.reflow_manager.rate_scheduler import router as budget_router  # noqa: E402
 from reflowfy.reflow_manager.manager import ReflowManager  # noqa: E402
-from reflowfy.reflow_manager.execution import ExecutionManager  # noqa: E402
+from reflowfy.core.secrets import mask_error_text  # noqa: E402
+from reflowfy.reflow_manager.execution import (  # noqa: E402
+    ExecutionFinished,
+    ExecutionManager,
+    ExecutionNotFound,
+    ExecutionPage,
+    live_rows,
+)
+from reflowfy.reflow_manager.job_history import naive_utc  # noqa: E402
+from reflowfy.reflow_manager.route_errors import failed, install_execution_errors  # noqa: E402
 from reflowfy.reflow_manager import (  # noqa: E402
     analytics_sync,
     content_dedup_scheduler,
@@ -46,7 +56,6 @@ from reflowfy.core.kafka_settings import KafkaSettings  # noqa: E402
 from reflowfy.reflow_manager.factory import execution_mode, make_manager  # noqa: E402
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner  # noqa: E402
 from reflowfy.reflow_manager.schemas import (  # noqa: E402
-    ChangeRateLimitsRequest,
     ErrorGroup,
     ExecutionAction,
     ExecutionRow,
@@ -97,6 +106,7 @@ app.router.route_class = stats_router.route_class
 # and a 401 still carries its headers.
 install_api_auth(app, service="reflow-manager")
 install_request_checks(app)
+install_execution_errors(app)
 
 app.add_middleware(
     CORSMiddleware,
@@ -149,8 +159,9 @@ _include_archaeologist_routes()
 from fastapi import Response  # noqa: E402
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest  # noqa: E402
 from reflowfy.observability.tracing import init_tracing, instrument_fastapi  # noqa: E402
+from reflowfy.store.models import Execution  # noqa: E402
 from reflowfy.store.leases import JobLeases  # noqa: E402
-from reflowfy.store.states import ExecutionState, JobState  # noqa: E402
+from reflowfy.store.states import ExecutionState, HealthStatus, JobState  # noqa: E402
 from reflowfy.reflow_manager.start import (  # noqa: E402
     InvalidParametersError,
     check_runnable,
@@ -226,11 +237,11 @@ async def system_health() -> Dict[str, Any]:
 
     failed = _components_failing()
     if not _db_ready:
-        status, detail = system_health.DOWN, "starting: database not initialized yet"
+        status, detail = HealthStatus.DOWN, "starting: database not initialized yet"
     elif failed:
-        status, detail = system_health.DEGRADED, f"not running: {', '.join(failed)}"
+        status, detail = HealthStatus.DEGRADED, f"not running: {', '.join(failed)}"
     else:
-        status, detail = system_health.OK, f"reflow-manager {__version__}"
+        status, detail = HealthStatus.OK, f"reflow-manager {__version__}"
     component = {
         "name": "manager",
         "status": status,
@@ -288,13 +299,6 @@ def list_pipelines() -> List[Dict[str, Any]]:
 EXECUTION_PAGE_MAX = 500
 
 
-def _naive_utc(moment: datetime) -> datetime:
-    """``created_at`` is stored as naive UTC; a query value with an offset is converted."""
-    from reflowfy.reflow_manager.job_history import naive_utc
-
-    return naive_utc(moment)
-
-
 @app.patch(
     "/executions/{execution_id}/state",
     response_model=ExecutionRow,
@@ -329,12 +333,7 @@ def update_execution_state(
                 "'cancelled'."
             ),
         )
-    execution = manager.get_execution(execution_id)
-    if not execution:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Execution '{execution_id}' not found",
-        )
+    execution = manager.require_execution(execution_id)
     if execution.state in ExecutionManager.TERMINAL_STATES:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -345,19 +344,12 @@ def update_execution_state(
     if request.state == ExecutionState.CANCELLED:
         cancelled = manager.cancel_execution(execution_id)
         if cancelled is None:
-            raise _already_finished(execution_id)
+            raise ExecutionFinished(execution_id)
         return _live_row(manager, cancelled.execution)
     failed = manager.force_fail_execution(execution_id, request.error_message)
     if failed is None:
-        raise _already_finished(execution_id)
+        raise ExecutionFinished(execution_id)
     return _live_row(manager, failed.execution)
-
-
-def _already_finished(execution_id: str) -> HTTPException:
-    return HTTPException(
-        status_code=status.HTTP_409_CONFLICT,
-        detail=f"Execution '{execution_id}' has already finished",
-    )
 
 
 @app.post(
@@ -377,17 +369,10 @@ def cancel_execution(
     interrupted — so a little more may still be delivered after this returns. Under a record
     rate limit (``record_rate_limit``) a running job stops at its next wait for tokens.
     """
-    if not manager.get_execution(execution_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Execution '{execution_id}' not found",
-        )
+    manager.require_execution(execution_id)
     cancelled = manager.cancel_execution(execution_id)
     if cancelled is None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Execution '{execution_id}' has already finished",
-        )
+        raise ExecutionFinished(execution_id)
     return {
         "message": "Execution cancelled",
         "cancelled_jobs": cancelled.cancelled_jobs,
@@ -398,7 +383,7 @@ def cancel_execution(
 @app.patch("/executions/{execution_id}/rate-limit")
 def change_rate_limits(
     execution_id: str,
-    request: ChangeRateLimitsRequest,
+    request: ChangeRateLimits,
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> Dict[str, Any]:
     """Change a running, paused or still-planning execution's rate limits.
@@ -411,18 +396,13 @@ def change_rate_limits(
     all finishes unpaced. Saved on the execution, so a resume keeps it. A finished
     execution answers 409.
     """
-    from reflowfy.reflow_manager.rate_limiter import RateChangeRefused
-
     changes = {field: getattr(request, field) for field in request.model_fields_set}
     if not changes:
         raise HTTPException(
             status_code=422,  # Unprocessable Content
             detail="Give rate_limit and/or record_rate_limit (per minute; 0 lifts the limit)",
         )
-    try:
-        return manager.change_rate_limits(execution_id, changes)
-    except RateChangeRefused as e:
-        raise HTTPException(status_code=e.status_code, detail=str(e)) from None
+    return manager.change_rate_limits(execution_id, changes)
 
 
 @app.post(
@@ -436,11 +416,7 @@ def pause_execution(
 ) -> Dict[str, Any]:
     """Pause an execution: no new jobs are sent (within about a second, or one
     rate-limit token wait); jobs already in flight still finish."""
-    if not manager.get_execution(execution_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Execution '{execution_id}' not found",
-        )
+    manager.require_execution(execution_id)
     execution = manager.pause_execution(execution_id)
     if not execution:
         raise HTTPException(
@@ -467,11 +443,7 @@ def resume_execution(
     winding down, the new one stands by on the execution's dispatch lease instead of
     doubling the rate.
     """
-    if not manager.get_execution(execution_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Execution '{execution_id}' not found",
-        )
+    manager.require_execution(execution_id)
     execution = manager.resume_execution(execution_id)
     if not execution:
         # 409 as /pause answers: it was one 400 "not found or not paused" for both.
@@ -512,12 +484,7 @@ def retry_failed_jobs(
     one is not in ClickHouse yet (seconds, unless ClickHouse is down); ``force=true``
     retries anyway, and those failures are missing from history.
     """
-    execution = manager.get_execution(execution_id)
-    if not execution:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Execution '{execution_id}' not found",
-        )
+    execution = manager.require_execution(execution_id)
     if execution.state == ExecutionState.PAUSED:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -616,15 +583,14 @@ def list_executions(
 
     states = _listed("state", state, ExecutionState.ALL)
     triggers = _listed("triggered_by", triggered_by, ExecutionTrigger.ALL)
-    from reflowfy.reflow_manager.execution import ExecutionPage, with_live_counts
 
     page = ExecutionPage(
         pipeline=pipeline,
         states=states,
         triggers=triggers,
-        since=_naive_utc(since) if since else None,
-        until=_naive_utc(until) if until else None,
-        active_since=_naive_utc(active_since) if active_since else None,
+        since=naive_utc(since) if since else None,
+        until=naive_utc(until) if until else None,
+        active_since=naive_utc(active_since) if active_since else None,
         before=before,
         latest=latest,
     )
@@ -632,20 +598,12 @@ def list_executions(
         rows = manager.execution_manager.list_executions(page, limit=limit, offset=offset)
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
-    counts = manager.job_manager.counts_by_execution([row.execution_id for row in rows])
-    return [
-        redact_row(with_live_counts(row.summary_dict(), counts.get(row.execution_id, {})))
-        for row in rows
-    ]
+    return live_rows(manager.db, [redact_row(row.summary_dict()) for row in rows])
 
 
-def _live_row(manager: ReflowManager, execution: Any) -> Dict[str, Any]:
-    """:func:`public_row` with the job counters read from the jobs table: the row's own
-    are written only at drive-loop checkpoints, so pause and cancel echoed stale ones."""
-    from reflowfy.reflow_manager.execution import with_live_counts
-
-    counts = manager.job_manager.counts_by_execution([execution.execution_id])
-    return with_live_counts(public_row(execution), counts.get(execution.execution_id, {}))
+def _live_row(manager: ReflowManager, execution: Execution) -> Dict[str, Any]:
+    """The answer of an action: pause and cancel used to echo the row's own stale counters."""
+    return live_rows(manager.db, [public_row(execution)])[0]
 
 
 # ===== Jobs =====
@@ -679,28 +637,11 @@ def _decode_job_cursor(cursor: Optional[str]) -> Optional[Tuple[datetime, str]]:
         ) from exc
 
 
-def _require_execution(manager: ReflowManager, execution_id: str) -> None:
-    if not manager.get_execution(execution_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Execution '{execution_id}' not found",
-        )
-
-
 #: Most failed jobs one ``/errors`` answer holds: 200k of them took the manager 2 GB.
 MAX_ERRORS = 1000
 
 
-def _masked(error: object) -> str:
-    """An error's text without the passwords and the data it quotes."""
-    from reflowfy.core.secrets import mask_error_text
-
-    return mask_error_text(str(error)) or ""
-
-
 def _job_error_row(job: Any) -> Dict[str, Any]:
-    from reflowfy.core.secrets import mask_error_text
-
     return {
         "job_id": job.job_id,
         "batch_number": job.batch_number,
@@ -724,7 +665,7 @@ def _job_page(
         execution_id, state, limit, after, errors_only=errors_only
     )
     if not jobs:
-        _require_execution(manager, execution_id)
+        manager.require_execution(execution_id)
     next_cursor = None
     if has_more:
         last = jobs[-1]
@@ -759,7 +700,7 @@ def get_jobs(
     _validate_job_state(state)
     jobs = manager.job_manager.get_jobs(execution_id, state, limit=limit, offset=offset)
     if not jobs:
-        _require_execution(manager, execution_id)
+        manager.require_execution(execution_id)
     return [_compact_row(job) if compact else public_row(job) for job in jobs]
 
 
@@ -830,7 +771,7 @@ def get_execution_errors(
     if group is not None:
         from reflowfy.reflow_manager.job_history import error_groups
 
-        _require_execution(manager, execution_id)
+        manager.require_execution(execution_id)
         return error_groups(manager.db, execution_id=execution_id)
 
     failed_jobs = manager.job_manager.get_job_errors(execution_id, limit=limit, offset=offset)
@@ -841,7 +782,7 @@ def get_execution_errors(
             extra={"event": "execution_errors_capped", "execution_id": execution_id},
         )
     if not failed_jobs:
-        _require_execution(manager, execution_id)
+        manager.require_execution(execution_id)
     return [_job_error_row(job) for job in failed_jobs]
 
 
@@ -996,7 +937,7 @@ def run_pipeline(
         first_line = str(exc.orig).strip().partition("\n")[0]
         raise HTTPException(
             status_code=422,
-            detail=f"The run cannot be stored: {_masked(first_line)}",
+            detail=f"The run cannot be stored: {mask_error_text(first_line)}",
         )
 
     except Exception as e:
@@ -1005,10 +946,7 @@ def run_pipeline(
             request.pipeline_name,
             extra={"event": "run_failed", "pipeline_name": request.pipeline_name},
         )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to start pipeline: {_masked(e)}",
-        )
+        raise failed("Failed to start pipeline", e)
 
 
 @app.post(
@@ -1065,25 +1003,15 @@ def get_execution_stats(
     """Get detailed execution statistics."""
     try:
         stats = manager.get_execution_stats(execution_id)
-
-        if not stats:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Execution '{execution_id}' not found",
-            )
-
-        return redact_row(stats)
-    except HTTPException:
-        raise
     except Exception as e:
         logger.exception(
             "Error fetching execution stats",
             extra={"event": "stats_error", "execution_id": execution_id},
         )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error fetching execution stats: {_masked(e)}",
-        )
+        raise failed("Error fetching execution stats", e)
+    if not stats:
+        raise ExecutionNotFound(execution_id)
+    return stats
 
 
 async def _startup() -> None:
@@ -1268,7 +1196,6 @@ async def _shutdown() -> None:
     logger.info("Shutdown complete", extra={"event": "service_stopped"})
 
 
-# Main entry point
 def main() -> None:
     """Run the FastAPI application."""
     host = os.getenv("HOST", "0.0.0.0")
