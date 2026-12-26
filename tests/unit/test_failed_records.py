@@ -181,56 +181,48 @@ class TestTheSteps:
             return records[1:2]
 
         bad[:] = [1]
-        with pytest.raises(TransformationError, match="were then left out"):
+        with pytest.raises(TransformationError, match="made new records or changed them"):
             _steps_on(_records(3), add_up, price)
 
-    @pytest.mark.parametrize("changes", [True, False])
-    def test_a_batch_step_that_drops_or_changes_records_is_followed(self, changes: bool) -> None:
+    def test_a_batch_step_that_leaves_records_out_is_followed(self) -> None:
         @transformation("fr_batch_followed")
         def followed(records: Any, params: Any) -> Any:
-            if not changes:
-                return records[1:]
-            for record in records:
-                record["seen"] = True
-            return records
+            return records[1:]
 
         bad[:] = [1]
         _, (kept,) = _steps_on(_records(3), followed, price)
         assert (kept.position, kept.record) == (1, {"id": 1})
 
-    @pytest.mark.parametrize("batch", [True, False])
-    def test_lines_added_up_and_left_out_by_a_later_step_are_not_lost(self, batch: bool) -> None:
+    @pytest.mark.parametrize("failing", [1, 2])
+    @pytest.mark.parametrize("at", [1, 2])
+    def test_lines_added_up_are_not_lost_wherever_they_are_left_out(
+        self, failing: int, at: int
+    ) -> None:
         @transformation("fr_add_and_mark")
         def add_and_mark(records: Any, params: Any) -> Any:
             records[1]["total"] = 3
             records[2]["merged"] = True
             return records
 
-        @transformation("fr_unmarked", per_record=not batch)
-        def unmarked(what: Any, params: Any) -> Any:
-            if batch:
-                return [r for r in what if not r.get("merged")]
-            return None if what.get("merged") else what
+        @transformation("fr_unmarked")
+        def unmarked(records: Any, params: Any) -> Any:
+            return [r for r in records if not r.get("merged") or failing == 2 and at == 1]
 
-        bad[:] = [1]
-        with pytest.raises(TransformationError, match="were then left out"):
-            _steps_on(_records(4), add_and_mark, unmarked, price)
+        bad[:] = [failing]
+        steps = [add_and_mark, price]
+        steps.insert(at, unmarked)
+        with pytest.raises(TransformationError, match="made new records or changed them"):
+            _steps_on(_records(4), *steps)
 
-    def test_the_step_that_fails_on_a_sum_may_leave_out_its_lines(self) -> None:
-        @transformation("fr_sum_and_mark")
-        def add_and_mark(records: Any, params: Any) -> Any:
-            records[1]["total"] = 3
-            records[2]["merged"] = True
-            return records
+    def test_a_sum_made_after_the_step_leaves_the_failed_one_whole(self) -> None:
+        @transformation("fr_add_up_later")
+        def add_up_later(records: Any, params: Any) -> Any:
+            records[0]["total"] = sum(r["id"] for r in records)
+            return records[:1]
 
-        @transformation("fr_price_unmarked", per_record=True, on_error="keep")
-        def price_unmarked(record: Any, params: Any) -> Any:
-            if "total" in record:
-                raise ValueError("no price")
-            return None if "merged" in record else record
-
-        with pytest.raises(TransformationError, match="were then left out"):
-            _steps_on(_records(4), add_and_mark, price_unmarked)
+        bad[:] = [2]
+        out, (kept,) = _steps_on(_records(4), price, add_up_later)
+        assert (out[0]["total"], kept.record) == (4, {"id": 2})
 
     def test_values_that_cannot_be_compared_count_as_changed(self) -> None:
         class Odd:

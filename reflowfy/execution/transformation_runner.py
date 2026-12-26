@@ -592,8 +592,7 @@ async def _apply_steps(
             failures.setdefault(origin, record_failure(failure, step, records_in))
         if sum(len(done.kept) for done in applied) + len(failures) > MAX_KEPT_PER_JOB:
             raise record_failure(first, step, records_in, TOO_MANY) from first.error
-        if not lineage.through_record_step(result.sources, failures):
-            raise record_failure(first, step, records_in, UNTRACED) from first.error
+        lineage.through_record_step(result.sources)
         return lineage.keep_back(result.records, failures)
 
     async def resolve() -> List[Any]:

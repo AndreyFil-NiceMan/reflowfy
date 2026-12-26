@@ -193,8 +193,8 @@ reflowfy-docs `docs/operations/failed-records.md`.
 
 - **A kept record is the one that was fetched**, so running it again runs the whole chain.
   `execution/kept_records.py` `Lineage` follows records from step to step (by object identity
-  through a batch step); a batch step that makes new records ends that, and so does leaving out a record, in any
-  step, once a batch step changed some (it may have added it up into another). A later failure then
+  through a batch step); a batch step that makes new records, or changes them (it may add one up into another), ends that. (Allowing
+  a change as long as no record was left out lost records in three reviews: it cannot be told.) A later failure then
   fails the job, saying so (`UNTRACED`; `LATE` for a step `define_transformations` listed only after the first one ran).
   With the record goes all that came of it: its exploded siblings and the `start_pipeline` requests
   made while working on it (`start_buffer.tracking_records`).
