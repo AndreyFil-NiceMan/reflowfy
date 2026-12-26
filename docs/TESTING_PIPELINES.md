@@ -75,6 +75,7 @@ Other options: `send=False` (stop after `define_destination`), `limit=N`,
 | `result.records` | every transformed record, sent or not |
 | `result.fetched` | how many records the jobs fetched |
 | `result.skip_reasons`, `result.records_skipped` | `SkipRecord` reasons (and `invalid …` from `record_type`) with counts |
+| `result.failed_records` | records set aside by `on_error="keep"`: `position`, `record` (as fetched), `error` |
 | `result.jobs_dropped` | the reason of each job dropped with `SkipJob` |
 | `result.steps` | one `AppliedStep` per step: name, records in/out, mode, duration |
 | `result.destinations` | what `define_destination` returned per job, to assert its class and config |

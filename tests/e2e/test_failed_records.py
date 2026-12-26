@@ -6,10 +6,14 @@ import subprocess
 import sys
 import time
 import uuid
-from typing import Any, Dict, Iterator, List
+from typing import Any, Dict, Iterator, List, cast
 
 import httpx
 import pytest
+
+from reflowfy import AbstractPipeline, console_destination, transformation
+from reflowfy.sources.static import StaticSource
+from reflowfy.testing import apply_transformation, record_fixture, run_fixture, run_pipeline
 
 from tests.e2e.polling import POLL_INTERVAL
 
@@ -58,6 +62,16 @@ class Run:
         got = httpx.get(f"{MOCK_URL}/items/{self.marker}").json()["received"]
         return sorted(int(item["item_id"]) for item in got)
 
+    def hook_told(self, number: int) -> List[str]:
+        """What the end hook was told, once it has run ``number`` times."""
+        deadline = time.time() + MAX_WAIT
+        while time.time() < deadline:
+            got = httpx.get(f"{MOCK_URL}/items/{self.marker}-hook").json()["received"]
+            if len(got) >= number:
+                return [item["item_id"] for item in got]
+            time.sleep(POLL_INTERVAL)
+        raise TimeoutError(f"the hook of {self.id} ran {len(got)} times, not {number}")
+
     def ended(self) -> Dict[str, Any]:
         deadline = time.time() + MAX_WAIT
         while time.time() < deadline:
@@ -93,6 +107,7 @@ def test_only_the_records_that_timed_out_run_again(run: Run):
     assert "timed out after 0.5s" in row["error_message"]
     assert row["retry_job_id"] is None and "record" not in row
     assert sorted(job["stats"]["records_failed"] for job in run.jobs) == [1, 1]
+    assert run.hook_told(1) == ["2-of-6"]
 
     run.fix()
     answer = run.retry()
@@ -106,6 +121,7 @@ def test_only_the_records_that_timed_out_run_again(run: Run):
     assert {row["retry_job_id"] for row in run.failed} < {job["job_id"] for job in run.jobs}
     assert run.retry().json() == {"execution_id": run.id, "requeued": 0, "left": 0}
     assert run.stats["state"] == "completed"
+    assert run.hook_told(2) == ["2-of-6", "0-of-6"]
 
 
 def test_a_job_whose_every_record_failed_is_a_failed_job(run: Run):
@@ -167,20 +183,116 @@ def test_a_run_that_is_paused_or_unknown_retries_nothing(run: Run):
 
 def test_reflowfy_test_lists_them(run: Run):
     command = [sys.executable, "-m", "reflowfy.cli.main", "test", "e2e_failed_records"]
-    params = ["-p", f"marker={run.marker}", "-p", "bad=[2]", "--no-input", "--dry-run"]
+    params = [
+        "-p",
+        f"marker={run.marker}",
+        "-p",
+        "bad=[1,2,3,4,5,6,7]",
+        "-p",
+        "total=9",
+        "-p",
+        "per_job=9",
+        "--no-input",
+        "--dry-run",
+    ]
     env = {
         **os.environ,
         "PIPELINE_MODULE": "tests.e2e.test_pipelines",
         "MOCK_HTTP_URL": f"{MOCK_URL}/webhook",
     }
+    if os.environ.get("E2E_CLI_COVERAGE_RCFILE"):  # the e2e gate measures the command too
+        env["COVERAGE_PROCESS_START"] = os.environ["E2E_CLI_COVERAGE_RCFILE"]
 
     shown = subprocess.run(command + params, capture_output=True, text=True, env=env, timeout=120)
     assert shown.returncode == 0, shown.stdout + shown.stderr
     assert "data.order_id 2" in shown.stdout, shown.stdout
-    assert "failed and set aside" in shown.stdout
+    assert "7 failed and set aside" in shown.stdout
+    assert "--json lists them all" in shown.stdout
 
     told = subprocess.run(
         [*command, *params, "--json"], capture_output=True, text=True, env=env, timeout=120
     )
     report = json.loads(told.stdout)
-    assert report["records_failed"] == 1, told.stdout
+    assert report["records_failed"] == 7, told.stdout
+    assert len(report["batches"][0]["failed_records"]) == 7
+
+
+NO_PRICE: List[int] = []
+
+
+@transformation("e2e_fr_price", per_record=True, on_error="keep")
+def e2e_fr_price(record: Any, params: Any) -> Any:
+    if record["id"] in NO_PRICE:
+        raise ValueError("no price")
+    return record
+
+
+@transformation("e2e_fr_copy")
+def e2e_fr_copy(records: Any, params: Any) -> Any:
+    copies: List[Any] = []
+    for record in records:
+        copies.append({**record, "total": record["amount"] * 2})
+    return copies
+
+
+class LocalPipeline(AbstractPipeline[Any]):
+    name = "e2e_fr_local"
+    record_key = "id"
+    steps: List[Any] = []
+    rows: List[Any] = []
+
+    def define_source(self, runtime_params: Any) -> Any:
+        return StaticSource(self.rows)
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+        return self.steps
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Any:
+        return console_destination()
+
+
+class TestInAProjectsOwnTests:
+    """The installed package's ``reflowfy.testing``, with no service."""
+
+    @pytest.fixture(autouse=True)
+    def local(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(LocalPipeline, "steps", [e2e_fr_price])
+        monkeypatch.setattr(LocalPipeline, "rows", [{"id": i, "amount": 5} for i in range(1, 6)])
+        NO_PRICE[:] = [2]
+
+    def test_a_run_and_a_step_hand_over_the_failed_records(self) -> None:
+        LocalPipeline.steps = [e2e_fr_price, e2e_fr_copy]
+        result = run_pipeline("e2e_fr_local")
+        assert result.ok, result
+        assert [kept.record for kept in result.failed_records] == [{"id": 2, "amount": 5}]
+        assert result.failed_records[0].error.culprit_key == "id 2"
+        assert [record["id"] for record in result.sent] == [1, 3, 4, 5]
+
+        step = apply_transformation(e2e_fr_price, [{"id": 1}, {"id": 2}])
+        assert [kept.position for kept in step.failed] == [1]
+
+    def test_a_fixture_fails_when_other_records_do(self) -> None:
+        fixture = record_fixture("e2e_fr_local")
+        run_fixture(fixture)
+        NO_PRICE[:] = [2, 3]
+        with pytest.raises(AssertionError, match="failed_records"):
+            run_fixture(fixture)
+
+    def test_the_error_of_a_failed_job_says_which_record_and_why(self) -> None:
+        LocalPipeline.steps = [e2e_fr_copy, e2e_fr_copy, e2e_fr_price]
+        lost = run_pipeline("e2e_fr_local")
+        assert "(id 2)" in str(lost.error) and "made new records" in str(lost.error)
+
+        LocalPipeline.rows = [{"id": 6}]
+        batch = run_pipeline("e2e_fr_local")
+        assert "(id 6)" in str(batch.error), batch.error
+
+    def test_a_setting_that_cannot_work_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="'fail', 'skip' or 'keep'"):
+            transformation(per_record=True, on_error=cast(Any, "kep"))(e2e_fr_untouched)
+        with pytest.raises(ValueError, match="record_key must be the name of a field"):
+            type("Wrong", (LocalPipeline,), {"name": "e2e_fr_wrong", "record_key": 3})()
+
+
+def e2e_fr_untouched(record: Any, params: Any) -> Any:
+    return record

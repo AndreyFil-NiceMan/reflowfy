@@ -55,6 +55,8 @@ unit = [
 ]
 e2e = [
     "tests/e2e/test_failed_records.py::test_a_job_whose_every_record_failed_is_a_failed_job",
+    "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_the_error_of_a_failed_job_says_which_record_and_why",
+    "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_a_setting_that_cannot_work_is_refused",
 ]
 
 [cover.observability]
@@ -156,7 +158,7 @@ stats = ["records_failed"]
 [[cover]]
 what = """A run with failed records waiting is kept as long as one with failed jobs, and its end hook
 is told how many there are."""
-crosses = "nothing"
+crosses = "services"
 source = [
     "reflowfy/reflow_manager/content_dedup_scheduler.py",
     "reflowfy/reflow_manager/lifecycle.py",
@@ -165,6 +167,10 @@ source = [
 unit = [
     "tests/unit/test_failed_records.py::TestRunningThemAgain::test_the_end_hook_is_told",
     "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_run_with_some_is_kept_as_long_as_a_failed_one",
+]
+e2e = [
+    "tests/e2e/test_history_housekeeping.py::test_the_retention_sweep_keeps_a_run_with_failed_jobs",
+    "tests/e2e/test_failed_records.py::test_only_the_records_that_timed_out_run_again",
 ]
 
 [cover.observability]
@@ -193,6 +199,8 @@ unit = [
 ]
 e2e = [
     "tests/e2e/test_failed_records.py::test_reflowfy_test_lists_them",
+    "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_a_run_and_a_step_hand_over_the_failed_records",
+    "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_a_fixture_fails_when_other_records_do",
 ]
 
 [cover.observability]

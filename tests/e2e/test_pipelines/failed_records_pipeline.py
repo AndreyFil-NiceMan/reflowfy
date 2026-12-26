@@ -16,6 +16,7 @@ from reflowfy import (
     AbstractPipeline,
     BaseDestination,
     BaseSource,
+    ExecutionSummary,
     Param,
     Record,
     Records,
@@ -88,3 +89,13 @@ class E2EFailedRecordsPipeline(AbstractPipeline[FailedRecordsParams]):
             auth_token="test-webhook-token",
             per_record=True,
         )
+
+    def on_execution_complete(
+        self, summary: ExecutionSummary, runtime_params: FailedRecordsParams
+    ) -> None:
+        told = f"{summary.records_failed}-of-{summary.records_in + summary.records_failed}"
+        httpx.put(
+            f"{MOCK}/items/{runtime_params['marker']}-hook/{told}",
+            headers={"Authorization": "Bearer test-webhook-token"},
+            json={},
+        ).raise_for_status()
