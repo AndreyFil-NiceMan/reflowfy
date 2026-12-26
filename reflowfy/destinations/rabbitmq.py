@@ -39,7 +39,8 @@ from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.core.health import log_unhealthy
 from reflowfy.core.record_templates import RecordAt, fill, has_placeholders
 from reflowfy.core.secrets import mask_error_text
-from reflowfy.destinations.base import BaseDestination, RetryConfig
+from reflowfy.destinations.base import RetryConfig
+from reflowfy.destinations.connected import ConnectedDestination
 from reflowfy.destinations.delivered import still_to_send
 from reflowfy.destinations.record_fields import check_headers, computed, json_value, message_headers
 from reflowfy.observability.logging import get_logger
@@ -89,7 +90,7 @@ class _Outgoing(NamedTuple):
     routing_key: str
 
 
-class RabbitMQDestination(BaseDestination):
+class RabbitMQDestination(ConnectedDestination[AbstractConnection]):
     """
     RabbitMQ destination connector using aio-pika.
 
@@ -99,6 +100,7 @@ class RabbitMQDestination(BaseDestination):
 
     # A record rate limit sends the job in slices of about a second's worth of records.
     record_pacing = "slices"
+    mocked_by_its_client = True
 
     def __init__(
         self,
@@ -174,7 +176,6 @@ class RabbitMQDestination(BaseDestination):
         self._headers_fn = headers_fn
         self._routing_fn = routing_fn
         self._ssl_context = ssl_context
-        self._connection: Optional[AbstractConnection] = None
 
     # ------------------------------------------------------------- the connection
 
@@ -183,7 +184,7 @@ class RabbitMQDestination(BaseDestination):
         tls = id(self._ssl_context) if self._ssl_context is not None else None
         return "rabbitmq:" + json.dumps([str(self._url), tls])
 
-    async def _connect(self) -> AbstractConnection:
+    async def _open(self) -> AbstractConnection:
         # Not connect_robust: it reconnects behind the pool's back, and a send that waits
         # for it cannot tell which of its messages were confirmed.
         # ``name`` is what the broker's management page lists the connection as.
@@ -193,7 +194,7 @@ class RabbitMQDestination(BaseDestination):
         try:
             await _settled(connection.connect(timeout=timeout))
         except BaseException as e:
-            await _close_connection(connection)
+            await self._close_connection(connection)
             if isinstance(e, asyncio.TimeoutError):
                 problem = f"no answer in {timeout:g}s"
             elif isinstance(e, (InvalidFrameError, AMQPInternalError)):
@@ -211,27 +212,15 @@ class RabbitMQDestination(BaseDestination):
             ) from e
         return connection
 
-    async def _get_connection(self) -> AbstractConnection:
-        """The connection: the pool's one for this broker and login, else this destination's."""
-        pool = self._active_pool()
-        if pool is None:
-            if self._connection is None or not _is_open(self._connection):
-                self._connection = await self._connect()
-            return self._connection
-        key = self._connection_key()
-        connection = await self._pooled(pool, key, self._connect, _close_connection)
-        if not _is_open(connection):  # the broker restarted while it was idle
-            await pool.evict(key, connection)
-            connection = await self._pooled(pool, key, self._connect, _close_connection)
-        return connection
+    def _usable(self, connection: AbstractConnection) -> bool:
+        """Not once the broker has gone away (a restart while it was idle)."""
+        # Not is_closed alone: that is only set by our own close().
+        return connection.connected.is_set() and not connection.is_closed
 
-    async def _drop(self, connection: AbstractConnection) -> None:
-        """A connection that stopped answering is replaced: the retry gets a fresh one."""
-        if self._used_pool is not None:
-            await self._used_pool.evict(self._connection_key(), connection)
-        else:
-            self._connection = None
-            await _close_connection(connection)
+    @staticmethod
+    async def _close_connection(connection: AbstractConnection) -> None:
+        with contextlib.suppress(asyncio.TimeoutError, OSError):
+            await _settled(asyncio.wait_for(connection.close(), CLOSE_TIMEOUT_SECONDS))
 
     # ------------------------------------------------------------------- the send
 
@@ -256,7 +245,7 @@ class RabbitMQDestination(BaseDestination):
         base = {k: v for k, v in (metadata or {}).items() if isinstance(v, str)}
         # In a thread: a large job takes seconds, and the loop must keep heartbeating.
         messages = await asyncio.to_thread(self._build_messages, records, base)
-        connection = await self._get_connection()
+        connection = await self._connection()
         # On a retry, only the messages the failed attempt did not get confirmed.
         pending = still_to_send(self, total, _OWNER)
         timeout = float(self.config["timeout"])
@@ -281,7 +270,7 @@ class RabbitMQDestination(BaseDestination):
                     # An OSError: its connection is gone.
                     if any(isinstance(e, OSError) for e in failed.values()):
                         answering = False
-                        await self._drop(connection)
+                        await self._replace(connection)
                     unsent = len(pending) - start - len(window)
                     raise self._failure(failed, len(failed) + unsent, total)
             logger.debug(
@@ -292,7 +281,7 @@ class RabbitMQDestination(BaseDestination):
             )
         except asyncio.TimeoutError as e:
             answering = False  # not even a goodbye: the channel goes with the connection
-            await self._drop(connection)
+            await self._replace(connection)
             raise DestinationError(
                 "rabbitmq",
                 f"{self._place()} confirmed no message in {timeout:g}s (it stops taking "
@@ -304,7 +293,7 @@ class RabbitMQDestination(BaseDestination):
         except Exception as e:
             if isinstance(e, OSError):
                 answering = False
-                await self._drop(connection)
+                await self._replace(connection)
             raise DestinationError(
                 "rabbitmq", f"Unexpected error: {type(e).__name__}: {mask_error_text(str(e))}", e
             ) from e
@@ -488,44 +477,16 @@ class RabbitMQDestination(BaseDestination):
             return {"exchange": self.config["exchange"]}
         return {"queue": self.config.get("routing_key") or "(per record)"}
 
-    def health_key(self) -> Optional[str]:
-        """One check per broker and login per job."""
-        return self._connection_key()
-
-    async def health_check(self) -> bool:
-        """
-        Check that the broker takes this login.
-
-        Pooled (a worker), a healthy result is reused for 30 s per :meth:`health_key`.
-        """
-        return await self._cached_health(self._probe)
-
     async def _probe(self) -> bool:
+        """Whether the broker takes this login."""
         try:
-            await self._get_connection()
+            await self._connection()
         except Exception as exc:
             return log_unhealthy(logger, "RabbitMQ destination", exc)
         return True
 
-    async def close(self) -> None:
-        """Close this destination's own connection; a pooled one is only released."""
-        await self._release_pooled()
-        connection, self._connection = self._connection, None
-        if connection is not None:
-            await _close_connection(connection)
-
 
 _PORTS = {"amqp": 5672, "amqps": 5671}
-
-
-def _is_open(connection: AbstractConnection) -> bool:
-    # Not is_closed: that is only set by our own close(), not when the broker goes away.
-    return connection.connected.is_set() and not connection.is_closed
-
-
-async def _close_connection(connection: AbstractConnection) -> None:
-    with contextlib.suppress(asyncio.TimeoutError, OSError):
-        await _settled(asyncio.wait_for(connection.close(), CLOSE_TIMEOUT_SECONDS))
 
 
 def _lost(cancelled: asyncio.CancelledError) -> ConnectionResetError:

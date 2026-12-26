@@ -80,8 +80,11 @@ class TestSendVerbatim:
             )
             return mock_response
 
-        dest._client = MagicMock()
-        dest._client.request = fake_request
+        client = MagicMock()
+
+        dest._open = AsyncMock(return_value=client)
+
+        client.request = fake_request
         return calls
 
     async def test_dict_body_sent_verbatim_single_request(self, mock_response):
@@ -127,7 +130,7 @@ class TestSendVerbatim:
 class TestAuthentication:
     async def _headers(self, dest):
         with patch.object(httpx.AsyncClient, "request", new_callable=AsyncMock):
-            client = await dest._get_client()
+            client = await dest._connection()
             return dict(client.headers)
 
     async def test_bearer_auth_header(self):
@@ -174,16 +177,18 @@ class TestErrorHandling:
             request=httpx.Request("POST", "https://api.example.com/ingest"),
             text="Unauthorized",
         )
-        dest._client = MagicMock()
-        dest._client.request = AsyncMock(return_value=error_response)
+        client = MagicMock()
+        dest._open = AsyncMock(return_value=client)
+        client.request = AsyncMock(return_value=error_response)
         with pytest.raises(PermanentDestinationError) as exc_info:
             await dest.send([{"id": 1}])
         assert "HTTP 401 Unauthorized (text/plain, 12 bytes)" in str(exc_info.value)
         assert isinstance(exc_info.value, DestinationError)
 
     async def test_network_error_raises_destination_error(self, dest):
-        dest._client = MagicMock()
-        dest._client.request = AsyncMock(
+        client = MagicMock()
+        dest._open = AsyncMock(return_value=client)
+        client.request = AsyncMock(
             side_effect=httpx.RequestError("Connection refused", request=MagicMock())
         )
         with pytest.raises(DestinationError) as exc_info:
@@ -196,23 +201,25 @@ class TestHealthCheck:
         dest = api_destination(url="https://api.example.com")
         mock_resp = MagicMock()
         mock_resp.status_code = 200
-        dest._client = MagicMock()
-        dest._client.head = AsyncMock(return_value=mock_resp)
+        client = MagicMock()
+        dest._open = AsyncMock(return_value=client)
+        client.head = AsyncMock(return_value=mock_resp)
         assert await dest.health_check() is True
 
     async def test_health_check_disabled_skips_requests(self):
         dest = api_destination(url="https://api.example.com", health_check_enabled=False)
         assert await dest.health_check() is True
-        assert dest._client is None
+        assert dest._own_pool is None
 
     async def test_close_clears_client(self):
         dest = api_destination(url="https://api.example.com")
         mock_client = MagicMock()
         mock_client.aclose = AsyncMock()
-        dest._client = mock_client
+        dest._open = AsyncMock(return_value=mock_client)
+        await dest._connection()
         await dest.close()
         mock_client.aclose.assert_awaited_once()
-        assert dest._client is None
+        assert dest._own_pool is None
 
 
 class TestPerRecord:
@@ -239,8 +246,11 @@ class TestPerRecord:
             )
             return mock_response
 
-        dest._client = MagicMock()
-        dest._client.request = fake_request
+        client = MagicMock()
+
+        dest._open = AsyncMock(return_value=client)
+
+        client.request = fake_request
         return calls
 
     async def test_one_request_per_record_with_record_as_body(self, mock_response):
@@ -316,24 +326,26 @@ class TestPerRecord:
             json={"error": "no such user", "id": 2},
         )
         dest = api_destination(url="https://api.example.com/{id}", per_record=True)
-        dest._client = MagicMock()
-        dest._client.request = AsyncMock(side_effect=[ok, bad, ok])
+        client = MagicMock()
+        dest._open = AsyncMock(return_value=client)
+        client.request = AsyncMock(side_effect=[ok, bad, ok])
         with pytest.raises(PermanentDestinationError) as exc_info:
             await dest.send([{"id": 1}, {"id": 2}, {"id": 3}])
         assert str(exc_info.value).startswith(
             "Destination 'api' error: record 2 of 3: HTTP 404 Not Found (application/json, 31 bytes)"
         )
         assert "no such user" not in str(exc_info.value)  # the body stays out of the message
-        assert dest._client.request.await_count == 2
+        assert client.request.await_count == 2
 
     async def test_health_check_probes_url_before_first_placeholder(self):
         dest = api_destination(url="https://api.example.com/users/{id}", per_record=True)
         resp = MagicMock()
         resp.status_code = 200
-        dest._client = MagicMock()
-        dest._client.head = AsyncMock(return_value=resp)
+        client = MagicMock()
+        dest._open = AsyncMock(return_value=client)
+        client.head = AsyncMock(return_value=resp)
         assert await dest.health_check() is True
-        assert dest._client.head.await_args.args[0] == "https://api.example.com/users/"
+        assert client.head.await_args.args[0] == "https://api.example.com/users/"
 
     def test_placeholders_refused_without_per_record(self):
         with pytest.raises(ValueError, match=r"url has the placeholder \{id\}.*per_record=True"):
@@ -358,7 +370,7 @@ class TestPerRecord:
         dest = api_destination(
             url="https://api.example.com/x", per_record=True, params={"q": "{q}", "t": "{t}"}
         )
-        dest._client = httpx.AsyncClient(transport=transport)
+        dest._open = AsyncMock(return_value=httpx.AsyncClient(transport=transport))
         await dest.send([{"q": "a b&c", "t": ["1", "2"]}])
         await dest.close()
         assert str(seen[0]) == "https://api.example.com/x?q=a+b%26c&t=1&t=2"
@@ -373,11 +385,11 @@ class TestPerRecord:
         records = [{"id": 1}, {"id": 2, "query": {"v": "2"}}, {"id": 3, "query": {"dry": None}}]
         for params in ({"dry": "no"}, {}):
             dest = api_destination(url=url, per_record=True, params=params, params_field="query")
-            dest._client = httpx.AsyncClient(transport=transport)
+            dest._open = AsyncMock(return_value=httpx.AsyncClient(transport=transport))
             await dest.send(records)
             await dest.close()
         batch = api_destination(url="https://api.example.com/in?v=1", body={}, params={"dry": 1})
-        batch._client = httpx.AsyncClient(transport=transport)
+        batch._open = AsyncMock(return_value=httpx.AsyncClient(transport=transport))
         await batch.send(records)
         await batch.close()
         assert sorted(u.partition("?")[2] for u in seen) == [
@@ -524,8 +536,9 @@ class TestPerRecordRetryResumes:
             per_record=True,
             retry_config=RetryConfig(max_attempts=2, min_wait_seconds=0),
         )
-        dest._client = MagicMock()
-        dest._client.request = fake_request
+        client = MagicMock()
+        dest._open = AsyncMock(return_value=client)
+        client.request = fake_request
         records = [{"id": n} for n in range(1, 7)]
 
         await dest.send_with_retry(records)
@@ -553,8 +566,9 @@ class TestPerRecordRetryResumes:
         first = api_destination(url="https://a.example.com/in", per_record=True)
         second = api_destination(url="https://b.example.com/in", per_record=True)
         for name, dest in (("first", first), ("second", second)):
-            dest._client = MagicMock()
-            dest._client.request = fake(name)
+            client = MagicMock()
+            dest._open = AsyncMock(return_value=client)
+            client.request = fake(name)
 
         class Both(BaseDestination):
             async def send(

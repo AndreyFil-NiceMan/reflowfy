@@ -7,8 +7,6 @@ from typing import (
     TYPE_CHECKING,
     Any,
     AsyncContextManager,
-    Awaitable,
-    Callable,
     Dict,
     List,
     Literal,
@@ -32,7 +30,7 @@ from reflowfy.core.spans import annotate
 from reflowfy.core.retry import RetryConfig, destination_defaults, retry_async
 from reflowfy.core.secrets import redact_config
 from reflowfy.destinations.delivered import mark_written, one_send
-from reflowfy.destinations.pool import ConnectionPool, loop_pool
+from reflowfy.destinations.pool import ConnectionPool
 
 # Re-exported: pipelines written before these moved to core.exceptions import them from here.
 from reflowfy.core.exceptions import DestinationError as DestinationError
@@ -96,13 +94,11 @@ class BaseDestination(ABC):
         # What identifies this destination for content dedup; None = the whole config.
         self.dedup_identity: Optional[Any] = None
         # Set by a @destination(per_record=True): connections shared with the job's other
-        # destinations. None: this destination opens and closes its own.
+        # destinations (used by ConnectedDestination).
         self.connection_pool: Optional[ConnectionPool] = None
         # Set by a @destination(per_record=True): requests in flight at once over all the
         # job's destinations. None: the default, for this destination alone.
         self.request_budget: Optional[RequestBudget] = None
-        # The pool this destination took a connection from, released by close().
-        self._used_pool: Optional[ConnectionPool] = None
 
     def _concurrency(self) -> int:
         """How many records' requests to work on at once, for a destination that sends one
@@ -116,38 +112,6 @@ class BaseDestination(ABC):
         if self.request_budget is None:
             return contextlib.nullcontext()
         return self.request_budget.slots
-
-    def _active_pool(self) -> Optional[ConnectionPool]:
-        """Where this destination's connections come from: its job's pool, else the loop's.
-
-        None outside any pool scope: the destination opens and closes its own.
-        """
-        return self.connection_pool if self.connection_pool is not None else loop_pool()
-
-    async def _pooled(
-        self,
-        pool: ConnectionPool,
-        key: str,
-        create: Callable[[], Awaitable[T]],
-        close: Callable[[T], Awaitable[None]],
-    ) -> T:
-        """The pooled connection for ``key``, held until :meth:`_release_pooled`."""
-        self._used_pool = pool
-        return await pool.get(key, create, close, holder=self)
-
-    async def _release_pooled(self) -> None:
-        """Release (never close) the pooled connections this destination used."""
-        pool, self._used_pool = self._used_pool, None
-        if pool is not None:
-            await pool.release(self)
-
-    async def _cached_health(self, probe: Callable[[], Awaitable[bool]]) -> bool:
-        """``probe()``, reused for ``HEALTH_CACHE_SECONDS`` per ``health_key()`` when pooled."""
-        pool = self._active_pool()
-        key = self.health_key()
-        if pool is None or key is None:
-            return await probe()
-        return await pool.cached_health(key, probe)
 
     @abstractmethod
     async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:

@@ -8,6 +8,8 @@ and when its scope ends (the worker drains). Different credentials never share.
 
 from reflowfy.destinations.decorators import destination
 import asyncio
+import gc
+import weakref
 from typing import Any, Dict, List
 
 import httpx
@@ -330,6 +332,40 @@ class TestEviction:
             assert len(built) == 2
             await dest.close()
             assert built[0].is_closed
+
+    async def test_outside_every_pool_a_failed_api_request_leaves_the_client(self, monkeypatch):
+        """The destination's other requests are on it: closing it would fail them too."""
+        outcomes = iter([httpx.ConnectError("reset"), None])
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            error = next(outcomes)
+            if error is not None:
+                raise error
+            return httpx.Response(200)
+
+        real = httpx.AsyncClient
+        monkeypatch.setattr(
+            httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+        )
+        dest = api_destination(url="https://sink.test/in", body={})
+        client = await dest._connection()
+        with pytest.raises(DestinationError, match="Request failed"):
+            await dest.send([])
+        await dest.send([])
+        assert await dest._connection() is client and not client.is_closed
+        await dest.close()
+        assert client.is_closed
+
+    async def test_a_pooled_connection_does_not_keep_its_destination(self):
+        """Its config can hold a whole job's body."""
+        async with loop_pool_scope() as pool:
+            dest = api_destination(url="https://sink.test/in", body={})
+            await dest._connection()
+            await dest.close()
+            gone = weakref.ref(dest)
+            del dest
+            gc.collect()
+            assert gone() is None and len(pool) == 1
 
     async def test_the_sweeper_closes_idle_connections_while_nothing_asks(
         self, monkeypatch: pytest.MonkeyPatch

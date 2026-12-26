@@ -17,6 +17,7 @@ import urllib3
 from elasticsearch import Elasticsearch
 
 from reflowfy.core.exceptions import PermanentDestinationError
+from reflowfy.destinations import connected
 from reflowfy.sources.mock import MockSource
 from reflowfy.testing import UnmockedCallError, mock_network
 from reflowfy.testing.cassette import (
@@ -511,14 +512,47 @@ class TestIBMMQ:
             raise PermanentDestinationError("ibm_mq", "its own connect")
 
         monkeypatch.setattr(ibm_mq, "_load_client", no_client)
-        original = getattr(ibm_mq.IBMMQDestination, "_connect")
         with activate(Session("passthrough")) as session:
-            assert getattr(ibm_mq.IBMMQDestination, "_connect") is not original
+            assert connected.connection_guard is not None
             with pytest.raises(PermanentDestinationError, match="its own connect"):
                 await self._destination().send([{"id": 1}])
 
         assert session.refused == []
-        assert getattr(ibm_mq.IBMMQDestination, "_connect") is original
+        assert connected.connection_guard is None
+
+
+class TestADestinationOfTheProject:
+    """One whose client no patch here knows is refused too, without being named anywhere."""
+
+    async def test_replay_refuses_its_connection_naming_the_class(self) -> None:
+        opened: List[str] = []
+
+        class LedgerDestination(connected.ConnectedDestination[object]):
+            def _connection_key(self) -> str:
+                return "ledger"
+
+            async def _open(self) -> object:
+                opened.append("ledger")
+                return object()
+
+            @staticmethod
+            async def _close_connection(connection: object) -> None: ...
+
+            async def _probe(self) -> bool:
+                return True
+
+            async def send(self, records: Any, metadata: Any = None) -> None:
+                await self._connection()
+
+        with activate(Session("replay")) as session:
+            with pytest.raises(UnmockedCallError, match="a connection of LedgerDestination"):
+                await LedgerDestination({}).send([{"id": 1}])
+        assert len(session.refused) == 1 and opened == []
+        assert "allow_network=True" in str(session.refused[0])
+
+        with activate(Session("passthrough")):
+            await LedgerDestination({}).send([{"id": 1}])
+        assert opened == ["ledger"]
 
 
 class TestRabbitMQ:

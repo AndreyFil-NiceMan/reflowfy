@@ -19,7 +19,8 @@ from aiokafka.record.legacy_records import LegacyRecordBatchBuilder
 from reflowfy.core.kafka_settings import connection_kwargs
 from reflowfy.core.record_templates import RecordAt, fill_value
 from reflowfy.destinations.delivered import still_to_send
-from reflowfy.destinations.base import BaseDestination, RetryConfig
+from reflowfy.destinations.base import RetryConfig
+from reflowfy.destinations.connected import ConnectedDestination
 from reflowfy.destinations.record_fields import check_headers, computed, json_value, message_headers
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.core.health import log_unhealthy, note_unhealthy
@@ -102,7 +103,7 @@ def _warn_unknown_settings(producer_config: Mapping[str, Any]) -> None:
         )
 
 
-class KafkaDestination(BaseDestination):
+class KafkaDestination(ConnectedDestination[AIOKafkaProducer]):
     """
     Kafka destination connector using aiokafka.
 
@@ -116,6 +117,7 @@ class KafkaDestination(BaseDestination):
 
     # A record rate limit sends the job in slices of about a second's worth of records.
     record_pacing = "slices"
+    mocked_by_its_client = True
 
     def __init__(
         self,
@@ -215,8 +217,6 @@ class KafkaDestination(BaseDestination):
         self._build_connection_kwargs()  # refuses half a credential now, not at every send
         self._headers_fn = headers_fn
         self._key_fn = key_fn
-        self._producer: Optional[AIOKafkaProducer] = None
-        self._started = False
 
     def _build_connection_kwargs(self) -> Dict[str, Any]:
         """Build shared connection kwargs for producer/consumer/admin."""
@@ -258,25 +258,12 @@ class KafkaDestination(BaseDestination):
         """
         return "kafka:" + json.dumps(self._producer_kwargs(), sort_keys=True, default=_object_key)
 
-    async def _get_producer(self) -> AIOKafkaProducer:
-        """The producer: the pool's one for this cluster and settings, else this destination's."""
-        pool = self._active_pool()
-        if pool is not None:
-            producer_kwargs = self._producer_kwargs()
+    async def _open(self) -> AIOKafkaProducer:
+        return await _started(AIOKafkaProducer(**self._producer_kwargs()))
 
-            async def create() -> AIOKafkaProducer:
-                return await _started(AIOKafkaProducer(**producer_kwargs))
-
-            async def stop(producer: AIOKafkaProducer) -> None:
-                await producer.stop()
-
-            return await self._pooled(pool, self._connection_key(), create, stop)
-
-        if self._producer is None or not self._started:
-            self._producer = await _started(AIOKafkaProducer(**self._producer_kwargs()))
-            self._started = True
-
-        return self._producer
+    @staticmethod
+    async def _close_connection(connection: AIOKafkaProducer) -> None:
+        await connection.stop()
 
     async def _get_consumer_lag(self, consumer_group_id: str) -> int:
         """Total lag of *consumer_group_id* on the destination topic (``core.kafka_lag``);
@@ -323,7 +310,7 @@ class KafkaDestination(BaseDestination):
         )
 
         try:
-            producer = await self._get_producer()
+            producer = await self._connection()
         except KafkaError as e:
             # The broker unreachable at producer start raised aiokafka's own error, which
             # is no DestinationError: retry_config and job_retry did not retry it, and
@@ -348,7 +335,7 @@ class KafkaDestination(BaseDestination):
                         )
                     )
             except KafkaError as e:
-                await self._evict(producer)
+                await self._replace(producer)
                 raise DestinationError(
                     "kafka",
                     f"Failed to send to topic '{topic}': record {pending[len(futures)] + 1} of "
@@ -363,7 +350,7 @@ class KafkaDestination(BaseDestination):
                 await self._acknowledged(records, written, metadata)
             for index, result in zip(pending, results):
                 if isinstance(result, BaseException):
-                    await self._evict(producer)
+                    await self._replace(producer)
                     raise DestinationError(
                         "kafka",
                         f"Failed to send to topic '{topic}': record {index + 1} of {total}: "
@@ -380,12 +367,6 @@ class KafkaDestination(BaseDestination):
             topic,
             extra={"event": "kafka_batch_sent", "messages": total},
         )
-
-    async def _evict(self, producer: AIOKafkaProducer) -> None:
-        """A pooled producer that failed is replaced: the retry gets a fresh one."""
-        if self._used_pool is not None:
-            self._used_pool.forget_health(self.health_key())
-            await self._used_pool.evict(self._connection_key(), producer)
 
     def check_messages(self, records: List[Any]) -> None:
         self._build_messages(records, [])
@@ -484,22 +465,12 @@ class KafkaDestination(BaseDestination):
             )
         return self._connection_key()
 
-    async def health_check(self) -> bool:
-        """
-        Check Kafka cluster connectivity and optionally consumer lag.
-
-        When lag_health_check_enabled=True the check also measures the lag for
-        consumer_group_id against the destination topic.  Returns False if lag
-        exceeds lag_threshold, causing the calling pipeline to be rescheduled
-        via the DLQ rather than dispatching jobs right now.
-
-        Pooled (a worker), a healthy result is reused for 30 s per :meth:`health_key`.
-        """
-        return await self._cached_health(self._probe)
-
     async def _probe(self) -> bool:
+        """Whether the cluster answers and, with ``lag_health_check_enabled``, the lag of
+        ``consumer_group_id`` on the topic is within ``lag_threshold``. The job fails
+        otherwise (``job_retry`` retries it)."""
         try:
-            await self._get_producer()
+            await self._connection()
         except Exception as exc:
             return log_unhealthy(logger, "Kafka destination", exc)
 
@@ -541,14 +512,6 @@ class KafkaDestination(BaseDestination):
             return False
 
         return True
-
-    async def close(self) -> None:
-        """Stop this destination's own producer; a pooled one is only released."""
-        await self._release_pooled()
-        if self._producer and self._started:
-            await self._producer.stop()
-            self._producer = None
-            self._started = False
 
 
 # Kafka's own rule (org.apache.kafka.common.internals.Topic). A name outside it used

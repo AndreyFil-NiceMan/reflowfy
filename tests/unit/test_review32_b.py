@@ -126,7 +126,7 @@ async def test_kafka_lag_over_the_threshold_is_the_reason_the_job_gets(
         assert group == "downstream"
         return 500
 
-    monkeypatch.setattr(destination, "_get_producer", producer)
+    monkeypatch.setattr(destination, "_connection", producer)
     monkeypatch.setattr(destination, "_get_consumer_lag", lag)
 
     with health_reasons() as reasons:

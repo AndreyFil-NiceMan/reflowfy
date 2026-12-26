@@ -25,7 +25,8 @@ from reflowfy.core.s3_settings import (
     check_client_settings,
     client_settings,
 )
-from reflowfy.destinations.base import BaseDestination, RetryConfig
+from reflowfy.destinations.base import RetryConfig
+from reflowfy.destinations.connected import ConnectedDestination
 from reflowfy.destinations.delivered import still_to_send
 from reflowfy.destinations.record_fields import (
     Body,
@@ -92,7 +93,7 @@ class _Object(NamedTuple):
     body: Body
 
 
-class S3Destination(BaseDestination):
+class S3Destination(ConnectedDestination["S3Client"]):
     """
     Writes records to S3, or anything that speaks its API (MinIO, Ceph, ...).
 
@@ -103,6 +104,8 @@ class S3Destination(BaseDestination):
     slice. With ``per_record=True`` each record is an object of its own, at the ``key``
     filled from it.
     """
+
+    mocked_by_its_client = True
 
     def __init__(
         self,
@@ -196,7 +199,6 @@ class S3Destination(BaseDestination):
         # Under a record rate limit a job's object waits for the tokens of all its records
         # (of its slice, when the job parks), rather than being one small object a second.
         self.record_pacing = "slices" if per_record else "batch"
-        self._client: "Optional[S3Client]" = None
 
     # ------------------------------------------------------------------ the client
 
@@ -205,16 +207,7 @@ class S3Destination(BaseDestination):
         settings = client_settings(self.config)
         return "s3:" + json.dumps(settings, sort_keys=True, default=_object_key)
 
-    async def _get_client(self) -> "S3Client":
-        """The client: the pool's one for these settings, else this destination's."""
-        pool = self._active_pool()
-        if pool is not None:
-            return await self._pooled(pool, self._connection_key(), self._new_client, _close)
-        if self._client is None:
-            self._client = await self._new_client()
-        return self._client
-
-    async def _new_client(self) -> "S3Client":
+    async def _open(self) -> "S3Client":
         settings = client_settings(self.config)
         # boto3 keeps 10 connections and waits a minute for one to open. 32 is as many
         # threads as asyncio.to_thread uses at most.
@@ -223,6 +216,10 @@ class S3Destination(BaseDestination):
         settings["config"] = defaults if own is None else defaults.merge(own)
         # In a thread: it reads the service's description from disk, tens of milliseconds.
         return await asyncio.to_thread(_open_client, settings)
+
+    @staticmethod
+    async def _close_connection(connection: "S3Client") -> None:
+        connection.close()
 
     # ------------------------------------------------------------------ what is written
 
@@ -324,7 +321,7 @@ class S3Destination(BaseDestination):
         total = len(records)
         left = set(still_to_send(self, total, _OWNER))
         pending = [o for o in objects if o.positions[0] in left]
-        client = await self._get_client()
+        client = await self._connection()
         sizes: List[int] = []
         failures: List[DestinationError] = []
 
@@ -336,8 +333,7 @@ class S3Destination(BaseDestination):
                 try:
                     sizes.append(await asyncio.to_thread(self._put, client, item))
                 except CALL_ERRORS as e:
-                    if self._used_pool is not None:
-                        self._used_pool.forget_health(self.health_key())
+                    self._forget_health()  # the client stays: it reconnects by itself
                     failures.append(_failure(e, item, total))
                     return
             await self._acknowledged(records, item.positions, metadata)
@@ -387,46 +383,31 @@ class S3Destination(BaseDestination):
         """One check per bucket and client settings."""
         return f"{self._connection_key()}|{self.config['bucket']}"
 
-    async def health_check(self) -> bool:
+    async def _probe(self) -> bool:
         """The bucket exists and answers.
 
         A 403 is healthy: HeadBucket needs the right to list the bucket, which credentials
         that may only write do not have. Wrong ones fail the write itself.
         """
-
-        async def probe() -> bool:
-            try:
-                client = await self._get_client()
-                await asyncio.to_thread(client.head_bucket, Bucket=self.config["bucket"])
+        try:
+            client = await self._connection()
+            await asyncio.to_thread(client.head_bucket, Bucket=self.config["bucket"])
+            return True
+        except Exception as exc:
+            if isinstance(exc, ClientError) and _status(exc) == 403:
+                logger.debug(
+                    "S3 destination: not allowed to look at bucket %s; writing to it anyway",
+                    self.config["bucket"],
+                    extra={"event": "s3_bucket_probe_forbidden"},
+                )
                 return True
-            except Exception as exc:
-                if isinstance(exc, ClientError) and _status(exc) == 403:
-                    logger.debug(
-                        "S3 destination: not allowed to look at bucket %s; writing to it anyway",
-                        self.config["bucket"],
-                        extra={"event": "s3_bucket_probe_forbidden"},
-                    )
-                    return True
-                return log_unhealthy(logger, f"S3 destination {self.config['bucket']}", exc)
-
-        return await self._cached_health(probe)
-
-    async def close(self) -> None:
-        """Close this destination's own client; a pooled one is only released."""
-        await self._release_pooled()
-        if self._client is not None:
-            client, self._client = self._client, None
-            await _close(client)
+            return log_unhealthy(logger, f"S3 destination {self.config['bucket']}", exc)
 
 
 def _open_client(settings: Dict[str, Any]) -> "S3Client":
     # A session of its own: boto3's default one is not thread-safe.
     client: "S3Client" = cast(Any, boto3).session.Session().client("s3", **settings)
     return client
-
-
-async def _close(client: "S3Client") -> None:
-    client.close()
 
 
 def _object_key(value: Any) -> str:

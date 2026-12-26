@@ -27,6 +27,7 @@ from typing import (
     NamedTuple,
     Optional,
     Sequence,
+    Tuple,
     TypeVar,
     Union,
     cast,
@@ -38,7 +39,8 @@ from reflowfy.core.async_utils import run_in_thread
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.core.health import log_unhealthy
 from reflowfy.core.record_templates import RecordAt
-from reflowfy.destinations.base import BaseDestination, RetryConfig
+from reflowfy.destinations.base import RetryConfig
+from reflowfy.destinations.connected import ConnectedDestination
 from reflowfy.destinations.delivered import still_to_send
 from reflowfy.destinations.record_fields import computed, filled, json_value
 from reflowfy.observability.logging import get_logger
@@ -312,7 +314,7 @@ def _failure(doing: str, error: Exception) -> DestinationError:
     return kind("ibm_mq", f"{doing}: {name} ({reason})", error)
 
 
-class IBMMQDestination(BaseDestination):
+class IBMMQDestination(ConnectedDestination[_Connection]):
     """
     IBM MQ destination connector: one message per record, on one queue.
 
@@ -429,7 +431,6 @@ class IBMMQDestination(BaseDestination):
             config["properties"] = _checked_properties(properties, "")
         super().__init__(config, retry_config)
         self._properties_fn = properties_fn
-        self._connection: Optional[_Connection] = None
 
     # ------------------------------------------------------------ connection
 
@@ -442,7 +443,7 @@ class IBMMQDestination(BaseDestination):
         }
         return "ibm_mq:" + json.dumps(settings, sort_keys=True)
 
-    async def _connect(self) -> _Connection:
+    async def _open(self) -> _Connection:
         doing = f"Could not connect to queue manager '{self.config['queue_manager']}'"
         # The client tries its servers one after another.
         limit = CONNECT_TIMEOUT_SECONDS * len(self.config["conn_name"].split(","))
@@ -459,25 +460,16 @@ class IBMMQDestination(BaseDestination):
         connection.reused = False
         return connection
 
-    async def _get_connection(self) -> _Connection:
-        """The pool's connection for these settings, else this destination's own."""
-        pool = self._active_pool()
-        if pool is not None:
-            return await self._pooled(
-                pool, self._connection_key(), self._connect, _Connection.close
-            )
-        if self._connection is None:
-            self._connection = await self._connect()
-        return self._connection
+    @staticmethod
+    async def _close_connection(connection: _Connection) -> None:
+        await connection.close()
 
-    async def _drop(self, connection: _Connection) -> None:
-        """A connection that failed is replaced: the next use gets a fresh one."""
-        if self._used_pool is not None:
-            self._used_pool.forget_health(self.health_key())
-            await self._used_pool.evict(self._connection_key(), connection)
-        else:
-            self._connection = None
-            await connection.close()
+    def unmocked(self) -> Tuple[str, str]:
+        return (
+            f"an IBM MQ connection to {self.config['conn_name']}",
+            "IBM MQ is not mocked: leave the destination as the capture, or pass "
+            "allow_network=True to send to the real queue manager.",
+        )
 
     # ------------------------------------------------------------ messages
 
@@ -546,7 +538,7 @@ class IBMMQDestination(BaseDestination):
         pending = still_to_send(self, total, "ibm_mq_destination")
         units = 0
         for unit in _units(pending, messages):
-            connection = await self._get_connection()
+            connection = await self._connection()
             stopped = threading.Event()
             try:
                 await connection.run(
@@ -559,10 +551,10 @@ class IBMMQDestination(BaseDestination):
             except asyncio.CancelledError:
                 stopped.set()
                 # It may be the reason for the stop (JOB_TIMEOUT_SECONDS): not for the next job.
-                await self._drop(connection)
+                await self._replace(connection)
                 raise
             except Exception as e:
-                await self._drop(connection)
+                await self._replace(connection)
                 which = f"record {unit[0] + 1}"
                 if len(unit) > 1:
                     which = f"records {unit[0] + 1}-{unit[-1] + 1}"
@@ -599,15 +591,8 @@ class IBMMQDestination(BaseDestination):
         """One check per queue: each has its own permission."""
         return f"{self._connection_key()}|{self.config['queue']}"
 
-    async def health_check(self) -> bool:
-        """
-        Check that the queue manager answers and the queue can be opened for output.
-
-        Pooled (a worker), a healthy result is reused for 30 s per :meth:`health_key`.
-        """
-        return await self._cached_health(self._probe)
-
     async def _probe(self) -> bool:
+        """Whether the queue manager answers and the queue can be opened for output."""
         try:
             while not await self._queue_opens():
                 pass
@@ -618,15 +603,15 @@ class IBMMQDestination(BaseDestination):
     async def _queue_opens(self) -> bool:
         """Open the queue; False when only an earlier connection was dead (ask again)."""
         queue_name = self.config["queue"]
-        connection = await self._get_connection()
+        connection = await self._connection()
         reused = connection.reused
         try:
             await connection.run(connection.check, queue_name)
         except asyncio.CancelledError:
-            await self._drop(connection)
+            await self._replace(connection)
             raise
         except Exception as e:
-            await self._drop(connection)
+            await self._replace(connection)
             failure = _failure(f"Could not open queue '{queue_name}'", e)
             # A connection the queue manager has closed since (a restart) says nothing
             # about it now.
@@ -634,13 +619,6 @@ class IBMMQDestination(BaseDestination):
                 return False
             raise failure from e
         return True
-
-    async def close(self) -> None:
-        """Close this destination's own connection; a pooled one is only released."""
-        await self._release_pooled()
-        connection, self._connection = self._connection, None
-        if connection is not None:
-            await connection.close()
 
 
 def _units(pending: Sequence[int], messages: Sequence[_Message]) -> Iterator[List[int]]:

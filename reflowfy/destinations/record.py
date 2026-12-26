@@ -661,7 +661,7 @@ def _group_key(destination: BaseDestination, named: Optional[List[Any]] = None) 
 
 
 # What joining a group sets on the destination: not part of what it is.
-_SET_BY_THE_GROUP = frozenset({"connection_pool", "request_budget", "_used_pool"})
+_SET_BY_THE_GROUP = frozenset({"connection_pool", "request_budget", "_used_pool", "_own_pool"})
 
 
 # A shared table a function reads is compared as an object, not by content, from this size:

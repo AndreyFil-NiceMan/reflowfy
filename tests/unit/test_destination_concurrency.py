@@ -111,8 +111,7 @@ def _api(seen: InFlight, fail_url: Any = None, url: str = "https://api.example.c
 
     client = MagicMock()
     client.request = request
-    dest._client = client
-    dest._get_client = AsyncMock(return_value=client)  # pooled or not: this fake
+    dest._open = AsyncMock(return_value=client)
     return dest, urls
 
 

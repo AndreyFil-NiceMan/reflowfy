@@ -408,14 +408,14 @@ class TestClient:
 
     async def test_the_authors_config_wins_over_the_defaults(self, s3: FakeS3) -> None:
         dest = make(s3, config=Config(connect_timeout=3))
-        config: Any = (await dest._get_client()).meta.config
+        config: Any = (await dest._connection()).meta.config
         assert (config.connect_timeout, config.max_pool_connections) == (3, 32)
         await dest.close()
         await dest.close()  # idempotent
 
     async def test_without_a_config_the_defaults_apply(self, s3: FakeS3) -> None:
         dest = s3_destination("bkt", endpoint_url=s3.url)
-        config: Any = (await dest._get_client()).meta.config
+        config: Any = (await dest._connection()).meta.config
         assert config.connect_timeout == 10
         await dest.close()
 

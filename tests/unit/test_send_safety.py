@@ -124,7 +124,7 @@ async def test_a_session_cookie_never_reaches_another_records_request() -> None:
 async def test_a_subclass_may_use_the_client_itself() -> None:
     async with Server(ok) as server:
         dest = api_destination(url=server.url, body={})
-        assert (await (await dest._get_client()).get(server.url)).text == "ok"
+        assert (await (await dest._connection()).get(server.url)).text == "ok"
         await dest.close()
 
 
@@ -249,7 +249,7 @@ async def test_a_slow_upload_the_timeout_allows_still_arrives() -> None:
 # ---------------------------------------------------------------- 4 and 10. the client
 
 
-def test_clients_share_one_tls_context(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_clients_share_one_tls_context(monkeypatch: pytest.MonkeyPatch) -> None:
     api_mod._ssl_context.cache_clear()
     built: List[Any] = []
     clients: List[Dict[str, Any]] = []
@@ -262,11 +262,11 @@ def test_clients_share_one_tls_context(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(httpx, "create_ssl_context", create)
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: clients.append(kwargs))
     for token in ("a", "b", "c"):
-        api_destination(url="https://h", auth_type="bearer", auth_token=token)._new_client()
+        await api_destination(url="https://h", auth_type="bearer", auth_token=token)._open()
     assert len(built) == 1 and all(c["verify"] is built[0] for c in clients)
     # A project's own CA setting is another context, not the one loaded before it.
     monkeypatch.setenv("SSL_CERT_DIR", "/tmp")
-    api_destination(url="https://h")._new_client()
+    await api_destination(url="https://h")._open()
     assert len(built) == 2 and clients[-1]["verify"] is built[1]
     api_mod._ssl_context.cache_clear()
 
@@ -618,13 +618,13 @@ async def test_a_failed_send_drops_the_cached_healthy_result() -> None:
         dest = api_destination(url=server.url, per_record=True, retry_config=NO_WAIT)
         dest.health_retry_delay = 0
         assert await dest.health_check()
-        client = await dest._get_client()
+        client = await dest._connection()
         down = True
         with pytest.raises(DestinationError):
             await dest.send_with_retry([{"id": 1}])
         assert not await dest.health_check()  # it was healthy for 30 s more
         # Three connection errors, one client replaced: each stays open until the job ends.
-        assert await dest._get_client() is not client
+        assert await dest._connection() is not client
         assert len(pool._retired) == 1
         await dest.close()
 
@@ -637,7 +637,7 @@ async def test_a_kafka_lag_result_is_dropped_too(monkeypatch: pytest.MonkeyPatch
         )
         monkeypatch.setattr(dest, "_get_consumer_lag", lambda group: asyncio.sleep(0, result=1))
         assert await dest.health_check() and len(pool._health) == 1
-        await dest._evict(await dest._get_producer())
+        await dest._replace(await dest._connection())
         assert pool._health == {}
         await dest.close()
 

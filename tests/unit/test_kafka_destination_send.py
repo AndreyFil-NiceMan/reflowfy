@@ -303,7 +303,7 @@ class TestSend:
 
     async def test_a_message_refused_on_hand_over_stops_the_batch(self, fake_producer):
         dest = _dest(topic="events")
-        producer = await dest._get_producer()
+        producer = await dest._connection()
         real_send = producer.send
 
         async def full_after_one(topic, value, key=None, headers=None):
@@ -319,7 +319,7 @@ class TestSend:
 
     async def test_an_unexpected_producer_error_is_a_destination_error(self, fake_producer):
         dest = _dest()
-        producer = await dest._get_producer()
+        producer = await dest._connection()
 
         async def broken(topic, value, key=None, headers=None):
             raise RuntimeError("producer closed")
@@ -331,7 +331,7 @@ class TestSend:
     async def test_messages_go_out_as_one_batch(self, fake_producer):
         """All are handed to the producer before any ack is awaited."""
         dest = _dest()
-        producer = await dest._get_producer()
+        producer = await dest._connection()
         acks: List[Any] = []
         real_send = producer.send
 
@@ -352,35 +352,29 @@ class TestSend:
 
     async def test_send_with_retry_retries_a_kafka_error(self, fake_producer):
         dest = _dest(retry_config=RetryConfig(max_attempts=3, min_wait_seconds=0, multiplier=0))
-        producer = await dest._get_producer()
-        real_send = producer.send
-        calls = {"n": 0}
+        producer = await dest._connection()
 
-        async def flaky(topic, value, key=None, headers=None):
-            calls["n"] += 1
-            if calls["n"] == 1:  # first send of the first attempt
-                raise KafkaError("leader not available")
-            return await real_send(topic, value, key=key, headers=headers)
+        async def unavailable(topic, value, key=None, headers=None):
+            raise KafkaError("leader not available")
 
-        producer.send = flaky
+        producer.send = unavailable
 
         await dest.send_with_retry([{"i": 1}])
 
-        # Attempt 1 failed before sending anything; attempt 2 delivered.
-        assert fake_producer.instances[0].sent == [
-            {"topic": "out", "value": b'{"i": 1}', "headers": None}
-        ]
+        # Attempt 1 failed before sending anything; attempt 2 delivered, on a producer of its own.
+        failed, fresh = fake_producer.instances
+        assert failed.sent == [] and (failed.stopped, fresh.stopped) == (1, 0)
+        assert fresh.sent == [{"topic": "out", "value": b'{"i": 1}', "headers": None}]
 
-    async def test_send_with_retry_gives_up_after_max_attempts(self, fake_producer):
+    async def test_send_with_retry_gives_up_after_max_attempts(self, fake_producer, monkeypatch):
         dest = _dest(retry_config=RetryConfig(max_attempts=2, min_wait_seconds=0, multiplier=0))
         calls = {"n": 0}
 
-        async def always_fail(topic, value, key=None, headers=None):
+        async def always_fail(self, topic, value, key=None, headers=None):
             calls["n"] += 1
             raise KafkaError("nope")
 
-        await dest._get_producer()
-        fake_producer.instances[0].send = always_fail
+        monkeypatch.setattr(fake_producer, "send", always_fail)
 
         with pytest.raises(DestinationError):
             await dest.send_with_retry([{"i": 1}])
@@ -399,7 +393,7 @@ class TestClose:
         await dest.close()
 
         assert fake_producer.instances[0].stopped == 1
-        assert dest._producer is None
+        assert dest._own_pool is None
 
     async def test_close_without_a_producer_is_a_noop(self):
         await _dest().close()

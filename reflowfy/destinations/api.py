@@ -45,7 +45,8 @@ from reflowfy.core.record_templates import (
     fill_value,
     has_placeholders,
 )
-from reflowfy.destinations.base import BaseDestination, RetryConfig
+from reflowfy.destinations.base import RetryConfig
+from reflowfy.destinations.connected import ConnectedDestination
 from reflowfy.destinations.record_fields import (
     Body,
     encode_body,
@@ -228,7 +229,7 @@ def origin(url: str) -> str:
     return f"{parsed.scheme}://{parsed.host}{port}"
 
 
-class ApiDestination(BaseDestination):
+class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
     """
     API destination for sending data to webhooks and REST endpoints.
 
@@ -256,6 +257,8 @@ class ApiDestination(BaseDestination):
     - Timeout configuration
     - Custom headers
     """
+
+    mocked_by_its_client = True
 
     def __init__(
         self,
@@ -372,7 +375,6 @@ class ApiDestination(BaseDestination):
         self.record_pacing = "per_request" if per_record else "refuse"
         # A function is not config: its repr is an address (like Kafka's headers=).
         self._headers_fn = headers_fn
-        self._client: Optional[httpx.AsyncClient] = None
         self._client_replaced = False
         self._body_error_logged = False
 
@@ -401,7 +403,7 @@ class ApiDestination(BaseDestination):
             sort_keys=True,
         )
 
-    def _new_client(self) -> httpx.AsyncClient:
+    async def _open(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
             headers=wire_headers(self._client_headers()),
             timeout=self.config["timeout"],
@@ -415,21 +417,9 @@ class ApiDestination(BaseDestination):
             event_hooks={"response": [_keep_answer]},
         )
 
-    async def _get_client(self) -> httpx.AsyncClient:
-        """The HTTP client: the pool's one for this host and settings, else this destination's."""
-        pool = self._active_pool()
-        if pool is not None:
-
-            async def create() -> httpx.AsyncClient:
-                return self._new_client()
-
-            async def close(client: httpx.AsyncClient) -> None:
-                await client.aclose()
-
-            return await self._pooled(pool, self._connection_key(), create, close)
-        if self._client is None:
-            self._client = self._new_client()
-        return self._client
+    @staticmethod
+    async def _close_connection(connection: httpx.AsyncClient) -> None:
+        await connection.aclose()
 
     async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
         """
@@ -723,7 +713,7 @@ class ApiDestination(BaseDestination):
             PermanentDestinationError: a redirect, or a 4xx other than 408/425/429 (not retried).
             DestinationError: any other failure; a 429/503 carries its Retry-After.
         """
-        client = await self._get_client()
+        client = await self._connection()
         # Only this request's own; the client has the rest.
         own = dict(request.headers or {})
         body = request.body
@@ -811,13 +801,14 @@ class ApiDestination(BaseDestination):
         """After a connection error: the host is probed again, and the client replaced once.
 
         Once per destination: httpx drops the connection that broke by itself, and every
-        replaced client stays open until the job ends.
+        replaced client stays open until the job ends. Never one of this destination's own:
+        that is closed at once, and its other requests are still using it.
         """
-        if self._used_pool is not None:
-            self._used_pool.forget_health(self.health_key())
-            if not self._client_replaced:
-                self._client_replaced = True
-                await self._used_pool.evict(self._connection_key(), client)
+        if self._client_replaced or self._own_pool is not None:
+            self._forget_health()
+        else:
+            self._client_replaced = True
+            await self._replace(client)
 
     health_retry_delay: float = 1.0
     """Seconds between a failed health probe and its one retry."""
@@ -850,7 +841,7 @@ class ApiDestination(BaseDestination):
 
     async def _probe(self) -> bool:
         try:
-            client = await self._get_client()
+            client = await self._connection()
             # A per-record URL template is probed up to its first placeholder.
             url = self.config["url"].split("{", 1)[0]
             try:
@@ -896,13 +887,6 @@ class ApiDestination(BaseDestination):
     def health_key(self) -> Optional[str]:
         """One probe per host (and client settings) per job."""
         return f"{self._connection_key()}|{self.config.get('health_check_enabled', True)}"
-
-    async def close(self) -> None:
-        """Close this destination's own client; a pooled one is only released."""
-        await self._release_pooled()
-        if self._client:
-            await self._client.aclose()
-            self._client = None
 
 
 def _check_header(name: Any, value: Any, at: RecordAt) -> None:
