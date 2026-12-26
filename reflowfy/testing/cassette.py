@@ -33,13 +33,11 @@ import io
 import json as _json
 import threading
 from collections import deque
-from urllib.parse import urlsplit
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from uuid import UUID
 from typing import (
     Any,
     Awaitable,
@@ -58,6 +56,8 @@ from typing import (
     Union,
     cast,
 )
+from urllib.parse import urlsplit
+from uuid import UUID
 
 import httpx
 from aiokafka.client import AIOKafkaClient

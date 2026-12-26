@@ -1,6 +1,7 @@
 """Mock data source for testing without external dependencies."""
 
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence
+
 from reflowfy.core.types import Records, wrap_as_record
 from reflowfy.sources.base import BaseSource, with_positive_ints
 

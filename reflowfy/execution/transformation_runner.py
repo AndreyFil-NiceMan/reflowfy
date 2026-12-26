@@ -35,7 +35,7 @@ from typing import (
 from reflowfy.core.abstract_pipeline import overrides
 from reflowfy.core.async_utils import LoopWatch, await_user_code, call_hook, run_in_thread
 from reflowfy.core.authoring_checks import refuse_none
-from reflowfy.core.exceptions import SkipJob, SkipRecord
+from reflowfy.core.exceptions import SkipJob, SkipRecord, StepOutputError, TransformationError
 from reflowfy.core.record_steps import (
     MAX_KEPT_PER_JOB,
     StepMode,
@@ -56,7 +56,6 @@ from reflowfy.core.start_buffer import (
 from reflowfy.execution.kept_records import LATE, TOO_MANY, UNTRACED, KeptRecord, Lineage
 from reflowfy.observability.logging import get_logger
 from reflowfy.sources.step_fetch import asking, remembering
-from reflowfy.transformations.output_type import step_output_type
 from reflowfy.transformations.base import (
     AsyncTransformation,
     DecoratedTransformation,
@@ -67,7 +66,7 @@ from reflowfy.transformations.base import (
     SyncRecordTransformation,
     as_transformations,
 )
-from reflowfy.core.exceptions import StepOutputError, TransformationError
+from reflowfy.transformations.output_type import step_output_type
 
 logger = get_logger("execution.transformation_runner")
 
@@ -684,7 +683,7 @@ async def _apply_steps(
             given: List[Any] = []
             before: Any = None
             if lineage is not None and mode != StepMode.PER_RECORD:
-                before = await run_in_thread(lambda: copied((transformed, runtime_params)))
+                before = await run_in_thread(lambda: copied((list(transformed), runtime_params)))
 
             def step_input() -> List[Any]:
                 nonlocal given

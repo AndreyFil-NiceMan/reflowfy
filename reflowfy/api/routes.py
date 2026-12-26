@@ -1,13 +1,12 @@
 """Dynamic route generation for pipelines."""
 
+import json
 import logging
 import os
-from typing import AbstractSet, Annotated, Any, Callable, Dict, List, Literal, Optional, cast
 from inspect import Parameter, Signature
+from typing import AbstractSet, Annotated, Any, Callable, Dict, List, Literal, Optional, cast
 
 import pydantic
-import json
-
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 

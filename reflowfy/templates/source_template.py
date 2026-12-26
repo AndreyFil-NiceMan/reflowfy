@@ -5,8 +5,9 @@ A plain function that returns a configured source: import it from any
 pipeline. No decorator needed.
 """
 
-from typing import Any
 import os
+from typing import Any
+
 from reflowfy import BaseSource, elastic_source, get_logger
 
 logger = get_logger(__name__)

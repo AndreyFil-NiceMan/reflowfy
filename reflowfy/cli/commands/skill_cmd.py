@@ -13,8 +13,8 @@ from reflowfy.agent import (
     mcp_url,
     resolve_docs_url,
 )
-from reflowfy.core.secrets import mask_url_password
 from reflowfy.cli.utils import console
+from reflowfy.core.secrets import mask_url_password
 
 DOCS_URL_HELP = (
     "Address of your reflowfy-docs server; agents read the docs from its /mcp "

@@ -30,8 +30,8 @@ from reflowfy.core.authoring_checks import refuse_unplannable
 from reflowfy.core.exceptions import failure_type
 from reflowfy.core.literal import literal_params
 from reflowfy.core.runtime_params import FRAMEWORK_KEYS
-from reflowfy.core.serialization import to_json_safe
 from reflowfy.core.secrets import is_sensitive_key, redact_config
+from reflowfy.core.serialization import to_json_safe
 from reflowfy.execution.content_dedup import destination_identity
 from reflowfy.execution.job_runner import job, preview_runtime_params
 from reflowfy.testing.cassette import FixtureError, Session, UnmockedCallError, activate

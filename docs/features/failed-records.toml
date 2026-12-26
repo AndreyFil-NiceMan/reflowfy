@@ -26,6 +26,7 @@ unit = [
     "tests/unit/test_failed_records.py::TestTheSteps::test_a_batch_step_that_leaves_records_out_is_followed",
     "tests/unit/test_failed_records.py::TestTheSteps::test_what_counts_as_changed",
     "tests/unit/test_failed_records.py::TestTheSteps::test_a_total_put_in_the_params_ends_it_too",
+    "tests/unit/test_failed_records.py::TestTheSteps::test_a_client_in_the_params_hides_no_sum",
     "tests/unit/test_failed_records.py::TestTheSteps::test_lines_added_up_are_not_lost_wherever_they_are_left_out",
     "tests/unit/test_failed_records.py::TestTheSteps::test_a_sum_made_after_the_step_leaves_the_failed_one_whole",
     "tests/unit/test_failed_records.py::TestTheSteps::test_a_batch_step_that_was_retried_is_followed",

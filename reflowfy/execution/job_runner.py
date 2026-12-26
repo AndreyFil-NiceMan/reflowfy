@@ -44,10 +44,6 @@ from reflowfy.core.authoring_checks import (
     refuse_unplannable,
     refuse_unusable,
 )
-from reflowfy.core.execution_context import (
-    ExecutionContext,
-    build_flat_runtime_params_from_metadata,
-)
 from reflowfy.core.exceptions import (
     RecordValidationError,
     SkipJob,
@@ -55,23 +51,33 @@ from reflowfy.core.exceptions import (
     failure_type,
     pipeline_step,
 )
+from reflowfy.core.execution_context import (
+    ExecutionContext,
+    build_flat_runtime_params_from_metadata,
+)
 from reflowfy.core.literal import literal, literal_params, own_records, unmark_records
 from reflowfy.core.pipeline_starts import PipelineStartError
 from reflowfy.core.planning import PlannedJob
-from reflowfy.core.runtime_params import FRAMEWORK_KEYS, PUSHED_RECORDS
+from reflowfy.core.record_steps import (
+    StepMode,
+    count_skip_reason,
+    skip_log_extra,
+    top_skip_reasons,
+)
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import retry_async
-from reflowfy.core.spans import open_step
+from reflowfy.core.runtime_params import FRAMEWORK_KEYS, PUSHED_RECORDS
 from reflowfy.core.secrets import mask_error_text
+from reflowfy.core.serialization import to_json_safe
+from reflowfy.core.spans import open_step
 from reflowfy.core.start_buffer import (
     ORIGIN_DEFINE_DESTINATION,
-    attempt_scope,
     StartBuffer,
+    attempt_scope,
     collect_starts,
     current_buffer,
     origin_scope,
 )
-from reflowfy.core.serialization import to_json_safe
 from reflowfy.destinations.fan_out import as_destination
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.transformation_runner import (
@@ -82,12 +88,6 @@ from reflowfy.execution.transformation_runner import (
 )
 from reflowfy.observability.logging import get_logger
 from reflowfy.sources.step_fetch import job_fetches, main_source
-from reflowfy.core.record_steps import (
-    StepMode,
-    count_skip_reason,
-    skip_log_extra,
-    top_skip_reasons,
-)
 
 logger = get_logger("execution.job_runner")
 

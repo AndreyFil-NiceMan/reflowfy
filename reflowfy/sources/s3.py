@@ -5,15 +5,17 @@
 """AWS S3 source with pagination support."""
 
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Optional, Tuple, cast
+
 import boto3
+
+from reflowfy.core.exceptions import SourceError
+from reflowfy.core.health import log_unhealthy
 from reflowfy.core.literal import literal
+from reflowfy.core.retry import RetryConfig
 from reflowfy.core.s3_settings import CALL_ERRORS, check_client_settings, client_settings
 from reflowfy.core.types import Records, wrap_as_record
-from reflowfy.sources.base import ConnectedSource, with_positive_ints
-from reflowfy.core.exceptions import SourceError
-from reflowfy.core.retry import RetryConfig
-from reflowfy.core.health import log_unhealthy
 from reflowfy.observability.logging import get_logger
+from reflowfy.sources.base import ConnectedSource, with_positive_ints
 
 logger = get_logger(__name__)
 

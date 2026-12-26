@@ -1,14 +1,14 @@
 """Job management for ReflowManager."""
 
 from datetime import datetime
-from typing import Dict, Any, List, Optional, Tuple
-from sqlalchemy.orm import Session
+from typing import Any, Dict, List, Optional, Tuple
+
 from sqlalchemy import (
+    ColumnElement,
     Text,
     case,
     cast,
     delete,
-    ColumnElement,
     exists,
     func,
     insert,
@@ -18,6 +18,8 @@ from sqlalchemy import (
     select,
     tuple_,
 )
+from sqlalchemy.orm import Session
+
 from reflowfy.observability.logging import get_logger
 from reflowfy.reflow_manager.job_history import ERROR_TYPE
 from reflowfy.store.db_clock import database_now, utc_in, utc_now

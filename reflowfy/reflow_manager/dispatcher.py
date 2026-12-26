@@ -2,11 +2,12 @@
 # pyright: reportUnknownMemberType=false
 """Job dispatchers for ReflowManager using aiokafka."""
 
-import logging
-import json
 import asyncio
+import json
+import logging
 from abc import ABC, abstractmethod
-from typing import Callable, Dict, Any, List, Optional
+from typing import Any, Callable, Dict, List, Optional
+
 from aiokafka import AIOKafkaProducer
 from aiokafka.errors import KafkaError, MessageSizeTooLargeError
 

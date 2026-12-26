@@ -13,8 +13,8 @@ import json
 import re
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union, cast
 
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy import delete, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from reflowfy.core.runtime_params import PUSHED_RECORDS, RECORDS_PARAM
 from reflowfy.core.secrets import SecretRef, names_credential, without_secrets

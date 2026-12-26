@@ -11,19 +11,20 @@ This is a slim coordinator that composes the following modules:
 
 import logging
 from typing import Any, Dict, List, Optional, Tuple, Union
+
 from sqlalchemy.orm import Session
 
 from reflowfy.core.kafka_settings import KafkaSettings
-from reflowfy.store.models import Execution
-from reflowfy.reflow_manager.execution import EndedExecution, ExecutionManager, ExecutionNotFound
-from reflowfy.reflow_manager.job_manager import JobManager
-from reflowfy.reflow_manager.rate_limiter import RateLimiter, change_rate_limits
+from reflowfy.reflow_manager import drive_loop
 from reflowfy.reflow_manager.dispatcher import KafkaDispatcher
+from reflowfy.reflow_manager.execution import EndedExecution, ExecutionManager, ExecutionNotFound
+from reflowfy.reflow_manager.job_history import finished_per_minute
+from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
-from reflowfy.reflow_manager import drive_loop
-from reflowfy.reflow_manager.job_history import finished_per_minute
+from reflowfy.reflow_manager.rate_limiter import RateLimiter, change_rate_limits
 from reflowfy.reflow_manager.redaction import public_row
+from reflowfy.store.models import Execution
 from reflowfy.store.states import CheckpointState, ExecutionState, JobState, jobs_dispatched
 
 logger = logging.getLogger(__name__)
@@ -265,8 +266,9 @@ class ReflowManager:
 
     def _get_batch_checkpoint_stats(self, execution_id: str) -> List[Dict[str, Any]]:
         """Get stats grouped by batch_number using unified Job table."""
+        from sqlalchemy import case, func
+
         from reflowfy.store.models import Job
-        from sqlalchemy import func, case
 
         results = (
             self.db.query(

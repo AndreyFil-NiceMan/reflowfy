@@ -4,13 +4,14 @@ All commands are organized in the `commands/` subpackage.
 Shared utilities live in `utils.py`.
 """
 
-import typer
 from pathlib import Path
-from dotenv import load_dotenv
 from typing import Any, List, Optional
 
+import typer
+from dotenv import load_dotenv
 from typer.core import TyperGroup
 
+from reflowfy import __version__
 from reflowfy.cli.commands import (
     analytics_cmd,
     build,
@@ -24,7 +25,6 @@ from reflowfy.cli.commands import (
     validate,
 )
 from reflowfy.cli.deploy_values import load_pipelines_env
-from reflowfy import __version__
 
 #: `reflowfy --help` lists the commands in the order a project needs them.
 _BY_USE = [

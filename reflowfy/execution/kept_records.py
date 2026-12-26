@@ -9,6 +9,7 @@ fails the job, as with ``on_error="fail"``.
 """
 
 import copy
+import pickle
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, cast
 
@@ -124,4 +125,9 @@ def _same(now: Any, was: Any) -> bool:
     kind, base = cast(Any, type(now)), cast(Any, object)
     if kind.__eq__ is base.__eq__ and hasattr(now, "__dict__"):
         return _same(vars(now), vars(was))
-    return bool(now == was)
+    try:
+        if now == was:
+            return True
+    except Exception:  # an array, a table: it compares its items
+        pass
+    return pickle.dumps(now) == pickle.dumps(was)

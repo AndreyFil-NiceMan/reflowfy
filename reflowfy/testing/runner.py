@@ -15,30 +15,31 @@ from typing import (
     Dict,
     Iterable,
     Iterator,
-    cast,
     List,
     Mapping,
     Optional,
     Set,
     Tuple,
     Union,
+    cast,
 )
 
-from reflowfy.core.authoring_checks import refuse_unplannable
-from reflowfy.core.literal import literal_params
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import run_coroutine_sync
+from reflowfy.core.authoring_checks import refuse_unplannable
+from reflowfy.core.exceptions import TransformationError
+from reflowfy.core.literal import literal_params
+from reflowfy.core.planning import PlannedJob, ResolvedPlan
 from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.core.runtime_params import RECORDS_PARAM
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.core.start_buffer import StartBuffer, collect_starts
-from reflowfy.core.planning import PlannedJob, ResolvedPlan
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.record import targets_of
 from reflowfy.execution.job_runner import (
-    log_job_dropped,
     log_failed_records,
+    log_job_dropped,
     log_skipped_records,
     plan_slices,
     preview_runtime_params,
@@ -62,7 +63,6 @@ from reflowfy.testing.destinations import CaptureDestination
 from reflowfy.testing.result import JobResult, PipelineResult
 from reflowfy.testing.transforms import run_step
 from reflowfy.transformations.base import BaseTransformation
-from reflowfy.core.exceptions import TransformationError
 
 logger = get_logger("testing")
 

@@ -24,16 +24,16 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import QueuePool
 from sqlalchemy.sql.elements import BindParameter, TextClause
 
+from reflowfy.core.exceptions import SourceError
 from reflowfy.core.execution_context import parameter_resolver
+from reflowfy.core.health import log_unhealthy
 from reflowfy.core.literal import unmarked
+from reflowfy.core.retry import RetryConfig
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.core.types import Records, wrap_as_record
+from reflowfy.observability.logging import get_logger
 from reflowfy.sources.base import ConnectedSource, with_positive_ints
 from reflowfy.sources.step_fetch import MAX_THREADS
-from reflowfy.core.exceptions import SourceError
-from reflowfy.core.retry import RetryConfig
-from reflowfy.core.health import log_unhealthy
-from reflowfy.core.secrets import mask_error_text
-from reflowfy.observability.logging import get_logger
 
 logger = get_logger(__name__)
 

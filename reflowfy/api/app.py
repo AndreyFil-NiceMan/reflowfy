@@ -11,13 +11,24 @@ import httpx
 from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from reflowfy import __version__
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+
+from reflowfy import __version__
+from reflowfy.api.event_routes import router as event_router
+from reflowfy.api.execution_routes import router as execution_router
+from reflowfy.api.manager_client import manager_url
+from reflowfy.api.manager_proxy import router as manager_router
+from reflowfy.api.routes import create_pipeline_routes, pipeline_folder, pipeline_route_base
+from reflowfy.api.run_client import RunClient
+from reflowfy.api.schedule_routes import router as schedule_router
+from reflowfy.api.ui import mount_ui
 from reflowfy.contracts import ApiConfig, PipelineList
+from reflowfy.contracts.requests import SHORT_FORWARD_TIMEOUT_SECONDS
 from reflowfy.core.api_auth import api_token, auth_headers, install_api_auth
-from reflowfy.core.request_checks import install_request_checks
-from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.pipeline_discovery import discover_and_load_pipelines, project_problems
+from reflowfy.core.push_pipeline import PushPipeline
+from reflowfy.core.registry import pipeline_registry
+from reflowfy.core.request_checks import install_request_checks
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.observability import (  # noqa: F401  (register families)
     metrics as _metrics,  # pyright: ignore[reportUnusedImport]
@@ -25,16 +36,6 @@ from reflowfy.observability import (  # noqa: F401  (register families)
 from reflowfy.observability import process
 from reflowfy.observability.logging import setup_logging
 from reflowfy.observability.tracing import instrument_fastapi, shutdown_tracing
-from reflowfy.contracts.requests import SHORT_FORWARD_TIMEOUT_SECONDS
-from reflowfy.api.manager_client import manager_url
-from reflowfy.api.run_client import RunClient
-from reflowfy.api.routes import create_pipeline_routes, pipeline_folder, pipeline_route_base
-from reflowfy.api.manager_proxy import router as manager_router
-from reflowfy.api.event_routes import router as event_router
-from reflowfy.api.execution_routes import router as execution_router
-from reflowfy.api.schedule_routes import router as schedule_router
-from reflowfy.api.ui import mount_ui
-from reflowfy.core.push_pipeline import PushPipeline
 
 # Named explicitly: the Dockerfiles start this with `python -m`, where __name__ is "__main__" and a
 # logger named after it sits outside the "reflowfy" logger the JSON/Elasticsearch handlers hang off.

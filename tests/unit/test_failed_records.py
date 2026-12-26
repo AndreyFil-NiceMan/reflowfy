@@ -101,6 +101,23 @@ def rebuild(records: Any, params: Any) -> Any:
     return [dict(record) for record in records]
 
 
+class Table:
+    """As an array: it compares its items, and that has no truth value."""
+
+    def __init__(self, items: List[int]) -> None:
+        self.items = items
+
+    def __eq__(self, other: object) -> Any:
+        raise ValueError("the truth value of an array is ambiguous")
+
+
+class Slots:
+    __slots__ = ("value",)
+
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+
 @transformation("fr_drop_job")
 def drop_job(records: Any, params: Any) -> Any:
     raise SkipJob("not today")
@@ -141,10 +158,12 @@ def _use(monkeypatch: Any, destination: Any, steps: Any, **attributes: Any) -> N
     )
 
 
-def _steps_on(records: List[Any], *steps: Any, **attributes: Any) -> Any:
+def _steps_on(records: List[Any], *steps: Any, params: Any = None, **attributes: Any) -> Any:
     """The records that came out, and those set aside."""
     source = StaticSource(records)
-    _, out, applied, _ = run_job_records(source, _pipe(list(steps), _Sent(), **attributes), {})
+    _, out, applied, _ = run_job_records(
+        source, _pipe(list(steps), _Sent(), **attributes), params or {}
+    )
     return out, [kept for step in applied for kept in step.kept]
 
 
@@ -235,6 +254,23 @@ class TestTheSteps:
         with pytest.raises(TransformationError, match="changed them or runtime_params"):
             _steps_on(_records(3), total, price)
 
+    def test_a_client_in_the_params_hides_no_sum(self) -> None:
+        @transformation("fr_client_first")
+        def client_first(records: Any, params: Any) -> Any:
+            return tuple(records)
+
+        @transformation("fr_sum_beside_a_client")
+        def add_up(records: Any, params: Any) -> Any:
+            records[1]["total"] = sum(r["id"] for r in records)
+            return records[1:2]
+
+        bad[:] = [1]
+        client = {"client": threading.Lock()}
+        _, (kept,) = _steps_on(_records(3), client_first, client_first, price, params=client)
+        assert kept.record == {"id": 1}
+        with pytest.raises(TransformationError, match="made new records, or changed them"):
+            _steps_on(_records(3), client_first, add_up, price, params=client)
+
     def test_what_counts_as_changed(self) -> None:
         class Plain:
             def __init__(self, value: Any) -> None:
@@ -246,13 +282,17 @@ class TestTheSteps:
 
         nan, lock = float("nan"), threading.Lock()
         kinds = [{"a": [1, (2.5, nan)]}, {"a": Plain([1])}, {"a": lock}, {"a": datetime.now()}]
+        kinds += [{"a": Table([1])}, {"a": Slots(1)}]
         assert _unchanged(kinds, copied(kinds))
+        assert _unchanged((kinds, {}), copied((kinds, {})))
         for now, was in [
             ({"a": 1}, {"a": True}),
             ({"a": 1}, {"b": 1}),
             ([1], [1, 2]),
             (Plain(1), Plain(2)),
             (Odd(), Odd()),
+            (Table([1]), Table([2])),
+            (Slots(1), Slots(2)),
         ]:
             assert not _unchanged([now], [was])
 

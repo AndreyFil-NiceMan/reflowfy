@@ -56,14 +56,14 @@ from reflowfy.core.error_match import (
     type_name,
     unless_named,
 )
-from reflowfy.core.spans import add_event
-from reflowfy.core.start_buffer import attempt_scope
 from reflowfy.core.exceptions import (
     DestinationError,
     PermanentDestinationError,
     SkipJob,
     SkipRecord,
 )
+from reflowfy.core.spans import add_event
+from reflowfy.core.start_buffer import attempt_scope
 
 __all__ = [
     "RetryConfig",
@@ -304,6 +304,8 @@ def _copied_around(value: Any, copies: Dict[int, Any]) -> Any:
         copies[address] = items
         items.extend(_copied_around(item, copies) for item in cast(List[Any], value))
         return items
+    if type(value) is tuple:
+        return tuple(_copied_around(item, copies) for item in cast(Tuple[Any, ...], value))
     try:
         return copy.deepcopy(value)
     except Exception:

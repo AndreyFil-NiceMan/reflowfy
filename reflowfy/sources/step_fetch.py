@@ -21,8 +21,8 @@ import pickle
 import threading
 import time
 import weakref
-from contextvars import ContextVar, copy_context
 from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
 from typing import (
     Any,
     Callable,

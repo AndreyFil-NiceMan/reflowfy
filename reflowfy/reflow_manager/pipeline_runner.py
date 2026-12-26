@@ -15,23 +15,22 @@ from opentelemetry.trace import SpanContext
 from sqlalchemy.orm import Session
 
 from reflowfy.core.exceptions import pipeline_step
+from reflowfy.core.planning import ResolvedPlan
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.core.spans import PLAN_KIND, OpenSpan, open_root
-from reflowfy.core.planning import ResolvedPlan
 from reflowfy.execution.job_runner import plan_slices
 from reflowfy.factories.source_factory import SourceFactory
 from reflowfy.observability import metrics
 from reflowfy.observability.context import bind_log_context
 from reflowfy.observability.tracing import inject_trace_context, linked_span
+from reflowfy.reflow_manager import drive_loop
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.lease import new_owner
 from reflowfy.reflow_manager.lease_keeper import LeaseKeeper, live_plans, renew_every
-from reflowfy.store.models import PipelineStart
-from reflowfy.store.states import ExecutionState
-
-from reflowfy.reflow_manager import drive_loop
 from reflowfy.reflow_manager.rate_limiter import resolve_rate_limit, resolve_record_rate_limit
 from reflowfy.reflow_manager.recovery import Recovery
+from reflowfy.store.models import PipelineStart
+from reflowfy.store.states import ExecutionState
 
 logger = logging.getLogger(__name__)
 

@@ -6,9 +6,12 @@ from urllib.parse import quote
 
 import httpx
 
+from reflowfy.core.exceptions import SourceError
 from reflowfy.core.execution_context import parameter_resolver
+from reflowfy.core.health import log_unhealthy
 from reflowfy.core.http_errors import describe_response, log_response_body
 from reflowfy.core.record_templates import key_names
+from reflowfy.core.retry import RetryConfig
 from reflowfy.core.runtime_params import PUSHED_RECORDS
 from reflowfy.core.types import Records, wrap_as_record
 from reflowfy.http_auth import build_auth_headers, check_auth_type, with_query
@@ -19,9 +22,6 @@ from reflowfy.sources.base import (
     SourceContractError,
     with_positive_ints,
 )
-from reflowfy.core.exceptions import SourceError
-from reflowfy.core.retry import RetryConfig
-from reflowfy.core.health import log_unhealthy
 
 logger = get_logger(__name__)
 

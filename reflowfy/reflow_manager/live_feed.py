@@ -11,8 +11,18 @@ console reads them as it reads those.
 
 import asyncio
 import time
-from typing import AsyncGenerator, Callable, Dict, FrozenSet, List, Mapping, Optional, Set, Tuple
-from typing import Any
+from typing import (
+    Any,
+    AsyncGenerator,
+    Callable,
+    Dict,
+    FrozenSet,
+    List,
+    Mapping,
+    Optional,
+    Set,
+    Tuple,
+)
 
 from pydantic import TypeAdapter
 from sqlalchemy.exc import DataError

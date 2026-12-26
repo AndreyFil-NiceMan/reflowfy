@@ -21,6 +21,7 @@ with no Docker, Kafka, Postgres or network:
 Install with ``pip install "reflowfy[test]"``. Guide: ``docs/TESTING_PIPELINES.md``.
 """
 
+from reflowfy.execution.kept_records import KeptRecord
 from reflowfy.testing.assertions import (
     assert_job_dropped,
     assert_ok,
@@ -48,7 +49,6 @@ from reflowfy.testing.fixtures import (
     run_fixture,
     update_fixture,
 )
-from reflowfy.execution.kept_records import KeptRecord
 from reflowfy.testing.result import JobResult, PipelineResult
 from reflowfy.testing.runner import make_params, run_pipeline
 from reflowfy.testing.transforms import StepResult, apply_transformation, make_records, record

@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -14,11 +15,12 @@ from sqlalchemy import (
     LargeBinary,
     String,
 )
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
 from reflowfy.core.runtime_params import RECORDS_PARAM
 from reflowfy.store.db_clock import host_now, utc_now
-from reflowfy.store.storable import StorableText
 from reflowfy.store.states import DLQStatus, JobState, PipelineStartStatus, ScheduleEnabled
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from reflowfy.store.storable import StorableText
 
 
 class Base(DeclarativeBase):

@@ -34,8 +34,7 @@ import threading
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
-from reflowfy.core.exceptions import PipelineError
-from reflowfy.core.exceptions import RecordRateStopped
+from reflowfy.core.exceptions import PipelineError, RecordRateStopped
 from reflowfy.core.kafka_settings import max_poll_interval_ms
 from reflowfy.destinations.record import targets_of
 from reflowfy.observability.logging import get_logger

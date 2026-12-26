@@ -10,26 +10,26 @@ from itertools import islice
 from math import ceil
 from typing import Any, Callable, Dict, Generator, Iterator, List, NamedTuple, Optional, Tuple, cast
 
+from elastic_transport import TransportError
 from elasticsearch import Elasticsearch
 from elasticsearch.exceptions import ApiError
-from elastic_transport import TransportError
 
+from reflowfy.core.exceptions import SourceError
 from reflowfy.core.execution_context import parameter_resolver
+from reflowfy.core.health import log_unhealthy
 from reflowfy.core.literal import literal
 from reflowfy.core.record_templates import key_names
+from reflowfy.core.retry import RetryConfig
 from reflowfy.core.types import Record, Records, wrap_as_record
 from reflowfy.observability.logging import get_logger
 from reflowfy.sources.base import (
     WHOLE_RECORD_HINT,
     ConnectedSource,
     SourceContractError,
-    with_positive_ints,
     constructor_settings,
+    with_positive_ints,
 )
 from reflowfy.sources.step_fetch import MAX_THREADS, is_lookup
-from reflowfy.core.exceptions import SourceError
-from reflowfy.core.retry import RetryConfig
-from reflowfy.core.health import log_unhealthy
 
 # The manager opens a PIT while planning; workers search it later, as the
 # rate-limited dispatch loop sends their jobs. Each search extends the

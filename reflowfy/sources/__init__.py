@@ -4,7 +4,6 @@ Every built-in one is imported here, which registers it: a worker rebuilds a job
 by its class name (``SourceFactory``).
 """
 
-from reflowfy.sources.base import BaseSource, SourceJob
 from reflowfy.core.exceptions import SourceError
 
 # API sources (httpx is a core dependency)
@@ -12,6 +11,7 @@ from reflowfy.sources.api import (
     IDBasedAPISource,
     id_based_api_source,
 )
+from reflowfy.sources.base import BaseSource, SourceJob
 from reflowfy.sources.elastic import ElasticSource, elastic_source
 from reflowfy.sources.mock import MockSource, mock_source
 from reflowfy.sources.sql import SqlSource, sql_source

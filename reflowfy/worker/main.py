@@ -7,17 +7,17 @@ import sys
 from types import FrameType
 from typing import Optional
 
-from reflowfy.store.db_settings import database_url as env_database_url
+from prometheus_client import start_http_server
+
 from reflowfy.core.exceptions import ForcedExit
 from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.core.pipeline_discovery import discover_and_load_pipelines
 from reflowfy.observability import metrics, process
 from reflowfy.observability.tracing import shutdown_tracing
+from reflowfy.store.db_settings import database_url as env_database_url
+from reflowfy.store.leases import JobLeases
 from reflowfy.worker.consumer import KafkaJobConsumer
 from reflowfy.worker.job_timeout import job_timeout_seconds
-
-from prometheus_client import start_http_server
-from reflowfy.store.leases import JobLeases
 
 # Named explicitly so `python -m reflowfy.worker.main` logs through the "reflowfy" logger too.
 logger = logging.getLogger("reflowfy.worker.main")

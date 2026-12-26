@@ -2,7 +2,7 @@
 
 from enum import Enum
 
-from prometheus_client import Counter, Histogram, Gauge
+from prometheus_client import Counter, Gauge, Histogram
 
 
 class JobOutcome(str, Enum):

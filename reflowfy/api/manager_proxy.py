@@ -52,8 +52,8 @@ from reflowfy.contracts.analytics import (
     SystemUsage,
     TimeSeries,
 )
-from reflowfy.contracts.schedules import ArchivedRun
 from reflowfy.contracts.requests import FORWARD_TIMEOUT_SECONDS
+from reflowfy.contracts.schedules import ArchivedRun
 from reflowfy.observability.logging import get_logger
 
 logger = get_logger("api.manager_proxy")
