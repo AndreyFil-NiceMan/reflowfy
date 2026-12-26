@@ -49,6 +49,7 @@ from reflowfy.sources.step_fetch import asking, remembering
 from reflowfy.transformations.output_type import step_output_type
 from reflowfy.transformations.base import (
     AsyncTransformation,
+    DecoratedTransformation,
     RecordFailure,
     RecordResults,
     RecordTransformation,
@@ -307,12 +308,13 @@ def _keeps_nothing(step: Any) -> bool:
     options are plain values. A subclass may keep state across the records it is given
     (``setup``, ``self.seen``), and so may an option that can change (a set, a client).
     """
-    if not isinstance(step, RecordTransformation) or "_transform_fn" not in vars(type(step)):
+    if not isinstance(step, RecordTransformation) or not isinstance(step, DecoratedTransformation):
         return False
-    options: Dict[str, Any] = getattr(step, "options", {})
+    if not step.made_by_decorator():
+        return False
     return all(
         value is None or isinstance(value, (str, bytes, int, float, date, timedelta))
-        for option in options.values()
+        for option in step.options.values()
         for value in (cast(Tuple[Any, ...], option) if isinstance(option, tuple) else (option,))
     )
 

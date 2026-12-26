@@ -5,6 +5,7 @@ import logging
 from abc import ABCMeta, abstractmethod
 from typing import (
     Any,
+    Callable,
     ClassVar,
     Dict,
     List,
@@ -20,7 +21,7 @@ from typing import (
 
 from reflowfy.core.authoring_checks import HookResultError, refuse_none, refuse_unusable
 from reflowfy.core.query_loader import QueryLoaderMixin
-from reflowfy.core.async_utils import call_user_code
+from reflowfy.core.async_utils import call_user_code, run_coroutine_sync
 from reflowfy.core.retry import RetryConfig, input_per_attempt, retry_async, retry_sync
 from reflowfy.core.record_steps import (
     OnError,
@@ -63,11 +64,8 @@ class TransformationMeta(ABCMeta):
                 f"list of them: write output_type = X, not {output!r}"
             )
 
-        # Only register concrete transformations (not the base class)
-        if name != "BaseTransformation" and bases:
-            # Check if this is a concrete transformation with a name
-            if "name" in namespace and namespace["name"]:
-                transformation_registry.register(cls)
+        if namespace.get("name"):
+            transformation_registry.register(cast("Type[BaseTransformation]", cls))
 
         return cls
 
@@ -92,18 +90,20 @@ class BaseTransformation(QueryLoaderMixin, metaclass=TransformationMeta):
     The transformation is automatically registered and can be used in pipelines.
     """
 
-    # Concrete transformations MUST set this
     name: str = ""
 
     # The record type apply() returns (a record, not a list: e.g. TaxedOrder), checked
-    # when the pipeline sets validate_steps. None = unchecked. A @transformation or
-    # A @transformation function's return annotation is read instead.
+    # when the pipeline sets validate_steps. None = unchecked. A @transformation
+    # function's return annotation is read instead.
     output_type: Any = None
 
     # How a failed call is retried inside the job (a RetryConfig); None = not retried.
     # A batch step re-runs on the whole batch; a per-record step retries only the
     # record whose call failed, before on_error applies. @transformation(retry=...).
     retry: ClassVar[Optional[RetryConfig]] = None
+
+    decorated_function: ClassVar[Optional[Callable[..., Any]]] = None
+    """The function ``@transformation`` built the class (or one it extends) from."""
 
     @abstractmethod
     def apply(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
@@ -234,8 +234,6 @@ class AsyncTransformation(BaseTransformation):
 
     def apply(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
         """Synchronous entry point for callers that are not async; runs ``apply_async``."""
-        from reflowfy.core.async_utils import run_coroutine_sync
-
         return run_coroutine_sync(self.apply_async(records, runtime_params))
 
 
@@ -484,7 +482,7 @@ class SyncRecordTransformation(RecordTransformation):
 
 
 class DecoratedTransformation(BaseTransformation):
-    """What ``@transformation`` turn a function into.
+    """What ``@transformation`` turns a function into.
 
     Its constructor takes the function's options as keyword arguments
     (``multiply(factor=2)``), checked against the function's signature at once, so
@@ -494,9 +492,16 @@ class DecoratedTransformation(BaseTransformation):
     """
 
     options: Dict[str, Any]
+    _bind_options: ClassVar[Optional[Callable[[Dict[str, Any]], None]]] = None
 
     def __init__(self, **options: Any) -> None:
-        bind_options = getattr(type(self), "_bind_options", None)
+        bind_options = type(self)._bind_options
         if bind_options is not None:
             bind_options(options)
         self.options = options
+
+    @classmethod
+    def made_by_decorator(cls) -> bool:
+        """Whether this is the very class ``@transformation`` made. One that extends it may
+        do more than call the function (keep state across the records, say)."""
+        return "decorated_function" in vars(cls)

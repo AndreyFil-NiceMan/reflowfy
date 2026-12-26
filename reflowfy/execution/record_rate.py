@@ -1,7 +1,8 @@
 """The worker side of a pipeline's record rate limit: one :class:`JobPacer` per job.
 
-Scheduled workers use a job-bound reservation and ask the manager for more tokens.
-The legacy direct mode below remains available for standalone deployments.
+Workers given ``REFLOWFY_RATE_SCHEDULER_URL`` (the chart's default) use a job-bound
+reservation and ask the manager for more tokens. All others, local mode among them, take
+from the database directly, as below.
 Every worker of an execution shares one bucket row in ``rate_limit_state``
 (:func:`~reflowfy.store.token_bucket.record_bucket_key`), created by the manager before the first dispatch and
 deleted when the execution ends. A pacer takes about a second's worth at a time and

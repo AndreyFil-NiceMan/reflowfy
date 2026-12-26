@@ -305,6 +305,12 @@ def missing_hooks_error(cls: type) -> Optional[TypeError]:
     return TypeError(text)
 
 
+def declared_at(declaration: Any) -> str:
+    """Where a class or function is written: ``module.QualName``. Two with one place are the
+    same code run again: a module imported twice, a declaration inside a hook."""
+    return f"{declaration.__module__}.{declaration.__qualname__}"
+
+
 def source_file(cls: type) -> str:
     """The file a class is written in, relative to the project when it is inside it."""
     path: Optional[str] = getattr(sys.modules.get(cls.__module__), "__file__", None)
