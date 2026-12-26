@@ -116,14 +116,13 @@ async def _wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
             # still in progress in a thread) are not this call's time.
             paused = follow_seconds() - followed
             remaining = timeout + paused - (time.monotonic() - started)
-            if remaining <= 0:
+            late = remaining <= 0
+            if late:
                 task.cancel()
-                await asyncio.wait({task})
-                if task.cancelled():
-                    raise asyncio.TimeoutError()
-                return task.result()  # the call caught its cancellation and answered
-            done, _ = await asyncio.wait({task}, timeout=remaining)
-            if done:
+            done, _ = await asyncio.wait({task}, timeout=None if late else remaining)
+            if late and task.cancelled():
+                raise asyncio.TimeoutError()
+            if done:  # a late call may still have answered, by catching its cancellation
                 return task.result()
     finally:  # timed out, or this call was cancelled: the call goes with it
         if not task.done():
