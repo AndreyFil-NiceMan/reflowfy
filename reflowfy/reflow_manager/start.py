@@ -7,17 +7,15 @@ all start executions. Each used to check the pipeline and its params in its own 
 """
 
 import logging
-import os
-import socket
 import threading
 import time
-import uuid
 from typing import Any, Callable, Dict, Optional, Set
 
 from sqlalchemy.orm import Session
 
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
+from reflowfy.reflow_manager.lease import new_owner
 from reflowfy.store.db_errors import TRANSIENT_DB_ERRORS, next_backoff
 from reflowfy.store.states import ExecutionState
 
@@ -259,7 +257,7 @@ def fail_unless_driven(db: Session, execution_id: str, exc: Exception) -> None:
     it. Not while another loop or planner holds its lease: that one still runs it."""
     from reflowfy.reflow_manager.drive_loop import DRIVER_LEASE_SECONDS
 
-    owner = f"recover:{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+    owner = new_owner("recover")
     try:
         db.rollback()
         manager = ExecutionManager(db)

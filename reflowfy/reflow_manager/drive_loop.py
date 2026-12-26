@@ -10,10 +10,8 @@ import asyncio
 import logging
 import math
 import os
-import socket
 import threading
 import time
-import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from reflowfy.execution.record_rate import LEASE_MAX, SINGLE_SLOT_RPM
@@ -23,9 +21,10 @@ from reflowfy.reflow_manager.dispatcher import BaseDispatcher, DispatchUnavailab
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.rate_scheduler import RateScheduler
 from reflowfy.reflow_manager.job_manager import JobManager
+from reflowfy.reflow_manager.lease import new_owner
 from reflowfy.reflow_manager.lease_keeper import LeaseKeeper, renew_every
 from reflowfy.store.db_errors import PERMANENT_DB_ERRORS, TRANSIENT_DB_ERRORS, next_backoff
-from reflowfy.store.models import Job, RateLimitState
+from reflowfy.store.models import Execution, Job, RateLimitState
 from reflowfy.reflow_manager.rate_limiter import execution_bucket_key
 from reflowfy.store.leases import JobLeases
 from reflowfy.store.token_bucket import (
@@ -247,7 +246,7 @@ class DriveLoop:
             Final (dispatched, completed, failed) counts, or None when the manager
             stopped and the loop handed the run over (it has not ended).
         """
-        driver_id = driver_id or f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+        driver_id = driver_id or new_owner("dispatch")
         try:
             # Whatever the caller read is done with: waiting for the lease can take as long
             # as the run, and must not hold a pooled connection.
@@ -294,7 +293,10 @@ class DriveLoop:
         while True:
             try:
                 if self.execution_manager.claim_driver(
-                    execution_id, driver_id, DRIVER_LEASE_SECONDS, (ExecutionState.RUNNING,)
+                    execution_id,
+                    driver_id,
+                    DRIVER_LEASE_SECONDS,
+                    Execution.state == ExecutionState.RUNNING,
                 ):
                     return True
                 if self._execution_state(execution_id) != ExecutionState.RUNNING:

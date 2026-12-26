@@ -183,3 +183,47 @@ async def test_a_misspelt_mode_is_supervised_as_a_distributed_one(monkeypatch):
     monkeypatch.setattr(sup.asyncio, "sleep", lambda _seconds: real_sleep(0.01))
     async with sup.supervise(Mock()):
         await asyncio.wait_for(swept.wait(), 5)
+
+
+def test_a_manager_whose_clock_runs_ahead_leaves_live_runs_alone(sessions, monkeypatch):
+    """It judged the others' heartbeats by its own clock: every live run looked abandoned."""
+    from reflowfy.reflow_manager import execution
+
+    class Ahead(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(seconds=sup.DRIVER_LEASE_SECONDS + 30)
+
+    for module in (sup, execution):
+        monkeypatch.setattr(module, "datetime", Ahead, raising=False)
+
+    assert "fresh" not in sup._candidates(sessions)
+    with sessions() as db:
+        claimed = execution.ExecutionManager(db).claim_driver
+        assert claimed("fresh", "me", sup.DRIVER_LEASE_SECONDS) is False
+        assert claimed("lost", "me", sup.DRIVER_LEASE_SECONDS) is True
+        # What it writes is the database's time too, not a heartbeat from the future.
+        db.expire_all()
+        beat = db.get(Execution, "lost").driver_heartbeat_at
+    assert beat <= datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=1)
+
+
+@pytest.mark.parametrize(
+    "role, prefix", [("dispatch", ""), ("plan", "plan:"), ("recover", "recover:")]
+)
+def test_a_restart_frees_the_leases_of_every_role(sessions, role, prefix):
+    """The names are read by managers of other versions too: their form is fixed."""
+    import os
+    import re
+    import socket
+
+    from reflowfy.reflow_manager.execution import ExecutionManager
+    from reflowfy.reflow_manager.lease import new_owner
+
+    host = socket.gethostname()
+    owner = new_owner(role)
+    assert re.fullmatch(rf"{prefix}{re.escape(host)}:{os.getpid()}:[0-9a-f]{{8}}", owner)
+    with sessions() as db:
+        manager = ExecutionManager(db)
+        assert manager.claim_driver("new", owner, 60)
+        assert manager.release_drivers_on_host(host) == 1

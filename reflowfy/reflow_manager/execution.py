@@ -2,12 +2,14 @@
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from typing import Callable, Dict, Any, List, Mapping, NamedTuple, Optional, Sequence, Tuple, cast
+from datetime import datetime, timezone
+from typing import Callable, Dict, Any, List, Mapping, NamedTuple, Optional, Tuple, cast
 from reflowfy.store.db_clock import utc_now
 from sqlalchemy import and_, exists, func, null, or_, select, update
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
 from reflowfy.reflow_manager.job_manager import JobManager
+from reflowfy.reflow_manager.lease import heartbeat_stale, held_on_host
 from reflowfy.store.models import Execution, Job, PipelineStart
 from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
 
@@ -610,34 +612,34 @@ class ExecutionManager:
         execution_id: str,
         driver_id: str,
         lease_seconds: float,
-        in_states: Optional[Sequence[str]] = None,
+        *conditions: ColumnElement[bool],
     ) -> bool:
         """Take ownership of dispatching this execution. True if this driver owns it.
 
         Succeeds when nobody owns it, this driver already does, or the owner's
-        heartbeat is older than ``lease_seconds`` (its loop died). With ``in_states``,
-        only while the execution is in one of them: the drive loop claims only a running
+        heartbeat is older than ``lease_seconds`` (its loop died), and only while
+        ``conditions`` hold: the drive loop claims only a running
         run, so a loop standing by does not take a cancelled run's lease once it goes
         stale (it checked the state only between tries). A row lease rather
         than a Postgres advisory lock: a session lock held by a force-killed pod stays
         on its zombie connection until TCP keepalive notices (hours), blocking every
         resume in between.
         """
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
-        stale = now - timedelta(seconds=lease_seconds)
-        query = self.db.query(Execution).filter(
-            Execution.execution_id == execution_id,
-            or_(
-                Execution.driver_id.is_(None),
-                Execution.driver_id == driver_id,
-                Execution.driver_heartbeat_at < stale,
-            ),
-        )
-        if in_states is not None:
-            query = query.filter(Execution.state.in_(list(in_states)))
-        claimed = query.update(
-            {"driver_id": driver_id, "driver_heartbeat_at": now},
-            synchronize_session=False,
+        claimed = (
+            self.db.query(Execution)
+            .filter(
+                Execution.execution_id == execution_id,
+                or_(
+                    Execution.driver_id.is_(None),
+                    Execution.driver_id == driver_id,
+                    heartbeat_stale(lease_seconds),
+                ),
+                *conditions,
+            )
+            .update(
+                {"driver_id": driver_id, "driver_heartbeat_at": utc_now()},
+                synchronize_session=False,
+            )
         )
         self.db.commit()
         return claimed == 1
@@ -661,7 +663,7 @@ class ExecutionManager:
             row = self.db.execute(
                 update(Execution)
                 .where(*owned)
-                .values(driver_heartbeat_at=datetime.now(timezone.utc).replace(tzinfo=None))
+                .values(driver_heartbeat_at=utc_now())
                 .returning(*columns)
                 .execution_options(synchronize_session=False)
             ).first()
@@ -673,8 +675,8 @@ class ExecutionManager:
         return DriverSnapshot(row[0], row[1] is not None, row[2], row[3])
 
     def release_drivers_on_host(self, hostname: str) -> int:
-        """Free every lease held on ``hostname``: a dispatch loop's (``<host>:<pid>:<rand>``),
-        a planner's (``plan:<host>:…``) and a recovery's (``recover:<host>:…``).
+        """Free every lease held on ``hostname``: a dispatch loop's, a planner's and a
+        recovery's.
 
         Called once at manager startup: such holders belonged to a previous process
         on this host and are dead. Two live managers sharing a hostname would only
@@ -684,13 +686,7 @@ class ExecutionManager:
         """
         released = (
             self.db.query(Execution)
-            .filter(
-                or_(
-                    Execution.driver_id.like(f"{hostname}:%"),
-                    Execution.driver_id.like(f"plan:{hostname}:%"),
-                    Execution.driver_id.like(f"recover:{hostname}:%"),
-                )
-            )
+            .filter(held_on_host(hostname))
             .update({"driver_id": None, "driver_heartbeat_at": None}, synchronize_session=False)
         )
         self.db.commit()

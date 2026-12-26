@@ -520,8 +520,8 @@ def test_a_loop_standing_by_does_not_take_a_cancelled_runs_stale_lease(db, monke
 
 def test_a_claim_limited_to_states_refuses_others(db):
     em = ExecutionManager(db)
-    assert em.claim_driver("e", "A", lease_seconds=120, in_states=("paused",)) is False
-    assert em.claim_driver("e", "A", lease_seconds=120, in_states=("running",)) is True
+    assert em.claim_driver("e", "A", 120, Execution.state == "paused") is False
+    assert em.claim_driver("e", "A", 120, Execution.state == "running") is True
 
 
 def test_driver_lease_claim_heartbeat_takeover(db):

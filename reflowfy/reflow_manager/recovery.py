@@ -6,20 +6,18 @@ finished (it cannot be continued, so it is failed once its planner is gone).
 """
 
 import logging
-import os
-import socket
 import time
-import uuid
-from datetime import datetime, timezone
 from typing import Any, Dict
 
 from reflowfy.observability.context import bind_log_context
 from reflowfy.reflow_manager.execution import ExecutionManager, count_columns
+from reflowfy.store.db_clock import database_now
 from reflowfy.store.db_errors import PERMANENT_DB_ERRORS, TRANSIENT_DB_ERRORS, next_backoff
 from reflowfy.store.states import JobState, ExecutionState
 
 from reflowfy.reflow_manager import drive_loop
 from reflowfy.reflow_manager.drive_loop import DriveLoop
+from reflowfy.reflow_manager.lease import new_owner
 from reflowfy.reflow_manager.lease_keeper import live_plans
 from reflowfy.reflow_manager.rate_limiter import resolve_rate_limit
 
@@ -169,7 +167,7 @@ class Recovery(DriveLoop):
         """
         if execution_id in live_plans:
             return False
-        recovery_id = f"recover:{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+        recovery_id = new_owner("recover")
         manager = self.execution_manager
         if not manager.claim_driver(execution_id, recovery_id, drive_loop.DRIVER_LEASE_SECONDS):
             return False
@@ -237,9 +235,8 @@ class Recovery(DriveLoop):
                 return False
             if execution.plan_complete:
                 return True
-            age = (
-                datetime.now(timezone.utc).replace(tzinfo=None) - execution.created_at
-            ).total_seconds()
+            now = database_now(self.execution_manager.db)
+            age = (now - execution.created_at).total_seconds()
             # Two looks must find the same old lease: right after a database outage a live
             # planner's looks stale until its next heartbeat.
             lease = (execution.driver_id, execution.driver_heartbeat_at)

@@ -7,7 +7,6 @@ loop (``drive_loop``), one class per concern stacked by inheritance.
 import json
 import logging
 import os
-import socket
 import time
 import uuid
 from typing import Any, Callable, Dict, Iterator, List, Optional
@@ -25,6 +24,7 @@ from reflowfy.observability import metrics
 from reflowfy.observability.context import bind_log_context
 from reflowfy.observability.tracing import inject_trace_context, linked_span
 from reflowfy.reflow_manager.execution import ExecutionManager
+from reflowfy.reflow_manager.lease import new_owner
 from reflowfy.reflow_manager.lease_keeper import LeaseKeeper, live_plans, renew_every
 from reflowfy.store.models import PipelineStart
 from reflowfy.store.states import ExecutionState
@@ -127,7 +127,7 @@ class _PlanLease(LeaseKeeper):
         super().__init__(
             bind,
             execution_id,
-            f"plan:{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}",
+            new_owner("plan"),
             renew_every(drive_loop.DRIVER_LEASE_SECONDS, PLAN_HEARTBEAT_SECONDS),
         )
         self._claimed = False
