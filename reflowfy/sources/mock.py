@@ -56,7 +56,6 @@ class MockSource(BaseSource):
             yield MockSource._narrowed(self.config, data=data[i : i + size])
 
     def health_check(self) -> bool:
-        """Mock source is always healthy."""
         return True
 
 

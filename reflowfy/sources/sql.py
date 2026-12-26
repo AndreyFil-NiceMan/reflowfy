@@ -700,7 +700,7 @@ class SqlSource(ConnectedSource[Engine]):
 
     def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
         """
-        Fetch data from SQL database (local mode).
+        Fetch data from SQL database.
 
         Args:
             runtime_params: Runtime parameters for query template
