@@ -143,10 +143,10 @@ test.describe('Its runs', () => {
   })
 
   test('say while they are read, and when they cannot be', async ({ page, server }) => {
-    // Only the panel's own read: the store's list of runs has the same path, and is answered.
+    // Only the panel's own read: the store's list of runs is answered.
     let answer = () => {}
     const held = new Promise<void>((r) => (answer = r))
-    await page.route(/\/executions\?.*pipeline=/, async (route) => {
+    await page.route(/\/executions\/page\?.*pipeline=/, async (route) => {
       await held
       await route.fulfill({ status: 502, contentType: 'application/json', body: '{"detail":"The manager is unavailable"}' })
     })
@@ -163,7 +163,7 @@ test.describe('Its runs', () => {
     api.db.executions = []
     let answer = () => {}
     const held = new Promise<void>((r) => (answer = r))
-    await page.route(/\/executions\?.*pipeline=/, async (route) => {
+    await page.route(/\/executions\/page\?.*pipeline=/, async (route) => {
       await held
       await route.fulfill({ status: 502, contentType: 'application/json', body: '{"detail":"The manager is unavailable"}' })
     })

@@ -82,10 +82,11 @@ test.describe('the place on a page', () => {
     await rail(page).getByRole('link', { name: 'Settings' }).click()
     await titled(page, 'Settings')
     await expect.poll(() => top(page)).toBe(0)
-    const release = server.hold('GET', /^\/executions$/)
+    const release = server.hold('GET', /^\/executions\/page$/)
     await page.goBack()
     await titled(page, 'Executions')
-    await expect(page.getByRole('table').getByRole('row')).toHaveCount(0)
+    await expect(page.getByText('Loading…')).toBeVisible()
+    await expect(page.getByRole('table').getByRole('row')).toHaveCount(1) // the columns' names
     return release
   }
   const top = (page: Page) => page.evaluate(() => Math.round(window.scrollY))
