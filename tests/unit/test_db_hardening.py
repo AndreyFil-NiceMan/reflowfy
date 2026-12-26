@@ -7,8 +7,10 @@ when it has nothing to do, queued behind that session, and never finished.
 """
 
 import inspect
+import re
 import ssl
 import threading
+from types import SimpleNamespace
 from typing import Any, Dict, List
 from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlsplit
@@ -20,6 +22,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 
 import reflowfy.reflow_manager.database as database
+from reflowfy.store.models import Base
 from reflowfy.store.db_settings import (
     _ASYNCPG_READS,
     _ASYNCPG_TAKES,
@@ -596,3 +599,87 @@ def test_the_jobs_indexes_built_later_are_the_ones_a_new_table_gets():
     assert len(of_the_models) == 5
     for name, created in of_the_models.items():
         assert words(created) == ["CREATE", "INDEX", name, *words(database.INDEXES[name])]
+
+
+# ----- the models and the migrations say the same --------------------------------------
+
+#: The columns no migration adds: they came with their table, so every database that has
+#: the table has them. A column added to a model later is never one of these.
+CREATED_WITH_THE_TABLE = {
+    "analytics_sync_state": "stream owner heartbeat_at synced_at watermark_ts watermark_id "
+    "pending_token pending_to_ts pending_to_id pending_ids",
+    "dlq_jobs": "id job_payload pipeline_name scheduled_at delay_minutes status retry_count "
+    "max_retries error_message execution_id created_at updated_at processed_at",
+    "dlq_jobs_archive": "id job_payload pipeline_name delay_minutes retry_count max_retries "
+    "error_message created_at archived_at",
+    "executions": "execution_id pipeline_name state total_jobs jobs_dispatched jobs_completed "
+    "jobs_failed runtime_params error_message created_at updated_at completed_at",
+    "job_record_chunks": "job_id first_record records",
+    "jobs": "job_id execution_id batch_number state job_payload processed_records stats "
+    "error_message created_at updated_at dispatched_at completed_at",
+    "pipeline_schedules": "pipeline_name schedule_name cron_expression runtime_params enabled "
+    "next_run_at last_triggered_at last_execution_id created_at updated_at",
+    "pipeline_starts": "execution_id parent_execution_id parent_job_id pipeline_name params "
+    "records rate_limit depth status error created_at started_at",
+    "processed_records": "record_hash job_id created_at",
+    "rate_limit_state": "pipeline_name tokens max_tokens refill_rate last_update",
+    "worker_processes": "worker_id hostname pid version started_at heartbeat_at "
+    "heartbeat_seconds stopped_at partitions current_job_id current_execution_id job_outcomes",
+}
+
+
+@pytest.fixture
+def added_columns(monkeypatch) -> Dict[Any, str]:
+    """What the migrations add to a database that has none of it: (table, column) -> the
+    definition."""
+    engine = _FakeEngine()
+    _patch(monkeypatch, engine)
+    monkeypatch.setattr(
+        "sqlalchemy.inspect", lambda eng: SimpleNamespace(get_columns=lambda table: [])
+    )
+    database._apply_column_migrations()
+    adds = [
+        re.match(r"ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (\w+) (.+)", s)
+        for s in engine.statements
+    ]
+    return {(m[1], m[2]): m[3] for m in adds if m}
+
+
+def test_every_column_of_the_models_reaches_an_upgraded_database(added_columns):
+    """A column without its ALTER TABLE works on every new database and fails on each
+    upgraded one: add it to database._apply_column_migrations. (A new table: list its
+    columns above.)"""
+    models = {(t.name, c.name) for t in Base.metadata.tables.values() for c in t.columns}
+    created = {(t, c) for t, names in CREATED_WITH_THE_TABLE.items() for c in names.split()}
+    assert created.isdisjoint(added_columns)
+    assert created | set(added_columns) == models
+
+
+def test_a_migrated_column_is_the_one_a_new_table_gets(added_columns):
+    from sqlalchemy.dialects import postgresql
+
+    dialect = postgresql.dialect()
+    differ = set()
+    for (table, name), definition in added_columns.items():
+        column = Base.metadata.tables[table].columns[name]
+        made = column.type.compile(dialect=dialect).replace(" WITHOUT TIME ZONE", "")
+        made = made.replace("FLOAT", "DOUBLE PRECISION")
+        assert re.split(r" (?:NOT NULL|DEFAULT)", definition)[0] == made, (table, name)
+        if ("NOT NULL" in definition) is column.nullable:
+            differ.add((table, name))
+    # Nullable on a database from before it, NOT NULL on a new one.
+    assert differ == {("executions", "deduplicated_jobs")}
+
+
+def test_an_index_on_a_migrated_column_is_built_on_an_upgraded_database(added_columns):
+    """``create_all`` makes no index on a table that exists: database.INDEXES has to."""
+    only_new = {
+        index.name
+        for table in Base.metadata.tables.values()
+        for index in table.indexes
+        if index.name not in database.INDEXES
+        and any((table.name, column.name) in added_columns for column in index.columns)
+    }
+    # INDEXES builds the same index as idx_executions_parent_execution_id, on new
+    # databases too: those have it twice.
+    assert only_new == {"ix_executions_parent_execution_id"}
