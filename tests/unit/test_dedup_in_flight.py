@@ -159,12 +159,13 @@ async def test_each_wait_is_longer_up_to_the_cap(db, db_file, no_limit, monkeypa
     _add_job(db, "first", state="running")
     _register(monkeypatch, _Sent())
     await _hold(db_file, "first", 2)
-    delays = []
+    # The delay as written, not measured: how long the run itself takes is no part of it.
+    delays: list[float] = []
+    queued = job_store.queued
+    monkeypatch.setattr(job_store, "queued", lambda delay: delays.append(delay) or queued(delay))
     for _ in range(7):
         _due(db)
-        started = _now()
         await _run(db_file, _small(2))
-        delays.append(round((_job(db).next_attempt_at - started).total_seconds()))
     assert delays == [1, 2, 4, 8, 16, 30, 30]
     assert _job(db).stats["dedup_waits"] == 7
 

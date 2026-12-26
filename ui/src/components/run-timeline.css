@@ -367,14 +367,14 @@
 }
 
 /* Failed jobs in a run that goes on: a red end. In one that is over: as much of it as failed, and
-   never too little to see. In several runs: a red foot. */
+   never too little to see, nor so much that a narrow bar is all red. In several runs: a red foot. */
 .rt-bar u {
   position: absolute;
   top: 0;
   right: 0;
   bottom: 0;
-  width: 6px;
-  min-width: 6px;
+  width: min(6px, 40%);
+  min-width: min(6px, 40%);
   background: var(--fail);
 }
 
