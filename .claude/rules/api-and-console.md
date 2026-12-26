@@ -1,0 +1,133 @@
+---
+paths:
+  - "reflowfy/api/**"
+  - "reflowfy/contracts/**"
+  - "ui/**"
+  - "reflowfy/reflow_manager/*routes*.py"
+  - "reflowfy/reflow_manager/job_history.py"
+  - "reflowfy/reflow_manager/live_feed.py"
+  - "reflowfy/core/serving.py"
+---
+
+# The API, what the web console reads, live updates
+
+- **`reflowfy/api/`** — thin FastAPI front door that forwards run requests to the ReflowManager. It
+  is the web UI's only backend (the manager stays internal): `manager_proxy.py` forwards an explicit
+  allow-list (`FORWARDED`) of manager routes (execution stats/jobs/actions, `/stats/*`, the DLQ and
+  archive) with the token, method, query and body; 400/404/409/422 pass through, anything else is a
+  502 logged `manager_proxy_failed` with the route template only. A manager route the UI needs must
+  be added to `FORWARDED` (`test_every_forwarded_route_exists_on_the_manager_with_its_answer_model`
+  checks each exists and that `FORWARDED` names its `response_model`). `ui.py` serves the web
+  console (`ui/`) at `/ui` with a strict CSP, open without the token (`api_auth.UI_PREFIX`): the
+  copy built into the wheel (`reflowfy/ui_dist`, package data, filled by `scripts/build_ui.sh` — run
+  it before `python -m build`, or the wheel has no `/ui`; `run_e2e_tests.sh` and `e2e_dev.sh up` do,
+  so the e2e stack needs npm), else the folder `REFLOWFY_UI_DIR` names, and `none` turns it off
+  (logs `ui_served` with `ui_source`, `ui_not_served` with `reason`); `reflowfy/ui_dist` is build
+  output, not committed; `GET /config` (version, `auth`, `KIBANA_URL`) is what the UI's sign-in
+  reads to check a token. The manager's `GET /executions` (a list, newest first and ties by id
+  descending — the order of `idx_executions_created_at`; `state` comma-separated, `pipeline`,
+  `since`/`until`, `limit`/`offset`, and `before=<execution_id>` for the page after that run, 422 if
+  it names none) is forwarded by the API's `execution_routes.py`, not the proxy. An execution row
+  carries `triggered_by` (`store.states.ExecutionTrigger`: `api` for `/run`, `schedule`, `dlq`,
+  `pipeline_start`, `run_pipeline` from a hook; set at creation — `start.stage_execution` requires
+  it — logged `execution_created`, filter `GET /executions?triggered_by=`; NULL on older rows),
+  `mode` (`local`/`distributed`, set by the planner, log `execution_mode`), `started_at` (the first
+  move to `running`, in `update_execution_state`'s CAS as `coalesce(started_at, now)`, so a resume
+  or `/retry-failed` keeps it; NULL while pending) and `records_in/out/skipped/deduplicated`, which
+  `JobStore._add_record_counts` adds in the commit that finishes each completed or deduplicated job
+  (not a failed one: a retry would count it twice). They are NULL on rows from before the columns.
+  The console's history reads come from `reflow_manager/job_history.py` (one grouped query each,
+  over `jobs.completed_at`, indexes `idx_jobs_completed_at` and, for one execution,
+  `idx_jobs_execution_completed_at`): `/executions/{id}/stats` carries `max_in_flight`
+  (`drive_loop.MAX_IN_FLIGHT_JOBS`) and `jobs_per_minute` (jobs finished in each of the last 30
+  minutes, oldest first), `/executions/{id}/jobs?compact=true` cuts every payload list past 20 items
+  (`payload_preview`, the cut lists and their lengths in `job_payload._truncated`),
+  `/executions/{id}/errors?group=error_type` and `GET /stats/errors?since=&pipeline=&error_type=`
+  group failed jobs by `stats.error_type` (`error_groups`, sample message masked; `until=` ends the
+  range and `parts=N` adds each group's `over_time`, `failures_over_time`), `GET
+  /stats/timeline?since=&until=&step=` (`timeline`) counts the jobs finished in a range in all, per
+  step, per pipeline and for the range as long before it, `/executions` and `/analytics/executions`
+  take `active_since=` (still open or ended from then on: the runs of a range, however early they
+  began), and `/stats/overview?since=` adds `hourly` (jobs by outcome and records in/out per hour);
+  `since` is at most 31 days back (422). Each job's `stats` keeps `steps` (`job_stats.step_entry`:
+  name, mode, records in/out, `duration_ms`, `concurrency`/`skip_reasons` when set) beside
+  `transformation_times`. The UI (`ui/src/api/live.ts`) reads them.
+
+**Typed answers:** every JSON object the console reads is a pydantic model in `reflowfy/contracts/`
+(`Answer`: `extra="allow"`, so a key the model does not name passes; `one_of(store.states values)`
+fields are checked, so a value the code does not write from a constant is a 500, not handed out — a
+value read from stored JSON or the environment stays a plain `str`). Manager routes declare it as
+`response_model` with `response_model_exclude_unset=True` (the answer holds exactly the keys the
+route wrote); the API declares the same models on the routes it serves and forwards (`FORWARDED`
+triples; the forwarders pass the manager's bytes on, so there it is documentation).
+`scripts/gen_console_types.py` writes `ui/src/api/schema.ts` from the API's OpenAPI document
+(openapi-typescript cannot run on TypeScript 7); `client.ts` `call('GET
+/executions/{execution_id}/stats', {execution_id})` is typed by its `Answers`, and
+`tests/unit/test_console_types.py` fails while the committed file is stale — **change a contract,
+then rerun the generator**. A source whose `describe()` returns another shape than `{type, config}`
+is not describable (logged), not a 500 for the whole list. `AbstractPipeline.to_dict()` redacts
+`config` and schedule params and carries `description` (the class attribute Swagger shows), and,
+without a run, `steps` (name + `sync`/`async`/`per_record`, `describe_steps`), `source`
+(`BaseSource.describe()` of what `define_source` builds from the defaults: type + settings,
+credentials masked, lists by length; a PushPipeline's `pushed records` unless it fetches by key),
+`destination` (the classes `define_destination` returns, as returned: a `fan_out(...)` is `FanOut`,
+a bare PushPipeline class its own name) — both None when they need a run, like the transformation
+list; those hooks are called with the defaults once per pipeline per process (`_code_description`,
+kept on the instance under the pipeline's own lock; it was every `GET /pipelines`, each console
+poll; a hook that fails there stays None until a restart, logged once as `pipeline_not_describable`
+with the error type; requests arriving together run the hooks once); every describe hands the hooks
+`describe_params()` (the defaults; a PushPipeline adds an empty `pushed_records`) and every route
+that describes a pipeline (`/pipelines`, `/pipelines/{name}`, the manager's
+`/stats/pipelines/{name}`) is a plain `def`, run in FastAPI's threadpool (the built-in connectors
+connect only on use; a hook that connects or reads a `secret()` at build time does it there, once);
+a list deeper in a source's settings than the top level is shown by its length past 20 items
+(`DESCRIBE_LIST_SHOWN`) — and `has_end_hook`, `end_hooks` (which ones), `computes_rate_limit` /
+`computes_record_rate_limit` (it overrides `define_rate_limit` / `define_record_rate_limit`, so the
+attribute is not what a run gets). `GET /pipelines` gives `run_path` null for a pipeline whose
+parameter clashes with the run route's own. Map: `docs/features/console-bug-fixes.toml`. Each job's
+`stats` adds `destination_type` (a fan-out's chosen classes, comma-separated; unset on a job
+deduplicated whole before its send) and `error_history[].at`. `GET /schedules` adds
+`last_execution_state` (one outer join) and `?upcoming=N` (≤ 20) `upcoming_runs`, none while paused
+or no longer declared (`enabled` false). Map: `docs/features/ui-gateway.toml`.
+
+## Live updates (`GET /events`)
+
+`reflow_manager/live_feed.py` (`LiveFeed`, one per process) streams server-sent events: `executions`
+(the rows of `GET /executions` that changed; first, all it follows: the newest 200 and every open
+one, until its end has been told and no job of it is in hand) and, with `?execution=`, `execution`
+(that run's `/stats`). One read a second (`_read`, in a thread) serves every viewer and runs only
+while there is one; it rests 5 × the read's time, and does not count the jobs of ended runs again.
+What waits for a slow viewer is the latest row per execution, never a backlog. Rows are redacted and
+validated by the routes' own contract models. A failed read (`live_feed_failed`) ends every stream,
+and the console polls until it can open one again. `api/event_routes.py` passes the bytes on (not
+through `FORWARDED`, which reads a whole answer first).
+
+- **An endless answer must be sent through `core/serving.until_exit`**, and both services run on
+  `serving.serve` (`StreamingServer`): uvicorn waits for open answers *before* the app's shutdown,
+  so one open console would hold a manager's SIGTERM until the kill, and its runs would not be
+  handed over. A client that has stopped reading takes no end either: `STOP_SECONDS` (10) cuts off
+  what is not taken by then, of any answer.
+- **Never wait for the database on the manager's event loop**: a `GET` route with a session is a
+  plain `def` (`test_no_read_with_a_database_session_runs_on_the_event_loop`). The polled reads did,
+  and the Kafka check of `/system/health` timed out on a busy manager.
+- Request spans leave `/events` out (`tracing.UNTRACED_URLS`). Metrics `reflowfy_live_streams`,
+  `reflowfy_live_feed_read_seconds`; logs `live_feed_started` / `_stopped` / `_failed`, API
+  `live_stream_unavailable` / `live_stream_lost`.
+- Console: `ui/src/api/events.ts` (fetch, since EventSource cannot send the token) and `store.ts`
+  (`openStream`): **one stream per tab** (a browser opens six connections per host), closed while
+  the tab is hidden; `state.pushed` is what stops the polling. An answer asked for before an event
+  never overwrites it (`pushedSince`).
+- One execution that cannot be read (`live_feed_execution_failed`) ends only the streams open on it.
+- **The console never makes up a number.** While the manager is down it shows its last answer, and
+  the Errors page says the day could not be read (`DayNotRead.tsx`). JSON goes through
+  `ui/src/lib/exactJson.ts` (`parse`/`stringify`), never `JSON.parse`/`JSON.stringify`, wherever a
+  user's value passes: a whole number past 2^53 is a `BigInt` there, and used to be sent changed.
+  Files under `/ui/assets/` are cached for good and everything else is `no-cache` (`api/ui.py`), or
+  a browser runs the old console after an upgrade: a file that is not named by its content's hash
+  must not go in `assets/`.
+- **The console's parts are shadcn/ui** (`ui/src/components/ui`, on Base UI and Tailwind 4), for a
+  PC screen only: read `ui/DESIGN.md` before changing a page. A library that adds a `<style>` at run
+  time is blocked by the API's `style-src 'self'`; never loosen it.
+- Map: `docs/features/live-updates.toml`. Tests: `tests/unit/test_live_feed.py`,
+  `test_api_event_routes.py`; E2E `tests/e2e/test_live_updates.py` (stops the manager and Postgres);
+  distributed `tests/e2e_distributed/test_live_updates.py`; `ui/tests/unit/liveUpdates.test.ts`.

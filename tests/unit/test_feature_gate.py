@@ -56,7 +56,8 @@ def clone(tmp_path: Path) -> Clone:
     """A branch off main with one commit that breaks the framework."""
     made = Clone(tmp_path)
     (tmp_path / "scripts").mkdir()
-    shutil.copy(REPO / "scripts/feature_gate.py", tmp_path / "scripts/feature_gate.py")
+    for script in ("feature_gate.py", "feature_plan.py"):
+        shutil.copy(REPO / "scripts" / script, tmp_path / "scripts" / script)
     made.git("init", "-q", "-b", "main")
     (tmp_path / "pyproject.toml").write_text("")
     made.commit("reflowfy/planning.py", "def plan():\n    return 1\n")
@@ -116,10 +117,12 @@ def test_the_repository_names_no_base_of_its_own():
 
 @pytest.fixture(scope="module")
 def script():
+    sys.path.insert(0, str(REPO / "scripts"))  # as when it is run: it imports a file beside it
     spec = importlib.util.spec_from_file_location("gate", REPO / "scripts/feature_gate.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module
+    yield module
+    sys.path.remove(str(REPO / "scripts"))
 
 
 def required(clone: Clone, **env: str) -> "tuple[str, list[str]]":
@@ -189,6 +192,7 @@ def test_every_protected_path_still_names_a_file(script):
 # --------------------------------------------------------------------------- proofs
 
 MAP = """
+no_plan = "not a feature: a test of the gates"
 [[cover]]
 what = "plan answers 2"
 source = "reflowfy/planning.py"
@@ -461,3 +465,48 @@ def test_a_snapshot_git_has_cleaned_away_means_reading_it_all_again(console):
     later = console.gate("review-prompt")
     assert later.returncode == 0, later.stderr
     assert "Dana" in later.stdout
+
+
+# --------------------------------------------------------------------------- CLAUDE.md and rules
+
+RULE = '---\npaths:\n  - "reflowfy/**/*.py"\n---\n\n# Planning\n'
+
+
+def test_a_short_claude_md_and_a_rule_of_its_area_pass(clone):
+    clone.commit("CLAUDE.md", "planning.md\n" * 200)
+    clone.commit(".claude/rules/planning.md", RULE)
+    assert "CLAUDE.md" not in clone.gate("check").stdout
+    assert ".claude/rules" not in clone.gate("check").stdout
+
+
+def test_a_claude_md_that_grows_past_its_limit_is_refused(clone):
+    clone.git("checkout", "-q", "main")
+    clone.commit("CLAUDE.md", "x\n" * 201)
+    refused = clone.gate("check")
+    assert refused.returncode == 1
+    assert "CLAUDE.md has 201 lines" in refused.stdout
+
+
+@pytest.mark.parametrize(
+    "text, listed, why",
+    [
+        ("# Planning\n", "planning.md", "would load in every session"),
+        (RULE.replace("reflowfy/**", "gone/**"), "planning.md", "no file matches 'gone/**/*.py'"),
+        (RULE.replace("reflowfy/**", "*"), "planning.md", ""),
+        (RULE, "nothing", "not in CLAUDE.md's table"),
+    ],
+)
+def test_a_rules_file_loads_for_files_that_exist_and_is_listed(clone, text, listed, why):
+    clone.commit("CLAUDE.md", listed)
+    clone.commit(".claude/rules/planning.md", text)
+    shown = [ln for ln in clone.gate("check").stdout.splitlines() if ".claude/rules/" in ln]
+    assert [why in ln for ln in shown] == ([True] if why else [])
+
+
+def test_the_line_for_the_pull_request_adds_up_what_the_gates_took(console):
+    assert console.gate("summary").stdout == "Gates: 0 review rounds, 0 minutes\n"
+    hand_in(console, BLOCKER.format(who="Dana"))
+    with next((console.root / ".feature-gates").glob("times-*")).open("r+") as times:
+        head = times.read().split()[2]
+        times.write(f"unit 600.0 {head}\n")
+    assert console.gate("summary").stdout == "Gates: 1 review rounds, 10 minutes\n"

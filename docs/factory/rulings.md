@@ -1,0 +1,31 @@
+# Rulings
+
+What the user has already decided. Read it before asking; add a line when they decide something
+that a later change would run into. Newest first. A later ruling replaces an earlier one: change
+the line, do not keep both. How to ask: 2 to 4 choices, what each costs, the one you recommend.
+
+Always the user's, whatever is written here: merging, releasing, changing behaviour users rely on,
+deleting data, editing the gates.
+
+## How we work
+
+| Date | Ruling |
+|---|---|
+| 2026-12-26 | A new feature gets a plan that planning agents check first; the user sees the end plan (user story, how it fits what the framework has) before it is built. Anything else starts without approval, as ruled on 2026-12-20. |
+| 2026-12-26 | Gates by lane, a new test must fail on the old code, a reader that looks for bugs, rules kept in their area's file. Only a change that crosses services needs new Docker or distributed tests. |
+| 2026-12-26 | Lauren Tan's practices are the model for how agents work here: a check before a sentence, a run before an argument, more agents last. |
+| 2026-12-26 | Clean-ups of the framework touch comments in tests, not the tests themselves. |
+| 2026-12-22 | No nightly end-to-end run on GitHub. |
+| 2026-12-20 | The e2e gate keeps asking that every changed line is reached in the services. |
+| 2026-12-20 | Watching a pull request is part of the change: do not ask whether to. |
+
+## The product
+
+| Date | Ruling |
+|---|---|
+| 2026-12-25 | Archaeologist lists only sources of the project's `sources/` folder marked `-> BaseSource`, never pipelines, and says nothing in the panel about the ones left out. It pushes plain values, `[2838, …]`. |
+| 2026-12-24 | The whole web console is built with shadcn/ui. |
+| 2026-12-24 | Archaeologist is a side panel of three steps, not fields on the page and not a modal. |
+| 2026-12-24 | A push pipeline's hook is `define_source(self, records, runtime_params)`; there is no `record_key` setting. |
+| 2026-12-23 | In `reflowfy deploy` a values file wins over `.env`. |
+| always | The web console is for a PC only: no phone sizes. |
