@@ -405,6 +405,28 @@ def test_dispatch_failure_is_500_and_schedules_a_retry(client, db, runner):
     assert row.status == "pending"  # rescheduled with backoff, not lost
 
 
+@pytest.mark.parametrize("whole_pipeline", [False, True])
+def test_a_failed_dispatch_answers_without_the_passwords_its_error_quotes(
+    client, runner, logs, monkeypatch, whole_pipeline
+):
+    """The 500 of both dispatch routes held the error's text as it was raised."""
+
+    def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError("cannot connect to postgresql://app:hunter2@db:5432/x")
+
+    monkeypatch.setattr(dlq_scheduler_mod, "stage_execution", broken)
+    job_id = _schedule(client)["id"]
+
+    path = "/dlq/pipelines/p/dispatch" if whole_pipeline else f"/dlq/jobs/{job_id}/dispatch"
+    response = client.post(path)
+
+    assert response.status_code == 500
+    assert response.json()["detail"].startswith("Failed to dispatch job")
+    assert "hunter2" not in response.text and "app:***@db" in response.text
+    (line,) = [r for r in logs.events("dlq_dispatch_error") if r.name == dlq_routes.logger.name]
+    assert "hunter2" not in line.getMessage()
+
+
 def test_dispatch_unknown_job_is_404(client, runner):
     assert client.post("/dlq/jobs/999/dispatch").status_code == 404
 

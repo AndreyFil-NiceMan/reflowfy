@@ -7,6 +7,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.reflow_manager.database import DBRoute, get_db
 from reflowfy.store.models import DLQJob
@@ -265,15 +266,16 @@ def dispatch_dlq_job(
             detail=str(e),
         )
     except Exception as e:
+        message = mask_error_text(str(e))
         logger.error(
             "DLQ dispatch failed: %s",
-            e,
+            message,
             exc_info=True,
             extra={"event": "dlq_dispatch_error", "dlq_job_id": job_id, "trigger": "manual"},
         )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to dispatch job: {str(e)}",
+            detail=f"Failed to dispatch job: {message}",
         )
 
 
@@ -338,9 +340,10 @@ def dispatch_pipeline_dlq_jobs(
         )
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
+        message = mask_error_text(str(e))
         logger.error(
             "DLQ dispatch failed: %s",
-            e,
+            message,
             exc_info=True,
             extra={
                 "event": "dlq_dispatch_error",
@@ -350,5 +353,5 @@ def dispatch_pipeline_dlq_jobs(
         )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to dispatch jobs: {str(e)}",
+            detail=f"Failed to dispatch jobs: {message}",
         )
