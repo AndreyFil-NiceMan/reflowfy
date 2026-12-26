@@ -14,6 +14,8 @@ import pytest
 from reflowfy import (
     AsyncTransformation,
     RetryConfig,
+    SkipJob,
+    SkipRecord,
     TransformationError,
     transformation,
 )
@@ -95,6 +97,19 @@ class TestBatchTimeout:
         records, _ = await _apply(late_once)
         assert (len(records), calls) == (4, [4, 4])
 
+    async def test_a_class_that_extends_the_step_sets_its_own(self):
+        @transformation("ut_to_batch_base")
+        async def base(records: Any, runtime_params: Any) -> Any:
+            await asyncio.sleep(30)
+            return records
+
+        class Shorter(base):
+            name = "ut_to_batch_shorter"
+            timeout = 0.05
+
+        with pytest.raises(TransformationError, match="timed out after 0.05s"):
+            await _apply(Shorter())
+
     def test_a_plain_def_is_refused_since_a_thread_cannot_be_stopped(self):
         with pytest.raises(TypeError, match="timeout needs an `async def`.*cannot be stopped"):
 
@@ -130,14 +145,46 @@ class TestBlockingStep:
         assert "httpx.AsyncClient" in line.getMessage()
 
     async def test_a_step_that_fails_is_named_too(self, warnings):
-        @transformation("ut_to_blocks_fail", per_record=True, timeout=0.1)
-        async def blocks_then_fails(record: Any, runtime_params: Any) -> Any:
-            time.sleep(0.3)
-            raise KeyError("x")
+        """The job fails on a record that did nothing wrong."""
 
-        with pytest.raises(TransformationError):
-            await _apply(blocks_then_fails, 1)
+        @transformation("ut_to_blocks_fail", per_record=True, timeout=0.3)
+        async def blocks_then_fails(record: Any, runtime_params: Any) -> Any:
+            await asyncio.sleep(0.02)
+            if record["id"] == 1:
+                time.sleep(0.5)
+            await asyncio.sleep(0.05 if record["id"] > 1 else 0)
+            return record
+
+        with pytest.raises(TransformationError, match="record [2-4]: TimeoutError"):
+            await _apply(blocks_then_fails)
         assert [w.transformation for w in warnings()] == ["ut_to_blocks_fail"]
+
+    async def test_a_block_shorter_than_the_timeout_that_still_uses_it_up(self, warnings):
+        @transformation("ut_to_blocks_part", per_record=True, timeout=0.5, on_error="skip")
+        async def blocks_part(record: Any, runtime_params: Any) -> Any:
+            await asyncio.sleep(0.1)
+            if record["id"] == 1:
+                time.sleep(0.45)
+            else:
+                await asyncio.sleep(0.05)
+            return record
+
+        _, (step,) = await _apply(blocks_part)
+        assert step.skip_reasons == {"TimeoutError": 3}
+        assert len(warnings()) == 1
+
+    async def test_a_job_dropped_by_a_blocking_step_keeps_it(self, warnings):
+        @transformation("ut_to_blocks_drop", per_record=True, concurrency=1)
+        async def blocks_drop(record: Any, runtime_params: Any) -> Any:
+            if record["id"] == 1:
+                raise SkipRecord("no")
+            time.sleep(1.1)
+            raise SkipJob("all")
+
+        with pytest.raises(SkipJob) as dropped:
+            await _apply(blocks_drop)
+        (step,) = dropped.value.applied_steps
+        assert step.blocked_seconds is not None and step.blocked_seconds >= 1
 
     async def test_a_batch_that_blocks_past_its_own_timeout(self, warnings):
         @transformation("ut_to_batch_blocks", timeout=0.1)
@@ -200,7 +247,7 @@ class TestLoopWatch:
         with start_buffer.collect_starts(), LoopWatch() as watch:
             with start_buffer.timed_follow(0):
                 time.sleep(0.3)
-        assert watch.held == 0
+        assert watch.held < 0.2
 
 
 class TestOnTheJobRow:

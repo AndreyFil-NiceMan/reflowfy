@@ -264,8 +264,8 @@ def _step_retry(transformation: Any) -> Optional[RetryConfig]:
 
 
 BLOCKED_SECONDS = 1.0
-"""An ``async def`` step that held the event loop this long, or for its own ``timeout``, is
-reported."""
+"""An ``async def`` step that held the event loop this long, or for half its own ``timeout``
+(the records beside it were waiting for something too), is reported."""
 
 
 def _report_blocking(step: AsyncTransformation, mode: str, held: float) -> Optional[float]:
@@ -278,7 +278,7 @@ def _report_blocking(step: AsyncTransformation, mode: str, held: float) -> Optio
     ours = isinstance(step, (RecordTransformation, DecoratedTransformation))
     timeout: Optional[float] = getattr(step, "timeout", None) if ours else None
     in_a_thread = isinstance(step, SyncRecordTransformation)
-    if in_a_thread or held < min(BLOCKED_SECONDS, timeout or BLOCKED_SECONDS):
+    if in_a_thread or held < min(BLOCKED_SECONDS, (timeout or 2 * BLOCKED_SECONDS) / 2):
         return None
     logger.warning(
         "Transformation %s blocked the event loop for %.1fs: no other record could go on, and "
@@ -662,6 +662,7 @@ async def _apply_steps(
                         mode=mode,
                         concurrency=concurrency,
                         skip_reasons=dict(exc.step_skip_reasons),
+                        blocked_seconds=blocked,
                     )
                 )
             raise

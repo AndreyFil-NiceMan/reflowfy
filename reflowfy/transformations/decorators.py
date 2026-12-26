@@ -238,7 +238,7 @@ def _decorate(
 
         async def apply_async(self: Any, records: Any, runtime_params: Any) -> Any:
             return await await_within(
-                timeout, lambda: func(records, runtime_params, **self.options)
+                self.timeout, lambda: func(records, runtime_params, **self.options)
             )
 
         base, methods = AsyncTransformation, {"apply_async": apply_async, "timeout": timeout}
