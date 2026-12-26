@@ -21,6 +21,7 @@ from reflowfy.sources.static import StaticSource
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.store.states import ExecutionState
 from reflowfy.transformations.base import BaseTransformation
+from reflowfy.observability.metrics import JobOutcome
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.execution.transformation_runner import AppliedStep
 from reflowfy.worker.job_stats import JobStats, step_entry
@@ -185,7 +186,7 @@ def _finished(token: str, *, deduplicated: bool = False) -> JobStats:
     stats = JobStats()
     stats.claim_token = token
     stats.success = True
-    stats.deduplicated = deduplicated
+    stats.ending = JobOutcome.DEDUPLICATED if deduplicated else None
     stats.records_input = 10
     stats.records_output = 0 if deduplicated else 6
     stats.records_skipped = 1

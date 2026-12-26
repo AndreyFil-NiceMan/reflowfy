@@ -103,12 +103,13 @@ def test_skipped_job_is_its_own_metric_status():
     """A dropped job must not be counted as an ordinary completed one."""
     from prometheus_client import REGISTRY
 
+    from reflowfy.observability.metrics import JobOutcome
     from reflowfy.worker.executor import WorkerExecutor
     from reflowfy.worker.job_stats import JobStats
 
     stats = JobStats()
     stats.success = True
-    stats.skip_reason = "nothing ready"
+    stats.skip_reason, stats.ending = "nothing ready", JobOutcome.SKIPPED
     assert stats.to_dict()["skip_reason"] == "nothing ready"
 
     def count(status):

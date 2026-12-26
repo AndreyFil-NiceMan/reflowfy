@@ -197,12 +197,7 @@ class WorkerExecutor(JobParking):
             )
         for step, retries in stats.step_retries.items():
             metrics.step_retries_total.labels(pipeline=pipeline, step=step).inc(retries)
-        if (
-            not stats.success
-            and stats.error_type
-            and not stats.retry_scheduled
-            and not stats.claim_lost
-        ):
+        if stats.outcome is metrics.JobOutcome.FAILED and stats.error_type:
             metrics.jobs_failed_total.labels(pipeline=pipeline, error_type=stats.error_type).inc()
 
     @staticmethod
@@ -769,7 +764,7 @@ class WorkerExecutor(JobParking):
         force-fail): nothing will send it again, so it ends ``cancelled``, as a job the
         end stops mid-send does, and its saved records are dropped.
         """
-        stats.parked = True
+        stats.ending = metrics.JobOutcome.PARKED
         stats.parked_sent = park.sent
         stats.records_left = park.total - park.sent
         stats.resume_in_seconds = park.resume_in
@@ -799,14 +794,13 @@ class WorkerExecutor(JobParking):
                 },
             )
             return True
-        stats.parked = False
         if outcome is JobWrite.SUPERSEDED:
             return True
         if outcome is not JobWrite.EXECUTION_ENDED:
-            stats.success = False
+            stats.ending, stats.success = None, False
             return False
 
-        stats.record_rate_stopped = True
+        stats.ending = metrics.JobOutcome.RECORD_RATE_STOPPED
         stats.error = (
             "The execution ended while this job was parked by its record rate limit; "
             f"{stats.records_left} of its records were not sent"
@@ -820,8 +814,7 @@ class WorkerExecutor(JobParking):
         self._drop_starts(pipeline_name, "its execution ended")
         outcome = await self._persist_job(execution_id, job_id, stats, require_ended=True)
         if outcome is JobWrite.UNSAVED:
-            stats.record_rate_stopped = False
-            stats.success = False
+            stats.ending, stats.success = None, False
             return False
         return True
 
@@ -849,19 +842,19 @@ class WorkerExecutor(JobParking):
                         "Execution is paused — job handed back unstarted; resume sends it",
                         extra={"event": "job_paused"},
                     )
-                    stats.paused = True
+                    stats.ending = metrics.JobOutcome.PAUSED
                 elif blocking_state == JobState.CANCELLED:
                     logger.info(
                         "Execution was cancelled — skipping job", extra={"event": "job_cancelled"}
                     )
-                    stats.cancelled = True
+                    stats.ending = metrics.JobOutcome.CANCELLED
                 else:
                     logger.info(
                         "Job already %s — skipping redelivered message",
                         blocking_state,
                         extra={"event": "job_redelivered", "state": blocking_state},
                     )
-                    stats.redelivered = True
+                    stats.ending = metrics.JobOutcome.REDELIVERED
                 stats.success = True
                 stats.end_time = time.time()
                 return True  # job row belongs to the delivery that claimed it
@@ -1148,7 +1141,7 @@ class WorkerExecutor(JobParking):
                         "Content already processed — deduplicated",
                         extra={"event": "job_deduplicated"},
                     )
-                    stats.deduplicated = True
+                    stats.ending = metrics.JobOutcome.DEDUPLICATED
                     stats.success = True
                     stats.records_output = 0
                     stats.end_time = time.time()
@@ -1342,7 +1335,7 @@ class WorkerExecutor(JobParking):
                 stats.record_rate_tokens,
                 extra={"event": "record_rate_stopped", "tokens_taken": stats.record_rate_tokens},
             )
-            stats.record_rate_stopped = True
+            stats.ending = metrics.JobOutcome.RECORD_RATE_STOPPED
             stats.records_output = min(stats.records_output, stats.record_rate_tokens)
             stats.error = mask_error_text(str(e))
             stats.end_time = time.time()
@@ -1413,6 +1406,8 @@ class WorkerExecutor(JobParking):
     ) -> bool:
         """End a job with nothing (more) to send: an empty slice, or a ``SkipJob``."""
         stats.skip_reason = runtime_params.get("skip_reason")
+        if stats.skip_reason is not None:
+            stats.ending = metrics.JobOutcome.SKIPPED
         if stats.skip_reason:
             log_job_dropped(logger, stats.skip_reason, runtime_params.get("skip_extra"))
         else:

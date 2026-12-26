@@ -23,6 +23,18 @@ from reflowfy.store.states import JobState
 
 logger = get_logger("worker.executor")
 
+#: The job row's state after each outcome a delivery writes on it. The others store nothing
+#: of their own: the row is another delivery's, or the job went back to the queue as it was.
+STORED_STATE: Dict[JobOutcome, str] = {
+    JobOutcome.COMPLETED: JobState.COMPLETED,
+    JobOutcome.SKIPPED: JobState.COMPLETED,
+    JobOutcome.DEDUPLICATED: JobState.DEDUPLICATED,
+    JobOutcome.PARKED: JobState.PENDING,
+    JobOutcome.RETRY_SCHEDULED: JobState.PENDING,
+    JobOutcome.RECORD_RATE_STOPPED: JobState.CANCELLED,
+    JobOutcome.FAILED: JobState.FAILED,
+}
+
 
 class JobStats:
     """Statistics for a job execution."""
@@ -46,14 +58,16 @@ class JobStats:
         self.error: Optional[str] = None
         self.error_type: Optional[str] = None
         self.error_traceback: Optional[str] = None
+        # This delivery's own work was done: what it sent counts, whatever becomes of the job.
         self.success = False
-        self.deduplicated = False
+        # How the delivery ended when that was not plainly completed or failed. The last one
+        # set is the one written, stored and counted.
+        self.ending: Optional[JobOutcome] = None
         # Records dropped before the send because another job already sent them.
         self.records_deduplicated = 0
         # Times the job went back to the queue because a job still running held some of its
-        # records (enable_duplicate_records=False), and whether this delivery did.
+        # records (enable_duplicate_records=False).
         self.dedup_waits = 0
-        self.dedup_waiting = False
         # The dedup claims of a slice this delivery sent of a job it cannot complete: settled
         # when it parks, or is cancelled because its execution ended.
         self.sent_hashes: List[bytes] = []
@@ -66,13 +80,6 @@ class JobStats:
         # Records dropped with SkipRecord, and why (reason -> count, bounded).
         self.records_skipped = 0
         self.record_skip_reasons: Dict[str, int] = {}
-        # Another delivery of this job already claimed it; this message was skipped.
-        self.redelivered = False
-        # The execution was cancelled before this job started; the message was skipped.
-        self.cancelled = False
-        # The execution was paused before this job started: the job went back to pending
-        # unstarted (resume sends it again) and the message was skipped.
-        self.paused = False
         # Distinct destinations a @destination(per_record=True) (or fan_out) sent this job's
         # records to, and how many of its optional ones failed without failing the job.
         self.destinations: Optional[int] = None
@@ -91,8 +98,7 @@ class JobStats:
         # failures that led to them (type + short message, the last ERROR_HISTORY_MAX).
         self.retry_count: Optional[int] = None
         self.error_history: Optional[List[Dict[str, str]]] = None
-        # This failure was not final: the job went back to pending to be retried.
-        self.retry_scheduled = False
+        # When a failure is not final (RETRY_SCHEDULED): the wait until the retry.
         self.retry_in_seconds: Optional[float] = None
         # The job message carries a job_retry config: a run that ends any other way than
         # a failure keeps the retry count earlier runs left (else a job that needed
@@ -103,7 +109,7 @@ class JobStats:
         self.claim_token: Optional[str] = None
         # The job was taken from this delivery before it saved its outcome (lease
         # expired and another delivery claimed it, or it was cancelled / failed by the
-        # lease sweep): the row is not ours to write.
+        # lease sweep): the row is not ours to write, however this delivery ended.
         self.claim_lost = False
         # The outcome is on the job row: a timeout after it changes nothing.
         self.outcome_saved = False
@@ -116,8 +122,7 @@ class JobStats:
         self.start_depth = 0
         self.started_pipelines: Dict[str, Dict[str, int]] = {}
         # The pipeline's record rate limit (records/min; None: none): the tokens this job's
-        # sends took and the seconds they waited for them. Stopped: the execution ended
-        # while it waited, so it stopped sending and ends cancelled.
+        # sends took and the seconds they waited for them.
         self.record_rate_limit: Optional[float] = None
         self.record_rate_tokens = 0
         self.record_rate_sends = 0
@@ -132,14 +137,12 @@ class JobStats:
         self.refills = 0
         self.record_rate_carried = 0
         self.record_rate_wait_seconds = 0.0
-        self.record_rate_stopped = False
         # Parking (worker/parking.py). ``parked_sent``: how many of a parked job's records
         # earlier deliveries sent (None: the job was not parked, this delivery runs it
-        # from the start). ``parked``: this delivery sent a slice and handed the job back,
-        # ``records_left`` of its records still to send, the next delivery due in
+        # from the start). When this one sent a slice and handed the job back (PARKED),
+        # ``records_left`` of its records are still to send, the next delivery due in
         # ``resume_in_seconds``. ``record_rate_parks``: times the job was parked so far.
         self.parked_sent: Optional[int] = None
-        self.parked = False
         self.records_left = 0
         self.resume_in_seconds = 0.0
         self.record_rate_parks = 0
@@ -162,38 +165,18 @@ class JobStats:
         ``completed`` but counted ``skipped``, and a delivery skipped because the job
         was cancelled or already claimed stores nothing at all.
         """
-        if self.record_rate_stopped:
-            return JobOutcome.RECORD_RATE_STOPPED
-        if self.cancelled:
-            return JobOutcome.CANCELLED
-        if self.paused:
-            return JobOutcome.PAUSED
-        if self.claim_lost:
-            return JobOutcome.SUPERSEDED
-        if self.dedup_waiting:
-            return JobOutcome.DEDUP_WAITING
-        if self.parked:
-            return JobOutcome.PARKED
-        if self.retry_scheduled:
-            return JobOutcome.RETRY_SCHEDULED
-        if self.redelivered:
-            return JobOutcome.REDELIVERED
-        if self.deduplicated:
-            return JobOutcome.DEDUPLICATED
-        if self.skip_reason is not None:
-            return JobOutcome.SKIPPED
-        return JobOutcome.COMPLETED if self.success else JobOutcome.FAILED
+        return JobOutcome.SUPERSEDED if self.claim_lost else self._own_outcome
+
+    @property
+    def _own_outcome(self) -> JobOutcome:
+        """How the delivery ended, whether or not it still had the job by then."""
+        return self.ending or (JobOutcome.COMPLETED if self.success else JobOutcome.FAILED)
 
     @property
     def stored_state(self) -> str:
-        """The job row's state once this run ends (see :attr:`outcome`)."""
-        if self.retry_scheduled or self.parked:
-            return JobState.PENDING
-        if self.record_rate_stopped:
-            return JobState.CANCELLED
-        if self.deduplicated:
-            return JobState.DEDUPLICATED
-        return JobState.COMPLETED if self.success else JobState.FAILED
+        """The job row's state once this run ends (see :attr:`outcome`). ``KeyError`` for an
+        outcome that writes none."""
+        return STORED_STATE[self._own_outcome]
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary."""
@@ -244,7 +227,7 @@ class JobStats:
             **({"error_history": self.error_history} if self.error_history is not None else {}),
             **(
                 {"retry_scheduled": True, "retry_in_seconds": self.retry_in_seconds}
-                if self.retry_scheduled
+                if self.ending is JobOutcome.RETRY_SCHEDULED
                 else {}
             ),
             # Only under a record rate limit, so other jobs' stats keep their shape.
@@ -268,7 +251,11 @@ class JobStats:
                 else {}
             ),
             # The run ended while the job waited for tokens: it stopped mid-send.
-            **({"record_rate_stopped": True} if self.record_rate_stopped else {}),
+            **(
+                {"record_rate_stopped": True}
+                if self.ending is JobOutcome.RECORD_RATE_STOPPED
+                else {}
+            ),
             # Only for a job that was parked, so other jobs' stats keep their shape.
             **({"record_rate_parks": self.record_rate_parks} if self.record_rate_parks else {}),
             **({"transformed_per_slice": True} if self.transformed_per_slice else {}),
@@ -278,7 +265,7 @@ class JobStats:
                     "records_left": self.records_left,
                     "resume_in_seconds": round(self.resume_in_seconds, 3),
                 }
-                if self.parked
+                if self.ending is JobOutcome.PARKED
                 else {}
             ),
             # Only when the job started pipelines, so other jobs' stats keep their shape.
@@ -315,7 +302,7 @@ class JobStats:
     def failed(self) -> bool:
         """Whether the job ended by an error. Stopped because its run was ended (a cancel
         while it waited for its record rate), it has a message but did not fail."""
-        return not self.success and not self.record_rate_stopped
+        return not self.success and self.ending is not JobOutcome.RECORD_RATE_STOPPED
 
     def decide_trace(self) -> None:
         """Decide whether this job's trace is kept, and note it to be stored.

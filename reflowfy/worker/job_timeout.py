@@ -30,6 +30,7 @@ from reflowfy.sources.step_fetch import fetch_threads
 CANCEL_GRACE_SECONDS = 10.0
 THREAD_GRACE_SECONDS = 5.0
 
+
 def job_timeout_seconds() -> float:
     """The limit (0: none). ``ValueError`` for anything but a number of seconds."""
     raw = os.getenv("JOB_TIMEOUT_SECONDS", "").strip() or "0"

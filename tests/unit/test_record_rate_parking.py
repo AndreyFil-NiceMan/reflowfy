@@ -36,6 +36,7 @@ from reflowfy.store.models import Base, Execution, Job, PipelineStart, Processed
 from reflowfy.store.token_bucket import record_bucket_key
 from reflowfy.transformations.base import BaseTransformation
 from reflowfy.transformations.decorators import transformation
+from reflowfy.observability.metrics import JobOutcome
 from reflowfy.worker import executor as executor_mod
 from reflowfy.worker import parking
 from reflowfy.worker.executor import WorkerExecutor
@@ -278,14 +279,17 @@ def test_every_stat_says_how_two_deliveries_make_one(monkeypatch: Any) -> None:
     stats.dedup_waits = stats.record_rate_parks = 1
     stats.destinations = stats.destinations_failed_optional = stats.retry_count = 1
     stats.sent_by_earlier_run = stats.transformed_per_slice = True
-    stats.retry_scheduled = stats.record_rate_stopped = stats.parked = True
     stats.step_retries = {"s": 1}
     stats.source_fetches = {"S": {}}
     stats.error_history = []
     stats.record_rate_limit = 60.0
     stats.started_pipelines = {"p": {"runs": 1}}
 
-    assert set(stats.to_dict()) == set(STATS)
+    keys = set()
+    for ending in (None, *JobOutcome):
+        stats.ending = ending
+        keys |= set(stats.to_dict())
+    assert keys == set(STATS)
 
 
 def test_merged_stats_keep_the_steps_of_the_first_delivery() -> None:
@@ -1157,7 +1161,7 @@ async def test_disconnect_during_checkpoint_preserves_every_record(
 
     async def disconnect(self, execution_id, job_id, stats, retry, **kwargs):
         nonlocal failures
-        if stats.parked and failures < 4:
+        if stats.ending is JobOutcome.PARKED and failures < 4:
             if committed and failures == 0:
                 await original(self, execution_id, job_id, stats, retry, **kwargs)
             failures += 1

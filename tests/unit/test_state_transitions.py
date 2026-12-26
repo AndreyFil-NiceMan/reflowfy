@@ -257,6 +257,53 @@ def test_a_worker_that_lost_its_job_does_not_write_it(db, db_path, taken_to):
     assert stats.claim_lost and stats.outcome == JobOutcome.SUPERSEDED
 
 
+def test_a_stopped_job_that_lost_its_claim_is_superseded(db, db_path):
+    """It stopped because its run ended, but the row was no longer its to write: counted as
+    stopped, one job showed twice, under the delivery that has it too."""
+    _execution(db)
+    _job(db, "pending")
+    worker = _worker(db_path)
+    stats = _claimed(worker)
+    db.query(Job).update({"claimed_by": "another"})
+    db.commit()
+
+    stats.ending = JobOutcome.RECORD_RATE_STOPPED
+    assert _run(worker._update_job_in_db("e", "j", stats)) is False
+
+    assert stats.outcome == JobOutcome.SUPERSEDED
+    assert _job_row(db).state == "running"
+
+
+def test_an_outcome_that_writes_no_row_has_no_state():
+    """It answered "completed" before: right only because nobody asked."""
+    stats = JobStats()
+    stats.success = True
+    assert stats.stored_state == "completed"
+    stats.ending = JobOutcome.REDELIVERED
+    with pytest.raises(KeyError):
+        stats.stored_state
+
+
+@pytest.mark.parametrize(
+    "ending, state",
+    [
+        (JobOutcome.RECORD_RATE_STOPPED, "cancelled"),
+        (JobOutcome.DEDUPLICATED, "failed"),
+        (None, "failed"),
+    ],
+)
+def test_a_refused_outcome_fails_the_job_unless_its_run_had_ended(db, db_path, ending, state):
+    _execution(db)
+    _job(db, "pending")
+    worker = _worker(db_path)
+    stats = _claimed(worker)
+    stats.success, stats.ending = True, ending
+
+    _run(worker._save_refused_outcome("e", "j", stats, ValueError("refused")))
+
+    assert _job_row(db).state == state and not stats.success
+
+
 def test_two_deliveries_only_the_owner_writes(db, db_path):
     """A stalled first worker and the one that claimed the requeued job both finish."""
     _execution(db)
@@ -326,7 +373,9 @@ def test_a_failed_retry_write_of_a_lost_job_writes_nothing(db, db_path):
     db.query(Job).update({"state": JobState.CANCELLED})
     db.commit()
 
-    payload = {"metadata": {"job_retry": JobRetryConfig(max_retries=2, backoff_seconds=1).to_dict()}}
+    payload = {
+        "metadata": {"job_retry": JobRetryConfig(max_retries=2, backoff_seconds=1).to_dict()}
+    }
     stats.success = False
     stats.error = "boom"
     _run(worker._finish_failed_job(payload, "e", "j", stats, ConnectionError("boom")))

@@ -52,6 +52,7 @@ from reflowfy.execution.content_dedup import (
 )
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.observability.logging import get_logger
+from reflowfy.observability.metrics import JobOutcome
 from reflowfy.observability.tracing import inject_trace_context
 from reflowfy.store.db_clock import utc_now
 from reflowfy.store.db_errors import is_deadlock, is_unreachable
@@ -549,6 +550,8 @@ class JobStore:
             if previous is not None and previous.retries:
                 stats.retry_count, stats.error_history = previous.retries, previous.history
 
+        parked = stats.ending is JobOutcome.PARKED
+
         async def write() -> JobWrite:
             if require_ended:
                 return await self._write_job_row(
@@ -572,7 +575,7 @@ class JobStore:
                         exc_info=True,
                         extra={"event": "job_outcome_not_saved", "attempts": attempt},
                     )
-                    if stats.success and not (stats.parked or is_unreachable(e)):
+                    if stats.success and not (parked or is_unreachable(e)):
                         return await self._save_refused_outcome(execution_id, job_id, stats, e)
                     return JobWrite.UNSAVED
                 logger.warning(
@@ -594,8 +597,14 @@ class JobStore:
         times, then failed as "Worker lost". Not retried: what was refused is refused again.
         """
         cause = getattr(error, "orig", None) or error
-        did = "had nothing new to send" if stats.deduplicated else "sent its records"
-        stats.success = stats.deduplicated = False
+        did = (
+            "had nothing new to send"
+            if stats.ending is JobOutcome.DEDUPLICATED
+            else "sent its records"
+        )
+        stats.success = False
+        if stats.ending is not JobOutcome.RECORD_RATE_STOPPED:  # that one stays cancelled
+            stats.ending = None
         stats.pipeline_starts, stats.started_pipelines = [], {}
         stats.error_type = failure_type(error)
         stats.error = mask_error_text(
@@ -638,6 +647,7 @@ class JobStore:
                 from sqlalchemy import select, update
 
                 state = stats.stored_state
+                parked = stats.ending is JobOutcome.PARKED
                 now = utc_now()
 
                 # Update job state
@@ -653,20 +663,22 @@ class JobStore:
                     "processed_records": stats_dict.get("records_output", stats.records_output),
                     "stats": storable(stats_dict),
                 }
-                if stats.parked:
-                    # Back in the queue with the position it reached; the next delivery
-                    # gets the full JOB_MAX_ATTEMPTS lease budget, like a retry.
+                if stats.parked_sent is not None:
+                    # Where its saved plan stands. One that is over is done with it; a failed
+                    # job keeps it, and so does one job_retry sends again: run again, it
+                    # sends on from its position.
+                    done = state in _PLAN_DONE
                     update_data.update(
-                        queued(stats.resume_in_seconds), attempts=0, parked_sent=stats.parked_sent
+                        without_plan() if done else {"parked_sent": stats.parked_sent}
                     )
+                if parked:
+                    # Back in the queue; the next delivery gets the full JOB_MAX_ATTEMPTS
+                    # lease budget, like a retry.
+                    update_data.update(queued(stats.resume_in_seconds), attempts=0)
                     if stats.parked_plan is not None:
                         update_data["parked_records"], _ = await asyncio.to_thread(
                             encode_json, stats.parked_plan
                         )
-                elif stats.parked_sent is not None and state in _PLAN_DONE:
-                    # Done with its saved records. A failed one keeps them, and so does one
-                    # job_retry sends again (pending): run again, it sends on from its position.
-                    update_data.update(without_plan())
                 if retry_in is not None:
                     update_data.update(queued(retry_in), attempts=0)
 
@@ -679,7 +691,7 @@ class JobStore:
                 # by job_id alone, so a worker whose lease expired overwrote a job that
                 # was cancelled, failed by the sweep, or running on another worker.
                 stmt = update(Job).where(*self._owned(job_id, stats.claim_token))
-                if retry_in is not None or stats.parked or require_ended:
+                if retry_in is not None or parked or require_ended:
                     # A job of an execution that was cancelled or force-failed meanwhile
                     # is not put back in the queue (nothing would ever take it).
                     stmt = stmt.where(
@@ -713,7 +725,7 @@ class JobStore:
                         self._claim_lost(stats, None)
                         return JobWrite.SUPERSEDED
                     if (
-                        stats.parked
+                        parked
                         and stats.claim_token is not None
                         and current[1] == stats.claim_token
                         and current[2] == stats.parked_sent
@@ -738,7 +750,7 @@ class JobStore:
                         return JobWrite.EXECUTION_ENDED
                     return JobWrite.UNSAVED
 
-                if "parked_records" in update_data and not stats.parked:
+                if "parked_records" in update_data and not parked:
                     await db.execute(drop_chunks(job_id))
 
                 if retry_in is None and state in (JobState.COMPLETED, JobState.DEDUPLICATED):
@@ -925,7 +937,7 @@ class JobStore:
             retry_number = previous_count + 1
             delay = retry.delay_for(retry_number, error)
             stats.retry_count = retry_number
-            stats.retry_scheduled = True
+            stats.ending = JobOutcome.RETRY_SCHEDULED
             stats.retry_in_seconds = round(delay, 3)
             if await self._update_job_in_db(execution_id, job_id, stats, retry_in=delay):
                 logger.info(
@@ -945,8 +957,7 @@ class JobStore:
                 return
             # The execution ended meanwhile (cancelled, force-failed): no retry.
             stats.retry_count = previous_count
-            stats.retry_scheduled = False
-            stats.retry_in_seconds = None
+            stats.ending = None
             if stats.claim_lost:
                 return  # not ours to write any more (logged by _write_job_row)
         else:
@@ -1159,14 +1170,14 @@ class JobStore:
             return
         stats.outcome_saved = True
         if state == JobState.CANCELLED:
-            stats.cancelled = True
+            stats.ending = JobOutcome.CANCELLED
             logger.info(
                 "Execution ended while another job was sending some of the job's records; "
                 "nothing was sent",
                 extra={"event": "job_cancelled"},
             )
             return
-        stats.dedup_waiting = True
+        stats.ending = JobOutcome.DEDUP_WAITING
         logger.info(
             "At least %d of the job's records are being sent by another job: waiting %.1fs for "
             "its outcome",

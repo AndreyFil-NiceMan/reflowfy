@@ -229,4 +229,4 @@ async def test_a_job_whose_optional_destinations_all_worked_gives_back_nothing(
     assert stats.success and stats.destinations_failed_optional == 0
     assert worker_logs.events("dedup_optional_released") == []
     again = await _run(dedup_worker, "j2")
-    assert again.deduplicated  # every claim was kept
+    assert again.outcome == "deduplicated"  # every claim was kept

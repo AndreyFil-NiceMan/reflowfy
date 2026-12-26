@@ -114,7 +114,7 @@ async def test_overlapping_jobs_send_each_record_once(register, worker):  # noqa
     assert [r["id"] for r in dest.sent] == list(range(1, 151))
     assert (first.records_output, first.records_deduplicated) == (100, 0)
     assert (second.records_output, second.records_deduplicated) == (50, 51)
-    assert second.success and not second.deduplicated  # partly new: a completed job
+    assert second.success and second.outcome != "deduplicated"  # partly new: a completed job
     assert second.to_dict()["records_deduplicated"] == 51
     assert "51 of 101 records already processed — dropped" in logs
     assert deduplicated_records("rd-overlap") == before + 51
@@ -129,7 +129,11 @@ async def test_a_job_with_nothing_new_is_deduplicated(register, worker):  # noqa
     again = await _run(worker, "rd-full", "b", list(reversed(_ids(1, 3))))  # order is irrelevant
 
     assert len(dest.sent) == 3
-    assert again.deduplicated and again.records_output == 0 and again.records_deduplicated == 3
+    assert (
+        again.outcome == "deduplicated"
+        and again.records_output == 0
+        and again.records_deduplicated == 3
+    )
     # It sent to nothing, so it names no destination; the job that sent names its class.
     assert "destination_type" not in again.to_dict()
     assert worker.updates[0].to_dict()["destination_type"] == "FakeDest"
@@ -193,7 +197,7 @@ async def test_a_key_function_sees_runtime_params(register, worker):  # noqa: F8
     await _run(worker, "rd-tenant", "b", _ids(1, 2), **tenant("y"))
     again = await _run(worker, "rd-tenant", "c", _ids(1, 2), **tenant("x"))
     assert len(dest.sent) == 4
-    assert again.deduplicated
+    assert again.outcome == "deduplicated"
 
 
 async def test_jobs_tagged_for_another_tenant_are_new_work(register, worker):  # noqa: F811
@@ -210,7 +214,7 @@ async def test_jobs_tagged_for_another_tenant_are_new_work(register, worker):  #
         worker, "rd-jobparams", "c", _ids(1, 1), job_params={"tenant": "x", "pushed_records": [3]}
     )
     assert len(dest.sent) == 2
-    assert same.deduplicated
+    assert same.outcome == "deduplicated"
 
 
 async def test_a_job_whose_transformations_drop_everything_is_not_a_duplicate(
@@ -219,7 +223,7 @@ async def test_a_job_whose_transformations_drop_everything_is_not_a_duplicate(
     dest = FakeDest()
     register(FakePipeline("rd-empty", dest, transformations=[DropAll()]))
     stats = await _run(worker, "rd-empty", "a", _ids(1, 2))
-    assert stats.success and not stats.deduplicated and stats.records_deduplicated == 0
+    assert stats.success and stats.outcome != "deduplicated" and stats.records_deduplicated == 0
 
 
 async def test_a_job_whose_transformations_drop_everything_sends_nothing(
@@ -440,10 +444,10 @@ async def test_a_retry_leaves_out_the_records_already_acknowledged(add, worker):
     retried = await _run(worker, "rd-partial", "a", _ids(1, 5))
 
     assert _sent_ids(dest) == [1, 2, 3, 4, 5]
-    assert retried.success and not retried.deduplicated
+    assert retried.success and retried.outcome != "deduplicated"
     assert (retried.records_output, retried.records_deduplicated) == (2, 3)
     other = await _run(worker, "rd-partial", "b", _ids(1, 5))  # and another job's run too
-    assert other.deduplicated
+    assert other.outcome == "deduplicated"
 
 
 async def test_a_fan_out_retry_sends_each_destination_what_it_misses(add, worker):
@@ -555,7 +559,7 @@ async def test_a_job_that_had_sent_everything_completes_and_keeps_its_starts(
 
     rerun = await _run(worker, "rd-all-sent", "a", _ids(1, 2))
 
-    assert rerun.success and not rerun.deduplicated
+    assert rerun.success and rerun.outcome != "deduplicated"
     assert (rerun.records_output, rerun.records_deduplicated) == (0, 2)
     assert dropped == [] and _sent_ids(dest) == [1, 2]
 

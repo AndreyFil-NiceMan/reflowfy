@@ -26,6 +26,7 @@ from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.exceptions import DestinationError
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.transformations.base import BaseTransformation
+from reflowfy.observability.metrics import JobOutcome
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.job_stats import JobStats
 
@@ -424,7 +425,7 @@ class TestContentDedup:
 
         assert ok is True
         (stats,) = stub_worker.updates
-        assert stats.deduplicated is True and stats.records_output == 0
+        assert stats.outcome == "deduplicated" and stats.records_output == 0
         assert stats.records_deduplicated == 2
         assert "Content already processed — deduplicated" in logs
         assert processed("p2-dedup", "deduplicated") == before + 1
@@ -583,7 +584,7 @@ class TestUpdateJobInDb:
         url = await _make_db(tmp_path, {"j": "running"})
         worker = WorkerExecutor(database_url=url)
         stats = JobStats()
-        stats.success = stats.deduplicated = True
+        stats.success, stats.ending = True, JobOutcome.DEDUPLICATED
         try:
             await worker._update_job_in_db("e", "j", stats)
         finally:
