@@ -35,8 +35,7 @@ from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.planning import ResolvedPlan, chunk
-from reflowfy.core.delivery import delivering
-from reflowfy.core.record_rate import delivery_scope
+from reflowfy.core.delivery import delivering, delivery_scope
 from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.record_rate import JobPacer, LocalBucket, tokens_for

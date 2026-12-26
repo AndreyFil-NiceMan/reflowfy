@@ -19,7 +19,6 @@ from reflowfy.core.delivery import current_delivery
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.core.health import log_unhealthy
 from reflowfy.core.http_errors import is_permanent
-from reflowfy.core.record_rate import observing_sends, report_sent
 from reflowfy.core.record_steps import default_record_concurrency
 from reflowfy.core.record_templates import fill, has_placeholders, json_problem
 from reflowfy.core.s3_settings import (
@@ -30,7 +29,7 @@ from reflowfy.core.s3_settings import (
 )
 from reflowfy.destinations.api import KEEP_ENCODED_BYTES
 from reflowfy.destinations.base import BaseDestination, RetryConfig
-from reflowfy.destinations.delivered import mark_written, still_to_send
+from reflowfy.destinations.delivered import still_to_send
 from reflowfy.observability.logging import get_logger
 
 if TYPE_CHECKING:
@@ -101,8 +100,6 @@ class S3Destination(BaseDestination):
     slice. With ``per_record=True`` each record is an object of its own, at the ``key``
     filled from it.
     """
-
-    reports_acks = True
 
     def __init__(
         self,
@@ -362,10 +359,7 @@ class S3Destination(BaseDestination):
                         self._used_pool.forget_health(self.health_key())
                     failures.append(_failure(e, item, total))
                     return
-            for position in item.positions:
-                mark_written(self, position)
-            if observing_sends():
-                await report_sent(self, [records[i] for i in item.positions], metadata)
+            await self._acknowledged(records, item.positions, metadata)
 
         concurrency = self.send_concurrency or default_record_concurrency()
         await for_each_concurrently(pending, concurrency, write)

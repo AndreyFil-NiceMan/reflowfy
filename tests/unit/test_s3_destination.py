@@ -19,13 +19,10 @@ from urllib.parse import unquote
 import pytest
 from botocore.config import Config
 
-from reflowfy.core.delivery import current_delivery, delivering
+from reflowfy.core.delivery import acknowledged_scope, current_delivery, delivering
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.core.health import health_reasons
-from reflowfy.core.record_rate import (
-    acknowledged_scope,
-    record_rate_scope,
-)
+from reflowfy.core.record_rate import record_rate_scope
 from reflowfy.core.record_templates import TemplateError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.secrets import SecretRef

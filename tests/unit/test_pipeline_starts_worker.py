@@ -664,7 +664,7 @@ async def test_a_retry_after_a_refused_success_sends_only_what_went_nowhere(
     """What was sent is not sent again, but the child runs, refused with the outcome, start:
     for a ``pipeline_destination`` they are the only delivery there is."""
     from reflowfy import pipeline_destination
-    from reflowfy.core.record_rate import report_sent
+    from reflowfy.core.delivery import report_sent
 
     class Reporting(_Destination):
         async def send_with_retry(self, records: List[Any], params: Any) -> None:

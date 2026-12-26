@@ -682,7 +682,7 @@ async def test_a_retry_after_part_of_a_send_asks_for_the_child_with_every_record
     db, db_file, monkeypatch, seconds: str, per_slice: bool
 ) -> None:
     """The records its failed run had sent were left out of the child run's as well."""
-    from reflowfy.core.record_rate import report_sent
+    from reflowfy.core.delivery import report_sent
 
     class Partly(_Sent):
         broken = True
@@ -1497,7 +1497,7 @@ async def test_a_slice_sent_by_a_failed_run_keeps_the_jobs_child_run(
     db, db_file, monkeypatch
 ) -> None:
     """The first slice arrived, then its delivery failed; another job sent the rest."""
-    from reflowfy.core.record_rate import report_sent
+    from reflowfy.core.delivery import report_sent
 
     class Reports(_Sent):
         broken = True

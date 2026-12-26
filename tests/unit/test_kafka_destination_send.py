@@ -742,14 +742,14 @@ class TestRetryResumes:
         records = [{"n": n} for n in range(5)]
 
         from types import SimpleNamespace
-        from reflowfy.core.record_rate import record_rate_scope
+        from reflowfy.core.delivery import delivery_scope
 
         acknowledged = []
 
         def observe(record, name, params):
             acknowledged.append(record["n"])
 
-        with record_rate_scope(None, pipeline=SimpleNamespace(on_record_sent=observe)):
+        async with delivery_scope(None, None, SimpleNamespace(on_record_sent=observe)):
             await dest.send_with_retry(records)
         assert sorted(acknowledged) == list(range(5))
 

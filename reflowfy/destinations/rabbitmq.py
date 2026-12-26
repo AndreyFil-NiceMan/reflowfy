@@ -37,11 +37,10 @@ from yarl import URL
 
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.core.health import log_unhealthy
-from reflowfy.core.record_rate import observing_sends, report_sent
 from reflowfy.core.record_templates import fill, has_placeholders
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.destinations.base import BaseDestination, RetryConfig
-from reflowfy.destinations.delivered import mark_written, still_to_send
+from reflowfy.destinations.delivered import still_to_send
 from reflowfy.destinations.message_fields import (
     build_headers,
     check_headers,
@@ -105,7 +104,6 @@ class RabbitMQDestination(BaseDestination):
 
     # A record rate limit sends the job in slices of about a second's worth of records.
     record_pacing = "slices"
-    reports_acks = True
 
     def __init__(
         self,
@@ -281,10 +279,7 @@ class RabbitMQDestination(BaseDestination):
                 window = pending[start : start + CONFIRM_WINDOW]
                 failed, stalled = await self._publish(exchange, messages, window, timeout)
                 confirmed = [i for i in window if i not in failed]
-                for index in confirmed:
-                    mark_written(self, index)
-                if confirmed and observing_sends():
-                    await report_sent(self, [records[i] for i in confirmed], metadata)
+                await self._acknowledged(records, confirmed, metadata)
                 if stalled:
                     raise asyncio.TimeoutError()
                 if failed:

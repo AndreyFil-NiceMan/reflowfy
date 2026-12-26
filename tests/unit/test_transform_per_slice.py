@@ -14,7 +14,7 @@ import pytest
 
 from reflowfy import SkipJob, SkipRecord, elastic_source, mock_source, transformation
 from reflowfy.core.pipeline_starts import start_pipeline
-from reflowfy.core.record_rate import report_sent
+from reflowfy.core.delivery import report_sent
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.destinations.decorators import destination as record_destination
 from reflowfy.destinations.pipeline import pipeline_destination

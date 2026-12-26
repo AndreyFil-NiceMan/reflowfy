@@ -22,7 +22,7 @@ than it expected (a send that failed part way, a group skipped). What a worker h
 stays within one lease per run, so the bound above is unchanged.
 
 A missing bucket means the execution was cancelled or failed while the job ran:
-:class:`~reflowfy.core.record_rate.RecordRateStopped`, and the job stops sending. A
+:class:`~reflowfy.core.exceptions.RecordRateStopped`, and the job stops sending. A
 database error is waited out (with backoff): the limit is never exceeded.
 """
 
@@ -35,7 +35,7 @@ import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
 from reflowfy.core.exceptions import PipelineError
-from reflowfy.core.record_rate import RecordRateStopped
+from reflowfy.core.exceptions import RecordRateStopped
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.observability.logging import get_logger
 from reflowfy.store import token_bucket

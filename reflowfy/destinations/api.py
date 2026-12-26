@@ -35,9 +35,9 @@ from reflowfy.core.http_errors import (
     log_response_body,
     retry_after_seconds,
 )
-from reflowfy.core.record_rate import observing_sends, pay_once, report_sent
+from reflowfy.core.record_rate import pay_once
 from reflowfy.core.retry import destination_defaults, retry_async
-from reflowfy.destinations.delivered import in_one_send, mark_written, still_to_send
+from reflowfy.destinations.delivered import in_one_send, still_to_send
 from reflowfy.core.record_templates import (
     PLACEHOLDER,
     TemplateError,
@@ -390,7 +390,6 @@ class ApiDestination(BaseDestination):
         }
         super().__init__(config, retry_config)
         # A record rate limit: one token per request; a single batch request cannot follow one.
-        self.reports_acks = bool(per_record)
         self.record_pacing = "per_request" if per_record else "refuse"
         # A function is not config: its repr is an address (like Kafka's headers=).
         self._headers_fn = headers_fn
@@ -562,9 +561,7 @@ class ApiDestination(BaseDestination):
             waiting.discard(task)
             if not written:
                 return
-            mark_written(self, index)
-            if observing_sends():
-                await report_sent(self, [records[index]], metadata)
+            await self._acknowledged(records, [index], metadata)
 
         async def send_one(_: int, index: int) -> None:
             if failures:

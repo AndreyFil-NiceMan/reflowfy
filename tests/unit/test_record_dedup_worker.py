@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.runtime_params import RuntimeParams
 from reflowfy.core.exceptions import DestinationError
-from reflowfy.core.record_rate import report_sent
+from reflowfy.core.delivery import report_sent
 from reflowfy.destinations.base import BaseDestination, RetryConfig
 from reflowfy.destinations.fan_out import fan_out
 from reflowfy.destinations.kafka import KafkaDestination
@@ -386,8 +386,6 @@ async def test_a_fan_out_job_names_the_classes_it_sent_to(request, worker):
 class _Partial(_Kept):
     """Acknowledges record by record (as Kafka and the per-record API do) and fails on
     ``broken`` ids until they are cleared."""
-
-    reports_acks = True
 
     def __init__(self, topic: str, broken: Any = ()) -> None:
         super().__init__(topic)

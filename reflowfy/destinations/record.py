@@ -66,7 +66,7 @@ from typing import (
 
 from typing_extensions import Concatenate
 
-from reflowfy.core.record_rate import RecordRateNotSupported, RecordRateStopped
+from reflowfy.core.record_rate import RecordRateNotSupported
 from reflowfy.core.async_utils import (
     await_user_code,
     call_user_code,
@@ -77,7 +77,7 @@ from reflowfy.core.async_utils import (
 from reflowfy.core.options import option_binder
 from reflowfy.core.exceptions import PipelineError, SkipJob, SkipRecord, error_name
 from reflowfy.destinations.base import BaseDestination, ConnectionPool, check_concurrency
-from reflowfy.core.exceptions import DestinationError
+from reflowfy.core.exceptions import DestinationError, RecordRateStopped
 from reflowfy.observability.logging import get_logger
 from reflowfy.core.spans import add_event, open_step
 from reflowfy.core.record_steps import (

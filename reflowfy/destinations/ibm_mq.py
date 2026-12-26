@@ -37,10 +37,9 @@ from opentelemetry import trace
 from reflowfy.core.async_utils import run_in_thread
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.core.health import log_unhealthy
-from reflowfy.core.record_rate import observing_sends, report_sent
 from reflowfy.core.record_templates import fill
 from reflowfy.destinations.base import BaseDestination, RetryConfig
-from reflowfy.destinations.delivered import mark_written, still_to_send
+from reflowfy.destinations.delivered import still_to_send
 from reflowfy.destinations.message_fields import computed, json_value
 from reflowfy.observability.logging import get_logger
 
@@ -326,7 +325,6 @@ class IBMMQDestination(BaseDestination):
 
     # A record rate limit sends the job in slices of about a second's worth of records.
     record_pacing = "slices"
-    reports_acks = True
 
     def __init__(
         self,
@@ -598,10 +596,7 @@ class IBMMQDestination(BaseDestination):
                     )
                 raise _failure(doing, e) from e
             units += 1
-            for index in unit:
-                mark_written(self, index)
-            if observing_sends():
-                await report_sent(self, [records[i] for i in unit], metadata)
+            await self._acknowledged(records, unit, metadata)
         logger.debug(
             "Sent %d messages to %s in %d units of work",
             len(pending),

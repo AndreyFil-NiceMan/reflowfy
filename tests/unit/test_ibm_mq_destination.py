@@ -20,7 +20,7 @@ from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
 import reflowfy
 import reflowfy.destinations.ibm_mq as ibm_mq
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
-from reflowfy.core.record_rate import record_rate_scope
+from reflowfy.core.delivery import delivery_scope
 from reflowfy.core.secrets import secret
 from reflowfy.destinations.base import RetryConfig
 from reflowfy.destinations.ibm_mq import IBMMQDestination, ibm_mq_destination
@@ -568,8 +568,9 @@ class TestErrors:
         mq.stat_reasons = [0, 2053]
         seen: List[int] = []
         pipeline = SimpleNamespace(on_record_sent=lambda r, d, p: seen.append(r["id"]))
-        with record_rate_scope(None, pipeline=pipeline), pytest.raises(DestinationError):
-            await destination().send(records(4))
+        async with delivery_scope(None, None, pipeline):
+            with pytest.raises(DestinationError):
+                await destination().send(records(4))
         assert seen == [0, 1]
 
 

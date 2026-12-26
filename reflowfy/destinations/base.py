@@ -18,17 +18,16 @@ from typing import (
 )
 
 from reflowfy.core.async_utils import await_user_code
+from reflowfy.core.delivery import report_sent
 from reflowfy.core.record_rate import (
     RecordRateNotSupported,
     current_pacer,
     first_attempts,
-    observing_sends,
-    report_sent,
 )
 from reflowfy.core.spans import annotate
 from reflowfy.core.retry import RetryConfig, destination_defaults, retry_async
 from reflowfy.core.secrets import redact_config
-from reflowfy.destinations.delivered import one_send
+from reflowfy.destinations.delivered import mark_written, one_send
 from reflowfy.destinations.pool import ConnectionPool, loop_pool
 
 # Re-exported: pipelines written before these moved to core.exceptions import them from here.
@@ -65,7 +64,6 @@ class BaseDestination(ABC):
     """
 
     record_pacing: RecordPacing = "batch"
-    reports_acks = False  # API and Kafka observe individual successes, even on partial failure
 
     def __init__(self, config: Dict[str, Any], retry_config: Optional[RetryConfig] = None):
         """
@@ -236,13 +234,6 @@ class BaseDestination(ABC):
         pacer = current_pacer()
         if pacer is None or self.record_pacing == "none" or not records:
             await self._send_retrying(records, metadata)
-            if (
-                records
-                and not self.reports_acks
-                and self.record_pacing != "none"
-                and observing_sends()
-            ):
-                await report_sent(self, records, metadata)
             return
         if self.record_pacing == "refuse":
             raise RecordRateNotSupported(
@@ -267,14 +258,12 @@ class BaseDestination(ABC):
                 await pacer.acquire(size)
             part = records[start : start + size]
             await self._send_retrying(part, metadata)
-            if not self.reports_acks and observing_sends():
-                await report_sent(self, part, metadata)
             start += len(part)
 
     async def _send_retrying(self, records: List[Any], metadata: Optional[Dict[str, Any]]) -> None:
         # A destination that writes record by record skips, on a retry, the records the
         # failed attempt already wrote (reflowfy.destinations.delivered).
-        with one_send(self):
+        with one_send(self) as written:
             await retry_async(
                 lambda: await_user_code(self.send(records, metadata)),
                 self.retry_config,
@@ -283,6 +272,24 @@ class BaseDestination(ABC):
                 # A per-record API send retries each request itself.
                 final=lambda e: isinstance(e, DestinationError) and e.retried_by is self,
             )
+        # A destination that acknowledges nothing itself took them all, now that it returned.
+        if records and not written and self.record_pacing != "none":
+            await report_sent(self, records, metadata)
+
+    async def _acknowledged(
+        self, records: List[Any], positions: Sequence[int], metadata: Optional[Dict[str, Any]]
+    ) -> None:
+        """The records at ``positions`` are written: say so as soon as it is known.
+
+        A retry of this send leaves them out, and whoever follows the job's sends (content
+        dedup, the pacer's progress, ``on_record_sent``) is told, even if the send then fails.
+        A destination that never calls this is taken to have written everything it was given
+        when its ``send`` returns.
+        """
+        for position in positions:
+            mark_written(self, position)
+        if positions:
+            await report_sent(self, [records[i] for i in positions], metadata)
 
     def __repr__(self) -> str:
         # Shown in logs and tracebacks: credentials (sasl_password, auth_token,
