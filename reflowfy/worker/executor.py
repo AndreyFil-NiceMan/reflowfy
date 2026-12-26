@@ -144,16 +144,7 @@ class _Park:
 
 
 class WorkerExecutor(JobParking):
-    """Executes jobs on worker nodes with async I/O.
-
-    Responsibilities:
-    1. Load transformations from registry
-    2. Apply transformations to records
-    3. Check destination health (async)
-    4. Send to destination with retries (async)
-    5. Rate limiting
-    6. Update job status directly in PostgreSQL (async)
-    """
+    """Runs the jobs a worker takes, one at a time (:meth:`execute_job`)."""
 
     #: Told each delivery's outcome once it ends (the worker's presence row counts them).
     on_outcome: Optional[Callable[[metrics.JobOutcome], None]] = None

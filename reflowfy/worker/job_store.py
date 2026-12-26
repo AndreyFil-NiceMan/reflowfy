@@ -149,15 +149,8 @@ class JobStore:
     stopping = False
 
     def __init__(self, database_url: Optional[str] = None):
-        """
-        Initialize worker executor.
-
-        Args:
-            database_url: PostgreSQL connection URL
-        """
         self.database_url, connect_args = async_engine_settings(database_url or env_database_url())
 
-        # Create async database engine and session factory
         self._engine = create_async_engine(
             self.database_url,
             poolclass=AsyncAdaptedQueuePool,
@@ -498,10 +491,7 @@ class JobStore:
         require_ended: bool = False,
     ) -> JobWrite:
         """
-        Update job status directly in PostgreSQL asynchronously.
-
-        Note: Only updates the jobs table. The reflow manager syncs
-        execution counts from the jobs table via _sync_counts_from_db().
+        Write how the delivery ended (``stats``) on its job row.
 
         Args:
             execution_id: Execution ID
@@ -615,7 +605,6 @@ class JobStore:
                 parked = stats.ending is JobOutcome.PARKED
                 now = utc_now()
 
-                # Update job state
                 stats.decide_trace()
                 stats_dict = stats.to_dict()
                 if stats.parked_sent is not None:

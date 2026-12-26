@@ -87,10 +87,10 @@ class Execution(Base):
     # A loop takes over only once the heartbeat is stale (see PipelineRunner).
     driver_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     driver_heartbeat_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    # False while the manager is still planning (saving) the execution's jobs, True once
-    # every job is saved.
     # Only plans positively identified as distributed may be taken over online.
     distributed_plan: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    # False while the manager is still planning (saving) the execution's jobs, True once
+    # every job is saved.
     plan_complete: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # Completed with nothing to move: the source planned no jobs, or every job fetched
     # 0 records. Set with the terminal state, so an empty run is not an ordinary success.
@@ -128,7 +128,6 @@ class Execution(Base):
         BigInteger, nullable=True, default=0
     )
 
-    # Relationship to jobs
     jobs: Mapped[List["Job"]] = relationship(
         "Job", back_populates="execution", cascade="all, delete-orphan"
     )
@@ -237,7 +236,6 @@ class Job(Base):
         String(255), ForeignKey("executions.execution_id"), nullable=False, index=True
     )
 
-    # Job data
     job_payload: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False)
     batch_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
@@ -246,12 +244,11 @@ class Job(Base):
     state: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
     # Times a worker has claimed (started) this job; caps lease re-dispatch.
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
-    # While unstarted, a b: marker may reserve a dispatch budget. The claim
-    # atomically replaces it. Only a running job has a worker ownership token.
     # Which delivery owns the running job: a token the worker's claim writes. The
     # heartbeat and every later write by that worker require it, so a worker whose
     # lease expired (and whose job another worker claimed, or a cancel took) cannot
-    # overwrite the row. None until the first claim.
+    # overwrite the row. None until the first claim. An unstarted job may hold a "b:"
+    # marker that reserves a dispatch budget (store/rate_budget.py): its claim spends it.
     claimed_by: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     # A job_retry retry scheduled by the worker: the job is pending but not dispatched
     # before this time. None for every other job.
@@ -271,7 +268,6 @@ class Job(Base):
     error_traceback: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     stats: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
 
-    # Timestamps
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
         default=host_now,
@@ -285,7 +281,6 @@ class Job(Base):
     dispatched_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
-    # Relationship to execution
     execution: Mapped["Execution"] = relationship("Execution", back_populates="jobs")
 
     def to_dict(self) -> Dict[str, Any]:
