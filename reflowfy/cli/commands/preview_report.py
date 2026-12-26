@@ -9,14 +9,12 @@ import json
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 import reflowfy
 from rich.markup import escape
 
-if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
-    pass
 from reflowfy.cli.utils import console, masked
 from reflowfy.core.authoring_checks import HookResultError
 from reflowfy.core.exceptions import DestinationError, PipelineError, SkipRecord
