@@ -64,14 +64,12 @@ job_processing_duration_seconds = Histogram(
     buckets=(0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600),
 )
 
-# Records metrics
 records_processed_total = Counter(
     "reflowfy_records_processed_total",
     "Total number of records processed",
     ["pipeline"],
 )
 
-# Records a per-record transformation dropped with SkipRecord
 records_skipped_total = Counter(
     "reflowfy_records_skipped_total",
     "Records a per-record transformation dropped with SkipRecord",
@@ -121,20 +119,17 @@ pipeline_starts_total = Counter(
     ["pipeline", "target", "status"],
 )
 
-# Records dropped by enable_duplicate_records=False: another job already sent them
 records_deduplicated_total = Counter(
     "reflowfy_records_deduplicated_total",
     "Total number of records not sent because another job already sent them",
     ["pipeline"],
 )
 
-# Worker metrics
 active_workers = Gauge(
     "reflowfy_active_workers",
     "Number of active workers",
 )
 
-# Pipeline execution metrics
 pipeline_executions_total = Counter(
     "reflowfy_pipeline_executions_total",
     "Total number of pipeline executions",

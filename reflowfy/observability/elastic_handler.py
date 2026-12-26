@@ -88,7 +88,6 @@ class ElasticLogHandler(logging.Handler):
             self._thread.join(timeout=5)
         super().close()
 
-    # --- internals ---
     def _build_client(self) -> Optional[Elasticsearch]:
         url = os.getenv("ELASTIC_LOG_URL")
         if not url:
