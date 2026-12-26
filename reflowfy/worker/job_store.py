@@ -302,7 +302,8 @@ class JobStore:
         due = or_(Job.next_attempt_at.is_(None), Job.next_attempt_at <= now)
         try:
             async with self._async_session() as db:
-                if stats is not None and stats.scheduler_url:
+                budget = stats.budget if stats is not None else None
+                if budget is not None:
                     # Read the reservation under the same lock as the claim. The
                     # subsequent UPDATE consumes it even on a stale Kafka delivery.
                     snapshot = (
@@ -313,7 +314,7 @@ class JobStore:
                                 Execution.rate_limit_changed_at,
                             )
                             .join(Execution, Job.execution_id == Execution.execution_id)
-                            .where(Job.job_id == job_id, Job.execution_id == stats.run_id)
+                            .where(Job.job_id == job_id, Job.execution_id == budget.execution_id)
                             .with_for_update(of=Job)
                         )
                     ).first()
@@ -321,9 +322,9 @@ class JobStore:
                         raise RuntimeError("Scheduled job has no matching execution")
                     # On reconnect the first attempt may already have consumed it.
                     if snapshot[0] != token:
-                        stats.saved_reservation = snapshot[0]
-                    stats.scheduled_rate = snapshot[1] or 0.0
-                    stats.revision = version(snapshot[2])
+                        budget.saved_reservation = snapshot[0]
+                    budget.rate = snapshot[1] or 0.0
+                    budget.revision = version(snapshot[2])
                 # A pending job whose job_retry backoff has not passed is not claimed: an
                 # old message delivered again must not cut the backoff short. Nor is a
                 # job of a paused execution (below).
@@ -388,7 +389,7 @@ class JobStore:
         except Exception as error:
             if is_unreachable(error):
                 raise
-            if stats is not None and (stats.scheduler_url or stats.record_rate_limit):
+            if stats is not None and stats.must_own:
                 raise
             logger.warning(
                 "Could not claim job (database error); running it anyway",
@@ -442,7 +443,7 @@ class JobStore:
         """
         if stats.claim_token is None:
             return True
-        if stats.scheduler_url or stats.record_rate_limit or stats.parked_sent is not None:
+        if stats.must_own:
             return await self._retry_db_operation(
                 lambda: self._check_claim(job_id, stats), "check_claim"
             )
@@ -464,7 +465,7 @@ class JobStore:
                         await db.execute(select(Job.state).where(Job.job_id == job_id))
                     ).scalar_one_or_none()
         except Exception:
-            if stats.scheduler_url or stats.record_rate_limit or stats.parked_sent is not None:
+            if stats.must_own:
                 raise
             logger.warning(
                 "Could not check the job's claim (database error); going ahead",

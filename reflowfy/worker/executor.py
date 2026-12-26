@@ -16,7 +16,7 @@ from typing import Any, Callable, Coroutine, Dict, List, Optional, cast
 
 import httpx
 
-from reflowfy.worker.rate_budget import BudgetClient
+from reflowfy.worker.rate_budget import BudgetClient, JobBudget
 from reflowfy.core.async_utils import await_user_code, call_hook
 from reflowfy.core.exceptions import (
     ForcedExit,
@@ -254,9 +254,8 @@ class WorkerExecutor(JobParking):
         execution_id = job_payload.get("execution_id", "unknown")
         job_id = job_payload.get("job_id", "unknown")
         pipeline_name = job_payload.get("pipeline_name", "unknown")
-        stats.run_id = execution_id
-        stats.budget_job_id = job_id
-        stats.reservation = job_payload.get("record_budget")
+        if self._scheduler_url:
+            stats.budget = JobBudget(execution_id, job_id, job_payload.get("record_budget"))
 
         try:
             # Inside try so a malformed trace carrier can't skip metric recording.
@@ -320,10 +319,13 @@ class WorkerExecutor(JobParking):
         return HeldTokens(database_give_back(self._async_session))
 
     @cached_property
+    def _scheduler_url(self) -> str:
+        """The manager's rate scheduler ("": the worker takes tokens from the database)."""
+        return os.getenv("REFLOWFY_RATE_SCHEDULER_URL", "").strip()
+
+    @cached_property
     def _budget_client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
-            base_url=os.environ["REFLOWFY_RATE_SCHEDULER_URL"].strip(), timeout=10, trust_env=False
-        )
+        return httpx.AsyncClient(base_url=self._scheduler_url, timeout=10, trust_env=False)
 
     async def close(self) -> None:
         """Give back the record tokens still held, then close the database connections."""
@@ -341,8 +343,8 @@ class WorkerExecutor(JobParking):
         The run's bucket decides (read at most once a second per run per worker); with
         none, the limit the job was planned with (its pacer then finds the run ended).
         """
-        if stats is not None and stats.scheduler_url:
-            return stats.scheduled_rate or None
+        if stats is not None and stats.budget is not None:
+            return stats.budget.rate or None
         planned = _record_rate_of(metadata)
         try:
             lookup = database_rate_of(self._async_session) if fresh else self._record_rates
@@ -385,8 +387,8 @@ class WorkerExecutor(JobParking):
             return None
         wanted = tokens()
         take: Take = (
-            BudgetClient(self._budget_client, stats)
-            if stats.scheduler_url
+            BudgetClient(self._budget_client, stats.budget, stats.claim_token)
+            if stats.budget is not None
             else database_take(self._async_session)
         )
 
@@ -403,7 +405,7 @@ class WorkerExecutor(JobParking):
             stats.record_rate_limit or 0.0,
             uncounted_take,
             wanted,
-            held=None if stats.scheduler_url else self._held_tokens,
+            held=None if stats.budget is not None else self._held_tokens,
             sleep=uncounted_sleep,
         )
         expected, limit = pacer.expected_seconds(), max_poll_seconds()
@@ -1436,7 +1438,7 @@ class WorkerExecutor(JobParking):
 
         self._drop_starts(pipeline_name, "the job failed")
 
-        if (stats.scheduler_url or stats.record_rate_limit) and stats.claim_token is None:
+        if stats.must_own and stats.claim_token is None:
             # No ownership proof. Leave the row for lease recovery.
             return False
         # Failed, or back to pending when the pipeline's job_retry retries this error.

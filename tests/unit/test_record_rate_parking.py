@@ -42,6 +42,7 @@ from reflowfy.worker import parking
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.job_stats import STATS, JobStats, merge_parked_stats
 from reflowfy.worker.parking import ParkPlan
+from reflowfy.worker.rate_budget import JobBudget
 
 pytestmark = pytest.mark.real_claim
 
@@ -267,10 +268,10 @@ def test_a_failed_optional_destination_of_an_earlier_slice_is_still_told() -> No
     assert "destinations" not in merge_parked_stats({}, {})
 
 
-def test_every_stat_says_how_two_deliveries_make_one(monkeypatch: Any) -> None:
+def test_every_stat_says_how_two_deliveries_make_one() -> None:
     """A stat missing from the table silently kept only a parked job's last delivery's."""
-    monkeypatch.setenv("REFLOWFY_RATE_SCHEDULER_URL", "http://manager")
     stats = JobStats()
+    stats.budget = JobBudget("e", "j")
     stats.end_time = stats.start_time + 1
     stats.steps = [{}]
     stats.timeline = [{"duration_ms": 1.0}]

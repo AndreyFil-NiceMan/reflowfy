@@ -1,7 +1,6 @@
 """What a worker records about one job: ``JobStats`` (stored as the job row's
 ``stats`` JSON) and how the applied steps land in it."""
 
-import os
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -22,6 +21,7 @@ from reflowfy.core.start_buffer import StartRequest
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.sources.step_fetch import add_fetches
 from reflowfy.store.states import JobState
+from reflowfy.worker.rate_budget import JobBudget
 from reflowfy.worker.record_claims import RecordClaims
 
 logger = get_logger("worker.executor")
@@ -159,15 +159,8 @@ class JobStats:
         self.record_rate_limit: Optional[float] = None
         self.record_rate_tokens = 0
         self.record_rate_sends = 0
-        self.scheduler_url = os.getenv("REFLOWFY_RATE_SCHEDULER_URL", "").strip()
-        self.run_id = ""
-        self.budget_job_id = ""
-        self.reservation: Optional[str] = None
-        self.saved_reservation: Optional[str] = None
-        self.scheduled_rate = 0.0
-        self.revision = 0
-        self.preallocated = 0
-        self.refills = 0
+        # Its budget, when the manager's rate scheduler hands the tokens out.
+        self.budget: Optional[JobBudget] = None
         self.record_rate_carried = 0
         self.record_rate_wait_seconds = 0.0
         # Parking (worker/parking.py). ``parked_sent``: how many of a parked job's records
@@ -199,6 +192,13 @@ class JobStats:
         self.earlier = Earlier(
             cast(Dict[str, Any], saved) if isinstance(saved, dict) else None, database_time
         )
+
+    @property
+    def must_own(self) -> bool:
+        """Whether this delivery may not go on without proof that it holds the job: two of
+        them sending would break the rate, or send a parked job's slice twice."""
+        limited = self.budget is not None or bool(self.record_rate_limit)
+        return limited or self.parked_sent is not None
 
     @property
     def outcome(self) -> JobOutcome:
@@ -282,10 +282,10 @@ class JobStats:
                     "record_rate_carried": self.record_rate_carried,
                     **(
                         {
-                            "record_rate_preallocated": self.preallocated,
-                            "record_rate_refills": self.refills,
+                            "record_rate_preallocated": self.budget.preallocated,
+                            "record_rate_refills": self.budget.refills,
                         }
-                        if self.scheduler_url
+                        if self.budget is not None
                         else {}
                     ),
                     "record_rate_wait_seconds": round(self.record_rate_wait_seconds, 3),
