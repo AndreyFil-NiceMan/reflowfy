@@ -15,6 +15,7 @@ import type {
   StepStat,
   TimelineStep,
 } from './types'
+import { cronTimes } from '../lib/cron'
 import { neverRetried } from '../lib/errorTypes'
 import { isOver } from '../lib/states'
 
@@ -47,23 +48,8 @@ function uuid(r: () => number): string {
 export const NOW = Date.now()
 const MIN = 60_000
 const HOUR = 60 * MIN
+const DAY = 24 * HOUR
 const iso = (t: number) => new Date(t).toISOString()
-
-/** Next time a 5-field cron of the simple shapes used here fires after `from`. */
-export function nextCron(cron: string, from: number): number {
-  const [m, h] = cron.split(' ')
-  const d = new Date(from)
-  d.setSeconds(0, 0)
-  for (let i = 0; i < 60 * 24 * 2; i++) {
-    d.setMinutes(d.getMinutes() + 1)
-    const mm = d.getMinutes()
-    const hh = d.getHours()
-    const minuteOk = m === '*' || (m.startsWith('*/') ? mm % Number(m.slice(2)) === 0 : mm === Number(m))
-    const hourOk = h === '*' || (h.startsWith('*/') ? hh % Number(h.slice(2)) === 0 : hh === Number(h))
-    if (minuteOk && hourOk) return d.getTime()
-  }
-  return from + HOUR
-}
 
 interface ScheduleSeed {
   name: string
@@ -332,15 +318,8 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
 
 const r = rng(20261216)
 
-/** The next five times a cron fires. */
-export function upcoming(cron: string, from: number): string[] {
-  const times: string[] = []
-  for (let at = from; times.length < 5; ) {
-    at = nextCron(cron, at)
-    times.push(iso(at))
-  }
-  return times
-}
+/** The next five times a cron fires; every one here does so at least once a day. */
+export const upcoming = (cron: string, from: number): string[] => (cronTimes(cron, from + 1, from + 5 * DAY) ?? []).slice(0, 5).map(iso)
 
 export const SCHEDULES: Schedule[] = PIPELINE_SEEDS.flatMap((p) =>
   p.scheduleSeeds.map((s) => ({
@@ -352,7 +331,7 @@ export const SCHEDULES: Schedule[] = PIPELINE_SEEDS.flatMap((p) =>
     paused: Boolean(s.paused),
     paused_at: s.paused ? iso(NOW - s.paused.agoMin * MIN) : null,
     paused_reason: s.paused?.reason ?? null,
-    next_run_at: iso(nextCron(s.cron, NOW)),
+    next_run_at: upcoming(s.cron, NOW)[0],
     last_run_at: null,
     last_execution_id: null,
     last_state: null,
