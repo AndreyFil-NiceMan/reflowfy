@@ -595,8 +595,8 @@ def test_make_manager_reads_the_environment(db, monkeypatch) -> None:
     from reflowfy.reflow_manager.factory import make_manager
 
     monkeypatch.setenv("EXECUTION_MODE", "distributed")
-    assert make_manager(db, mode="local").execution_mode == "local"
-    assert make_manager(db).execution_mode == "distributed"
+    assert make_manager(db, mode="local").dispatcher.mode == "local"
+    assert make_manager(db).dispatcher.mode == "distributed"
 
 
 # ----- service wiring ---------------------------------------------------------------------------

@@ -8,7 +8,7 @@ import logging
 import os
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from croniter import croniter
@@ -16,6 +16,7 @@ from sqlalchemy.exc import DBAPIError, SQLAlchemyError, StatementError
 from sqlalchemy.orm import Session
 
 from reflowfy.core.abstract_pipeline import ScheduledRun
+from reflowfy.store.db_clock import database_now
 from reflowfy.store.db_errors import PERMANENT_DB_ERRORS
 from reflowfy.store.insert_missing import insert_missing
 from reflowfy.store.models import PipelineSchedule
@@ -84,7 +85,7 @@ class PipelineScheduler(PeriodicTask):
         """Poll for due scheduled pipelines and trigger executions."""
         db = SessionLocal()
         try:
-            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            now = database_now(db)
             due = (
                 db.query(PipelineSchedule)
                 .filter(
@@ -198,7 +199,6 @@ class PipelineScheduler(PeriodicTask):
             # Still advance the schedule to avoid a tight retry loop on persistent errors
 
         finally:
-            # Always advance the timer regardless of trigger success
             schedule.last_triggered_at = now
             schedule.next_run_at = self._compute_next_run(schedule.cron_expression, now)
             db.flush()
@@ -228,7 +228,7 @@ class PipelineScheduler(PeriodicTask):
         """
         from reflowfy.core.registry import pipeline_registry
 
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        now = database_now(db)
         all_pipelines = pipeline_registry.list_all()
         scheduled_keys: Set[Tuple[str, str]] = set()
 
@@ -258,7 +258,6 @@ class PipelineScheduler(PeriodicTask):
                 else:
                     scheduled_keys.add((pipeline.name, run.name))
 
-        # Soft-disable schedules that are no longer declared by any pipeline
         all_schedule_rows = (
             db.query(PipelineSchedule)
             .filter(PipelineSchedule.enabled == ScheduleEnabled.TRUE)
@@ -341,7 +340,6 @@ class PipelineScheduler(PeriodicTask):
                 )
 
             if existing.cron_expression != run.cron:
-                # Cron expression changed — recalculate next fire time
                 existing.cron_expression = run.cron
                 existing.next_run_at = self._compute_next_run(run.cron, now)
                 logger.info(

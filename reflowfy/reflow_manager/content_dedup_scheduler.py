@@ -8,7 +8,7 @@ worker that crashed between claiming a hash and finishing the send.
 
 import logging
 import os
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta
 from typing import Any, Dict, NamedTuple, Optional
 
 from sqlalchemy import ColumnElement, delete, exists, func, literal, or_, select
@@ -75,7 +75,7 @@ def purge_expired_content(
 ) -> int:
     """Delete dedup claims (processed_records) older than retention_hours, committing
     every ``chunk_size`` rows. Returns count."""
-    now = now or datetime.now(timezone.utc).replace(tzinfo=None)
+    now = now or database_now(db)
     cutoff = now - timedelta(hours=retention_hours)
     chunk = chunk_size or PURGE_CHUNK_SIZE
     return _purge_in_chunks(
@@ -220,7 +220,7 @@ def purge_expired_starts(
     """
     if retention_hours <= 0:
         return {}
-    now = now or datetime.now(timezone.utc).replace(tzinfo=None)
+    now = now or database_now(db)
     cutoff = now - timedelta(hours=retention_hours)
     purged = {
         "pipeline_starts": _purge_in_chunks(

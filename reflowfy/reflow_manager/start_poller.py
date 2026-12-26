@@ -14,7 +14,6 @@ completed: a child that cannot start does not fail it.
 
 import logging
 import os
-from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
@@ -24,6 +23,7 @@ from reflowfy.observability import metrics
 from reflowfy.reflow_manager.database import SessionLocal
 from reflowfy.reflow_manager.periodic import PeriodicTask
 from reflowfy.reflow_manager.start import stage_execution, start_in_background
+from reflowfy.store.db_clock import database_now
 from reflowfy.store.models import Execution, PipelineStart
 from reflowfy.store.states import ExecutionTrigger, PipelineStartStatus
 
@@ -107,7 +107,7 @@ class PipelineStartPoller(PeriodicTask):
     def _stage(self, db: Session, row: PipelineStart) -> Optional[Staged]:
         parent_pipeline = _parent_pipeline(db, row)
         params = child_params(row)
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        now = database_now(db)
         log_extra: Dict[str, Any] = {
             "execution_id": row.execution_id,
             "parent_execution_id": row.parent_execution_id,

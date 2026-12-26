@@ -7,7 +7,7 @@ import json
 import logging
 import os
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from collections import defaultdict
 
@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from reflowfy.core.run_reason import merge_reasons
 from reflowfy.observability import metrics
+from reflowfy.store.db_clock import database_now, utc_now
 from reflowfy.store.models import DLQJob, DLQJobArchive
 from reflowfy.store.states import DLQStatus, ExecutionTrigger
 from reflowfy.reflow_manager.database import SessionLocal
@@ -75,11 +76,9 @@ class DLQScheduler(PeriodicTask):
                 db.query(DLQJob).filter(DLQJob.status == DLQStatus.PENDING).count()
             )
 
-            # Find all pending jobs whose scheduled_at has passed
-            now = datetime.now(timezone.utc).replace(tzinfo=None)
             due_jobs = (
                 db.query(DLQJob)
-                .filter(DLQJob.status == DLQStatus.PENDING, DLQJob.scheduled_at <= now)
+                .filter(DLQJob.status == DLQStatus.PENDING, DLQJob.scheduled_at <= utc_now())
                 .order_by(DLQJob.id)
                 .with_for_update(skip_locked=True)
                 .all()
@@ -171,7 +170,7 @@ class DLQScheduler(PeriodicTask):
 
             staged.append(run)
             execution_id = run[0]
-            _mark_completed(group, execution_id)
+            _mark_completed(db, group, execution_id)
             logger.info(
                 "DLQ jobs dispatched to execution: %s",
                 execution_id,
@@ -202,7 +201,6 @@ class DLQScheduler(PeriodicTask):
         # jobs all have the same payload and limits (_group_by_run).
         runtime_params = jobs[0].job_payload
 
-        # Add DLQ metadata to runtime params
         runtime_params = {
             **runtime_params,
             "_dlq_source": True,
@@ -250,11 +248,8 @@ class DLQScheduler(PeriodicTask):
                 },
             )
         else:
-            # Reschedule with exponential backoff
             backoff_minutes = self._calculate_backoff(job.retry_count)
-            job.scheduled_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(
-                minutes=backoff_minutes
-            )
+            job.scheduled_at = database_now(db) + timedelta(minutes=backoff_minutes)
             job.status = DLQStatus.PENDING
             logger.info(
                 "DLQ job %s rescheduled (retry %d/%d)",
@@ -292,7 +287,7 @@ class DLQScheduler(PeriodicTask):
             reason=job.reason,
             error_message=job.error_message,
             created_at=job.created_at,
-            archived_at=datetime.now(timezone.utc).replace(tzinfo=None),
+            archived_at=database_now(db),
         )
         db.add(archive)
         db.delete(job)
@@ -319,7 +314,7 @@ class DLQScheduler(PeriodicTask):
         pipeline_name = job.pipeline_name
         try:
             run = self._stage_run(db, pipeline_name, [job])
-            _mark_completed([job], run[0])
+            _mark_completed(db, [job], run[0])
             db.commit()
         except Exception as e:
             db.rollback()
@@ -410,7 +405,7 @@ class DLQScheduler(PeriodicTask):
                 continue
             staged.append(run)
             execution_id = run[0]
-            _mark_completed(group, execution_id)
+            _mark_completed(db, group, execution_id)
             execution_ids.append(execution_id)
             logger.info(
                 "DLQ jobs dispatched to execution: %s",
@@ -441,8 +436,8 @@ def _group_by_run(jobs: List[DLQJob]) -> List[List[DLQJob]]:
     return list(groups.values())
 
 
-def _mark_completed(jobs: List[DLQJob], execution_id: str) -> None:
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+def _mark_completed(db: Session, jobs: List[DLQJob], execution_id: str) -> None:
+    now = database_now(db)
     for job in jobs:
         job.status = DLQStatus.COMPLETED
         job.processed_at = now

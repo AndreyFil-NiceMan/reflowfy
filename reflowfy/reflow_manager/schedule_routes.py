@@ -1,7 +1,6 @@
 """Schedule management routes for ReflowManager."""
 
 import logging
-from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -15,6 +14,7 @@ from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.reflow_manager.database import DBRoute, get_db
 from reflowfy.reflow_manager.execution import live_job_counts
 from reflowfy.reflow_manager.pipeline_scheduler import next_run_after
+from reflowfy.store.db_clock import database_now
 from reflowfy.store.models import DLQJobArchive, Execution, PipelineSchedule
 from reflowfy.store.states import ExecutionState, ScheduleEnabled
 
@@ -191,7 +191,7 @@ def _pause(
     db: Session, pipeline_name: str, schedule_name: Optional[str], reason: Optional[str]
 ) -> Dict[str, Any]:
     rows = _locked_schedules(db, pipeline_name, schedule_name)
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = database_now(db)
     changed = [row for row in rows if not row.paused]  # already paused: left as it was
     for row in changed:
         row.paused, row.paused_at, row.paused_reason = True, now, reason
@@ -216,7 +216,7 @@ def _pause(
 
 def _resume(db: Session, pipeline_name: str, schedule_name: Optional[str]) -> Dict[str, Any]:
     rows = _locked_schedules(db, pipeline_name, schedule_name)
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = database_now(db)
     changed = [row for row in rows if row.paused]
     for row in changed:
         row.paused, row.paused_at, row.paused_reason = False, None, None

@@ -1,7 +1,7 @@
 """DLQ (Dead Letter Queue) API Routes for ReflowManager."""
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.reflow_manager.database import DBRoute, get_db
+from reflowfy.store.db_clock import database_now
 from reflowfy.store.models import DLQJob
 from reflowfy.store.states import DLQStatus
 from reflowfy.contracts.dlq import DLQJobResponse, DLQJobListResponse, DispatchDLQResponse
@@ -69,9 +70,7 @@ def schedule_dlq_job(
     delay_minutes = (
         request.delay_minutes if request.delay_minutes is not None else DLQ_DEFAULT_DELAY_MINUTES
     )
-    scheduled_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(
-        minutes=delay_minutes
-    )
+    scheduled_at = database_now(db) + timedelta(minutes=delay_minutes)
 
     dlq_job = DLQJob(
         job_payload=request.job_payload,

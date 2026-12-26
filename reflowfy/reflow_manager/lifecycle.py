@@ -34,7 +34,7 @@ import os
 import threading
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
 
 from sqlalchemy.orm import Session
@@ -52,7 +52,7 @@ from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.periodic import PeriodicTask
 from reflowfy.store.models import Execution, Job
 from reflowfy.reflow_manager.rate_limiter import RateLimiter, execution_bucket_key
-from reflowfy.store.db_clock import utc_now
+from reflowfy.store.db_clock import database_now, utc_now
 from reflowfy.store.token_bucket import record_bucket_key
 from reflowfy.store.states import ExecutionState, ExecutionTrigger, JobState
 from reflowfy.reflow_manager.start import (
@@ -139,7 +139,7 @@ def build_summary(db: Session, execution: Execution) -> ExecutionSummary:
         .all()
         if message
     ]
-    finished = execution.completed_at or datetime.now(timezone.utc).replace(tzinfo=None)
+    finished = execution.completed_at or database_now(db)
     duration = round((finished - execution.created_at).total_seconds(), 3)
     return ExecutionSummary(
         execution_id=execution_id,
@@ -430,9 +430,9 @@ def sweep_lost_hooks(bind: Any, now: Optional[datetime] = None) -> Tuple[int, in
 
     Never raises for one execution: a failure is logged and the sweep goes on.
     """
-    now = now or datetime.now(timezone.utc).replace(tzinfo=None)
-    window_start = now - timedelta(hours=HOOK_SWEEP_WINDOW_HOURS)
     with Session(bind=bind) as db:
+        now = now or database_now(db)
+        window_start = now - timedelta(hours=HOOK_SWEEP_WINDOW_HOURS)
         unclaimed: List[str] = [
             row.execution_id
             for row in db.query(Execution.execution_id).filter(

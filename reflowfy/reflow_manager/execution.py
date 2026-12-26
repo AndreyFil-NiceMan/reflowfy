@@ -2,7 +2,7 @@
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Callable, Dict, Any, List, Mapping, NamedTuple, Optional, Tuple, cast
 from reflowfy.store.db_clock import utc_now
 from sqlalchemy import and_, exists, func, null, or_, select, update
@@ -363,15 +363,14 @@ class ExecutionManager:
             raise ValueError(f"Unknown execution state {state!r}")
         if from_states is not None:
             allowed = tuple(s for s in allowed if s in from_states)
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
-        values: Dict[Any, Any] = {"state": state, "updated_at": now}
+        values: Dict[Any, Any] = {"state": state, "updated_at": utc_now()}
         if error_message:
             values["error_message"] = error_message
         if state == ExecutionState.RUNNING:
             # The first time only: a resume or a reopen keeps when the run began.
             values["started_at"] = func.coalesce(Execution.started_at, utc_now())
         if state in self.TERMINAL_STATES:
-            values["completed_at"] = utc_now()  # one clock for every manager
+            values["completed_at"] = utc_now()
             # Written on every end, so the flag always describes the latest one (a run
             # reopened by /retry-failed that then fetches records is no longer no_data).
             values["no_data"] = no_data
@@ -496,7 +495,6 @@ class ExecutionManager:
         number of callers (two manager pods, a cancel racing the drive loop's end) one
         gets the row.
         """
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
         claimed = (
             self.db.query(Execution)
             .filter(
@@ -507,7 +505,7 @@ class ExecutionManager:
                 # retried run's real end needs.
                 Execution.state.in_(ExecutionState.TERMINAL),
             )
-            .update({"hooks_fired_at": now}, synchronize_session=False)
+            .update({"hooks_fired_at": utc_now()}, synchronize_session=False)
         )
         self.db.commit()
         return claimed == 1
@@ -575,7 +573,6 @@ class ExecutionManager:
         :meth:`JobManager.lock_execution`: committed on their own, a run just ended
         cancelled them.
         """
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
         reopened = (
             self.db.query(Execution)
             .filter(
@@ -597,7 +594,7 @@ class ExecutionManager:
                     "hook_error": None,
                     # Its next end decides again whether it had any data.
                     "no_data": False,
-                    "updated_at": now,
+                    "updated_at": utc_now(),
                 },
                 synchronize_session=False,
             )
