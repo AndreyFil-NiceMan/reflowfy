@@ -229,7 +229,7 @@ class WorkerExecutor(JobParking):
         )
         for target, counts in dropped.items():
             metrics.pipeline_starts_total.labels(
-                pipeline=pipeline_name, target=target, status="dropped"
+                pipeline=pipeline_name, target=target, status=metrics.StartOutcome.DROPPED
             ).inc(counts["runs"])
 
     @staticmethod
@@ -247,7 +247,7 @@ class WorkerExecutor(JobParking):
         )
         for target, counts in stats.started_pipelines.items():
             metrics.pipeline_starts_total.labels(
-                pipeline=pipeline_name, target=target, status="requested"
+                pipeline=pipeline_name, target=target, status=metrics.StartOutcome.REQUESTED
             ).inc(counts["runs"])
 
     async def execute_job(self, job_payload: Dict[str, Any]) -> bool:

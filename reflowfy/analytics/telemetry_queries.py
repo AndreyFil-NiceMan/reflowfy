@@ -6,6 +6,8 @@ from typing import Any, Dict, List, Mapping, Sequence, Tuple, cast
 
 from reflowfy.analytics.queries import Queries, TimeRange, float_or_none
 from reflowfy.analytics.times import iso
+from reflowfy.core.spans import ATTRIBUTE_PREFIX
+from reflowfy.observability.metrics import DLQ_DEPTH, LOGS_DROPPED
 
 #: Spans one trace answers with at most (a job keeps at most a few hundred).
 MAX_SPANS = 2000
@@ -15,9 +17,6 @@ MIN_STEP = 60
 
 CPU = "process_cpu_seconds_total"
 MEMORY = "process_resident_memory_bytes"
-LOGS_DROPPED = "reflowfy_logs_dropped_total"
-DLQ_DEPTH = "reflowfy_dlq_depth"
-PREFIX = "reflowfy."
 
 #: A scrape that failed, or a target that went away, is stored as a point of value 0 with
 #: this flag (OTLP's "no recorded value"): no measurement.
@@ -27,7 +26,7 @@ RECORDED = "bitAnd(Flags, 1) = 0"
 def _attributes(raw: Any) -> Dict[str, str]:
     """A span's or an event's attributes, Reflowfy's own without their prefix."""
     found = cast(Mapping[Any, Any], raw)
-    return {str(key).removeprefix(PREFIX): str(value) for key, value in found.items()}
+    return {str(key).removeprefix(ATTRIBUTE_PREFIX): str(value) for key, value in found.items()}
 
 
 def spans(queries: Queries, trace_id: str) -> Tuple[List[Dict[str, Any]], bool]:

@@ -20,7 +20,7 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
-from reflowfy.observability.metrics import dispatch_recoveries
+from reflowfy.observability.metrics import RecoveryResult, dispatch_recoveries
 from reflowfy.reflow_manager.drive_loop import DRIVER_LEASE_SECONDS
 from reflowfy.reflow_manager.factory import make_manager
 from reflowfy.reflow_manager.lease_keeper import live_plans
@@ -99,7 +99,7 @@ def _take_over(sessions: Sessions, execution_id: str) -> None:
             db.commit()
             if row is None:
                 return
-            dispatch_recoveries.labels(result="claimed").inc()
+            dispatch_recoveries.labels(result=RecoveryResult.CLAIMED).inc()
             logger.info(
                 "Resuming abandoned dispatch loop",
                 extra={"execution_id": execution_id, "event": "dispatch_recovered"},
@@ -109,7 +109,7 @@ def _take_over(sessions: Sessions, execution_id: str) -> None:
             runner = make_manager(db, mode="distributed").pipeline_runner
             runner.drive_claimed(execution_id, row[0], row[1], driver)
     except Exception:
-        dispatch_recoveries.labels(result="failed").inc()
+        dispatch_recoveries.labels(result=RecoveryResult.FAILED).inc()
         logger.exception(
             "Could not recover dispatch",
             extra={"execution_id": execution_id, "event": "dispatch_recovery_error"},
@@ -128,7 +128,7 @@ def _fail_plans(sessions: Sessions, suspects: set[str]) -> set[str]:
         try:
             with sessions() as db:
                 if make_manager(db).pipeline_runner.fail_abandoned_plan(execution_id):
-                    dispatch_recoveries.labels(result="plan_failed").inc()
+                    dispatch_recoveries.labels(result=RecoveryResult.PLAN_FAILED).inc()
         except Exception:
             logger.warning(
                 "Could not fail an abandoned plan; the next sweep tries again",
@@ -156,7 +156,7 @@ async def _watch(sessions: Sessions) -> None:
                 # executor or hold the scan transaction while it is running.
                 active[key] = on_thread_of_its_own(key, partial(_take_over, sessions, key))
         except Exception:
-            dispatch_recoveries.labels(result="scan_failed").inc()
+            dispatch_recoveries.labels(result=RecoveryResult.SCAN_FAILED).inc()
             logger.exception("Recovery sweep failed", extra={"event": "dispatch_sweep_error"})
 
 

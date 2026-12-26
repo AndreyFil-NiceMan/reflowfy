@@ -594,7 +594,7 @@ def _check_history_synced(
         waiting,
         extra={"event": "analytics_history_skipped", "jobs_skipped": waiting},
     )
-    metrics.analytics_rows_dropped_total.labels(stream="jobs").inc(waiting)
+    metrics.analytics_rows_dropped_total.labels(stream=analytics_sync.JOBS).inc(waiting)
 
 
 def _listed(name: str, value: Optional[str], allowed: Tuple[str, ...]) -> List[str]:
