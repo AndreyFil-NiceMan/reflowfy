@@ -64,6 +64,7 @@ def executors(monkeypatch) -> List[str]:
 @pytest.fixture
 def no_logging_setup(monkeypatch) -> None:
     monkeypatch.setattr(api_app, "setup_logging", lambda service_name="api": None)
+    monkeypatch.setattr(api_app.process, "start", lambda service: None)
 
 
 _LISTED_KEYS = (

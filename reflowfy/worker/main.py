@@ -11,9 +11,8 @@ from reflowfy.store.db_settings import database_url as env_database_url
 from reflowfy.core.exceptions import ForcedExit
 from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.core.pipeline_discovery import discover_and_load_pipelines
-from reflowfy.observability import metrics
-from reflowfy.observability.logging import setup_logging
-from reflowfy.observability.tracing import init_tracing, shutdown_tracing
+from reflowfy.observability import metrics, process
+from reflowfy.observability.tracing import shutdown_tracing
 from reflowfy.worker.consumer import KafkaJobConsumer
 from reflowfy.worker.job_timeout import job_timeout_seconds
 
@@ -33,9 +32,7 @@ def main() -> None:
 
     build_version = os.getenv("REFLOWFY_BUILD_VERSION") or os.getenv("GIT_SHA")
 
-    # Observability: structured logging, tracing, and a /metrics HTTP server.
-    setup_logging(service_name="worker")
-    init_tracing(service_name="worker")
+    process.start("worker")
     start_http_server(int(os.getenv("METRICS_PORT", "9100")))
 
     logger.info(

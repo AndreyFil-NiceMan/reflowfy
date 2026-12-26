@@ -11,7 +11,6 @@ Waiting for record-rate tokens or for PostgreSQL is not the job's time (:func:`n
 so at a low rate a hung call beside records that wait for tokens is noticed late.
 """
 
-import logging
 import math
 import os
 import sys
@@ -23,7 +22,6 @@ from types import FrameType
 from typing import Dict, Generator, List, Optional, Set, cast
 
 from reflowfy.core.async_utils import CountedThreads
-from reflowfy.observability.tracing import flush_tracing
 from reflowfy.sources.step_fetch import fetch_threads
 
 #: How long a cancelled job may take to clean up, and its threads to come back.
@@ -109,10 +107,3 @@ class JobThreads(CountedThreads):
             if ident in frames
         ]
         return "\n".join(stacks[:3])
-
-
-def exit_process() -> None:
-    """End the process although a thread is still busy: a normal exit waits for it."""
-    flush_tracing()
-    logging.shutdown()
-    os._exit(1)

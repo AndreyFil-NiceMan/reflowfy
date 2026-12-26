@@ -409,6 +409,23 @@ class TestExecutions:
         assert "pw" not in rows[1]["error_message"]
         assert rows[0]["completed_at"] is None
 
+    def test_a_run_whose_hook_failed_after_the_watermark_is_live_until_it_is_copied(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        """The sync reads such a run by the time its hook ended; judged by the time the run
+        did, it was on neither list until then."""
+        add_execution(
+            db,
+            "hooked",
+            "completed",
+            ago(minutes=30),
+            hook_error="boom",
+            hooks_finished_at=ago(minutes=10).replace(tzinfo=None),
+        )
+        copied_until(db, ago(minutes=20))
+        rows = client.get("/analytics/executions").json()["executions"]
+        assert [(r["execution_id"], r["source"]) for r in rows] == [("hooked", "live")]
+
     def test_nothing_copied_yet_is_all_live(
         self, client: TestClient, queries: FakeQueries, db: Session
     ) -> None:

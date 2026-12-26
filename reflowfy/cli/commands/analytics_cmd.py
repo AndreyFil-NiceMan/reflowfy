@@ -125,7 +125,7 @@ def init_command(
 @analytics_app.command("status")
 def status_command() -> None:
     """Check the history tables: exit 1 unless they are all there and deduplicate."""
-    from reflowfy.analytics import schema, telemetry
+    from reflowfy.analytics import schema
 
     settings = _settings()
     with _session(settings) as client:
@@ -145,7 +145,7 @@ def status_command() -> None:
     for table, days in sorted(found.retention_days.items()):
         wanted = (
             settings.telemetry_retention_days
-            if table in telemetry.TTL_MOMENTS
+            if table in schema.TELEMETRY_TTL_MOMENTS
             else settings.retention_days
         )
         mark = "[green]✓[/green]" if days == wanted else "[yellow]![/yellow]"

@@ -22,8 +22,9 @@ from reflowfy.core.secrets import mask_error_text
 from reflowfy.observability import (  # noqa: F401  (register families)
     metrics as _metrics,  # pyright: ignore[reportUnusedImport]
 )
+from reflowfy.observability import process
 from reflowfy.observability.logging import setup_logging
-from reflowfy.observability.tracing import init_tracing, instrument_fastapi, shutdown_tracing
+from reflowfy.observability.tracing import instrument_fastapi, shutdown_tracing
 from reflowfy.contracts.requests import SHORT_FORWARD_TIMEOUT_SECONDS
 from reflowfy.api.manager_client import manager_url
 from reflowfy.api.run_client import RunClient
@@ -51,8 +52,7 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         """Initialize pipelines on startup."""
-        setup_logging(service_name="api")
-        init_tracing(service_name="api")  # after logging: it logs its settings
+        process.start("api")
         logger.info(
             "Starting Reflowfy API (version %s)", __version__, extra={"event": "service_start"}
         )

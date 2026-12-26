@@ -74,7 +74,6 @@ class JobStats:
     """Statistics for a job execution."""
 
     def __init__(self) -> None:
-        """Initialize job statistics."""
         self.start_time = time.time()
         self.end_time: Optional[float] = None
         self.records_input = 0
@@ -222,7 +221,6 @@ class JobStats:
         return STORED_STATE[self._own_outcome]
 
     def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary."""
         duration = self.end_time - self.start_time if self.end_time else 0
 
         return {

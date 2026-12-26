@@ -31,7 +31,7 @@ from typing import (
 )
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import ColumnElement, and_, or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from reflowfy.analytics import telemetry_queries
@@ -47,9 +47,9 @@ from reflowfy.analytics.queries import (
     asked,
     decode_cursor,
     encode_cursor,
-    to_ms,
 )
 from reflowfy.analytics.settings import AnalyticsSettings
+from reflowfy.analytics.times import iso, to_ms
 from reflowfy.contracts.analytics import (
     AnalyticsOverview,
     AnalyticsStatus,
@@ -69,8 +69,10 @@ from reflowfy.contracts.analytics import (
     TimeSeries,
 )
 from reflowfy.core.pipeline_starts import max_depth
+from reflowfy.reflow_manager.analytics_sync import not_copied, sync_status
 from reflowfy.reflow_manager.database import DBRoute, get_db
 from reflowfy.reflow_manager.execution import live_rows
+from reflowfy.reflow_manager.job_history import naive_utc
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.redaction import public_row, redact_row
 from reflowfy.store.models import Execution
@@ -80,7 +82,7 @@ router = APIRouter(prefix="/analytics", tags=["Analytics"], route_class=DBRoute)
 logger = logging.getLogger(__name__)
 
 #: What a finished job attempt is called in history (``facts.outcome_of``).
-OUTCOMES = (*JobState.FINISHED, JobState.CANCELLED, SKIPPED)
+OUTCOMES = (*JobState.ENDED, SKIPPED)
 
 T = TypeVar("T")
 
@@ -178,8 +180,6 @@ def analytics_status(
 ) -> Dict[str, Any]:
     """How far the history is behind Postgres, stream by stream, and the sync's last
     failure. Read from Postgres: it answers while ClickHouse is down."""
-    from reflowfy.reflow_manager.analytics_sync import sync_status
-
     return sync_status(db, settings)
 
 
@@ -311,7 +311,7 @@ def _as_history(row: Dict[str, Any]) -> Dict[str, Any]:
     times at ClickHouse's precision so the two order alike."""
 
     def ms(value: Any) -> Optional[str]:
-        return None if value is None else to_ms(datetime.fromisoformat(str(value))).isoformat()
+        return None if value is None else iso(to_ms(datetime.fromisoformat(str(value))))
 
     times = ("created_at", "started_at", "completed_at")
     return {
@@ -319,24 +319,6 @@ def _as_history(row: Dict[str, Any]) -> Dict[str, Any]:
         **{name: ms(row[name]) for name in times},
         "source": "live",
     }
-
-
-def _not_copied(db: Session) -> ColumnElement[bool]:
-    """The runs history does not hold as they are now: open ones, and ended ones past the
-    executions stream's watermark."""
-    from reflowfy.reflow_manager.analytics_sync import EXECUTIONS, after_key, watermarks
-
-    return or_(
-        Execution.state.in_(ExecutionState.ACTIVE),
-        and_(
-            Execution.state.in_(ExecutionState.TERMINAL),
-            after_key(Execution.completed_at, Execution.execution_id, watermarks(db)[EXECUTIONS]),
-        ),
-    )
-
-
-def _naive(moment: datetime) -> datetime:
-    return moment.replace(tzinfo=None)  # stored as naive UTC
 
 
 MILLISECOND = timedelta(milliseconds=1)
@@ -361,9 +343,9 @@ def _live_executions(
     that millisecond is read as well (ordered by the microsecond, the cut could keep a run
     that the list's order puts after one it left out, which then was on no page)."""
     query = select(Execution).where(
-        _not_copied(db),
-        Execution.created_at >= _naive(window.start),
-        Execution.created_at < _naive(window.end),
+        not_copied(db),
+        Execution.created_at >= naive_utc(window.start),
+        Execution.created_at < naive_utc(window.end),
     )
     if pipeline:
         query = query.where(Execution.pipeline_name == pipeline)
@@ -373,9 +355,9 @@ def _live_executions(
         query = query.where(Execution.triggered_by == triggered_by)
     if active_since is not None:
         ended = Execution.completed_at
-        query = query.where(or_(ended.is_(None), ended >= _naive(active_since)))
+        query = query.where(or_(ended.is_(None), ended >= naive_utc(active_since)))
     if before is not None:
-        at, before_id = _naive(to_ms(before[0])), before[1]
+        at, before_id = naive_utc(to_ms(before[0])), before[1]
         query = query.where(
             or_(
                 Execution.created_at < at,
@@ -385,7 +367,7 @@ def _live_executions(
     newest = query.order_by(Execution.created_at.desc(), Execution.execution_id.desc())
     found = {e.execution_id: e for e in db.execute(newest.limit(limit)).scalars()}
     if len(found) == limit:
-        last = _naive(to_ms(min(e.created_at for e in found.values())))
+        last = naive_utc(to_ms(min(e.created_at for e in found.values())))
         same_millisecond = query.where(
             Execution.created_at >= last, Execution.created_at < last + MILLISECOND
         )
@@ -403,7 +385,7 @@ def _changed_since_copied(db: Session, execution_ids: Sequence[str]) -> Set[str]
         return set()
     changed = db.execute(
         select(Execution.execution_id).where(
-            Execution.execution_id.in_(execution_ids), _not_copied(db)
+            Execution.execution_id.in_(execution_ids), not_copied(db)
         )
     ).scalars()
     found = set(changed)
@@ -620,7 +602,7 @@ def analytics_job_trace(
         name = select(Execution.pipeline_name).where(Execution.execution_id == row.execution_id)
         run = {"pipeline_name": db.scalar(name), "execution_id": row.execution_id}
         live_traced, live = _live_traces(public_row(row))
-        finished = row.state in OUTCOMES
+        finished = row.state in JobState.ENDED
     db.commit()  # ClickHouse may take seconds: no Postgres connection waits with it
     attempts = _ask(lambda: queries.job(job_id, run))
     if run is None and not attempts:

@@ -16,7 +16,7 @@ from aiokafka.errors import CommitFailedError, KafkaError
 from reflowfy import __version__
 from reflowfy.core.kafka_settings import KafkaSettings, max_poll_interval_ms
 from reflowfy.destinations.pool import close_loop_pool, open_loop_pool
-from reflowfy.observability import metrics
+from reflowfy.observability import metrics, process
 from reflowfy.store.job_reference import REFERENCE_SCHEMA_VERSION, resolve_reference
 from reflowfy.worker import job_timeout
 from reflowfy.worker.executor import WorkerExecutor
@@ -130,7 +130,7 @@ class KafkaJobConsumer:
             if self._stuck:
                 closing = asyncio.ensure_future(self._close(self.consumer))
                 await asyncio.wait({closing}, timeout=job_timeout.CANCEL_GRACE_SECONDS)
-                job_timeout.exit_process()
+                process.leave(1)
             else:
                 await self._close(self.consumer)
 

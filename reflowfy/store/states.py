@@ -5,7 +5,7 @@ and what the routes return, and a ``(str, Enum)`` formats as ``JobState.PENDING`
 Python 3.11+ but as ``pending`` on 3.10, which this package also supports.
 """
 
-from typing import Mapping, Tuple
+from typing import Any, Mapping, Tuple
 
 
 class JobState:
@@ -37,6 +37,8 @@ class JobState:
     IN_FLIGHT: Tuple[str, ...] = (DISPATCHED, RUNNING)
     # A worker reported an outcome.
     FINISHED: Tuple[str, ...] = (COMPLETED, FAILED, DEDUPLICATED)
+    # It has its final outcome (``completed_at`` is set).
+    ENDED: Tuple[str, ...] = (*FINISHED, CANCELLED)
 
 
 class ExecutionState:
@@ -144,6 +146,12 @@ class ScheduleEnabled:
 
     TRUE = "true"
     FALSE = "false"
+
+
+def was_dropped(stats: Mapping[str, Any]) -> bool:
+    """Whether the completed job of these stored ``stats`` was dropped (``SkipJob``): there
+    is no state for it, and a drop always stores a reason (``job_runner.note_job_dropped``)."""
+    return bool(stats.get("skip_reason"))
 
 
 def jobs_dispatched(counts: Mapping[str, int]) -> int:

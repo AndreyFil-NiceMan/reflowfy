@@ -136,7 +136,9 @@ class PipelineStartPoller(PeriodicTask):
                 extra={"event": "pipeline_start_failed", **log_extra},
             )
             metrics.pipeline_starts_total.labels(
-                pipeline=parent_pipeline, target=row.pipeline_name, status="failed"
+                pipeline=parent_pipeline,
+                target=row.pipeline_name,
+                status=metrics.StartOutcome.FAILED,
             ).inc()
             return None
         row.status = PipelineStartStatus.STARTED
@@ -152,6 +154,6 @@ class PipelineStartPoller(PeriodicTask):
             extra={"event": "pipeline_started", **log_extra},
         )
         metrics.pipeline_starts_total.labels(
-            pipeline=parent_pipeline, target=row.pipeline_name, status="started"
+            pipeline=parent_pipeline, target=row.pipeline_name, status=metrics.StartOutcome.STARTED
         ).inc()
         return run

@@ -1069,7 +1069,7 @@ class DriveLoop:
         ``pipeline_name`` is passed in ``extra`` because the finalize path binds only
         the execution id (a bound value is replaced, not an error)."""
         if jobs_total == 0:
-            reason = "no_jobs"
+            reason = metrics.NoDataReason.NO_JOBS
             logger.info(
                 "Source returned no data: 0 jobs planned, nothing dispatched; "
                 "execution completed with no data",
@@ -1081,7 +1081,7 @@ class DriveLoop:
                 },
             )
         else:
-            reason = "no_records"
+            reason = metrics.NoDataReason.NO_RECORDS
             logger.info(
                 "Source returned no data: %d job(s) ran and fetched 0 records; "
                 "execution completed with no data",

@@ -47,6 +47,26 @@ def test_skip_job_drops_the_job(where):
     assert runtime_params["skip_reason"] in ("nothing useful", "nothing ready")
 
 
+@pytest.mark.parametrize("message", ["", "why"])
+def test_a_drop_without_a_reason_counts_as_a_drop_everywhere(message):
+    """``SkipJob("")`` was counted ``skipped`` by the metric and stored as an ordinary
+    completed job, which the history and the run's summary showed."""
+    from reflowfy.analytics.facts import outcome_of
+    from reflowfy.worker.job_stats import JobStats
+
+    class _Drops(_Pipeline):
+        def define_destination(self, records, runtime_params):
+            raise SkipJob(message)
+
+    runtime_params = {}
+    run_job_records(_StaticSource([{"id": 1}]), _Drops("destination"), runtime_params)
+    stats = JobStats()
+    stats.success = True
+    stats.skip_reason = runtime_params["skip_reason"]
+    assert stats.skip_reason == (message or "no reason given")
+    assert stats.outcome == outcome_of(stats.stored_state, stats.to_dict()) == "skipped"
+
+
 async def test_worker_path_drops_the_job(monkeypatch):
     """The Kafka worker path (WorkerExecutor.execute_job) drops the job too."""
     from reflowfy.core.registry import pipeline_registry

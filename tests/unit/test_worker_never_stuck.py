@@ -30,6 +30,7 @@ from reflowfy.core.registry import pipeline_registry
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.decorators import destination
 from reflowfy.execution.job_runner import run_job_records_async
+from reflowfy.observability import process
 from reflowfy.sources.base import AsyncSource, BaseSource
 from reflowfy.sources.static import StaticSource
 from reflowfy.worker import job_store, job_timeout, parking, record_claims
@@ -576,14 +577,6 @@ class TestTheTimeLimit:
         assert await worker.execute_job(payload("never_stuck")) is True
         assert worker._job_threads is None and not await worker.is_stuck()
 
-    def test_exit_process_flushes_the_logs_first(self, monkeypatch):
-        calls: List[Any] = []
-        monkeypatch.setattr(job_timeout, "flush_tracing", lambda: calls.append("spans"))
-        monkeypatch.setattr(job_timeout.logging, "shutdown", lambda: calls.append("logs"))
-        monkeypatch.setattr(job_timeout.os, "_exit", calls.append)
-        job_timeout.exit_process()
-        assert calls == ["spans", "logs", 1]
-
 
 @pytest.fixture
 def release() -> Any:
@@ -625,7 +618,7 @@ class TestAJobThatNeverReturns:
 
         register(monkeypatch, Pipe(transformation("ns_hang")(hang)))
         exits: List[int] = []
-        monkeypatch.setattr(job_timeout, "exit_process", lambda: exits.append(1))
+        monkeypatch.setattr(process, "leave", exits.append)
         kafka = AsyncMock()
         message = SimpleNamespace(value=json.dumps(payload("never_stuck")).encode())
         kafka.getmany.return_value = {"p": [message]}

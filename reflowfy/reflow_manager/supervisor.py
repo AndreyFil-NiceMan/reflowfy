@@ -14,7 +14,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
-from reflowfy.observability.metrics import dispatch_recoveries
+from reflowfy.observability.metrics import RecoveryResult, dispatch_recoveries
 from reflowfy.reflow_manager import drive_loop
 from reflowfy.reflow_manager.drive_loop import DRIVER_LEASE_SECONDS
 from reflowfy.reflow_manager.execution import ExecutionManager
@@ -90,7 +90,7 @@ def _take_over(sessions: Sessions, execution_id: str) -> None:
                 execution_id, driver, DRIVER_LEASE_SECONDS, _abandoned()
             ):
                 return
-            dispatch_recoveries.labels(result="claimed").inc()
+            dispatch_recoveries.labels(result=RecoveryResult.CLAIMED).inc()
             logger.info(
                 "Resuming abandoned dispatch loop",
                 extra={"execution_id": execution_id, "event": "dispatch_recovered"},
@@ -105,7 +105,7 @@ def _take_over(sessions: Sessions, execution_id: str) -> None:
             runner = make_manager(db, mode="distributed").pipeline_runner
             runner.drive_claimed(execution_id, pipeline_name, rate_limit, driver)
     except Exception:
-        dispatch_recoveries.labels(result="failed").inc()
+        dispatch_recoveries.labels(result=RecoveryResult.FAILED).inc()
         logger.exception(
             "Could not recover dispatch",
             extra={"execution_id": execution_id, "event": "dispatch_recovery_error"},
@@ -124,7 +124,7 @@ def _fail_plans(sessions: Sessions, suspects: set[str]) -> set[str]:
         try:
             with sessions() as db:
                 if make_manager(db).pipeline_runner.fail_abandoned_plan(execution_id):
-                    dispatch_recoveries.labels(result="plan_failed").inc()
+                    dispatch_recoveries.labels(result=RecoveryResult.PLAN_FAILED).inc()
         except Exception:
             logger.warning(
                 "Could not fail an abandoned plan; the next sweep tries again",
@@ -172,5 +172,5 @@ class Supervisor(PeriodicTask):
                     key, partial(_take_over, self._sessions, key)
                 )
         except Exception:
-            dispatch_recoveries.labels(result="scan_failed").inc()
+            dispatch_recoveries.labels(result=RecoveryResult.SCAN_FAILED).inc()
             logger.exception("Recovery sweep failed", extra={"event": "dispatch_sweep_error"})
