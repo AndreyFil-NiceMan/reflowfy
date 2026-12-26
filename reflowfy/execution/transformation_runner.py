@@ -277,13 +277,15 @@ def _report_blocking(step: AsyncTransformation, mode: str, held: float) -> Optio
     # A hand-written AsyncTransformation may keep a `timeout` of its own, for its client say.
     ours = isinstance(step, (RecordTransformation, DecoratedTransformation))
     timeout: Optional[float] = getattr(step, "timeout", None) if ours else None
+    # Its code runs in a thread: only C code that keeps the GIL holds the loop from there.
     in_a_thread = isinstance(step, SyncRecordTransformation)
     if in_a_thread or held < min(BLOCKED_SECONDS, (timeout or 2 * BLOCKED_SECONDS) / 2):
         return None
     logger.warning(
-        "Transformation %s blocked the event loop for %.1fs: no other record could go on, and "
-        "timeout= cannot stop such code. Await an async client (httpx.AsyncClient, "
-        "asyncio.sleep), or write the step as a plain def",
+        "Transformation %s blocked the event loop for %.1fs: nothing else could go on, the "
+        "job's other records included, and timeout= cannot stop such code. Await an async "
+        "client (httpx.AsyncClient, asyncio.sleep), or write the step as a plain def "
+        "(without timeout=)",
         step_name(step),
         held,
         extra={
@@ -650,9 +652,10 @@ async def _apply_steps(
             skipped = sum(skip_reasons.values()) if skip_reasons else None
             span.set(records_out=len(transformed), records_skipped=skipped)
         except SkipJob as exc:
-            if exc.step_skip_reasons:
+            if exc.step_skip_reasons or blocked:
                 # A per-record step stopped part way: the records it had already
-                # skipped are reported; the job is dropped, so nothing came out.
+                # skipped are reported (and that it blocked); the job is dropped, so
+                # nothing came out.
                 applied.append(
                     AppliedStep(
                         name=step_name(transformation),
@@ -661,7 +664,7 @@ async def _apply_steps(
                         records_out=0,
                         mode=mode,
                         concurrency=concurrency,
-                        skip_reasons=dict(exc.step_skip_reasons),
+                        skip_reasons=dict(exc.step_skip_reasons) or None,
                         blocked_seconds=blocked,
                     )
                 )

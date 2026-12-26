@@ -126,7 +126,8 @@ class LoopWatch:
 
     A callback due every ``EVERY`` seconds measures how late it runs, so it sees whatever
     holds the loop: the watched coroutine, or any task it started. Nothing else could run
-    meanwhile, and no ``timeout`` could stop it.
+    meanwhile, and no ``timeout`` could stop it. A hold reads up to ``EVERY`` too short,
+    and one that reads under ``SLOW`` is not counted.
     """
 
     EVERY = 0.05

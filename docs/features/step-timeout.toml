@@ -2,7 +2,12 @@ feature = "timeout= on whole-batch async steps, and a step that blocks the event
 
 [[cover]]
 what = "timeout= bounds a whole-batch `async def` step (each retry attempt gets it in full); on a plain def it is a TypeError"
-source = ["reflowfy/transformations/decorators.py", "reflowfy/core/record_steps.py"]
+source = [
+    "reflowfy/transformations/decorators.py",
+    "reflowfy/core/record_steps.py",
+    "reflowfy/core/start_buffer.py",
+    "reflowfy/cli/commands/test.py",
+]
 unit = [
     "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_batch_past_its_timeout_fails_the_job",
     "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_batch_within_it_gets_its_options_and_returns",
@@ -11,7 +16,11 @@ unit = [
     "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_class_that_extends_the_step_sets_its_own",
     "tests/unit/test_step_timeout.py::TestBatchTimeout::test_it_must_be_over_zero",
 ]
-e2e = ["tests/e2e/test_step_timeout.py::test_a_batch_step_past_its_timeout_fails_the_job"]
+e2e = [
+    "tests/e2e/test_step_timeout.py::test_a_batch_step_past_its_timeout_fails_the_job",
+    "tests/e2e/test_step_timeout.py::test_a_plain_def_with_a_timeout_is_refused_by_the_installed_package",
+    "tests/e2e/test_start_pipeline.py::test_reflowfy_test_runs_each_call_where_it_was_made",
+]
 e2e_dist = [
     "tests/e2e_distributed/test_step_timeout.py::test_a_batch_step_past_its_timeout_fails_its_job_only_once",
 ]
@@ -33,6 +42,7 @@ unit = [
     "tests/unit/test_step_timeout.py::TestBlockingStep::test_a_step_that_fails_is_named_too",
     "tests/unit/test_step_timeout.py::TestBlockingStep::test_a_block_shorter_than_the_timeout_that_still_uses_it_up",
     "tests/unit/test_step_timeout.py::TestBlockingStep::test_a_job_dropped_by_a_blocking_step_keeps_it",
+    "tests/unit/test_step_timeout.py::TestBlockingStep::test_so_does_one_dropped_by_a_batch_step",
     "tests/unit/test_step_timeout.py::TestBlockingStep::test_a_batch_that_blocks_past_its_own_timeout",
     "tests/unit/test_step_timeout.py::TestBlockingStep::test_without_a_timeout_a_short_block_is_let_be",
     "tests/unit/test_step_timeout.py::TestBlockingStep::test_a_subclass_keeps_its_own_timeout_attribute",

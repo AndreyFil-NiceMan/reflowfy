@@ -141,7 +141,8 @@ def transformation(
         timeout: ``async def`` only: seconds allowed per record, or for the whole batch
             without ``per_record=True``; ``None`` means no limit. A timeout counts as the
             call raising (``on_error``, ``retry``). It can only stop an ``await``: code
-            that blocks (``time.sleep``, ``requests``) runs to its end, and is logged as
+            that blocks (``time.sleep``, ``requests``) runs to its end. A step that blocks
+            for a second in all, or half its ``timeout``, is logged as
             ``step_blocks_event_loop``.
         on_error: Per record only. ``"fail"`` (default) fails the job when a record's
             call raises, naming its index; ``"skip"`` drops that record, its exception

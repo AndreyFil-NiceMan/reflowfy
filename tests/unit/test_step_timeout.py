@@ -152,7 +152,8 @@ class TestBlockingStep:
             await asyncio.sleep(0.02)
             if record["id"] == 1:
                 time.sleep(0.5)
-            await asyncio.sleep(0.05 if record["id"] > 1 else 0)
+            else:
+                await asyncio.sleep(0.05)
             return record
 
         with pytest.raises(TransformationError, match="record [2-4]: TimeoutError"):
@@ -185,6 +186,17 @@ class TestBlockingStep:
             await _apply(blocks_drop)
         (step,) = dropped.value.applied_steps
         assert step.blocked_seconds is not None and step.blocked_seconds >= 1
+
+    async def test_so_does_one_dropped_by_a_batch_step(self, warnings):
+        @transformation("ut_to_batch_drop", timeout=0.4)
+        async def batch_drop(records: Any, runtime_params: Any) -> Any:
+            time.sleep(0.35)
+            raise SkipJob("all")
+
+        with pytest.raises(SkipJob) as dropped:
+            await _apply(batch_drop)
+        (step,) = dropped.value.applied_steps
+        assert step.blocked_seconds is not None and step.skip_reasons is None
 
     async def test_a_batch_that_blocks_past_its_own_timeout(self, warnings):
         @transformation("ut_to_batch_blocks", timeout=0.1)
