@@ -44,7 +44,6 @@ from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, cast
 
 from reflowfy.core.start_buffer import StartRequest
-from reflowfy.destinations.pipeline import PipelineDestination
 from reflowfy.destinations.record import RecordDestination, all_targets
 from reflowfy.execution.record_rate import SINGLE_SLOT_RPM, tokens_for
 from reflowfy.observability.logging import get_logger
@@ -75,12 +74,7 @@ def park_seconds() -> float:
 
 def why_not_parked(destination: Any) -> Optional[str]:
     """Why a job sending to ``destination`` cannot be parked (None: it can)."""
-    targets = all_targets(destination)
-    if any(isinstance(d, PipelineDestination) for d in targets):
-        return "it sends to a pipeline"
-    if any(d.record_pacing == "refuse" for d in targets):
-        return "its destination cannot be paced per record"
-    return None
+    return next((why for d in all_targets(destination) if (why := d.why_not_parked())), None)
 
 
 def window_size(rate: float, seconds: float) -> int:

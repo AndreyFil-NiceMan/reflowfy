@@ -5,6 +5,7 @@ from urllib.parse import quote
 import pytest
 
 from reflowfy.core.record_templates import (
+    RecordAt,
     TemplateError,
     fill,
     fill_value,
@@ -12,7 +13,7 @@ from reflowfy.core.record_templates import (
     lookup,
 )
 
-KW = {"owner": "dest", "what": "url", "index": 1, "total": 3}
+KW = {"what": "url", "at": RecordAt("dest", 1, 3)}
 
 
 class TestLookup:

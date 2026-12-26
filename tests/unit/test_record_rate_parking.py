@@ -191,6 +191,10 @@ async def test_a_fan_out_to_a_pipeline_is_not_parked() -> None:
     both = fan_out(_Sent(), pipeline_destination(_PushChild.name))
     await both.route([{"id": 1}], {})
     assert parking.why_not_parked(both) == "it sends to a pipeline"
+    # A destination of the project says so itself.
+    alone = _Sent()
+    setattr(alone, "why_not_parked", lambda: "it writes one file per job")
+    assert parking.why_not_parked(alone) == "it writes one file per job"
 
 
 def test_resume_delay_is_a_token_away_a_little_early() -> None:
@@ -718,7 +722,7 @@ async def test_a_retry_after_part_of_a_send_asks_for_the_child_with_every_record
     db, db_file, monkeypatch, seconds: str, per_slice: bool
 ) -> None:
     """The records its failed run had sent were left out of the child run's as well."""
-    from reflowfy.core.record_rate import report_sent
+    from reflowfy.core.delivery import report_sent
 
     class Partly(_Sent):
         broken = True
@@ -1538,7 +1542,7 @@ async def test_a_slice_sent_by_a_failed_run_keeps_the_jobs_child_run(
     db, db_file, monkeypatch
 ) -> None:
     """The first slice arrived, then its delivery failed; another job sent the rest."""
-    from reflowfy.core.record_rate import report_sent
+    from reflowfy.core.delivery import report_sent
 
     class Reports(_Sent):
         broken = True

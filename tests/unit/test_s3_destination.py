@@ -19,17 +19,14 @@ from urllib.parse import unquote
 import pytest
 from botocore.config import Config
 
-from reflowfy.core.delivery import current_delivery, delivering
+from reflowfy.core.delivery import acknowledged_scope, current_delivery, delivering
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.core.health import health_reasons
-from reflowfy.core.record_rate import (
-    acknowledged_scope,
-    record_rate_scope,
-)
+from reflowfy.core.record_rate import record_rate_scope
 from reflowfy.core.record_templates import TemplateError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.secrets import SecretRef
-from reflowfy.destinations.base import BaseDestination
+from reflowfy.destinations.base import BaseDestination, RequestBudget
 from reflowfy.destinations.decorators import destination
 from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.s3 import S3Destination, s3_destination
@@ -246,7 +243,7 @@ class TestFailures:
         told: List[Any] = []
         records = [{"id": n} for n in range(4)]
         dest = make(s3, per_record=True, key="{id}")
-        dest.send_concurrency = 1
+        dest.request_budget = RequestBudget(1)
         with acknowledged_scope(lambda _dest, sent: told.extend(r["id"] for r in sent)):
             await write(dest, records)
 
@@ -260,7 +257,7 @@ class TestFailures:
         s3.slow = {"1"}
         told: List[Any] = []
         dest = make(s3, per_record=True, key="{id}")
-        dest.send_concurrency = 2
+        dest.request_budget = RequestBudget(2)
         with acknowledged_scope(lambda _dest, sent: told.extend(r["id"] for r in sent)):
             with pytest.raises(PermanentDestinationError, match="record 1 of 9: AccessDenied"):
                 await write(dest, [{"id": n} for n in range(9)])
@@ -411,14 +408,14 @@ class TestClient:
 
     async def test_the_authors_config_wins_over_the_defaults(self, s3: FakeS3) -> None:
         dest = make(s3, config=Config(connect_timeout=3))
-        config: Any = (await dest._get_client()).meta.config
+        config: Any = (await dest._connection()).meta.config
         assert (config.connect_timeout, config.max_pool_connections) == (3, 32)
         await dest.close()
         await dest.close()  # idempotent
 
     async def test_without_a_config_the_defaults_apply(self, s3: FakeS3) -> None:
         dest = s3_destination("bkt", endpoint_url=s3.url)
-        config: Any = (await dest._get_client()).meta.config
+        config: Any = (await dest._connection()).meta.config
         assert config.connect_timeout == 10
         await dest.close()
 

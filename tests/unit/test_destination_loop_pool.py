@@ -9,7 +9,9 @@ and when its scope ends (the worker drains). Different credentials never share.
 from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.destinations.decorators import destination
 import asyncio
-from typing import Any, Dict, List
+import gc
+import weakref
+from typing import Any, Dict, List, cast
 
 import httpx
 import pytest
@@ -244,7 +246,7 @@ class TestEviction:
     async def test_a_job_pool_evicts_from_the_loop_pool(self):
         closed: List[Any] = []
         async with loop_pool_scope() as shared:
-            job_pool = ConnectionPool(request_limit=2)
+            job_pool = ConnectionPool()
             item = await job_pool.get("k", lambda: _make("v"), _closer(closed))
             assert len(shared) == 1 and len(job_pool) == 0
             await job_pool.evict("k", item)
@@ -332,6 +334,47 @@ class TestEviction:
             await dest.close()
             assert built[0].is_closed
 
+    async def test_outside_every_pool_a_failed_api_request_leaves_the_client(self, monkeypatch):
+        """The destination's other requests are on it: closing it would fail them too."""
+        outcomes = iter([httpx.ConnectError("reset"), None])
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            error = next(outcomes)
+            if error is not None:
+                raise error
+            return httpx.Response(200)
+
+        real = httpx.AsyncClient
+        monkeypatch.setattr(
+            httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+        )
+        dest = api_destination(url="https://sink.test/in", body={})
+        client = await dest._connection()
+        with pytest.raises(DestinationError, match="Request failed"):
+            await dest.send([])
+        await dest.send([])
+        assert await dest._connection() is client and not client.is_closed
+        await dest.close()
+        assert client.is_closed
+
+    async def test_a_connection_that_fails_after_close_is_let_be(self):
+        """A send cut short by the close still reports it: there is no pool left to tell."""
+        async with loop_pool_scope() as pool:
+            dest = kafka_destination("k:9092", "t")
+            await dest._replace(cast(Any, object()))
+            assert len(pool) == 0
+
+    async def test_a_pooled_connection_does_not_keep_its_destination(self):
+        """Its config can hold a whole job's body."""
+        async with loop_pool_scope() as pool:
+            dest = api_destination(url="https://sink.test/in", body={})
+            await dest._connection()
+            await dest.close()
+            gone = weakref.ref(dest)
+            del dest
+            gc.collect()
+            assert gone() is None and len(pool) == 1
+
     async def test_the_sweeper_closes_idle_connections_while_nothing_asks(
         self, monkeypatch: pytest.MonkeyPatch
     ):
@@ -408,7 +451,7 @@ class TestHealthCache:
 
         async with loop_pool_scope():
             for _ in range(2):
-                job_pool = ConnectionPool(request_limit=4)
+                job_pool = ConnectionPool()
                 assert await job_pool.cached_health("k", probe)
                 await job_pool.close()
         assert probes == [1]

@@ -1,13 +1,12 @@
 """S3 destination: a job's records as one object, or one object per record."""
 
 import asyncio
-import contextlib
 import csv
 import gzip
 import hashlib
 import io
 import json
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, NamedTuple, Optional, Tuple, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, NamedTuple, Optional, cast
 
 import boto3
 from boto3.s3.transfer import S3Transfer
@@ -19,24 +18,31 @@ from reflowfy.core.delivery import current_delivery
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.core.health import log_unhealthy
 from reflowfy.core.http_errors import is_permanent
-from reflowfy.core.record_rate import observing_sends, report_sent
-from reflowfy.core.record_steps import default_record_concurrency
-from reflowfy.core.record_templates import fill, has_placeholders, json_problem
+from reflowfy.core.record_templates import RecordAt, fill, has_placeholders
 from reflowfy.core.s3_settings import (
     CALL_ERRORS,
     CLIENT_SETTINGS,
     check_client_settings,
     client_settings,
 )
-from reflowfy.destinations.api import KEEP_ENCODED_BYTES
-from reflowfy.destinations.base import BaseDestination, RetryConfig
-from reflowfy.destinations.delivered import mark_written, still_to_send
+from reflowfy.destinations.base import RetryConfig
+from reflowfy.destinations.connected import ConnectedDestination
+from reflowfy.destinations.delivered import still_to_send
+from reflowfy.destinations.record_fields import (
+    Body,
+    compact_json,
+    not_serializable,
+    payload_of,
+    record_body,
+)
 from reflowfy.observability.logging import get_logger
 
 if TYPE_CHECKING:
     from mypy_boto3_s3.client import S3Client
 
 logger = get_logger(__name__)
+
+_OWNER = "s3_destination"
 
 #: How a job's records are written in its object, and the MIME type it is stored with.
 MIME_TYPES = {
@@ -84,13 +90,10 @@ class _Object(NamedTuple):
     #: Positions, in the records being sent, of the records it holds.
     positions: List[int]
     mime_type: str
-    content: Optional[bytes]
-    #: A large record's body, encoded again when it is sent (``content`` is None): a job of
-    #: 200 records of 5 MB would hold another GB until its end.
-    value: Any = None
+    body: Body
 
 
-class S3Destination(BaseDestination):
+class S3Destination(ConnectedDestination["S3Client"]):
     """
     Writes records to S3, or anything that speaks its API (MinIO, Ceph, ...).
 
@@ -102,7 +105,7 @@ class S3Destination(BaseDestination):
     filled from it.
     """
 
-    reports_acks = True
+    mocked_by_its_client = True
 
     def __init__(
         self,
@@ -196,7 +199,6 @@ class S3Destination(BaseDestination):
         # Under a record rate limit a job's object waits for the tokens of all its records
         # (of its slice, when the job parks), rather than being one small object a second.
         self.record_pacing = "slices" if per_record else "batch"
-        self._client: "Optional[S3Client]" = None
 
     # ------------------------------------------------------------------ the client
 
@@ -205,16 +207,7 @@ class S3Destination(BaseDestination):
         settings = client_settings(self.config)
         return "s3:" + json.dumps(settings, sort_keys=True, default=_object_key)
 
-    async def _get_client(self) -> "S3Client":
-        """The client: the pool's one for these settings, else this destination's."""
-        pool = self._active_pool()
-        if pool is not None:
-            return await self._pooled(pool, self._connection_key(), self._new_client, _close)
-        if self._client is None:
-            self._client = await self._new_client()
-        return self._client
-
-    async def _new_client(self) -> "S3Client":
+    async def _open(self) -> "S3Client":
         settings = client_settings(self.config)
         # boto3 keeps 10 connections and waits a minute for one to open. 32 is as many
         # threads as asyncio.to_thread uses at most.
@@ -223,6 +216,10 @@ class S3Destination(BaseDestination):
         settings["config"] = defaults if own is None else defaults.merge(own)
         # In a thread: it reads the service's description from disk, tens of milliseconds.
         return await asyncio.to_thread(_open_client, settings)
+
+    @staticmethod
+    async def _close_connection(connection: "S3Client") -> None:
+        connection.close()
 
     # ------------------------------------------------------------------ what is written
 
@@ -239,19 +236,14 @@ class S3Destination(BaseDestination):
         total = len(records)
         objects: Dict[str, _Object] = {}
         for index, record in enumerate(records):
-            key = self._filled("key", record, index, total)
-            _check_key(key, index, total)
-            payload = self._payload(record)
-            try:
-                content, mime_type = _encode_one(payload)
-            except (TypeError, ValueError) as e:
-                raise _not_encodable(index, total, "JSON", e) from e
+            at = RecordAt(_OWNER, index, total)
+            key = self._filled("key", record, at)
+            _check_key(key, at)
+            payload = payload_of(record, self.config["body_field"])
+            body = record_body(payload, at=at)
             earlier = objects.pop(key, None)
             positions = [*earlier.positions, index] if earlier else [index]
-            large = len(content) > KEEP_ENCODED_BYTES
-            objects[key] = _Object(
-                key, positions, mime_type, None if large else content, payload if large else None
-            )
+            objects[key] = _Object(key, positions, _mime_type(payload), body)
         if len(objects) < total:
             logger.warning(
                 "s3_destination: %d records have %d distinct keys; of those sharing one, only "
@@ -267,9 +259,9 @@ class S3Destination(BaseDestination):
         content_type: str = self.config["content_type"]
         by_prefix: Dict[str, List[int]] = {}
         for index, record in enumerate(records):
-            prefix = self._filled("prefix", record, index, total)
+            prefix = self._filled("prefix", record, RecordAt(_OWNER, index, total))
             by_prefix.setdefault(prefix, []).append(index)
-        payloads = [self._payload(record) for record in records]
+        payloads = [payload_of(record, self.config["body_field"]) for record in records]
         zipped = self.config["compression_type"] == "gzip"
         delivery = current_delivery()
         position = delivery.position if delivery else 0
@@ -287,8 +279,8 @@ class S3Destination(BaseDestination):
             digest = hashlib.sha256(b"%d:%s:" % (position, settings) + content).hexdigest()[:16]
             name = f"{delivery.job_id}-{digest}" if delivery else digest
             key = f"{prefix}{name}.{content_type}{'.gz' if zipped else ''}"
-            _check_key(key, positions[0], total)
-            objects.append(_Object(key, positions, MIME_TYPES[content_type], content))
+            _check_key(key, RecordAt(_OWNER, positions[0], total))
+            objects.append(_Object(key, positions, MIME_TYPES[content_type], Body(content, False)))
         return objects
 
     def _settings(self) -> bytes:
@@ -305,25 +297,9 @@ class S3Destination(BaseDestination):
             default=str,
         ).encode("utf-8")
 
-    def _filled(self, setting: str, record: Any, index: int, total: int) -> str:
+    def _filled(self, setting: str, record: Any, at: RecordAt) -> str:
         """``config[setting]`` with its placeholders filled from ``record``."""
-        return fill(
-            self.config[setting],
-            record,
-            owner="s3_destination",
-            what=setting,
-            index=index,
-            total=total,
-            encode=_key_value,
-        )
-
-    def _payload(self, record: Any) -> Any:
-        """What is written of ``record``: ``record[body_field]`` when set and present."""
-        body_field = self.config["body_field"]
-        if not body_field or not isinstance(record, dict):
-            return record
-        fields = cast(Dict[str, Any], record)
-        return fields.get(body_field, fields)
+        return fill(self.config[setting], record, what=setting, at=at, encode=_key_value)
 
     # ------------------------------------------------------------------ sending
 
@@ -343,32 +319,26 @@ class S3Destination(BaseDestination):
         # In threads, all of it: encoding a large job takes seconds, and boto3 is blocking.
         objects = await asyncio.to_thread(self._build_objects, records)
         total = len(records)
-        left = set(still_to_send(self, total, "s3_destination"))
+        left = set(still_to_send(self, total, _OWNER))
         pending = [o for o in objects if o.positions[0] in left]
-        client = await self._get_client()
-        budget = self.connection_pool.requests if self.connection_pool is not None else None
+        client = await self._connection()
         sizes: List[int] = []
         failures: List[DestinationError] = []
 
         async def write(_: int, item: _Object) -> None:
             # A record destination's limit covers all its destinations together.
-            async with budget if budget is not None else contextlib.nullcontext():
+            async with self._request_slot():
                 if failures:
                     return
                 try:
                     sizes.append(await asyncio.to_thread(self._put, client, item))
                 except CALL_ERRORS as e:
-                    if self._used_pool is not None:
-                        self._used_pool.forget_health(self.health_key())
+                    self._forget_health()  # the client stays: it reconnects by itself
                     failures.append(_failure(e, item, total))
                     return
-            for position in item.positions:
-                mark_written(self, position)
-            if observing_sends():
-                await report_sent(self, [records[i] for i in item.positions], metadata)
+            await self._acknowledged(records, item.positions, metadata)
 
-        concurrency = self.send_concurrency or default_record_concurrency()
-        await for_each_concurrently(pending, concurrency, write)
+        await for_each_concurrently(pending, self._concurrency(), write)
         if failures:
             raise failures[0]
         logger.debug(
@@ -388,7 +358,7 @@ class S3Destination(BaseDestination):
 
     def _put(self, client: "S3Client", item: _Object) -> int:
         """Write one object; its size as stored."""
-        content = _encode_one(item.value)[0] if item.content is None else item.content
+        content = item.body.encoded()
         mime_type = item.mime_type
         if self.config["compression_type"] == "gzip":
             content, mime_type = gzip.compress(content, mtime=0), "application/gzip"
@@ -413,46 +383,31 @@ class S3Destination(BaseDestination):
         """One check per bucket and client settings."""
         return f"{self._connection_key()}|{self.config['bucket']}"
 
-    async def health_check(self) -> bool:
+    async def _probe(self) -> bool:
         """The bucket exists and answers.
 
         A 403 is healthy: HeadBucket needs the right to list the bucket, which credentials
         that may only write do not have. Wrong ones fail the write itself.
         """
-
-        async def probe() -> bool:
-            try:
-                client = await self._get_client()
-                await asyncio.to_thread(client.head_bucket, Bucket=self.config["bucket"])
+        try:
+            client = await self._connection()
+            await asyncio.to_thread(client.head_bucket, Bucket=self.config["bucket"])
+            return True
+        except Exception as exc:
+            if isinstance(exc, ClientError) and _status(exc) == 403:
+                logger.debug(
+                    "S3 destination: not allowed to look at bucket %s; writing to it anyway",
+                    self.config["bucket"],
+                    extra={"event": "s3_bucket_probe_forbidden"},
+                )
                 return True
-            except Exception as exc:
-                if isinstance(exc, ClientError) and _status(exc) == 403:
-                    logger.debug(
-                        "S3 destination: not allowed to look at bucket %s; writing to it anyway",
-                        self.config["bucket"],
-                        extra={"event": "s3_bucket_probe_forbidden"},
-                    )
-                    return True
-                return log_unhealthy(logger, f"S3 destination {self.config['bucket']}", exc)
-
-        return await self._cached_health(probe)
-
-    async def close(self) -> None:
-        """Close this destination's own client; a pooled one is only released."""
-        await self._release_pooled()
-        if self._client is not None:
-            client, self._client = self._client, None
-            await _close(client)
+            return log_unhealthy(logger, f"S3 destination {self.config['bucket']}", exc)
 
 
 def _open_client(settings: Dict[str, Any]) -> "S3Client":
     # A session of its own: boto3's default one is not thread-safe.
     client: "S3Client" = cast(Any, boto3).session.Session().client("s3", **settings)
     return client
-
-
-async def _close(client: "S3Client") -> None:
-    client.close()
 
 
 def _object_key(value: Any) -> str:
@@ -487,34 +442,21 @@ def _key_value(value: Any) -> str:
     return text
 
 
-def _check_key(key: str, index: int, total: int) -> None:
+def _check_key(key: str, at: RecordAt) -> None:
     size = len(key.encode("utf-8"))
     if size > MAX_KEY_BYTES:
         raise ValueError(
-            f"s3_destination: the key for record {index + 1} of {total} is {size} bytes; "
-            f"S3 takes at most {MAX_KEY_BYTES}"
+            f"{at.owner}: the key for {at} is {size} bytes; S3 takes at most {MAX_KEY_BYTES}"
         )
 
 
-def _not_encodable(index: int, total: int, what: str, error: Exception) -> ValueError:
-    return ValueError(
-        f"s3_destination: record {index + 1} of {total} is not {what} serializable: "
-        f"{json_problem(error)}"
-    )
-
-
-def _json(value: Any) -> bytes:
-    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-    return text.encode("utf-8")
-
-
-def _encode_one(value: Any) -> Tuple[bytes, str]:
-    """A per-record body and its MIME type: str and bytes as they are, the rest JSON."""
+def _mime_type(value: Any) -> str:
+    """Of a per-record body (``record_fields.encode_body``)."""
     if isinstance(value, bytes):
-        return value, "application/octet-stream"
+        return "application/octet-stream"
     if isinstance(value, str):
-        return value.encode("utf-8"), "text/plain; charset=utf-8"
-    return _json(value), MIME_TYPES["json"]
+        return "text/plain; charset=utf-8"
+    return MIME_TYPES["json"]
 
 
 def _json_lines(payloads: List[Any], positions: List[int]) -> bytes:
@@ -522,9 +464,9 @@ def _json_lines(payloads: List[Any], positions: List[int]) -> bytes:
     lines: List[bytes] = []
     for index in positions:
         try:
-            lines.append(_json(payloads[index]) + b"\n")
+            lines.append(compact_json(payloads[index]) + b"\n")
         except (TypeError, ValueError) as e:
-            raise _not_encodable(index, len(payloads), "JSON", e) from e
+            raise not_serializable(RecordAt(_OWNER, index, len(payloads)), e) from e
     return b"".join(lines)
 
 
@@ -545,7 +487,7 @@ def _csv(payloads: List[Any], positions: List[int]) -> bytes:
         try:
             rows.append({name: _cell(value) for name, value in row.items()})
         except (TypeError, ValueError) as e:
-            raise _not_encodable(index, total, "CSV", e) from e
+            raise not_serializable(RecordAt(_OWNER, index, total), e, "CSV") from e
     if not columns:
         raise ValueError(
             f"s3_destination: record {positions[0] + 1} of {total} and those written with it "
@@ -563,7 +505,7 @@ def _cell(value: Any) -> Any:
     (a dict, a list) is JSON, or refused as JSON refuses it (bytes, a datetime)."""
     if value is None or isinstance(value, (bool, int, float)):
         return value
-    text = value if isinstance(value, str) else _json(value).decode("utf-8")
+    text = value if isinstance(value, str) else compact_json(value).decode("utf-8")
     text.encode("utf-8")  # a lone surrogate
     return text
 

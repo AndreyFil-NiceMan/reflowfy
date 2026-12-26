@@ -12,7 +12,7 @@ import random
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -339,8 +339,10 @@ async def _sent(dest: Any, records: List[Any], status: int = 200) -> List[httpx.
         seen.append(request)
         return httpx.Response(status)
 
-    new = dest._new_client()
-    dest._client = httpx.AsyncClient(headers=new.headers, transport=httpx.MockTransport(answer))
+    new = await dest._open()
+    dest._open = AsyncMock(
+        return_value=httpx.AsyncClient(headers=new.headers, transport=httpx.MockTransport(answer))
+    )
     try:
         await dest.send_with_retry(records)
     finally:
@@ -364,7 +366,7 @@ async def test_after_a_failure_a_request_on_the_wire_is_not_retried():
         return httpx.Response(503, headers={"Retry-After": "30"})
 
     dest = api_destination("http://x/", per_record=True)
-    dest._client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    dest._open = AsyncMock(return_value=httpx.AsyncClient(transport=httpx.MockTransport(answer)))
     async with asyncio.timeout(5) if sys.version_info >= (3, 11) else _nothing():
         with pytest.raises(PermanentDestinationError, match="record 1 of 2: HTTP 404"):
             await dest.send_with_retry([{"n": 1}, {"n": 2}])

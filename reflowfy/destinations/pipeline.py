@@ -51,6 +51,9 @@ class PipelineDestination(BaseDestination):
         self.params = given
         self.rate_limit = rate_limit
 
+    def why_not_parked(self) -> Optional[str]:
+        return "it sends to a pipeline"
+
     def check_records(self, records: List[Any]) -> None:
         """The target's own validation, which may read the records, as ``/run`` does it."""
         check_target(self.pipeline, records=records, params=self.params, owner=self.owner)

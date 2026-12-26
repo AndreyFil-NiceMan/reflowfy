@@ -34,7 +34,7 @@ from reflowfy import (
 )
 from reflowfy.core import spans
 from reflowfy.core.exceptions import DestinationError
-from reflowfy.core.record_rate import RecordRateStopped
+from reflowfy.core.exceptions import RecordRateStopped
 from reflowfy.destinations.api import api_destination
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.kafka import kafka_destination

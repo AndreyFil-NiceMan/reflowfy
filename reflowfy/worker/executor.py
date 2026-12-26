@@ -21,14 +21,14 @@ from reflowfy.core.async_utils import await_user_code
 from reflowfy.core.exceptions import (
     ForcedExit,
     JobTimeoutError,
+    RecordRateStopped,
     SkipJob,
     UserCodeError,
     failure_type,
 )
 from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.execution_context import build_flat_runtime_params_from_metadata
-from reflowfy.core.delivery import delivering
-from reflowfy.core.record_rate import RecordRateStopped, acknowledged_scope, delivery_scope
+from reflowfy.core.delivery import acknowledged_scope, delivering, delivery_scope
 from reflowfy.core.registry import PipelineNotFoundError, pipeline_registry
 from reflowfy.core.literal import literal, literal_params, unmark_records
 from reflowfy.core.retry import count_retries

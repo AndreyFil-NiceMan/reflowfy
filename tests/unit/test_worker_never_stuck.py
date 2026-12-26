@@ -25,7 +25,7 @@ from reflowfy.core.exceptions import (
     failure_type,
 )
 from reflowfy.core.job_retry import JobRetryConfig
-from reflowfy.core.record_rate import delivery_scope
+from reflowfy.core.delivery import delivery_scope
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.decorators import destination

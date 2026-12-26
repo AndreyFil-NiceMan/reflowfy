@@ -29,8 +29,7 @@ from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.trace import Span, SpanContext, Status, StatusCode, Tracer
 
-from reflowfy.core.exceptions import SkipJob, failure_type
-from reflowfy.core.record_rate import RecordRateStopped
+from reflowfy.core.exceptions import RecordRateStopped, SkipJob, failure_type
 
 logger = logging.getLogger(__name__)
 

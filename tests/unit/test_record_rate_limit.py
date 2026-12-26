@@ -19,11 +19,11 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from manager_fakes import FakeDispatcher
 from reflowfy.core.abstract_pipeline import AbstractPipeline
-from reflowfy.core.exceptions import DestinationError, PipelineError
+from reflowfy.core.delivery import delivery_scope
+from reflowfy.core.exceptions import DestinationError, PipelineError, RecordRateStopped
 from reflowfy.core.pipeline_starts import start_pipeline
 from reflowfy.core.record_rate import (
     RecordRateNotSupported,
-    RecordRateStopped,
     current_pacer,
     first_attempts,
     pay_once,
@@ -33,7 +33,7 @@ from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.runtime_params import RuntimeParams
 from reflowfy.destinations.api import ApiDestination
-from reflowfy.destinations.base import BaseDestination
+from reflowfy.destinations.base import BaseDestination, RequestBudget
 from reflowfy.destinations.console import ConsoleDestination
 from reflowfy.destinations.fan_out import fan_out
 from reflowfy.destinations.kafka import KafkaDestination
@@ -681,6 +681,32 @@ async def test_an_optional_fan_out_target_does_not_hide_the_rate_limit(error) ->
         await fan_out(other, raising, optional=[raising]).send_with_retry([{"id": 1}])
 
 
+@pytest.mark.parametrize("pacing", ["batch", "slices", "per_request"])
+@pytest.mark.parametrize("limited", [False, True])
+async def test_a_destination_that_acknowledges_nothing_is_reported_whole(pacing, limited) -> None:
+    """With a record rate limit, a ``per_request`` one of a user was never reported."""
+    writes: List[int] = []
+
+    async def observe(record: Any, name: str, params: Any) -> None:
+        writes.append(record)
+
+    dest = _Collect(pacing, fail=[1])
+    pipeline = SimpleNamespace(on_record_sent=observe)
+    async with delivery_scope(_Recorder() if limited else None, None, pipeline):
+        await dest.send_with_retry([1, 2, 3])
+    assert writes == [1, 2, 3]
+
+
+async def test_a_pipeline_without_a_hook_is_not_told_through_another_ones() -> None:
+    writes: List[int] = []
+    outer = SimpleNamespace(on_record_sent=lambda record, name, params: writes.append(record))
+    async with delivery_scope(None, None, outer):
+        async with delivery_scope(None, None, SimpleNamespace(on_record_sent=None)):
+            await _Collect().send_with_retry([1])
+        await _Collect().send_with_retry([2])
+    assert writes == [2]
+
+
 async def test_a_fan_out_takes_a_token_per_record_and_destination() -> None:
     a, b, recorder = _Collect(tag="a"), _Collect(tag="b"), _Recorder()
     writes = []
@@ -688,7 +714,7 @@ async def test_a_fan_out_takes_a_token_per_record_and_destination() -> None:
     async def observe(record, name, params):
         writes.append(record["id"])
 
-    with record_rate_scope(recorder, pipeline=SimpleNamespace(on_record_sent=observe)):
+    async with delivery_scope(recorder, None, SimpleNamespace(on_record_sent=observe)):
         await fan_out(a, b).send_with_retry([{"id": 1}, {"id": 2}])
     assert sorted(writes) == [1, 1, 2, 2]
     assert sorted(recorder.acquired) == [2, 2]
@@ -1555,7 +1581,7 @@ async def test_api_progress_only_after_success(monkeypatch, caplog):
     caplog.set_level(logging.INFO)
     records = [{"id": 1}, {"id": 2}]
     dest = ApiDestination(url="http://x/items", per_record=True, retry_config=_NO_WAIT)
-    dest.send_concurrency = 1
+    dest.request_budget = RequestBudget(1)
     attempts = []
 
     async def request(built):
@@ -1601,7 +1627,7 @@ async def test_hook_skips_failed_requests_and_does_not_leak(monkeypatch):
     observed = []
     attempts = []
     dest = ApiDestination(url="http://x/items", per_record=True, retry_config=_NO_WAIT)
-    dest.send_concurrency = 1
+    dest.request_budget = RequestBudget(1)
 
     async def request(built):
         attempts.append(json.loads(built.body.content)["id"])
@@ -1612,7 +1638,7 @@ async def test_hook_skips_failed_requests_and_does_not_leak(monkeypatch):
         observed.append((record["id"], name, params["tag"]))
 
     monkeypatch.setattr(dest, "_request", request)
-    with record_rate_scope(None, pipeline=SimpleNamespace(on_record_sent=observe)):
+    async with delivery_scope(None, None, SimpleNamespace(on_record_sent=observe)):
         await dest.send_with_retry([{"id": 1}, {"id": 2}], {"tag": "a"})
     await dest.send_with_retry([{"id": 3}])
     assert attempts == [1, 1, 2, 3]
@@ -1675,7 +1701,7 @@ async def test_first_failure_interrupts_pending_payments_but_drains_active_reque
     dest = ApiDestination(
         url="http://example.test", per_record=True, retry_config=RetryConfig(max_attempts=1)
     )
-    dest.send_concurrency = 4
+    dest.request_budget = RequestBudget(4)
     monkeypatch.setattr(dest, "_request", request)
     with record_rate_scope(Slow()), pytest.raises(DestinationError):
         await asyncio.wait_for(dest.send_with_retry([1, 2, 3, 4]), 1)
@@ -1683,8 +1709,6 @@ async def test_first_failure_interrupts_pending_payments_but_drains_active_reque
 
 
 async def test_hook_does_not_hold_up_next_send_and_drains_in_order():
-    from reflowfy.core.record_rate import delivery_scope
-
     sent = []
     both = asyncio.Event()
 
@@ -1708,10 +1732,10 @@ async def test_hook_does_not_hold_up_next_send_and_drains_in_order():
 async def test_hook_timeout_or_self_cancellation_does_not_strand_writes(
     monkeypatch, caplog, cancel
 ):
-    from reflowfy.core import record_rate
+    from reflowfy.core import delivery
 
-    monkeypatch.setattr(record_rate, "HOOK_TIMEOUT_SECONDS", 0.02)
-    monkeypatch.setattr(record_rate, "HOOK_QUEUE_SIZE", 2)
+    monkeypatch.setattr(delivery, "HOOK_TIMEOUT_SECONDS", 0.02)
+    monkeypatch.setattr(delivery, "HOOK_QUEUE_SIZE", 2)
 
     async def hook(record, name, params):
         if cancel:
@@ -1721,7 +1745,7 @@ async def test_hook_timeout_or_self_cancellation_does_not_strand_writes(
     dest = _Collect()
 
     async def run():
-        async with record_rate.delivery_scope(None, None, SimpleNamespace(on_record_sent=hook)):
+        async with delivery_scope(None, None, SimpleNamespace(on_record_sent=hook)):
             await dest.send_with_retry(list(range(50)))
 
     await asyncio.wait_for(run(), 1)

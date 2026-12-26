@@ -65,7 +65,7 @@ from typing import (
 
 from typing_extensions import Concatenate
 
-from reflowfy.core.record_rate import RecordRateNotSupported, RecordRateStopped
+from reflowfy.core.record_rate import RecordRateNotSupported
 from reflowfy.core.async_utils import (
     await_user_code,
     for_each_concurrently,
@@ -73,8 +73,13 @@ from reflowfy.core.async_utils import (
 )
 from reflowfy.core.options import option_binder
 from reflowfy.core.exceptions import PipelineError, error_name
-from reflowfy.destinations.base import BaseDestination, ConnectionPool, check_concurrency
-from reflowfy.core.exceptions import DestinationError
+from reflowfy.destinations.base import (
+    BaseDestination,
+    ConnectionPool,
+    RequestBudget,
+    check_concurrency,
+)
+from reflowfy.core.exceptions import DestinationError, RecordRateStopped
 from reflowfy.observability.logging import get_logger
 from reflowfy.core.spans import open_step
 from reflowfy.core.record_steps import (
@@ -194,8 +199,9 @@ class RecordDestination(BaseDestination):
         self._unhealthy_optional: Set[int] = set()
         # Keeps routed records alive, so their id() is not reused within the job.
         self._routed: List[Any] = []
-        # Connections shared by every routed destination, and the job's request budget.
-        self._pool = ConnectionPool(request_limit=self.effective_concurrency())
+        # Shared by every routed destination.
+        self._pool = ConnectionPool()
+        self._budget = RequestBudget(self.effective_concurrency())
 
     def fixed_targets(self) -> Optional[List[Tuple[BaseDestination, bool]]]:
         """``(destination, optional)`` pairs when every record goes to the same
@@ -399,7 +405,7 @@ class RecordDestination(BaseDestination):
         if index is None:
             index = len(self._groups)
             destination.connection_pool = self._pool
-            destination.send_concurrency = self.effective_concurrency()
+            destination.request_budget = self._budget
             self._groups.append(destination)
             self._named_in_keys.append(named)
             self._group_required.append(not optional)
@@ -620,7 +626,7 @@ def _group_key(destination: BaseDestination, named: Optional[List[Any]] = None) 
 
 
 # What joining a group sets on the destination: not part of what it is.
-_SET_BY_THE_GROUP = frozenset({"connection_pool", "send_concurrency", "_used_pool"})
+_SET_BY_THE_GROUP = frozenset({"connection_pool", "request_budget", "_used_pool", "_own_pool"})
 
 
 # A shared table a function reads is compared as an object, not by content, from this size:

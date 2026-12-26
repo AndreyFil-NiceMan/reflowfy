@@ -68,7 +68,7 @@ from reflowfy.core.literal import literal
 from reflowfy.core.secrets import REDACTED, mask_url_password, without_secrets
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.core.types import wrap_as_record
-from reflowfy.destinations.ibm_mq import IBMMQDestination
+from reflowfy.destinations import connected
 from reflowfy.sources.base import BaseSource, materialize_fetch
 
 
@@ -670,7 +670,6 @@ _httpx_sync = httpx.HTTPTransport.handle_request
 _httpx_async = httpx.AsyncHTTPTransport.handle_async_request
 _urllib3_urlopen = HTTPConnectionPool.urlopen
 _kafka_bootstrap = AIOKafkaClient.bootstrap
-_ibm_mq_connect_original = getattr(IBMMQDestination, "_connect")
 
 
 async def _kafka_connect(self: Any, *args: Any, **kwargs: Any) -> Any:
@@ -691,20 +690,16 @@ async def _kafka_connect(self: Any, *args: Any, **kwargs: Any) -> Any:
     return await _kafka_bootstrap(self, *args, **kwargs)
 
 
-async def _ibm_mq_connect(self: Any) -> Any:
-    """``ibm_mq_destination``'s connection, refused in replay mode as Kafka's.
+def _guard_connection(destination: "connected.ConnectedDestination[Any]") -> None:
+    """A destination about to connect, refused in replay mode as Kafka's.
 
-    Patched in the destination, not in IBM's client: that is a C library a test machine
-    need not have.
+    Every destination whose client none of the patches here covers: one more is refused
+    without anything added here. IBM's client is a C library a test machine need not have.
     """
     session = _active
-    if session is not None and session.mode == "replay":
-        raise session.refuse(
-            f"an IBM MQ connection to {self.config['conn_name']}",
-            "IBM MQ is not mocked: leave the destination as the capture, or pass "
-            "allow_network=True to send to the real queue manager.",
-        )
-    return await _ibm_mq_connect_original(self)
+    if session is None or session.mode != "replay" or destination.mocked_by_its_client:
+        return
+    raise session.refuse(*destination.unmocked())
 
 
 def current_session() -> Optional[Session]:
@@ -911,7 +906,7 @@ def activate(session: Session) -> Generator[Session, None, None]:
         setattr(httpx.AsyncHTTPTransport, "handle_async_request", _async_handle)
         setattr(HTTPConnectionPool, "urlopen", _urlopen)
         setattr(AIOKafkaClient, "bootstrap", _kafka_connect)
-        setattr(IBMMQDestination, "_connect", _ibm_mq_connect)
+        connected.connection_guard = _guard_connection
         _optional_layers("install")
     patch_sources()
     try:
@@ -923,7 +918,7 @@ def activate(session: Session) -> Generator[Session, None, None]:
             setattr(httpx.AsyncHTTPTransport, "handle_async_request", _httpx_async)
             setattr(HTTPConnectionPool, "urlopen", _urllib3_urlopen)
             setattr(AIOKafkaClient, "bootstrap", _kafka_bootstrap)
-            setattr(IBMMQDestination, "_connect", _ibm_mq_connect_original)
+            connected.connection_guard = None
             _optional_layers("uninstall")
             for (cls, attr), original in _patched_sources.items():
                 setattr(cls, attr, original)
