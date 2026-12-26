@@ -70,7 +70,7 @@ def _jobs(api: httpx.Client, execution_id: str) -> List[Dict[str, Any]]:
     return list(api.get(f"/executions/{execution_id}/jobs").json())
 
 
-@pytest.mark.parametrize("kind", ["elastic", "mock"])
+@pytest.mark.parametrize("kind", ["elastic", "mock", "twin"])
 def test_a_projects_own_subclass_of_a_source_is_cut_into_jobs(
     api, wait_for_pipeline_completion, kind
 ):
@@ -87,6 +87,17 @@ def test_a_projects_own_subclass_of_a_source_is_cut_into_jobs(
     else:
         records, jobs = 25, 3
     assert (stats["total_jobs"], stats["records_in"]) == (jobs, records), stats
+
+
+def test_a_source_that_resolves_to_nothing_fails_the_job_and_names_the_class(
+    api, wait_for_pipeline_completion
+):
+    execution_id = _run("e2e_untangle_sources", kind="forgetful")
+    stats = wait_for_pipeline_completion(execution_id)
+    assert stats["state"] == "failed", stats
+    [job] = _jobs(api, execution_id)
+    assert "ForgetfulElastic" in job["error_message"], job
+    assert "No valid configuration resolved" in job["error_message"], job
 
 
 def test_a_parked_job_keeps_the_optional_destination_an_earlier_slice_lost(
@@ -216,10 +227,18 @@ def test_a_limited_job_whose_run_is_cancelled_during_a_send_is_not_parked_again(
 def test_a_step_that_asks_for_a_wait_is_retried_after_it(api, wait_for_pipeline_completion):
     """``job_retry`` would wait one second; the error, a class inside another, asks for four."""
     run = f"untangle-{uuid.uuid4().hex[:10]}"
-    started = time.time()
     execution_id = _run("e2e_untangle_overlap", run=run, how="cut")
+
+    def wait_asked() -> Any:
+        return [
+            wait
+            for job in _jobs(api, execution_id)
+            if (wait := (job["stats"] or {}).get("retry_in_seconds"))
+        ]
+
+    assert _wait_for(wait_asked) == [4]
     stats = wait_for_pipeline_completion(execution_id)
-    assert stats["state"] == "completed" and time.time() - started >= 4, stats
+    assert stats["state"] == "completed", stats
     [job] = _jobs(api, execution_id)
     assert job["stats"]["retry_count"] == 1, job
     assert _received(run) == [1, 2, 3]

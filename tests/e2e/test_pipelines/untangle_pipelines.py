@@ -2,7 +2,8 @@
 ``tests/e2e/test_untangle.py``, over Kafka in ``tests/e2e_distributed/test_untangle.py``).
 
 - ``e2e_untangle_sources``: a project's own subclass of a built-in source, with a setting of
-  its own kept in ``config``, cut into jobs; its page size is a template.
+  its own kept in ``config``, cut into jobs; its page size is a template. ``twin``: one of two
+  sources of one name; ``forgetful``: a step reads one whose ``resolve_parameters`` returns nothing.
 - ``e2e_untangle_parked``: one job sent in slices at a record rate, whose optional second
   destination refuses the first slice only.
 - ``e2e_untangle_ends``: a job dropped without a reason, and an end-of-run hook that fails
@@ -65,9 +66,39 @@ class TaggedMock(MockSource):
         self.config["tag"] = tag
 
 
+class ForgetfulElastic(ElasticSource):
+    """Its author forgot the ``return``."""
+
+    @override
+    def resolve_parameters(self, runtime_params: Any) -> Any:
+        super().resolve_parameters(runtime_params)
+
+
+class Old:
+    class TwinMock(MockSource):
+        """The project's other source of this name; the last one defined rebuilds the jobs."""
+
+
+class New:
+    class TwinMock(MockSource):
+        """The one the pipeline uses."""
+
+
 class SourcesParams(RuntimeParams, total=False):
-    kind: Annotated[NotRequired[Literal["elastic", "mock"]], Param(default="elastic")]
+    kind: Annotated[
+        NotRequired[Literal["elastic", "mock", "twin", "forgetful"]], Param(default="elastic")
+    ]
     page: Annotated[NotRequired[int], Param("Documents per search page", default=40)]
+
+
+@transformation
+def untangle_forgetful_lookup(records: Records, runtime_params: SourcesParams) -> Records:
+    lookup = ForgetfulElastic(
+        url=os.getenv("ELASTICSEARCH_URL", "http://localhost:9201"),
+        index="e2e-test-events",
+        base_query={"query": {"match_all": {}}},
+    )
+    return lookup.fetch(runtime_params)
 
 
 class UntangleSources(AbstractPipeline[SourcesParams]):
@@ -77,6 +108,10 @@ class UntangleSources(AbstractPipeline[SourcesParams]):
     def define_source(self, runtime_params: SourcesParams) -> BaseSource:
         if runtime_params.get("kind") == "mock":
             return TaggedMock([{"id": i} for i in range(25)], batch_size=10, tag="t")
+        if runtime_params.get("kind") == "twin":
+            return New.TwinMock([{"id": i} for i in range(25)], batch_size=10)
+        if runtime_params.get("kind") == "forgetful":
+            return mock_source([{"id": 1}])
         return TenantElastic(
             tenant="acme",
             url=os.getenv("ELASTICSEARCH_URL", "http://localhost:9201"),
@@ -90,7 +125,7 @@ class UntangleSources(AbstractPipeline[SourcesParams]):
     def define_transformations(
         self, records: Records, runtime_params: SourcesParams
     ) -> Transformations:
-        return []
+        return [untangle_forgetful_lookup] if runtime_params.get("kind") == "forgetful" else []
 
     @override
     def define_destination(self, records: Records, runtime_params: SourcesParams) -> Destinations:
@@ -260,6 +295,13 @@ class Lookup:
         retry_after = 4
 
 
+def _local_error() -> type[Exception]:
+    class Local(Exception):
+        """No import path leads here: a job's message cannot name it, so it is left out."""
+
+    return Local
+
+
 @transformation
 def untangle_slow(records: Records, runtime_params: OverlapParams) -> Records:
     how = runtime_params.get("how")
@@ -283,7 +325,7 @@ class UntangleOverlap(AbstractPipeline[OverlapParams]):
     name = "e2e_untangle_overlap"
     enable_duplicate_records = False
     job_retry = JobRetryConfig(
-        max_retries=3, backoff_seconds=1, retry_on=(ConnectionError, Lookup.Cut)
+        max_retries=3, backoff_seconds=1, retry_on=(ConnectionError, Lookup.Cut, _local_error())
     )
 
     @override
