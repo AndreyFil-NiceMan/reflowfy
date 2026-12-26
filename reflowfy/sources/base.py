@@ -8,7 +8,20 @@ import re
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any, ClassVar, Dict, Iterator, List, Optional, Sized, Tuple, Type, TypeVar, cast
+from typing import (
+    Any,
+    ClassVar,
+    Dict,
+    FrozenSet,
+    Iterator,
+    List,
+    Optional,
+    Sized,
+    Tuple,
+    Type,
+    TypeVar,
+    cast,
+)
 
 from reflowfy.core.execution_context import parameter_resolver
 from reflowfy.core.retry import RetryConfig
@@ -83,6 +96,11 @@ class BaseSource(ABC):
     # ``api_key``…) and passwords inside URLs are hidden whether listed or not.
     secret_fields: ClassVar[Tuple[str, ...]] = ()
 
+    # Config keys only split() reads, and those it gives one job. The constructor takes
+    # both; a job's config holds none it was not given (:meth:`_narrowed`).
+    _plan_settings: ClassVar[FrozenSet[str]] = frozenset()
+    _slice_settings: ClassVar[FrozenSet[str]] = frozenset()
+
     # How this source's fetch is retried inside the job when it fails (a
     # ``RetryConfig``); None = not retried. Set as a class attribute on a custom
     # source, or per instance with :meth:`with_retry` / a factory's ``retry=``. It
@@ -118,6 +136,13 @@ class BaseSource(ABC):
         if [p.name for p in params] == ["config"]:
             return cls(config)  # __init__(self, config)
         return cls(**config)
+
+    @classmethod
+    def _narrowed(cls: "type[_S]", config: Dict[str, Any], **changes: Any) -> _S:
+        """One job's source: ``config`` as it is, but for ``changes`` (its slice)."""
+        planned = cls._plan_settings | cls._slice_settings
+        kept = {k: v for k, v in config.items() if k not in planned}
+        return cls.from_config({**kept, **changes})
 
     def with_retry(self: _S, retry: Optional[RetryConfig]) -> _S:
         """Retry this source's fetch per ``retry`` (None: don't); returns the source.

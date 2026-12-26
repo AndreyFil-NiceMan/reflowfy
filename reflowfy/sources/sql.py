@@ -571,6 +571,8 @@ class SqlSource(BaseSource):
     # Only the password inside it: hidden in API responses, warned about if literal.
     secret_fields = ("connection_url",)
 
+    _slice_settings = frozenset({"slice"})
+
     def __init__(
         self,
         connection_url: str,
@@ -626,8 +628,10 @@ class SqlSource(BaseSource):
     @staticmethod
     def _engine_kwargs(config: Dict[str, Any]) -> Dict[str, Any]:
         """**engine_kwargs: config minus the named parameters and split()'s window."""
-        named = set(inspect.signature(SqlSource.__init__).parameters) | {"slice"}
-        return {k: v for k, v in config.items() if k not in named}
+        named = inspect.signature(SqlSource.__init__).parameters
+        return {
+            k: v for k, v in config.items() if k not in named and k not in SqlSource._slice_settings
+        }
 
     def connection_settings(self, config: Dict[str, Any]) -> Any:
         """The database URL and the engine's own arguments."""
@@ -783,18 +787,14 @@ class SqlSource(BaseSource):
         lo_name, hi_name = f"{BIND_PREFIX}lo", f"{BIND_PREFIX}hi"
 
         def window(where: str, extra: Dict[str, Any], slice_: Dict[str, Any]) -> "SqlSource":
-            sub = SqlSource(
-                connection_url=resolved["connection_url"],
+            return SqlSource._narrowed(
+                resolved,
                 query=f"SELECT * FROM ({base_query}\n) AS sub WHERE {where}",
                 id_column=None,
-                time_column=resolved.get("time_column"),
-                batch_size=batch_size,
                 params={**binds, **extra},
                 template=False,
-                **self._engine_kwargs(resolved),
+                slice=slice_,
             )
-            sub.config["slice"] = slice_
-            return sub
 
         if row and row[0] is not None:
             lo, hi = _int_id(id_column, row[0]), _int_id(id_column, row[1])

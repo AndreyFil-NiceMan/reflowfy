@@ -84,20 +84,6 @@ CLIENT_SETTINGS = frozenset(inspect.signature(Elasticsearch.__init__).parameters
     "_transport",
 }
 
-# What else a config may hold: how to plan, and what split() gives one job.
-PLAN_SETTINGS = frozenset(
-    {
-        "docs_per_job",
-        "max_slices",
-        "window_mode",
-        "num_slices",
-        "pit_id",
-        "slice",
-        "window",
-        "composite_page",
-    }
-)
-
 logger = get_logger(__name__)
 
 
@@ -600,6 +586,9 @@ class ElasticSource(BaseSource):
     # Hidden in API responses; of (username, password) only the password.
     secret_fields = ("auth", "api_key", "bearer_auth", "headers")
 
+    _plan_settings = frozenset({"docs_per_job", "max_slices", "window_mode", "num_slices"})
+    _slice_settings = frozenset({"pit_id", "slice", "window", "composite_page"})
+
     def __init__(
         self,
         url: str,
@@ -630,7 +619,8 @@ class ElasticSource(BaseSource):
             **kwargs: Additional Elasticsearch client params (``request_timeout``,
                 ``api_key``, ``ca_certs``…); a name the client does not take raises
         """
-        unknown = sorted(set(kwargs) - CLIENT_SETTINGS - PLAN_SETTINGS)
+        planned = self._plan_settings | self._slice_settings
+        unknown = sorted(set(kwargs) - CLIENT_SETTINGS - planned)
         if unknown:
             raise TypeError(
                 f"elastic_source: unknown setting {', '.join(unknown)}; it takes its own "
@@ -1073,13 +1063,13 @@ class ElasticSource(BaseSource):
 
     def _split_composite(
         self, client: Any, resolved: Dict[str, Any], path: Tuple[str, ...], page_size: int
-    ) -> Iterator["ElasticSource"]:
-        """Yield one sub-source per composite page of ``page_size`` buckets.
+    ) -> Iterator[Optional[Dict[str, Any]]]:
+        """The slice of each composite page of ``page_size`` buckets (None: one job).
 
         ``resolved`` holds the ``pit_id`` every page is planned and read on: a page is
         "the next ``page_size`` buckets after this key", so on the live index a bucket
         that appeared in between pushed one off the end of its page, read by no job.
-        A single page needs no such position: that job is ``self``.
+        A single page needs no such position.
 
         The scan keeps only each page's ``after_key`` — sub-aggregations are
         stripped so it stays cheap — and workers re-read their own page. Jobs
@@ -1101,12 +1091,10 @@ class ElasticSource(BaseSource):
             last = len(buckets) < page_size or not after_key
             if last and not pages:
                 pages = 1
-                yield self
+                yield None
                 break
-            sub = self._sub_source(resolved)
-            sub.config["composite_page"] = {"after": literal(cursor), "size": page_size}
             pages += 1
-            yield sub
+            yield {"composite_page": {"after": literal(cursor), "size": page_size}}
             if last:
                 break
             cursor = composite["after"] = after_key
@@ -1278,8 +1266,7 @@ class ElasticSource(BaseSource):
             )
         edges: List[Any] = [None, *boundaries, None]
         for after, upto in zip(edges[:-1], edges[1:]):
-            sub = self._sub_source(resolved)
-            sub.config["window"] = {
+            window = {
                 "mode": WINDOW_RANGE,
                 "field": field,
                 "order": order,
@@ -1287,16 +1274,10 @@ class ElasticSource(BaseSource):
                 "upto": literal(upto),
                 **({"format": date_format} if date_format else {}),
             }
-            yield sub
+            yield ElasticSource._narrowed(resolved, window=window)
         if missing:
-            sub = self._sub_source(resolved)
-            sub.config["window"] = {
-                "mode": WINDOW_RANGE,
-                "field": field,
-                "order": order,
-                "missing": True,
-            }
-            yield sub
+            window = {"mode": WINDOW_RANGE, "field": field, "order": order, "missing": True}
+            yield ElasticSource._narrowed(resolved, window=window)
 
     @staticmethod
     def _types_of(client: Elasticsearch, resolved: Dict[str, Any], field: str) -> "frozenset[str]":
@@ -1551,21 +1532,17 @@ class ElasticSource(BaseSource):
             yield self
             return
 
-        def slices(on_pit: Dict[str, Any]) -> Iterator["ElasticSource"]:
-            for i in range(num_slices):
-                sub = self._sub_source(on_pit)
-                sub.config["slice"] = {"id": i, "max": num_slices}
-                yield sub
-
-        yield from self._split_on_pit(client, resolved, slices)
+        slices = [{"slice": {"id": i, "max": num_slices}} for i in range(num_slices)]
+        yield from self._split_on_pit(client, resolved, lambda on_pit: iter(slices))
 
     def _split_on_pit(
         self,
         client: Elasticsearch,
         resolved: Dict[str, Any],
-        plan: Callable[[Dict[str, Any]], Iterator["ElasticSource"]],
+        plan: Callable[[Dict[str, Any]], Iterator[Optional[Dict[str, Any]]]],
     ) -> Iterator["ElasticSource"]:
-        """Jobs that all read one new PIT; ``plan`` gets ``resolved`` with its ``pit_id``.
+        """Jobs that all read one new PIT, a job per slice of ``plan`` (None: the whole
+        source, no PIT), which gets ``resolved`` with the ``pit_id``.
 
         The jobs share the PIT and nothing knows which one is the last to read it, so it is
         left to expire. When no job got it (no documents, one job, a failed plan) it is
@@ -1576,19 +1553,20 @@ class ElasticSource(BaseSource):
         )["id"]
         used = False
         try:
-            for sub in plan({**resolved, "pit_id": pit_id}):
-                if sub is not self:
-                    sub.config["pit_id"] = pit_id
-                    used = True
-                yield sub
+            for slice_ in plan({**resolved, "pit_id": pit_id}):
+                if slice_ is None:
+                    yield self
+                    continue
+                used = True
+                yield ElasticSource._narrowed(resolved, **slice_, pit_id=pit_id)
         finally:
             if not used:
                 _close_pit(client, pit_id, "a PIT no job was given")
 
     def _split_snapshot(
         self, client: Any, resolved: Dict[str, Any], docs_per_job: int, max_slices: int
-    ) -> Iterator["ElasticSource"]:
-        """Windows of ``docs_per_job`` documents, by position in the PIT.
+    ) -> Iterator[Optional[Dict[str, Any]]]:
+        """Windows of ``docs_per_job`` documents, by position in the PIT (None: one job).
 
         Sized by a count on the PIT itself: documents that became visible between a count
         of the index and the PIT were past the last window, so others were read by no job.
@@ -1603,29 +1581,13 @@ class ElasticSource(BaseSource):
             return
         num_windows, window_size = _windows(count, docs_per_job, max_slices)
         if num_windows <= 1:
-            yield self
+            yield None
             return
         cursors = self._scan_window_cursors(
             client, resolved, resolved["pit_id"], window_size, num_windows
         )
         for start in cursors:
-            sub = self._sub_source(resolved)
-            sub.config["window"] = {"search_after": literal(start), "size": window_size}
-            yield sub
-
-    def _sub_source(self, resolved: Dict[str, Any]) -> "ElasticSource":
-        """Build a narrowed child source carrying the parent's connection config."""
-        return ElasticSource(
-            url=resolved["url"],
-            index=resolved["index"],
-            base_query=resolved["base_query"],
-            scroll=resolved["scroll"],
-            size=resolved["size"],
-            auth=resolved.get("auth"),
-            verify_certs=resolved["verify_certs"],
-            pit_keep_alive=_pit_keep_alive(resolved),
-            **_client_settings(resolved),
-        )
+            yield {"window": {"search_after": literal(start), "size": window_size}}
 
     def _scan_window_cursors(
         self,

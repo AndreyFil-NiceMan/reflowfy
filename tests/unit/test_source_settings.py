@@ -1,6 +1,8 @@
 """The settings of the built-in sources: checked and typed once, and none lost on the way
 to a job."""
 
+import sqlite3
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, List
 
 import pytest
@@ -10,6 +12,7 @@ from reflowfy.sources.base import BaseSource
 from reflowfy.sources.elastic import ElasticSource, elastic_source
 from reflowfy.sources.mock import mock_source
 from reflowfy.sources.s3 import s3_source
+from reflowfy.sources.sql import SqlSource
 from test_elastic_range_windows import _FakeEs
 
 QUERY: Dict[str, Any] = {"query": {"match_all": {}}, "sort": [{"v": "asc"}]}
@@ -75,3 +78,57 @@ def test_a_templated_api_batch_size_plans_the_jobs() -> None:
     assert ids == [[1, 2], [3]]
     with pytest.raises(ValueError, match="id_based_api: batch_size must be an int >= 1, got '0'"):
         list(source.split({"n": 0}))
+
+
+def _every_setting(source: BaseSource) -> List[Dict[str, Any]]:
+    """Per job, the settings of ``source`` its own config lacks or has with another value."""
+    lost: List[Dict[str, Any]] = []
+    for job in source.split({}):
+        assert job is not source
+        lost.append({k: v for k, v in source.config.items() if job.config.get(k, ...) != v})
+    assert lost
+    return lost
+
+
+def test_every_elasticsearch_setting_reaches_every_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = {"request_timeout": 7, "ca_certs": "/ca", "api_key": "k"}
+    own = {"scroll": "9m", "pit_keep_alive": "8m", "size": 3, "verify_certs": False}
+    monkeypatch.setattr(ElasticSource, "_get_client", lambda self: _FakeEs(list(range(20))))
+    plans = [
+        {"docs_per_job": 5, "max_slices": 9, "window_mode": "snapshot"},
+        {"docs_per_job": 5, "max_slices": 9, "window_mode": "range"},
+        {"num_slices": 2},
+    ]
+    for plan in plans:
+        source = ElasticSource("http://es", "i", QUERY, auth=("u", "p"), **own, **client, **plan)
+        # How to plan is the manager's; nothing else may be left behind.
+        assert all(set(lost) == set(plan) for lost in _every_setting(source))
+
+
+def test_every_sql_setting_reaches_every_job(tmp_path: Any) -> None:
+    url = f"sqlite:///{tmp_path}/t.db"
+    with sqlite3.connect(tmp_path / "t.db") as db:
+        db.execute("CREATE TABLE t (id INTEGER)")
+        db.executemany("INSERT INTO t VALUES (?)", [(i,) for i in range(6)])
+    source = SqlSource(
+        url, "SELECT * FROM t", id_column="id", batch_size=2, echo=False, pool_recycle=9
+    )
+    # A window is another statement: rendered, bound and not split again.
+    changed = {"query", "id_column", "params", "template"}
+    assert all(set(lost) == changed for lost in _every_setting(source))
+
+
+def test_every_s3_api_and_mock_setting_reaches_every_job() -> None:
+    bucket = s3_source(
+        "b", "p/", "*.json", 2, False, "text", "id", "key", "eu", "http://s3", verify=False
+    )
+    pages = [{"Contents": [{"Key": "p/a.json"}]}]
+    client = SimpleNamespace(
+        get_paginator=lambda name: SimpleNamespace(paginate=lambda **kwargs: pages)
+    )
+    setattr(bucket, "_client", client)
+    assert _every_setting(bucket) == [{}]
+    api = id_based_api_source("http://a", "/i/{id}", ids=[1, 2], batch_size=1, params={"q": 1})
+    assert all(set(lost) == {"ids"} for lost in _every_setting(api))
+    mock = mock_source([{"a": 1}, {"a": 2}], batch_size=1)
+    assert all(set(lost) == {"data"} for lost in _every_setting(mock))

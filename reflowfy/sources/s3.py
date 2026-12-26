@@ -51,6 +51,8 @@ class S3Source(BaseSource):
     # Hidden in API responses; pass it as secret("ENV") to keep it out of job messages.
     secret_fields = ("aws_secret_access_key", "aws_session_token")
 
+    _slice_settings = frozenset({"keys"})
+
     def __init__(
         self,
         bucket: str,
@@ -83,7 +85,7 @@ class S3Source(BaseSource):
             **kwargs: Additional boto3 client params (``aws_session_token``,
                 ``verify``, ``use_ssl``…); a name boto3 does not take raises
         """
-        check_client_settings("s3_source", set(kwargs) - {"keys"})  # keys: from split()
+        check_client_settings("s3_source", set(kwargs) - self._slice_settings)
         config = {
             "bucket": bucket,
             "prefix": prefix,
@@ -293,12 +295,11 @@ class S3Source(BaseSource):
         resolved = self.resolve_parameters(runtime_params)
         client = self.filled(resolved)._get_client()
         pattern = resolved.get("file_pattern")
-        page_size = resolved["page_size"]
         paginator = client.get_paginator("list_objects_v2")
         pages = paginator.paginate(
             Bucket=resolved["bucket"],
             Prefix=resolved["prefix"],
-            PaginationConfig={"PageSize": page_size},
+            PaginationConfig={"PageSize": resolved["page_size"]},
         )
         for page in pages:
             keys = [
@@ -308,8 +309,7 @@ class S3Source(BaseSource):
             ]
             if not keys:
                 continue
-            # The whole config, so nothing (extra boto3 kwargs included) is lost.
-            yield S3Source.from_config({**resolved, "page_size": page_size, "keys": literal(keys)})
+            yield S3Source._narrowed(resolved, keys=literal(keys))
 
     def health_check(self) -> bool:
         """Check S3 bucket accessibility."""

@@ -478,8 +478,8 @@ def test_a_job_planned_before_missing_windows_existed_still_reads_its_range(monk
     """Payloads already in the database carry no "missing" key: still a plain range."""
     es = _FakeEs(list(range(1, 21)) + [None] * 3)
     src = _source(es, monkeypatch, docs_per_job=10)
-    old = src._sub_source(src.config)
-    old.config["window"] = {"mode": "range", "field": "v", "order": "asc", "after": None, "upto": 5}
+    window = {"mode": "range", "field": "v", "order": "asc", "after": None, "upto": 5}
+    old = ElasticSource._narrowed(src.config, window=window)
     assert sorted(r["data"]["v"] for r in old.fetch({})) == [1, 2, 3, 4, 5]
 
 

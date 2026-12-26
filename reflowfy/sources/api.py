@@ -369,7 +369,7 @@ class IDBasedAPISource(BaseSource):
         batch_size = parameter_resolver.resolve(self.config["batch_size"], runtime_params)
         size = self._checked_config({"batch_size": batch_size})["batch_size"]
         for i in range(0, len(ids), size):
-            yield IDBasedAPISource.from_config({**self.config, "ids": ids[i : i + size]})
+            yield IDBasedAPISource._narrowed(self.config, ids=ids[i : i + size])
 
     def health_check(self) -> bool:
         """Check if the API is accessible."""
