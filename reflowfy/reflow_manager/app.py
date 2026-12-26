@@ -9,40 +9,37 @@ import socket
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, AsyncGenerator, Callable, Dict, List, Literal, Optional, Tuple, cast
-from fastapi import FastAPI, HTTPException, Depends, Query, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
-from dotenv import load_dotenv
 
+# First: it reads the `.env` file, for the modules below that read the environment.
+from reflowfy.reflow_manager import env_file as env_file
+from reflowfy import __version__
 from reflowfy.core.registry import PipelineNotFoundError
 from reflowfy.core.request_checks import install_request_checks
-
-# Load .env file if present
-load_dotenv()
-
-from reflowfy import __version__  # noqa: E402
-
-from reflowfy.contracts.requests import ChangeRateLimits  # noqa: E402
-from reflowfy.core.api_auth import install_api_auth  # noqa: E402
-from reflowfy.reflow_manager.redaction import public_row, redact_row  # noqa: E402
-from reflowfy.observability import process  # noqa: E402
-from reflowfy.observability.context import bind_log_context  # noqa: E402
-from reflowfy.reflow_manager.database import get_db, init_db, engine, SessionLocal  # noqa: E402
-from reflowfy.reflow_manager.rate_scheduler import router as budget_router  # noqa: E402
-from reflowfy.reflow_manager.manager import ReflowManager  # noqa: E402
-from reflowfy.core.secrets import mask_error_text  # noqa: E402
-from reflowfy.reflow_manager.execution import (  # noqa: E402
+from reflowfy.contracts.requests import ChangeRateLimits
+from reflowfy.core.api_auth import install_api_auth
+from reflowfy.reflow_manager.redaction import public_row, redact_row
+from reflowfy.observability import process
+from reflowfy.observability.context import bind_log_context
+from reflowfy.reflow_manager.database import get_db, init_db, engine, SessionLocal
+from reflowfy.reflow_manager.rate_scheduler import router as budget_router
+from reflowfy.reflow_manager.manager import ReflowManager
+from reflowfy.core.secrets import mask_error_text
+from reflowfy.reflow_manager.execution import (
     ExecutionFinished,
     ExecutionManager,
     ExecutionNotFound,
     ExecutionPage,
     live_rows,
 )
-from reflowfy.reflow_manager.job_history import naive_utc  # noqa: E402
-from reflowfy.reflow_manager.route_errors import failed, install_execution_errors  # noqa: E402
-from reflowfy.reflow_manager import (  # noqa: E402
+from reflowfy.reflow_manager.job_history import naive_utc
+from reflowfy.reflow_manager.route_errors import failed, install_execution_errors
+from reflowfy.reflow_manager import (
     analytics_sync,
     content_dedup_scheduler,
     dlq_scheduler,
@@ -52,10 +49,10 @@ from reflowfy.reflow_manager import (  # noqa: E402
     start_poller,
     supervisor,
 )
-from reflowfy.core.kafka_settings import KafkaSettings  # noqa: E402
-from reflowfy.reflow_manager.factory import execution_mode, make_manager  # noqa: E402
-from reflowfy.reflow_manager.pipeline_runner import PipelineRunner  # noqa: E402
-from reflowfy.reflow_manager.schemas import (  # noqa: E402
+from reflowfy.core.kafka_settings import KafkaSettings
+from reflowfy.reflow_manager.factory import execution_mode, make_manager
+from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
+from reflowfy.reflow_manager.schemas import (
     ErrorGroup,
     ExecutionAction,
     ExecutionRow,
@@ -72,9 +69,18 @@ from reflowfy.reflow_manager.schemas import (  # noqa: E402
     UpdateExecutionStateRequest,
     RunPipelineRequest,
 )
-from reflowfy.reflow_manager.dlq_routes import router as dlq_router  # noqa: E402
-from reflowfy.reflow_manager.stats_routes import router as stats_router  # noqa: E402
-from reflowfy.reflow_manager.schedule_routes import router as schedule_router  # noqa: E402
+from reflowfy.reflow_manager.dlq_routes import router as dlq_router
+from reflowfy.reflow_manager.stats_routes import router as stats_router
+from reflowfy.reflow_manager.schedule_routes import router as schedule_router
+from reflowfy.observability.tracing import instrument_fastapi
+from reflowfy.store.models import Execution
+from reflowfy.store.leases import JobLeases
+from reflowfy.store.states import ExecutionState, HealthStatus, JobState
+from reflowfy.reflow_manager.start import (
+    InvalidParametersError,
+    check_runnable,
+    drive_execution,
+)
 
 # Named explicitly: the Dockerfiles start this with `python -m`, where __name__ is "__main__" and a
 # logger named after it sits outside the "reflowfy" logger the JSON/Elasticsearch handlers hang off.
@@ -156,17 +162,6 @@ def _include_archaeologist_routes() -> None:
 _include_archaeologist_routes()
 
 # Observability: expose Prometheus /metrics and instrument tracing.
-from fastapi import Response  # noqa: E402
-from prometheus_client import CONTENT_TYPE_LATEST, generate_latest  # noqa: E402
-from reflowfy.observability.tracing import instrument_fastapi  # noqa: E402
-from reflowfy.store.models import Execution  # noqa: E402
-from reflowfy.store.leases import JobLeases  # noqa: E402
-from reflowfy.store.states import ExecutionState, HealthStatus, JobState  # noqa: E402
-from reflowfy.reflow_manager.start import (  # noqa: E402
-    InvalidParametersError,
-    check_runnable,
-    drive_execution,
-)
 
 
 @app.get("/metrics")

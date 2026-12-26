@@ -113,7 +113,7 @@ def fake_producer(monkeypatch):
 
 def _dispatcher(tokens: int = 10**9, **kwargs: Any) -> KafkaDispatcher:
     kwargs.setdefault("bootstrap_servers", "k:9092")
-    return KafkaDispatcher(KafkaSettings(**kwargs), FakeRateLimiter(tokens))  # type: ignore[arg-type]
+    return KafkaDispatcher(KafkaSettings(**kwargs), FakeRateLimiter(tokens))
 
 
 def _jobs(n: int) -> List[Dict[str, Any]]:

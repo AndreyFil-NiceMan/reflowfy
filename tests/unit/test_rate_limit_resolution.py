@@ -199,7 +199,7 @@ async def test_kafka_dispatch_without_a_rate_takes_no_token() -> None:
         def consume_tokens(self, *args: Any) -> bool:
             raise AssertionError("no bucket for an unlimited execution")
 
-    dispatcher = KafkaDispatcher(KafkaSettings(bootstrap_servers="k:9092", topic="t"), _Limiter())  # type: ignore[arg-type]
+    dispatcher = KafkaDispatcher(KafkaSettings(bootstrap_servers="k:9092", topic="t"), _Limiter())
 
     class _Producer:
         async def send_and_wait(self, **kwargs: Any) -> None:
