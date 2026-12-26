@@ -98,7 +98,7 @@ def db(db_file) -> Session:
     )
     session.add(Job(job_id="j", execution_id="e", job_payload={}, batch_number=1, state="pending"))
     session.commit()
-    RateLimiter(session).ensure_bucket(record_bucket_key(PIPE, "e"), RATE)
+    RateLimiter(session).set_bucket_rate(record_bucket_key(PIPE, "e"), RATE)
     yield session
     session.close()
     engine.dispose()

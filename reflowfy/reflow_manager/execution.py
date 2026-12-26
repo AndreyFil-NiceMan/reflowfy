@@ -108,15 +108,29 @@ class ExecutionPage:
     latest: bool = False
 
 
+_CONTROLS = (
+    Execution.state,
+    Execution.rate_limit_changed_at,
+    Execution.rate_limit,
+    Execution.record_rate_limit,
+)
+
+
 class DriverSnapshot(NamedTuple):
-    """Execution controls observed at the same instant as the lease renewal."""
+    """The execution's controls (``_CONTROLS``), read together."""
 
     state: str
     changed: bool
     job_rate: Optional[float]
     record_rate: Optional[float]
 
+    @classmethod
+    def of(cls, row: Any) -> "DriverSnapshot":
+        return cls(row[0], row[1] is not None, row[2], row[3])
+
     def dispatch_rate(self, planned: Optional[float]) -> Optional[float]:
+        """The job rate to dispatch at: the planned one, until a ``PATCH …/rate-limit``
+        changes it (then the execution's)."""
         return (self.job_rate if self.changed else planned) or None
 
 
@@ -496,23 +510,12 @@ class ExecutionManager:
         ).update({column: rate}, synchronize_session=False)
         self.db.commit()
 
-    def lock(self, execution_id: str) -> None:
-        """Lock the execution's row until the transaction ends."""
-        self.db.query(Execution.execution_id).filter(
-            Execution.execution_id == execution_id
-        ).with_for_update().first()
-
-    def changed_rate_limit(self, execution_id: str) -> Tuple[bool, Optional[float]]:
-        """Whether the job rate was changed mid-run, and the rate (jobs/min; None: none)."""
-        row = (
-            self.db.query(Execution.rate_limit_changed_at, Execution.rate_limit)
-            .filter(Execution.execution_id == execution_id)
-            .first()
-        )
-        if row is None or row[0] is None:
-            return False, None
-        rate: Optional[float] = row[1]
-        return True, rate or None
+    def lock_rates(self, execution_id: str) -> Optional[DriverSnapshot]:
+        """The execution's state and rates, its row locked until the transaction ends."""
+        row = self.db.execute(
+            select(*_CONTROLS).where(Execution.execution_id == execution_id).with_for_update()
+        ).first()
+        return None if row is None else DriverSnapshot.of(row)
 
     def get_rate_limit(self, execution_id: str) -> Optional[float]:
         """The job rate saved on the execution (jobs/min; 0: unlimited, None: not said)."""
@@ -681,26 +684,18 @@ class ExecutionManager:
     ) -> Optional[DriverSnapshot]:
         """Read the current controls and ownership. Idle polls can skip the lease write."""
         owned = (Execution.execution_id == execution_id, Execution.driver_id == driver_id)
-        columns = (
-            Execution.state,
-            Execution.rate_limit_changed_at,
-            Execution.rate_limit,
-            Execution.record_rate_limit,
-        )
         if renew:
             row = self.db.execute(
                 update(Execution)
                 .where(*owned)
                 .values(driver_heartbeat_at=utc_now())
-                .returning(*columns)
+                .returning(*_CONTROLS)
                 .execution_options(synchronize_session=False)
             ).first()
         else:
-            row = self.db.execute(select(*columns).where(*owned)).first()
+            row = self.db.execute(select(*_CONTROLS).where(*owned)).first()
         self.db.commit()  # Release the connection before sleeping, including after a SELECT.
-        if row is None:
-            return None
-        return DriverSnapshot(row[0], row[1] is not None, row[2], row[3])
+        return None if row is None else DriverSnapshot.of(row)
 
     def release_drivers_on_host(self, hostname: str) -> int:
         """Free every lease held on ``hostname``: a dispatch loop's, a planner's and a

@@ -149,7 +149,7 @@ class _Case:
         db.flush()
         db.add(Job(job_id=self.run, execution_id=self.run, state="pending", job_payload={}))
         db.commit()
-        RateLimiter(db).ensure_bucket(record_bucket_key(pipeline, self.run), 6000)
+        RateLimiter(db).set_bucket_rate(record_bucket_key(pipeline, self.run), 6000)
 
     async def deliver(self, worker: WorkerExecutor) -> bool:
         return await worker.execute_job(

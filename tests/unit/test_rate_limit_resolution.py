@@ -10,6 +10,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from manager_fakes import FakeDispatcher
+import reflowfy.reflow_manager.drive_loop as drive_loop
 from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.exceptions import PipelineError
@@ -19,9 +20,10 @@ from reflowfy.reflow_manager.dispatcher import KafkaDispatcher
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Base, Execution, Job, RateLimitState
+from reflowfy.store.token_bucket import drop_buckets, execution_bucket_key
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.reflow_manager.rate_limiter import resolve_rate_limit
-from reflowfy.reflow_manager.rate_limiter import RateLimiter, execution_bucket_key
+from reflowfy.reflow_manager.rate_limiter import RateLimiter
 from reflowfy.sources.static import StaticSource
 
 
@@ -184,8 +186,8 @@ def test_buckets_are_per_execution_and_deleted(db) -> None:
     assert limiter.consume_tokens(b, 1, 6000.0)
     rates = {s.pipeline_name: s.refill_rate for s in db.query(RateLimitState)}
     assert rates == {a: 1.0, b: 100.0}  # neither overwrote the other's rate
-    assert limiter.delete_buckets_if_ended("e1", [a]) == 1
-    assert limiter.delete_buckets_if_ended("e1", [a]) == 0
+    drop_buckets(db, "p", "e1")
+    drop_buckets(db, "p", "e1")
     assert [s.pipeline_name for s in db.query(RateLimitState)] == [b]
 
 
@@ -243,26 +245,18 @@ def test_a_paused_execution_keeps_its_bucket(db) -> None:
     limiter = RateLimiter(db)
     limiter.consume_tokens("p:e", 1, 60.0)
     runner = PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
-    runner._drop_rate_bucket("e", "p:e")
+    runner._drop_rate_bucket("e", "p")
     assert db.query(RateLimitState).count() == 1
 
 
-def test_bucket_cleanup_errors_are_logged_not_raised(db, caplog) -> None:
-    class _Broken:
-        def delete_buckets_if_ended(self, execution_id: str, keys: Any) -> int:
-            raise RuntimeError("db down")
+def test_bucket_cleanup_errors_are_logged_not_raised(db, monkeypatch, caplog) -> None:
+    def broken(*_: Any) -> None:
+        raise RuntimeError("db down")
 
-    db.add(Execution(execution_id="e", pipeline_name="p", state="failed", plan_complete=True))
-    db.commit()
-    runner = PipelineRunner(
-        ExecutionManager(db), JobManager(db), SimpleNamespace(rate_limiter=_Broken())
-    )
-    runner._drop_rate_bucket("e", "p:e")
+    monkeypatch.setattr(drive_loop, "drop_buckets", broken)
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
+    runner._drop_rate_bucket("e", "p")
     assert "Could not delete the rate-limit bucket" in caplog.text
-    # A dispatcher without a rate limiter (test doubles) is skipped quietly.
-    PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))._drop_rate_bucket(
-        "e", "p:e"
-    )
 
 
 def test_a_child_executions_depth_travels_in_every_job_message(db, monkeypatch) -> None:

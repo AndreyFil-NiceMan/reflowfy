@@ -25,12 +25,12 @@ from reflowfy.reflow_manager.lease import new_owner
 from reflowfy.reflow_manager.lease_keeper import LeaseKeeper, renew_every
 from reflowfy.store.db_errors import PERMANENT_DB_ERRORS, TRANSIENT_DB_ERRORS, next_backoff
 from reflowfy.store.models import Execution, Job, RateLimitState
-from reflowfy.reflow_manager.rate_limiter import execution_bucket_key
 from reflowfy.store.leases import JobLeases
 from reflowfy.store.token_bucket import (
-    RECORDS_SUFFIX,
     accrue,
     database_now,
+    drop_buckets,
+    execution_bucket_key,
     record_bucket_key,
 )
 from reflowfy.store.states import JobState, ExecutionState
@@ -440,7 +440,7 @@ class DriveLoop:
                     exc_info=True,
                     extra={"event": "dispatcher_close_error"},
                 )
-            self._drop_rate_bucket(execution_id, rate_limit_key)
+            self._drop_rate_bucket(execution_id, pipeline_name)
 
     def _requeue_orphans(self, execution_id: str) -> None:
         """Local mode: put back the jobs a previous loop had started.
@@ -459,12 +459,6 @@ class DriveLoop:
                 orphaned,
                 extra={"event": "orphaned_jobs_requeued", "jobs_requeued": orphaned},
             )
-
-    def _rate_now(self, execution_id: str, planned: Optional[float]) -> Optional[float]:
-        """The job rate to dispatch at: the planned one, until a ``PATCH …/rate-limit``
-        changes it (then the execution's, read again about once a second)."""
-        changed, rate = self.execution_manager.changed_rate_limit(execution_id)
-        return rate if changed else (planned or None)
 
     def _within_cap(self, execution_id: str, jobs: List[Job], free_slots: int) -> List[Job]:
         """Under a record limit, a parked job (pending between its slices) still counts
@@ -557,49 +551,35 @@ class DriveLoop:
         ``PATCH …/rate-limit`` takes too. Read before it, the old rate was put back over a
         change that landed in between.
         """
-        self.execution_manager.lock(execution_id)
-        rate = self._rate_now(execution_id, planned)
-        self._set_job_bucket(execution_bucket_key(pipeline_name, execution_id), rate)
-        self._ensure_record_bucket(execution_id, pipeline_name)
+        locked = self.execution_manager.lock_rates(execution_id)
+        if locked is None:
+            return planned
+        rate = locked.dispatch_rate(planned)
+        limiter = self.dispatcher.rate_limiter
+        # The dispatcher only takes from the job bucket, and never changes the rate of one
+        # that exists: a resume may bring another.
+        if rate is not None:
+            limiter.set_bucket_rate(
+                execution_bucket_key(pipeline_name, execution_id), rate, commit=False
+            )
+        # Made by every loop that starts (the first, a resume, a /retry-failed after the end
+        # deleted it), so it is there whenever jobs are dispatched. A limit lifted mid-run
+        # (0) too: the jobs planned with one read a missing bucket as the run having ended.
+        if locked.record_rate is not None:
+            limiter.set_bucket_rate(
+                record_bucket_key(pipeline_name, execution_id), locked.record_rate, commit=False
+            )
         self.job_manager.db.commit()
         return rate
 
-    def _set_job_bucket(self, key: str, rate: Optional[float]) -> None:
-        """Start the job bucket at this loop's rate (a resume may bring a new override):
-        the dispatcher only takes from it, and never changes the rate of one that exists.
-        Not committed: ``_start_buckets`` holds the execution's lock."""
-        limiter = getattr(self.dispatcher, "rate_limiter", None)
-        if limiter is not None and rate is not None:
-            limiter.set_bucket_rate(key, rate, commit=False)
-
-    def _ensure_record_bucket(self, execution_id: str, pipeline_name: str) -> None:
-        """Create the run's record bucket (records/min) before any of its jobs is sent.
-
-        Workers only take from it: one they find missing means the run ended. Made by
-        every loop that starts (the first, a resume, a /retry-failed after the end
-        deleted it), so it is there whenever jobs are dispatched.
-        """
-        limiter = getattr(self.dispatcher, "rate_limiter", None)
-        rate = self.execution_manager.get_record_rate_limit(execution_id)
-        # 0: lifted mid-run. Its bucket is made (at 0, granting anything) all the same: the
-        # jobs planned with a limit read a missing one as the run having ended.
-        if limiter is None or rate is None:
-            return
-        limiter.ensure_bucket(record_bucket_key(pipeline_name, execution_id), rate, commit=False)
-
-    def _drop_rate_bucket(self, execution_id: str, rate_limit_key: str) -> None:
+    def _drop_rate_bucket(self, execution_id: str, pipeline_name: str) -> None:
         """Delete the execution's token buckets once it has ended (best effort).
 
         A paused execution keeps them: its resumed loop goes on at the same rate. The
         record bucket goes too, so a job still sending when the run was cancelled stops.
         """
-        limiter = getattr(self.dispatcher, "rate_limiter", None)
-        if limiter is None:
-            return
         try:
-            limiter.delete_buckets_if_ended(
-                execution_id, [rate_limit_key, rate_limit_key + RECORDS_SUFFIX]
-            )
+            drop_buckets(self.job_manager.db, pipeline_name, execution_id)
         except Exception:
             logger.warning(
                 "Could not delete the rate-limit bucket",

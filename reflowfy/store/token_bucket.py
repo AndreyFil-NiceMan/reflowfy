@@ -15,19 +15,52 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, NamedTuple, Optional
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, delete, exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from reflowfy.store.models import RateLimitState
+from reflowfy.store.models import Execution, RateLimitState
+from reflowfy.store.states import ExecutionState
 
 # The record bucket's key is its job bucket's (``<pipeline>:<execution_id>``) plus this.
 RECORDS_SUFFIX = ":records"
 
 
+def execution_bucket_key(pipeline_name: str, execution_id: str) -> str:
+    """The job bucket of one execution.
+
+    Per execution, not per pipeline: two executions of one pipeline running at once
+    each get their own rate instead of overwriting each other's refill rate.
+    """
+    return f"{pipeline_name}:{execution_id}"
+
+
 def record_bucket_key(pipeline_name: str, execution_id: str) -> str:
     """The record bucket of one execution (records per minute), beside its job bucket."""
-    return f"{pipeline_name}:{execution_id}{RECORDS_SUFFIX}"
+    return execution_bucket_key(pipeline_name, execution_id) + RECORDS_SUFFIX
+
+
+def drop_buckets(db: Session, pipeline_name: str, execution_id: str) -> None:
+    """Delete both buckets of an execution, only while it is in a terminal state.
+
+    One statement, so a /retry-failed that reopens the execution (and whose new loop
+    recreates them) cannot fall between the check and the delete. A job still sending
+    under the record rate limit finds its bucket gone and stops.
+    """
+    ended = exists().where(
+        Execution.execution_id == execution_id,
+        Execution.state.in_(ExecutionState.TERMINAL),
+    )
+    keys = [
+        execution_bucket_key(pipeline_name, execution_id),
+        record_bucket_key(pipeline_name, execution_id),
+    ]
+    db.execute(
+        delete(RateLimitState)
+        .where(RateLimitState.pipeline_name.in_(keys), ended)
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
 
 
 def refill(

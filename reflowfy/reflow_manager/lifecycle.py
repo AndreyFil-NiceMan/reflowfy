@@ -51,9 +51,8 @@ from reflowfy.reflow_manager.execution import (
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.periodic import PeriodicTask
 from reflowfy.store.models import Execution, Job
-from reflowfy.reflow_manager.rate_limiter import RateLimiter, execution_bucket_key
 from reflowfy.store.db_clock import database_now, utc_now
-from reflowfy.store.token_bucket import record_bucket_key
+from reflowfy.store.token_bucket import drop_buckets
 from reflowfy.store.states import ExecutionState, ExecutionTrigger, JobState
 from reflowfy.reflow_manager.start import (
     InvalidParametersError,
@@ -292,19 +291,11 @@ def fire_execution_hooks(bind: Any, execution_id: str) -> bool:
 
 
 def _drop_rate_bucket(bind: Any, execution_id: str) -> None:
-    """Delete the ended execution's token bucket (the drive loop does too; either wins)."""
+    """Delete the ended execution's token buckets (the drive loop does too; either wins)."""
     with Session(bind=bind) as db:
         execution = ExecutionManager(db).get_execution(execution_id)
-        if execution is None:
-            return
-        name = execution.pipeline_name
-        # Only while it is still ended, checked in the delete itself: a /retry-failed that
-        # reopened it has a new loop using them. A job still sending under the record rate
-        # limit finds its bucket gone and stops.
-        RateLimiter(db).delete_buckets_if_ended(
-            execution_id,
-            [execution_bucket_key(name, execution_id), record_bucket_key(name, execution_id)],
-        )
+        if execution is not None:
+            drop_buckets(db, execution.pipeline_name, execution_id)
 
 
 def _report_record_rate(bind: Any, execution_id: str) -> None:

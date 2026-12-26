@@ -35,7 +35,7 @@ def sessions(tmp_path, monkeypatch):
         )
         for key in ("a", "b", "c"):
             db.add(Job(job_id=key, execution_id="e", job_payload={}, state="pending"))
-        RateLimiter(db).ensure_bucket(record_bucket_key("p", "e"), 600)
+        RateLimiter(db).set_bucket_rate(record_bucket_key("p", "e"), 600)
         db.query(RateLimitState).update({"tokens": 10})
         db.commit()
     yield factory

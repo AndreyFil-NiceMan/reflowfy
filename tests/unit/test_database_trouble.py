@@ -233,7 +233,7 @@ def test_no_transaction_is_open_while_the_plan_or_a_rate_hook_runs(db, monkeypat
 
 @pytest.mark.parametrize("error", TRANSIENT, ids=lambda e: type(e).__name__)
 @pytest.mark.parametrize(
-    "where", ["claim_driver", "changed_rate_limit", "heartbeat_snapshot", "store_job_counts"]
+    "where", ["claim_driver", "lock_rates", "heartbeat_snapshot", "store_job_counts"]
 )
 def test_a_healthy_run_outlives_a_database_error(db, monkeypatch, error, where) -> None:
     _execution(db)
