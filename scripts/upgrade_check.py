@@ -36,12 +36,13 @@ RECORDS = 1500
 RATE = 600  # jobs a minute: 150 s for the run, longer than the switch takes
 
 
-def last_release() -> str:
+def releases() -> list[str]:
+    """Every release tag of this clone, oldest first."""
     tags = subprocess.run(["git", "tag"], cwd=ROOT, capture_output=True, text=True, check=True)
-    releases = [t for t in tags.stdout.split() if re.fullmatch(r"\d+\.\d+\.\d+", t)]
-    if not releases:
+    found = [t for t in tags.stdout.split() if re.fullmatch(r"\d+\.\d+\.\d+", t)]
+    if not found:
         sys.exit("no release tag in this clone: run `git fetch --tags origin`")
-    return max(releases, key=lambda t: [int(n) for n in t.split(".")])
+    return sorted(found, key=lambda t: [int(n) for n in t.split(".")])
 
 
 def stack(checkout: Path, *args: str) -> None:
@@ -78,8 +79,10 @@ def start_sink() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--from", dest="release", default=None)
-    release = parser.parse_args().release or last_release()
+    known = releases()
+    parser.add_argument("--from", dest="release", choices=known, default=known[-1])
+    # The tag as git names it, not the text that was typed.
+    release = known[known.index(parser.parse_args().release)]
 
     remove_old()
     subprocess.run(["git", "worktree", "add", "--quiet", "--detach", str(OLD), release],
