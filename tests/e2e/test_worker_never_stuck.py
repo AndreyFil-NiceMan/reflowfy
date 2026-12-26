@@ -304,7 +304,7 @@ async def test_large_records_are_hashed_and_parked_as_before(db, pipeline, monke
     job = db.add_job(fake.name, records, {"record_rate_limit": 240}, dedup_check=True)
     key = record_bucket_key(fake.name, job["execution_id"])
     with Session(db.engine) as session:
-        RateLimiter(session).ensure_bucket(key, 240)
+        RateLimiter(session).set_bucket_rate(key, 240)
         session.commit()
 
     await consume(monkeypatch, [job])

@@ -27,7 +27,9 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from manager_fakes import FakeDispatcher
 import reflowfy.reflow_manager.drive_loop as loop_mod
+from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Base, Execution, Job
@@ -76,11 +78,11 @@ def _states(db: Session) -> Dict[str, str]:
     return {j.job_id: j.state for j in db.query(Job).all()}
 
 
-class _FakeDispatcher:
+class _FakeDispatcher(FakeDispatcher):
     """Sends in order; optionally completes each job (an instant worker)."""
 
     def __init__(self, db: Session, send_limit: int = 10**9, complete: bool = True):
-        self.db = db
+        super().__init__(db)
         self.send_limit = send_limit
         self.complete = complete
         self.calls: List[int] = []
@@ -518,8 +520,8 @@ def test_a_loop_standing_by_does_not_take_a_cancelled_runs_stale_lease(db, monke
 
 def test_a_claim_limited_to_states_refuses_others(db):
     em = ExecutionManager(db)
-    assert em.claim_driver("e", "A", lease_seconds=120, in_states=("paused",)) is False
-    assert em.claim_driver("e", "A", lease_seconds=120, in_states=("running",)) is True
+    assert em.claim_driver("e", "A", 120, Execution.state == "paused") is False
+    assert em.claim_driver("e", "A", 120, Execution.state == "running") is True
 
 
 def test_driver_lease_claim_heartbeat_takeover(db):
@@ -749,7 +751,7 @@ def test_retry_failed_then_drive_loop_finishes_the_execution(db):
     """A failed execution, retried, runs its failed jobs and ends completed."""
     _add_jobs(db, 2, state="completed")
     _add_jobs(db, 3, state="failed", attempts=1, error_message="boom")
-    ExecutionManager(db).update_execution_state("e", "failed", error_message="1 failed")
+    ExecutionManager(db).end_execution("e", "failed", error_message="1 failed")
     assert JobManager(db).requeue_failed("e") == 3
     execution = ExecutionManager(db).reopen_execution("e")
     assert execution is not None and execution.state == "running"
@@ -787,7 +789,9 @@ def _kafka_dispatcher(producer: _Producer):
 
     rate_limiter = MagicMock()
     rate_limiter.acquire_token.return_value = True
-    dispatcher = KafkaDispatcher("kafka:9092", "reflow.jobs", rate_limiter)
+    dispatcher = KafkaDispatcher(
+        KafkaSettings(bootstrap_servers="kafka:9092", topic="reflow.jobs"), rate_limiter
+    )
 
     async def get_producer():
         return producer

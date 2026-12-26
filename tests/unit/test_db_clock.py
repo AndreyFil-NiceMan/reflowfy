@@ -8,6 +8,7 @@ the row must still carry the database's time.
 """
 
 import asyncio
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -105,11 +106,11 @@ class TestTheManagersWrites:
         monkeypatch.setattr(execution_mod, "datetime", _BehindClock)
         before = _utc()
 
-        ended = ExecutionManager(db).update_execution_state("e", "completed")
+        ended = ExecutionManager(db).end_execution("e", "completed")
 
         assert ended is not None
-        _on_the_database_clock(ended.completed_at, before)
-        assert ended.updated_at == SKEWED  # updated_at keeps the writer's clock
+        _on_the_database_clock(ended.execution.completed_at, before)
+        _on_the_database_clock(ended.execution.updated_at, before)  # the supervisor compares it
 
     def test_an_execution_starts_on_the_database_clock(self, db, monkeypatch):
         """started_at and completed_at time the run: they must come from one clock."""
@@ -308,3 +309,48 @@ def test_only_the_clock_module_reads_this_hosts_time():
         if "datetime.now(" in path.read_text()
     ]
     assert reads == ["db_clock.py"]
+
+
+def test_the_manager_takes_the_time_from_the_database():
+    """A time it writes is compared by another process, and one it compares was written by
+    another: ``utc_now()`` / ``utc_in()`` in SQL, ``database_now(db)`` where Python needs it."""
+    import reflowfy.reflow_manager as package
+
+    own_clock = {
+        path.name
+        for path in Path(package.__file__).parent.glob("*.py")
+        if re.search(r"\bdatetime\.(utc)?now\(|\bdate\.today\(", path.read_text())
+    }
+    # system_health: when the report was made (`checked_at`), shown and compared with nothing.
+    assert own_clock == {"system_health.py"}
+
+
+def test_a_scheduler_whose_host_is_behind_still_sees_what_is_due(tmp_path, monkeypatch):
+    """The due time is written by one manager and read by another."""
+    from reflowfy.reflow_manager import dlq_scheduler as dlq
+    from reflowfy.store.models import DLQJob
+
+    engine = create_engine(f"sqlite:///{tmp_path}/due.db")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    with sessions.begin() as db:
+        for name, minutes in (("due", -1), ("later", 5)):
+            db.add(
+                DLQJob(
+                    job_payload={},
+                    pipeline_name=name,
+                    delay_minutes=1,
+                    scheduled_at=_utc() + timedelta(minutes=minutes),
+                    status="pending",
+                )
+            )
+    monkeypatch.setattr(dlq, "SessionLocal", sessions)
+    monkeypatch.setattr(dlq, "datetime", _BehindClock, raising=False)
+    taken = []
+    scheduler = dlq.DLQScheduler(pipeline_runner_factory=object)
+    monkeypatch.setattr(
+        scheduler, "_stage_groups", lambda db, name, *_: (taken.append(name) or [], None)
+    )
+    scheduler.tick()
+    assert taken == ["due"]
+    engine.dispose()

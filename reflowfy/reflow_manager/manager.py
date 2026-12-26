@@ -10,11 +10,12 @@ This is a slim coordinator that composes the following modules:
 """
 
 import logging
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 from sqlalchemy.orm import Session
 
+from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.store.models import Execution
-from reflowfy.reflow_manager.execution import ExecutionManager
+from reflowfy.reflow_manager.execution import EndedExecution, ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.rate_limiter import RateLimiter, change_rate_limits
 from reflowfy.reflow_manager.dispatcher import KafkaDispatcher
@@ -25,13 +26,6 @@ from reflowfy.reflow_manager.job_history import finished_per_minute
 from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
 
 logger = logging.getLogger(__name__)
-
-
-class CancelResult(NamedTuple):
-    """What cancelling an execution did."""
-
-    execution: Execution
-    cancelled_jobs: int
 
 
 class ReflowManager:
@@ -45,39 +39,22 @@ class ReflowManager:
     def __init__(
         self,
         db_session: Session,
-        kafka_bootstrap_servers: str = "localhost:9092",
-        kafka_topic: str = "reflow.jobs",
-        execution_mode: str = "distributed",  # "distributed" or "local"
-        # SASL Authentication
-        kafka_security_protocol: Optional[str] = None,
-        kafka_sasl_mechanism: Optional[str] = None,
-        kafka_sasl_username: Optional[str] = None,
-        kafka_sasl_password: Optional[str] = None,
+        execution_mode: str = "distributed",
+        kafka: KafkaSettings = KafkaSettings(),
     ):
         """
         Initialize ReflowManager.
 
         Args:
             db_session: SQLAlchemy database session
-            kafka_bootstrap_servers: Kafka broker addresses
-            kafka_topic: Topic for job dispatch
-            execution_mode: "distributed" (Kafka) or "local" (In-process)
-            kafka_security_protocol: SASL security protocol (e.g., "SASL_PLAINTEXT")
-            kafka_sasl_mechanism: SASL mechanism (e.g., "SCRAM-SHA-256")
-            kafka_sasl_username: SASL username
-            kafka_sasl_password: SASL password
+            execution_mode: "distributed" (Kafka) or "local" (in-process)
+            kafka: The job topic and how to reach it (distributed mode)
         """
         self.db = db_session
-        self.kafka_bootstrap_servers = kafka_bootstrap_servers
-        self.kafka_topic = kafka_topic
-        self.execution_mode = execution_mode
-
-        # Initialize component managers
         self.execution_manager = ExecutionManager(db_session)
         self.job_manager = JobManager(db_session)
         self.rate_limiter = RateLimiter(db_session)
 
-        # Select dispatcher based on mode
         if execution_mode == "local":
             logger.debug(
                 "ReflowManager initialized in LOCAL mode (in-process dispatch)",
@@ -89,18 +66,10 @@ class ReflowManager:
         else:
             logger.debug(
                 "ReflowManager initialized in DISTRIBUTED mode (Kafka: %s)",
-                kafka_bootstrap_servers,
+                kafka.bootstrap_servers,
                 extra={"event": "manager_init"},
             )
-            self.dispatcher = KafkaDispatcher(
-                kafka_bootstrap_servers,
-                kafka_topic,
-                self.rate_limiter,
-                security_protocol=kafka_security_protocol,
-                sasl_mechanism=kafka_sasl_mechanism,
-                sasl_username=kafka_sasl_username,
-                sasl_password=kafka_sasl_password,
-            )
+            self.dispatcher = KafkaDispatcher(kafka, self.rate_limiter)
 
         self.pipeline_runner = PipelineRunner(
             self.execution_manager,
@@ -143,16 +112,12 @@ class ReflowManager:
 
     # ===== Job/Checkpoint Management (delegated to unified JobManager) =====
 
-    def cancel_execution(self, execution_id: str) -> Optional["CancelResult"]:
+    def cancel_execution(self, execution_id: str) -> Optional[EndedExecution]:
         """Cancel an execution: stop dispatching and planning, cancel every job no worker
         has started. Jobs already running finish. None if it is unknown or already finished."""
-        execution = self.execution_manager.cancel_execution(execution_id, notify=False)
-        if not execution:
-            return None
-        cancelled = self.job_manager.cancel_unstarted_jobs(execution_id, only_if_ended=True)
-        # After the jobs: the lifecycle hooks' summary counts them as cancelled.
-        self.execution_manager.notify_terminal(execution_id, ExecutionState.CANCELLED)
-        return CancelResult(execution=execution, cancelled_jobs=cancelled)
+        return self.execution_manager.end_execution(
+            execution_id, ExecutionState.CANCELLED, "Cancelled"
+        )
 
     def retry_failed(
         self, execution_id: str, error_contains: Optional[str], error_type: Optional[str]
@@ -168,19 +133,14 @@ class ReflowManager:
 
     def force_fail_execution(
         self, execution_id: str, error_message: Optional[str]
-    ) -> Optional["CancelResult"]:
+    ) -> Optional[EndedExecution]:
         """Fail an execution by hand, cancelling every job no worker has started, as
         :meth:`cancel_execution` does. They stayed ``pending`` with no loop to run them:
         ``/resume`` said "not paused", ``/retry-failed`` requeued none, ``/cancel`` said
         "already finished". None if it is unknown or already finished."""
-        execution = self.execution_manager.update_execution_state(
-            execution_id, ExecutionState.FAILED, error_message, notify=False
+        return self.execution_manager.end_execution(
+            execution_id, ExecutionState.FAILED, error_message
         )
-        if not execution:
-            return None
-        cancelled = self.job_manager.cancel_unstarted_jobs(execution_id, only_if_ended=True)
-        self.execution_manager.notify_terminal(execution_id, ExecutionState.FAILED)
-        return CancelResult(execution=execution, cancelled_jobs=cancelled)
 
     # ===== Pipeline Execution (delegated) =====
 
@@ -195,14 +155,12 @@ class ReflowManager:
         execution_id: str,
         pipeline_name: str,
         runtime_params: Dict[str, Any],
-        rate_limit_override: Optional[float] = None,
         enable_duplicate_records: Optional[bool] = None,
     ) -> None:
         return self.pipeline_runner.run_pipeline_jobs(
             execution_id,
             pipeline_name,
             runtime_params,
-            rate_limit_override,
             enable_duplicate_records,
         )
 
@@ -214,12 +172,10 @@ class ReflowManager:
         if not execution:
             return None
 
-        # Get total job counts from jobs table
         job_counts = self.job_manager.get_job_counts(execution_id)
 
         checkpoints = self._get_batch_checkpoint_stats(execution_id)
 
-        # Find current checkpoint (first non-completed batch)
         current_checkpoint = None
         for cp in checkpoints:
             if cp["state"] != JobState.COMPLETED:
@@ -334,7 +290,6 @@ class ReflowManager:
         from reflowfy.store.models import Job
         from sqlalchemy import func, case
 
-        # Query unified Job table directly
         results = (
             self.db.query(
                 Job.batch_number,

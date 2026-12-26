@@ -392,6 +392,25 @@ class TestTheRoute:
         assert seen["kafka"]["connect"]()["bootstrap_servers"] == "kafka:9092"
 
 
+async def test_a_misspelt_mode_is_reported_as_set_with_kafka_checked(
+    factory: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Jobs go to Kafka then: the report left Kafka out and said they run in the manager."""
+    from reflowfy.reflow_manager import app as app_mod
+
+    seen: Dict[str, Any] = {}
+
+    async def collect(**kwargs: Any) -> Dict[str, Any]:
+        seen.update(kwargs)
+        return {"mode": kwargs["mode"]}
+
+    monkeypatch.setattr(sh, "collect", collect)
+    monkeypatch.setenv("EXECUTION_MODE", "Distributed")
+
+    assert (await app_mod.system_health())["mode"] == "Distributed"
+    assert seen["mode"] == "distributed" and seen["kafka"] is not None
+
+
 async def test_half_a_kafka_credential_is_kafkas_fault_not_a_500(
     factory: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

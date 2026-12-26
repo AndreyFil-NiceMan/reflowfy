@@ -53,9 +53,6 @@ def run_coroutine_sync(coro: Coroutine[Any, Any, T]) -> T:
     running (sync callers inside async tests), the coroutine runs on a fresh loop in a helper
     thread: blocking the running loop on itself would deadlock. The caller's
     contextvars travel along, so ``log_context`` fields stay bound.
-
-    Unlike the manager's ``_run_async`` this never patches the running loop with
-    ``nest_asyncio``: a job's transformations should not run on the server's loop.
     """
     try:
         asyncio.get_running_loop()

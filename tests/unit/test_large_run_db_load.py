@@ -15,6 +15,7 @@ import pytest
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
+from manager_fakes import FakeDispatcher
 import reflowfy.reflow_manager.drive_loop as loop_mod
 from reflowfy import AbstractPipeline, PushPipeline, RuntimeParams, console_destination
 from reflowfy.core import secrets as secrets_mod
@@ -120,7 +121,7 @@ def test_runtime_params_still_load_when_read(db, statements):
 
 def test_a_reopened_execution_is_read_fresh(db):
     manager = ExecutionManager(db)
-    assert manager.update_execution_state("e", "completed") is not None
+    assert manager.end_execution("e", "completed") is not None
 
     reopened = manager.reopen_execution("e")
 
@@ -129,7 +130,7 @@ def test_a_reopened_execution_is_read_fresh(db):
 
 
 def test_the_drive_loops_state_check_is_one_column(db, statements):
-    runner = PipelineRunner(ExecutionManager(db), JobManager(db), dispatcher=None)
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
 
     assert runner._execution_state("e") == "running"
     assert statements[-1].startswith("SELECT executions.state")
@@ -157,10 +158,11 @@ def _add_jobs(db: Session, batches: List[int]) -> List[str]:
     return ids
 
 
-class _Dispatcher:
+class _Dispatcher(FakeDispatcher):
     """Sends up to ``fail_after`` jobs, then raises (when set)."""
 
-    def __init__(self, fail_after: int = 10**9) -> None:
+    def __init__(self, db: Session, fail_after: int = 10**9) -> None:
+        super().__init__(db)
         self.fail_after = fail_after
         self.seen: List[Dict[str, Any]] = []
 
@@ -200,7 +202,7 @@ def _states(db: Session) -> Dict[str, str]:
 
 def test_each_message_carries_the_plans_batch_count_and_the_rows_stay_as_saved(db):
     _add_jobs(db, [1, 1, 2, 3])
-    dispatcher = _Dispatcher()
+    dispatcher = _Dispatcher(db)
 
     assert _send(db, dispatcher) == 4
 
@@ -224,7 +226,7 @@ def test_sent_jobs_are_marked_in_groups(db, monkeypatch):
 
     monkeypatch.setattr(JobManager, "mark_jobs_dispatched", spy)
 
-    assert _send(db, _Dispatcher()) == 5
+    assert _send(db, _Dispatcher(db)) == 5
 
     assert groups == [ids[:2], ids[2:4], ids[4:]]
     assert set(_states(db).values()) == {"dispatched"}
@@ -243,7 +245,7 @@ def test_a_slow_send_is_marked_within_a_second(db, monkeypatch):
         ],
     )
 
-    _send(db, _Dispatcher())
+    _send(db, _Dispatcher(db))
 
     assert groups == [1, 1, 1]
 
@@ -252,7 +254,7 @@ def test_jobs_sent_before_a_failure_are_still_marked(db):
     ids = _add_jobs(db, [1] * 4)
 
     with pytest.raises(RuntimeError, match="broker gone"):
-        _send(db, _Dispatcher(fail_after=2))
+        _send(db, _Dispatcher(db, fail_after=2))
 
     states = _states(db)
     assert [states[i] for i in ids] == ["dispatched", "dispatched", "pending", "pending"]
@@ -445,7 +447,7 @@ def test_the_end_hook_still_gets_the_records(file_engine):
     _HookedPush.seen.clear()
     with sessionmaker(bind=file_engine)() as s:
         _create(s, "p5", _HookedPush.name, records=RECORDS)
-        ExecutionManager(s).update_execution_state("p5", "completed")
+        ExecutionManager(s).end_execution("p5", "completed")
 
     assert lifecycle.fire_execution_hooks(file_engine, "p5") is True
     assert _HookedPush.seen == [RECORDS]
@@ -458,12 +460,14 @@ class _RateFromRecords(_Push):
         return float(len(runtime_params["records"]))  # gone after planning
 
 
-@pytest.mark.parametrize("override, expected", [(None, None), (30.0, 30.0)])
-def test_resuming_a_push_run_uses_the_rate_its_plan_saved(db, monkeypatch, override, expected):
+@pytest.mark.parametrize("saved", [None, 30.0])
+def test_resuming_a_push_run_uses_the_rate_its_plan_saved(db, monkeypatch, saved):
     _create(db, "p6", _RateFromRecords.name, records=RECORDS)
     manager = ExecutionManager(db)
     manager.update_execution_state("p6", "running")
-    db.query(Execution).filter(Execution.execution_id == "p6").update({"plan_complete": True})
+    db.query(Execution).filter(Execution.execution_id == "p6").update(
+        {"plan_complete": True, "rate_limit": saved}
+    )
     db.add(Job(job_id="j6", execution_id="p6", job_payload={}, state="pending"))
     db.commit()
     runner = PipelineRunner(manager, JobManager(db), object())
@@ -472,9 +476,9 @@ def test_resuming_a_push_run_uses_the_rate_its_plan_saved(db, monkeypatch, overr
         runner, "_drive_execution", lambda e, p, rate: seen.append(rate) or (0, 0, 0)
     )
 
-    runner.resume_execution("p6", rate_limit_override=override)
+    runner.resume_execution("p6")
 
-    assert seen == [expected]
+    assert seen == [saved]
 
 
 def test_large_payloads_are_loaded_a_few_jobs_at_a_time(db: Session, monkeypatch):

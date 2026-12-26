@@ -6,7 +6,7 @@ Covers:
   P1.2 - Jobs of an execution (/jobs)
   P1.3 - Cron validation at class-definition time
   P1.4 - Deduplication audit trail (deduplicated_jobs in stats)
-  P2.3 - Async/sync bridging (nest_asyncio graceful fallback)
+  P2.3 - Async/sync bridging (a run on a thread of its own)
   P2.5 - ExecutionContext enrichment (batch_number + total_batches in job metadata)
   P3.1 - Scheduling HA (SELECT FOR UPDATE SKIP LOCKED — already in scheduler)
 
@@ -258,44 +258,16 @@ class TestDeduplicationAuditTrail:
 # ---------------------------------------------------------------------------
 
 class TestAsyncSyncBridging:
-    """P2.3: nest_asyncio integration doesn't break existing execution."""
+    """P2.3: a run's event loop doesn't break the service's."""
 
     @pytest.mark.dx
     def test_pipeline_runs_successfully_with_async_fix(self, client):
-        """A normal pipeline completes successfully after the _run_async fix."""
+        """A normal pipeline completes successfully on the event loop of its own thread."""
         eid = _run(client, "crash_recovery_test")
         stats = _wait(client, eid)
         assert stats["state"] in ("completed", "failed")
         # Specifically test that it doesn't deadlock or raise RuntimeError
         assert stats["state"] != "running", "Execution should have terminated"
-
-    @pytest.mark.dx
-    def test_nest_asyncio_import_graceful(self):
-        """_run_async handles missing nest_asyncio gracefully."""
-        import sys
-        import importlib
-
-        # Temporarily hide nest_asyncio if it is installed
-        saved = sys.modules.get("nest_asyncio", None)
-        sys.modules["nest_asyncio"] = None  # type: ignore[assignment]
-
-        try:
-            import importlib
-            import reflowfy.reflow_manager.drive_loop as pr_module
-            importlib.reload(pr_module)
-            # _run_async should still work — uses ThreadPoolExecutor fallback
-            result = pr_module._run_async(_identity_coro(42))
-            assert result == 42
-        finally:
-            if saved is None:
-                del sys.modules["nest_asyncio"]
-            else:
-                sys.modules["nest_asyncio"] = saved
-            importlib.reload(pr_module)
-
-
-async def _identity_coro(value):
-    return value
 
 
 # ---------------------------------------------------------------------------

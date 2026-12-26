@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from manager_fakes import FakeDispatcher
 import reflowfy.reflow_manager.app as app_module
 import reflowfy.reflow_manager.drive_loop as loop_mod
 import reflowfy.reflow_manager.execution as execution_mod
@@ -114,11 +115,10 @@ def test_the_job_counts_report_cancelled(db):
     assert JobManager(db).get_job_counts("e")["cancelled"] == 3
 
 
-class _Dispatcher:
-    sent: List[str]
-
-    def __init__(self) -> None:
-        self.sent = []
+class _Dispatcher(FakeDispatcher):
+    def __init__(self, db: Session) -> None:
+        super().__init__(db)
+        self.sent: List[str] = []
 
     async def dispatch_jobs_batch(
         self,
@@ -146,7 +146,7 @@ def test_a_cancelled_execution_is_not_dispatched_and_stays_cancelled(db, monkeyp
     _execution(db)
     _jobs(db, pending=4)
     ReflowManager(db, execution_mode="local").cancel_execution("e")
-    dispatcher = _Dispatcher()
+    dispatcher = _Dispatcher(db)
 
     PipelineRunner(ExecutionManager(db), JobManager(db), dispatcher)._drive_execution(
         "e", "p", None
@@ -265,7 +265,7 @@ def test_planning_stops_when_the_execution_is_cancelled(engine, db, monkeypatch)
     monkeypatch.setattr(
         PipelineRunner, "_drive_execution", lambda *a, **k: driven.append(1) or (0, 0, 0)
     )
-    runner = PipelineRunner(ExecutionManager(db), JobManager(db), dispatcher=None)  # type: ignore[arg-type]
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
 
     _SlowPlan.bind = engine
     runner.run_pipeline_jobs("e", _SlowPlan.name, {})
@@ -305,7 +305,7 @@ def test_jobs_saved_after_a_cancel_are_cancelled_too(engine, db, monkeypatch):
     monkeypatch.setattr(PipelineRunner, "_drive_execution", lambda *a: pytest.fail("dispatched"))
     _LateCancel.bind = engine
 
-    PipelineRunner(ExecutionManager(db), JobManager(db), None).run_pipeline_jobs(
+    PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db)).run_pipeline_jobs(
         "e", _LateCancel.name, {}
     )
 
@@ -322,7 +322,7 @@ def test_a_run_that_ends_early_leaves_no_job_pending(db, monkeypatch, state):
     monkeypatch.setattr(execution_mod, "_terminal_listeners", [])
     execution_mod.add_terminal_listener(lambda *a: seen.append(_by_state(db)))
 
-    ExecutionManager(db).update_execution_state("e", state, error_message="boom")
+    ExecutionManager(db).end_execution("e", state, error_message="boom")
 
     left = {"cancelled": 4, "running": 1, "completed": 1}
     assert _by_state(db) == left

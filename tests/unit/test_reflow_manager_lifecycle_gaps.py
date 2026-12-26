@@ -48,11 +48,19 @@ async def test_startup_survives_the_dedup_sweeper_failing_to_start(
     def boom() -> None:
         raise RuntimeError("no thread for the sweeper")
 
-    monkeypatch.setattr(app_module, "init_content_dedup_scheduler", boom)
+    monkeypatch.setattr(
+        app_module,
+        "_BACKGROUND_TASKS",
+        [
+            (name, boom if name == "Content Dedup Sweeper" else build)
+            for name, build in app_module._BACKGROUND_TASKS
+        ],
+    )
 
     await app_module._startup()
 
-    assert startup_spies["order"][-1] == "analytics"  # everything before it ran
+    # everything before and after it ran
+    assert startup_spies["order"][-3:] == ["Analytics Sync", "Hook Sweeper", "Dispatch Supervisor"]
     assert app_module._db_ready is True
 
 
@@ -85,8 +93,7 @@ def test_a_mode_override_selects_the_dispatcher(
 
     assert isinstance(default.dispatcher, LocalDispatcher)
     assert isinstance(distributed.dispatcher, KafkaDispatcher)
-    assert distributed.execution_mode == "distributed"
-    assert distributed.kafka_bootstrap_servers == "kafka-1:9092"
+    assert distributed.dispatcher.kafka.bootstrap_servers == "kafka-1:9092"
 
 
 def test_the_request_dependency_builds_a_manager_on_the_request_session(

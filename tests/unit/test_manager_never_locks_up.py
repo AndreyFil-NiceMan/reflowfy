@@ -188,7 +188,7 @@ def test_more_open_runs_than_route_threads_leave_the_routes_answering(
     # Each run's options reach its thread, and no thread keeps the process alive.
     assert {run["execution_id"] for run in open_runs.started} == {f"r{i}" for i in range(count)}
     first = open_runs.started[0]
-    assert (first["rate_limit_override"], first["mode"]) == (7, "local")
+    assert first["mode"] == "local"
     assert first["enable_duplicate_records"] is False
     assert len(set(open_runs.threads)) == count
     assert all(thread.daemon for thread in open_runs.threads)

@@ -6,20 +6,17 @@ finished (it cannot be continued, so it is failed once its planner is gone).
 """
 
 import logging
-import os
-import socket
-import time
-import uuid
-from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 from reflowfy.observability.context import bind_log_context
-from reflowfy.reflow_manager.execution import ExecutionManager, count_columns
+from reflowfy.reflow_manager.execution import ExecutionManager
+from reflowfy.store.db_clock import database_now
 from reflowfy.store.db_errors import PERMANENT_DB_ERRORS, TRANSIENT_DB_ERRORS, next_backoff
 from reflowfy.store.states import JobState, ExecutionState
 
 from reflowfy.reflow_manager import drive_loop
 from reflowfy.reflow_manager.drive_loop import DriveLoop
+from reflowfy.reflow_manager.lease import new_owner
 from reflowfy.reflow_manager.lease_keeper import live_plans
 from reflowfy.reflow_manager.rate_limiter import resolve_rate_limit
 
@@ -30,11 +27,7 @@ class Recovery(DriveLoop):
     """Resume and planning-crash recovery on top of the dispatch loop."""
 
     @bind_log_context("execution_id")
-    def resume_execution(
-        self,
-        execution_id: str,
-        rate_limit_override: Optional[float] = None,
-    ) -> None:
+    def resume_execution(self, execution_id: str) -> None:
         """
         Resume an interrupted execution from where it left off, waiting out database errors
         (the caller only logs an error, and the run stayed ``running`` with no loop).
@@ -45,12 +38,11 @@ class Recovery(DriveLoop):
 
         Args:
             execution_id: Execution identifier to resume
-            rate_limit_override: Optional override for jobs per minute
         """
         backoff = 0.0
         while True:
             try:
-                return self._resume(execution_id, rate_limit_override)
+                return self._resume(execution_id)
             except PERMANENT_DB_ERRORS:
                 raise
             except TRANSIENT_DB_ERRORS:
@@ -62,9 +54,10 @@ class Recovery(DriveLoop):
                     extra={"event": "resume_db_error", "retry_in_s": backoff},
                 )
                 self._rollback()
-                time.sleep(backoff)
+                if drive_loop.STOPPING.wait(backoff):
+                    return drive_loop.hand_over()
 
-    def _resume(self, execution_id: str, rate_limit_override: Optional[float]) -> None:
+    def _resume(self, execution_id: str) -> None:
         from reflowfy.core.registry import PipelineNotFoundError, pipeline_registry
 
         execution = self.execution_manager.get_execution(execution_id)
@@ -92,7 +85,7 @@ class Recovery(DriveLoop):
                 "Pipeline not in registry, marking execution as failed",
                 extra={"event": "resume_pipeline_missing", "pipeline_name": pipeline_name},
             )
-            self.execution_manager.update_execution_state(
+            self.execution_manager.end_execution(
                 execution_id,
                 ExecutionState.FAILED,
                 error_message=str(exc),
@@ -113,12 +106,7 @@ class Recovery(DriveLoop):
                 "Execution has no unfinished jobs, syncing state",
                 extra={"event": "resume_nothing_to_do", "jobs_total": counts["total"]},
             )
-            seen = count_columns(counts)
-            self._finalize_execution_state(
-                execution_id,
-                counts["total"],
-                (seen["jobs_dispatched"], seen["jobs_completed"], seen["jobs_failed"]),
-            )
+            self._finalize_execution_state(execution_id, counts)
             return
 
         # The rate the plan resolved is persisted on the execution, None meaning unlimited:
@@ -126,14 +114,14 @@ class Recovery(DriveLoop):
         # define_source added, a push run's records). Only an execution planned before the
         # rate was persisted (neither mode nor records_count set) resolves it again.
         planned_rate_saved = execution.mode is not None or execution.records_count is not None
-        if planned_rate_saved and rate_limit_override is None:
+        if planned_rate_saved:
             effective_rate_limit = execution.rate_limit
         else:
             params: Dict[str, Any] = dict(execution.runtime_params or {})
             if hasattr(pipeline, "apply_defaults"):
                 params = pipeline.apply_defaults(params)
             effective_rate_limit = resolve_rate_limit(
-                pipeline, params, override=rate_limit_override, persisted=execution.rate_limit
+                pipeline, params, persisted=execution.rate_limit
             )
 
         logger.info(
@@ -146,22 +134,7 @@ class Recovery(DriveLoop):
                 "jobs_in_flight": counts[JobState.DISPATCHED] + counts[JobState.RUNNING],
             },
         )
-        drive_counts = self._drive_execution(execution_id, pipeline_name, effective_rate_limit)
-        if drive_counts is None:
-            return  # handed over to the next manager (dispatch_handed_over)
-        dispatched, completed, failed = drive_counts
-        logger.info(
-            "Resumed execution drive ended: %d dispatched, %d completed, %d failed",
-            dispatched,
-            completed,
-            failed,
-            extra={
-                "event": "execution_drive_end",
-                "jobs_dispatched": dispatched,
-                "jobs_completed": completed,
-                "jobs_failed": failed,
-            },
-        )
+        self._drive_execution(execution_id, pipeline_name, effective_rate_limit)
 
     @bind_log_context("execution_id")
     def fail_abandoned_plan(self, execution_id: str) -> bool:
@@ -172,7 +145,7 @@ class Recovery(DriveLoop):
         """
         if execution_id in live_plans:
             return False
-        recovery_id = f"recover:{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+        recovery_id = new_owner("recover")
         manager = self.execution_manager
         if not manager.claim_driver(execution_id, recovery_id, drive_loop.DRIVER_LEASE_SECONDS):
             return False
@@ -189,7 +162,7 @@ class Recovery(DriveLoop):
             # A fragment of a plan is never run, so its jobs are not left pending. They go
             # first: a run already failed when the database goes away is not looked at again.
             self.job_manager.cancel_unstarted_jobs(execution_id)
-            failed = manager.update_execution_state(
+            failed = manager.end_execution(
                 execution_id,
                 ExecutionState.FAILED,
                 error_message=(
@@ -198,11 +171,9 @@ class Recovery(DriveLoop):
                     "run it again."
                 ),
                 from_states=(ExecutionState.PENDING, ExecutionState.RUNNING),
-                notify=False,
             )
             if failed is None:
                 return False
-            manager.notify_terminal(execution_id, ExecutionState.FAILED)
         finally:
             manager.release_driver(execution_id, recovery_id)
         logger.warning(
@@ -226,7 +197,8 @@ class Recovery(DriveLoop):
 
         Returns:
             True if planning finished while we waited (carry on resuming the execution),
-            False if there is nothing left to resume (failed here, or settled elsewhere).
+            False if there is nothing left to resume here (failed, settled elsewhere, or
+            this manager stops and the next one looks again).
         """
         announced = False
         stale_lease = None  # the heartbeat of the lease found stale on the last look
@@ -240,9 +212,8 @@ class Recovery(DriveLoop):
                 return False
             if execution.plan_complete:
                 return True
-            age = (
-                datetime.now(timezone.utc).replace(tzinfo=None) - execution.created_at
-            ).total_seconds()
+            now = database_now(self.execution_manager.db)
+            age = (now - execution.created_at).total_seconds()
             # Two looks must find the same old lease: right after a database outage a live
             # planner's looks stale until its next heartbeat.
             lease = (execution.driver_id, execution.driver_heartbeat_at)
@@ -261,4 +232,6 @@ class Recovery(DriveLoop):
                 )
                 announced = True
             self._rollback()  # hold no connection while waiting
-            time.sleep(drive_loop.DRIVER_RETRY_SECONDS)
+            if drive_loop.STOPPING.wait(drive_loop.DRIVER_RETRY_SECONDS):
+                drive_loop.hand_over()
+                return False

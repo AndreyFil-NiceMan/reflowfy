@@ -51,7 +51,7 @@ class ExecutionState:
     TERMINAL: Tuple[str, ...] = (COMPLETED, FAILED, CANCELLED)
     ACTIVE: Tuple[str, ...] = (PENDING, RUNNING, PAUSED)
 
-    # The states each state may be entered from. ``ExecutionManager.update_execution_state``
+    # The states each state may be entered from. ``ExecutionManager``
     # writes ``UPDATE … WHERE state IN FROM[to]`` (compare-and-set), so of two concurrent
     # transitions only one that is still legal lands: a cancel is never overwritten by the
     # planner's ``running``, a finished run is never paused. Leaving a terminal state is

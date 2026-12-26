@@ -1,7 +1,7 @@
 """Lifecycle hooks and chaining (``run_pipeline``).
 
 When an execution reaches a terminal state (``completed``, ``failed``, ``cancelled``),
-:meth:`ExecutionManager.update_execution_state` tells its terminal listeners; the
+:meth:`ExecutionManager.end_execution` tells its terminal listeners; the
 manager service installs :func:`on_terminal` as one at startup (:func:`install`). Every
 terminal transition goes through there: the drive loop's end, ``/cancel``, ``PATCH
 /executions/{id}/state``, planning-crash recovery, a run that raised.
@@ -34,7 +34,7 @@ import os
 import threading
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
 
 from sqlalchemy.orm import Session
@@ -52,9 +52,8 @@ from reflowfy.reflow_manager.execution import (
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.periodic import PeriodicTask
 from reflowfy.store.models import Execution, Job
-from reflowfy.reflow_manager.rate_limiter import RateLimiter, execution_bucket_key
-from reflowfy.store.db_clock import utc_now
-from reflowfy.store.token_bucket import record_bucket_key
+from reflowfy.store.db_clock import database_now, utc_now
+from reflowfy.store.token_bucket import drop_buckets
 from reflowfy.store.states import ExecutionState, ExecutionTrigger, JobState
 from reflowfy.reflow_manager.start import (
     InvalidParametersError,
@@ -138,7 +137,7 @@ def build_summary(db: Session, execution: Execution) -> ExecutionSummary:
         .all()
         if message
     ]
-    finished = execution.completed_at or datetime.now(timezone.utc).replace(tzinfo=None)
+    finished = execution.completed_at or database_now(db)
     duration = round((finished - execution.created_at).total_seconds(), 3)
     return ExecutionSummary(
         execution_id=execution_id,
@@ -270,19 +269,11 @@ def fire_execution_hooks(bind: Any, execution_id: str) -> bool:
 
 
 def _drop_rate_bucket(bind: Any, execution_id: str) -> None:
-    """Delete the ended execution's token bucket (the drive loop does too; either wins)."""
+    """Delete the ended execution's token buckets (the drive loop does too; either wins)."""
     with Session(bind=bind) as db:
         execution = ExecutionManager(db).get_execution(execution_id)
-        if execution is None:
-            return
-        name = execution.pipeline_name
-        # Only while it is still ended, checked in the delete itself: a /retry-failed that
-        # reopened it has a new loop using them. A job still sending under the record rate
-        # limit finds its bucket gone and stops.
-        RateLimiter(db).delete_buckets_if_ended(
-            execution_id,
-            [execution_bucket_key(name, execution_id), record_bucket_key(name, execution_id)],
-        )
+        if execution is not None:
+            drop_buckets(db, execution.pipeline_name, execution_id)
 
 
 def _report_record_rate(bind: Any, execution_id: str) -> None:
@@ -408,9 +399,9 @@ def sweep_lost_hooks(bind: Any, now: Optional[datetime] = None) -> Tuple[int, in
 
     Never raises for one execution: a failure is logged and the sweep goes on.
     """
-    now = now or datetime.now(timezone.utc).replace(tzinfo=None)
-    window_start = now - timedelta(hours=HOOK_SWEEP_WINDOW_HOURS)
     with Session(bind=bind) as db:
+        now = now or database_now(db)
+        window_start = now - timedelta(hours=HOOK_SWEEP_WINDOW_HOURS)
         unclaimed: List[str] = [
             row.execution_id
             for row in db.query(Execution.execution_id).filter(
@@ -491,23 +482,6 @@ class HookSweeper(PeriodicTask):
         sweep_lost_hooks(self.bind)
 
 
-_sweeper: Optional[HookSweeper] = None
-
-
-def init_hook_sweeper(bind: Any) -> HookSweeper:
-    global _sweeper
-    _sweeper = HookSweeper(bind)
-    _sweeper.start()
-    return _sweeper
-
-
-def stop_hook_sweeper() -> None:
-    global _sweeper
-    if _sweeper:
-        _sweeper.stop()
-        _sweeper = None
-
-
 # ----- chaining --------------------------------------------------------------------
 
 
@@ -524,7 +498,6 @@ def _drive_child(
     execution_id: str,
     pipeline_name: str,
     params: Dict[str, Any],
-    rate_limit: Optional[float],
     mode: Optional[str],
 ) -> None:
     """Plan and dispatch a chained execution to its end (its own thread)."""
@@ -537,7 +510,6 @@ def _drive_child(
         pipeline_name,
         params,
         log=logger,
-        rate_limit_override=rate_limit,
     )
 
 
@@ -639,6 +611,6 @@ def run_pipeline(
     )
     on_thread_of_its_own(
         execution_id,
-        lambda: _drive_child(bind, execution_id, pipeline_name, runtime_params, rate_limit, mode),
+        lambda: _drive_child(bind, execution_id, pipeline_name, runtime_params, mode),
     )
     return execution_id

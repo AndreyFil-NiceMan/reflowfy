@@ -1,7 +1,7 @@
 """DLQ (Dead Letter Queue) API Routes for ReflowManager."""
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -9,15 +9,17 @@ from sqlalchemy.orm import Session
 
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.reflow_manager.database import DBRoute, get_db
+from reflowfy.store.db_clock import database_now
 from reflowfy.store.models import DLQJob
 from reflowfy.store.states import DLQStatus
 from reflowfy.contracts.dlq import DLQJobResponse, DLQJobListResponse, DispatchDLQResponse
 from reflowfy.reflow_manager.dlq_schemas import ScheduleDLQJobRequest
 from reflowfy.reflow_manager.dlq_scheduler import (
-    get_dlq_scheduler,
+    DLQScheduler,
     DLQ_DEFAULT_DELAY_MINUTES,
     DLQ_MAX_RETRIES,
 )
+from reflowfy.reflow_manager.periodic import running
 
 logger = logging.getLogger(__name__)
 
@@ -66,9 +68,7 @@ def schedule_dlq_job(
     delay_minutes = (
         request.delay_minutes if request.delay_minutes is not None else DLQ_DEFAULT_DELAY_MINUTES
     )
-    scheduled_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(
-        minutes=delay_minutes
-    )
+    scheduled_at = database_now(db) + timedelta(minutes=delay_minutes)
 
     dlq_job = DLQJob(
         job_payload=request.job_payload,
@@ -221,7 +221,7 @@ def dispatch_dlq_job(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """Dispatch a specific DLQ job immediately (bypass scheduler)."""
-    scheduler = get_dlq_scheduler()
+    scheduler = running(DLQScheduler)
 
     if not scheduler:
         raise HTTPException(
@@ -280,7 +280,7 @@ def dispatch_pipeline_dlq_jobs(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """Dispatch all pending DLQ jobs for a pipeline immediately."""
-    scheduler = get_dlq_scheduler()
+    scheduler = running(DLQScheduler)
 
     if not scheduler:
         raise HTTPException(

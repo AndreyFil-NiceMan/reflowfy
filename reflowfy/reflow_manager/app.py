@@ -32,9 +32,18 @@ from reflowfy.reflow_manager.database import get_db, init_db, engine, SessionLoc
 from reflowfy.reflow_manager.rate_scheduler import router as budget_router  # noqa: E402
 from reflowfy.reflow_manager.manager import ReflowManager  # noqa: E402
 from reflowfy.reflow_manager.execution import ExecutionManager  # noqa: E402
-from reflowfy.reflow_manager import lifecycle  # noqa: E402
+from reflowfy.reflow_manager import (  # noqa: E402
+    analytics_sync,
+    content_dedup_scheduler,
+    dlq_scheduler,
+    lifecycle,
+    periodic,
+    pipeline_scheduler,
+    start_poller,
+    supervisor,
+)
 from reflowfy.core.kafka_settings import KafkaSettings  # noqa: E402
-from reflowfy.reflow_manager.factory import make_manager  # noqa: E402
+from reflowfy.reflow_manager.factory import execution_mode, make_manager  # noqa: E402
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner  # noqa: E402
 from reflowfy.reflow_manager.schemas import (  # noqa: E402
     ChangeRateLimitsRequest,
@@ -57,22 +66,6 @@ from reflowfy.reflow_manager.schemas import (  # noqa: E402
 from reflowfy.reflow_manager.dlq_routes import router as dlq_router  # noqa: E402
 from reflowfy.reflow_manager.stats_routes import router as stats_router  # noqa: E402
 from reflowfy.reflow_manager.schedule_routes import router as schedule_router  # noqa: E402
-from reflowfy.reflow_manager.start_poller import (  # noqa: E402
-    init_start_poller,
-    stop_start_poller,
-)
-from reflowfy.reflow_manager.dlq_scheduler import (  # noqa: E402
-    init_dlq_scheduler,
-    stop_dlq_scheduler,
-)
-from reflowfy.reflow_manager.pipeline_scheduler import (  # noqa: E402
-    init_pipeline_scheduler,
-    stop_pipeline_scheduler,
-)
-from reflowfy.reflow_manager.content_dedup_scheduler import (  # noqa: E402
-    init_content_dedup_scheduler,
-    stop_content_dedup_scheduler,
-)
 
 # Named explicitly: the Dockerfiles start this with `python -m`, where __name__ is "__main__" and a
 # logger named after it sits outside the "reflowfy" logger the JSON/Elasticsearch handlers hang off.
@@ -83,12 +76,8 @@ logger = logging.getLogger("reflowfy.reflow_manager.app")
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Run startup initialization and graceful shutdown around the app's lifetime."""
     await _startup()
-    from reflowfy.reflow_manager.supervisor import supervise
-
     try:
-        # Stopped first: a run it took over during _shutdown would miss the hand-over.
-        async with supervise(SessionLocal):
-            yield
+        yield
     finally:
         await _shutdown()
 
@@ -197,10 +186,8 @@ _failed_components: List[str] = []
 
 def _components_failing() -> List[str]:
     """Those that did not start, and a scheduler that runs but not all it should."""
-    from reflowfy.reflow_manager.pipeline_scheduler import get_pipeline_scheduler
-
     failing = list(_failed_components)
-    scheduler = get_pipeline_scheduler()
+    scheduler = periodic.running(pipeline_scheduler.PipelineScheduler)
     if scheduler is not None and not scheduler.up_to_date:
         failing.append(scheduler.label)
     return failing
@@ -235,9 +222,6 @@ async def health_check() -> Any:
 async def system_health() -> Dict[str, Any]:
     """The platform part by part: this manager, Postgres, Kafka and the workers
     (distributed mode), each ok / degraded / down (``system_health.py``)."""
-    import os
-
-    from reflowfy.core.kafka_settings import KafkaSettings
     from reflowfy.reflow_manager import system_health
 
     failed = _components_failing()
@@ -254,7 +238,7 @@ async def system_health() -> Dict[str, Any]:
         "failed_components": failed,
         "detail": detail,
     }
-    mode = os.getenv("EXECUTION_MODE", "distributed")
+    mode = execution_mode()
     kafka: Optional[Dict[str, Any]] = None
     if mode == "distributed":
         settings = KafkaSettings.from_env()
@@ -264,9 +248,11 @@ async def system_health() -> Dict[str, Any]:
             "topic": settings.topic,
             "group_id": settings.group_id,
         }
-    return await system_health.collect(
+    report = await system_health.collect(
         mode=mode, manager=component, session_factory=SessionLocal, kafka=kafka
     )
+    # The variable as set, so a misspelt one shows.
+    return {**report, "mode": os.getenv("EXECUTION_MODE", mode)}
 
 
 # ===== Pipeline Registry =====
@@ -893,7 +879,6 @@ def run_pipeline(
     import uuid
 
     try:
-        # Generate execution ID if not provided
         execution_id = request.execution_id or str(uuid.uuid4())
 
         # Reject what can never run now, with a 4xx, instead of accepting it (202) and
@@ -941,7 +926,6 @@ def run_pipeline(
 
         from reflowfy.store.states import ExecutionTrigger
 
-        # Create initial execution record (pending state)
         manager.create_execution(
             execution_id=execution_id,
             pipeline_name=request.pipeline_name,
@@ -975,19 +959,17 @@ def run_pipeline(
                 execution_id=execution_id,
                 pipeline_name=request.pipeline_name,
                 runtime_params=runtime_params,
-                rate_limit_override=request.rate_limit,
                 mode=request.mode,
                 enable_duplicate_records=request.enable_duplicate_records,
             )
 
         on_thread_of_its_own(execution_id, dispatch)
 
-        # Return immediately with execution details
         accepted: Dict[str, Any] = {
             "execution_id": execution_id,
             "pipeline_name": request.pipeline_name,
             # The mode the run uses: the request's, else this manager's EXECUTION_MODE.
-            "mode": request.mode or factory.manager_config_from_env()["execution_mode"],
+            "mode": request.mode or execution_mode(),
             "state": ExecutionState.PENDING,  # "running" once the background task starts
             "message": "Pipeline execution accepted. Jobs are being dispatched in background.",
             "status_url": f"/executions/{execution_id}/stats",
@@ -1053,7 +1035,6 @@ def _dispatch_pipeline_jobs(
     execution_id: str,
     pipeline_name: str,
     runtime_params: Dict[str, Any],
-    rate_limit_override: Optional[float] = None,
     mode: Optional[str] = None,
     enable_duplicate_records: Optional[bool] = None,
 ) -> None:
@@ -1065,7 +1046,6 @@ def _dispatch_pipeline_jobs(
         pipeline_name,
         runtime_params,
         log=logger,
-        rate_limit_override=rate_limit_override,
         enable_duplicate_records=enable_duplicate_records,
     )
 
@@ -1146,24 +1126,31 @@ async def _startup() -> None:
     await _recover_interrupted_executions()
 
     _failed_components.clear()
-    _start_component("DLQ Scheduler", lambda: init_dlq_scheduler(_pipeline_runner_factory))
-    _start_component(
-        "Pipeline Scheduler", lambda: init_pipeline_scheduler(_pipeline_runner_factory)
-    )
-    _start_component("Pipeline Start Poller", lambda: init_start_poller(_pipeline_runner_factory))
-    from reflowfy.reflow_manager.analytics_sync import init_analytics_sync
-
-    # Before the retention sweeper, which sweeps at once: with no sync registered yet its
-    # first sweep held nothing, and deleted runs whose history was not copied
-    _start_component("Analytics Sync", init_analytics_sync)
-    _start_component("Content Dedup Sweeper", init_content_dedup_scheduler)
-    _start_component("Hook Sweeper", lambda: lifecycle.init_hook_sweeper(engine))
+    for name, build in _BACKGROUND_TASKS:
+        _start_component(name, build)
 
 
-def _start_component(name: str, start: Callable[[], Any]) -> None:
-    """Start one background component; a failure is logged and shows on /health."""
+# In the order they start; stopped the other way round (_shutdown). A name is what /health
+# calls a task that did not start.
+_BACKGROUND_TASKS: List[Tuple[str, Callable[[], Optional[periodic.PeriodicTask]]]] = [
+    ("DLQ Scheduler", lambda: dlq_scheduler.DLQScheduler(_pipeline_runner_factory)),
+    ("Pipeline Scheduler", lambda: pipeline_scheduler.PipelineScheduler(_pipeline_runner_factory)),
+    ("Pipeline Start Poller", lambda: start_poller.PipelineStartPoller(_pipeline_runner_factory)),
+    # Before the retention sweeper, which sweeps at once: with no sync running yet its
+    # first sweep held nothing, and deleted runs whose history was not copied.
+    ("Analytics Sync", analytics_sync.sync_from_env),
+    ("Content Dedup Sweeper", content_dedup_scheduler.ContentDedupScheduler),
+    ("Hook Sweeper", lambda: lifecycle.HookSweeper(engine)),
+    ("Dispatch Supervisor", lambda: supervisor.Supervisor(SessionLocal)),
+]
+
+
+def _start_component(name: str, build: Callable[[], Optional[periodic.PeriodicTask]]) -> None:
+    """Start one background task (None: it is off); a failure is logged and shows on /health."""
     try:
-        start()
+        task = build()
+        if task is not None:
+            periodic.launch(task)
         logger.info("%s initialized", name, extra={"event": "scheduler_ready"})
     except Exception:
         _failed_components.append(name)
@@ -1259,11 +1246,7 @@ def _resume_execution_sync(execution_id: str) -> None:
 async def _shutdown() -> None:
     """Gracefully stop background schedulers on service shutdown."""
     logger.info("Shutting down ReflowManager service", extra={"event": "service_stop"})
-    stop_pipeline_scheduler()
-    stop_dlq_scheduler()
-    stop_start_poller()
-    stop_content_dedup_scheduler()
-    lifecycle.stop_hook_sweeper()
+    periodic.stop_all(but=analytics_sync.AnalyticsSync)
     # Nothing starts a run any more: hand the ones in flight over (start.stop_runs).
     import asyncio
 
@@ -1278,9 +1261,7 @@ async def _shutdown() -> None:
             extra={"event": "hooks_abandoned"},
         )
     # Last: the runs and hooks above may still have finished rows to send.
-    from reflowfy.reflow_manager.analytics_sync import stop_analytics_sync
-
-    stop_analytics_sync()
+    periodic.stop_all()
     from reflowfy.observability.tracing import shutdown_tracing
 
     await asyncio.to_thread(shutdown_tracing)

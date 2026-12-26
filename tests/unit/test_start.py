@@ -85,7 +85,7 @@ def test_drive_execution_runs_the_plan_with_the_given_arguments(sessions) -> Non
             seen.append(kwargs)
 
     drive_execution(
-        sessions(), lambda db: _Runner(), "e", PIPE, {"day": "d"}, rate_limit_override=5
+        sessions(), lambda db: _Runner(), "e", PIPE, {"day": "d"}, enable_duplicate_records=False
     )
 
     assert seen == [
@@ -93,7 +93,7 @@ def test_drive_execution_runs_the_plan_with_the_given_arguments(sessions) -> Non
             "execution_id": "e",
             "pipeline_name": PIPE,
             "runtime_params": {"day": "d"},
-            "rate_limit_override": 5,
+            "enable_duplicate_records": False,
         }
     ]
 

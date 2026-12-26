@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from manager_fakes import FakeDispatcher
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.job_retry import JobRetryConfig
 from reflowfy.core.runtime_params import RuntimeParams
@@ -78,7 +79,7 @@ def _job_row(db: Session, job_id: str = "j") -> Job:
 def test_every_state_has_its_predecessors_declared():
     assert set(ExecutionState.FROM) == set(ExecutionState.ALL)
     for target, sources in ExecutionState.FROM.items():
-        # Nothing leaves a terminal state through update_execution_state.
+        # Nothing leaves a terminal state but reopen_execution.
         assert not set(sources) & set(ExecutionState.TERMINAL), target
 
 
@@ -86,7 +87,10 @@ def test_every_state_has_its_predecessors_declared():
 @pytest.mark.parametrize("target", ExecutionState.ALL)
 def test_a_settled_execution_is_never_moved(db, terminal, target):
     _execution(db, terminal)
-    assert ExecutionManager(db).update_execution_state("e", target) is None
+    manager = ExecutionManager(db)
+    ends = target in ExecutionState.TERMINAL
+    move = manager.end_execution if ends else manager.update_execution_state
+    assert move("e", target) is None
     assert _state(db) == terminal
 
 
@@ -103,11 +107,40 @@ def test_an_unknown_state_is_an_error(db):
         ExecutionManager(db).update_execution_state("e", "done")
 
 
+def test_each_way_to_move_an_execution_refuses_the_other_ones_states(db):
+    """Ending one cancels its jobs and runs its hooks: a plain move would skip both."""
+    _execution(db, "running")
+    with pytest.raises(ValueError, match="use end_execution"):
+        ExecutionManager(db).update_execution_state("e", "failed")
+    with pytest.raises(ValueError, match="does not end"):
+        ExecutionManager(db).end_execution("e", "paused")
+    assert _state(db) == "running"
+
+
+@pytest.mark.parametrize("state, cancelled", [("failed", 1), ("cancelled", 1), ("completed", 0)])
+def test_ending_an_execution_cancels_what_no_worker_started_then_tells(
+    db, monkeypatch, state, cancelled
+):
+    _execution(db, "running")
+    _job(db, "running", "j1")
+    if cancelled:
+        _job(db, "pending", "j2")
+    told = []
+    monkeypatch.setattr(
+        ExecutionManager,
+        "_notify_terminal",
+        lambda self, key, to: told.append((key, to, db.query(Job).filter_by(state="cancelled").count())),
+    )
+    ended = ExecutionManager(db).end_execution("e", state)
+    assert (ended.execution.state, ended.cancelled_jobs) == (state, cancelled)
+    assert told == [("e", state, cancelled)]  # the hooks' summary counts them
+
+
 def test_a_refused_transition_tells_no_listener(db, monkeypatch):
     _execution(db, "cancelled")
     told = []
-    monkeypatch.setattr(ExecutionManager, "notify_terminal", lambda *a: told.append(a))
-    assert ExecutionManager(db).update_execution_state("e", "failed") is None
+    monkeypatch.setattr(ExecutionManager, "_notify_terminal", lambda *a: told.append(a))
+    assert ExecutionManager(db).end_execution("e", "failed") is None
     assert told == []
 
 
@@ -132,7 +165,7 @@ def _plan(db: Session, monkeypatch) -> list:
     monkeypatch.setattr(
         PipelineRunner, "_drive_execution", lambda *a, **k: driven.append(1) or (0, 0, 0)
     )
-    runner = PipelineRunner(ExecutionManager(db), JobManager(db), dispatcher=None)  # type: ignore[arg-type]
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
     runner.run_pipeline_jobs("e", _OneJob.name, {})
     return driven
 
@@ -140,7 +173,7 @@ def _plan(db: Session, monkeypatch) -> list:
 def test_a_cancel_before_planning_starts_is_kept(db, monkeypatch):
     """It used to be overwritten by the planner's `running`, and the run went ahead."""
     _execution(db, "pending", pipeline_name=_OneJob.name)
-    assert ExecutionManager(db).cancel_execution("e") is not None
+    assert ExecutionManager(db).end_execution("e", "cancelled") is not None
 
     driven = _plan(db, monkeypatch)
 
@@ -164,7 +197,7 @@ def test_a_pause_before_planning_starts_plans_but_stays_paused(db, monkeypatch):
 
 
 def _runner(db: Session) -> PipelineRunner:
-    return PipelineRunner(ExecutionManager(db), JobManager(db), dispatcher=None)  # type: ignore[arg-type]
+    return PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
 
 
 def test_finalize_does_not_overwrite_a_cancel(db):
@@ -172,7 +205,7 @@ def test_finalize_does_not_overwrite_a_cancel(db):
     _execution(db, "cancelled")
     _job(db, "completed")
 
-    assert _runner(db)._finalize_execution_state("e", 1, (1, 1, 0)) == (1, 1, 0)
+    assert _runner(db)._finalize_execution_state("e", {"total": 1, "completed": 1}) == (1, 1, 0)
     assert _state(db) == "cancelled"
 
 
@@ -181,7 +214,7 @@ def test_finalize_keeps_driving_when_jobs_were_requeued_meanwhile(db):
     _execution(db)
     _job(db, "pending")
 
-    assert _runner(db)._finalize_execution_state("e", 1, (1, 0, 1)) is None
+    assert _runner(db)._finalize_execution_state("e", {"total": 1, "failed": 1}) is None
     assert _state(db) == "running"
 
 
@@ -207,7 +240,7 @@ def test_hooks_are_not_claimed_for_an_open_execution(db):
     _execution(db, "running")
     em = ExecutionManager(db)
     assert em.claim_hooks("e") is False
-    em.update_execution_state("e", "completed")
+    em.end_execution("e", "completed")
     assert em.claim_hooks("e") is True
     assert em.claim_hooks("e") is False
 
@@ -423,14 +456,14 @@ def test_patch_state_answers_409_when_overtaken(db, monkeypatch, target):
 
     _execution(db)
     manager = ReflowManager(db, execution_mode="local")
-    real_update = ExecutionManager.update_execution_state
+    real_end = ExecutionManager.end_execution
 
-    def settle_then_update(self: ExecutionManager, *args: Any, **kwargs: Any) -> Any:
+    def settle_then_end(self: ExecutionManager, *args: Any, **kwargs: Any) -> Any:
         db.query(Execution).update({"state": "completed"})  # the loop got there first
         db.commit()
-        return real_update(self, *args, **kwargs)
+        return real_end(self, *args, **kwargs)
 
-    monkeypatch.setattr(ExecutionManager, "update_execution_state", settle_then_update)
+    monkeypatch.setattr(ExecutionManager, "end_execution", settle_then_end)
     request = UpdateExecutionStateRequest(state=target, error_message="stuck")
     with pytest.raises(HTTPException) as caught:
         asyncio.run(app_module.update_execution_state("e", request, manager))

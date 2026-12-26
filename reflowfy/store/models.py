@@ -200,7 +200,7 @@ class RateLimitState(Base):
     Rate limiter token bucket state.
 
     One token bucket per execution (keyed ``<pipeline>:<execution_id>``, see
-    ``rate_limiter.execution_bucket_key``; the column keeps its historical name), so
+    ``token_bucket.execution_bucket_key``; the column keeps its historical name), so
     concurrent executions of a pipeline don't share a rate. Deleted when the execution ends.
     """
 

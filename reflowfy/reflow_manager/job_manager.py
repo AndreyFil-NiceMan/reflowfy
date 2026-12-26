@@ -1,6 +1,6 @@
 """Job management for ReflowManager."""
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Dict, Any, List, Optional, Tuple
 from sqlalchemy.orm import Session
 from sqlalchemy import (
@@ -20,7 +20,7 @@ from sqlalchemy import (
 )
 from reflowfy.observability.logging import get_logger
 from reflowfy.reflow_manager.job_history import ERROR_TYPE
-from reflowfy.store.db_clock import utc_in, utc_now
+from reflowfy.store.db_clock import database_now, utc_in, utc_now
 from reflowfy.store.job_row import queued
 from reflowfy.store.models import Execution, Job, JobRecordChunk
 from reflowfy.store.states import ExecutionState, JobState
@@ -87,7 +87,7 @@ class JobManager:
         if not rows:
             return
 
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        now = database_now(self.db)
         self.db.execute(
             insert(Job),
             [

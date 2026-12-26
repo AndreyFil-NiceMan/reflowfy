@@ -15,6 +15,7 @@ from typing import Any, Dict, Iterator, List, Optional
 import pytest
 from aiokafka.errors import KafkaConnectionError, MessageSizeTooLargeError
 
+from reflowfy.core.kafka_settings import KafkaSettings
 import reflowfy.reflow_manager.dispatcher as dispatcher_mod
 from reflowfy.reflow_manager.dispatcher import (
     TOKEN_WAIT_SECONDS,
@@ -111,9 +112,8 @@ def fake_producer(monkeypatch):
 
 
 def _dispatcher(tokens: int = 10**9, **kwargs: Any) -> KafkaDispatcher:
-    kwargs.setdefault("kafka_bootstrap_servers", "k:9092")
-    kwargs.setdefault("kafka_topic", "reflow.jobs")
-    return KafkaDispatcher(rate_limiter=FakeRateLimiter(tokens), **kwargs)  # type: ignore[arg-type]
+    kwargs.setdefault("bootstrap_servers", "k:9092")
+    return KafkaDispatcher(KafkaSettings(**kwargs), FakeRateLimiter(tokens))  # type: ignore[arg-type]
 
 
 def _jobs(n: int) -> List[Dict[str, Any]]:
@@ -128,12 +128,13 @@ def _sent_ids(producer: FakeProducer) -> List[str]:
 
 
 class TestConstruction:
-    def test_comma_separated_servers_are_split(self):
-        d = _dispatcher(kafka_bootstrap_servers="a:1, b:2 ,")
-        assert d.kafka_bootstrap_servers == ["a:1", "b:2"]
+    async def test_comma_separated_servers_are_split(self):
+        producer = await _dispatcher(bootstrap_servers="a:1, b:2 ,")._get_producer()
+        assert producer.kwargs["bootstrap_servers"] == ["a:1", "b:2"]
 
-    def test_single_server_kept(self):
-        assert _dispatcher().kafka_bootstrap_servers == "k:9092"
+    async def test_single_server_kept(self):
+        producer = await _dispatcher()._get_producer()
+        assert producer.kwargs["bootstrap_servers"] == "k:9092"
 
 
 # ---------------------------------------------------------------- producer
