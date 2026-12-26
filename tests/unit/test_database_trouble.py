@@ -29,7 +29,7 @@ from reflowfy import AbstractPipeline, RuntimeParams, pipeline_registry
 from reflowfy.reflow_manager import content_dedup_scheduler as sweep_mod
 from reflowfy.reflow_manager import drive_loop as loop_mod
 from reflowfy.reflow_manager import pipeline_runner as runner_mod
-from reflowfy.reflow_manager import recovery as recovery_mod
+
 from reflowfy.reflow_manager import start as start_mod
 from reflowfy.reflow_manager import supervisor as sup
 from reflowfy.reflow_manager.execution import ExecutionManager
@@ -82,7 +82,7 @@ def waits(monkeypatch) -> List[float]:
         return False
 
     monkeypatch.setattr(loop_mod, "_wait_unless_stopping", not_stopping)
-    monkeypatch.setattr(recovery_mod, "time", SimpleNamespace(sleep=asked.append))
+    monkeypatch.setattr(loop_mod.STOPPING, "wait", asked.append)
     monkeypatch.setattr(start_mod, "time", SimpleNamespace(sleep=asked.append))
     return asked
 
@@ -780,8 +780,6 @@ def test_recovery_looks_twice_before_it_fails_a_plan_whose_lease_is_old(db, monk
     old = _now() - timedelta(hours=1)
     _execution(db, plan_complete=False, created_at=old, driver_id="plan:x", driver_heartbeat_at=old)
     looks: List[str] = []
-    monkeypatch.setattr(
-        "reflowfy.reflow_manager.recovery.time.sleep", lambda _: looks.append(_row(db).state)
-    )
+    monkeypatch.setattr(loop_mod.STOPPING, "wait", lambda _: looks.append(_row(db).state))
     assert _runner(db)._recover_plan("e") is False
     assert looks and "failed" not in looks and _row(db).state == "failed"

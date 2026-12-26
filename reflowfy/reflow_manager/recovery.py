@@ -6,7 +6,6 @@ finished (it cannot be continued, so it is failed once its planner is gone).
 """
 
 import logging
-import time
 from typing import Any, Dict
 
 from reflowfy.observability.context import bind_log_context
@@ -55,7 +54,8 @@ class Recovery(DriveLoop):
                     extra={"event": "resume_db_error", "retry_in_s": backoff},
                 )
                 self._rollback()
-                time.sleep(backoff)
+                if drive_loop.STOPPING.wait(backoff):
+                    return drive_loop.hand_over()
 
     def _resume(self, execution_id: str) -> None:
         from reflowfy.core.registry import pipeline_registry
@@ -199,7 +199,8 @@ class Recovery(DriveLoop):
 
         Returns:
             True if planning finished while we waited (carry on resuming the execution),
-            False if there is nothing left to resume (failed here, or settled elsewhere).
+            False if there is nothing left to resume here (failed, settled elsewhere, or
+            this manager stops and the next one looks again).
         """
         announced = False
         stale_lease = None  # the heartbeat of the lease found stale on the last look
@@ -233,4 +234,6 @@ class Recovery(DriveLoop):
                 )
                 announced = True
             self._rollback()  # hold no connection while waiting
-            time.sleep(drive_loop.DRIVER_RETRY_SECONDS)
+            if drive_loop.STOPPING.wait(drive_loop.DRIVER_RETRY_SECONDS):
+                drive_loop.hand_over()
+                return False

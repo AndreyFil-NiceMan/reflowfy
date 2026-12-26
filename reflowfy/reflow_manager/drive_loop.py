@@ -118,9 +118,9 @@ async def _wait_unless_stopping(seconds: float) -> bool:
     return await asyncio.to_thread(STOPPING.wait, seconds)
 
 
-def _hand_over() -> None:
-    """End a loop of a stopping manager: the execution stays ``running``, its lease is
-    released by ``_drive_execution``, and the next manager's recovery takes it over."""
+def hand_over() -> None:
+    """End a loop (or a resume) of a stopping manager: the execution stays open, its lease
+    is released by ``_drive_execution``, and the next manager's recovery takes it over."""
     logger.info(
         "The manager is stopping; this dispatch loop hands its run over",
         extra={"event": "dispatch_handed_over"},
@@ -372,13 +372,13 @@ class DriveLoop:
         try:
             while True:
                 if STOPPING.is_set():
-                    _hand_over()
+                    hand_over()
                     return None
                 try:
                     if not ready:
                         if not await self._wait_for_driver_lease(execution_id, driver_id):
                             if STOPPING.is_set():
-                                _hand_over()
+                                hand_over()
                                 return None
                             logger.info(
                                 "Execution is no longer running; not dispatching",
@@ -416,7 +416,7 @@ class DriveLoop:
                     )
                     self._rollback()
                     if await _wait_unless_stopping(db_backoff):
-                        _hand_over()
+                        hand_over()
                         return None
                     continue
                 except DispatchUnavailable as e:
@@ -436,7 +436,7 @@ class DriveLoop:
                     except Exception:
                         pass  # the next pass's query reconnects, or retries as a DB error
                     if await _wait_unless_stopping(db_backoff):
-                        _hand_over()
+                        hand_over()
                         return None
                     continue
                 db_backoff = 0.0
