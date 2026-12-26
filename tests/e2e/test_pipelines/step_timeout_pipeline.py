@@ -24,7 +24,9 @@ from tests.e2e.test_pipelines.sources import e2e_mock
 
 class StepTimeoutParams(RuntimeParams, total=False):
     marker: Required[str]
-    mode: Annotated[NotRequired[Literal["blocks", "batch_late", "drops"]], Param(default="blocks")]
+    mode: Annotated[
+        NotRequired[Literal["blocks", "batch_late", "drops", "falls_back"]], Param(default="blocks")
+    ]
 
 
 @transformation("e2e_blocking_step", per_record=True, timeout=0.6, on_error="skip")
@@ -41,6 +43,15 @@ async def e2e_blocking_step(record: Record, runtime_params: StepTimeoutParams) -
 async def e2e_late_batch(records: Records, runtime_params: StepTimeoutParams) -> Records:
     await asyncio.sleep(60)
     return records
+
+
+@transformation("e2e_falls_back", per_record=True, timeout=0.3)
+async def e2e_falls_back(record: Record, runtime_params: StepTimeoutParams) -> Record:
+    try:
+        await asyncio.sleep(60)
+    except asyncio.CancelledError:  # its own timeout: it answers with what it has
+        return {**record, "fallback": True}
+    return record
 
 
 @transformation("e2e_blocking_drop")
@@ -60,10 +71,12 @@ class E2EStepTimeoutPipeline(AbstractPipeline[StepTimeoutParams]):
     def define_transformations(
         self, records: Records, runtime_params: StepTimeoutParams
     ) -> Transformations:
-        mode = runtime_params.get("mode")
-        if mode == "drops":
-            return [e2e_blocking_drop]
-        return [e2e_late_batch if mode == "batch_late" else e2e_blocking_step]
+        return {
+            "blocks": [e2e_blocking_step],
+            "batch_late": [e2e_late_batch],
+            "drops": [e2e_blocking_drop],
+            "falls_back": [e2e_falls_back],
+        }[runtime_params.get("mode", "blocks")]
 
     def define_destination(
         self, records: Records, runtime_params: StepTimeoutParams

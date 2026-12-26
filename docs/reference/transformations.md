@@ -23,7 +23,7 @@ The decorator works bare or called, and the name defaults to the function name (
 | `name` | all | Step name in logs, metrics, `reflowfy test`. |
 | `per_record` | all | Switches granularity. |
 | `concurrency` | per-record `async def` | Records in flight. |
-| `timeout` | per-record `async def` | Seconds per call; becomes `TimeoutError`. Raises `TypeError` on a sync `def`. |
+| `timeout` | `async def` | Seconds per record, or for the whole batch; becomes `TimeoutError`. Cannot stop code that blocks (logged as `step_blocks_event_loop`). Raises `TypeError` on a sync `def`. |
 | `on_error` | per-record | `"fail"` (default) fails the job. `"skip"` drops the record, reason is the exception type name. `"keep"` sets it aside and sends the others ([runs.md](runs.md)). |
 | `retry` | all | A `RetryConfig` for in-job retries of this step. |
 

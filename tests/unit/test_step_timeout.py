@@ -19,8 +19,7 @@ from reflowfy import (
     TransformationError,
     transformation,
 )
-from reflowfy.core import start_buffer
-from reflowfy.core.async_utils import LoopWatch
+from reflowfy.core import async_utils, start_buffer
 from reflowfy.execution.transformation_runner import (
     AppliedStep,
     add_pass,
@@ -97,6 +96,58 @@ class TestBatchTimeout:
         records, _ = await _apply(late_once)
         assert (len(records), calls) == (4, [4, 4])
 
+    async def test_a_job_stopped_while_the_batch_ends_stays_stopped(self):
+        """JOB_TIMEOUT_SECONDS ends the job as the step returns: it must not go on to send."""
+
+        @transformation("ut_to_batch_stopped", timeout=30)
+        async def ends_as_it_is_stopped(records: Any, runtime_params: Any) -> Any:
+            await asyncio.sleep(0)
+            time.sleep(0.2)  # the stop is due meanwhile
+            await asyncio.sleep(0)
+            return records
+
+        job = asyncio.ensure_future(_apply(ends_as_it_is_stopped))
+        asyncio.get_running_loop().call_later(0.1, job.cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await job
+
+    async def test_a_library_that_ends_its_own_wait_by_cancelling_is_no_stop(self):
+        """aiohttp before 3.10.6 times out so, without ``uncancel()``; the step goes on."""
+
+        @transformation("ut_to_own_cancel", per_record=True, timeout=30)
+        async def falls_back(record: Any, runtime_params: Any) -> Any:
+            this = asyncio.current_task()
+            assert this is not None
+            asyncio.get_running_loop().call_later(0.02, this.cancel)
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                return {**record, "fallback": True}
+
+        records, _ = await _apply(falls_back, 1)
+        assert records == [{"id": 1, "fallback": True}]
+
+    @pytest.mark.parametrize("before_3_12", [True, False])
+    async def test_a_call_that_answers_its_own_timeout_is_heard(self, monkeypatch, before_3_12):
+        monkeypatch.setattr(async_utils, "_WAIT_FOR_DROPS_A_STOP", before_3_12, raising=False)
+
+        async def falls_back() -> str:
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                return "fallback"
+            return "late"
+
+        async def says_why() -> str:
+            try:
+                await asyncio.sleep(30)
+            finally:
+                raise KeyError("closed")
+
+        assert await async_utils.wait_for(falls_back, 0.02) == "fallback"
+        with pytest.raises(KeyError):
+            await async_utils.wait_for(says_why, 0.02)
+
     async def test_a_class_that_extends_the_step_sets_its_own(self):
         @transformation("ut_to_batch_base")
         async def base(records: Any, runtime_params: Any) -> Any:
@@ -120,6 +171,8 @@ class TestBatchTimeout:
     def test_it_must_be_over_zero(self):
         with pytest.raises(ValueError, match="timeout must be > 0"):
             transformation("ut_to_batch_zero", timeout=0)
+        with pytest.raises(ValueError, match="timeout must be > 0"):
+            transformation("ut_to_batch_nan", timeout=float("nan"))
 
 
 @transformation("ut_to_blocks", per_record=True, timeout=0.3, on_error="skip")
@@ -217,6 +270,30 @@ class TestBlockingStep:
         _, (step,) = await _apply(short_block)
         assert step.blocked_seconds is None and warnings() == []
 
+    async def test_a_block_of_exactly_a_second_is_named(self, warnings):
+        @transformation("ut_to_one_second")
+        async def one_second(records: Any, runtime_params: Any) -> Any:
+            time.sleep(1)
+            return records
+
+        _, (step,) = await _apply(one_second)
+        assert step.blocked_seconds is not None and len(warnings()) == 1
+
+    async def test_a_subclass_timeout_that_is_no_number_says_so(self):
+        @transformation("ut_to_base_batch")
+        async def waits(records: Any, runtime_params: Any) -> Any:
+            await asyncio.sleep(0)
+            return records
+
+        class Wrong(waits):
+            name = "ut_to_wrong_timeout"
+            timeout = "5"
+
+        # The step's own error, not one from the report on how long it blocked.
+        wrong = r"'ut_to_wrong_timeout' failed: TypeError: (?!unsupported operand)"
+        with pytest.raises(TransformationError, match=wrong):
+            await _apply(Wrong())
+
     async def test_a_subclass_keeps_its_own_timeout_attribute(self, warnings):
         class OwnTimeout(AsyncTransformation):
             name = "ut_to_own_timeout"
@@ -234,29 +311,42 @@ class TestBlockingStep:
         def slow(record: Any, runtime_params: Any) -> Any:
             return record
 
-        monkeypatch.setattr(LoopWatch, "__exit__", lambda self, *exc: setattr(self, "held", 9.0))
+        monkeypatch.setattr(
+            async_utils.LoopWatch, "__exit__", lambda self, *exc: setattr(self, "held", 9.0)
+        )
         _, (step,) = await _apply(slow, 1)
         assert step.blocked_seconds is None and warnings() == []
 
 
 class TestLoopWatch:
     async def test_holds_add_up_and_waits_do_not_count(self):
-        with LoopWatch() as watch:
+        with async_utils.LoopWatch() as watch:
             for _ in range(2):
                 time.sleep(0.2)
                 await asyncio.sleep(0.1)
         assert 0.25 <= watch.held < 1
 
+    async def test_a_block_reads_as_long_as_it_was(self):
+        """Blocks back to back each lost up to 50 ms, and read as no block at all."""
+        blocked = 0.0
+        with async_utils.LoopWatch() as watch:
+            for _ in range(10):
+                started = time.monotonic()
+                time.sleep(0.12)
+                blocked += time.monotonic() - started
+                await asyncio.sleep(0)
+        assert blocked - 0.05 <= watch.held <= blocked * 1.5
+
     async def test_a_task_the_step_started_counts(self):
         async def child() -> None:
             time.sleep(0.3)
 
-        with LoopWatch() as watch:
+        with async_utils.LoopWatch() as watch:
             await asyncio.gather(child())
         assert watch.held >= 0.2
 
     async def test_a_pipeline_reflowfy_test_follows_does_not(self):
-        with start_buffer.collect_starts(), LoopWatch() as watch:
+        with start_buffer.collect_starts(), async_utils.LoopWatch() as watch:
             with start_buffer.timed_follow(0):
                 time.sleep(0.3)
         assert watch.held < 0.2
