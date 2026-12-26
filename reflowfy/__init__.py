@@ -63,30 +63,30 @@ if TYPE_CHECKING:
 # Loaded on first use: s3_source and s3_destination need the optional boto3,
 # rabbitmq_destination the optional aio-pika, and run_pipeline pulls in the manager's
 # database layer, which a worker or `reflowfy test` never needs.
+# Name -> its module, and what to install when that cannot be imported (None: nothing).
 _LAZY = {
-    "rabbitmq_destination": "reflowfy.destinations.rabbitmq",
-    "s3_source": "reflowfy.sources.s3",
-    "s3_destination": "reflowfy.destinations.s3",
-    "run_pipeline": "reflowfy.reflow_manager.lifecycle",
+    "rabbitmq_destination": (
+        "reflowfy.destinations.rabbitmq",
+        "aio-pika: pip install 'reflowfy[rabbitmq]'",
+    ),
+    "s3_source": ("reflowfy.sources.s3", "boto3: pip install boto3"),
+    "s3_destination": ("reflowfy.destinations.s3", "boto3: pip install boto3"),
+    "run_pipeline": ("reflowfy.reflow_manager.lifecycle", None),
 }
 
 
 def __getattr__(name: str) -> Any:
-    module_name = _LAZY.get(name)
-    if module_name is None:
+    if name not in _LAZY:
         raise AttributeError(f"module 'reflowfy' has no attribute {name!r}")
     import importlib
 
+    module_name, needs = _LAZY[name]
     try:
         module = importlib.import_module(module_name)
     except ImportError as exc:
-        if name in ("s3_source", "s3_destination"):
-            raise ImportError(f"reflowfy.{name} needs boto3: pip install boto3") from exc
-        if name == "rabbitmq_destination":
-            raise ImportError(
-                "reflowfy.rabbitmq_destination needs aio-pika: pip install 'reflowfy[rabbitmq]'"
-            ) from exc
-        raise
+        if needs is None:
+            raise
+        raise ImportError(f"reflowfy.{name} needs {needs}") from exc
     value = getattr(module, name)
     globals()[name] = value
     return value
