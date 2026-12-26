@@ -393,14 +393,14 @@ class TestRunRouteRequests:
 
     def test_executor_exception_is_a_500_with_the_message(self, make_pipeline):
         broken = MagicMock()
-        broken.execute.side_effect = RuntimeError("manager exploded")
+        broken.execute.side_effect = RuntimeError("no answer from http://u:p4ss@manager")
         pipeline = make_pipeline("routes_raises", ScalarParams)
         client = TestClient(_app(pipeline, broken))
 
         resp = client.post("/pipelines/routes_raises/run")
 
         assert resp.status_code == 500
-        assert resp.json()["detail"] == "manager exploded"
+        assert resp.json()["detail"] == "no answer from http://u:***@manager"
 
     def test_failed_execution_is_a_422_naming_the_execution(self, make_pipeline):
         failing = _executor(ExecutionState.FAILED, error="source unreachable")

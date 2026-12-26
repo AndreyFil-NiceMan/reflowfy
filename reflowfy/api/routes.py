@@ -14,6 +14,7 @@ from fastapi.concurrency import run_in_threadpool
 from reflowfy.contracts import PipelineRunResponse
 from reflowfy.core.abstract_pipeline import RESERVED_ROUTE_PARAMS, names_choice
 from reflowfy.core.run_reason import RUN_REASON_PARAM, RunReason
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.store.states import ExecutionState
 
 logger = logging.getLogger(__name__)
@@ -83,7 +84,7 @@ def _run_body(
             pipeline_name,
             extra={"event": "run_failed", "pipeline_name": pipeline_name},
         )
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=mask_error_text(str(e)))
 
     _check_status(status)
 

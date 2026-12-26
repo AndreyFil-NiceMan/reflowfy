@@ -13,6 +13,21 @@ from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
 
 logger = logging.getLogger(__name__)
 
+
+class ExecutionNotFound(Exception):
+    """No execution has this id (a 404: ``route_errors``)."""
+
+    def __init__(self, execution_id: str) -> None:
+        super().__init__(f"Execution '{execution_id}' not found")
+
+
+class ExecutionFinished(Exception):
+    """The execution has ended, so it can no longer change (a 409: ``route_errors``)."""
+
+    def __init__(self, execution_id: str) -> None:
+        super().__init__(f"Execution '{execution_id}' has already finished")
+
+
 # Called as fn(bind, execution_id, state) right after an execution was moved to a terminal
 # state by update_execution_state — the one place every terminal transition goes through
 # (drive loop, /cancel, PATCH state, planning-crash recovery, a run that raised). The

@@ -49,11 +49,14 @@ from reflowfy.execution.record_rate import (
 )
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager import lifecycle
-from reflowfy.reflow_manager.execution import ExecutionManager
+from reflowfy.reflow_manager.execution import (
+    ExecutionFinished,
+    ExecutionManager,
+    ExecutionNotFound,
+)
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.reflow_manager.rate_limiter import (
-    RateChangeRefused,
     RateLimiter,
     change_rate_limits,
     resolve_record_rate_limit,
@@ -1080,17 +1083,13 @@ def test_a_rate_change_keeps_the_tokens_accrued_capped_at_the_new_burst(db) -> N
     assert (state.refill_rate, state.max_tokens, state.tokens) == (2.0, 2.0, 2.0)
 
 
-@pytest.mark.parametrize(
-    "state, status_code", [("completed", 409), ("failed", 409), ("cancelled", 409)]
-)
-def test_an_ended_execution_cannot_change(db, state: str, status_code: int) -> None:
+@pytest.mark.parametrize("state", ["completed", "failed", "cancelled"])
+def test_an_ended_execution_cannot_change(db, state: str) -> None:
     _run_row(db, state=state)
-    with pytest.raises(RateChangeRefused) as refused:
+    with pytest.raises(ExecutionFinished, match="'x' has already finished"):
         change_rate_limits(db, "x", {"rate_limit": 10})
-    assert refused.value.status_code == status_code
-    with pytest.raises(RateChangeRefused) as missing:
+    with pytest.raises(ExecutionNotFound, match="'nope' not found"):
         change_rate_limits(db, "nope", {"rate_limit": 10})
-    assert missing.value.status_code == 404
 
 
 def test_the_drive_loop_follows_a_changed_rate(db) -> None:

@@ -14,7 +14,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple, Union
 from sqlalchemy.orm import Session
 
 from reflowfy.store.models import Execution
-from reflowfy.reflow_manager.execution import ExecutionManager
+from reflowfy.reflow_manager.execution import ExecutionManager, ExecutionNotFound
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.rate_limiter import RateLimiter, change_rate_limits
 from reflowfy.reflow_manager.dispatcher import KafkaDispatcher
@@ -135,6 +135,13 @@ class ReflowManager:
 
     def get_execution(self, execution_id: str) -> Optional[Execution]:
         return self.execution_manager.get_execution(execution_id)
+
+    def require_execution(self, execution_id: str) -> Execution:
+        """:meth:`get_execution`, or :class:`ExecutionNotFound`."""
+        execution = self.get_execution(execution_id)
+        if execution is None:
+            raise ExecutionNotFound(execution_id)
+        return execution
 
     def pause_execution(self, execution_id: str) -> Optional[Execution]:
         return self.execution_manager.pause_execution(execution_id)

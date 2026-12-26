@@ -326,7 +326,9 @@ def test_a_failed_retry_write_of_a_lost_job_writes_nothing(db, db_path):
     db.query(Job).update({"state": JobState.CANCELLED})
     db.commit()
 
-    payload = {"metadata": {"job_retry": JobRetryConfig(max_retries=2, backoff_seconds=1).to_dict()}}
+    payload = {
+        "metadata": {"job_retry": JobRetryConfig(max_retries=2, backoff_seconds=1).to_dict()}
+    }
     stats.success = False
     stats.error = "boom"
     _run(worker._finish_failed_job(payload, "e", "j", stats, ConnectionError("boom")))
@@ -365,11 +367,10 @@ def test_the_ownership_check_fails_open_on_a_database_error(db, db_path, monkeyp
 @pytest.mark.parametrize("target", ["cancelled", "failed"])
 def test_patch_state_answers_409_when_overtaken(db, monkeypatch, target):
     """The route checked "not terminal", then the drive loop settled it first."""
-    from fastapi import HTTPException
+    from fastapi.testclient import TestClient
 
     import reflowfy.reflow_manager.app as app_module
     from reflowfy.reflow_manager.manager import ReflowManager
-    from reflowfy.reflow_manager.schemas import UpdateExecutionStateRequest
 
     _execution(db)
     manager = ReflowManager(db, execution_mode="local")
@@ -381,10 +382,13 @@ def test_patch_state_answers_409_when_overtaken(db, monkeypatch, target):
         return real_update(self, *args, **kwargs)
 
     monkeypatch.setattr(ExecutionManager, "update_execution_state", settle_then_update)
-    request = UpdateExecutionStateRequest(state=target, error_message="stuck")
-    with pytest.raises(HTTPException) as caught:
-        asyncio.run(app_module.update_execution_state("e", request, manager))
-    assert caught.value.status_code == 409
+    monkeypatch.setitem(
+        app_module.app.dependency_overrides, app_module.get_reflow_manager, lambda: manager
+    )
+    body = {"state": target, "error_message": "stuck"}
+    answer = TestClient(app_module.app).patch("/executions/e/state", json=body)
+    assert answer.status_code == 409
+    assert answer.json() == {"detail": "Execution 'e' has already finished"}
     assert _state(db) == "completed"
 
 

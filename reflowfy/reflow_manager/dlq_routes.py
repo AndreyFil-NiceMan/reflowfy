@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.reflow_manager.database import DBRoute, get_db
+from reflowfy.reflow_manager.route_errors import failed
 from reflowfy.store.models import DLQJob
 from reflowfy.store.states import DLQStatus
 from reflowfy.contracts.dlq import DLQJobResponse, DLQJobListResponse, DispatchDLQResponse
@@ -239,22 +240,6 @@ def dispatch_dlq_job(
     )
     try:
         execution_id = scheduler.process_job_immediately(db, job_id)
-
-        if not execution_id:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"DLQ job {job_id} not found",
-            )
-
-        return {
-            "dispatched_count": 1,
-            "execution_id": execution_id,
-            "execution_ids": [execution_id],  # the pipeline route's shape (it answered [])
-            "message": f"DLQ job {job_id} dispatched successfully",
-        }
-
-    except HTTPException:
-        raise  # e.g. the 404 above: not a dispatch failure
     except ValueError as e:
         logger.warning(
             "DLQ dispatch rejected: %s",
@@ -266,17 +251,25 @@ def dispatch_dlq_job(
             detail=str(e),
         )
     except Exception as e:
-        message = mask_error_text(str(e))
         logger.error(
             "DLQ dispatch failed: %s",
-            message,
+            mask_error_text(str(e)),
             exc_info=True,
             extra={"event": "dlq_dispatch_error", "dlq_job_id": job_id, "trigger": "manual"},
         )
+        raise failed("Failed to dispatch job", e)
+
+    if not execution_id:
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to dispatch job: {message}",
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"DLQ job {job_id} not found",
         )
+    return {
+        "dispatched_count": 1,
+        "execution_id": execution_id,
+        "execution_ids": [execution_id],  # the pipeline route's shape (it answered [])
+        "message": f"DLQ job {job_id} dispatched successfully",
+    }
 
 
 @router.post("/pipelines/{pipeline_name}/dispatch", response_model=DispatchDLQResponse)
@@ -340,10 +333,9 @@ def dispatch_pipeline_dlq_jobs(
         )
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
-        message = mask_error_text(str(e))
         logger.error(
             "DLQ dispatch failed: %s",
-            message,
+            mask_error_text(str(e)),
             exc_info=True,
             extra={
                 "event": "dlq_dispatch_error",
@@ -351,7 +343,4 @@ def dispatch_pipeline_dlq_jobs(
                 "trigger": "manual",
             },
         )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to dispatch jobs: {message}",
-        )
+        raise failed("Failed to dispatch jobs", e)
