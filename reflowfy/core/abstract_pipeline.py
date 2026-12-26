@@ -1244,23 +1244,38 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         """
         return self.define_parameters()
 
-    def undeclared_params(self, params: Mapping[str, Any]) -> Optional[str]:
-        """What is wrong with the keys of ``params`` this pipeline does not declare, or None.
+    def undeclared_names(
+        self, params: Mapping[str, Any], *, reserved_too: bool = False, exact: bool = False
+    ) -> List[str]:
+        """The keys of ``params`` this pipeline does not declare, in their order.
 
-        A pipeline that declares parameters never reads another, so such a key is a
-        typo that would run on the default: ``'regoin' (did you mean 'region'?)``. A
-        pipeline that declares none takes any (it reads what it likes); reserved
-        execution-context keys and ``_``-prefixed internal ones pass.
+        A pipeline that declares parameters never reads another, so such a key is a typo
+        that would run on the default. One that declares none takes any (it reads what it
+        likes); reserved execution-context keys and ``_``-prefixed internal ones pass.
+
+        Args:
+            reserved_too: Name the reserved keys as well: ``/run`` tells its caller that
+                theirs are ignored.
+            exact: Only a parameter passes, also where the built-in ``records`` is the
+                only one: a ``--param`` or a schedule's params, written by hand.
         """
-        if not self.define_parameters():
-            return None
         declared = {p.name for p in self.get_all_parameters()}  # a push's records too
-        allowed = declared | set(RuntimeParams.__annotations__)
-        unknown = sorted(k for k in params if k not in allowed and not k.startswith("_"))
+        if not (declared if exact else self.define_parameters()):
+            return []
+        if exact:
+            return [k for k in params if k not in declared]
+        allowed = declared if reserved_too else declared | set(RuntimeParams.__annotations__)
+        return [k for k in params if k not in allowed and not k.startswith("_")]
+
+    def undeclared_params(self, params: Mapping[str, Any]) -> Optional[str]:
+        """What to say about :meth:`undeclared_names`, or None when there are none:
+        ``'regoin' (did you mean 'region'?)``."""
+        unknown = sorted(self.undeclared_names(params))
         if not unknown:
             return None
         import difflib
 
+        declared = {p.name for p in self.get_all_parameters()}
         hints = [
             f"{k!r} (did you mean {close[0]!r}?)" if close else repr(k)
             for k in unknown

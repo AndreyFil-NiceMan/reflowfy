@@ -326,3 +326,42 @@ class TestInputIdsIsAFrameworkKey:
         ids = _by_name(params_from_typeddict(ApiParams))["ids"]
         assert ids.default == [1, 2]
         assert ids.param_type is list
+
+
+class TestUndeclaredNames:
+    """Each way to start a run asks the pipeline which keys are not its own; the rules that
+    differ between them are arguments of that one question."""
+
+    GIVEN = {"zone": 1, "env": "dev", "execution_id": "e", "_x": 1, "records": [1]}
+
+    @staticmethod
+    def _pipeline(base: Any, declared: List[str]) -> Any:
+        hooks: Dict[str, Any] = {
+            "define_parameters": lambda self: [PipelineParameter(name=n) for n in declared],
+            "define_source": lambda self, *args: [],
+            "define_transformations": lambda self, records, runtime_params: [],
+            "define_destination": lambda self, records, runtime_params: None,
+        }
+        # Named after the class is made, so it is not registered.
+        cls = type(base)("_Asked", (base,), hooks)
+        cls.name = "undeclared_asked"
+        return cls()
+
+    @pytest.mark.parametrize(
+        "base, declared, how, names",
+        [
+            (AbstractPipeline, ["env"], {}, ["zone"]),
+            (AbstractPipeline, ["env"], {"reserved_too": True}, ["zone", "execution_id"]),
+            (AbstractPipeline, ["env"], {"exact": True}, ["zone", "execution_id", "_x"]),
+            (AbstractPipeline, [], {}, []),
+            (AbstractPipeline, [], {"exact": True}, []),
+            (PushPipeline, ["env"], {}, ["zone"]),
+            (PushPipeline, [], {"reserved_too": True}, []),
+            (PushPipeline, [], {"exact": True}, ["zone", "env", "execution_id", "_x"]),
+        ],
+    )
+    def test_names(self, base: Any, declared: List[str], how: Any, names: List[str]) -> None:
+        given = dict(self.GIVEN)
+        if base is AbstractPipeline:
+            del given["records"]
+        assert self._pipeline(base, declared).undeclared_names(given, **how) == names

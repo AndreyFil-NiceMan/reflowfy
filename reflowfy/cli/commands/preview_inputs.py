@@ -316,7 +316,7 @@ def collect_params(
     # key it does not declare is a typo: the run used to go on with a warning and
     # the default, and exit 0. (A pipeline that declares none still gets them all.)
     declared = {param.name for param in parameters}
-    undeclared = [k for k in supplied if k not in declared]
+    undeclared = pipeline.undeclared_names(supplied, exact=True)
     if undeclared:
         for key in undeclared:
             console.print(

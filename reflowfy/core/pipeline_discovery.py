@@ -243,10 +243,9 @@ def _schedule_problems() -> List[str]:
     for pipeline in sorted(pipeline_registry.list_all(), key=lambda p: p.name):
         if not isinstance(cast(object, pipeline), AbstractPipeline) or not pipeline.schedules:
             continue
-        declared = {p.name for p in pipeline.get_all_parameters()}
         for run in pipeline.schedules:
             errors = pipeline.validate_parameters(pipeline.apply_defaults(dict(run.params)))
-            unknown = sorted(set(run.params) - declared) if declared else []
+            unknown = sorted(pipeline.undeclared_names(run.params, exact=True))
             if unknown:
                 errors.append(f"undeclared parameter(s) {unknown}")
             if errors:

@@ -935,15 +935,8 @@ def run_pipeline(
             )
 
         # A parameter the pipeline does not declare is ignored, which makes a typo
-        # (`totl=5`) run silently on defaults. Say so in the response. Only for pipelines
-        # that declare parameters at all: an untyped legacy pipeline reads whatever it likes.
-        # A PushPipeline's `records` is not in define_parameters() but is its input: every
-        # push run of one that declared any parameter was told `records` was ignored.
-        declared = {p.name for p in pipeline.define_parameters()}
-        declared |= set(pipeline.execution_only_params) if declared else set()
-        unknown = sorted(
-            k for k in runtime_params if declared and k not in declared and not k.startswith("_")
-        )
+        # (`totl=5`) run silently on defaults. Say so in the response.
+        unknown = sorted(pipeline.undeclared_names(runtime_params, reserved_too=True))
         if unknown:
             logger.warning(
                 "Run of %s passed undeclared parameter(s) %s; they are ignored by the pipeline's "
