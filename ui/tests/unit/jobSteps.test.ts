@@ -106,6 +106,18 @@ describe('the steps of an attempt', () => {
     ])
   })
 
+  it.each([
+    ['RabbitMQDestination', 'Send to RabbitMQ'],
+    ['IBMMQDestination', 'Send to IBM MQ'],
+    ['S3Destination', 'Send to S3'],
+    ['ConsoleDestination', 'Send to the console'],
+    ['PipelineDestination, KafkaDestination', 'Send to a pipeline, Kafka'],
+    ['MyKafkaDestination', 'Send to MyKafkaDestination'],
+  ])('name what %s sends to', (destination_type, name) => {
+    const { rows } = jobSteps(job({ state: 'completed', stats: { ...stats, destination_type } }), null)
+    expect(rows.at(-1)?.name).toBe(name)
+  })
+
   it('take their start, their sends and their events from the trace', () => {
     const spans = [
       span('r', null, 'process_job', 0, 100),

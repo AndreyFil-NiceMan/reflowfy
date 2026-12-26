@@ -107,7 +107,8 @@ class TestPerRecordFailure:
         assert sorted(i for i in first_pass if 101 <= i <= 150) == list(range(101, 113))
 
         sink.flag(channel, "fixed")
-        retry = manager.post(f"/executions/{execution}/retry-failed")
+        # Forced: a history not synced yet is a 409, and no part of this test.
+        retry = manager.post(f"/executions/{execution}/retry-failed", params={"force": "true"})
 
         assert retry.status_code == 200 and retry.json()["requeued"] == 1, retry.text
         assert manager.wait(execution)["state"] == "completed"

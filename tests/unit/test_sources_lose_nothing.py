@@ -336,7 +336,7 @@ def test_the_engine_is_built_with_them(monkeypatch: pytest.MonkeyPatch) -> None:
     made: List[Any] = []
     monkeypatch.setattr(sql, "create_engine", lambda url, **sent: made.append(sent))
     built = sql_source("postgresql://h/d", "SELECT 1", connect_args={"connect_timeout": 7})
-    built._get_engine()
+    built._get_client()
     assert made[0]["connect_args"] == {"connect_timeout": 7, **KEEPALIVES}
     assert built.config["connect_args"] == {"connect_timeout": 7}  # the job message as given
 
@@ -356,17 +356,17 @@ def test_planning_leaves_no_connection_open(tmp_path: Any, stop_early: bool) -> 
     planned = sql_source(url, "SELECT id FROM t", id_column="id", batch_size=1)
     plan = planned.split({})
     next(plan)
-    assert planned._engine is not None and planned._engine.pool.checkedin() == 1
+    assert planned._client is not None and planned._client.pool.checkedin() == 1
     if stop_early:  # a run cancelled while it is planned
         plan.close()
     else:
         assert len(list(plan)) == 2
-    assert planned._engine.pool.checkedin() == 0
+    assert planned._client.pool.checkedin() == 0
 
 
 def test_a_database_in_memory_survives_planning() -> None:
     planned = sql_source("sqlite://", "SELECT id FROM t")
-    with planned._get_engine().begin() as conn:
+    with planned._get_client().begin() as conn:
         conn.exec_driver_sql("CREATE TABLE t (id)")
         conn.exec_driver_sql("INSERT INTO t VALUES (7)")
     [job] = planned.split({})

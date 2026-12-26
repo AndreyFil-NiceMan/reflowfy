@@ -22,7 +22,6 @@ from python_on_whales.exceptions import DockerException
 
 from reflowfy.cli.commands import build as build_mod
 from reflowfy.cli.commands import check as check_mod
-from reflowfy.cli.commands import init_cmd as init_mod
 from reflowfy.cli.commands import run as run_mod
 from reflowfy.cli.main import app
 from reflowfy.cli.utils import console
@@ -589,7 +588,6 @@ class TestInit:
     def test_falls_back_when_templates_are_missing(self, tmp_path, monkeypatch):
         empty = tmp_path / "no_package"
         empty.mkdir()
-        monkeypatch.setattr(init_mod, "get_package_path", lambda: empty)
         monkeypatch.setattr(project_mod, "get_package_path", lambda: empty)
 
         result = cli("init", "proj", "--name", "fallback_pipe")

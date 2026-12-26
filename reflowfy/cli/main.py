@@ -48,7 +48,6 @@ class _ByUse(TyperGroup):
         return sorted(super().list_commands(ctx), key=_BY_USE.index)
 
 
-# Create the main typer app
 app = typer.Typer(
     cls=_ByUse,
     no_args_is_help=True,
@@ -82,7 +81,6 @@ def version_cmd() -> None:
     typer.echo(f"reflowfy {__version__}")
 
 
-# Load .env file if it exists
 env_path = Path(".") / ".env"
 if env_path.exists():
     load_dotenv(dotenv_path=env_path)
@@ -90,7 +88,6 @@ else:
     load_dotenv()
 load_pipelines_env(Path("."))
 
-# Register all commands
 build.register(app)
 deploy.register(app)
 run.register(app)

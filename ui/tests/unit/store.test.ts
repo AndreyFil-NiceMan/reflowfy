@@ -2,6 +2,8 @@
 // polls the API and calls the real routes. Each test loads the store fresh.
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mockExecutionPage } from '../../src/api/demo'
+import { executionQuery } from '../../src/api/executionQuery'
 import { ago, archivedRow, dlqRow, errorGroup, execution, fakeApi, history, historyStatus, jobRow, noApi, type FakeApi } from './fakeApi'
 
 const NO_OPTIONS = { rate_limit: null, record_rate_limit: null, reason: null }
@@ -636,10 +638,9 @@ describe('the Executions list query', () => {
   const filters = { state: 'all' as const, pipeline: '', trigger: '', hours: null, before: null }
 
   it('sends the filters as the manager reads them, active as its three states', async () => {
-    const { store } = await load()
     const now = Date.parse('2026-12-20T12:00:00Z')
-    expect(store.executionQuery(filters, 16, now)).toEqual({ state: null, pipeline: null, triggered_by: null, since: null, before: null, limit: 16 })
-    expect(store.executionQuery({ state: 'active', pipeline: 'p', trigger: 'dlq', hours: 6, before: 'e1' }, 16, now)).toEqual({
+    expect(executionQuery(filters, 16, now)).toEqual({ state: null, pipeline: null, triggered_by: null, since: null, before: null, limit: 16 })
+    expect(executionQuery({ state: 'active', pipeline: 'p', trigger: 'dlq', hours: 6, before: 'e1' }, 16, now)).toEqual({
       state: 'pending,running,paused',
       pipeline: 'p',
       triggered_by: 'dlq',
@@ -650,10 +651,10 @@ describe('the Executions list query', () => {
   })
 
   it('pages the mock as the manager does: newest first, ties by id, after the cursor', async () => {
-    const { store, mock } = await load()
+    const { mock } = await load()
     const at = '2026-12-20T10:00:00.000Z'
     const runs = ['a', 'c', 'b'].map((id) => ({ ...mock.EXECUTIONS[0], execution_id: id, created_at: at }))
-    const page = (before: string | null) => store.mockExecutionPage(runs, { ...filters, before }, 10, Date.parse(at)).map((e) => e.execution_id)
+    const page = (before: string | null) => mockExecutionPage(runs, { ...filters, before }, 10, Date.parse(at)).map((e) => e.execution_id)
     expect(page(null)).toEqual(['c', 'b', 'a'])
     expect(page('c')).toEqual(['b', 'a'])
   })

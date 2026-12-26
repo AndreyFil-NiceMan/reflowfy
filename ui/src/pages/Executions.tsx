@@ -2,7 +2,8 @@ import { useEffect, useEffectEvent, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
 import { serverNow } from '../api/client'
-import { useExecutionList, useExecutionPage, useMaxRangeDays, useStore, type ExecutionStateFilter } from '../api/store'
+import { useExecutionList, useExecutionPage, useMaxRangeDays, useStore } from '../api/store'
+import type { ExecutionStateFilter } from '../api/executionQuery'
 import type { Execution } from '../api/types'
 import { Pick, SearchPick, Segmented } from '../components/controls'
 import { Crumbs } from '../components/Crumbs'
@@ -11,7 +12,7 @@ import { runAddress } from '../lib/runAddress'
 import { useLevel } from '../components/levels'
 import { CopyText, Empty, JobsCell, Skeleton, StateBadge, useLoaded } from '../components/bits'
 import { useAddressParams } from '../lib/addressParams'
-import { clock, dayWord, duration, isIdOf, num, plural, shortId, triggerLabel } from '../lib/format'
+import { TRIGGER_LABEL, clock, dayWord, duration, isIdOf, num, plural, shortId, triggerLabel } from '../lib/format'
 import { Card } from '@/components/ui/card'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Button } from '@/components/ui/button'
@@ -147,11 +148,7 @@ export function Executions() {
             onChange={(v) => set('trigger', v)}
             options={[
               { value: '', label: 'Any trigger' },
-              { value: 'api', label: 'Manual / API' },
-              { value: 'schedule', label: 'Schedule' },
-              { value: 'dlq', label: 'DLQ' },
-              { value: 'pipeline_start', label: 'Started by a job' },
-              { value: 'run_pipeline', label: 'Chained by a hook' },
+              ...Object.entries(TRIGGER_LABEL).map(([value, label]) => ({ value, label })),
             ]}
           />
           <Pick

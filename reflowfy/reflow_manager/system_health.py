@@ -26,11 +26,9 @@ from reflowfy.observability.logging import get_logger
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.store.db_clock import database_now
 from reflowfy.store.models import WorkerProcess
+from reflowfy.store.states import HealthStatus, WorkerStatus
 
 logger = get_logger("reflow_manager.system_health")
-
-OK, DEGRADED, DOWN = "ok", "degraded", "down"
-_RANK = {OK: 0, DEGRADED: 1, DOWN: 2}
 
 #: A worker that missed this many of its own beats is stale.
 MISSED_BEATS = 3
@@ -46,7 +44,7 @@ def _now() -> datetime:
 
 def worst(statuses: List[str]) -> str:
     """The worst of ``statuses`` (``ok`` for none)."""
-    return max(statuses, key=_RANK.__getitem__, default=OK)
+    return max(statuses, key=HealthStatus.ALL.index, default=HealthStatus.OK)
 
 
 def _failed(component: str, exc: BaseException) -> Dict[str, Any]:
@@ -60,7 +58,11 @@ def _failed(component: str, exc: BaseException) -> Dict[str, Any]:
             "error_type": type(exc).__name__,
         },
     )
-    return {"name": component, "status": DOWN, "detail": f"probe failed: {type(exc).__name__}"}
+    return {
+        "name": component,
+        "status": HealthStatus.DOWN,
+        "detail": f"probe failed: {type(exc).__name__}",
+    }
 
 
 def postgres_component(db: Session) -> Dict[str, Any]:
@@ -68,7 +70,11 @@ def postgres_component(db: Session) -> Dict[str, Any]:
     started = time.monotonic()
     db.execute(text("SELECT 1"))
     latency_ms = round((time.monotonic() - started) * 1000, 1)
-    component: Dict[str, Any] = {"name": "postgres", "status": OK, "latency_ms": latency_ms}
+    component: Dict[str, Any] = {
+        "name": "postgres",
+        "status": HealthStatus.OK,
+        "latency_ms": latency_ms,
+    }
     if db.get_bind().dialect.name != "postgresql":
         component["detail"] = f"answering in {latency_ms} ms"
         return component
@@ -84,7 +90,7 @@ def postgres_component(db: Session) -> Dict[str, Any]:
         detail=f"{used} of {limit} connections · {latency_ms} ms",
     )
     if used >= 0.9 * limit:
-        component["status"] = DEGRADED
+        component["status"] = HealthStatus.DEGRADED
     return component
 
 
@@ -101,11 +107,11 @@ def worker_rows(db: Session, now: datetime) -> List[Dict[str, Any]]:
     for row in rows:
         stale_after = row.heartbeat_at + timedelta(seconds=MISSED_BEATS * row.heartbeat_seconds)
         if row.stopped_at is not None:
-            state = "stopped"
+            state = WorkerStatus.STOPPED
         elif now > stale_after:
-            state = "stale"
+            state = WorkerStatus.STALE
         else:
-            state = "online"
+            state = WorkerStatus.ONLINE
         listed.append({**public_row(row), "status": state})
     return listed
 
@@ -115,8 +121,8 @@ def workers_component(
 ) -> Dict[str, Any]:
     """Online / busy / stale counts; ``down`` with none online, ``degraded`` while a
     partition of the job topic is held by no online worker (its jobs wait)."""
-    online = [w for w in workers if w["status"] == "online"]
-    stale = [w for w in workers if w["status"] == "stale"]
+    online = [w for w in workers if w["status"] == WorkerStatus.ONLINE]
+    stale = [w for w in workers if w["status"] == WorkerStatus.STALE]
     busy = [w for w in online if w["current_job_id"]]
     held = {p for w in online for p in w["partitions"]}
     unassigned = sorted(set(topic_partitions or []) - held)
@@ -128,18 +134,18 @@ def workers_component(
         "unassigned_partitions": unassigned,
     }
     if not online:
-        component.update(status=DOWN, detail="no worker online")
+        component.update(status=HealthStatus.DOWN, detail="no worker online")
         return component
     detail = f"{len(online)} online · {len(busy)} busy"
     if stale:
         detail += f" · {len(stale)} stale"
     if unassigned:
         component.update(
-            status=DEGRADED,
+            status=HealthStatus.DEGRADED,
             detail=f"{detail} · partition {', '.join(map(str, unassigned))} held by no worker",
         )
     else:
-        component.update(status=OK, detail=detail)
+        component.update(status=HealthStatus.OK, detail=detail)
     return component
 
 
@@ -156,14 +162,14 @@ async def kafka_component(
     total = sum(lags.values())
     component: Dict[str, Any] = {
         "name": "kafka",
-        "status": OK,
+        "status": HealthStatus.OK,
         "topic": topic,
         "group_id": group_id,
         "lag": total,
         "partitions": [{"partition": p, "lag": lag} for p, lag in sorted(lags.items())],
     }
     if not lags:
-        component.update(status=DEGRADED, detail=f"topic {topic} has no partitions")
+        component.update(status=HealthStatus.DEGRADED, detail=f"topic {topic} has no partitions")
     else:
         component["detail"] = f"{topic} lag {total:,} over {len(lags)} partitions"
     return component
@@ -220,11 +226,19 @@ async def collect(
     workers: List[Dict[str, Any]] = []
     if mode != "distributed":
         components.append(
-            {"name": "workers", "status": OK, "detail": "jobs run in the manager (local mode)"}
+            {
+                "name": "workers",
+                "status": HealthStatus.OK,
+                "detail": "jobs run in the manager (local mode)",
+            }
         )
     elif db_part["workers"] is None:
         components.append(
-            {"name": "workers", "status": DOWN, "detail": "unknown: worker rows unreadable"}
+            {
+                "name": "workers",
+                "status": HealthStatus.DOWN,
+                "detail": "unknown: worker rows unreadable",
+            }
         )
     else:
         workers = db_part["workers"]

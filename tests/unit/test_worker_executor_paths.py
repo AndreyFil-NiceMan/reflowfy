@@ -20,13 +20,15 @@ import pytest
 from prometheus_client import REGISTRY
 from sqlalchemy.ext.asyncio import create_async_engine
 
-import reflowfy.worker.job_store as executor_mod
+import reflowfy.worker.record_claims as claims_mod
 from reflowfy.core.exceptions import SkipJob
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.exceptions import DestinationError
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.transformations.base import BaseTransformation
+from reflowfy.observability.metrics import JobOutcome
 from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.job_store import JobWrite
 from reflowfy.worker.job_stats import JobStats
 
 EXECUTOR_LOGGER = "reflowfy.worker.executor"
@@ -190,7 +192,7 @@ def stub_worker(monkeypatch):
     async def record(execution_id: str, job_id: str, stats: JobStats) -> None:
         updates.append(stats)
 
-    monkeypatch.setattr(worker, "_update_job_in_db", record)
+    monkeypatch.setattr(worker, "_save_outcome", record)
     worker.updates = updates  # type: ignore[attr-defined]
     return worker
 
@@ -405,7 +407,7 @@ def _claims(monkeypatch, won: bool = True):
         return set(hashes) if won else set()
 
     claim_mock = AsyncMock(side_effect=claim)
-    monkeypatch.setattr(executor_mod, "claim_record_hashes", claim_mock)
+    monkeypatch.setattr(claims_mod, "claim_record_hashes", claim_mock)
     return claim_mock
 
 
@@ -416,7 +418,7 @@ class TestContentDedup:
         dest = FakeDest()
         register(FakePipeline("p2-dedup", dest))
         claim = _claims(monkeypatch, won=False)
-        monkeypatch.setattr(executor_mod, "any_sent_by_job", AsyncMock(return_value=False))
+        monkeypatch.setattr(claims_mod, "any_sent_by_job", AsyncMock(return_value=False))
         before = processed("p2-dedup", "deduplicated")
 
         with capture_logs() as logs:
@@ -424,7 +426,7 @@ class TestContentDedup:
 
         assert ok is True
         (stats,) = stub_worker.updates
-        assert stats.deduplicated is True and stats.records_output == 0
+        assert stats.outcome == "deduplicated" and stats.records_output == 0
         assert stats.records_deduplicated == 2
         assert "Content already processed — deduplicated" in logs
         assert processed("p2-dedup", "deduplicated") == before + 1
@@ -446,7 +448,7 @@ class TestContentDedup:
         register(FakePipeline("p2-release-h", FakeDest(healthy=False)))
         _claims(monkeypatch)
         release = AsyncMock()
-        monkeypatch.setattr(executor_mod, "release_record_hashes", release)
+        monkeypatch.setattr(claims_mod, "release_record_hashes", release)
 
         assert await stub_worker.execute_job(_payload("p2-release-h", dedup_check=True)) is False
         release.assert_awaited_once()
@@ -459,7 +461,7 @@ class TestContentDedup:
         register(FakePipeline("p2-release-f", FakeDest(send_error=DestinationError("x", "y"))))
         _claims(monkeypatch)
         release = AsyncMock(side_effect=RuntimeError("db down too"))  # swallowed
-        monkeypatch.setattr(executor_mod, "release_record_hashes", release)
+        monkeypatch.setattr(claims_mod, "release_record_hashes", release)
 
         assert await stub_worker.execute_job(_payload("p2-release-f", dedup_check=True)) is False
         release.assert_awaited_once()
@@ -474,7 +476,7 @@ class TestContentDedup:
         register(FakePipeline("p2-release-c", dest))
         _claims(monkeypatch)
         release = AsyncMock(side_effect=asyncio.CancelledError())  # swallowed as well
-        monkeypatch.setattr(executor_mod, "release_record_hashes", release)
+        monkeypatch.setattr(claims_mod, "release_record_hashes", release)
 
         with pytest.raises(asyncio.CancelledError):
             work = stub_worker.execute_job(_payload("p2-release-c", dedup_check=True))
@@ -547,7 +549,7 @@ class TestUpdateJobInDb:
         stats.success = True
         stats.end_time = stats.start_time + 2
         try:
-            await worker._update_job_in_db("e", "j", stats)
+            await worker._save_outcome("e", "j", stats)
         finally:
             await worker.close()
 
@@ -569,7 +571,7 @@ class TestUpdateJobInDb:
         stats.error, stats.error_traceback = "boom", "Traceback ...boom"
         stats.end_time = stats.start_time
         try:
-            await worker._update_job_in_db("e", "j", stats)
+            await worker._save_outcome("e", "j", stats)
         finally:
             await worker.close()
 
@@ -583,9 +585,9 @@ class TestUpdateJobInDb:
         url = await _make_db(tmp_path, {"j": "running"})
         worker = WorkerExecutor(database_url=url)
         stats = JobStats()
-        stats.success = stats.deduplicated = True
+        stats.success, stats.ending = True, JobOutcome.DEDUPLICATED
         try:
-            await worker._update_job_in_db("e", "j", stats)
+            await worker._save_outcome("e", "j", stats)
         finally:
             await worker.close()
         assert (await _rows(url))["j"].state == "deduplicated"
@@ -595,7 +597,7 @@ class TestUpdateJobInDb:
         worker = WorkerExecutor(database_url=url)
         try:
             with capture_logs() as logs:
-                await worker._update_job_in_db("e", "ghost", JobStats())
+                await worker._save_outcome("e", "ghost", JobStats())
         finally:
             await worker.close()
         assert "Job not found in database" in logs
@@ -606,7 +608,7 @@ class TestUpdateJobInDb:
         worker._save_retry_delays = (0.0, 0.0)
         try:
             with capture_logs() as logs:
-                assert await worker._update_job_in_db("e", "j", JobStats()) is False
+                assert await worker._save_outcome("e", "j", JobStats()) is JobWrite.UNSAVED
         finally:
             await worker.close()
         assert sum(m.startswith("Failed to update database (attempt") for m in logs) == 2
@@ -630,7 +632,7 @@ class TestUpdateJobInDb:
         try:
             stats = JobStats()
             stats.success = True
-            assert await worker._update_job_in_db("e", "j", stats) is True
+            assert await worker._save_outcome("e", "j", stats) is JobWrite.SAVED
         finally:
             await worker.close()
         assert (await _rows(url))["j"].state == "completed"
@@ -735,15 +737,15 @@ class TestEndToEndOnSqlite:
 
 
 async def test_a_failed_claim_release_is_logged(monkeypatch):
-    import reflowfy.worker.job_store as executor_mod
-
     async def broken(*args: Any, **kwargs: Any) -> None:
         raise ConnectionError("postgres down")
 
-    monkeypatch.setattr(executor_mod, "release_record_hashes", broken)
+    monkeypatch.setattr(claims_mod, "release_record_hashes", broken)
     worker = WorkerExecutor(database_url="postgresql://x/y")
+    claims = claims_mod.RecordClaims(worker.sessions, worker._retry_db_operation, "j", None)
+    claims.hashes = [b"h1", b"h2"]
     with capture_logs() as logs:
-        await worker._release_claims([b"h1", b"h2"], "j", claim_token=None)
+        await claims.release()
     assert "Could not release 2 content-dedup claims" in logs
 
 

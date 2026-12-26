@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 import reflowfy.reflow_manager.app as app_module
 from reflowfy.core.api_auth import API_TOKEN_ENV, api_token, auth_headers, install_api_auth
 from reflowfy.core.secrets import REDACTED
-from reflowfy.execution.distributed_executor import DistributedExecutor
+from reflowfy.api.run_client import RunClient
 from reflowfy.reflow_manager.database import get_db
 from reflowfy.reflow_manager.manager import ReflowManager
 from reflowfy.store.models import (
@@ -127,7 +127,7 @@ class TestMiddleware:
     def test_auth_headers_and_executor_client(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(API_TOKEN_ENV, TOKEN)
         assert auth_headers() == {"Authorization": f"Bearer {TOKEN}"}
-        executor = DistributedExecutor(reflow_manager_url="http://manager:8001")
+        executor = RunClient("http://manager:8001")
         assert executor._get_client().headers["authorization"] == f"Bearer {TOKEN}"
 
 

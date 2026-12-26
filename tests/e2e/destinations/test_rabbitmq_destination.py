@@ -34,7 +34,7 @@ from reflowfy import (
     console_destination,
     rabbitmq_destination,
 )
-from reflowfy.core.record_rate import acknowledged_scope
+from reflowfy.core.delivery import acknowledged_scope
 from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.execution.content_dedup import destination_identity, with_place
 from reflowfy.testing.cassette import Session, UnmockedCallError, activate

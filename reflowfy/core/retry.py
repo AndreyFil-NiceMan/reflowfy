@@ -45,6 +45,17 @@ from typing import (
     cast,
 )
 
+from reflowfy.core.error_match import (
+    ExceptionTypes,
+    asked_wait,
+    default_never_retry,
+    default_retry_on,
+    exception_types,
+    load_types,
+    matches,
+    type_name,
+    unless_named,
+)
 from reflowfy.core.spans import add_event
 from reflowfy.core.start_buffer import attempt_scope
 from reflowfy.core.exceptions import (
@@ -52,15 +63,6 @@ from reflowfy.core.exceptions import (
     PermanentDestinationError,
     SkipJob,
     SkipRecord,
-)
-from reflowfy.core.job_retry import (
-    ExceptionTypes,
-    _load_type,  # pyright: ignore[reportPrivateUsage]
-    _type_name,  # pyright: ignore[reportPrivateUsage]
-    default_never_retry,
-    default_retry_on,
-    error_chain,
-    unless_named,
 )
 
 __all__ = [
@@ -94,15 +96,9 @@ def destination_defaults() -> RetryDefaults:
 def _check_types(name: str, value: Any) -> Optional[ExceptionTypes]:
     if value is None:
         return None
-    if isinstance(value, type):
-        value = (value,)  # a single class is accepted
     if isinstance(value, list):
         value = tuple(cast(List[Any], value))
-    if not isinstance(value, tuple) or not all(
-        isinstance(t, type) and issubclass(t, BaseException) for t in cast(Tuple[Any, ...], value)
-    ):
-        raise TypeError(f"RetryConfig.{name} must be a tuple of exception classes")
-    return cast(ExceptionTypes, value)
+    return exception_types(f"RetryConfig.{name}", value)
 
 
 @dataclass
@@ -150,19 +146,15 @@ class RetryConfig:
         never_retry = self.never_retry if self.never_retry is not None else defaults[1]
         if self.never_retry is None and self.retry_on is not None:
             never_retry = unless_named(never_retry, self.retry_on)
-        chain = error_chain(error)
-        if any(isinstance(e, never_retry) for e in chain):
-            return False
-        return any(isinstance(e, retry_on) for e in chain)
+        return matches(error, retry_on, never_retry)
 
     def wait_for(self, attempt: int, error: Optional[BaseException] = None) -> float:
         """Seconds to wait after failed attempt number ``attempt`` (1 for the first)."""
-        for e in error_chain(error) if error is not None else []:
-            retry_after = getattr(e, "retry_after", None)
-            if isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool):
-                # "Retry-After: 0", or a date already past by our clock, is no reason to
-                # use up the attempts at once.
-                return self._bounded(float(retry_after))
+        asked = asked_wait(error)
+        if asked is not None:
+            # "Retry-After: 0", or a date already past by our clock, is no reason to
+            # use up the attempts at once.
+            return self._bounded(asked)
         # 2 ** 1023 is the largest power a float holds; past it the wait is long at its cap.
         return self._bounded(self.multiplier * 2.0 ** min(max(attempt - 1, 0), 1023))
 
@@ -176,9 +168,9 @@ class RetryConfig:
             "min_wait_seconds": self.min_wait_seconds,
             "max_wait_seconds": self.max_wait_seconds,
             "multiplier": self.multiplier,
-            "retry_on": None if self.retry_on is None else [_type_name(t) for t in self.retry_on],
+            "retry_on": None if self.retry_on is None else [type_name(t) for t in self.retry_on],
             "never_retry": (
-                None if self.never_retry is None else [_type_name(t) for t in self.never_retry]
+                None if self.never_retry is None else [type_name(t) for t in self.never_retry]
             ),
         }
 
@@ -187,10 +179,7 @@ class RetryConfig:
         """Rebuild from :meth:`to_dict`. A class the worker cannot import is left out."""
 
         def types(names: Any) -> Optional[ExceptionTypes]:
-            if names is None:
-                return None
-            found = (_load_type(str(n)) for n in cast(List[Any], names))
-            return tuple(t for t in found if t is not None)
+            return None if names is None else load_types(cast(List[Any], names))
 
         return cls(
             max_attempts=int(data.get("max_attempts", 3)),

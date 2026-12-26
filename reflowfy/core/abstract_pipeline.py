@@ -77,6 +77,7 @@ from reflowfy.core.job_retry import JobRetryConfig
 from reflowfy.core.planning import PlannedJob, ResolvedPlan
 from reflowfy.core.literal import literal_params
 from reflowfy.core.query_loader import QueryLoaderMixin
+from reflowfy.core.record_steps import StepMode
 from reflowfy.core.runtime_params import FRAMEWORK_KEYS, P, Param, RuntimeParams
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.run_reason import RUN_REASON_PARAM
@@ -420,11 +421,9 @@ class PipelineParameter:
         ):
             return None
 
-        # Type validation
         if not self._check_type(value):
             return f"Parameter '{self.name}' must be {self.type_name}, got {type(value).__name__}"
 
-        # Choices validation
         if self.choices and value not in self.choices:
             return f"Invalid value for {self.name}: '{value}'. Must be one of: {self.choices}"
 
@@ -432,19 +431,15 @@ class PipelineParameter:
 
     def _check_type(self, value: Any) -> bool:
         """Check if value matches the expected type."""
-        # Special handling for bool (since bool is subclass of int in Python)
         if self.param_type is bool:
             return isinstance(value, bool)
 
-        # Special handling for int (don't accept bool as int)
         if self.param_type is int:
             return isinstance(value, int) and not isinstance(value, bool)
 
-        # Special handling for float (accept int as float)
         if self.param_type is float:
             return isinstance(value, (int, float)) and not isinstance(value, bool)
 
-        # Standard type check
         if isinstance(value, self.param_type):
             return True
         # bool is an int to isinstance: `int | str` does not take True.
@@ -474,13 +469,11 @@ class PipelineParameter:
                 if names_choice(value, choice):
                     return choice
 
-        # Already correct type
         if self._check_type(value):
             return value
 
         try:
             if self.param_type is bool:
-                # Handle string booleans
                 if isinstance(value, str):
                     if value.lower() in ("true", "1", "yes", "on"):
                         return True
@@ -928,7 +921,6 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
                 f'"skip", got {self.on_invalid_record!r}'
             )
 
-        # Validate pipeline name
         if not self.name:
             raise ValueError(f"{self.__class__.__name__} must define a 'name' attribute")
 
@@ -1253,23 +1245,38 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         """
         return self.define_parameters()
 
-    def undeclared_params(self, params: Mapping[str, Any]) -> Optional[str]:
-        """What is wrong with the keys of ``params`` this pipeline does not declare, or None.
+    def undeclared_names(
+        self, params: Mapping[str, Any], *, reserved_too: bool = False, exact: bool = False
+    ) -> List[str]:
+        """The keys of ``params`` this pipeline does not declare, in their order.
 
-        A pipeline that declares parameters never reads another, so such a key is a
-        typo that would run on the default: ``'regoin' (did you mean 'region'?)``. A
-        pipeline that declares none takes any (it reads what it likes); reserved
-        execution-context keys and ``_``-prefixed internal ones pass.
+        A pipeline that declares parameters never reads another, so such a key is a typo
+        that would run on the default. One that declares none takes any (it reads what it
+        likes); reserved execution-context keys and ``_``-prefixed internal ones pass.
+
+        Args:
+            reserved_too: Name the reserved keys as well: ``/run`` tells its caller that
+                theirs are ignored.
+            exact: Only a parameter passes, also where the built-in ``records`` is the
+                only one: a ``--param`` or a schedule's params, written by hand.
         """
-        if not self.define_parameters():
-            return None
         declared = {p.name for p in self.get_all_parameters()}  # a push's records too
-        allowed = declared | set(RuntimeParams.__annotations__)
-        unknown = sorted(k for k in params if k not in allowed and not k.startswith("_"))
+        if not (declared if exact else self.define_parameters()):
+            return []
+        if exact:
+            return [k for k in params if k not in declared]
+        allowed = declared if reserved_too else declared | set(RuntimeParams.__annotations__)
+        return [k for k in params if k not in allowed and not k.startswith("_")]
+
+    def undeclared_params(self, params: Mapping[str, Any]) -> Optional[str]:
+        """What to say about :meth:`undeclared_names`, or None when there are none:
+        ``'regoin' (did you mean 'region'?)``."""
+        unknown = sorted(self.undeclared_names(params))
         if not unknown:
             return None
         import difflib
 
+        declared = {p.name for p in self.get_all_parameters()}
         hints = [
             f"{k!r} (did you mean {close[0]!r}?)" if close else repr(k)
             for k in unknown
@@ -1355,15 +1362,11 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             self._not_describable("steps", exc)
             return []
 
-    def _defines(self, hook: str) -> bool:
-        """Whether the pipeline has a hook of its own in place of the default one."""
-        return getattr(type(self), hook) is not getattr(AbstractPipeline, hook)
-
     def _own_end_hooks(self) -> List[str]:
         """The end-of-run hooks the pipeline defines (of ``on_execution_complete`` /
         ``_failed`` / ``_cancelled``): the manager marks every ended run's hook as fired,
         also where there was none to call."""
-        return [hook for hook in END_HOOKS if self._defines(hook)]
+        return [hook for hook in END_HOOKS if overrides(self, hook)]
 
     def has_end_hook(self) -> bool:
         """Whether the pipeline defines any end-of-run hook of its own."""
@@ -1534,8 +1537,8 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             "rate_limit": self.rate_limit,
             "record_rate_limit": self.record_rate_limit,
             # The attributes above are then not what a run gets: that depends on its params.
-            "computes_rate_limit": self._defines("define_rate_limit"),
-            "computes_record_rate_limit": self._defines("define_record_rate_limit"),
+            "computes_rate_limit": overrides(self, "define_rate_limit"),
+            "computes_record_rate_limit": overrides(self, "define_record_rate_limit"),
             "config": redact_config(self.config),
             **copy.deepcopy(self._code_description),
             "has_end_hook": self.has_end_hook(),
@@ -1562,15 +1565,22 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
 # Held only while a pipeline's own describe lock is made (AbstractPipeline._describe_lock).
 _DESCRIBE_LOCKS_LOCK = threading.Lock()
 
-#: The end-of-run hooks (lifecycle.HOOK_NAMES on the manager calls them).
+#: The end-of-run hooks, of a run that completed, failed and was cancelled.
 END_HOOKS = ("on_execution_complete", "on_execution_failed", "on_execution_cancelled")
+
+
+def overrides(pipeline: Any, hook: str) -> bool:
+    """Whether the class of ``pipeline`` has a ``hook`` of its own in place of
+    AbstractPipeline's default. Any object will do: one without the hook has none."""
+    own = getattr(cast(object, type(pipeline)), hook, None)
+    return own is not None and own is not getattr(AbstractPipeline, hook)
 
 
 def _step_mode(step: Any) -> str:
     """How a listed step runs, by what it implements (``core`` imports no
     transformation class): the job's ``AppliedStep.mode`` values."""
     if callable(getattr(step, "apply_records", None)):
-        return "per_record"
+        return StepMode.PER_RECORD
     if callable(getattr(step, "apply_async", None)):
-        return "async"
-    return "sync"
+        return StepMode.ASYNC
+    return StepMode.SYNC

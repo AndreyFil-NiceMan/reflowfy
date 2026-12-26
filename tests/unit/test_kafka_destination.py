@@ -26,7 +26,7 @@ class FakeProducer:
 
 async def _send(dest: Any, records: List[Any]) -> List[Dict[str, Any]]:
     producer = FakeProducer()
-    with patch.object(dest, "_get_producer", return_value=producer):
+    with patch.object(dest, "_connection", return_value=producer):
         await dest.send(records)
     return producer.sent
 
@@ -83,7 +83,7 @@ class TestMessageKey:
     async def test_missing_field_fails_before_any_send(self):
         dest = kafka_destination(bootstrap_servers="k:9092", topic="t", key="{customer}")
         producer = FakeProducer()
-        with patch.object(dest, "_get_producer", return_value=producer):
+        with patch.object(dest, "_connection", return_value=producer):
             with pytest.raises(ValueError) as excinfo:
                 await dest.send([{"customer": "a"}, {"other": "secret-value"}])
         assert str(excinfo.value) == (

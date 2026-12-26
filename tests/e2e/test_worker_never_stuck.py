@@ -18,8 +18,10 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.destinations.base import BaseDestination
+from reflowfy.observability import process
 from reflowfy.reflow_manager.rate_limiter import RateLimiter
 from reflowfy.store.models import Execution, Job, ProcessedRecord, RateLimitState
 from reflowfy.store.token_bucket import record_bucket_key
@@ -175,7 +177,9 @@ async def consume(monkeypatch, messages, prepare=lambda executor: None):
     """Run a worker's consumer over ``messages``; its stand-in for Kafka."""
     kafka = FakeKafka(messages)
     monkeypatch.setattr("reflowfy.worker.consumer.AIOKafkaConsumer", lambda *a, **k: kafka)
-    consumer = KafkaJobConsumer("unused:9092", "jobs", database_url=SQL_CONNECTION_URL)
+    consumer = KafkaJobConsumer(
+        KafkaSettings("unused:9092", "jobs"), database_url=SQL_CONNECTION_URL
+    )
     kafka.consumer = consumer
     prepare(consumer.executor)
     await asyncio.wait_for(consumer.start(), 60)
@@ -189,7 +193,7 @@ async def test_a_job_that_never_returns_fails_and_its_worker_exits(db, pipeline,
     monkeypatch.setenv("JOB_TIMEOUT_SECONDS", "1")
     monkeypatch.setattr(job_timeout, "THREAD_GRACE_SECONDS", 0.5)
     exits = []
-    monkeypatch.setattr(job_timeout, "exit_process", lambda: exits.append(1))
+    monkeypatch.setattr(process, "leave", exits.append)
     release = threading.Event()
 
     def hang(records, params):
@@ -226,7 +230,7 @@ async def test_the_row_times_a_step_that_ignores_the_time_limit(db, pipeline, mo
     monkeypatch.setattr(job_timeout, "CANCEL_GRACE_SECONDS", 0.5)
     monkeypatch.setattr(job_timeout, "THREAD_GRACE_SECONDS", 0.5)
     exits = []
-    monkeypatch.setattr(job_timeout, "exit_process", lambda: exits.append(1))
+    monkeypatch.setattr(process, "leave", exits.append)
     release = asyncio.Event()
 
     async def stubborn(records, params):
@@ -301,7 +305,7 @@ async def test_large_records_are_hashed_and_parked_as_before(db, pipeline, monke
     job = db.add_job(fake.name, records, {"record_rate_limit": 240}, dedup_check=True)
     key = record_bucket_key(fake.name, job["execution_id"])
     with Session(db.engine) as session:
-        RateLimiter(session).ensure_bucket(key, 240)
+        RateLimiter(session).set_bucket_rate(key, 240)
         session.commit()
 
     await consume(monkeypatch, [job])

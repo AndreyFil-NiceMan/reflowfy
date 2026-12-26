@@ -119,7 +119,7 @@ async def test_worker_resumes_an_http_delivery_after_a_retry(
                 )
             )
             bucket_started = time.monotonic()
-            RateLimiter(db).ensure_bucket(key, rate)
+            RateLimiter(db).set_bucket_rate(key, rate)
             for iteration in range(3):
                 # A fresh worker must resume only its window, even after a rate change.
                 worker = WorkerExecutor(database_url=SQL_CONNECTION_URL)
@@ -191,7 +191,7 @@ async def test_managers_share_one_budget_across_restarts_and_reject_an_old_claim
             db.add_all(
                 Job(job_id=j, execution_id=run, state="pending", job_payload={}) for j in ids
             )
-            RateLimiter(db).ensure_bucket(key, 12)
+            RateLimiter(db).set_bucket_rate(key, 12)
             first = RateScheduler.allocate(db, run, ids, 1)
             assert list(first) == ids[:1]
             assert redeem(first[ids[0]], db.get(Job, ids[0]).claimed_by, 0) == 1

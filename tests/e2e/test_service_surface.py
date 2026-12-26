@@ -316,8 +316,10 @@ def test_a_run_with_no_body_gets_the_list_defaults_through_the_api(
     assert response.status_code == 200, response.text
     stats = _wait(manager, response.json()["execution_id"])
     assert stats["state"] == "completed", stats
-    # A list default (Param(default=["a"])) was dropped when no body was sent.
-    assert stats["runtime_params"]["tags"] == ["a"], stats
+    # A list default (Param(default=["a"])) was dropped when no body was sent. The run keeps
+    # what the caller gave, its jobs the defaults too.
+    [job] = manager.get(f"/executions/{stats['execution_id']}/jobs").json()
+    assert job["job_payload"]["metadata"]["runtime_params"]["tags"] == ["a"], job
 
 
 def test_a_body_for_a_pipeline_that_takes_none(manager: httpx.Client, api: httpx.Client) -> None:

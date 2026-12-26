@@ -3,10 +3,19 @@
 settings class, so what ``analytics init`` made is what the deployed services use."""
 
 import os
-from typing import Dict, List, Tuple, Union
+from typing import Dict, List
 from urllib.parse import urlsplit
 
 from reflowfy.analytics.settings import TRUE, AnalyticsSettings
+from reflowfy.cli.deploy_values import HISTORY_VALUES
+
+#: Credential -> the variable naming a Secret that holds it instead.
+_IN_A_SECRET = {
+    "CLICKHOUSE_PASSWORD": "CLICKHOUSE_EXISTING_SECRET",
+    "CLICKHOUSE_QUERY_PASSWORD": "CLICKHOUSE_EXISTING_SECRET",
+    "CLICKHOUSE_COLLECTOR_PASSWORD": "CLICKHOUSE_EXISTING_SECRET",
+    "OTLP_TOKEN": "OTLP_TOKEN_SECRET",
+}
 
 
 def _env(name: str) -> str:
@@ -52,81 +61,21 @@ def history_values(telemetry: bool, address: str = "") -> Dict[str, str]:
     # On in .env: its defaults too, the ones `reflowfy analytics init` used. On in a values file
     # alone: only what .env really sets, so the chart's own defaults stay.
     everything = is_on("ANALYTICS_ENABLED")
-    rows: List[Tuple[str, str, Union[str, int]]] = [
-        ("ANALYTICS_ENABLED", "analytics.enabled", "true" if everything else ""),
-        ("ANALYTICS_RETENTION_DAYS", "analytics.retentionDays", settings.retention_days),
-        (
-            "ANALYTICS_TRACEBACK_MAX_CHARS",
-            "analytics.tracebackMaxChars",
-            settings.traceback_max_chars,
-        ),
-        (
-            "ANALYTICS_SYNC_INTERVAL_SECONDS",
-            "analytics.syncIntervalSeconds",
-            settings.sync_interval_seconds,
-        ),
-        ("ANALYTICS_SYNC_BATCH", "analytics.syncBatch", settings.sync_batch),
-        (
-            "ANALYTICS_SYNC_OVERLAP_SECONDS",
-            "analytics.syncOverlapSeconds",
-            settings.sync_overlap_seconds,
-        ),
-        ("ANALYTICS_SYNC_LEASE_SECONDS", "analytics.syncLeaseSeconds", settings.lease_seconds),
-        ("ANALYTICS_MAX_HOLD_HOURS", "analytics.maxHoldHours", settings.max_hold_hours),
-        ("ANALYTICS_MAX_RANGE_DAYS", "analytics.maxRangeDays", settings.max_range_days),
-        (
-            "ANALYTICS_QUERY_TIMEOUT_SECONDS",
-            "analytics.queryTimeoutSeconds",
-            settings.query_timeout_seconds,
-        ),
-        ("ANALYTICS_MAX_RESULT_ROWS", "analytics.maxResultRows", settings.max_result_rows),
-        ("CLICKHOUSE_URL", "clickhouse.endpoint", url),
-        ("CLICKHOUSE_DATABASE", "clickhouse.database", settings.database),
-        ("CLICKHOUSE_CLUSTER", "clickhouse.cluster", settings.cluster),
-        ("CLICKHOUSE_CA_SECRET", "clickhouse.caSecret", _env("CLICKHOUSE_CA_SECRET")),
-        ("CLICKHOUSE_USER", "clickhouse.users.writer", settings.user),
-        ("CLICKHOUSE_QUERY_USER", "clickhouse.users.reader", settings.query_user),
-        (
-            "CLICKHOUSE_COLLECTOR_USER",
-            "clickhouse.users.collector",
-            _env("CLICKHOUSE_COLLECTOR_USER"),
-        ),
-        (
-            "CLICKHOUSE_EXISTING_SECRET",
-            "clickhouse.existingSecret",
-            _env("CLICKHOUSE_EXISTING_SECRET"),
-        ),
-    ]
-    if not _env("CLICKHOUSE_EXISTING_SECRET"):
-        rows += [
-            ("CLICKHOUSE_PASSWORD", "clickhouse.writerPassword", settings.password),
-            ("CLICKHOUSE_QUERY_PASSWORD", "clickhouse.readerPassword", settings.query_password),
-            (
-                "CLICKHOUSE_COLLECTOR_PASSWORD",
-                "clickhouse.collectorPassword",
-                os.getenv("CLICKHOUSE_COLLECTOR_PASSWORD", ""),
-            ),
-        ]
-    if telemetry:
-        secret = _env("OTLP_TOKEN_SECRET")
-        rows += [
-            (
-                "TELEMETRY_ENABLED",
-                "telemetry.enabled",
-                "true" if is_on("TELEMETRY_ENABLED") else "",
-            ),
-            ("TELEMETRY_DATABASE", "telemetry.database", settings.telemetry_database),
-            (
-                "TELEMETRY_RETENTION_DAYS",
-                "telemetry.retentionDays",
-                settings.telemetry_retention_days,
-            ),
-            ("OTEL_COLLECTOR_IMAGE", "telemetry.collector.image", _env("OTEL_COLLECTOR_IMAGE")),
-            ("OTLP_TOKEN_SECRET", "telemetry.existingSecret", secret),
-            ("OTLP_TOKEN", "telemetry.token", "" if secret else _env("OTLP_TOKEN")),
-        ]
+    values = {name: _env(name) for name in HISTORY_VALUES}
+    values.update((name, str(value)) for name, value in settings.by_variable().items())
+    values["CLICKHOUSE_COLLECTOR_PASSWORD"] = os.getenv("CLICKHOUSE_COLLECTOR_PASSWORD", "")
+    values["CLICKHOUSE_URL"] = url
+    for name in ("ANALYTICS_ENABLED", "TELEMETRY_ENABLED"):
+        values[name] = "true" if is_on(name) else ""
+    for name, secret in _IN_A_SECRET.items():
+        if values[secret]:
+            values[name] = ""
     return {
-        key: str(value) for name, key, value in rows if value != "" and (everything or _env(name))
+        key: values[name]
+        for name, key in HISTORY_VALUES.items()
+        if values[name]
+        and (everything or _env(name))
+        and (telemetry or not key.startswith("telemetry."))
     }
 
 

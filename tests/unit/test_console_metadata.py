@@ -180,12 +180,25 @@ def test_a_step_list_that_cannot_be_read_is_empty() -> None:
 
 
 def test_the_end_hooks_are_the_ones_the_manager_fires() -> None:
-    from reflowfy.core.abstract_pipeline import END_HOOKS
-    from reflowfy.reflow_manager.lifecycle import HOOK_NAMES, defines_end_hook
+    from reflowfy.reflow_manager.lifecycle import HOOK_NAMES
 
-    assert sorted(END_HOOKS) == sorted(HOOK_NAMES.values())
-    for pipeline in (_Described(), _Opaque()):
-        assert pipeline.has_end_hook() is defines_end_hook(pipeline)
+    assert HOOK_NAMES == {
+        "completed": "on_execution_complete",
+        "failed": "on_execution_failed",
+        "cancelled": "on_execution_cancelled",
+    }
+
+
+def test_an_object_that_is_no_pipeline_overrides_only_the_hooks_it_has() -> None:
+    from reflowfy.core.abstract_pipeline import overrides
+
+    class Duck:
+        def on_execution_failed(self) -> None: ...
+
+    assert overrides(Duck(), "on_execution_failed")
+    assert not overrides(Duck(), "on_execution_complete")
+    assert not overrides(None, "on_execution_complete")
+    assert not overrides(_Opaque(), "define_rate_limit")
 
 
 def test_a_list_source_a_duck_source_and_no_destination() -> None:

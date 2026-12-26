@@ -1,7 +1,8 @@
 """The worker side of a pipeline's record rate limit: one :class:`JobPacer` per job.
 
-Scheduled workers use a job-bound reservation and ask the manager for more tokens.
-The legacy direct mode below remains available for standalone deployments.
+Workers given ``REFLOWFY_RATE_SCHEDULER_URL`` (the chart's default) use a job-bound
+reservation and ask the manager for more tokens. All others, local mode among them, take
+from the database directly, as below.
 Every worker of an execution shares one bucket row in ``rate_limit_state``
 (:func:`~reflowfy.store.token_bucket.record_bucket_key`), created by the manager before the first dispatch and
 deleted when the execution ends. A pacer takes about a second's worth at a time and
@@ -22,23 +23,24 @@ than it expected (a send that failed part way, a group skipped). What a worker h
 stays within one lease per run, so the bound above is unchanged.
 
 A missing bucket means the execution was cancelled or failed while the job ran:
-:class:`~reflowfy.core.record_rate.RecordRateStopped`, and the job stops sending. A
+:class:`~reflowfy.core.exceptions.RecordRateStopped`, and the job stops sending. A
 database error is waited out (with backoff): the limit is never exceeded.
 """
 
 import asyncio
 import math
-import os
 import random
 import threading
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
 from reflowfy.core.exceptions import PipelineError
-from reflowfy.core.record_rate import RecordRateStopped
-from reflowfy.destinations.record import RecordDestination
+from reflowfy.core.exceptions import RecordRateStopped
+from reflowfy.core.kafka_settings import max_poll_interval_ms
+from reflowfy.destinations.record import targets_of
 from reflowfy.observability.logging import get_logger
 from reflowfy.store import token_bucket
+from reflowfy.store.db_errors import database_error_fields
 
 logger = get_logger("worker.record_rate")
 
@@ -59,22 +61,14 @@ RATE_CACHE_PRUNE_SIZE = 256  # runs remembered before expired entries are droppe
 HOLD_SECONDS = 1.0  # how long a worker keeps a run's unused tokens for its next job
 
 
-def database_error_fields(error: Exception) -> Dict[str, str]:
-    """Extract the driver's SQLSTATE without serializing SQL, parameters or the DSN."""
-    driver = getattr(error, "orig", error)
-    state = getattr(driver, "sqlstate", None) or getattr(driver, "pgcode", None)
-    return {"db_error_type": type(driver).__name__, "db_sqlstate": str(state or "unknown")}
-
-
 def tokens_for(destination: Any, records: List[Any]) -> int:
     """Record-rate tokens a send takes: one per record per destination it goes to (a
     ``pipeline_destination``, paced ``none``, takes none)."""
-    if isinstance(destination, RecordDestination):
-        return sum(
-            sum(1 for d in destination.destinations_for(record) if d.record_pacing != "none")
-            for record in records
-        )
-    return 0 if destination.record_pacing == "none" else len(records)
+    return sum(
+        target.record_pacing != "none"
+        for record in records
+        for target in targets_of(destination, record)
+    )
 
 
 class LocalBucket:
@@ -259,7 +253,7 @@ class HeldTokens:
 
 def max_poll_seconds() -> float:
     """How long a worker may spend on one Kafka message before the broker evicts it."""
-    return int(os.getenv("KAFKA_MAX_POLL_INTERVAL_MS", "3600000")) / 1000
+    return max_poll_interval_ms() / 1000
 
 
 class JobPacer:
@@ -533,3 +527,29 @@ class JobPacer:
     async def _wait(self, seconds: float) -> None:
         self.wait_seconds += seconds
         await self._sleep(seconds)
+
+
+def log_paced(log: Any, limit: Optional[float], pacer: JobPacer, send_seconds: float) -> None:
+    """Log what the record rate limit cost a job, when it waited: the limit, what the job sent
+    under it and how fast, so a query on ``event: record_rate_paced`` shows which runs the
+    limit held back and by how much."""
+    if pacer.wait_seconds <= 0:
+        return
+    per_minute = pacer.tokens / max(send_seconds, 0.001) * 60
+    log.info(
+        "Job paced by its record rate limit (%g/min): %d tokens used in %.2fs, waited %.2fs",
+        limit,
+        pacer.tokens,
+        send_seconds,
+        pacer.wait_seconds,
+        extra={
+            "event": "record_rate_paced",
+            "record_rate_limit": limit,
+            "record_rate_tokens": pacer.tokens,
+            "record_rate_sends": pacer.sends,
+            "record_rate_carried": pacer.carried,
+            "wait_seconds": round(pacer.wait_seconds, 3),
+            "send_seconds": round(send_seconds, 3),
+            "records_per_minute": round(per_minute, 1),
+        },
+    )

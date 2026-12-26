@@ -112,7 +112,7 @@ async def dedup_worker(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     async def record(execution_id: str, job_id: str, stats: JobStats) -> None:
         updates.append(stats)
 
-    monkeypatch.setattr(worker, "_update_job_in_db", record)
+    monkeypatch.setattr(worker, "_save_outcome", record)
     setattr(worker, "updates", updates)
     yield worker
     await worker.close()
@@ -159,7 +159,7 @@ async def test_a_job_handed_back_for_a_paused_execution_logs_job_paused(
     monkeypatch.setattr(pipeline_registry, "get", get)
     worker = WorkerExecutor(database_url="postgresql://x/y")
     monkeypatch.setattr(worker, "_claim_job", AsyncMock(return_value=PAUSED_EXECUTION))
-    monkeypatch.setattr(worker, "_update_job_in_db", AsyncMock())
+    monkeypatch.setattr(worker, "_save_outcome", AsyncMock())
 
     ok = await worker.execute_job(
         {"schema_version": 2, "execution_id": "e", "job_id": "j", "pipeline_name": "r32f-paused"}
@@ -229,4 +229,4 @@ async def test_a_job_whose_optional_destinations_all_worked_gives_back_nothing(
     assert stats.success and stats.destinations_failed_optional == 0
     assert worker_logs.events("dedup_optional_released") == []
     again = await _run(dedup_worker, "j2")
-    assert again.deduplicated  # every claim was kept
+    assert again.outcome == "deduplicated"  # every claim was kept

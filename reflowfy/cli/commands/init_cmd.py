@@ -5,7 +5,7 @@ import secrets
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional
 
 import typer
 from rich.markup import escape
@@ -21,10 +21,29 @@ from reflowfy.cli.commands.skill_cmd import (
 from reflowfy.cli.helm_values import VALUES_FILE
 from reflowfy.cli.project import cd
 from reflowfy.cli.project import template_path as project_template
-from reflowfy.cli.utils import console, get_package_path
+from reflowfy.cli.utils import console
 
 #: The starter pipeline's name in templates/pipeline_template.py; init writes --name.
 _TEMPLATE_PIPELINE_NAME = "simple_test_pipeline"
+
+#: The examples beside the starter pipeline: (template, file, its label, its name in an error).
+_EXAMPLES = [
+    ("source_template.py", "sources/example_source.py", "source", "example source"),
+    (
+        "destination_template.py",
+        "destinations/example_destination.py",
+        "destination",
+        "example destination",
+    ),
+    (
+        "transformation_template.py",
+        "transformations/example_transform.py",
+        "transformation",
+        "example transformation",
+    ),
+    ("query_template.sql", "queries/example_query.sql", "query", "example_query.sql"),
+    ("query_template.json", "queries/example_query.json", "query", "example_query.json"),
+]
 
 
 def _write_new(path: Path, content: str, label: str) -> bool:
@@ -36,6 +55,21 @@ def _write_new(path: Path, content: str, label: str) -> bool:
         return False
     path.write_text(content)
     console.print(f"  ✅ Created {label}: {rel}", style="green")
+    return True
+
+
+def _write_config(
+    path: Path, template: str, replacements: Optional[Dict[str, str]] = None, note: str = ""
+) -> bool:
+    """Write a project's own copy of a template, unless it has one already. True if written."""
+    source = project_template(template)
+    if path.exists() or not source.exists():
+        return False
+    content = source.read_text()
+    for old, new in (replacements or {}).items():
+        content = content.replace(old, new)
+    path.write_text(content)
+    console.print(f"  ✅ Created {path.name}{note}", style="green")
     return True
 
 
@@ -55,24 +89,17 @@ def _write_uv_project(target_dir: Path) -> None:
     """Scaffold pyproject.toml, .dockerignore and .gitignore; existing files are left alone."""
     import reflowfy
 
-    templates = get_package_path() / "templates"
-    pyproject = target_dir / "pyproject.toml"
-    pyproject_template = templates / "pyproject.toml.template"
-    if not pyproject.exists() and pyproject_template.exists():
-        pyproject.write_text(
-            pyproject_template.read_text()
-            .replace("{project_name}", _project_name(target_dir))
-            .replace("{reflowfy_version}", reflowfy.__version__)
-        )
-        console.print("  ✅ Created pyproject.toml", style="green")
-
+    _write_config(
+        target_dir / "pyproject.toml",
+        "pyproject.toml.template",
+        {
+            "{project_name}": _project_name(target_dir),
+            "{reflowfy_version}": reflowfy.__version__,
+        },
+    )
     # .gitignore keeps .env (the Kafka password, registry settings) out of the repository.
     for name in (".dockerignore", ".gitignore"):
-        ignore = target_dir / name
-        ignore_template = templates / f"{name[1:]}.template"
-        if not ignore.exists() and ignore_template.exists():
-            ignore.write_text(ignore_template.read_text())
-            console.print(f"  ✅ Created {name}", style="green")
+        _write_config(target_dir / name, f"{name[1:]}.template")
 
 
 def _lock(target_dir: Path) -> None:
@@ -139,12 +166,10 @@ def register(app: typer.Typer) -> None:
 
         console.print(Panel(f"📦 Initializing Reflowfy project in: {target_dir.absolute()}"))
 
-        # Create all 4 component directories
         for folder in ["pipelines", "sources", "destinations", "transformations", "queries"]:
             folder_dir = target_dir / "src" / folder
             existed = folder_dir.is_dir()
             folder_dir.mkdir(parents=True, exist_ok=True)
-            # Create __init__.py for Python package recognition
             init_file = folder_dir / "__init__.py"
             if not init_file.exists():
                 init_file.write_text("")
@@ -153,9 +178,7 @@ def register(app: typer.Typer) -> None:
             else:
                 console.print(f"  ✅ Created src/{folder}/", style="green")
 
-        # Create sample pipeline
-        pipelines_dir = target_dir / "src" / "pipelines"
-        sample_pipeline = pipelines_dir / f"{name}.py"
+        sample_pipeline = target_dir / "src" / "pipelines" / f"{name}.py"
         try:
             template_path = project_template("pipeline_template.py")
 
@@ -189,8 +212,8 @@ class {class_name}(AbstractPipeline):
         # fixtures go. Only for the real template: its test imports its classes.
         tests_dir = target_dir / "tests"
         try:
-            test_template = get_package_path() / "templates" / "pipeline_test_template.py.tmpl"
-            conftest_template = get_package_path() / "templates" / "conftest_template.py.tmpl"
+            test_template = project_template("pipeline_test_template.py.tmpl")
+            conftest_template = project_template("conftest_template.py.tmpl")
             (tests_dir / "fixtures").mkdir(parents=True, exist_ok=True)
             conftest = tests_dir / "conftest.py"
             if not conftest.exists():
@@ -206,47 +229,14 @@ class {class_name}(AbstractPipeline):
         except Exception as e:
             console.print(f"  ⚠️ Could not create tests: {e}", style="yellow")
 
-        # Create sample source
-        source_file = target_dir / "src" / "sources" / "example_source.py"
-        try:
-            template_path = project_template("source_template.py")
-            if template_path.exists():
-                _write_new(source_file, template_path.read_text(), "source")
-        except Exception as e:
-            console.print(f"  ⚠️ Could not create example source: {e}", style="yellow")
-
-        # Create sample destination
-        dest_file = target_dir / "src" / "destinations" / "example_destination.py"
-        try:
-            template_path = project_template("destination_template.py")
-            if template_path.exists():
-                _write_new(dest_file, template_path.read_text(), "destination")
-        except Exception as e:
-            console.print(f"  ⚠️ Could not create example destination: {e}", style="yellow")
-
-        # Create sample transformation
-        transform_file = target_dir / "src" / "transformations" / "example_transform.py"
-        try:
-            template_path = project_template("transformation_template.py")
-            if template_path.exists():
-                _write_new(transform_file, template_path.read_text(), "transformation")
-        except Exception as e:
-            console.print(f"  ⚠️ Could not create example transformation: {e}", style="yellow")
-
-        # Create sample query templates (SQL + JSON)
-        for tpl_name, out_name in [
-            ("query_template.sql", "example_query.sql"),
-            ("query_template.json", "example_query.json"),
-        ]:
-            query_file = target_dir / "src" / "queries" / out_name
+        for template, file, label, called in _EXAMPLES:
             try:
-                template_path = project_template(tpl_name)
+                template_path = project_template(template)
                 if template_path.exists():
-                    _write_new(query_file, template_path.read_text(), "query")
+                    _write_new(target_dir / "src" / file, template_path.read_text(), label)
             except Exception as e:
-                console.print(f"  ⚠️ Could not create {out_name}: {e}", style="yellow")
+                console.print(f"  ⚠️ Could not create {called}: {e}", style="yellow")
 
-        # Copy Dockerfiles if not present
         try:
             for dockerfile in [
                 "Dockerfile.api",
@@ -272,21 +262,16 @@ class {class_name}(AbstractPipeline):
         if lock:
             _lock(target_dir)
 
-        # Generate .env file from template
         try:
-            env_template_path = project_template(".env.template")
-
             env_dest = target_dir / ".env"
-            if env_template_path.exists() and not env_dest.exists():
-                # Fill POSTGRES_PASSWORD per project. A literal in the committed
-                # template would be public knowledge - the same thing the chart's
-                # default-password guard rejects.
-                content = env_template_path.read_text().replace(
-                    "POSTGRES_PASSWORD=", f"POSTGRES_PASSWORD={secrets.token_urlsafe(18)}", 1
-                )
-                env_dest.write_text(content)
+            # Fill POSTGRES_PASSWORD per project. A literal in the committed template
+            # would be public knowledge - the same thing the chart's default-password
+            # guard rejects.
+            password = {"POSTGRES_PASSWORD=": f"POSTGRES_PASSWORD={secrets.token_urlsafe(18)}"}
+            if _write_config(
+                env_dest, ".env.template", password, " (configure your settings here)"
+            ):
                 env_dest.chmod(0o600)
-                console.print("  ✅ Created .env (configure your settings here)", style="green")
             elif env_dest.exists():
                 console.print("  ⚠️ .env already exists, skipping", style="yellow")
         except Exception as e:

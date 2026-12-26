@@ -4,6 +4,7 @@ to be this machine's; what the user's pipelines read is passed on, or named as n
 import importlib.util
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -13,9 +14,14 @@ import typer.main
 import yaml
 from dotenv import dotenv_values
 
+from reflowfy.analytics.settings import AnalyticsSettings
 from reflowfy.cli.deploy_values import (
     CHART_VALUES,
+    DEPLOY_ONLY,
+    HISTORY_VALUES,
     LOCAL_ONLY,
+    OPTIONS,
+    VALUES_FILE_ONLY,
     chart_values,
     compose_env_note,
     load_pipelines_env,
@@ -31,8 +37,14 @@ __all__ = ["calls"]  # the fixture, shared rather than copied
 ROOT = Path(__file__).parents[2] / "reflowfy"
 CHART = ROOT / "helm/reflowfy"
 TEMPLATE = ROOT / "templates/.env.template"
-#: Read by history_values (test_cli_deploy_history.py checks these names one by one).
-HISTORY = ("ANALYTICS_", "CLICKHOUSE_", "TELEMETRY_", "OTLP_")
+KNOWN = {*OPTIONS, *DEPLOY_ONLY, *CHART_VALUES, *HISTORY_VALUES, *LOCAL_ONLY}
+#: What the chart works out by itself, for the services and for their init container.
+CHART_FIXED = {
+    *("HOST", "PORT", "API_HOST", "API_PORT", "POD_NAME", "POD_NAMESPACE", "NODE_NAME"),
+    *("REFLOW_MANAGER_URL", "REFLOW_MANAGER_HOST", "REFLOW_MANAGER_PORT"),
+    *("DATABASE_PASSWORD", "DATABASE_HOST", "DATABASE_PORT", "REFLOWFY_RATE_SCHEDULER_URL"),
+    *("FORWARDED_ALLOW_IPS", "OTEL_EXPORTER_OTLP_HEADERS"),
+}
 
 CHANGED = {
     "KAFKA_SECURITY_PROTOCOL": "SASL_SSL",
@@ -53,6 +65,8 @@ CHANGED = {
     "REFLOWFY_TRACE_SLOW_JOB_SECONDS": "7",
     "REFLOWFY_TRACE_STEPS": "false",
     "REFLOWFY_TRACE_MAX_BUFFERED_SPANS": "0",
+    "JOB_TIMEOUT_SECONDS": "600",
+    "REFLOWFY_PARK_CHUNKS": "true",
 }
 
 
@@ -63,9 +77,41 @@ def _options() -> Dict[str, str]:
 
 
 def test_every_name_in_the_env_template_reaches_the_chart_or_is_local() -> None:
-    known = {*_options(), *CHART_VALUES, *LOCAL_ONLY, "DATABASE_URL"}
-    unsent = [n for n in dotenv_values(TEMPLATE) if n not in known and not n.startswith(HISTORY)]
-    assert unsent == []
+    assert [n for n in dotenv_values(TEMPLATE) if n not in KNOWN] == []
+
+
+def test_every_option_and_only_an_option_is_in_its_table() -> None:
+    assert set(_options()) | {"DATABASE_URL"} == {*OPTIONS, *DEPLOY_ONLY}
+
+
+def test_every_variable_the_chart_sets_has_a_place_it_comes_from() -> None:
+    """JOB_TIMEOUT_SECONDS=600 in .env was neither sent nor told where to go: deploy's advice, a
+    Secret, loses to the chart's own 0."""
+    names = ("_helpers.tpl", "api.yaml", "reflow-manager.yaml", "worker.yaml")
+    text = "".join((CHART / "templates" / name).read_text() for name in names)
+    given = set(re.findall(r"- name: ([A-Z][A-Z0-9_]+)$", text, re.MULTILINE))
+    assert given - KNOWN - set(VALUES_FILE_ONLY) == CHART_FIXED
+
+
+def test_every_history_setting_has_a_chart_value() -> None:
+    # A file of this machine: the cluster takes a Secret, and deploy says so.
+    assert set(AnalyticsSettings().by_variable()) - set(HISTORY_VALUES) == {"CLICKHOUSE_CA_CERTS"}
+
+
+def test_the_compose_file_passes_every_history_setting_to_the_manager() -> None:
+    """Seven were read by the manager and passed by nobody: set in .env, they did nothing."""
+    services = yaml.safe_load((ROOT / "templates/docker-compose.yml").read_text())["services"]
+    environment = services["reflow-manager"]["environment"]
+    for name in AnalyticsSettings().by_variable():
+        assert str(environment.get(name)).startswith(f"${{{name}:-"), name
+
+
+@pytest.mark.parametrize("value, sent", [("1", "true"), ("TRUE", "true"), ("no", "false")])
+def test_a_switch_is_sent_as_the_worker_reads_it(
+    monkeypatch: pytest.MonkeyPatch, value: str, sent: str
+) -> None:
+    monkeypatch.setenv("REFLOWFY_PARK_CHUNKS", value)
+    assert chart_values(telemetry=False)["worker.parkChunks"] == sent
 
 
 def test_every_setting_changed_in_env_is_sent(
@@ -84,9 +130,10 @@ def test_every_setting_changed_in_env_is_sent(
 def test_every_chart_value_sent_exists_in_the_chart() -> None:
     """Helm ignores a key the chart does not know."""
     chart = yaml.safe_load((CHART / "values.yaml").read_text())
-    for key in CHART_VALUES.values():
+    keys = [*CHART_VALUES.values(), *OPTIONS.values(), *HISTORY_VALUES.values()]
+    for key in [*keys, *(key for keys in VALUES_FILE_ONLY.values() for key in keys)]:
         node: Any = chart
-        for part in key.split("."):
+        for part in key.partition("[")[0].split("."):
             assert part in node, key
             node = node[part]
     assert chart["extraEnv"] == chart["extraEnvFrom"] == []
@@ -220,6 +267,28 @@ def test_variables_of_the_values_file_are_not_called_missing(
     assert "come from the Secret mine and the ConfigMap c;" in result.output
 
 
+def test_a_misspelt_setting_is_named(calls: List[Dict[str, Any]], project: Path) -> None:
+    """Any REFLOWFY_, ANALYTICS_, ... name used to be taken for one that is sent."""
+    (project / ".env").write_text("REFLOWFY_TRACE_STEP=false\n")
+    assert "Not sent to the cluster: REFLOWFY_TRACE_STEP." in deploy(*BASE).output
+    assert "do not get REFLOWFY_TRACE_STEP" in str(compose_env_note(project))
+
+
+def test_a_variable_that_loses_to_the_charts_own_is_told_its_chart_value(
+    calls: List[Dict[str, Any]], project: Path
+) -> None:
+    (project / ".env").write_text("DB_POOL_SIZE=9\nPIPELINE_MODULE=mine\n")
+    output = deploy(*BASE).output
+    assert "Not sent" not in output and "PIPELINE_MODULE (set reflowManager.pipelineModule)" in (
+        output
+    )
+    assert "DB_POOL_SIZE (set reflowManager.dbPool.size and worker.dbPool.size)" in output
+    output = deploy(*BASE, "--set", "worker.dbPool.size=9,reflowManager.pipelineModule=m").output
+    assert "Not used by the cluster" not in output
+    named = "worker.extraEnv[0].name=DB_POOL_SIZE,extraEnv[0].name=PIPELINE_MODULE"
+    assert "Not used by the cluster" not in deploy(*BASE, "--set", named).output
+
+
 def test_a_secret_with_no_known_names_is_only_named(tmp_path: Path) -> None:
     note = pipelines_env_note(tmp_path, "the Secret pipes")
     assert note == "The pipelines' variables come from the Secret pipes."
@@ -255,6 +324,8 @@ def test_an_older_compose_file_is_told_the_line_it_needs(project: Path) -> None:
     note = compose_env_note(project)
     assert note is not None and "do not get TRANSFORM_CONCURRENCY, CRM_TOKEN" in note
     assert "env_file: [{path: .env.pipelines, required: false, format: raw}]" in note
+    # A setting init's file passes on and this one does not, when .env changes it.
+    assert "CLICKHOUSE_CLUSTER" in note and "LOG_LEVEL" not in note
     (project / "docker-compose.yml").unlink()
     assert "ORDERS_DB_URL" in str(compose_env_note(project))
 

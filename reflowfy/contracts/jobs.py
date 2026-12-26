@@ -43,6 +43,8 @@ class ErrorHistoryEntry(Answer):
     type: str
     message: str
     at: Timestamp = None
+    #: That run's trace, when it was kept.
+    trace_id: Optional[str] = None
 
 
 class StartedPipeline(Answer):
@@ -74,7 +76,12 @@ class JobStats(Answer):
     error_type: Optional[str] = None
     started_pipelines: Optional[Dict[str, StartedPipeline]] = None
     destinations: Optional[int] = None
+    destinations_failed_optional: Optional[int] = None
     destination_type: Optional[str] = None
+    #: Seconds.
+    destination_write_time: Optional[float] = None
+    #: Only while the job is parked by its record rate: its records still to send.
+    records_left: Optional[int] = None
     #: The last run's trace (with tracing on), whether or not it was kept.
     trace_id: Optional[str] = None
 
@@ -92,6 +99,8 @@ class JobRow(Answer):
     attempts: int
     next_attempt_at: Timestamp = None
     processed_records: Optional[int] = None
+    #: How many of its records a job parked by its record rate has sent (None: never parked).
+    parked_sent: Optional[int] = None
     error_message: Optional[str] = None
     error_traceback: Optional[str] = None
     stats: Optional[JobStats] = None

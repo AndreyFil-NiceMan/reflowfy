@@ -14,6 +14,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from manager_fakes import FakeDispatcher, with_real_savepoints
 import reflowfy.reflow_manager.dlq_scheduler as dlq_mod
 from reflowfy import AbstractPipeline, RuntimeParams, pipeline_registry
 from reflowfy.reflow_manager.dlq_scheduler import DLQScheduler
@@ -49,6 +50,7 @@ def sessions(monkeypatch) -> Iterator[sessionmaker[Session]]:
     engine = create_engine(
         "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
     )
+    with_real_savepoints(engine)
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine)
     monkeypatch.setattr(dlq_mod, "SessionLocal", factory)
@@ -97,7 +99,7 @@ def gate(monkeypatch) -> _Gate:
 def _runner_factory(sessions: sessionmaker[Session]) -> Any:
     def make() -> PipelineRunner:
         db = sessions()
-        return PipelineRunner(ExecutionManager(db), JobManager(db), dispatcher=None)  # type: ignore[arg-type]
+        return PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
 
     return make
 

@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from reflowfy.api import app as api_app
-from reflowfy.api import schedule_routes
+from reflowfy.api import manager_client, schedule_routes
 
 Handler = Callable[[httpx.Request], httpx.Response]
 
@@ -40,7 +40,7 @@ def _manager(monkeypatch, sent: List[httpx.Request], handler: Handler) -> None:
         return handler(request)
 
     monkeypatch.setattr(
-        schedule_routes.httpx,
+        manager_client.httpx,
         "AsyncClient",
         lambda **kw: real(transport=httpx.MockTransport(record), **kw),
     )

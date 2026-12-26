@@ -3,7 +3,7 @@ import type { Counted } from '../api/runs'
 import type { Execution } from '../api/types'
 import { clock, num, rate, short } from '../lib/format'
 import { DAY, MIN, floorTo, isIn, jobsOverTime, nextStep, stepFor, successRate, totalsOf, type Bucket, type Totals } from '../lib/timeline'
-import { Facts, Ticks, Tip, at, bad, spanText, useWidth } from './RunTimeline'
+import { ChartTip, Facts, Ticks, at, bad, spanText, useWidth } from './chartParts'
 import { rangeText, type TimeRange } from './TimeRangeBar'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 
@@ -96,13 +96,13 @@ export function JobsFinished({
         </div>
       </div>
       {over && (
-        <Tip x={over.x} y={over.y}>
+        <ChartTip x={over.x} y={over.y}>
           <b>
             {at(over.bucket.at)} – {(step >= DAY ? at : clock)(nextStep(over.bucket.at, step))}
           </b>
           <Facts of={[['Jobs finished', num(Math.round(over.bucket.done + over.bucket.failed))], ['Failed', over.bucket.failed >= 0.5 ? bad(over.bucket.failed) : '0']]} />
           {!counted && <p className="muted">A run's jobs are spread evenly over the time it took.</p>}
-        </Tip>
+        </ChartTip>
       )}
     </Card>
   )

@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union, cast
 import reflowfy
 from reflowfy.core.authoring_checks import refuse_unplannable
 from reflowfy.core.literal import literal_params
+from reflowfy.core.runtime_params import FRAMEWORK_KEYS
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.core.secrets import is_sensitive_key, redact_config
 from reflowfy.execution.content_dedup import destination_identity
@@ -45,20 +46,7 @@ from reflowfy.testing.runner import (
 
 FIXTURE_VERSION = 1
 
-# Written by the framework per run; a recorded job must not bring its old ones back.
-_RESERVED_PARAMS = {
-    "execution_id",
-    "batch_id",
-    "pipeline_name",
-    "created_at",
-    "batch_number",
-    "total_batches",
-    "retry_count",
-    "is_retry",
-    "skip_reason",
-    "skip_extra",
-}
-# The ones that differ from run to run. A fixture keeps the recorded values and a
+# The FRAMEWORK_KEYS that differ from run to run. A fixture keeps the recorded values and a
 # replay runs with them, so a step that stamps `execution_id` into its records
 # produces the same records every time.
 _CONTEXT_KEYS = ("execution_id", "batch_id", "created_at")
@@ -426,7 +414,7 @@ def record_fixture(
             replay (a step's request depends on a redacted field).
     """
     fork, flat = _prepare(pipeline, dict(params or {}))
-    user_params = {k: v for k, v in flat.items() if k not in _RESERVED_PARAMS}
+    user_params = {k: v for k, v in flat.items() if k not in FRAMEWORK_KEYS}
     errors = fork.validate_parameters(user_params)
     if errors:
         raise ValueError(f"Invalid parameters: {'; '.join(errors)}")
@@ -490,7 +478,7 @@ def record_fixture(
                     {
                         key: value
                         for key, value in recorded.job_params.items()
-                        if key not in _RESERVED_PARAMS and flat.get(key, _RESERVED_PARAMS) != value
+                        if key not in FRAMEWORK_KEYS and flat.get(key, FRAMEWORK_KEYS) != value
                     }
                 ),
                 redact_fields,

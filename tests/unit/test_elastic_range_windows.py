@@ -38,10 +38,12 @@ class _FakeEs:
         self.fail_open = False
         self.agg_bodies: List[Dict[str, Any]] = []
         self.agg_error: Optional[Exception] = None
+        self.asked = 0  # searches, counts and field_caps
         self.max_buckets: Optional[int] = None  # search.max_buckets: refuse past it
 
     # -- API used by the source
     def count(self, index=None, body=None):
+        self.asked += 1
         if body is None:
             return {"count": len(self.docs)}
         return {"count": sum(1 for d in self.docs if self._matches(body["query"], d))}
@@ -59,12 +61,14 @@ class _FakeEs:
         self.pits[id] = False
 
     def field_caps(self, index=None, fields=None, **extra):
+        self.asked += 1
         if self.field_type is None:
             return {"fields": {}}
         return {"fields": {fields: {self.field_type: {"type": self.field_type}}}}
 
     def search(self, body=None, size=10, index=None, allow_partial_search_results=None):
         assert allow_partial_search_results is False
+        self.asked += 1
         if "aggs" in body:
             return self._aggregate(body)
         assert self.pits[body["pit"]["id"]], "search on a closed PIT"
@@ -280,7 +284,7 @@ def test_range_mode_needs_a_real_first_sort_field(sort):
     ],
 )
 def test_first_sort_key_parsing(sort, expected):
-    assert _first_sort_key({"sort": sort}) == expected
+    assert _first_sort_key({"sort": sort})[:2] == expected
 
 
 def test_range_clause_directions():
@@ -406,12 +410,16 @@ def test_falls_back_to_the_scan_and_says_why(monkeypatch, caplog, setup, reason)
     setup(es)
     caplog.set_level(logging.INFO, logger=elastic.logger.name)
 
-    ids = _read_all(_source(es, monkeypatch, docs_per_job=6))
+    source = _source(es, monkeypatch, docs_per_job=6)
+    jobs = list(source.split({}))
+    asked = es.asked
+    ids = [r["data"]["id"] for job in jobs for r in job.fetch({})]
 
     assert sorted(ids) == list(range(len(values)))
     assert es.closed[0] == "pit1"  # the scan's planning PIT, opened and closed
     (planned,) = [r for r in caplog.records if getattr(r, "event", "") == "range_windows_planned"]
     assert planned.method == "scan" and planned.fallback_reason == reason
+    assert planned.requests == asked - 1  # but for the count before planning
 
 
 def test_the_plan_is_logged_with_its_method_and_cost(monkeypatch, caplog):
@@ -478,8 +486,8 @@ def test_a_job_planned_before_missing_windows_existed_still_reads_its_range(monk
     """Payloads already in the database carry no "missing" key: still a plain range."""
     es = _FakeEs(list(range(1, 21)) + [None] * 3)
     src = _source(es, monkeypatch, docs_per_job=10)
-    old = src._sub_source(src.config)
-    old.config["window"] = {"mode": "range", "field": "v", "order": "asc", "after": None, "upto": 5}
+    window = {"mode": "range", "field": "v", "order": "asc", "after": None, "upto": 5}
+    old = ElasticSource._narrowed(src.config, window=window)
     assert sorted(r["data"]["v"] for r in old.fetch({})) == [1, 2, 3, 4, 5]
 
 

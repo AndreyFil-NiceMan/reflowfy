@@ -288,6 +288,34 @@ def test_a_failing_hook_is_stored_and_never_changes_the_state(db, engine, caplog
     assert "hook_failed" in [getattr(r, "event", None) for r in caplog.records]
 
 
+def test_a_hooks_error_is_kept_without_the_passwords_it_quotes(db, engine, caplog) -> None:
+    CALLS.raise_error = RuntimeError("cannot connect to postgresql://app:hunter2@db:5432/x")
+    _execution(db, "completed")
+
+    lifecycle.fire_execution_hooks(engine, "e")
+
+    stored = _row(db).hook_error or ""
+    assert "hunter2" not in stored and "app:***@db" in stored
+    (line,) = [r for r in caplog.records if getattr(r, "event", None) == "hook_failed"]
+    assert "hunter2" not in line.getMessage()
+
+
+def test_a_run_reopened_right_after_the_claim_fires_nothing(db, engine, monkeypatch) -> None:
+    """/retry-failed between the claim and the hook: the run is going again."""
+    _execution(db, "failed")
+    claim = ExecutionManager.claim_hooks
+
+    def claim_then_reopen(self, execution_id):
+        claimed = claim(self, execution_id)
+        assert self.reopen_execution(execution_id)
+        return claimed
+
+    monkeypatch.setattr(ExecutionManager, "claim_hooks", claim_then_reopen)
+    assert lifecycle.fire_execution_hooks(engine, "e") is False
+    row = _row(db)
+    assert CALLS.calls == [] and (row.state, row.hooks_finished_at) == ("running", None)
+
+
 def test_a_hook_that_calls_sys_exit_does_not_end_the_manager(db, engine) -> None:
     CALLS.raise_error = SystemExit(1)
     _execution(db, "failed")
@@ -321,7 +349,7 @@ def test_installed_listener_fires_on_terminal_transitions_and_drops_the_bucket(d
     )
     db.commit()
 
-    ExecutionManager(db).update_execution_state("e", "completed")
+    ExecutionManager(db).end_execution("e", "completed")
     assert lifecycle.wait_for_hooks(timeout=10)
 
     assert [c[0] for c in CALLS.calls] == ["complete"]
@@ -366,7 +394,7 @@ def test_a_listener_that_raises_does_not_break_the_transition(db, caplog) -> Non
     add_terminal_listener(broken)
     try:
         _execution(db, "running")
-        assert ExecutionManager(db).update_execution_state("e", "failed") is not None
+        assert ExecutionManager(db).end_execution("e", "failed") is not None
     finally:
         remove_terminal_listener(broken)
         remove_terminal_listener(broken)  # no-op the second time
@@ -417,7 +445,7 @@ def test_run_pipeline_from_a_hook_records_the_parent(db, engine, monkeypatch) ->
     # The child is started in its own thread: wait for it rather than poll for a fixed
     # second, which a loaded machine (coverage, a busy CI runner) overran.
     assert started.wait(timeout=30)
-    assert driven[0][1:] == (child_id, PIPE, {"step": 2}, None, None)
+    assert driven[0][1:] == (child_id, PIPE, {"step": 2}, None)
 
 
 def test_a_chained_run_is_one_deeper_than_its_parent(engine, monkeypatch) -> None:
@@ -556,13 +584,12 @@ def test_drive_child_runs_the_plan_and_fails_the_execution_on_error(db, engine, 
             seen.append(kwargs)
 
     monkeypatch.setattr(factory, "make_manager", lambda db, mode=None: _Manager())
-    lifecycle._drive_child(engine, "e", PIPE, {"a": 1}, 7.0, "local")
+    lifecycle._drive_child(engine, "e", PIPE, {"a": 1}, "local")
     assert seen == [
         {
             "execution_id": "e",
             "pipeline_name": PIPE,
             "runtime_params": {"a": 1},
-            "rate_limit_override": 7.0,
         }
     ]
 
@@ -571,7 +598,7 @@ def test_drive_child_runs_the_plan_and_fails_the_execution_on_error(db, engine, 
             raise RuntimeError("plan blew up")
 
     monkeypatch.setattr(factory, "make_manager", lambda db, mode=None: _Broken())
-    lifecycle._drive_child(engine, "e", PIPE, {}, None, None)
+    lifecycle._drive_child(engine, "e", PIPE, {}, None)
     row = _row(db)
     assert row.state == "failed" and row.error_message == "plan blew up"
 
@@ -585,10 +612,10 @@ def test_drive_child_survives_a_failure_to_mark_failed(engine, monkeypatch, capl
     monkeypatch.setattr(factory, "make_manager", broken_manager)
     monkeypatch.setattr(
         ExecutionManager,
-        "update_execution_state",
+        "end_execution",
         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db down")),
     )
-    lifecycle._drive_child(engine, "e", PIPE, {}, None, None)
+    lifecycle._drive_child(engine, "e", PIPE, {}, None)
     assert "Failed to mark execution as failed" in caplog.text
 
 
@@ -596,8 +623,8 @@ def test_make_manager_reads_the_environment(db, monkeypatch) -> None:
     from reflowfy.reflow_manager.factory import make_manager
 
     monkeypatch.setenv("EXECUTION_MODE", "distributed")
-    assert make_manager(db, mode="local").execution_mode == "local"
-    assert make_manager(db).execution_mode == "distributed"
+    assert make_manager(db, mode="local").dispatcher.mode == "local"
+    assert make_manager(db).dispatcher.mode == "distributed"
 
 
 # ----- service wiring ---------------------------------------------------------------------------
@@ -626,7 +653,7 @@ async def test_startup_installs_the_hooks(monkeypatch, caplog) -> None:
     # The removed MAX_JOBS_PER_MINUTE setting is not read, and not warned about.
     monkeypatch.setenv("MAX_JOBS_PER_MINUTE", "6000")
     monkeypatch.setattr(app_module, "init_db", lambda: None)
-    monkeypatch.setattr(app_module, "setup_logging", lambda **kw: None)
+    monkeypatch.setattr(app_module.process, "start", lambda service: None)
     monkeypatch.setattr(
         "reflowfy.core.pipeline_discovery.discover_and_load_pipelines", lambda: None
     )
@@ -635,12 +662,7 @@ async def test_startup_installs_the_hooks(monkeypatch, caplog) -> None:
         return None
 
     monkeypatch.setattr(app_module, "_recover_interrupted_executions", no_recovery)
-    monkeypatch.setattr(app_module, "init_dlq_scheduler", lambda f: None)
-    monkeypatch.setattr(
-        app_module, "init_pipeline_scheduler", lambda f: (_ for _ in ()).throw(RuntimeError("skip"))
-    )
-    monkeypatch.setattr(app_module, "init_content_dedup_scheduler", lambda: None)
-    monkeypatch.setattr(app_module, "init_start_poller", lambda f: None)
+    monkeypatch.setattr(app_module, "_BACKGROUND_TASKS", [])
 
     await app_module._startup()
 
@@ -649,13 +671,6 @@ async def test_startup_installs_the_hooks(monkeypatch, caplog) -> None:
 
 
 async def test_shutdown_waits_for_hooks_in_flight(monkeypatch, caplog) -> None:
-    for name in (
-        "stop_pipeline_scheduler",
-        "stop_dlq_scheduler",
-        "stop_start_poller",
-        "stop_content_dedup_scheduler",
-    ):
-        monkeypatch.setattr(app_module, name, lambda: None)
     monkeypatch.setattr(lifecycle, "wait_for_hooks", lambda timeout=None: False)
     await app_module._shutdown()
     assert "lifecycle hooks still running" in caplog.text
@@ -732,11 +747,12 @@ def test_the_hook_sweeper_runs_on_its_interval(engine, monkeypatch) -> None:
         return (0, 0)
 
     monkeypatch.setattr(lifecycle, "sweep_lost_hooks", sweep)
-    sweeper = lifecycle.init_hook_sweeper(engine)
+    sweeper = lifecycle.HookSweeper(engine)
+    sweeper.start()
     try:
         assert done.wait(5)
         assert sweeper.interval_seconds == lifecycle.HOOK_SWEEP_INTERVAL_SECONDS
     finally:
-        lifecycle.stop_hook_sweeper()
-    lifecycle.stop_hook_sweeper()  # idempotent
+        sweeper.stop()
+    sweeper.stop()  # idempotent
     assert ticks == [engine]

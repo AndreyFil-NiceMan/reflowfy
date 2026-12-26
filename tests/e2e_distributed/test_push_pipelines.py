@@ -198,7 +198,13 @@ class TestJobOutcomes:
         assert manager.wait(execution)["jobs_failed"] == 3
 
         sink.flag(channel, "fixed")
-        assert manager.post(f"/executions/{execution}/retry-failed").json()["requeued"] == 3
+        # Forced: a history not synced yet is a 409, and no part of this test.
+        assert (
+            manager.post(f"/executions/{execution}/retry-failed", params={"force": "true"}).json()[
+                "requeued"
+            ]
+            == 3
+        )
 
         assert manager.wait(execution)["state"] == "completed"
         assert_exactly_once(sink, channel, ids(21))
@@ -255,7 +261,8 @@ class TestApiSource:
         stats = manager.wait(execution)
         assert stats["state"] == "failed", f"a 500 was swallowed: {stats}"
 
-        manager.post(f"/executions/{execution}/retry-failed")
+        # Forced: a history not synced yet is a 409, and no part of this test.
+        manager.post(f"/executions/{execution}/retry-failed", params={"force": "true"})
 
         assert manager.wait(execution)["state"] == "completed"
         assert_exactly_once(sink, channel, ids(20))

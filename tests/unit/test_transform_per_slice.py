@@ -14,12 +14,12 @@ import pytest
 
 from reflowfy import SkipJob, SkipRecord, elastic_source, mock_source, transformation
 from reflowfy.core.pipeline_starts import start_pipeline
-from reflowfy.core.record_rate import report_sent
+from reflowfy.core.delivery import report_sent
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.destinations.decorators import destination as record_destination
 from reflowfy.destinations.pipeline import pipeline_destination
 from reflowfy.execution.job_runner import JobSlices, _copy, run_job_records_async
-from reflowfy.execution.transformation_runner import AppliedStep, add_pass
+from reflowfy.execution.transformation_runner import AppliedStep, add_pass, per_record_steps
 from reflowfy.sources.static import StaticSource
 from reflowfy.transformations.base import RecordTransformation
 from reflowfy.store.models import Job, JobRecordChunk, PipelineStart
@@ -27,6 +27,7 @@ from reflowfy.worker import parking
 from reflowfy.worker.executor import WorkerExecutor, _Resume
 from reflowfy.worker.job_stats import JobStats, merge_parked_stats, step_entry
 from reflowfy.worker.parking import ParkPlan
+from reflowfy.worker.record_claims import RecordClaims
 
 # As pytest names it (no package here): a second name would register its steps twice.
 import test_record_rate_parking as parking_tests
@@ -436,7 +437,7 @@ def test_a_worker_from_before_refuses_the_plan() -> None:
     plan = ParkPlan([{"id": 1}], {}, [], untransformed=True)
     assert "records" not in plan.to_json()
     assert plan.to_json(chunked=True)["format"] == "source-chunks-v1"
-    back = ParkPlan.from_json(plan.to_json(), None)
+    back = ParkPlan.from_json(plan.to_json())
     assert back is not None and back.untransformed and back.records == [{"id": 1}]
     assert back.with_starts([]) is None
 
@@ -515,13 +516,13 @@ async def test_dedup_resolving_again_keeps_the_earlier_slices_starts(db, db_file
     payload = _payload(dedup_check=True)
     await _run(db_file, payload)
     # As if another job sent record 7 meanwhile.
-    claim = WorkerExecutor._claim_records
+    claim = RecordClaims.claim
 
     async def without_seven(self: Any, *args: Any) -> Any:
-        kept, hashes, sent_before = await claim(self, *args)
-        return [r for r in kept if r["id"] != 7], hashes, sent_before
+        kept, sent_before = await claim(self, *args)
+        return [r for r in kept if r["id"] != 7], sent_before
 
-    monkeypatch.setattr(WorkerExecutor, "_claim_records", without_seven)
+    monkeypatch.setattr(RecordClaims, "claim", without_seven)
     assert (await _finish(db, db_file, payload)).state == "completed"
     assert db.query(ProcessedRecord).count() == 12
     (start,) = db.query(PipelineStart).all()
@@ -783,6 +784,24 @@ async def test_a_step_that_remembers_records_keeps_the_job_whole(db, db_file, mo
     _use(monkeypatch, out, lambda records, params: steps)
     assert (await _finish(db, db_file, _payload())).state == "completed"
     assert _ids(out.sent) == list(range(6))
+
+
+async def test_a_class_that_extends_a_decorated_step_keeps_the_job_whole():
+    """It may keep state across the records; the function alone does not."""
+
+    @transformation("ut_slice_extended", per_record=True)
+    def plain(record, runtime_params):
+        return record
+
+    class Extended(plain):
+        pass
+
+    async def names(step):
+        pipeline = SimpleNamespace(define_transformations=lambda records, params: [step])
+        return await per_record_steps(pipeline, [{"id": 1}, {"id": 2}], {}, 1)
+
+    assert await names(plain) == ["ut_slice_extended"]
+    assert await names(Extended) is None
 
 
 async def test_an_answer_kept_in_the_pushed_records_keeps_the_job_whole(db, db_file, monkeypatch):

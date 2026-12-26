@@ -8,15 +8,15 @@ import json
 import logging
 import os
 import time
-from typing import Any, List, Optional, Union
+from typing import Any, List, Optional
 
 from aiokafka import AIOKafkaConsumer
 from aiokafka.errors import CommitFailedError, KafkaError
 
 from reflowfy import __version__
-from reflowfy.core.kafka_settings import connection_kwargs
+from reflowfy.core.kafka_settings import KafkaSettings, max_poll_interval_ms
 from reflowfy.destinations.pool import close_loop_pool, open_loop_pool
-from reflowfy.observability import metrics
+from reflowfy.observability import metrics, process
 from reflowfy.store.job_reference import REFERENCE_SCHEMA_VERSION, resolve_reference
 from reflowfy.worker import job_timeout
 from reflowfy.worker.executor import WorkerExecutor
@@ -37,51 +37,13 @@ class KafkaJobConsumer:
     Consumes jobs from the reflow.jobs topic and executes them asynchronously.
     """
 
-    def __init__(
-        self,
-        bootstrap_servers: Union[str, List[str]],
-        topic: str,
-        group_id: str = "reflowfy-workers",
-        auto_offset_reset: str = "earliest",
-        database_url: Optional[str] = None,
-        # SASL Authentication
-        security_protocol: Optional[str] = None,
-        sasl_mechanism: Optional[str] = None,
-        sasl_username: Optional[str] = None,
-        sasl_password: Optional[str] = None,
-    ):
+    def __init__(self, kafka: KafkaSettings, database_url: Optional[str] = None):
         """
-        Initialize async Kafka consumer.
-
         Args:
-            bootstrap_servers: Kafka broker addresses
-            topic: Topic to consume from
-            group_id: Consumer group ID
-            auto_offset_reset: Offset reset strategy
+            kafka: The cluster, topic and consumer group
             database_url: PostgreSQL connection URL for job status updates
-            security_protocol: Security protocol (e.g., SASL_PLAINTEXT)
-            sasl_mechanism: SASL mechanism (e.g., SCRAM-SHA-256)
-            sasl_username: SASL username
-            sasl_password: SASL password
         """
-        # Handle comma-separated string for bootstrap_servers
-        if isinstance(bootstrap_servers, str) and "," in bootstrap_servers:
-            self.bootstrap_servers: Union[str, List[str]] = [
-                s.strip() for s in bootstrap_servers.split(",") if s.strip()
-            ]
-        else:
-            self.bootstrap_servers = bootstrap_servers
-
-        self.topic = topic
-        self.group_id = group_id
-        self.auto_offset_reset = auto_offset_reset
-
-        # SASL config
-        self.security_protocol = security_protocol
-        self.sasl_mechanism = sasl_mechanism
-        self.sasl_username = sasl_username
-        self.sasl_password = sasl_password
-
+        self.kafka = kafka
         self.consumer: Optional[AIOKafkaConsumer] = None
         self.executor = WorkerExecutor(database_url=database_url)
         self.presence = WorkerPresence(self.executor.sessions, __version__)
@@ -96,15 +58,13 @@ class KafkaJobConsumer:
         """Start consuming and processing jobs asynchronously."""
         self._loop = asyncio.get_running_loop()
         consumer_kwargs: dict[str, Any] = {
-            "bootstrap_servers": self.bootstrap_servers,
-            "group_id": self.group_id,
-            "auto_offset_reset": self.auto_offset_reset,
+            **self.kafka.connection_kwargs(),
+            "group_id": self.kafka.group_id,
+            "auto_offset_reset": "earliest",
             "enable_auto_commit": False,  # Manual commit for reliability
             "retry_backoff_ms": 500,
             "metadata_max_age_ms": 30000,
-            # A job is processed inline between polls, so one big job must fit in this
-            # window or the broker evicts us from the group. Default 5 min is too short.
-            "max_poll_interval_ms": int(os.getenv("KAFKA_MAX_POLL_INTERVAL_MS", "3600000")),
+            "max_poll_interval_ms": max_poll_interval_ms(),
             # How long the broker waits on a worker that stopped heartbeating (killed, no
             # clean leave) before it rebalances that worker's partitions to the others.
             # aiokafka's defaults (10 s, heartbeat every 3 s) unless set.
@@ -113,19 +73,10 @@ class KafkaJobConsumer:
             "max_poll_records": 1,
         }
 
-        consumer_kwargs.update(
-            connection_kwargs(
-                self.bootstrap_servers,
-                security_protocol=self.security_protocol,
-                sasl_mechanism=self.sasl_mechanism,
-                sasl_username=self.sasl_username,
-                sasl_password=self.sasl_password,
-            )
-        )
-        if self.sasl_username and self.sasl_password:
-            consumer_kwargs["client_id"] = self.sasl_username
+        if self.kafka.uses_sasl:
+            consumer_kwargs["client_id"] = self.kafka.sasl_username
 
-        self.consumer = AIOKafkaConsumer(self.topic, **consumer_kwargs)
+        self.consumer = AIOKafkaConsumer(self.kafka.topic, **consumer_kwargs)
 
         # Retry starting consumer with backoff (handle GroupCoordinatorNotAvailableError)
         max_retries = 10
@@ -179,7 +130,7 @@ class KafkaJobConsumer:
             if self._stuck:
                 closing = asyncio.ensure_future(self._close(self.consumer))
                 await asyncio.wait({closing}, timeout=job_timeout.CANCEL_GRACE_SECONDS)
-                job_timeout.exit_process()
+                process.leave(1)
             else:
                 await self._close(self.consumer)
 
@@ -330,7 +281,6 @@ class KafkaJobConsumer:
                 },
             )
             metrics.count_job("unknown", metrics.JobOutcome.INVALID)
-            # Commit anyway to skip bad message
             await self.consumer.commit()
 
         except ClaimAbandoned as e:

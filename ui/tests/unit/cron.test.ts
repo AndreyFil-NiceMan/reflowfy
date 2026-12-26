@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cronTimes } from '../../src/lib/cron'
 
 const from = Date.parse('2026-12-17T12:00:00Z') // a Thursday
@@ -29,5 +29,21 @@ describe('cronTimes', () => {
 
   it('reads none of the rarer signs, nor what is no cron', () => {
     for (const cron of ['0 0 l * *', '0 0 15w * *', '0 0 * * 5#2', '61 * * * *', '* * * *', '0 0 1 * * *', '*/0 * * * *', '5-x * * * *', '1-2-3 * * * *', '']) expect(cronTimes(cron, from, until(1))).toBeNull()
+  })
+})
+
+describe("the demo's schedules", () => {
+  const { TZ } = process.env
+  afterEach(() => {
+    if (TZ === undefined) delete process.env.TZ
+    else process.env.TZ = TZ
+  })
+
+  it('fire in UTC, wherever the browser is', async () => {
+    process.env.TZ = 'Asia/Kolkata'
+    vi.resetModules()
+    const { NOW, SCHEDULES } = await import('../../src/api/mockData')
+    for (const s of SCHEDULES) expect(Date.parse(s.next_run_at)).toBe(cronTimes(s.cron, NOW + 1, NOW + 2 * 86_400_000)?.[0])
+    expect(SCHEDULES.filter((s) => !s.paused).every((s) => s.upcoming_runs?.length === 5)).toBe(true)
   })
 })

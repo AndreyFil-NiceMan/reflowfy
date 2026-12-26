@@ -51,7 +51,8 @@ def test_a_missing_bucket_fails_the_run_and_a_retry_writes_it_once(
     assert all(new_bucket.name in job["error_message"] for job in manager.jobs(execution))
 
     new_bucket.create()
-    answer = manager.post(f"/executions/{execution}/retry-failed")
+    # Forced: a history not synced yet is a 409, and no part of this test.
+    answer = manager.post(f"/executions/{execution}/retry-failed", params={"force": "true"})
     assert answer.status_code == 200, answer.text
     assert manager.wait(execution)["state"] == "completed", manager.errors(execution)
     assert ids(new_bucket.objects()) == list(range(30))

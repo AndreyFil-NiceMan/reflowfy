@@ -21,8 +21,9 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import reflowfy.reflow_manager.app as app_module
 import reflowfy.reflow_manager.drive_loop as loop_mod
-import reflowfy.reflow_manager.recovery as recovery_mod
 import reflowfy.reflow_manager.start as start_module
+from reflowfy.reflow_manager import periodic
+from reflowfy.analytics.settings import AnalyticsSettings
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 
@@ -99,17 +100,18 @@ def startup_spies(monkeypatch, factory) -> Dict[str, Any]:
         calls["order"].append("recover")
 
     monkeypatch.setattr(app_module, "_db_ready", False)
-    monkeypatch.setattr(app_module, "setup_logging", record("logging"))
+    monkeypatch.setattr(app_module.process, "start", record("logging"))
     monkeypatch.setattr(app_module, "init_db", record("init_db"))
     monkeypatch.setattr(pipeline_discovery, "discover_and_load_pipelines", record("discover"))
     monkeypatch.setattr(app_module, "_recover_interrupted_executions", recover)
-    monkeypatch.setattr(app_module, "init_dlq_scheduler", record("dlq"))
-    monkeypatch.setattr(app_module, "init_pipeline_scheduler", record("pipeline_scheduler"))
-    monkeypatch.setattr(app_module, "init_start_poller", record("start_poller"))
-    monkeypatch.setattr(app_module, "init_content_dedup_scheduler", record("dedup"))
-    from reflowfy.reflow_manager import analytics_sync
+    monkeypatch.setattr(app_module, "_failed_components", [])
+    monkeypatch.setattr(AnalyticsSettings, "from_env", lambda: AnalyticsSettings(enabled=True))
 
-    monkeypatch.setattr(analytics_sync, "init_analytics_sync", record("analytics"))
+    def launch(task: periodic.PeriodicTask) -> None:
+        calls["order"].append(task.label)
+        calls[task.label] = task
+
+    monkeypatch.setattr(periodic, "launch", launch)
     return calls
 
 
@@ -121,29 +123,39 @@ async def test_startup_migrates_loads_recovers_then_starts_the_schedulers(startu
         "init_db",
         "discover",
         "recover",
-        "dlq",
-        "pipeline_scheduler",
-        "start_poller",
-        "analytics",  # before the sweeper: its first sweep holds what is not copied
-        "dedup",
+        "DLQ Scheduler",
+        "Pipeline Scheduler",
+        "Pipeline Start Poller",
+        "Analytics Sync",  # before the sweeper: its first sweep holds what is not copied
+        "Content Dedup Sweeper",
+        "Hook Sweeper",
+        "Dispatch Supervisor",
     ]
     assert app_module._db_ready is True  # /health turns healthy only after init_db
     # schedulers build runners on fresh sessions
-    assert startup_spies["dlq_args"] == (app_module._pipeline_runner_factory,)
-    assert startup_spies["pipeline_scheduler_args"] == (app_module._pipeline_runner_factory,)
-    assert startup_spies["start_poller_args"] == (app_module._pipeline_runner_factory,)
+    for name in ("DLQ Scheduler", "Pipeline Scheduler", "Pipeline Start Poller"):
+        task = startup_spies[name]
+        assert task.pipeline_runner_factory is app_module._pipeline_runner_factory
 
 
 async def test_startup_survives_a_scheduler_that_fails_to_start(startup_spies, monkeypatch):
     def boom(*args: Any) -> Any:
         raise RuntimeError("no thread for you")
 
-    monkeypatch.setattr(app_module, "init_dlq_scheduler", boom)
-    monkeypatch.setattr(app_module, "init_pipeline_scheduler", boom)
+    monkeypatch.setattr(app_module.dlq_scheduler, "DLQScheduler", boom)
+    monkeypatch.setattr(app_module.pipeline_scheduler, "PipelineScheduler", boom)
 
     await app_module._startup()
 
-    assert startup_spies["order"][-1] == "dedup"  # the rest still started
+    # the rest still started
+    assert startup_spies["order"][-5:] == [
+        "Pipeline Start Poller",
+        "Analytics Sync",
+        "Content Dedup Sweeper",
+        "Hook Sweeper",
+        "Dispatch Supervisor",
+    ]
+    assert app_module._failed_components == ["DLQ Scheduler", "Pipeline Scheduler"]
     assert app_module._db_ready is True
 
 
@@ -312,13 +324,11 @@ def test_resume_leaves_a_plan_with_a_live_planner_alone(db, registry, monkeypatc
 
     waits: List[float] = []
 
-    def sleep(seconds: float) -> None:
+    def wait(seconds: float) -> bool:
         waits.append(seconds)
         raise RuntimeError("stop waiting")  # end the wait loop after its first round
 
-    monkeypatch.setattr(
-        recovery_mod, "time", SimpleNamespace(sleep=sleep, monotonic=time.monotonic)
-    )
+    monkeypatch.setattr(loop_mod.STOPPING, "wait", wait)
     monkeypatch.setattr(
         PipelineRunner, "_drive_execution", lambda *a: pytest.fail("partial plan dispatched")
     )
@@ -419,34 +429,27 @@ def test_a_resume_the_database_broke_leaves_the_run_for_the_next_recovery(db, mo
 # ----- _shutdown --------------------------------------------------------------------
 
 
-async def test_shutdown_stops_all_three_schedulers(monkeypatch):
-    stopped: List[str] = []
-    monkeypatch.setattr(app_module, "stop_pipeline_scheduler", lambda: stopped.append("pipeline"))
-    monkeypatch.setattr(app_module, "stop_dlq_scheduler", lambda: stopped.append("dlq"))
-    monkeypatch.setattr(app_module, "stop_start_poller", lambda: stopped.append("starts"))
-    monkeypatch.setattr(app_module, "stop_content_dedup_scheduler", lambda: stopped.append("dedup"))
-
-    await app_module._shutdown()
-
-    assert stopped == ["pipeline", "dlq", "starts", "dedup"]
+def _tasks_that_only_say_they_stopped(monkeypatch: Any, order: List[str]) -> None:
+    """Every task of the manager as if launched, none with a thread."""
+    monkeypatch.setattr(AnalyticsSettings, "from_env", lambda: AnalyticsSettings(enabled=True))
+    monkeypatch.setattr(periodic, "_running", {})
+    for _, build in app_module._BACKGROUND_TASKS:
+        task = build()
+        assert task is not None
+        monkeypatch.setattr(task, "stop", lambda name=task.label: order.append(name))
+        periodic._running[type(task)] = task
 
 
 async def test_shutdown_hands_the_runs_over_once_nothing_starts_one(monkeypatch):
-    import reflowfy.reflow_manager.analytics_sync as analytics_sync_mod
     import reflowfy.observability.tracing as tracing_mod
     import reflowfy.reflow_manager.start as start_mod
 
     order: List[str] = []
-    monkeypatch.setattr(app_module, "stop_pipeline_scheduler", lambda: order.append("pipeline"))
-    monkeypatch.setattr(app_module, "stop_dlq_scheduler", lambda: order.append("dlq"))
-    monkeypatch.setattr(app_module, "stop_start_poller", lambda: order.append("starts"))
-    monkeypatch.setattr(app_module, "stop_content_dedup_scheduler", lambda: order.append("purge"))
-    monkeypatch.setattr(app_module.lifecycle, "stop_hook_sweeper", lambda: order.append("hooks"))
+    _tasks_that_only_say_they_stopped(monkeypatch, order)
     monkeypatch.setattr(start_mod, "stop_runs", lambda timeout: order.append(f"runs {timeout}"))
     monkeypatch.setattr(
         app_module.lifecycle, "wait_for_hooks", lambda timeout: order.append("hooks done") or True
     )
-    monkeypatch.setattr(analytics_sync_mod, "stop_analytics_sync", lambda: order.append("history"))
     monkeypatch.setattr(tracing_mod, "shutdown_tracing", lambda: order.append("spans"))
     monkeypatch.setenv("RUN_STOP_TIMEOUT_SECONDS", "7")
 
@@ -456,48 +459,35 @@ async def test_shutdown_hands_the_runs_over_once_nothing_starts_one(monkeypatch)
     # history sync after the runs and hooks that may still finish rows, and the spans of
     # all of them last
     assert order == [
-        "pipeline",
-        "dlq",
-        "starts",
-        "purge",
-        "hooks",
+        "Dispatch Supervisor",
+        "Hook Sweeper",
+        "Content Dedup Sweeper",
+        "Pipeline Start Poller",
+        "Pipeline Scheduler",
+        "DLQ Scheduler",
         "runs 7.0",
         "hooks done",
-        "history",
+        "Analytics Sync",
         "spans",
     ]
 
 
-async def test_shutdown_really_stops_running_schedulers(monkeypatch, factory):
-    """With the real init/stop functions: the module-level singletons are cleared."""
-    import reflowfy.reflow_manager.content_dedup_scheduler as dedup_mod
-    import reflowfy.reflow_manager.dlq_scheduler as dlq_mod
-    import reflowfy.reflow_manager.pipeline_scheduler as pipe_mod
-    import reflowfy.reflow_manager.start_poller as poller_mod
-
-    monkeypatch.setattr(dlq_mod.DLQScheduler, "_run_loop", lambda self: None)
-    monkeypatch.setattr(pipe_mod.PipelineScheduler, "_run_loop", lambda self: None)
-    monkeypatch.setattr(dedup_mod.ContentDedupScheduler, "_run_loop", lambda self: None)
-    # restore the singletons whatever happens below
-    monkeypatch.setattr(dlq_mod, "_scheduler", None)
-    monkeypatch.setattr(pipe_mod, "_scheduler", None)
-    monkeypatch.setattr(dedup_mod, "_sweeper", None)
-    monkeypatch.setattr(poller_mod.PipelineStartPoller, "_run_loop", lambda self: None)
-    monkeypatch.setattr(poller_mod, "_poller", None)
-    poller_mod.init_start_poller(lambda: None)
-    dlq_mod.init_dlq_scheduler(lambda: None)
-    monkeypatch.setattr(pipe_mod, "SessionLocal", factory)
-    pipe_mod.init_pipeline_scheduler(lambda: None)
-    dedup_mod.init_content_dedup_scheduler()
-    assert dlq_mod.get_dlq_scheduler() is not None
-    assert pipe_mod.get_pipeline_scheduler() is not None
+async def test_shutdown_really_stops_running_tasks(monkeypatch):
+    monkeypatch.setattr(periodic.PeriodicTask, "_run_loop", lambda self: None)
+    monkeypatch.setattr(app_module.supervisor.Supervisor, "_run_loop", lambda self: None)
+    monkeypatch.setattr(app_module.pipeline_scheduler.PipelineScheduler, "sync", lambda self: None)
+    monkeypatch.setattr(app_module, "_failed_components", [])
+    for name, build in app_module._BACKGROUND_TASKS:
+        app_module._start_component(name, build)
+    tasks = list(periodic._running.values())
+    assert [t.label for t in tasks] == [
+        name for name, _ in app_module._BACKGROUND_TASKS if name != "Analytics Sync"  # it is off
+    ]
+    assert app_module._failed_components == [] and all(t._running for t in tasks)
 
     await app_module._shutdown()
 
-    assert dlq_mod.get_dlq_scheduler() is None
-    assert pipe_mod.get_pipeline_scheduler() is None
-    assert dedup_mod._sweeper is None
-    assert poller_mod._poller is None
+    assert periodic._running == {} and not any(t._running for t in tasks)
 
 
 def test_no_read_with_a_database_session_runs_on_the_event_loop() -> None:

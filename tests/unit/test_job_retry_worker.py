@@ -277,7 +277,7 @@ async def test_a_retried_job_sees_its_retry_count(db, db_file, monkeypatch):
     ]
 
 
-async def test_without_job_retry_the_retry_count_is_not_read(db, db_file, monkeypatch):
+async def test_without_job_retry_the_retry_count_is_not_passed_on(db, db_file, monkeypatch):
     seen: List[Dict[str, Any]] = []
     destination = _Destination([])
     pipe = SimpleNamespace(
@@ -287,10 +287,8 @@ async def test_without_job_retry_the_retry_count_is_not_read(db, db_file, monkey
     )
     monkeypatch.setattr(pipeline_registry, "get", lambda name: pipe)
 
-    async def boom(self, job_id):
-        raise AssertionError("read without job_retry")
-
-    monkeypatch.setattr(WorkerExecutor, "_previous_retries", boom)
+    db.query(Job).update({"stats": {"retry_count": 2}})
+    db.commit()
 
     assert await _run(db_file, _payload(None)) is True
     assert seen[0]["retry_count"] == 0 and seen[0]["is_retry"] is False
@@ -357,15 +355,17 @@ async def test_an_unreadable_config_is_ignored(db, db_file, monkeypatch, caplog)
     assert "unreadable job_retry" in caplog.text
 
 
-async def test_earlier_retries_are_unknown_when_they_cannot_be_read(monkeypatch, caplog):
+async def test_earlier_retries_are_unknown_when_the_claim_failed(monkeypatch, caplog):
     executor = WorkerExecutor(database_url="postgresql://x/y")
 
     def broken() -> Any:
         raise RuntimeError("database down")
 
     monkeypatch.setattr(executor, "_async_session", broken)
-    assert await executor._previous_retries("j") is None
-    assert "earlier retries" in caplog.text
+    stats = JobStats()
+    assert await executor._claim_job("j", stats) is None  # runs it unclaimed
+    assert stats.earlier is None
+    assert "Could not claim job" in caplog.text
 
 
 async def test_no_retry_is_scheduled_when_earlier_retries_cannot_be_read(
@@ -375,10 +375,14 @@ async def test_no_retry_is_scheduled_when_earlier_retries_cannot_be_read(
     _register(monkeypatch, _Destination([DestinationError("kafka", "down")]))
     executor = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_file}")
 
-    async def unreadable(job_id: str) -> None:
-        return None
+    claim = executor._claim_job
 
-    monkeypatch.setattr(executor, "_previous_retries", unreadable)
+    async def unreadable(job_id: str, stats: JobStats) -> Any:
+        blocked = await claim(job_id, stats)
+        stats.earlier = None
+        return blocked
+
+    monkeypatch.setattr(executor, "_claim_job", unreadable)
     try:
         assert await executor.execute_job(_payload(JobRetryConfig(max_retries=5))) is False
     finally:
@@ -400,10 +404,13 @@ async def test_previous_retries_ignore_malformed_stats(db, db_file):
     try:
 
         async def read() -> Any:
-            previous = await executor._previous_retries("j")
-            assert previous is not None
-            assert abs((datetime.fromisoformat(previous.at) - _now()).total_seconds()) < 60
-            return previous.retries, previous.history
+            db.query(Job).update({"state": "dispatched"})
+            db.commit()
+            stats = JobStats()
+            assert await executor._claim_job("j", stats) is None
+            assert (earlier := stats.earlier) is not None
+            assert abs((datetime.fromisoformat(earlier.time_now()) - _now()).total_seconds()) < 60
+            return earlier.retries, earlier.error_history
 
         assert await read() == (0, [])  # no stats yet
         db.query(Job).update(
@@ -557,7 +564,7 @@ def test_local_mode_sends_nothing_while_the_backoff_runs(db, monkeypatch):
             return len(jobs)
 
     runner = PipelineRunner(ExecutionManager(db), JobManager(db), _Recorder(RateLimiter(db)))
-    track = {"finished": -1.0, "progress_at": 0.0, "warned_at": 0.0, "lease_checked_at": 0.0}
+    track = loop_mod.LoopState(progress_at=0.0, warned_at=0.0)
     monkeypatch.setattr(loop_mod, "CHECKPOINT_POLL_INTERVAL", 0)
     runner.execution_manager.claim_driver("e", "me", 60)
     for _ in range(3):

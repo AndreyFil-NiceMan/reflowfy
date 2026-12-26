@@ -27,8 +27,6 @@ from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.core.registry import PipelineRegistry, pipeline_registry
 from reflowfy.core.runtime_params import RuntimeParams
 from reflowfy.core.serialization import to_json_safe
-from reflowfy.execution.distributed_executor import ExecutionStatus
-from reflowfy.store.states import ExecutionState
 from reflowfy.transformations.registry import TransformationRegistry, transformation_registry
 
 
@@ -161,7 +159,7 @@ class TestConstructor:
     ) -> None:
         _pipeline_class("bad name!")
 
-        assert not pipeline_registry.exists("bad name!")
+        assert pipeline_registry.get("bad name!") is None
         assert "must contain only alphanumeric" in pipeline_registry.describe_missing("bad name!")
 
 
@@ -419,18 +417,6 @@ class TestParameterResolver:
             "plain": "no template",
         }
         assert ParameterResolver().extract_parameters(config) == {"env", "start", "end"}
-
-
-# ----- ExecutionStatus ----------------------------------------------------------------
-
-
-def test_success_rate_of_an_execution_without_jobs_is_zero() -> None:
-    assert ExecutionStatus("e", "p", ExecutionState.COMPLETED).success_rate == 0.0
-
-
-def test_success_rate() -> None:
-    status = ExecutionStatus("e", "p", ExecutionState.RUNNING, total_jobs=4, completed_jobs=3)
-    assert status.success_rate == 0.75
 
 
 # ----- pipeline discovery: sys.path handling -----------------------------------------

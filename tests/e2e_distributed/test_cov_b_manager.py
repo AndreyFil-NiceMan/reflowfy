@@ -247,7 +247,7 @@ class TestDLQ:
         assert row["pending"] >= 1 and row["oldest_pending_at"]
 
         failed = dlq.post(f"/dlq/pipelines/{REQUIRED}/dispatch")
-        assert failed.status_code == 500, failed.text
+        assert failed.status_code == 400, failed.text
         assert dlq.http.get(f"/dlq/jobs/{bad}").json()["retry_count"] == 2
         _cancel_pending(manager, REQUIRED)
 

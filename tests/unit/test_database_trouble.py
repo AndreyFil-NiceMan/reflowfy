@@ -24,17 +24,17 @@ from sqlalchemy.exc import DataError, OperationalError, PendingRollbackError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session, sessionmaker
 
+from manager_fakes import FakeDispatcher
 from reflowfy import AbstractPipeline, RuntimeParams, pipeline_registry
 from reflowfy.reflow_manager import content_dedup_scheduler as sweep_mod
 from reflowfy.reflow_manager import drive_loop as loop_mod
 from reflowfy.reflow_manager import pipeline_runner as runner_mod
-from reflowfy.reflow_manager import recovery as recovery_mod
+
 from reflowfy.reflow_manager import start as start_mod
 from reflowfy.reflow_manager import supervisor as sup
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.lease_keeper import LeaseKeeper, renew_every
-from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner, _PlanLease
 from reflowfy.reflow_manager.rate_limiter import RateLimiter
 from reflowfy.sources.static import StaticSource
@@ -82,7 +82,7 @@ def waits(monkeypatch) -> List[float]:
         return False
 
     monkeypatch.setattr(loop_mod, "_wait_unless_stopping", not_stopping)
-    monkeypatch.setattr(recovery_mod, "time", SimpleNamespace(sleep=asked.append))
+    monkeypatch.setattr(loop_mod.STOPPING, "wait", asked.append)
     monkeypatch.setattr(start_mod, "time", SimpleNamespace(sleep=asked.append))
     return asked
 
@@ -140,11 +140,11 @@ def _events(caplog) -> List[str]:
     return [getattr(record, "event", "") for record in caplog.records]
 
 
-class _Worker:
+class _Worker(FakeDispatcher):
     """A dispatcher whose jobs finish at once. ``fail_with`` ends the first send."""
 
     def __init__(self, db: Session, fail_with: Any = None) -> None:
-        self.db = db
+        super().__init__(db)
         self.fail_with = fail_with
 
     async def dispatch_jobs_batch(self, jobs, on_sent, **_kwargs) -> int:
@@ -163,12 +163,8 @@ class _Worker:
         pass
 
 
-class _LocalWorker(LocalDispatcher, _Worker):
-    def __init__(self, db: Session) -> None:
-        _Worker.__init__(self, db)
-
-    dispatch_jobs_batch = _Worker.dispatch_jobs_batch
-    close = _Worker.close
+class _LocalWorker(_Worker):
+    mode = "local"
 
 
 def _runner(db: Session, dispatcher: Any = None) -> PipelineRunner:
@@ -237,7 +233,7 @@ def test_no_transaction_is_open_while_the_plan_or_a_rate_hook_runs(db, monkeypat
 
 @pytest.mark.parametrize("error", TRANSIENT, ids=lambda e: type(e).__name__)
 @pytest.mark.parametrize(
-    "where", ["claim_driver", "changed_rate_limit", "heartbeat_snapshot", "store_job_counts"]
+    "where", ["claim_driver", "lock_rates", "heartbeat_snapshot", "store_job_counts"]
 )
 def test_a_healthy_run_outlives_a_database_error(db, monkeypatch, error, where) -> None:
     _execution(db)
@@ -252,7 +248,7 @@ def test_a_healthy_run_outlives_a_database_error(db, monkeypatch, error, where) 
 @pytest.mark.parametrize("error", TRANSIENT, ids=lambda e: type(e).__name__)
 def test_an_empty_plan_is_left_to_the_loop_when_the_database_fails(db, monkeypatch, error) -> None:
     _execution(db)
-    _failing_first(monkeypatch, ExecutionManager, "update_execution_state", error)
+    _failing_first(monkeypatch, ExecutionManager, "end_execution", error)
     assert _runner(db)._finish_empty_plan("e", "p") is False
 
 
@@ -351,7 +347,7 @@ def _drive_and_fail(db: Session, error: Exception) -> None:
 def test_a_failed_run_is_recorded_once_the_database_answers(db, monkeypatch, waits, caplog):
     _execution(db, plan_complete=False)
     _jobs(db, "pending")
-    _failing_first(monkeypatch, ExecutionManager, "update_execution_state", *TRANSIENT)
+    _failing_first(monkeypatch, ExecutionManager, "end_execution", *TRANSIENT)
 
     _drive_and_fail(db, ValueError("no such table"))
 
@@ -467,14 +463,15 @@ def test_the_supervisor_counts_only_the_plans_it_failed(plans, monkeypatch) -> N
     assert sup.dispatch_recoveries.labels(result="plan_failed")._value.get() == before
 
 
-async def test_local_mode_sweeps_plans_but_takes_no_loop_over(monkeypatch) -> None:
+def test_local_mode_sweeps_plans_but_takes_no_loop_over(monkeypatch) -> None:
     monkeypatch.setenv("EXECUTION_MODE", "local")
-    swept = Mock(side_effect=[{"x"}, asyncio.CancelledError])
+    swept = Mock(return_value={"x"})
     monkeypatch.setattr(sup, "_fail_plans", swept)
     monkeypatch.setattr(sup, "_candidates", lambda *_: pytest.fail("no takeover in local mode"))
     sessions = Mock()
-    with pytest.raises(asyncio.CancelledError):
-        await sup._watch(sessions)
+    supervisor = sup.Supervisor(sessions)
+    supervisor.tick()
+    supervisor.tick()
     assert swept.call_args.args == (sessions, {"x"})  # what the first sweep saw
 
 
@@ -628,15 +625,15 @@ def _postgres(**results: Any) -> MagicMock:
 def test_postgresql_tells_the_time_and_other_databases_do_not(db, monkeypatch) -> None:
     session = _postgres()
     session.execute.return_value.scalar_one.return_value = T0
-    assert token_bucket.database_now(session) == T0
+    assert token_bucket.bucket_now(session) == T0
     assert "clock_timestamp()" in str(session.execute.call_args.args[0])
     assert RateLimiter(session)._now() == T0
-    monkeypatch.setattr(token_bucket, "utc_now", lambda: T0)
-    assert token_bucket.database_now(db) == T0
+    monkeypatch.setattr(token_bucket, "host_now", lambda: T0)
+    assert token_bucket.bucket_now(db) == T0
 
 
 async def test_a_worker_takes_by_the_clock_that_came_with_the_row(monkeypatch) -> None:
-    monkeypatch.setattr(token_bucket, "utc_now", lambda: T0 + timedelta(hours=1))
+    monkeypatch.setattr(token_bucket, "host_now", lambda: T0 + timedelta(hours=1))
     session = _postgres()
     row = _bucket(T0 - timedelta(seconds=0.5))
     result = MagicMock()
@@ -657,7 +654,7 @@ async def test_a_worker_takes_by_the_clock_that_came_with_the_row(monkeypatch) -
 
 def test_the_job_bucket_recovers_from_a_clock_set_back(db, monkeypatch) -> None:
     now = [T0]
-    monkeypatch.setattr(token_bucket, "utc_now", lambda: now[0])
+    monkeypatch.setattr(token_bucket, "host_now", lambda: now[0])
     db.add(_bucket(T0 + timedelta(seconds=30), rate=1.0))
     db.commit()
     limiter = RateLimiter(db)
@@ -784,8 +781,6 @@ def test_recovery_looks_twice_before_it_fails_a_plan_whose_lease_is_old(db, monk
     old = _now() - timedelta(hours=1)
     _execution(db, plan_complete=False, created_at=old, driver_id="plan:x", driver_heartbeat_at=old)
     looks: List[str] = []
-    monkeypatch.setattr(
-        "reflowfy.reflow_manager.recovery.time.sleep", lambda _: looks.append(_row(db).state)
-    )
+    monkeypatch.setattr(loop_mod.STOPPING, "wait", lambda _: looks.append(_row(db).state))
     assert _runner(db)._recover_plan("e") is False
     assert looks and "failed" not in looks and _row(db).state == "failed"

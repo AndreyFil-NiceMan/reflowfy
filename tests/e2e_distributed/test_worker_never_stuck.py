@@ -55,12 +55,15 @@ def test_a_large_parked_job_resumes_and_is_deduplicated(
 
 
 @pytest.mark.chaos
+@pytest.mark.exclusive_manager
 def test_a_worker_whose_job_never_returns_fails_it_and_restarts(
     manager: Manager, sink: Sink, channel: str, params: Params
 ):
     """JOB_TIMEOUT_SECONDS is 60 on the stack (scripts/e2e-distributed.override.yml). The
     jobs behind the hung one on its partition arrive too, each once, and so does a run
-    started after it: the message of the hung job was committed, not delivered again."""
+    started after it: the message of the hung job was committed, not delivered again.
+
+    One at a time: a worker another test kills meanwhile leaves the hung job a second attempt."""
     execution = manager.run("dist_never_stuck", params(scenario="hang", total=30))
     stats = manager.wait(execution, timeout=240)
 

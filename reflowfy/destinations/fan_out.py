@@ -45,11 +45,11 @@ from typing import (
     cast,
 )
 
+from reflowfy.core.record_steps import Skipped
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.record import (
     DestinationOrList,
     RecordDestination,
-    RouteSkip,
     RouteTargets,
     is_routable,
 )
@@ -113,20 +113,20 @@ class FanOut(RecordDestination):
         runtime_params: Any,
         positions: Optional[Sequence[int]] = None,
         total: Optional[int] = None,
-    ) -> List[Union[RouteTargets, RouteSkip]]:
+    ) -> List[Union[RouteTargets, Skipped]]:
         at = list(positions) if positions is not None else list(range(len(records)))
         of = total if total is not None else len(records)
-        results: List[Union[RouteTargets, RouteSkip]] = [[] for _ in records]
+        results: List[Union[RouteTargets, Skipped]] = [[] for _ in records]
         for item in self._targets:
             optional = id(item) in self._optional
             if not isinstance(item, RecordDestination):
                 for targets in results:
-                    if not isinstance(targets, RouteSkip):
+                    if not isinstance(targets, Skipped):
                         targets.append((item, optional))
                 continue
             # Only the records no earlier one skipped: a skip drops the record, so a
             # later destination's on_error must not fail the job over it.
-            live = [i for i, targets in enumerate(results) if not isinstance(targets, RouteSkip)]
+            live = [i for i, targets in enumerate(results) if not isinstance(targets, Skipped)]
             # Its own function, timeout, concurrency and on_error; its failure names it.
             chosen = await item._targets_of(
                 [records[i] for i in live],
@@ -136,8 +136,8 @@ class FanOut(RecordDestination):
             )
             for index, theirs in zip(live, chosen):
                 targets = cast(RouteTargets, results[index])  # live: not skipped
-                if isinstance(theirs, RouteSkip):
-                    results[index] = RouteSkip(f"{item.name}: {theirs.reason}")
+                if isinstance(theirs, Skipped):
+                    results[index] = Skipped(f"{item.name}: {theirs.reason}")
                 else:
                     # Optional in the fan-out makes all it chooses optional.
                     targets.extend((d, opt or optional) for d, opt in theirs)

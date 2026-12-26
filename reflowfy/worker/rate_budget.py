@@ -10,29 +10,46 @@ from reflowfy.core.exceptions import PipelineError
 from reflowfy.execution.record_rate import LEASE_MAX
 from reflowfy.store.rate_budget import redeem
 from reflowfy.store.token_bucket import Grant
-from reflowfy.worker.job_stats import JobStats
+
+
+class JobBudget:
+    """One delivery's record-rate budget from the manager's rate scheduler: what came with
+    its message, what its claim read, and what it asked for since."""
+
+    def __init__(self, execution_id: str, job_id: str, reservation: Optional[str] = None) -> None:
+        self.execution_id = execution_id
+        self.job_id = job_id
+        self.reservation = reservation
+        self.saved_reservation: Optional[str] = None
+        self.rate = 0.0  # records/min; 0: no limit now
+        self.revision = 0
+        self.preallocated = 0
+        self.refills = 0
 
 
 class BudgetClient:
-    def __init__(self, client: httpx.AsyncClient, stats: JobStats) -> None:
+    def __init__(
+        self, client: httpx.AsyncClient, budget: JobBudget, claim_token: Optional[str]
+    ) -> None:
         self.client = client
-        self.stats = stats
+        self.budget = budget
+        self.claim_token = claim_token
 
     async def __call__(self, key: str, want: int) -> Optional[Grant]:
-        stats = self.stats
-        count = redeem(stats.reservation, stats.saved_reservation, stats.revision)
-        stats.reservation = None
+        budget = self.budget
+        count = redeem(budget.reservation, budget.saved_reservation, budget.revision)
+        budget.reservation = None
         if count:
-            stats.preallocated = count
-            return Grant(count, stats.scheduled_rate / 60, revision=stats.revision)
+            budget.preallocated = count
+            return Grant(count, budget.rate / 60, revision=budget.revision)
         token = scheduler_token()
         response = await self.client.post(
             BUDGET_PATH,
             headers={"Authorization": f"Bearer {token}"} if token else {},
             json={
-                "execution_id": stats.run_id,
-                "job_id": stats.budget_job_id,
-                "claim": stats.claim_token,
+                "execution_id": budget.execution_id,
+                "job_id": budget.job_id,
+                "claim": self.claim_token,
                 "want": min(LEASE_MAX, want),
             },
         )
@@ -44,13 +61,13 @@ class BudgetClient:
             )
         response.raise_for_status()
         data = response.json()
-        stats.revision = int(data["revision"])
-        stats.scheduled_rate = float(data["rate"]) * 60
-        stats.refills += 1
+        budget.revision = int(data["revision"])
+        budget.rate = float(data["rate"]) * 60
+        budget.refills += 1
         return Grant(
             int(data["count"]),
             float(data["rate"]),
             float(data["remaining"]),
             time.monotonic(),
-            stats.revision,
+            budget.revision,
         )

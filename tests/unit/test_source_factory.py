@@ -1,5 +1,10 @@
 """Round-trip (type, config) -> instance for every built-in source."""
 
+import subprocess
+import sys
+
+import pytest
+
 from reflowfy.factories.source_factory import SourceFactory
 from reflowfy.sources.static import StaticSource
 from reflowfy.sources.mock import MockSource
@@ -42,7 +47,24 @@ def test_roundtrip_sql_source():
 
 
 def test_unknown_type_raises():
-    import pytest
-
     with pytest.raises(ValueError, match="Unknown source type"):
         SourceFactory.create("NopeSource", {})
+
+
+def test_a_worker_without_boto3_is_told_to_install_it():
+    """It said the source had to be in the project's sources/ directory."""
+    script = (
+        "import sys; sys.modules['boto3'] = None\n"
+        "from reflowfy.factories.source_factory import SourceFactory\n"
+        "assert 'ElasticSource' in SourceFactory._registry\n"
+        "SourceFactory.create('S3Source', {'bucket': 'b'})\n"
+    )
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert "Unknown source type: 'S3Source'" in done.stderr
+    assert "pip install boto3" in done.stderr
+
+
+def test_an_s3_source_that_is_not_registered_names_the_extra(monkeypatch):
+    monkeypatch.delitem(SourceFactory._registry, "S3Source")
+    with pytest.raises(ValueError, match=r"needs boto3 on every service: pip install"):
+        SourceFactory.create("S3Source", {"bucket": "b"})

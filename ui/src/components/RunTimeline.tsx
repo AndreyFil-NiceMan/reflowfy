@@ -3,10 +3,9 @@ import { Link } from 'react-router-dom'
 import { ChevronsDownUp, ChevronsUpDown } from 'lucide-react'
 import type { Counted } from '../api/runs'
 import type { Execution, Pipeline, Schedule } from '../api/types'
-import { clock, countdown, dayClock, duration, num, plural, rate, short, triggerLabel } from '../lib/format'
+import { clock, countdown, duration, num, plural, rate } from '../lib/format'
 import { jobCount, noJobs } from '../lib/noJobs'
 import {
-  DAY,
   HOUR,
   KINDS,
   MIN,
@@ -30,9 +29,10 @@ import {
   type Totals,
   type Window,
 } from '../lib/timeline'
-import { StateBadge } from './bits'
+import { StateBadge, stateLabel } from './bits'
 import { FolderToggle, useClosedFolders } from './folders'
-import { Tip as Hint } from './controls'
+import { ChartTip, Facts, Ticks, at, bad, runFacts, spanText, useWidth } from './chartParts'
+import { Tip } from './controls'
 import type { TimeRange } from './TimeRangeBar'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -42,14 +42,7 @@ import { Kbd } from '@/components/ui/kbd'
 /** The kinds of bar the legend switches off and on. */
 const BARS = [...KINDS, 'scheduled'] as const
 type Bar = (typeof BARS)[number]
-const LABEL: Record<Bar, string> = {
-  completed: 'Completed',
-  running: 'Running',
-  failed: 'Failed',
-  paused: 'Paused',
-  cancelled: 'Cancelled',
-  scheduled: 'Scheduled',
-}
+const barLabel = (bar: Bar) => (bar === 'scheduled' ? 'Scheduled' : stateLabel(bar))
 
 const LANE = 22
 const BAR_TOP = 9
@@ -85,39 +78,7 @@ interface Group {
 const byNeed = (name: string, rows: Row[]) => [rows.some((r) => r.totals.failed > 0), rows.some((r) => r.active), name] as const
 const inOrder = (a: ReturnType<typeof byNeed>, b: ReturnType<typeof byNeed>) => Number(b[0]) - Number(a[0]) || Number(b[1]) - Number(a[1]) || a[2].localeCompare(b[2])
 
-export const at = (t: number) => {
-  const text = dayClock(new Date(t).toISOString())
-  return text.startsWith('Today') ? clock(t) : text
-}
 const seconds = (t: number) => `${clock(t)}:${String(new Date(t).getSeconds()).padStart(2, '0')}`
-/** A length of time without its empty parts: "6 hours", "2 days". */
-export function spanText(ms: number): string {
-  const parts: [number, string][] = [
-    [DAY, 'day'],
-    [HOUR, 'hour'],
-    [MIN, 'minute'],
-  ]
-  const [unit, word] = parts.find(([u]) => ms >= u * 0.999) ?? [1000, 'second']
-  const n = Math.round((ms / unit) * 10) / 10
-  return `${n} ${word}${n === 1 ? '' : 's'}`
-}
-
-/** The width of an element, followed; a page with no layout (a test) gets a plausible one. */
-export function useWidth() {
-  const ref = useRef<HTMLDivElement>(null)
-  const [width, setWidth] = useState(900)
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const read = () => el.clientWidth > 0 && setWidth(el.clientWidth)
-    read()
-    const seen = new ResizeObserver(read)
-    seen.observe(el)
-    return () => seen.disconnect()
-  }, [])
-  return [ref, width] as const
-}
-
 /** Every run in the range on one axis, a row per pipeline under the folder of its file. Drag,
  * Ctrl + scroll and the keys change the range, which the page holds. */
 export function RunTimeline({
@@ -358,7 +319,7 @@ export function RunTimeline({
               key={k}
               type="button"
               aria-pressed={!hidden.has(k)}
-              title={hidden.has(k) ? `Show ${LABEL[k].toLowerCase()} runs` : `Hide ${LABEL[k].toLowerCase()} runs`}
+              title={hidden.has(k) ? `Show ${barLabel(k).toLowerCase()} runs` : `Hide ${barLabel(k).toLowerCase()} runs`}
               onClick={() => {
                 const next = new Set(hidden)
                 if (!next.delete(k)) next.add(k)
@@ -366,7 +327,7 @@ export function RunTimeline({
               }}
             >
               <i className={`rt-${k}`} aria-hidden="true" />
-              {LABEL[k]} <span className="num">{num(count[k])}</span>
+              {barLabel(k)} <span className="num">{num(count[k])}</span>
             </button>
           ))}
         </CardAction>
@@ -401,11 +362,11 @@ export function RunTimeline({
           <div className="rt-name">
             <Input type="search" placeholder="Filter pipelines" aria-label="Filter pipelines" value={filter} onChange={(e) => setFilter(e.target.value)} />
             {folders.length > 1 && (
-              <Hint text={allClosed ? 'Open all folders' : 'Close all folders'}>
+              <Tip text={allClosed ? 'Open all folders' : 'Close all folders'}>
                 <Button variant="ghost" size="icon" aria-label={allClosed ? 'Open all folders' : 'Close all folders'} disabled={Boolean(wanted)} onClick={() => setAll(folders, !allClosed)}>
                   {allClosed ? <ChevronsUpDown aria-hidden="true" /> : <ChevronsDownUp aria-hidden="true" />}
                 </Button>
-              </Hint>
+              </Tip>
             )}
           </div>
           <div className="rt-track" ref={axis}>
@@ -470,29 +431,12 @@ export function RunTimeline({
         </span>
       </p>
       {over && pointer && !drag?.on && (
-        <Tip x={pointer.clientX} y={pointer.clientY}>
+        <ChartTip x={pointer.clientX} y={pointer.clientY}>
           <Told over={over} now={now} view={view} />
-        </Tip>
+        </ChartTip>
       )}
     </Card>
   )
-}
-
-/** The round times of an axis; the parent is as wide as the window. With `now`, those under its “Now” label are left out. */
-export function Ticks({ view, width, now }: { view: Window; width: number; now?: number }) {
-  const [from, to] = view
-  const x = (t: number) => ((t - from) / (to - from)) * width
-  const step = stepFor(to - from, width / 88)
-  const label = now !== undefined && now > from && now < to ? x(now) : null
-  return ticks(view, step).map((t) => {
-    const midnight = clock(t) === '00:00'
-    if (x(t) < 22 || x(t) > width - 22 || (label !== null && Math.abs(x(t) - label) < 44)) return null
-    return (
-      <span key={t} className={`rt-tick num${midnight && step < DAY ? ' is-day' : ''}`} style={{ left: x(t) }}>
-        {midnight ? new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : clock(t)}
-      </span>
-    )
-  })
 }
 
 /** A folder of pipelines: closed, it says when any of them ran and whether one failed. */
@@ -528,7 +472,7 @@ function One({ e, item, now, on, style, pointed, onOpen }: { e: Execution; item:
   const kind = kindOf(e)
   const done = e.jobs.completed + e.jobs.deduplicated + e.jobs.failed
   const counts = !e.completed_at && !noJobs(e) && e.total_jobs > 0
-  const label = `${e.pipeline_name}: ${e.state === 'pending' ? 'Planning' : LABEL[kind]}, started ${at(startOf(e))}, ${duration(endOf(e, now) - startOf(e))}, ${jobCount(e)}${e.jobs.failed ? `, ${num(e.jobs.failed)} failed` : ''}`
+  const label = `${e.pipeline_name}: ${e.state === 'pending' ? 'Planning' : barLabel(kind)}, started ${at(startOf(e))}, ${duration(endOf(e, now) - startOf(e))}, ${jobCount(e)}${e.jobs.failed ? `, ${num(e.jobs.failed)} failed` : ''}`
   return (
     <button type="button" className={`rt-bar rt-${kind}${on ? ' is-on' : ''}`} style={style} aria-label={label} aria-pressed={on} data-run={e.execution_id} onClick={() => onOpen(e)} {...pointed({ kind: 'runs', runs: [e] })}>
       {counts && item.width > 96 && <span className="num">{`${num(done)} / ${num(e.total_jobs)}`}</span>}
@@ -569,36 +513,6 @@ function Flag({ at: px, width, children }: { at: number; width: number; children
     <span ref={ref} className="rt-flag num" style={{ left: Math.min(Math.max(px, half), width - half) }}>
       {children}
     </span>
-  )
-}
-
-const TIP_WIDTH = 290
-
-export function Tip({ x, y, children }: { x: number; y: number; children: ReactNode }) {
-  const below = y < window.innerHeight * 0.6
-  return (
-    <div className="rt-tip" aria-hidden="true" style={{ left: Math.max(8, Math.min(window.innerWidth - TIP_WIDTH - 8, x + 14)), ...(below ? { top: y + 18 } : { bottom: window.innerHeight - y + 14 }) }}>
-      {children}
-    </div>
-  )
-}
-
-type Fact = [name: string, value: ReactNode]
-export const bad = (n: number) => <span className="fail">{num(Math.round(n))}</span>
-
-function Facts({ of }: { of: (Fact | false)[] }) {
-  return (
-    <dl className="rt-facts">
-      {of.map(
-        (f) =>
-          f && (
-            <div key={f[0]}>
-              <dt>{f[0]}</dt>
-              <dd className="num">{f[1]}</dd>
-            </div>
-          ),
-      )}
-    </dl>
   )
 }
 
@@ -651,17 +565,5 @@ function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
   )
 }
 
-/** What the hover and the side panel both say of a run. */
-export function runFacts(e: Execution, now: number): (Fact | false)[] {
-  const end = finishAt(e, now)
-  return [
-    ['Started', `${at(startOf(e))}, ${triggerLabel(e.triggered_by).toLowerCase()}`],
-    [e.completed_at ? 'Took' : 'Running for', duration(endOf(e, now) - startOf(e))],
-    ['Jobs', noJobs(e) ? jobCount(e) : `${num(e.jobs.completed + e.jobs.deduplicated + e.jobs.failed)} of ${num(e.total_jobs)}`],
-    e.jobs.failed > 0 && ['Failed jobs', bad(e.jobs.failed)],
-    e.records_known && ['Records out', short(e.records_out)],
-    end !== null && ['Done at about', at(end)],
-  ]
-}
-
-export { Facts }
+// RunPanel still imports them from here.
+export { Facts, runFacts }

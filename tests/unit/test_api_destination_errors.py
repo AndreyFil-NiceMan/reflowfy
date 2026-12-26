@@ -14,6 +14,7 @@ import logging
 import time
 import traceback
 from typing import Any, Callable, List
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -25,8 +26,8 @@ from reflowfy.core.http_errors import (
     log_response_body,
     retry_after_seconds,
 )
-from reflowfy.destinations.api import api_destination
-from reflowfy.destinations.base import BaseDestination, RetryConfig
+from reflowfy.destinations.api import ApiDestination, api_destination
+from reflowfy.destinations.base import RetryConfig
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.destinations.pool import loop_pool_scope
 
@@ -299,10 +300,11 @@ class TestHealth:
         assert sorted(r.url.host for r in seen) == ["a.test", "b.test"]
 
     async def test_no_key_means_no_cache(self):
-        class NoKey(BaseDestination):
+        class NoKey(ApiDestination):
             probes = 0
 
-            async def send(self, records: Any, metadata: Any = None) -> None: ...
+            def health_key(self) -> Any:
+                return None
 
             async def health_check(self) -> bool:
                 async def probe() -> bool:
@@ -312,7 +314,7 @@ class TestHealth:
                 return await self._cached_health(probe)
 
         async with loop_pool_scope():
-            dest = NoKey({})
+            dest = NoKey(url="http://a.test")
             await dest.health_check()
             await dest.health_check()
         assert NoKey.probes == 2
@@ -361,7 +363,7 @@ class TestRequestsHttpxRefusesToBuild:
         async def client() -> Any:
             return type("C", (), {"request": staticmethod(request)})()
 
-        setattr(dest, "_get_client", client)
+        setattr(dest, "_open", client)
         return dest, calls
 
     @pytest.mark.parametrize(
@@ -393,9 +395,10 @@ class TestRequestsHttpxRefusesToBuild:
 
     async def test_a_connection_error_names_the_host_not_the_path_or_credentials(self) -> None:
         dest = api_destination(url="https://user:SECRET@api.example.com:8443/users/7?t=1")
-        dest._client = type(
+        client = type(
             "C", (), {"request": staticmethod(self._raise(httpx.ConnectError("refused")))}
         )()
+        dest._open = AsyncMock(return_value=client)
 
         with pytest.raises(DestinationError) as info:
             await dest.send([{"id": 1}])

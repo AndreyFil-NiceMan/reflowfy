@@ -12,7 +12,6 @@ import typer
 from typer.testing import CliRunner
 
 from reflowfy.core.planning import PlannedJob
-from reflowfy.cli.commands import init_cmd
 from reflowfy.cli.commands import test as test_cmd
 from reflowfy.cli.commands import preview_report as report_mod
 from reflowfy.cli.commands import preview_inputs as inputs_mod
@@ -119,7 +118,6 @@ def test_init_still_scaffolds_a_project_when_the_package_files_are_unreadable(
     def broken() -> Path:
         raise OSError("package data missing")
 
-    monkeypatch.setattr(init_cmd, "get_package_path", broken)
     monkeypatch.setattr(project_mod, "get_package_path", broken)
     monkeypatch.setattr(console, "_width", 300)
 

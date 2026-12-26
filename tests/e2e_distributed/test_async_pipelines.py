@@ -109,7 +109,8 @@ class TestAsyncFailures:
         assert "dist_lookup_user" in error and "record 13: " in error, error
 
         sink.api_rules(channel, status_by_id={})
-        retry = manager.post(f"/executions/{execution}/retry-failed")
+        # Forced: a history not synced yet is a 409, and no part of this test.
+        retry = manager.post(f"/executions/{execution}/retry-failed", params={"force": "true"})
 
         assert retry.status_code == 200 and retry.json()["requeued"] == 1, retry.text
         assert manager.wait(execution)["state"] == "completed"

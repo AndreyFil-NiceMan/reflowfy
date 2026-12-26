@@ -23,6 +23,7 @@ from reflowfy import DestinationError, ibm_mq_destination
 from reflowfy.testing.cassette import Session, UnmockedCallError, activate
 from tests.e2e.ibm_mq_queue import Message, Queue
 from tests.e2e.polling import POLL_INTERVAL
+from tests.e2e.test_record_rate_limit import _manager_events
 
 REFLOW_MANAGER_URL = os.getenv("E2E_REFLOW_MANAGER_URL", "http://localhost:8002")
 PIPELINE_NAME = "e2e_ibm_mq_test"
@@ -211,7 +212,8 @@ def test_a_job_stopped_half_way_leaves_whole_units_and_its_retry_the_rest(
     for q in (queue, second_queue):
         assert _ids(q.take_all()) == list(range(1, 501))
 
-    resp = manager.post(f"/executions/{execution}/retry-failed")
+    # Forced: a history not synced yet is a 409, and no part of this test.
+    resp = manager.post(f"/executions/{execution}/retry-failed", params={"force": "true"})
     assert resp.status_code == 200, resp.text
 
     _job(manager, execution, "completed")
@@ -256,7 +258,8 @@ def test_retry_failed_sends_only_what_a_full_queue_refused(manager, small_queue)
     # Whole units of work only, though the queue had room for 200 more.
     assert _ids(small_queue.take_all()) == list(range(1, 501))
 
-    resp = manager.post(f"/executions/{execution}/retry-failed")
+    # Forced: a history not synced yet is a 409, and no part of this test.
+    resp = manager.post(f"/executions/{execution}/retry-failed", params={"force": "true"})
     assert resp.status_code == 200, resp.text
 
     messages = small_queue.take_until(lambda: _finished(manager, execution))
@@ -267,8 +270,9 @@ def test_retry_failed_sends_only_what_a_full_queue_refused(manager, small_queue)
 def test_a_retried_send_goes_on_from_the_first_unit_not_written(manager, small_queue):
     execution = _start(manager, queue=SMALL_QUEUE, count=1600, attempts=60)
 
-    # The queue is full after 500 of them; this reader makes room while the job retries.
-    time.sleep(2)
+    # The queue is full after 500 of them; once the job has met that and retries, this
+    # reader makes room. (After a fixed wait, a busy machine had not filled it yet.)
+    _manager_events(execution, "step_retry")
     messages = small_queue.take_until(lambda: _finished(manager, execution))
 
     job = _job(manager, execution, "completed")

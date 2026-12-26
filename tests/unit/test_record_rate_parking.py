@@ -20,6 +20,7 @@ from reflowfy.core.delivery import current_delivery
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.core.exceptions import PermanentDestinationError
+from reflowfy.core.job_retry import JobRetryConfig
 from reflowfy.core.pipeline_starts import start_pipeline
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.runtime_params import RuntimeParams
@@ -36,11 +37,13 @@ from reflowfy.store.models import Base, Execution, Job, PipelineStart, Processed
 from reflowfy.store.token_bucket import record_bucket_key
 from reflowfy.transformations.base import BaseTransformation
 from reflowfy.transformations.decorators import transformation
+from reflowfy.observability.metrics import JobOutcome
 from reflowfy.worker import executor as executor_mod
 from reflowfy.worker import parking
 from reflowfy.worker.executor import WorkerExecutor
-from reflowfy.worker.job_stats import merge_parked_stats
+from reflowfy.worker.job_stats import STATS, JobStats, merge_parked_stats
 from reflowfy.worker.parking import ParkPlan
+from reflowfy.worker.rate_budget import JobBudget
 
 pytestmark = pytest.mark.real_claim
 
@@ -98,7 +101,7 @@ def db(db_file) -> Session:
     )
     session.add(Job(job_id="j", execution_id="e", job_payload={}, batch_number=1, state="pending"))
     session.commit()
-    RateLimiter(session).ensure_bucket(record_bucket_key(PIPE, "e"), RATE)
+    RateLimiter(session).set_bucket_rate(record_bucket_key(PIPE, "e"), RATE)
     yield session
     session.close()
     engine.dispose()
@@ -189,6 +192,10 @@ async def test_a_fan_out_to_a_pipeline_is_not_parked() -> None:
     both = fan_out(_Sent(), pipeline_destination(_PushChild.name))
     await both.route([{"id": 1}], {})
     assert parking.why_not_parked(both) == "it sends to a pipeline"
+    # A destination of the project says so itself.
+    alone = _Sent()
+    setattr(alone, "why_not_parked", lambda: "it writes one file per job")
+    assert parking.why_not_parked(alone) == "it writes one file per job"
 
 
 def test_resume_delay_is_a_token_away_a_little_early() -> None:
@@ -203,16 +210,15 @@ def test_a_plan_round_trips_through_json() -> None:
     plan = ParkPlan(records=[{"id": (1, 2)}], runtime_params={"x": 1}, starts=[start])
     value = plan.to_json()
     assert value["records"] == [{"id": [1, 2]}]  # as the column will hold it
-    back = ParkPlan.from_json(value, {"records_output": 3})
+    back = ParkPlan.from_json(value)
     assert back is not None
     assert back.records == [{"id": [1, 2]}] and back.runtime_params == {"x": 1}
-    assert back.starts == [start] and back.previous_stats == {"records_output": 3}
-    assert ParkPlan.from_json(value, "not stats").previous_stats is None
+    assert back.starts == [start]
 
 
 @pytest.mark.parametrize("value", [None, [], {"records": "x", "runtime_params": {}}, {}])
 def test_a_column_without_a_plan_reads_as_none(value) -> None:
-    assert ParkPlan.from_json(value, None) is None
+    assert ParkPlan.from_json(value) is None
 
 
 @pytest.mark.parametrize("bad", [{"when": object()}, {"x": float("nan")}])
@@ -254,6 +260,41 @@ def test_merged_stats_add_up_the_deliveries() -> None:
     assert merged["throughput_records_per_second"] == round(12 / 110, 2)
     assert merge_parked_stats(None, now) is now
     assert "steps" not in merged
+
+
+def test_a_failed_optional_destination_of_an_earlier_slice_is_still_told() -> None:
+    """The last slice's 0 replaced it: the console and the history showed no failure."""
+    failed = {"destinations": 2, "destinations_failed_optional": 1}
+    worked = {"destinations": 1, "destinations_failed_optional": 0}
+
+    for first, last in ((failed, worked), (worked, failed), (failed, {})):
+        merged = merge_parked_stats(first, last)
+        assert (merged["destinations"], merged["destinations_failed_optional"]) == (2, 1)
+    assert "destinations" not in merge_parked_stats({}, {})
+
+
+def test_every_stat_says_how_two_deliveries_make_one() -> None:
+    """A stat missing from the table silently kept only a parked job's last delivery's."""
+    stats = JobStats()
+    stats.budget = JobBudget("e", "j")
+    stats.end_time = stats.start_time + 1
+    stats.steps = [{}]
+    stats.timeline = [{"duration_ms": 1.0}]
+    stats.error_type = stats.destination_type = stats.trace_id = "x"
+    stats.dedup_waits = stats.record_rate_parks = 1
+    stats.destinations = stats.destinations_failed_optional = stats.retry_count = 1
+    stats.sent_by_earlier_run = stats.transformed_per_slice = True
+    stats.step_retries = {"s": 1}
+    stats.source_fetches = {"S": {}}
+    stats.error_history = []
+    stats.record_rate_limit = 60.0
+    stats.started_pipelines = {"p": {"runs": 1}}
+
+    keys = set()
+    for ending in (None, *JobOutcome):
+        stats.ending = ending
+        keys |= set(stats.to_dict())
+    assert keys == set(STATS)
 
 
 def test_merged_stats_keep_the_steps_of_the_first_delivery() -> None:
@@ -682,7 +723,7 @@ async def test_a_retry_after_part_of_a_send_asks_for_the_child_with_every_record
     db, db_file, monkeypatch, seconds: str, per_slice: bool
 ) -> None:
     """The records its failed run had sent were left out of the child run's as well."""
-    from reflowfy.core.record_rate import report_sent
+    from reflowfy.core.delivery import report_sent
 
     class Partly(_Sent):
         broken = True
@@ -766,11 +807,11 @@ async def test_a_parked_job_is_not_a_scheduled_retry_and_its_progress_counts(
 ) -> None:
     from datetime import timedelta
 
-    from reflowfy.store.token_bucket import utc_now
+    from reflowfy.store.db_clock import host_now
 
     _register(monkeypatch, _Sent())
     assert await _run(db_file, _payload()) is True
-    db.query(Job).update({"next_attempt_at": utc_now() + timedelta(minutes=1)})
+    db.query(Job).update({"next_attempt_at": host_now() + timedelta(minutes=1)})
     db.commit()
     jobs = JobManager(db)
     assert jobs.count_scheduled_retries("e") == 0
@@ -778,18 +819,23 @@ async def test_a_parked_job_is_not_a_scheduled_retry_and_its_progress_counts(
 
 
 def test_the_stall_warning_waits_while_parked_jobs_move_on() -> None:
-    from reflowfy.reflow_manager.drive_loop import DriveLoop
+    from reflowfy.reflow_manager.drive_loop import DriveLoop, LoopState
 
     progress = iter([5, 5, 10])
     loop = SimpleNamespace(
         job_manager=SimpleNamespace(parked_progress=lambda execution_id: next(progress))
     )
-    track: Dict[str, float] = {"parked_sent": 0.0, "progress_at": 0.0}
+    track = LoopState(progress_at=0.0, warned_at=0.0)
     now = time.time()
     assert DriveLoop._parked_progressed(cast(Any, loop), "e", track, now) is True
-    assert track == {"parked_sent": 5.0, "progress_at": now}
+    assert (track.parked_sent, track.progress_at) == (5, now)
     assert DriveLoop._parked_progressed(cast(Any, loop), "e", track, now + 1) is False
-    assert DriveLoop._parked_progressed(cast(Any, loop), "e", {}, now) is True
+    assert (
+        DriveLoop._parked_progressed(
+            cast(Any, loop), "e", LoopState(progress_at=0.0, warned_at=0.0), now
+        )
+        is True
+    )
 
 
 async def test_resuming_outside_a_job_has_no_start_buffer() -> None:
@@ -1125,7 +1171,7 @@ async def test_disconnect_during_checkpoint_preserves_every_record(
 
     async def disconnect(self, execution_id, job_id, stats, retry, **kwargs):
         nonlocal failures
-        if stats.parked and failures < 4:
+        if stats.ending is JobOutcome.PARKED and failures < 4:
             if committed and failures == 0:
                 await original(self, execution_id, job_id, stats, retry, **kwargs)
             failures += 1
@@ -1141,6 +1187,39 @@ async def test_disconnect_during_checkpoint_preserves_every_record(
     assert await _run(db_file, _payload())
     assert _ids(destination.sent) == list(range(12))
     assert _job(db).state == "completed"
+
+
+async def test_a_park_that_job_retry_takes_over_keeps_what_its_slice_asked_for(
+    db, db_file, monkeypatch
+) -> None:
+    """The write that parks the job fails, and JOB_TIMEOUT_SECONDS ends it before the next try.
+    Its position was saved without the plan, and the child run lacked that slice's records."""
+
+    @transformation(per_record=True, name="record_rate_parking_asks_each")
+    def asks_each(record: Any, params: Any) -> Any:
+        start_pipeline(_PushChild.name, records=[record["id"]])
+        return record
+
+    destination = _Sent()
+    _register(monkeypatch, destination, steps=[asks_each])
+    original = WorkerExecutor._write_job_row
+    failed = []
+
+    async def refused_once(self, execution_id, job_id, stats, retry, **kwargs):
+        if stats.ending is JobOutcome.PARKED and not failed:
+            failed.append(True)
+            raise RuntimeError("the write is refused once")
+        return await original(self, execution_id, job_id, stats, retry, **kwargs)
+
+    monkeypatch.setenv("JOB_TIMEOUT_SECONDS", "1")
+    monkeypatch.setattr(WorkerExecutor, "_save_retry_delays", (30.0,))
+    monkeypatch.setattr(WorkerExecutor, "_write_job_row", refused_once)
+    payload = _payload()
+    payload["metadata"]["job_retry"] = JobRetryConfig(max_retries=1, backoff_seconds=0).to_dict()
+    assert (await _until_done(db, db_file, payload)).state == "completed"
+    assert failed and _ids(destination.sent) == list(range(12))
+    [row] = db.query(PipelineStart).all()
+    assert sorted(row.records) == list(range(12))
 
 
 async def _until_done(db: Any, db_file: str, payload: Dict[str, Any]) -> Job:
@@ -1497,7 +1576,7 @@ async def test_a_slice_sent_by_a_failed_run_keeps_the_jobs_child_run(
     db, db_file, monkeypatch
 ) -> None:
     """The first slice arrived, then its delivery failed; another job sent the rest."""
-    from reflowfy.core.record_rate import report_sent
+    from reflowfy.core.delivery import report_sent
 
     class Reports(_Sent):
         broken = True
@@ -1566,10 +1645,10 @@ async def test_a_delivery_that_lost_the_job_leaves_the_claims_to_the_new_owner(
 
 
 async def test_postgres_away_at_the_dedup_claim_is_waited_out(db, db_file, monkeypatch) -> None:
-    from reflowfy.worker import job_store
+    from reflowfy.worker import record_claims
 
     monkeypatch.setattr("reflowfy.worker.job_store.random.uniform", lambda *_: 0)
-    real, failures = job_store.claim_record_hashes, []
+    real, failures = record_claims.claim_record_hashes, []
 
     async def flaky(*args: Any) -> Any:
         if len(failures) < 2:
@@ -1577,7 +1656,7 @@ async def test_postgres_away_at_the_dedup_claim_is_waited_out(db, db_file, monke
             raise ConnectionResetError("away")
         return await real(*args)
 
-    monkeypatch.setattr(job_store, "claim_record_hashes", flaky)
+    monkeypatch.setattr(record_claims, "claim_record_hashes", flaky)
     destination = _Sent()
     _register(monkeypatch, destination)
     monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", "0")

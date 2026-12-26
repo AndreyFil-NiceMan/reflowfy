@@ -1,5 +1,5 @@
 import { services, useStore } from '../api/store'
-import { STREAM_TABLES, systemUsage, syncStreams, type SyncStream } from '../api/analytics'
+import { systemUsage, syncStreams } from '../api/mockAnalytics'
 import { Crumbs } from '../components/Crumbs'
 import * as analytics from '../api/history'
 import { useHistory, type HistoryRead } from '../api/useHistory'
@@ -31,10 +31,10 @@ export function System() {
   const dropped = day24.data?.processes?.reduce((n, p) => n + p.logs_dropped, 0) ?? null
   const status = useStore((s) => s.history)
   // Live: the streams of GET /analytics/status; the mock's otherwise.
-  const streams: SyncStream[] = status
+  const streams: analytics.SyncStream[] = status
     ? status.streams.map((st) => ({
         stream: st.stream,
-        table: STREAM_TABLES[st.stream] ?? st.stream,
+        table: analytics.STREAM_TABLES[st.stream] ?? st.stream,
         lag_s: Math.round(st.lag_seconds),
         pending_rows: st.pending_rows,
         synced_until: st.synced_until,

@@ -100,8 +100,8 @@ def _sql_split_and_read(ids: List[int], batch_size: int) -> List[Tuple[Dict[str,
         subs = list(source.split({}))
         fetched = [[r["data"]["id"] for r in sub.fetch({})] for sub in subs]
         for s in [source, *subs]:
-            if s._engine is not None:  # pyright: ignore[reportPrivateUsage]
-                s._engine.dispose()  # pyright: ignore[reportPrivateUsage]
+            if s._client is not None:
+                s._client.dispose()
     return [(sub.config["slice"], got) for sub, got in zip(subs, fetched)]
 
 
