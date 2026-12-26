@@ -7,6 +7,9 @@
   destination refuses the first slice only.
 - ``e2e_untangle_ends``: a job dropped without a reason, and an end-of-run hook that fails
   with an error quoting a database URL.
+- ``e2e_untangle_mistakes``: a mistake of the author's that only the running job can tell
+  (``how``): an ``on_record_sent`` that raises or exits, headers that are not text, a chain of
+  steps with no end.
 """
 
 import os
@@ -25,10 +28,12 @@ from reflowfy import (
     RetryConfig,
     RuntimeParams,
     SkipJob,
+    Transformations,
     api_destination,
     console_destination,
     fan_out,
     mock_source,
+    transformation,
 )
 from reflowfy.sources.elastic import ElasticSource
 from reflowfy.sources.mock import MockSource
@@ -70,6 +75,12 @@ class UntangleSources(AbstractPipeline[SourcesParams]):
         )
 
     @override
+    def define_transformations(
+        self, records: Records, runtime_params: SourcesParams
+    ) -> Transformations:
+        return []
+
+    @override
     def define_destination(self, records: Records, runtime_params: SourcesParams) -> Destinations:
         return console_destination(max_records_display=1)
 
@@ -78,13 +89,14 @@ class ParkedParams(RuntimeParams, total=False):
     run: Annotated[Required[str], Param("Key the records are filed under")]
 
 
-def _items(path: str) -> BaseDestination:
+def _items(path: str, headers: Any = None) -> BaseDestination:
     return api_destination(
         url=f"{MOCK_BASE_URL}{path}",
         method="PUT",
         auth_type="bearer",
         auth_token="test-webhook-token",
         per_record=True,
+        headers=headers,
         retry_config=RetryConfig(max_attempts=1),
     )
 
@@ -96,6 +108,12 @@ class UntangleParked(AbstractPipeline[ParkedParams]):
     @override
     def define_source(self, runtime_params: ParkedParams) -> BaseSource:
         return mock_source([{"id": i} for i in range(1, 15)], batch_size=14)
+
+    @override
+    def define_transformations(
+        self, records: Records, runtime_params: ParkedParams
+    ) -> Transformations:
+        return []
 
     @override
     def define_destination(self, records: Records, runtime_params: ParkedParams) -> Destinations:
@@ -115,6 +133,12 @@ class UntangleEnds(AbstractPipeline[RuntimeParams]):
         return mock_source([{"id": 1}], batch_size=1)
 
     @override
+    def define_transformations(
+        self, records: Records, runtime_params: RuntimeParams
+    ) -> Transformations:
+        return []
+
+    @override
     def define_destination(self, records: Records, runtime_params: RuntimeParams) -> Destinations:
         raise SkipJob("")
 
@@ -124,3 +148,47 @@ class UntangleEnds(AbstractPipeline[RuntimeParams]):
     ) -> None:
         # In two parts: a traceback quotes this line.
         raise ConnectionError("no route to postgresql://hooks:" + "hunter2" + "-hook@db.invalid/x")
+
+
+class MistakesParams(RuntimeParams, total=False):
+    run: Annotated[Required[str], Param("Key the records are filed under")]
+    how: Literal["hook_raises", "hook_exits", "headers", "endless"]
+    chain: NotRequired[int]
+
+
+@transformation("untangle_again")
+def untangle_again(records: Records, runtime_params: MistakesParams) -> Records:
+    runtime_params["chain"] = runtime_params.get("chain", 1) + 1
+    return records
+
+
+class UntangleMistakes(AbstractPipeline[MistakesParams]):
+    name = "e2e_untangle_mistakes"
+
+    @override
+    def define_source(self, runtime_params: MistakesParams) -> BaseSource:
+        return mock_source([{"id": i} for i in range(1, 4)], batch_size=3)
+
+    @override
+    def define_transformations(
+        self, records: Records, runtime_params: MistakesParams
+    ) -> Transformations:
+        endless = runtime_params.get("how") == "endless"
+        return [untangle_again] * runtime_params.get("chain", 1) if endless else []
+
+    @override
+    def define_destination(self, records: Records, runtime_params: MistakesParams) -> Destinations:
+        def number_header(record: Any) -> Any:
+            return {"X-Id": record["data"]["id"]}
+
+        return _items(
+            f"/items/{runtime_params.get('run')}/{{data.id}}",
+            number_header if runtime_params.get("how") == "headers" else None,
+        )
+
+    @override
+    def on_record_sent(self, record: Any, destination: str, runtime_params: MistakesParams) -> None:
+        if runtime_params.get("how") == "hook_raises":
+            raise KeyError("no such counter")
+        if runtime_params.get("how") == "hook_exits":
+            raise SystemExit(3)

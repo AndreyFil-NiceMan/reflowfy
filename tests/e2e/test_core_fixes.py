@@ -85,7 +85,8 @@ class TestPipelineProblems:
     def test_the_api_lists_no_problems_for_a_healthy_project(self, manager):
         body = httpx.get(f"{API_URL}/pipelines", timeout=30).json()
 
-        assert body["problems"] == []
+        # But for the two that are here to have a parameter their run route reserves.
+        assert [p for p in body["problems"] if "reserved by its run route" not in p] == []
         names = {p["name"] for p in body["pipelines"]}
         assert {"e2e_core_typed_subclass", "e2e_core_planning"} <= names
 
@@ -271,8 +272,9 @@ class TestByteaJobParam:
         assert stats["state"] == "completed", stats
         sent = _gaps(run, "bytes")
         assert sorted(r["body"]["id"] for r in sent) == [1, 2]
-        # A memoryview used to become "<memory at 0x…>", different on every run.
-        assert {r["body"]["checksum"] for r in sent} == {"b'\\x01\\xff'"}
+        # A memoryview used to become "<memory at 0x…>", different on every run; bytes travel
+        # as base64.
+        assert {r["body"]["checksum"] for r in sent} == {"Af8="}
 
 
 class TestUnhealthyDestinationWithDedup:

@@ -104,3 +104,38 @@ def test_a_drop_without_a_reason_and_a_failed_hook_read_the_same_everywhere(
     assert stats["hooks_fired_at"] and stats["hooks_finished_at"], stats
     for error in (stats["hook_error"], stats["hooks"]["error"]):
         assert "postgresql://hooks:***@db.invalid/x" in error and "hunter2" not in error
+
+
+@pytest.mark.parametrize("how", ["hook_raises", "hook_exits"])
+def test_an_on_record_sent_that_fails_never_fails_the_write(api, wait_for_pipeline_completion, how):
+    run = f"untangle-{uuid.uuid4().hex[:10]}"
+    stats = wait_for_pipeline_completion(_run("e2e_untangle_mistakes", run=run, how=how))
+    assert (stats["state"], stats["records_out"]) == ("completed", 3), stats
+    base = MOCK_HTTP_URL.removesuffix("/webhook")
+    got = httpx.get(f"{base}/items/{run}", timeout=10).json()["received"]
+    assert sorted(int(r["item_id"]) for r in got) == [1, 2, 3]  # once each: no retry
+
+
+@pytest.mark.parametrize(
+    "how, told",
+    [("headers", "record 1 of 3 must map str to str"), ("endless", "append without bound")],
+)
+def test_a_mistake_only_the_job_can_tell_fails_it_with_what_is_wrong(
+    api, wait_for_pipeline_completion, how, told
+):
+    run = f"untangle-{uuid.uuid4().hex[:10]}"
+    execution_id = _run("e2e_untangle_mistakes", run=run, how=how)
+    stats = wait_for_pipeline_completion(execution_id)
+    assert stats["state"] == "failed", stats
+    [job] = _jobs(api, execution_id)
+    assert told in job["error_message"], job
+
+
+def test_a_name_that_no_run_or_schedule_has_is_a_404_through_the_api(api):
+    """The manager says what is unknown, and the API passes its answer on."""
+    for method, path, name in (
+        ("GET", "/schedules/no_such_pipeline", "no_such_pipeline"),
+        ("GET", "/executions/no-such-run/errors/page", "no-such-run"),
+    ):
+        answer = api.request(method, path)
+        assert answer.status_code == 404 and name in answer.text, answer.text

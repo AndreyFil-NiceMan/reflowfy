@@ -190,8 +190,9 @@ class TestRangeWindowPlanning:
 
         plan = self._plan_of(execution_id)
         assert (plan["method"], plan.get("fallback_reason")) == (method, reason), plan
-        if method == "histogram":  # field_caps, min/max, one histogram, the missing count
-            assert plan["requests"] == 4, plan
+        # field_caps, min/max, one histogram, the missing count, the check for arrays
+        if method == "histogram":
+            assert plan["requests"] == 5, plan
         assert (plan["missing_docs"] > 0) is (sort_field == "amount"), plan
         jobs = plan["windows"] + (1 if plan["missing_docs"] else 0)
         assert jobs == stats["total_jobs"] and plan["windows"] >= 2, (plan, stats)
