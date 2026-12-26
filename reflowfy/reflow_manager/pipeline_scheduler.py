@@ -9,7 +9,7 @@ import os
 import re
 import uuid
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, List, Optional, Set, Tuple
 
 from croniter import croniter
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError, StatementError
@@ -22,7 +22,7 @@ from reflowfy.store.insert_missing import insert_missing
 from reflowfy.store.models import PipelineSchedule
 from reflowfy.store.states import ExecutionTrigger, ScheduleEnabled
 from reflowfy.reflow_manager.database import SessionLocal
-from reflowfy.reflow_manager.start import stage_execution, start_in_background
+from reflowfy.reflow_manager.start import StagedRun, stage_execution, start_staged
 from reflowfy.reflow_manager.periodic import PeriodicTask
 
 logger = logging.getLogger(__name__)
@@ -49,8 +49,8 @@ class PipelineScheduler(PeriodicTask):
 
     def __init__(
         self,
+        pipeline_runner_factory: Callable[..., Any],
         poll_interval: int = PIPELINE_SCHEDULER_POLL_INTERVAL,
-        pipeline_runner_factory: Optional[Callable[..., Any]] = None,
     ):
         super().__init__()
         self.poll_interval = poll_interval
@@ -106,7 +106,7 @@ class PipelineScheduler(PeriodicTask):
                 extra={"event": "schedule_due", "schedules_due": len(due)},
             )
 
-            staged: List[Tuple[str, str, Dict[str, Any]]] = []
+            staged: List[StagedRun] = []
             for schedule in due:
                 run = self._trigger_pipeline(db, schedule, now)
                 if run is not None:
@@ -116,12 +116,7 @@ class PipelineScheduler(PeriodicTask):
             # after it, so a crash or failed commit in between cannot leave a run going
             # while its schedule still looks due (a second run on the next poll).
             db.commit()
-            factory = self.pipeline_runner_factory
-            if factory is not None:
-                for execution_id, pipeline_name, runtime_params in staged:
-                    start_in_background(
-                        factory, execution_id, pipeline_name, runtime_params, log=logger
-                    )
+            start_staged(self.pipeline_runner_factory, staged, logger)
 
         except Exception:
             db.rollback()
@@ -136,11 +131,11 @@ class PipelineScheduler(PeriodicTask):
 
     def _trigger_pipeline(
         self, db: Session, schedule: PipelineSchedule, now: datetime
-    ) -> Optional[Tuple[str, str, Dict[str, Any]]]:
+    ) -> Optional[StagedRun]:
         """Stage an execution for a due scheduled pipeline and advance next_run_at.
 
-        Returns ``(execution_id, pipeline_name, runtime_params)`` for the caller to
-        start once the poll has committed, or None when the run could not be staged.
+        Returns the run for the caller to start once the poll has committed, or None
+        when it could not be staged.
         The run itself goes on a background thread, so a long-running (or hung)
         execution never stalls the cron cadence. Overlap is allowed: a new tick fires
         even if a previous run of the same pipeline is still in flight.
@@ -165,22 +160,16 @@ class PipelineScheduler(PeriodicTask):
             extra={**log_ctx, "event": "schedule_trigger", "cron": schedule.cron_expression},
         )
 
-        run: Optional[Tuple[str, str, Dict[str, Any]]] = None
+        run: Optional[StagedRun] = None
         try:
-            if not self.pipeline_runner_factory:
-                raise RuntimeError("Pipeline runner factory not configured")
-
             # What can never run is refused here, as /run does, not left to fail later.
-            # In a savepoint: a row the database refuses must not undo the other schedules'.
-            with db.begin_nested():
-                stage_execution(
-                    db,
-                    execution_id,
-                    pipeline_name,
-                    runtime_params,
-                    triggered_by=ExecutionTrigger.SCHEDULE,
-                )
-            run = (execution_id, pipeline_name, runtime_params)
+            run = stage_execution(
+                db,
+                execution_id,
+                pipeline_name,
+                runtime_params,
+                triggered_by=ExecutionTrigger.SCHEDULE,
+            )
 
             schedule.last_execution_id = execution_id
             logger.info(

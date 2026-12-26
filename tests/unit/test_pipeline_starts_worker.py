@@ -13,6 +13,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
+import reflowfy.reflow_manager.start as start_mod
 import reflowfy.reflow_manager.start_poller as poller_mod
 from reflowfy.core.exceptions import SkipJob
 from reflowfy.core.pipeline_starts import start_pipeline
@@ -334,7 +335,7 @@ def poller(db_file: str, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(poller_mod, "SessionLocal", sessionmaker(bind=engine))
     started: List[Any] = []
     monkeypatch.setattr(
-        poller_mod,
+        start_mod,
         "start_in_background",
         lambda factory, execution_id, name, params, log=None: started.append(
             (execution_id, name, params)

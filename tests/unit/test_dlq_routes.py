@@ -20,6 +20,7 @@ import reflowfy.reflow_manager.app as app_module
 import reflowfy.reflow_manager.dlq_routes as dlq_routes
 import reflowfy.reflow_manager.dlq_scheduler as dlq_scheduler_mod
 from reflowfy.reflow_manager.database import get_db
+import reflowfy.reflow_manager.start as start_mod
 from reflowfy.reflow_manager.start import PipelineNotFoundError
 from reflowfy.reflow_manager.dlq_scheduler import (
     DLQ_DEFAULT_DELAY_MINUTES,
@@ -117,6 +118,7 @@ class _Runner:
         )
         if self.fail:
             raise RuntimeError("source unreachable")
+        return start_mod.StagedRun(execution_id, pipeline_name, params)
 
     def start(self, factory: Any, execution_id: str, *_: Any, **__: Any) -> None:
         self.started.append(execution_id)
@@ -128,7 +130,7 @@ def runner(monkeypatch) -> _Runner:
     scheduler = DLQScheduler(pipeline_runner_factory=lambda: None)  # never started: no thread
     monkeypatch.setattr(dlq_routes, "get_dlq_scheduler", lambda: scheduler)
     monkeypatch.setattr(dlq_scheduler_mod, "stage_execution", r.stage)
-    monkeypatch.setattr(dlq_scheduler_mod, "start_in_background", r.start)
+    monkeypatch.setattr(start_mod, "start_in_background", r.start)
     return r
 
 

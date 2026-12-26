@@ -18,7 +18,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from manager_fakes import with_real_savepoints
 import reflowfy.reflow_manager.dlq_scheduler as dlq_mod
+import reflowfy.reflow_manager.start as start_mod
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager.dlq_scheduler import DLQScheduler
 from reflowfy.store.models import Base, DLQJob, DLQJobArchive
@@ -40,6 +42,7 @@ def sessions(monkeypatch) -> Callable[[], Session]:
     engine = create_engine(
         "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
     )
+    with_real_savepoints(engine)
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine)
     monkeypatch.setattr(dlq_mod, "SessionLocal", factory)
@@ -119,6 +122,7 @@ class _Fake:
             raise self.error
         if self.fail_if and self.fail_if(params):
             raise RuntimeError(f"failed for {params}")
+        return start_mod.StagedRun(execution_id, pipeline_name, params)
 
     def start(self, factory: Any, execution_id: str, pipeline_name: str, params: Any, **_: Any):
         if self.on_start:
@@ -134,7 +138,7 @@ def _fake_start(monkeypatch) -> _Fake:
     global _FAKE
     _FAKE = _Fake()
     monkeypatch.setattr(dlq_mod, "stage_execution", lambda *a, **k: _FAKE.stage(*a, **k))
-    monkeypatch.setattr(dlq_mod, "start_in_background", lambda *a, **k: _FAKE.start(*a, **k))
+    monkeypatch.setattr(start_mod, "start_in_background", lambda *a, **k: _FAKE.start(*a, **k))
     return _FAKE
 
 
@@ -237,18 +241,19 @@ def test_a_failed_run_reschedules_with_backoff(db):
     assert db.query(DLQJobArchive).count() == 0
 
 
-def test_without_a_runner_factory_jobs_are_retried_not_lost(db):
+def test_jobs_of_a_pipeline_that_is_gone_are_retried_not_lost(db, monkeypatch):
+    monkeypatch.setattr(dlq_mod, "stage_execution", start_mod.stage_execution)
     job_id = _dlq(db)
 
-    DLQScheduler(pipeline_runner_factory=None)._poll_and_process()
+    _scheduler([])._poll_and_process()
 
     job = _job(db, job_id)
     assert (job.status, job.retry_count) == ("pending", 1)
-    assert "factory not configured" in job.error_message
+    assert "not found in registry" in job.error_message
 
 
 def test_backoff_doubles_from_five_minutes():
-    scheduler = DLQScheduler()
+    scheduler = _scheduler([])
     assert [scheduler._calculate_backoff(n) for n in range(1, 6)] == [5, 10, 20, 40, 80]
 
 
@@ -284,13 +289,13 @@ def test_a_poll_error_rolls_back_and_propagates(db, monkeypatch, caplog):
     job_id = _dlq(db)
     scheduler = _scheduler([])
 
-    def crash(session, pipeline_name, jobs):
+    def crash(session, pipeline_name, jobs, trigger):
         for job in jobs:
             job.status = "completed"
         session.flush()
         raise RuntimeError("db went away")
 
-    monkeypatch.setattr(scheduler, "_process_pipeline_jobs", crash)
+    monkeypatch.setattr(scheduler, "_stage_groups", crash)
 
     with caplog.at_level(logging.ERROR, logger=dlq_mod.__name__):
         with pytest.raises(RuntimeError, match="db went away"):
@@ -451,7 +456,7 @@ def _counting_poll(monkeypatch, fail_first: bool = False) -> Dict[str, Any]:
 
 def test_start_and_stop_are_idempotent_and_stop_interrupts_the_wait(monkeypatch, caplog):
     polls = _counting_poll(monkeypatch)
-    scheduler = DLQScheduler(poll_interval=3600)
+    scheduler = DLQScheduler(lambda: None, poll_interval=3600)
 
     scheduler.stop()  # never started
     scheduler.start()
@@ -473,7 +478,7 @@ def test_start_and_stop_are_idempotent_and_stop_interrupts_the_wait(monkeypatch,
 
 def test_a_poll_exception_does_not_kill_the_loop(monkeypatch, caplog):
     polls = _counting_poll(monkeypatch, fail_first=True)
-    scheduler = DLQScheduler(poll_interval=0)
+    scheduler = DLQScheduler(lambda: None, poll_interval=0)
 
     with caplog.at_level(logging.ERROR, logger=dlq_mod.__name__):
         scheduler.start()
@@ -564,7 +569,6 @@ def test_process_job_immediately_starts_after_commit(db, sessions):
 
 def test_stage_and_start_use_the_real_execution_row(db, sessions, monkeypatch):
     """Unfaked staging: the execution row is written in the poll's transaction."""
-    from reflowfy.reflow_manager import start as start_mod
     from reflowfy.store.models import Execution
 
     monkeypatch.setattr(dlq_mod, "stage_execution", start_mod.stage_execution)
@@ -580,3 +584,29 @@ def test_stage_and_start_use_the_real_execution_row(db, sessions, monkeypatch):
     assert (execution.state, execution.plan_complete) == ("pending", False)
     assert {k: execution.summary_dict()[k] for k in controls} == controls
     assert _FAKE.started == [execution.execution_id]
+
+
+def test_a_run_the_database_refuses_does_not_undo_the_others(db, monkeypatch):
+    """Staged without a savepoint, it broke the poll's transaction: no DLQ job ran, at
+    any poll, for as long as that one was due."""
+    from reflowfy.store.models import Execution
+
+    monkeypatch.setattr(dlq_mod, "stage_execution", start_mod.stage_execution)
+    monkeypatch.setattr(start_mod, "check_runnable", lambda name, params: None)
+    create = start_mod.ExecutionManager.create_execution
+
+    def create_execution(self: Any, pipeline_name: str, **row: Any) -> Any:
+        name = None if pipeline_name == "refused" else pipeline_name  # a NOT NULL column
+        return create(self, pipeline_name=name, **row)
+
+    monkeypatch.setattr(start_mod.ExecutionManager, "create_execution", create_execution)
+    good = _dlq(db, pipeline="good")
+    refused = _dlq(db, pipeline="refused")
+    late = _dlq(db, pipeline="late")
+
+    _scheduler([])._poll_and_process()
+
+    assert _job(db, good).status == _job(db, late).status == "completed"
+    assert (_job(db, refused).status, _job(db, refused).retry_count) == ("pending", 1)
+    assert {e.pipeline_name for e in db.query(Execution)} == {"good", "late"}
+    assert len(_FAKE.started) == 2

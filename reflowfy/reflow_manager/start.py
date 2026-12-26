@@ -9,7 +9,7 @@ all start executions. Each used to check the pipeline and its params in its own 
 import logging
 import threading
 import time
-from typing import Any, Callable, Dict, Optional, Set
+from typing import Any, Callable, Dict, Iterable, NamedTuple, Optional, Set
 
 from sqlalchemy.orm import Session
 
@@ -54,6 +54,15 @@ def check_runnable(pipeline_name: str, runtime_params: Dict[str, Any]) -> Any:
     return pipeline
 
 
+class StagedRun(NamedTuple):
+    """A run whose execution is in a transaction still open; :func:`start_staged` starts
+    it once that has committed."""
+
+    execution_id: str
+    pipeline_name: str
+    runtime_params: Dict[str, Any]
+
+
 def stage_execution(
     db: Session,
     execution_id: str,
@@ -66,32 +75,46 @@ def stage_execution(
     reason: Optional[str] = None,
     parent_execution_id: Optional[str] = None,
     depth: int = 0,
-) -> None:
+) -> StagedRun:
     """Check the pipeline can run, then add its execution to ``db``'s transaction.
+
+    In a savepoint: a row the database refuses must not undo the other runs its caller
+    stages in the same transaction.
 
     ``triggered_by`` (an ``ExecutionTrigger``) says which scheduler staged it.
 
     Nothing is committed. The caller commits it together with its own record of the
     start (the DLQ job marked ``completed``, the schedule's ``next_run_at`` advanced)
-    and only then calls :func:`start_in_background`. So a crash or a failed commit in
+    and only then calls :func:`start_staged`. So a crash or a failed commit in
     between can no longer leave an execution running while the DLQ job or schedule
     still looks due (a second run on the next poll): either both are saved or
     neither. An execution saved but never started is ``pending`` with no plan, which
     startup recovery fails with "the manager stopped while planning".
     """
     check_runnable(pipeline_name, runtime_params)
-    ExecutionManager(db).create_execution(
-        execution_id=execution_id,
-        pipeline_name=pipeline_name,
-        runtime_params=runtime_params,
-        rate_limit=rate_limit,
-        record_rate_limit=record_rate_limit,
-        reason=reason,
-        parent_execution_id=parent_execution_id,
-        depth=depth,
-        commit=False,
-        triggered_by=triggered_by,
-    )
+    with db.begin_nested():
+        ExecutionManager(db).create_execution(
+            execution_id=execution_id,
+            pipeline_name=pipeline_name,
+            runtime_params=runtime_params,
+            rate_limit=rate_limit,
+            record_rate_limit=record_rate_limit,
+            reason=reason,
+            parent_execution_id=parent_execution_id,
+            depth=depth,
+            commit=False,
+            triggered_by=triggered_by,
+        )
+    return StagedRun(execution_id, pipeline_name, runtime_params)
+
+
+def start_staged(
+    new_runner: Callable[[], Any], runs: Iterable[StagedRun], log: logging.Logger
+) -> None:
+    """Start committed runs, each on a thread of its own: driven inline a run would hold
+    the poll for as long as it ran."""
+    for run in runs:
+        start_in_background(new_runner, *run, log=log)
 
 
 def start_in_background(

@@ -20,13 +20,9 @@ from reflowfy.store.models import DLQJob, DLQJobArchive
 from reflowfy.store.states import DLQStatus, ExecutionTrigger
 from reflowfy.reflow_manager.database import SessionLocal
 from reflowfy.reflow_manager.periodic import PeriodicTask
-from reflowfy.reflow_manager.start import stage_execution, start_in_background
+from reflowfy.reflow_manager.start import StagedRun, stage_execution, start_staged
 
 logger = logging.getLogger(__name__)
-
-# A run staged in the current transaction: (execution_id, pipeline_name, runtime_params).
-# Started only once that transaction has committed.
-Staged = Tuple[str, str, Dict[str, Any]]
 
 # Configuration from environment variables
 DLQ_POLL_INTERVAL_SECONDS = int(os.getenv("DLQ_POLL_INTERVAL_SECONDS", "900"))  # 15 minutes
@@ -46,15 +42,15 @@ class DLQScheduler(PeriodicTask):
 
     def __init__(
         self,
+        pipeline_runner_factory: Callable[..., Any],
         poll_interval: int = DLQ_POLL_INTERVAL_SECONDS,
-        pipeline_runner_factory: Optional[Callable[..., Any]] = None,
     ):
         """
         Initialize DLQ scheduler.
 
         Args:
-            poll_interval: Seconds between polling cycles
             pipeline_runner_factory: Callable that returns a PipelineRunner instance
+            poll_interval: Seconds between polling cycles
         """
         super().__init__()
         self.poll_interval = poll_interval
@@ -110,14 +106,24 @@ class DLQScheduler(PeriodicTask):
             for job in due_jobs:
                 jobs_by_pipeline[job.pipeline_name].append(job)
 
-            staged: List[Staged] = []
+            staged: List[StagedRun] = []
             for pipeline_name, jobs in jobs_by_pipeline.items():
-                staged += self._process_pipeline_jobs(db, pipeline_name, jobs)
+                logger.info(
+                    "Processing %d DLQ jobs for pipeline: %s",
+                    len(jobs),
+                    pipeline_name,
+                    extra={
+                        "event": "dlq_process",
+                        "pipeline_name": pipeline_name,
+                        "jobs_due": len(jobs),
+                    },
+                )
+                staged += self._stage_groups(db, pipeline_name, jobs, "scheduler")[0]
 
             # The executions and the DLQ jobs marked completed are one commit; the runs
             # start after it (see start.stage_execution).
             db.commit()
-            self._start(staged)
+            start_staged(self.pipeline_runner_factory, staged, logger)
 
         except Exception:
             db.rollback()
@@ -126,75 +132,56 @@ class DLQScheduler(PeriodicTask):
         finally:
             db.close()
 
-    def _process_pipeline_jobs(
-        self, db: Session, pipeline_name: str, jobs: List[DLQJob]
-    ) -> List[Staged]:
+    def _stage_groups(
+        self, db: Session, pipeline_name: str, jobs: List[DLQJob], trigger: str
+    ) -> Tuple[List[StagedRun], Optional[Exception]]:
         """
         Stage the runs for a batch of DLQ jobs of one pipeline (started after commit).
 
         Jobs scheduled with the same params and limits share one execution; each distinct
         set gets its own, so no job is marked completed without having run with its own.
+        A group that cannot be staged goes to the retry path and the others still run;
+        the last such error is returned beside the runs.
         """
-        logger.info(
-            "Processing %d DLQ jobs for pipeline: %s",
-            len(jobs),
-            pipeline_name,
-            extra={
-                "event": "dlq_process",
-                "pipeline_name": pipeline_name,
-                "jobs_due": len(jobs),
-            },
-        )
-
-        staged: List[Staged] = []
+        staged: List[StagedRun] = []
+        last_error: Optional[Exception] = None
         for group in _group_by_run(jobs):
+            log_ctx = {
+                "pipeline_name": pipeline_name,
+                "jobs_due": len(group),
+                "trigger": trigger,
+            }
             try:
                 run = self._stage_run(db, pipeline_name, group)
             except Exception as e:
-                error_msg = str(e)
+                last_error = e
                 logger.error(
                     "Failed to dispatch DLQ jobs for %s: %s",
                     pipeline_name,
-                    error_msg,
+                    e,
                     exc_info=True,
-                    extra={
-                        "event": "dlq_dispatch_error",
-                        "pipeline_name": pipeline_name,
-                        "jobs_due": len(group),
-                        "trigger": "scheduler",
-                    },
+                    extra={"event": "dlq_dispatch_error", **log_ctx},
                 )
                 for job in group:
-                    self._handle_job_failure(db, job, error_msg)
+                    self._handle_job_failure(db, job, str(e))
                 continue
 
             staged.append(run)
-            execution_id = run[0]
-            _mark_completed(db, group, execution_id)
+            _mark_completed(db, group, run.execution_id)
             logger.info(
                 "DLQ jobs dispatched to execution: %s",
-                execution_id,
-                extra={
-                    "event": "dlq_dispatched",
-                    "execution_id": execution_id,
-                    "pipeline_name": pipeline_name,
-                    "jobs_due": len(group),
-                    "trigger": "scheduler",
-                },
+                run.execution_id,
+                extra={"event": "dlq_dispatched", "execution_id": run.execution_id, **log_ctx},
             )
-        return staged
+        return staged, last_error
 
-    def _stage_run(self, db: Session, pipeline_name: str, jobs: List[DLQJob]) -> Staged:
+    def _stage_run(self, db: Session, pipeline_name: str, jobs: List[DLQJob]) -> StagedRun:
         """
         Add the execution for a group of DLQ jobs to ``db``'s transaction.
 
         A missing pipeline or bad params raise here, so the jobs take the
-        retry/archive path. Nothing runs until the caller commits and calls
-        :meth:`_start`.
+        retry/archive path. Nothing runs until the caller commits and starts it.
         """
-        if not self.pipeline_runner_factory:
-            raise RuntimeError("Pipeline runner factory not configured")
-
         execution_id = f"dlq-{uuid.uuid4().hex[:12]}"
 
         # For DLQ, the job_payload IS the runtime_params. Callers pass a group whose
@@ -207,7 +194,7 @@ class DLQScheduler(PeriodicTask):
             "_dlq_job_ids": [job.id for job in jobs],
         }
 
-        stage_execution(
+        return stage_execution(
             db,
             execution_id,
             pipeline_name,
@@ -217,17 +204,6 @@ class DLQScheduler(PeriodicTask):
             record_rate_limit=jobs[0].record_rate_limit,
             reason=merge_reasons(job.reason for job in jobs),
         )
-        return execution_id, pipeline_name, runtime_params
-
-    def _start(self, staged: List[Staged]) -> None:
-        """Start committed runs, each on a thread of its own: driven inline a run would
-        hold the poll for as long as it ran. A run that fails later ends its execution
-        ``failed``; the DLQ job has done its work (started it)."""
-        factory = self.pipeline_runner_factory
-        if factory is None:  # _stage_run refused already; nothing was staged
-            return
-        for execution_id, pipeline_name, runtime_params in staged:
-            start_in_background(factory, execution_id, pipeline_name, runtime_params, log=logger)
 
     def _handle_job_failure(self, db: Session, job: DLQJob, error_msg: str) -> None:
         """Handle a failed DLQ job - retry or archive."""
@@ -314,7 +290,7 @@ class DLQScheduler(PeriodicTask):
         pipeline_name = job.pipeline_name
         try:
             run = self._stage_run(db, pipeline_name, [job])
-            _mark_completed(db, [job], run[0])
+            _mark_completed(db, [job], run.execution_id)
             db.commit()
         except Exception as e:
             db.rollback()
@@ -335,8 +311,8 @@ class DLQScheduler(PeriodicTask):
                 self._handle_job_failure(db, locked, str(e))
             db.commit()
             raise
-        self._start([run])
-        execution_id = run[0]
+        start_staged(self.pipeline_runner_factory, [run], logger)
+        execution_id = run.execution_id
         logger.info(
             "DLQ job dispatched to execution: %s",
             execution_id,
@@ -378,52 +354,13 @@ class DLQScheduler(PeriodicTask):
         if not jobs:
             return 0, []
 
-        execution_ids: List[str] = []
-        staged: List[Staged] = []
-        last_error: Optional[Exception] = None
-        for group in _group_by_run(jobs):
-            try:
-                run = self._stage_run(db, pipeline_name, group)
-            except Exception as e:
-                # Only this group's jobs go to the retry path; the others still run,
-                # as in _process_pipeline_jobs.
-                last_error = e
-                logger.error(
-                    "Failed to dispatch DLQ jobs for %s: %s",
-                    pipeline_name,
-                    e,
-                    exc_info=True,
-                    extra={
-                        "event": "dlq_dispatch_error",
-                        "pipeline_name": pipeline_name,
-                        "jobs_due": len(group),
-                        "trigger": "manual",
-                    },
-                )
-                for job in group:
-                    self._handle_job_failure(db, job, str(e))
-                continue
-            staged.append(run)
-            execution_id = run[0]
-            _mark_completed(db, group, execution_id)
-            execution_ids.append(execution_id)
-            logger.info(
-                "DLQ jobs dispatched to execution: %s",
-                execution_id,
-                extra={
-                    "event": "dlq_dispatched",
-                    "execution_id": execution_id,
-                    "pipeline_name": pipeline_name,
-                    "jobs_due": len(group),
-                    "trigger": "manual",
-                },
-            )
+        staged, last_error = self._stage_groups(db, pipeline_name, jobs, "manual")
         db.commit()
-        self._start(staged)
-        if last_error is not None and not execution_ids:
+        start_staged(self.pipeline_runner_factory, staged, logger)
+        if last_error is not None and not staged:
             raise last_error
         dispatched = sum(1 for job in jobs if job.status == DLQStatus.COMPLETED)
-        return dispatched, execution_ids
+        return dispatched, [run.execution_id for run in staged]
 
 
 def _group_by_run(jobs: List[DLQJob]) -> List[List[DLQJob]]:

@@ -10,12 +10,11 @@ in flight.
 
 import threading
 import time
-from contextlib import nullcontext
 from datetime import datetime
 
 import reflowfy.reflow_manager.pipeline_scheduler as ps_mod
 from reflowfy.reflow_manager.pipeline_scheduler import PipelineScheduler
-from reflowfy.reflow_manager.start import start_in_background
+from reflowfy.reflow_manager.start import StagedRun, start_in_background
 from reflowfy import AbstractPipeline, RuntimeParams, pipeline_registry
 from typing import Any
 import pytest
@@ -108,9 +107,6 @@ class _FakeSchedule:
 
 
 class _FakeScheduleDB:
-    def begin_nested(self):
-        return nullcontext()
-
     def flush(self):
         pass
 
@@ -118,9 +114,12 @@ class _FakeScheduleDB:
 @pytest.fixture
 def rec(monkeypatch) -> _Recorder:
     r = _Recorder(threading.Event())
-    monkeypatch.setattr(
-        ps_mod, "stage_execution", lambda db, eid, name, params, **_: r.created.append(eid)
-    )
+
+    def stage(db, eid, name, params, **_):
+        r.created.append(eid)
+        return StagedRun(eid, name, params)
+
+    monkeypatch.setattr(ps_mod, "stage_execution", stage)
     return r
 
 

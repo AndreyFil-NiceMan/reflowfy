@@ -301,7 +301,7 @@ def test_a_scheduler_whose_host_is_behind_still_sees_what_is_due(tmp_path, monke
     taken = []
     scheduler = dlq.DLQScheduler(pipeline_runner_factory=object)
     monkeypatch.setattr(
-        scheduler, "_process_pipeline_jobs", lambda db, name, jobs: taken.append(name) or []
+        scheduler, "_stage_groups", lambda db, name, *_: (taken.append(name) or [], None)
     )
     scheduler.tick()
     assert taken == ["due"]

@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from sqlalchemy import Engine, event
 from sqlalchemy.orm import Session
 
 from reflowfy.reflow_manager.dispatcher import BaseDispatcher
@@ -23,3 +24,14 @@ class FakeDispatcher(BaseDispatcher):
 
     async def close(self) -> None:
         pass
+
+
+def with_real_savepoints(engine: Engine) -> Engine:
+    """sqlite3 opens no transaction for a savepoint, so its release was a commit."""
+
+    @event.listens_for(engine, "begin")
+    def begin(connection: Any) -> None:
+        if not connection.connection.driver_connection.in_transaction:
+            connection.exec_driver_sql("BEGIN")
+
+    return engine

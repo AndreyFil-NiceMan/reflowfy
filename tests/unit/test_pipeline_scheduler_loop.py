@@ -14,10 +14,11 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List
 
 import pytest
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from manager_fakes import with_real_savepoints
 import reflowfy.reflow_manager.pipeline_scheduler as ps_mod
 import reflowfy.reflow_manager.start as start_mod
 from reflowfy.reflow_manager.execution import ExecutionManager
@@ -68,12 +69,7 @@ def engine():
         "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
     )
 
-    @event.listens_for(eng, "begin")
-    def begin(connection: Any) -> None:
-        """sqlite3 opens no transaction for a savepoint: its release was a commit."""
-        if not connection.connection.driver_connection.in_transaction:
-            connection.exec_driver_sql("BEGIN")
-
+    with_real_savepoints(eng)
     Base.metadata.create_all(eng)
     yield eng
     eng.dispose()
@@ -195,7 +191,7 @@ def test_a_schedule_declared_again_does_not_fire_for_the_time_it_was_gone(
     monkeypatch.setattr(pipeline_registry, "list_all", lambda: [declared])
     db = sessions()
     _schedule(db, "p", enabled="false")
-    scheduler = PipelineScheduler()
+    scheduler = PipelineScheduler(lambda: None)
 
     with caplog.at_level(logging.INFO, logger="reflowfy"):
         scheduler.sync_schedules_from_registry(db)
@@ -279,20 +275,20 @@ def test_a_poll_error_rolls_back_and_propagates(sessions, monkeypatch, caplog):
 # ----- _trigger_pipeline ----------------------------------------------------------
 
 
-def test_trigger_without_a_runner_factory_still_advances_the_timer(sessions, caplog):
+def test_trigger_of_a_pipeline_that_is_gone_still_advances_the_timer(sessions, caplog):
     db = sessions()
-    _schedule(db, "due")
+    _schedule(db, "gone")
 
     with caplog.at_level(logging.ERROR, logger=ps_mod.__name__):
-        PipelineScheduler(pipeline_runner_factory=None)._poll_and_trigger()
+        PipelineScheduler(lambda: None)._poll_and_trigger()
 
-    row = _rows(db)["due/default"]
+    row = _rows(db)["gone/default"]
     assert row.last_execution_id is None  # nothing was started
     assert row.last_triggered_at is not None
     assert row.next_run_at > _now()  # no tight retry loop on a permanent error
     assert db.query(Execution).count() == 0
     assert any(
-        "Failed to trigger scheduled pipeline 'due'" in r.getMessage() for r in caplog.records
+        "Failed to trigger scheduled pipeline 'gone'" in r.getMessage() for r in caplog.records
     )
 
 
@@ -322,7 +318,7 @@ def test_the_run_starts_only_after_the_poll_commits(sessions, monkeypatch):
     _schedule(db, "due")
     before = _rows(db)["due/default"].next_run_at
     started: List[str] = []
-    monkeypatch.setattr(ps_mod, "start_in_background", lambda f, e, *a, **k: started.append(e))
+    monkeypatch.setattr(start_mod, "start_in_background", lambda f, e, *a, **k: started.append(e))
     real = Session.commit
 
     def failing_commit(self: Session) -> None:
@@ -348,7 +344,7 @@ def test_the_run_starts_only_after_the_poll_commits(sessions, monkeypatch):
         finally:
             other.close()
 
-    monkeypatch.setattr(ps_mod, "start_in_background", check)
+    monkeypatch.setattr(start_mod, "start_in_background", check)
     PipelineScheduler(pipeline_runner_factory=lambda: None)._poll_and_trigger()
     assert seen == ["True:pending"]
 
@@ -457,7 +453,7 @@ def _wait_for(predicate: Callable[[], bool], timeout: float = 5.0) -> None:
 
 def test_start_and_stop_are_idempotent(monkeypatch, caplog):
     polls = _counting_poll(monkeypatch)
-    scheduler = PipelineScheduler(poll_interval=3600)
+    scheduler = PipelineScheduler(lambda: None, poll_interval=3600)
 
     scheduler.stop()  # never started: no-op
     scheduler.start()
@@ -477,7 +473,7 @@ def test_start_and_stop_are_idempotent(monkeypatch, caplog):
 
 def test_a_poll_exception_does_not_kill_the_loop(monkeypatch, caplog):
     polls = _counting_poll(monkeypatch, fail_first=True)
-    scheduler = PipelineScheduler(poll_interval=0)
+    scheduler = PipelineScheduler(lambda: None, poll_interval=0)
 
     with caplog.at_level(logging.ERROR, logger=ps_mod.__name__):
         scheduler.start()
@@ -631,14 +627,14 @@ def test_one_due_run_the_database_refuses_leaves_the_others(sessions, sync_threa
     """Its insert broke the transaction of the poll: no schedule fired, at any poll."""
     from sqlalchemy import text
 
-    real = ps_mod.stage_execution
+    real = ExecutionManager.create_execution
 
-    def stage(db: Session, execution_id: str, *args: Any, **kwargs: Any) -> None:
-        real(db, execution_id, *args, **kwargs)
+    def create(self: ExecutionManager, execution_id: str, **row: Any) -> Any:
         if execution_id.startswith("sched-bad"):
-            db.execute(text("INSERT INTO executions (execution_id) VALUES (NULL)"))
+            self.db.execute(text("INSERT INTO executions (execution_id) VALUES (NULL)"))
+        return real(self, execution_id=execution_id, **row)
 
-    monkeypatch.setattr(ps_mod, "stage_execution", stage)
+    monkeypatch.setattr(ExecutionManager, "create_execution", create)
     with sessions() as db:
         _schedule(db, "due", "bad")
         _schedule(db, "due", "good")

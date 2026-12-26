@@ -14,7 +14,7 @@ completed: a child that cannot start does not fail it.
 
 import logging
 import os
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
@@ -22,15 +22,12 @@ from reflowfy.core.push_pipeline import RECORDS_PARAM
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager.database import SessionLocal
 from reflowfy.reflow_manager.periodic import PeriodicTask
-from reflowfy.reflow_manager.start import stage_execution, start_in_background
+from reflowfy.reflow_manager.start import StagedRun, stage_execution, start_staged
 from reflowfy.store.db_clock import database_now
 from reflowfy.store.models import Execution, PipelineStart
 from reflowfy.store.states import ExecutionTrigger, PipelineStartStatus
 
 logger = logging.getLogger(__name__)
-
-#: A run staged in the poll's transaction: (execution_id, pipeline_name, runtime_params).
-Staged = Tuple[str, str, Dict[str, Any]]
 
 #: Rows claimed per poll.
 POLL_BATCH = 100
@@ -98,13 +95,10 @@ class PipelineStartPoller(PeriodicTask):
             raise
         finally:
             db.close()
-        for execution_id, pipeline_name, params in staged:
-            start_in_background(
-                self.pipeline_runner_factory, execution_id, pipeline_name, params, log=logger
-            )
-        return [run[0] for run in staged]
+        start_staged(self.pipeline_runner_factory, staged, logger)
+        return [run.execution_id for run in staged]
 
-    def _stage(self, db: Session, row: PipelineStart) -> Optional[Staged]:
+    def _stage(self, db: Session, row: PipelineStart) -> Optional[StagedRun]:
         parent_pipeline = _parent_pipeline(db, row)
         params = child_params(row)
         now = database_now(db)
@@ -121,17 +115,16 @@ class PipelineStartPoller(PeriodicTask):
             row.started_at = row.started_at or now
             return None
         try:
-            with db.begin_nested():
-                stage_execution(
-                    db,
-                    row.execution_id,
-                    row.pipeline_name,
-                    params,
-                    triggered_by=ExecutionTrigger.PIPELINE_START,
-                    rate_limit=row.rate_limit,
-                    parent_execution_id=row.parent_execution_id,
-                    depth=row.depth,
-                )
+            run = stage_execution(
+                db,
+                row.execution_id,
+                row.pipeline_name,
+                params,
+                triggered_by=ExecutionTrigger.PIPELINE_START,
+                rate_limit=row.rate_limit,
+                parent_execution_id=row.parent_execution_id,
+                depth=row.depth,
+            )
         except Exception as exc:
             row.status = PipelineStartStatus.FAILED
             row.error = str(exc)[:2000]
@@ -161,7 +154,7 @@ class PipelineStartPoller(PeriodicTask):
         metrics.pipeline_starts_total.labels(
             pipeline=parent_pipeline, target=row.pipeline_name, status="started"
         ).inc()
-        return row.execution_id, row.pipeline_name, params
+        return run
 
 
 _poller: Optional[PipelineStartPoller] = None
