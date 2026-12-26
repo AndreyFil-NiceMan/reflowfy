@@ -152,6 +152,14 @@ def test_a_composite_fetch_error_is_a_source_error() -> None:
         src.fetch({})
 
 
+def test_a_composite_planning_error_says_it_was_planning() -> None:
+    src = _src(COMPOSITE, docs_per_job=2)
+    src._client.search.side_effect = _api_error()
+
+    with pytest.raises(SourceError, match="Failed to plan jobs"):
+        list(src.split({}))
+
+
 # ----- composite edge cases ---------------------------------------------------------------
 
 
