@@ -32,7 +32,7 @@ from typing import (
 )
 
 from reflowfy.core.abstract_pipeline import overrides
-from reflowfy.core.async_utils import await_user_code, call_hook, run_in_thread
+from reflowfy.core.async_utils import LoopWatch, await_user_code, call_hook, run_in_thread
 from reflowfy.core.authoring_checks import refuse_none
 from reflowfy.core.exceptions import SkipJob, SkipRecord
 from reflowfy.core.record_steps import StepMode, count_skip_reason, wrapped_key_hint
@@ -54,6 +54,7 @@ from reflowfy.transformations.base import (
     RecordFailure,
     RecordResults,
     RecordTransformation,
+    SyncRecordTransformation,
     as_transformations,
 )
 from reflowfy.core.exceptions import StepOutputError, TransformationError
@@ -94,6 +95,8 @@ class AppliedStep(NamedTuple):
     """Records in flight at once, for a ``"per_record"`` step."""
     skip_reasons: Optional[Dict[str, int]] = None
     """``SkipRecord`` reason -> records dropped for it, for a ``"per_record"`` step."""
+    blocked_seconds: Optional[float] = None
+    """How long an ``async def`` step held the event loop, when that was worth a warning."""
 
     @property
     def records_skipped(self) -> int:
@@ -154,6 +157,7 @@ def add_pass(total: List[AppliedStep], ran: List[AppliedStep]) -> List[AppliedSt
                 records_in=known.records_in + step.records_in,
                 records_out=known.records_out + step.records_out,
                 skip_reasons=reasons or None,
+                blocked_seconds=(known.blocked_seconds or 0) + (step.blocked_seconds or 0) or None,
             )
         place += 1
     return merged
@@ -257,6 +261,39 @@ def _step_retry(transformation: Any) -> Optional[RetryConfig]:
     """A step's ``retry``; a duck-typed step (no ``BaseTransformation``) has none."""
     retry = getattr(transformation, "retry", None)
     return retry if isinstance(retry, RetryConfig) else None
+
+
+BLOCKED_SECONDS = 1.0
+"""An ``async def`` step that held the event loop this long, or for its own ``timeout``, is
+reported."""
+
+
+def _report_blocking(step: AsyncTransformation, mode: str, held: float) -> Optional[float]:
+    """``held`` if it was long enough to name the step in a warning, else None.
+
+    The records that waited on the loop meanwhile time out in place of the one that
+    blocked, and ``TimeoutError`` alone does not say why.
+    """
+    # A hand-written AsyncTransformation may keep a `timeout` of its own, for its client say.
+    ours = isinstance(step, (RecordTransformation, DecoratedTransformation))
+    timeout: Optional[float] = getattr(step, "timeout", None) if ours else None
+    in_a_thread = isinstance(step, SyncRecordTransformation)
+    if in_a_thread or held < min(BLOCKED_SECONDS, timeout or BLOCKED_SECONDS):
+        return None
+    logger.warning(
+        "Transformation %s blocked the event loop for %.1fs: no other record could go on, and "
+        "timeout= cannot stop such code. Await an async client (httpx.AsyncClient, "
+        "asyncio.sleep), or write the step as a plain def",
+        step_name(step),
+        held,
+        extra={
+            "event": "step_blocks_event_loop",
+            "transformation": step_name(step),
+            "mode": mode,
+            "blocked_seconds": round(held, 3),
+        },
+    )
+    return held
 
 
 def _check_step_output(transformation: Any, records: List[Any], applied: List[AppliedStep]) -> None:
@@ -527,6 +564,7 @@ async def _apply_steps(
         mode = StepMode.SYNC
         concurrency: Optional[int] = None
         skip_reasons: Optional[Dict[str, int]] = None
+        blocked: Optional[float] = None
         start = time.time()
         if decides_steps and not await _should_apply(
             pipeline, transformation, transformed, runtime_params, applied
@@ -577,13 +615,18 @@ async def _apply_steps(
             step_input = await run_in_thread(input_per_attempt, transformed, retry)
             if isinstance(transformation, AsyncTransformation):
                 async_step = transformation
-                result = await retry_async(
-                    lambda: await_user_code(
-                        _run_async_step(async_step, step_input, runtime_params)
-                    ),
-                    retry,
-                    step=step_name(transformation),
-                )
+                watch = LoopWatch()
+                try:
+                    with watch:
+                        result = await retry_async(
+                            lambda: await_user_code(
+                                _run_async_step(async_step, step_input, runtime_params)
+                            ),
+                            retry,
+                            step=step_name(transformation),
+                        )
+                finally:
+                    blocked = _report_blocking(async_step, mode, watch.held)
                 transformed = result.records
                 if mode == StepMode.PER_RECORD:
                     skip_reasons = result.skip_reasons
@@ -670,6 +713,7 @@ async def _apply_steps(
                 mode=mode,
                 concurrency=concurrency,
                 skip_reasons=skip_reasons,
+                blocked_seconds=blocked,
             )
         )
 

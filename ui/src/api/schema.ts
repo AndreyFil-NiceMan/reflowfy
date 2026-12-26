@@ -1031,6 +1031,7 @@ export interface StepStats {
   duration_ms: number
   concurrency?: number | null
   skip_reasons?: Record<string, number> | null
+  blocked_ms?: number | null
   [key: string]: unknown
 }
 

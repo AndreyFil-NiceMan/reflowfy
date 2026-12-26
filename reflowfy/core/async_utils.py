@@ -121,6 +121,46 @@ async def _wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
             await asyncio.gather(task, return_exceptions=True)
 
 
+class LoopWatch:
+    """How long code that does not ``await`` held the event loop, from ``with`` to its end.
+
+    A callback due every ``EVERY`` seconds measures how late it runs, so it sees whatever
+    holds the loop: the watched coroutine, or any task it started. Nothing else could run
+    meanwhile, and no ``timeout`` could stop it.
+    """
+
+    EVERY = 0.05
+    #: A shorter hold is ordinary work between two awaits (what asyncio's debug mode calls slow).
+    SLOW = 0.1
+
+    def __init__(self) -> None:
+        self.held = 0.0
+
+    def __enter__(self) -> "LoopWatch":
+        self._loop = asyncio.get_running_loop()
+        self._again()
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self._timer.cancel()
+        self._measure()  # a hold that ends with the block: the callback has not run
+
+    def _again(self) -> None:
+        self._due = self._loop.time() + self.EVERY
+        self._followed = follow_seconds()
+        self._timer = self._loop.call_later(self.EVERY, self._tick)
+
+    def _tick(self) -> None:
+        self._measure()
+        self._again()
+
+    def _measure(self) -> None:
+        # A pipeline that `reflowfy test` runs at the call holds the loop only there.
+        late = self._loop.time() - self._due - (follow_seconds() - self._followed)
+        if late >= self.SLOW:
+            self.held += late
+
+
 def call_user_code(fn: Callable[..., T], *args: Any) -> T:
     """Call a pipeline's synchronous code, in a thread; see :class:`UserCodeError`.
 
