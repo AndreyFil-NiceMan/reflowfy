@@ -10,11 +10,11 @@ from reflowfy.reflow_manager.execution import ExecutionFinished, ExecutionNotFou
 
 
 async def _not_found(_request: Request, exc: Exception) -> JSONResponse:
-    return JSONResponse(status_code=404, content={"detail": str(exc)})
+    return JSONResponse(status_code=404, content={"detail": mask_error_text(str(exc))})
 
 
 async def _finished(_request: Request, exc: Exception) -> JSONResponse:
-    return JSONResponse(status_code=409, content={"detail": str(exc)})
+    return JSONResponse(status_code=409, content={"detail": mask_error_text(str(exc))})
 
 
 def install_execution_errors(app: Any) -> None:
@@ -22,6 +22,12 @@ def install_execution_errors(app: Any) -> None:
     whichever route or manager call raised it."""
     app.add_exception_handler(ExecutionNotFound, _not_found)
     app.add_exception_handler(ExecutionFinished, _finished)
+
+
+def refused(status_code: int, exc: Exception) -> HTTPException:
+    """The 4xx (or 503) of a route: the error's own text, without the passwords and the data it
+    quotes. A pipeline writes some of these texts itself (``validate_parameters``)."""
+    return HTTPException(status_code=status_code, detail=mask_error_text(str(exc)))
 
 
 def failed(what: str, exc: Exception) -> HTTPException:

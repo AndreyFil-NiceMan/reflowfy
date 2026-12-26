@@ -75,6 +75,7 @@ from reflowfy.reflow_manager.execution import live_rows
 from reflowfy.reflow_manager.job_history import naive_utc
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.redaction import public_row, redact_row
+from reflowfy.reflow_manager.route_errors import refused
 from reflowfy.store.models import Execution
 from reflowfy.store.states import ExecutionState, ExecutionTrigger, JobState
 
@@ -123,7 +124,7 @@ def _window(
     try:
         return TimeRange.of(start, end, max_days or settings.range_days)
     except QueryError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise refused(422, exc)
 
 
 def _ask(call: Callable[[], T]) -> T:
@@ -132,9 +133,9 @@ def _ask(call: Callable[[], T]) -> T:
     try:
         return call()
     except QueryError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise refused(422, exc)
     except HistoryUnavailable as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+        raise refused(status.HTTP_503_SERVICE_UNAVAILABLE, exc)
 
 
 def _cursor(cursor: Optional[str]) -> Optional[Tuple[datetime, str]]:

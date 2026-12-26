@@ -5,7 +5,7 @@ The stored rows are unchanged: only what the API hands out is redacted.
 
 from typing import Any, Dict, List, Protocol, cast
 
-from reflowfy.core.secrets import mask_error_text, redact_config
+from reflowfy.core.secrets import mask_error_text, mask_url_passwords_in, redact_config
 from reflowfy.factories.source_factory import SourceFactory
 
 
@@ -57,7 +57,8 @@ def redact_row(row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _redact_stats(stats: Dict[str, Any]) -> Dict[str, Any]:
-    masked = dict(stats)
+    # A reason a step gave for skipping can quote a URL too.
+    masked = cast(Dict[str, Any], mask_url_passwords_in(stats))
     if isinstance(masked.get("error"), str):
         masked["error"] = mask_error_text(masked["error"])
     history: Any = masked.get("error_history")

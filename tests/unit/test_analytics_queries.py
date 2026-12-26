@@ -184,6 +184,24 @@ class TestAsking:
         queries.close()  # nothing left to close
         assert made[0].closed == 1
 
+    def test_a_reason_an_older_release_copied_is_masked(self) -> None:
+        def row(password: str, count: int, seen: datetime, **more: Any) -> Dict[str, Any]:
+            reason = f"down postgresql://u:{password}@db/x"
+            return {"reason": reason, "count": count, "last_seen": seen, **more}
+
+        later = T0 + timedelta(hours=1)
+        records = [row("one", 3, T0, step_name="s"), row("two", 2, later, step_name="s")]
+        queries, _ = asking(records, [row("one", 1, T0)])
+        answer = queries.skip_reasons("orders", WINDOW)
+        shown = {"reason": "down postgresql://u:***@db/x"}
+        assert answer["records"] == [
+            {"step": "s", **shown, "count": 5, "last_seen": later.isoformat()}
+        ]
+        assert answer["jobs"] == [{"step": None, **shown, "count": 1, "last_seen": T0.isoformat()}]
+
+        job = queries_module.history_job({**JOB, "skip_reason": "down postgresql://u:pw@db/x"})
+        assert job["skip_reason"] == shown["reason"]
+
     def test_a_clickhouse_that_fails_is_unavailable_counted_and_logged(self, caplog: Any) -> None:
         queries, client = asking(ConnectionError("refused: value 42"))
         errors = metrics.analytics_query_errors_total.labels(query="pipeline_steps")
@@ -633,7 +651,13 @@ class TestJob:
             ],
             [
                 {**step, "completed_at": second},
-                {**step, "completed_at": second, "step_index": 1, "concurrency": 8},
+                {
+                    **step,
+                    "completed_at": second,
+                    "step_index": 1,
+                    "concurrency": 8,
+                    "skip_reasons": {"no https://h/x?token=a": 1, "no https://h/x?token=b": 2},
+                },
             ],
         )
         latest, earlier = queries.job("j1", None)
@@ -652,6 +676,7 @@ class TestJob:
         assert latest["outcome"] == "completed" and len(latest["steps"]) == 2
         assert latest["steps"][0]["skip_reasons"] == {"no price": 1}
         assert latest["steps"][1]["concurrency"] == 8
+        assert latest["steps"][1]["skip_reasons"] == {"no https://h/x?token=***": 3}
         assert latest["error_history"] == [
             {"type": "KeyError", "message": "'x'", "at": first.isoformat(), "trace_id": "t1"}
         ]

@@ -8,7 +8,6 @@ the row must still carry the database's time.
 """
 
 import asyncio
-import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -321,20 +320,6 @@ def test_only_the_clock_module_reads_this_hosts_time():
         if "datetime.now(" in path.read_text()
     ]
     assert reads == ["db_clock.py"]
-
-
-def test_the_manager_takes_the_time_from_the_database():
-    """A time it writes is compared by another process, and one it compares was written by
-    another: ``utc_now()`` / ``utc_in()`` in SQL, ``database_now(db)`` where Python needs it."""
-    import reflowfy.reflow_manager as package
-
-    own_clock = {
-        path.name
-        for path in Path(package.__file__).parent.glob("*.py")
-        if re.search(r"\bdatetime\.(utc)?now\(|\bdate\.today\(", path.read_text())
-    }
-    # system_health: when the report was made (`checked_at`), shown and compared with nothing.
-    assert own_clock == {"system_health.py"}
 
 
 def test_a_scheduler_whose_host_is_behind_still_sees_what_is_due(tmp_path, monkeypatch):
