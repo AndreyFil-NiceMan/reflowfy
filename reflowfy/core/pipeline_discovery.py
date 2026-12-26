@@ -6,8 +6,8 @@ used by the API, Worker, and ReflowManager services.
 It recursively scans the following user directories (including any nested
 subdirectories, with or without ``__init__.py``):
 - pipelines/          → Pipeline definitions (auto-registered via metaclass)
-- sources/            → Reusable source configurations (@source decorator)
-- destinations/       → Reusable destination configurations (@destination decorator)
+- sources/            → Reusable source configurations (functions) and BaseSource subclasses
+- destinations/       → Reusable destination configurations (functions, @destination(per_record=True))
 - transformations/    → Shared transformations (@transformation decorator or BaseTransformation subclass)
 """
 
@@ -126,8 +126,8 @@ def discover_and_load_pipelines(module_name: Optional[str] = None) -> int:
     - 'transformations/' — shared transformations
 
     Pipelines are auto-registered via metaclass when their class is defined.
-    Sources/destinations are registered via @source/@destination decorators.
-    Transformations are registered via metaclass or @transformation decorator.
+    A BaseSource subclass registers itself with SourceFactory the same way, and a
+    transformation via metaclass or the @transformation decorator.
 
     Args:
         module_name: Name of the module/directory containing pipelines.

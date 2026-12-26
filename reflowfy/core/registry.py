@@ -160,19 +160,6 @@ class PipelineRegistry:
         with self._registry_lock:
             return list(self._pipelines.keys())
 
-    def exists(self, name: str) -> bool:
-        """
-        Check if a pipeline is registered.
-
-        Args:
-            name: Pipeline name
-
-        Returns:
-            True if pipeline exists, False otherwise
-        """
-        with self._registry_lock:
-            return name in self._pipelines
-
     def unregister(self, name: str) -> bool:
         """
         Unregister a pipeline (mainly for testing).
@@ -203,7 +190,6 @@ def _location(pipeline: "AbstractPipeline") -> str:
     return f"{cls.__module__}.{cls.__qualname__}"
 
 
-# Global singleton instance
 pipeline_registry = PipelineRegistry()
 
 

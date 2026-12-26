@@ -24,7 +24,9 @@ _S = TypeVar("_S", bound="BaseSource")
 @dataclass
 class SourceJob:
     """
-    Represents a single job to be processed by a worker.
+    What the ``split_jobs`` of a source written before worker-side fetching returns. The
+    framework builds none and never calls that method; the class stays so that such a
+    source still imports.
 
     Attributes:
         records: Data records for this job
@@ -56,12 +58,6 @@ class BaseSource(ABC):
     # (use ``secret("ENV")``). Keys named like a credential (``password``, ``token``,
     # ``api_key``…) and passwords inside URLs are hidden whether listed or not.
     secret_fields: ClassVar[Tuple[str, ...]] = ()
-
-    # Params the planner attached to this one job, merged into its
-    # runtime_params before it runs. None = the job just gets the execution's
-    # params. Set by a PushPipeline's plan and by reflowfy.job(); never serialized
-    # onto the wire, since it travels in the job message's metadata instead.
-    job_params: Optional[Dict[str, Any]] = None
 
     # How this source's fetch is retried inside the job when it fails (a
     # ``RetryConfig``); None = not retried. Set as a class attribute on a custom

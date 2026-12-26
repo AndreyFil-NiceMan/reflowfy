@@ -112,8 +112,8 @@ class IDBasedAPISource(BaseSource):
             headers: Custom request headers.
             auth_type: ``"bearer"``, ``"apikey"``, or ``"basic"``.
             auth_token: Credential. For ``"basic"`` pass ``"user:password"``.
-            batch_size: Per-ID mode: IDs grouped per SourceJob. Batch mode:
-                response records grouped per SourceJob.
+            batch_size: Per-ID mode: IDs grouped per job. Batch mode:
+                response records grouped per job.
             timeout: HTTP request timeout in seconds.
             response_key: Dotted key to extract the records list from the
                 response JSON (e.g. ``"data.users"``). ``None`` means the

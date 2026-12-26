@@ -161,7 +161,7 @@ class TestConstructor:
     ) -> None:
         _pipeline_class("bad name!")
 
-        assert not pipeline_registry.exists("bad name!")
+        assert pipeline_registry.get("bad name!") is None
         assert "must contain only alphanumeric" in pipeline_registry.describe_missing("bad name!")
 
 
