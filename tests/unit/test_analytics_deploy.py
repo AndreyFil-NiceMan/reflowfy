@@ -3,6 +3,8 @@ review with ``helm template``) and the compose file ``reflowfy init`` writes."""
 
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).parents[2] / "reflowfy"
 CHART = ROOT / "helm/reflowfy"
 
@@ -80,7 +82,10 @@ def test_telemetry_is_off_by_default_and_wired_when_on() -> None:
     assert "profiles: ['telemetry']" in compose
     assert "TELEMETRY_ENABLED: ${TELEMETRY_ENABLED:-false}" in compose
     # No token set, no header: spans may go to an APM server that is not ours
-    assert compose.count("${OTLP_TOKEN:+authorization=Bearer%20${OTLP_TOKEN}}") == 2
+    for service in ("reflow-manager", "api"):
+        environment = yaml.safe_load(compose)["services"][service]["environment"]
+        headers = environment["OTEL_EXPORTER_OTLP_HEADERS"]
+        assert "${OTLP_TOKEN:+authorization=Bearer%20${OTLP_TOKEN}}" in headers, service
     assert "OTLP_TOKEN: ${OTLP_TOKEN:-}" in compose
     # Each password's key is there when that password is set, whichever others are not
     secret = (CHART / "templates/secret.yaml").read_text()
