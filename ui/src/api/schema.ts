@@ -301,6 +301,7 @@ export interface ExecutionRow {
   records_out?: number | null
   records_skipped?: number | null
   records_deduplicated?: number | null
+  records_failed?: number | null
   runtime_params?: Record<string, unknown> | null
   [key: string]: unknown
 }
@@ -339,6 +340,7 @@ export interface ExecutionStats {
   records_out?: number | null
   records_skipped?: number | null
   records_deduplicated?: number | null
+  records_failed?: number | null
   runtime_params?: Record<string, unknown> | null
   jobs_pending: number
   jobs_retry_scheduled: number
@@ -388,6 +390,7 @@ export interface ExecutionSummary {
   records_out?: number | null
   records_skipped?: number | null
   records_deduplicated?: number | null
+  records_failed?: number | null
   [key: string]: unknown
 }
 
@@ -405,6 +408,20 @@ export interface FailedJob {
 export interface FailedJobPage {
   items: FailedJob[]
   next_cursor: string | null
+  [key: string]: unknown
+}
+
+/** One record that `on_error="keep"` set aside, without its contents (`store.models.FailedRecord`). */
+export interface FailedRecord {
+  job_id: string
+  position: number
+  record_key: string | null
+  transformation: string
+  error_type: string
+  error_message: string
+  created_at: string | null
+  retry_job_id: string | null
+  retry_state?: string | null
   [key: string]: unknown
 }
 
@@ -651,6 +668,7 @@ export interface JobStats {
   records_skipped?: number | null
   records_deduplicated?: number | null
   record_skip_reasons?: Record<string, number> | null
+  records_failed?: number | null
   duration_seconds?: number | null
   transformation_times?: Record<string, number> | null
   steps?: StepStats[] | null
@@ -903,6 +921,14 @@ export interface RetryFailedAnswer {
   [key: string]: unknown
 }
 
+/** The answer to `/retry-failed-records`: how many records went into new jobs, and how many still wait (a call takes a bounded number). */
+export interface RetryFailedRecordsAnswer {
+  execution_id: string
+  requeued: number
+  left: number
+  [key: string]: unknown
+}
+
 /** The manager's 202: the execution is saved, and is planned in the background. */
 export interface RunAccepted {
   execution_id: string
@@ -1048,6 +1074,7 @@ export interface StepStats {
   duration_ms: number
   concurrency?: number | null
   skip_reasons?: Record<string, number> | null
+  records_failed?: number | null
   [key: string]: unknown
 }
 
@@ -1213,12 +1240,14 @@ export interface Answers {
   'POST /executions/{execution_id}/cancel': ExecutionAction
   'GET /executions/{execution_id}/errors': ErrorGroup[] | FailedJob[]
   'GET /executions/{execution_id}/errors/page': FailedJobPage
+  'GET /executions/{execution_id}/failed-records': FailedRecord[]
   'GET /executions/{execution_id}/jobs': JobRow[]
   'GET /executions/{execution_id}/jobs/{job_id}': JobRow
   'POST /executions/{execution_id}/pause': ExecutionAction
   'PATCH /executions/{execution_id}/rate-limit': unknown
   'POST /executions/{execution_id}/resume': ExecutionAction
   'POST /executions/{execution_id}/retry-failed': RetryFailedAnswer
+  'POST /executions/{execution_id}/retry-failed-records': RetryFailedRecordsAnswer
   'PATCH /executions/{execution_id}/state': ExecutionRow
   'GET /executions/{execution_id}/stats': ExecutionStats
   'GET /executions/{execution_id}/status': unknown

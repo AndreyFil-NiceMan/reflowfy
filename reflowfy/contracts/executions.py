@@ -50,6 +50,8 @@ class ExecutionSummary(Answer):
     records_out: Optional[int] = None
     records_skipped: Optional[int] = None
     records_deduplicated: Optional[int] = None
+    # Set aside by on_error="keep" and not run again since; not part of records_in.
+    records_failed: Optional[int] = None
 
 
 class ExecutionListPage(Answer):
@@ -92,6 +94,15 @@ class RetryFailedAnswer(Answer):
 
     execution_id: str
     requeued: int
+
+
+class RetryFailedRecordsAnswer(Answer):
+    """The answer to ``/retry-failed-records``: how many records went into new jobs, and how
+    many still wait (a call takes a bounded number)."""
+
+    execution_id: str
+    requeued: int
+    left: int
 
 
 class Checkpoint(Answer):

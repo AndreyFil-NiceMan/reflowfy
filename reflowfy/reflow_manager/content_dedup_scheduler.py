@@ -20,6 +20,7 @@ from reflowfy.store.models import (
     DLQJob,
     DLQJobArchive,
     Execution,
+    FailedRecord,
     Job,
     PipelineStart,
     ProcessedRecord,
@@ -130,7 +131,8 @@ def purge_expired_executions(
     ``EXECUTION_PURGE_BATCH_SIZE`` runs and ``JOB_PURGE_BATCH_SIZE`` jobs each, on
     execution rows locked meanwhile.
 
-    ``retention_hours`` 0 keeps every execution. One with a failed job is kept
+    ``retention_hours`` 0 keeps every execution. One with a failed job (or a failed record
+    set aside and not run again) is kept
     ``failed_retention_hours`` instead, so its retry stays possible, and never less
     than the others (0 keeps those forever). A run with a start request still
     ``pending`` is kept until the poller has started or failed it (within seconds):
@@ -141,8 +143,9 @@ def purge_expired_executions(
     if retention_hours <= 0:
         return Purged(0, 0, 0)
     now = now or database_now(db)  # completed_at is stamped with the database's clock
-    has_failed_job = exists().where(
-        Job.execution_id == Execution.execution_id, Job.state == JobState.FAILED
+    has_failed_job = or_(
+        exists().where(Job.execution_id == Execution.execution_id, Job.state == JobState.FAILED),
+        func.coalesce(Execution.records_failed, 0) > 0,  # set aside, to be run again
     )
     # completed_at is only set on terminal executions, so running ones are never touched.
     windows = [(retention_hours, ~has_failed_job)]
@@ -188,6 +191,7 @@ def purge_expired_executions(
         jobs = select(Job.job_id).where(Job.execution_id.in_(ids)).limit(JOB_PURGE_BATCH_SIZE)
         if _delete(db, Job, Job.job_id.in_(jobs)) < JOB_PURGE_BATCH_SIZE:
             # No job is left: the runs go under the locks this transaction holds.
+            _delete(db, FailedRecord, FailedRecord.execution_id.in_(ids))
             starts += _delete(db, PipelineStart, PipelineStart.parent_execution_id.in_(ids))
             executions += _delete(db, Execution, Execution.execution_id.in_(ids))
             gone = [seen.pop(execution_id) for execution_id in ids]

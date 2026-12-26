@@ -3,6 +3,7 @@ paths:
   - "reflowfy/transformations/**"
   - "reflowfy/execution/*runner*.py"
   - "reflowfy/core/record_steps.py"
+  - "reflowfy/**/failed_records.py"
   - "reflowfy/core/async_utils.py"
 ---
 
@@ -183,6 +184,53 @@ events (`records_skipped`, `job_dropped`, plus `jobs_dropped` in `--json`), so
 `ElasticLogHandler` registers `close()` with `atexit` itself and drains its queue there: left to
 `logging.shutdown`, urllib3's own exit hooks emptied the client's pool first and a short process
 shipped nothing.
+
+## Setting failed records aside (`record_key`, `on_error="keep"`)
+
+`on_error="keep"` on a per-record transformation: a record whose call raised is stored, the job
+sends the others and completes, and `POST /executions/{id}/retry-failed-records` runs only those
+again. `record_key = "order_id"` on the pipeline (looked up under `data` too, dots allowed) puts
+`(order_id 123)` beside the record's position in every step error, log line and job row. User page:
+reflowfy-docs `docs/operations/failed-records.md`.
+
+- **A kept record is the one that was fetched**, so running it again runs the whole chain.
+  `execution/kept_records.py` `Lineage` follows records from step to step (by object identity
+  through a batch step); a batch step that makes new records, or changes them or `runtime_params` (it may add one up into another, or
+  into a total), ends that. (Allowing a change as long as no record was left out lost records in
+  three reviews: it cannot be told.) A later failure then
+  fails the job, saying so (`UNTRACED`; `LATE` for a step `define_transformations` listed only after the first one ran).
+  With the record goes all that came of it: its exploded siblings and the `start_pipeline` requests
+  made while working on it (`start_buffer.tracking_records`).
+- **The job fails instead** when all its records failed (a `SkipJob` after that does not hide it),
+  more than `MAX_KEPT_PER_JOB` (100) did, or `worker/failed_records.check_room` refuses (1 MiB a
+  job; 10 000 records or 100 MiB a run; not JSON) — asked before the send. The limits are the
+  job's: over all its steps, and for a job sent in slices over all of them (`stored_so_far`), whose
+  last slice tells that every record failed. A `RecordContractError` is a bug, never kept.
+- **Stored in the commit that finishes the job** (`JobStore._write_job_row`; per slice in a parked
+  job): table `failed_records`, PK `(job_id, position)`, contents deferred. A job dropped with `SkipJob` stores them too. One that fails, is retried by `job_retry` or
+  waits for another's records calls `JobStats.forget_kept()`: it runs again whole.
+  `executions.records_failed` counts the waiting ones; `records_in` leaves them out (the job that
+  runs them again counts them).
+- A `SkipJob` from the `keep` step itself takes its failed records along (`SkipJob.step_failures`).
+- The new job has its original's params, whole `pushed_records` included: which pushed value fetched
+  a failed record is not known, and guessing by `record_key` sent wrong ones.
+- **The retry** (`reflow_manager/failed_records.py`) locks the execution row, copies each original
+  job with a `StaticSource` of its records (`literal`: data, never templates), at most
+  `MAX_RETRIED` (1000) a call, and reopens the run in the same commit. One that fails again is set aside again;
+  when it is alone in its job, that job fails and `/retry-failed` runs it. 409 while paused or
+  planning.
+- **A retry job cancelled before it sent anything gives its records back** (`store/failed_rows.py`),
+  in the commit that cancels it. Three writers cancel a job, and each does it: `JobManager._cancel_unstarted`,
+  the worker's `_write_job_row` (rate stop) and `_wait_for_other_job`. One that had sent some does not.
+- A frozen fixture step (`--freeze-step`) saves which record each of its output came from
+  (`step_origins`, through `StepWatcher.ran`), else a replay could keep nothing after it.
+- Not in ClickHouse (that needs a schema version) and not for destinations. The retention sweep
+  treats a run with waiting records like one with failed jobs. **Manager and workers must both know
+  it**: an old worker refuses `"keep"` when it imports the pipeline.
+- Observability: `record_failed` (warning, per record), `failed_records_requeued`, `failed_records_returned`; `records_failed`
+  in the job's stats and per step; `reflowfy_records_failed_total{pipeline, transformation}`. Map:
+  `docs/features/failed-records.toml`; tests `tests/unit/test_failed_records.py`,
+  `test_failed_records_local.py`, E2E and distributed `test_failed_records.py`.
 
 ## Dropping a job
 

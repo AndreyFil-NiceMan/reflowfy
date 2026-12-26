@@ -21,6 +21,7 @@
 | Resume | `POST /executions/{id}/resume` | Starts a new dispatch loop. |
 | Cancel | `POST /executions/{id}/cancel` | Marks unstarted jobs `cancelled`; running jobs finish. A finished run answers 409. |
 | Retry failed | `POST /executions/{id}/retry-failed?error_contains=` | Requeues failed jobs, reopens the run, restarts its loop. |
+| Retry failed records | `POST /executions/{id}/retry-failed-records` | Runs only the records set aside again, in new jobs of the same run, 1000 a call. 409 while paused or planned. When the run ends before a retry sent any, its records wait again. |
 | Force state | `PATCH /executions/{id}/state` | Only `failed` or `cancelled`, from a non-terminal state. Everything else answers 422. |
 
 ## What keeps a run alive
@@ -33,13 +34,17 @@
 - **Compare-and-set transitions:** execution state changes cannot overwrite each other.
 - **Pause during planning:** planning finishes, nothing dispatches until resume.
 
+## Records set aside
+
+With `@transformation(per_record=True, on_error="keep")` a job sends its good records, completes, and stores the ones the step failed on as they were fetched. The run counts them (`records_failed`) and lists them at `GET /executions/{id}/failed-records`, without their contents. Running them again runs every step. The job fails instead when all its records failed, more than 100 did, they take over 1 MiB, the run holds 10,000 or 100 MiB of them, one is not JSON, `define_transformations` did not list the step from the start, or an earlier batch step made new records, or changed them or `runtime_params`.
+
 ## Job states
 
 `pending`, `dispatched`, `running`, `completed`, `failed`, `deduplicated`, `cancelled`. A job dropped by `SkipJob` is `completed` with 0 records, counted as `skipped`.
 
 ## Lifecycle hooks
 
-`on_execution_complete`, `on_execution_failed`, `on_execution_cancelled` receive an `ExecutionSummary` (job counts for completed, failed, deduplicated, cancelled and skipped; records in, out, skipped and deduplicated; retries; duration; error message; up to five failed jobs' errors; `parent_execution_id`) and the run's params with defaults.
+`on_execution_complete`, `on_execution_failed`, `on_execution_cancelled` receive an `ExecutionSummary` (job counts for completed, failed, deduplicated, cancelled and skipped; records in, out, skipped, deduplicated and failed; retries; duration; error message; up to five failed jobs' errors; `parent_execution_id`) and the run's params with defaults.
 
 - At most once per execution; a sweeper recovers hooks a dead manager never fired.
 - Run in a daemon thread with a `HOOK_TIMEOUT_SECONDS` (60) limit. A hook exception or timeout is stored in `hook_error` and never changes the execution state.

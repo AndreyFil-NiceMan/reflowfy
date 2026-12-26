@@ -829,6 +829,11 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
     # A key that ignores a field means a change to that field is not resent.
     dedup_key: Optional[Union[str, Callable[[Any, Any], Any]]] = None
 
+    # The field that names a record to a person, e.g. record_key = "order_id" (a dotted path
+    # works, and "data" need not be written). The error of a record that a transformation
+    # failed on then says `record 2 (order_id 123): ...`, in logs, job rows and the console.
+    record_key: Optional[str] = None
+
     # Automatic job retries (opt-in): a job that fails with a transient error (source or
     # destination down, timeout, refused connection) goes back to the queue after a
     # backoff instead of failing. None = a failed job stays failed (as before).
@@ -914,6 +919,13 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
                     f"{self.__class__.__name__} sets dedup_key but enable_duplicate_records "
                     "is True, so nothing is deduplicated: set enable_duplicate_records = False"
                 )
+
+        record_key = cast(object, self.record_key)
+        if record_key is not None and not (isinstance(record_key, str) and record_key):
+            raise ValueError(
+                f"{self.__class__.__name__}.record_key must be the name of a field, "
+                f"got {record_key!r}"
+            )
 
         if self.on_invalid_record not in ("fail", "skip"):
             raise ValueError(

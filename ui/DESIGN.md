@@ -274,7 +274,7 @@ A full-width table of the range: error type, latest message (opens the run it ca
 A pill track on Idle Wash, filled left to right by solid state segments: completed green, deduplicated teal, running blue, dispatched light blue, pending Hairline Strong, failed red, cancelled grey (`.seg-*`, also the dots of badges and legends). In a run's panel the states under it are buttons that open its jobs in that state.
 
 ### Badges
-A state is an outline `Badge` with a dot in the state's color and its name in ink (`StateBadge`). Facts such as "No jobs" are a secondary badge. A warning such as "Paused" on a pipeline has the warning wash.
+A state is an outline `Badge` with a dot in the state's color and its name in ink (`StateBadge`). Facts such as "No jobs" are a secondary badge. "4 records failed" (`FailedRecordsTag`: a completed run that set records aside) stands beside the state in Failed red, never instead of it (on Executions as a red line under the state, so the table fits a small PC); **Retry failed records** is then the run's primary button, unless jobs failed too. A warning such as "Paused" on a pipeline has the warning wash.
 
 ### Cards, figures and tables
 A `Card` has a title, a muted line under it and its tools at the right. A table in a card runs edge to edge, with muted 12px sentence-case heads and hairlines between rows. Numbers align right. A row that opens something is highlighted on hover, and its main cell is a link or a button, so it can be reached from the keyboard. A figure is a `Stat`: muted name, 24px value, muted note; a failure is red.

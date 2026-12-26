@@ -49,6 +49,7 @@ export function execution(over: Partial<A.ExecutionRow> = {}): A.ExecutionRow {
     records_out: 390,
     records_skipped: 10,
     records_deduplicated: 0,
+    records_failed: 0,
     hooks_fired_at: null,
     hooks_finished_at: null,
     hook_error: null,
@@ -83,6 +84,21 @@ export function stats(e: A.ExecutionRow, over: Partial<A.ExecutionStats> = {}): 
     child_pipelines: { counts: {}, runs: [] },
     hooks: { fired_at: e.hooks_fired_at ?? null, finished_at: e.hooks_finished_at ?? null, error: e.hook_error ?? null },
     runtime_params: { region: 'eu' },
+    ...over,
+  }
+}
+
+/** One record a step with `on_error="keep"` set aside, still waiting. */
+export function failedRecord(position: number, over: Partial<A.FailedRecord> = {}): A.FailedRecord {
+  return {
+    job_id: 'j-0001-aaaa',
+    position,
+    record_key: `order_id ${position}`,
+    transformation: 'look_up',
+    error_type: 'TimeoutError',
+    error_message: `Transformation 'look_up' failed: record ${position + 1} (order_id ${position}): TimeoutError: timed out after 10s`,
+    created_at: ago(2),
+    retry_job_id: null,
     ...over,
   }
 }
@@ -555,6 +571,10 @@ export interface FakeApi {
     warnings: string[] | null
     schedules: A.ScheduleRow[]
     executions: A.ExecutionRow[]
+    /** What each run's jobs set aside (`on_error="keep"`), by execution id. */
+    failedRecords: Record<string, A.FailedRecord[]>
+    /** How many of them one retry takes. */
+    retriedAtOnce: number
     /** Runs Postgres has purged: only the history lists them. */
     purged: A.ExecutionRow[]
     stats: Map<string, A.ExecutionStats>
@@ -721,6 +741,8 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
       health: null,
       history: null,
       searchable: null,
+      failedRecords: {},
+      retriedAtOnce: 1000,
       purged: [],
     },
     fail(method, route, status, body) {
@@ -897,6 +919,19 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
       return db.day
         ? ok('GET /stats/errors', { since: c.query.since, total_failed_jobs: db.day.groups.reduce((n, g) => n + g.count, 0), groups: db.day.groups })
         : json(404, { detail: 'Not Found' })
+    if (c.method === 'GET' && (hit = m(/^\/executions\/([^/]+)\/failed-records$/)))
+      return ok('GET /executions/{execution_id}/failed-records', (db.failedRecords[decodeURIComponent(hit[1])] ?? []).slice(0, Number(c.query.limit)))
+    if (c.method === 'POST' && (hit = m(/^\/executions\/([^/]+)\/retry-failed-records$/))) {
+      const e = db.executions.find((x) => x.execution_id === decodeURIComponent(hit![1]))
+      if (!e) return json(404, { detail: 'Execution not found' })
+      if (e.state === 'paused') return json(409, { detail: 'Execution is paused: resume it first' })
+      // As the manager does: so many at once, each now in a job of its own.
+      const waiting = (db.failedRecords[e.execution_id] ?? []).filter((r) => r.retry_job_id === null)
+      const taken = waiting.slice(0, db.retriedAtOnce)
+      for (const r of taken) Object.assign(r, { retry_job_id: `j-again-${r.position}`, retry_state: 'pending' })
+      if (taken.length > 0) Object.assign(e, { state: 'running', completed_at: null, records_failed: waiting.length - taken.length })
+      return ok('POST /executions/{execution_id}/retry-failed-records', { execution_id: e.execution_id, requeued: taken.length, left: waiting.length - taken.length })
+    }
     if (c.method === 'POST' && (hit = m(/^\/executions\/([^/]+)\/(cancel|pause|resume|retry-failed)$/))) {
       const e = db.executions.find((x) => x.execution_id === decodeURIComponent(hit![1]))
       if (!e) return json(404, { detail: 'Execution not found' })

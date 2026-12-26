@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { errorGroup, execution, listedPipeline, stats, type FakeApi } from '../../fake/api'
+import { errorGroup, execution, failedRecord, jobRow, listedPipeline, stats, type FakeApi } from '../../fake/api'
 import { expect, open, pick, test, toast } from '../fixtures'
 
 type Run = ReturnType<typeof execution>
@@ -215,6 +215,93 @@ test.describe('force fail', () => {
     await ask(page).getByRole('button', { name: 'Mark failed' }).click()
     await expect(toast(page)).toContainText(`Execution '${RUN}' is already completed (409)`)
     await expect(state(page, 'running')).toBeVisible()
+  })
+})
+
+test.describe('failed records', () => {
+  const setAside = (api: FakeApi, over: Partial<Run> = {}) => {
+    api.db.failedRecords[DONE] = [failedRecord(41), failedRecord(7, { record_key: null, error_type: 'KeyError', error_message: "no price" }), failedRecord(3)]
+    return run(api, { state: 'completed', jobs_failed: 0, records_failed: 3, pipeline_name: 'orders_sync', ...over }, 2)
+  }
+  const records = (page: Page) => panel(page).getByRole('region', { name: 'Failed records' })
+
+  test('are named, and only they run again', async ({ page, api, server }) => {
+    setAside(api)
+    api.db.retriedAtOnce = 2
+    await open(page, '/executions', server)
+    await expect(page.getByRole('row').filter({ hasText: '3 records failed' })).toContainText('Completed')
+    await open(page, `/executions?run=${DONE}`, server)
+    await expect(panel(page).getByText('3 records failed.')).toBeVisible()
+    await panel(page).getByRole('button', { name: 'See them' }).click()
+    await expect(records(page)).toContainText('3 waiting to run again')
+    await expect(records(page).getByRole('row').nth(1)).toContainText(/order_id 41in look_upTimeoutErrortimed out after 10s.*waiting/)
+    await expect(records(page).getByRole('row').nth(2)).toContainText(/Record 8in look_upKeyErrorno price/)
+    await expect(panel(page).getByText('No failed jobs')).toBeHidden()
+
+    await button(page, 'Retry failed records').click()
+    await expect(toast(page)).toContainText('Running 2 records again. 1 more wait: retry again for those.')
+    await expect(state(page, 'running')).toBeVisible()
+    await expect(records(page)).toContainText('1 waiting to run again')
+    await expect(records(page)).toContainText('runs it again')
+    await more(page, 'Retry failed records')
+    await expect(toast(page)).toContainText('Running 1 record again.')
+    await expect(records(page)).toContainText('none waiting to run again')
+    expect(api.sent('POST', /retry-failed-records$/)).toHaveLength(2)
+  })
+
+  test('are not said to have run when their job failed, waits or was cancelled', async ({ page, api, server }) => {
+    setAside(api, { records_failed: 0 })
+    const states = ['completed', 'deduplicated', 'failed', 'cancelled', 'dispatched']
+    api.db.failedRecords[DONE] = states.map((retry_state, i) => failedRecord(i, { retry_job_id: `j-${i}`, retry_state }))
+    await open(page, `/executions?run=${DONE}&view=errors`, server)
+    const said = ['ran it again', 'ran it again', 'failed again', 'cancelled', 'runs it again']
+    for (const [i, words] of said.entries()) await expect(records(page).getByRole('row').nth(i + 1)).toContainText(words)
+  })
+
+  test('of a paused run wait until it goes on', async ({ page, api, server }) => {
+    setAside(api, { state: 'paused' })
+    await open(page, `/executions?run=${DONE}`, server)
+    await expect(panel(page).getByText('Once the run is resumed, “Retry failed records” runs only these again.')).toBeVisible()
+    await expect(button(page, 'Retry failed records')).toBeHidden()
+  })
+
+  test('of a run with failed jobs too are retried from its menu', async ({ page, api, server }) => {
+    setAside(api, { state: 'failed', jobs_failed: 1, records_failed: 1 })
+    await open(page, `/executions?run=${DONE}`, server)
+    await expect(button(page, 'Retry failed jobs')).toBeVisible()
+    await expect(panel(page).getByText('1 record failed.')).toBeVisible()
+    await panel(page).getByRole('button', { name: 'See it' }).click()
+    await expect(records(page)).toBeVisible()
+    expect(await menu(page)).toEqual(['Retry failed records', 'Run again…', 'Send to DLQ…'])
+  })
+
+  test('that someone else retried first are said to be gone', async ({ page, api, server }) => {
+    setAside(api)
+    await open(page, `/executions?run=${DONE}&view=errors`, server)
+    for (const r of api.db.failedRecords[DONE]) r.retry_job_id = 'j-other'
+    await button(page, 'Retry failed records').click()
+    await expect(toast(page)).toContainText('No failed records are waiting')
+  })
+
+  test('that could not be read say so, and the job says how many it set aside', async ({ page, api, server }) => {
+    setAside(api)
+    api.db.jobs.set(DONE, [jobRow({ job_id: 'j-kept', execution_id: DONE, stats: { records_input: 10, records_output: 7, records_failed: 3 } })])
+    api.fail('GET', /failed-records$/, 502, {})
+    await open(page, `/executions?run=${DONE}&view=errors`, server)
+    await expect(records(page)).toContainText('The failed records could not be read')
+    await panel(page).getByRole('tab', { name: /^Jobs/ }).click()
+    await expect(panel(page).getByRole('cell', { name: '3 records failed' })).toBeVisible()
+    await panel(page).getByRole('button', { name: 'j-kept' }).click()
+    await expect(page.getByText('10 fetched · 3 failed and set aside · 7 sent')).toBeVisible()
+  })
+
+  test('list the first 200 of many, and open the job of one', async ({ page, api, server }) => {
+    setAside(api, { records_failed: 250 })
+    api.db.failedRecords[DONE] = Array.from({ length: 250 }, (_, i) => failedRecord(i))
+    await open(page, `/executions?run=${DONE}&view=errors`, server)
+    await expect(records(page)).toContainText('The first 200, those still waiting first')
+    await records(page).getByRole('button').first().click()
+    await expect(page).toHaveURL(/job=j-0001-aaaa/)
   })
 })
 

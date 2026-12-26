@@ -84,6 +84,20 @@ export function RunOverview({ e, unread, errors, set, ask }: { e: Execution; unr
           action={unplanned && again('Run again with the same params')}
         />
       )}
+      {e.records_failed > 0 && (
+        <Alert variant="warning">
+          <CircleAlert aria-hidden="true" />
+          <AlertDescription>
+            <strong>{plural(e.records_failed, 'record')} failed.</strong> {e.records_failed === 1 ? 'Its job went on without it' : 'Their jobs went on without them'}. {e.state === 'paused' && 'Once the run is resumed, '}“Retry failed records” runs only{' '}
+            {e.records_failed === 1 ? 'this one' : 'these'} again.
+          </AlertDescription>
+          <AlertAction>
+            <Button variant="outline" size="sm" onClick={() => set({ view: 'errors' })}>
+              See {e.records_failed === 1 ? 'it' : 'them'}
+            </Button>
+          </AlertAction>
+        </Alert>
+      )}
       {empty === 'none' && <NoJobsCallout state={e.state} action={over && again('Change parameters and run again')} />}
       {e.state === 'paused' && !empty && (
         <Alert variant="warning">

@@ -25,8 +25,22 @@ from reflowfy import (
     start_pipeline,
     transformation,
 )
+from reflowfy.execution.content_dedup import (
+    claim_record_hashes,
+    compute_record_hash,
+    destination_identity,
+)
+from reflowfy.reflow_manager.failed_records import retry_failed_records
+from reflowfy.reflow_manager.manager import ReflowManager
 from reflowfy.reflow_manager.rate_limiter import RateLimiter
-from reflowfy.store.models import Execution, Job, PipelineStart, RateLimitState
+from reflowfy.store.models import (
+    Execution,
+    FailedRecord,
+    Job,
+    PipelineStart,
+    ProcessedRecord,
+    RateLimitState,
+)
 from reflowfy.store.token_bucket import record_bucket_key
 from reflowfy.worker.executor import WorkerExecutor
 from tests.e2e.conftest import SQL_CONNECTION_URL
@@ -137,6 +151,30 @@ class SliceDecides(SlicePipeline):
         return True
 
 
+@transformation("e2e_slice_keep", per_record=True, on_error="keep")
+def keep_step(record: Any, params: Any) -> Any:
+    if record["id"] in params["bad"]:
+        raise ValueError("no price")
+    if record["id"] == params.get("drop_at"):
+        raise SkipJob("enough")
+    return record
+
+
+class SliceKeeps(SlicePipeline):
+    """Its steps set aside the records in ``bad``."""
+
+    name = "e2e_slice_keeps"
+    record_key = "id"
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+        return [keep_step]
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Any:
+        if all(record["id"] >= runtime_params.get("urgent_to", 99) for record in records):
+            raise SkipJob("none of these is urgent")
+        return Keep({"run": runtime_params["run"]})
+
+
 class _Case:
     """One job of 12 ids at 6000 records a minute, in slices of 5."""
 
@@ -151,25 +189,49 @@ class _Case:
         db.commit()
         RateLimiter(db).set_bucket_rate(record_bucket_key(pipeline, self.run), 6000)
 
+    @property
+    def payload(self) -> Dict[str, Any]:
+        return {
+            "schema_version": 2,
+            "execution_id": self.run,
+            "job_id": self.run,
+            "pipeline_name": self.pipeline,
+            "source": {"type": "StaticSource", "config": {"records": self.records}},
+            "metadata": {
+                "record_rate_limit": 6000,
+                "runtime_params": {"run": self.run, "mode": self.mode, **self.params},
+            },
+        }
+
     async def deliver(self, worker: WorkerExecutor) -> bool:
-        return await worker.execute_job(
-            {
-                "schema_version": 2,
-                "execution_id": self.run,
-                "job_id": self.run,
-                "pipeline_name": self.pipeline,
-                "source": {"type": "StaticSource", "config": {"records": self.records}},
-                "metadata": {
-                    "record_rate_limit": 6000,
-                    "runtime_params": {"run": self.run, "mode": self.mode, **self.params},
-                },
-            }
-        )
+        return await worker.execute_job(self.payload)
+
+    def retry(self) -> Any:
+        """The run ended, and its failed records are in a new job: that one."""
+        self.db.expire_all()
+        self.db.query(Job).filter_by(job_id=self.run).update({"job_payload": self.payload})
+        self.db.query(Execution).filter_by(execution_id=self.run).update({"state": "completed"})
+        self.db.commit()
+        assert retry_failed_records(self.db, self.run).requeued == 2
+        jobs = self.db.query(Job).filter(Job.execution_id == self.run, Job.job_id != self.run)
+        return jobs.filter(Job.state == "pending").one()
+
+    @property
+    def waiting(self) -> List[Any]:
+        """The failed records no job runs again, and how many their run counts."""
+        self.db.expire_all()
+        rows = self.db.query(FailedRecord).filter_by(execution_id=self.run, retry_job_id=None)
+        return [sorted(r.position for r in rows), self.db.get(Execution, self.run).records_failed]
 
     @property
     def job(self) -> Any:
         self.db.expire_all()
         return self.db.get(Job, self.run)
+
+    @property
+    def kept(self) -> List[Any]:
+        rows = self.db.query(FailedRecord).filter_by(job_id=self.run)
+        return [(r.position, r.record_key) for r in rows.order_by(FailedRecord.position)]
 
     @property
     def starts(self) -> List[Any]:
@@ -192,7 +254,8 @@ async def case(check_postgres, monkeypatch):
         await worker.close()
         for made in cases:
             db.query(PipelineStart).filter_by(parent_job_id=made.run).delete()
-            db.query(Job).filter_by(job_id=made.run).delete()
+            db.query(FailedRecord).filter_by(job_id=made.run).delete()
+            db.query(Job).filter_by(execution_id=made.run).delete()
             key = record_bucket_key(made.pipeline, made.run)
             db.query(RateLimitState).filter_by(pipeline_name=key).delete()
             db.query(Execution).filter_by(execution_id=made.run).delete()
@@ -425,3 +488,103 @@ async def test_every_slice_looks_its_records_up(case, monkeypatch, chunks):
     # One per record. define_transformations' is empty, so asked for again before and after
     # the step of each of the 3 slices; choosing to slice asked for it once.
     assert (fetched["calls"], fetched["records"]) == (12 + 6 + 1, 12)
+
+
+async def test_a_drop_in_a_later_slice_keeps_the_failed_records_of_every_slice(case):
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6], "drop_at": 7}
+    job = await _to_the_end(made, worker)
+    assert (job.state, job.stats["skip_reason"]) == ("completed", "enough"), job.error_message
+    assert sent.pop(made.run) == [0, 1, 3, 4]
+    assert made.kept == [(2, "id 2"), (6, "id 6")]
+
+
+async def test_a_slice_sent_only_because_of_the_others_keeps_each_failed_record_once(case):
+    """The destination is asked about the whole job, for which every slice's steps run again."""
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6], "urgent_to": 5}
+    job = await _to_the_end(made, worker)
+    assert (job.state, job.stats["records_failed"]) == ("completed", 2), job.error_message
+    assert sent.pop(made.run) == [0, 1, 3, 4, 5, 7, 8, 9, 10, 11]
+    assert made.kept == [(2, "id 2"), (6, "id 6")]
+
+
+@pytest.mark.parametrize(
+    "limit, value, why",
+    [
+        ("MAX_KEPT_PER_JOB", 1, "more than 1 of the job's records failed"),
+        ("MAX_RUN_RECORDS", 1, "the run already keeps 1 failed records (at most 1)"),
+        ("MAX_RUN_BYTES", 9, "failed records already take 9 bytes (at most 9)"),
+    ],
+)
+async def test_past_a_limit_a_later_slice_fails_the_job(case, monkeypatch, limit, value, why):
+    """The first slice's failed record fits, the second slice's does not."""
+    monkeypatch.setattr(f"reflowfy.worker.failed_records.{limit}", value)
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6]}
+    assert await made.deliver(worker) is True
+    assert await made.deliver(worker) is False
+    job = made.job
+    assert job.state == "failed"
+    assert why in job.error_message and "id 6" in job.error_message
+    assert sent.pop(made.run) == [0, 1, 3, 4]
+
+
+async def test_a_failed_record_that_json_cannot_hold_fails_the_job(case):
+    made, worker = case("keep", SliceKeeps.name)
+    made.records[2]["price"] = float("nan")
+    made.params = {"bad": [2]}
+    assert await made.deliver(worker) is False
+    job = made.job
+    assert job.state == "failed" and "it is not JSON (ValueError)" in job.error_message
+    assert made.run not in sent and made.kept == []
+
+
+async def test_failed_records_wait_again_when_their_retry_is_cancelled(case):
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6]}
+    await _to_the_end(made, worker)
+    made.retry()
+    assert made.waiting == [[], 0]
+    cancelled = ReflowManager(made.db, execution_mode="local").cancel_execution(made.run)
+    assert cancelled is not None and cancelled.cancelled_jobs == 1
+    assert made.waiting == [[2, 6], 2]
+
+    again = made.retry()
+    assert [r["id"] for r in again.job_payload["source"]["config"]["records"]] == [2, 6]
+    sent.pop(made.run)
+
+
+@pytest.mark.parametrize("in_hand", ["waits for its rate", "waits for another job"])
+async def test_and_when_a_worker_had_it_in_hand_but_sent_none(case, in_hand):
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6]}
+    await _to_the_end(made, worker)
+    retry = made.retry()
+    payload = {**retry.job_payload, "schema_version": 2}
+    payload["metadata"]["runtime_params"]["bad"] = []  # what made them fail is fixed
+    if in_hand == "waits for its rate":  # its bucket goes as the run ends
+        key = record_bucket_key(made.pipeline, made.run)
+        made.db.query(RateLimitState).filter_by(pipeline_name=key).delete()
+    else:
+        payload["dedup_check"] = True
+        other = Job(job_id=f"{made.run}-o", execution_id=made.run, state="running", job_payload={})
+        made.db.add(other)
+        made.db.commit()
+        where = destination_identity(Keep({"run": made.run}))
+        hashes = [compute_record_hash(made.pipeline, {"id": 2}, where)]
+        await claim_record_hashes(worker._async_session, hashes, other.job_id)
+        made.db.query(Execution).filter_by(execution_id=made.run).update({"state": "failed"})
+    made.db.commit()
+
+    # Another worker's: the first may still hold tokens of the run, and would not ask for any.
+    another = WorkerExecutor(database_url=SQL_CONNECTION_URL)
+    assert await another.execute_job(payload) is True
+    await another.close()
+
+    made.db.query(ProcessedRecord).filter_by(job_id=f"{made.run}-o").delete()
+    made.db.commit()
+    made.db.expire_all()
+    assert made.db.get(Job, payload["job_id"]).state == "cancelled"
+    assert made.waiting == [[2, 6], 2]
+    assert sent.pop(made.run) == [0, 1, 3, 4, 5, 7, 8, 9, 10, 11]

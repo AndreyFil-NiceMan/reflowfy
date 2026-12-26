@@ -40,6 +40,7 @@ from reflowfy.store.db_clock import utc_now
 from reflowfy.store.db_errors import is_deadlock, is_unreachable
 from reflowfy.store.db_settings import async_engine_settings
 from reflowfy.store.db_settings import database_url as env_database_url
+from reflowfy.store.failed_rows import add_waiting, wait_again
 from reflowfy.store.job_row import drop_chunks, queued, without_plan
 from reflowfy.store.pool_settings import pool_settings
 from reflowfy.store.rate_budget import version
@@ -48,6 +49,8 @@ from reflowfy.store.leases import JobLeases
 from reflowfy.store.states import JobState, ExecutionState, PipelineStartStatus
 from reflowfy.store.storable import storable
 
+from reflowfy.execution.kept_records import KeptRecord
+from reflowfy.worker.failed_records import Stored, check_room, insert_failed, stored_so_far
 from reflowfy.worker.job_stats import JobStats, merge_parked_stats
 from reflowfy.worker.job_timeout import not_counted
 from reflowfy.worker.record_claims import Claimed
@@ -60,8 +63,9 @@ PAUSED_EXECUTION = "execution_paused"
 # The longest wait between two looks at another job's records (_wait_for_other_job).
 DEDUP_WAIT_MAX_SECONDS = 30.0
 
+_FINISHED = (JobState.COMPLETED, JobState.DEDUPLICATED)
 # Job states that end a parked job's plan (failed and pending ones send on from it).
-_PLAN_DONE = (JobState.COMPLETED, JobState.DEDUPLICATED, JobState.CANCELLED)
+_PLAN_DONE = (*_FINISHED, JobState.CANCELLED)
 
 
 T = TypeVar("T")
@@ -603,6 +607,8 @@ class JobStore:
 
                 state = stats.stored_state
                 parked = stats.ending is JobOutcome.PARKED
+                if not parked and state not in _FINISHED:
+                    stats.forget_kept()  # the job runs again, with them
                 now = utc_now()
 
                 stats.decide_trace()
@@ -708,8 +714,14 @@ class JobStore:
                 if plan_done:
                     await db.execute(drop_chunks(job_id))
 
-                if retry_in is None and state in (JobState.COMPLETED, JobState.DEDUPLICATED):
+                if retry_in is None and state in _FINISHED:
                     await self._add_record_counts(db, execution_id, stats_dict)
+
+                if state == JobState.CANCELLED and not (stats.parked_sent or stats.records_output):
+                    await self._failed_records_wait_again(db, execution_id, job_id)
+
+                if stats.kept:
+                    await insert_failed(db, execution_id, job_id, stats.kept)
 
                 if stats.claims is not None:
                     await stats.claims.settle(db)
@@ -726,6 +738,19 @@ class JobStore:
             except Exception:
                 await db.rollback()
                 raise
+
+    @staticmethod
+    async def _failed_records_wait_again(db: AsyncSession, execution_id: str, job_id: str) -> None:
+        """Those that this job, cancelled before it sent any, was to run again."""
+        result = await db.execute(wait_again(execution_id, [job_id]))
+        returned = int(getattr(result, "rowcount", 0))
+        if returned:
+            await db.execute(add_waiting(execution_id, returned))
+            logger.info(
+                "%d failed record(s) wait again: the run ended before they were run again",
+                returned,
+                extra={"event": "failed_records_returned", "records": returned},
+            )
 
     @staticmethod
     async def _add_record_counts(
@@ -749,7 +774,10 @@ class JobStore:
             update(Execution)
             .where(Execution.execution_id == execution_id)
             .values(
-                records_in=Execution.records_in + (stats.get("records_input") or 0),
+                # Without those set aside: the job that runs them again counts them.
+                records_in=Execution.records_in
+                + (stats.get("records_input") or 0)
+                - (stats.get("records_failed") or 0),
                 records_out=Execution.records_out + (stats.get("records_output") or 0),
                 records_skipped=Execution.records_skipped + (stats.get("records_skipped") or 0),
                 records_deduplicated=Execution.records_deduplicated
@@ -795,6 +823,18 @@ class JobStore:
             .values(rows)
             .on_conflict_do_nothing(index_elements=["execution_id"])
         )
+
+    async def _check_kept(
+        self, execution_id: str, job_id: str, kept: List[KeptRecord], job_records: Optional[int]
+    ) -> None:
+        """Fail the job, before it sends, when the records its steps set aside cannot be."""
+
+        async def count() -> Stored:
+            async with self._async_session() as db:
+                return await stored_so_far(db, execution_id, job_id)
+
+        stored = await self._retry_db_operation(count, "count_failed_records")
+        check_room(kept, stored, job_records)
 
     async def _finish_failed_job(
         self,
@@ -917,6 +957,7 @@ class JobStore:
 
         delay = min(2.0**stats.dedup_waits, DEDUP_WAIT_MAX_SECONDS) * random.uniform(0.5, 1.0)
         stats.dedup_waits += 1
+        stats.forget_kept()
         stats.success = True
         stats.records_output = 0
         stats.end_time = time.time()
@@ -925,7 +966,7 @@ class JobStore:
             async with self._async_session() as db:
                 row = (
                     await db.execute(
-                        select(Job.stats, Execution.state)
+                        select(Job.stats, Execution.state, Job.execution_id)
                         .join(Execution, Execution.execution_id == Job.execution_id)
                         .where(*self._owned(job_id, stats.claim_token))
                         # A /cancel waits for this commit, then finds the job pending.
@@ -958,8 +999,11 @@ class JobStore:
                 result = await db.execute(
                     update(Job).where(*self._owned(job_id, stats.claim_token)).values(**values)
                 )
+                written = bool(getattr(result, "rowcount", 0))
+                if written and ended and not stats.parked_sent:
+                    await self._failed_records_wait_again(db, row[2], job_id)
                 await db.commit()
-                return values["state"] if getattr(result, "rowcount", 0) else None
+                return values["state"] if written else None
 
         state = await self._retry_db_operation(write, "wait_for_other_job")
         if state is None:

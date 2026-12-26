@@ -226,6 +226,7 @@ export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.Executi
     records_out: r.records_out ?? 0,
     records_skipped: r.records_skipped ?? 0,
     records_deduplicated: r.records_deduplicated ?? 0,
+    records_failed: r.records_failed ?? 0,
     rate_limit: r.rate_limit ?? null,
     record_rate_limit: r.record_rate_limit ?? null,
     reason: r.reason ?? null,
@@ -298,6 +299,7 @@ export function withStats(e: Execution, s: A.ExecutionStats): Execution {
     records_out: s.records_out ?? 0,
     records_skipped: s.records_skipped ?? 0,
     records_deduplicated: s.records_deduplicated ?? 0,
+    records_failed: s.records_failed ?? 0,
     // A running execution's limits can be changed (PATCH …/rate-limit).
     rate_limit: s.rate_limit ?? null,
     record_rate_limit: s.record_rate_limit ?? null,
@@ -385,6 +387,7 @@ export function toJob(r: A.JobRow): Job {
       records_left: s.records_left ?? null,
       records_skipped: s.records_skipped ?? 0,
       records_deduplicated: s.records_deduplicated ?? 0,
+      records_failed: s.records_failed ?? 0,
       record_skip_reasons: s.record_skip_reasons ?? {},
       // stats.steps (what each step did); jobs from before it kept only the times.
       steps: s.steps
@@ -487,6 +490,9 @@ export function toErrorGroups(rows: A.ErrorGroup[]): ErrorGroup[] {
     }
   })
 }
+
+/** The newest are not asked for: those still waiting come first. */
+export const FAILED_RECORDS_SHOWN = 200
 
 /** What the manager says about the last 24 hours, of every pipeline or of one:
  * `/stats/errors?since=&pipeline=`, with each type's failures per hour. */
@@ -608,6 +614,7 @@ export const read = {
   /** Grouped by type (`group=error_type`), so the answer is the ErrorGroup half of the route's. */
   errors: (id: string) =>
     call('GET /executions/{execution_id}/errors', { execution_id: id }, { query: { group: 'error_type' } }) as Promise<A.ErrorGroup[]>,
+  failedRecords: (id: string) => call('GET /executions/{execution_id}/failed-records', { execution_id: id }, { query: { limit: FAILED_RECORDS_SHOWN } }),
   /** The last 24 hours across every pipeline, or of the one named; null from a manager without these routes
    * (a 404). Any other failure is one: totals must not be made up while the manager is down. */
   day: async (pipeline = ''): Promise<Day | null> => {
@@ -699,6 +706,8 @@ export const write = {
   /** `errorType` null: every failed job; empty: those stored without a type. */
   retryFailed: (id: string, errorType: string | null, force = false) =>
     call('POST /executions/{execution_id}/retry-failed', { execution_id: id }, { query: { error_type: errorType, force: force ? 'true' : null } }),
+  /** The manager takes so many at once; `left` says how many still wait. */
+  retryFailedRecords: (id: string) => call('POST /executions/{execution_id}/retry-failed-records', { execution_id: id }),
   forceFail: (id: string, message: string) =>
     call('PATCH /executions/{execution_id}/state', { execution_id: id }, { body: { state: 'failed', error_message: message || null } }),
   run: (p: Pipeline, params: Record<string, unknown>, mode: ExecutionMode | null, options: RunOptions) => {

@@ -23,10 +23,11 @@ deleting data, editing the gates.
 
 | Date | Ruling |
 |---|---|
+| 2026-12-26 | Failed records: PostgreSQL stores only the failed ones, with a limit per job; past it the whole job fails. The console has a button that runs only those again. `record_key` on a pipeline names a record in errors and logs. |
 | 2026-12-26 | On the Executions page a column's name opens its filter and its arrow sorts; several pipelines are picked in the Pipeline column. Filters and order are of every run, not of the page shown. No "A to Z" wording. |
 | 2026-12-25 | Archaeologist lists only sources of the project's `sources/` folder marked `-> BaseSource`, never pipelines, and says nothing in the panel about the ones left out. It pushes plain values, `[2838, …]`. |
 | 2026-12-24 | The whole web console is built with shadcn/ui. |
 | 2026-12-24 | Archaeologist is a side panel of three steps, not fields on the page and not a modal. |
-| 2026-12-24 | A push pipeline's hook is `define_source(self, records, runtime_params)`; there is no `record_key` setting. |
+| 2026-12-24 | A push pipeline's hook is `define_source(self, records, runtime_params)`; no setting names the key of a pushed record (`record_key`, of 2026-12-26, names one in errors). |
 | 2026-12-23 | In `reflowfy deploy` a values file wins over `.env`. |
 | always | The web console is for a PC only: no phone sizes. |

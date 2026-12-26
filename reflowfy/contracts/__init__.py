@@ -19,10 +19,11 @@ from reflowfy.contracts.executions import (
     ExecutionListPage,
     ExecutionSummary,
     RetryFailedAnswer,
+    RetryFailedRecordsAnswer,
     RunAccepted,
     RunCounts,
 )
-from reflowfy.contracts.jobs import ErrorGroup, FailedJob, FailedJobPage, JobRow
+from reflowfy.contracts.jobs import ErrorGroup, FailedJob, FailedJobPage, FailedRecord, JobRow
 from reflowfy.contracts.pipelines import (
     ApiConfig,
     PipelineInfo,
@@ -49,6 +50,7 @@ __all__ = [
     "ExecutionSummary",
     "FailedJob",
     "FailedJobPage",
+    "FailedRecord",
     "FoundRecords",
     "JobRow",
     "JobsTimeline",
@@ -57,6 +59,7 @@ __all__ = [
     "PipelineList",
     "PipelineRunResponse",
     "RetryFailedAnswer",
+    "RetryFailedRecordsAnswer",
     "RunAccepted",
     "RunCounts",
     "ScheduleChange",

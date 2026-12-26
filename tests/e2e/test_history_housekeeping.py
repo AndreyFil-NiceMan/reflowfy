@@ -118,7 +118,7 @@ def _restart_manager(kill: bool = False) -> None:
 
 
 def test_the_retention_sweep_keeps_a_run_with_failed_jobs(client: httpx.Client) -> None:
-    from reflowfy.store.models import Execution, Job, PipelineStart
+    from reflowfy.store.models import Execution, FailedRecord, Job, PipelineStart
 
     tag = uuid.uuid4().hex[:8]
     now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -127,6 +127,8 @@ def test_the_retention_sweep_keeps_a_run_with_failed_jobs(client: httpx.Client) 
         f"ret-ok-{tag}": (30, ["completed"]),
         f"ret-failed-{tag}": (30, ["completed", "failed"]),
         f"ret-failed-old-{tag}": (200, ["failed"]),
+        f"ret-aside-{tag}": (30, ["completed"]),  # a failed record waits to be run again
+        f"ret-aside-old-{tag}": (200, ["completed"]),
         f"ret-waiting-{tag}": (30, ["completed"]),  # its child request stays pending
     }
     engine = create_engine(DATABASE_URL)
@@ -142,8 +144,22 @@ def test_the_retention_sweep_keeps_a_run_with_failed_jobs(client: httpx.Client) 
                     created_at=now - timedelta(hours=hours + 1),
                     completed_at=now - timedelta(hours=hours),
                     plan_complete=True,
+                    records_failed=1 if "aside" in execution_id else None,
                 )
             )
+            if "aside" in execution_id:
+                session.add(
+                    FailedRecord(
+                        job_id=f"{execution_id}-0",
+                        position=0,
+                        execution_id=execution_id,
+                        transformation="look_up",
+                        error_type="TimeoutError",
+                        error_message="timed out after 1s",
+                        record={"id": 1},
+                        size_bytes=9,
+                    )
+                )
             for i, state in enumerate(job_states):
                 session.add(
                     Job(
@@ -208,9 +224,16 @@ def test_the_retention_sweep_keeps_a_run_with_failed_jobs(client: httpx.Client) 
             e.execution_id
             for e in session.query(Execution).filter(Execution.execution_id.like(f"ret-%{tag}"))
         }
-        assert left == {f"ret-failed-{tag}", f"ret-waiting-{tag}"}
+        assert left == {f"ret-failed-{tag}", f"ret-aside-{tag}", f"ret-waiting-{tag}"}
+        aside = session.query(FailedRecord).filter(FailedRecord.execution_id.like(f"ret-%{tag}"))
+        assert [row.execution_id for row in aside] == [f"ret-aside-{tag}"]
         jobs = {j.job_id for j in session.query(Job).filter(Job.job_id.like(f"ret-%{tag}-%"))}
-        assert jobs == {f"ret-failed-{tag}-0", f"ret-failed-{tag}-1", f"ret-waiting-{tag}-0"}
+        assert jobs == {
+            f"ret-failed-{tag}-0",
+            f"ret-failed-{tag}-1",
+            f"ret-aside-{tag}-0",
+            f"ret-waiting-{tag}-0",
+        }
         assert session.get(PipelineStart, f"ret-child-{tag}") is None
         assert session.get(PipelineStart, f"ret-pending-{tag}") is not None
         kept = _line_since("executions_kept_for_child_runs", restarted_at)

@@ -102,6 +102,16 @@ export function NoJobsTag() {
   )
 }
 
+/** Beside a run's state: its jobs ended well without these, which wait to be run again. */
+export function FailedRecordsTag({ count }: { count: number }) {
+  return (
+    <Badge variant="secondary" className="num gap-1.5">
+      <i className="seg-failed size-1.5 rounded-full" aria-hidden="true" />
+      {plural(count, 'record')} failed
+    </Badge>
+  )
+}
+
 /** A run's jobs in a list: its bar and how many, or a clear word when there are none. */
 export function JobsCell({ e, children }: { e: Execution; children?: ReactNode }) {
   if (noJobs(e) === 'none') return <NoJobsTag />

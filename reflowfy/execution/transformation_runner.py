@@ -16,6 +16,7 @@ import copy
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import replace
 from datetime import date, timedelta
 from typing import (
     Any,
@@ -35,22 +36,31 @@ from reflowfy.core.abstract_pipeline import overrides
 from reflowfy.core.async_utils import LoopWatch, await_user_code, call_hook, run_in_thread
 from reflowfy.core.authoring_checks import refuse_none
 from reflowfy.core.exceptions import SkipJob, SkipRecord
-from reflowfy.core.record_steps import StepMode, count_skip_reason, wrapped_key_hint
+from reflowfy.core.record_steps import (
+    MAX_KEPT_PER_JOB,
+    StepMode,
+    count_skip_reason,
+    record_name,
+    wrapped_key_hint,
+)
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
-from reflowfy.core.retry import RetryConfig, input_per_attempt, retry_async
+from reflowfy.core.retry import RetryConfig, copied, input_per_attempt, retry_async
 from reflowfy.core.runtime_params import PUSHED_RECORDS, RECORDS_PARAM
 from reflowfy.core.spans import open_step
 from reflowfy.core.start_buffer import (
     ORIGIN_DEFINE_TRANSFORMATIONS,
     collect_starts,
     origin_scope,
+    tracking_records,
 )
+from reflowfy.execution.kept_records import LATE, TOO_MANY, UNTRACED, KeptRecord, Lineage
 from reflowfy.observability.logging import get_logger
 from reflowfy.sources.step_fetch import asking, remembering
 from reflowfy.transformations.output_type import step_output_type
 from reflowfy.transformations.base import (
     AsyncTransformation,
     DecoratedTransformation,
+    RecordContractError,
     RecordFailure,
     RecordResults,
     RecordTransformation,
@@ -97,6 +107,17 @@ class AppliedStep(NamedTuple):
     """``SkipRecord`` reason -> records dropped for it, for a ``"per_record"`` step."""
     blocked_seconds: Optional[float] = None
     """How long an ``async def`` step held the event loop, when that was worth a warning."""
+    kept: Tuple[KeptRecord, ...] = ()
+    """The fetched records this step failed on and set aside (``on_error="keep"``)."""
+    records_failed: int = 0
+    """How many those are; without the records once the job's row is read back."""
+
+    def moved(self, by: int) -> "AppliedStep":
+        """The step of a slice that starts at record ``by`` of its job."""
+        if not self.kept or not by:
+            return self
+        kept = tuple(replace(record, position=record.position + by) for record in self.kept)
+        return self._replace(kept=kept)
 
     @property
     def records_skipped(self) -> int:
@@ -117,6 +138,18 @@ class StepWatcher(Protocol):
 
     def chosen(self, chain: List[Any]) -> Any:
         """The last of ``chain`` runs next, after the others; returns the step to run for it."""
+
+    def running(self, runtime_params: Dict[str, Any]) -> None:
+        """The step begins."""
+
+    def ran(
+        self,
+        records: List[Any],
+        runtime_params: Dict[str, Any],
+        origins: Optional[List[int]],
+    ) -> Optional[List[int]]:
+        """The step gave ``records``, which came from the job's records ``origins`` (None: not
+        known). Returns those of a step that stands in for another, else ``origins``."""
 
 
 _step_watcher: ContextVar[Optional[StepWatcher]] = ContextVar("reflowfy_step_watcher", default=None)
@@ -157,6 +190,8 @@ def add_pass(total: List[AppliedStep], ran: List[AppliedStep]) -> List[AppliedSt
                 records_in=known.records_in + step.records_in,
                 records_out=known.records_out + step.records_out,
                 skip_reasons=reasons or None,
+                kept=known.kept + step.kept,
+                records_failed=known.records_failed + step.records_failed,
                 blocked_seconds=(known.blocked_seconds or 0) + (step.blocked_seconds or 0) or None,
             )
         place += 1
@@ -210,6 +245,7 @@ def _step_failure(
     step_index: Optional[int] = None,
     culprit_index: Optional[int] = None,
     culprit_record: Optional[Any] = None,
+    culprit_key: Optional[str] = None,
     error_type: Type[TransformationError] = TransformationError,
 ) -> TransformationError:
     """The error of a chain that stopped at the step after ``applied`` (or at ``step_index``).
@@ -225,6 +261,7 @@ def _step_failure(
         records_in=records_in,
         culprit_index=culprit_index,
         culprit_record=culprit_record,
+        culprit_key=culprit_key,
         applied_steps=list(applied),
     )
 
@@ -535,6 +572,43 @@ async def _apply_steps(
     transformed = original_records
     # The default always says yes; not calling it saves a thread hop per step.
     decides_steps = overrides(pipeline, "should_apply_transformation")
+    record_key: Optional[str] = getattr(pipeline, "record_key", None)
+    lineage: Optional[Lineage] = None
+
+    def record_failure(
+        exc: RecordFailure, step: str, records_in: int, note: str = ""
+    ) -> TransformationError:
+        """The job's error for a record that a per-record step failed on: it knows which."""
+        fetched = lineage.fetched(exc.index) if lineage is not None else None
+        key = record_name(record_key, exc.record, fetched)
+        return _step_failure(
+            step,
+            f"{exc.describe(key)}{wrapped_key_hint(exc.error, exc.record)}{note}",
+            applied,
+            records_in,
+            exc.error,
+            culprit_index=exc.index,
+            culprit_record=exc.record,
+            culprit_key=key,
+        )
+
+    def keep_back(
+        result: RecordResults, step: str, records_in: int
+    ) -> Tuple[List[Any], List[KeptRecord]]:
+        """What a step gave without the records it failed on, and those, set aside; or the
+        error the job fails with, when they cannot be."""
+        first = result.failures[0]
+        if lineage is None or lineage.origins is None:
+            why = LATE if lineage is None else UNTRACED
+            raise record_failure(first, step, records_in, why) from first.error
+        failures: Dict[int, TransformationError] = {}
+        for failure in result.failures:
+            origin = lineage.origins[failure.index]
+            failures.setdefault(origin, record_failure(failure, step, records_in))
+        if sum(len(done.kept) for done in applied) + len(failures) > MAX_KEPT_PER_JOB:
+            raise record_failure(first, step, records_in, TOO_MANY) from first.error
+        lineage.through_record_step(result.sources)
+        return lineage.keep_back(result.records, failures)
 
     async def resolve() -> List[Any]:
         if watcher is not None:
@@ -552,6 +626,9 @@ async def _apply_steps(
         _check_append_only(pipeline, current, applied)
         if len(current) <= len(applied):
             break
+        first = len(applied) == 0
+        if first and any(getattr(step, "on_error", None) == "keep" for step in current):
+            lineage = await run_in_thread(Lineage, transformed)
 
         records_in = len(transformed)
         if len(applied) >= max_steps:
@@ -569,6 +646,7 @@ async def _apply_steps(
         mode = StepMode.SYNC
         concurrency: Optional[int] = None
         skip_reasons: Optional[Dict[str, int]] = None
+        kept: List[KeptRecord] = []
         blocked: Optional[float] = None
         start = time.time()
         if decides_steps and not await _should_apply(
@@ -617,12 +695,26 @@ async def _apply_steps(
             # A per-record step retries each record itself; a batch step is
             # retried here, on the batch it was given.
             retry = None if mode == StepMode.PER_RECORD else _step_retry(transformation)
-            step_input = await run_in_thread(input_per_attempt, transformed, retry)
+            if watcher is not None:
+                watcher.running(runtime_params)
+            next_input = await run_in_thread(lambda: input_per_attempt(transformed, retry))
+            given: List[Any] = []
+            before: Any = None
+            if lineage is not None and mode != StepMode.PER_RECORD:
+                before = await run_in_thread(lambda: copied((list(transformed), runtime_params)))
+
+            def step_input() -> List[Any]:
+                nonlocal given
+                records = next_input()
+                given = list(records)  # the last attempt's: each has records of its own
+                return records
+
             if isinstance(transformation, AsyncTransformation):
                 async_step = transformation
                 watch = LoopWatch()
                 try:
-                    with watch:
+                    tracked = lineage.origins if lineage and mode == StepMode.PER_RECORD else None
+                    with watch, tracking_records(tracked):
                         result = await retry_async(
                             lambda: await_user_code(
                                 _run_async_step(async_step, step_input, runtime_params)
@@ -635,6 +727,10 @@ async def _apply_steps(
                 transformed = result.records
                 if mode == StepMode.PER_RECORD:
                     skip_reasons = result.skip_reasons
+                    if result.failures:
+                        transformed, kept = keep_back(result, step_name(transformation), records_in)
+                    elif lineage is not None:
+                        lineage.through_record_step(result.sources)
             else:
                 sync_step = transformation
                 transformed = await retry_async(
@@ -650,15 +746,31 @@ async def _apply_steps(
                 raise _step_failure(
                     step_name(transformation), wrong, applied, records_in, TypeError(wrong)
                 )
+            if lineage is not None and mode != StepMode.PER_RECORD:
+                told = (given, runtime_params)
+                await run_in_thread(lineage.through_batch_step, given, transformed, before, told)
+            if watcher is not None:
+                origins = watcher.ran(
+                    transformed, runtime_params, lineage.origins if lineage else None
+                )
+                if lineage is not None:
+                    lineage.origins = origins
             if getattr(pipeline, "validate_steps", False):
                 await run_in_thread(_check_step_output, transformation, transformed, applied)
             skipped = sum(skip_reasons.values()) if skip_reasons else None
-            span.set(records_out=len(transformed), records_skipped=skipped)
+            span.set(
+                records_out=len(transformed),
+                records_skipped=skipped,
+                records_failed=len(kept) or None,
+            )
         except SkipJob as exc:
-            if exc.step_skip_reasons or blocked:
+            if mode == StepMode.PER_RECORD and exc.step_failures:
+                stopped = RecordResults([], {}, [], cast(List[RecordFailure], exc.step_failures))
+                _, kept = keep_back(stopped, step_name(transformation), records_in)
+            if exc.step_skip_reasons or blocked or kept:
                 # A per-record step stopped part way: the records it had already
-                # skipped are reported (and that it blocked); the job is dropped, so
-                # nothing came out.
+                # skipped or failed on are reported (and that it blocked); the job is
+                # dropped, so nothing came out.
                 applied.append(
                     AppliedStep(
                         name=step_name(transformation),
@@ -669,6 +781,8 @@ async def _apply_steps(
                         concurrency=concurrency,
                         skip_reasons=dict(exc.step_skip_reasons) or None,
                         blocked_seconds=blocked,
+                        kept=tuple(kept),
+                        records_failed=len(kept),
                     )
                 )
             raise
@@ -686,28 +800,27 @@ async def _apply_steps(
                 exc,
             ) from exc
         except RecordFailure as exc:
-            # A per-record step knows exactly which record broke; no guessing.
-            raise _step_failure(
-                step_name(transformation),
-                f"{exc}{wrapped_key_hint(exc.error, exc.record)}",
-                applied,
-                records_in,
-                exc.error,
-                culprit_index=exc.index,
-                culprit_record=exc.record,
+            too_many = getattr(transformation, "on_error", None) == "keep" and not isinstance(
+                exc.error, RecordContractError
+            )
+            raise record_failure(
+                exc, step_name(transformation), records_in, TOO_MANY if too_many else ""
             ) from exc.error
         except Exception as exc:
             culprit_index, culprit = find_culprit_record(exc, transformed)
+            key = record_name(record_key, culprit)
+            where = f" ({key})" if key is not None else ""
             raise _step_failure(
                 step_name(transformation),
                 # Name the type: bare str(KeyError) is just "'user_id'", which
                 # tells the reader nothing about what went wrong.
-                f"{type(exc).__name__}: {exc}{wrapped_key_hint(exc, culprit)}",
+                f"{type(exc).__name__}: {exc}{wrapped_key_hint(exc, culprit)}{where}",
                 applied,
                 records_in,
                 exc,
                 culprit_index=culprit_index,
                 culprit_record=culprit,
+                culprit_key=key,
             )
         finally:
             span.close(mode=mode, concurrency=concurrency)
@@ -720,6 +833,8 @@ async def _apply_steps(
                 mode=mode,
                 concurrency=concurrency,
                 skip_reasons=skip_reasons,
+                kept=tuple(kept),
+                records_failed=len(kept),
                 blocked_seconds=blocked,
             )
         )

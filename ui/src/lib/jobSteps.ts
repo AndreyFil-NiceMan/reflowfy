@@ -97,6 +97,7 @@ export function recordsOf({ state, stats: s }: Job): string[] {
   return [
     `${num(s.records_fetched)} fetched`,
     s.records_skipped > 0 && `${num(s.records_skipped)} skipped`,
+    (s.records_failed ?? 0) > 0 && `${num(s.records_failed ?? 0)} failed and set aside`,
     s.records_deduplicated > 0 && `${num(s.records_deduplicated)} already sent`,
     (s.records_sent > 0 || state === 'completed') && `${num(s.records_sent)} sent`,
     state === 'cancelled'

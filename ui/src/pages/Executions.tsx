@@ -402,6 +402,11 @@ export function Executions() {
                 </TableCell>
                 <TableCell>
                   <StateBadge state={e.state} />
+                  {e.records_failed > 0 && (
+                    <span className="sub mt-1" style={{ color: 'var(--fail)', fontWeight: 600 }}>
+                      {plural(e.records_failed, 'record')} failed
+                    </span>
+                  )}
                 </TableCell>
               </TableRow>
             ))}

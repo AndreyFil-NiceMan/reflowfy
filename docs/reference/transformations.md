@@ -24,7 +24,7 @@ The decorator works bare or called, and the name defaults to the function name (
 | `per_record` | all | Switches granularity. |
 | `concurrency` | per-record `async def` | Records in flight. |
 | `timeout` | `async def` | Seconds per record, or for the whole batch; becomes `TimeoutError`. Cannot stop code that blocks (logged as `step_blocks_event_loop`). Raises `TypeError` on a sync `def`. |
-| `on_error` | per-record | `"fail"` (default) fails the job. `"skip"` drops the record, reason is the exception type name. |
+| `on_error` | per-record | `"fail"` (default) fails the job. `"skip"` drops the record, reason is the exception type name. `"keep"` sets it aside and sends the others ([runs.md](runs.md)). |
 | `retry` | all | A `RetryConfig` for in-job retries of this step. |
 
 Knobs that cannot apply raise `TypeError` at decoration, not mid-job.
@@ -35,7 +35,7 @@ Parameters after `(records, runtime_params)` are options given when the step is 
 
 ## The per-record return contract
 
-A per-record step returns one dict, a list of dicts (one in, many out; `[]` drops it), or `None` (silent drop). Anything else (tuple, string, scalar, a list holding a non-dict) fails the job with `RecordContractError`, and `on_error="skip"` does not hide that.
+A per-record step returns one dict, a list of dicts (one in, many out; `[]` drops it), or `None` (silent drop). Anything else (tuple, string, scalar, a list holding a non-dict) fails the job with `RecordContractError`, and no `on_error` hides that.
 
 ## Controlling flow from inside a step
 

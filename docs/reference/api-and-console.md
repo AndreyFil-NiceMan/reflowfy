@@ -8,7 +8,7 @@
 | `GET /pipelines`, `GET /pipelines/{name}` | List pipelines with parameters, folder, run path, schedules, retry config. |
 | `GET /executions`, `/executions/page`, `/executions/counts` | Runs, filtered (several pipelines, states, what started them, failed or no jobs, ID, time); `/page` in any order (start, pipeline, jobs, records out, duration) with a cursor; and how many each filter's choices have. `/analytics/executions` and its `/counts` do the same with the ClickHouse history. |
 | `GET /executions/{id}/status` | Public status. |
-| Manager: `POST /run`, `/executions/{id}/stats`, `/jobs`, `/errors`, `/pause`, `/resume`, `/cancel`, `/retry-failed`, `PATCH /state` | Run and run control ([runs.md](runs.md)). |
+| Manager: `POST /run`, `/executions/{id}/stats`, `/jobs`, `/errors`, `/pause`, `/resume`, `/cancel`, `/retry-failed`, `/failed-records`, `/retry-failed-records`, `PATCH /state` | Run and run control ([runs.md](runs.md)). |
 | Manager stats: `GET /overview`, `/pipelines`, `/pipelines/{name}`, `/failures`, `/dlq` | Aggregate dashboards. |
 | `GET /health`, `GET /metrics` | Always open, even with auth on. |
 | Schedules and DLQ routes | [schedules-and-dlq.md](schedules-and-dlq.md) |

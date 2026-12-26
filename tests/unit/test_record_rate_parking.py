@@ -281,7 +281,7 @@ def test_every_stat_says_how_two_deliveries_make_one() -> None:
     stats.steps = [{}]
     stats.timeline = [{"duration_ms": 1.0}]
     stats.error_type = stats.destination_type = stats.trace_id = "x"
-    stats.dedup_waits = stats.record_rate_parks = 1
+    stats.dedup_waits = stats.record_rate_parks = stats.records_failed = 1
     stats.destinations = stats.destinations_failed_optional = stats.retry_count = 1
     stats.sent_by_earlier_run = stats.transformed_per_slice = True
     stats.step_retries = {"s": 1}
@@ -586,7 +586,7 @@ async def test_a_plan_that_cannot_be_saved_sends_the_job_whole(
 ) -> None:
     caplog.set_level(logging.INFO)
 
-    async def broken(self: Any, job_id: str, token: Any, plan: Any) -> bool:
+    async def broken(self: Any, job_id: str, token: Any, plan: Any, **_: Any) -> bool:
         return await parking.JobParking._save_park_plan(
             cast(Any, SimpleNamespace(_async_session=None, _owned=WorkerExecutor._owned)),
             job_id,

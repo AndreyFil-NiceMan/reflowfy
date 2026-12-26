@@ -68,6 +68,16 @@ def lookup(record: Any, path: str) -> Any:
     return value
 
 
+def key_value(record: Any, path: str) -> Optional[str]:
+    """What identifies ``record``, for a person: its value at ``path``, looked up under
+    ``data`` too, where a source puts what it fetched. None when it has none there."""
+    for place in (path, f"data.{path}"):
+        value = lookup(record, place)
+        if isinstance(value, (str, int, float)) and value != "":
+            return str(value)
+    return None
+
+
 def key_names(mapping: Dict[str, Any], limit: int = 10) -> str:
     """The first ``limit`` keys of an object, for an error message (never a value)."""
     names = [str(k) for k in list(mapping)[:limit]]

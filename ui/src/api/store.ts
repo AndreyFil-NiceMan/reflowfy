@@ -14,7 +14,7 @@ import { ActionError, commit, state, useStore, type Actions, type DataLevel, typ
 import type { ErrorGroup, Execution, HealthComponent, Job, JobState, SystemHealth } from './types'
 
 export { ActionError, useStore, type DataLevel, type State } from './state'
-export { mockFindJob } from './demo'
+export { failedRecordsOf, mockFindJob } from './demo'
 
 /** A retry refused because the history does not hold the failures yet: the one refusal that offers
  * `force=true` (`_check_history_synced` in the manager). */
@@ -475,6 +475,13 @@ const liveActions: Actions = {
     return r
   },
 
+  async retryFailedRecords(id) {
+    const r = await call(() => live.write.retryFailedRecords(id))
+    if (r.requeued === 0) throw new ActionError('No failed records are waiting')
+    await refresh()
+    return r
+  },
+
   async forceFail(id, msg) {
     await call(() => live.write.forceFail(id, msg))
     await refresh()
@@ -545,6 +552,7 @@ export const cancelExecution: Actions['cancelExecution'] = (...args) => actions(
 export const pauseExecution: Actions['pauseExecution'] = (...args) => actions().pauseExecution(...args)
 export const resumeExecution: Actions['resumeExecution'] = (...args) => actions().resumeExecution(...args)
 export const retryFailed: Actions['retryFailed'] = (...args) => actions().retryFailed(...args)
+export const retryFailedRecords: Actions['retryFailedRecords'] = (...args) => actions().retryFailedRecords(...args)
 export const forceFail: Actions['forceFail'] = (...args) => actions().forceFail(...args)
 export const runPipeline: Actions['runPipeline'] = (...args) => actions().runPipeline(...args)
 export const searchableSources: Actions['searchableSources'] = (...args) => actions().searchableSources(...args)

@@ -181,7 +181,7 @@ class TestKnobChecks:
                 return record
 
     def test_bad_on_error_is_rejected(self):
-        with pytest.raises(ValueError, match="on_error must be 'fail' or 'skip'"):
+        with pytest.raises(ValueError, match="on_error must be 'fail', 'skip' or 'keep'"):
             transformation(per_record=True, on_error="ignore")  # type: ignore[call-overload]
 
     @pytest.mark.parametrize("knob", ["concurrency", "timeout"])

@@ -24,14 +24,16 @@ from reflowfy.core.query_loader import QueryLoaderMixin
 from reflowfy.core.async_utils import call_user_code, run_coroutine_sync
 from reflowfy.core.retry import RetryConfig, input_per_attempt, retry_async, retry_sync
 from reflowfy.core.record_steps import (
-    OnError,
+    Failed,
     Skipped,
+    StepOnError,
     await_within,
     call_each_record,
     check_on_error,
     count_skip_reason,
     default_record_concurrency,
 )
+from reflowfy.core.start_buffer import take_tracked_records
 from reflowfy.observability.logging import get_logger
 from reflowfy.transformations.registry import transformation_registry
 
@@ -249,7 +251,12 @@ class RecordFailure(Exception):
         self.index = index
         self.record = record
         self.error = error
-        super().__init__(f"record {index + 1}: {type(error).__name__}: {error}")
+        super().__init__(self.describe(None))
+
+    def describe(self, key: Optional[str]) -> str:
+        """Which record failed and why; ``key`` is what the pipeline calls it by."""
+        named = f" ({key})" if key is not None else ""
+        return f"record {self.index + 1}{named}: {type(self.error).__name__}: {self.error}"
 
 
 def check_record_concurrency(owner: str, concurrency: object) -> int:
@@ -296,6 +303,10 @@ class RecordResults(NamedTuple):
     records: List[Any]
     skip_reasons: Dict[str, int]
     """``SkipRecord`` reason -> records skipped for it (bounded, see ``MAX_SKIP_REASONS``)."""
+    sources: Sequence[int] = ()
+    """The position in the step's input each of ``records`` came from."""
+    failures: Sequence[RecordFailure] = ()
+    """The records whose call raised, with ``on_error = "keep"``."""
 
 
 class RecordTransformation(AsyncTransformation):
@@ -341,15 +352,16 @@ class RecordTransformation(AsyncTransformation):
     """Records in flight at once; ``None`` means ``TRANSFORM_CONCURRENCY`` (16)."""
     timeout: Optional[float] = None
     """Seconds allowed per record; ``None`` means no limit."""
-    on_error: ClassVar[OnError] = "fail"
+    on_error: ClassVar[StepOnError] = "fail"
     """``"fail"`` (default): a record whose call raised fails the job. ``"skip"``: it is
     dropped, ``type(exc).__name__`` as the reason (never the message: it can carry
-    record values, and reasons are counted). ``SkipRecord`` and ``SkipJob`` keep their
+    record values, and reasons are counted). ``"keep"``: the other records are sent, and it
+    is kept to be run again on its own (``execution.kept_records``). ``SkipRecord`` and ``SkipJob`` keep their
     meaning either way."""
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        check_on_error(f"{cls.__name__}.on_error", cls.on_error)
+        check_on_error(f"{cls.__name__}.on_error", cls.on_error, can_keep=True)
         if isinstance(cls.concurrency, (int, float)):
             check_record_concurrency(f"{cls.__name__}.concurrency", cls.concurrency)
 
@@ -387,7 +399,10 @@ class RecordTransformation(AsyncTransformation):
         )
 
     async def apply_async(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
-        return (await self.apply_records(records, runtime_params)).records
+        results = await self.apply_records(records, runtime_params)
+        if results.failures:  # nobody here keeps them
+            raise results.failures[0]
+        return results.records
 
     async def apply_records(
         self, records: List[Any], runtime_params: Dict[str, Any]
@@ -395,23 +410,34 @@ class RecordTransformation(AsyncTransformation):
         """Run the step and also report the records it skipped (the runner uses this)."""
         if not records:
             return RecordResults([], {})
+        origins = take_tracked_records()
         await self.setup(runtime_params)
         try:
-            results = await self._apply_all(records, runtime_params)
+            results = await self._apply_all(records, runtime_params, origins)
         finally:
             await self.teardown()
         kept: List[Any] = []
+        sources: List[int] = []
         skip_reasons: Dict[str, int] = {}
-        for result in results:
+        failures: List[RecordFailure] = []
+        for index, result in enumerate(results):
             if isinstance(result, Skipped):
                 count_skip_reason(skip_reasons, result.reason)
+            elif isinstance(result, Failed):
+                failures.append(RecordFailure(index, records[index], result.error))
             elif isinstance(result, list):
                 kept.extend(cast(List[Any], result))
             elif result is not None:
                 kept.append(result)
-        return RecordResults(kept, skip_reasons)
+            sources.extend([index] * (len(kept) - len(sources)))
+        return RecordResults(kept, skip_reasons, sources, failures)
 
-    async def _apply_all(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
+    async def _apply_all(
+        self,
+        records: List[Any],
+        runtime_params: Dict[str, Any],
+        origins: Optional[Sequence[int]],
+    ) -> List[Any]:
         def accept(index: int, result: Any) -> Any:
             # A wrong type is the step's bug, never skipped, whatever ``on_error`` says.
             try:
@@ -429,6 +455,7 @@ class RecordTransformation(AsyncTransformation):
             on_error=self.on_error,
             step=self.name,
             log=logger,
+            origins=origins,
         )
 
 

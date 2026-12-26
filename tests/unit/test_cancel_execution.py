@@ -343,10 +343,10 @@ def test_a_large_cancel_commits_in_batches_each_with_its_own_time(db, monkeypatc
     updates: List[int] = []
     real = JobManager._cancel_unstarted
 
-    def counted(self: JobManager, job_ids: List[str], unstarted: Any) -> int:
+    def counted(self: JobManager, run: str, job_ids: List[str], unstarted: Any) -> int:
         updates.append(len(job_ids))
         before = len(done)
-        cancelled = real(self, job_ids, unstarted)
+        cancelled = real(self, run, job_ids, unstarted)
         assert len(done) == before + 1
         return cancelled
 

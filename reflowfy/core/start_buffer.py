@@ -20,7 +20,7 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Generator, List, Optional
+from typing import Any, Callable, Dict, Generator, List, Optional, Sequence, Set
 
 #: ``start_pipeline`` called from a transformation (or any other job code).
 ORIGIN_CALL = "call"
@@ -45,6 +45,8 @@ class StartRequest:
     params: Dict[str, Any] = field(default_factory=_no_params)
     rate_limit: Optional[float] = None
     origin: str = ORIGIN_CALL
+    #: Which of the job's records a per-record step was working on (see tracking_records).
+    record: Optional[int] = None
 
     def group_key(self) -> str:
         """Requests with the same key become one child run (records concatenated)."""
@@ -95,6 +97,13 @@ class StartBuffer:
             self._requests = kept
         return dropped
 
+    def drop_records(self, records: Set[int], since: int) -> None:
+        """Forget what was asked, after the first ``since`` requests, while working on
+        ``records``: they failed in a later step and run again on their own, asking again."""
+        with self._lock:
+            later = [r for r in self._requests[since:] if r.record not in records]
+            self._requests[since:] = later
+
     def records_for(self, key: str) -> int:
         """Records already requested under ``key`` here and in the enclosing buffers."""
         total = sum(r.record_count for r in self.requests if r.group_key() == key)
@@ -132,6 +141,40 @@ def summarize(requests: List[StartRequest]) -> Dict[str, Dict[str, int]]:
 
 _current: ContextVar[Optional[StartBuffer]] = ContextVar("reflowfy_start_buffer", default=None)
 _origin: ContextVar[str] = ContextVar("reflowfy_start_origin", default=ORIGIN_CALL)
+
+
+#: Which of the job's records each record of the running step came from (None: untracked),
+#: and the one being worked on.
+_records: ContextVar[Optional[Sequence[int]]] = ContextVar("reflowfy_step_records", default=None)
+_record: ContextVar[Optional[int]] = ContextVar("reflowfy_step_record", default=None)
+
+
+@contextmanager
+def tracking_records(records: Optional[Sequence[int]]) -> Generator[None, None, None]:
+    """Tag each start request a per-record step makes with the job's record it is about."""
+    tokens = _records.set(records), _record.set(None)
+    try:
+        yield
+    finally:
+        _records.reset(tokens[0])
+        _record.reset(tokens[1])
+
+
+def take_tracked_records() -> Optional[Sequence[int]]:
+    """What :func:`tracking_records` was given, for the step it was meant for: one that this
+    step calls itself, on records of its own, finds None."""
+    records = _records.get()
+    _records.set(None)
+    return records
+
+
+def mark_record(record: int) -> None:
+    """The step now works on what came of the job's ``record``."""
+    _record.set(record)
+
+
+def current_record() -> Optional[int]:
+    return _record.get()
 
 
 def current_buffer() -> Optional[StartBuffer]:

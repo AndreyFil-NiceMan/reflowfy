@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union, cast
 
 import reflowfy
 from reflowfy.core.authoring_checks import refuse_unplannable
+from reflowfy.core.exceptions import failure_type
 from reflowfy.core.literal import literal_params
 from reflowfy.core.runtime_params import FRAMEWORK_KEYS
 from reflowfy.core.serialization import to_json_safe
@@ -72,6 +73,9 @@ class PipelineFixture:
     per job (``None`` where it did not run)."""
     step_params: Dict[str, List[Any]] = field(default_factory=lambda: {})
     """The same keys -> what the step wrote to ``runtime_params``, per job."""
+    step_origins: Dict[str, List[Any]] = field(default_factory=lambda: {})
+    """The same keys -> which of the job's records (from 0) each record of the output came
+    from, per job. Only for a pipeline with an ``on_error="keep"`` step."""
     frozen_steps: List[str] = field(default_factory=lambda: [])
     expected: Dict[str, Any] = field(default_factory=lambda: {})
     ignore: List[str] = field(default_factory=lambda: [])
@@ -97,6 +101,7 @@ class PipelineFixture:
             "source_calls": self.source_calls,
             "step_outputs": self.step_outputs,
             "step_params": self.step_params,
+            **({"step_origins": self.step_origins} if self.step_origins else {}),
             "frozen_steps": self.frozen_steps,
             "expected": self.expected,
             "ignore": self.ignore,
@@ -145,6 +150,7 @@ def load_fixture(path: Union[str, Path]) -> PipelineFixture:
         source_calls=list(data.get("source_calls") or []),
         step_outputs=dict(data.get("step_outputs") or {}),
         step_params=dict(data.get("step_params") or {}),
+        step_origins=dict(data.get("step_origins") or {}),
         frozen_steps=list(data.get("frozen_steps") or []),
         expected=dict(data.get("expected") or {}),
         ignore=list(data.get("ignore") or []),
@@ -165,7 +171,12 @@ def _destination_shown(destination: Any) -> Dict[str, Any]:
 
 def expected_from(result: PipelineResult) -> Dict[str, Any]:
     """The part of a run a fixture pins down, in JSON form."""
+    failed = [
+        {"position": kept.position, "error_type": failure_type(kept.error)}
+        for kept in result.failed_records
+    ]
     return {
+        **({"failed_records": failed} if failed else {}),
         "sent": to_json_safe([job.records if job.sent else [] for job in result.jobs]),
         "records_skipped": result.records_skipped,
         "skip_reasons": dict(result.skip_reasons),
@@ -237,7 +248,12 @@ def replay(
         strict_sources=True,
         redact_query=fixture.redacted,
     )
-    hooks = StepHooks(frozen=set(frozen), outputs=fixture.step_outputs, written=fixture.step_params)
+    hooks = StepHooks(
+        frozen=set(frozen),
+        outputs=fixture.step_outputs,
+        written=fixture.step_params,
+        origins=fixture.step_origins,
+    )
     with activate(session):
         return execute(fork, flat, lambda: plan, session, hooks=hooks)
 
@@ -269,6 +285,12 @@ def diff_fixture(result: PipelineResult, fixture: PipelineFixture) -> List[str]:
                 expected["started_pipelines"], actual["started_pipelines"], "started_pipelines"
             )
         )
+    # Only in the fixtures of runs that set records aside (on_error="keep").
+    lines.extend(
+        diff_values(
+            expected.get("failed_records", []), actual.get("failed_records", []), "failed_records"
+        )
+    )
     return lines
 
 
@@ -492,6 +514,11 @@ def record_fixture(
         ],
         step_outputs=_per_job(hooks, kept, 0, redact_fields),
         step_params=_per_job(hooks, kept, 1, redact_fields),
+        step_origins={
+            use: per_job
+            for use, per_job in _per_job(hooks, kept, 2, redact_fields).items()
+            if any(origins is not None for origins in per_job)
+        },
         frozen_steps=list(freeze_steps),
         ignore=list(ignore),
         redacted=list(redact_fields),
@@ -542,7 +569,8 @@ def record_fixture(
 def _per_job(
     hooks: StepHooks, kept: List[JobResult], part: int, redact_fields: Sequence[str]
 ) -> Dict[str, List[Any]]:
-    """The captured outputs (``part`` 0) or written params (1) of each frozen step, per job."""
+    """The captured outputs (``part`` 0), written params (1) or origins (2) of each frozen
+    step, per job."""
     return {
         use: [
             redact(by_job[job.index][part], redact_fields) if job.index in by_job else None

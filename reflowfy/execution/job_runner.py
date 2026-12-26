@@ -52,6 +52,7 @@ from reflowfy.core.exceptions import (
     RecordValidationError,
     SkipJob,
     TransformationError,
+    failure_type,
     pipeline_step,
 )
 from reflowfy.core.literal import literal, literal_params, own_records, unmark_records
@@ -61,6 +62,7 @@ from reflowfy.core.runtime_params import FRAMEWORK_KEYS, PUSHED_RECORDS
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import retry_async
 from reflowfy.core.spans import open_step
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.core.start_buffer import (
     ORIGIN_DEFINE_DESTINATION,
     attempt_scope,
@@ -165,6 +167,22 @@ def log_skipped_records(log: Any, step: AppliedStep) -> None:
             "records_skipped": step.records_skipped,
         },
     )
+
+
+def log_failed_records(log: Any, step: AppliedStep) -> None:
+    """A ``record_failed`` line for each record a step failed on and set aside."""
+    for kept in step.kept:
+        log.warning(
+            "%s; the job goes on without it",
+            mask_error_text(str(kept.error)),
+            extra={
+                "event": "record_failed",
+                "transformation": step.name,
+                "record_index": kept.position,
+                "record_key": kept.error.culprit_key,
+                "error_type": failure_type(kept.error),
+            },
+        )
 
 
 def job(records: List[Any], **params: Any) -> PlannedJob:
@@ -536,13 +554,24 @@ async def _run_slice(
     earlier: List[AppliedStep] = []
     ran: List[AppliedStep] = []
 
+    async def steps_on(window: List[Any], start: int) -> Tuple[List[Any], List[AppliedStep]]:
+        """The steps on a copy of the job's records from ``start`` on; what they report of a
+        record names its place in the job."""
+        given = await asyncio.to_thread(copy.deepcopy, window)
+        try:
+            transformed, steps = await apply_transformations_iteratively_async(
+                pipeline, given, runtime_params
+            )
+        except SkipJob as drop:
+            drop.applied_steps = [step.moved(start) for step in drop.applied_steps]
+            raise
+        return transformed, [step.moved(start) for step in steps]
+
     async def transform(stop: int) -> Tuple[List[Any], List[Any]]:
         nonlocal earlier, ran
         assert slices.read is not None
         window = await slices.read(slices.taken, stop)
-        transformed, steps = await apply_transformations_iteratively_async(
-            pipeline, await asyncio.to_thread(copy.deepcopy, window), runtime_params
-        )
+        transformed, steps = await steps_on(window, slices.taken)
         slices.check_steps(steps)
         earlier, ran = applied[before:], list(steps)
         applied[before:] = add_pass(earlier, ran)
@@ -560,8 +589,7 @@ async def _run_slice(
 
         async def again(start: int, stop: int) -> List[Any]:
             assert slices.read is not None
-            window = await asyncio.to_thread(copy.deepcopy, await slices.read(start, stop))
-            out, _ = await apply_transformations_iteratively_async(pipeline, window, runtime_params)
+            out, _ = await steps_on(await slices.read(start, stop), start)
             return await asyncio.to_thread(own_records, out)
 
         with collect_starts(starts.depth):  # what the steps ask for is asked by their slice
@@ -654,6 +682,14 @@ def note_job_dropped(pipeline: Any, exc: SkipJob, runtime_params: Dict[str, Any]
         reason,
         extra={"event": "skipjob_raised", "pipeline_name": name, "skip_reason": reason},
     )
+
+
+def _refuse_all_kept(applied: List[AppliedStep], records: List[Any]) -> None:
+    """Fail the job with its first error when its steps set every record aside: there is
+    nothing to send without them, whatever a later step made of that."""
+    kept = [record for step in applied for record in step.kept]
+    if kept and len(kept) == len(records):
+        raise kept[0].error
 
 
 def _dropped(
@@ -795,6 +831,7 @@ async def _run_job(
     """:func:`run_job_records_async`, inside the job's :func:`job_fetches`."""
     name = getattr(pipeline, "name", "<unknown>")
     steps: List[AppliedStep] = []  # what ran so far, reported even if the job is dropped
+    checked: List[Any] = []
     try:
         with (
             open_step("source.fetch", source=type(source).__name__) as fetched,
@@ -839,6 +876,7 @@ async def _run_job(
         )
         applied = checks + applied
         steps = applied
+        _refuse_all_kept(applied, checked)
         transformed_records = await asyncio.to_thread(own_records, transformed_records)
         if routing_window is not None:
             size, remainder = routing_window
@@ -857,6 +895,7 @@ async def _run_job(
         if route is not None:
             applied.append(route)
     except SkipJob as exc:
+        _refuse_all_kept(steps + exc.applied_steps, checked)
         return _dropped(pipeline, exc, steps, runtime_params)
     await asyncio.to_thread(unmark_records, transformed_records)
     return records, transformed_records, applied, destination

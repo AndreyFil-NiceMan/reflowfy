@@ -41,15 +41,17 @@ import json
 import logging
 import os
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, List, Optional, Sequence, cast
 
 from reflowfy.core.start_buffer import StartRequest
 from reflowfy.destinations.record import RecordDestination, all_targets
+from reflowfy.execution.kept_records import KeptRecord
 from reflowfy.execution.record_rate import SINGLE_SLOT_RPM, tokens_for
 from reflowfy.observability.logging import get_logger
 from reflowfy.store.job_row import drop_chunks
 from reflowfy.store.models import Job, JobRecordChunk
 from reflowfy.worker import record_chunks
+from reflowfy.worker.failed_records import insert_failed
 from reflowfy.worker.job_store import EncodedJson, JobStore, decode_json, encode_json
 
 logger = get_logger("worker.parking")
@@ -143,7 +145,7 @@ class ParkPlan:
             ),
             "records_input": self.records_input,
             "runtime_params": self.runtime_params,
-            "starts": [asdict(s) for s in self.starts],
+            "starts": [_start_json(s) for s in self.starts],
         }
         if self.untransformed:
             value["steps"] = self.steps
@@ -163,7 +165,7 @@ class ParkPlan:
 
     def with_starts(self, starts: List[StartRequest]) -> Optional[Dict[str, Any]]:
         """The column's value with the start requests made so far (None: as it is)."""
-        value = [asdict(s) for s in starts]
+        value = [_start_json(s) for s in starts]
         if self.saved is None or value == self.saved["starts"]:
             return None
         return {**self.saved, "starts": value}
@@ -189,6 +191,14 @@ class ParkPlan:
             saved=raw,
             starts=[StartRequest(**cast(Dict[str, Any], s)) for s in cast(List[Any], starts)],
         )
+
+
+def _start_json(request: StartRequest) -> Dict[str, Any]:
+    """A start request as the plan keeps it. Not which record asked for it: the steps are
+    done with it, and a worker from before that field could not read the plan."""
+    saved = asdict(request)
+    del saved["record"]
+    return saved
 
 
 def park_chunks() -> bool:
@@ -231,10 +241,17 @@ class JobParking(JobStore):
     """The job row writes and reads of parking, on the worker's ``JobStore``."""
 
     async def _save_park_plan(
-        self, job_id: str, claim_token: Optional[str], plan: ParkPlan
+        self,
+        job_id: str,
+        claim_token: Optional[str],
+        plan: ParkPlan,
+        *,
+        execution_id: str = "",
+        kept: Sequence[KeptRecord] = (),
     ) -> bool:
-        """Save ``plan`` on the job (position 0) while this delivery owns it. False, and
-        logged, when it cannot be saved: the job is then sent in one delivery."""
+        """Save ``plan`` on the job (position 0) while this delivery owns it, with the records
+        its steps set aside. False, and logged, when it cannot be saved: the job is then sent
+        in one delivery."""
         from sqlalchemy import insert, update
 
         chunked = park_chunks()
@@ -269,6 +286,8 @@ class JobParking(JobStore):
                                 job_id=job_id, first_record=first, records=records
                             )
                         )
+                if kept:
+                    await insert_failed(db, execution_id, job_id, kept)
                 await db.commit()
                 return True
 

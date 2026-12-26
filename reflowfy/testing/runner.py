@@ -38,6 +38,7 @@ from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.record import targets_of
 from reflowfy.execution.job_runner import (
     log_job_dropped,
+    log_failed_records,
     log_skipped_records,
     plan_slices,
     preview_runtime_params,
@@ -59,7 +60,6 @@ from reflowfy.testing.cassette import (
 )
 from reflowfy.testing.destinations import CaptureDestination
 from reflowfy.testing.result import JobResult, PipelineResult
-from reflowfy.testing.transforms import run_step
 from reflowfy.transformations.base import BaseTransformation
 from reflowfy.core.exceptions import TransformationError
 
@@ -127,34 +127,6 @@ def make_params(pipeline: PipelineRef, **overrides: Any) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-class _RecordingStep(BaseTransformation):
-    """Runs the real step and keeps what it returned and wrote to ``runtime_params``
-    (``--freeze-step``, recording)."""
-
-    def __init__(
-        self,
-        inner: Any,
-        session: Session,
-        keep: Callable[[List[Any], Dict[str, Any]], None],
-    ) -> None:
-        self.name = str(getattr(inner, "name", ""))
-        self._inner = inner
-        self._session = session
-        self._keep = keep
-
-    def apply(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
-        before = copy.deepcopy(to_json_safe(runtime_params))
-        self._session.paused = True
-        try:
-            out, _ = run_step(self._inner, records, runtime_params)
-        finally:
-            self._session.paused = False
-        after: Dict[str, Any] = copy.deepcopy(to_json_safe(runtime_params))
-        written = {k: v for k, v in after.items() if k not in before or before[k] != v}
-        self._keep(to_json_safe(out), written)
-        return out
-
-
 class _FrozenStep(BaseTransformation):
     """Returns a step's recorded output instead of running it (replay)."""
 
@@ -190,10 +162,16 @@ class StepHooks:
     """Replay: :func:`step_use` -> the recorded output, one entry per job."""
     written: Dict[str, List[Any]] = field(default_factory=lambda: {})
     """Replay: :func:`step_use` -> what it wrote to ``runtime_params``, one entry per job."""
+    origins: Dict[str, List[Any]] = field(default_factory=lambda: {})
+    """Replay: :func:`step_use` -> which of the job's records its output came from, one entry
+    per job, so that a later ``on_error="keep"`` step can set a record aside."""
     capture: Set[str] = field(default_factory=lambda: set())
     """Record: the steps whose output to keep."""
-    captured: Dict[str, Dict[int, Tuple[Any, Dict[str, Any]]]] = field(default_factory=lambda: {})
-    """Filled while recording: :func:`step_use` -> job index -> output, params written."""
+    captured: Dict[str, Dict[int, Tuple[Any, Dict[str, Any], Optional[List[int]]]]] = field(
+        default_factory=lambda: {}
+    )
+    """Filled while recording: :func:`step_use` -> job index -> output, params written, and
+    which of the job's records the output came from."""
 
 
 def _of_job(per_job: Optional[List[Any]], job: int) -> Any:
@@ -201,37 +179,57 @@ def _of_job(per_job: Optional[List[Any]], job: int) -> Any:
 
 
 class _Watcher:
-    """Tells the session which step is running, and swaps in frozen/recording steps."""
+    """Tells the session which step is running, swaps in frozen steps, and keeps what the ones
+    to freeze returned and wrote to ``runtime_params`` (``--freeze-step``, recording)."""
 
     def __init__(self, session: Session, hooks: StepHooks) -> None:
         self._session = session
         self._hooks = hooks
         self.job = 0
         """The index of the job running now."""
+        self._use = ""
+        self._name = ""
+        self._params_before: Dict[str, Any] = {}
 
     def resolving(self) -> None:
         self._session.in_job = True
         self._session.current_step = None
+        self._session.paused = False
 
     def chosen(self, chain: List[Any]) -> Any:
         step, hooks, job = chain[-1], self._hooks, self.job
         names = [step_name(s) for s in chain]
         name = names[-1]
-        use = step_use(name, names.count(name))
+        self._name, self._use = name, step_use(name, names.count(name))
+        use = self._use
         self._session.current_step = name
         if name in hooks.frozen:
             return _FrozenStep(
                 name, _of_job(hooks.outputs.get(use), job), _of_job(hooks.written.get(use), job)
             )
-        if name in hooks.capture:
-            return _RecordingStep(
-                step,
-                self._session,
-                lambda out, written: hooks.captured.setdefault(use, {}).update(
-                    {job: (out, written)}
-                ),
-            )
         return step
+
+    def running(self, runtime_params: Dict[str, Any]) -> None:
+        if self._name in self._hooks.capture:
+            self._params_before = copy.deepcopy(to_json_safe(runtime_params))
+            self._session.paused = True  # its requests are not needed: its output is saved
+
+    def ran(
+        self,
+        records: List[Any],
+        runtime_params: Dict[str, Any],
+        origins: Optional[List[int]],
+    ) -> Optional[List[int]]:
+        if self._name in self._hooks.frozen:
+            return cast(Optional[List[int]], _of_job(self._hooks.origins.get(self._use), self.job))
+        if self._name in self._hooks.capture:
+            self._session.paused = False
+            before = self._params_before
+            after: Dict[str, Any] = copy.deepcopy(to_json_safe(runtime_params))
+            written = {k: v for k, v in after.items() if k not in before or before[k] != v}
+            captured = self._hooks.captured.setdefault(self._use, {})
+            captured[self.job] = (to_json_safe(records), written, origins)
+        return origins
 
 
 # ---------------------------------------------------------------------------
@@ -268,12 +266,14 @@ def setup_problem(exc: Optional[BaseException]) -> Optional[BaseException]:
 
 
 def _log_job(job: JobResult, logger: Any = logger) -> None:
-    """The worker's ``records_skipped`` / ``job_dropped`` lines, so ``caplog`` sees them.
+    """The worker's ``records_skipped`` / ``record_failed`` / ``job_dropped`` lines, so
+    ``caplog`` sees them.
 
     In the worker's order: records skipped before a ``SkipJob``, then the drop.
     """
     for step in job.steps:
         log_skipped_records(logger, step)
+        log_failed_records(logger, step)
     if job.skip_reason:
         log_job_dropped(logger, str(job.skip_reason), job.params.get("skip_extra"))
 
@@ -423,7 +423,7 @@ def execute(
                 break
             finally:
                 job.followed = list(starts.followed)
-                session.in_job = False
+                session.in_job = session.paused = False
                 session.current_step = None
                 session.main_sources.discard(id(sub))
                 session.main_fetches.pop(id(sub), None)

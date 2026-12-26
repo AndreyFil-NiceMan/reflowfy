@@ -8,8 +8,10 @@ from enum import Enum, auto
 from typing import Any, Dict, List, Optional, cast
 
 from reflowfy.execution.job_runner import (
+    log_failed_records,
     log_skipped_records,
 )
+from reflowfy.execution.kept_records import KeptRecord
 from reflowfy.execution.transformation_runner import AppliedStep, add_pass
 from reflowfy.observability import metrics
 from reflowfy.observability.metrics import JobOutcome
@@ -110,6 +112,10 @@ class JobStats:
         # Records dropped with SkipRecord, and why (reason -> count, bounded).
         self.records_skipped = 0
         self.record_skip_reasons: Dict[str, int] = {}
+        # Records a step failed on and set aside (on_error="keep"), and those among them
+        # still to be stored: they go with the row that says the others were sent.
+        self.records_failed = 0
+        self.kept: List[KeptRecord] = []
         # Distinct destinations a @destination(per_record=True) (or fan_out) sent this job's
         # records to, and how many of its optional ones failed without failing the job.
         self.destinations: Optional[int] = None
@@ -192,6 +198,11 @@ class JobStats:
             cast(Dict[str, Any], saved) if isinstance(saved, dict) else None, database_time
         )
 
+    def forget_kept(self) -> None:
+        """The records set aside and not stored yet run again with the rest of the job."""
+        self.records_failed -= len(self.kept)
+        self.kept = []
+
     @property
     def must_own(self) -> bool:
         """Whether this delivery may not go on without proof that it holds the job: two of
@@ -242,6 +253,8 @@ class JobStats:
             "skip_reason": self.skip_reason,
             "records_skipped": self.records_skipped,
             "record_skip_reasons": self.record_skip_reasons,
+            # Only when a step set records aside, so other jobs' stats keep their shape.
+            **({"records_failed": self.records_failed} if self.records_failed else {}),
             "success": self.success,
             # The exception class of a failed job (never its message): what tells a
             # RecordValidationError or PermanentDestinationError apart from other failures.
@@ -398,6 +411,13 @@ def report_steps(applied: List[AppliedStep], stats: "JobStats", pipeline_name: s
             metrics.records_skipped_total.labels(
                 pipeline=pipeline_name, transformation=step.name
             ).inc(step.records_skipped)
+        if step.kept:
+            stats.records_failed += len(step.kept)
+            stats.kept.extend(step.kept)
+            log_failed_records(logger, step)
+            metrics.records_failed_total.labels(
+                pipeline=pipeline_name, transformation=step.name
+            ).inc(len(step.kept))
 
 
 def add_steps(previous: List[Dict[str, Any]], now: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -416,6 +436,7 @@ def _applied(entry: Dict[str, Any]) -> AppliedStep:
         mode=entry["mode"],
         concurrency=entry.get("concurrency"),
         skip_reasons=entry.get("skip_reasons"),
+        records_failed=entry.get("records_failed", 0),
         blocked_seconds=entry.get("blocked_ms", 0) / 1000 or None,
     )
 
@@ -437,6 +458,8 @@ def step_entry(step: AppliedStep) -> Dict[str, Any]:
         entry["concurrency"] = step.concurrency
     if step.skip_reasons:
         entry["skip_reasons"] = dict(step.skip_reasons)
+    if step.records_failed:
+        entry["records_failed"] = step.records_failed
     if step.blocked_seconds:
         entry["blocked_ms"] = round(step.blocked_seconds * 1000, 1)
     return entry
@@ -477,6 +500,7 @@ STATS: Dict[str, Merge] = {
     "records_output": Merge.SUM,
     "records_deduplicated": Merge.SUM,
     "records_skipped": Merge.SUM,
+    "records_failed": Merge.SUM,
     "record_skip_reasons": Merge.SUM_BY_KEY,
     "transformation_times": Merge.FIRST,
     "steps": Merge.FIRST,

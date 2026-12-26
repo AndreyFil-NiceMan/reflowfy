@@ -45,7 +45,7 @@ from typing import (
 )
 
 from reflowfy.core.options import option_binder
-from reflowfy.core.record_steps import OnError, await_within, check_on_error, check_timeout
+from reflowfy.core.record_steps import StepOnError, await_within, check_on_error, check_timeout
 from reflowfy.core.retry import RetryConfig
 from reflowfy.transformations.base import (
     AsyncTransformation,
@@ -107,7 +107,7 @@ def transformation(
     per_record: Literal[True],
     concurrency: Optional[int] = None,
     timeout: Optional[float] = None,
-    on_error: OnError = "fail",
+    on_error: StepOnError = "fail",
     retry: Optional[RetryConfig] = None,
 ) -> Callable[["RecordTransformFn"], "type[DecoratedTransformation]"]: ...
 
@@ -118,7 +118,7 @@ def transformation(
     per_record: bool = False,
     concurrency: Optional[int] = None,
     timeout: Optional[float] = None,
-    on_error: OnError = "fail",
+    on_error: StepOnError = "fail",
     retry: Optional[RetryConfig] = None,
 ) -> Any:
     """
@@ -146,7 +146,9 @@ def transformation(
             ``step_blocks_event_loop``.
         on_error: Per record only. ``"fail"`` (default) fails the job when a record's
             call raises, naming its index; ``"skip"`` drops that record, its exception
-            type as the skip reason. A wrong return type fails the job either way.
+            type as the skip reason; ``"keep"`` sends the other records and keeps that
+            one, to be run again on its own ("Retry failed records" in the console). A
+            wrong return type fails the job either way.
         retry: A :class:`RetryConfig`: retry a failed call inside the job. A batch step
             is called again with the batch; a per-record step retries only the record
             that failed, and ``on_error`` applies once its attempts run out. Each attempt
@@ -218,7 +220,7 @@ def _check_record_knobs(
     if concurrency is not None and concurrency < 1:
         raise ValueError(f"{owner}: concurrency must be >= 1")
     check_timeout(owner, timeout)
-    check_on_error(owner, on_error)
+    check_on_error(owner, on_error, can_keep=True)
 
 
 def _decorate(
@@ -228,7 +230,7 @@ def _decorate(
     per_record: bool,
     concurrency: Optional[int] = None,
     timeout: Optional[float] = None,
-    on_error: OnError = "fail",
+    on_error: StepOnError = "fail",
     retry: Optional[RetryConfig] = None,
 ) -> "type[DecoratedTransformation]":
     is_async = inspect.iscoroutinefunction(func)

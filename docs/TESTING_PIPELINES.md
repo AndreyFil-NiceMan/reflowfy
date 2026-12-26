@@ -75,6 +75,7 @@ Other options: `send=False` (stop after `define_destination`), `limit=N`,
 | `result.records` | every transformed record, sent or not |
 | `result.fetched` | how many records the jobs fetched |
 | `result.skip_reasons`, `result.records_skipped` | `SkipRecord` reasons (and `invalid …` from `record_type`) with counts |
+| `result.failed_records` | records set aside by `on_error="keep"`: `position`, `record` (as fetched), `error` |
 | `result.jobs_dropped` | the reason of each job dropped with `SkipJob` |
 | `result.steps` | one `AppliedStep` per step: name, records in/out, mode, duration |
 | `result.destinations` | what `define_destination` returned per job, to assert its class and config |
@@ -105,7 +106,8 @@ def test_add_tax():
 
 Pass an instance, or the class a `@transformation` (batch or `per_record=True`)
 decorator returns. A failure raises `TransformationError`, as in a job, with the
-cause on `.original_error`. `make_params("orders", region="us")` builds the
+cause on `.original_error`. With `on_error="keep"` a record that fails raises nothing: it
+is in `failed_records` of the result (`position`, `record`, `error`). `make_params("orders", region="us")` builds the
 `runtime_params` a job of that pipeline would see.
 
 ### Steps that call out
@@ -209,7 +211,8 @@ replay, so stamping those into a record needs no `--ignore`.
 
 **`--freeze-step`** is for a step whose calls cannot be recorded (a database
 driver, gRPC, a raw socket) or that is random. Its output is saved per job and returned
-on replay; the step's own logic is then not exercised, the rest of the pipeline is.
+on replay; the step's own logic is then not exercised, the rest of the pipeline is. A later
+`on_error="keep"` step still sets aside the records its input came from.
 
 ### In a test of your own
 

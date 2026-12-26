@@ -274,12 +274,12 @@ def input_per_attempt(value: T, config: Optional[RetryConfig]) -> Callable[[], T
     """
     if config is None or config.max_attempts <= 1:
         return lambda: value
-    untouched = _copied(value)
+    untouched = copied(value)
     first = [value]
-    return lambda: first.pop() if first else _copied(untouched)
+    return lambda: first.pop() if first else copied(untouched)
 
 
-def _copied(value: T) -> T:
+def copied(value: T) -> T:
     """A deep copy, in which a value that cannot be copied (a lock, an open client) is the
     same object: it must not fail a step whose first attempt may well succeed."""
     try:
@@ -304,6 +304,8 @@ def _copied_around(value: Any, copies: Dict[int, Any]) -> Any:
         copies[address] = items
         items.extend(_copied_around(item, copies) for item in cast(List[Any], value))
         return items
+    if type(value) is tuple:
+        return tuple(_copied_around(item, copies) for item in cast(Tuple[Any, ...], value))
     try:
         return copy.deepcopy(value)
     except Exception:
