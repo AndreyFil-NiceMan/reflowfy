@@ -160,11 +160,17 @@ def tracking_records(records: Optional[Sequence[int]]) -> Generator[None, None, 
         _record.reset(tokens[1])
 
 
-def mark_record(index: int) -> None:
-    """The step now works on its record ``index``."""
+def take_tracked_records() -> Optional[Sequence[int]]:
+    """What :func:`tracking_records` was given, for the step it was meant for: one that this
+    step calls itself, on records of its own, finds None."""
     records = _records.get()
-    if records is not None:
-        _record.set(records[index])
+    _records.set(None)
+    return records
+
+
+def mark_record(record: int) -> None:
+    """The step now works on what came of the job's ``record``."""
+    _record.set(record)
 
 
 def current_record() -> Optional[int]:

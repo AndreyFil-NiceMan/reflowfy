@@ -249,6 +249,13 @@ test.describe('failed records', () => {
     expect(api.sent('POST', /retry-failed-records$/)).toHaveLength(2)
   })
 
+  test('of a paused run wait until it goes on', async ({ page, api, server }) => {
+    setAside(api, { state: 'paused' })
+    await open(page, `/executions?run=${DONE}`, server)
+    await expect(panel(page).getByText('Once the run is resumed, “Retry failed records” runs only these again.')).toBeVisible()
+    await expect(button(page, 'Retry failed records')).toBeHidden()
+  })
+
   test('of a run with failed jobs too are retried from its menu', async ({ page, api, server }) => {
     setAside(api, { state: 'failed', jobs_failed: 1, records_failed: 1 })
     await open(page, `/executions?run=${DONE}`, server)

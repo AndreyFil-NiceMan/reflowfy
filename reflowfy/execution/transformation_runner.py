@@ -37,13 +37,14 @@ from reflowfy.core.async_utils import LoopWatch, await_user_code, call_hook, run
 from reflowfy.core.authoring_checks import refuse_none
 from reflowfy.core.exceptions import SkipJob, SkipRecord
 from reflowfy.core.record_steps import (
+    MAX_KEPT_PER_JOB,
     StepMode,
     count_skip_reason,
     record_name,
     wrapped_key_hint,
 )
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
-from reflowfy.core.retry import RetryConfig, input_per_attempt, retry_async
+from reflowfy.core.retry import RetryConfig, copied, input_per_attempt, retry_async
 from reflowfy.core.runtime_params import PUSHED_RECORDS, RECORDS_PARAM
 from reflowfy.core.spans import open_step
 from reflowfy.core.start_buffer import (
@@ -52,7 +53,7 @@ from reflowfy.core.start_buffer import (
     origin_scope,
     tracking_records,
 )
-from reflowfy.execution.kept_records import TOO_MANY, UNTRACED, KeptRecord, Lineage
+from reflowfy.execution.kept_records import LATE, TOO_MANY, UNTRACED, KeptRecord, Lineage
 from reflowfy.observability.logging import get_logger
 from reflowfy.sources.step_fetch import asking, remembering
 from reflowfy.transformations.output_type import step_output_type
@@ -660,13 +661,24 @@ async def _apply_steps(
             # A per-record step retries each record itself; a batch step is
             # retried here, on the batch it was given.
             retry = None if mode == StepMode.PER_RECORD else _step_retry(transformation)
-            step_input = await run_in_thread(input_per_attempt, transformed, retry)
-            given = list(transformed) if lineage is not None else []
+            next_input = await run_in_thread(lambda: input_per_attempt(transformed, retry))
+            given: List[Any] = []
+            before: List[Any] = []
+            if lineage is not None and mode != StepMode.PER_RECORD:
+                before = await run_in_thread(lambda: copied(transformed))
+
+            def step_input() -> List[Any]:
+                nonlocal given
+                records = next_input()
+                given = list(records)  # the last attempt's: each has records of its own
+                return records
+
             if isinstance(transformation, AsyncTransformation):
                 async_step = transformation
                 watch = LoopWatch()
                 try:
-                    with watch, tracking_records(lineage.origins if lineage is not None else None):
+                    tracked = lineage.origins if lineage and mode == StepMode.PER_RECORD else None
+                    with watch, tracking_records(tracked):
                         result = await retry_async(
                             lambda: await_user_code(
                                 _run_async_step(async_step, step_input, runtime_params)
@@ -680,15 +692,20 @@ async def _apply_steps(
                 if mode == StepMode.PER_RECORD:
                     skip_reasons = result.skip_reasons
                     if result.failures:
+                        why = LATE if lineage is None else UNTRACED
                         if lineage is None or lineage.origins is None:
                             raise record_failure(
-                                result.failures[0], step_name(transformation), records_in, UNTRACED
+                                result.failures[0], step_name(transformation), records_in, why
                             )
                         failures: Dict[int, TransformationError] = {}
                         for failure in result.failures:
                             failures.setdefault(
                                 lineage.origins[failure.index],
                                 record_failure(failure, step_name(transformation), records_in),
+                            )
+                        if sum(len(s.kept) for s in applied) + len(failures) > MAX_KEPT_PER_JOB:
+                            raise record_failure(
+                                result.failures[0], step_name(transformation), records_in, TOO_MANY
                             )
                         lineage.through_record_step(result.sources)
                         transformed, kept = lineage.keep_back(transformed, failures)
@@ -710,7 +727,7 @@ async def _apply_steps(
                     step_name(transformation), wrong, applied, records_in, TypeError(wrong)
                 )
             if lineage is not None and mode != StepMode.PER_RECORD:
-                lineage.through_batch_step(given, transformed)
+                await run_in_thread(lineage.through_batch_step, given, before, transformed)
             if getattr(pipeline, "validate_steps", False):
                 await run_in_thread(_check_step_output, transformation, transformed, applied)
             skipped = sum(skip_reasons.values()) if skip_reasons else None

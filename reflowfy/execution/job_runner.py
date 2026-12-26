@@ -558,9 +558,14 @@ async def _run_slice(
         nonlocal earlier, ran
         assert slices.read is not None
         window = await slices.read(slices.taken, stop)
-        transformed, steps = await apply_transformations_iteratively_async(
-            pipeline, await asyncio.to_thread(copy.deepcopy, window), runtime_params
-        )
+        given = await asyncio.to_thread(copy.deepcopy, window)
+        try:
+            transformed, steps = await apply_transformations_iteratively_async(
+                pipeline, given, runtime_params
+            )
+        except SkipJob as drop:
+            drop.applied_steps = [step.moved(slices.taken) for step in drop.applied_steps]
+            raise
         slices.check_steps(steps)
         steps = [step.moved(slices.taken) for step in steps]
         earlier, ran = applied[before:], list(steps)
@@ -673,6 +678,14 @@ def note_job_dropped(pipeline: Any, exc: SkipJob, runtime_params: Dict[str, Any]
         reason,
         extra={"event": "skipjob_raised", "pipeline_name": name, "skip_reason": reason},
     )
+
+
+def _refuse_all_kept(applied: List[AppliedStep], records: List[Any]) -> None:
+    """Fail the job with its first error when its steps set every record aside: there is
+    nothing to send without them, whatever a later step made of that."""
+    kept = [record for step in applied for record in step.kept]
+    if kept and len(kept) == len(records):
+        raise kept[0].error
 
 
 def _dropped(
@@ -814,6 +827,7 @@ async def _run_job(
     """:func:`run_job_records_async`, inside the job's :func:`job_fetches`."""
     name = getattr(pipeline, "name", "<unknown>")
     steps: List[AppliedStep] = []  # what ran so far, reported even if the job is dropped
+    checked: List[Any] = []
     try:
         with (
             open_step("source.fetch", source=type(source).__name__) as fetched,
@@ -858,9 +872,7 @@ async def _run_job(
         )
         applied = checks + applied
         steps = applied
-        kept = [record for step in applied for record in step.kept]
-        if len(kept) == len(checked):
-            raise kept[0].error  # nothing to send without them: the job itself failed
+        _refuse_all_kept(applied, checked)
         transformed_records = await asyncio.to_thread(own_records, transformed_records)
         if routing_window is not None:
             size, remainder = routing_window
@@ -879,6 +891,7 @@ async def _run_job(
         if route is not None:
             applied.append(route)
     except SkipJob as exc:
+        _refuse_all_kept(steps + exc.applied_steps, checked)
         return _dropped(pipeline, exc, steps, runtime_params)
     await asyncio.to_thread(unmark_records, transformed_records)
     return records, transformed_records, applied, destination

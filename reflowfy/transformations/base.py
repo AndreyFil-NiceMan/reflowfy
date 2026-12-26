@@ -33,6 +33,7 @@ from reflowfy.core.record_steps import (
     count_skip_reason,
     default_record_concurrency,
 )
+from reflowfy.core.start_buffer import take_tracked_records
 from reflowfy.observability.logging import get_logger
 from reflowfy.transformations.registry import transformation_registry
 
@@ -409,9 +410,10 @@ class RecordTransformation(AsyncTransformation):
         """Run the step and also report the records it skipped (the runner uses this)."""
         if not records:
             return RecordResults([], {})
+        origins = take_tracked_records()
         await self.setup(runtime_params)
         try:
-            results = await self._apply_all(records, runtime_params)
+            results = await self._apply_all(records, runtime_params, origins)
         finally:
             await self.teardown()
         kept: List[Any] = []
@@ -430,7 +432,12 @@ class RecordTransformation(AsyncTransformation):
             sources.extend([index] * (len(kept) - len(sources)))
         return RecordResults(kept, skip_reasons, sources, failures)
 
-    async def _apply_all(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
+    async def _apply_all(
+        self,
+        records: List[Any],
+        runtime_params: Dict[str, Any],
+        origins: Optional[Sequence[int]],
+    ) -> List[Any]:
         def accept(index: int, result: Any) -> Any:
             # A wrong type is the step's bug, never skipped, whatever ``on_error`` says.
             try:
@@ -448,6 +455,7 @@ class RecordTransformation(AsyncTransformation):
             on_error=self.on_error,
             step=self.name,
             log=logger,
+            origins=origins,
         )
 
 

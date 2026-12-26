@@ -46,10 +46,10 @@ export function FailedRecords({ e, set }: { e: Execution; set: SetSpot }) {
           <TableBody>
             {data.map((r) => (
               <TableRow key={`${r.job_id} ${r.position}`}>
-                <TableCell className="min-w-44 align-top">
+                <TableCell className="min-w-44 max-w-96 align-top whitespace-normal">
                   <span className="primary-cell mono wrap-anywhere">{r.record_key ?? `Record ${num(r.position + 1)}`}</span>
                   <span className="sub">
-                    in <span className="mono">{r.transformation}</span>
+                    in <span className="mono wrap-anywhere">{r.transformation}</span>
                   </span>
                 </TableCell>
                 <TableCell className="align-top whitespace-normal">

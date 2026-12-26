@@ -1029,6 +1029,10 @@ class WorkerExecutor(JobParking):
                 # just an empty slice. Steps that ran before a SkipJob (and the
                 # records they skipped) are reported first, so both show.
                 report_steps(applied, stats, pipeline_name)
+                if stats.kept:
+                    # The rest was dropped, they were not: they are stored to run again.
+                    stats.records_input = stats.records_input or len(stats.kept)
+                    await self._check_kept(execution_id, job_id, stats.kept, None)
                 return await self._finish_dropped(
                     execution_id, job_id, stats, pipeline_name, runtime_params
                 )
@@ -1040,7 +1044,11 @@ class WorkerExecutor(JobParking):
             )
             report_steps(applied, stats, pipeline_name)
             if stats.kept:
-                await self._check_kept(execution_id, stats.kept)
+                # Every slice failing is told by the last one: one alone may be a record.
+                last = slices is not None and slices.active and slices.taken >= slices.total
+                await self._check_kept(
+                    execution_id, job_id, stats.kept, slices.total if slices and last else None
+                )
 
             plan_total = (
                 plan.total if plan is not None else len(transformed_records) + len(remainder)

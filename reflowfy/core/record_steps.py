@@ -30,6 +30,7 @@ from reflowfy.core.async_utils import (
 )
 from reflowfy.core.exceptions import SkipJob, SkipRecord, error_name
 from reflowfy.core.record_templates import key_value
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.core.spans import add_event
 from reflowfy.core.start_buffer import mark_record
 
@@ -108,12 +109,13 @@ def wrapped_key_hint(error: BaseException, record: Any) -> str:
 
 def record_name(field: Optional[str], *records: Any) -> Optional[str]:
     """``"order_id 123"``: a pipeline's ``record_key`` and its value on the first of
-    ``records`` that has it. None without one, or when no record does."""
+    ``records`` that has it, a password in a URL masked. None without one, or when no record does.
+    """
     if field is not None:
         for record in records:
             value = key_value(record, field)
             if value is not None:
-                return f"{field} {value}"
+                return mask_error_text(f"{field} {value}")
     return None
 
 
@@ -241,6 +243,7 @@ async def call_each_record(
     step: str,
     log: Any,
     positions: Optional[Sequence[int]] = None,
+    origins: Optional[Sequence[int]] = None,
 ) -> List[Any]:
     """What ``call`` gave for each of ``records``, in their order, or why it was :class:`Skipped`
     or :class:`Failed`.
@@ -257,6 +260,7 @@ async def call_each_record(
     ``SkipJob`` takes along the reasons of the records skipped before it.
 
     ``positions``: where ``records`` sit in the job, for reports, when they are a part of it.
+    ``origins``: which of the job's records each came from, for what a call asks to start.
     """
     results: List[Any] = [None] * len(records)
     kept = 0
@@ -279,7 +283,8 @@ async def call_each_record(
         raise fail(index, exc) from exc
 
     async def call_one(index: int, record: Any) -> None:
-        mark_record(index)
+        if origins is not None:
+            mark_record(origins[index])
         try:
             result = await call(record)
         except SkipJob:
@@ -291,7 +296,8 @@ async def call_each_record(
 
     def call_all() -> None:
         for index, record in enumerate(records):
-            mark_record(index)
+            if origins is not None:
+                mark_record(origins[index])
             try:
                 result = call_user_code(call, record)
             except SkipJob:

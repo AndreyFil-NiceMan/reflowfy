@@ -21,6 +21,10 @@ from reflowfy.core.job_retry import JobRetryConfig
 from reflowfy.core.literal import LiteralStr
 from reflowfy.core.pipeline_starts import start_pipeline
 from reflowfy.core.registry import pipeline_registry
+from reflowfy.core.retry import RetryConfig
+from reflowfy.core.start_buffer import collect_starts
+from reflowfy.execution import transformation_runner
+from reflowfy.execution.kept_records import _merged
 from reflowfy.execution.job_runner import run_job_records
 from reflowfy.execution.transformation_runner import AppliedStep
 from reflowfy.observability import metrics
@@ -96,6 +100,11 @@ def rebuild(records: Any, params: Any) -> Any:
     return [dict(record) for record in records]
 
 
+@transformation("fr_drop_job")
+def drop_job(records: Any, params: Any) -> Any:
+    raise SkipJob("not today")
+
+
 @transformation("fr_drop_first", per_record=True)
 def drop_first(record: Any, params: Any) -> Any:
     return None if record["id"] == 0 else record
@@ -165,6 +174,105 @@ class TestTheSteps:
             _steps_on(_records(3), rebuild, price)
         assert failed.value.culprit_key == "id 1"
 
+    def test_one_that_others_were_added_up_into_is_not_kept_alone(self) -> None:
+        @transformation("fr_add_up")
+        def add_up(records: Any, params: Any) -> Any:
+            records[1]["total"] = sum(r["id"] for r in records)
+            return records[1:2]
+
+        bad[:] = [1]
+        with pytest.raises(TransformationError, match="changed some and left out others"):
+            _steps_on(_records(3), add_up, price)
+
+    @pytest.mark.parametrize("changes", [True, False])
+    def test_a_batch_step_that_drops_or_changes_records_is_followed(self, changes: bool) -> None:
+        @transformation("fr_batch_followed")
+        def followed(records: Any, params: Any) -> Any:
+            if not changes:
+                return records[1:]
+            for record in records:
+                record["seen"] = True
+            return records
+
+        bad[:] = [1]
+        _, (kept,) = _steps_on(_records(3), followed, price)
+        assert (kept.position, kept.record) == (1, {"id": 1})
+
+    def test_values_that_cannot_be_compared_count_as_changed(self) -> None:
+        class Odd:
+            def __eq__(self, other: object) -> bool:
+                raise TypeError("no")
+
+            def __deepcopy__(self, memo: Any) -> "Odd":
+                return Odd()
+
+        assert _merged([{"a": Odd()}, {}], [{"a": Odd()}, {}], []) is False
+        given = [{"a": Odd()}, {}]
+        assert _merged(given, [{"a": Odd()}, {}], given[:1]) is True
+
+    def test_a_batch_step_that_was_retried_is_followed(self) -> None:
+        tries: List[int] = []
+
+        @transformation(
+            "fr_flaky_filter",
+            retry=RetryConfig(max_attempts=2, multiplier=0, min_wait_seconds=0),
+        )
+        def flaky(records: Any, params: Any) -> Any:
+            tries.append(1)
+            if len(tries) == 1:
+                raise TimeoutError
+            return records[1:]
+
+        bad[:] = [2]
+        out, (kept,) = _steps_on(_records(4), flaky, price)
+        assert (kept.position, _ids(out)) == (2, [1, 3])
+
+    def test_a_step_listed_after_the_first_one_ran_says_so(self) -> None:
+        def later(records: Any, params: Any) -> Any:
+            first, params["asked"] = "asked" not in params, True
+            return [drop_first] if first else [drop_first, price]
+
+        bad[:] = [1]
+        pipe = _pipe(later, _Sent())
+        with pytest.raises(TransformationError, match="did not list the step before"):
+            run_job_records(StaticSource(_records(3)), pipe, {})
+
+    def test_a_step_that_calls_another_on_records_of_its_own(self) -> None:
+        @transformation("fr_batch_calls")
+        async def calls(records: Any, params: Any) -> Any:
+            await price_async().apply_async([{"id": 50 + i} for i in range(9)], params)
+            return records
+
+        @transformation("fr_record_calls", per_record=True)
+        async def record_calls(record: Any, params: Any) -> Any:
+            await price_async().apply_async([{"id": 50 + i} for i in range(9)], params)
+            start_pipeline(_PushChild.name, records=[{"id": record["id"]}])
+            return record
+
+        bad[:] = [1]
+        with collect_starts() as starts:
+            out, (kept,) = _steps_on(_records(3), calls, record_calls, price)
+        assert (kept.position, _ids(out)) == (1, [0, 2])
+        assert [r.records for r in starts.requests] == [[{"id": 0}], [{"id": 2}]]
+
+    def test_the_limit_is_the_jobs_and_not_a_steps(self, monkeypatch) -> None:
+        @transformation("fr_second", per_record=True, on_error="keep")
+        def second(record: Any, params: Any) -> Any:
+            if record["id"] == 3:
+                raise KeyError("sku")
+            return record
+
+        monkeypatch.setattr(transformation_runner, "MAX_KEPT_PER_JOB", 1)
+        bad[:] = [0]
+        with pytest.raises(TransformationError, match="more than"):
+            _steps_on(_records(5), price, second)
+
+    def test_a_login_in_its_name_is_masked(self) -> None:
+        bad[:] = [1]
+        records = [{"id": 1, "url": "https://u:hunter2@h/1"}, {"id": 2, "url": "https://h/2"}]
+        _, (kept,) = _steps_on(records, price, record_key="url")
+        assert kept.error.culprit_key == "url https://u:***@h/1"
+
     def test_records_that_are_one_object_cannot_be_told_apart(self) -> None:
         bad[:] = [1]
         one = {"id": 1}
@@ -174,7 +282,7 @@ class TestTheSteps:
             return [records[0], records[0]]
 
         out, kept = _steps_on([one, {"id": 2}], twice, price)
-        assert out == [] or kept  # both are the first one's
+        assert out == []  # both are the first one's
         assert [k.position for k in kept] == [0]
 
     def test_a_job_whose_every_record_failed_fails(self) -> None:
@@ -299,16 +407,61 @@ class TestTheWorker:
         assert await _run(db_file, payload) is False
         assert (_job(db).state, _failed(db)) == ("pending", [])
 
-    async def test_nor_one_that_is_dropped(self, db, db_file, monkeypatch) -> None:
-        @transformation("fr_drop_job")
-        def drop_job(records: Any, params: Any) -> Any:
-            raise SkipJob("not today")
-
+    async def test_a_job_dropped_without_them_still_stores_them(
+        self, db, db_file, monkeypatch
+    ) -> None:
         bad[:] = [1]
         _use(monkeypatch, _Sent(), [price, drop_job])
         assert await _run(db_file, _payload(3, rate=None)) is True
-        assert (_job(db).state, _failed(db)) == ("completed", [])
-        assert "records_failed" not in _job(db).stats
+        assert (_job(db).state, [r.position for r in _failed(db)]) == ("completed", [1])
+        assert _job(db).stats["skip_reason"] == "not today"
+        assert db.query(Execution).one().records_in == 0  # the job that runs it again counts it
+
+    async def test_a_drop_does_not_hide_that_every_record_failed(
+        self, db, db_file, monkeypatch
+    ) -> None:
+        bad[:] = [0, 1, 2]
+        _use(monkeypatch, _Sent(), [price, drop_job])
+        assert await _run(db_file, _payload(3, rate=None)) is False
+        assert (_job(db).state, _failed(db)) == ("failed", [])
+
+    async def test_a_drop_in_a_later_slice_stores_the_place_in_the_job(
+        self, db, db_file, monkeypatch
+    ) -> None:
+        bad[:] = [7]
+
+        @transformation("fr_drop_nine", per_record=True)
+        def drop_nine(record: Any, params: Any) -> Any:
+            if record["id"] == 8:
+                raise SkipJob("the rest is not wanted")
+            return record
+
+        _use(monkeypatch, _Sent(), [price, drop_nine])
+        for _ in range(5):
+            if _job(db).state == "pending":
+                assert await _run(db_file, _payload()) is True
+        assert (_job(db).state, [r.position for r in _failed(db)]) == ("completed", [7])
+
+    async def test_a_job_sent_in_slices_whose_every_record_failed_fails(
+        self, db, db_file, monkeypatch
+    ) -> None:
+        bad[:] = range(12)
+        _use(monkeypatch, _Sent(), [price])
+        ran = [await _run(db_file, _payload())]
+        while _job(db).state == "pending":
+            ran.append(await _run(db_file, _payload()))
+        assert (ran[-1], _job(db).state) == (False, "failed")
+        assert "every record of the job failed" in _job(db).error_message
+
+    async def test_the_limit_is_the_jobs_and_not_a_slices(self, db, db_file, monkeypatch) -> None:
+        monkeypatch.setattr(storage, "MAX_KEPT_PER_JOB", 1)
+        bad[:] = [1, 7]
+        _use(monkeypatch, _Sent(), [price])
+        assert await _run(db_file, _payload()) is True
+        while _job(db).state == "pending":
+            await _run(db_file, _payload())
+        assert (_job(db).state, [r.position for r in _failed(db)]) == ("failed", [1])
+        assert "more than 1 of the job's records failed" in _job(db).error_message
 
     async def test_a_failed_record_starts_no_pipeline(self, db, db_file, monkeypatch) -> None:
         bad[:] = [1]
@@ -436,7 +589,7 @@ class TestTheWorker:
         _, (kept,) = _steps_on(_records(2), price)
         kept.record["price"] = float("nan")
         with pytest.raises(TransformationError, match=r"it is not JSON \(ValueError\)"):
-            storage.check_room([kept], 0, 0)
+            storage.check_room([kept], storage.Stored(), None)
 
     def test_two_deliveries_of_a_job_add_up(self) -> None:
         entry = step_entry(AppliedStep("s", 0.0, 3, 1, records_failed=2))
@@ -514,6 +667,29 @@ class TestRunningThemAgain:
         db.commit()
         again = client.post("/executions/e/retry-failed-records").json()
         assert (again["requeued"], resumed, _execution(db).state) == (0, ["e"], "completed")
+
+    @pytest.mark.parametrize(
+        "pushed, left",
+        [
+            ([0, 1, 2, 3], [1]),
+            ([{"data": {"id": i}} for i in range(4)], [{"data": {"id": 1}}]),
+            (["a", "b"], ["a", "b"]),  # nothing says which of them fetched it
+        ],
+    )
+    async def test_the_new_job_has_the_pushed_records_of_the_failed_ones(
+        self, db, db_file, monkeypatch, pushed, left
+    ) -> None:
+        params = {"pushed_records": pushed, "region": "eu"}
+        await _ran(db, db_file, monkeypatch, _Sent(), 1)
+        job = _job(db)
+        payload = {**job.job_payload, "job_params": params}
+        payload["metadata"] = {**payload["metadata"], "runtime_params": params}
+        db.query(Job).update({"job_payload": payload})
+        db.commit()
+        assert retry_failed_records(db, "e").requeued == 1
+        new = db.query(Job).filter(Job.job_id != "j").one().job_payload
+        assert new["job_params"] == {"pushed_records": left, "region": "eu"}
+        assert new["metadata"]["runtime_params"] == new["job_params"]
 
     async def test_one_that_fails_again_is_set_aside_again(
         self, db, db_file, monkeypatch, client, resumed

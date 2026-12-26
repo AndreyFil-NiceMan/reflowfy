@@ -1,13 +1,14 @@
 """Storing the records a job's steps set aside (``on_error="keep"``)."""
 
 import json
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence
 
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from reflowfy.core.exceptions import failure_type
+from reflowfy.core.record_steps import MAX_KEPT_PER_JOB
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.execution.kept_records import KeptRecord
 from reflowfy.store.models import Execution, FailedRecord
@@ -19,31 +20,48 @@ MAX_RUN_RECORDS = 10_000
 MAX_RUN_BYTES = 100 * 1024 * 1024
 
 
-async def kept_so_far(db: AsyncSession, execution_id: str) -> Tuple[int, int]:
-    """How many records the run has waiting, and their bytes."""
-    row = await db.execute(
-        select(func.count(), func.coalesce(func.sum(FailedRecord.size_bytes), 0)).where(
-            FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id.is_(None)
-        )
-    )
-    records, size = row.one()
-    return int(records), int(size)
+class Stored(NamedTuple):
+    """Failed records stored already, and their bytes."""
+
+    run: int = 0
+    run_bytes: int = 0
+    """Of the run: those that wait to be run again."""
+    job: int = 0
+    job_bytes: int = 0
+    """Of the job: what the slices it sent before set aside."""
 
 
-def check_room(kept: Sequence[KeptRecord], waiting: int, waiting_bytes: int) -> None:
+async def stored_so_far(db: AsyncSession, execution_id: str, job_id: str) -> Stored:
+    size = func.coalesce(func.sum(FailedRecord.size_bytes), 0)
+    of_run = (FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id.is_(None))
+    run = (await db.execute(select(func.count(), size).where(*of_run))).one()
+    job = (await db.execute(select(func.count(), size).where(FailedRecord.job_id == job_id))).one()
+    return Stored(int(run[0]), int(run[1]), int(job[0]), int(job[1]))
+
+
+def check_room(kept: Sequence[KeptRecord], stored: Stored, job_records: Optional[int]) -> None:
     """Raise the first record's error, saying why, when ``kept`` may not be stored: the job
-    fails as with ``on_error="fail"``."""
+    fails as with ``on_error="fail"``. ``job_records``: how many the job has, on its last slice.
+    """
+    of_job = stored.job + len(kept)
     try:
         size = sum(len(_encoded(record)) for record in kept)
     except (TypeError, ValueError) as exc:
         raise kept[0].refused(f"it is not JSON ({type(exc).__name__})") from exc
-    if size > MAX_JOB_BYTES:
-        why = f"the job's failed records take {size:,} bytes, more than {MAX_JOB_BYTES:,}"
-    elif waiting + len(kept) > MAX_RUN_RECORDS:
-        why = f"the run already keeps {waiting:,} failed records (at most {MAX_RUN_RECORDS:,})"
-    elif waiting_bytes + size > MAX_RUN_BYTES:
+    if of_job == job_records:
+        why = "every record of the job failed"
+    elif of_job > MAX_KEPT_PER_JOB:
+        why = f"more than {MAX_KEPT_PER_JOB} of the job's records failed"
+    elif stored.job_bytes + size > MAX_JOB_BYTES:
         why = (
-            f"the run's failed records already take {waiting_bytes:,} bytes "
+            f"the job's failed records take {stored.job_bytes + size:,} bytes, "
+            f"more than {MAX_JOB_BYTES:,}"
+        )
+    elif stored.run + len(kept) > MAX_RUN_RECORDS:
+        why = f"the run already keeps {stored.run:,} failed records (at most {MAX_RUN_RECORDS:,})"
+    elif stored.run_bytes + size > MAX_RUN_BYTES:
+        why = (
+            f"the run's failed records already take {stored.run_bytes:,} bytes "
             f"(at most {MAX_RUN_BYTES:,})"
         )
     else:

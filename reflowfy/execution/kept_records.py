@@ -3,8 +3,8 @@
 The job sends its other records. A kept one is stored as the source gave it, so running it
 again runs every step on it: for that the runner must know which fetched record each record
 of a step came from. Per-record steps say so, and a batch step that hands on the objects it was
-given (a filter, a sort) can be followed. One that builds new records cannot: a step after
-it fails the job, as with ``on_error="fail"``.
+given (a filter, a sort) can be followed. One that builds new records, or adds one up into
+another, cannot: a step after it fails the job, as with ``on_error="fail"``.
 """
 
 import copy
@@ -18,7 +18,11 @@ from reflowfy.core.start_buffer import current_buffer
 TOO_MANY = f"; the job fails because more than {MAX_KEPT_PER_JOB} of its records failed"
 UNTRACED = (
     "; on_error='keep' cannot keep it, because an earlier step that is not per record made new "
-    "records: which one was fetched is not known"
+    "records, or changed some and left out others: which one was fetched is not known"
+)
+LATE = (
+    "; on_error='keep' cannot keep it, because define_transformations did not list the step "
+    "before the first one ran"
 )
 
 
@@ -59,8 +63,11 @@ class Lineage:
         if self.origins is not None:
             self.origins = [self.origins[source] for source in sources]
 
-    def through_batch_step(self, given: List[Any], returned: Sequence[Any]) -> None:
-        """A batch step was ``given`` records and ``returned`` others, or the same objects."""
+    def through_batch_step(
+        self, given: List[Any], before: List[Any], returned: Sequence[Any]
+    ) -> None:
+        """A batch step was ``given`` records, as ``before`` has them, and ``returned`` others,
+        or the same objects."""
         if self.origins is None:
             return
         known: Dict[int, int] = {
@@ -68,7 +75,7 @@ class Lineage:
         }
         followed = [known.get(id(record)) for record in returned]
         # Equal numbers or strings can be one object: whose it is cannot be told.
-        if len(known) < len(given) or None in followed:
+        if len(known) < len(given) or None in followed or _merged(given, before, returned):
             self.origins = None
         else:
             self.origins = [origin for origin in followed if origin is not None]
@@ -91,3 +98,16 @@ class Lineage:
         if starts is not None:
             starts.drop_records(failed, self._asked)
         return [records[at] for at in left], kept
+
+
+def _merged(given: List[Any], before: List[Any], returned: Sequence[Any]) -> bool:
+    """Whether the step may have added records it left out up into those it returned."""
+    still = {id(record) for record in returned}
+    if all(id(record) in still for record in given):
+        return False
+    try:
+        return any(
+            record != was for record, was in zip(given, before, strict=True) if id(record) in still
+        )
+    except Exception:  # values that cannot be compared
+        return True

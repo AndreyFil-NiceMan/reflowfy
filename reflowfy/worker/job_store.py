@@ -49,7 +49,7 @@ from reflowfy.store.states import JobState, ExecutionState, PipelineStartStatus
 from reflowfy.store.storable import storable
 
 from reflowfy.execution.kept_records import KeptRecord
-from reflowfy.worker.failed_records import check_room, insert_failed, kept_so_far
+from reflowfy.worker.failed_records import Stored, check_room, insert_failed, stored_so_far
 from reflowfy.worker.job_stats import JobStats, merge_parked_stats
 from reflowfy.worker.job_timeout import not_counted
 from reflowfy.worker.record_claims import Claimed
@@ -606,8 +606,8 @@ class JobStore:
 
                 state = stats.stored_state
                 parked = stats.ending is JobOutcome.PARKED
-                if not parked and (state not in _FINISHED or stats.ending is JobOutcome.SKIPPED):
-                    stats.forget_kept()  # the whole job runs again, or was dropped whole
+                if not parked and state not in _FINISHED:
+                    stats.forget_kept()  # the job runs again, with them
                 now = utc_now()
 
                 stats.decide_trace()
@@ -807,15 +807,17 @@ class JobStore:
             .on_conflict_do_nothing(index_elements=["execution_id"])
         )
 
-    async def _check_kept(self, execution_id: str, kept: List[KeptRecord]) -> None:
+    async def _check_kept(
+        self, execution_id: str, job_id: str, kept: List[KeptRecord], job_records: Optional[int]
+    ) -> None:
         """Fail the job, before it sends, when the records its steps set aside cannot be."""
 
-        async def waiting() -> Tuple[int, int]:
+        async def count() -> Stored:
             async with self._async_session() as db:
-                return await kept_so_far(db, execution_id)
+                return await stored_so_far(db, execution_id, job_id)
 
-        records, size = await self._retry_db_operation(waiting, "count_failed_records")
-        check_room(kept, records, size)
+        stored = await self._retry_db_operation(count, "count_failed_records")
+        check_room(kept, stored, job_records)
 
     async def _finish_failed_job(
         self,

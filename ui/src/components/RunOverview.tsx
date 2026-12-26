@@ -88,7 +88,7 @@ export function RunOverview({ e, unread, errors, set, ask }: { e: Execution; unr
         <Alert variant="warning">
           <CircleAlert aria-hidden="true" />
           <AlertDescription>
-            <strong>{plural(e.records_failed, 'record')} failed.</strong> The other records of the same jobs were sent. “Retry failed records” runs only{' '}
+            <strong>{plural(e.records_failed, 'record')} failed.</strong> The other records of the same jobs were sent. {e.state === 'paused' && 'Once the run is resumed, '}“Retry failed records” runs only{' '}
             {e.records_failed === 1 ? 'this one' : 'these'} again.
           </AlertDescription>
           <AlertAction>

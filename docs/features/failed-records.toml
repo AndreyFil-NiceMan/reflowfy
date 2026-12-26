@@ -7,6 +7,7 @@ known, when all of its records failed, or more than MAX_KEPT_PER_JOB."""
 crosses = "nothing"
 source = [
     "reflowfy/core/record_steps.py",
+    "reflowfy/core/retry.py",
     "reflowfy/core/start_buffer.py",
     "reflowfy/core/pipeline_starts.py",
     "reflowfy/execution/kept_records.py",
@@ -20,6 +21,13 @@ unit = [
     "tests/unit/test_failed_records.py::TestTheSteps::test_it_is_traced_through_steps_that_reorder_drop_and_multiply",
     "tests/unit/test_failed_records.py::TestTheSteps::test_after_a_step_that_made_new_records_the_job_fails_and_says_why",
     "tests/unit/test_failed_records.py::TestTheSteps::test_records_that_are_one_object_cannot_be_told_apart",
+    "tests/unit/test_failed_records.py::TestTheSteps::test_one_that_others_were_added_up_into_is_not_kept_alone",
+    "tests/unit/test_failed_records.py::TestTheSteps::test_a_batch_step_that_drops_or_changes_records_is_followed",
+    "tests/unit/test_failed_records.py::TestTheSteps::test_values_that_cannot_be_compared_count_as_changed",
+    "tests/unit/test_failed_records.py::TestTheSteps::test_a_batch_step_that_was_retried_is_followed",
+    "tests/unit/test_failed_records.py::TestTheSteps::test_a_step_listed_after_the_first_one_ran_says_so",
+    "tests/unit/test_failed_records.py::TestTheSteps::test_a_step_that_calls_another_on_records_of_its_own",
+    "tests/unit/test_failed_records.py::TestTheSteps::test_the_limit_is_the_jobs_and_not_a_steps",
     "tests/unit/test_failed_records.py::TestTheSteps::test_a_job_whose_every_record_failed_fails",
     "tests/unit/test_failed_records.py::TestTheSteps::test_with_too_many_failed_records_the_job_fails",
     "tests/unit/test_failed_records.py::TestTheSteps::test_a_wrong_return_type_is_no_bad_record",
@@ -34,6 +42,10 @@ e2e = [
     "tests/e2e/test_failed_records.py::test_only_the_records_that_timed_out_run_again",
     "tests/e2e/test_failed_records.py::test_a_job_whose_every_record_failed_is_a_failed_job",
     "tests/e2e/test_failed_records.py::test_a_record_that_cannot_be_set_aside_fails_the_job",
+    "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_too_many_of_two_steps_together_fail_the_job",
+    "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_a_step_that_adds_records_up_or_is_listed_late_says_so",
+    "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_a_step_may_call_another_on_records_of_its_own",
+    "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_a_job_whose_failed_records_leave_nothing_to_drop_fails",
 ]
 
 [cover.observability]
@@ -52,6 +64,7 @@ unit = [
     "tests/unit/test_failed_records_local.py::TestTheNameOfARecord::test_is_the_first_one_that_has_the_field",
     "tests/unit/test_failed_records_local.py::TestTheNameOfARecord::test_a_field_name_is_asked_for",
     "tests/unit/test_failed_records.py::TestTheWorker::test_the_line_of_a_failed_job_names_the_record",
+    "tests/unit/test_failed_records.py::TestTheSteps::test_a_login_in_its_name_is_masked",
 ]
 e2e = [
     "tests/e2e/test_failed_records.py::test_a_job_whose_every_record_failed_is_a_failed_job",
@@ -64,8 +77,8 @@ none = "no new outcome: the job_failed and record_failed lines carry record_key 
 
 [[cover]]
 what = """The worker stores a job's failed records once, in the commit that finishes the job, within
-limits per job and per run that fail it before it sends. A job that fails, is dropped, retried
-or waits keeps none; a deduplicated one claims none of them."""
+limits per job and per run that fail it before it sends. One that was dropped stores them too; one
+that fails, is retried or waits keeps none; a deduplicated one claims none of them."""
 crosses = "services"
 source = [
     "reflowfy/worker/failed_records.py",
@@ -81,7 +94,11 @@ unit = [
     "tests/unit/test_failed_records.py::TestTheWorker::test_the_line_of_a_failed_job_names_the_record",
     "tests/unit/test_failed_records.py::TestTheWorker::test_a_job_that_fails_later_keeps_none_apart",
     "tests/unit/test_failed_records.py::TestTheWorker::test_nor_one_that_job_retry_runs_again",
-    "tests/unit/test_failed_records.py::TestTheWorker::test_nor_one_that_is_dropped",
+    "tests/unit/test_failed_records.py::TestTheWorker::test_a_job_dropped_without_them_still_stores_them",
+    "tests/unit/test_failed_records.py::TestTheWorker::test_a_drop_does_not_hide_that_every_record_failed",
+    "tests/unit/test_failed_records.py::TestTheWorker::test_a_drop_in_a_later_slice_stores_the_place_in_the_job",
+    "tests/unit/test_failed_records.py::TestTheWorker::test_a_job_sent_in_slices_whose_every_record_failed_fails",
+    "tests/unit/test_failed_records.py::TestTheWorker::test_the_limit_is_the_jobs_and_not_a_slices",
     "tests/unit/test_failed_records.py::TestTheWorker::test_a_failed_record_starts_no_pipeline",
     "tests/unit/test_failed_records.py::TestTheWorker::test_a_deduplicated_job_stores_them_and_claims_none",
     "tests/unit/test_failed_records.py::TestTheWorker::test_a_job_that_waits_for_another_ones_records_keeps_none_apart",
@@ -95,6 +112,8 @@ unit = [
 e2e = [
     "tests/e2e/test_failed_records.py::test_only_the_records_that_timed_out_run_again",
     "tests/e2e/test_failed_records.py::test_a_record_that_cannot_be_set_aside_fails_the_job",
+    "tests/e2e/test_failed_records.py::test_a_job_that_was_dropped_still_sets_them_aside",
+    "tests/e2e/test_dedup_overlap.py::test_a_run_waits_for_the_one_that_holds_its_records",
 ]
 
 [cover.observability]
@@ -123,10 +142,12 @@ unit = [
     "tests/unit/test_failed_records.py::TestRunningThemAgain::test_of_an_unknown_run_and_of_one_without_any",
     "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_large_number_goes_in_parts",
     "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_record_is_data_and_never_a_template",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_the_new_job_has_the_pushed_records_of_the_failed_ones",
 ]
 e2e = [
     "tests/e2e/test_failed_records.py::test_only_the_records_that_timed_out_run_again",
     "tests/e2e/test_failed_records.py::test_a_run_that_is_paused_or_unknown_retries_nothing",
+    "tests/e2e/test_failed_records.py::test_the_pushed_ids_of_the_new_job_are_the_failed_ones",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_failed_records.py::test_only_the_failed_records_run_again_whoever_asks",
@@ -147,6 +168,8 @@ unit = [
 ]
 e2e = [
     "tests/e2e/test_failed_records.py::test_a_job_sent_in_parts_keeps_the_ones_of_every_part",
+    "tests/e2e/test_failed_records.py::test_a_job_sent_in_parts_whose_every_record_failed_is_a_failed_job",
+    "tests/e2e/test_failed_records.py::test_a_failed_record_starts_no_run_until_it_runs_again",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_failed_records.py::test_a_job_that_moves_between_workers_keeps_its_failed_records",

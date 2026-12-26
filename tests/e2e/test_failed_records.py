@@ -11,7 +11,7 @@ from typing import Any, Dict, Iterator, List, cast
 import httpx
 import pytest
 
-from reflowfy import AbstractPipeline, console_destination, transformation
+from reflowfy import AbstractPipeline, SkipJob, console_destination, transformation
 from reflowfy.sources.static import StaticSource
 from reflowfy.testing import apply_transformation, record_fixture, run_fixture, run_pipeline
 
@@ -34,7 +34,7 @@ class Run:
     def start(self, **params: Any) -> "Run":
         limit = {k: params.pop(k) for k in ("record_rate_limit",) if k in params}
         body = {
-            "pipeline_name": "e2e_failed_records",
+            "pipeline_name": params.pop("pipeline", "e2e_failed_records"),
             "runtime_params": {"marker": self.marker, **params},
             **limit,
         }
@@ -152,6 +152,48 @@ def test_a_job_sent_in_parts_keeps_the_ones_of_every_part(run: Run, mode: str):
     assert run.sent == list(range(1, 15))
 
 
+def test_a_job_sent_in_parts_whose_every_record_failed_is_a_failed_job(run: Run):
+    stats = run.start(bad=list(range(1, 15)), total=14, per_job=14, record_rate_limit=60).ended()
+
+    assert (stats["state"], stats["jobs_failed"]) == ("failed", 1), stats
+    assert run.sent == []
+    assert "every record of the job failed" in run.jobs[0]["error_message"], run.jobs
+
+
+def test_a_job_that_was_dropped_still_sets_them_aside(run: Run):
+    stats = run.start(mode="drop", bad=[2], total=3).ended()
+
+    assert (stats["state"], stats["records_failed"]) == ("completed", 1), stats
+    assert run.jobs[0]["stats"]["skip_reason"] == "nothing to do today"
+    assert [row["record_key"] for row in run.failed] == ["data.order_id 2"]
+
+
+def test_a_failed_record_starts_no_run_until_it_runs_again(run: Run):
+    """The job parks with the runs its records asked for."""
+    run.start(mode="starts", bad=[2], total=14, per_job=14, record_rate_limit=60)
+    stats = run.ended()
+    assert stats["records_failed"] == 1 and stats["record_rate"]["parks"] >= 1, stats
+    (child,) = stats["child_pipelines"]["runs"]
+    assert (child["pipeline_name"], child["records"]) == ("e2e_start_child", 13), child
+
+    run.fix()
+    assert run.retry().json()["requeued"] == 1
+    children = run.ended()["child_pipelines"]["runs"]
+    assert sorted(child["records"] for child in children) == [1, 13], children
+
+
+def test_the_pushed_ids_of_the_new_job_are_the_failed_ones(run: Run):
+    pipeline = "e2e_failed_records_push"
+    stats = run.start(pipeline=pipeline, records=[1, 2, 3], bad=[2]).ended()
+    assert (stats["state"], stats["records_failed"]) == ("completed", 1), stats
+
+    run.fix()
+    assert run.retry().json()["requeued"] == 1
+    stats = run.ended()
+    assert (stats["state"], stats["records_failed"]) == ("completed", 0), stats
+    assert run.sent == [1, 2, 3]
+
+
 @pytest.mark.parametrize(
     "params, why",
     [
@@ -235,6 +277,39 @@ def e2e_fr_copy(records: Any, params: Any) -> Any:
     return copies
 
 
+NO_STOCK: List[int] = []
+
+
+@transformation("e2e_fr_stock", per_record=True, on_error="keep")
+def e2e_fr_stock(record: Any, params: Any) -> Any:
+    if record["id"] in NO_STOCK:
+        raise ValueError("no stock")
+    return record
+
+
+@transformation("e2e_fr_add_up")
+def e2e_fr_add_up(records: Any, params: Any) -> Any:
+    records[0]["total"] = sum(record["amount"] for record in records)
+    return records[:1]
+
+
+@transformation("e2e_fr_adds_a_step")
+def e2e_fr_adds_a_step(records: Any, params: Any) -> Any:
+    LocalPipeline.steps = [e2e_fr_adds_a_step, e2e_fr_price]
+    return records
+
+
+@transformation("e2e_fr_asks_another")
+async def e2e_fr_asks_another(records: Any, params: Any) -> Any:
+    await e2e_fr_stock().apply_async([{"id": 900 + i} for i in range(9)], params)
+    return records
+
+
+@transformation("e2e_fr_drops")
+def e2e_fr_drops(records: Any, params: Any) -> Any:
+    raise SkipJob("not today")
+
+
 class LocalPipeline(AbstractPipeline[Any]):
     name = "e2e_fr_local"
     record_key = "id"
@@ -259,6 +334,7 @@ class TestInAProjectsOwnTests:
         monkeypatch.setattr(LocalPipeline, "steps", [e2e_fr_price])
         monkeypatch.setattr(LocalPipeline, "rows", [{"id": i, "amount": 5} for i in range(1, 6)])
         NO_PRICE[:] = [2]
+        NO_STOCK.clear()
 
     def test_a_run_and_a_step_hand_over_the_failed_records(self) -> None:
         LocalPipeline.steps = [e2e_fr_price, e2e_fr_copy]
@@ -286,6 +362,35 @@ class TestInAProjectsOwnTests:
         LocalPipeline.rows = [{"id": 6}]
         batch = run_pipeline("e2e_fr_local")
         assert "(id 6)" in str(batch.error), batch.error
+
+    def test_too_many_of_two_steps_together_fail_the_job(self) -> None:
+        LocalPipeline.rows = [{"id": i, "amount": 5} for i in range(200)]
+        LocalPipeline.steps = [e2e_fr_price, e2e_fr_stock]
+        NO_PRICE[:] = range(60)
+        assert len(run_pipeline("e2e_fr_local").failed_records) == 60
+        NO_STOCK[:] = range(60, 120)
+        lost = run_pipeline("e2e_fr_local")
+        assert "more than 100" in str(lost.error), lost.error
+
+    def test_a_step_that_adds_records_up_or_is_listed_late_says_so(self) -> None:
+        LocalPipeline.steps = [e2e_fr_add_up, e2e_fr_price]
+        NO_PRICE[:] = [1]
+        assert "left out others" in str(run_pipeline("e2e_fr_local").error)
+
+        LocalPipeline.steps = [e2e_fr_adds_a_step]
+        assert "did not list the step before" in str(run_pipeline("e2e_fr_local").error)
+
+    def test_a_step_may_call_another_on_records_of_its_own(self) -> None:
+        LocalPipeline.steps = [e2e_fr_asks_another, e2e_fr_price]
+        result = run_pipeline("e2e_fr_local")
+        assert [kept.record["id"] for kept in result.failed_records] == [2]
+
+    def test_a_job_whose_failed_records_leave_nothing_to_drop_fails(self) -> None:
+        LocalPipeline.steps = [e2e_fr_price, e2e_fr_drops]
+        NO_PRICE[:] = [2, 3]
+        assert run_pipeline("e2e_fr_local").ok
+        NO_PRICE[:] = [1, 2, 3, 4, 5]
+        assert "(id 1)" in str(run_pipeline("e2e_fr_local").error)
 
     def test_a_setting_that_cannot_work_is_refused(self) -> None:
         with pytest.raises(ValueError, match="'fail', 'skip' or 'keep'"):
