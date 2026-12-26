@@ -56,14 +56,14 @@ from reflowfy.core.error_match import (
     type_name,
     unless_named,
 )
+from reflowfy.core.spans import add_event
+from reflowfy.core.start_buffer import attempt_scope
 from reflowfy.core.exceptions import (
     DestinationError,
     PermanentDestinationError,
     SkipJob,
     SkipRecord,
 )
-from reflowfy.core.spans import add_event
-from reflowfy.core.start_buffer import attempt_scope
 
 __all__ = [
     "RetryConfig",
