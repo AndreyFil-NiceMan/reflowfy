@@ -7,7 +7,7 @@ server is unreachable (:func:`is_unreachable`); a refused statement is an answer
 """
 
 import asyncio
-from typing import Tuple, Type
+from typing import Dict, Tuple, Type
 
 from sqlalchemy.exc import DataError, DBAPIError, PendingRollbackError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
@@ -37,6 +37,12 @@ def sqlstate(error: BaseException) -> str:
     """The driver's SQLSTATE ("" without one)."""
     driver = getattr(error, "orig", error)
     return getattr(driver, "sqlstate", None) or getattr(driver, "pgcode", "") or ""
+
+
+def database_error_fields(error: Exception) -> Dict[str, str]:
+    """What a log line may say of the error: no SQL, parameters or DSN."""
+    driver = getattr(error, "orig", error)
+    return {"db_error_type": type(driver).__name__, "db_sqlstate": sqlstate(error) or "unknown"}
 
 
 def is_unreachable(error: BaseException) -> bool:

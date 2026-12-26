@@ -39,7 +39,7 @@ from reflowfy.core.delivery import delivering
 from reflowfy.core.record_rate import delivery_scope
 from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.record import RecordDestination
-from reflowfy.execution.record_rate import JobPacer, LocalBucket, tokens_for
+from reflowfy.execution.record_rate import JobPacer, LocalBucket, log_paced, tokens_for
 from reflowfy.sources.static import StaticSource
 from reflowfy.observability.logging import TextFormatter, get_logger, setup_logging
 from reflowfy.core.exceptions import TransformationError
@@ -174,27 +174,11 @@ def _report_rates(
     report.record_rate_wait_seconds += pacer.wait_seconds
     if pacer.wait_seconds <= 0:
         return
-    per_minute = pacer.tokens / max(send_seconds, 0.001) * 60
     console.print(
         f"{indent}[dim]⏱  Paced by its record rate limit ({rates.record_rate_limit:g}/min): "
         f"{pacer.tokens} records in {send_seconds:.2f}s, waited {pacer.wait_seconds:.2f}s[/dim]"
     )
-    logger.info(
-        "Job paced by its record rate limit (%g/min): %d records in %.2fs, waited %.2fs",
-        rates.record_rate_limit,
-        pacer.tokens,
-        send_seconds,
-        pacer.wait_seconds,
-        extra={
-            "event": "record_rate_paced",
-            "record_rate_limit": rates.record_rate_limit,
-            "record_rate_tokens": pacer.tokens,
-            "record_rate_sends": pacer.sends,
-            "wait_seconds": round(pacer.wait_seconds, 3),
-            "send_seconds": round(send_seconds, 3),
-            "records_per_minute": round(per_minute, 1),
-        },
-    )
+    log_paced(logger, rates.record_rate_limit, pacer, send_seconds)
 
 
 def _send_job(

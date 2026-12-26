@@ -39,7 +39,7 @@ from reflowfy.core.record_rate import RecordRateStopped
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.observability.logging import get_logger
 from reflowfy.store import token_bucket
-from reflowfy.store.db_errors import sqlstate
+from reflowfy.store.db_errors import database_error_fields
 
 logger = get_logger("worker.record_rate")
 
@@ -58,12 +58,6 @@ DB_BACKOFF_MAX_SECONDS = 30.0
 RATE_CACHE_SECONDS = 1.0  # how long a worker reuses a run's rate before reading it again
 RATE_CACHE_PRUNE_SIZE = 256  # runs remembered before expired entries are dropped
 HOLD_SECONDS = 1.0  # how long a worker keeps a run's unused tokens for its next job
-
-
-def database_error_fields(error: Exception) -> Dict[str, str]:
-    """Extract the driver's SQLSTATE without serializing SQL, parameters or the DSN."""
-    driver = getattr(error, "orig", error)
-    return {"db_error_type": type(driver).__name__, "db_sqlstate": sqlstate(error) or "unknown"}
 
 
 def tokens_for(destination: Any, records: List[Any]) -> int:
@@ -533,3 +527,29 @@ class JobPacer:
     async def _wait(self, seconds: float) -> None:
         self.wait_seconds += seconds
         await self._sleep(seconds)
+
+
+def log_paced(log: Any, limit: Optional[float], pacer: JobPacer, send_seconds: float) -> None:
+    """Log what the record rate limit cost a job, when it waited: the limit, what the job sent
+    under it and how fast, so a query on ``event: record_rate_paced`` shows which runs the
+    limit held back and by how much."""
+    if pacer.wait_seconds <= 0:
+        return
+    per_minute = pacer.tokens / max(send_seconds, 0.001) * 60
+    log.info(
+        "Job paced by its record rate limit (%g/min): %d tokens used in %.2fs, waited %.2fs",
+        limit,
+        pacer.tokens,
+        send_seconds,
+        pacer.wait_seconds,
+        extra={
+            "event": "record_rate_paced",
+            "record_rate_limit": limit,
+            "record_rate_tokens": pacer.tokens,
+            "record_rate_sends": pacer.sends,
+            "record_rate_carried": pacer.carried,
+            "wait_seconds": round(pacer.wait_seconds, 3),
+            "send_seconds": round(send_seconds, 3),
+            "records_per_minute": round(per_minute, 1),
+        },
+    )

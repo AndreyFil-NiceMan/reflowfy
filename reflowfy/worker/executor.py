@@ -49,10 +49,10 @@ from reflowfy.execution.record_rate import (
     RateOf,
     Take,
     cached_rate_of,
-    database_error_fields,
     database_give_back,
     database_rate_of,
     database_take,
+    log_paced,
     max_poll_seconds,
     tokens_for,
 )
@@ -72,6 +72,7 @@ from reflowfy.observability.context import log_context
 from reflowfy.observability.logging import get_logger
 from reflowfy.observability.tracing import linked_span
 from reflowfy.sources.step_fetch import count_fetches, job_fetches
+from reflowfy.store.db_errors import database_error_fields
 from reflowfy.store.states import JobState
 from reflowfy.store.token_bucket import Grant, record_bucket_key
 
@@ -424,36 +425,13 @@ class WorkerExecutor(JobParking):
 
     @staticmethod
     def _report_pacing(stats: JobStats, pacer: JobPacer, send_seconds: float) -> None:
-        """Keep what the record rate limit cost the job; log it when the job waited.
-
-        The line carries the limit, what the job sent under it and how fast, so a query
-        on ``event: record_rate_paced`` shows which runs the limit held back and by how
-        much (the job's ``log_context`` adds execution_id/job_id/pipeline_name).
-        """
+        """Keep what the record rate limit cost the job; log it when the job waited."""
         pacer.finish()  # what it did not use goes to the run's next job on this worker
         stats.record_rate_tokens = pacer.tokens
         stats.record_rate_sends = pacer.sends
         stats.record_rate_carried = pacer.carried
         stats.record_rate_wait_seconds = pacer.wait_seconds
-        if pacer.wait_seconds > 0:
-            per_minute = pacer.tokens / max(send_seconds, 0.001) * 60
-            logger.info(
-                "Job paced by its record rate limit (%g/min): %d tokens used in %.2fs, waited %.2fs",
-                stats.record_rate_limit,
-                pacer.tokens,
-                send_seconds,
-                pacer.wait_seconds,
-                extra={
-                    "event": "record_rate_paced",
-                    "record_rate_limit": stats.record_rate_limit,
-                    "record_rate_tokens": pacer.tokens,
-                    "record_rate_sends": pacer.sends,
-                    "record_rate_carried": pacer.carried,
-                    "wait_seconds": round(pacer.wait_seconds, 3),
-                    "send_seconds": round(send_seconds, 3),
-                    "records_per_minute": round(per_minute, 1),
-                },
-            )
+        log_paced(logger, stats.record_rate_limit, pacer, send_seconds)
 
     @staticmethod
     def _set_retry_params(stats: "JobStats", runtime_params: Dict[str, Any]) -> None:
