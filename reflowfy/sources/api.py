@@ -337,6 +337,7 @@ def id_based_api_source(
     params: Optional[Dict[str, Any]] = None,
     health_check_enabled: bool = True,
     retry: Optional[RetryConfig] = None,
+    timeout: float = 30.0,
 ) -> IDBasedAPISource:
     """
     Factory for the ID-based API source.
@@ -359,7 +360,8 @@ def id_based_api_source(
         id_based_api_source(base_url="...", endpoint_template="/users/{id}",
             ids=[1, 2, 3])
 
-    ``retry`` (a :class:`RetryConfig`) retries a failed fetch inside the job.
+    ``retry`` (a :class:`RetryConfig`) retries a failed fetch inside the job. ``timeout``
+    is how long a request may wait, in seconds.
     """
     return IDBasedAPISource(
         base_url=base_url,
@@ -368,6 +370,7 @@ def id_based_api_source(
         method=method,
         headers=headers,
         batch_size=batch_size,
+        timeout=timeout,
         auth_type=auth_type,
         auth_token=auth_token,
         response_key=response_key,

@@ -1,18 +1,19 @@
 """The settings of the built-in sources: checked and typed once, and none lost on the way
 to a job."""
 
+import inspect
 import sqlite3
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Set
 
 import pytest
 
-from reflowfy.sources.api import id_based_api_source
+from reflowfy.sources.api import IDBasedAPISource, id_based_api_source
 from reflowfy.sources.base import BaseSource
 from reflowfy.sources.elastic import ElasticSource, elastic_source
-from reflowfy.sources.mock import mock_source
-from reflowfy.sources.s3 import s3_source
-from reflowfy.sources.sql import SqlSource
+from reflowfy.sources.mock import MockSource, mock_source
+from reflowfy.sources.s3 import S3Source, s3_source
+from reflowfy.sources.sql import SqlSource, sql_source
 from test_elastic_range_windows import _FakeEs
 
 QUERY: Dict[str, Any] = {"query": {"match_all": {}}, "sort": [{"v": "asc"}]}
@@ -132,3 +133,31 @@ def test_every_s3_api_and_mock_setting_reaches_every_job() -> None:
     assert all(set(lost) == {"ids"} for lost in _every_setting(api))
     mock = mock_source([{"a": 1}, {"a": 2}], batch_size=1)
     assert all(set(lost) == {"data"} for lost in _every_setting(mock))
+
+
+@pytest.mark.parametrize(
+    "factory, source_class, only_factory, only_class",
+    [
+        # How to plan: read by split() alone, so the constructor takes them as **kwargs.
+        (elastic_source, ElasticSource, {"docs_per_job", "max_slices", "window_mode"}, set()),
+        (sql_source, SqlSource, set(), {"template"}),  # off for a planned slice only
+        (s3_source, S3Source, set(), set()),
+        (id_based_api_source, IDBasedAPISource, set(), set()),
+        (mock_source, MockSource, set(), set()),
+    ],
+)
+def test_a_factory_takes_what_its_source_takes(
+    factory: Any, source_class: Any, only_factory: Set[str], only_class: Set[str]
+) -> None:
+    """``id_based_api_source`` had no ``timeout``, so nobody could change it."""
+
+    def settings(function: Any, without: Set[str]) -> Dict[str, Any]:
+        parameters = inspect.signature(function).parameters.items()
+        return {name: p.default for name, p in parameters if name not in without}
+
+    assert settings(factory, only_factory | {"retry"}) == settings(source_class, only_class)
+
+
+def test_the_api_timeout_reaches_the_client() -> None:
+    source = id_based_api_source("http://a", "/i/{id}", ids=[1], timeout=5)
+    assert source._get_client().timeout.read == 5
