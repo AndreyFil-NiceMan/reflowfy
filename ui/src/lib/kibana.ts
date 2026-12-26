@@ -23,5 +23,7 @@ export function kibanaLogsUrl(base: string, filter: LogFilter, from: string, to:
   const end = to ? `'${new Date(Date.parse(to) + 5 * 60_000).toISOString()}'` : 'now'
   const range = `(time:(from:'${start}',to:${end}))`
   const app = `(index:'${DATA_VIEW}',query:(language:kuery,query:'${query}'))`
-  return `${base.replace(/\/+$/, '')}/app/discover#/?_g=${encodeURIComponent(range)}&_a=${encodeURIComponent(app)}`
+  let root = base
+  while (root.endsWith('/')) root = root.slice(0, -1)
+  return `${root}/app/discover#/?_g=${encodeURIComponent(range)}&_a=${encodeURIComponent(app)}`
 }

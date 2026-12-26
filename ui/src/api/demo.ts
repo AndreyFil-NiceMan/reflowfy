@@ -8,11 +8,11 @@ import { ActionError, commit, state, type Actions } from './state'
 import type { ArchivedDlqJob, DlqJob, Execution, ExecutionMode, HealthComponent, Job, JobState, RunOptions, Schedule } from './types'
 
 function patchExecution(id: string, fn: (e: Execution) => Execution) {
-  commit({ executions: state.executions.map((e) => (e.execution_id === id ? fn(e) : e)) })
+  commit({ executions: state().executions.map((e) => (e.execution_id === id ? fn(e) : e)) })
 }
 
 function find(id: string): Execution {
-  const e = state.executions.find((x) => x.execution_id === id)
+  const e = state().executions.find((x) => x.execution_id === id)
   if (!e) throw new ActionError(`Execution '${id}' not found`)
   return e
 }
@@ -81,7 +81,7 @@ function newRun(
   params: Record<string, unknown>,
   opts: RunOptions & { mode: ExecutionMode | null },
 ): string {
-  const p = state.pipelines.find((x) => x.name === name)
+  const p = state().pipelines.find((x) => x.name === name)
   if (!p) throw new ActionError(`Pipeline '${name}' not found (404)`)
   // A counter beside the clock: two runs started in the same millisecond got the same id.
   const r = rng(Date.now() + ++runSeq * 7919)
@@ -126,7 +126,7 @@ function newRun(
     record_rate: null,
     stats_read: true,
   }
-  commit({ executions: [e, ...state.executions] })
+  commit({ executions: [e, ...state().executions] })
   return id
 }
 
@@ -135,7 +135,7 @@ function newRun(
 async function pauseSchedules(pipeline: string, schedule: string | null, reason: string): Promise<number> {
   let changed = 0
   commit({
-    schedules: state.schedules.map((s) => {
+    schedules: state().schedules.map((s) => {
       if (s.pipeline_name !== pipeline || (schedule && s.schedule_name !== schedule) || s.paused) return s
       changed++
       return { ...s, paused: true, paused_at: nowIso(), paused_reason: reason || null }
@@ -154,7 +154,7 @@ function countedFromNow(s: Schedule): Schedule {
 async function resumeSchedules(pipeline: string, schedule: string | null): Promise<number> {
   let changed = 0
   commit({
-    schedules: state.schedules.map((s) => {
+    schedules: state().schedules.map((s) => {
       if (s.pipeline_name !== pipeline || (schedule && s.schedule_name !== schedule) || !s.paused) return s
       changed++
       return countedFromNow({ ...s, paused: false, paused_at: null, paused_reason: null })
@@ -166,9 +166,9 @@ async function resumeSchedules(pipeline: string, schedule: string | null): Promi
 
 function syncPipelineSchedules() {
   commit({
-    pipelines: state.pipelines.map((p) => ({
+    pipelines: state().pipelines.map((p) => ({
       ...p,
-      schedules: schedulesOf(p.name, state.schedules),
+      schedules: schedulesOf(p.name, state().schedules),
     })),
   })
 }
@@ -189,19 +189,19 @@ const settled = (j: DlqJob, outcome: ArchivedDlqJob['outcome'], execution_id: st
 })
 
 async function cancelDlq(jobId: string) {
-  const j = state.dlq.find((x) => x.job_id === jobId)
+  const j = state().dlq.find((x) => x.job_id === jobId)
   if (!j || j.status !== 'pending') throw new ActionError('Only a pending DLQ job can be cancelled (400)')
   commit({
-    dlq: state.dlq.filter((x) => x.job_id !== jobId),
+    dlq: state().dlq.filter((x) => x.job_id !== jobId),
     archive: [
       settled(j, 'cancelled', null),
-      ...state.archive,
+      ...state().archive,
     ],
   })
 }
 
 async function dispatchDlq(jobId: string): Promise<string> {
-  const j = state.dlq.find((x) => x.job_id === jobId)
+  const j = state().dlq.find((x) => x.job_id === jobId)
   if (!j || j.status !== 'pending') throw new ActionError('Only a pending DLQ job can be dispatched')
   const id = newRun(j.pipeline_name, j.job_payload, {
     mode: 'distributed',
@@ -211,21 +211,21 @@ async function dispatchDlq(jobId: string): Promise<string> {
   })
   patchExecution(id, (x) => ({ ...x, triggered_by: 'dlq' }))
   commit({
-    dlq: state.dlq.filter((x) => x.job_id !== jobId),
+    dlq: state().dlq.filter((x) => x.job_id !== jobId),
     archive: [
       settled(j, 'completed', id),
-      ...state.archive,
+      ...state().archive,
     ],
   })
   return id
 }
 
 async function scheduleDlq(pipeline: string, payload: Record<string, unknown>, at: string, options: RunOptions): Promise<string[]> {
-  if (!state.pipelines.some((p) => p.name === pipeline)) throw new ActionError(`Pipeline '${pipeline}' not found (404)`)
+  if (!state().pipelines.some((p) => p.name === pipeline)) throw new ActionError(`Pipeline '${pipeline}' not found (404)`)
   const r = rng(Date.now())
   commit({
     dlq: [
-      ...state.dlq,
+      ...state().dlq,
       {
         job_id: `dlq-${Math.floor(r() * 1e9).toString(16)}`,
         pipeline_name: pipeline,
@@ -367,11 +367,11 @@ function startTicker() {
   const r = rng(7)
   ticker = window.setInterval(() => {
     if (document.hidden) return
-    const synced = Date.now() - state.synced_at >= 10_000 ? { synced_at: Date.now() } : {}
-    commit({ executions: state.executions.map((e) => advance(e, r)), ...synced })
+    const synced = Date.now() - state().synced_at >= 10_000 ? { synced_at: Date.now() } : {}
+    commit({ executions: state().executions.map((e) => advance(e, r)), ...synced })
     const due = (s: Schedule) => scheduleStanding(s) === 'active' && Date.parse(s.next_run_at) <= Date.now()
-    if (state.schedules.some(due)) {
-      commit({ schedules: state.schedules.map((s) => (due(s) ? countedFromNow(s) : s)) })
+    if (state().schedules.some(due)) {
+      commit({ schedules: state().schedules.map((s) => (due(s) ? countedFromNow(s) : s)) })
       syncPipelineSchedules()
     }
   }, 2000)

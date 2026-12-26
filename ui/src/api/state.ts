@@ -52,7 +52,7 @@ export interface State {
 
 export type DataLevel = 'live' | 'history' | 'telemetry'
 
-export let state: State = {
+let current: State = {
   executions: [],
   pipelines: [],
   schedules: [],
@@ -79,10 +79,13 @@ export let state: State = {
   version: 0,
 }
 
+/** The state as it is now. A component reads it with `useStore`. */
+export const state = (): State => current
+
 const listeners = new Set<() => void>()
 
 export function commit(next: Partial<State>) {
-  state = { ...state, ...next, version: state.version + 1 }
+  current = { ...current, ...next, version: current.version + 1 }
   listeners.forEach((l) => l())
 }
 
@@ -94,7 +97,7 @@ function subscribe(l: () => void) {
 /** Subscribes to the whole state object (a stable snapshot) and derives in render, so a selector
  * that builds a new array cannot loop, and one that closes over props is never stale. */
 export function useStore<T>(select: (s: State) => T): T {
-  return select(useSyncExternalStore(subscribe, () => state))
+  return select(useSyncExternalStore(subscribe, state))
 }
 
 export class ActionError extends Error {

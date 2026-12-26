@@ -40,7 +40,7 @@ export function markSynced() {
 
 // ---- Live: the API --------------------------------------------------------------------------
 
-const isLive = () => state.source === 'live'
+const isLive = () => state().source === 'live'
 const message = (err: unknown) => (err instanceof Error ? err.message : 'The API did not answer.')
 
 /** Run a route; a refusal (404/409/422…) becomes the ActionError the screens show. */
@@ -98,7 +98,7 @@ const pollExecutions = inOrder(async () => {
 }, notRead('executions'))
 
 function putExecutions(rows: A.ExecutionRow[], asked: number) {
-  const prev = new Map(state.executions.map((e) => [e.execution_id, e]))
+  const prev = new Map(state().executions.map((e) => [e.execution_id, e]))
   const listed = rows.map((r) => {
     const known = prev.get(r.execution_id)
     return known && pushedSince(r.execution_id, asked) ? known : live.toExecution(r, known, startedBy.schedule, startedBy.dlq)
@@ -106,7 +106,7 @@ function putExecutions(rows: A.ExecutionRow[], asked: number) {
   const ids = new Set(listed.map((e) => e.execution_id))
   // Not in the answer is not gone: it holds the newest ones, as they were when it was asked for.
   // What stays beside them is what something still keeps current, or it would never change again.
-  const beside = state.executions.filter(
+  const beside = state().executions.filter(
     (e) =>
       !ids.has(e.execution_id) &&
       (e.execution_id === onScreen || pushedSince(e.execution_id, asked) || (followed.has(e.execution_id) && isOpen(e.state))),
@@ -139,7 +139,7 @@ function onEvent(event: LiveEvent) {
     return applyStats(event.data)
   }
   const fired = scheduleFired(event.data)
-  const all = new Map(state.executions.map((e) => [e.execution_id, e]))
+  const all = new Map(state().executions.map((e) => [e.execution_id, e]))
   for (const row of event.data) {
     pushedAt.set(row.execution_id, pushes)
     followed.add(row.execution_id)
@@ -153,9 +153,9 @@ function onEvent(event: LiveEvent) {
 /** An execution's `/stats`, onto its row (or as a row of its own: a run older than the list). */
 function applyStats(s: A.ExecutionStats) {
   const id = s.execution_id
-  const current = state.executions.find((e) => e.execution_id === id)
+  const current = state().executions.find((e) => e.execution_id === id)
   const next = live.withStats(current ?? live.toExecution(s, undefined, startedBy.schedule, startedBy.dlq), s)
-  commit({ executions: current ? state.executions.map((e) => (e.execution_id === id ? next : e)) : [...state.executions, next] })
+  commit({ executions: current ? state().executions.map((e) => (e.execution_id === id ? next : e)) : [...state().executions, next] })
 }
 
 /** The execution on the screen, whose stats the stream sends too. */
@@ -181,7 +181,7 @@ function openStream() {
   const told = (event: LiveEvent) => {
     if (stream !== mine) return
     failures = 0
-    if (!state.pushed) commit({ pushed: true })
+    if (!state().pushed) commit({ pushed: true })
     onEvent(event)
   }
   const ended = (err?: unknown) => {
@@ -209,8 +209,8 @@ function putOnScreen(id: string | null) {
 /** Whether these rows hold a run, not heard of before, that a schedule started: its last and next
  * run have changed, so the catalog is read at once. */
 function scheduleFired(rows: A.ExecutionSummary[]): boolean {
-  const known = new Set(state.executions.map((e) => e.execution_id))
-  return state.loaded && rows.some((r) => r.triggered_by === 'schedule' && !known.has(r.execution_id))
+  const known = new Set(state().executions.map((e) => e.execution_id))
+  return state().loaded && rows.some((r) => r.triggered_by === 'schedule' && !known.has(r.execution_id))
 }
 
 const readCatalog = () =>
@@ -229,7 +229,7 @@ const pollCatalog = inOrder(async () => {
 }, notRead('catalog'))
 
 function putCatalog([{ pipelines, problems }, schedules, queued, ran, cancelled, archive]: Awaited<ReturnType<typeof readCatalog>>) {
-  const sched = schedules.map((r) => live.toSchedule(r, state.executions))
+  const sched = schedules.map((r) => live.toSchedule(r, state().executions))
   startedBy = {
     schedule: new Set(sched.map((s) => s.last_execution_id).filter((x): x is string => Boolean(x))),
     dlq: new Set(ran.jobs.map((d) => d.execution_id).filter((x): x is string => Boolean(x))),
@@ -343,7 +343,7 @@ async function refresh(what: 'executions' | 'all' = 'executions', poll = false) 
     await pollCatalog(poll)
   }
   await pollExecutions(poll)
-  commit({ poll_error: pollError(), loaded: state.loaded || (haveRead.executions && haveRead.catalog) })
+  commit({ poll_error: pollError(), loaded: state().loaded || (haveRead.executions && haveRead.catalog) })
 }
 
 let started = false
@@ -363,12 +363,12 @@ export function start(): () => void {
     void refresh('all')
     openStream()
     document.addEventListener('visibilitychange', seen)
-    fast = window.setInterval(() => !document.hidden && !state.pushed && void refresh('executions', true), 3000)
+    fast = window.setInterval(() => !document.hidden && !state().pushed && void refresh('executions', true), 3000)
     // Until the lists have been read once there is nothing to show, so they are asked for sooner.
     let waited = 0
     slow = window.setInterval(() => {
       waited += 1
-      if (document.hidden || (state.loaded && waited < 5)) return
+      if (document.hidden || (state().loaded && waited < 5)) return
       waited = 0
       void refresh('all', true)
     }, 3000)
@@ -481,7 +481,7 @@ const liveActions: Actions = {
   },
 
   async runPipeline(name, params, opts) {
-    const p = state.pipelines.find((x) => x.name === name)
+    const p = state().pipelines.find((x) => x.name === name)
     if (!p) throw new ActionError(`Pipeline '${name}' not found (404)`)
     const r = await call(() => live.write.run(p, params, opts.mode, opts))
     await refresh()
@@ -658,7 +658,7 @@ export function useExecutionPage(f: ExecutionFilters, size: number) {
       if (maxDays !== null && !shown && filters.before === null && err instanceof ApiError && err.status === 503) return commit({ history_down: true })
       setFetched((last) => (last?.key === key ? { ...last, error: message(err) } : { key, rows: null, next: null, error: message(err) }))
     }
-    const known = () => new Map(state.executions.map((e) => [e.execution_id, e]))
+    const known = () => new Map(state().executions.map((e) => [e.execution_id, e]))
     const tick = inOrder(async () => {
       read = { pushes, at: Date.now() }
       if (maxDays === null) {
@@ -678,7 +678,7 @@ export function useExecutionPage(f: ExecutionFilters, size: number) {
     void tick()
     const t = window.setInterval(() => {
       // Nothing changed since: only what no event tells (a purge, a page of older rows) is left.
-      if (document.hidden || (state.pushed && read.pushes === pushes && Date.now() - read.at < 15_000)) return
+      if (document.hidden || (state().pushed && read.pushes === pushes && Date.now() - read.at < 15_000)) return
       void tick(true)
     }, 3000)
     return () => {
@@ -764,7 +764,7 @@ export function useWatchExecution(id: string): 'ready' | 'loading' | 'missing' |
         if (alive) (err instanceof ApiError && err.status === 404 ? setMissing : setUnread)(id)
       })
     void tick()
-    const t = window.setInterval(() => !document.hidden && !state.pushed && void tick(), 2000)
+    const t = window.setInterval(() => !document.hidden && !state().pushed && void tick(), 2000)
     return () => {
       alive = false
       putOnScreen(null)
@@ -808,13 +808,14 @@ const SERVICE_NAMES: Record<string, string> = { manager: 'Manager', postgres: 'P
 /** Each service: the health probe's, or what the polls themselves say. */
 export function services(health: SystemHealth | null): HealthComponent[] {
   if (!isLive()) return MOCK_SERVICES
-  const down = Boolean(state.poll_error)
+  const { poll_error, config } = state()
+  const down = Boolean(poll_error)
   const api: HealthComponent = {
     name: 'API',
     status: down ? 'degraded' : 'ok',
-    detail: state.config ? `reflowfy-api ${state.config.version}` : 'answering',
+    detail: config ? `reflowfy-api ${config.version}` : 'answering',
   }
   return health && !down
     ? [api, ...health.components.map((c) => ({ ...c, name: SERVICE_NAMES[c.name] ?? c.name }))]
-    : [api, { name: 'Manager', status: down ? 'down' : 'ok', detail: down ? (state.poll_error ?? '') : 'answering through the API' }]
+    : [api, { name: 'Manager', status: down ? 'down' : 'ok', detail: down ? (poll_error ?? '') : 'answering through the API' }]
 }

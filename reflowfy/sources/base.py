@@ -455,15 +455,15 @@ source_types: Dict[str, Type[BaseSource]] = {}
 def register_source_type(type_name: str, source_class: Type[BaseSource]) -> None:
     """Register ``source_class`` under ``type_name``; a different class of that name replaces it."""
     previous = source_types.get(type_name)
-    if previous is not None and previous is not source_class:
-        old, new = declared_at(previous), declared_at(source_class)
-        if old != new:  # a module re-imported redefines the same class
-            logger.warning(
-                "Source type %r registered twice (%s replaces %s): jobs of "
-                "either rebuild as the later one; give one a different class name",
-                type_name,
-                new,
-                old,
-                extra={"event": "source_type_replaced", "source_type": type_name},
-            )
     source_types[type_name] = source_class
+    # A module imported again declares the same class once more.
+    if previous is None or declared_at(previous) == declared_at(source_class):
+        return
+    logger.warning(
+        "Source type %r registered twice (%s replaces %s): jobs of "
+        "either rebuild as the later one; give one a different class name",
+        type_name,
+        declared_at(source_class),
+        declared_at(previous),
+        extra={"event": "source_type_replaced", "source_type": type_name},
+    )
