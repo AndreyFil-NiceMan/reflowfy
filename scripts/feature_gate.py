@@ -18,7 +18,8 @@ Which gates a change needs depends on its lane, picked from the files it touches
     python3 scripts/feature_gate.py run sync           # fetch origin/main; the branch contains it
     python3 scripts/feature_gate.py run quality        # ruff, black, pyright, mypy
     python3 scripts/feature_gate.py run ponytail --notes <file>   # record the /ponytail-review
-    python3 scripts/feature_gate.py run review         # independent reviewer (claude -p, read-only)
+    python3 scripts/feature_gate.py run review         # independent reviewer (claude -p)
+    python3 scripts/feature_gate.py review-prompt [second-review]   # what to give a subagent reader
     python3 scripts/feature_gate.py run review --notes <file>   # where claude -p cannot run
     python3 scripts/feature_gate.py run unit           # unit suite, mapped tests, changed-line coverage
     python3 scripts/feature_gate.py run ci             # what CI runs beyond that: tests/cli, and the
@@ -53,6 +54,8 @@ Settings (environment, set by the user in .claude/settings.json ``env``, never b
                                 or protected
   REFLOWFY_DOCS_DIR             reflowfy-docs clone for the docs gate, default ../reflowfy-docs
   REFLOWFY_REVIEW_MODEL         model for the review gate's reviewer, default the CLI's
+  REFLOWFY_REVIEW_ROUNDS        how many rounds of a review may fail before the user is asked,
+                                default 3
   REFLOWFY_GATE_BASE            base ref to diff against, default merge-base with origin/main
   REFLOWFY_GATE_ALLOW_MARKERS=1 allow added skip/xfail/type: ignore/noqa/no-cover markers
   REFLOWFY_GATE_ALLOW_CONFIG=1  allow changes to pyproject's [tool.*] check settings
@@ -934,8 +937,12 @@ def gate_faults(files: list[str]) -> tuple[bool, str]:
 def gate_second_review(notes: str | None) -> tuple[bool, str]:
     """Another reader's report, on a protected change: not the first one handed in again."""
     if not notes:
-        return False, "have a second reviewer, who has not seen the first report, review the diff"
-    ok, detail = review_from_notes(notes, "second reader", SECOND_REVIEW_NOTES)
+        return False, ("give a second reader, who has not seen the first report, what "
+                       "`feature_gate.py review-prompt second-review` prints")
+    stop = too_many_rounds("second-review")
+    if stop:
+        return False, stop
+    ok, detail = review_from_notes(notes, "second reader", "second-review")
     if ok and REVIEW_NOTES.is_file() and REVIEW_NOTES.read_text() == (ROOT / notes).read_text():
         return False, f"{notes} is the first review again"
     return ok, detail
@@ -964,7 +971,7 @@ REVIEW_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "severity": {"type": "string", "enum": ["blocker", "minor"]},
+                    "severity": {"type": "string", "enum": ["blocker", "note"]},
                     "where": {"type": "string"},
                     "problem": {"type": "string"},
                 },
@@ -975,34 +982,168 @@ REVIEW_SCHEMA = {
     "required": ["verdict", "findings"],
 }
 
-REVIEW_PROMPT = """You are an independent reviewer of a feature in this repository. You did not
-write it. Be strict and concrete; do not change any file.
+# Tried on 29 merged changes that held a known bug (docs/feature-workflow.md, stage 5).
+REVIEW_PROMPT = """You are an independent reviewer of a change in this repository. You did not write it. Your job
+is to find what is wrong with it: the bugs a user would meet, not whether the author's claims
+sound right.
 
-The feature is the diff `git diff {base}` (committed and uncommitted changes, plus new files
-from `git status`). Its coverage map is {map_path}: each [[cover]] entry claims that the
-listed unit, e2e and e2e_dist tests prove the behaviour in `what`, and its `observability`
-table claims what it logs, counts and stores (or why it needs none).
+The change is the diff `git diff <base>` (committed and uncommitted), plus the new files of
+`git status`. Read the changed code, and the code it calls and is called by. <map>
 
-Check, reading the code and the tests themselves:
-1. Each entry's tests really exercise that behaviour and assert its outcome. A test that
-   passes whatever the code does (asserts nothing, asserts True, only checks the run did not
-   crash, mocks away the code under test) is a blocker.
-2. Behaviour the diff changes or adds that no entry covers is a blocker.
-3. Observability, by CLAUDE.md "Observability (check this for every feature)": a new
-   terminal outcome, silent short-circuit, skip, drop or decision a user would ask about
-   must be logged, and where it is an outcome also stored in job stats and counted on the
-   existing metrics. Missing ones are blockers; a `none` reason that does not hold is a
-   blocker.
-4. Anything else that would make the coverage claim false.
+Ask these of every behaviour the diff adds or touches:
+1. Combined with another feature or setting, does it still hold? Retries, splitting into jobs,
+   parking, dedup, fan-out, templates, TLS, a second option of the same call, a setting that was
+   already in the URL, the query or the config.
+2. Is it the same through every way in: the API, the console, a schedule, the DLQ,
+   `start_pipeline`, `reflowfy test`, local and distributed mode?
+3. What happens with odd values: None, NaN, empty, 0, very large numbers, lists, dates and other
+   types a driver returns, text holding `{{`, `%`, `/`, quotes or a line break, names that only
+   look like something else?
+4. Where else does the same rule live? Find the other copies and compare: a count and the query
+   it counts, a check and the thing it checks, the masking of one place and the next.
+5. Can a password, a token or a record's value reach a log, a trace, an error message or an
+   answer?
+6. Does it survive an upgrade, a second process, a restart half way, a lost connection, clocks
+   that differ, work still under way when another part of it fails?
 
-Verdict "fail" if there is any blocker, else "pass". Name files and lines in `where`."""
+Work through them; do not only bear them in mind. For each function, option or route the diff
+touches, list its other options and the settings, fields and types that can reach it, and check
+the ones that change what it does. Most bugs that got past earlier reviews were of this kind:
+the new part was right on its own and wrong with something that was already there.
+
+Find out by running: write small scripts in a temporary folder outside the repository (never
+change the repository itself) that call the changed code with the values you doubt, and read
+what comes back. Read the code of a library when the answer depends on it. A service you cannot
+start is no reason to stop: say what you could not run.
+
+Then the tests: a promise whose test would pass whatever the code does is a finding too, and so
+is an outcome (a drop, a skip, a new end state) that no log, job stat or metric shows.
+
+Write each finding as
+  [blocker] file:line: what goes wrong. Who meets it: <who does what, and what they get> or
+  Disagrees with: <the other place>. Seen by: <what you ran and what it printed, or "read only">
+A blocker names someone who meets the problem doing something reasonable, or two places that
+disagree. Records lost, repeated, changed or sent to the wrong place, a secret shown, a run that
+hangs or cannot start: always a blocker, also when you only read it, when it is rare, or when
+the code around it had it already and the change now relies on it. Anything else you noticed
+(style, a rare case nobody reaches, a wish) is
+  [note] ...
+and does not send the change back. Any other problem that was there before the change is a note.
+End with a line `ran: <what you ran>` and a line `verdict: pass`, or `verdict: fail` when there
+is a blocker."""
+
+CONSOLE_READING = """
+This change is to the web console. Open the changed page in a browser at PC size (the console is
+not made for phones) and use it as its user would: every new control, a long name, no data, an
+answer that fails. Add a line `opened: <page> <width>x<height>` for each page.
+"""
+
+DOCS_READING = """
+The pages users read about this change are in {repo}: `git -C {repo} diff {base} -- {pages}`.
+Hold what they say against the code, and run their examples where you can. A blocker too: a name,
+default, value, error text or order that the code does not have, and a behaviour a user meets in
+the diff that no page tells. Add a line `docs: <the pages you compared>`.
+"""
+
+LATER_ROUND = """
+This is round {number}. Earlier rounds read the whole change; do not read it all again.
+1. For each blocker below: is its cause gone, or only the case it names? Try it again.
+2. Read what changed since (`git diff {since} -- {files}`) as the change under review, with the
+   questions above: a fix is new code. A blocker elsewhere counts only if this fix made it.
+
+The last report:
+{report}
+"""
 
 
 REVIEW_NOTES = STAMPS / "review-notes.md"
 SECOND_REVIEW_NOTES = STAMPS / "second-review-notes.md"
+MAX_REVIEW_ROUNDS = 3
 
 
-def review_from_notes(notes: str, why: str, keep: Path = REVIEW_NOTES) -> tuple[bool, str]:
+def of_this_change(head: str) -> bool:
+    """Whether what was done at that commit was for this change: not for one that has merged, or
+    that the branch was restarted from under the same name."""
+    base = base_ref()
+    return git("merge-base", head, "HEAD") == head and (
+        head == base or git("merge-base", head, base) != head)
+
+
+def snapshot() -> str:
+    """A commit of the files as they are, new ones too. It changes no branch and no index."""
+    with tempfile.TemporaryDirectory() as folder:
+        env = {**os.environ, "GIT_INDEX_FILE": f"{folder}/index"}
+        out = ""
+        identity = ["-c", "user.name=gate", "-c", "user.email=gate@localhost"]
+        for args in (["read-tree", "HEAD"], ["add", "--all"], ["write-tree"]):
+            out = subprocess.run(["git", *args], cwd=ROOT, env=env, capture_output=True,
+                                 text=True, check=True).stdout.strip()
+        return git(*identity, "commit-tree", out, "-p", "HEAD", "-m", "feature gates: a snapshot")
+
+
+def rounds_of(gate: str) -> tuple[Path, list[dict[str, str]]]:
+    """This branch's rounds of a review: verdict, report, and the code it was about."""
+    branch = git("branch", "--show-current").strip() or "detached"
+    path = STAMPS / f"{gate}-rounds-{branch.replace('/', '-')}.json"
+    rounds = json.loads(path.read_text()) if path.is_file() else []
+    return path, [r for r in rounds if of_this_change(r["head"])]
+
+
+def failed_rounds(rounds: list[dict[str, str]]) -> int:
+    """How many rounds have failed since the last that passed."""
+    verdicts = [r["verdict"] for r in rounds]
+    return len(verdicts) if "pass" not in verdicts else verdicts[::-1].index("pass")
+
+
+def too_many_rounds(gate: str) -> str | None:
+    limit = int(os.environ.get("REFLOWFY_REVIEW_ROUNDS") or MAX_REVIEW_ROUNDS)
+    failed = failed_rounds(rounds_of(gate)[1])
+    if failed < limit:
+        return None
+    return (f"{failed} rounds of {gate} found blockers. Stop and ask the user: show what is still "
+            "open, with your recommendation (fix it another way, make the change smaller, or "
+            "accept it and say so in the pull request). Another round is theirs to allow: "
+            f"REFLOWFY_REVIEW_ROUNDS={failed + 1}")
+
+
+def record_round(gate: str, verdict: str, report: str) -> None:
+    path, rounds = rounds_of(gate)
+    if rounds and rounds[-1]["report"] == report:
+        return  # the same report handed in again is not another round
+    STAMPS.mkdir(exist_ok=True)
+    this = {"verdict": verdict, "report": report, "code": snapshot(),
+            "head": git("rev-parse", "HEAD")}
+    path.write_text(json.dumps([*rounds, this], indent=2) + "\n")
+
+
+def review_prompt(gate: str) -> str:
+    """What a reader of the change is told: `claude -p`, or a subagent where it cannot run."""
+    base = base_ref()
+    files = changed_files(base)
+    maps = [f for f in files if f.startswith("docs/features/") and f.endswith(".toml")]
+    listed = (f"The coverage map {', '.join(maps)} lists what\nthe change promises and the test that "
+              "proves each promise.") if maps else ""
+    prompt = REVIEW_PROMPT.replace("<base>", base).replace("<map>", listed)
+    if "console" in lanes(base, files):
+        prompt += "\n" + CONSOLE_READING
+    docs_from, pages = changed_pages()
+    if pages:
+        prompt += "\n" + DOCS_READING.format(repo=docs_dir(), base=docs_from,
+                                             pages=" ".join(pages))
+    rounds = rounds_of(gate)[1]
+    if rounds:
+        last, now = rounds[-1], snapshot()
+        # git may have cleaned an old snapshot away; then the whole change is read again.
+        code = git("rev-parse", "--verify", "--quiet", f"{last['code']}^{{commit}}") or base
+        since = sorted(git_names("diff", "--name-only", "--no-renames", "-z", code, now)
+                       & set(files))
+        prompt += "\n" + LATER_ROUND.format(number=len(rounds) + 1, since=f"{code} {now}",
+                                            files=" ".join(since) or "(nothing)",
+                                            report=last["report"])
+    return prompt
+
+
+def review_from_notes(notes: str, why: str, gate: str = "review") -> tuple[bool, str]:
     """Where `claude -p` cannot run (not installed, or not signed in, as in a Claude Code
     cloud container), a read-only subagent reviewer's report, given with --notes. It must
     end its findings with a `verdict: pass` line and hold no `[blocker]` finding."""
@@ -1014,12 +1155,18 @@ def review_from_notes(notes: str, why: str, keep: Path = REVIEW_NOTES) -> tuple[
     if len(text.strip()) < 200:
         return False, f"{notes}: missing or too short to be a review"
     lines = [ln.strip().lower() for ln in text.splitlines()]
-    if any(ln.lstrip("-* ").startswith("[blocker]") for ln in lines):
+    if not any(ln.startswith("ran:") for ln in lines):
+        return False, f"{notes}: no `ran:` line: what did the reader run?"
+    if changed_pages()[1] and not any(ln.startswith("docs:") for ln in lines):
+        return False, f"{notes}: no `docs:` line: which docs pages did the reader compare?"
+    if any(re.match(r"[-*\d.) ]*\[blocker\]", ln) or ln.replace(" ", "") == "verdict:fail"
+           for ln in lines):
+        record_round(gate, "fail", text)
         return False, f"{notes}: the review lists blockers; fix them and review again"
     if not any(ln.replace(" ", "") == "verdict:pass" for ln in lines):
         return False, f"{notes}: no `verdict: pass` line"
-    STAMPS.mkdir(exist_ok=True)
-    keep.write_text(text)
+    record_round(gate, "pass", text)
+    (REVIEW_NOTES if gate == "review" else SECOND_REVIEW_NOTES).write_text(text)
     return True, f"subagent review recorded from {notes} ({why})"
 
 
@@ -1029,17 +1176,19 @@ def claude_unavailable(reply: dict[str, Any]) -> bool:
         re.search(r"sign(ed)?[ -]in|log(ged)?[ -]in|authenticat", str(reply.get("result")), re.I))
 
 
-REVIEW_FALLBACK = ("have a read-only subagent review the diff with the checks in REVIEW_PROMPT "
-                   "(scripts/feature_gate.py), write "
-                   "its findings ([blocker]/[minor] lines, then `verdict: pass|fail`) to a file, "
-                   "and run `run review --notes <file>`")
+REVIEW_FALLBACK = ("give a subagent that did not write the change what `feature_gate.py "
+                   "review-prompt` prints, have it write its report to a file, and run "
+                   "`run review --notes <file>`")
 
 
 def gate_review(files: list[str], notes: str | None = None) -> tuple[bool, str]:
+    stop = too_many_rounds("review")
+    if stop:
+        return False, stop
     base = base_ref()
     if "console" in lanes(base, files) or not needs_map(lanes(base, files)):
         return console_review(notes)
-    map_path, _, problems_ = load_map(files)
+    _, _, problems_ = load_map(files)
     if problems_:
         return False, "coverage map: " + "; ".join(problems_)
     claude = shutil.which("claude")
@@ -1047,20 +1196,28 @@ def gate_review(files: list[str], notes: str | None = None) -> tuple[bool, str]:
         if notes:
             return review_from_notes(notes, "the claude CLI is not installed")
         return False, "the claude CLI is not installed: " + REVIEW_FALLBACK
+    scratch = tempfile.mkdtemp(prefix="reflowfy-review-")
     cmd = [
-        claude, "-p", REVIEW_PROMPT.format(base=base, map_path=map_path),
+        claude, "-p", f"{review_prompt('review')}\nYour temporary folder: {scratch}",
         "--output-format", "json", "--json-schema", json.dumps(REVIEW_SCHEMA),
         "--allowedTools", "Read", "Grep", "Glob",
         "Bash(git diff:*)", "Bash(git status:*)", "Bash(git log:*)", "Bash(git show:*)",
+        # To try the changed code: a file it changed here fails the gate ("files changed").
+        f"Write(/{scratch}/**)", "Bash(uv run python:*)", "Bash(python3:*)",
+        f"Bash(git -C {docs_dir()} diff:*)",
+        "--add-dir", scratch, *([str(docs_dir())] if changed_pages()[1] else []),
         "--no-session-persistence",
     ]
     if os.environ.get("REFLOWFY_REVIEW_MODEL"):
         cmd += ["--model", os.environ["REFLOWFY_REVIEW_MODEL"]]
-    print("\n$ claude -p <review prompt> (read-only tools)", flush=True)
+    print("\n$ claude -p <review prompt> (it writes to a temporary folder only)", flush=True)
     # The reviewer is a Claude Code session too: REFLOWFY_GATE_REVIEWER makes this
     # repo's hooks stand aside for it.
-    out = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=1800,
-                         env={**os.environ, "REFLOWFY_GATE_REVIEWER": "1"})
+    try:
+        out = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=1800,
+                             env={**os.environ, "REFLOWFY_GATE_REVIEWER": "1"})
+    except subprocess.TimeoutExpired:
+        return False, "the reviewer took more than 30 minutes; run it again"
     try:
         reply = json.loads(out.stdout)
         if claude_unavailable(reply):
@@ -1075,10 +1232,12 @@ def gate_review(files: list[str], notes: str | None = None) -> tuple[bool, str]:
     (STAMPS / "review.json").write_text(json.dumps(result, indent=2) + "\n")
     lines = [f"[{f.get('severity')}] {f.get('where')}: {f.get('problem')}" for f in findings]
     print("\n".join(lines) or "no findings")
-    if verdict != "pass" or any(f.get("severity") == "blocker" for f in findings):
+    failed = verdict != "pass" or any(f.get("severity") == "blocker" for f in findings)
+    record_round("review", "fail" if failed else "pass", "\n".join(lines))
+    if failed:
         return False, "the reviewer found blockers (.feature-gates/review.json):\n    " + \
             "\n    ".join(lines)
-    return True, f"independent review passed ({len(findings)} minor finding(s))"
+    return True, f"independent review passed ({len(findings)} note(s))"
 
 
 OPENED = re.compile(r"^opened:\s*\S+", re.M | re.I)
@@ -1100,6 +1259,29 @@ def docs_dir() -> Path:
     return Path(raw).expanduser() if raw else ROOT.parent / "reflowfy-docs"
 
 
+def docs_git(*args: str) -> str:
+    out = subprocess.run(["git", "-C", str(docs_dir()), *args], capture_output=True, text=True)
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def is_docs_clone() -> bool:
+    return "reflowfy-docs" in docs_git("config", "--get", "remote.origin.url").lower()
+
+
+def docs_base() -> str:
+    """Where the docs branch left its main."""
+    refs = ("origin/main", "main", "origin/master", "master")
+    return next((base for ref in refs if (base := docs_git("merge-base", "HEAD", ref))), "HEAD")
+
+
+def changed_pages() -> tuple[str, list[str]]:
+    """The pages this docs branch changed, for the reviewer. A new page counts once git has it."""
+    if not is_docs_clone():
+        return "", []
+    base = docs_base()
+    return base, docs_git("diff", "--name-only", base, "--", "docs/").splitlines()
+
+
 def gate_docs(pages: list[str], none: str | None) -> tuple[bool, str]:
     """The user docs (the reflowfy-docs repository) describe the change: the pages this
     feature touches changed on a pushed branch of that repo, or ``--none`` says why the
@@ -1114,31 +1296,20 @@ def gate_docs(pages: list[str], none: str | None) -> tuple[bool, str]:
     if not pages:
         return False, ("say what the docs need: --pages <reflowfy-docs page,...> or "
                        "--none \"<why nothing a user reads changed>\"")
-    repo = docs_dir()
-
-    def dgit(*args: str) -> str:
-        out = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
-        return out.stdout.strip() if out.returncode == 0 else ""
-
-    if "reflowfy-docs" not in dgit("config", "--get", "remote.origin.url").lower():
-        return False, (f"no reflowfy-docs clone at {repo}: clone it there, or set "
+    if not is_docs_clone():
+        return False, (f"no reflowfy-docs clone at {docs_dir()}: clone it there, or set "
                        "REFLOWFY_DOCS_DIR")
-    base = ""
-    for ref in ("origin/main", "main", "origin/master", "master"):
-        base = dgit("merge-base", "HEAD", ref)
-        if base:
-            break
-    changed = set(dgit("diff", "--name-only", f"{base or 'HEAD'}..HEAD").splitlines())
+    changed = set(docs_git("diff", "--name-only", f"{docs_base()}..HEAD").splitlines())
     missing = [p for p in pages if p not in changed]
     if missing:
         return False, ("not changed in a commit on the docs branch (vs its main): "
                        + ", ".join(missing))
-    if dgit("status", "--porcelain", "--", *pages):
+    if docs_git("status", "--porcelain", "--", *pages):
         return False, "uncommitted changes to " + ", ".join(pages) + ": commit them"
-    if not dgit("branch", "-r", "--contains", "HEAD"):
+    if not docs_git("branch", "-r", "--contains", "HEAD"):
         return False, "push the reflowfy-docs branch first (no remote branch has its HEAD)"
-    branch = dgit("rev-parse", "--abbrev-ref", "HEAD")
-    return True, f"docs updated on reflowfy-docs {branch}@{dgit('rev-parse', '--short', 'HEAD')}: " \
+    branch = docs_git("rev-parse", "--abbrev-ref", "HEAD")
+    return True, f"docs updated on reflowfy-docs {branch}@{docs_git('rev-parse', '--short', 'HEAD')}: " \
         + ", ".join(pages)
 
 
@@ -1600,6 +1771,9 @@ def main(argv: list[str]) -> int:
     if cmd == "run" and rest:
         pages = [p.strip() for p in (option(rest, "--pages") or "").split(",") if p.strip()]
         return cmd_run(rest[0], option(rest, "--notes"), pages, option(rest, "--none"))
+    if cmd == "review-prompt":
+        print(review_prompt(rest[0] if rest else "review"))
+        return 0
     handlers: dict[str, Callable[[], int]] = {
         "status": cmd_status,
         "verify": lambda: cmd_verify("--before-push" in rest),
