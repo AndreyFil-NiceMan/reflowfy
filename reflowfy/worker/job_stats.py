@@ -20,6 +20,7 @@ from reflowfy.core.start_buffer import StartRequest
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.sources.step_fetch import add_fetches
 from reflowfy.store.states import JobState
+from reflowfy.worker.record_claims import RecordClaims
 
 logger = get_logger("worker.executor")
 
@@ -68,11 +69,8 @@ class JobStats:
         # Times the job went back to the queue because a job still running held some of its
         # records (enable_duplicate_records=False).
         self.dedup_waits = 0
-        # The dedup claims of a slice this delivery sent of a job it cannot complete: settled
-        # when it parks, or is cancelled because its execution ended.
-        self.sent_hashes: List[bytes] = []
-        # Claims of what a destination acknowledged, kept if the job's success is refused.
-        self.delivered_hashes: List[bytes] = []
+        # The delivery's dedup claims: some are settled as its row is written.
+        self.claims: Optional[RecordClaims] = None
         # An earlier run of this job sent some of its records before it failed: a job left with
         # nothing to send is then no duplicate of another, and its child runs are its own.
         self.sent_by_earlier_run = False

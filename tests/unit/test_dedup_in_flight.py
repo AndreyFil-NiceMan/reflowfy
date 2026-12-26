@@ -19,7 +19,7 @@ from reflowfy.core.exceptions import PermanentDestinationError
 from reflowfy.execution.content_dedup import SENT, RecordsInFlight, claim_record_hashes
 from reflowfy.observability import metrics
 from reflowfy.store.models import Execution, Job, JobRecordChunk, ProcessedRecord
-from reflowfy.worker import job_store
+from reflowfy.worker import job_store, record_claims
 from reflowfy.worker.executor import WorkerExecutor
 
 # As pytest names it (no package here): a second name would register its steps twice.
@@ -315,7 +315,7 @@ async def test_a_deadlock_over_claims_waits_and_other_errors_fail(
     async def refuse(*_: Any) -> None:
         raise DBAPIError("INSERT", {}, _Refused())
 
-    monkeypatch.setattr(job_store, "claim_record_hashes", refuse)
+    monkeypatch.setattr(record_claims, "claim_record_hashes", refuse)
     destination = _Sent()
     _register(monkeypatch, destination)
     await _run(db_file, _small(2))

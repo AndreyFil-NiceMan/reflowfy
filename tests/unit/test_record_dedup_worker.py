@@ -24,6 +24,7 @@ from reflowfy.execution import content_dedup
 from reflowfy.transformations.base import BaseTransformation
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.job_stats import JobStats
+from reflowfy.worker.record_claims import RecordClaims
 from reflowfy.store.models import Base
 from test_worker_executor_paths import (  # type: ignore[import-not-found]
     FakeDest,
@@ -341,16 +342,12 @@ async def test_the_destination_is_rebuilt_off_the_event_loop(register, worker): 
     assert loop_thread not in threads
 
 
-async def test_claiming_without_a_per_destination_map_still_drops_what_is_held(worker):
-    # claimed_for is optional: a caller that does not need the claims per destination.
+async def test_a_job_claims_what_no_other_job_holds(worker):
     pipeline = FakePipeline("rd-direct", FakeDest())
-    first, claimed, _ = await worker._claim_records(
-        pipeline, "rd-direct", "a", _ids(1, 2), None, pipeline.dest, {}
-    )
-    second, _, sent_before = await worker._claim_records(
-        pipeline, "rd-direct", "b", _ids(1, 3), None, pipeline.dest, {}
-    )
-    assert len(first) == 2 and len(claimed) == 2
+    a, b = (RecordClaims(worker.sessions, worker._retry_db_operation, j, None) for j in "ab")
+    first, _ = await a.claim(pipeline, "rd-direct", _ids(1, 2), None, pipeline.dest, {})
+    second, sent_before = await b.claim(pipeline, "rd-direct", _ids(1, 3), None, pipeline.dest, {})
+    assert len(first) == 2 and len(a.hashes) == 2 and len(b.hashes) == 1
     assert second == [{"id": 3}] and not sent_before
 
 

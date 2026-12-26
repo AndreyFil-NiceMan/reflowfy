@@ -20,7 +20,7 @@ import pytest
 from prometheus_client import REGISTRY
 from sqlalchemy.ext.asyncio import create_async_engine
 
-import reflowfy.worker.job_store as executor_mod
+import reflowfy.worker.record_claims as claims_mod
 from reflowfy.core.exceptions import SkipJob
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.exceptions import DestinationError
@@ -406,7 +406,7 @@ def _claims(monkeypatch, won: bool = True):
         return set(hashes) if won else set()
 
     claim_mock = AsyncMock(side_effect=claim)
-    monkeypatch.setattr(executor_mod, "claim_record_hashes", claim_mock)
+    monkeypatch.setattr(claims_mod, "claim_record_hashes", claim_mock)
     return claim_mock
 
 
@@ -417,7 +417,7 @@ class TestContentDedup:
         dest = FakeDest()
         register(FakePipeline("p2-dedup", dest))
         claim = _claims(monkeypatch, won=False)
-        monkeypatch.setattr(executor_mod, "any_sent_by_job", AsyncMock(return_value=False))
+        monkeypatch.setattr(claims_mod, "any_sent_by_job", AsyncMock(return_value=False))
         before = processed("p2-dedup", "deduplicated")
 
         with capture_logs() as logs:
@@ -447,7 +447,7 @@ class TestContentDedup:
         register(FakePipeline("p2-release-h", FakeDest(healthy=False)))
         _claims(monkeypatch)
         release = AsyncMock()
-        monkeypatch.setattr(executor_mod, "release_record_hashes", release)
+        monkeypatch.setattr(claims_mod, "release_record_hashes", release)
 
         assert await stub_worker.execute_job(_payload("p2-release-h", dedup_check=True)) is False
         release.assert_awaited_once()
@@ -460,7 +460,7 @@ class TestContentDedup:
         register(FakePipeline("p2-release-f", FakeDest(send_error=DestinationError("x", "y"))))
         _claims(monkeypatch)
         release = AsyncMock(side_effect=RuntimeError("db down too"))  # swallowed
-        monkeypatch.setattr(executor_mod, "release_record_hashes", release)
+        monkeypatch.setattr(claims_mod, "release_record_hashes", release)
 
         assert await stub_worker.execute_job(_payload("p2-release-f", dedup_check=True)) is False
         release.assert_awaited_once()
@@ -475,7 +475,7 @@ class TestContentDedup:
         register(FakePipeline("p2-release-c", dest))
         _claims(monkeypatch)
         release = AsyncMock(side_effect=asyncio.CancelledError())  # swallowed as well
-        monkeypatch.setattr(executor_mod, "release_record_hashes", release)
+        monkeypatch.setattr(claims_mod, "release_record_hashes", release)
 
         with pytest.raises(asyncio.CancelledError):
             work = stub_worker.execute_job(_payload("p2-release-c", dedup_check=True))
@@ -736,15 +736,15 @@ class TestEndToEndOnSqlite:
 
 
 async def test_a_failed_claim_release_is_logged(monkeypatch):
-    import reflowfy.worker.job_store as executor_mod
-
     async def broken(*args: Any, **kwargs: Any) -> None:
         raise ConnectionError("postgres down")
 
-    monkeypatch.setattr(executor_mod, "release_record_hashes", broken)
+    monkeypatch.setattr(claims_mod, "release_record_hashes", broken)
     worker = WorkerExecutor(database_url="postgresql://x/y")
+    claims = claims_mod.RecordClaims(worker.sessions, worker._retry_db_operation, "j", None)
+    claims.hashes = [b"h1", b"h2"]
     with capture_logs() as logs:
-        await worker._release_claims([b"h1", b"h2"], "j", claim_token=None)
+        await claims.release()
     assert "Could not release 2 content-dedup claims" in logs
 
 

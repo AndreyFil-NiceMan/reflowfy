@@ -510,22 +510,19 @@ class JobManager:
         Returns:
             Number of jobs requeued.
         """
-        requeued = (
+        values: Dict[Any, Any] = {
+            **queued(),
+            "attempts": 0,
+            "error_message": None,
+            "error_traceback": None,
+            # A parked job sends on from its position: its stats so far stay with it.
+            "stats": case((Job.parked_sent.isnot(None), Job.stats), else_=null()),
+        }
+        return (
             self.db.query(Job)
             .filter(*retried_jobs(execution_id, error_contains, error_type))
-            .update(
-                {
-                    **queued(),
-                    "attempts": 0,
-                    "error_message": None,
-                    "error_traceback": None,
-                    # A parked job sends on from its position: its stats so far stay with it.
-                    "stats": case((Job.parked_sent.isnot(None), Job.stats), else_=null()),
-                },
-                synchronize_session=False,
-            )
+            .update(values, synchronize_session=False)
         )
-        return requeued
 
     def reclaim_expired_leases(
         self,

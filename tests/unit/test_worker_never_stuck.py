@@ -32,7 +32,7 @@ from reflowfy.destinations.decorators import destination
 from reflowfy.execution.job_runner import run_job_records_async
 from reflowfy.sources.base import AsyncSource, BaseSource
 from reflowfy.sources.static import StaticSource
-from reflowfy.worker import job_store, job_timeout, parking
+from reflowfy.worker import job_store, job_timeout, parking, record_claims
 from reflowfy.store.db_errors import is_unreachable
 from reflowfy.store.token_bucket import Grant
 from reflowfy.worker.consumer import KafkaJobConsumer
@@ -506,9 +506,9 @@ def seen_threads(monkeypatch: Any, module: Any, name: str) -> Any:
 class TestLargeRecordsLeaveTheLoopFree:
     async def test_hashing_runs_in_a_thread(self, on_db, monkeypatch):
         """200 records of 5 MB held up the Kafka heartbeat for 15 s."""
-        threads = seen_threads(monkeypatch, job_store, "compute_record_hash")
+        threads = seen_threads(monkeypatch, record_claims, "compute_record_hash")
         monkeypatch.setattr(
-            job_store, "claim_record_hashes", AsyncMock(side_effect=lambda _, hashes, __: hashes)
+            record_claims, "claim_record_hashes", AsyncMock(side_effect=lambda _, hashes, __: hashes)
         )
         register(monkeypatch, Pipe())
         assert await on_db.execute_job(payload("never_stuck", dedup_check=True)) is True

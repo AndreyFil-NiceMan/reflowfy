@@ -377,15 +377,15 @@ def _register(monkeypatch, destination: Any) -> None:
 
 
 async def test_claim_released_when_job_cancelled(monkeypatch):
-    import reflowfy.worker.job_store as executor_mod
+    import reflowfy.worker.record_claims as claims_mod
 
     dest = _CancellingDest()
     _register(monkeypatch, dest)
     monkeypatch.setattr(
-        executor_mod, "claim_record_hashes", AsyncMock(side_effect=lambda sf, h, j: set(h))
+        claims_mod, "claim_record_hashes", AsyncMock(side_effect=lambda sf, h, j: set(h))
     )
     released = AsyncMock()
-    monkeypatch.setattr(executor_mod, "release_record_hashes", released)
+    monkeypatch.setattr(claims_mod, "release_record_hashes", released)
 
     ex = WorkerExecutor(database_url="postgresql://x/y")
     monkeypatch.setattr(ex, "_claim_job", AsyncMock(return_value=None))

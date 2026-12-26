@@ -1,4 +1,4 @@
-"""The worker's writes to its job row, and its content-dedup claims.
+"""The worker's writes to its job row.
 
 The claim (``pending|dispatched → running`` with a fresh token in ``claimed_by``) fences
 every later write: the heartbeat, the outcome and a ``job_retry`` reschedule all match
@@ -17,13 +17,10 @@ from typing import (
     Any,
     Awaitable,
     Callable,
-    Collection,
     Dict,
     List,
     NamedTuple,
     Optional,
-    Sequence,
-    Set,
     Tuple,
     TypeVar,
     cast,
@@ -33,24 +30,11 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 
-from reflowfy.core.async_utils import run_in_thread
 from reflowfy.core.exceptions import failure_type
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.core.job_retry import ERROR_HISTORY_MAX, JobRetryConfig, describe_error
 from reflowfy.core.pipeline_starts import child_execution_id
-from reflowfy.execution.content_dedup import (
-    RecordsInFlight,
-    any_sent_by_job,
-    claim_record_hashes,
-    compute_record_hash,
-    destination_identity,
-    with_place,
-    keep_sent_hashes,
-    mark_record_hashes_sent,
-    record_identity,
-    release_record_hashes,
-)
-from reflowfy.destinations.record import RecordDestination
+from reflowfy.execution.content_dedup import RecordsInFlight
 from reflowfy.observability.logging import get_logger
 from reflowfy.observability.metrics import JobOutcome
 from reflowfy.observability.tracing import inject_trace_context
@@ -68,6 +52,7 @@ from reflowfy.store.storable import storable
 
 from reflowfy.worker.job_stats import JobStats, merge_parked_stats
 from reflowfy.worker.job_timeout import not_counted
+from reflowfy.worker.record_claims import Claimed
 
 logger = get_logger("worker.executor")
 
@@ -89,10 +74,6 @@ class JobWrite(Enum):
     SUPERSEDED = auto()
     EXECUTION_ENDED = auto()
     UNSAVED = auto()
-
-
-#: The content-dedup hashes a job claimed: by destination, then by record (``id()`` of each).
-ClaimedFor = Dict[int, Dict[int, bytes]]
 
 
 # A JSON column longer than this is read as text (EncodedJson): only a saved plan is.
@@ -610,16 +591,8 @@ class JobStore:
         stats.error = mask_error_text(
             f"The job ran and {did}, but its outcome could not be saved: {cause}"
         )
-        if stats.delivered_hashes:
-            # As for any failure after the send: when the job runs again it does not send
-            # them again. (The rest, a child run's records, went nowhere: the job's own
-            # claims win them back.)
-            await self._release_claims(
-                stats.delivered_hashes,
-                job_id,
-                stats.delivered_hashes,
-                claim_token=stats.claim_token,
-            )
+        if stats.claims is not None:
+            await stats.claims.keep_sent()
         try:
             written = await self._write_job_row(execution_id, job_id, stats, None)
         except Exception:
@@ -756,9 +729,8 @@ class JobStore:
                 if retry_in is None and state in (JobState.COMPLETED, JobState.DEDUPLICATED):
                     await self._add_record_counts(db, execution_id, stats_dict)
 
-                if stats.sent_hashes:
-                    # Sent for good, whatever becomes of the rest of the job.
-                    await mark_record_hashes_sent(db, stats.sent_hashes)
+                if stats.claims is not None:
+                    await stats.claims.settle(db)
 
                 if stats.pipeline_starts and retry_in is None and stats.success:
                     # The child runs the job asked for, in the transaction that marks it
@@ -978,102 +950,14 @@ class JobStore:
             )
         await self._update_job_in_db(execution_id, job_id, stats)
 
-    async def _claim_records(
-        self,
-        pipeline: Any,
-        pipeline_name: str,
-        job_id: str,
-        transformed_records: List[Any],
-        job_params: Optional[Dict[str, Any]],
-        destination: Any,
-        runtime_params: Any,
-        claimed_for: Optional["ClaimedFor"] = None,
-    ) -> Tuple[List[Any], List[bytes], bool]:
-        """Claim a hash per (record, destination) about to be sent.
-
-        ``claimed_for``, when given, is filled with the hashes won per destination
-        (``id()`` of what ``destinations_for`` returned) and record, so the claims of one
-        that then fails can be given back alone, less those of the records it wrote.
-
-        Returns (records to send, claimed, whether an earlier run of this very job sent
-        some of what is left out). A pair whose hash another job holds was
-        already written there and is dropped, as is a second record with the same
-        identity within this job. A record destination (``@destination(per_record=True)``,
-        ``fan_out``) writes each record somewhere of its own, maybe several places:
-        each is hashed, so the same record sent to two topics is two writes, and a
-        record already in one is still sent to the other (``keep_only``). A record
-        left with nowhere to go is dropped.
-        """
-        dedup_key = getattr(pipeline, "dedup_key", None)
-        identities: Dict[int, Dict[str, Any]] = {}
-
-        def identity_of(target: Any) -> Dict[str, Any]:
-            if id(target) not in identities:
-                identities[id(target)] = destination_identity(target)
-            return identities[id(target)]
-
-        def targets_of(record: Any) -> List[Any]:
-            if isinstance(destination, RecordDestination):
-                return list(destination.destinations_for(record))
-            return [destination]
-
-        def hash_of(record: Any) -> List[Tuple[Any, bytes]]:
-            identity = record_identity(record, dedup_key, runtime_params)
-            return [
-                (
-                    target,
-                    compute_record_hash(
-                        pipeline_name,
-                        identity,
-                        with_place(identity_of(target), target, record),
-                        job_params,
-                    ),
-                )
-                for target in targets_of(record)
-            ]
-
-        # Off the loop: large records take seconds, and the Kafka heartbeat runs on it.
-        hashed = await run_in_thread(lambda: [(r, hash_of(r)) for r in transformed_records])
-        hashes = [h for _, pairs in hashed for _, h in pairs]
-        # PostgreSQL away: waited out, as at the job's own claim. Asked again, a claim this job
-        # already holds counts as won.
-        won = await self._retry_db_operation(
-            lambda: claim_record_hashes(self._async_session, hashes, job_id), "claim_records"
-        )
-        if claimed_for is not None:
-            for record, pairs in hashed:
-                for target, h in pairs:
-                    if h in won:
-                        claimed_for.setdefault(id(target), {})[id(record)] = h
-        kept: List[Any] = []
-        seen: Set[bytes] = set()
-        for record, pairs in hashed:
-            new_targets = [target for target, h in pairs if h in won and h not in seen]
-            seen.update(h for _, h in pairs)
-            if not new_targets:
-                continue
-            if isinstance(destination, RecordDestination) and len(new_targets) < len(pairs):
-                destination.keep_only(record, new_targets)
-            kept.append(record)
-        dropped = len(won) < len(seen)
-        sent_before = dropped and await self._retry_db_operation(
-            lambda: any_sent_by_job(self._async_session, hashes, job_id), "read_sent_records"
-        )
-        return kept, list(won), sent_before
-
     async def _claim_or_wait(
-        self,
-        stats: JobStats,
-        pipeline: Any,
-        pipeline_name: str,
-        job_id: str,
-        *claim: Any,
-    ) -> Optional[Tuple[List[Any], List[bytes], bool]]:
-        """What :meth:`_claim_records` claimed, or None once the job went back to the queue
+        self, job_id: str, stats: JobStats, claim: Callable[[], Awaitable[Claimed]]
+    ) -> Optional[Claimed]:
+        """What ``claim`` (``RecordClaims.claim``) claimed, or None once the job went back to the queue
         because another running job holds some of its records."""
         stats.dedup_waits = await self._read_dedup_waits(job_id)
         try:
-            return await self._claim_records(pipeline, pipeline_name, job_id, *claim)
+            return await claim()
         except RecordsInFlight as busy:
             await self._wait_for_other_job(job_id, stats, busy)
         except DBAPIError as error:
@@ -1191,78 +1075,6 @@ class JobStore:
                 "resume_in_seconds": round(delay, 3),
             },
         )
-
-    async def _release_failed_optional(
-        self,
-        destination: Any,
-        claimed_for: "ClaimedFor",
-        claimed: List[bytes],
-        job_id: str,
-        sent: Set[bytes],
-        stats: JobStats,
-    ) -> None:
-        """Give back the claims of the optional destinations that failed (or were not
-        sent to as unhealthy): held, they made the next run drop those records as
-        already written there, so a destination that recovered never got them. Not the
-        claims in ``sent``: those records it did write before it failed."""
-        released: List[bytes] = []
-        for failed in getattr(destination, "failed_optional_destinations", []):
-            held = claimed_for.pop(id(failed), {}).values()
-            released.extend(h for h in held if h not in sent)
-        if not released:
-            return
-        gone = set(released)
-        claimed[:] = [h for h in claimed if h not in gone]
-        await self._release_claims(released, job_id, claim_token=stats.claim_token)
-        logger.info(
-            "Gave back %d content-dedup claims of failed optional destinations",
-            len(released),
-            extra={"event": "dedup_optional_released", "claims": len(released)},
-        )
-
-    async def _release_claims(
-        self,
-        record_hashes: Sequence[bytes],
-        job_id: str,
-        sent: Collection[bytes] = (),
-        *,
-        claim_token: Optional[str],
-    ) -> None:
-        """Give back this job's content-dedup claims; a failure is logged, not raised.
-
-        Those in ``sent`` (records a destination acknowledged before the job failed) stay
-        held, under :func:`~reflowfy.execution.content_dedup.sent_holder`: a retry of the
-        job, or another job, does not send them again.
-
-        ``claim_token``: this delivery's hold on the job. When another delivery has the job
-        since (this one stalled past its lease), the rest are that one's: the claims name the
-        job, and given back, the next run sent again what it had sent.
-
-        Left held, the claims make a re-run of this job drop its records as already
-        written until CONTENT_DEDUP_RETENTION_HOURS purges them.
-        """
-        try:
-            if sent:
-                await keep_sent_hashes(self._async_session, list(sent), job_id)
-                logger.info(
-                    "%d records were sent before the job stopped; a retry leaves them out",
-                    len(sent),
-                    extra={"event": "dedup_sent_kept", "claims": len(sent)},
-                )
-            unsent = [h for h in record_hashes if h not in sent]
-            if not await release_record_hashes(self._async_session, unsent, job_id, claim_token):
-                logger.info(
-                    "Kept %d content-dedup claims: another delivery has the job now",
-                    len(unsent),
-                    extra={"event": "dedup_claims_not_ours", "claims": len(unsent)},
-                )
-        except Exception:
-            logger.warning(
-                "Could not release %d content-dedup claims",
-                len(record_hashes),
-                exc_info=True,
-                extra={"event": "dedup_release_failed"},
-            )
 
 
 class PreviousRetries(NamedTuple):

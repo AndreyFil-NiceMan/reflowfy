@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, replace
 import traceback
 from functools import cached_property
-from typing import Any, Callable, Coroutine, Dict, List, Optional, Set, cast
+from typing import Any, Callable, Coroutine, Dict, List, Optional, cast
 
 
 import httpx
@@ -85,7 +85,7 @@ from reflowfy.worker.job_stats import (
     report_steps,
 )
 from reflowfy.worker import job_timeout
-from reflowfy.worker.job_store import PAUSED_EXECUTION, ClaimAbandoned, ClaimedFor, JobWrite
+from reflowfy.worker.job_store import PAUSED_EXECUTION, ClaimAbandoned, JobWrite
 from reflowfy.worker.parking import (
     JobParking,
     ParkPlan,
@@ -97,6 +97,7 @@ from reflowfy.worker.parking import (
     why_not_parked,
     window_size,
 )
+from reflowfy.worker.record_claims import RecordClaims
 
 logger = get_logger("worker.executor")
 
@@ -974,14 +975,9 @@ class WorkerExecutor(JobParking):
         pipeline_name: str,
     ) -> bool:
         """Fetch the slice, transform, write to destination, record the outcome."""
-        claimed_record_hashes: List[bytes] = []
-        claimed_for: ClaimedFor = {}
-        sent_hashes: Set[bytes] = set()  # claims of the records a destination acknowledged
-
-        def acknowledged(target: Any, records: List[Any]) -> None:
-            held = claimed_for.get(id(target), {})
-            sent_hashes.update(held[id(r)] for r in records if id(r) in held)
-
+        claims = stats.claims = RecordClaims(
+            self._async_session, self._retry_db_operation, job_id, stats.claim_token
+        )
         destination: Any = None
 
         try:
@@ -1112,21 +1108,22 @@ class WorkerExecutor(JobParking):
                 job_params: Optional[Dict[str, Any]] = job_payload.get("job_params") or None
                 with open_step("dedup", records_in=len(transformed_records)) as dedup:
                     claimed = await self._claim_or_wait(
-                        stats,
-                        pipeline,
-                        pipeline_name,
                         job_id,
-                        transformed_records,
-                        job_params,
-                        destination,
-                        runtime_params,
-                        claimed_for,
+                        stats,
+                        lambda: claims.claim(
+                            pipeline,
+                            pipeline_name,
+                            transformed_records,
+                            job_params,
+                            destination,
+                            runtime_params,
+                        ),
                     )
                     if claimed is None:
                         # Back in the queue: a running job holds some of its records.
                         dedup.set(waiting=True)
                         return True
-                    kept, claimed_record_hashes, sent_before = claimed
+                    kept, sent_before = claimed
                     stats.sent_by_earlier_run = sent_before
                     stats.records_deduplicated = len(transformed_records) - len(kept)
                     dedup.set(
@@ -1195,7 +1192,7 @@ class WorkerExecutor(JobParking):
                             if job_starts is not None and not sent_before:
                                 job_starts.drop_origin(ORIGIN_DEFINE_DESTINATION)
                                 job_starts.extend(asked.requests)
-                            claimed_for[id(chosen)] = claimed_for.pop(id(destination), {})
+                            claims.move(destination, chosen)
                             first_choice, destination = destination, chosen
                             await first_choice.close()
                         elif in_slices:
@@ -1211,9 +1208,7 @@ class WorkerExecutor(JobParking):
                         else:
                             # Not worth sending without the ones another job sent. They are
                             # not sent, so their claims go back.
-                            await self._release_claims(
-                                claimed_record_hashes, job_id, claim_token=stats.claim_token
-                            )
+                            await claims.release()
                             note_job_dropped(pipeline, skipped, runtime_params)
                             return await self._finish_dropped(
                                 execution_id, job_id, stats, pipeline_name, runtime_params
@@ -1280,7 +1275,7 @@ class WorkerExecutor(JobParking):
                         destination=stats.destination_type,
                         records=len(transformed_records),
                     ):
-                        observer = acknowledged if claimed_record_hashes else None
+                        observer = claims.acknowledged if claims.hashes else None
                         with acknowledged_scope(observer), delivering(job_id, offset):
                             async with delivery_scope(pacer, progress, pipeline=pipeline):
                                 await destination.send_with_retry(
@@ -1293,16 +1288,13 @@ class WorkerExecutor(JobParking):
                 if isinstance(destination, RecordDestination):
                     # Logged by the destination as each failed; kept on the job here.
                     stats.destinations_failed_optional = len(destination.failed_optional)
-                    await self._release_failed_optional(
-                        destination, claimed_for, claimed_record_hashes, job_id, sent_hashes, stats
-                    )
+                    await claims.release_failed_optional(destination)
 
             if more:
-                stats.sent_hashes = claimed_record_hashes
+                claims.settle_with_row = True
                 return await self._park(execution_id, job_id, stats, more, pipeline_name)
 
             stats.success = True
-            stats.delivered_hashes = list(sent_hashes)
             stats.end_time = time.time()
             self._take_starts(stats)
 
@@ -1339,10 +1331,7 @@ class WorkerExecutor(JobParking):
             stats.records_output = min(stats.records_output, stats.record_rate_tokens)
             stats.error = mask_error_text(str(e))
             stats.end_time = time.time()
-            if claimed_record_hashes:
-                await self._release_claims(
-                    claimed_record_hashes, job_id, sent_hashes, claim_token=stats.claim_token
-                )
+            await claims.release()
             self._drop_starts(pipeline_name, "its execution ended")
             await self._update_job_in_db(execution_id, job_id, stats)
             return True
@@ -1353,18 +1342,11 @@ class WorkerExecutor(JobParking):
             # redelivered message runs again; left held, the redelivery was marked
             # deduplicated and the unwritten rest of the job was silently lost. (Not the
             # claims of what a destination acknowledged.)
-            if claimed_record_hashes:
+            if claims.hashes:
                 # Shielded: a second cancel must not stop the release half way, and
                 # must not replace the shutdown being re-raised below.
                 try:
-                    await asyncio.shield(
-                        self._release_claims(
-                            claimed_record_hashes,
-                            job_id,
-                            sent_hashes,
-                            claim_token=stats.claim_token,
-                        )
-                    )
+                    await asyncio.shield(claims.release())
                 except BaseException:
                     pass  # the original shutdown below is what matters
             raise
@@ -1372,10 +1354,7 @@ class WorkerExecutor(JobParking):
         except BaseException as e:
             # Any other BaseException too: raised by the pipeline's code, it must not take
             # the worker down.
-            if claimed_record_hashes:
-                await self._release_claims(
-                    claimed_record_hashes, job_id, sent_hashes, claim_token=stats.claim_token
-                )
+            await claims.release()
             if not isinstance(e, Exception):
                 e = UserCodeError(e)
             return await self._record_failure(

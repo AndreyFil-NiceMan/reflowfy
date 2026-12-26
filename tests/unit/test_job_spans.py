@@ -47,6 +47,7 @@ from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.store.models import Base, Execution, Job, PipelineStart
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.job_stats import JobStats, merge_parked_stats
+from reflowfy.worker.record_claims import RecordClaims
 from test_worker_executor_paths import (
     _make_db,
     _payload,
@@ -449,10 +450,10 @@ class TestAJobsTrace:
         traces: Traces,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        async def claim(self: Any, pipeline: Any, name: str, job: str, records: Any, *_: Any):
-            return records[:1], [], False
+        async def claim(self: Any, pipeline: Any, name: str, records: Any, *_: Any):
+            return records[:1], False
 
-        monkeypatch.setattr(WorkerExecutor, "_claim_records", claim)
+        monkeypatch.setattr(RecordClaims, "claim", claim)
         await run_job(tmp_path, Pipe("spans_dedup", Sink("eu")), register, dedup_check=True)
         assert attrs(traces.one("dedup")) == {
             "records_in": 4,

@@ -1602,10 +1602,10 @@ async def test_a_delivery_that_lost_the_job_leaves_the_claims_to_the_new_owner(
 
 
 async def test_postgres_away_at_the_dedup_claim_is_waited_out(db, db_file, monkeypatch) -> None:
-    from reflowfy.worker import job_store
+    from reflowfy.worker import record_claims
 
     monkeypatch.setattr("reflowfy.worker.job_store.random.uniform", lambda *_: 0)
-    real, failures = job_store.claim_record_hashes, []
+    real, failures = record_claims.claim_record_hashes, []
 
     async def flaky(*args: Any) -> Any:
         if len(failures) < 2:
@@ -1613,7 +1613,7 @@ async def test_postgres_away_at_the_dedup_claim_is_waited_out(db, db_file, monke
             raise ConnectionResetError("away")
         return await real(*args)
 
-    monkeypatch.setattr(job_store, "claim_record_hashes", flaky)
+    monkeypatch.setattr(record_claims, "claim_record_hashes", flaky)
     destination = _Sent()
     _register(monkeypatch, destination)
     monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", "0")
