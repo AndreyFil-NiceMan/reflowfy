@@ -798,11 +798,11 @@ async def test_a_parked_job_is_not_a_scheduled_retry_and_its_progress_counts(
 ) -> None:
     from datetime import timedelta
 
-    from reflowfy.store.token_bucket import utc_now
+    from reflowfy.store.db_clock import host_now
 
     _register(monkeypatch, _Sent())
     assert await _run(db_file, _payload()) is True
-    db.query(Job).update({"next_attempt_at": utc_now() + timedelta(minutes=1)})
+    db.query(Job).update({"next_attempt_at": host_now() + timedelta(minutes=1)})
     db.commit()
     jobs = JobManager(db)
     assert jobs.count_scheduled_retries("e") == 0

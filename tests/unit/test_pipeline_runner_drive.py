@@ -1672,7 +1672,7 @@ def test_scheduled_dispatch_wakes_at_refill_without_polling_extra_columns(db, mo
     _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=5.0)
     _add_jobs(db, 1)
     clock = _now()
-    monkeypatch.setattr(token_bucket, "utc_now", lambda: clock)
+    monkeypatch.setattr(token_bucket, "host_now", lambda: clock)
     db.add(
         RateLimitState(
             pipeline_name="p:e:records",
@@ -1740,7 +1740,7 @@ def test_one_rpm_checks_controls_without_scanning_jobs_between_tokens(db, monkey
     utc_start = _now()
     start = clock.now
     monkeypatch.setattr(
-        token_bucket, "utc_now", lambda: utc_start + timedelta(seconds=clock.now - start)
+        token_bucket, "host_now", lambda: utc_start + timedelta(seconds=clock.now - start)
     )
     _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=1)
     _add_jobs(db, 1)

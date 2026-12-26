@@ -11,7 +11,7 @@ import asyncio
 import os
 import socket
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Callable, Dict, List, Optional, Tuple
 
 from sqlalchemy import delete, select, update
@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from reflowfy.observability.logging import get_logger
 from reflowfy.observability.metrics import JobOutcome
-from reflowfy.store.db_clock import utc_now
+from reflowfy.store.db_clock import host_now, utc_now
 from reflowfy.store.models import WorkerProcess
 
 logger = get_logger(__name__)
@@ -31,10 +31,6 @@ ROW_RETENTION = timedelta(hours=24)
 def heartbeat_seconds() -> float:
     """``WORKER_HEARTBEAT_SECONDS``, default 10."""
     return float(os.getenv("WORKER_HEARTBEAT_SECONDS", "10"))
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class WorkerPresence:
@@ -49,7 +45,7 @@ class WorkerPresence:
         # keeps the old process's row apart from the new one's.
         self.worker_id = f"{self.hostname}:{self.pid}:{uuid.uuid4().hex[:8]}"
         self.interval = heartbeat_seconds()
-        self.started_at = _now()  # until register reads the database's clock
+        self.started_at = host_now()  # until register reads the database's clock
         self.current: Optional[Tuple[str, Optional[str]]] = None
         # Deliveries by outcome, the labels of ``reflowfy_jobs_processed_total``: a
         # redelivered or superseded delivery is not a job this worker completed.

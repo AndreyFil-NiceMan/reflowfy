@@ -22,7 +22,7 @@ from reflowfy.store.token_bucket import (
     RECORDS_SUFFIX,
     Accrued,
     accrue,
-    database_now,
+    bucket_now,
     record_bucket_key,
 )
 
@@ -75,7 +75,7 @@ class Budget(BaseModel):
 
 
 def _refill(db: Session, row: RateLimitState) -> Accrued:
-    accrued = accrue(row, database_now(db))
+    accrued = accrue(row, bucket_now(db))
     row.tokens, row.last_update = accrued.tokens, accrued.at
     return accrued
 

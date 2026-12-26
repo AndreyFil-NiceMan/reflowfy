@@ -628,15 +628,15 @@ def _postgres(**results: Any) -> MagicMock:
 def test_postgresql_tells_the_time_and_other_databases_do_not(db, monkeypatch) -> None:
     session = _postgres()
     session.execute.return_value.scalar_one.return_value = T0
-    assert token_bucket.database_now(session) == T0
+    assert token_bucket.bucket_now(session) == T0
     assert "clock_timestamp()" in str(session.execute.call_args.args[0])
     assert RateLimiter(session)._now() == T0
-    monkeypatch.setattr(token_bucket, "utc_now", lambda: T0)
-    assert token_bucket.database_now(db) == T0
+    monkeypatch.setattr(token_bucket, "host_now", lambda: T0)
+    assert token_bucket.bucket_now(db) == T0
 
 
 async def test_a_worker_takes_by_the_clock_that_came_with_the_row(monkeypatch) -> None:
-    monkeypatch.setattr(token_bucket, "utc_now", lambda: T0 + timedelta(hours=1))
+    monkeypatch.setattr(token_bucket, "host_now", lambda: T0 + timedelta(hours=1))
     session = _postgres()
     row = _bucket(T0 - timedelta(seconds=0.5))
     result = MagicMock()
@@ -657,7 +657,7 @@ async def test_a_worker_takes_by_the_clock_that_came_with_the_row(monkeypatch) -
 
 def test_the_job_bucket_recovers_from_a_clock_set_back(db, monkeypatch) -> None:
     now = [T0]
-    monkeypatch.setattr(token_bucket, "utc_now", lambda: now[0])
+    monkeypatch.setattr(token_bucket, "host_now", lambda: now[0])
     db.add(_bucket(T0 + timedelta(seconds=30), rate=1.0))
     db.commit()
     limiter = RateLimiter(db)

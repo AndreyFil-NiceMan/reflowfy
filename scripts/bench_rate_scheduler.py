@@ -27,7 +27,8 @@ from sqlalchemy.orm import sessionmaker
 from reflowfy.execution.record_rate import JobPacer, database_take
 from reflowfy.reflow_manager import rate_scheduler
 from reflowfy.store.models import Execution, Job, RateLimitState
-from reflowfy.store.token_bucket import record_bucket_key, utc_now
+from reflowfy.store.db_clock import host_now
+from reflowfy.store.token_bucket import record_bucket_key
 from reflowfy.worker.job_stats import JobStats
 from reflowfy.worker.rate_budget import BudgetClient
 
@@ -90,7 +91,7 @@ async def trial(mode, workers, batch, rpm, total, sessions, direct, client, coun
             RateLimitState(
                 pipeline_name=key,
                 tokens=0,
-                last_update=utc_now(),
+                last_update=host_now(),
                 max_tokens=max(1, rpm / 60),
                 refill_rate=rpm / 60,
             )

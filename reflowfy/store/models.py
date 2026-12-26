@@ -1,6 +1,6 @@
 """Database models for ReflowManager."""
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 from sqlalchemy import (
     JSON,
@@ -14,7 +14,7 @@ from sqlalchemy import (
     LargeBinary,
     String,
 )
-from reflowfy.store.db_clock import utc_now
+from reflowfy.store.db_clock import host_now, utc_now
 from reflowfy.store.storable import StorableText
 from reflowfy.store.states import DLQStatus, JobState, PipelineStartStatus, ScheduleEnabled
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -43,13 +43,13 @@ class Execution(Base):
     deduplicated_jobs: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
-        default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
+        default=host_now,
         nullable=False,
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime,
-        default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
-        onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
+        default=host_now,
+        onupdate=host_now,
         nullable=False,
     )
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
@@ -274,7 +274,7 @@ class Job(Base):
     # Timestamps
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
-        default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
+        default=host_now,
         nullable=False,
     )
     # On the database's clock, whichever write changes the row: the lease sweep takes a
@@ -367,13 +367,13 @@ class DLQJob(Base):
     error_message: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
-        default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
+        default=host_now,
         nullable=False,
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime,
-        default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
-        onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
+        default=host_now,
+        onupdate=host_now,
         nullable=False,
     )
     processed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
@@ -424,7 +424,7 @@ class DLQJobArchive(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     archived_at: Mapped[datetime] = mapped_column(
         DateTime,
-        default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
+        default=host_now,
         nullable=False,
     )
 
@@ -462,7 +462,7 @@ class ProcessedRecord(Base):
     job_id: Mapped[str] = mapped_column(String(36), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
-        default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
+        default=host_now,
         nullable=False,
         index=True,
     )
@@ -497,7 +497,7 @@ class PipelineStart(Base):
     error: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
-        default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
+        default=host_now,
         nullable=False,
     )
     started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
@@ -572,13 +572,13 @@ class PipelineSchedule(Base):
     paused_reason: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
-        default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
+        default=host_now,
         nullable=False,
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime,
-        default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
-        onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
+        default=host_now,
+        onupdate=host_now,
         nullable=False,
     )
 

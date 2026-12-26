@@ -11,7 +11,6 @@ PostgreSQL using whatever AsyncSession factory the worker provides.
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union, cast
 
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -20,7 +19,7 @@ from sqlalchemy import delete, select, update
 from reflowfy.core.secrets import SecretRef
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.observability.logging import get_logger
-from reflowfy.store.db_clock import utc_in
+from reflowfy.store.db_clock import host_now, utc_in
 from reflowfy.store.leases import JobLeases
 from reflowfy.store.models import Execution, Job, ProcessedRecord
 from reflowfy.store.states import ExecutionState, JobState
@@ -295,7 +294,7 @@ async def claim_record_hashes(
     won: Set[bytes] = set()
     if not unique:
         return won
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = host_now()
     async with session_factory() as db:
         for part in _chunks(unique):
             stmt = (

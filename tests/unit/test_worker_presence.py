@@ -103,7 +103,7 @@ async def test_a_worker_whose_clock_runs_behind_beats_on_the_database_clock(
 ) -> None:
     """The manager judges the beats by the database's now: a worker 30 s behind,
     stamping its own time, would always look stale."""
-    monkeypatch.setattr(presence_mod, "_now", lambda: datetime(1999, 1, 1))
+    monkeypatch.setattr(presence_mod, "host_now", lambda: datetime(1999, 1, 1))
     before = _naive_now() - timedelta(seconds=1)
     presence = WorkerPresence(sessions, "9.9")
 

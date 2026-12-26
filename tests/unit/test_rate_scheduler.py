@@ -335,7 +335,7 @@ async def test_cancelled_fifo_waiter_releases_its_place():
 
 def test_an_empty_bucket_recovers_from_a_clock_set_back(sessions, monkeypatch) -> None:
     now = datetime(2026, 1, 1, 12)
-    monkeypatch.setattr(service, "database_now", lambda db: now)
+    monkeypatch.setattr(service, "bucket_now", lambda db: now)
     with sessions() as db:
         running(db)
         db.query(RateLimitState).update({"tokens": 0, "last_update": now + timedelta(minutes=10)})
@@ -352,7 +352,7 @@ def test_an_empty_bucket_recovers_from_a_clock_set_back(sessions, monkeypatch) -
 
 def test_a_refusal_with_the_clock_running_on_saves_nothing(sessions, monkeypatch) -> None:
     now = datetime(2026, 1, 1, 12)
-    monkeypatch.setattr(service, "database_now", lambda db: now + timedelta(milliseconds=10))
+    monkeypatch.setattr(service, "bucket_now", lambda db: now + timedelta(milliseconds=10))
     with sessions() as db:
         running(db)
         db.query(RateLimitState).update({"tokens": 0, "last_update": now})

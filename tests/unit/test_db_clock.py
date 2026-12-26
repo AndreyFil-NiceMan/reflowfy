@@ -9,6 +9,7 @@ the row must still carry the database's time.
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -21,7 +22,7 @@ from reflowfy.reflow_manager import job_history as job_history_mod
 from reflowfy.reflow_manager import job_manager as job_manager_mod
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
-from reflowfy.store import models as models_mod
+from reflowfy.store import db_clock as db_clock_mod
 from reflowfy.store.db_clock import utc_now
 from reflowfy.store.models import Base, Execution, Job, PipelineStart
 from reflowfy.worker import job_store as job_store_mod
@@ -198,7 +199,7 @@ def test_saving_a_parked_jobs_plan_does_not_age_its_lease(db, db_path, monkeypat
     _execution(db)
     _job(db, "running")
     worker = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_path}")
-    monkeypatch.setattr(models_mod, "datetime", _BehindClock)
+    monkeypatch.setattr(db_clock_mod, "datetime", _BehindClock)
     before = _utc()
     try:
         plan = ParkPlan(records=[{"id": 1}], runtime_params={}, starts=[])
@@ -215,7 +216,7 @@ def test_saving_a_parked_jobs_plan_does_not_age_its_lease(db, db_path, monkeypat
 
 
 def test_a_new_jobs_updated_at_is_the_databases(db, monkeypatch):
-    monkeypatch.setattr(models_mod, "datetime", _BehindClock)
+    monkeypatch.setattr(db_clock_mod, "datetime", _BehindClock)
     before = _utc()
     _execution(db)
     _job(db, "pending")
@@ -292,3 +293,15 @@ class TestPipelineStartsUpdatedAt:
 
         _on_the_database_clock(row.updated_at, before)
         assert row.to_dict()["updated_at"] == row.updated_at.isoformat()
+
+
+def test_only_the_clock_module_reads_this_hosts_time():
+    """A deliberate host time says so (``host_now``), so a forgotten one can be seen."""
+    package = Path(db_clock_mod.__file__).parent.parent
+    reads = [
+        path.name
+        for part in ("store", "worker", "execution")
+        for path in (package / part).rglob("*.py")
+        if "datetime.now(" in path.read_text()
+    ]
+    assert reads == ["db_clock.py"]
