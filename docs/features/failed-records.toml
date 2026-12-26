@@ -1,0 +1,199 @@
+feature = "A job sends its good records, sets the failed ones aside and runs only those again"
+
+[[cover]]
+what = """on_error="keep" on a per-record step takes a record it failed on out of the job, with all
+that came of it, as the source gave it. The job fails as with "fail" when that record is not
+known, when all of its records failed, or more than MAX_KEPT_PER_JOB."""
+crosses = "nothing"
+source = [
+    "reflowfy/core/record_steps.py",
+    "reflowfy/core/start_buffer.py",
+    "reflowfy/core/pipeline_starts.py",
+    "reflowfy/execution/kept_records.py",
+    "reflowfy/execution/transformation_runner.py",
+    "reflowfy/execution/job_runner.py",
+    "reflowfy/transformations/base.py",
+    "reflowfy/transformations/decorators.py",
+]
+unit = [
+    "tests/unit/test_failed_records.py::TestTheSteps::test_the_others_go_on_and_the_failed_one_is_kept_as_it_was_fetched",
+    "tests/unit/test_failed_records.py::TestTheSteps::test_it_is_traced_through_steps_that_reorder_drop_and_multiply",
+    "tests/unit/test_failed_records.py::TestTheSteps::test_after_a_step_that_made_new_records_the_job_fails_and_says_why",
+    "tests/unit/test_failed_records.py::TestTheSteps::test_records_that_are_one_object_cannot_be_told_apart",
+    "tests/unit/test_failed_records.py::TestTheSteps::test_a_job_whose_every_record_failed_fails",
+    "tests/unit/test_failed_records.py::TestTheSteps::test_with_too_many_failed_records_the_job_fails",
+    "tests/unit/test_failed_records.py::TestTheSteps::test_a_wrong_return_type_is_no_bad_record",
+    "tests/unit/test_failed_records.py::TestTheSteps::test_two_steps_may_each_keep_one",
+    "tests/unit/test_failed_records.py::TestTheSteps::test_a_position_in_a_slice_becomes_its_position_in_the_job",
+    "tests/unit/test_failed_records.py::TestTheSteps::test_apply_transformation_shows_them",
+    "tests/unit/test_failed_records_local.py::test_a_step_called_on_its_own_raises_what_it_would_keep",
+    "tests/unit/test_failed_records_local.py::test_once_records_are_new_later_steps_cannot_keep_one",
+    "tests/unit/test_failed_records.py::test_a_skip_is_not_a_failure",
+]
+e2e = [
+    "tests/e2e/test_failed_records.py::test_only_the_records_that_timed_out_run_again",
+    "tests/e2e/test_failed_records.py::test_a_job_whose_every_record_failed_is_a_failed_job",
+    "tests/e2e/test_failed_records.py::test_a_record_that_cannot_be_set_aside_fails_the_job",
+]
+
+[cover.observability]
+logs = ["record_failed"]
+
+[[cover]]
+what = """record_key names the field that identifies a record: errors, logs, job rows and the
+console say "order_id 123" beside the position."""
+crosses = "nothing"
+source = [
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/core/record_templates.py",
+    "reflowfy/core/exceptions.py",
+]
+unit = [
+    "tests/unit/test_failed_records_local.py::TestTheNameOfARecord::test_is_the_first_one_that_has_the_field",
+    "tests/unit/test_failed_records_local.py::TestTheNameOfARecord::test_a_field_name_is_asked_for",
+    "tests/unit/test_failed_records.py::TestTheWorker::test_the_line_of_a_failed_job_names_the_record",
+]
+e2e = [
+    "tests/e2e/test_failed_records.py::test_a_job_whose_every_record_failed_is_a_failed_job",
+]
+
+[cover.observability]
+stats = ["error_record"]
+
+[[cover]]
+what = """The worker stores a job's failed records once, in the commit that finishes the job, within
+limits per job and per run that fail it before it sends. A job that fails, is dropped, retried
+or waits keeps none; a deduplicated one claims none of them."""
+crosses = "services"
+source = [
+    "reflowfy/worker/failed_records.py",
+    "reflowfy/worker/job_store.py",
+    "reflowfy/worker/executor.py",
+    "reflowfy/worker/job_stats.py",
+    "reflowfy/store/models.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/observability/metrics.py",
+]
+unit = [
+    "tests/unit/test_failed_records.py::TestTheWorker::test_the_job_completes_and_its_failed_records_are_stored",
+    "tests/unit/test_failed_records.py::TestTheWorker::test_the_line_of_a_failed_job_names_the_record",
+    "tests/unit/test_failed_records.py::TestTheWorker::test_a_job_that_fails_later_keeps_none_apart",
+    "tests/unit/test_failed_records.py::TestTheWorker::test_nor_one_that_job_retry_runs_again",
+    "tests/unit/test_failed_records.py::TestTheWorker::test_nor_one_that_is_dropped",
+    "tests/unit/test_failed_records.py::TestTheWorker::test_a_failed_record_starts_no_pipeline",
+    "tests/unit/test_failed_records.py::TestTheWorker::test_a_deduplicated_job_stores_them_and_claims_none",
+    "tests/unit/test_failed_records.py::TestTheWorker::test_a_job_that_waits_for_another_ones_records_keeps_none_apart",
+    "tests/unit/test_failed_records.py::TestTheWorker::test_a_job_sent_in_slices_stores_each_slices",
+    "tests/unit/test_failed_records.py::TestTheWorker::test_a_job_saved_transformed_stores_them_with_its_plan",
+    "tests/unit/test_failed_records.py::TestTheWorker::test_stored_once_however_often_it_is_written",
+    "tests/unit/test_failed_records.py::TestTheWorker::test_past_a_limit_the_job_fails_before_it_sends",
+    "tests/unit/test_failed_records.py::TestTheWorker::test_a_record_that_is_not_json_fails_the_job",
+    "tests/unit/test_failed_records.py::TestTheWorker::test_two_deliveries_of_a_job_add_up",
+]
+e2e = [
+    "tests/e2e/test_failed_records.py::test_only_the_records_that_timed_out_run_again",
+    "tests/e2e/test_failed_records.py::test_a_record_that_cannot_be_set_aside_fails_the_job",
+]
+
+[cover.observability]
+stats = ["records_failed"]
+metrics = ["reflowfy_records_failed_total"]
+
+[[cover]]
+what = """The run lists its failed records (never their contents), and a retry puts only those in new
+jobs of the same run, through every step, at most MAX_RETRIED a call. Refused while the run is
+paused or planned."""
+crosses = "services"
+source = [
+    "reflowfy/reflow_manager/failed_records.py",
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/schemas.py",
+    "reflowfy/contracts/__init__.py",
+    "reflowfy/contracts/executions.py",
+    "reflowfy/contracts/jobs.py",
+    "reflowfy/api/manager_proxy.py",
+]
+unit = [
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_only_they_run_again_in_the_same_run",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_one_that_fails_again_is_set_aside_again",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_run_still_going_needs_no_new_loop",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_not_while_it_is_paused_or_planned",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_of_an_unknown_run_and_of_one_without_any",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_large_number_goes_in_parts",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_record_is_data_and_never_a_template",
+]
+e2e = [
+    "tests/e2e/test_failed_records.py::test_only_the_records_that_timed_out_run_again",
+    "tests/e2e/test_failed_records.py::test_a_run_that_is_paused_or_unknown_retries_nothing",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_failed_records.py::test_only_the_failed_records_run_again_whoever_asks",
+]
+
+[cover.observability]
+logs = ["failed_records_requeued"]
+
+[[cover]]
+what = """A job sent in slices keeps the failed records of every slice, whichever worker sends it."""
+crosses = "workers"
+source = [
+    "reflowfy/worker/parking.py",
+]
+unit = [
+    "tests/unit/test_failed_records.py::TestTheWorker::test_a_job_sent_in_slices_stores_each_slices",
+    "tests/unit/test_failed_records.py::TestTheWorker::test_a_job_saved_transformed_stores_them_with_its_plan",
+]
+e2e = [
+    "tests/e2e/test_failed_records.py::test_a_job_sent_in_parts_keeps_the_ones_of_every_part",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_failed_records.py::test_a_job_that_moves_between_workers_keeps_its_failed_records",
+]
+
+[cover.observability]
+stats = ["records_failed"]
+
+[[cover]]
+what = """A run with failed records waiting is kept as long as one with failed jobs, and its end hook
+is told how many there are."""
+crosses = "nothing"
+source = [
+    "reflowfy/reflow_manager/content_dedup_scheduler.py",
+    "reflowfy/reflow_manager/lifecycle.py",
+    "reflowfy/core/execution_summary.py",
+]
+unit = [
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_the_end_hook_is_told",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_run_with_some_is_kept_as_long_as_a_failed_one",
+]
+
+[cover.observability]
+none = "the sweep and the hook already log what they purge and fire; the count is on the run (records_failed)"
+
+[[cover]]
+what = """reflowfy test and reflowfy.testing list the records a run set aside, and a fixture fails when
+others do."""
+crosses = "nothing"
+source = [
+    "reflowfy/cli/commands/preview_report.py",
+    "reflowfy/cli/commands/test.py",
+    "reflowfy/testing/__init__.py",
+    "reflowfy/testing/fixtures.py",
+    "reflowfy/testing/result.py",
+    "reflowfy/testing/runner.py",
+    "reflowfy/testing/transforms.py",
+]
+unit = [
+    "tests/unit/test_failed_records_local.py::TestReflowfyTest::test_names_the_failed_records_and_counts_them",
+    "tests/unit/test_failed_records_local.py::TestReflowfyTest::test_shows_the_first_few_of_many",
+    "tests/unit/test_failed_records_local.py::TestReflowfyTest::test_json_lists_them_all",
+    "tests/unit/test_failed_records_local.py::TestTestingToolkit::test_a_run_hands_them_over",
+    "tests/unit/test_failed_records_local.py::TestTestingToolkit::test_a_fixture_fails_when_others_fail",
+    "tests/unit/test_failed_records.py::TestTheSteps::test_apply_transformation_shows_them",
+]
+e2e = [
+    "tests/e2e/test_failed_records.py::test_reflowfy_test_lists_them",
+]
+
+[cover.observability]
+logs = ["record_failed"]
