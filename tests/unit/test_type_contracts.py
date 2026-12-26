@@ -1,6 +1,6 @@
 """Type contracts: tests/typecheck/pass_*.py must be clean, fail_*.py must error.
 
-The public typing promises in CLAUDE.md (wrong-arity ``@transformation`` is
+The public typing promises in .claude/rules/authoring.md (wrong-arity ``@transformation`` is
 rejected, a misspelled params key is caught, reserved ``RuntimeParams`` keys must
 be read with ``.get()``, ``AbstractPipeline[RuntimeParams]`` is the zero-cost
 migration) are only promises until a checker enforces them. This runs pyright

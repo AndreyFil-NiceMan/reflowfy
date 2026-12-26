@@ -39,6 +39,7 @@ Which gates a change needs depends on its lane, picked from the files it touches
                                                        # | e2e->proof | review
     python3 scripts/feature_gate.py run pr             # after the push: the PR is open at HEAD,
                                                        # mergeable, and every check on it passed
+    python3 scripts/feature_gate.py summary            # the `Gates:` line of the PR description
     python3 scripts/feature_gate.py verify             # exit 1 listing what is missing
     python3 scripts/feature_gate.py verify --before-push   # minus the gates that need a push (pr)
     python3 scripts/feature_gate.py check              # verify minus stamps (the diff checks only)
@@ -1400,6 +1401,9 @@ def gate_pr(files: list[str]) -> tuple[bool, str]:
         runs = gh_json(f"repos/{repo}/commits/{head}/check-runs?per_page=100")["check_runs"]
     except (RuntimeError, ValueError, KeyError, IndexError, TypeError) as exc:
         return False, f"could not read the PR from GitHub: {exc}"
+    if not re.search(r"^Gates: \d+ review rounds, \d+ minutes", pull.get("body") or "", re.M):
+        return False, (f"PR #{number}: put the line `feature_gate.py summary` prints in its "
+                       "description; the numbers of each release are read from there")
     if pull.get("mergeable") is False:
         return False, f"PR #{number} conflicts with main: run sync, merge, push"
     waiting = [r["name"] for r in runs if r.get("status") != "completed"]
@@ -1475,9 +1479,44 @@ def config_changes(base: str) -> list[str]:
     return [s for s in CHECK_SECTIONS if before.get(s) != after.get(s)]
 
 
-def static_problems(base: str, files: list[str]) -> list[str]:
-    """What is wrong with the diff itself: config, markers, the coverage map."""
+MAX_CLAUDE_MD_LINES = 200
+RULES = ".claude/rules"
+
+
+def rules_problems() -> list[str]:
+    """CLAUDE.md is read in every session, so it stays short; the rest is a rules file of its
+    area, which loads by its ``paths``. Without them it would load in every session too."""
     found: list[str] = []
+    main = ROOT / "CLAUDE.md"
+    lines = len(main.read_text().splitlines()) if main.is_file() else 0
+    if lines > MAX_CLAUDE_MD_LINES:
+        found.append(f"CLAUDE.md has {lines} lines, more than {MAX_CLAUDE_MD_LINES}: move what "
+                     f"matters for one area to its file in {RULES}/")
+    tracked = git("ls-files").splitlines()
+    for rule in sorted((ROOT / RULES).glob("**/*.md")):
+        name = rule.relative_to(ROOT).as_posix()
+        head = re.match(r"---\npaths:\n((?:  - \"[^\"\n]+\"\n)+)---\n", rule.read_text())
+        if head is None:
+            found.append(f"{name}: starts without a `paths:` list (`  - \"pattern\"` lines), so it "
+                         "would load in every session")
+            continue
+        for pattern in re.findall(r'"([^"]+)"', head.group(1)):
+            if not any(path_matches(name_, pattern) for name_ in tracked):
+                found.append(f"{name}: no file matches {pattern!r}: was it moved?")
+        if rule.name not in (main.read_text() if main.is_file() else ""):
+            found.append(f"{name}: not in CLAUDE.md's table, so nobody who works by shell finds it")
+    return found
+
+
+def path_matches(name: str, pattern: str) -> bool:
+    """As Claude Code reads a rule's pattern: ``*`` stays in one folder, ``**`` does not."""
+    regex = re.escape(pattern).replace(r"\*\*/", "(?:.*/)?").replace(r"\*\*", ".*")
+    return re.fullmatch(regex.replace(r"\*", "[^/]*"), name) is not None
+
+
+def static_problems(base: str, files: list[str]) -> list[str]:
+    """What is wrong with the diff itself: rules files, config, markers, the coverage map."""
+    found = rules_problems()
     if os.environ.get("REFLOWFY_GATE_ALLOW_CONFIG") != "1":
         found += [
             f"pyproject [tool.{s}] changed: check settings are the user's to change"
@@ -1526,6 +1565,21 @@ def current_lanes() -> set[str]:
     return lanes(base, changed_files(base))
 
 
+def times_path() -> Path:
+    branch = git("rev-parse", "--abbrev-ref", "HEAD")
+    return STAMPS / f"times-{branch.replace('/', '-')}.log"
+
+
+def summary() -> str:
+    """The line of the pull request that scripts/factory_numbers.py reads at a release."""
+    rounds = sum(len(rounds_of(gate)[1]) for gate in ("review", "second-review"))
+    path = times_path()
+    ran = [ln.split() for ln in path.read_text().splitlines()] if path.is_file() else []
+    mine = {head for head in {head for _, _, head in ran} if of_this_change(head)}
+    seconds = sum(float(took) for _, took, head in ran if head in mine)
+    return f"Gates: {rounds} review rounds, {round(seconds / 60)} minutes"
+
+
 def cmd_run(gate: str, notes: str | None, pages: list[str], none: str | None) -> int:
     # `all` runs the checks in order; ponytail and docs need their own call.
     if gate == "all":
@@ -1537,6 +1591,7 @@ def cmd_run(gate: str, notes: str | None, pages: list[str], none: str | None) ->
         base = base_ref()
         files = changed_files(base)
         fp = files_fp(name, files)
+        started = time.monotonic()
         if name == "ponytail":
             ok, detail = gate_ponytail(files, notes)
         elif name == "docs":
@@ -1552,6 +1607,9 @@ def cmd_run(gate: str, notes: str | None, pages: list[str], none: str | None) ->
             return 2
         if ok and files_fp(name, changed_files(base)) != fp:
             ok, detail = False, "files changed while the gate ran; run it again"
+        STAMPS.mkdir(exist_ok=True)
+        with times_path().open("a") as times:  # one line each: `run fast` runs gates at once
+            times.write(f"{name} {time.monotonic() - started:.1f} {git('rev-parse', 'HEAD')}\n")
         print(f"\n[{'PASS' if ok else 'FAIL'}] {name}: {detail}")
         if not ok:
             return 1
@@ -1771,6 +1829,9 @@ def main(argv: list[str]) -> int:
     if cmd == "run" and rest:
         pages = [p.strip() for p in (option(rest, "--pages") or "").split(",") if p.strip()]
         return cmd_run(rest[0], option(rest, "--notes"), pages, option(rest, "--none"))
+    if cmd == "summary":
+        print(summary())
+        return 0
     if cmd == "review-prompt":
         print(review_prompt(rest[0] if rest else "review"))
         return 0

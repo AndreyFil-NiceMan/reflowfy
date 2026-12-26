@@ -12,7 +12,7 @@ below):
 
 A gate stamp is tied to a fingerprint of every file changed since the base branch: **any
 edit after a gate passed makes every gate stale**, except an edit to prose no gate checks:
-Markdown outside `reflowfy/` and `tests/` (CLAUDE.md, `docs/**/*.md`, a notes file) and
+Markdown outside `reflowfy/` and `tests/` (CLAUDE.md, `.claude/rules/`, `docs/**/*.md`, a notes file) and
 `graphify-out/`. Only `pr` (which needs the pushed HEAD) goes stale on those, so updating
 CLAUDE.md at the end (stage 11) no longer re-runs the tests. The sync stamp is also tied to
 the origin/main it checked, so main moving on makes only sync stale. Run the cheap gates
@@ -218,7 +218,7 @@ The gates enforce the map:
   several workers.
 - Otherwise runs exactly the map's `e2e_dist` tests against a distributed stack, and checks that each
   one passed. A new distributed pipeline goes in `tests/e2e_distributed/pipelines/` and must be
-  copied into the stack before the run. Bring one up locally as CLAUDE.md "Distributed E2E suite"
+  copied into the stack before the run. Bring one up locally as `.claude/rules/e2e.md` "Distributed E2E suite"
   describes (copy `tests/e2e_distributed/pipelines/dist_*.py` into
   `e2e_workspace/tests/e2e/test_pipelines/`, start the override files with `--build`),
   then `export E2E_DIST_MANAGER_URL=http://localhost:8002 E2E_DIST_SINK_URL=http://localhost:8090`.
@@ -255,8 +255,10 @@ The gates enforce the map:
   `REFLOWFY_DOCS_DIR`.
 
 ### 11. Ship: push, open the PR, `run pr`
-- Update CLAUDE.md for anything a future agent needs, run `graphify update .`, commit, then
-  push (the push needs every gate above passed: `verify --before-push`).
+- Add what a later session needs to the rules file of its area (`.claude/rules/`, listed in
+  CLAUDE.md), and a decision of the user to `docs/factory/rulings.md`. Run `graphify update .`,
+  commit, then push (the push needs every gate above passed: `verify --before-push`).
+- Put the line `python3 scripts/feature_gate.py summary` prints in the PR description.
 - Open the PR, and the reflowfy-docs PR when the docs gate named pages; each links to the
   other, and the docs PR says to merge after this one. In a Claude Code cloud session,
   subscribe to the PR's activity.
@@ -265,7 +267,12 @@ The gates enforce the map:
   SonarCloud, ...). While checks still run it says so, and the `Stop` hook lets the agent end
   its turn; when CI reports, run `pr` again. A red check: fix it, push, run `pr` again.
   Don't ask the user whether to watch the PR: watching it is this stage.
-- Merging is the user's.
+- Merging is the user's, one pull request at a time: when another one merged first, merge main
+  into yours and let the checks run again (`run sync`, `run pr`) before you say it is ready.
+- After the merge, watch the tests on `main`. If your change broke them, repairing them comes
+  before anything else.
+- A fault you noticed outside this change becomes a GitHub issue, labelled `bug` when a user can
+  meet it, with how to see it. It does not go in this pull request.
 
 ### 12. Done
 - `python3 scripts/feature_gate.py verify` passes.
@@ -286,12 +293,26 @@ force-reinstall the wheel into `.venv` while `uv run` put the source version bac
 e2e broke each other when run together. e2e-dist is not in it (its stack shares the e2e
 containers' names): run it after, then ponytail and docs.
 
+## At a release
+
+No run on GitHub needs Docker, so before the user releases, the release's thread runs on `main`:
+
+```bash
+./scripts/e2e_dev.sh test && ./scripts/e2e_dev.sh test dist && ./scripts/e2e_dev.sh test chaos
+uv run --all-extras python -m scripts.upgrade_check       # a run going on while the last release is upgraded
+python3 scripts/factory_numbers.py --since <last release> --release <this one>   # docs/factory/releases.md
+```
+
+The row says how these rules do: bugs found after merging, review rounds and gate minutes per pull
+request, how often `main` turned red. A rule that costs minutes and moves none of the other three is
+one to drop.
+
 ## Outside Claude Code
 
 - **On GitHub** (`.github/workflows/tests.yml`), for every pull request: the Python jobs; `console`,
   which lints, type-checks, builds and tests the web console (unit tests, and the browser tests
   that need no backend, with their coverage limits); and `gate-check`, which runs
-  `feature_gate.py check`: the coverage map, added skip/ignore markers and changed check
+  `feature_gate.py check`: the length of CLAUDE.md, the rules files, the coverage map, added skip/ignore markers and changed check
   settings. The gates that need Docker or a reviewer do not run there.
 - **git pre-push.** `python3 scripts/feature_gate.py install-git-hook` (once per clone) sets
   `core.hooksPath` to `scripts/git-hooks/`, whose `pre-push` runs `verify --before-push` (every gate but `pr`). Every push from
