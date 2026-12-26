@@ -34,11 +34,13 @@ class Clone:
         self.git("add", "-A")
         self.git("commit", "-qm", name)
 
-    def gate(self, *args: str, base: "str | None" = None, stdin: str = "{}"):
+    def gate(self, *args: str, base: "str | None" = None, stdin: str = "{}", docs=None):
         env = {k: v for k, v in os.environ.items() if not k.startswith("REFLOWFY_")}
         env.pop("GITHUB_OUTPUT", None)
         if base is not None:
             env["REFLOWFY_GATE_BASE"] = base
+        if docs is not None:
+            env["REFLOWFY_DOCS_DIR"] = str(docs.root)
         return subprocess.run(
             [sys.executable, "scripts/feature_gate.py", *args],
             cwd=self.root,
@@ -333,11 +335,11 @@ def test_the_console_is_read_by_someone_who_opened_it(clone, tmp_path):
     clone.commit("ui/src/App.tsx", "x")
     notes = clone.root / "notes.txt"
     report = "I used the page and found nothing wrong with what the change says it does. " * 4
-    notes.write_text(f"{report}\nverdict: pass\n")
+    notes.write_text(f"{report}\nran: the retry\nverdict: pass\n")
     refused = clone.gate("run", "review", "--notes", "notes.txt")
     assert refused.returncode == 1
     assert "no `opened:" in refused.stdout
-    notes.write_text(f"opened: /ui/executions 1440x900\n{report}\nverdict: pass\n")
+    notes.write_text(f"opened: /ui/executions 1440x900\n{report}\nran: the retry\nverdict: pass\n")
     assert clone.gate("run", "review", "--notes", "notes.txt").returncode == 0
 
 
@@ -345,9 +347,117 @@ def test_the_second_review_is_not_the_first_one_again(clone):
     report = "Read the claim and the lease; ran the retry by hand; nothing to block it. " * 4
     (clone.root / ".feature-gates").mkdir()
     for name in (".feature-gates/review-notes.md", "again.md"):
-        (clone.root / name).write_text(f"{report}\nverdict: pass\n")
+        (clone.root / name).write_text(f"{report}\nran: the retry\nverdict: pass\n")
     again = clone.gate("run", "second-review", "--notes", "again.md")
     assert again.returncode == 1
     assert "is the first review again" in again.stdout
-    (clone.root / "again.md").write_text(f"Another reader. {report}\nverdict: pass\n")
+    (clone.root / "again.md").write_text(
+        f"Another reader. {report}\nran: the retry\nverdict: pass\n"
+    )
     assert clone.gate("run", "second-review", "--notes", "again.md").returncode == 0
+
+
+def hand_in(clone: Clone, report: str, gate: str = "review"):
+    (clone.root / "notes.txt").write_text(f"opened: /ui/x 1440x900\n{report}\nran: a script\n")
+    return clone.gate("run", gate, "--notes", "notes.txt")
+
+
+BLOCKER = (
+    "[blocker] ui/src/App.tsx:1: a long name hides the button. Who meets it: {who}. " + "x" * 200
+)
+
+
+@pytest.fixture
+def console(clone):
+    clone.git("checkout", "-q", "main")
+    clone.git("checkout", "-qb", "work")
+    clone.commit("ui/src/App.tsx", "x")
+    return clone
+
+
+def test_a_report_says_what_was_run(console):
+    (console.root / "notes.txt").write_text(f"opened: /ui/x 1x1\n{'x' * 200}\nverdict: pass\n")
+    refused = console.gate("run", "review", "--notes", "notes.txt")
+    assert refused.returncode == 1
+    assert "no `ran:` line" in refused.stdout
+
+
+def test_the_changed_docs_pages_are_held_against_the_code(console, tmp_path_factory):
+    docs = Clone(tmp_path_factory.mktemp("docs"))
+    docs.git("init", "-q", "-b", "main")
+    docs.git("remote", "add", "origin", "https://github.com/x/reflowfy-docs")
+    docs.commit("docs/a.md", "a")
+    report = f"opened: /ui/x 1x1\n{'x' * 200}\nran: a script\n"
+    (console.root / "notes.txt").write_text(f"{report}verdict: pass\n")
+    review = ("run", "review", "--notes", "notes.txt")
+    assert "The pages users read" not in console.gate("review-prompt", docs=docs).stdout
+    assert console.gate(*review, docs=docs).returncode == 0
+
+    docs.git("checkout", "-qb", "work")
+    docs.commit("docs/a.md", "retry=5 by default")
+    prompt = console.gate("review-prompt", docs=docs).stdout
+    assert f"git -C {docs.root} diff" in prompt
+    assert "-- docs/a.md`" in prompt
+    refused = console.gate(*review, docs=docs)
+    assert refused.returncode == 1
+    assert "no `docs:` line" in refused.stdout
+    (console.root / "notes.txt").write_text(f"{report}docs: docs/a.md\nverdict: pass\n")
+    assert console.gate(*review, docs=docs).returncode == 0
+
+
+def test_a_later_round_reads_the_fix_and_what_was_found(console):
+    first = console.gate("review-prompt").stdout
+    assert "Open the changed page" in first
+    assert "This is round" not in first
+
+    assert hand_in(console, BLOCKER.format(who="Dana")).returncode == 1
+    console.commit("ui/src/Other.tsx", "y")
+    (console.root / "ui/src/App.tsx").write_text("fixed, not committed")
+    (console.root / "ui/src/New.tsx").write_text("a new file, not added")
+    later = console.gate("review-prompt").stdout
+    assert "This is round 2" in later
+    assert "Who meets it: Dana" in later
+    assert "-- ui/src/App.tsx ui/src/New.tsx ui/src/Other.tsx`" in later
+    # The second reader is told nothing of it.
+    assert "Dana" not in console.gate("review-prompt", "second-review").stdout
+
+
+def test_after_three_failed_rounds_the_user_is_asked(console):
+    for who in ("one", "two", "two", "three"):  # the same report twice is one round
+        assert "Stop and ask the user" not in hand_in(console, BLOCKER.format(who=who)).stdout
+    stopped = hand_in(console, f"{'x' * 200}\nverdict: pass")
+    assert stopped.returncode == 1
+    assert "3 rounds of review found blockers. Stop and ask the user" in stopped.stdout
+
+
+def test_a_round_that_passed_starts_the_count_again(console):
+    for who in ("one", "two"):
+        hand_in(console, BLOCKER.format(who=who))
+    assert hand_in(console, f"{'x' * 200}\nverdict: pass").returncode == 0
+    for who in ("three", "four", "five"):
+        assert "Stop and ask" not in hand_in(console, BLOCKER.format(who=who)).stdout
+    assert "Stop and ask" in hand_in(console, BLOCKER.format(who="six")).stdout
+
+
+def test_a_numbered_blocker_or_a_failed_verdict_is_a_round(console):
+    hand_in(console, "1. " + BLOCKER.format(who="Dana"))
+    assert "This is round 2" in console.gate("review-prompt").stdout
+    hand_in(console, f"{'x' * 200}\nverdict: fail")
+    assert "This is round 3" in console.gate("review-prompt").stdout
+
+
+def test_a_branch_used_again_after_its_merge_starts_over(console):
+    hand_in(console, BLOCKER.format(who="Dana"))
+    console.git("checkout", "-q", "main")
+    console.git("merge", "-q", "--no-ff", "work", "-m", "merged")
+    console.git("checkout", "-qB", "work")
+    console.commit("ui/src/App.tsx", "the next feature")
+    assert "This is round" not in console.gate("review-prompt").stdout
+
+
+def test_a_snapshot_git_has_cleaned_away_means_reading_it_all_again(console):
+    hand_in(console, BLOCKER.format(who="Dana"))
+    console.git("gc", "-q", "--prune=now")
+    later = console.gate("review-prompt")
+    assert later.returncode == 0, later.stderr
+    assert "Dana" in later.stdout

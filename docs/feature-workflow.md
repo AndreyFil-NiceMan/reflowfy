@@ -142,21 +142,30 @@ The gates enforce the map:
   `python3 scripts/feature_gate.py run ponytail --notes <file>`.
 
 ### 5. Independent review: `run review`
-- A fresh Claude (`claude -p`) that did not write the code reads the diff, the coverage map
-  and CLAUDE.md, with read-only tools (Read, Grep, Glob, `git diff/log/show/status`). It
-  answers with a verdict and findings; any `blocker` fails the gate.
+- A fresh Claude (`claude -p`) that did not write the code looks for the bugs a user would meet:
+  the change combined with what was there already, every way in, odd values, the other copies of
+  the same rule, secrets, upgrades and restarts. It may run scripts in a temporary folder, never
+  change the repository. Whether the tests prove anything is mostly the `proof` gate's work.
+- A `[blocker]` names who meets the problem, or the two places that disagree, and what was seen.
+  Anything else is a `[note]` and does not send the change back.
 - **Where `claude -p` cannot run** (not installed, or not signed in, as in a Claude Code cloud
-  container: it answers "not signed in inside this container"), have a read-only subagent do
-  the same review with the same four checks, write its findings as `[blocker] …` / `[minor] …`
-  lines ending with `verdict: pass` (or `fail`) to a file, and run
-  `python3 scripts/feature_gate.py run review --notes <file>`. The gate takes the file only
-  after `claude -p` failed to sign in, refuses one that lists a blocker or has no
-  `verdict: pass`, and keeps it in `.feature-gates/review-notes.md`; the stamp says it was a
-  subagent review. It checks that the
-  mapped tests really exercise the behaviour (not `assert True`), that the observability
-  claims match the code, and that CLAUDE.md's rules hold. The findings are in
-  `.feature-gates/review.json`. A run takes about 20 s to a few minutes and costs API
-  usage. `REFLOWFY_REVIEW_MODEL` picks the model.
+  container), give a subagent that did not write the change what
+  `python3 scripts/feature_gate.py review-prompt` prints, have it write its report to a file, and
+  run `run review --notes <file>`. The gate refuses a report that lists a blocker, or has no
+  `ran:` or no `verdict: pass` line, and keeps it in `.feature-gates/review-notes.md`.
+- **The docs pages too.** Write and commit them (stage 10) before the review: when the reflowfy-docs clone
+  holds changed pages, the prompt names them and the reader holds them against the code. Its
+  report then has a line `docs: <pages>`.
+- **Rounds.** Hand in a report with blockers too: the gate keeps it, and the next prompt asks
+  only whether those are fixed and what the fix itself broke. After three failed rounds in a row
+  the gate stops: ask the user, with what is still open and a recommendation. Only they raise
+  `REFLOWFY_REVIEW_ROUNDS`.
+- **How the instructions were chosen** (2026-12-26). 29 merged changes, each holding one or more
+  bugs found later (30 in all), were read by the same model with the instructions before and
+  with these. Before: 10 of the known bugs, 100 blockers, 37 of them about tests. These: 11 of the
+  known bugs, 97 blockers, 2 about tests. So a review finds about a third of what is there,
+  whichever way it is asked; what these change is what the rest of it is about. Before changing
+  the prompt again, try it on such changes.
 
 - **A console change** is read by a subagent that opened the changed page in a browser at PC
   size and used it. Its report has a line `opened: <page> <width>x<height>`, and goes in with
@@ -225,8 +234,9 @@ The gates enforce the map:
 - Leaves the distributed stack up.
 
 ### 9b. Second review: `run second-review --notes <file>` (protected lane)
-- Another reviewer, who has not seen the first report, reads the diff. The gate refuses the
-  first report handed in again.
+- Another reader, who has not seen the first report, gets what
+  `python3 scripts/feature_gate.py review-prompt second-review` prints. The gate refuses the
+  first report handed in again, and counts this reader's rounds on their own.
 
 ### 10. User docs: `run docs`
 - The user-facing docs live in the **reflowfy-docs** repository (a Docusaurus site:
