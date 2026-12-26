@@ -11,9 +11,9 @@ test.describe.configure({ mode: 'serial' })
 // The tests' own calls take a connection each: uvicorn closes one left idle for 5 s, and a call
 // sent on it at that moment failed with "socket hang up".
 test.use({
-  request: async ({ playwright }, use) => {
+  request: async ({ playwright }, provide) => {
     const request = await playwright.request.newContext({ extraHTTPHeaders: { Connection: 'close' } })
-    await use(request)
+    await provide(request)
     await request.dispose()
   },
 })

@@ -108,7 +108,7 @@ jobs:
         run: npm test
 
       - name: Browser
-        run: npx playwright install --with-deps chromium
+        run: ./node_modules/.bin/playwright install --with-deps chromium
 
       # Type check, build, then the tests that need no backend, in a real browser; fails under the
       # coverage that ui/tests/e2e/coverage.ts asks for. The `live` tests need the Docker stack.
