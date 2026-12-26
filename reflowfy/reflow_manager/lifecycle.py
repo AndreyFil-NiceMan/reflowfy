@@ -54,7 +54,7 @@ from reflowfy.store.models import Execution, Job
 from reflowfy.reflow_manager.rate_limiter import RateLimiter, execution_bucket_key
 from reflowfy.store.db_clock import utc_now
 from reflowfy.store.token_bucket import record_bucket_key
-from reflowfy.store.states import ExecutionState, ExecutionTrigger, JobState
+from reflowfy.store.states import ExecutionState, ExecutionTrigger, JobState, was_dropped
 from reflowfy.reflow_manager.start import (
     InvalidParametersError,
     check_runnable,
@@ -124,7 +124,7 @@ def build_summary(db: Session, execution: Execution) -> ExecutionSummary:
         totals["retries"] += int(job_stats.get("retry_count") or 0)
         if state == JobState.COMPLETED:
             totals["records_out"] += int(processed or 0)
-            if job_stats.get("skip_reason"):
+            if was_dropped(job_stats):
                 totals["jobs_skipped"] += 1
     first_errors = [
         _short(message, FIRST_ERROR_CHARS)

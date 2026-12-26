@@ -27,9 +27,6 @@ PAYLOAD_LIST_SHOWN = 20
 #: A failed job's error type, as the worker stored it in the job's stats (None before it did).
 ERROR_TYPE = Job.stats["error_type"].as_string()
 
-#: Finished, whatever the outcome: what a rate counts.
-_FINISHED = (JobState.COMPLETED, JobState.FAILED, JobState.DEDUPLICATED)
-
 
 def naive_utc(moment: datetime) -> datetime:
     """Times are stored as naive UTC; a query value with an offset is converted. One that
@@ -69,7 +66,7 @@ def finished_per_minute(
         db.query(bucket, func.count())
         .filter(
             Job.execution_id == execution_id,
-            Job.state.in_(_FINISHED),
+            Job.state.in_(JobState.FINISHED),
             Job.completed_at >= _at(first * 60),
         )
         .group_by(bucket)
@@ -96,7 +93,7 @@ def hourly(db: Session, since: datetime, now: Optional[datetime] = None) -> List
         .filter(
             Job.completed_at >= since,
             Job.completed_at < _at((last + 1) * 3600),  # not one finished after `now`
-            Job.state.in_(_FINISHED),
+            Job.state.in_(JobState.FINISHED),
         )
         .group_by(bucket, Job.state)
         .all()
@@ -104,7 +101,7 @@ def hourly(db: Session, since: datetime, now: Optional[datetime] = None) -> List
     hours: Dict[int, Dict[str, Any]] = {
         h: {
             "hour": _at(h * 3600).isoformat(),
-            **{finished: 0 for finished in _FINISHED},
+            **{finished: 0 for finished in JobState.FINISHED},
             "records_in": 0,
             "records_out": 0,
         }
@@ -131,11 +128,13 @@ def timeline(db: Session, since: datetime, until: datetime, step: int) -> Dict[s
     records = func.coalesce(func.sum(Job.stats["records_output"].as_integer()), 0)
 
     def finished(start: datetime, end: datetime) -> Any:
-        return and_(Job.completed_at >= start, Job.completed_at < end, Job.state.in_(_FINISHED))
+        return and_(
+            Job.completed_at >= start, Job.completed_at < end, Job.state.in_(JobState.FINISHED)
+        )
 
     def counted(rows: Sequence[Any]) -> Dict[str, int]:
         """(..., state, jobs, records) rows added up."""
-        total = {**{state: 0 for state in _FINISHED}, "records_out": 0}
+        total = {**{state: 0 for state in JobState.FINISHED}, "records_out": 0}
         for *_, state, jobs, sent in rows:
             total[state] += int(jobs)
             total["records_out"] += int(sent)

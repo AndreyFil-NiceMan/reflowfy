@@ -16,14 +16,14 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from reflowfy.analytics import schema
 from reflowfy.analytics.times import aware
-from reflowfy.store.states import JobState
+from reflowfy.observability.metrics import JobOutcome
+from reflowfy.store.states import JobState, was_dropped
 
 #: One history row: column -> value.
 Row = Dict[str, Any]
 
-#: What a job's outcome is called in history. Postgres has no ``skipped`` state: a job
-#: dropped with ``SkipJob`` is stored ``completed`` with ``stats.skip_reason``.
-SKIPPED = "skipped"
+#: The outcome of a dropped job (``states.was_dropped``), in history as in the metrics.
+SKIPPED = JobOutcome.SKIPPED.value
 
 
 def _time(value: Any) -> Optional[datetime]:
@@ -61,7 +61,7 @@ def _stats(row: Mapping[str, Any]) -> Dict[str, Any]:
 
 def outcome_of(state: str, stats: Mapping[str, Any]) -> str:
     """``skipped`` for a job dropped by ``SkipJob``; otherwise its state."""
-    if state == JobState.COMPLETED and stats.get("skip_reason"):
+    if state == JobState.COMPLETED and was_dropped(stats):
         return SKIPPED
     return state
 

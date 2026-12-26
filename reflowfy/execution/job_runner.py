@@ -637,15 +637,16 @@ async def _run_slice(
 def note_job_dropped(pipeline: Any, exc: SkipJob, runtime_params: Dict[str, Any]) -> None:
     """Keep why a job was dropped on ``runtime_params`` (a per-job dict), where the caller
     finds it for the job's stats and metrics."""
-    runtime_params["skip_reason"] = str(exc)
+    reason = str(exc) or "no reason given"
+    runtime_params["skip_reason"] = reason
     if exc.extra:
         runtime_params["skip_extra"] = exc.extra
     name = getattr(pipeline, "name", "<unknown>")
     logger.debug(
         "Pipeline '%s': job dropped (%s)",
         name,
-        exc,
-        extra={"event": "skipjob_raised", "pipeline_name": name, "skip_reason": str(exc)},
+        reason,
+        extra={"event": "skipjob_raised", "pipeline_name": name, "skip_reason": reason},
     )
 
 

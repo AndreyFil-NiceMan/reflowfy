@@ -179,7 +179,7 @@ class JobStats:
             return JobOutcome.REDELIVERED
         if self.deduplicated:
             return JobOutcome.DEDUPLICATED
-        if self.skip_reason is not None:
+        if self.skip_reason:
             return JobOutcome.SKIPPED
         return JobOutcome.COMPLETED if self.success else JobOutcome.FAILED
 

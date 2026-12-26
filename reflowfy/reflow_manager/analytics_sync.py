@@ -58,14 +58,6 @@ JOBS = "jobs"
 STARTS = "pipeline_starts"
 STREAMS: Tuple[str, ...] = (EXECUTIONS, JOBS, STARTS)
 
-#: A job in one of these states has its final outcome (``completed_at`` set).
-FINISHED_JOB_STATES: Tuple[str, ...] = (
-    JobState.COMPLETED,
-    JobState.FAILED,
-    JobState.DEDUPLICATED,
-    JobState.CANCELLED,
-)
-
 FAILURE_LOG_SECONDS = 60.0
 BACKOFF_FIRST_SECONDS = 5.0
 BACKOFF_MAX_SECONDS = 60.0
@@ -189,7 +181,7 @@ class _Jobs(_Stream):
         self.executions = _Executions()
 
     def finished(self) -> ColumnElement[bool]:
-        return and_(Job.state.in_(FINISHED_JOB_STATES), self.ts.is_not(None))
+        return and_(Job.state.in_(JobState.ENDED), self.ts.is_not(None))
 
     def read(self, db: Session, where: ColumnElement[bool], limit: Optional[int]) -> List[_Read]:
         # The payload stays in Postgres (a push job's holds its records): never loaded.
@@ -749,20 +741,20 @@ class AnalyticsSync(PeriodicTask):
         # The key table last: the late-row check looks a row up there, so it must show
         # the row only once every other table has it too.
         for table in sorted(by_table, key=lambda t: t == stream.key_table):
-            rows, changed = facts.fitted(table, by_table[table])
-            if not rows:
+            values, changed = facts.fitted(table, by_table[table])
+            if not values:
                 continue
             if changed:
                 self._log_changed(table, changed)
             client.insert(
                 f"{self.settings.database}.{table}",
-                rows,
+                values,
                 schema.filled_columns(table),
                 f"{token}:{table}",
             )
             metrics.analytics_rows_synced_total.labels(
                 stream=stream.name if table == stream.key_table else table
-            ).inc(len(rows))
+            ).inc(len(values))
 
     @staticmethod
     def _log_changed(table: str, changed: Dict[str, int]) -> None:
@@ -872,7 +864,7 @@ def unsynced_execution(db: Session) -> ColumnElement[bool]:
     marks = watermarks(db)
     job_after = exists().where(
         Job.execution_id == Execution.execution_id,
-        Job.state.in_(FINISHED_JOB_STATES),
+        Job.state.in_(JobState.ENDED),
         after_key(Job.completed_at, Job.job_id, marks[JOBS]),
     )
     start_after = exists().where(

@@ -81,7 +81,7 @@ router = APIRouter(prefix="/analytics", tags=["Analytics"], route_class=DBRoute)
 logger = logging.getLogger(__name__)
 
 #: What a finished job attempt is called in history (``facts.outcome_of``).
-OUTCOMES = (*JobState.FINISHED, JobState.CANCELLED, SKIPPED)
+OUTCOMES = (*JobState.ENDED, SKIPPED)
 
 T = TypeVar("T")
 
@@ -638,7 +638,7 @@ def analytics_job_trace(
         name = select(Execution.pipeline_name).where(Execution.execution_id == row.execution_id)
         run = {"pipeline_name": db.scalar(name), "execution_id": row.execution_id}
         live_traced, live = _live_traces(public_row(row))
-        finished = row.state in OUTCOMES
+        finished = row.state in JobState.ENDED
     db.commit()  # ClickHouse may take seconds: no Postgres connection waits with it
     attempts = _ask(lambda: queries.job(job_id, run))
     if run is None and not attempts:
