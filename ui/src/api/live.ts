@@ -6,6 +6,7 @@
 import { ApiError, api, call, serverNow } from './client'
 import { stringify } from '../lib/exactJson'
 import { noRoute, schedulesOf } from '../lib/pipelines'
+import { isOpen } from '../lib/states'
 import type * as A from './schema'
 import { JOB_STATES } from './types'
 import type {
@@ -161,9 +162,6 @@ export function fromHistory(r: A.HistoryExecution, prev: Execution | undefined, 
     dlq,
   )
 }
-
-/** Not ended: it can still change. */
-export const isOpen = (state: Execution['state']) => state === 'running' || state === 'paused' || state === 'pending'
 
 /** A row of `GET /executions`. The list carries finished-job counts only; the in-flight split
  * comes from `/stats` once the execution is open (`withStats`). */

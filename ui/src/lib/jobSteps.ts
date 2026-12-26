@@ -4,6 +4,7 @@
 // one failed is also on the row (its timeline), which a job of an older worker does not have.
 import type { SpanEvent, TraceRef, TraceSpan } from '../api/schema'
 import type { Job, Pipeline, StepStat } from '../api/types'
+import { bareName, systemNamed } from './connectors'
 import { num } from './format'
 
 export interface Attempt {
@@ -138,12 +139,10 @@ interface Found {
 
 const ORDER: Kind[] = ['fetch', 'check', 'transform', 'route', 'dedup', 'health', 'send']
 
-const SYSTEMS: Record<string, string> = {
-  elastic: 'Elasticsearch',
+/** Connectors that read otherwise in the name of a step than by themselves. */
+const IN_A_STEP: Record<string, string> = {
   sql: 'SQL',
-  s3: 'S3',
   api: 'API',
-  kafka: 'Kafka',
   console: 'the console',
   pipeline: 'a pipeline',
   id_based_api: 'API',
@@ -152,7 +151,7 @@ const SYSTEMS: Record<string, string> = {
 
 /** `sql`, `SqlSource` → SQL; a class of the project's own keeps its name. */
 function system(type: string): string {
-  return SYSTEMS[type.replace(/(Source|Destination)$/, '').toLowerCase()] ?? type
+  return IN_A_STEP[bareName(type)] ?? systemNamed(type) ?? type
 }
 
 function fetchName(type: string | undefined): string {

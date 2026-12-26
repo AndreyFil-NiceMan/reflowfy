@@ -15,6 +15,9 @@ import type {
   StepStat,
   TimelineStep,
 } from './types'
+import { cronTimes } from '../lib/cron'
+import { neverRetried } from '../lib/errorTypes'
+import { isOver } from '../lib/states'
 
 export function rng(seed: number): () => number {
   let a = seed >>> 0
@@ -45,23 +48,8 @@ function uuid(r: () => number): string {
 export const NOW = Date.now()
 const MIN = 60_000
 const HOUR = 60 * MIN
+const DAY = 24 * HOUR
 const iso = (t: number) => new Date(t).toISOString()
-
-/** Next time a 5-field cron of the simple shapes used here fires after `from`. */
-export function nextCron(cron: string, from: number): number {
-  const [m, h] = cron.split(' ')
-  const d = new Date(from)
-  d.setSeconds(0, 0)
-  for (let i = 0; i < 60 * 24 * 2; i++) {
-    d.setMinutes(d.getMinutes() + 1)
-    const mm = d.getMinutes()
-    const hh = d.getHours()
-    const minuteOk = m === '*' || (m.startsWith('*/') ? mm % Number(m.slice(2)) === 0 : mm === Number(m))
-    const hourOk = h === '*' || (h.startsWith('*/') ? hh % Number(h.slice(2)) === 0 : hh === Number(h))
-    if (minuteOk && hourOk) return d.getTime()
-  }
-  return from + HOUR
-}
 
 interface ScheduleSeed {
   name: string
@@ -330,15 +318,8 @@ const PIPELINE_SEEDS: PipelineSeed[] = [
 
 const r = rng(20261216)
 
-/** The next five times a cron fires. */
-export function upcoming(cron: string, from: number): string[] {
-  const times: string[] = []
-  for (let at = from; times.length < 5; ) {
-    at = nextCron(cron, at)
-    times.push(iso(at))
-  }
-  return times
-}
+/** The next five times a cron fires; every one here does so at least once a day. */
+export const upcoming = (cron: string, from: number): string[] => (cronTimes(cron, from + 1, from + 5 * DAY) ?? []).slice(0, 5).map(iso)
 
 export const SCHEDULES: Schedule[] = PIPELINE_SEEDS.flatMap((p) =>
   p.scheduleSeeds.map((s) => ({
@@ -350,7 +331,7 @@ export const SCHEDULES: Schedule[] = PIPELINE_SEEDS.flatMap((p) =>
     paused: Boolean(s.paused),
     paused_at: s.paused ? iso(NOW - s.paused.agoMin * MIN) : null,
     paused_reason: s.paused?.reason ?? null,
-    next_run_at: iso(nextCron(s.cron, NOW)),
+    next_run_at: upcoming(s.cron, NOW)[0],
     last_run_at: null,
     last_execution_id: null,
     last_state: null,
@@ -480,7 +461,7 @@ RUNS.forEach((seed, i) => {
   const id = uuid(r)
   const created = NOW - seed.agoMin * MIN - 20_000
   const counts = jobCounts(seed)
-  const finished = ['completed', 'failed', 'cancelled'].includes(seed.state)
+  const finished = isOver(seed.state)
   const pipeline = PIPELINES.find((p) => p.name === seed.pipeline)!
   const perJob = pipeline.kind === 'push' ? pipeline.records_per_job ?? 100 : 1800 + Math.floor(r() * 900)
   const doneJobs = counts.completed + counts.failed + counts.deduplicated
@@ -627,16 +608,6 @@ function firstFailedIndex(e: Execution): number {
   return 0
 }
 
-const NEVER_RETRY = new Set([
-  'PermanentDestinationError',
-  'RecordValidationError',
-  'StepOutputError',
-  'KeyError',
-  'TypeError',
-  'ValueError',
-  'TemplateError',
-])
-
 export function jobAt(e: Execution, index: number): Job {
   const rand = rng(hash(e.execution_id) + index)
   // Taken first: it stays the job's while a running demo's jobs change state.
@@ -680,8 +651,8 @@ export function jobAt(e: Execution, index: number): Job {
     }
   }
   // never_retry types (bad data, bugs, a permanent 4xx) fail on the first attempt.
-  const neverRetried = err ? NEVER_RETRY.has(err.type) : false
-  const retries = state === 'failed' && pipeline.job_retry && !neverRetried ? pipeline.job_retry.max_retries : 0
+  const permanent = err ? neverRetried(err.type) : false
+  const retries = state === 'failed' && pipeline.job_retry && !permanent ? pipeline.job_retry.max_retries : 0
   const started: Record<string, { runs: number; records: number }> = {}
   if (e.children.length && ran && state !== 'failed') {
     started[e.children[0].pipeline_name] = { runs: 1, records: Math.round(fetched * 0.4) }
@@ -730,7 +701,7 @@ export function jobAt(e: Execution, index: number): Job {
       record_skip_reasons: skipReasons,
       steps,
       timeline: ran && state !== 'running' ? timelineOf(steps, duration ?? 1000, fetched, dedup, state) : [],
-      step_retries: state === 'failed' && !neverRetried ? { [`destination:${pipeline.destination.type === 'api' ? 'ApiDestination' : 'KafkaDestination'}`]: 2 } : {},
+      step_retries: state === 'failed' && !permanent ? { [`destination:${pipeline.destination.type === 'api' ? 'ApiDestination' : 'KafkaDestination'}`]: 2 } : {},
       retry_count: retries,
       trace_id: null,
       error_history: err

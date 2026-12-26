@@ -468,22 +468,18 @@ class TestKafka:
         assert len(session.refused) == 1
         assert "allow_network=True" in str(session.refused[0])
 
-    async def test_passthrough_connects_as_aiokafka_does(self, monkeypatch) -> None:
-        import reflowfy.testing.cassette as cassette_mod
+    async def test_passthrough_connects_as_aiokafka_does(self) -> None:
         from aiokafka.client import AIOKafkaClient
+        from aiokafka.errors import KafkaConnectionError
 
-        calls: List[Any] = []
-
-        async def bootstrap(self: Any) -> str:
-            calls.append(self)
-            return "connected"
-
-        monkeypatch.setattr(cassette_mod, "_kafka_bootstrap", bootstrap)
-        client = AIOKafkaClient(bootstrap_servers="localhost:1")
+        original = AIOKafkaClient.bootstrap
         with activate(Session("passthrough")) as session:
-            assert await client.bootstrap() == "connected"
+            assert AIOKafkaClient.bootstrap is not original
+            with pytest.raises(KafkaConnectionError, match="Unable to bootstrap"):
+                await AIOKafkaClient(bootstrap_servers="localhost:1").bootstrap()
 
-        assert calls == [client] and session.refused == []
+        assert session.refused == []
+        assert AIOKafkaClient.bootstrap is original
 
 
 class TestIBMMQ:
@@ -569,23 +565,17 @@ class TestRabbitMQ:
         assert len(session.refused) == 1
         assert "allow_network=True" in str(session.refused[0])
 
-    async def test_passthrough_connects_as_aiormq_does(self, monkeypatch) -> None:
+    async def test_passthrough_connects_as_aiormq_does(self) -> None:
         import aiormq
 
-        from reflowfy.testing import rabbitmq_layer
-
-        calls: List[Any] = []
-
-        async def connect(self: Any) -> str:
-            calls.append(self)
-            return "connected"
-
-        monkeypatch.setattr(rabbitmq_layer, "_original_connect", connect)
-        connection = aiormq.Connection("amqp://localhost:1")
+        original = aiormq.Connection.connect
         with activate(Session("passthrough")) as session:
-            assert await connection.connect() == "connected"
+            assert aiormq.Connection.connect is not original
+            with pytest.raises(aiormq.exceptions.AMQPConnectionError):
+                await aiormq.Connection("amqp://localhost:1").connect()
 
-        assert calls == [connection] and session.refused == []
+        assert session.refused == []
+        assert aiormq.Connection.connect is original
 
     def test_a_client_that_is_not_installed_is_left_out(self, monkeypatch) -> None:
         import sys

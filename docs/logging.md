@@ -41,21 +41,19 @@ Every log line is one ECS-shaped JSON object (`LOG_JSON=false` gives text with t
 - `analytics/queries.py`: `analytics_query`, `analytics_query_failed`
 - `api/app.py`: `no_pipelines`, `pipeline_route_failed`, `routes_ready`, `routes_setup`, `service_listen`, `service_start`, `status_manager_unreachable`
 - `api/event_routes.py`: `live_stream_lost`, `live_stream_unavailable`
-- `api/execution_routes.py`: `execution_manager_unreachable`
-- `api/manager_proxy.py`: `manager_proxy_failed`
 - `api/routes.py`: `route_registered`, `run_failed`, `run_finished`, `run_requested`
-- `api/schedule_routes.py`: `schedule_manager_unreachable`
+- `api/run_client.py`: `execution_submit`, `execution_submit_confirmed`, `execution_submit_error`, `execution_submit_rejected`, `execution_submitted`
 - `api/ui.py`: `ui_not_served`, `ui_served`
 - `cli/commands/analytics_cmd.py`: `analytics_schema_initialized`, `analytics_unreachable`
-- `cli/commands/test.py`: `pipeline_start_divergent`, `pipeline_start_follow_failed`, `pipeline_start_follow_skipped`, `pipeline_start_followed`, `preview_no_data`, `rate_limit_paced`, `record_rate_paced`
+- `cli/commands/test.py`: `pipeline_start_divergent`, `pipeline_start_follow_failed`, `pipeline_start_follow_skipped`, `pipeline_start_followed`, `preview_no_data`, `rate_limit_paced`
 - `cli/commands/validate.py`: `project_validated`
 - `core/abstract_pipeline.py`: `pipeline_not_describable`, `pipeline_register_failed`
 - `core/api_auth.py`: `auth_configured`, `auth_rejected`
+- `core/delivery.py`: `record_sent_hook_cancelled`, `record_sent_hook_failed`, `record_sent_hook_timeout`
 - `core/health.py`: `health_check_failed`
 - `core/http_errors.py`: `http_error_body`
 - `core/pipeline_discovery.py`: `component_load_failed`, `component_loaded`, `discovery_done`, `discovery_empty`, `discovery_start`, `pipeline_code_problem`
 - `core/pipeline_starts.py`: `pipeline_start_requested`
-- `core/record_rate.py`: `record_sent_hook_cancelled`, `record_sent_hook_failed`, `record_sent_hook_timeout`
 - `core/record_steps.py`: `record_skipped`
 - `core/registry.py`: `pipeline_name_conflict`, `pipeline_registered`
 - `core/request_checks.py`: `request_refused`
@@ -70,9 +68,8 @@ Every log line is one ECS-shaped JSON object (`LOG_JSON=false` gives text with t
 - `destinations/record.py`: `destination_optional_failed`, `destination_optional_unhealthy`, `destination_per_record`, `records_all_skipped`, `records_routed`, `records_skipped`
 - `destinations/s3.py`: `s3_bucket_probe_forbidden`, `s3_key_repeated`, `s3_objects_written`
 - `execution/content_dedup.py`: `dedup_account_unknown`, `dedup_literal_credential`
-- `execution/distributed_executor.py`: `execution_submit`, `execution_submit_confirmed`, `execution_submit_error`, `execution_submit_rejected`, `execution_submitted`
 - `execution/job_runner.py`: `job_dropped`, `records_skipped`, `skipjob_raised`
-- `execution/record_rate.py`: `record_rate_db_error`, `record_rate_give_back_failed`, `record_rate_planned`, `record_rate_sent`, `record_rate_wait`, `record_rate_waiting`
+- `execution/record_rate.py`: `record_rate_db_error`, `record_rate_give_back_failed`, `record_rate_paced`, `record_rate_planned`, `record_rate_sent`, `record_rate_wait`, `record_rate_waiting`
 - `execution/transformation_runner.py`: `transform_declined`, `transform_per_record_start`
 - `factories/source_factory.py`: `literal_secret_serialized`, `source_config_incomplete`
 - `observability/tracing.py`: `tracing_enabled`, `tracing_error`, `tracing_flushed`, `tracing_setting_invalid`
@@ -85,7 +82,7 @@ Every log line is one ECS-shaped JSON object (`LOG_JSON=false` gives text with t
 - `reflow_manager/dispatcher.py`: `job_payload_by_reference`, `job_unsendable`, `kafka_send_error`, `producer_reset`, `rate_limit_wait`
 - `reflow_manager/dlq_routes.py`: `dlq_cancel_rejected`, `dlq_cancelled`, `dlq_dispatch_empty`, `dlq_dispatch_error`, `dlq_dispatch_rejected`, `dlq_dispatch_requested`, `dlq_schedule_rejected`, `dlq_scheduled`, `dlq_undeclared_params`
 - `reflow_manager/dlq_scheduler.py`: `dlq_archived`, `dlq_dispatch_error`, `dlq_dispatched`, `dlq_due`, `dlq_job_due`, `dlq_poll_error`, `dlq_process`, `dlq_rescheduled`
-- `reflow_manager/drive_loop.py`: `dispatch_db_error`, `dispatch_handed_over`, `dispatch_queue_unavailable`, `dispatch_skipped`, `dispatch_stalled`, `dispatch_stopped`, `dispatcher_close_error`, `driver_claim_db_error`, `driver_release_error`, `driver_replaced`, `driver_standby`, `empty_plan_settle_deferred`, `execution_finished`, `execution_no_data`, `execution_no_records`, `jobs_missing`, `lease_expired`, `mark_sent_error`, `no_data_check_error`, `orphaned_jobs_requeued`, `rate_bucket_cleanup_error`, `record_rate_in_flight_capped`, `record_rate_in_flight_uncapped`, `rollback_error`, `sent_jobs_unmarked`, `sync_counts_error`
+- `reflow_manager/drive_loop.py`: `dispatch_db_error`, `dispatch_handed_over`, `dispatch_queue_unavailable`, `dispatch_skipped`, `dispatch_stalled`, `dispatch_stopped`, `dispatcher_close_error`, `driver_claim_db_error`, `driver_release_error`, `driver_replaced`, `driver_standby`, `empty_plan_settle_deferred`, `execution_drive_end`, `execution_finished`, `execution_no_data`, `execution_no_records`, `jobs_missing`, `lease_expired`, `mark_sent_error`, `no_data_check_error`, `orphaned_jobs_requeued`, `rate_bucket_cleanup_error`, `record_rate_in_flight_capped`, `record_rate_in_flight_uncapped`, `rollback_error`, `sent_jobs_unmarked`
 - `reflow_manager/execution.py`: `execution_created`, `execution_transition_refused`, `terminal_listener_error`
 - `reflow_manager/job_manager.py`: `unstarted_jobs_cancelled`
 - `reflow_manager/lease_keeper.py`: `driver_heartbeat_error`
@@ -94,10 +91,10 @@ Every log line is one ECS-shaped JSON object (`LOG_JSON=false` gives text with t
 - `reflow_manager/local_dispatcher.py`: `local_dispatch_error`, `rate_limit_wait`
 - `reflow_manager/manager.py`: `manager_init`
 - `reflow_manager/periodic.py`: `scheduler_already_running`, `scheduler_error`, `scheduler_start`, `scheduler_stopped`, `scheduler_stopping`
-- `reflow_manager/pipeline_runner.py`: `depth_unread`, `execution_drive_end`, `execution_mode`, `plan_aborted`, `plan_complete`, `plan_heartbeat_error`, `plan_lease_error`, `plan_paused`, `plan_save`, `plan_split`, `plan_start`
+- `reflow_manager/pipeline_runner.py`: `depth_unread`, `execution_mode`, `plan_aborted`, `plan_complete`, `plan_heartbeat_error`, `plan_lease_error`, `plan_paused`, `plan_save`, `plan_split`, `plan_start`
 - `reflow_manager/pipeline_scheduler.py`: `schedule_disabled`, `schedule_dispatched`, `schedule_due`, `schedule_reenabled`, `schedule_refused`, `schedule_registered`, `schedule_still_paused`, `schedule_sync_failed`, `schedule_trigger`, `schedule_trigger_error`, `schedule_updated`, `scheduler_poll_error`
 - `reflow_manager/rate_limiter.py`: `rate_limit_changed`
-- `reflow_manager/recovery.py`: `execution_drive_end`, `execution_resume`, `plan_abandoned`, `plan_waiting`, `resume_db_error`, `resume_nothing_to_do`, `resume_pipeline_missing`, `resume_skipped`
+- `reflow_manager/recovery.py`: `execution_resume`, `plan_abandoned`, `plan_waiting`, `resume_db_error`, `resume_nothing_to_do`, `resume_pipeline_missing`, `resume_skipped`
 - `reflow_manager/schedule_routes.py`: `schedule_paused`, `schedule_resumed`
 - `reflow_manager/start.py`: `db_close_error`, `dispatch_failed`, `execution_mark_failed_error`, `execution_mark_failed_retry`, `jobs_failed_with_run`, `runs_handed_over`, `runs_still_going`
 - `reflow_manager/start_poller.py`: `pipeline_start_failed`, `pipeline_started`
@@ -113,11 +110,12 @@ Every log line is one ECS-shaped JSON object (`LOG_JSON=false` gives text with t
 - `store/leases.py`: `job_lease_too_short`
 - `transformations/registry.py`: `transformation_registered`
 - `worker/consumer.py`: `commit_failed_rebalance`, `consumer_connected`, `consumer_start_failed`, `consumer_start_retry`, `consumer_stopped`, `job_claim_abandoned`, `job_failed_recorded`, `job_payload_missing`, `job_received`, `message_bad_schema`, `message_empty`, `message_error`, `message_invalid`, `worker_stuck_exit`
-- `worker/executor.py`: `destination_close_error`, `destination_send`, `destination_unhealthy`, `job_cancelled`, `job_completed`, `job_deduplicated`, `job_empty`, `job_failed`, `job_parked`, `job_paused`, `job_processing`, `job_redelivered`, `job_resumed`, `job_sent_nothing`, `job_timed_out`, `parked_plan_missing`, `pipeline_starts_dropped`, `pipelines_started`, `record_rate_job_too_long`, `record_rate_lookup_failed`, `record_rate_paced`, `record_rate_park_unavailable`, `record_rate_stopped`, `records_deduplicated`, `slice_drop_ignored`
+- `worker/executor.py`: `destination_close_error`, `destination_send`, `destination_unhealthy`, `job_cancelled`, `job_completed`, `job_deduplicated`, `job_empty`, `job_failed`, `job_parked`, `job_paused`, `job_processing`, `job_redelivered`, `job_resumed`, `job_sent_nothing`, `job_timed_out`, `parked_plan_missing`, `pipeline_starts_dropped`, `pipelines_started`, `record_rate_job_too_long`, `record_rate_lookup_failed`, `record_rate_park_unavailable`, `record_rate_stopped`, `records_deduplicated`, `slice_drop_ignored`
 - `worker/job_stats.py`: `transform_applied`
-- `worker/job_store.py`: `db_update_error`, `dedup_claims_not_ours`, `dedup_optional_released`, `dedup_release_failed`, `dedup_sent_kept`, `dedup_waiting`, `dedup_waits_read_error`, `heartbeat_error`, `job_cancelled`, `job_claim_check_error`, `job_claim_error`, `job_claim_lost`, `job_outcome_not_saved`, `job_retry_config_error`, `job_retry_exhausted`, `job_retry_read_error`, `job_retry_scheduled`, `job_row_missing`, `job_status_saved`, `worker_db_recovered`, `worker_db_wait`
+- `worker/job_store.py`: `db_update_error`, `dedup_waiting`, `heartbeat_error`, `job_cancelled`, `job_claim_check_error`, `job_claim_error`, `job_claim_lost`, `job_outcome_not_saved`, `job_retry_config_error`, `job_retry_exhausted`, `job_retry_scheduled`, `job_row_missing`, `job_status_saved`, `worker_db_recovered`, `worker_db_wait`
 - `worker/main.py`: `service_config`, `service_start`, `service_stop`, `shutdown_drain`, `shutdown_forced`, `worker_crashed`, `worker_ready`
 - `worker/parking.py`: `record_rate_park_unavailable`, `record_rate_plan_saved`
 - `worker/presence.py`: `worker_heartbeat_failed`, `worker_heartbeat_restored`, `worker_registered`, `worker_stop_not_recorded`, `worker_stopped`
+- `worker/record_claims.py`: `dedup_claims_not_ours`, `dedup_optional_released`, `dedup_release_failed`, `dedup_sent_kept`
 
 <!-- end of the events -->

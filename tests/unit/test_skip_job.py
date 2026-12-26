@@ -52,6 +52,7 @@ def test_a_drop_without_a_reason_counts_as_a_drop_everywhere(message):
     """``SkipJob("")`` was counted ``skipped`` by the metric and stored as an ordinary
     completed job, which the history and the run's summary showed."""
     from reflowfy.analytics.facts import outcome_of
+    from reflowfy.observability.metrics import JobOutcome
     from reflowfy.worker.job_stats import JobStats
 
     class _Drops(_Pipeline):
@@ -61,7 +62,7 @@ def test_a_drop_without_a_reason_counts_as_a_drop_everywhere(message):
     runtime_params = {}
     run_job_records(_StaticSource([{"id": 1}]), _Drops("destination"), runtime_params)
     stats = JobStats()
-    stats.success = True
+    stats.ending = JobOutcome.SKIPPED
     stats.skip_reason = runtime_params["skip_reason"]
     assert stats.skip_reason == (message or "no reason given")
     assert stats.outcome == outcome_of(stats.stored_state, stats.to_dict()) == "skipped"

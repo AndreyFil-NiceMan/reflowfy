@@ -5,7 +5,7 @@ and (with ClickHouse) the history behind it. The plan for the real thing, combin
 UI ground work with the ClickHouse analytics design, is in [`PLAN.md`](PLAN.md). It talks to
 the Reflowfy API, which serves it at `/ui` (see Shipping) and is its only backend
 (`src/api/live.ts`). When the server has no `/config` (`REFLOWFY_API_URL=none npm run dev`), it runs on demo data instead: every pipeline, number
-and error then comes from `src/api/mockData.ts`, and a 2-second ticker in `src/api/store.ts`
+and error then comes from `src/api/mockData.ts`, and a 2-second ticker in `src/api/demo.ts`
 advances running executions. The rail says which one you are looking at.
 
 ```bash
@@ -64,17 +64,13 @@ Each store action mirrors the manager route a real client would call, so swappin
 | `pauseSchedules` / `resumeSchedules` | `POST /schedules/{pipeline}[/{schedule}]/pause` / `resume` |
 | `scheduleDlq` / `cancelDlq` / `dispatchDlq` | `POST /dlq/schedule`, `DELETE /dlq/jobs/{id}`, `POST /dlq/pipelines/{name}/dispatch` |
 
-Some screens need data the services do not serve yet (marked `PLANNED` in
-`src/api/types.ts`): a paged `GET /executions`, per-execution rate history, and job
-detail with step stats.
-
 ## Data levels
 
 Every screen works with ClickHouse off (D10 of the ClickHouse design). Settings → Data
 switches the mock between **live only** (Postgres: ~24 h, no traces), **history**
 (30 days, errors explorer, slowest steps) and **telemetry** (trace waterfalls, processes).
 Panels a level does not have are replaced by one line saying what turns them on.
-Mock answers for `/analytics/*` live in `src/api/analytics.ts`.
+The demo's answers for `/analytics/*` live in `src/api/mockAnalytics.ts`.
 
 ## Design
 
