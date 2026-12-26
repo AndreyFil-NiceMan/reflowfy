@@ -420,11 +420,9 @@ class PipelineParameter:
         ):
             return None
 
-        # Type validation
         if not self._check_type(value):
             return f"Parameter '{self.name}' must be {self.type_name}, got {type(value).__name__}"
 
-        # Choices validation
         if self.choices and value not in self.choices:
             return f"Invalid value for {self.name}: '{value}'. Must be one of: {self.choices}"
 
@@ -432,19 +430,15 @@ class PipelineParameter:
 
     def _check_type(self, value: Any) -> bool:
         """Check if value matches the expected type."""
-        # Special handling for bool (since bool is subclass of int in Python)
         if self.param_type is bool:
             return isinstance(value, bool)
 
-        # Special handling for int (don't accept bool as int)
         if self.param_type is int:
             return isinstance(value, int) and not isinstance(value, bool)
 
-        # Special handling for float (accept int as float)
         if self.param_type is float:
             return isinstance(value, (int, float)) and not isinstance(value, bool)
 
-        # Standard type check
         if isinstance(value, self.param_type):
             return True
         # bool is an int to isinstance: `int | str` does not take True.
@@ -474,13 +468,11 @@ class PipelineParameter:
                 if names_choice(value, choice):
                     return choice
 
-        # Already correct type
         if self._check_type(value):
             return value
 
         try:
             if self.param_type is bool:
-                # Handle string booleans
                 if isinstance(value, str):
                     if value.lower() in ("true", "1", "yes", "on"):
                         return True
@@ -928,7 +920,6 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
                 f'"skip", got {self.on_invalid_record!r}'
             )
 
-        # Validate pipeline name
         if not self.name:
             raise ValueError(f"{self.__class__.__name__} must define a 'name' attribute")
 

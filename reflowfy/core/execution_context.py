@@ -207,7 +207,6 @@ class ParameterResolver:
             return obj
 
         elif isinstance(obj, str):
-            # Check if string contains Jinja2 template syntax
             if "{{" in obj or "{%" in obj:
                 try:
                     template = self.env.from_string(obj)
@@ -247,7 +246,6 @@ class ParameterResolver:
 
         elif isinstance(obj, str):
             if "{{" in obj:
-                # Simple regex-based extraction
                 import re
 
                 matches = re.findall(r"\{\{\s*(\w+)\s*\}\}", obj)
@@ -256,5 +254,4 @@ class ParameterResolver:
         return params
 
 
-# Global resolver instance
 parameter_resolver = ParameterResolver()

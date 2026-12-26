@@ -50,8 +50,6 @@ from reflowfy.destinations.kafka import kafka_destination
 from reflowfy.destinations.ibm_mq import ibm_mq_destination
 from reflowfy.destinations.api import api_destination
 from reflowfy.destinations.console import console_destination
-
-# Decorators
 from reflowfy.destinations.decorators import destination
 from reflowfy.destinations.record import RecordDestination, RecordDestinationError
 from reflowfy.transformations.decorators import transformation

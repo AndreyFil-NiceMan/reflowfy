@@ -214,7 +214,6 @@ def _register_builtin_sources() -> None:
         pass  # boto3 is the optional [s3] extra
 
 
-# Auto-register on import
 _register_builtin_sources()
 
 
