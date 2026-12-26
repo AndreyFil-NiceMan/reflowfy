@@ -3,9 +3,9 @@
 The job sends its other records. A kept one is stored as the source gave it, so running it
 again runs every step on it: for that the runner must know which fetched record each record
 of a step came from. Per-record steps say so, and a batch step that hands on the objects it was
-given as they were (a filter, a sort) can be followed. One that builds new records cannot, nor one
-that changes them or ``runtime_params``: what one held may be in another, or in a total. A record that fails after that
-fails the job, as with ``on_error="fail"``.
+given as they were (a filter, a sort) can be followed. One that builds new records cannot, nor
+one that changes them or ``runtime_params``: what one held may be in another, or in a total. A
+record that fails after that fails the job, as with ``on_error="fail"``.
 """
 
 import copy

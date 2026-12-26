@@ -71,6 +71,7 @@ source = [
 ]
 unit = [
     "tests/unit/test_failed_records_local.py::TestTheNameOfARecord::test_is_the_first_one_that_has_the_field",
+    "tests/unit/test_failed_records_local.py::TestTheNameOfARecord::test_a_long_name_is_masked_before_it_is_cut",
     "tests/unit/test_failed_records_local.py::TestTheNameOfARecord::test_a_field_name_is_asked_for",
     "tests/unit/test_failed_records.py::TestTheWorker::test_the_line_of_a_failed_job_names_the_record",
     "tests/unit/test_failed_records.py::TestTheSteps::test_a_login_in_its_name_is_masked",

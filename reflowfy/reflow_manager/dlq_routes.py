@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.reflow_manager.database import DBRoute, get_db
-from reflowfy.reflow_manager.route_errors import failed
+from reflowfy.reflow_manager.route_errors import failed, refused
 from reflowfy.store.db_clock import database_now
 from reflowfy.store.models import DLQJob
 from reflowfy.store.states import DLQStatus
@@ -58,13 +58,13 @@ def schedule_dlq_job(
                 "reason": "pipeline_not_found" if not_found else "invalid_parameters",
             },
         )
-        raise HTTPException(
-            status_code=(
+        raise refused(
+            (
                 status.HTTP_404_NOT_FOUND
                 if not_found
                 else status.HTTP_422_UNPROCESSABLE_ENTITY  # Unprocessable Content
             ),
-            detail=str(exc),
+            exc,
         ) from None
 
     delay_minutes = (
@@ -243,10 +243,7 @@ def dispatch_dlq_job(
             e,
             extra={"event": "dlq_dispatch_rejected", "dlq_job_id": job_id, "trigger": "manual"},
         )
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e),
-        )
+        raise refused(status.HTTP_400_BAD_REQUEST, e)
     except Exception as e:
         logger.error(
             "DLQ dispatch failed: %s",
@@ -328,7 +325,7 @@ def dispatch_pipeline_dlq_jobs(
                 "trigger": "manual",
             },
         )
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        raise refused(status.HTTP_400_BAD_REQUEST, e)
     except Exception as e:
         logger.error(
             "DLQ dispatch failed: %s",

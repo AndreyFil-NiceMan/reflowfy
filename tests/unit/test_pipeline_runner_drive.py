@@ -1784,3 +1784,20 @@ def test_idle_dispatch_observes_live_changes_before_token_is_due(db, monkeypatch
     else:
         assert _step(runner, track) is not None
         assert not dispatcher.sent
+
+
+def test_a_pass_that_waits_for_a_token_sleeps_until_it_is_due(db, monkeypatch):
+    _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=1)
+    _add_jobs(db, 1)
+    track = _track(time.time())
+    track.slot_rate, track.slot_due = 1, time.monotonic() + 0.2
+    track.renew_at = time.monotonic() + 20
+    slept: List[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(loop_mod.asyncio, "sleep", sleep)
+    monkeypatch.setattr(loop_mod, "CHECKPOINT_POLL_INTERVAL", 2.0)
+    assert _step(_runner(db, _Dispatcher(db, complete=False)), track) is None
+    assert len(slept) == 1 and 0 < slept[0] <= 0.2

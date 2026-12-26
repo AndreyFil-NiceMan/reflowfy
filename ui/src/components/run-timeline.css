@@ -73,6 +73,12 @@
   transition: opacity 0.15s;
 }
 
+/* Off the screen a row costs nothing but its height, which it says itself. Not on it: this would
+   make a layer of the row, under the lines of the plot. */
+.rt-row[data-away] {
+  content-visibility: auto;
+}
+
 .rt-row.is-dim {
   opacity: 0.28;
 }
@@ -281,6 +287,7 @@
   border: 0;
   border-radius: 4px;
   overflow: hidden;
+  isolation: isolate;
   color: var(--state-ink);
   font: inherit;
   font-size: var(--t-11);
@@ -302,6 +309,8 @@
 }
 
 .rt-bar span {
+  position: relative;
+  z-index: 1;
   padding: 0 7px;
 }
 
@@ -321,6 +330,27 @@
   background: var(--rt-hatch);
 }
 
+/* Nothing to run: the outline of a completed run, with nothing in it. */
+.rt-empty {
+  border: 1.5px solid var(--ok);
+  background: var(--surface);
+  color: var(--ok);
+  line-height: 15px;
+}
+
+/* Its share of failed jobs is drawn over it; a key and a folder's strip have only their red end or foot. */
+.rt-partial {
+  background: var(--ok);
+}
+
+.rt-legend .rt-partial {
+  background: linear-gradient(90deg, var(--ok) 60%, var(--fail) 0);
+}
+
+.rt-strip.rt-partial {
+  background: linear-gradient(var(--ok) 60%, var(--fail) 0);
+}
+
 .rt-paused {
   background: var(--warn);
 }
@@ -336,14 +366,20 @@
   line-height: 15px;
 }
 
-/* Failed jobs in a run that has not failed: a red end. In several runs: a red foot. */
+/* Failed jobs in a run that goes on: a red end. In one that is over: as much of it as failed, and
+   never too little to see, nor so much that a narrow bar is all red. In several runs: a red foot. */
 .rt-bar u {
   position: absolute;
   top: 0;
   right: 0;
   bottom: 0;
-  width: 6px;
+  width: min(6px, 40%);
+  min-width: min(6px, 40%);
   background: var(--fail);
+}
+
+.rt-bar.rt-partial u {
+  background: var(--rt-hatch);
 }
 
 .rt-bar.is-many u {

@@ -4,10 +4,12 @@ import copy
 import json
 import logging
 import pickle
+import time
 from typing import Any, Dict, Iterator
 
 import pytest
 
+from reflowfy.core.record_steps import count_skip_reason
 from reflowfy.core.secrets import (
     REDACTED,
     SecretError,
@@ -16,7 +18,9 @@ from reflowfy.core.secrets import (
     encode_secret_refs,
     is_sensitive_key,
     literal_secret_fields,
+    mask_error_text,
     mask_url_password,
+    mask_url_passwords_in_text,
     redact_config,
     secret,
 )
@@ -389,10 +393,79 @@ _PG_CAST_ERROR = (
 )
 
 
+@pytest.mark.parametrize(
+    "text",
+    ["x" * 200_000 + " ?", "a1" * 100_000 + "://h?", "a://" * 50_000 + " ?", "u" * 200_000 + "@?"],
+    ids=["a token", "a scheme", "many schemes", "a login"],
+)
+def test_a_long_text_is_masked_at_once(text):
+    # 100,000 letters and a `?` took 6.6 s, with every other thread of the manager waiting.
+    started = time.process_time()
+    mask_url_passwords_in_text(text)
+    assert time.process_time() - started < 1.5
+
+
+@pytest.mark.parametrize(
+    "text, shown",
+    [
+        ("failed...postgresql://u:pw@h/x", "failed...postgresql://u:***@h/x"),
+        ("tried ...postgresql://u:pw@h/x", "tried ...postgresql://u:***@h/x"),
+        ("tried ...https://h/x?token=pw now", "tried ...https://h/x?token=*** now"),
+        ("url=https://h/x?token=pw", "url=https://h/x?token=***"),
+        ("why?://x ?", "why?://x ?"),
+    ],
+)
+def test_a_url_right_after_other_text_is_masked(text, shown):
+    assert mask_url_passwords_in_text(text) == shown
+
+
+def test_a_reason_to_skip_is_served_without_a_password():
+    reason = "down: postgresql://u:SEKRET1@h/x"
+    stats = {"skip_reason": reason, "record_skip_reasons": {reason: 2}, "records_input": 3}
+    shown = redact_row({"stats": stats})["stats"]
+    assert "SEKRET1" not in str(shown) and shown["records_input"] == 3
+    assert list(shown["record_skip_reasons"].values()) == [2]
+
+
+def test_reasons_that_become_the_same_are_added_up():
+    url = "rejected https://api/me?token="
+    step = {"name": "s", "skip_reasons": {url + "A": 2, url + "B": 3, "old": 1}}
+    shown = redact_row({"stats": {"steps": [step]}})["stats"]["steps"][0]["skip_reasons"]
+    assert shown == {url + "***": 5, "old": 1}
+
+
+def test_a_reason_is_masked_before_it_is_cut():
+    reasons: Dict[str, int] = {}
+    for password in ("SEKRET1verylong", "SEKRET2verylong"):
+        count_skip_reason(reasons, "x" * 170 + f" postgresql://u:{password}@h/x")
+    [(reason, times)] = reasons.items()
+    assert times == 2 and reason.endswith("postgresql://u:***@h/x")
+
+
+@pytest.mark.parametrize("text", ["[parameters: ", "invalid input syntax for type "])
+def test_an_error_that_repeats_itself_is_masked_at_once(text):
+    # 260 KB of it as a pipeline's name held the manager for 16 s.
+    started = time.process_time()
+    assert mask_error_text(text * 20_000) == text * 20_000
+    assert time.process_time() - started < 1.5
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'value "SEKRET1" is out of range for type integer',
+        'date/time field value out of range: "SEKRET1"',
+        'malformed array literal: "SEKRET1"',
+        "a\n[parameters: ('SEKRET1',)]\nb\n[parameters: ('SEKRET1',)]",
+    ],
+)
+def test_the_value_a_database_quotes_is_left_out(text):
+    shown = mask_error_text(text) or ""
+    assert "SEKRET1" not in shown and shown
+
+
 def test_error_text_drops_the_values_a_database_error_quotes():
     # PostgreSQL's LINE context repeated the start of the bound value ("jane.doe-...").
-    from reflowfy.core.secrets import mask_error_text
-
     text = mask_error_text(_PG_CAST_ERROR) or ""
     assert "jane" not in text and "LINE 1" not in text and "^" not in text
     assert "[SQL: SELECT id FROM orders WHERE id = %(reflowfy_p0)s::int]" in text

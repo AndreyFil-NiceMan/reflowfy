@@ -982,3 +982,25 @@ async def test_a_hook_that_waits_for_rows_is_not_given_the_empty_answer_again(
     assert await _run(db_file, _payload()) is True
     assert questions[0] == 2 and set(questions[1:]) == {0}
     assert _job(db).stats["transformed_per_slice"] is True and _ids(out.sent) == [0, 1, 2, 3, 4]
+
+
+async def test_a_destination_asked_for_the_whole_job_has_the_params(db, db_file, monkeypatch):
+    """A later slice that define_destination drops asks it again with every record: with the
+    params the first call found, not what that call wrote."""
+    out = _Sent()
+    _use(monkeypatch, out, [enlarge])
+    asked: List[Any] = []
+
+    def define_destination(records: Any, params: Any) -> Any:
+        asked.append((len(records), params["execution_id"], params.pop("once", "gone")))
+        if records[0]["id"] == 5:
+            raise SkipJob("nothing in this slice")
+        return out
+
+    pipeline_registry.get(PIPE).define_destination = define_destination
+    payload = _payload()
+    payload["metadata"]["runtime_params"] = {"once": "there"}
+    assert (await _finish(db, db_file, payload)).state == "completed"
+    assert _ids(out.sent) == list(range(12))
+    assert {once for _, _, once in asked} == {"there"}
+    assert 12 in [count for count, _, _ in asked]

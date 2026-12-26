@@ -72,8 +72,11 @@ def state_as_text(tree: ast.Module) -> Iterator[int]:
 
 def host_clock(tree: ast.Module) -> Iterator[int]:
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and _name(node.func) in ("now", "utcnow"):
-            if isinstance(node.func, ast.Attribute) and _name(node.func.value) == "datetime":
+        if isinstance(node, ast.Call) and _name(node.func) in ("now", "utcnow", "today"):
+            if isinstance(node.func, ast.Attribute) and _name(node.func.value) in (
+                "datetime",
+                "date",
+            ):
                 yield node.lineno
 
 
@@ -123,13 +126,7 @@ RULES: Dict[str, Rule] = {
     ),
 }
 
-KNOWN: Dict[Tuple[str, str], int] = {
-    ("engine", "sources/sql.py"): 1,
-    ("clock", "reflow_manager/system_health.py"): 1,
-    ("answer", "reflow_manager/analytics_routes.py"): 3,
-    ("answer", "reflow_manager/app.py"): 4,
-    ("answer", "reflow_manager/dlq_routes.py"): 3,
-}
+KNOWN: Dict[Tuple[str, str], int] = {}
 
 
 def _broken() -> Dict[Tuple[str, str], List[int]]:
@@ -174,6 +171,7 @@ def test_a_place_that_was_fixed_leaves_the_list() -> None:
         ("state", "job.state = 'failed'", "job.state = JobState.FAILED"),
         ("state", "Job(state='failed')", "Job(kind='failed')"),
         ("clock", "datetime.now(timezone.utc)", "database_now(db)"),
+        ("clock", "date.today()", "database_now(db).date()"),
         ("clock", "datetime.datetime.utcnow()", "pendulum.now()"),
         (
             "answer",

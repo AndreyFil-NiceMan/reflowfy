@@ -480,3 +480,12 @@ async def test_the_objects_written_are_logged_without_their_keys(
     [line] = [r for r in caplog.records if getattr(r, "event", "") == "s3_objects_written"]
     assert (getattr(line, "objects"), getattr(line, "records")) == (2, 2)
     assert "ann" not in line.getMessage()
+
+
+async def test_the_client_is_closed_with_the_destination(
+    s3: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed: List[Any] = []
+    monkeypatch.setattr("botocore.client.BaseClient.close", lambda self: closed.append(self))
+    await write(make(s3), ROWS)
+    assert len(closed) == 1

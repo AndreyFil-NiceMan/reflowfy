@@ -21,8 +21,6 @@ PLACEHOLDER = re.compile(r"\{(\w+(?:\.\w+)*)\}")
 
 _MISSING = object()
 
-MAX_KEY_LENGTH = 200
-
 
 class TemplateError(ValueError):
     """A template names a field the record does not have."""
@@ -76,7 +74,7 @@ def key_value(record: Any, path: str) -> Optional[str]:
     for place in (path, f"data.{path}"):
         value = lookup(record, place)
         if isinstance(value, (str, int, float)) and value != "":
-            return str(value)[:MAX_KEY_LENGTH]
+            return str(value)
     return None
 
 

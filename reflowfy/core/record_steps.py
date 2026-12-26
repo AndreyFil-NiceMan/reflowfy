@@ -30,7 +30,7 @@ from reflowfy.core.async_utils import (
 )
 from reflowfy.core.exceptions import SkipJob, SkipRecord, error_name
 from reflowfy.core.record_templates import key_value
-from reflowfy.core.secrets import mask_error_text
+from reflowfy.core.secrets import mask_error_text, mask_url_passwords_in_text
 from reflowfy.core.spans import add_event
 from reflowfy.core.start_buffer import mark_record
 
@@ -107,6 +107,10 @@ def wrapped_key_hint(error: BaseException, record: Any) -> str:
     return f" ({key!r} is under record['data'], where a source puts what it fetched)"
 
 
+MAX_KEY_LENGTH = 200
+"""How much of a record's ``record_key`` its name shows."""
+
+
 def record_name(field: Optional[str], *records: Any) -> Optional[str]:
     """``"order_id 123"``: a pipeline's ``record_key`` and its value on the first of
     ``records`` that has it, a password in a URL masked. None without one, or when no record does.
@@ -115,7 +119,8 @@ def record_name(field: Optional[str], *records: Any) -> Optional[str]:
         for record in records:
             value = key_value(record, field)
             if value is not None:
-                return mask_error_text(f"{field} {value}")
+                # Before the cut: half a URL with a password no longer looks like one.
+                return f"{field} {(mask_error_text(value) or '')[:MAX_KEY_LENGTH]}"
     return None
 
 
@@ -127,7 +132,8 @@ OTHER_SKIP_REASON = "(other reasons)"
 
 def count_skip_reason(reasons: Dict[str, int], reason: str, times: int = 1) -> None:
     """Add ``times`` skips for ``reason`` to ``reasons``, keeping the dict bounded."""
-    reason = reason[:MAX_SKIP_REASON_LENGTH] or "(no reason)"
+    # Masked before the cut: half a URL has no `@` to tell its password by.
+    reason = (mask_url_passwords_in_text(reason) or "")[:MAX_SKIP_REASON_LENGTH] or "(no reason)"
     if reason not in reasons and len(reasons) >= MAX_SKIP_REASONS:
         reason = OTHER_SKIP_REASON
     reasons[reason] = reasons.get(reason, 0) + times

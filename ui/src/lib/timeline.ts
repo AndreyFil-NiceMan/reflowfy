@@ -2,6 +2,7 @@
 // bars, blocks, lanes and jobs over time. Nothing here draws or reads; times are epoch ms.
 import type { Execution, Schedule } from '../api/types'
 import { cronTimes } from './cron'
+import { noJobs } from './noJobs'
 
 export const MIN = 60_000
 export const HOUR = 60 * MIN
@@ -89,14 +90,33 @@ export function ticks([from, to]: Window, step: number): number[] {
 
 // ---- Runs in a window ----------------------------------------------------------------------------
 
-export const startOf = (e: Execution) => Date.parse(e.created_at)
-export const endOf = (e: Execution, now: number) => (e.completed_at ? Date.parse(e.completed_at) : Math.max(now, startOf(e)))
+/** The times of each run, read from their text once: a move of the range asks for them many times over. */
+const read = new WeakMap<Execution, { created: string; start: number; completed: string | null; end: number }>()
+function timesOf(e: Execution) {
+  let t = read.get(e)
+  if (t?.created !== e.created_at || t.completed !== e.completed_at) {
+    t = { created: e.created_at, start: Date.parse(e.created_at), completed: e.completed_at, end: e.completed_at ? Date.parse(e.completed_at) : NaN }
+    read.set(e, t)
+  }
+  return t
+}
+export const startOf = (e: Execution) => timesOf(e).start
+export const endOf = (e: Execution, now: number) => {
+  const { start, completed, end } = timesOf(e)
+  return completed ? end : Math.max(now, start)
+}
 export const isIn = (e: Execution, [from, to]: Window, now: number) => startOf(e) <= to && endOf(e, now) >= from
 
-/** The state a run is drawn as: one that is planning is under way. */
-export type Kind = 'completed' | 'running' | 'failed' | 'paused' | 'cancelled'
-export const KINDS: Kind[] = ['completed', 'running', 'failed', 'paused', 'cancelled']
-export const kindOf = (e: Execution): Kind => (e.state === 'pending' ? 'running' : e.state)
+/** The state a run is drawn as: one that is planning is under way, and one that got through all its
+ * jobs with only some of them failed is partly failed. One that completed with no jobs is empty. */
+export type Kind = 'completed' | 'empty' | 'running' | 'partial' | 'failed' | 'paused' | 'cancelled'
+export const KINDS: Kind[] = ['completed', 'empty', 'running', 'partial', 'failed', 'paused', 'cancelled']
+export function kindOf(e: Execution): Kind {
+  if (e.state === 'pending') return 'running'
+  if (e.state === 'completed' && noJobs(e) === 'none') return 'empty'
+  const partly = e.state === 'failed' && e.jobs.failed > 0 && finished(e) > 0 && finished(e) + e.jobs.failed >= e.total_jobs
+  return partly ? 'partial' : e.state
+}
 
 export interface Totals {
   done: number
@@ -243,7 +263,7 @@ export function layOut(runs: Execution[], [from, to]: Window, width: number, now
   return { items: items.toSorted((a, b) => startOf(a.runs[0]) - startOf(b.runs[0])), lanes: Math.min(Math.max(lanes.length, 1), MOST_LANES) }
 }
 
-const STRIP = ['cancelled', 'completed', 'paused', 'running', 'failed'] as const
+const STRIP = ['empty', 'cancelled', 'completed', 'paused', 'running', 'partial', 'failed'] as const
 
 /** The runs of many pipelines as one thin strip: when any ran, per state, the failed ones on top. */
 export function stripOf(runs: Execution[], [from, to]: Window, width: number, now: number): { kind: Kind; left: number; width: number }[] {

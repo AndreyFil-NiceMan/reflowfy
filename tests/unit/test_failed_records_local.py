@@ -106,6 +106,11 @@ class TestTheNameOfARecord:
         assert record_name("id", {"id": ""}, "text", {"id": {"nested": 1}}) is None
         assert record_name(None, {"id": 1}) is None
 
+    def test_a_long_name_is_masked_before_it_is_cut(self) -> None:
+        url = "x" * 185 + " db://me:hunter2-and-more@host"
+        name = record_name("id", {"id": url}) or ""
+        assert "hunter2" not in name and len(name) == len("id ") + 200
+
     @pytest.mark.parametrize("wrong", ["", 3])
     def test_a_field_name_is_asked_for(self, wrong: Any) -> None:
         with pytest.raises(ValueError, match="record_key must be the name of a field"):

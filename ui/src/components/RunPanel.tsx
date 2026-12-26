@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { X } from 'lucide-react'
 import { useErrors } from '../api/store'
 import type { Execution, Pipeline } from '../api/types'
-import { MIN, endOf, startOf, type Window } from '../lib/timeline'
+import { MIN, endOf, kindOf, startOf, type Window } from '../lib/timeline'
 import { JobFlow, StateBadge } from './bits'
 import { RunLink } from './RunLink'
 import { Facts, runFacts } from './RunTimeline'
@@ -29,7 +29,7 @@ export function RunPanel({ e, pipeline, now, onClose, onZoom }: { e: Execution; 
     <aside className="run-panel" aria-label={`Run of ${e.pipeline_name}`}>
       <header>
         <h2>{e.pipeline_name}</h2>
-        <StateBadge state={e.state} />
+        <StateBadge state={kindOf(e)} />
         <Button type="button" variant="ghost" size="icon-sm" className="ml-auto" aria-label="Close" onClick={onClose}>
           <X aria-hidden="true" />
         </Button>
