@@ -84,12 +84,13 @@ def test_a_rate_that_is_not_a_number_is_refused_before_the_manager(client, monke
 def test_the_managers_request_models_take_numbers_only():
     from pydantic import ValidationError
 
-    from reflowfy.reflow_manager.schemas import ChangeRateLimitsRequest, RunPipelineRequest
+    from reflowfy.contracts.requests import ChangeRateLimits
+    from reflowfy.reflow_manager.schemas import RunPipelineRequest
 
-    assert ChangeRateLimitsRequest(rate_limit=5, record_rate_limit=2.5).rate_limit == 5.0
+    assert ChangeRateLimits(rate_limit=5, record_rate_limit=2.5).rate_limit == 5.0
     assert RunPipelineRequest(pipeline_name="p", rate_limit=30).rate_limit == 30.0
     for model, body in [
-        (ChangeRateLimitsRequest, '{"rate_limit": true}'),
+        (ChangeRateLimits, '{"rate_limit": true}'),
         (RunPipelineRequest, '{"pipeline_name": "p", "record_rate_limit": false}'),
         (RunPipelineRequest, '{"pipeline_name": "p", "rate_limit": "30"}'),
     ]:

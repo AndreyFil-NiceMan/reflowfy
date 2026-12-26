@@ -19,12 +19,11 @@ from reflowfy.contracts import (
     RunAccepted,
     SystemHealth,
 )
-from reflowfy.core.run_reason import RunReason
+from reflowfy.contracts.requests import RunOptions
 from reflowfy.store.models import BUCKET_KEY_LENGTH
 from reflowfy.store.token_bucket import record_bucket_key
 
 __all__ = [
-    "ChangeRateLimitsRequest",
     "ErrorGroup",
     "ExecutionAction",
     "ExecutionRow",
@@ -54,34 +53,11 @@ class UpdateExecutionStateRequest(BaseModel):
     error_message: Optional[str] = None
 
 
-class ChangeRateLimitsRequest(BaseModel):
-    """PATCH /executions/{id}/rate-limit: the rates to change. A field left out keeps its
-    rate; 0 or null lifts that limit."""
-
-    # A misspelt rate is a 422, not a change that does nothing.
-    model_config = ConfigDict(extra="forbid")
-
-    # Jobs per minute the manager dispatches at.
-    rate_limit: Optional[float] = Field(None, ge=0, allow_inf_nan=False, strict=True)
-    # Records per minute the run's workers send at, all together.
-    record_rate_limit: Optional[float] = Field(None, ge=0, allow_inf_nan=False, strict=True)
-
-
-class RunPipelineRequest(BaseModel):
+class RunPipelineRequest(RunOptions):
     """Request to run a pipeline."""
-
-    # An unknown field is a 422: a misspelt one used to be dropped silently.
-    model_config = ConfigDict(extra="forbid")
 
     pipeline_name: str
     runtime_params: Optional[Dict[str, Any]] = None
-    # Jobs per minute; 0 = unlimited. Checked here: a negative rate used to be accepted
-    # (202) and then fail the run in the background.
-    rate_limit: Optional[float] = Field(None, ge=0, allow_inf_nan=False, strict=True)
-    # Records sent per minute, every worker together; 0 = no record limit.
-    record_rate_limit: Optional[float] = Field(None, ge=0, allow_inf_nan=False, strict=True)
-    # Why the run is started; shown on the execution.
-    reason: RunReason = None
     # Every route of the run has the id in its path, where a "/" (as %2F too) splits it: the
     # run could not be read or cancelled.
     execution_id: Optional[str] = Field(None, pattern=r"^[^/\x00]*$")
@@ -144,17 +120,12 @@ class LoadedSearch(BaseModel):
     digest: str
 
 
-class RunFoundRecordsRequest(BaseModel):
+class RunFoundRecordsRequest(RunOptions):
     """Run a push pipeline with what a search found (``POST /archaeologist/run``). The rest
     is as in :class:`RunPipelineRequest`, but for ``enable_duplicate_records`` (the pipeline's
     own); ``runtime_params`` without ``records``."""
 
-    model_config = ConfigDict(extra="forbid")
-
     pipeline_name: str
     found: LoadedSearch
     runtime_params: Optional[Dict[str, Any]] = None
-    rate_limit: Optional[float] = Field(None, ge=0, strict=True, allow_inf_nan=False)
-    record_rate_limit: Optional[float] = Field(None, ge=0, strict=True, allow_inf_nan=False)
-    reason: RunReason = None
     mode: Optional[Literal["local", "distributed"]] = None

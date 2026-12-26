@@ -18,7 +18,6 @@ import httpx
 from fastapi import APIRouter, Query
 from fastapi import Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
 
 from reflowfy.contracts import (
     ErrorGroup,
@@ -27,6 +26,7 @@ from reflowfy.contracts import (
     FailedJobPage,
     RetryFailedAnswer,
 )
+from reflowfy.contracts.requests import ChangeRateLimits
 from reflowfy.core.api_auth import auth_headers
 
 logger = logging.getLogger("reflowfy.api.execution_routes")
@@ -39,24 +39,6 @@ MANAGER_TIMEOUT_SECONDS = 10.0
 
 _PASSED_ON = {404, 409, 422}
 _ROUTE = "/executions/{execution_id}/rate-limit"
-
-
-class ChangeRateLimits(BaseModel):
-    """The rates to change; a field left out keeps its rate, 0 or null lifts the limit."""
-
-    # A misspelt rate is a 422, not a change that does nothing.
-    model_config = ConfigDict(extra="forbid")
-
-    rate_limit: Optional[float] = Field(
-        None, ge=0, allow_inf_nan=False, strict=True, description="Jobs per minute"
-    )
-    record_rate_limit: Optional[float] = Field(
-        None,
-        ge=0,
-        allow_inf_nan=False,
-        strict=True,
-        description="Records per minute, every worker of the run together",
-    )
 
 
 async def _forward(

@@ -23,6 +23,7 @@ load_dotenv()
 
 from reflowfy import __version__  # noqa: E402
 
+from reflowfy.contracts.requests import ChangeRateLimits  # noqa: E402
 from reflowfy.core.api_auth import install_api_auth  # noqa: E402
 from reflowfy.reflow_manager.redaction import public_row, redact_row  # noqa: E402
 from reflowfy.observability.context import bind_log_context  # noqa: E402
@@ -43,7 +44,6 @@ from reflowfy.core.kafka_settings import KafkaSettings  # noqa: E402
 from reflowfy.reflow_manager.factory import make_manager  # noqa: E402
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner  # noqa: E402
 from reflowfy.reflow_manager.schemas import (  # noqa: E402
-    ChangeRateLimitsRequest,
     ErrorGroup,
     ExecutionAction,
     ExecutionRow,
@@ -405,7 +405,7 @@ def cancel_execution(
 @app.patch("/executions/{execution_id}/rate-limit")
 def change_rate_limits(
     execution_id: str,
-    request: ChangeRateLimitsRequest,
+    request: ChangeRateLimits,
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> Dict[str, Any]:
     """Change a running, paused or still-planning execution's rate limits.

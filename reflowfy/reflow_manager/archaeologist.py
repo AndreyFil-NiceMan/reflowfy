@@ -285,16 +285,11 @@ def loaded_run(request: RunFoundRecordsRequest) -> LoadedRun:
         )
     params[RECORDS_PARAM] = found.ids
     where = f"Archaeologist: {name}, {asked.index}, {asked.id_field}, {json.dumps(asked.query)}"
-    run = RunPipelineRequest(
-        pipeline_name=request.pipeline_name,
-        execution_id=None,
-        runtime_params=params,
-        rate_limit=request.rate_limit,
-        record_rate_limit=request.record_rate_limit,
-        # Masked first: cut to the reason's length, half a password could show.
-        reason=merge_reasons([request.reason, mask_url_passwords_in_text(where)]),
-        mode=request.mode,
-    )
+    # Masked first: cut to the reason's length, half a password could show.
+    reason = merge_reasons([request.reason, mask_url_passwords_in_text(where)])
+    # Every other field as it was asked: one that /run does not take is refused, not lost.
+    asked_for = request.model_dump(exclude={"found", "runtime_params", "reason"})
+    run = RunPipelineRequest(**asked_for, runtime_params=params, reason=reason)
     return LoadedRun(run, name, source, asked.pit_id, len(found.ids))
 
 

@@ -5,11 +5,11 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from reflowfy.contracts import ArchiveList, ScheduleChange, ScheduleList
+from reflowfy.contracts.requests import PauseScheduleRequest
 from reflowfy.contracts.schedules import ArchivedRun
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.reflow_manager.database import DBRoute, get_db
@@ -21,14 +21,6 @@ from reflowfy.store.states import ExecutionState, ScheduleEnabled
 logger = logging.getLogger(__name__)
 
 router = APIRouter(route_class=DBRoute)
-
-
-class PauseScheduleRequest(BaseModel):
-    """Optional body of a pause: why, shown on the schedule until it is resumed."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    reason: Optional[str] = Field(default=None, max_length=500)
 
 
 #: How many fire times ``GET /schedules?upcoming=`` may ask for, per schedule.

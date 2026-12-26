@@ -14,9 +14,9 @@ import httpx
 from fastapi import APIRouter, Body, Query
 from fastapi import Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
 
 from reflowfy.contracts import ScheduleChange, ScheduleList
+from reflowfy.contracts.requests import PauseScheduleRequest
 from reflowfy.core.api_auth import auth_headers
 
 logger = logging.getLogger("reflowfy.api.schedule_routes")
@@ -25,14 +25,6 @@ router = APIRouter(tags=["schedules"])
 
 # Answers from the manager passed on as they are; the rest become a 502.
 _PASSED_ON = {404, 422}
-
-
-class PauseScheduleRequest(BaseModel):
-    """Optional body of a pause: why, shown on the schedule until it is resumed."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    reason: Optional[str] = Field(default=None, max_length=500)
 
 
 async def _forward(
