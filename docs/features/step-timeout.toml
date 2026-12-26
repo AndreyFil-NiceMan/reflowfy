@@ -2,6 +2,7 @@ feature = "timeout= on whole-batch async steps, and a step that blocks the event
 
 [[cover]]
 what = "timeout= bounds a whole-batch `async def` step (each retry attempt gets it in full); on a plain def it is a TypeError"
+crosses = "nothing"
 source = [
     "reflowfy/transformations/decorators.py",
     "reflowfy/core/record_steps.py",
@@ -31,11 +32,11 @@ none = "a timeout is an ordinary step failure: the job_failed line, stats.error_
 [[cover]]
 what = """A step whose code holds the event loop for a second in all (or for half its own timeout) is
 named in a warning and, unless the step failed, in the job's stats.steps: the records waiting beside it time out in its place."""
+crosses = "services"  # what the manager stores on the job's row and gives back
 source = [
     "reflowfy/core/async_utils.py",
     "reflowfy/execution/transformation_runner.py",
     "reflowfy/worker/job_stats.py",
-    "reflowfy/contracts/jobs.py",
 ]
 unit = [
     "tests/unit/test_step_timeout.py::TestBlockingStep::test_it_is_named_when_the_other_records_time_out_in_its_place",

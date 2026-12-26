@@ -19,8 +19,7 @@ from reflowfy import (
     TransformationError,
     transformation,
 )
-from reflowfy.core import start_buffer
-from reflowfy.core.async_utils import LoopWatch
+from reflowfy.core import async_utils, start_buffer
 from reflowfy.execution.transformation_runner import (
     AppliedStep,
     add_pass,
@@ -234,14 +233,16 @@ class TestBlockingStep:
         def slow(record: Any, runtime_params: Any) -> Any:
             return record
 
-        monkeypatch.setattr(LoopWatch, "__exit__", lambda self, *exc: setattr(self, "held", 9.0))
+        monkeypatch.setattr(
+            async_utils.LoopWatch, "__exit__", lambda self, *exc: setattr(self, "held", 9.0)
+        )
         _, (step,) = await _apply(slow, 1)
         assert step.blocked_seconds is None and warnings() == []
 
 
 class TestLoopWatch:
     async def test_holds_add_up_and_waits_do_not_count(self):
-        with LoopWatch() as watch:
+        with async_utils.LoopWatch() as watch:
             for _ in range(2):
                 time.sleep(0.2)
                 await asyncio.sleep(0.1)
@@ -251,12 +252,12 @@ class TestLoopWatch:
         async def child() -> None:
             time.sleep(0.3)
 
-        with LoopWatch() as watch:
+        with async_utils.LoopWatch() as watch:
             await asyncio.gather(child())
         assert watch.held >= 0.2
 
     async def test_a_pipeline_reflowfy_test_follows_does_not(self):
-        with start_buffer.collect_starts(), LoopWatch() as watch:
+        with start_buffer.collect_starts(), async_utils.LoopWatch() as watch:
             with start_buffer.timed_follow(0):
                 time.sleep(0.3)
         assert watch.held < 0.2
