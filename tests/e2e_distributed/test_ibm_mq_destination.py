@@ -65,7 +65,11 @@ def test_a_full_queue_fails_the_job_and_the_retry_sends_the_rest(
     assert "records 501-1000 of 1100 not written: MQRC_Q_FULL (2053)" in job["error_message"], job
     assert [m.body["id"] for m in queue.take_all()] == list(range(500))
 
-    assert manager.post(f"/executions/{execution}/retry-failed").status_code == 200
+    # Forced: a history not synced yet is a 409, and no part of this test.
+    assert (
+        manager.post(f"/executions/{execution}/retry-failed", params={"force": "true"}).status_code
+        == 200
+    )
 
     messages = queue.take_until(lambda: manager.stats(execution)["state"] in TERMINAL)
     assert manager.stats(execution)["state"] == "completed", manager.errors(execution)

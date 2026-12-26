@@ -402,7 +402,8 @@ class TestTypedAnswers:
         assert (stats["state"], stats["jobs_failed"], stats["jobs_completed"]) == ("failed", 1, 1)
         assert answers["/system/health?[]"]["mode"] == "local"
 
-        retried = api.post(f"/executions/{execution}/retry-failed")
+        # Forced: a history not synced yet is a 409, and no part of this test.
+        retried = api.post(f"/executions/{execution}/retry-failed", params={"force": "true"})
         assert retried.status_code == 200, retried.text
         assert RetryFailedAnswer.model_validate(retried.json()).requeued == 1
         assert wait_for_pipeline_completion(execution)["state"] == "failed"

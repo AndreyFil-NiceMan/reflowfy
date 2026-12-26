@@ -175,7 +175,8 @@ class TestJobOutcomes:
         assert sink.report(channel)["records"] == 0
 
         sink.flag(channel, "fixed")
-        retry = manager.post(f"/executions/{execution}/retry-failed")
+        # Forced: a history not synced yet is a 409, and no part of this test.
+        retry = manager.post(f"/executions/{execution}/retry-failed", params={"force": "true"})
 
         assert retry.status_code == 200 and retry.json()["requeued"] == 4, retry.text
         stats = manager.wait(execution)
@@ -191,8 +192,10 @@ class TestJobOutcomes:
         none = manager.post(
             f"/executions/{execution}/retry-failed", params={"error_contains": "no such text"}
         )
+        # Forced: a history not synced yet is a 409, and no part of this test.
         some = manager.post(
-            f"/executions/{execution}/retry-failed", params={"error_contains": "injected failure"}
+            f"/executions/{execution}/retry-failed",
+            params={"force": "true", "error_contains": "injected failure"},
         )
 
         assert none.json()["requeued"] == 0
