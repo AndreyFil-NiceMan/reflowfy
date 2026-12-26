@@ -77,6 +77,7 @@ from reflowfy.core.job_retry import JobRetryConfig
 from reflowfy.core.planning import PlannedJob, ResolvedPlan
 from reflowfy.core.literal import literal_params
 from reflowfy.core.query_loader import QueryLoaderMixin
+from reflowfy.core.record_steps import StepMode
 from reflowfy.core.runtime_params import FRAMEWORK_KEYS, P, Param, RuntimeParams
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.run_reason import RUN_REASON_PARAM
@@ -1579,7 +1580,7 @@ def _step_mode(step: Any) -> str:
     """How a listed step runs, by what it implements (``core`` imports no
     transformation class): the job's ``AppliedStep.mode`` values."""
     if callable(getattr(step, "apply_records", None)):
-        return "per_record"
+        return StepMode.PER_RECORD
     if callable(getattr(step, "apply_async", None)):
-        return "async"
-    return "sync"
+        return StepMode.ASYNC
+    return StepMode.SYNC

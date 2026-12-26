@@ -1,12 +1,41 @@
-"""Shared by every per-record step (transformations, record destinations, the worker).
+"""Shared by every step of a job (transformations, record destinations, the worker).
 
-How many records are in flight at once, and how the reasons records were skipped are
-counted. Kept in core so destinations and the worker need not import transformations.
+How a step ran, what a per-record one does with a record that fails, how many records are
+in flight at once, and how the reasons records were skipped are counted. Kept in core so
+destinations and the worker need not import transformations.
 """
 
 import logging
 import os
-from typing import Any, Dict, Mapping, Optional, cast
+from typing import Any, Dict, Literal, Mapping, Optional, cast
+
+
+class StepMode:
+    """Every value of ``AppliedStep.mode``: how a reported step ran.
+
+    Plain strings, not an Enum: they are logged, printed and written to ``--json``.
+    """
+
+    SYNC = "sync"  # a sync transformation, run in a thread
+    ASYNC = "async"  # a whole-batch async transformation
+    PER_RECORD = "per_record"  # @transformation(per_record=True): one call per record
+    SKIPPED = "skipped"  # should_apply_transformation declined it: it did not run
+    VALIDATE = "validate"  # the pipeline's record_type check (job_runner.check_record_type)
+    ROUTE = "route"  # a @destination(per_record=True) choosing each record's destination
+
+    #: What a step may be before it has run (``describe_steps``).
+    LISTED = (SYNC, ASYNC, PER_RECORD)
+
+
+OnError = Literal["fail", "skip"]
+"""What a per-record step does with a record whose call raised: fail the job, or skip it."""
+
+
+def check_on_error(owner: str, on_error: object) -> None:
+    """Raise ``ValueError`` unless ``on_error`` is ``"fail"`` or ``"skip"``."""
+    if on_error not in ("fail", "skip"):
+        raise ValueError(f"{owner}: on_error must be 'fail' or 'skip', got {on_error!r}")
+
 
 DEFAULT_RECORD_CONCURRENCY = 16
 

@@ -74,14 +74,18 @@ from reflowfy.destinations.fan_out import as_destination
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.transformation_runner import (
     AppliedStep,
-    StepMode,
     add_pass,
     apply_transformations_iteratively_async,
     per_record_steps,
 )
 from reflowfy.observability.logging import get_logger
 from reflowfy.sources.step_fetch import job_fetches, main_source
-from reflowfy.core.record_steps import count_skip_reason, skip_log_extra, top_skip_reasons
+from reflowfy.core.record_steps import (
+    StepMode,
+    count_skip_reason,
+    skip_log_extra,
+    top_skip_reasons,
+)
 
 logger = get_logger("execution.job_runner")
 

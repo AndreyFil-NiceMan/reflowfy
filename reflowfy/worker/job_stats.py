@@ -8,12 +8,12 @@ from typing import Any, Dict, List, Optional, cast
 from reflowfy.execution.job_runner import (
     log_skipped_records,
 )
-from reflowfy.execution.transformation_runner import AppliedStep, StepMode, add_pass
+from reflowfy.execution.transformation_runner import AppliedStep, add_pass
 from reflowfy.observability import metrics
 from reflowfy.observability.metrics import JobOutcome
 from reflowfy.observability.logging import get_logger
 from reflowfy.observability.tracing import decide_job_trace, job_spans_dropped
-from reflowfy.core.record_steps import count_skip_reason
+from reflowfy.core.record_steps import StepMode, count_skip_reason
 from reflowfy.core.spans import OpenSpan
 from reflowfy.core.start_buffer import StartRequest
 from reflowfy.destinations.record import RecordDestination

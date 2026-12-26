@@ -50,7 +50,7 @@ if TYPE_CHECKING:
     from typing_extensions import Concatenate
 
     from reflowfy.core.retry import RetryConfig
-    from reflowfy.transformations.base import OnError
+    from reflowfy.core.record_steps import OnError
 
     TransformFn = Callable[Concatenate[Any, Any, ...], Any]
     """Shape of a batch transformation: ``(records, runtime_params, **options) -> records``.
@@ -204,7 +204,7 @@ def _check_retry(owner: str, retry: object) -> None:
 def _check_record_knobs(
     owner: str, concurrency: Optional[int], timeout: Optional[float], on_error: object
 ) -> None:
-    from reflowfy.transformations.base import check_on_error
+    from reflowfy.core.record_steps import check_on_error
 
     if concurrency is not None and concurrency < 1:
         raise ValueError(f"{owner}: concurrency must be >= 1")

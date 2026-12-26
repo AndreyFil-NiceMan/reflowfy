@@ -54,7 +54,6 @@ from typing import (
     ClassVar,
     Dict,
     List,
-    Literal,
     NamedTuple,
     Optional,
     Sequence,
@@ -81,6 +80,7 @@ from reflowfy.core.exceptions import DestinationError
 from reflowfy.observability.logging import get_logger
 from reflowfy.core.spans import add_event, open_step
 from reflowfy.core.record_steps import (
+    OnError,
     count_skip_reason,
     default_record_concurrency,
     log_record_skipped,
@@ -93,9 +93,6 @@ ADVICE_MIN_RECORDS = 10
 
 # Record destinations already advised: once per process, not once per job.
 _advised: Set[str] = set()
-
-OnError = Literal["fail", "skip"]
-"""What a record whose function raises does: fail the job, or skip the record."""
 
 DestinationOrList = Union[BaseDestination, Sequence[BaseDestination]]
 """What a record destination's function returns for one record."""

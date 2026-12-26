@@ -9,7 +9,6 @@ from typing import (
     ClassVar,
     Dict,
     List,
-    Literal,
     NamedTuple,
     Optional,
     Sequence,
@@ -32,6 +31,8 @@ from reflowfy.core.async_utils import (
 from reflowfy.core.retry import RetryConfig, input_per_attempt, retry_async, retry_sync
 from reflowfy.core.spans import add_event
 from reflowfy.core.record_steps import (
+    OnError,
+    check_on_error,
     count_skip_reason,
     default_record_concurrency,
     log_record_skipped,
@@ -266,11 +267,6 @@ class _Skipped:
         self.reason = reason
 
 
-OnError = Literal["fail", "skip"]
-"""What a per-record step does with a record whose call raised: fail the job, or skip it."""
-ON_ERROR_CHOICES: Tuple[str, ...] = ("fail", "skip")
-
-
 def check_record_concurrency(owner: str, concurrency: object) -> int:
     """Raise ``ValueError`` unless ``concurrency`` is an integer >= 1.
 
@@ -280,12 +276,6 @@ def check_record_concurrency(owner: str, concurrency: object) -> int:
     if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
         raise ValueError(f"{owner}: concurrency must be an integer >= 1, got {concurrency!r}")
     return concurrency
-
-
-def check_on_error(owner: str, on_error: object) -> None:
-    """Raise ``ValueError`` unless ``on_error`` is ``"fail"`` or ``"skip"``."""
-    if on_error not in ON_ERROR_CHOICES:
-        raise ValueError(f"{owner}: on_error must be 'fail' or 'skip', got {on_error!r}")
 
 
 class RecordContractError(TypeError):

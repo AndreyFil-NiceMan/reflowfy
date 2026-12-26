@@ -21,7 +21,7 @@ from reflowfy.core.abstract_pipeline import overrides
 from reflowfy.core.async_utils import await_user_code, call_hook, run_in_thread
 from reflowfy.core.authoring_checks import refuse_none
 from reflowfy.core.exceptions import SkipJob, SkipRecord
-from reflowfy.core.record_steps import count_skip_reason, wrapped_key_hint
+from reflowfy.core.record_steps import StepMode, count_skip_reason, wrapped_key_hint
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import RetryConfig, input_per_attempt, retry_async
 from reflowfy.core.runtime_params import PUSHED_RECORDS, RECORDS_PARAM
@@ -47,20 +47,6 @@ from reflowfy.core.exceptions import StepOutputError, TransformationError
 logger = get_logger("execution.transformation_runner")
 
 DEFAULT_MAX_STEPS = 1000
-
-
-class StepMode:
-    """Every value of ``AppliedStep.mode``: how a reported step ran.
-
-    Plain strings, not an Enum: they are logged, printed and written to ``--json``.
-    """
-
-    SYNC = "sync"  # a sync transformation, run in a thread
-    ASYNC = "async"  # a whole-batch async transformation
-    PER_RECORD = "per_record"  # @transformation(per_record=True): one call per record
-    SKIPPED = "skipped"  # should_apply_transformation declined it: it did not run
-    VALIDATE = "validate"  # the pipeline's record_type check (job_runner.check_record_type)
-    ROUTE = "route"  # a @destination(per_record=True) choosing each record's destination
 
 
 SKIPPED_MODE = StepMode.SKIPPED

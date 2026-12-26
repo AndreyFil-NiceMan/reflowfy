@@ -16,7 +16,8 @@ import inspect
 from typing import TYPE_CHECKING, Callable, Optional, cast
 
 if TYPE_CHECKING:
-    from reflowfy.destinations.record import OnError, RecordDestination, RecordDestinationFn
+    from reflowfy.core.record_steps import OnError
+    from reflowfy.destinations.record import RecordDestination, RecordDestinationFn
 
 
 def destination(
@@ -91,10 +92,10 @@ def destination(
 def _check_route_knobs(
     owner: str, on_error: object, concurrency: Optional[int], timeout: Optional[float]
 ) -> None:
+    from reflowfy.core.record_steps import check_on_error
     from reflowfy.destinations.base import check_concurrency
 
-    if on_error not in ("fail", "skip"):
-        raise ValueError(f"{owner}: on_error must be 'fail' or 'skip', got {on_error!r}")
+    check_on_error(owner, on_error)
     if concurrency is not None:
         check_concurrency(owner, concurrency)
     if timeout is not None and timeout <= 0:
