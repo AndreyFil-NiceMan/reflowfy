@@ -129,7 +129,7 @@ metrics = ['reflowfy_analytics_rows_dropped_total{stream="executions"}']
 [[cover]]
 what = """/executions/{id}/retry-failed first has the sync copy the failed jobs it would requeue
 (error_contains as the requeue) and waits for that pass (catch_up); the whole check answers within RETRY_CHECK_SECONDS (7),
-under the public API's 10 s to the manager (SHORT_FORWARD_TIMEOUT_SECONDS), each ClickHouse request
+under the public API's 10 s to the manager (MANAGER_TIMEOUT_SECONDS), each ClickHouse request
 taking at most RETRY_REQUEST_SECONDS (2): a ClickHouse that does not answer is a 409 in time,
 not a 502 while the manager goes on. It answers 409 only while one is still not in ClickHouse (unreachable, or another
 manager holds the lease): the re-run overwrites its row in Postgres, so the failure would

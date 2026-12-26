@@ -19,6 +19,7 @@ from reflowfy.core import async_utils
 from reflowfy.core.async_utils import call_hook, run_in_thread
 from reflowfy.core.exceptions import (
     ForcedExit,
+    JobTimeoutError,
     PipelineError,
     TransformationError,
     UserCodeError,
@@ -31,6 +32,7 @@ from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.decorators import destination
 from reflowfy.execution.job_runner import run_job_records_async
 from reflowfy.observability import process
+from reflowfy.observability.metrics import JobOutcome
 from reflowfy.sources.base import AsyncSource, BaseSource
 from reflowfy.sources.static import StaticSource
 from reflowfy.worker import job_store, job_timeout, parking, record_claims
@@ -666,6 +668,22 @@ class TestAJobThatNeverReturns:
         assert await limit.is_stuck()
         release.set()
         assert not await limit.is_stuck()  # its thread is idle in the pool again
+
+    async def test_a_dropped_job_that_runs_out_of_time_is_failed(self, limit, monkeypatch):
+        """Dropped with SkipJob, then given up while that was being written: it was stored as
+        completed, with the timeout as its error, and /retry-failed left it out."""
+        stats = JobStats()
+        stats.ending = JobOutcome.SKIPPED
+        stored: List[str] = []
+
+        async def finish(*_: Any) -> None:
+            stored.append(stats.stored_state)
+
+        monkeypatch.setattr(limit, "_finish_failed_job", finish)
+        stats.claim_token = "t"
+        error = JobTimeoutError("more than 1s")
+        await limit._record_failure({}, stats, "e", "j", "never_stuck", error)
+        assert stored == ["failed"] and stats.outcome is JobOutcome.FAILED
 
     async def test_an_async_step_is_cancelled_and_the_worker_goes_on(
         self, limit, rows, monkeypatch, hanging

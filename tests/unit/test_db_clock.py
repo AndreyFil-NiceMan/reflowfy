@@ -226,6 +226,18 @@ def test_a_new_jobs_updated_at_is_the_databases(db, monkeypatch):
     _on_the_database_clock(_job_row(db).updated_at, before)
 
 
+def test_a_new_runs_age_is_by_the_databases_clock(db, monkeypatch):
+    """Recovery and the supervisor compare a run's times with the database's clock: a manager
+    a minute behind it had a run it just started ended as abandoned."""
+    monkeypatch.setattr(db_clock_mod, "datetime", _BehindClock)
+    before = _utc()
+    db.add(Execution(execution_id="new", pipeline_name="p", state="pending"))
+    db.commit()
+    run = db.query(Execution).filter_by(execution_id="new").one()
+    _on_the_database_clock(run.created_at, before)
+    _on_the_database_clock(run.updated_at, before)
+
+
 def test_a_retried_errors_time_is_the_databases_too(db, db_path, monkeypatch):
     """error_history[].at sits on the console's timeline beside completed_at."""
     _execution(db)

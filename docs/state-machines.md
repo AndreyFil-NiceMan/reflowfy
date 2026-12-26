@@ -88,7 +88,7 @@ stateDiagram-v2
 | `* → failed` | `start._fail_run` (`drive_execution` raised; retried until the database takes it), `Recovery.fail_abandoned_plan` (startup recovery and the supervisor), `resume_execution` when the pipeline is missing | CAS; `fail_abandoned_plan` takes the stale planning lease and reads `plan_complete` again first |
 | terminal → `running` | `ExecutionManager.reopen_execution` from `/retry-failed` | CAS from terminal; the route starts a loop only when it won |
 
-Every terminal transition goes through `update_execution_state`, which calls the
+Every terminal transition goes through `end_execution`, which calls the
 terminal listeners (lifecycle hooks, 1c). That single funnel is good. What it lacks is a
 transition table: `update_execution_state(id, state)` writes whatever it is given, from
 whatever the row holds.
@@ -196,7 +196,7 @@ not swept until it is resumed.
 
 Sub-state carried beside `state`: `attempts` (claims, the lease budget; reset by a
 retry or a requeue), `next_attempt_at` (a pending job that is not yet due), `stats.retry_count`
-and `stats.error_history` (the `job_retry` budget, read back by `_previous_retries`).
+and `stats.error_history` (the `job_retry` budget, read back with the claim).
 
 ## 3. Worker delivery outcome (`JobStats`)
 
@@ -338,7 +338,7 @@ Ranked by impact. F1 and F2 were reproduced with throwaway tests against SQLite
 
 ### F1. Execution transitions are read-then-write, so concurrent ones overwrite each other — reproduced, fixed
 
-**Fixed:** `update_execution_state` is a compare-and-set against `ExecutionState.FROM`;
+**Fixed:** `update_execution_state` (and `end_execution`, for the terminal states) is a compare-and-set against `ExecutionState.FROM`;
 the planner moves `pending → running` only; finalize also requires no unfinished job;
 `reopen_execution` is CAS from terminal and `/retry-failed` starts a loop only when it
 reopened; `PATCH …/state` answers 409 when the CAS loses. What follows is the bug as found.

@@ -69,7 +69,7 @@ what = "The API waits for the manager's /run in a thread, not on its event loop"
 source = [
     "reflowfy/api/app.py",
     "reflowfy/api/routes.py",
-    "reflowfy/api/run_client.py",
+    "reflowfy/execution/distributed_executor.py",
 ]
 unit = ["tests/unit/test_manager_never_locks_up.py::test_a_manager_that_does_not_answer_leaves_the_api_answering"]
 e2e = ["tests/e2e/test_manager_never_locks_up.py::test_open_runs_leave_every_route_answering"]
@@ -331,7 +331,7 @@ unit = [
     "tests/unit/test_worker_never_stuck.py::TestTheTimeLimit::test_a_bad_setting_is_refused",
     "tests/unit/test_worker_never_stuck.py::TestTheTimeLimit::test_the_clock_leaves_overlapping_waits_out",
     "tests/unit/test_worker_never_stuck.py::TestTheTimeLimit::test_no_limit_by_default",
-    "tests/unit/test_tracing.py::test_leaving_sends_the_spans_then_the_logs_and_ends_the_process",
+    "tests/unit/test_worker_never_stuck.py::TestTheTimeLimit::test_exit_process_flushes_the_logs_first",
     "tests/unit/test_worker_never_stuck.py::TestAJobThatNeverReturns::test_a_hung_thread_fails_the_job_and_ends_the_worker",
     "tests/unit/test_worker_never_stuck.py::TestAJobThatNeverReturns::test_a_lookup_that_hangs_in_the_fetch_threads_ends_the_worker",
     "tests/unit/test_worker_never_stuck.py::TestAJobThatNeverReturns::test_an_async_step_is_cancelled_and_the_worker_goes_on",

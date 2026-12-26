@@ -23,7 +23,7 @@ source = [
     "reflowfy/store/models.py",
     "reflowfy/api/routes.py",
     "reflowfy/api/app.py",
-    "reflowfy/api/run_client.py",
+    "reflowfy/execution/distributed_executor.py",
 ]
 unit = [
     "tests/unit/test_record_rate_limit.py::test_precedence",
@@ -38,7 +38,7 @@ unit = [
     "tests/unit/test_record_rate_limit.py::test_the_drive_loop_deletes_both_buckets_once_the_execution_ended",
     "tests/unit/test_record_rate_limit.py::test_the_end_of_a_run_deletes_the_record_bucket_unless_it_was_reopened",
     "tests/unit/test_record_rate_limit.py::test_the_end_of_a_run_no_longer_stored_leaves_the_buckets_alone",
-    "tests/unit/test_run_client.py::TestExecute::test_the_record_rate_limit_override_is_forwarded",
+    "tests/unit/test_distributed_executor.py::TestExecute::test_the_record_rate_limit_override_is_forwarded",
     "tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_record_rate_limit_is_forwarded_and_documented",
     "tests/unit/test_api_routes_unit.py::TestRunRouteSchema::test_reserved_parameter_names_are_rejected",
     "tests/unit/test_manager_app_routes.py::test_run_saves_the_record_rate_limit_override",
@@ -54,7 +54,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_record_rate_limit.py::TestOneRateForThePool::test_the_workers_share_the_rate_and_deliver_every_record_once",
     "tests/e2e_distributed/test_record_rate_limit.py::TestOneRateForThePool::test_the_run_override_lifts_the_rate",
 ]
-e2e_exempt = { "reflowfy/core/abstract_pipeline.py:652-652" = "the record_rate_limit __init__ argument: the e2e pipelines set the class attribute; unit-tested (test_the_attribute_the_init_argument_and_to_dict)", "reflowfy/reflow_manager/rate_limiter.py:296-298" = "a record_rate_limit that is not a non-negative number is refused before the service sees it (pydantic ge=0 on /run); unit-tested (test_rate_limit_resolution.py::test_invalid_rates_are_rejected, test_precedence)", "reflowfy/reflow_manager/lifecycle.py:289-289" = "the terminal work finding no execution row needs the row deleted between the end and the thread; unit-tested (test_the_end_of_a_run_no_longer_stored_leaves_the_buckets_alone)", "reflowfy/api/run_client.py:152-152" = "the API's /run call failing before it connects needs the manager down mid-test; unit-tested (test_run_client.py::test_a_connection_never_made_is_not_probed)" }
+e2e_exempt = { "reflowfy/core/abstract_pipeline.py:652-652" = "the record_rate_limit __init__ argument: the e2e pipelines set the class attribute; unit-tested (test_the_attribute_the_init_argument_and_to_dict)", "reflowfy/reflow_manager/rate_limiter.py:296-298" = "a record_rate_limit that is not a non-negative number is refused before the service sees it (pydantic ge=0 on /run); unit-tested (test_rate_limit_resolution.py::test_invalid_rates_are_rejected, test_precedence)", "reflowfy/reflow_manager/lifecycle.py:289-289" = "the terminal work finding no execution row needs the row deleted between the end and the thread; unit-tested (test_the_end_of_a_run_no_longer_stored_leaves_the_buckets_alone)", "reflowfy/execution/distributed_executor.py:213-213" = "the API's /run call failing before it connects needs the manager down mid-test; unit-tested (test_distributed_executor.py::test_a_connection_never_made_is_not_probed)" }
 
 [cover.observability]
 none = "planning's existing plan_split log carries record_rate_limit; the rate itself is state, read from /executions/{id}/stats and /pipelines"

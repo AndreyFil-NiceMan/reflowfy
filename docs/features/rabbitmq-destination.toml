@@ -4,7 +4,7 @@ feature = "rabbitmq_destination: one confirmed RabbitMQ message per record, to a
 what = "Every record is one message in its queue, or in those its exchange routes it to, with its own body, routing key and headers; a bad setting or record is refused before anything is sent"
 source = [
     "reflowfy/destinations/rabbitmq.py",
-    "reflowfy/destinations/record_fields.py",
+    "reflowfy/destinations/message_fields.py",
     "reflowfy/destinations/kafka.py",
     "reflowfy/__init__.py",
 ]

@@ -10,7 +10,6 @@ check asks for the bucket; not being allowed to look (403) is healthy and logged
 built in core/s3_settings.py, which s3_source uses too."""
 source = [
     "reflowfy/destinations/s3.py",
-    "reflowfy/destinations/connected.py",
     "reflowfy/core/s3_settings.py",
     "reflowfy/sources/s3.py",
     "reflowfy/__init__.py",
@@ -61,7 +60,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_s3_destination.py::test_every_record_of_many_jobs_is_in_exactly_one_object",
     "tests/e2e_distributed/test_s3_destination.py::test_a_missing_bucket_fails_the_run_and_a_retry_writes_it_once",
 ]
-e2e_exempt = { "reflowfy/destinations/connected.py:83-85" = "a send outside every connection pool: the worker, local mode and `reflowfy test` always open one; unit-tested (test_the_authors_config_wins_over_the_defaults)", "reflowfy/destinations/connected.py:141" = "closing that client of the destination's own; unit-tested (the same test)", "reflowfy/__init__.py:84-85" = "boto3 not installed, which the stack's images and the host have; unit-tested (test_s3_source_without_boto3_says_how_to_install)" }
+e2e_exempt = { "reflowfy/destinations/s3.py:213-215" = "a send outside every connection pool: the worker, local mode and `reflowfy test` always open one; unit-tested (test_the_authors_config_wins_over_the_defaults)", "reflowfy/destinations/s3.py:444-445" = "closing that client of the destination's own; unit-tested (the same test)", "reflowfy/__init__.py:84-85" = "boto3 not installed, which the stack's images and the host have; unit-tested (test_s3_source_without_boto3_says_how_to_install)" }
 
 [cover.observability]
 # A job's outcome, retries, records and destination_type are the ones every destination has.
