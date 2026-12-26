@@ -715,7 +715,6 @@ class SqlSource(BaseSource):
                     f"returns it, without a table prefix (id_column="
                     f"{id_column.rsplit('.', 1)[-1]!r}; alias it in the SELECT if needed)"
                 )
-        self._resolved_config = resolved
         return resolved
 
     def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:

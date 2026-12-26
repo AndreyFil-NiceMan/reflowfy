@@ -302,9 +302,7 @@ def _pickled(value: Any) -> Optional[bytes]:
 def _memory_key(source: Any, args: Tuple[Any, ...], kwargs: Dict[str, Any]) -> Optional[bytes]:
     """The whole call: everything the source holds (a class may keep state outside its
     config) and every param (it may read any, and a step may have changed one)."""
-    held = cast(Dict[str, Any], vars(source))
-    state = {k: v for k, v in held.items() if k != "_resolved_config"}
-    pickled = _pickled([id(source.__class__), state, args, kwargs])
+    pickled = _pickled([id(source.__class__), vars(source), args, kwargs])
     return None if pickled is None else hashlib.sha256(pickled).digest()
 
 

@@ -815,7 +815,7 @@ class ElasticSource(BaseSource):
         """
         resolved_config = self.resolve_parameters(runtime_params)
 
-        if resolved_config is None:
+        if not isinstance(cast(object, resolved_config), dict):
             raise SourceError("elasticsearch", "No valid configuration resolved", None)
 
         client = self.filled(resolved_config)._get_client()
@@ -1509,7 +1509,7 @@ class ElasticSource(BaseSource):
         No documents are fetched here — the query is counted first, so a query
         matching no documents yields no jobs. A single job yields ``self``.
         """
-        resolved = self.resolve_parameters(runtime_params) or self.config
+        resolved = self.resolve_parameters(runtime_params)
         # Not for `yield self`: one job reads one point in time anyway.
         resolved = _with_fixed_now(resolved)
         path = _composite_path(resolved["base_query"])

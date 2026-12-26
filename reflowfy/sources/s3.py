@@ -217,7 +217,7 @@ class S3Source(BaseSource):
             List of records (object contents or metadata)
         """
         resolved_config = self.resolve_parameters(runtime_params)
-        if resolved_config is None:
+        if not isinstance(cast(object, resolved_config), dict):
             raise SourceError("s3", "No valid configuration resolved", None)
 
         client = self.filled(resolved_config)._get_client()
@@ -293,7 +293,7 @@ class S3Source(BaseSource):
             raise SourceError("s3", f"Failed to plan jobs: {e}", e) from e
 
     def _plan(self, runtime_params: Dict[str, Any]) -> Iterator["S3Source"]:
-        resolved = self.resolve_parameters(runtime_params) or self.config
+        resolved = self.resolve_parameters(runtime_params)
         client = self.filled(resolved)._get_client()
         pattern = resolved.get("file_pattern")
         page_size = resolved.get("page_size", 1000)

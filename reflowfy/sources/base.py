@@ -57,12 +57,6 @@ class BaseSource(ABC):
     # ``api_key``…) and passwords inside URLs are hidden whether listed or not.
     secret_fields: ClassVar[Tuple[str, ...]] = ()
 
-    # Params the planner attached to this one job, merged into its
-    # runtime_params before it runs. None = the job just gets the execution's
-    # params. Set by a PushPipeline's plan and by reflowfy.job(); never serialized
-    # onto the wire, since it travels in the job message's metadata instead.
-    job_params: Optional[Dict[str, Any]] = None
-
     # How this source's fetch is retried inside the job when it fails (a
     # ``RetryConfig``); None = not retried. Set as a class attribute on a custom
     # source, or per instance with :meth:`with_retry` / a factory's ``retry=``. It
@@ -84,7 +78,6 @@ class BaseSource(ABC):
             config: Source-specific configuration
         """
         self.config = config
-        self._resolved_config: Optional[Dict[str, Any]] = None
 
     @classmethod
     def from_config(cls: "type[_S]", config: Dict[str, Any]) -> _S:
@@ -120,7 +113,7 @@ class BaseSource(ABC):
         """Stable type name used to serialize/reconstruct this source."""
         return self.__class__.__name__
 
-    def resolve_parameters(self, runtime_params: Dict[str, Any]) -> Dict[str, Any] | None:
+    def resolve_parameters(self, runtime_params: Dict[str, Any]) -> Dict[str, Any]:
         """
         Resolve Jinja2 templates in configuration with runtime parameters.
 
@@ -130,8 +123,7 @@ class BaseSource(ABC):
         Returns:
             Resolved configuration
         """
-        self._resolved_config = parameter_resolver.resolve(self.config, runtime_params)
-        return self._resolved_config
+        return cast(Dict[str, Any], parameter_resolver.resolve(self.config, runtime_params))
 
     def connection_settings(self, config: Dict[str, Any]) -> Any:
         """What this source's connection is built from, out of ``config``.

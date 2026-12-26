@@ -314,7 +314,7 @@ class IDBasedAPISource(BaseSource):
 
     def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
         """Fetch resources by ID (local/preview mode)."""
-        resolved = self.resolve_parameters(runtime_params) or self.config
+        resolved = self.resolve_parameters(runtime_params)
         client = self.filled(resolved)._get_client()
         if not self._is_per_id_mode(resolved):
             return self._fetch_batch(client, resolved)
