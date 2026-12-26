@@ -4,7 +4,7 @@
 # pyright: reportTypedDictNotRequiredAccess=false
 """AWS S3 source with pagination support."""
 
-from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, cast
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, List, Optional, Tuple, cast
 import boto3
 from reflowfy.core.literal import literal
 from reflowfy.core.s3_settings import CALL_ERRORS, check_client_settings, client_settings
@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     # boto3.client() is typed by overloads on a literal service name, so the
     # **kwargs call below resolves to Unknown. Name the client type instead.
     from mypy_boto3_s3.client import S3Client
+    from mypy_boto3_s3.type_defs import ObjectTypeDef
 
 
 class S3Source(ConnectedSource["S3Client"]):
@@ -187,9 +188,48 @@ class S3Source(ConnectedSource["S3Client"]):
                 "s3", f"object {key} is not valid {content_type}: {type(e).__name__}: {e}", e
             ) from e
 
+    def _listed(
+        self, client: "S3Client", resolved: Dict[str, Any], page_size: int
+    ) -> "Iterator[List[ObjectTypeDef]]":
+        """The objects to read, a page of the listing at a time."""
+        pages = client.get_paginator("list_objects_v2").paginate(
+            Bucket=resolved["bucket"],
+            Prefix=resolved["prefix"],
+            PaginationConfig={"PageSize": page_size},
+        )
+        pattern = resolved["file_pattern"]
+        for page in pages:
+            yield [o for o in page.get("Contents", []) if self._matches_pattern(o["Key"], pattern)]
+
+    def _records_of(
+        self,
+        client: "S3Client",
+        resolved: Dict[str, Any],
+        key: str,
+        listed: "Optional[ObjectTypeDef]",
+    ) -> Records:
+        """One object's records. ``read_content=False`` gives its ``key``, and what the
+        listing says of it when this fetch ``listed`` it (a job is given keys alone)."""
+        if resolved["read_content"]:
+            content = self._read_object_content(client, resolved, key)
+            items = cast(List[Any], content) if isinstance(content, list) else [content]
+            return [wrap_as_record(item) for item in items]
+        if listed is None:
+            return [wrap_as_record({"key": key})]
+        return [
+            wrap_as_record(
+                {
+                    "key": key,
+                    "size": listed["Size"],
+                    "last_modified": listed["LastModified"].isoformat(),
+                    "etag": listed["ETag"],
+                }
+            )
+        ]
+
     def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
         """
-        Fetch data from S3 (local mode).
+        Fetch data from S3.
 
         Args:
             runtime_params: Runtime parameters for template resolution
@@ -198,68 +238,22 @@ class S3Source(ConnectedSource["S3Client"]):
         Returns:
             List of records (object contents or metadata)
         """
-        client, resolved_config = self._opened(runtime_params)
-        explicit_keys = resolved_config.get("keys")
-        if explicit_keys:
-            records: Records = []
-            for key in explicit_keys:
-                if resolved_config["read_content"]:
-                    content = self._read_object_content(client, resolved_config, key)
-                    if isinstance(content, list):
-                        records.extend(wrap_as_record(item) for item in cast(List[Any], content))
-                    else:
-                        records.append(wrap_as_record(content))
-                else:
-                    records.append(wrap_as_record({"key": key}))
+        client, resolved = self._opened(runtime_params)
+        keys: Optional[List[str]] = resolved.get("keys")
+        objects: "Iterable[Tuple[str, Optional[ObjectTypeDef]]]"
+        if keys:
+            objects = ((key, None) for key in keys)
+        else:
+            # Not page_size: that is how many objects one job reads.
+            pages = self._listed(client, resolved, min(limit or 1000, 1000))
+            objects = ((listed["Key"], listed) for page in pages for listed in page)
+        records: Records = []
+        try:
+            for key, listed in objects:
+                records.extend(self._records_of(client, resolved, key, listed))
                 if limit and len(records) >= limit:
                     return records[:limit]
             return records
-
-        bucket = resolved_config["bucket"]
-        pattern = resolved_config.get("file_pattern")
-        prefix = resolved_config["prefix"]
-        read_content = resolved_config["read_content"]
-
-        records = []
-
-        try:
-            paginator = client.get_paginator("list_objects_v2")
-            page_iterator = paginator.paginate(
-                Bucket=bucket,
-                Prefix=prefix,
-                PaginationConfig={"PageSize": min(limit or 1000, 1000)},
-            )
-
-            for page in page_iterator:
-                for obj in page.get("Contents", []):
-                    if not self._matches_pattern(obj["Key"], pattern):
-                        continue
-
-                    if read_content:
-                        content = self._read_object_content(client, resolved_config, obj["Key"])
-                        if isinstance(content, list):
-                            records.extend(
-                                wrap_as_record(item) for item in cast(List[Any], content)
-                            )
-                        else:
-                            records.append(wrap_as_record(content))
-                    else:
-                        records.append(
-                            wrap_as_record(
-                                {
-                                    "key": obj["Key"],
-                                    "size": obj["Size"],
-                                    "last_modified": obj["LastModified"].isoformat(),
-                                    "etag": obj["ETag"],
-                                }
-                            )
-                        )
-
-                    if limit and len(records) >= limit:
-                        return records[:limit]
-
-            return records
-
         except CALL_ERRORS as e:
             raise SourceError("s3", f"Failed to fetch data: {e}", e)
 
@@ -272,22 +266,9 @@ class S3Source(ConnectedSource["S3Client"]):
 
     def _plan(self, runtime_params: Dict[str, Any]) -> Iterator["S3Source"]:
         client, resolved = self._opened(runtime_params)
-        pattern = resolved.get("file_pattern")
-        paginator = client.get_paginator("list_objects_v2")
-        pages = paginator.paginate(
-            Bucket=resolved["bucket"],
-            Prefix=resolved["prefix"],
-            PaginationConfig={"PageSize": resolved["page_size"]},
-        )
-        for page in pages:
-            keys = [
-                o["Key"]
-                for o in page.get("Contents", [])
-                if self._matches_pattern(o["Key"], pattern)
-            ]
-            if not keys:
-                continue
-            yield S3Source._narrowed(resolved, keys=literal(keys))
+        for page in self._listed(client, resolved, resolved["page_size"]):
+            if page:
+                yield S3Source._narrowed(resolved, keys=literal([o["Key"] for o in page]))
 
     def health_check(self) -> bool:
         """Check S3 bucket accessibility."""
