@@ -116,14 +116,6 @@ state or metric: its outcomes are the existing ones (the one new counter is for 
 `tests/e2e/test_async_transform.py` (the mock API counts lookups in flight),
 `tests/e2e_distributed/test_async_pipelines.py` (`dist_async`, per-job peak from the sink).
 
-**Blocking.** A `timeout` (per record, or for the whole batch of an `async def`) only ends an
-`await`. `LoopWatch` (`core/async_utils.py`) measures how long each async step held the loop (up to
-50 ms short per hold; under 0.1 s not counted); a second in all, or half the step's own `timeout`,
-logs the warning `step_blocks_event_loop` and puts `blocked_ms` on the step in `stats.steps` (a
-failed step has only the log line): the records beside the blocking one time out in its place. An
-`AsyncTransformation` subclass has no `timeout` knob (the attribute may be its client's). Map:
-`docs/features/step-timeout.toml`.
-
 ## Authoring transformations: options and `should_apply_transformation`
 
 **Options.** A `@transformation` function's parameters after
