@@ -118,9 +118,10 @@ in order:
 - sync: the branch contains the latest `origin/main` (merge it first, so the gates test what
   will merge);
 - quality: ruff, black, pyright and mypy, plus a `/ponytail-review`;
-- review: an independent read-only `claude -p` reviewer finds no blocker (where `claude -p`
-  is not signed in, e.g. a cloud container, a read-only subagent's report:
-  `run review --notes <file>`, ending `verdict: pass`);
+- review: a reader who did not write it finds no bug a user would meet (`claude -p`; where that
+  is not signed in, e.g. a cloud container, a subagent given `feature_gate.py review-prompt`,
+  its report handed in with `run review --notes <file>`). Hand in failed reports too: later
+  rounds read only the fix, and after three the user decides;
 - unit: the mapped tests pass, and every changed line and branch under `reflowfy/` is covered;
 - ci: what CI runs beyond that, as CI runs it: `tests/cli`, and the unit suite on CI's other
   Pythons (3.10);
