@@ -8,7 +8,7 @@ import math
 import os
 import time
 import uuid
-from typing import Any, Dict, Iterator, List
+from typing import Any, Callable, Dict, Iterator, List
 
 import httpx
 import pytest
@@ -36,6 +36,34 @@ def _run(pipeline: str, **params: Any) -> str:
     )
     assert response.status_code == 202, response.text
     return str(response.json()["execution_id"])
+
+
+def _received(run: str) -> List[int]:
+    """The IDs the mock server was sent under ``run``, each as often as it arrived."""
+    base = MOCK_HTTP_URL.removesuffix("/webhook")
+    got = httpx.get(f"{base}/items/{run}", timeout=10).json()["received"]
+    return sorted(int(r["item_id"]) for r in got)
+
+
+def _wait_for(what: Callable[[], Any], seconds: float = 60) -> Any:
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if found := what():
+            return found
+        time.sleep(POLL_INTERVAL)
+    raise AssertionError(f"not within {seconds} s")
+
+
+def _in_hand(api: httpx.Client, execution_id: str) -> bool:
+    return any(job["state"] == "running" for job in _jobs(api, execution_id))
+
+
+def _cancel(api: httpx.Client, execution_id: str) -> Dict[str, Any]:
+    """Cancel the run; its job, once it has ended."""
+    assert api.post(f"/executions/{execution_id}/cancel").status_code == 200
+    _wait_for(lambda: not _in_hand(api, execution_id))
+    [job] = _jobs(api, execution_id)
+    return job
 
 
 def _jobs(api: httpx.Client, execution_id: str) -> List[Dict[str, Any]]:
@@ -72,11 +100,8 @@ def test_a_parked_job_keeps_the_optional_destination_an_earlier_slice_lost(
     [job] = _jobs(api, execution_id)
     assert job["stats"]["record_rate_parks"] >= 1, job["stats"]
     assert job["stats"]["destinations_failed_optional"] == 1, job["stats"]
-    base = MOCK_HTTP_URL.removesuffix("/webhook")
-    got = httpx.get(f"{base}/items/{run}", timeout=10).json()["received"]
-    copied = httpx.get(f"{base}/items/{run}-copy", timeout=10).json()["received"]
-    assert sorted(int(r["item_id"]) for r in got) == list(range(1, 15))  # once each
-    ids = sorted(int(r["item_id"]) for r in copied)
+    assert _received(run) == list(range(1, 15))  # once each
+    ids = _received(f"{run}-copy")
     assert ids and ids == list(range(ids[0], 15)) and ids[0] > 1  # the later slices only
 
 
@@ -106,14 +131,12 @@ def test_a_drop_without_a_reason_and_a_failed_hook_read_the_same_everywhere(
         assert "postgresql://hooks:***@db.invalid/x" in error and "hunter2" not in error
 
 
-@pytest.mark.parametrize("how", ["hook_raises", "hook_exits"])
+@pytest.mark.parametrize("how", ["hook_raises", "hook_exits", "hook_hangs"])
 def test_an_on_record_sent_that_fails_never_fails_the_write(api, wait_for_pipeline_completion, how):
     run = f"untangle-{uuid.uuid4().hex[:10]}"
     stats = wait_for_pipeline_completion(_run("e2e_untangle_mistakes", run=run, how=how))
     assert (stats["state"], stats["records_out"]) == ("completed", 3), stats
-    base = MOCK_HTTP_URL.removesuffix("/webhook")
-    got = httpx.get(f"{base}/items/{run}", timeout=10).json()["received"]
-    assert sorted(int(r["item_id"]) for r in got) == [1, 2, 3]  # once each: no retry
+    assert _received(run) == [1, 2, 3]  # once each: no retry
 
 
 @pytest.mark.parametrize(
@@ -139,3 +162,47 @@ def test_a_name_that_no_run_or_schedule_has_is_a_404_through_the_api(api):
     ):
         answer = api.request(method, path)
         assert answer.status_code == 404 and name in answer.text, answer.text
+
+
+def test_the_records_left_by_an_earlier_run_go_where_the_hook_now_sends_them(
+    api, wait_for_pipeline_completion
+):
+    """The hook is asked again for the records left and answers a router, which leaves one out:
+    only what it routed is claimed, so a later run still sends the other."""
+    run = f"untangle-{uuid.uuid4().hex[:10]}"
+    for last in (3, 6):
+        stats = wait_for_pipeline_completion(_run("e2e_untangle_overlap", run=run, last=last))
+        assert stats["state"] == "completed", stats
+    assert (stats["records_deduplicated"], stats["records_skipped"]) == (3, 1), stats
+    assert (_received(run), _received(f"{run}-left")) == ([1, 2, 3], [4, 6])
+
+
+def test_a_job_that_fails_after_its_run_was_cancelled_is_not_retried(api):
+    run = f"untangle-{uuid.uuid4().hex[:10]}"
+    execution_id = _run("e2e_untangle_overlap", run=run, how="retry")
+    _wait_for(lambda: _in_hand(api, execution_id))
+    job = _cancel(api, execution_id)
+    assert (job["state"], job["stats"].get("retry_count", 0)) == ("failed", 0), job
+    assert "the lookup was cut off" in job["error_message"], job
+
+
+def test_a_cancelled_run_waits_for_no_other_runs_records(api, wait_for_pipeline_completion):
+    run = f"untangle-{uuid.uuid4().hex[:10]}"
+    holder = _run("e2e_untangle_overlap", run=run, how="hold")
+    _wait_for(lambda: _received(run))  # sent, and its job goes on for ten seconds
+    late = _run("e2e_untangle_overlap", run=run, how="late")
+    _wait_for(lambda: _in_hand(api, late))
+    job = _cancel(api, late)
+    assert job["state"] == "cancelled", job
+    assert wait_for_pipeline_completion(holder)["state"] == "completed"
+    assert _received(run) == [1, 2, 3]
+
+
+def test_a_limited_job_whose_run_is_cancelled_during_a_send_is_not_parked_again(api):
+    run = f"untangle-{uuid.uuid4().hex[:10]}"
+    execution_id = _run("e2e_untangle_slow_park", run=run)
+    _wait_for(lambda: _received(run))
+    job = _cancel(api, execution_id)
+    assert job["state"] == "cancelled", job
+    assert "7 of its records were not sent" in job["error_message"], job
+    assert _received(run) == [1]

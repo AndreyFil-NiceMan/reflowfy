@@ -300,6 +300,22 @@ def test_a_hooks_error_is_kept_without_the_passwords_it_quotes(db, engine, caplo
     assert "hunter2" not in line.getMessage()
 
 
+def test_a_run_reopened_right_after_the_claim_fires_nothing(db, engine, monkeypatch) -> None:
+    """/retry-failed between the claim and the hook: the run is going again."""
+    _execution(db, "failed")
+    claim = ExecutionManager.claim_hooks
+
+    def claim_then_reopen(self, execution_id):
+        claimed = claim(self, execution_id)
+        assert self.reopen_execution(execution_id)
+        return claimed
+
+    monkeypatch.setattr(ExecutionManager, "claim_hooks", claim_then_reopen)
+    assert lifecycle.fire_execution_hooks(engine, "e") is False
+    row = _row(db)
+    assert CALLS.calls == [] and (row.state, row.hooks_finished_at) == ("running", None)
+
+
 def test_a_hook_that_calls_sys_exit_does_not_end_the_manager(db, engine) -> None:
     CALLS.raise_error = SystemExit(1)
     _execution(db, "failed")

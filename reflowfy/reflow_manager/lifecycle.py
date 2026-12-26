@@ -249,8 +249,10 @@ def fire_execution_hooks(bind: Any, execution_id: str) -> bool:
             )
             return False
         db.refresh(execution)
+        hook_name = HOOK_NAMES.get(execution.state)
+        if hook_name is None:  # reopened by /retry-failed since: its next end fires them
+            return False
         pipeline = pipeline_registry.get(execution.pipeline_name)
-        hook_name = HOOK_NAMES[execution.state]
         if not overrides(pipeline, hook_name):
             manager.finish_hooks(execution_id, None)  # nothing to run
             return True

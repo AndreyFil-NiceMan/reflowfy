@@ -617,22 +617,23 @@ class JobStore:
                     "processed_records": stats_dict.get("records_output", stats.records_output),
                     "stats": storable(stats_dict),
                 }
-                if stats.parked_sent is not None:
-                    # Where its saved plan stands. One that is over is done with it; a failed
-                    # job keeps it, and so does one job_retry sends again: run again, it
-                    # sends on from its position.
-                    done = state in _PLAN_DONE
-                    update_data.update(
-                        without_plan() if done else {"parked_sent": stats.parked_sent}
-                    )
-                if parked:
-                    # Back in the queue; the next delivery gets the full JOB_MAX_ATTEMPTS
-                    # lease budget, like a retry.
-                    update_data.update(queued(stats.resume_in_seconds), attempts=0)
+                plan_done = stats.parked_sent is not None and state in _PLAN_DONE
+                if plan_done:
+                    update_data.update(without_plan())
+                elif stats.parked_sent is not None:
+                    # A failed job keeps its saved plan, and so does one job_retry sends
+                    # again: run again, it sends on from its position. The plan goes with the
+                    # position, whatever ended the delivery: it holds the start requests of
+                    # the records up to there.
+                    update_data["parked_sent"] = stats.parked_sent
                     if stats.parked_plan is not None:
                         update_data["parked_records"], _ = await asyncio.to_thread(
                             encode_json, stats.parked_plan
                         )
+                if parked:
+                    # Back in the queue; the next delivery gets the full JOB_MAX_ATTEMPTS
+                    # lease budget, like a retry.
+                    update_data.update(queued(stats.resume_in_seconds), attempts=0)
                 if retry_in is not None:
                     update_data.update(queued(retry_in), attempts=0)
 
@@ -704,7 +705,7 @@ class JobStore:
                         return JobWrite.EXECUTION_ENDED
                     return JobWrite.UNSAVED
 
-                if "parked_records" in update_data and not parked:
+                if plan_done:
                     await db.execute(drop_chunks(job_id))
 
                 if retry_in is None and state in (JobState.COMPLETED, JobState.DEDUPLICATED):

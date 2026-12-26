@@ -10,10 +10,17 @@
 - ``e2e_untangle_mistakes``: a mistake of the author's that only the running job can tell
   (``how``): an ``on_record_sent`` that raises or exits, headers that are not text, a chain of
   steps with no end.
+- ``e2e_untangle_overlap``: runs that share records under duplicate protection (``how``): the
+  destination is another one for the records left, or the run is cancelled while its job is in a
+  step (``late``, ``retry``) or a send.
+- ``e2e_untangle_slow_park``: one record every ten seconds, each send held for three: cancelled
+  there, the job is not parked again.
 """
 
+import asyncio
 import os
-from typing import Any
+import time
+from typing import Any, Dict, List, Optional
 
 from typing_extensions import Annotated, Literal, NotRequired, Required, override
 
@@ -22,19 +29,23 @@ from reflowfy import (
     BaseDestination,
     BaseSource,
     Destinations,
+    JobRetryConfig,
     ExecutionSummary,
     Param,
     Records,
     RetryConfig,
     RuntimeParams,
     SkipJob,
+    SkipRecord,
     Transformations,
     api_destination,
     console_destination,
+    destination,
     fan_out,
     mock_source,
     transformation,
 )
+from reflowfy.destinations.api import ApiDestination
 from reflowfy.sources.elastic import ElasticSource
 from reflowfy.sources.mock import MockSource
 
@@ -152,7 +163,7 @@ class UntangleEnds(AbstractPipeline[RuntimeParams]):
 
 class MistakesParams(RuntimeParams, total=False):
     run: Annotated[Required[str], Param("Key the records are filed under")]
-    how: Literal["hook_raises", "hook_exits", "headers", "endless"]
+    how: Literal["hook_raises", "hook_exits", "hook_hangs", "headers", "endless"]
     chain: NotRequired[int]
 
 
@@ -192,3 +203,93 @@ class UntangleMistakes(AbstractPipeline[MistakesParams]):
             raise KeyError("no such counter")
         if runtime_params.get("how") == "hook_exits":
             raise SystemExit(3)
+        if runtime_params.get("how") == "hook_hangs":
+            time.sleep(6)  # it has five seconds
+
+
+class HeldItems(ApiDestination):
+    """The mock's items; the send goes on for ``hold`` seconds after they have arrived."""
+
+    def __init__(self, path: str, hold: float) -> None:
+        super().__init__(
+            url=f"{MOCK_BASE_URL}{path}",
+            method="PUT",
+            auth_type="bearer",
+            auth_token="test-webhook-token",
+            per_record=True,
+            retry_config=RetryConfig(max_attempts=1),
+        )
+        self.hold = hold
+
+    @override
+    async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
+        await super().send(records, metadata)
+        await asyncio.sleep(self.hold)
+
+
+class OverlapParams(RuntimeParams, total=False):
+    run: Annotated[Required[str], Param("Key the records are filed under")]
+    how: Annotated[
+        NotRequired[Literal["plain", "hold", "late", "retry"]], Param("What the run is for")
+    ]
+    last: Annotated[NotRequired[int], Param("The records are 1 to this", default=3)]
+
+
+@transformation
+def untangle_slow(records: Records, runtime_params: OverlapParams) -> Records:
+    how = runtime_params.get("how")
+    if how in ("late", "retry"):
+        time.sleep(4)
+    if how == "retry":
+        raise ConnectionError("the lookup was cut off")
+    return records
+
+
+@destination(per_record=True)
+def untangle_leftovers(record: Any, runtime_params: OverlapParams) -> BaseDestination:
+    if record["data"]["id"] == 5:
+        raise SkipRecord("not wanted here")
+    return _items(f"/items/{runtime_params.get('run')}-left/{{data.id}}")
+
+
+class UntangleOverlap(AbstractPipeline[OverlapParams]):
+    name = "e2e_untangle_overlap"
+    enable_duplicate_records = False
+    job_retry = JobRetryConfig(max_retries=3, backoff_seconds=1, retry_on=(ConnectionError,))
+
+    @override
+    def define_source(self, runtime_params: OverlapParams) -> BaseSource:
+        ids = range(1, runtime_params.get("last", 3) + 1)
+        return mock_source([{"id": i} for i in ids], batch_size=len(ids))
+
+    @override
+    def define_transformations(
+        self, records: Records, runtime_params: OverlapParams
+    ) -> Transformations:
+        return [untangle_slow]
+
+    @override
+    def define_destination(self, records: Records, runtime_params: OverlapParams) -> Destinations:
+        if records and all(record["data"]["id"] > 3 for record in records):
+            return untangle_leftovers
+        hold = 10 if runtime_params.get("how") == "hold" else 0
+        return HeldItems(f"/items/{runtime_params.get('run')}/{{data.id}}", hold)
+
+
+class UntangleSlowPark(AbstractPipeline[ParkedParams]):
+    name = "e2e_untangle_slow_park"
+    record_rate_limit = 6
+
+    @override
+    def define_source(self, runtime_params: ParkedParams) -> BaseSource:
+        return mock_source([{"id": i} for i in range(1, 9)], batch_size=8)
+
+    @override
+    def define_transformations(
+        self, records: Records, runtime_params: ParkedParams
+    ) -> Transformations:
+        return []
+
+    @override
+    def define_destination(self, records: Records, runtime_params: ParkedParams) -> Destinations:
+        return HeldItems(f"/items/{runtime_params.get('run')}/{{data.id}}", 3)

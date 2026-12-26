@@ -20,6 +20,7 @@ from reflowfy.core.delivery import current_delivery
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.core.exceptions import PermanentDestinationError
+from reflowfy.core.job_retry import JobRetryConfig
 from reflowfy.core.pipeline_starts import start_pipeline
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.runtime_params import RuntimeParams
@@ -1186,6 +1187,39 @@ async def test_disconnect_during_checkpoint_preserves_every_record(
     assert await _run(db_file, _payload())
     assert _ids(destination.sent) == list(range(12))
     assert _job(db).state == "completed"
+
+
+async def test_a_park_that_job_retry_takes_over_keeps_what_its_slice_asked_for(
+    db, db_file, monkeypatch
+) -> None:
+    """The write that parks the job fails, and JOB_TIMEOUT_SECONDS ends it before the next try.
+    Its position was saved without the plan, and the child run lacked that slice's records."""
+
+    @transformation(per_record=True, name="record_rate_parking_asks_each")
+    def asks_each(record: Any, params: Any) -> Any:
+        start_pipeline(_PushChild.name, records=[record["id"]])
+        return record
+
+    destination = _Sent()
+    _register(monkeypatch, destination, steps=[asks_each])
+    original = WorkerExecutor._write_job_row
+    failed = []
+
+    async def refused_once(self, execution_id, job_id, stats, retry, **kwargs):
+        if stats.ending is JobOutcome.PARKED and not failed:
+            failed.append(True)
+            raise RuntimeError("the write is refused once")
+        return await original(self, execution_id, job_id, stats, retry, **kwargs)
+
+    monkeypatch.setenv("JOB_TIMEOUT_SECONDS", "1")
+    monkeypatch.setattr(WorkerExecutor, "_save_retry_delays", (30.0,))
+    monkeypatch.setattr(WorkerExecutor, "_write_job_row", refused_once)
+    payload = _payload()
+    payload["metadata"]["job_retry"] = JobRetryConfig(max_retries=1, backoff_seconds=0).to_dict()
+    assert (await _until_done(db, db_file, payload)).state == "completed"
+    assert failed and _ids(destination.sent) == list(range(12))
+    [row] = db.query(PipelineStart).all()
+    assert sorted(row.records) == list(range(12))
 
 
 async def _until_done(db: Any, db_file: str, payload: Dict[str, Any]) -> Job:
