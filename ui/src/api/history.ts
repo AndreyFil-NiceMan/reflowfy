@@ -4,9 +4,10 @@ import { call, serverNow } from './client'
 import { fromAttempt } from './live'
 import type * as A from './schema'
 import type { Job } from './types'
+import { neverRetried } from '../lib/errorTypes'
 import type { Bucket, Totals } from '../lib/timeline'
 import type { DailyRow, ErrorRow, RangeKey, StepRow } from './analytics'
-import { NEVER_RETRIED, RANGE_HOURS } from './analytics'
+import { RANGE_HOURS } from './analytics'
 
 const none = {}
 const HOUR = 3_600_000
@@ -32,7 +33,7 @@ function toErrorRow(pipeline: string, e: A.ErrorTypeHistory): ErrorRow {
     last_seen: e.last_seen,
     sample: e.sample_job_id ? { execution_id: e.sample_execution_id, job_id: e.sample_job_id } : null,
     series: e.over_time,
-    retried: !NEVER_RETRIED.has(e.error_type),
+    retried: !neverRetried(e.error_type),
   }
 }
 

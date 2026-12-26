@@ -2,9 +2,10 @@
 // error types in it, from Postgres or, for older days, the ClickHouse history. The store holds the newest runs and
 // keeps them current; what a window needs beyond those is read here, page by page.
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { neverRetried } from '../lib/errorTypes'
 import type { Bucket, Totals, Window } from '../lib/timeline'
 import { DAY, HOUR, MIN, floorTo, jobsIn, startOf } from '../lib/timeline'
-import { errorsFromManager, NEVER_RETRIED, type ErrorRow } from './analytics'
+import { errorsFromManager, type ErrorRow } from './analytics'
 import { call, serverNow } from './client'
 import * as historyRead from './history'
 import * as live from './live'
@@ -192,7 +193,7 @@ function errorsOfRuns(runs: Execution[], window: Window, now: number): ErrorRow[
       const row = rows.get(g.error_type)
       const sample = { execution_id: e.execution_id, job_id: g.sample_job_id }
       if (!row)
-        rows.set(g.error_type, { error_type: g.error_type, message: g.message, failures: count, failed_jobs: count, pipelines: [e.pipeline_name], affected_runs: 1, first_seen: g.first_seen, last_seen: g.last_seen, sample, series: each(count), retried: !NEVER_RETRIED.has(g.error_type) })
+        rows.set(g.error_type, { error_type: g.error_type, message: g.message, failures: count, failed_jobs: count, pipelines: [e.pipeline_name], affected_runs: 1, first_seen: g.first_seen, last_seen: g.last_seen, sample, series: each(count), retried: !neverRetried(g.error_type) })
       else {
         row.failed_jobs += count
         row.failures += count

@@ -5,6 +5,7 @@ import * as live from './live'
 import type * as A from './schema'
 import { errorsFor } from './store'
 import type { Execution, Job, Pipeline } from './types'
+import { neverRetried } from '../lib/errorTypes'
 
 const DAY = 24 * 3_600_000
 
@@ -36,8 +37,6 @@ export interface ErrorRow {
   retried: boolean
 }
 
-export const NEVER_RETRIED = new Set(['PermanentDestinationError', 'RecordValidationError', 'StepOutputError', 'KeyError', 'TypeError', 'ValueError'])
-
 export function errorsExplorer(executions: Execution[], range: RangeKey): ErrorRow[] {
   const days = RANGE_HOURS[range] / 24
   const scale = range === '24h' ? 1 : range === '7d' ? 4.6 : 17
@@ -57,7 +56,7 @@ export function errorsExplorer(executions: Execution[], range: RangeKey): ErrorR
           last_seen: g.last_seen,
           sample: { execution_id: e.execution_id, job_id: g.sample_job_id },
           series: [],
-          retried: !NEVER_RETRIED.has(g.error_type),
+          retried: !neverRetried(g.error_type),
         } satisfies ErrorRow)
       row.failed_jobs += g.count
       if (!row.pipelines.includes(e.pipeline_name)) row.pipelines.push(e.pipeline_name)
@@ -103,7 +102,7 @@ export function errorsFromManager(groups: A.ErrorGroup[]): ErrorRow[] {
       last_seen: group.last_seen,
       sample: execution && group.sample_job_id ? { execution_id: execution, job_id: group.sample_job_id } : null,
       series: g.over_time ?? [],
-      retried: !NEVER_RETRIED.has(group.error_type),
+      retried: !neverRetried(group.error_type),
     }
   })
 }

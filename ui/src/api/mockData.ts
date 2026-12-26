@@ -15,6 +15,7 @@ import type {
   StepStat,
   TimelineStep,
 } from './types'
+import { neverRetried } from '../lib/errorTypes'
 
 export function rng(seed: number): () => number {
   let a = seed >>> 0
@@ -627,16 +628,6 @@ function firstFailedIndex(e: Execution): number {
   return 0
 }
 
-const NEVER_RETRY = new Set([
-  'PermanentDestinationError',
-  'RecordValidationError',
-  'StepOutputError',
-  'KeyError',
-  'TypeError',
-  'ValueError',
-  'TemplateError',
-])
-
 export function jobAt(e: Execution, index: number): Job {
   const rand = rng(hash(e.execution_id) + index)
   // Taken first: it stays the job's while a running demo's jobs change state.
@@ -680,8 +671,8 @@ export function jobAt(e: Execution, index: number): Job {
     }
   }
   // never_retry types (bad data, bugs, a permanent 4xx) fail on the first attempt.
-  const neverRetried = err ? NEVER_RETRY.has(err.type) : false
-  const retries = state === 'failed' && pipeline.job_retry && !neverRetried ? pipeline.job_retry.max_retries : 0
+  const permanent = err ? neverRetried(err.type) : false
+  const retries = state === 'failed' && pipeline.job_retry && !permanent ? pipeline.job_retry.max_retries : 0
   const started: Record<string, { runs: number; records: number }> = {}
   if (e.children.length && ran && state !== 'failed') {
     started[e.children[0].pipeline_name] = { runs: 1, records: Math.round(fetched * 0.4) }
@@ -730,7 +721,7 @@ export function jobAt(e: Execution, index: number): Job {
       record_skip_reasons: skipReasons,
       steps,
       timeline: ran && state !== 'running' ? timelineOf(steps, duration ?? 1000, fetched, dedup, state) : [],
-      step_retries: state === 'failed' && !neverRetried ? { [`destination:${pipeline.destination.type === 'api' ? 'ApiDestination' : 'KafkaDestination'}`]: 2 } : {},
+      step_retries: state === 'failed' && !permanent ? { [`destination:${pipeline.destination.type === 'api' ? 'ApiDestination' : 'KafkaDestination'}`]: 2 } : {},
       retry_count: retries,
       trace_id: null,
       error_history: err
