@@ -44,13 +44,13 @@ class Execution(Base):
     deduplicated_jobs: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
-        default=host_now,
+        default=utc_now(),
         nullable=False,
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime,
-        default=host_now,
-        onupdate=host_now,
+        default=utc_now(),
+        onupdate=utc_now(),
         nullable=False,
     )
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)

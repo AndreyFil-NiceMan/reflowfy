@@ -1389,6 +1389,8 @@ class WorkerExecutor(JobParking):
 
         # Both the summary and the full traceback are kept on the job.
         stats.success = False
+        if stats.ending is metrics.JobOutcome.SKIPPED:
+            stats.ending = None  # dropped, then timed out before that was written
         stats.records_output = 0  # what it meant to send; what arrived is not known
         stats.error = error_text
         stats.error_type = failure_type(e)

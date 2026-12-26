@@ -24,6 +24,7 @@ from reflowfy.sources.base import (
     ConnectedSource,
     SourceContractError,
     with_positive_ints,
+    constructor_settings,
 )
 from reflowfy.sources.step_fetch import MAX_THREADS, is_lookup
 from reflowfy.core.exceptions import SourceError
@@ -696,6 +697,13 @@ class ElasticSource(ConnectedSource[Elasticsearch]):
         }
         _refuse_objects_in_terms(base_query)
         super().__init__(config)
+
+    @classmethod
+    def _narrowed(cls, config: Dict[str, Any], **changes: Any) -> "ElasticSource":
+        """As every source's, without what a user's subclass keeps in ``config`` for itself:
+        its slices are plain ``ElasticSource``s, which refuse a setting they do not know."""
+        known = CLIENT_SETTINGS.union(constructor_settings(ElasticSource) or ())
+        return super()._narrowed({k: v for k, v in config.items() if k in known}, **changes)
 
     def _checked_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
         mode = config.get("window_mode")

@@ -53,7 +53,7 @@ class MockSource(BaseSource):
         data = self.config["data"]
         size = self.config["batch_size"]
         for i in range(0, len(data), size):
-            yield MockSource._narrowed(self.config, data=data[i : i + size])
+            yield MockSource(data=data[i : i + size], batch_size=size)
 
     def health_check(self) -> bool:
         return True
