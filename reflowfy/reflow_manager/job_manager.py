@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Dict, Any, List, Optional, Tuple
 from sqlalchemy.orm import Session
 from sqlalchemy import (
+    Select,
     Text,
     case,
     cast,
@@ -20,6 +21,7 @@ from sqlalchemy import (
 )
 from reflowfy.observability.logging import get_logger
 from reflowfy.reflow_manager.job_history import ERROR_TYPE
+from reflowfy.store.failed_rows import add_waiting, wait_again
 from reflowfy.store.db_clock import database_now, utc_in, utc_now
 from reflowfy.store.job_row import queued
 from reflowfy.store.models import Execution, Job, JobRecordChunk
@@ -428,9 +430,11 @@ class JobManager:
                         },
                     )
                 return cancelled
-            cancelled += self._cancel_unstarted(job_ids, unstarted)
+            cancelled += self._cancel_unstarted(execution_id, job_ids, unstarted)
 
-    def _cancel_unstarted(self, job_ids: List[str], unstarted: List[ColumnElement[bool]]) -> int:
+    def _cancel_unstarted(
+        self, execution_id: str, job_ids: List[str], unstarted: List[ColumnElement[bool]]
+    ) -> int:
         """Cancel those of these jobs still ``unstarted``, in one commit."""
         now = utc_now()
         cancelled = (
@@ -451,8 +455,28 @@ class JobManager:
             Job.job_id.in_(job_ids), Job.state == JobState.CANCELLED
         )
         self.db.execute(delete(JobRecordChunk).where(JobRecordChunk.job_id.in_(cancelled_ids)))
+        self._failed_records_wait_again(execution_id, cancelled_ids)
         self.db.commit()
         return cancelled
+
+    def _failed_records_wait_again(
+        self, execution_id: str, cancelled_ids: Select[Tuple[str]]
+    ) -> None:
+        """Those that the cancelled jobs were to run again and sent none of."""
+        unsent = cancelled_ids.where(func.coalesce(Job.parked_sent, 0) == 0)
+        result = self.db.execute(wait_again(execution_id, unsent))
+        returned = int(getattr(result, "rowcount", 0))
+        if returned:
+            self.db.execute(add_waiting(execution_id, returned))
+            logger.info(
+                "%d failed record(s) wait again: the run ended before they were run again",
+                returned,
+                extra={
+                    "event": "failed_records_returned",
+                    "execution_id": execution_id,
+                    "records": returned,
+                },
+            )
 
     def requeue_in_flight(self, execution_id: str) -> int:
         """Put every dispatched or running job back in the queue. For a loop that holds the

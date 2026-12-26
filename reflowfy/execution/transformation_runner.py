@@ -139,6 +139,18 @@ class StepWatcher(Protocol):
     def chosen(self, chain: List[Any]) -> Any:
         """The last of ``chain`` runs next, after the others; returns the step to run for it."""
 
+    def running(self, runtime_params: Dict[str, Any]) -> None:
+        """The step begins."""
+
+    def ran(
+        self,
+        records: List[Any],
+        runtime_params: Dict[str, Any],
+        origins: Optional[List[int]],
+    ) -> Optional[List[int]]:
+        """The step gave ``records``, which came from the job's records ``origins`` (None: not
+        known). Returns those of a step that stands in for another, else ``origins``."""
+
 
 _step_watcher: ContextVar[Optional[StepWatcher]] = ContextVar("reflowfy_step_watcher", default=None)
 
@@ -683,6 +695,8 @@ async def _apply_steps(
             # A per-record step retries each record itself; a batch step is
             # retried here, on the batch it was given.
             retry = None if mode == StepMode.PER_RECORD else _step_retry(transformation)
+            if watcher is not None:
+                watcher.running(runtime_params)
             next_input = await run_in_thread(lambda: input_per_attempt(transformed, retry))
             given: List[Any] = []
             before: Any = None
@@ -735,6 +749,12 @@ async def _apply_steps(
             if lineage is not None and mode != StepMode.PER_RECORD:
                 told = (given, runtime_params)
                 await run_in_thread(lineage.through_batch_step, given, transformed, before, told)
+            if watcher is not None:
+                origins = watcher.ran(
+                    transformed, runtime_params, lineage.origins if lineage else None
+                )
+                if lineage is not None:
+                    lineage.origins = origins
             if getattr(pipeline, "validate_steps", False):
                 await run_in_thread(_check_step_output, transformation, transformed, applied)
             skipped = sum(skip_reasons.values()) if skip_reasons else None

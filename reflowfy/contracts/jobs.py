@@ -156,6 +156,8 @@ class FailedRecord(Answer):
     created_at: Timestamp
     #: The job that ran it again (None: it still waits).
     retry_job_id: Optional[str]
+    #: That job's state: it may wait, or have failed or been cancelled.
+    retry_state: Optional[str] = None
 
 
 class FailedJobPage(Answer):

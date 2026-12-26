@@ -37,6 +37,7 @@ from reflowfy.sources.static import StaticSource
 from reflowfy.store.models import Execution, FailedRecord, Job, PipelineStart, ProcessedRecord
 from reflowfy.testing import apply_transformation
 from reflowfy.worker import failed_records as storage
+from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.job_stats import JobStats, add_steps, step_entry
 
 # As pytest names it (no package here): a second name would register its steps twice.
@@ -419,7 +420,7 @@ class TestTheSteps:
         result = apply_transformation(price(), _records(2))
         records, skip_reasons = result
         assert (_ids(records), skip_reasons) == ([0], {})
-        assert [kept.position for kept in result.failed] == [1]
+        assert [kept.position for kept in result.failed_records] == [1]
 
 
 def _failed(db: Any) -> List[Any]:
@@ -761,7 +762,7 @@ class TestRunningThemAgain:
         assert (new.state, new.batch_number, new.attempts) == ("pending", 1, 0)
         assert new.job_payload["job_id"] == new.job_id
         assert new.job_payload["job_params"] == {"region": "eu"}
-        assert [(r.record, r.retry_job_id) for r in _failed(db)] == [(None, new.job_id)] * 2
+        assert [r.retry_job_id for r in _failed(db)] == [new.job_id] * 2
         (log,) = _events(caplog, "failed_records_requeued")
         assert (log.records, log.jobs) == (2, 1)
 
@@ -824,6 +825,67 @@ class TestRunningThemAgain:
         assert client.get("/executions/nope/failed-records").status_code == 404
         assert client.post("/executions/nope/retry-failed-records").status_code == 404
         assert client.get("/executions/e/failed-records").json() == []
+
+    @pytest.mark.parametrize("parked_sent", [None, 0])
+    async def test_a_cancelled_retry_gives_them_back(
+        self, db, db_file, monkeypatch, client, resumed, caplog, parked_sent
+    ) -> None:
+        caplog.set_level("INFO")
+        out = _Sent()
+        await _ran(db, db_file, monkeypatch, out, 1, 3)
+        text = {"id": 3, "q": "{{ 6*7 }}"}
+        db.query(FailedRecord).filter_by(position=3).update({"record": text})
+        db.commit()
+        client.post("/executions/e/retry-failed-records")
+        db.query(Job).filter(Job.job_id != "j").update({"parked_sent": parked_sent})
+        db.commit()
+        assert client.post("/executions/e/cancel").json()["cancelled_jobs"] == 1
+
+        assert _execution(db).records_failed == 2
+        rows = [(r.position, r.record, r.retry_job_id) for r in _failed(db)]
+        assert rows == [(1, {"id": 1}, None), (3, text, None)]
+        (log,) = _events(caplog, "failed_records_returned")
+        assert log.records == 2
+
+        assert client.post("/executions/e/retry-failed-records").json()["requeued"] == 2
+        (new,) = db.query(Job).filter(Job.state == "pending").all()
+        bad.clear()
+        out.sent.clear()
+        assert await _run(db_file, new.job_payload, job_id=new.job_id) is True
+        assert _ids(out.sent) == [1, 3] and out.sent[1]["q"] == "{{ 6*7 }}"
+
+    @pytest.mark.parametrize("tokens", [0, 5])
+    async def test_a_retry_in_hand_as_its_run_ends_gives_them_back_if_it_sent_none(
+        self, db, db_file, monkeypatch, client, resumed, tokens
+    ) -> None:
+        await _ran(db, db_file, monkeypatch, _Sent(), 1, 3)
+        client.post("/executions/e/retry-failed-records")
+        (new,) = db.query(Job).filter(Job.job_id != "j").all()
+        worker = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_file}")
+        db.query(Job).filter(Job.job_id != "j").update({"state": "running", "claimed_by": "w"})
+        db.commit()
+        stats = JobStats()
+        stats.claim_token = "w"
+        stats.ending = metrics.JobOutcome.RECORD_RATE_STOPPED
+        stats.records_output = tokens
+        await worker._save_outcome("e", new.job_id, stats)
+        await worker.close()
+        assert db.query(Job).filter(Job.state == "cancelled").count() == 1
+        assert _execution(db).records_failed == (2 if tokens == 0 else 0)
+        waiting = [r.position for r in _failed(db) if r.retry_job_id is None]
+        assert waiting == ([1, 3] if tokens == 0 else [])
+
+    async def test_one_cancelled_half_way_sends_none_twice(
+        self, db, db_file, monkeypatch, client, resumed
+    ) -> None:
+        await _ran(db, db_file, monkeypatch, _Sent(), 1, 3)
+        client.post("/executions/e/retry-failed-records")
+        db.query(Job).filter(Job.job_id != "j").update({"parked_sent": 1})
+        db.commit()
+        client.post("/executions/e/cancel")
+        assert _execution(db).records_failed == 0
+        states = {r["retry_state"] for r in client.get("/executions/e/failed-records").json()}
+        assert states == {"cancelled"}
 
     async def test_a_large_number_goes_in_parts(self, db, db_file, monkeypatch) -> None:
         from reflowfy.reflow_manager import failed_records

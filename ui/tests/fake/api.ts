@@ -880,7 +880,7 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
       // As the manager does: so many at once, each now in a job of its own.
       const waiting = (db.failedRecords[e.execution_id] ?? []).filter((r) => r.retry_job_id === null)
       const taken = waiting.slice(0, db.retriedAtOnce)
-      for (const r of taken) r.retry_job_id = `j-again-${r.position}`
+      for (const r of taken) Object.assign(r, { retry_job_id: `j-again-${r.position}`, retry_state: 'pending' })
       if (taken.length > 0) Object.assign(e, { state: 'running', completed_at: null, records_failed: waiting.length - taken.length })
       return ok('POST /executions/{execution_id}/retry-failed-records', { execution_id: e.execution_id, requeued: taken.length, left: waiting.length - taken.length })
     }

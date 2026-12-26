@@ -18,7 +18,7 @@ from reflowfy import SkipRecord, transformation
 from reflowfy.core.exceptions import PermanentDestinationError
 from reflowfy.execution.content_dedup import SENT, RecordsInFlight, claim_record_hashes
 from reflowfy.observability import metrics
-from reflowfy.store.models import Execution, Job, JobRecordChunk, ProcessedRecord
+from reflowfy.store.models import Execution, FailedRecord, Job, JobRecordChunk, ProcessedRecord
 from reflowfy.worker import job_store, record_claims
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.job_stats import JobStats
@@ -280,12 +280,18 @@ async def test_a_job_whose_execution_ended_does_not_wait(db, db_file, monkeypatc
     _add_job(db, "first", state="running", execution_id="e1")
     await _hold(db_file, "first", 2)
     _set(db, (Execution, Execution.execution_id == "e"), state="failed")
+    failed = {"transformation": "t", "error_type": "E", "error_message": "m", "size_bytes": 9}
+    db.add(FailedRecord(job_id="o", position=4, execution_id="e", retry_job_id="j", **failed))
+    db.commit()
     assert await _run(db_file, _payload(dedup_check=True)) is True
     job = _job(db)
     assert (job.state, job.parked_sent, job.parked_records) == ("cancelled", None, None)
     assert job.next_attempt_at is None
     assert db.query(JobRecordChunk).count() == 0
     assert _events(caplog, "job_cancelled") and not _events(caplog, "dedup_waiting")
+    # The failed records it was to run again wait again: it sent none.
+    assert db.query(FailedRecord).one().retry_job_id is None
+    assert db.query(Execution).filter_by(execution_id="e").one().records_failed == 1
 
 
 async def test_a_slice_sent_as_its_run_was_cancelled_stays_sent(db, db_file, monkeypatch) -> None:

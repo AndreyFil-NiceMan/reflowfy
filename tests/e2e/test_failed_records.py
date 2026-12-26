@@ -395,7 +395,7 @@ class TestInAProjectsOwnTests:
         assert [record["id"] for record in result.sent] == [1, 3, 4, 5]
 
         step = apply_transformation(e2e_fr_price, [{"id": 1}, {"id": 2}])
-        assert [kept.position for kept in step.failed] == [1]
+        assert [kept.position for kept in step.failed_records] == [1]
 
     def test_a_fixture_fails_when_other_records_do(self) -> None:
         fixture = record_fixture("e2e_fr_local")
@@ -403,6 +403,19 @@ class TestInAProjectsOwnTests:
         NO_PRICE[:] = [2, 3]
         with pytest.raises(AssertionError, match="failed_records"):
             run_fixture(fixture)
+
+    def test_a_fixture_with_a_frozen_step_before_sets_the_same_ones_aside(
+        self, tmp_path: Any
+    ) -> None:
+        LocalPipeline.steps = [e2e_fr_holds, e2e_fr_looks, e2e_fr_price]
+        HELD[:] = [1]
+        fixture = record_fixture("e2e_fr_local", freeze_steps=["e2e_fr_holds", "e2e_fr_looks"])
+        path = fixture.save(tmp_path / "frozen.json")
+        HELD.clear()  # a frozen step does not run again
+        run_fixture(path)
+        NO_PRICE[:] = [3]
+        with pytest.raises(AssertionError, match="failed_records.*position: 1 → 2"):
+            run_fixture(path)
 
     def test_the_error_of_a_failed_job_says_which_record_and_why(self) -> None:
         LocalPipeline.steps = [e2e_fr_copy, e2e_fr_copy, e2e_fr_price]

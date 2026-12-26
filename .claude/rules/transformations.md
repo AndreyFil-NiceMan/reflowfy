@@ -207,8 +207,7 @@ reflowfy-docs `docs/operations/failed-records.md`.
   job's: over all its steps, and for a job sent in slices over all of them (`stored_so_far`), whose
   last slice tells that every record failed. A `RecordContractError` is a bug, never kept.
 - **Stored in the commit that finishes the job** (`JobStore._write_job_row`; per slice in a parked
-  job): table `failed_records`, PK `(job_id, position)`, contents deferred and cleared by the
-  retry. A job dropped with `SkipJob` stores them too. One that fails, is retried by `job_retry` or
+  job): table `failed_records`, PK `(job_id, position)`, contents deferred. A job dropped with `SkipJob` stores them too. One that fails, is retried by `job_retry` or
   waits for another's records calls `JobStats.forget_kept()`: it runs again whole.
   `executions.records_failed` counts the waiting ones; `records_in` leaves them out (the job that
   runs them again counts them).
@@ -220,10 +219,15 @@ reflowfy-docs `docs/operations/failed-records.md`.
   `MAX_RETRIED` (1000) a call, and reopens the run in the same commit. One that fails again is set aside again;
   when it is alone in its job, that job fails and `/retry-failed` runs it. 409 while paused or
   planning.
+- **A retry job cancelled before it sent anything gives its records back** (`store/failed_rows.py`),
+  in the commit that cancels it. Three writers cancel a job, and each does it: `JobManager._cancel_unstarted`,
+  the worker's `_write_job_row` (rate stop) and `_wait_for_other_job`. One that had sent some does not.
+- A frozen fixture step (`--freeze-step`) saves which record each of its output came from
+  (`step_origins`, through `StepWatcher.ran`), else a replay could keep nothing after it.
 - Not in ClickHouse (that needs a schema version) and not for destinations. The retention sweep
   treats a run with waiting records like one with failed jobs. **Manager and workers must both know
   it**: an old worker refuses `"keep"` when it imports the pipeline.
-- Observability: `record_failed` (warning, per record), `failed_records_requeued`; `records_failed`
+- Observability: `record_failed` (warning, per record), `failed_records_requeued`, `failed_records_returned`; `records_failed`
   in the job's stats and per step; `reflowfy_records_failed_total{pipeline, transformation}`. Map:
   `docs/features/failed-records.toml`; tests `tests/unit/test_failed_records.py`,
   `test_failed_records_local.py`, E2E and distributed `test_failed_records.py`.

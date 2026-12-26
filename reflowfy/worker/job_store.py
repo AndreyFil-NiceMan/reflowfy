@@ -40,6 +40,7 @@ from reflowfy.store.db_clock import utc_now
 from reflowfy.store.db_errors import is_deadlock, is_unreachable
 from reflowfy.store.db_settings import async_engine_settings
 from reflowfy.store.db_settings import database_url as env_database_url
+from reflowfy.store.failed_rows import add_waiting, wait_again
 from reflowfy.store.job_row import drop_chunks, queued, without_plan
 from reflowfy.store.pool_settings import pool_settings
 from reflowfy.store.rate_budget import version
@@ -716,6 +717,9 @@ class JobStore:
                 if retry_in is None and state in _FINISHED:
                     await self._add_record_counts(db, execution_id, stats_dict)
 
+                if state == JobState.CANCELLED and not (stats.parked_sent or stats.records_output):
+                    await self._failed_records_wait_again(db, execution_id, job_id)
+
                 if stats.kept:
                     await insert_failed(db, execution_id, job_id, stats.kept)
 
@@ -734,6 +738,19 @@ class JobStore:
             except Exception:
                 await db.rollback()
                 raise
+
+    @staticmethod
+    async def _failed_records_wait_again(db: AsyncSession, execution_id: str, job_id: str) -> None:
+        """Those that this job, cancelled before it sent any, was to run again."""
+        result = await db.execute(wait_again(execution_id, [job_id]))
+        returned = int(getattr(result, "rowcount", 0))
+        if returned:
+            await db.execute(add_waiting(execution_id, returned))
+            logger.info(
+                "%d failed record(s) wait again: the run ended before they were run again",
+                returned,
+                extra={"event": "failed_records_returned", "records": returned},
+            )
 
     @staticmethod
     async def _add_record_counts(
@@ -949,7 +966,7 @@ class JobStore:
             async with self._async_session() as db:
                 row = (
                     await db.execute(
-                        select(Job.stats, Execution.state)
+                        select(Job.stats, Execution.state, Job.execution_id)
                         .join(Execution, Execution.execution_id == Job.execution_id)
                         .where(*self._owned(job_id, stats.claim_token))
                         # A /cancel waits for this commit, then finds the job pending.
@@ -979,6 +996,8 @@ class JobStore:
                         **without_plan(),
                     )
                     await db.execute(drop_chunks(job_id))
+                    if not stats.parked_sent:
+                        await self._failed_records_wait_again(db, row[2], job_id)
                 result = await db.execute(
                     update(Job).where(*self._owned(job_id, stats.claim_token)).values(**values)
                 )

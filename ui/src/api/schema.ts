@@ -414,6 +414,7 @@ export interface FailedRecord {
   error_message: string
   created_at: string | null
   retry_job_id: string | null
+  retry_state?: string | null
   [key: string]: unknown
 }
 

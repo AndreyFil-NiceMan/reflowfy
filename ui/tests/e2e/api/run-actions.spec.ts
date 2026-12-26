@@ -242,11 +242,20 @@ test.describe('failed records', () => {
     await expect(toast(page)).toContainText('Running 2 records again. 1 more wait: retry again for those.')
     await expect(state(page, 'running')).toBeVisible()
     await expect(records(page)).toContainText('1 waiting to run again')
-    await expect(records(page)).toContainText('ran it again')
+    await expect(records(page)).toContainText('runs it again')
     await more(page, 'Retry failed records')
     await expect(toast(page)).toContainText('Running 1 record again.')
-    await expect(records(page)).toContainText('all ran again')
+    await expect(records(page)).toContainText('none waiting to run again')
     expect(api.sent('POST', /retry-failed-records$/)).toHaveLength(2)
+  })
+
+  test('are not said to have run when their job failed, waits or was cancelled', async ({ page, api, server }) => {
+    setAside(api, { records_failed: 0 })
+    const states = ['completed', 'deduplicated', 'failed', 'cancelled', 'dispatched']
+    api.db.failedRecords[DONE] = states.map((retry_state, i) => failedRecord(i, { retry_job_id: `j-${i}`, retry_state }))
+    await open(page, `/executions?run=${DONE}&view=errors`, server)
+    const said = ['ran it again', 'ran it again', 'failed again', 'cancelled', 'runs it again']
+    for (const [i, words] of said.entries()) await expect(records(page).getByRole('row').nth(i + 1)).toContainText(words)
   })
 
   test('of a paused run wait until it goes on', async ({ page, api, server }) => {

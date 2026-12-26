@@ -45,7 +45,7 @@ class _Output(NamedTuple):
 class StepResult(_Output):
     """What one transformation returned. Unpacks as ``records, skip_reasons``."""
 
-    failed: Tuple[KeptRecord, ...] = ()
+    failed_records: Tuple[KeptRecord, ...] = ()
     """The records it failed on and set aside (``on_error="keep"``)."""
 
 
@@ -64,7 +64,9 @@ def apply_transformation(
 
     A failure raises ``TransformationError``, as it does in a job, with the cause
     on ``.original_error`` and the record on ``.culprit_record``. ``SkipJob`` is
-    raised as it is.
+    raised as it is. With ``on_error="keep"`` a record that fails raises nothing: it is
+    left out of the records and is in ``.failed_records`` of what this returns, unless every
+    record or more than a job may keep failed.
 
     Example:
         >>> out, skips = apply_transformation(add_tax, make_records([{"amount": 10.0}]),
@@ -97,7 +99,7 @@ def apply_transformation(
     for refusal in active.refused[refused_before:]:
         raise refusal
     result = StepResult(out, dict(applied.skip_reasons or {}))
-    result.failed = applied.kept
+    result.failed_records = applied.kept
     return result
 
 

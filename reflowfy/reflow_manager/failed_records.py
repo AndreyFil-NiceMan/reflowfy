@@ -34,8 +34,9 @@ class Retried(NamedTuple):
 
 def failed_records(db: Session, execution_id: str, limit: int, offset: int) -> List[Dict[str, Any]]:
     """A page of the run's failed records without their contents: those waiting first."""
-    rows = db.scalars(
-        select(FailedRecord)
+    rows = db.execute(
+        select(FailedRecord, Job.state)
+        .outerjoin(Job, Job.job_id == FailedRecord.retry_job_id)
         .where(FailedRecord.execution_id == execution_id)
         .order_by(
             FailedRecord.retry_job_id.isnot(None),
@@ -46,7 +47,7 @@ def failed_records(db: Session, execution_id: str, limit: int, offset: int) -> L
         .limit(limit)
         .offset(offset)
     )
-    return [public_row(row) for row in rows]
+    return [{**public_row(row), "retry_state": state} for row, state in rows]
 
 
 def retry_failed_records(db: Session, execution_id: str) -> Retried:
@@ -126,6 +127,6 @@ def _new_job(db: Session, job_id: str, failed: List[FailedRecord]) -> None:
             FailedRecord.job_id == job_id,
             FailedRecord.position.in_([row.position for row in failed]),
         )
-        .values(retry_job_id=new_id, record=None)
+        .values(retry_job_id=new_id)
         .execution_options(synchronize_session=False)
     )

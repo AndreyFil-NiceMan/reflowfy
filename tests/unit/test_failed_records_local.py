@@ -13,7 +13,9 @@ from reflowfy.cli.main import app
 from reflowfy.core.exceptions import TransformationError
 from reflowfy.core.record_steps import record_name
 from reflowfy.sources.mock import MockSource
-from reflowfy.testing import record_fixture, run_fixture, run_pipeline
+from reflowfy.core.registry import pipeline_registry
+from reflowfy.testing import FixtureError, load_fixture, record_fixture, run_fixture, run_pipeline
+from reflowfy.testing.fixtures import replay
 from testing_support import isolated_registry
 
 BAD: List[int] = []
@@ -98,6 +100,60 @@ class TestTestingToolkit:
         BAD[:] = [2, 3]
         with pytest.raises(AssertionError, match=r"failed_records: 1 item\(s\) → 2"):
             run_fixture(fixture)
+
+
+LOOKED_UP: List[int] = []
+
+
+@transformation("fl_read_db", per_record=True)
+def read_db(record: Any, params: Any) -> Any:
+    LOOKED_UP.append(record["data"]["id"])
+    return {**record, "seen": True}
+
+
+@transformation("fl_newest_first")
+def newest_first(records: Any, params: Any) -> Any:
+    return sorted(records, key=lambda r: -r["data"]["id"])
+
+
+class TestAFrozenStepBefore:
+    """``--freeze-step``: a replay gives the step's saved output, and still knows which
+    record each came from."""
+
+    @pytest.fixture(autouse=True)
+    def chain(self, monkeypatch: Any) -> List[Any]:
+        steps: List[Any] = [read_db, newest_first, price]
+        monkeypatch.setattr(
+            type(pipeline_registry.get("fl_prices")),
+            "define_transformations",
+            lambda self, records, params: steps,
+        )
+        LOOKED_UP.clear()
+        return steps
+
+    @pytest.mark.parametrize(
+        "frozen", [["fl_read_db"], ["fl_newest_first"], ["fl_read_db", "fl_newest_first"]]
+    )
+    def test_records_are_set_aside_as_without_it(self, tmp_path: Any, frozen: List[str]) -> None:
+        recorded = record_fixture("fl_prices", freeze_steps=frozen)
+        fixture = load_fixture(recorded.save(tmp_path / "f.json"))
+        looked_up = len(LOOKED_UP)
+        (kept,) = replay(fixture).failed_records
+        assert (kept.position, kept.record["data"]["id"]) == (1, 2)
+        assert kept.error.culprit_key == "id 2"
+        assert (len(LOOKED_UP) == looked_up) is ("fl_read_db" in frozen)
+        run_fixture(fixture)
+
+    def test_not_after_a_step_that_makes_new_records(self, chain: List[Any]) -> None:
+        chain[:] = [rebuild, price]
+        with pytest.raises(FixtureError, match="made new records"):
+            record_fixture("fl_prices", freeze_steps=["fl_rebuild"])
+
+    def test_the_step_that_fails_can_be_frozen(self) -> None:
+        """What it failed on is not in its output, and the replay does not run it."""
+        fixture = record_fixture("fl_prices", freeze_steps=["fl_price"])
+        assert replay(fixture).failed_records == []
+        run_fixture(fixture)
 
 
 class TestTheNameOfARecord:

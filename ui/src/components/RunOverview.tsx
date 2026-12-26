@@ -55,7 +55,7 @@ export const UnreadValue = ({ failed }: { failed: boolean }) => <span className=
 /** The states its jobs are in. Until /stats is read, only those of the jobs that have ended are known. */
 export const jobStates = (e: Execution) => JOB_STATES.filter((s) => e.jobs[s] > 0 && (e.stats_read || isOver(e) || ['completed', 'failed', 'deduplicated'].includes(s)))
 
-export function RunOverview({ e, unread, errors, set, ask }: { e: Execution; unread: boolean; errors: ReturnType<typeof useErrorGroups>; set: SetSpot; ask: (what: Ask) => void}) {
+export function RunOverview({ e, unread, errors, set, ask }: { e: Execution; unread: boolean; errors: ReturnType<typeof useErrorGroups>; set: SetSpot; ask: (what: Ask) => void }) {
   const pipeline = useStore((s) => s.pipelines.find((p) => p.name === e.pipeline_name))
   const parent = useStore((s) => s.executions.find((x) => x.execution_id === e.parent_execution_id))
   const clock = useNow(1000)

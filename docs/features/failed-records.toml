@@ -136,12 +136,15 @@ metrics = ["reflowfy_records_failed_total"]
 [[cover]]
 what = """The run lists its failed records (never their contents), and a retry puts only those in new
 jobs of the same run, through every step, at most MAX_RETRIED a call. Refused while the run is
-paused or planned."""
+paused or planned. When the run ends before that job sent any, they wait again; the list says what
+became of the job of each."""
 crosses = "services"
 source = [
     "reflowfy/reflow_manager/failed_records.py",
     "reflowfy/reflow_manager/app.py",
     "reflowfy/reflow_manager/schemas.py",
+    "reflowfy/reflow_manager/job_manager.py",
+    "reflowfy/store/failed_rows.py",
     "reflowfy/contracts/__init__.py",
     "reflowfy/contracts/executions.py",
     "reflowfy/contracts/jobs.py",
@@ -155,17 +158,23 @@ unit = [
     "tests/unit/test_failed_records.py::TestRunningThemAgain::test_of_an_unknown_run_and_of_one_without_any",
     "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_large_number_goes_in_parts",
     "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_record_is_data_and_never_a_template",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_cancelled_retry_gives_them_back",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_one_cancelled_half_way_sends_none_twice",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_retry_in_hand_as_its_run_ends_gives_them_back_if_it_sent_none",
+    "tests/unit/test_dedup_in_flight.py::test_a_job_whose_execution_ended_does_not_wait",
 ]
 e2e = [
     "tests/e2e/test_failed_records.py::test_only_the_records_that_timed_out_run_again",
     "tests/e2e/test_failed_records.py::test_a_run_that_is_paused_or_unknown_retries_nothing",
+    "tests/e2e/test_transform_per_slice.py::test_failed_records_wait_again_when_their_retry_is_cancelled",
+    "tests/e2e/test_transform_per_slice.py::test_and_when_a_worker_had_it_in_hand_but_sent_none",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_failed_records.py::test_only_the_failed_records_run_again_whoever_asks",
 ]
 
 [cover.observability]
-logs = ["failed_records_requeued"]
+logs = ["failed_records_requeued", "failed_records_returned"]
 
 [[cover]]
 what = """A job sent in slices keeps the failed records of every slice, whichever worker sends it."""
@@ -214,7 +223,7 @@ none = "the sweep and the hook already log what they purge and fire; the count i
 
 [[cover]]
 what = """reflowfy test and reflowfy.testing list the records a run set aside, and a fixture fails when
-others do."""
+others do, also one with a frozen step before."""
 crosses = "nothing"
 source = [
     "reflowfy/cli/commands/preview_report.py",
@@ -231,12 +240,16 @@ unit = [
     "tests/unit/test_failed_records_local.py::TestReflowfyTest::test_json_lists_them_all",
     "tests/unit/test_failed_records_local.py::TestTestingToolkit::test_a_run_hands_them_over",
     "tests/unit/test_failed_records_local.py::TestTestingToolkit::test_a_fixture_fails_when_others_fail",
+    "tests/unit/test_failed_records_local.py::TestAFrozenStepBefore::test_records_are_set_aside_as_without_it",
+    "tests/unit/test_failed_records_local.py::TestAFrozenStepBefore::test_not_after_a_step_that_makes_new_records",
+    "tests/unit/test_failed_records_local.py::TestAFrozenStepBefore::test_the_step_that_fails_can_be_frozen",
     "tests/unit/test_failed_records.py::TestTheSteps::test_apply_transformation_shows_them",
 ]
 e2e = [
     "tests/e2e/test_failed_records.py::test_reflowfy_test_lists_them",
     "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_a_run_and_a_step_hand_over_the_failed_records",
     "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_a_fixture_fails_when_other_records_do",
+    "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_a_fixture_with_a_frozen_step_before_sets_the_same_ones_aside",
 ]
 
 [cover.observability]

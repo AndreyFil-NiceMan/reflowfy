@@ -25,8 +25,22 @@ from reflowfy import (
     start_pipeline,
     transformation,
 )
+from reflowfy.execution.content_dedup import (
+    claim_record_hashes,
+    compute_record_hash,
+    destination_identity,
+)
+from reflowfy.reflow_manager.failed_records import retry_failed_records
+from reflowfy.reflow_manager.manager import ReflowManager
 from reflowfy.reflow_manager.rate_limiter import RateLimiter
-from reflowfy.store.models import Execution, FailedRecord, Job, PipelineStart, RateLimitState
+from reflowfy.store.models import (
+    Execution,
+    FailedRecord,
+    Job,
+    PipelineStart,
+    ProcessedRecord,
+    RateLimitState,
+)
 from reflowfy.store.token_bucket import record_bucket_key
 from reflowfy.worker.executor import WorkerExecutor
 from tests.e2e.conftest import SQL_CONNECTION_URL
@@ -175,20 +189,39 @@ class _Case:
         db.commit()
         RateLimiter(db).set_bucket_rate(record_bucket_key(pipeline, self.run), 6000)
 
+    @property
+    def payload(self) -> Dict[str, Any]:
+        return {
+            "schema_version": 2,
+            "execution_id": self.run,
+            "job_id": self.run,
+            "pipeline_name": self.pipeline,
+            "source": {"type": "StaticSource", "config": {"records": self.records}},
+            "metadata": {
+                "record_rate_limit": 6000,
+                "runtime_params": {"run": self.run, "mode": self.mode, **self.params},
+            },
+        }
+
     async def deliver(self, worker: WorkerExecutor) -> bool:
-        return await worker.execute_job(
-            {
-                "schema_version": 2,
-                "execution_id": self.run,
-                "job_id": self.run,
-                "pipeline_name": self.pipeline,
-                "source": {"type": "StaticSource", "config": {"records": self.records}},
-                "metadata": {
-                    "record_rate_limit": 6000,
-                    "runtime_params": {"run": self.run, "mode": self.mode, **self.params},
-                },
-            }
-        )
+        return await worker.execute_job(self.payload)
+
+    def retry(self) -> Any:
+        """The run ended, and its failed records are in a new job: that one."""
+        self.db.expire_all()
+        self.db.query(Job).filter_by(job_id=self.run).update({"job_payload": self.payload})
+        self.db.query(Execution).filter_by(execution_id=self.run).update({"state": "completed"})
+        self.db.commit()
+        assert retry_failed_records(self.db, self.run).requeued == 2
+        jobs = self.db.query(Job).filter(Job.execution_id == self.run, Job.job_id != self.run)
+        return jobs.filter(Job.state == "pending").one()
+
+    @property
+    def waiting(self) -> List[Any]:
+        """The failed records no job runs again, and how many their run counts."""
+        self.db.expire_all()
+        rows = self.db.query(FailedRecord).filter_by(execution_id=self.run, retry_job_id=None)
+        return [sorted(r.position for r in rows), self.db.get(Execution, self.run).records_failed]
 
     @property
     def job(self) -> Any:
@@ -222,7 +255,7 @@ async def case(check_postgres, monkeypatch):
         for made in cases:
             db.query(PipelineStart).filter_by(parent_job_id=made.run).delete()
             db.query(FailedRecord).filter_by(job_id=made.run).delete()
-            db.query(Job).filter_by(job_id=made.run).delete()
+            db.query(Job).filter_by(execution_id=made.run).delete()
             key = record_bucket_key(made.pipeline, made.run)
             db.query(RateLimitState).filter_by(pipeline_name=key).delete()
             db.query(Execution).filter_by(execution_id=made.run).delete()
@@ -505,3 +538,50 @@ async def test_a_failed_record_that_json_cannot_hold_fails_the_job(case):
     job = made.job
     assert job.state == "failed" and "it is not JSON (ValueError)" in job.error_message
     assert made.run not in sent and made.kept == []
+
+
+async def test_failed_records_wait_again_when_their_retry_is_cancelled(case):
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6]}
+    await _to_the_end(made, worker)
+    made.retry()
+    assert made.waiting == [[], 0]
+    cancelled = ReflowManager(made.db, execution_mode="local").cancel_execution(made.run)
+    assert cancelled is not None and cancelled.cancelled_jobs == 1
+    assert made.waiting == [[2, 6], 2]
+
+    again = made.retry()
+    assert [r["id"] for r in again.job_payload["source"]["config"]["records"]] == [2, 6]
+    sent.pop(made.run)
+
+
+@pytest.mark.parametrize("in_hand", ["waits for its rate", "waits for another job"])
+async def test_and_when_a_worker_had_it_in_hand_but_sent_none(case, in_hand):
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6]}
+    await _to_the_end(made, worker)
+    retry = made.retry()
+    payload = {**retry.job_payload, "schema_version": 2}
+    payload["metadata"]["runtime_params"]["bad"] = []  # what made them fail is fixed
+    if in_hand == "waits for its rate":  # its bucket goes as the run ends
+        key = record_bucket_key(made.pipeline, made.run)
+        made.db.query(RateLimitState).filter_by(pipeline_name=key).delete()
+    else:
+        payload["dedup_check"] = True
+        other = Job(job_id=f"{made.run}-o", execution_id=made.run, state="running", job_payload={})
+        made.db.add(other)
+        made.db.commit()
+        where = destination_identity(Keep({"run": made.run}))
+        hashes = [compute_record_hash(made.pipeline, {"id": 2}, where)]
+        await claim_record_hashes(worker._async_session, hashes, other.job_id)
+        made.db.query(Execution).filter_by(execution_id=made.run).update({"state": "failed"})
+    made.db.commit()
+
+    assert await worker.execute_job(payload) is True
+
+    made.db.query(ProcessedRecord).filter_by(job_id=f"{made.run}-o").delete()
+    made.db.commit()
+    made.db.expire_all()
+    assert made.db.get(Job, payload["job_id"]).state == "cancelled"
+    assert made.waiting == [[2, 6], 2]
+    assert sent.pop(made.run) == [0, 1, 3, 4, 5, 7, 8, 9, 10, 11]

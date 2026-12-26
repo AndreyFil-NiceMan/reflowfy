@@ -21,7 +21,7 @@
 | Resume | `POST /executions/{id}/resume` | Starts a new dispatch loop. |
 | Cancel | `POST /executions/{id}/cancel` | Marks unstarted jobs `cancelled`; running jobs finish. A finished run answers 409. |
 | Retry failed | `POST /executions/{id}/retry-failed?error_contains=` | Requeues failed jobs, reopens the run, restarts its loop. |
-| Retry failed records | `POST /executions/{id}/retry-failed-records` | Runs only the records set aside again, in new jobs of the same run, 1000 a call. 409 while paused or planned. |
+| Retry failed records | `POST /executions/{id}/retry-failed-records` | Runs only the records set aside again, in new jobs of the same run, 1000 a call. 409 while paused or planned. When the run ends before a retry sent any, its records wait again. |
 | Force state | `PATCH /executions/{id}/state` | Only `failed` or `cancelled`, from a non-terminal state. Everything else answers 422. |
 
 ## What keeps a run alive
