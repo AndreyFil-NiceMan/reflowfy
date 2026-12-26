@@ -54,6 +54,8 @@ pyright needs the casts. Behind a TLS-intercepting proxy set `E2E_PYTHON_IMAGE` 
   (tests, scripts, a version bump), *console* (`ui/`), *normal* (the framework), *protected*
   (dispatch, claims, leases, parking, duplicate protection, rate limits, the job message, database
   columns, secrets). Only the user picks another.
+- **A new feature is planned first**: `docs/factory/planning.md`. A plan, three agents that check
+  it, then the user approves it. Nothing is built before that.
 - A normal or protected change starts with its coverage map, `docs/features/<feature>.toml`: one
   `[[cover]]` per promise, each with **one new test at the cheapest level that shows it, which
   fails on the code before the change**.
@@ -142,6 +144,9 @@ before it becomes a sentence here.** What only a reader can judge:
 - A change to what users see changes the **reflowfy-docs** repository too (the `docs` gate).
 
 ## Where things are
+
+`docs/README.md` says which document answers which question; `docs/reference/README.md` is the index
+of what Reflowfy does for its users, a small file per area. Read the index, then only what you need.
 
 Claude Code loads a rules file by itself when you **read or edit** a file of its area with its own
 tools, not when a shell command does. Before a change made by shell, or a question about an area,

@@ -158,6 +158,7 @@ VERSION_LINE = re.compile(r"""(?:__version__ = |version: |appVersion: )["']?[\w.
 PROTECTED = (
     ".feature-gates/",
     "scripts/feature_gate.py",
+    "scripts/feature_plan.py",
     ".claude/settings.json",
     ".claude/settings.local.json",
     ".github/workflows/",
@@ -375,6 +376,9 @@ def map_problems(base: str, files: list[str]) -> list[str]:
     path, entries, found = load_map(files)
     if found:
         return found
+    from feature_plan import problems_of_map  # beside this file; only here, for who imports us
+
+    found += [f"{path}: {p}" for p in problems_of_map(tomllib.loads((ROOT / path).read_text()))]
     mapped: set[str] = set()
     for i, entry in enumerate(entries, 1):
         where = f"{path} [[cover]] #{i}"
@@ -1012,6 +1016,8 @@ touches, list its other options and the settings, fields and types that can reac
 the ones that change what it does. Most bugs that got past earlier reviews were of this kind:
 the new part was right on its own and wrong with something that was already there.
 
+Read docs/factory/known-mistakes.md: the kinds of bug this project has had again and again.
+
 Find out by running: write small scripts in a temporary folder outside the repository (never
 change the repository itself) that call the changed code with the values you doubt, and read
 what comes back. Read the code of a library when the answer depends on it. A service you cannot
@@ -1123,7 +1129,9 @@ def review_prompt(gate: str) -> str:
     files = changed_files(base)
     maps = [f for f in files if f.startswith("docs/features/") and f.endswith(".toml")]
     listed = (f"The coverage map {', '.join(maps)} lists what\nthe change promises and the test that "
-              "proves each promise.") if maps else ""
+              "proves each promise. Where it names a plan (`plan = `), the user approved that plan:\n"
+              "a difference between it and the code is a blocker. Where it says `no_plan` although a\n"
+              "user writes or sees something new, that is one too.") if maps else ""
     prompt = REVIEW_PROMPT.replace("<base>", base).replace("<map>", listed)
     if "console" in lanes(base, files):
         prompt += "\n" + CONSOLE_READING
