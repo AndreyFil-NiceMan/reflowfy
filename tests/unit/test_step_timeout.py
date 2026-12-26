@@ -171,6 +171,8 @@ class TestBatchTimeout:
     def test_it_must_be_over_zero(self):
         with pytest.raises(ValueError, match="timeout must be > 0"):
             transformation("ut_to_batch_zero", timeout=0)
+        with pytest.raises(ValueError, match="timeout must be > 0"):
+            transformation("ut_to_batch_nan", timeout=float("nan"))
 
 
 @transformation("ut_to_blocks", per_record=True, timeout=0.3, on_error="skip")
@@ -268,6 +270,28 @@ class TestBlockingStep:
         _, (step,) = await _apply(short_block)
         assert step.blocked_seconds is None and warnings() == []
 
+    async def test_a_block_of_exactly_a_second_is_named(self, warnings):
+        @transformation("ut_to_one_second")
+        async def one_second(records: Any, runtime_params: Any) -> Any:
+            time.sleep(1)
+            return records
+
+        _, (step,) = await _apply(one_second)
+        assert step.blocked_seconds is not None and len(warnings()) == 1
+
+    async def test_a_subclass_timeout_that_is_no_number_says_so(self):
+        @transformation("ut_to_base_batch")
+        async def waits(records: Any, runtime_params: Any) -> Any:
+            await asyncio.sleep(0)
+            return records
+
+        class Wrong(waits):
+            name = "ut_to_wrong_timeout"
+            timeout = "5"
+
+        with pytest.raises(TransformationError, match="ut_to_wrong_timeout"):
+            await _apply(Wrong())
+
     async def test_a_subclass_keeps_its_own_timeout_attribute(self, warnings):
         class OwnTimeout(AsyncTransformation):
             name = "ut_to_own_timeout"
@@ -299,6 +323,17 @@ class TestLoopWatch:
                 time.sleep(0.2)
                 await asyncio.sleep(0.1)
         assert 0.25 <= watch.held < 1
+
+    async def test_a_block_reads_as_long_as_it_was(self):
+        """Blocks back to back each lost up to 50 ms, and read as no block at all."""
+        blocked = 0.0
+        with async_utils.LoopWatch() as watch:
+            for _ in range(10):
+                started = time.monotonic()
+                time.sleep(0.12)
+                blocked += time.monotonic() - started
+                await asyncio.sleep(0)
+        assert blocked - 0.05 <= watch.held <= blocked * 1.5
 
     async def test_a_task_the_step_started_counts(self):
         async def child() -> None:

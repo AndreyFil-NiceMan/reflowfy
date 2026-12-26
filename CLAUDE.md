@@ -601,7 +601,7 @@ signatures return `X | Awaitable[X]` so an async override type-checks. The other
 and the other two failed with unrelated `TypeError`s. Tests:
 `tests/unit/test_source_and_hook_contracts.py`; E2E `tests/e2e/test_streaming_source.py`.
 
-**Blocking.** A `timeout` (per record, or for the whole batch of an `async def`) only ends an `await`. `LoopWatch` (`core/async_utils.py`) measures how long each async step held the loop (up to 50 ms short per hold; under 0.1 s not counted); a second in all, or half the step's own `timeout`, logs the warning `step_blocks_event_loop` and puts `blocked_ms` on the step in `stats.steps` (a failed step has only the log line): the records beside the blocking one time out in its place. An `AsyncTransformation` subclass has no `timeout` knob (the attribute may be its client's). Map: `docs/features/step-timeout.toml`.
+**Blocking.** A `timeout` (per record, or for the whole batch of an `async def`) only ends an `await`. `LoopWatch` (`core/async_utils.py`) measures how long each async step held the loop (up to 20 ms long per hold; under 0.1 s not counted; busy Python threads of the process look the same, and the message says so); a second in all, or half the step's own `timeout`, logs the warning `step_blocks_event_loop` and puts `blocked_ms` on the step in `stats.steps` (a failed step has only the log line): the records beside the blocking one time out in its place. An `AsyncTransformation` subclass has no `timeout` knob (the attribute may be its client's). Map: `docs/features/step-timeout.toml`.
 
 Observability: `AppliedStep.mode` / `.concurrency` (worker debug log, `reflowfy test -v`);
 per-step durations stay in `JobStats.transformation_times`. Running a step async adds no job

@@ -100,9 +100,9 @@ _WAIT_FOR_DROPS_A_STOP = sys.version_info < (3, 12)
 
 async def _wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
     """``asyncio.wait_for(make(), timeout)``, but that a stop is never dropped (see above),
-    and while ``reflowfy test`` follows started pipelines the time runs followed from this job's depth take while the call
-    waits is not counted (one blocks the loop, so a sibling record waits on it too), so a
-    child never trips a step's timeout while the step's own time still does.
+    and that the time of pipelines ``reflowfy test`` follows from this job's depth meanwhile
+    is not counted (one blocks the loop, so a sibling record waits on it too): a child never
+    trips a step's timeout, while the step's own time still does.
 
     Raises ``asyncio.TimeoutError``, as ``asyncio.wait_for`` does.
     """
@@ -132,15 +132,18 @@ async def _wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
 
 
 class LoopWatch:
-    """How long code that does not ``await`` held the event loop, from ``with`` to its end.
+    """How long the event loop stood still, from ``with`` to its end.
 
     A callback due every ``EVERY`` seconds measures how late it runs, so it sees whatever
-    holds the loop: the watched coroutine, or any task it started. Nothing else could run
-    meanwhile, and no ``timeout`` could stop it. A hold reads up to ``EVERY`` too short,
-    and one that reads under ``SLOW`` is not counted.
+    holds the loop: code of the watched coroutine that does not ``await``, or of any task it
+    started. Nothing else could run meanwhile, and no ``timeout`` could stop it. Busy Python
+    threads of the process hold it up too, and look the same from here.
+
+    A hold began at some point of the ``EVERY`` seconds before the callback was due, so it
+    reads up to ``EVERY`` too long, never too short. One under ``SLOW`` is not counted.
     """
 
-    EVERY = 0.05
+    EVERY = 0.02
     #: A shorter hold is ordinary work between two awaits (what asyncio's debug mode calls slow).
     SLOW = 0.1
 
@@ -168,8 +171,9 @@ class LoopWatch:
     def _measure(self) -> None:
         # A pipeline that `reflowfy test` runs at the call holds the loop only there.
         late = self._loop.time() - self._due - (follow_seconds() - self._followed)
-        if late >= self.SLOW:
-            self.held += late
+        held = late + self.EVERY
+        if held >= self.SLOW:
+            self.held += held
 
 
 def call_user_code(fn: Callable[..., T], *args: Any) -> T:

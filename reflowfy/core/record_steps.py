@@ -60,7 +60,7 @@ def check_on_error(owner: str, on_error: object) -> None:
 
 def check_timeout(owner: str, timeout: Optional[float]) -> None:
     """Raise ``ValueError`` unless a decorator's ``timeout`` is over 0 seconds (or None)."""
-    if timeout is not None and timeout <= 0:
+    if timeout is not None and not timeout > 0:  # NaN too
         raise ValueError(f"{owner}: timeout must be > 0")
 
 

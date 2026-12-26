@@ -264,8 +264,8 @@ def _step_retry(transformation: Any) -> Optional[RetryConfig]:
 
 
 BLOCKED_SECONDS = 1.0
-"""An ``async def`` step that held the event loop this long, or for half its own ``timeout``
-(the records beside it were waiting for something too), is reported."""
+"""An ``async def`` step during which the event loop stood still this long, or for half its own
+``timeout`` (the records beside it were waiting for something too), is reported."""
 
 
 def _report_blocking(step: AsyncTransformation, mode: str, held: float) -> Optional[float]:
@@ -276,18 +276,21 @@ def _report_blocking(step: AsyncTransformation, mode: str, held: float) -> Optio
     """
     # A hand-written AsyncTransformation may keep a `timeout` of its own, for its client say.
     ours = isinstance(step, (RecordTransformation, DecoratedTransformation))
-    timeout: Optional[float] = getattr(step, "timeout", None) if ours else None
+    own = getattr(step, "timeout", None) if ours else None
+    # A subclass can set anything: what is no number fails the step itself, with its reason.
+    timeout = own if isinstance(own, (int, float)) else None
     # Its code runs in a thread: only C code that keeps the GIL holds the loop from there.
     in_a_thread = isinstance(step, SyncRecordTransformation)
     if in_a_thread or held < min(BLOCKED_SECONDS, (timeout or 2 * BLOCKED_SECONDS) / 2):
         return None
     logger.warning(
-        "Transformation %s blocked the event loop for %.1fs: nothing else could go on, the "
-        "job's other records included, and timeout= cannot stop such code. Await an async "
-        "client (httpx.AsyncClient, asyncio.sleep), or write the step as a plain def "
-        "(without timeout=)",
-        step_name(step),
+        "The event loop stood still for %.1fs while transformation %s ran: the job's other "
+        "records had to wait, and timeout= cannot stop that. Usually the step calls something "
+        "that blocks: await an async client (httpx.AsyncClient, asyncio.sleep), or write the "
+        "step as a plain def (without timeout=). Long calculations in threads of this process "
+        "do it too",
         held,
+        step_name(step),
         extra={
             "event": "step_blocks_event_loop",
             "transformation": step_name(step),

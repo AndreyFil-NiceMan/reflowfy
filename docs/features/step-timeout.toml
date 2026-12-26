@@ -20,6 +20,7 @@ unit = [
     "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_call_that_answers_its_own_timeout_is_heard",
     "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_class_that_extends_the_step_sets_its_own",
     "tests/unit/test_step_timeout.py::TestBatchTimeout::test_it_must_be_over_zero",
+    "tests/unit/test_step_timeout.py::TestBlockingStep::test_a_subclass_timeout_that_is_no_number_says_so",
 ]
 e2e = [
     "tests/e2e/test_step_timeout.py::test_a_batch_step_past_its_timeout_fails_the_job",
@@ -31,7 +32,7 @@ e2e = [
 e2e_dist = [
     "tests/e2e_distributed/test_step_timeout.py::test_a_batch_step_past_its_timeout_fails_its_job_only_once",
 ]
-guards = { "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_library_that_ends_its_own_wait_by_cancelling_is_no_stop" = "a step that recovers from its own library's cancel worked before the change and must go on working", "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_call_that_answers_its_own_timeout_is_heard" = "a step may answer its own timeout with a fallback, as before", "tests/e2e/test_step_timeout.py::test_a_step_that_answers_its_own_timeout_keeps_its_records" = "the same, on the services and in reflowfy test" }
+guards = { "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_library_that_ends_its_own_wait_by_cancelling_is_no_stop" = "a step that recovers from its own library's cancel worked before the change and must go on working", "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_call_that_answers_its_own_timeout_is_heard" = "a step may answer its own timeout with a fallback, as before (a whole step hears it from Python 3.11 on)", "tests/e2e/test_step_timeout.py::test_a_step_that_answers_its_own_timeout_keeps_its_records" = "the same, on the services and in reflowfy test" }
 
 [cover.observability]
 none = "a timeout is an ordinary step failure: the job_failed line, stats.error_type and jobs_failed_total already say TimeoutError"
@@ -56,6 +57,8 @@ unit = [
     "tests/unit/test_step_timeout.py::TestBlockingStep::test_a_subclass_keeps_its_own_timeout_attribute",
     "tests/unit/test_step_timeout.py::TestBlockingStep::test_a_sync_step_runs_in_a_thread_and_is_never_named",
     "tests/unit/test_step_timeout.py::TestLoopWatch::test_holds_add_up_and_waits_do_not_count",
+    "tests/unit/test_step_timeout.py::TestLoopWatch::test_a_block_reads_as_long_as_it_was",
+    "tests/unit/test_step_timeout.py::TestBlockingStep::test_a_block_of_exactly_a_second_is_named",
     "tests/unit/test_step_timeout.py::TestLoopWatch::test_a_task_the_step_started_counts",
     "tests/unit/test_step_timeout.py::TestLoopWatch::test_a_pipeline_reflowfy_test_follows_does_not",
     "tests/unit/test_step_timeout.py::TestOnTheJobRow::test_the_step_says_how_long_it_blocked",
