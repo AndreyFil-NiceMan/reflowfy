@@ -72,7 +72,11 @@ def main() -> None:
     parser.add_argument("--release", default="next", help="what to call the row")
     args = parser.parse_args()
     repo = repository()
-    since = api(f"repos/{repo}/releases/tags/{args.since}")["published_at"]
+    # Looked up in the list, so what was typed is never part of an address.
+    published = {r["tag_name"]: r["published_at"] for r in api(f"repos/{repo}/releases?per_page=100")}
+    if args.since not in published:
+        parser.error(f"no release {args.since!r}; the last ones: {', '.join(list(published)[:5])}")
+    since = published[args.since]
     line = row(
         args.release,
         merged_since(repo, since),
