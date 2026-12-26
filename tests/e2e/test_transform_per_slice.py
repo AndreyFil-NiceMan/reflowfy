@@ -577,7 +577,10 @@ async def test_and_when_a_worker_had_it_in_hand_but_sent_none(case, in_hand):
         made.db.query(Execution).filter_by(execution_id=made.run).update({"state": "failed"})
     made.db.commit()
 
-    assert await worker.execute_job(payload) is True
+    # Another worker's: the first may still hold tokens of the run, and would not ask for any.
+    another = WorkerExecutor(database_url=SQL_CONNECTION_URL)
+    assert await another.execute_job(payload) is True
+    await another.close()
 
     made.db.query(ProcessedRecord).filter_by(job_id=f"{made.run}-o").delete()
     made.db.commit()
