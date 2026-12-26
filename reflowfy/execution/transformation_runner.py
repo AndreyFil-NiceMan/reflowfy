@@ -14,8 +14,22 @@ runs in a thread, so it never stalls that loop (and with it the Kafka heartbeat)
 import asyncio
 import copy
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, timedelta
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple, Type, cast
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Generator,
+    List,
+    NamedTuple,
+    Optional,
+    Protocol,
+    Tuple,
+    Type,
+    cast,
+)
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import await_user_code, call_hook, run_in_thread
@@ -102,6 +116,29 @@ class AppliedStep(NamedTuple):
     def delta(self) -> int:
         """Records added (positive) or dropped (negative) by this step."""
         return self.records_out - self.records_in
+
+
+class StepWatcher(Protocol):
+    """Follows the steps of the jobs run inside :func:`watching_steps` (``reflowfy.testing``)."""
+
+    def resolving(self) -> None:
+        """``define_transformations`` is about to be called."""
+
+    def chosen(self, chain: List[Any]) -> Any:
+        """The last of ``chain`` runs next, after the others; returns the step to run for it."""
+
+
+_step_watcher: ContextVar[Optional[StepWatcher]] = ContextVar("reflowfy_step_watcher", default=None)
+
+
+@contextmanager
+def watching_steps(watcher: Optional[StepWatcher]) -> Generator[None, None, None]:
+    """Tell ``watcher`` about each step of the jobs run inside."""
+    token = _step_watcher.set(watcher)
+    try:
+        yield
+    finally:
+        _step_watcher.reset(token)
 
 
 def add_pass(total: List[AppliedStep], ran: List[AppliedStep]) -> List[AppliedStep]:
@@ -405,8 +442,13 @@ async def apply_transformations_iteratively_async(
             ``max_steps`` is exceeded.
     """
     applied: List[AppliedStep] = []
+    watcher = _step_watcher.get()
     try:
-        return await _apply_steps(pipeline, original_records, runtime_params, max_steps, applied)
+        # Not for what a step runs itself: a chain of its own is not this job's.
+        with watching_steps(None):
+            return await _apply_steps(
+                pipeline, original_records, runtime_params, max_steps, applied, watcher
+            )
     except SkipJob as exc:
         # The job is dropped, but what ran before it did happen: hand those steps
         # (and their SkipRecord reasons) to the caller, which reports them beside
@@ -468,11 +510,14 @@ async def _apply_steps(
     runtime_params: Dict[str, Any],
     max_steps: int,
     applied: List[AppliedStep],
+    watcher: Optional[StepWatcher],
 ) -> Tuple[List[Any], List[AppliedStep]]:
     transformed = original_records
     decides_steps = _decides_steps(pipeline)
 
     async def resolve() -> List[Any]:
+        if watcher is not None:
+            watcher.resolving()
         # Called before every step: it fetches a source once, and a start asked for here,
         # which was asked for once per step, is refused by its origin (request_start).
         with remembering(), origin_scope(ORIGIN_DEFINE_TRANSFORMATIONS):
@@ -498,6 +543,8 @@ async def _apply_steps(
             )
 
         transformation = current[len(applied)]
+        if watcher is not None:
+            transformation = watcher.chosen(current[: len(applied) + 1])
         mode = StepMode.SYNC
         concurrency: Optional[int] = None
         skip_reasons: Optional[Dict[str, int]] = None
