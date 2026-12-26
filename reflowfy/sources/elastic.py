@@ -178,8 +178,26 @@ def _on_pit(resolved: Dict[str, Any]) -> Dict[str, Any]:
     return {"sort": ["_shard_doc"], **resolved["base_query"], "pit": _pit(resolved)}
 
 
-def _first_sort_key(base_query: Dict[str, Any]) -> Tuple[str, str]:
-    """``(field, "asc"|"desc")`` of the query's first sort key, for range windows.
+class _SortKey(NamedTuple):
+    """A query's first sort key."""
+
+    field: str
+    order: str  # "asc" or "desc"
+    options: Dict[str, Any]  # as written, its order included
+
+    def with_options(self, **more: str) -> "_SortKey":
+        return self._replace(options={**self.options, **more})
+
+    def sorting(self, resolved: Dict[str, Any]) -> Dict[str, Any]:
+        """``resolved`` with this key as its query's first."""
+        sort: Any = resolved["base_query"]["sort"]
+        others: List[Any] = cast(List[Any], sort)[1:] if isinstance(sort, list) else []
+        first = {self.field: {"order": self.order, **self.options}}
+        return {**resolved, "base_query": {**resolved["base_query"], "sort": [first, *others]}}
+
+
+def _first_sort_key(base_query: Dict[str, Any]) -> _SortKey:
+    """The query's first sort key, for range windows.
 
     Range windows cut the result set by value of this key, so it must be a real field.
     ``_shard_doc`` / ``_doc`` / ``_score`` (and no sort at all) order documents in
@@ -191,6 +209,7 @@ def _first_sort_key(base_query: Dict[str, Any]) -> Tuple[str, str]:
         first = cast(List[Any], sort)[0]
     field: Optional[str] = None
     order = "asc"
+    options: Dict[str, Any] = {}
     if isinstance(first, str):
         field = first
     elif isinstance(first, dict) and len(first) == 1:  # pyright: ignore[reportUnknownArgumentType]
@@ -199,7 +218,8 @@ def _first_sort_key(base_query: Dict[str, Any]) -> Tuple[str, str]:
         if isinstance(opts, str):
             order = opts
         elif isinstance(opts, dict):
-            order = str(cast(Dict[str, Any], opts).get("order", "asc"))
+            options = cast(Dict[str, Any], opts)
+            order = str(options.get("order", "asc"))
     if not field or field in ("_shard_doc", "_doc", "_score") or order not in ("asc", "desc"):
         got = "no sort" if sort is None else f"got {first!r}"
         raise SourceError(
@@ -208,7 +228,7 @@ def _first_sort_key(base_query: Dict[str, Any]) -> Tuple[str, str]:
             f'[{{"@timestamp": "asc"}}] — the windows are ranges of that field ({got})',
             None,
         )
-    return field, order
+    return _SortKey(field, order, options)
 
 
 # A date sort value as text. The number is milliseconds or nanoseconds by the field's type,
@@ -354,18 +374,8 @@ def _range_clause(
     return {"range": {field: bounds}}
 
 
-def _with_sort_options(
-    resolved: Dict[str, Any], field: str, order: str, **options: str
-) -> Dict[str, Any]:
-    """``resolved`` with ``options`` on its query's first sort key (``field``)."""
-    sort: Any = resolved["base_query"]["sort"]
-    keys: List[Any] = list(cast(List[Any], sort)) if isinstance(sort, list) else [sort]
-    first: Any = keys[0]
-    own: Any = cast(Dict[str, Any], first)[field] if isinstance(first, dict) else {}
-    if isinstance(own, str):  # {"field": "desc"}
-        own = {}
-    keys[0] = {field: {"order": order, **own, **options}}
-    return {**resolved, "base_query": {**resolved["base_query"], "sort": keys}}
+def _is_one_job(count: int, docs_per_job: int, max_slices: int) -> bool:
+    return count <= docs_per_job or max_slices <= 1
 
 
 def _windows(count: int, docs_per_job: int, max_slices: int) -> Tuple[int, int]:
@@ -375,11 +385,10 @@ def _windows(count: int, docs_per_job: int, max_slices: int) -> Tuple[int, int]:
     1000 windows of 5, and the 1024-window count used to plan one empty job at the end.
     A cap by ``max_slices`` is logged: it used to override ``docs_per_job`` silently.
     """
+    if _is_one_job(count, docs_per_job, max_slices):
+        return 1, count
     wanted = ceil(count / docs_per_job)
-    windows = min(wanted, max_slices)
-    if windows <= 1:
-        return windows, count
-    size = ceil(count / windows)
+    size = ceil(count / min(wanted, max_slices))
     windows = ceil(count / size)
     if wanted > max_slices:
         logger.info(
@@ -403,13 +412,17 @@ class _Bucket:
         self.lo, self.hi, self.count = lo, hi, count
 
 
-class _PlannedEdges:
-    """What :meth:`ElasticSource._histogram_boundaries` found, and what it cost."""
+class _Counted:
+    """An Elasticsearch client that counts what planning asks through it."""
 
-    def __init__(self) -> None:
-        self.boundaries: Optional[List[Any]] = None
-        self.reason: Optional[str] = None
+    def __init__(self, client: Elasticsearch) -> None:
+        self._client = client
         self.requests = 0
+
+    def __getattr__(self, name: str) -> Any:
+        if name in ("search", "count", "field_caps"):
+            self.requests += 1
+        return getattr(self._client, name)
 
 
 def _field_types(caps: Dict[str, Any], field: str) -> "frozenset[str]":
@@ -1131,10 +1144,11 @@ class ElasticSource(ConnectedSource[Elasticsearch]):
         A range matches no document that lacks the field, so those get one more job of
         their own (``window["missing"]``), and the windows are sized on the rest.
         """
-        field, order = _first_sort_key(resolved["base_query"])
+        key = _first_sort_key(resolved["base_query"])
+        field, order = key.field, key.order
         docs_per_job: int = resolved["docs_per_job"]
         max_slices: int = resolved.get("max_slices", 1024)
-        if min(ceil(count / docs_per_job), max_slices) <= 1:
+        if _is_one_job(count, docs_per_job, max_slices):
             yield self  # one job, no range: it reads every document
             return
         if "search_after" in resolved["base_query"]:
@@ -1145,12 +1159,15 @@ class ElasticSource(ConnectedSource[Elasticsearch]):
                 None,
             )
         started = time.monotonic()
+        counted = _Counted(client)
+        client = cast(Elasticsearch, counted)
         self._check_one_value_each(client, resolved, field)
         types = self._types_of(client, resolved, field)
         dates = bool(types) and types <= _DATE_TYPES
         if len(types) > 1 and dates:
             # One index sorts by milliseconds and the other by nanoseconds.
-            resolved = _with_sort_options(resolved, field, order, numeric_type="date_nanos")
+            key = key.with_options(numeric_type="date_nanos")
+            resolved = key.sorting(resolved)
         missing = self._count_missing(client, resolved, field)
         present = count - missing
         if not present:
@@ -1159,28 +1176,26 @@ class ElasticSource(ConnectedSource[Elasticsearch]):
         if num_windows <= 1:
             yield self
             return
-        planned = self._histogram_boundaries(
-            client, resolved, field, order, types, window_size, num_windows
+        boundaries, fallback_reason = self._histogram_boundaries(
+            client, resolved, key, types, window_size, num_windows
         )
         date_format: Optional[str] = None
-        if planned.boundaries is None:
+        method = "histogram"
+        if boundaries is None:
+            method = "scan"
             scanned = resolved
             if dates:
                 date_format = _DATE_EDGE_FORMAT
-                scanned = _with_sort_options(resolved, field, order, format=date_format)
+                scanned = key.with_options(format=date_format).sorting(resolved)
             boundaries = self._scan_boundaries(client, scanned, field, window_size, num_windows)
             boundaries = _fitting_edges(boundaries, types, field)
-            method, requests = "scan", planned.requests + ceil(present / resolved["size"])
             if boundaries and not self._count_window(
                 client, resolved, field, order, boundaries[-1], date_format
             ):
                 # The last edge was the field's last value: the window after it was empty.
                 boundaries.pop()
-            requests += 1
         else:
-            boundaries = _fitting_edges(planned.boundaries, types, field)
-            method, requests = "histogram", planned.requests
-        requests += 3  # the field's type, its values, and the documents without it
+            boundaries = _fitting_edges(boundaries, types, field)
         took = round(time.monotonic() - started, 3)
         logger.info(
             "Planned %d range windows on %s by %s in %.1fs (%d requests)",
@@ -1188,14 +1203,14 @@ class ElasticSource(ConnectedSource[Elasticsearch]):
             field,
             method,
             took,
-            requests,
+            counted.requests,
             extra={
                 "event": "range_windows_planned",
                 "method": method,
-                "fallback_reason": planned.reason,
+                "fallback_reason": fallback_reason,
                 "windows": len(boundaries) + 1,
                 "missing_docs": missing,
-                "requests": requests,
+                "requests": counted.requests,
                 "duration_seconds": took,
             },
         )
@@ -1323,16 +1338,15 @@ class ElasticSource(ConnectedSource[Elasticsearch]):
         self,
         client: Elasticsearch,
         resolved: Dict[str, Any],
-        field: str,
-        order: str,
+        key: _SortKey,
         types: "frozenset[str]",
         window_size: int,
         num_windows: int,
-    ) -> "_PlannedEdges":
-        """Window edges from histogram counts of ``field``, in sort order.
+    ) -> Tuple[Optional[List[Any]], Optional[str]]:
+        """Window edges from histogram counts of the sort field, in sort order.
 
-        ``boundaries`` is None (with the ``reason``) when the field is not numeric or a
-        date, has no values, or the cluster refuses the aggregation: the caller scans.
+        None, and the reason, when the field is not numeric or a date, has no values, or
+        the cluster refuses the aggregation: the caller scans.
 
         One request finds the field's min/max, one buckets the range into
         ``HISTOGRAM_BUCKETS`` equal-width buckets; then up to ``HISTOGRAM_REFINE_ROUNDS``
@@ -1341,25 +1355,21 @@ class ElasticSource(ConnectedSource[Elasticsearch]):
         the running count to ``window_size``. Edges sit on bucket edges, so the windows
         are exact partitions of the axis whatever the bucket counts.
         """
-        index = resolved["index"]
-        planned = _PlannedEdges()
+        index, field = resolved["index"], key.field
         try:
             if not types or not types <= HISTOGRAM_FIELD_TYPES:
-                planned.reason = f"field type {'/'.join(sorted(types)) or 'unknown'}"
-                return planned
+                return None, f"field type {'/'.join(sorted(types)) or 'unknown'}"
             integer = types <= INTEGER_FIELD_TYPES
             matching = _matching(resolved["base_query"])
 
             def aggregate(aggs: Dict[str, Any]) -> Dict[str, Any]:
-                planned.requests += 1
                 body = {**matching, "size": 0, "track_total_hits": False, "aggs": aggs}
                 return cast(Dict[str, Any], _search(client, index=index, body=body)["aggregations"])
 
             bounds = aggregate({"lo": {"min": {"field": field}}, "hi": {"max": {"field": field}}})
             lo, hi = bounds["lo"]["value"], bounds["hi"]["value"]
             if lo is None or hi is None:
-                planned.reason = "no values"
-                return planned
+                return None, "no values"
             interval = _bucket_width(hi - lo + (1 if integer else 0), HISTOGRAM_BUCKETS, integer)
             top = aggregate(
                 {"h": {"histogram": {"field": field, "interval": interval, "min_doc_count": 1}}}
@@ -1390,11 +1400,9 @@ class ElasticSource(ConnectedSource[Elasticsearch]):
                             split[(b.lo, b.hi)] = parts
                 buckets = [nb for b in buckets for nb in split.get((b.lo, b.hi), [b])]
         except (ApiError, TransportError) as e:
-            planned.reason = f"aggregation refused: {type(e).__name__}"
-            return planned
+            return None, f"aggregation refused: {type(e).__name__}"
 
-        planned.boundaries = _cut_buckets(buckets, window_size, num_windows, order, integer)
-        return planned
+        return _cut_buckets(buckets, window_size, num_windows, key.order, integer), None
 
     def split(self, runtime_params: Dict[str, Any]) -> Iterator["ElasticSource"]:
         """:meth:`_split`, with an Elasticsearch error during planning a ``SourceError``.
@@ -1457,7 +1465,7 @@ class ElasticSource(ConnectedSource[Elasticsearch]):
             return
         if docs_per_job:
             max_slices: int = resolved.get("max_slices", 1024)
-            if min(ceil(count / docs_per_job), max_slices) <= 1:
+            if _is_one_job(count, docs_per_job, max_slices):
                 yield self
                 return
             yield from self._split_on_pit(

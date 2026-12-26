@@ -777,7 +777,9 @@ def test_an_edge_that_fits_one_index_only_is_refused() -> None:
     "sort", ["v", {"v": "desc"}, [{"v": {"order": "desc", "missing": "_first"}}]]
 )
 def test_a_sort_option_is_added_to_the_first_key(sort: Any) -> None:
-    changed = elastic._with_sort_options({"base_query": {"sort": sort}}, "v", "desc", format="f")
+    base_query = {"sort": sort}
+    key = elastic._first_sort_key(base_query)._replace(order="desc").with_options(format="f")
+    changed = key.sorting({"base_query": base_query})
     first = changed["base_query"]["sort"][0]["v"]
     assert first["order"] == "desc" and first["format"] == "f"
 

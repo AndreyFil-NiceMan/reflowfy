@@ -63,7 +63,7 @@ def logs() -> Iterator[List[str]]:
 
 
 def test_an_unrecognised_sort_option_defaults_to_ascending() -> None:
-    assert _first_sort_key({"sort": [{"ts": 1}]}) == ("ts", "asc")
+    assert _first_sort_key({"sort": [{"ts": 1}]}) == ("ts", "asc", {})
 
 
 def test_a_malformed_aggregation_is_not_mistaken_for_a_composite() -> None:
