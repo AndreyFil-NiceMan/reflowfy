@@ -64,10 +64,6 @@ Each store action mirrors the manager route a real client would call, so swappin
 | `pauseSchedules` / `resumeSchedules` | `POST /schedules/{pipeline}[/{schedule}]/pause` / `resume` |
 | `scheduleDlq` / `cancelDlq` / `dispatchDlq` | `POST /dlq/schedule`, `DELETE /dlq/jobs/{id}`, `POST /dlq/pipelines/{name}/dispatch` |
 
-Some screens need data the services do not serve yet (marked `PLANNED` in
-`src/api/types.ts`): a paged `GET /executions`, per-execution rate history, and job
-detail with step stats.
-
 ## Data levels
 
 Every screen works with ClickHouse off (D10 of the ClickHouse design). Settings → Data

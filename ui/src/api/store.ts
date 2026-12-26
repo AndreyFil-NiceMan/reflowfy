@@ -30,12 +30,12 @@ import type {
   Execution,
   ExecutionMode,
   ExecutionState,
+  HealthComponent,
   Job,
   JobState,
   Pipeline,
   RunOptions,
   Schedule,
-  ServiceHealth,
   SystemHealth,
 } from './types'
 
@@ -411,7 +411,7 @@ export function mockFindJob(e: Execution, jobId: string): Job | null {
 }
 
 
-const MOCK_SERVICES: ServiceHealth[] = [
+const MOCK_SERVICES: HealthComponent[] = [
   { name: 'API', status: 'ok', detail: '2 replicas · p95 41 ms' },
   { name: 'Manager', status: 'ok', detail: 'leader pod 0 · 6 drive loops' },
   { name: 'Workers', status: 'ok', detail: '6 online · 4 busy' },
@@ -1347,10 +1347,10 @@ async function readStats(id: string) {
 const SERVICE_NAMES: Record<string, string> = { manager: 'Manager', postgres: 'Postgres', kafka: 'Kafka', workers: 'Workers' }
 
 /** Each service: the health probe's, or what the polls themselves say. */
-export function services(health: SystemHealth | null): ServiceHealth[] {
+export function services(health: SystemHealth | null): HealthComponent[] {
   if (!isLive()) return MOCK_SERVICES
   const down = Boolean(state.poll_error)
-  const api: ServiceHealth = {
+  const api: HealthComponent = {
     name: 'API',
     status: down ? 'degraded' : 'ok',
     detail: state.config ? `reflowfy-api ${state.config.version}` : 'answering',
