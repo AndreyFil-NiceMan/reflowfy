@@ -42,7 +42,6 @@ class ElasticLogHandler(logging.Handler):
         queue_max: Optional[int] = None,
     ) -> None:
         super().__init__()
-        self.service_name = service_name
         self.index = index or os.getenv("ELASTIC_LOG_INDEX", "reflowfy-logs")
         self.flush_docs = flush_docs or int(os.getenv("ELASTIC_LOG_FLUSH_DOCS", "2000"))
         self.flush_seconds = flush_seconds or float(os.getenv("ELASTIC_LOG_FLUSH_SECONDS", "1"))
