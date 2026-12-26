@@ -17,117 +17,27 @@ This is not the job lease (``JOB_MAX_ATTEMPTS``): that one re-runs a job whose *
 disappeared (killed, OOM) and never saw an error. This one re-runs a job that *failed*.
 """
 
-import asyncio
-import importlib
-import socket
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple, Type, cast
-from reflowfy.core.exceptions import (
-    DestinationError,
-    PermanentDestinationError,
-    RecordValidationError,
-    SourceError,
-    failure_type,
-    StepOutputError,
-)
-from reflowfy.core.secrets import mask_error_text
+from typing import Any, Dict, Optional, cast
 
-ExceptionTypes = Tuple[Type[BaseException], ...]
+from reflowfy.core.error_match import (
+    ExceptionTypes,
+    asked_wait,
+    default_never_retry,
+    default_retry_on,
+    error_chain,
+    exception_types,
+    load_types,
+    matches,
+    type_name,
+    unless_named,
+)
+from reflowfy.core.exceptions import failure_type
+from reflowfy.core.secrets import mask_error_text
 
 # How many earlier failures a job's stats keep (type + short message each).
 ERROR_HISTORY_MAX = 5
 ERROR_MESSAGE_MAX = 200
-
-
-def default_retry_on() -> ExceptionTypes:
-    """What is retried unless a pipeline says otherwise: errors of something outside the job.
-
-    A source or destination that failed, a timeout, a refused or reset connection.
-    """
-    import httpx
-
-    # dict.fromkeys: asyncio.TimeoutError is TimeoutError since 3.11, listed once, so a
-    # config read back from a job message equals the one that wrote it.
-    return tuple(
-        dict.fromkeys(
-            (
-                SourceError,
-                DestinationError,
-                TimeoutError,
-                asyncio.TimeoutError,
-                ConnectionError,
-                socket.gaierror,
-                httpx.TransportError,
-            )
-        )
-    )
-
-
-def default_never_retry() -> ExceptionTypes:
-    """What is never retried: bad data and bugs, which fail the same way every time.
-
-    ``never_retry`` wins over ``retry_on``: a ``PermanentDestinationError`` (an HTTP 4xx)
-    is a ``DestinationError`` but is not retried. ``TemplateError`` is a ``ValueError``.
-    """
-    return (
-        RecordValidationError,
-        StepOutputError,
-        PermanentDestinationError,
-        KeyError,
-        TypeError,
-        ValueError,
-    )
-
-
-def unless_named(never_retry: ExceptionTypes, retry_on: ExceptionTypes) -> ExceptionTypes:
-    """The default ``never_retry`` minus the classes ``retry_on`` names exactly.
-
-    ``retry_on=(KeyError,)`` used to do nothing: ``KeyError`` is in the default
-    ``never_retry``, which wins. A class named on purpose is retried; a subclass of one
-    is not freed (``retry_on=(DestinationError,)`` still never retries an HTTP 4xx).
-    """
-    return tuple(t for t in never_retry if t not in retry_on)
-
-
-def _type_name(error_type: Type[BaseException]) -> str:
-    return f"{error_type.__module__}.{error_type.__qualname__}"
-
-
-def _load_type(name: str) -> Optional[Type[BaseException]]:
-    """The exception class named ``module.Qual.Name``, or None if it cannot be found."""
-    module_name, _, qualname = name.rpartition(".")
-    # A nested class (module.Outer.Inner): walk back until a module imports.
-    parts: List[str] = [qualname]
-    while module_name:
-        try:
-            obj: Any = importlib.import_module(module_name)
-        except ImportError:
-            module_name, _, head = module_name.rpartition(".")
-            parts.insert(0, head)
-            continue
-        for part in parts:
-            obj = getattr(obj, part, None)
-            if obj is None:
-                return None
-        if isinstance(obj, type) and issubclass(obj, BaseException):
-            return obj
-        return None
-    return None
-
-
-def error_chain(error: BaseException) -> List[BaseException]:
-    """``error`` and what it wraps (``raise ... from`` and ``original_error``), outermost first.
-
-    The framework wraps user errors (``pipeline_step`` turns a ``SourceError`` from a
-    hook into a ``PipelineError``), so a match is looked for along the whole chain.
-    """
-    chain: List[BaseException] = []
-    current: Optional[BaseException] = error
-    while current is not None and current not in chain and len(chain) < 10:
-        chain.append(current)
-        wrapped = current.__cause__ or getattr(current, "original_error", None)
-        current = wrapped if isinstance(wrapped, BaseException) else None
-    return chain
 
 
 def describe_error(error: BaseException) -> Dict[str, str]:
@@ -176,25 +86,15 @@ class JobRetryConfig:
         if self.multiplier < 1:
             raise ValueError(f"JobRetryConfig.multiplier must be >= 1, got {self.multiplier}")
         for name in ("retry_on", "never_retry"):
-            value: Any = getattr(self, name)
-            if isinstance(value, type):
-                value = (value,)  # a single class is accepted
-                object.__setattr__(self, name, value)
-            if not isinstance(value, tuple) or not all(
-                isinstance(t, type) and issubclass(t, BaseException)
-                for t in value  # pyright: ignore[reportUnknownVariableType]
-            ):
-                raise TypeError(f"JobRetryConfig.{name} must be a tuple of exception classes")
+            checked = exception_types(f"JobRetryConfig.{name}", getattr(self, name))
+            object.__setattr__(self, name, checked)
         if self.never_retry == default_never_retry() and self.retry_on != default_retry_on():
             # never_retry left at its default: what retry_on names exactly is retried.
             object.__setattr__(self, "never_retry", unless_named(self.never_retry, self.retry_on))
 
     def should_retry(self, error: BaseException) -> bool:
         """Whether this error may be retried (retries left is the caller's check)."""
-        chain = error_chain(error)
-        if any(isinstance(e, self.never_retry) for e in chain):
-            return False
-        return any(isinstance(e, self.retry_on) for e in chain)
+        return matches(error, self.retry_on, self.never_retry)
 
     def why_not_retried(self, error: BaseException) -> str:
         """Which rule refuses ``error``: never_retry (naming the match) or retry_on.
@@ -224,11 +124,9 @@ class JobRetryConfig:
         except OverflowError:  # past the 1000th retry
             delay = self.max_backoff_seconds
         delay = min(delay, self.max_backoff_seconds)
-        for e in error_chain(error) if error is not None else []:
-            retry_after = getattr(e, "retry_after", None)
-            if isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool):
-                delay = max(delay, min(float(retry_after), self.max_backoff_seconds))
-                break
+        asked = asked_wait(error)
+        if asked is not None:
+            delay = max(delay, min(asked, self.max_backoff_seconds))
         return float(delay)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -239,8 +137,8 @@ class JobRetryConfig:
             "multiplier": self.multiplier,
             "max_backoff_seconds": self.max_backoff_seconds,
             # dict.fromkeys: asyncio.TimeoutError is TimeoutError since 3.11 (listed twice).
-            "retry_on": list(dict.fromkeys(_type_name(t) for t in self.retry_on)),
-            "never_retry": list(dict.fromkeys(_type_name(t) for t in self.never_retry)),
+            "retry_on": list(dict.fromkeys(type_name(t) for t in self.retry_on)),
+            "never_retry": list(dict.fromkeys(type_name(t) for t in self.never_retry)),
         }
 
     @classmethod
@@ -248,18 +146,13 @@ class JobRetryConfig:
         """Rebuild the config from :meth:`to_dict`. An exception class the worker cannot
         import is left out (it could not have been raised there either)."""
 
-        def types(names: Any) -> ExceptionTypes:
-            listed: List[Any] = list(names or [])
-            found = (_load_type(str(n)) for n in listed)
-            return tuple(t for t in found if t is not None)
-
         return cls(
             max_retries=int(data.get("max_retries", 2)),
             backoff_seconds=float(data.get("backoff_seconds", 30.0)),
             multiplier=float(data.get("multiplier", 2.0)),
             max_backoff_seconds=float(data.get("max_backoff_seconds", 600.0)),
-            retry_on=types(data.get("retry_on")),
-            never_retry=types(data.get("never_retry")),
+            retry_on=load_types(data.get("retry_on") or []),
+            never_retry=load_types(data.get("never_retry") or []),
         )
 
     @classmethod
