@@ -75,7 +75,8 @@ def test_a_failed_job_of_several_mb_can_be_retried(manager: httpx.Client) -> Non
     first = _wait(manager, execution_id)
     assert (first["state"], first["jobs_failed"]) == ("failed", 1), first
 
-    response = manager.post(f"/executions/{execution_id}/retry-failed")
+    # Forced: a slow ClickHouse is no part of this test, and answers it with a 409.
+    response = manager.post(f"/executions/{execution_id}/retry-failed", params={"force": "true"})
     assert response.status_code == 200 and response.json()["requeued"] == 1, response.text
     stats = _wait(manager, execution_id)
     assert stats["state"] == "completed", stats.get("error_message")

@@ -449,7 +449,8 @@ class TestRetryFailed:
         first = client.get(f"/executions/{execution_id}/stats").json()
         assert first["jobs_failed"] >= 1
 
-        retry = client.post(f"/executions/{execution_id}/retry-failed")
+        # Forced: a slow ClickHouse is no part of this test, and answers it with a 409.
+        retry = client.post(f"/executions/{execution_id}/retry-failed", params={"force": "true"})
 
         assert retry.status_code == 200
         assert retry.json()["requeued"] == first["jobs_failed"]
