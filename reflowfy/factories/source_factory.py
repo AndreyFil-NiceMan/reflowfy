@@ -6,7 +6,6 @@ user project is rebuilt on the worker the same way a built-in one is: discovery 
 the module on every service, and the worker looks the job's ``source.type`` up here.
 """
 
-import inspect
 import json
 import logging
 import threading
@@ -19,7 +18,12 @@ from reflowfy.core.secrets import (
     literal_secret_fields,
     redact_config,
 )
-from reflowfy.sources.base import BaseSource, register_source_type, source_types
+from reflowfy.sources.base import (
+    BaseSource,
+    constructor_settings,
+    register_source_type,
+    source_types,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -68,10 +72,14 @@ class SourceFactory:
         """
         if type_name not in cls._registry:
             available = ", ".join(sorted(cls._registry)) if cls._registry else "none"
-            raise ValueError(
-                f"Unknown source type: '{type_name}'. Available types: {available}. "
+            fix = (
                 "A custom source must be defined in a module pipeline discovery imports "
                 "(the pipelines/ or sources/ directory) on every service."
+            )
+            if type_name == "S3Source":  # reflowfy.sources leaves it out without boto3
+                fix = "It needs boto3 on every service: pip install boto3."
+            raise ValueError(
+                f"Unknown source type: '{type_name}'. Available types: {available}. {fix}"
             )
         return cls._registry[type_name].from_config(decode_secret_refs(config))
 
@@ -200,24 +208,6 @@ class SourceFactory:
         return redacted
 
 
-def _register_builtin_sources() -> None:
-    """Import the built-in sources: each registers itself when its class is defined."""
-    import reflowfy.sources.api  # noqa: F401  # pyright: ignore[reportUnusedImport]
-    import reflowfy.sources.elastic  # noqa: F401  # pyright: ignore[reportUnusedImport]
-    import reflowfy.sources.mock  # noqa: F401  # pyright: ignore[reportUnusedImport]
-    import reflowfy.sources.sql  # noqa: F401  # pyright: ignore[reportUnusedImport]
-    import reflowfy.sources.static  # noqa: F401  # pyright: ignore[reportUnusedImport]
-
-    try:
-        import reflowfy.sources.s3  # noqa: F401  # pyright: ignore[reportUnusedImport]
-    except ImportError:
-        pass  # boto3 is the optional [s3] extra
-
-
-# Auto-register on import
-_register_builtin_sources()
-
-
 def _warn_left_out(source: BaseSource, config: Dict[str, Any]) -> None:
     """Warn about a constructor argument the worker rebuilds the source without.
 
@@ -231,14 +221,8 @@ def _warn_left_out(source: BaseSource, config: Dict[str, Any]) -> None:
         is not vars(BaseSource)["from_config"].__func__
     ):
         return  # it rebuilds itself its own way
-    parameters = list(inspect.signature(type(source).__init__).parameters.values())[1:]
-    if [p.name for p in parameters] == ["config"]:
-        return
-    left_out = [
-        p.name
-        for p in parameters
-        if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) and p.name not in config
-    ]
+    settings = constructor_settings(type(source)) or []
+    left_out = [setting for setting in settings if setting not in config]
     if left_out:
         logger.warning(
             "Source %s: constructor argument(s) %s are not in its config, so every worker "

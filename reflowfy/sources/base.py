@@ -130,9 +130,8 @@ class BaseSource(ABC):
         subclass that keeps ``BaseSource``'s ``__init__(self, config)`` signature.
         Override it when the constructor takes something else.
         """
-        params = list(inspect.signature(cls.__init__).parameters.values())[1:]
-        if [p.name for p in params] == ["config"]:
-            return cls(config)  # __init__(self, config)
+        if constructor_settings(cls) is None:
+            return cls(config)
         return cls(**config)
 
     @classmethod
@@ -307,6 +306,15 @@ def _shortened(value: Any) -> Any:
             return f"{len(items)} items"
         return [_shortened(item) for item in items]
     return value
+
+
+def constructor_settings(source_class: Type[BaseSource]) -> Optional[List[str]]:
+    """The settings ``source_class`` is built from by name; None: from the ``config`` dict,
+    as ``BaseSource`` itself."""
+    parameters = list(inspect.signature(source_class.__init__).parameters.values())[1:]
+    if [p.name for p in parameters] == ["config"]:
+        return None
+    return [p.name for p in parameters if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)]
 
 
 class AsyncSource(BaseSource):
