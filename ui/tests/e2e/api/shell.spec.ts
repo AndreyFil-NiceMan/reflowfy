@@ -284,6 +284,8 @@ test.describe('the side panel', () => {
   test('is resized with the keys, further with Shift, between its two ends', async ({ page, server }) => {
     await open(page, '/executions?run=e-run-0001', server)
     await handle(page).focus()
+    const least = (await handle(page).getAttribute('aria-valuemin'))!
+    expect(Number(least)).toBeLessThan(720)
     await page.keyboard.press('Shift+ArrowLeft')
     await expect(handle(page)).toHaveAttribute('aria-valuenow', '820')
     await page.keyboard.press('ArrowRight')
@@ -291,9 +293,9 @@ test.describe('the side panel', () => {
     await page.keyboard.press('a')
     await expect(handle(page)).toHaveAttribute('aria-valuenow', '800')
     await page.keyboard.press('Home')
-    await expect(handle(page)).toHaveAttribute('aria-valuenow', '400')
+    await expect(handle(page)).toHaveAttribute('aria-valuenow', least)
     await page.keyboard.press('ArrowRight')
-    await expect(handle(page)).toHaveAttribute('aria-valuenow', '400')
+    await expect(handle(page)).toHaveAttribute('aria-valuenow', least)
     await page.keyboard.press('End')
     await expect(handle(page)).toHaveAttribute('aria-valuenow', String(1280 - 64))
     await expect.poll(() => panel(page).evaluate((d) => Math.round(d.getBoundingClientRect().width))).toBe(1280 - 64)

@@ -7,7 +7,8 @@ const LEVELS = { live: 'Live only (Postgres)', history: 'History (ClickHouse)', 
 const panel = (page: Page) => page.getByRole('dialog', { name: /^Job / })
 const steps = (page: Page) => panel(page).getByRole('region', { name: 'Steps' })
 const names = (page: Page) => steps(page).getByRole('listitem').locator('.js-row .js-name')
-const jobs = (page: Page) => page.getByRole('dialog').first().getByRole('tabpanel').locator('tbody').getByRole('row')
+// By name: the panel of the tab before is still there for a moment.
+const jobs = (page: Page) => page.getByRole('dialog').first().getByRole('tabpanel', { name: /^Jobs/ }).locator('tbody').getByRole('row')
 const range = (page: Page, name: string) => page.getByRole('group', { name: 'Time range' }).getByRole('button', { name, exact: true })
 
 /** The demo's runs move on every two seconds, but not in a tab that is hidden. */
@@ -27,7 +28,7 @@ async function jobsOf(page: Page, pipeline: string, run: string, state: string) 
   await page.getByRole('table').getByRole('row').filter({ has: page.getByRole('cell') }).first().getByRole('cell').first().click()
   const drawer = page.getByRole('dialog', { name: pipeline, exact: true })
   await drawer.getByRole('tab', { name: /^Jobs/ }).click()
-  await drawer.getByRole('tabpanel').getByRole('button', { name: new RegExp(`^${state}`) }).click()
+  await drawer.getByRole('tabpanel', { name: /^Jobs/ }).getByRole('button', { name: new RegExp(`^${state}`) }).click()
   await expect(jobs(page).first()).toContainText(state)
 }
 
