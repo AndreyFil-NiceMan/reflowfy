@@ -117,8 +117,7 @@ class IDBasedAPISource(ConnectedSource[httpx.Client]):
             headers: Custom request headers.
             auth_type: ``"bearer"``, ``"apikey"``, or ``"basic"``.
             auth_token: Credential. For ``"basic"`` pass ``"user:password"``.
-            batch_size: Per-ID mode: IDs grouped per SourceJob. Batch mode:
-                response records grouped per SourceJob.
+            batch_size: Per-ID mode: IDs per job. Batch mode is one job.
             timeout: HTTP request timeout in seconds.
             response_key: Dotted key to extract the records list from the
                 response JSON (e.g. ``"data.users"``). ``None`` means the
@@ -148,10 +147,6 @@ class IDBasedAPISource(ConnectedSource[httpx.Client]):
             "health_check_enabled": health_check_enabled,
         }
         super().__init__(config)
-
-    # ------------------------------------------------------------------
-    # Internal helpers
-    # ------------------------------------------------------------------
 
     @staticmethod
     def _is_per_id_mode(config: Dict[str, Any]) -> bool:
@@ -240,36 +235,19 @@ class IDBasedAPISource(ConnectedSource[httpx.Client]):
         endpoint = with_query(
             _with_id(config["endpoint_template"], _url_id(id_value)), config["params"]
         )
-        method = config["method"]
-
         body = config.get("body")
-        if method in ("GET", "HEAD"):
+        if config["method"] in ("GET", "HEAD"):
             body = None
         elif isinstance(body, dict):
             body = {
                 k: _with_id(v, id_value) if isinstance(v, str) else v
                 for k, v in cast(Dict[str, Any], body).items()
             }
-
-        try:
-            if body is None:
-                response = client.request(method, endpoint)
-            elif isinstance(body, (str, bytes)):
-                response = client.request(method, endpoint, content=body)
-            else:
-                response = client.request(method, endpoint, json=body)
-            if response.status_code == 404:
-                return _NOT_FOUND
-            response.raise_for_status()
-            return _json(response, f" for id {id_value}")
-        except httpx.HTTPStatusError as e:
-            log_response_body(logger, e.response, "id_based_api")  # never in the message
-            raise SourceError(
-                "id_based_api", f"{describe_response(e.response)} for id {id_value}", e
-            )
-        except httpx.RequestError as e:
-            error = SourceError("id_based_api", f"Request failed for id {id_value}: {_what(e)}", e)
-            raise error from (None if _withheld(e) else e)
+        where = f" for id {id_value}"
+        response = _send(client, config["method"], endpoint, body, where)
+        if response.status_code == 404:
+            return _NOT_FOUND
+        return _answer(response, where)
 
     def _fetch_batch(self, client: httpx.Client, config: Dict[str, Any]) -> Records:
         """Send the batch request and return the extracted records.
@@ -277,33 +255,13 @@ class IDBasedAPISource(ConnectedSource[httpx.Client]):
         The request body is ``config["body"]`` verbatim — the caller is
         expected to have placed any IDs into it.
         """
-        method = config["method"]
         endpoint = with_query(config["endpoint_template"], config["params"])
-        body = config.get("body")
-
-        try:
-            if body is None:
-                response = client.request(method, endpoint)
-            elif isinstance(body, (str, bytes)):
-                response = client.request(method, endpoint, content=body)
-            else:
-                response = client.request(method, endpoint, json=body)
-            response.raise_for_status()
-            found = self._extract_records(_json(response), config.get("response_key"))
-            return [wrap_as_record(item) for item in found]
-        except httpx.HTTPStatusError as e:
-            log_response_body(logger, e.response, "id_based_api")  # never in the message
-            raise SourceError("id_based_api", describe_response(e.response), e)
-        except httpx.RequestError as e:
-            error = SourceError("id_based_api", f"Request failed: {_what(e)}", e)
-            raise error from (None if _withheld(e) else e)
-
-    # ------------------------------------------------------------------
-    # Public interface
-    # ------------------------------------------------------------------
+        response = _send(client, config["method"], endpoint, config.get("body"))
+        found = self._extract_records(_answer(response), config.get("response_key"))
+        return [wrap_as_record(item) for item in found]
 
     def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
-        """Fetch resources by ID (local/preview mode)."""
+        """Fetch this job's resources, by ID or in one batch request."""
         client, resolved = self._opened(runtime_params)
         if not self._is_per_id_mode(resolved):
             return self._fetch_batch(client, resolved)
@@ -419,8 +377,28 @@ def id_based_api_source(
     ).with_retry(retry)
 
 
-def _json(response: httpx.Response, where: str = "") -> Any:
-    """The answer's JSON, or an error saying which request got something else (never what)."""
+def _send(
+    client: httpx.Client, method: str, endpoint: str, body: Any, where: str = ""
+) -> httpx.Response:
+    """One request (``where``: which, in an error); ``SourceError`` when it got no answer."""
+    sent: Dict[str, Any] = {}
+    if body is not None:
+        sent = {"content" if isinstance(body, (str, bytes)) else "json": body}
+    try:
+        return client.request(method, endpoint, **sent)
+    except httpx.RequestError as e:
+        error = SourceError("id_based_api", f"Request failed{where}: {_what(e)}", e)
+        raise error from (None if _withheld(e) else e)
+
+
+def _answer(response: httpx.Response, where: str = "") -> Any:
+    """The JSON of a successful answer, or an error saying which request got something else
+    (never what)."""
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as e:
+        log_response_body(logger, e.response, "id_based_api")  # never in the message
+        raise SourceError("id_based_api", f"{describe_response(e.response)}{where}", e)
     try:
         return response.json()
     except ValueError:  # undecodable text too
