@@ -277,11 +277,10 @@ class Job(Base):
         default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
         nullable=False,
     )
+    # On the database's clock, whichever write changes the row: the lease sweep takes a
+    # running job whose updated_at is old for a dead worker's.
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime,
-        default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
-        onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
-        nullable=False,
+        DateTime, nullable=False, default=utc_now(), onupdate=utc_now()
     )
     dispatched_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)

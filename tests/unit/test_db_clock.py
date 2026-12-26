@@ -21,11 +21,13 @@ from reflowfy.reflow_manager import job_history as job_history_mod
 from reflowfy.reflow_manager import job_manager as job_manager_mod
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
+from reflowfy.store import models as models_mod
 from reflowfy.store.db_clock import utc_now
 from reflowfy.store.models import Base, Execution, Job, PipelineStart
 from reflowfy.worker import job_store as job_store_mod
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.job_stats import JobStats
+from reflowfy.worker.parking import ParkPlan
 
 pytestmark = pytest.mark.real_claim
 
@@ -187,6 +189,37 @@ def test_a_worker_whose_clock_runs_behind_stamps_the_database_time(db, db_path, 
     assert row.state == "completed"
     _on_the_database_clock(row.completed_at, before)
     _on_the_database_clock(row.updated_at, before)
+
+
+def test_saving_a_parked_jobs_plan_does_not_age_its_lease(db, db_path, monkeypatch):
+    """updated_at is what the lease sweep reads, by the database's clock. A write that does
+    not name it stamped the worker's own: one that ran behind made its live job look dead,
+    and the sweep handed it to another worker, which sent its records again."""
+    _execution(db)
+    _job(db, "running")
+    worker = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_path}")
+    monkeypatch.setattr(models_mod, "datetime", _BehindClock)
+    before = _utc()
+    try:
+        plan = ParkPlan(records=[{"id": 1}], runtime_params={}, starts=[])
+        assert asyncio.run(worker._save_park_plan("j", None, plan)) is True
+    finally:
+        asyncio.run(worker.close())
+
+    row = _job_row(db)
+    _on_the_database_clock(row.updated_at, before)
+    swept = JobManager(db).reclaim_expired_leases(
+        "e", running_lease_seconds=300, dispatch_lease_seconds=3600, max_attempts=3
+    )
+    assert swept["requeued_running"] == 0
+
+
+def test_a_new_jobs_updated_at_is_the_databases(db, monkeypatch):
+    monkeypatch.setattr(models_mod, "datetime", _BehindClock)
+    before = _utc()
+    _execution(db)
+    _job(db, "pending")
+    _on_the_database_clock(_job_row(db).updated_at, before)
 
 
 def test_a_retried_errors_time_is_the_databases_too(db, db_path, monkeypatch):
