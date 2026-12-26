@@ -14,12 +14,10 @@ from reflowfy.http_auth import build_auth_headers, check_auth_type, with_query
 from reflowfy.observability.logging import get_logger
 from reflowfy.sources.base import (
     WHOLE_RECORD_HINT,
-    BaseSource,
+    ConnectedSource,
     SourceContractError,
     with_positive_ints,
-    without_templates,
 )
-from reflowfy.sources.step_fetch import shared_client
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.health import log_unhealthy
@@ -63,7 +61,7 @@ def _url_id(id_value: Any) -> Any:
     return quote(id_value, safe="")
 
 
-class IDBasedAPISource(BaseSource):
+class IDBasedAPISource(ConnectedSource[httpx.Client]):
     """
     ID-based REST API source with full HTTP method and body control.
 
@@ -149,9 +147,7 @@ class IDBasedAPISource(BaseSource):
             "params": params or {},
             "health_check_enabled": health_check_enabled,
         }
-        self._checked_config(without_templates(config))
         super().__init__(config)
-        self._client: Optional[httpx.Client] = None
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -175,22 +171,8 @@ class IDBasedAPISource(BaseSource):
             "timeout": config["timeout"],
         }
 
-    def disconnect(self) -> None:
-        self._client = None
-
-    def _get_client(self) -> httpx.Client:
-        """Get or create HTTP client."""
-        if self._client is None:
-            settings = self.connection_settings(self.config)
-
-            def create() -> httpx.Client:
-                return httpx.Client(**settings)
-
-            shared = shared_client(self, settings, create, lambda client: client.close())
-            if shared is not None:
-                return shared
-            self._client = create()
-        return self._client
+    def _connect(self, settings: Dict[str, Any], shared: bool) -> httpx.Client:
+        return httpx.Client(**settings)
 
     @staticmethod
     def _get_all_ids(
@@ -322,8 +304,7 @@ class IDBasedAPISource(BaseSource):
 
     def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
         """Fetch resources by ID (local/preview mode)."""
-        resolved = self.resolve_parameters(runtime_params)
-        client = self.filled(resolved)._get_client()
+        client, resolved = self._opened(runtime_params)
         if not self._is_per_id_mode(resolved):
             return self._fetch_batch(client, resolved)
 

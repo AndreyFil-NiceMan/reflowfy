@@ -134,7 +134,7 @@ class TestTemplatesAreFilledEverywhere:
     def test_a_templated_address_gets_a_connection_of_its_own(self, tmp_path: Path) -> None:
         source = sql_source("sqlite:///{{ db }}", "SELECT 1 AS n")
         assert source.fetch({"db": str(tmp_path / "a.db")}) == [{"data": {"n": 1}}]
-        assert source._engine is None  # not the shared object's: other jobs name another
+        assert source._client is None  # not the shared object's: other jobs name another
         assert list(source.split({"db": str(tmp_path / "a.db")})) == [source]
 
     def test_a_plain_address_keeps_its_connection(self) -> None:

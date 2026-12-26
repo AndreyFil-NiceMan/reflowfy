@@ -13,6 +13,7 @@ from typing import (
     ClassVar,
     Dict,
     FrozenSet,
+    Generic,
     Iterator,
     List,
     Optional,
@@ -23,16 +24,18 @@ from typing import (
     cast,
 )
 
+from reflowfy.core.exceptions import SourceError
 from reflowfy.core.execution_context import parameter_resolver
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.secrets import redact_config
 from reflowfy.core.literal import has_template, literal
 from reflowfy.core.types import Records
-from reflowfy.sources.step_fetch import in_fetch_thread, wrap_source_class
+from reflowfy.sources.step_fetch import in_fetch_thread, shared_client, wrap_source_class
 
 logger = logging.getLogger(__name__)
 
 _S = TypeVar("_S", bound="BaseSource")
+_C = TypeVar("_C")
 
 
 @dataclass
@@ -47,11 +50,6 @@ class SourceJob:
 
     records: Records
     metadata: Dict[str, Any]
-
-
-def without_templates(config: Dict[str, Any]) -> Dict[str, Any]:
-    """The settings that can be checked before the runtime params are known."""
-    return {k: v for k, v in config.items() if not (isinstance(v, str) and has_template(v))}
 
 
 def with_positive_ints(owner: str, config: Dict[str, Any], *names: str) -> Dict[str, Any]:
@@ -180,16 +178,16 @@ class BaseSource(ABC):
         """``config`` with its numbers as numbers (a filled template is text), or a
         ``ValueError`` for a setting this source cannot use.
 
-        Given every setting once the templates are filled, and :func:`without_templates`
-        when the source is built: a setting left out is not checked.
+        Given every setting once the templates are filled, and those without one when a
+        :class:`ConnectedSource` is built: a setting left out is not checked.
         """
         return config
 
     def connection_settings(self, config: Dict[str, Any]) -> Any:
         """What this source's connection is built from, out of ``config``.
 
-        A built-in source that keeps a client overrides it, so :meth:`filled` knows
-        whether a template changes the connection.
+        A source that keeps a client overrides it (and :meth:`disconnect`), so
+        :meth:`filled` knows whether a template changes the connection.
         """
         return None
 
@@ -345,6 +343,51 @@ class AsyncSource(BaseSource):
             return materialize_fetch(await self.fetch_async(runtime_params, limit), self)
 
         return run_coroutine_sync(fetch_all())
+
+
+class ConnectedSource(BaseSource, Generic[_C]):
+    """A built-in source that reads through a client it keeps: says what the client is
+    built from (:meth:`connection_settings`) and how (:meth:`_connect`)."""
+
+    def __init__(self, config: Dict[str, Any]):
+        self._checked_config(
+            {k: v for k, v in config.items() if not (isinstance(v, str) and has_template(v))}
+        )
+        super().__init__(config)
+        self._client: Optional[_C] = None
+
+    @abstractmethod
+    def _connect(self, settings: Any, shared: bool) -> _C:
+        """A client for ``settings``; ``shared`` by every fetch of a job that needs the same."""
+
+    def _close(self, client: _C) -> None:
+        cast(Any, client).close()
+
+    def _shares_connection(self) -> bool:
+        return True
+
+    def disconnect(self) -> None:
+        self._client = None
+
+    def _get_client(self) -> _C:
+        """This source's client, or its job's (:func:`shared_client`)."""
+        if self._client is None:
+            settings = self.connection_settings(self.config)
+            if self._shares_connection():
+                shared = shared_client(
+                    self, settings, lambda: self._connect(settings, shared=True), self._close
+                )
+                if shared is not None:
+                    return shared
+            self._client = self._connect(settings, shared=False)
+        return self._client
+
+    def _opened(self, runtime_params: Dict[str, Any]) -> Tuple[_C, Dict[str, Any]]:
+        """The client to read with, and the settings to read by: templates filled in both."""
+        resolved = self.resolve_parameters(runtime_params)
+        if not isinstance(cast(object, resolved), dict):  # an override that forgot its return
+            raise SourceError(type(self).__name__, "No valid configuration resolved", None)
+        return self.filled(resolved)._get_client(), resolved
 
 
 class SourceContractError(TypeError):

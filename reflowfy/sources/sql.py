@@ -27,8 +27,8 @@ from sqlalchemy.sql.elements import BindParameter, TextClause
 from reflowfy.core.execution_context import parameter_resolver
 from reflowfy.core.literal import unmarked
 from reflowfy.core.types import Records, wrap_as_record
-from reflowfy.sources.base import BaseSource, with_positive_ints, without_templates
-from reflowfy.sources.step_fetch import MAX_THREADS, shared_client
+from reflowfy.sources.base import ConnectedSource, with_positive_ints
+from reflowfy.sources.step_fetch import MAX_THREADS
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.health import log_unhealthy
@@ -556,7 +556,7 @@ def _windows(
     return windows
 
 
-class SqlSource(BaseSource):
+class SqlSource(ConnectedSource[Engine]):
     """
     SQL database source connector.
 
@@ -621,9 +621,7 @@ class SqlSource(BaseSource):
             "template": template,
             **engine_kwargs,
         }
-        self._checked_config(without_templates(config))
         super().__init__(config)
-        self._engine: Optional[Engine] = None
 
     @staticmethod
     def _engine_kwargs(config: Dict[str, Any]) -> Dict[str, Any]:
@@ -635,43 +633,33 @@ class SqlSource(BaseSource):
 
     def connection_settings(self, config: Dict[str, Any]) -> Any:
         """The database URL and the engine's own arguments."""
-        return config["connection_url"], self._engine_kwargs(config)
+        url = config["connection_url"]
+        if isinstance(url, URL):  # its repr hides the password: two logins would look the same
+            url = url.render_as_string(hide_password=False)
+        return url, self._engine_kwargs(config)
 
-    def disconnect(self) -> None:
-        self._engine = None
+    def _connect(self, settings: Tuple[str, Dict[str, Any]], shared: bool) -> Engine:
+        url = make_url(settings[0])
+        engine_kwargs: Dict[str, Any] = {"pool_pre_ping": True, **settings[1]}
+        connect_args = _connect_args(url, engine_kwargs.get("connect_args") or {})
+        if connect_args:
+            engine_kwargs["connect_args"] = connect_args
+        own_pool = {"pool", "poolclass", "max_overflow"} & set(engine_kwargs)
+        if (
+            shared
+            and not own_pool
+            and issubclass(cast(Any, url.get_dialect()).get_pool_class(url), QueuePool)
+        ):
+            # A step's concurrent fetches each get a connection: at the default 15 the
+            # others would wait, and fail after 30 s behind slow queries.
+            engine_kwargs["max_overflow"] = MAX_THREADS
+        return create_engine(url, **engine_kwargs)
 
-    def _get_engine(self) -> Engine:
-        """Get or create SQLAlchemy engine."""
-        if self._engine is None:
-            # **engine_kwargs live in config beside the named settings (so the source
-            # round-trips through SourceFactory); hand only those to SQLAlchemy.
-            engine_kwargs = self._engine_kwargs(self.config)
-            engine_kwargs.setdefault("pool_pre_ping", True)
-            url = make_url(self.config["connection_url"])
-            connect_args = _connect_args(url, engine_kwargs.get("connect_args") or {})
-            if connect_args:
-                engine_kwargs["connect_args"] = connect_args
+    def _close(self, client: Engine) -> None:
+        client.dispose()
 
-            def create_shared() -> Engine:
-                extra: Dict[str, Any] = {}
-                own_pool = {"pool", "poolclass", "max_overflow"} & set(engine_kwargs)
-                if not own_pool and issubclass(
-                    cast(Any, url.get_dialect()).get_pool_class(url), QueuePool
-                ):
-                    # A step's concurrent fetches each get a connection: at the default 15
-                    # the others would wait, and fail after 30 s behind slow queries.
-                    extra["max_overflow"] = MAX_THREADS
-                return create_engine(url, **engine_kwargs, **extra)
-
-            if not _in_memory(url):
-                settings = [url.render_as_string(hide_password=False), engine_kwargs]
-                shared = shared_client(
-                    self, settings, create_shared, lambda engine: engine.dispose()
-                )
-                if shared is not None:
-                    return shared
-            self._engine = create_engine(url, **engine_kwargs)
-        return self._engine
+    def _shares_connection(self) -> bool:
+        return not _in_memory(make_url(self.config["connection_url"]))
 
     def resolve_parameters(self, runtime_params: Dict[str, Any]) -> Dict[str, Any]:
         """Resolve the config; the query becomes bound SQL with its values in ``params``.
@@ -722,8 +710,7 @@ class SqlSource(BaseSource):
         Returns:
             List of records as dictionaries
         """
-        resolved = self.resolve_parameters(runtime_params)
-        engine = self.filled(resolved)._get_engine()
+        engine, resolved = self._opened(runtime_params)
         try:
             with engine.connect() as conn:
                 result = conn.execute(
@@ -742,8 +729,7 @@ class SqlSource(BaseSource):
         """
         engine: Optional[Engine] = None
         try:
-            resolved = self.resolve_parameters(runtime_params)
-            engine = self.filled(resolved)._get_engine()
+            engine, resolved = self._opened(runtime_params)
             yield from self._plan(resolved, engine)
         except SQLAlchemyError as e:
             raise SourceError("sql", f"Failed to plan jobs: {db_error_text(e)}", e) from e
@@ -820,7 +806,7 @@ class SqlSource(BaseSource):
     def health_check(self) -> bool:
         """Check database connectivity."""
         try:
-            engine = self._get_engine()
+            engine = self._get_client()
             with engine.connect() as conn:
                 conn.execute(text("SELECT 1"))
             return True

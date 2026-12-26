@@ -326,7 +326,7 @@ class TestSqlTrailingComments:
             assert ids == [2, 3, 4, 5]
         finally:
             for source in (plain, windowed):
-                engine = getattr(source, "_engine", None)
+                engine = getattr(source, "_client", None)
                 if engine is not None:
                     engine.dispose()
 
@@ -505,7 +505,7 @@ class TestSqlSplitWindows:
         subs = list(source.split({}))
         values = sorted(r["data"]["v"] for s in subs for r in s.fetch({}))
         for s in [source, *subs]:
-            engine: Any = getattr(s, "_engine")
+            engine: Any = getattr(s, "_client")
             if engine is not None:
                 engine.dispose()
         return [s.config["slice"] for s in subs], values

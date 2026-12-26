@@ -19,12 +19,11 @@ from reflowfy.core.types import Record, Records, wrap_as_record
 from reflowfy.observability.logging import get_logger
 from reflowfy.sources.base import (
     WHOLE_RECORD_HINT,
-    BaseSource,
+    ConnectedSource,
     SourceContractError,
     with_positive_ints,
-    without_templates,
 )
-from reflowfy.sources.step_fetch import MAX_THREADS, is_lookup, shared_client
+from reflowfy.sources.step_fetch import MAX_THREADS, is_lookup
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.health import log_unhealthy
@@ -573,7 +572,7 @@ def _leaves(value: Any) -> Iterator[Any]:
         yield value
 
 
-class ElasticSource(BaseSource):
+class ElasticSource(ConnectedSource[Elasticsearch]):
     """
     Elasticsearch source connector.
 
@@ -639,9 +638,7 @@ class ElasticSource(BaseSource):
             **kwargs,
         }
         _refuse_objects_in_terms(base_query)
-        self._checked_config(without_templates(config))
         super().__init__(config)
-        self._client: Optional[Elasticsearch] = None
 
     def _checked_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
         mode = config.get("window_mode")
@@ -678,9 +675,6 @@ class ElasticSource(BaseSource):
         if url.lower().startswith("https://") and not verify_certs:
             kwargs.setdefault("ssl_show_warn", False)
         return kwargs
-
-    def disconnect(self) -> None:
-        self._client = None
 
     def connection_only(self, params: Dict[str, Any]) -> "ElasticSource":
         """The same Elasticsearch and login with no index or query, its templates filled
@@ -771,21 +765,10 @@ class ElasticSource(BaseSource):
         client = self._get_client().options(request_timeout=CLOSE_SECONDS, max_retries=0)
         _close_pit(client, pit_id, "the PIT of an ID search")
 
-    def _get_client(self) -> Elasticsearch:
-        """Get or create Elasticsearch client."""
-        if self._client is None:
-            kwargs = self.connection_settings(self.config)
-
-            def create_shared() -> Elasticsearch:
-                # The client's default is 10: a step's other concurrent fetches would wait.
-                pooled: Dict[str, Any] = {"connections_per_node": MAX_THREADS, **kwargs}
-                return Elasticsearch(**pooled)
-
-            shared = shared_client(self, kwargs, create_shared, lambda client: client.close())
-            if shared is not None:
-                return shared
-            self._client = Elasticsearch(**kwargs)
-        return self._client
+    def _connect(self, settings: Dict[str, Any], shared: bool) -> Elasticsearch:
+        # The client's default is 10: a step's other concurrent fetches would wait.
+        pool: Dict[str, Any] = {"connections_per_node": MAX_THREADS} if shared else {}
+        return Elasticsearch(**{**pool, **settings})
 
     def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
         """
@@ -798,12 +781,7 @@ class ElasticSource(BaseSource):
         Returns:
             List of documents
         """
-        resolved_config = self.resolve_parameters(runtime_params)
-
-        if not isinstance(cast(object, resolved_config), dict):
-            raise SourceError("elasticsearch", "No valid configuration resolved", None)
-
-        client = self.filled(resolved_config)._get_client()
+        client, resolved_config = self._opened(runtime_params)
 
         path = _composite_path(resolved_config["base_query"])
         if path:

@@ -9,8 +9,7 @@ import boto3
 from reflowfy.core.literal import literal
 from reflowfy.core.s3_settings import CALL_ERRORS, check_client_settings, client_settings
 from reflowfy.core.types import Records, wrap_as_record
-from reflowfy.sources.base import BaseSource, with_positive_ints, without_templates
-from reflowfy.sources.step_fetch import shared_client
+from reflowfy.sources.base import ConnectedSource, with_positive_ints
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.health import log_unhealthy
@@ -37,7 +36,7 @@ if TYPE_CHECKING:
     from mypy_boto3_s3.client import S3Client
 
 
-class S3Source(BaseSource):
+class S3Source(ConnectedSource["S3Client"]):
     """
     AWS S3 source connector with pagination.
 
@@ -99,9 +98,7 @@ class S3Source(BaseSource):
             "endpoint_url": endpoint_url,
             **kwargs,
         }
-        self._checked_config(without_templates(config))
         super().__init__(config)
-        self._client: "Optional[S3Client]" = None
 
     def _checked_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
         # "JSON" and "jsonl" used to be read as binary: each file was one record of text.
@@ -118,23 +115,9 @@ class S3Source(BaseSource):
         """The arguments of ``boto3.client``."""
         return client_settings(config)
 
-    def disconnect(self) -> None:
-        self._client = None
-
-    def _get_client(self) -> "S3Client":
-        """Get or create S3 client."""
-        if self._client is None:
-            settings = self.connection_settings(self.config)
-
-            def create() -> "S3Client":
-                client: "S3Client" = cast(Any, boto3).client("s3", **settings)
-                return client
-
-            shared = shared_client(self, settings, create, lambda client: client.close())
-            if shared is not None:
-                return shared
-            self._client = create()
-        return self._client
+    def _connect(self, settings: Dict[str, Any], shared: bool) -> "S3Client":
+        client: "S3Client" = cast(Any, boto3).client("s3", **settings)
+        return client
 
     @staticmethod
     def _matches_pattern(key: str, pattern: Optional[str]) -> bool:
@@ -215,11 +198,7 @@ class S3Source(BaseSource):
         Returns:
             List of records (object contents or metadata)
         """
-        resolved_config = self.resolve_parameters(runtime_params)
-        if not isinstance(cast(object, resolved_config), dict):
-            raise SourceError("s3", "No valid configuration resolved", None)
-
-        client = self.filled(resolved_config)._get_client()
+        client, resolved_config = self._opened(runtime_params)
         explicit_keys = resolved_config.get("keys")
         if explicit_keys:
             records: Records = []
@@ -292,8 +271,7 @@ class S3Source(BaseSource):
             raise SourceError("s3", f"Failed to plan jobs: {e}", e) from e
 
     def _plan(self, runtime_params: Dict[str, Any]) -> Iterator["S3Source"]:
-        resolved = self.resolve_parameters(runtime_params)
-        client = self.filled(resolved)._get_client()
+        client, resolved = self._opened(runtime_params)
         pattern = resolved.get("file_pattern")
         paginator = client.get_paginator("list_objects_v2")
         pages = paginator.paginate(
