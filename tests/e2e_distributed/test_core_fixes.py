@@ -47,7 +47,7 @@ def _job_errors(manager: Manager, execution: str) -> List[str]:
 # --------------------------------------------------------------------------------
 
 
-def test_the_public_api_lists_no_problems_beside_the_pipelines() -> None:
+def test_the_public_api_lists_no_problems_of_the_suites_pipelines() -> None:
     try:
         response = httpx.get(f"{API_URL}/pipelines", timeout=30)
     except httpx.HTTPError as exc:
@@ -55,7 +55,8 @@ def test_the_public_api_lists_no_problems_beside_the_pipelines() -> None:
     body = response.json()
 
     assert response.status_code == 200, body
-    assert body["problems"] == []
+    # The dev stack holds the local suite's pipelines too, and one of those clashes on purpose.
+    assert [problem for problem in body["problems"] if "'dist_" in problem] == []
     names = {p["name"] for p in body["pipelines"]}
     assert {"dist_core_typed", "dist_core_planning", "dist_core_headers"} <= names
 

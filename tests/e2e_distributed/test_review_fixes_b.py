@@ -519,7 +519,8 @@ class RvbScheduled(AbstractPipeline[RvbRegionParams]):
 
 RESERVED = (
     "pipeline 'rvb_bad_mode_param' declares parameter(s) ['mode', 'rate_limit'], reserved by "
-    "its run route (body, mode, rate_limit, record_rate_limit): it gets no API route; rename them"
+    "its run route (body, mode, rate_limit, record_rate_limit, run_reason): it gets no API route; "
+    "rename them"
 )
 TYPO = (
     "pipeline 'rvb_bad_schedule' schedule 'typo' cannot run: Missing required parameter: "
