@@ -6,6 +6,7 @@ real (SQLite) database, and the manager that lists the records and runs only the
 
 import asyncio
 import json
+import threading
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Dict, List
@@ -21,10 +22,10 @@ from reflowfy.core.job_retry import JobRetryConfig
 from reflowfy.core.literal import LiteralStr
 from reflowfy.core.pipeline_starts import start_pipeline
 from reflowfy.core.registry import pipeline_registry
-from reflowfy.core.retry import RetryConfig
+from reflowfy.core.retry import RetryConfig, copied
 from reflowfy.core.start_buffer import collect_starts
 from reflowfy.execution import transformation_runner
-from reflowfy.execution.kept_records import _differ
+from reflowfy.execution.kept_records import _unchanged
 from reflowfy.execution.job_runner import run_job_records
 from reflowfy.execution.transformation_runner import AppliedStep
 from reflowfy.observability import metrics
@@ -181,7 +182,7 @@ class TestTheSteps:
             return records[1:2]
 
         bad[:] = [1]
-        with pytest.raises(TransformationError, match="made new records or changed them"):
+        with pytest.raises(TransformationError, match="made new records, or changed them"):
             _steps_on(_records(3), add_up, price)
 
     def test_a_batch_step_that_leaves_records_out_is_followed(self) -> None:
@@ -211,7 +212,7 @@ class TestTheSteps:
         bad[:] = [failing]
         steps = [add_and_mark, price]
         steps.insert(at, unmarked)
-        with pytest.raises(TransformationError, match="made new records or changed them"):
+        with pytest.raises(TransformationError, match="made new records, or changed them"):
             _steps_on(_records(4), *steps)
 
     def test_a_sum_made_after_the_step_leaves_the_failed_one_whole(self) -> None:
@@ -224,15 +225,36 @@ class TestTheSteps:
         out, (kept,) = _steps_on(_records(4), price, add_up_later)
         assert (out[0]["total"], kept.record) == (4, {"id": 2})
 
-    def test_values_that_cannot_be_compared_count_as_changed(self) -> None:
+    def test_a_total_put_in_the_params_ends_it_too(self) -> None:
+        @transformation("fr_total_in_params")
+        def total(records: Any, params: Any) -> Any:
+            params["total"] = sum(r["id"] for r in records)
+            return records[1:2]
+
+        bad[:] = [1]
+        with pytest.raises(TransformationError, match="changed them or runtime_params"):
+            _steps_on(_records(3), total, price)
+
+    def test_what_counts_as_changed(self) -> None:
+        class Plain:
+            def __init__(self, value: Any) -> None:
+                self.value = value
+
         class Odd:
             def __eq__(self, other: object) -> bool:
                 raise TypeError("no")
 
-            def __deepcopy__(self, memo: Any) -> "Odd":
-                return Odd()
-
-        assert _differ([{"a": Odd()}], [{"a": Odd()}]) is True
+        nan, lock = float("nan"), threading.Lock()
+        kinds = [{"a": [1, (2.5, nan)]}, {"a": Plain([1])}, {"a": lock}, {"a": datetime.now()}]
+        assert _unchanged(kinds, copied(kinds))
+        for now, was in [
+            ({"a": 1}, {"a": True}),
+            ({"a": 1}, {"b": 1}),
+            ([1], [1, 2]),
+            (Plain(1), Plain(2)),
+            (Odd(), Odd()),
+        ]:
+            assert not _unchanged([now], [was])
 
     def test_a_batch_step_that_was_retried_is_followed(self) -> None:
         tries: List[int] = []

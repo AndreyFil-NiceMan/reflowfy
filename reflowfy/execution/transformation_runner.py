@@ -682,9 +682,9 @@ async def _apply_steps(
             retry = None if mode == StepMode.PER_RECORD else _step_retry(transformation)
             next_input = await run_in_thread(lambda: input_per_attempt(transformed, retry))
             given: List[Any] = []
-            before: List[Any] = []
+            before: Any = None
             if lineage is not None and mode != StepMode.PER_RECORD:
-                before = await run_in_thread(lambda: copied(transformed))
+                before = await run_in_thread(lambda: copied((transformed, runtime_params)))
 
             def step_input() -> List[Any]:
                 nonlocal given
@@ -730,7 +730,8 @@ async def _apply_steps(
                     step_name(transformation), wrong, applied, records_in, TypeError(wrong)
                 )
             if lineage is not None and mode != StepMode.PER_RECORD:
-                await run_in_thread(lineage.through_batch_step, given, before, transformed)
+                told = (given, runtime_params)
+                await run_in_thread(lineage.through_batch_step, given, transformed, before, told)
             if getattr(pipeline, "validate_steps", False):
                 await run_in_thread(_check_step_output, transformation, transformed, applied)
             skipped = sum(skip_reasons.values()) if skip_reasons else None

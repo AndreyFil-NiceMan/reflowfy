@@ -8,6 +8,7 @@ from tests.cli import pipelines as P
 
 #: The --json report's keys. A change here is a change to a contract scripts rely on.
 REPORT_KEYS = {
+    "records_failed",
     "pipeline",
     "params",
     "limit",
@@ -19,6 +20,7 @@ REPORT_KEYS = {
     "no_data",
 }
 BATCH_KEYS = {
+    "failed_records",
     "label",
     "jobs",
     "records_fetched",

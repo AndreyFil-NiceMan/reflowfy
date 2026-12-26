@@ -370,7 +370,7 @@ class TestInAProjectsOwnTests:
     def test_a_step_that_adds_records_up_or_is_listed_late_says_so(self) -> None:
         LocalPipeline.steps = [e2e_fr_add_up, e2e_fr_price]
         NO_PRICE[:] = [1]
-        assert "or changed them" in str(run_pipeline("e2e_fr_local").error)
+        assert "changed them or runtime_params" in str(run_pipeline("e2e_fr_local").error)
 
         LocalPipeline.steps = [e2e_fr_adds_a_step]
         assert "did not list the step before" in str(run_pipeline("e2e_fr_local").error)
