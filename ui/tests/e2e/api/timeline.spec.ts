@@ -80,7 +80,7 @@ test.describe('a run as a bar', () => {
 
   test('is red only as far as its jobs failed, when the others went well', async ({ page, api, server }) => {
     const partly = (id: string, jobs_failed: number, began = 300, ended = 100) => run(id, began, ended, { pipeline_name: id, state: 'failed', total_jobs: 1000, jobs_completed: 1000 - jobs_failed, jobs_failed })
-    await show(page, api, server, [partly('few', 4), partly('half', 500), partly('brief', 4, 60, 50), run('cut', 300, 100, { pipeline_name: 'cut', state: 'failed', total_jobs: 1000, jobs_completed: 500, jobs_failed: 4 })])
+    await show(page, api, server, [partly('few', 4), partly('half', 500), partly('brief', 4, 60, 50), partly('tiny', 4, 60, 57), run('cut', 300, 100, { pipeline_name: 'cut', state: 'failed', total_jobs: 1000, jobs_completed: 500, jobs_failed: 4 })])
     const red = async (id: string) => (await bar(page, id).locator('u').boundingBox())!.width / (await boxOf(page, id)).width
     await expect(bar(page, 'few')).toHaveClass(/rt-partial/)
     await expect(bar(page, 'few')).toHaveAccessibleName('few: Partly failed, started 07:00, 3h 20m, 1,000 jobs, 4 failed')
@@ -90,6 +90,9 @@ test.describe('a run as a bar', () => {
     expect(await red('half')).toBeCloseTo(0.5, 2)
     await expect(bar(page, 'brief')).toHaveText('')
     await expect(bar(page, 'brief').locator('u')).toBeVisible()
+    // The narrowest bar is mostly green too.
+    expect((await boxOf(page, 'tiny')).width).toBeLessThan(8)
+    expect(await red('tiny')).toBeCloseTo(0.4, 1)
     // Half its jobs never ran: that run failed as a whole.
     await expect(bar(page, 'cut')).toHaveClass(/rt-failed/)
 
@@ -99,7 +102,7 @@ test.describe('a run as a bar', () => {
     await bar(page, 'few').click()
     await expect(page.getByRole('complementary', { name: 'Run of few' })).toContainText('Partly failed')
 
-    await expect(legend(page, 'Partly failed')).toHaveText('Partly failed 3')
+    await expect(legend(page, 'Partly failed')).toHaveText('Partly failed 4')
     await legend(page, 'Partly failed').click()
     await expect(bar(page, 'few')).toHaveCount(0)
     await expect(bar(page, 'cut')).toBeVisible()
