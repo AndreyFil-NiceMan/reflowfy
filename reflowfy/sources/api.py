@@ -8,6 +8,7 @@ import httpx
 
 from reflowfy.core.http_errors import describe_response, log_response_body
 from reflowfy.core.record_templates import key_names
+from reflowfy.core.runtime_params import PUSHED_RECORDS
 from reflowfy.core.types import Records, wrap_as_record
 from reflowfy.http_auth import build_auth_headers, check_auth_type, with_query
 from reflowfy.observability.logging import get_logger
@@ -196,7 +197,7 @@ class IDBasedAPISource(BaseSource):
         if config["ids"] is not None:  # [] is no ids, not "take the pushed ones"
             ids = config["ids"]
         else:
-            ids = runtime_params.get("pushed_records") or runtime_params.get("ids", [])
+            ids = runtime_params.get(PUSHED_RECORDS) or runtime_params.get("ids", [])
         _refuse_objects(cast(List[Any], ids))
         return cast(List[Union[str, int]], ids)
 

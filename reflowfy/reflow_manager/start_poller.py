@@ -19,7 +19,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
-from reflowfy.core.push_pipeline import RECORDS_PARAM
+from reflowfy.core.runtime_params import RECORDS_PARAM
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager.database import SessionLocal
 from reflowfy.reflow_manager.periodic import PeriodicTask

@@ -54,7 +54,7 @@ from reflowfy.core.exceptions import (
 from reflowfy.core.literal import literal, literal_params, own_records, unmark_records
 from reflowfy.core.pipeline_starts import PipelineStartError
 from reflowfy.core.planning import PlannedJob
-from reflowfy.core.runtime_params import FRAMEWORK_KEYS
+from reflowfy.core.runtime_params import FRAMEWORK_KEYS, PUSHED_RECORDS
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import retry_async
 from reflowfy.core.spans import open_step
@@ -300,7 +300,7 @@ def _set_pushed_records(pipeline: Any, records: List[Any], runtime_params: Dict[
     change the records. A ``define_source`` pipeline already has it; one that
     overrides ``define_jobs`` gets only what its own ``job(...)`` calls attach.
     """
-    from reflowfy.core.push_pipeline import PUSHED_RECORDS, PushPipeline
+    from reflowfy.core.push_pipeline import PushPipeline
 
     if (
         isinstance(pipeline, PushPipeline)

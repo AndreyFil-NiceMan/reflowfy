@@ -42,7 +42,7 @@ from sqlalchemy.orm import Session
 from reflowfy.core.literal import literal_params
 from reflowfy.core.execution_summary import ExecutionSummary
 from reflowfy.core.pipeline_starts import PipelineStartError, check_rate_limit, max_depth
-from reflowfy.core.push_pipeline import RECORDS_PARAM
+from reflowfy.core.runtime_params import RECORDS_PARAM
 from reflowfy.reflow_manager.execution import (
     ExecutionManager,
     add_terminal_listener,

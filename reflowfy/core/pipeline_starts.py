@@ -20,6 +20,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional, cast
 
 from reflowfy.core.exceptions import PipelineError
+from reflowfy.core.runtime_params import RECORDS_PARAM
 from reflowfy.core.start_buffer import (
     ORIGIN_DEFINE_TRANSFORMATIONS,
     StartRequest,
@@ -121,7 +122,7 @@ def check_target(
             (or the reverse), or its params fail its own validation or are not
             declared by it.
     """
-    from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
+    from reflowfy.core.push_pipeline import PushPipeline
     from reflowfy.core.registry import pipeline_registry
 
     owner = owner or f"start_pipeline({pipeline!r})"

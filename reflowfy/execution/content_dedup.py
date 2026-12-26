@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Un
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy import delete, select, update
 
+from reflowfy.core.runtime_params import PUSHED_RECORDS, RECORDS_PARAM
 from reflowfy.core.secrets import SecretRef
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.observability.logging import get_logger
@@ -170,7 +171,7 @@ def with_place(identity: Dict[str, Any], destination: Any, record: Any) -> Dict[
 
 # Plan keys that only say which slice a job is. Two jobs can carry the same record
 # under different pushed_records (overlapping slices), and that must still dedup.
-_SLICE_PARAMS = ("pushed_records", "records")
+_SLICE_PARAMS = (PUSHED_RECORDS, RECORDS_PARAM)
 
 # Rows per INSERT/DELETE statement when claiming or releasing record hashes.
 CLAIM_CHUNK_SIZE = 1000

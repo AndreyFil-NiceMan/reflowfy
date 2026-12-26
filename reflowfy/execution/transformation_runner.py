@@ -24,6 +24,7 @@ from reflowfy.core.exceptions import SkipJob, SkipRecord
 from reflowfy.core.record_steps import count_skip_reason, wrapped_key_hint
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import RetryConfig, input_per_attempt, retry_async
+from reflowfy.core.runtime_params import PUSHED_RECORDS, RECORDS_PARAM
 from reflowfy.core.spans import open_step
 from reflowfy.core.start_buffer import (
     ORIGIN_DEFINE_TRANSFORMATIONS,
@@ -290,7 +291,7 @@ async def per_record_steps(
         return steps, written
 
     try:
-        for key in ("records", "pushed_records"):
+        for key in (RECORDS_PARAM, PUSHED_RECORDS):
             if key in runtime_params:
                 pushed[key] = copy.deepcopy(runtime_params[key])
         # Questions, not runs: starts they ask for are dropped with this buffer.

@@ -279,8 +279,8 @@ def collect_params(
     from rich.prompt import Confirm, Prompt
 
     from reflowfy.core.abstract_pipeline import reserved_parameter
-    from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
-    from reflowfy.core.runtime_params import FRAMEWORK_KEYS
+    from reflowfy.core.push_pipeline import PushPipeline
+    from reflowfy.core.runtime_params import FRAMEWORK_KEYS, RECORDS_PARAM
 
     params: Dict[str, Any] = {}
     parameters = pipeline.get_all_parameters()

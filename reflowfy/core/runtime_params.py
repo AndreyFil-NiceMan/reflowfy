@@ -86,6 +86,11 @@ class RuntimeParams(TypedDict, total=False):
     _dlq_job_ids: List[Any]
 
 
+#: The built-in parameter every PushPipeline takes: the records pushed to it.
+RECORDS_PARAM = "records"
+#: The job's share of the pushed records, as every hook of that job sees it.
+PUSHED_RECORDS = "pushed_records"
+
 #: The keys of a job's params the framework writes itself, over any value of the same name.
 #: (``records`` and ``pushed_records`` are the author's to pass, so they are not here.)
 FRAMEWORK_KEYS = frozenset(

@@ -33,7 +33,8 @@ from fastapi import APIRouter, HTTPException
 
 from reflowfy.contracts import FoundRecords, SearchableSources
 from reflowfy.core.exceptions import SourceError
-from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
+from reflowfy.core.push_pipeline import PushPipeline
+from reflowfy.core.runtime_params import RECORDS_PARAM
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.run_reason import merge_reasons
 from reflowfy.core.secrets import (

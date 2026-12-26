@@ -4,6 +4,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Any, List, Mapping, NamedTuple, Optional, Sequence, Tuple, cast
+from reflowfy.core.runtime_params import RECORDS_PARAM
 from reflowfy.store.db_clock import utc_now
 from sqlalchemy import and_, exists, func, null, or_, select, update
 from sqlalchemy.orm import Session
@@ -44,7 +45,6 @@ def split_pushed_records(
     ``records``) only for a pipeline with an end-of-run hook, whose params include them.
     Any other pipeline's params are stored as they are.
     """
-    from reflowfy.core.push_pipeline import RECORDS_PARAM
     from reflowfy.core.registry import pipeline_registry
     from reflowfy.reflow_manager.lifecycle import defines_end_hook
 

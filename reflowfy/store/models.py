@@ -14,6 +14,7 @@ from sqlalchemy import (
     LargeBinary,
     String,
 )
+from reflowfy.core.runtime_params import RECORDS_PARAM
 from reflowfy.store.db_clock import utc_now
 from reflowfy.store.storable import StorableText
 from reflowfy.store.states import DLQStatus, JobState, PipelineStartStatus, ScheduleEnabled
@@ -137,7 +138,7 @@ class Execution(Base):
         """The runtime params as the API shows them: pushed records as their count."""
         params = dict(self.runtime_params or {})
         if self.records_count is not None:
-            params["records"] = {"count": self.records_count}
+            params[RECORDS_PARAM] = {"count": self.records_count}
         return params
 
     def record_counts(self) -> Dict[str, Optional[int]]:

@@ -37,6 +37,7 @@ from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.planning import ResolvedPlan, chunk
 from reflowfy.core.delivery import delivering
 from reflowfy.core.record_rate import delivery_scope
+from reflowfy.core.runtime_params import RECORDS_PARAM
 from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.record_rate import JobPacer, LocalBucket, tokens_for
@@ -473,7 +474,6 @@ def _started(request: StartRequest) -> "AbstractPipeline[Any]":
 
 def _child_params(request: StartRequest) -> Dict[str, Any]:
     """The child run's params, as the manager's start poller builds them."""
-    from reflowfy.core.push_pipeline import RECORDS_PARAM
 
     target = _started(request)
     params: Dict[str, Any] = dict(target.apply_defaults(dict(request.params)))
@@ -977,7 +977,7 @@ def run_push_batches(
     indent: str = "",
 ) -> List[BatchReport]:
     """The PushPipeline path: one report per job of pushed records."""
-    pushed: List[Any] = list(params.get("records") or [])
+    pushed: List[Any] = list(params.get(RECORDS_PARAM) or [])
     if not pushed:
         console.print(
             f"{indent}[red]❌ No records provided. The 'records' parameter is required.[/red]"

@@ -33,6 +33,7 @@ from reflowfy.core.record_rate import RecordRateStopped, acknowledged_scope, del
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.literal import literal, literal_params, unmark_records
 from reflowfy.core.retry import count_retries
+from reflowfy.core.runtime_params import PUSHED_RECORDS
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.core.spans import JOB_KIND, open_root, open_step, record_timeline
 from reflowfy.core.start_buffer import (
@@ -269,7 +270,7 @@ class WorkerExecutor(JobParking):
             # Log the count of pushed_records, never the records: they can be huge
             # and hold record values.
             job_params: Dict[str, Any] = metadata.get("runtime_params") or {}
-            pushed: Any = job_params.get("pushed_records")
+            pushed: Any = job_params.get(PUSHED_RECORDS)
             with log_context(
                 execution_id=execution_id,
                 job_id=job_id,
