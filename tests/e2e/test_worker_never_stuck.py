@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.reflow_manager.rate_limiter import RateLimiter
@@ -175,7 +176,9 @@ async def consume(monkeypatch, messages, prepare=lambda executor: None):
     """Run a worker's consumer over ``messages``; its stand-in for Kafka."""
     kafka = FakeKafka(messages)
     monkeypatch.setattr("reflowfy.worker.consumer.AIOKafkaConsumer", lambda *a, **k: kafka)
-    consumer = KafkaJobConsumer("unused:9092", "jobs", database_url=SQL_CONNECTION_URL)
+    consumer = KafkaJobConsumer(
+        KafkaSettings("unused:9092", "jobs"), database_url=SQL_CONNECTION_URL
+    )
     kafka.consumer = consumer
     prepare(consumer.executor)
     await asyncio.wait_for(consumer.start(), 60)

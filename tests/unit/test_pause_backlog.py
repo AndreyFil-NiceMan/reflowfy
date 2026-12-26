@@ -184,7 +184,7 @@ async def test_the_message_is_skipped_counted_and_commits(monkeypatch):
     worker = WorkerExecutor(database_url="postgresql://x/y")
     monkeypatch.setattr(worker, "_claim_job", AsyncMock(return_value=PAUSED_EXECUTION))
     update = AsyncMock()
-    monkeypatch.setattr(worker, "_update_job_in_db", update)
+    monkeypatch.setattr(worker, "_save_outcome", update)
     seen: List[Any] = []
     record = WorkerExecutor.record_job_metrics
 
@@ -202,7 +202,7 @@ async def test_the_message_is_skipped_counted_and_commits(monkeypatch):
     assert ok is True  # commit the offset: resume sends the job again
     update.assert_not_awaited()  # the row stays pending, as the claim left it
     [stats] = seen
-    assert stats.paused and stats.outcome == metrics.JobOutcome.PAUSED
+    assert stats.outcome == metrics.JobOutcome.PAUSED
     # Counted by the executor's own recording, not by the test.
     assert (
         metrics.jobs_processed_total.labels(pipeline="p", status="paused")._value.get()

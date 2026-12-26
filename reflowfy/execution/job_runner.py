@@ -419,6 +419,20 @@ async def resolve_destination_async(
     return routed.records, destination, step
 
 
+async def resolve_again_async(
+    pipeline: Any, kept: List[Any], runtime_params: Dict[str, Any], depth: int
+) -> Tuple[List[Any], Any, Optional[AppliedStep], StartBuffer]:
+    """:func:`resolve_destination_async` for the records dedup left of a job, whose hook saw
+    them all: what it returns, and the pipelines asked for meanwhile, apart from the job's
+    own (the caller decides which of the two stay). ``depth``: the job's run's."""
+    asked = StartBuffer(depth)
+    with collect_starts(buffer=asked), job_fetches():
+        routed, destination, route = await resolve_destination_async(
+            pipeline, literal(kept), runtime_params, sending=kept
+        )
+    return routed, destination, route, asked
+
+
 class _StepsChanged(Exception):
     """A slice ran other steps than the whole job would have, and nothing is sent yet."""
 

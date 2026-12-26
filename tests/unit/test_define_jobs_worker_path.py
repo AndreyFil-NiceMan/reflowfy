@@ -111,7 +111,7 @@ async def test_consumer_processes_wire_payload_end_to_end(monkeypatch, job_size,
     monkeypatch.setattr(pipeline_registry, "get", lambda name: _FakePipeline(sink))
 
     executor = WorkerExecutor(database_url="postgresql://x/y")
-    monkeypatch.setattr(executor, "_update_job_in_db", _async_noop)
+    monkeypatch.setattr(executor, "_save_outcome", _async_noop)
 
     # Real consumer, stubbed broker: only _process_message is under test.
     consumer = KafkaJobConsumer.__new__(KafkaJobConsumer)
@@ -221,7 +221,7 @@ async def test_worker_processes_a_push_job_end_to_end(monkeypatch):
     _SEEN_PARAMS.clear()
 
     executor = WorkerExecutor(database_url="postgresql://x/y")
-    monkeypatch.setattr(executor, "_update_job_in_db", _async_noop)
+    monkeypatch.setattr(executor, "_save_outcome", _async_noop)
 
     consumer = KafkaJobConsumer.__new__(KafkaJobConsumer)
     consumer.executor = executor

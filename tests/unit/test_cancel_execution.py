@@ -211,7 +211,7 @@ async def test_a_cancelled_job_message_is_skipped_counted_and_commits(monkeypatc
     worker = WorkerExecutor(database_url="postgresql://x/y")
     monkeypatch.setattr(worker, "_claim_job", AsyncMock(return_value="cancelled"))
     update = AsyncMock()
-    monkeypatch.setattr(worker, "_update_job_in_db", update)
+    monkeypatch.setattr(worker, "_save_outcome", update)
 
     before = metrics.jobs_processed_total.labels(pipeline="p", status="cancelled")._value.get()
     ok = await worker.execute_job(

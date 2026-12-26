@@ -44,7 +44,7 @@ class _Clock:
 @pytest.fixture
 def clock(monkeypatch) -> _Clock:
     c = _Clock()
-    monkeypatch.setattr(token_bucket, "utc_now", lambda: c.now)
+    monkeypatch.setattr(token_bucket, "host_now", lambda: c.now)
     monkeypatch.setattr(
         rl_mod, "time", SimpleNamespace(time=c.time, monotonic=c.time, sleep=c.sleep)
     )

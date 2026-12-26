@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional
 import pytest
 
 import reflowfy.worker.main as main_mod
+from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.observability import metrics
 
 # Built into URLs at runtime: a credentialed URL literal reads as a leaked secret
@@ -59,8 +60,8 @@ class FakeConsumer:
     instances: List["FakeConsumer"] = []
     start_error: Optional[BaseException] = None
 
-    def __init__(self, **kwargs: Any):
-        self.kwargs = kwargs
+    def __init__(self, kafka: KafkaSettings, database_url: str):
+        self.kafka, self.database_url = kafka, database_url
         self._running = True
         self.stop_requests = 0
         self.gauge_while_running: Optional[float] = None
@@ -96,9 +97,9 @@ def harness(monkeypatch):
     monkeypatch.setattr(main_mod, "discover_and_load_pipelines", lambda: calls.append("discover"))
 
     class RecordingConsumer(FakeConsumer):
-        def __init__(self, **kwargs: Any):
+        def __init__(self, kafka: KafkaSettings, database_url: str):
             calls.append("consumer")
-            super().__init__(**kwargs)
+            super().__init__(kafka, database_url)
 
     monkeypatch.setattr(main_mod, "KafkaJobConsumer", RecordingConsumer)
     # setdefault: keep main()'s handler. asyncio.run() also installs (then restores) a
@@ -127,17 +128,18 @@ def test_the_spans_of_the_drained_job_are_sent_before_it_exits(harness, monkeypa
 def test_defaults(harness):
     main_mod.main()
 
-    assert _consumer().kwargs == {
-        "bootstrap_servers": "localhost:9092",
-        "topic": "reflow.jobs",
-        "group_id": "reflowfy-workers",
-        # The local-dev default; built here rather than written as a credentialed URL.
-        "database_url": f"postgresql://reflowfy:{_DEFAULT_DB_PW}@localhost:5432/reflowfy",
-        "security_protocol": None,
-        "sasl_mechanism": None,
-        "sasl_username": None,
-        "sasl_password": None,
-    }
+    assert _consumer().kafka == KafkaSettings(
+        bootstrap_servers="localhost:9092",
+        topic="reflow.jobs",
+        group_id="reflowfy-workers",
+        security_protocol=None,
+        sasl_mechanism=None,
+        sasl_username=None,
+        sasl_password=None,
+    )
+    # The local-dev default; built here rather than written as a credentialed URL.
+    url = f"postgresql://reflowfy:{_DEFAULT_DB_PW}@localhost:5432/reflowfy"
+    assert _consumer().database_url == url
     assert harness.ports == [9100]
 
 
@@ -158,16 +160,16 @@ def test_env_overrides(harness, monkeypatch):
 
     main_mod.main()
 
-    assert _consumer().kwargs == {
-        "bootstrap_servers": "b1:9092,b2:9092",
-        "topic": "jobs.v2",
-        "group_id": "grp",
-        "database_url": f"postgresql://u:{_DB_PW}@db:5432/x",
-        "security_protocol": "SASL_SSL",
-        "sasl_mechanism": "SCRAM-SHA-512",
-        "sasl_username": "svc",
-        "sasl_password": "secret",
-    }
+    assert _consumer().kafka == KafkaSettings(
+        bootstrap_servers="b1:9092,b2:9092",
+        topic="jobs.v2",
+        group_id="grp",
+        security_protocol="SASL_SSL",
+        sasl_mechanism="SCRAM-SHA-512",
+        sasl_username="svc",
+        sasl_password="secret",
+    )
+    assert _consumer().database_url == f"postgresql://u:{_DB_PW}@db:5432/x"
     assert harness.ports == [9200]
 
 

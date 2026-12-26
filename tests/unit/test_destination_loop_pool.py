@@ -6,6 +6,7 @@ for DESTINATION_POOL_IDLE_SECONDS, when a destination saw it fail (evict and reb
 and when its scope ends (the worker drains). Different credentials never share.
 """
 
+from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.destinations.decorators import destination
 import asyncio
 from typing import Any, Dict, List
@@ -438,7 +439,9 @@ class TestWiring:
                 events.append("stop")
 
         monkeypatch.setattr(consumer_mod, "AIOKafkaConsumer", FakeConsumer)
-        worker = consumer_mod.KafkaJobConsumer("k:9092", "t", database_url="postgresql://x/y")
+        worker = consumer_mod.KafkaJobConsumer(
+            KafkaSettings("k:9092", "t"), database_url="postgresql://x/y"
+        )
 
         async def consume() -> None:
             events.append("consume")

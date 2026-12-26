@@ -36,6 +36,7 @@ from reflowfy.sources.sql import SqlSource
 from reflowfy.sources.static import StaticSource
 from reflowfy.sources.step_fetch import count_fetches, job_fetches
 from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.job_store import JobWrite
 from reflowfy.worker.job_stats import JobStats, merge_parked_stats
 
 FAST = RetryConfig(max_attempts=3, min_wait_seconds=0, max_wait_seconds=0, multiplier=0)
@@ -539,7 +540,7 @@ class TestCounted:
     async def test_stats_log_and_metric(self, caplog, monkeypatch):
         async def save(execution_id: str, job_id: str, stats: JobStats, retry_in: Any = None):
             saved.append(stats.to_dict())
-            return True
+            return JobWrite.SAVED
 
         @transformation("ut_sf_counted", per_record=True)
         async def add(record: Any, params: Any) -> Any:
@@ -550,7 +551,7 @@ class TestCounted:
 
         saved: List[Dict[str, Any]] = []
         worker = WorkerExecutor(database_url="postgresql://x/y")
-        monkeypatch.setattr(worker, "_update_job_in_db", save)
+        monkeypatch.setattr(worker, "_save_outcome", save)
         from reflowfy.core.registry import pipeline_registry
 
         monkeypatch.setattr(pipeline_registry, "get", lambda name: Pipeline(add))

@@ -25,6 +25,7 @@ from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.reflow_manager.rate_scheduler import RateScheduler
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.lease_keeper import LeaseKeeper, renew_every
+from reflowfy.store.db_clock import database_now
 from reflowfy.store.db_errors import PERMANENT_DB_ERRORS, TRANSIENT_DB_ERRORS, next_backoff
 from reflowfy.store.models import Job, RateLimitState
 from reflowfy.reflow_manager.rate_limiter import execution_bucket_key
@@ -32,7 +33,7 @@ from reflowfy.store.leases import JobLeases
 from reflowfy.store.token_bucket import (
     RECORDS_SUFFIX,
     accrue,
-    database_now,
+    bucket_now,
     record_bucket_key,
 )
 from reflowfy.store.states import JobState, ExecutionState
@@ -631,7 +632,7 @@ class DriveLoop:
         )
         if row is None or row.refill_rate <= 0:
             return True
-        balance = accrue(row, database_now(self.job_manager.db)).tokens
+        balance = accrue(row, bucket_now(self.job_manager.db)).tokens
         delay = (1 - balance) / row.refill_rate
         # A scheduler can attach the first token at dispatch. Dispatching early
         # leaves a worker waiting for a refill and costs another database trip.

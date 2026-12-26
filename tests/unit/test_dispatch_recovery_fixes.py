@@ -377,19 +377,19 @@ def _register(monkeypatch, destination: Any) -> None:
 
 
 async def test_claim_released_when_job_cancelled(monkeypatch):
-    import reflowfy.worker.job_store as executor_mod
+    import reflowfy.worker.record_claims as claims_mod
 
     dest = _CancellingDest()
     _register(monkeypatch, dest)
     monkeypatch.setattr(
-        executor_mod, "claim_record_hashes", AsyncMock(side_effect=lambda sf, h, j: set(h))
+        claims_mod, "claim_record_hashes", AsyncMock(side_effect=lambda sf, h, j: set(h))
     )
     released = AsyncMock()
-    monkeypatch.setattr(executor_mod, "release_record_hashes", released)
+    monkeypatch.setattr(claims_mod, "release_record_hashes", released)
 
     ex = WorkerExecutor(database_url="postgresql://x/y")
     monkeypatch.setattr(ex, "_claim_job", AsyncMock(return_value=None))
-    monkeypatch.setattr(ex, "_update_job_in_db", AsyncMock())
+    monkeypatch.setattr(ex, "_save_outcome", AsyncMock())
 
     with pytest.raises(asyncio.CancelledError):
         await cancelled_once(dest.sending, ex.execute_job(_payload(dedup=True)))
@@ -403,7 +403,7 @@ async def test_redelivered_job_is_skipped(monkeypatch):
     ex = WorkerExecutor(database_url="postgresql://x/y")
     monkeypatch.setattr(ex, "_claim_job", AsyncMock(return_value="completed"))
     update = AsyncMock()
-    monkeypatch.setattr(ex, "_update_job_in_db", update)
+    monkeypatch.setattr(ex, "_save_outcome", update)
 
     ok = await ex.execute_job(_payload())
 

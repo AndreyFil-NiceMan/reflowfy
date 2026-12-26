@@ -171,7 +171,7 @@ async def test_the_workers_job_error_names_what_the_probe_saw(
     async def record(execution_id: str, job_id: str, stats: JobStats) -> None:
         updates.append(stats)
 
-    monkeypatch.setattr(worker, "_update_job_in_db", record)
+    monkeypatch.setattr(worker, "_save_outcome", record)
     payload = {
         "schema_version": 2,
         "execution_id": "e-r32b",

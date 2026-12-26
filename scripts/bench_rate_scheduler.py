@@ -27,9 +27,9 @@ from sqlalchemy.orm import sessionmaker
 from reflowfy.execution.record_rate import JobPacer, database_take
 from reflowfy.reflow_manager import rate_scheduler
 from reflowfy.store.models import Execution, Job, RateLimitState
-from reflowfy.store.token_bucket import record_bucket_key, utc_now
-from reflowfy.worker.job_stats import JobStats
-from reflowfy.worker.rate_budget import BudgetClient
+from reflowfy.store.db_clock import host_now
+from reflowfy.store.token_bucket import record_bucket_key
+from reflowfy.worker.rate_budget import BudgetClient, JobBudget
 
 
 @asynccontextmanager
@@ -73,24 +73,23 @@ async def trial(mode, workers, batch, rpm, total, sessions, direct, client, coun
         )
         db.flush()
         for i in range(workers):
-            stats = JobStats()
-            stats.run_id, stats.budget_job_id, stats.claim_token = run, f"{run}-{i}", uuid4().hex
+            budget, claim = JobBudget(run, f"{run}-{i}"), uuid4().hex
             db.add(
                 Job(
-                    job_id=stats.budget_job_id,
+                    job_id=budget.job_id,
                     execution_id=run,
                     job_payload={},
                     state="running",
-                    claimed_by=stats.claim_token,
+                    claimed_by=claim,
                 )
             )
-            actors.append(stats)
+            actors.append((budget, claim))
         db.flush()
         db.add(
             RateLimitState(
                 pipeline_name=key,
                 tokens=0,
-                last_update=utc_now(),
+                last_update=host_now(),
                 max_tokens=max(1, rpm / 60),
                 refill_rate=rpm / 60,
             )
@@ -99,8 +98,8 @@ async def trial(mode, workers, batch, rpm, total, sessions, direct, client, coun
     counts.clear()
     start = time.perf_counter()
 
-    async def send(stats):
-        take = direct if mode == "direct" else BudgetClient(client, stats)
+    async def send(budget, claim):
+        take = direct if mode == "direct" else BudgetClient(client, budget, claim)
         pacer = JobPacer(key, rpm, take, n)
         stamps = []
         for _ in range(n // batch):
@@ -110,7 +109,7 @@ async def trial(mode, workers, batch, rpm, total, sessions, direct, client, coun
         return stamps
 
     try:
-        tasks = [asyncio.create_task(send(stats)) for stats in actors]
+        tasks = [asyncio.create_task(send(*actor)) for actor in actors]
         try:
             await asyncio.gather(*tasks)
         finally:
@@ -130,7 +129,7 @@ async def trial(mode, workers, batch, rpm, total, sessions, direct, client, coun
             last_worker_first_s=round(max(s[0] for s in stamps), 3),
             reads=counts.get("SELECT", 0),
             writes=counts.get("UPDATE", 0),
-            refills=sum(s.refills for s in actors),
+            refills=sum(budget.refills for budget, _ in actors),
         )
     finally:
         with sessions() as db:

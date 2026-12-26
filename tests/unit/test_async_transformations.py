@@ -668,7 +668,7 @@ async def _run_worker(monkeypatch: pytest.MonkeyPatch, records: List[Any]) -> An
     async def save(execution_id: str, job_id: str, stats: JobStats) -> None:
         saved.append(stats)
 
-    monkeypatch.setattr(ex, "_update_job_in_db", save)
+    monkeypatch.setattr(ex, "_save_outcome", save)
     ok = await ex.execute_job(_payload(records))
     return ok, dest, saved[-1]
 
@@ -708,7 +708,7 @@ async def test_the_worker_stores_and_counts_skipped_records(
     async def save(execution_id: str, job_id: str, stats: JobStats) -> None:
         saved.append(stats)
 
-    monkeypatch.setattr(ex, "_update_job_in_db", save)
+    monkeypatch.setattr(ex, "_save_outcome", save)
     counter = metrics.records_skipped_total.labels(
         pipeline="ut_async_pipeline", transformation="ut_rec_skip_record"
     )

@@ -1,8 +1,10 @@
 """What a worker records about one job: ``JobStats`` (stored as the job row's
 ``stats`` JSON) and how the applied steps land in it."""
 
-import os
 import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from enum import Enum, auto
 from typing import Any, Dict, List, Optional, cast
 
 from reflowfy.execution.job_runner import (
@@ -19,8 +21,53 @@ from reflowfy.core.start_buffer import StartRequest
 from reflowfy.destinations.record import all_targets
 from reflowfy.sources.step_fetch import add_fetches
 from reflowfy.store.states import JobState
+from reflowfy.worker.rate_budget import JobBudget
+from reflowfy.worker.record_claims import RecordClaims
 
 logger = get_logger("worker.executor")
+
+#: The job row's state after each outcome a delivery writes on it. The others store nothing
+#: of their own: the row is another delivery's, or the job went back to the queue as it was.
+STORED_STATE: Dict[JobOutcome, str] = {
+    JobOutcome.COMPLETED: JobState.COMPLETED,
+    JobOutcome.SKIPPED: JobState.COMPLETED,
+    JobOutcome.DEDUPLICATED: JobState.DEDUPLICATED,
+    JobOutcome.PARKED: JobState.PENDING,
+    JobOutcome.RETRY_SCHEDULED: JobState.PENDING,
+    JobOutcome.RECORD_RATE_STOPPED: JobState.CANCELLED,
+    JobOutcome.FAILED: JobState.FAILED,
+}
+
+
+@dataclass(frozen=True)
+class Earlier:
+    """What earlier deliveries left on the job's row, as this delivery's claim read it: while
+    the claim holds, nobody else writes the row."""
+
+    stats: Optional[Dict[str, Any]]
+    at: datetime  # the database's time at the claim
+    monotonic: float = field(default_factory=time.monotonic)
+
+    @property
+    def retries(self) -> int:
+        """The ``job_retry`` retries used."""
+        count: Any = (self.stats or {}).get("retry_count")
+        return count if isinstance(count, int) and not isinstance(count, bool) else 0
+
+    @property
+    def error_history(self) -> List[Dict[str, str]]:
+        history: Any = (self.stats or {}).get("error_history")
+        if not isinstance(history, list):
+            return []
+        return [cast(Dict[str, str], h) for h in cast(List[Any], history) if isinstance(h, dict)]
+
+    @property
+    def dedup_waits(self) -> int:
+        return int((self.stats or {}).get("dedup_waits") or 0)
+
+    def time_now(self) -> str:
+        """The database's time now (naive UTC, ISO), like ``completed_at``."""
+        return (self.at + timedelta(seconds=time.monotonic() - self.monotonic)).isoformat()
 
 
 class JobStats:
@@ -45,19 +92,18 @@ class JobStats:
         self.error: Optional[str] = None
         self.error_type: Optional[str] = None
         self.error_traceback: Optional[str] = None
+        # This delivery's own work was done: what it sent counts, whatever becomes of the job.
         self.success = False
-        self.deduplicated = False
+        # How the delivery ended when that was not plainly completed or failed. The last one
+        # set is the one written, stored and counted.
+        self.ending: Optional[JobOutcome] = None
         # Records dropped before the send because another job already sent them.
         self.records_deduplicated = 0
         # Times the job went back to the queue because a job still running held some of its
-        # records (enable_duplicate_records=False), and whether this delivery did.
+        # records (enable_duplicate_records=False).
         self.dedup_waits = 0
-        self.dedup_waiting = False
-        # The dedup claims of a slice this delivery sent of a job it cannot complete: settled
-        # when it parks, or is cancelled because its execution ended.
-        self.sent_hashes: List[bytes] = []
-        # Claims of what a destination acknowledged, kept if the job's success is refused.
-        self.delivered_hashes: List[bytes] = []
+        # The delivery's dedup claims: some are settled as its row is written.
+        self.claims: Optional[RecordClaims] = None
         # An earlier run of this job sent some of its records before it failed: a job left with
         # nothing to send is then no duplicate of another, and its child runs are its own.
         self.sent_by_earlier_run = False
@@ -65,13 +111,6 @@ class JobStats:
         # Records dropped with SkipRecord, and why (reason -> count, bounded).
         self.records_skipped = 0
         self.record_skip_reasons: Dict[str, int] = {}
-        # Another delivery of this job already claimed it; this message was skipped.
-        self.redelivered = False
-        # The execution was cancelled before this job started; the message was skipped.
-        self.cancelled = False
-        # The execution was paused before this job started: the job went back to pending
-        # unstarted (resume sends it again) and the message was skipped.
-        self.paused = False
         # Distinct destinations a @destination(per_record=True) (or fan_out) sent this job's
         # records to, and how many of its optional ones failed without failing the job.
         self.destinations: Optional[int] = None
@@ -90,8 +129,7 @@ class JobStats:
         # failures that led to them (type + short message, the last ERROR_HISTORY_MAX).
         self.retry_count: Optional[int] = None
         self.error_history: Optional[List[Dict[str, str]]] = None
-        # This failure was not final: the job went back to pending to be retried.
-        self.retry_scheduled = False
+        # When a failure is not final (RETRY_SCHEDULED): the wait until the retry.
         self.retry_in_seconds: Optional[float] = None
         # The job message carries a job_retry config: a run that ends any other way than
         # a failure keeps the retry count earlier runs left (else a job that needed
@@ -100,9 +138,11 @@ class JobStats:
         # The token this delivery's claim wrote to jobs.claimed_by (None: the job has no
         # row, or the claim failed open). Not stored: it fences this delivery's writes.
         self.claim_token: Optional[str] = None
+        # What the claim found on the row (None: as claim_token).
+        self.earlier: Optional[Earlier] = None
         # The job was taken from this delivery before it saved its outcome (lease
         # expired and another delivery claimed it, or it was cancelled / failed by the
-        # lease sweep): the row is not ours to write.
+        # lease sweep): the row is not ours to write, however this delivery ended.
         self.claim_lost = False
         # The outcome is on the job row: a timeout after it changes nothing.
         self.outcome_saved = False
@@ -115,30 +155,20 @@ class JobStats:
         self.start_depth = 0
         self.started_pipelines: Dict[str, Dict[str, int]] = {}
         # The pipeline's record rate limit (records/min; None: none): the tokens this job's
-        # sends took and the seconds they waited for them. Stopped: the execution ended
-        # while it waited, so it stopped sending and ends cancelled.
+        # sends took and the seconds they waited for them.
         self.record_rate_limit: Optional[float] = None
         self.record_rate_tokens = 0
         self.record_rate_sends = 0
-        self.scheduler_url = os.getenv("REFLOWFY_RATE_SCHEDULER_URL", "").strip()
-        self.run_id = ""
-        self.budget_job_id = ""
-        self.reservation: Optional[str] = None
-        self.saved_reservation: Optional[str] = None
-        self.scheduled_rate = 0.0
-        self.revision = 0
-        self.preallocated = 0
-        self.refills = 0
+        # Its budget, when the manager's rate scheduler hands the tokens out.
+        self.budget: Optional[JobBudget] = None
         self.record_rate_carried = 0
         self.record_rate_wait_seconds = 0.0
-        self.record_rate_stopped = False
         # Parking (worker/parking.py). ``parked_sent``: how many of a parked job's records
         # earlier deliveries sent (None: the job was not parked, this delivery runs it
-        # from the start). ``parked``: this delivery sent a slice and handed the job back,
-        # ``records_left`` of its records still to send, the next delivery due in
+        # from the start). When this one sent a slice and handed the job back (PARKED),
+        # ``records_left`` of its records are still to send, the next delivery due in
         # ``resume_in_seconds``. ``record_rate_parks``: times the job was parked so far.
         self.parked_sent: Optional[int] = None
-        self.parked = False
         self.records_left = 0
         self.resume_in_seconds = 0.0
         self.record_rate_parks = 0
@@ -153,6 +183,23 @@ class JobStats:
         # The row's stats before this delivery of a parked job (merged into what it saves).
         self.previous_stats: Optional[Dict[str, Any]] = None
 
+    def claimed(
+        self, token: str, parked_sent: Optional[int], saved: Any, database_time: datetime
+    ) -> None:
+        """This delivery has the job; the rest is what its row held."""
+        self.claim_token = token
+        self.parked_sent = parked_sent
+        self.earlier = Earlier(
+            cast(Dict[str, Any], saved) if isinstance(saved, dict) else None, database_time
+        )
+
+    @property
+    def must_own(self) -> bool:
+        """Whether this delivery may not go on without proof that it holds the job: two of
+        them sending would break the rate, or send a parked job's slice twice."""
+        limited = self.budget is not None or bool(self.record_rate_limit)
+        return limited or self.parked_sent is not None
+
     @property
     def outcome(self) -> JobOutcome:
         """The ``reflowfy_jobs_processed_total`` status label for this delivery.
@@ -161,38 +208,18 @@ class JobStats:
         ``completed`` but counted ``skipped``, and a delivery skipped because the job
         was cancelled or already claimed stores nothing at all.
         """
-        if self.record_rate_stopped:
-            return JobOutcome.RECORD_RATE_STOPPED
-        if self.cancelled:
-            return JobOutcome.CANCELLED
-        if self.paused:
-            return JobOutcome.PAUSED
-        if self.claim_lost:
-            return JobOutcome.SUPERSEDED
-        if self.dedup_waiting:
-            return JobOutcome.DEDUP_WAITING
-        if self.parked:
-            return JobOutcome.PARKED
-        if self.retry_scheduled:
-            return JobOutcome.RETRY_SCHEDULED
-        if self.redelivered:
-            return JobOutcome.REDELIVERED
-        if self.deduplicated:
-            return JobOutcome.DEDUPLICATED
-        if self.skip_reason is not None:
-            return JobOutcome.SKIPPED
-        return JobOutcome.COMPLETED if self.success else JobOutcome.FAILED
+        return JobOutcome.SUPERSEDED if self.claim_lost else self._own_outcome
+
+    @property
+    def _own_outcome(self) -> JobOutcome:
+        """How the delivery ended, whether or not it still had the job by then."""
+        return self.ending or (JobOutcome.COMPLETED if self.success else JobOutcome.FAILED)
 
     @property
     def stored_state(self) -> str:
-        """The job row's state once this run ends (see :attr:`outcome`)."""
-        if self.retry_scheduled or self.parked:
-            return JobState.PENDING
-        if self.record_rate_stopped:
-            return JobState.CANCELLED
-        if self.deduplicated:
-            return JobState.DEDUPLICATED
-        return JobState.COMPLETED if self.success else JobState.FAILED
+        """The job row's state once this run ends (see :attr:`outcome`). ``KeyError`` for an
+        outcome that writes none."""
+        return STORED_STATE[self._own_outcome]
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary."""
@@ -243,7 +270,7 @@ class JobStats:
             **({"error_history": self.error_history} if self.error_history is not None else {}),
             **(
                 {"retry_scheduled": True, "retry_in_seconds": self.retry_in_seconds}
-                if self.retry_scheduled
+                if self.ending is JobOutcome.RETRY_SCHEDULED
                 else {}
             ),
             # Only under a record rate limit, so other jobs' stats keep their shape.
@@ -255,10 +282,10 @@ class JobStats:
                     "record_rate_carried": self.record_rate_carried,
                     **(
                         {
-                            "record_rate_preallocated": self.preallocated,
-                            "record_rate_refills": self.refills,
+                            "record_rate_preallocated": self.budget.preallocated,
+                            "record_rate_refills": self.budget.refills,
                         }
-                        if self.scheduler_url
+                        if self.budget is not None
                         else {}
                     ),
                     "record_rate_wait_seconds": round(self.record_rate_wait_seconds, 3),
@@ -267,7 +294,11 @@ class JobStats:
                 else {}
             ),
             # The run ended while the job waited for tokens: it stopped mid-send.
-            **({"record_rate_stopped": True} if self.record_rate_stopped else {}),
+            **(
+                {"record_rate_stopped": True}
+                if self.ending is JobOutcome.RECORD_RATE_STOPPED
+                else {}
+            ),
             # Only for a job that was parked, so other jobs' stats keep their shape.
             **({"record_rate_parks": self.record_rate_parks} if self.record_rate_parks else {}),
             **({"transformed_per_slice": True} if self.transformed_per_slice else {}),
@@ -277,7 +308,7 @@ class JobStats:
                     "records_left": self.records_left,
                     "resume_in_seconds": round(self.resume_in_seconds, 3),
                 }
-                if self.parked
+                if self.ending is JobOutcome.PARKED
                 else {}
             ),
             # Only when the job started pipelines, so other jobs' stats keep their shape.
@@ -314,7 +345,7 @@ class JobStats:
     def failed(self) -> bool:
         """Whether the job ended by an error. Stopped because its run was ended (a cancel
         while it waited for its record rate), it has a message but did not fail."""
-        return not self.success and not self.record_rate_stopped
+        return not self.success and self.ending is not JobOutcome.RECORD_RATE_STOPPED
 
     def decide_trace(self) -> None:
         """Decide whether this job's trace is kept, and note it to be stored.
@@ -421,24 +452,71 @@ def destination_type(destination: Any) -> Optional[str]:
     return ", ".join(chosen) or type(destination).__name__
 
 
-# What a parked job's deliveries add up (summed into the row's stats); every other field
-# is the latest delivery's, but for the ones the first delivery alone knows (below).
-_SUMMED = (
-    "records_output",
-    "records_deduplicated",
-    "records_skipped",
-    "destination_write_time",
-    "record_rate_tokens",
-    "record_rate_sends",
-    "record_rate_carried",
-    "record_rate_preallocated",
-    "record_rate_refills",
-    "record_rate_wait_seconds",
-)
-# The first delivery ran the job's steps over all its records (its route included: the
-# job runner routes every record before the job parks); a resumed one only re-routes its
-# window of records already routed, so adding its steps would count them twice.
-_FIRST = ("start_time", "records_input", "transformation_times", "steps", "skip_reason")
+class Merge(Enum):
+    """How two deliveries of one parked job make one figure in the row's stats."""
+
+    LATEST = auto()  # as this delivery says
+    FIRST = auto()  # as the first delivery said
+    SUM = auto()
+    SUM_BY_KEY = auto()  # a dict of counts
+    MAX = auto()  # a count of distinct things: two deliveries may count the same ones
+    OWN_RULE = auto()  # in merge_parked_stats
+
+
+#: Every key :meth:`JobStats.to_dict` can give. The steps ran over all the records in the
+#: first delivery (its route included: the job runner routes every record before the job
+#: parks); a resumed one only re-routes its window of records already routed, so adding its
+#: steps would count them twice (a job transformed per slice has a rule of its own).
+STATS: Dict[str, Merge] = {
+    "start_time": Merge.FIRST,
+    "end_time": Merge.LATEST,
+    "duration_seconds": Merge.OWN_RULE,
+    "throughput_records_per_second": Merge.OWN_RULE,
+    "records_input": Merge.FIRST,
+    "records_output": Merge.SUM,
+    "records_deduplicated": Merge.SUM,
+    "records_skipped": Merge.SUM,
+    "record_skip_reasons": Merge.SUM_BY_KEY,
+    "transformation_times": Merge.FIRST,
+    "steps": Merge.FIRST,
+    "transformed_per_slice": Merge.OWN_RULE,
+    "destination_write_time": Merge.SUM,
+    "timeline": Merge.LATEST,
+    "error": Merge.LATEST,
+    "error_type": Merge.LATEST,
+    "success": Merge.LATEST,
+    "skip_reason": Merge.FIRST,
+    "destination_type": Merge.LATEST,
+    "destinations": Merge.MAX,
+    "destinations_failed_optional": Merge.MAX,
+    "dedup_waits": Merge.LATEST,  # these three count on from the row's
+    "retry_count": Merge.LATEST,
+    "record_rate_parks": Merge.LATEST,
+    "sent_by_earlier_run": Merge.OWN_RULE,
+    "step_retries": Merge.SUM_BY_KEY,
+    "source_fetches": Merge.OWN_RULE,
+    "error_history": Merge.LATEST,
+    "retry_scheduled": Merge.LATEST,
+    "retry_in_seconds": Merge.LATEST,
+    "record_rate_limit": Merge.OWN_RULE,
+    "record_rate_tokens": Merge.SUM,
+    "record_rate_sends": Merge.SUM,
+    "record_rate_carried": Merge.SUM,
+    "record_rate_preallocated": Merge.SUM,
+    "record_rate_refills": Merge.SUM,
+    "record_rate_wait_seconds": Merge.SUM,
+    "record_rate_stopped": Merge.LATEST,
+    "parked": Merge.LATEST,
+    "records_left": Merge.LATEST,
+    "resume_in_seconds": Merge.LATEST,
+    "started_pipelines": Merge.LATEST,
+    "trace_id": Merge.OWN_RULE,
+    "trace_kept": Merge.OWN_RULE,
+}
+
+
+def _keys(rule: Merge) -> List[str]:
+    return [key for key, merge in STATS.items() if merge is rule]
 
 
 def _without_failed_slice(now: Dict[str, Any], *, once: bool) -> Dict[str, Any]:
@@ -494,13 +572,16 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
     merged = dict(now)
     if was_per_slice and not went_whole:
         merged["transformed_per_slice"] = True
-    for key in _SUMMED:
+    for key in _keys(Merge.SUM):
         if key in previous or key in now:
             total = (previous.get(key) or 0) + (now.get(key) or 0)
             merged[key] = round(total, 3) if isinstance(total, float) else total
-    for key in _FIRST:
+    for key in _keys(Merge.FIRST):
         if previous.get(key) is not None:
             merged[key] = previous[key]
+    for key in _keys(Merge.MAX):
+        if key in previous or key in now:
+            merged[key] = max(previous.get(key) or 0, now.get(key) or 0)
     if merged.get("record_rate_limit") is None and "record_rate_limit" in previous:
         # Lifted since: the job was still held back by it, which its waits are counted by.
         merged["record_rate_limit"] = previous["record_rate_limit"]
@@ -509,7 +590,7 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
     if previous.get("trace_kept") and not now.get("trace_kept"):
         # Each delivery is a trace of its own: point at one that can be opened.
         merged.update(trace_id=previous.get("trace_id"), trace_kept=True)
-    added = ["record_skip_reasons", "step_retries"]
+    added = _keys(Merge.SUM_BY_KEY)
     if now.get("transformed_per_slice") or went_whole:
         # Every delivery transformed its own slice, or, going over to the whole job, all
         # that was left of it.

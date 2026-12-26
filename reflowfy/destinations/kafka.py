@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, Uni
 from aiokafka import AIOKafkaProducer
 from aiokafka.errors import KafkaError
 from aiokafka.record.legacy_records import LegacyRecordBatchBuilder
-from reflowfy.core.kafka_settings import connection_kwargs
+from reflowfy.core.kafka_settings import connection_kwargs, split_brokers
 from reflowfy.core.record_rate import observing_sends, report_sent
 from reflowfy.core.record_templates import fill_value
 from reflowfy.destinations.delivered import mark_written, still_to_send
@@ -186,7 +186,7 @@ class KafkaDestination(BaseDestination):
         headers_fn, static_headers = check_headers(headers, owner=_OWNER)
         key_fn, static_key = _check_key(key)
         config = {
-            "bootstrap_servers": bootstrap_servers,
+            "bootstrap_servers": split_brokers(bootstrap_servers),
             "topic": topic,
             "compression_type": compression_type,
             "security_protocol": security_protocol,
@@ -207,12 +207,6 @@ class KafkaDestination(BaseDestination):
             config["headers"] = static_headers
         if static_key is not None:
             config["key"] = static_key
-
-        # Parse bootstrap_servers if it's a comma-separated string
-        if isinstance(bootstrap_servers, str) and "," in bootstrap_servers:
-            config["bootstrap_servers"] = [
-                s.strip() for s in bootstrap_servers.split(",") if s.strip()
-            ]
 
         # An SSLContext is not config: it is not JSON, and its repr (an address)
         # would make destination_identity, and so the dedup hash, differ per process.

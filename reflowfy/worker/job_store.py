@@ -1,4 +1,4 @@
-"""The worker's writes to its job row, and its content-dedup claims.
+"""The worker's writes to its job row.
 
 The claim (``pending|dispatched → running`` with a fresh token in ``claimed_by``) fences
 every later write: the heartbeat, the outcome and a ``job_retry`` reschedule all match
@@ -11,60 +11,46 @@ import json
 import random
 import time
 import uuid
-from datetime import datetime
 from enum import Enum, auto
 from typing import (
     Any,
     Awaitable,
     Callable,
-    Collection,
     Dict,
     List,
-    NamedTuple,
     Optional,
-    Sequence,
-    Set,
     Tuple,
     TypeVar,
     cast,
 )
 
-from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeout
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 
-from reflowfy.core.async_utils import run_in_thread
 from reflowfy.core.exceptions import failure_type
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.core.job_retry import ERROR_HISTORY_MAX, JobRetryConfig, describe_error
 from reflowfy.core.pipeline_starts import child_execution_id
-from reflowfy.execution.content_dedup import (
-    RecordsInFlight,
-    any_sent_by_job,
-    claim_record_hashes,
-    compute_record_hash,
-    destination_identity,
-    with_place,
-    keep_sent_hashes,
-    mark_record_hashes_sent,
-    record_identity,
-    release_record_hashes,
-)
-from reflowfy.destinations.record import RecordDestination, targets_of
+from reflowfy.execution.content_dedup import RecordsInFlight
 from reflowfy.observability.logging import get_logger
+from reflowfy.observability.metrics import JobOutcome
 from reflowfy.observability.tracing import inject_trace_context
-from reflowfy.store.db_clock import utc_in, utc_now
+from reflowfy.store.db_clock import utc_now
+from reflowfy.store.db_errors import is_deadlock, is_unreachable
 from reflowfy.store.db_settings import async_engine_settings
 from reflowfy.store.db_settings import database_url as env_database_url
+from reflowfy.store.job_row import drop_chunks, queued, without_plan
 from reflowfy.store.pool_settings import pool_settings
 from reflowfy.store.rate_budget import version
-from reflowfy.store.models import Execution, Job, JobRecordChunk, PipelineStart
+from reflowfy.store.models import Execution, Job, PipelineStart
 from reflowfy.store.leases import JobLeases
 from reflowfy.store.states import JobState, ExecutionState, PipelineStartStatus
 from reflowfy.store.storable import storable
 
 from reflowfy.worker.job_stats import JobStats, merge_parked_stats
 from reflowfy.worker.job_timeout import not_counted
+from reflowfy.worker.record_claims import Claimed
 
 logger = get_logger("worker.executor")
 
@@ -73,9 +59,6 @@ PAUSED_EXECUTION = "execution_paused"
 
 # The longest wait between two looks at another job's records (_wait_for_other_job).
 DEDUP_WAIT_MAX_SECONDS = 30.0
-
-DEADLOCK = "40P01"  # PostgreSQL's deadlock_detected
-
 
 # Job states that end a parked job's plan (failed and pending ones send on from it).
 _PLAN_DONE = (JobState.COMPLETED, JobState.DEDUPLICATED, JobState.CANCELLED)
@@ -89,25 +72,6 @@ class JobWrite(Enum):
     SUPERSEDED = auto()
     EXECUTION_ENDED = auto()
     UNSAVED = auto()
-
-
-def _connection_error(error: Exception) -> bool:
-    """Disconnect, pool timeout or PostgreSQL refusing connections during restart."""
-    # asyncio.TimeoutError: the driver's connect timeout (an OSError only since Python 3.11).
-    if isinstance(error, (OSError, asyncio.TimeoutError, PoolTimeout)):
-        return True
-    driver = getattr(error, "orig", error)
-    code = getattr(driver, "sqlstate", None) or getattr(driver, "pgcode", "") or ""
-    return (
-        isinstance(error, DBAPIError)
-        and error.connection_invalidated
-        or code.startswith("08")
-        or code in {"53300", "57P01", "57P02", "57P03"}
-    )
-
-
-#: The content-dedup hashes a job claimed: by destination, then by record (``id()`` of each).
-ClaimedFor = Dict[int, Dict[int, bytes]]
 
 
 # A JSON column longer than this is read as text (EncodedJson): only a saved plan is.
@@ -185,15 +149,8 @@ class JobStore:
     stopping = False
 
     def __init__(self, database_url: Optional[str] = None):
-        """
-        Initialize worker executor.
-
-        Args:
-            database_url: PostgreSQL connection URL
-        """
         self.database_url, connect_args = async_engine_settings(database_url or env_database_url())
 
-        # Create async database engine and session factory
         self._engine = create_async_engine(
             self.database_url,
             poolclass=AsyncAdaptedQueuePool,
@@ -233,7 +190,7 @@ class JobStore:
                 with not_counted():
                     value = await operation()
             except Exception as error:
-                if not _connection_error(error):
+                if not is_unreachable(error):
                     raise
                 attempt += 1
                 delay = random.uniform(backoff / 2, backoff)
@@ -265,10 +222,21 @@ class JobStore:
                     )
                 return value
 
+    async def _before_the_job(self, operation: Callable[[], Awaitable[T]], name: str) -> T:
+        """:meth:`_retry_db_operation` for a job not started yet: asked to stop while
+        PostgreSQL is away, the worker leaves it to another (:class:`ClaimAbandoned`)."""
+        try:
+            return await self._retry_db_operation(operation, name)
+        except Exception as error:
+            if is_unreachable(error):
+                raise ClaimAbandoned("PostgreSQL is unreachable and the worker is stopping") from (
+                    error
+                )
+            raise
+
     async def close(self) -> None:
         """Close database connections."""
-        if self._engine:
-            await self._engine.dispose()
+        await self._engine.dispose()
 
     async def load_payload(self, execution_id: str, job_id: str) -> Optional[Dict[str, Any]]:
         """The job's saved message (its Kafka one only refers to it), or None with no row.
@@ -288,14 +256,7 @@ class JobStore:
                     )
                 ).scalar_one_or_none()
 
-        try:
-            payload = await self._retry_db_operation(read, "load_job_payload")
-        except Exception as error:
-            if _connection_error(error):
-                raise ClaimAbandoned("PostgreSQL is unreachable and the worker is stopping") from (
-                    error
-                )
-            raise
+        payload = await self._before_the_job(read, "load_job_payload")
         if isinstance(payload, EncodedJson):  # large: decoded off the event loop
             payload = await asyncio.to_thread(json.loads, payload)
         return cast(Optional[Dict[str, Any]], payload)
@@ -317,16 +278,9 @@ class JobStore:
         its run has a record rate limit.
         """
         token = uuid.uuid4().hex
-        try:
-            return await self._retry_db_operation(
-                lambda: self._claim_job_once(job_id, stats, token), "claim_job"
-            )
-        except Exception as error:
-            if _connection_error(error):
-                raise ClaimAbandoned("PostgreSQL is unreachable and the worker is stopping") from (
-                    error
-                )
-            raise
+        return await self._before_the_job(
+            lambda: self._claim_job_once(job_id, stats, token), "claim_job"
+        )
 
     async def _claim_job_once(
         self, job_id: str, stats: Optional["JobStats"], token: str
@@ -341,7 +295,8 @@ class JobStore:
         due = or_(Job.next_attempt_at.is_(None), Job.next_attempt_at <= now)
         try:
             async with self._async_session() as db:
-                if stats is not None and stats.scheduler_url:
+                budget = stats.budget if stats is not None else None
+                if budget is not None:
                     # Read the reservation under the same lock as the claim. The
                     # subsequent UPDATE consumes it even on a stale Kafka delivery.
                     snapshot = (
@@ -352,7 +307,7 @@ class JobStore:
                                 Execution.rate_limit_changed_at,
                             )
                             .join(Execution, Job.execution_id == Execution.execution_id)
-                            .where(Job.job_id == job_id, Job.execution_id == stats.run_id)
+                            .where(Job.job_id == job_id, Job.execution_id == budget.execution_id)
                             .with_for_update(of=Job)
                         )
                     ).first()
@@ -360,9 +315,9 @@ class JobStore:
                         raise RuntimeError("Scheduled job has no matching execution")
                     # On reconnect the first attempt may already have consumed it.
                     if snapshot[0] != token:
-                        stats.saved_reservation = snapshot[0]
-                    stats.scheduled_rate = snapshot[1] or 0.0
-                    stats.revision = version(snapshot[2])
+                        budget.saved_reservation = snapshot[0]
+                    budget.rate = snapshot[1] or 0.0
+                    budget.revision = version(snapshot[2])
                 # A pending job whose job_retry backoff has not passed is not claimed: an
                 # old message delivered again must not cut the backoff short. Nor is a
                 # job of a paused execution (below).
@@ -382,22 +337,19 @@ class JobStore:
                         claimed_by=token,
                     )
                     # A job parked by its record rate limit resumes where it stopped.
-                    .returning(Job.parked_sent)
+                    # Its row's stats: what earlier deliveries left.
+                    .returning(Job.parked_sent, Job.stats, utc_now())
                 )
                 claimed = result.first()
                 if claimed is not None:
                     await db.commit()
                     if stats is not None:
-                        stats.claim_token = token
-                        stats.parked_sent = claimed[0]
+                        stats.claimed(token, *claimed)
                     return None
                 # Paused: the whole backlog may already be in Kafka (up to
                 # MAX_IN_FLIGHT_JOBS), so a pause that only stopped the manager's sends
                 # let the workers carry on. The job goes back to pending, unstarted;
-                # /resume's loop sends it again. next_attempt_at = now: the loop marks
-                # its sends dispatched in groups, after the send, and leaves a pending job
-                # whose next_attempt_at is after the sends began (as for a job_retry
-                # retry); marked dispatched, it waited out the hour-long dispatch lease.
+                # /resume's loop sends it again.
                 # A due job still unstarted was refused for the pause, whatever the
                 # execution's state is by now: asking only "is it paused?" again missed a
                 # /resume that landed in between, and nothing sent the job again.
@@ -406,16 +358,16 @@ class JobStore:
                     .where(
                         Job.job_id == job_id, Job.state.in_(JobState.UNSTARTED), or_(due, paused)
                     )
-                    .values(state=JobState.PENDING, updated_at=now, next_attempt_at=now)
+                    .values(**queued())
                 )
                 if (getattr(handed_back, "rowcount", 0) or 0) == 1:
                     state: Optional[str] = PAUSED_EXECUTION
                 else:
                     current = (
                         await db.execute(
-                            select(Job.state, Job.claimed_by, Job.parked_sent).where(
-                                Job.job_id == job_id
-                            )
+                            select(
+                                Job.state, Job.claimed_by, Job.parked_sent, Job.stats, utc_now()
+                            ).where(Job.job_id == job_id)
                         )
                     ).first()
                     state = current[0] if current is not None else None
@@ -423,15 +375,14 @@ class JobStore:
                         # The claim committed before the disconnect. This invocation
                         # still owns it, including the saved position and reservation.
                         if stats is not None:
-                            stats.claim_token = token
-                            stats.parked_sent = current[2]
+                            stats.claimed(token, *current[2:])
                         state = None
                 await db.commit()
                 return state
         except Exception as error:
-            if _connection_error(error):
+            if is_unreachable(error):
                 raise
-            if stats is not None and (stats.scheduler_url or stats.record_rate_limit):
+            if stats is not None and stats.must_own:
                 raise
             logger.warning(
                 "Could not claim job (database error); running it anyway",
@@ -485,7 +436,7 @@ class JobStore:
         """
         if stats.claim_token is None:
             return True
-        if stats.scheduler_url or stats.record_rate_limit or stats.parked_sent is not None:
+        if stats.must_own:
             return await self._retry_db_operation(
                 lambda: self._check_claim(job_id, stats), "check_claim"
             )
@@ -507,7 +458,7 @@ class JobStore:
                         await db.execute(select(Job.state).where(Job.job_id == job_id))
                     ).scalar_one_or_none()
         except Exception:
-            if stats.scheduler_url or stats.record_rate_limit or stats.parked_sent is not None:
+            if stats.must_own:
                 raise
             logger.warning(
                 "Could not check the job's claim (database error); going ahead",
@@ -530,12 +481,7 @@ class JobStore:
             extra={"event": "job_claim_lost", "state": state},
         )
 
-    async def _update_job_in_db(
-        self, execution_id: str, job_id: str, stats: JobStats, retry_in: Optional[float] = None
-    ) -> bool:
-        return await self._persist_job(execution_id, job_id, stats, retry_in) is JobWrite.SAVED
-
-    async def _persist_job(
+    async def _save_outcome(
         self,
         execution_id: str,
         job_id: str,
@@ -545,10 +491,7 @@ class JobStore:
         require_ended: bool = False,
     ) -> JobWrite:
         """
-        Update job status directly in PostgreSQL asynchronously.
-
-        Note: Only updates the jobs table. The reflow manager syncs
-        execution counts from the jobs table via _sync_counts_from_db().
+        Write how the delivery ended (``stats``) on its job row.
 
         Args:
             execution_id: Execution ID
@@ -566,24 +509,27 @@ class JobStore:
             return JobWrite.SUPERSEDED
         if stats.job_retry_enabled and stats.retry_count is None:
             # Not a failure (those set it): keep what earlier runs of this job recorded.
-            previous = await self._previous_retries(job_id)
-            if previous is not None and previous.retries:
-                stats.retry_count, stats.error_history = previous.retries, previous.history
+            if stats.earlier is not None and stats.earlier.retries:
+                stats.retry_count = stats.earlier.retries
+                stats.error_history = stats.earlier.error_history
+
+        parked = stats.ending is JobOutcome.PARKED
 
         async def write() -> JobWrite:
-            if require_ended:
-                return await self._write_job_row(
-                    execution_id, job_id, stats, retry_in, require_ended=True
-                )
-            return await self._write_job_row(execution_id, job_id, stats, retry_in)
+            return await self._write_job_row(
+                execution_id, job_id, stats, retry_in, require_ended=require_ended
+            )
 
-        for attempt, delay in enumerate((*self._save_retry_delays, None), start=1):
+        attempt = 0
+        while True:
+            delay = (*self._save_retry_delays, None)[attempt]
+            attempt += 1
             try:
                 written = await self._retry_db_operation(write, "save_job_outcome")
                 stats.outcome_saved = written is JobWrite.SAVED
                 return written
             except Exception as e:
-                if delay is None or _connection_error(e):  # given up on: the worker stops
+                if delay is None or is_unreachable(e):  # given up on: the worker stops
                     # Left `running`: once its heartbeat stops, the lease sweep puts it
                     # back to pending after JOB_RUNNING_LEASE_SECONDS and it runs again.
                     logger.error(
@@ -593,7 +539,7 @@ class JobStore:
                         exc_info=True,
                         extra={"event": "job_outcome_not_saved", "attempts": attempt},
                     )
-                    if stats.success and not (stats.parked or _connection_error(e)):
+                    if stats.success and not (parked or is_unreachable(e)):
                         return await self._save_refused_outcome(execution_id, job_id, stats, e)
                     return JobWrite.UNSAVED
                 logger.warning(
@@ -604,7 +550,6 @@ class JobStore:
                     extra={"event": "db_update_error", "attempt": attempt},
                 )
                 await asyncio.sleep(delay)
-        return JobWrite.UNSAVED  # unreachable: the last attempt returns or logs and returns
 
     async def _save_refused_outcome(
         self, execution_id: str, job_id: str, stats: JobStats, error: Exception
@@ -615,23 +560,21 @@ class JobStore:
         times, then failed as "Worker lost". Not retried: what was refused is refused again.
         """
         cause = getattr(error, "orig", None) or error
-        did = "had nothing new to send" if stats.deduplicated else "sent its records"
-        stats.success = stats.deduplicated = False
+        did = (
+            "had nothing new to send"
+            if stats.ending is JobOutcome.DEDUPLICATED
+            else "sent its records"
+        )
+        stats.success = False
+        if stats.ending is not JobOutcome.RECORD_RATE_STOPPED:  # that one stays cancelled
+            stats.ending = None
         stats.pipeline_starts, stats.started_pipelines = [], {}
         stats.error_type = failure_type(error)
         stats.error = mask_error_text(
             f"The job ran and {did}, but its outcome could not be saved: {cause}"
         )
-        if stats.delivered_hashes:
-            # As for any failure after the send: when the job runs again it does not send
-            # them again. (The rest, a child run's records, went nowhere: the job's own
-            # claims win them back.)
-            await self._release_claims(
-                stats.delivered_hashes,
-                job_id,
-                stats.delivered_hashes,
-                claim_token=stats.claim_token,
-            )
+        if stats.claims is not None:
+            await stats.claims.keep_sent()
         try:
             written = await self._write_job_row(execution_id, job_id, stats, None)
         except Exception:
@@ -656,12 +599,12 @@ class JobStore:
         """Write with the delivery claim. A lost commit response is safe to retry."""
         async with self._async_session() as db:
             try:
-                from sqlalchemy import delete, null, select, update
+                from sqlalchemy import select, update
 
                 state = stats.stored_state
+                parked = stats.ending is JobOutcome.PARKED
                 now = utc_now()
 
-                # Update job state
                 stats.decide_trace()
                 stats_dict = stats.to_dict()
                 if stats.parked_sent is not None:
@@ -674,29 +617,24 @@ class JobStore:
                     "processed_records": stats_dict.get("records_output", stats.records_output),
                     "stats": storable(stats_dict),
                 }
-                if stats.parked:
-                    # Back in the queue with the position it reached; the next delivery
-                    # gets the full JOB_MAX_ATTEMPTS lease budget, like a retry.
+                if stats.parked_sent is not None:
+                    # Where its saved plan stands. One that is over is done with it; a failed
+                    # job keeps it, and so does one job_retry sends again: run again, it
+                    # sends on from its position.
+                    done = state in _PLAN_DONE
                     update_data.update(
-                        completed_at=None,
-                        attempts=0,
-                        parked_sent=stats.parked_sent,
-                        next_attempt_at=utc_in(stats.resume_in_seconds),
+                        without_plan() if done else {"parked_sent": stats.parked_sent}
                     )
+                if parked:
+                    # Back in the queue; the next delivery gets the full JOB_MAX_ATTEMPTS
+                    # lease budget, like a retry.
+                    update_data.update(queued(stats.resume_in_seconds), attempts=0)
                     if stats.parked_plan is not None:
                         update_data["parked_records"], _ = await asyncio.to_thread(
                             encode_json, stats.parked_plan
                         )
-                elif stats.parked_sent is not None and state in _PLAN_DONE:
-                    # Done with its saved records. A failed one keeps them, and so does one
-                    # job_retry sends again (pending): run again, it sends on from its position.
-                    update_data.update(parked_records=null(), parked_sent=None)
                 if retry_in is not None:
-                    update_data.update(
-                        completed_at=None,
-                        attempts=0,
-                        next_attempt_at=utc_in(retry_in),
-                    )
+                    update_data.update(queued(retry_in), attempts=0)
 
                 # None too: a job that succeeded after a retry kept the error of the try before
                 # (stats.error_history has it).
@@ -707,7 +645,7 @@ class JobStore:
                 # by job_id alone, so a worker whose lease expired overwrote a job that
                 # was cancelled, failed by the sweep, or running on another worker.
                 stmt = update(Job).where(*self._owned(job_id, stats.claim_token))
-                if retry_in is not None or stats.parked or require_ended:
+                if retry_in is not None or parked or require_ended:
                     # A job of an execution that was cancelled or force-failed meanwhile
                     # is not put back in the queue (nothing would ever take it).
                     stmt = stmt.where(
@@ -741,7 +679,7 @@ class JobStore:
                         self._claim_lost(stats, None)
                         return JobWrite.SUPERSEDED
                     if (
-                        stats.parked
+                        parked
                         and stats.claim_token is not None
                         and current[1] == stats.claim_token
                         and current[2] == stats.parked_sent
@@ -766,15 +704,14 @@ class JobStore:
                         return JobWrite.EXECUTION_ENDED
                     return JobWrite.UNSAVED
 
-                if "parked_records" in update_data and not stats.parked:
-                    await db.execute(delete(JobRecordChunk).where(JobRecordChunk.job_id == job_id))
+                if "parked_records" in update_data and not parked:
+                    await db.execute(drop_chunks(job_id))
 
                 if retry_in is None and state in (JobState.COMPLETED, JobState.DEDUPLICATED):
                     await self._add_record_counts(db, execution_id, stats_dict)
 
-                if stats.sent_hashes:
-                    # Sent for good, whatever becomes of the rest of the job.
-                    await mark_record_hashes_sent(db, stats.sent_hashes)
+                if stats.claims is not None:
+                    await stats.claims.settle(db)
 
                 if stats.pipeline_starts and retry_in is None and stats.success:
                     # The child runs the job asked for, in the transaction that marks it
@@ -858,53 +795,6 @@ class JobStore:
             .on_conflict_do_nothing(index_elements=["execution_id"])
         )
 
-    async def _previous_retries(self, job_id: str) -> Optional["PreviousRetries"]:
-        """The retry count and error history earlier runs of this job left in its stats,
-        and the database's time, read in the same statement, for a new history entry.
-
-        ``None`` when they cannot be read: the caller must not guess. Counting from
-        zero made every failure look like the first, so ``max_retries`` was never
-        reached while the read kept failing.
-        """
-        from sqlalchemy import select
-
-        async def read() -> Tuple[datetime, Any]:
-            async with self._async_session() as db:
-                now, saved = (
-                    await db.execute(
-                        select(
-                            utc_now(),
-                            select(Job.stats).where(Job.job_id == job_id).scalar_subquery(),
-                        )
-                    )
-                ).one()
-                return now, saved
-
-        try:
-            read_at, previous = await self._retry_db_operation(read, "read_job_retries")
-        except Exception:
-            logger.warning(
-                "Could not read the job's earlier retries",
-                exc_info=True,
-                extra={"event": "job_retry_read_error"},
-            )
-            return None
-        at = read_at.isoformat()
-        if not isinstance(previous, dict):
-            return PreviousRetries(0, [], at)
-        stats_dict = cast(Dict[str, Any], previous)
-        count: Any = stats_dict.get("retry_count")
-        history: Any = stats_dict.get("error_history")
-        return PreviousRetries(
-            count if isinstance(count, int) and not isinstance(count, bool) else 0,
-            (
-                [cast(Dict[str, str], h) for h in cast(List[Any], history) if isinstance(h, dict)]
-                if isinstance(history, list)
-                else []
-            ),
-            at,
-        )
-
     async def _finish_failed_job(
         self,
         job_payload: Dict[str, Any],
@@ -930,32 +820,33 @@ class JobStore:
             )
             retry = None
         if retry is None:
-            await self._update_job_in_db(execution_id, job_id, stats)
+            await self._save_outcome(execution_id, job_id, stats)
             return
 
-        previous = await self._previous_retries(job_id)
-        if previous is None:
+        earlier = stats.earlier
+        if earlier is None:  # not claimed: the count is unknown, and must not start at zero
             logger.warning(
                 "Job failed (%s), not retried: its earlier retries could not be read",
                 failure_type(error),
                 extra={"event": "job_retry_exhausted", "error_type": failure_type(error)},
             )
             stats.error_history = [_history_entry(error, None, stats)]  # no database time
-            await self._update_job_in_db(execution_id, job_id, stats)
+            await self._save_outcome(execution_id, job_id, stats)
             return
-        previous_count, history = previous.retries, previous.history
+        previous_count = earlier.retries
         stats.retry_count = previous_count
-        stats.error_history = (history + [_history_entry(error, previous.at, stats)])[
-            -ERROR_HISTORY_MAX:
-        ]
+        stats.error_history = (
+            earlier.error_history + [_history_entry(error, earlier.time_now(), stats)]
+        )[-ERROR_HISTORY_MAX:]
         error_type = failure_type(error)
         if retry.should_retry(error) and previous_count < retry.max_retries:
             retry_number = previous_count + 1
             delay = retry.delay_for(retry_number, error)
             stats.retry_count = retry_number
-            stats.retry_scheduled = True
+            stats.ending = JobOutcome.RETRY_SCHEDULED
             stats.retry_in_seconds = round(delay, 3)
-            if await self._update_job_in_db(execution_id, job_id, stats, retry_in=delay):
+            written = await self._save_outcome(execution_id, job_id, stats, retry_in=delay)
+            if written is JobWrite.SAVED:
                 logger.info(
                     "Job failed (%s), retry %d/%d in %.0fs",
                     error_type,
@@ -973,8 +864,7 @@ class JobStore:
                 return
             # The execution ended meanwhile (cancelled, force-failed): no retry.
             stats.retry_count = previous_count
-            stats.retry_scheduled = False
-            stats.retry_in_seconds = None
+            stats.ending = None
             if stats.claim_lost:
                 return  # not ours to write any more (logged by _write_job_row)
         else:
@@ -993,131 +883,25 @@ class JobStore:
                     "retry_count": previous_count,
                 },
             )
-        await self._update_job_in_db(execution_id, job_id, stats)
-
-    async def _claim_records(
-        self,
-        pipeline: Any,
-        pipeline_name: str,
-        job_id: str,
-        transformed_records: List[Any],
-        job_params: Optional[Dict[str, Any]],
-        destination: Any,
-        runtime_params: Any,
-        claimed_for: Optional["ClaimedFor"] = None,
-    ) -> Tuple[List[Any], List[bytes], bool]:
-        """Claim a hash per (record, destination) about to be sent.
-
-        ``claimed_for``, when given, is filled with the hashes won per destination
-        (``id()`` of what ``destinations_for`` returned) and record, so the claims of one
-        that then fails can be given back alone, less those of the records it wrote.
-
-        Returns (records to send, claimed, whether an earlier run of this very job sent
-        some of what is left out). A pair whose hash another job holds was
-        already written there and is dropped, as is a second record with the same
-        identity within this job. A record destination (``@destination(per_record=True)``,
-        ``fan_out``) writes each record somewhere of its own, maybe several places:
-        each is hashed, so the same record sent to two topics is two writes, and a
-        record already in one is still sent to the other (``keep_only``). A record
-        left with nowhere to go is dropped.
-        """
-        dedup_key = getattr(pipeline, "dedup_key", None)
-        identities: Dict[int, Dict[str, Any]] = {}
-
-        def identity_of(target: Any) -> Dict[str, Any]:
-            if id(target) not in identities:
-                identities[id(target)] = destination_identity(target)
-            return identities[id(target)]
-
-        def hash_of(record: Any) -> List[Tuple[Any, bytes]]:
-            identity = record_identity(record, dedup_key, runtime_params)
-            return [
-                (
-                    target,
-                    compute_record_hash(
-                        pipeline_name,
-                        identity,
-                        with_place(identity_of(target), target, record),
-                        job_params,
-                    ),
-                )
-                for target in targets_of(destination, record)
-            ]
-
-        # Off the loop: large records take seconds, and the Kafka heartbeat runs on it.
-        hashed = await run_in_thread(lambda: [(r, hash_of(r)) for r in transformed_records])
-        hashes = [h for _, pairs in hashed for _, h in pairs]
-        # PostgreSQL away: waited out, as at the job's own claim. Asked again, a claim this job
-        # already holds counts as won.
-        won = await self._retry_db_operation(
-            lambda: claim_record_hashes(self._async_session, hashes, job_id), "claim_records"
-        )
-        if claimed_for is not None:
-            for record, pairs in hashed:
-                for target, h in pairs:
-                    if h in won:
-                        claimed_for.setdefault(id(target), {})[id(record)] = h
-        kept: List[Any] = []
-        seen: Set[bytes] = set()
-        for record, pairs in hashed:
-            new_targets = [target for target, h in pairs if h in won and h not in seen]
-            seen.update(h for _, h in pairs)
-            if not new_targets:
-                continue
-            if isinstance(destination, RecordDestination) and len(new_targets) < len(pairs):
-                destination.keep_only(record, new_targets)
-            kept.append(record)
-        dropped = len(won) < len(seen)
-        sent_before = dropped and await self._retry_db_operation(
-            lambda: any_sent_by_job(self._async_session, hashes, job_id), "read_sent_records"
-        )
-        return kept, list(won), sent_before
+        await self._save_outcome(execution_id, job_id, stats)
 
     async def _claim_or_wait(
-        self,
-        stats: JobStats,
-        pipeline: Any,
-        pipeline_name: str,
-        job_id: str,
-        *claim: Any,
-    ) -> Optional[Tuple[List[Any], List[bytes], bool]]:
-        """What :meth:`_claim_records` claimed, or None once the job went back to the queue
+        self, job_id: str, stats: JobStats, claim: Callable[[], Awaitable[Claimed]]
+    ) -> Optional[Claimed]:
+        """What ``claim`` (``RecordClaims.claim``) claimed, or None once the job went back to the queue
         because another running job holds some of its records."""
-        stats.dedup_waits = await self._read_dedup_waits(job_id)
+        stats.dedup_waits = stats.earlier.dedup_waits if stats.earlier is not None else 0
         try:
-            return await self._claim_records(pipeline, pipeline_name, job_id, *claim)
+            return await claim()
         except RecordsInFlight as busy:
             await self._wait_for_other_job(job_id, stats, busy)
         except DBAPIError as error:
             # Two jobs taking over abandoned claims can still meet in opposite orders, and
             # PostgreSQL ends one of them. Nothing was claimed: look again later.
-            if getattr(error.orig, "sqlstate", None) != DEADLOCK:
+            if not is_deadlock(error):
                 raise
             await self._wait_for_other_job(job_id, stats, RecordsInFlight(0, []))
         return None
-
-    async def _read_dedup_waits(self, job_id: str) -> int:
-        """How often this job already waited for another job's records (from its row).
-
-        Only a count: unreadable, it starts over and the job goes on.
-        """
-        from sqlalchemy import select
-
-        try:
-            async with self._async_session() as db:
-                saved: Any = (
-                    await db.execute(select(Job.stats).where(Job.job_id == job_id))
-                ).scalar_one_or_none()
-        except Exception:
-            logger.warning(
-                "Could not read how often the job waited",
-                exc_info=True,
-                extra={"event": "dedup_waits_read_error"},
-            )
-            return 0
-        if not isinstance(saved, dict):
-            return 0
-        return int(cast(Dict[str, Any], saved).get("dedup_waits") or 0)
 
     async def _wait_for_other_job(
         self, job_id: str, stats: JobStats, busy: RecordsInFlight
@@ -1128,7 +912,7 @@ class JobStore:
         are dropped here as sent, or are this job's to send) or it waits again, a little
         longer each time. In an execution that ended meanwhile it ends ``cancelled``.
         """
-        from sqlalchemy import delete, null, select, update
+        from sqlalchemy import select, update
 
         delay = min(2.0**stats.dedup_waits, DEDUP_WAIT_MAX_SECONDS) * random.uniform(0.5, 1.0)
         stats.dedup_waits += 1
@@ -1137,7 +921,6 @@ class JobStore:
         stats.end_time = time.time()
 
         async def write() -> Optional[str]:
-            now = utc_now()
             async with self._async_session() as db:
                 row = (
                     await db.execute(
@@ -1159,21 +942,18 @@ class JobStore:
                     unsent = {**stats.to_dict(), "success": False}
                     saved = {**saved, **merge_parked_stats(row[0], unsent), "success": True}
                 values: Dict[str, Any] = {
-                    "state": JobState.PENDING,
+                    **queued(delay),
                     "attempts": 0,
-                    "updated_at": now,
-                    "next_attempt_at": utc_in(delay),
                     "stats": storable({**saved, "dedup_waits": stats.dedup_waits}),
                 }
                 if ended:
                     values.update(
                         state=JobState.CANCELLED,
-                        completed_at=now,
+                        completed_at=utc_now(),
                         next_attempt_at=None,
-                        parked_records=null(),
-                        parked_sent=None,
+                        **without_plan(),
                     )
-                    await db.execute(delete(JobRecordChunk).where(JobRecordChunk.job_id == job_id))
+                    await db.execute(drop_chunks(job_id))
                 result = await db.execute(
                     update(Job).where(*self._owned(job_id, stats.claim_token)).values(**values)
                 )
@@ -1186,14 +966,14 @@ class JobStore:
             return
         stats.outcome_saved = True
         if state == JobState.CANCELLED:
-            stats.cancelled = True
+            stats.ending = JobOutcome.CANCELLED
             logger.info(
                 "Execution ended while another job was sending some of the job's records; "
                 "nothing was sent",
                 extra={"event": "job_cancelled"},
             )
             return
-        stats.dedup_waiting = True
+        stats.ending = JobOutcome.DEDUP_WAITING
         logger.info(
             "At least %d of the job's records are being sent by another job: waiting %.1fs for "
             "its outcome",
@@ -1208,91 +988,11 @@ class JobStore:
             },
         )
 
-    async def _release_failed_optional(
-        self,
-        destination: Any,
-        claimed_for: "ClaimedFor",
-        claimed: List[bytes],
-        job_id: str,
-        sent: Set[bytes],
-        stats: JobStats,
-    ) -> None:
-        """Give back the claims of the optional destinations that failed (or were not
-        sent to as unhealthy): held, they made the next run drop those records as
-        already written there, so a destination that recovered never got them. Not the
-        claims in ``sent``: those records it did write before it failed."""
-        released: List[bytes] = []
-        for failed in getattr(destination, "failed_optional_destinations", []):
-            held = claimed_for.pop(id(failed), {}).values()
-            released.extend(h for h in held if h not in sent)
-        if not released:
-            return
-        gone = set(released)
-        claimed[:] = [h for h in claimed if h not in gone]
-        await self._release_claims(released, job_id, claim_token=stats.claim_token)
-        logger.info(
-            "Gave back %d content-dedup claims of failed optional destinations",
-            len(released),
-            extra={"event": "dedup_optional_released", "claims": len(released)},
-        )
-
-    async def _release_claims(
-        self,
-        record_hashes: Sequence[bytes],
-        job_id: str,
-        sent: Collection[bytes] = (),
-        *,
-        claim_token: Optional[str],
-    ) -> None:
-        """Give back this job's content-dedup claims; a failure is logged, not raised.
-
-        Those in ``sent`` (records a destination acknowledged before the job failed) stay
-        held, under :func:`~reflowfy.execution.content_dedup.sent_holder`: a retry of the
-        job, or another job, does not send them again.
-
-        ``claim_token``: this delivery's hold on the job. When another delivery has the job
-        since (this one stalled past its lease), the rest are that one's: the claims name the
-        job, and given back, the next run sent again what it had sent.
-
-        Left held, the claims make a re-run of this job drop its records as already
-        written until CONTENT_DEDUP_RETENTION_HOURS purges them.
-        """
-        try:
-            if sent:
-                await keep_sent_hashes(self._async_session, list(sent), job_id)
-                logger.info(
-                    "%d records were sent before the job stopped; a retry leaves them out",
-                    len(sent),
-                    extra={"event": "dedup_sent_kept", "claims": len(sent)},
-                )
-            unsent = [h for h in record_hashes if h not in sent]
-            if not await release_record_hashes(self._async_session, unsent, job_id, claim_token):
-                logger.info(
-                    "Kept %d content-dedup claims: another delivery has the job now",
-                    len(unsent),
-                    extra={"event": "dedup_claims_not_ours", "claims": len(unsent)},
-                )
-        except Exception:
-            logger.warning(
-                "Could not release %d content-dedup claims",
-                len(record_hashes),
-                exc_info=True,
-                extra={"event": "dedup_release_failed"},
-            )
-
-
-class PreviousRetries(NamedTuple):
-    """What earlier runs of a job left in its stats, and the database's time now."""
-
-    retries: int
-    history: List[Dict[str, str]]
-    at: str  # naive UTC ISO time, from the database's clock like completed_at
-
 
 def _history_entry(error: BaseException, at: Optional[str], stats: JobStats) -> Dict[str, str]:
     """One ``error_history`` entry: the error's type and short message, and when it
-    failed (``at``, the database's UTC time). Without one (the read failed, or an entry
-    from before ``at`` was kept) the entry has no ``at``: never this process's clock.
+    failed (``at``, the database's UTC time). Without one (the job was not claimed, or an
+    entry from before ``at`` was kept) the entry has no ``at``: never this process's clock.
     ``trace_id``: that run's trace, when kept (the row's own is its last run's)."""
     stats.decide_trace()
     return {

@@ -15,15 +15,17 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.runtime_params import RuntimeParams
-from reflowfy.core.exceptions import DestinationError
+from reflowfy.core.exceptions import DestinationError, SkipRecord
 from reflowfy.core.record_rate import report_sent
 from reflowfy.destinations.base import BaseDestination, RetryConfig
+from reflowfy.destinations.decorators import destination
 from reflowfy.destinations.fan_out import fan_out
 from reflowfy.destinations.kafka import KafkaDestination
 from reflowfy.execution import content_dedup
 from reflowfy.transformations.base import BaseTransformation
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.job_stats import JobStats
+from reflowfy.worker.record_claims import RecordClaims
 from reflowfy.store.models import Base
 from test_worker_executor_paths import (  # type: ignore[import-not-found]
     FakeDest,
@@ -80,7 +82,7 @@ async def worker(tmp_path):
     async def record(execution_id: str, job_id: str, stats: JobStats) -> None:
         updates.append(stats)
 
-    w._update_job_in_db = record  # type: ignore[method-assign]
+    w._save_outcome = record  # type: ignore[method-assign]
     w.updates = updates  # type: ignore[attr-defined]
     yield w
     await w.close()
@@ -114,7 +116,7 @@ async def test_overlapping_jobs_send_each_record_once(register, worker):  # noqa
     assert [r["id"] for r in dest.sent] == list(range(1, 151))
     assert (first.records_output, first.records_deduplicated) == (100, 0)
     assert (second.records_output, second.records_deduplicated) == (50, 51)
-    assert second.success and not second.deduplicated  # partly new: a completed job
+    assert second.success and second.outcome != "deduplicated"  # partly new: a completed job
     assert second.to_dict()["records_deduplicated"] == 51
     assert "51 of 101 records already processed — dropped" in logs
     assert deduplicated_records("rd-overlap") == before + 51
@@ -129,7 +131,11 @@ async def test_a_job_with_nothing_new_is_deduplicated(register, worker):  # noqa
     again = await _run(worker, "rd-full", "b", list(reversed(_ids(1, 3))))  # order is irrelevant
 
     assert len(dest.sent) == 3
-    assert again.deduplicated and again.records_output == 0 and again.records_deduplicated == 3
+    assert (
+        again.outcome == "deduplicated"
+        and again.records_output == 0
+        and again.records_deduplicated == 3
+    )
     # It sent to nothing, so it names no destination; the job that sent names its class.
     assert "destination_type" not in again.to_dict()
     assert worker.updates[0].to_dict()["destination_type"] == "FakeDest"
@@ -193,7 +199,7 @@ async def test_a_key_function_sees_runtime_params(register, worker):  # noqa: F8
     await _run(worker, "rd-tenant", "b", _ids(1, 2), **tenant("y"))
     again = await _run(worker, "rd-tenant", "c", _ids(1, 2), **tenant("x"))
     assert len(dest.sent) == 4
-    assert again.deduplicated
+    assert again.outcome == "deduplicated"
 
 
 async def test_jobs_tagged_for_another_tenant_are_new_work(register, worker):  # noqa: F811
@@ -210,7 +216,7 @@ async def test_jobs_tagged_for_another_tenant_are_new_work(register, worker):  #
         worker, "rd-jobparams", "c", _ids(1, 1), job_params={"tenant": "x", "pushed_records": [3]}
     )
     assert len(dest.sent) == 2
-    assert same.deduplicated
+    assert same.outcome == "deduplicated"
 
 
 async def test_a_job_whose_transformations_drop_everything_is_not_a_duplicate(
@@ -219,7 +225,7 @@ async def test_a_job_whose_transformations_drop_everything_is_not_a_duplicate(
     dest = FakeDest()
     register(FakePipeline("rd-empty", dest, transformations=[DropAll()]))
     stats = await _run(worker, "rd-empty", "a", _ids(1, 2))
-    assert stats.success and not stats.deduplicated and stats.records_deduplicated == 0
+    assert stats.success and stats.outcome != "deduplicated" and stats.records_deduplicated == 0
 
 
 async def test_a_job_whose_transformations_drop_everything_sends_nothing(
@@ -337,16 +343,12 @@ async def test_the_destination_is_rebuilt_off_the_event_loop(register, worker): 
     assert loop_thread not in threads
 
 
-async def test_claiming_without_a_per_destination_map_still_drops_what_is_held(worker):
-    # claimed_for is optional: a caller that does not need the claims per destination.
+async def test_a_job_claims_what_no_other_job_holds(worker):
     pipeline = FakePipeline("rd-direct", FakeDest())
-    first, claimed, _ = await worker._claim_records(
-        pipeline, "rd-direct", "a", _ids(1, 2), None, pipeline.dest, {}
-    )
-    second, _, sent_before = await worker._claim_records(
-        pipeline, "rd-direct", "b", _ids(1, 3), None, pipeline.dest, {}
-    )
-    assert len(first) == 2 and len(claimed) == 2
+    a, b = (RecordClaims(worker.sessions, worker._retry_db_operation, j, None) for j in "ab")
+    first, _ = await a.claim(pipeline, "rd-direct", _ids(1, 2), None, pipeline.dest, {})
+    second, sent_before = await b.claim(pipeline, "rd-direct", _ids(1, 3), None, pipeline.dest, {})
+    assert len(first) == 2 and len(a.hashes) == 2 and len(b.hashes) == 1
     assert second == [{"id": 3}] and not sent_before
 
 
@@ -440,10 +442,10 @@ async def test_a_retry_leaves_out_the_records_already_acknowledged(add, worker):
     retried = await _run(worker, "rd-partial", "a", _ids(1, 5))
 
     assert _sent_ids(dest) == [1, 2, 3, 4, 5]
-    assert retried.success and not retried.deduplicated
+    assert retried.success and retried.outcome != "deduplicated"
     assert (retried.records_output, retried.records_deduplicated) == (2, 3)
     other = await _run(worker, "rd-partial", "b", _ids(1, 5))  # and another job's run too
-    assert other.deduplicated
+    assert other.outcome == "deduplicated"
 
 
 async def test_a_fan_out_retry_sends_each_destination_what_it_misses(add, worker):
@@ -555,7 +557,7 @@ async def test_a_job_that_had_sent_everything_completes_and_keeps_its_starts(
 
     rerun = await _run(worker, "rd-all-sent", "a", _ids(1, 2))
 
-    assert rerun.success and not rerun.deduplicated
+    assert rerun.success and rerun.outcome != "deduplicated"
     assert (rerun.records_output, rerun.records_deduplicated) == (0, 2)
     assert dropped == [] and _sent_ids(dest) == [1, 2]
 
@@ -605,3 +607,71 @@ async def test_a_sent_claim_is_found_past_the_first_chunk(worker, monkeypatch):
     assert not await content_dedup.any_sent_by_job(session, hashes, "other")
     assert await content_dedup.claim_record_hashes(session, hashes, "j") == {hashes[0]}
     assert len(content_dedup.sent_holder("a" * 100)) == 36  # processed_records.job_id
+
+
+# ----- define_destination asked again answers something else ---------------------------
+
+
+async def test_a_hook_that_returns_nothing_for_the_records_left_is_named(add, worker):
+    """It failed later with "'NoneType' object has no attribute 'health_check'"."""
+
+    class Forgets(FakePipeline):
+        def define_destination(self, records: List[Any], params: Dict[str, Any]) -> Any:
+            return FakeDest() if len(records) > 1 else None
+
+    add(Forgets("rd-forgets", FakeDest()))
+    await _run(worker, "rd-forgets", "a", _ids(1, 2))
+    failed = await _run(worker, "rd-forgets", "b", _ids(2, 3))
+
+    assert failed.error_type == "HookResultError"
+    assert "define_destination" in (failed.error or "")
+
+
+async def test_a_hook_that_answers_a_router_for_the_records_left_is_routed(
+    add, worker, monkeypatch
+):
+    """Under a record rate limit its tokens were counted before it was routed: KeyError."""
+    first, rest = _Kept("a"), _Kept("a")
+
+    def choose(record: Any, params: Any) -> Any:
+        if record["id"] == 4:
+            raise SkipRecord("not wanted")
+        return rest
+
+    router = destination("rd_rest", per_record=True)(choose)
+
+    class Changes(FakePipeline):
+        def define_destination(self, records: List[Any], params: Dict[str, Any]) -> Any:
+            return first if len(records) > 2 else router()
+
+    tokens: List[int] = []
+
+    async def no_pacer(*args: Any) -> None:
+        tokens.append(args[-1]())
+
+    add(Changes("rd-changes", FakeDest()))
+    await _run(worker, "rd-changes", "a", _ids(1, 3))
+    monkeypatch.setattr(worker, "_pacer_for", no_pacer)
+    stats = await _run(worker, "rd-changes", "b", _ids(2, 4) + _ids(5, 5))
+
+    assert _sent_ids(first) == [1, 2, 3] and _sent_ids(rest) == [5]
+    assert tokens == [1] and stats.records_output == 1 and stats.destinations == 1
+    assert stats.record_skip_reasons == {"not wanted": 1}
+    assert [(s["name"], s["mode"]) for s in stats.steps][-1] == ("rd_rest", "route")
+    # The skipped record's claim went back: a job that wants it sends it.
+    again = await _run(worker, "rd-changes", "c", _ids(3, 5))
+    assert again.records_deduplicated == 2
+
+
+async def test_a_router_for_the_records_left_that_skips_none_keeps_every_claim(add, worker):
+    first, rest = _Kept("a"), _Kept("a")
+
+    class Changes(FakePipeline):
+        def define_destination(self, records: List[Any], params: Dict[str, Any]) -> Any:
+            return first if len(records) > 1 else [rest]
+
+    add(Changes("rd-list", FakeDest()))
+    await _run(worker, "rd-list", "a", _ids(1, 2))
+    await _run(worker, "rd-list", "b", _ids(2, 3))
+    assert _sent_ids(rest) == [3]
+    assert (await _run(worker, "rd-list", "c", _ids(3, 3))).outcome == "deduplicated"

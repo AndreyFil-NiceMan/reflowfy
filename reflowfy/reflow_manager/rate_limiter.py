@@ -14,11 +14,10 @@ from reflowfy.store.states import ExecutionState, JobState
 from reflowfy.observability.logging import get_logger
 from reflowfy.store.token_bucket import (
     accrue,
-    database_now,
+    bucket_now,
     lock_bucket,
     locked_now,
     record_bucket_key,
-    utc_now,
 )
 
 logger = get_logger(__name__)
@@ -78,7 +77,7 @@ class RateLimiter:
 
     def _now(self) -> datetime:
         """The clock every bucket is kept by: the database's, shared by all hosts."""
-        return database_now(self.db)
+        return bucket_now(self.db)
 
     def delete_buckets_if_ended(self, execution_id: str, keys: Sequence[str]) -> int:
         """Delete these buckets only while the execution is in a terminal state.
@@ -425,7 +424,7 @@ def change_rate_limits(
         new[field] = float(value or 0)
     execution.rate_limit = new["rate_limit"]
     execution.record_rate_limit = new["record_rate_limit"]
-    execution.rate_limit_changed_at = utc_now()
+    execution.rate_limit_changed_at = db_clock.host_now()
     name = execution.pipeline_name
     limiter = RateLimiter(db)
     if "rate_limit" in changes:

@@ -23,7 +23,8 @@ from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.store.states import ExecutionState, JobState
-from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.executor import WorkerExecutor, _Park
+from reflowfy.worker.job_store import JobWrite
 from reflowfy.worker.job_stats import JobStats
 
 # The worker tests below claim jobs in a real (SQLite) database.
@@ -251,10 +252,57 @@ def test_a_worker_that_lost_its_job_does_not_write_it(db, db_path, taken_to):
     db.commit()
 
     stats.success = True
-    assert _run(worker._update_job_in_db("e", "j", stats)) is False
+    assert _run(worker._save_outcome("e", "j", stats)) is JobWrite.SUPERSEDED
 
     assert _job_row(db).state == taken_to
     assert stats.claim_lost and stats.outcome == JobOutcome.SUPERSEDED
+
+
+def test_a_stopped_job_that_lost_its_claim_is_superseded(db, db_path):
+    """It stopped because its run ended, but the row was no longer its to write: counted as
+    stopped, one job showed twice, under the delivery that has it too."""
+    _execution(db)
+    _job(db, "pending")
+    worker = _worker(db_path)
+    stats = _claimed(worker)
+    db.query(Job).update({"claimed_by": "another"})
+    db.commit()
+
+    stats.ending = JobOutcome.RECORD_RATE_STOPPED
+    assert _run(worker._save_outcome("e", "j", stats)) is JobWrite.SUPERSEDED
+
+    assert stats.outcome == JobOutcome.SUPERSEDED
+    assert _job_row(db).state == "running"
+
+
+def test_an_outcome_that_writes_no_row_has_no_state():
+    """It answered "completed" before: right only because nobody asked."""
+    stats = JobStats()
+    stats.success = True
+    assert stats.stored_state == "completed"
+    stats.ending = JobOutcome.REDELIVERED
+    with pytest.raises(KeyError):
+        stats.stored_state
+
+
+@pytest.mark.parametrize(
+    "ending, state",
+    [
+        (JobOutcome.RECORD_RATE_STOPPED, "cancelled"),
+        (JobOutcome.DEDUPLICATED, "failed"),
+        (None, "failed"),
+    ],
+)
+def test_a_refused_outcome_fails_the_job_unless_its_run_had_ended(db, db_path, ending, state):
+    _execution(db)
+    _job(db, "pending")
+    worker = _worker(db_path)
+    stats = _claimed(worker)
+    stats.success, stats.ending = True, ending
+
+    _run(worker._save_refused_outcome("e", "j", stats, ValueError("refused")))
+
+    assert _job_row(db).state == state and not stats.success
 
 
 def test_two_deliveries_only_the_owner_writes(db, db_path):
@@ -270,8 +318,8 @@ def test_two_deliveries_only_the_owner_writes(db, db_path):
     stale.success = False
     stale.error = "late"
     owner.success = True
-    assert _run(first._update_job_in_db("e", "j", stale)) is False
-    assert _run(second._update_job_in_db("e", "j", owner)) is True
+    assert _run(first._save_outcome("e", "j", stale)) is JobWrite.SUPERSEDED
+    assert _run(second._save_outcome("e", "j", owner)) is JobWrite.SAVED
 
     row = _job_row(db)
     assert (row.state, row.error_message) == ("completed", None)
@@ -326,7 +374,9 @@ def test_a_failed_retry_write_of_a_lost_job_writes_nothing(db, db_path):
     db.query(Job).update({"state": JobState.CANCELLED})
     db.commit()
 
-    payload = {"metadata": {"job_retry": JobRetryConfig(max_retries=2, backoff_seconds=1).to_dict()}}
+    payload = {
+        "metadata": {"job_retry": JobRetryConfig(max_retries=2, backoff_seconds=1).to_dict()}
+    }
     stats.success = False
     stats.error = "boom"
     _run(worker._finish_failed_job(payload, "e", "j", stats, ConnectionError("boom")))
@@ -395,5 +445,47 @@ def test_once_lost_nothing_more_is_written(db, db_path):
     stats = _claimed(worker)
     stats.claim_lost = True
     stats.success = True
-    assert _run(worker._update_job_in_db("e", "j", stats)) is False
+    assert _run(worker._save_outcome("e", "j", stats)) is JobWrite.SUPERSEDED
     assert _job_row(db).state == "running"  # still the claim's; nothing written
+
+
+def test_a_claim_whose_answer_was_lost_is_still_this_deliverys(db, db_path):
+    """The commit went through before the connection did: asked again, it finds its token."""
+    _execution(db)
+    _job(db, state="dispatched", stats={"retry_count": 2})
+    worker = _worker(db_path)
+    first, again = JobStats(), JobStats()
+    assert _run(worker._claim_job_once("j", first, "token")) is None
+    assert _run(worker._claim_job_once("j", again, "token")) is None
+    for stats in (first, again):
+        assert stats.claim_token == "token" and stats.parked_sent is None
+        assert stats.earlier is not None and stats.earlier.retries == 2
+
+
+def test_a_parked_job_does_not_go_on_without_proof_that_it_is_held(monkeypatch, db_path):
+    worker = _worker(db_path)
+
+    def broken() -> Any:
+        raise RuntimeError("refused")
+
+    monkeypatch.setattr(worker, "_async_session", broken)
+    stats = JobStats()
+    stats.claim_token = "token"
+    assert _run(worker._still_owns("j", stats)) is True  # an ordinary job goes ahead
+    stats.parked_sent = 1
+    with pytest.raises(RuntimeError):
+        _run(worker._still_owns("j", stats))
+
+
+@pytest.mark.parametrize("writes", [1, 2], ids=["park", "cancelled_instead"])
+def test_a_slice_whose_position_is_not_saved_is_no_success(monkeypatch, db_path, writes):
+    worker = _worker(db_path)
+    answers = [JobWrite.EXECUTION_ENDED, JobWrite.UNSAVED][-writes:]
+
+    async def save(*args: Any, **kwargs: Any) -> JobWrite:
+        return answers.pop(0)
+
+    monkeypatch.setattr(worker, "_save_outcome", save)
+    stats = JobStats()
+    assert _run(worker._park("e", "j", stats, _Park(sent=1, total=2, resume_in=1.0), "p")) is False
+    assert (stats.ending, stats.success, answers) == (None, False, [])

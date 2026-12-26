@@ -36,11 +36,13 @@ from reflowfy.store.models import Base, Execution, Job, PipelineStart, Processed
 from reflowfy.store.token_bucket import record_bucket_key
 from reflowfy.transformations.base import BaseTransformation
 from reflowfy.transformations.decorators import transformation
+from reflowfy.observability.metrics import JobOutcome
 from reflowfy.worker import executor as executor_mod
 from reflowfy.worker import parking
 from reflowfy.worker.executor import WorkerExecutor
-from reflowfy.worker.job_stats import merge_parked_stats
+from reflowfy.worker.job_stats import STATS, JobStats, merge_parked_stats
 from reflowfy.worker.parking import ParkPlan
+from reflowfy.worker.rate_budget import JobBudget
 
 pytestmark = pytest.mark.real_claim
 
@@ -203,16 +205,15 @@ def test_a_plan_round_trips_through_json() -> None:
     plan = ParkPlan(records=[{"id": (1, 2)}], runtime_params={"x": 1}, starts=[start])
     value = plan.to_json()
     assert value["records"] == [{"id": [1, 2]}]  # as the column will hold it
-    back = ParkPlan.from_json(value, {"records_output": 3})
+    back = ParkPlan.from_json(value)
     assert back is not None
     assert back.records == [{"id": [1, 2]}] and back.runtime_params == {"x": 1}
-    assert back.starts == [start] and back.previous_stats == {"records_output": 3}
-    assert ParkPlan.from_json(value, "not stats").previous_stats is None
+    assert back.starts == [start]
 
 
 @pytest.mark.parametrize("value", [None, [], {"records": "x", "runtime_params": {}}, {}])
 def test_a_column_without_a_plan_reads_as_none(value) -> None:
-    assert ParkPlan.from_json(value, None) is None
+    assert ParkPlan.from_json(value) is None
 
 
 @pytest.mark.parametrize("bad", [{"when": object()}, {"x": float("nan")}])
@@ -254,6 +255,41 @@ def test_merged_stats_add_up_the_deliveries() -> None:
     assert merged["throughput_records_per_second"] == round(12 / 110, 2)
     assert merge_parked_stats(None, now) is now
     assert "steps" not in merged
+
+
+def test_a_failed_optional_destination_of_an_earlier_slice_is_still_told() -> None:
+    """The last slice's 0 replaced it: the console and the history showed no failure."""
+    failed = {"destinations": 2, "destinations_failed_optional": 1}
+    worked = {"destinations": 1, "destinations_failed_optional": 0}
+
+    for first, last in ((failed, worked), (worked, failed), (failed, {})):
+        merged = merge_parked_stats(first, last)
+        assert (merged["destinations"], merged["destinations_failed_optional"]) == (2, 1)
+    assert "destinations" not in merge_parked_stats({}, {})
+
+
+def test_every_stat_says_how_two_deliveries_make_one() -> None:
+    """A stat missing from the table silently kept only a parked job's last delivery's."""
+    stats = JobStats()
+    stats.budget = JobBudget("e", "j")
+    stats.end_time = stats.start_time + 1
+    stats.steps = [{}]
+    stats.timeline = [{"duration_ms": 1.0}]
+    stats.error_type = stats.destination_type = stats.trace_id = "x"
+    stats.dedup_waits = stats.record_rate_parks = 1
+    stats.destinations = stats.destinations_failed_optional = stats.retry_count = 1
+    stats.sent_by_earlier_run = stats.transformed_per_slice = True
+    stats.step_retries = {"s": 1}
+    stats.source_fetches = {"S": {}}
+    stats.error_history = []
+    stats.record_rate_limit = 60.0
+    stats.started_pipelines = {"p": {"runs": 1}}
+
+    keys = set()
+    for ending in (None, *JobOutcome):
+        stats.ending = ending
+        keys |= set(stats.to_dict())
+    assert keys == set(STATS)
 
 
 def test_merged_stats_keep_the_steps_of_the_first_delivery() -> None:
@@ -766,11 +802,11 @@ async def test_a_parked_job_is_not_a_scheduled_retry_and_its_progress_counts(
 ) -> None:
     from datetime import timedelta
 
-    from reflowfy.store.token_bucket import utc_now
+    from reflowfy.store.db_clock import host_now
 
     _register(monkeypatch, _Sent())
     assert await _run(db_file, _payload()) is True
-    db.query(Job).update({"next_attempt_at": utc_now() + timedelta(minutes=1)})
+    db.query(Job).update({"next_attempt_at": host_now() + timedelta(minutes=1)})
     db.commit()
     jobs = JobManager(db)
     assert jobs.count_scheduled_retries("e") == 0
@@ -1125,7 +1161,7 @@ async def test_disconnect_during_checkpoint_preserves_every_record(
 
     async def disconnect(self, execution_id, job_id, stats, retry, **kwargs):
         nonlocal failures
-        if stats.parked and failures < 4:
+        if stats.ending is JobOutcome.PARKED and failures < 4:
             if committed and failures == 0:
                 await original(self, execution_id, job_id, stats, retry, **kwargs)
             failures += 1
@@ -1566,10 +1602,10 @@ async def test_a_delivery_that_lost_the_job_leaves_the_claims_to_the_new_owner(
 
 
 async def test_postgres_away_at_the_dedup_claim_is_waited_out(db, db_file, monkeypatch) -> None:
-    from reflowfy.worker import job_store
+    from reflowfy.worker import record_claims
 
     monkeypatch.setattr("reflowfy.worker.job_store.random.uniform", lambda *_: 0)
-    real, failures = job_store.claim_record_hashes, []
+    real, failures = record_claims.claim_record_hashes, []
 
     async def flaky(*args: Any) -> Any:
         if len(failures) < 2:
@@ -1577,7 +1613,7 @@ async def test_postgres_away_at_the_dedup_claim_is_waited_out(db, db_file, monke
             raise ConnectionResetError("away")
         return await real(*args)
 
-    monkeypatch.setattr(job_store, "claim_record_hashes", flaky)
+    monkeypatch.setattr(record_claims, "claim_record_hashes", flaky)
     destination = _Sent()
     _register(monkeypatch, destination)
     monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", "0")

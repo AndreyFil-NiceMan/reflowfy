@@ -15,6 +15,7 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from reflowfy import JobRetryConfig
+from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.observability import metrics
@@ -227,7 +228,7 @@ async def worker(tmp_path: Any) -> Any:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     await engine.dispose()
-    consumer = KafkaJobConsumer("k:9092", "reflow.jobs", database_url=url)
+    consumer = KafkaJobConsumer(KafkaSettings("k:9092", "reflow.jobs"), database_url=url)
     consumer.consumer = SimpleNamespace(commit=AsyncMock())
     yield consumer
     await consumer.executor.close()

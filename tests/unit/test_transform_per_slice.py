@@ -27,6 +27,7 @@ from reflowfy.worker import parking
 from reflowfy.worker.executor import WorkerExecutor, _Resume
 from reflowfy.worker.job_stats import JobStats, merge_parked_stats, step_entry
 from reflowfy.worker.parking import ParkPlan
+from reflowfy.worker.record_claims import RecordClaims
 
 # As pytest names it (no package here): a second name would register its steps twice.
 import test_record_rate_parking as parking_tests
@@ -436,7 +437,7 @@ def test_a_worker_from_before_refuses_the_plan() -> None:
     plan = ParkPlan([{"id": 1}], {}, [], untransformed=True)
     assert "records" not in plan.to_json()
     assert plan.to_json(chunked=True)["format"] == "source-chunks-v1"
-    back = ParkPlan.from_json(plan.to_json(), None)
+    back = ParkPlan.from_json(plan.to_json())
     assert back is not None and back.untransformed and back.records == [{"id": 1}]
     assert back.with_starts([]) is None
 
@@ -515,13 +516,13 @@ async def test_dedup_resolving_again_keeps_the_earlier_slices_starts(db, db_file
     payload = _payload(dedup_check=True)
     await _run(db_file, payload)
     # As if another job sent record 7 meanwhile.
-    claim = WorkerExecutor._claim_records
+    claim = RecordClaims.claim
 
     async def without_seven(self: Any, *args: Any) -> Any:
-        kept, hashes, sent_before = await claim(self, *args)
-        return [r for r in kept if r["id"] != 7], hashes, sent_before
+        kept, sent_before = await claim(self, *args)
+        return [r for r in kept if r["id"] != 7], sent_before
 
-    monkeypatch.setattr(WorkerExecutor, "_claim_records", without_seven)
+    monkeypatch.setattr(RecordClaims, "claim", without_seven)
     assert (await _finish(db, db_file, payload)).state == "completed"
     assert db.query(ProcessedRecord).count() == 12
     (start,) = db.query(PipelineStart).all()

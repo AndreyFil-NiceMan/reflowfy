@@ -9,6 +9,7 @@ the row must still carry the database's time.
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -21,11 +22,15 @@ from reflowfy.reflow_manager import job_history as job_history_mod
 from reflowfy.reflow_manager import job_manager as job_manager_mod
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
+from reflowfy.store import db_clock as db_clock_mod
 from reflowfy.store.db_clock import utc_now
 from reflowfy.store.models import Base, Execution, Job, PipelineStart
+from reflowfy.worker import job_stats as job_stats_mod
 from reflowfy.worker import job_store as job_store_mod
 from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.job_store import JobWrite
 from reflowfy.worker.job_stats import JobStats
+from reflowfy.worker.parking import ParkPlan
 
 pytestmark = pytest.mark.real_claim
 
@@ -174,12 +179,12 @@ def test_a_worker_whose_clock_runs_behind_stamps_the_database_time(db, db_path, 
     worker = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_path}")
     try:
         stats = JobStats()
-        monkeypatch.setattr(job_store_mod, "datetime", _BehindClock)
+        monkeypatch.setattr(db_clock_mod, "datetime", _BehindClock)
         assert asyncio.run(worker._claim_job("j", stats)) is None
         before = _utc()
         stats.success = True
 
-        assert asyncio.run(worker._update_job_in_db("e", "j", stats)) is True
+        assert asyncio.run(worker._save_outcome("e", "j", stats)) is JobWrite.SAVED
     finally:
         asyncio.run(worker.close())
 
@@ -189,20 +194,52 @@ def test_a_worker_whose_clock_runs_behind_stamps_the_database_time(db, db_path, 
     _on_the_database_clock(row.updated_at, before)
 
 
-def test_a_retried_errors_time_is_the_databases_too(db, db_path, monkeypatch):
-    """error_history[].at sits on the console's timeline beside completed_at."""
+def test_saving_a_parked_jobs_plan_does_not_age_its_lease(db, db_path, monkeypatch):
+    """updated_at is what the lease sweep reads, by the database's clock. A write that does
+    not name it stamped the worker's own: one that ran behind made its live job look dead,
+    and the sweep handed it to another worker, which sent its records again."""
     _execution(db)
-    _job(db, "running", stats={"retry_count": 1, "error_history": []})
+    _job(db, "running")
     worker = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_path}")
-    monkeypatch.setattr(job_store_mod, "datetime", _BehindClock)
+    monkeypatch.setattr(db_clock_mod, "datetime", _BehindClock)
     before = _utc()
     try:
-        previous = asyncio.run(worker._previous_retries("j"))
+        plan = ParkPlan(records=[{"id": 1}], runtime_params={}, starts=[])
+        assert asyncio.run(worker._save_park_plan("j", None, plan)) is True
     finally:
         asyncio.run(worker.close())
 
-    assert previous is not None and previous.retries == 1
-    entry = job_store_mod._history_entry(KeyError("k"), previous.at, JobStats())
+    row = _job_row(db)
+    _on_the_database_clock(row.updated_at, before)
+    swept = JobManager(db).reclaim_expired_leases(
+        "e", running_lease_seconds=300, dispatch_lease_seconds=3600, max_attempts=3
+    )
+    assert swept["requeued_running"] == 0
+
+
+def test_a_new_jobs_updated_at_is_the_databases(db, monkeypatch):
+    monkeypatch.setattr(db_clock_mod, "datetime", _BehindClock)
+    before = _utc()
+    _execution(db)
+    _job(db, "pending")
+    _on_the_database_clock(_job_row(db).updated_at, before)
+
+
+def test_a_retried_errors_time_is_the_databases_too(db, db_path, monkeypatch):
+    """error_history[].at sits on the console's timeline beside completed_at."""
+    _execution(db)
+    _job(db, "dispatched", stats={"retry_count": 1, "error_history": []})
+    worker = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_path}")
+    monkeypatch.setattr(job_stats_mod, "datetime", _BehindClock)
+    before = _utc()
+    stats = JobStats()
+    try:
+        assert asyncio.run(worker._claim_job("j", stats)) is None
+    finally:
+        asyncio.run(worker.close())
+
+    assert stats.earlier is not None and stats.earlier.retries == 1
+    entry = job_store_mod._history_entry(KeyError("k"), stats.earlier.time_now(), stats)
     _on_the_database_clock(datetime.fromisoformat(entry["at"]), before)
 
 
@@ -259,3 +296,15 @@ class TestPipelineStartsUpdatedAt:
 
         _on_the_database_clock(row.updated_at, before)
         assert row.to_dict()["updated_at"] == row.updated_at.isoformat()
+
+
+def test_only_the_clock_module_reads_this_hosts_time():
+    """A deliberate host time says so (``host_now``), so a forgotten one can be seen."""
+    package = Path(db_clock_mod.__file__).parent.parent
+    reads = [
+        path.name
+        for part in ("store", "worker", "execution")
+        for path in (package / part).rglob("*.py")
+        if "datetime.now(" in path.read_text()
+    ]
+    assert reads == ["db_clock.py"]

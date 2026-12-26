@@ -15,7 +15,7 @@ stored). ``statement_timestamp()`` rather than ``now()``: the time of the write,
 of the transaction's start.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import Float, literal, select
@@ -23,6 +23,12 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.expression import FunctionElement
 from sqlalchemy.types import DateTime
+
+
+def host_now() -> datetime:
+    """This host's clock, in the form the columns hold (naive UTC). Never compare it with a
+    column stamped with :func:`utc_now`, and never write one with it."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class utc_now(FunctionElement[datetime]):

@@ -398,7 +398,7 @@ def test_a_summary_that_cannot_be_read_is_logged_and_the_hooks_still_fire(
 
 
 def test_refill_accrues_and_is_capped() -> None:
-    start = token_bucket.utc_now()
+    start = token_bucket.host_now()
     later = start.replace(microsecond=0)
     assert token_bucket.refill(1.0, later, later, 10.0, 10.0) == 1.0
     assert token_bucket.refill(1.0, later, later + timedelta(seconds=0.5), 10.0, 10.0) == 6.0
@@ -413,8 +413,8 @@ async def test_take_grants_what_it_holds_and_says_when_the_bucket_is_gone(
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
     take = database_take(async_sessionmaker(engine, expire_on_commit=False))
     try:
-        now = token_bucket.utc_now()
-        monkeypatch.setattr(token_bucket, "utc_now", lambda: now)
+        now = token_bucket.host_now()
+        monkeypatch.setattr(token_bucket, "host_now", lambda: now)
         assert await take("k", 5) == token_bucket.Grant(1, 1.0)
         assert await take("k", 5) == token_bucket.Grant(0, 1.0)
         now += timedelta(milliseconds=750)
@@ -797,7 +797,7 @@ async def test_a_limited_job_is_paced_and_says_so(worker_db, db_file, monkeypatc
     RateLimiter(worker_db).ensure_bucket(key, 6000.0)  # 100 tokens/s
     # Empty, and filling only a second from now: the job has to wait for its tokens.
     worker_db.query(RateLimitState).update(
-        {"tokens": 0.0, "last_update": token_bucket.utc_now() + timedelta(seconds=1)}
+        {"tokens": 0.0, "last_update": token_bucket.host_now() + timedelta(seconds=1)}
     )
     worker_db.commit()
     destination = _Sent()
@@ -1071,7 +1071,7 @@ def test_a_rate_change_keeps_the_tokens_accrued_capped_at_the_new_burst(db) -> N
     limiter = RateLimiter(db)
     limiter.set_bucket_rate("k", 600.0)  # 10/s, holds 1
     db.query(RateLimitState).update(
-        {"tokens": 10.0, "last_update": token_bucket.utc_now() + timedelta(seconds=60)}
+        {"tokens": 10.0, "last_update": token_bucket.host_now() + timedelta(seconds=60)}
     )
     db.commit()
     limiter.set_bucket_rate("k", 120.0)  # 2/s: a burst of 2
