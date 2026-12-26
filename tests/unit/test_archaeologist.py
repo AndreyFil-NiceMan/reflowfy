@@ -552,3 +552,9 @@ class TestRunRoute:
         response = self._run(client, found)
         assert response.status_code == 409 and "older than 30 minutes" in response.text
         assert dispatched == []
+
+
+def test_a_search_ends_before_the_api_stops_waiting_for_it() -> None:
+    from reflowfy.contracts.requests import FORWARD_TIMEOUT_SECONDS
+
+    assert archaeologist.SEARCH_SECONDS < FORWARD_TIMEOUT_SECONDS

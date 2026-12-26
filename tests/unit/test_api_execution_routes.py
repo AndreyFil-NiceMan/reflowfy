@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from reflowfy.api import app as api_app
-from reflowfy.api import execution_routes
+from reflowfy.api import execution_routes, manager_client
 
 Handler = Callable[[httpx.Request], httpx.Response]
 _REAL_CLIENT = httpx.AsyncClient  # before any test patches it
@@ -38,7 +38,7 @@ def _manager(monkeypatch, sent: List[httpx.Request], handler: Handler) -> None:
         return handler(request)
 
     monkeypatch.setattr(
-        execution_routes.httpx,
+        manager_client.httpx,
         "AsyncClient",
         lambda **kw: _REAL_CLIENT(transport=httpx.MockTransport(record), **kw),
     )
@@ -361,3 +361,19 @@ def test_errors_and_retry_pass_their_refusals_on_and_502_the_rest(
 def test_the_api_app_serves_errors_and_retry_failed():
     paths = {getattr(route, "path", "") for route in api_app.create_app().routes}
     assert {"/executions/{execution_id}/errors", "/executions/{execution_id}/retry-failed"} <= paths
+
+
+def test_the_log_of_a_refused_forward_names_the_route_never_the_path(
+    client, monkeypatch, sent, caplog
+):
+    _manager(monkeypatch, sent, lambda request: httpx.Response(503, json={}))
+    assert client.get("/executions/secret-id/errors").status_code == 502
+    (record,) = [
+        r for r in caplog.records if getattr(r, "event", "") == "execution_manager_unreachable"
+    ]
+    assert (record.name, record.route, record.status_code) == (
+        "reflowfy.api.execution_routes",
+        "/executions/{execution_id}/errors",
+        503,
+    )
+    assert "secret-id" not in record.getMessage()

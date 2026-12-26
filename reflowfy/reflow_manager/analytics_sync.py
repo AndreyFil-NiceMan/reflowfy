@@ -947,7 +947,7 @@ def _jobs_in_history(
 
 
 #: The retry's history check answers within this (the public API forwards with
-#: ``api.execution_routes.MANAGER_TIMEOUT_SECONDS``, 10): each ClickHouse request gets
+#: ``contracts.requests.SHORT_FORWARD_TIMEOUT_SECONDS``, 10): each ClickHouse request gets
 #: ``RETRY_REQUEST_SECONDS`` and the catch-up what is left. Out of time, the jobs still
 #: count as waiting: a 409 that says to try again, not a 502 while the retry goes ahead.
 RETRY_CHECK_SECONDS = 7.0

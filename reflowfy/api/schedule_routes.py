@@ -6,25 +6,20 @@ passed on; anything else that is not a success (or no answer) is a 502.
 """
 
 import logging
-import os
 from typing import Any, Dict, Optional
 from urllib.parse import quote
 
-import httpx
 from fastapi import APIRouter, Body, Query
-from fastapi import Response
-from fastapi.responses import JSONResponse
 
+from reflowfy.api.manager_client import Area, forward
 from reflowfy.contracts import ScheduleChange, ScheduleList
-from reflowfy.contracts.requests import PauseScheduleRequest
-from reflowfy.core.api_auth import auth_headers
+from reflowfy.contracts.requests import SHORT_FORWARD_TIMEOUT_SECONDS, PauseScheduleRequest
 
 logger = logging.getLogger("reflowfy.api.schedule_routes")
 
 router = APIRouter(tags=["schedules"])
 
-# Answers from the manager passed on as they are; the rest become a 502.
-_PASSED_ON = {404, 422}
+_AREA = Area(logger, "schedule_manager_unreachable", "Schedules are unavailable")
 
 
 async def _forward(
@@ -34,46 +29,16 @@ async def _forward(
     body: Optional[Dict[str, Any]] = None,
     params: Optional[Dict[str, Any]] = None,
 ) -> Any:
-    """Send ``method path`` to the manager. ``route`` is the route's template
-    (``/schedules/{pipeline_name}/pause``): the logs name it, never the path, which holds
-    request values (a name could carry a line break into the log)."""
-    manager_url = os.getenv("REFLOW_MANAGER_URL", "http://localhost:8001")
-    try:
-        async with httpx.AsyncClient(timeout=10.0, headers=auth_headers()) as client:
-            response = await client.request(
-                method, f"{manager_url}{path}", json=body, params=params
-            )
-    except httpx.HTTPError as e:
-        logger.warning(
-            "Could not reach the manager for %s %s: %s",
-            method,
-            route,
-            type(e).__name__,
-            extra={"event": "schedule_manager_unreachable", "route": route},
-        )
-        return JSONResponse(status_code=502, content={"error": "Schedules are unavailable"})
-    if response.status_code < 400:
-        # As the manager sent it: the manager checked it against the same response_model,
-        # which the route here only documents.
-        return Response(
-            content=response.content,
-            status_code=response.status_code,
-            media_type=response.headers.get("content-type", "application/json"),
-        )
-    if response.status_code in _PASSED_ON:
-        return JSONResponse(status_code=response.status_code, content=response.json())
-    logger.warning(
-        "The manager answered %s %s with HTTP %d",
+    return await forward(
+        _AREA,
         method,
         route,
-        response.status_code,
-        extra={
-            "event": "schedule_manager_unreachable",
-            "route": route,
-            "status_code": response.status_code,
-        },
+        path,
+        timeout=SHORT_FORWARD_TIMEOUT_SECONDS,
+        passed_on={404, 422},
+        params=params,
+        json=body,
     )
-    return JSONResponse(status_code=502, content={"error": "Schedules are unavailable"})
 
 
 def _q(segment: str) -> str:

@@ -24,6 +24,8 @@ from reflowfy.observability import (  # noqa: F401  (register families)
 )
 from reflowfy.observability.logging import setup_logging
 from reflowfy.observability.tracing import init_tracing, instrument_fastapi, shutdown_tracing
+from reflowfy.contracts.requests import SHORT_FORWARD_TIMEOUT_SECONDS
+from reflowfy.api.manager_client import manager_url
 from reflowfy.api.routes import create_pipeline_routes, pipeline_folder, pipeline_route_base
 from reflowfy.api.manager_proxy import router as manager_router
 from reflowfy.api.event_routes import router as event_router
@@ -107,7 +109,6 @@ def create_app() -> FastAPI:
     # The web UI's built files at /ui, when REFLOWFY_UI_DIR names them
     mount_ui(app)
 
-    # Health check endpoint
     @app.get("/health")
     async def health_check() -> Dict[str, Any]:
         return {"status": "healthy", "service": "reflowfy-api", "version": __version__}
@@ -152,11 +153,12 @@ def create_app() -> FastAPI:
         updated: an execution read ``pending`` forever, and was unknown to any other
         API replica or after a restart. The response keeps that shape.
         """
-        manager_url = os.getenv("REFLOW_MANAGER_URL", "http://localhost:8001")
         try:
-            async with httpx.AsyncClient(timeout=10.0, headers=auth_headers()) as client:
+            async with httpx.AsyncClient(
+                timeout=SHORT_FORWARD_TIMEOUT_SECONDS, headers=auth_headers()
+            ) as client:
                 response = await client.get(
-                    f"{manager_url}/executions/{quote(execution_id, safe='')}/stats"
+                    f"{manager_url()}/executions/{quote(execution_id, safe='')}/stats"
                 )
         except httpx.HTTPError as e:
             logger.warning(
@@ -220,12 +222,9 @@ def setup_pipeline_routes(app: FastAPI) -> None:
         extra={"event": "routes_setup", "pipelines_registered": len(pipelines)},
     )
 
-    # Get ReflowManager URL from environment
-    reflow_manager_url = os.getenv("REFLOW_MANAGER_URL", "http://localhost:8001")
-
     # One client for every route: each run names its mode (local = the manager's
     # in-process dispatcher, distributed = Kafka + workers).
-    client = DistributedExecutor(reflow_manager_url=reflow_manager_url)
+    client = DistributedExecutor(reflow_manager_url=manager_url())
 
     # Create routes for each pipeline. Sorted by folder so Swagger lists the
     # top-level "pipelines" section first, then each subfolder's section.
@@ -266,7 +265,6 @@ def main() -> None:
         extra={"event": "service_listen"},
     )
 
-    # Start server
     from reflowfy.core.serving import serve
 
     serve(app, host, port)

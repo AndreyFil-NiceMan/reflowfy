@@ -9,16 +9,13 @@ manager's 404, 409 or 422 is passed on (per route); anything else that is not a 
 """
 
 import logging
-import os
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional, Set
 from urllib.parse import quote
 
-import httpx
 from fastapi import APIRouter, Query
-from fastapi import Response
-from fastapi.responses import JSONResponse
 
+from reflowfy.api.manager_client import Area, forward
 from reflowfy.contracts import (
     ErrorGroup,
     ExecutionSummary,
@@ -26,17 +23,13 @@ from reflowfy.contracts import (
     FailedJobPage,
     RetryFailedAnswer,
 )
-from reflowfy.contracts.requests import ChangeRateLimits
-from reflowfy.core.api_auth import auth_headers
+from reflowfy.contracts.requests import SHORT_FORWARD_TIMEOUT_SECONDS, ChangeRateLimits
 
 logger = logging.getLogger("reflowfy.api.execution_routes")
 
 router = APIRouter(tags=["executions"])
 
-#: How long a forwarded call may take on the manager. A manager route that waits on
-#: something of its own (the retry's history check) must answer within it.
-MANAGER_TIMEOUT_SECONDS = 10.0
-
+_AREA = Area(logger, "execution_manager_unreachable", "Executions are unavailable")
 _PASSED_ON = {404, 409, 422}
 _ROUTE = "/executions/{execution_id}/rate-limit"
 
@@ -50,50 +43,16 @@ async def _forward(
     params: Optional[Dict[str, Any]] = None,
     body: Optional[Dict[str, Any]] = None,
 ) -> Any:
-    """Send ``method path`` to the manager with the API token; its answer, or a 502.
-
-    ``route`` is the template logged (never a request value); ``passed_on`` the
-    manager's error codes handed to the caller as they are.
-    """
-    manager_url = os.getenv("REFLOW_MANAGER_URL", "http://localhost:8001")
-    try:
-        async with httpx.AsyncClient(
-            timeout=MANAGER_TIMEOUT_SECONDS, headers=auth_headers()
-        ) as client:
-            response = await client.request(
-                method, f"{manager_url}{path}", params=params, json=body
-            )
-    except httpx.HTTPError as e:
-        logger.warning(
-            "Could not reach the manager for %s %s: %s",
-            method,
-            route,
-            type(e).__name__,
-            extra={"event": "execution_manager_unreachable", "route": route},
-        )
-        return JSONResponse(status_code=502, content={"error": "Executions are unavailable"})
-    if response.status_code < 400:
-        # As the manager sent it: the manager checked it against the same response_model,
-        # which the route here only documents.
-        return Response(
-            content=response.content,
-            status_code=response.status_code,
-            media_type=response.headers.get("content-type", "application/json"),
-        )
-    if response.status_code in passed_on:
-        return JSONResponse(status_code=response.status_code, content=response.json())
-    logger.warning(
-        "The manager answered %s %s with HTTP %d",
+    return await forward(
+        _AREA,
         method,
         route,
-        response.status_code,
-        extra={
-            "event": "execution_manager_unreachable",
-            "route": route,
-            "status_code": response.status_code,
-        },
+        path,
+        timeout=SHORT_FORWARD_TIMEOUT_SECONDS,
+        passed_on=passed_on,
+        params=params,
+        json=body,
     )
-    return JSONResponse(status_code=502, content={"error": "Executions are unavailable"})
 
 
 @router.patch(_ROUTE)

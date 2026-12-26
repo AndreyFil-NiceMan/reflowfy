@@ -55,7 +55,7 @@ router = APIRouter(route_class=DBRoute)
 
 #: The most documents one search may match: a run holds all their IDs in memory.
 MAX_DOCUMENTS = 200_000
-#: Under the API's MANAGER_TIMEOUT_SECONDS (30): it would give up on a run that then starts.
+#: Under the API's ``contracts.requests.FORWARD_TIMEOUT_SECONDS`` (30): it would give up on a run that then starts.
 SEARCH_SECONDS = 20.0
 SAMPLES = 10
 #: DEFAULT_PIT_KEEP_ALIVE, as the console says it.

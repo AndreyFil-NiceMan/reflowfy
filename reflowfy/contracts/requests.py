@@ -1,10 +1,19 @@
-"""Request bodies, and their parts, that more than one route or service reads."""
+"""What the public API and the manager agree on about a request: the bodies, and their parts,
+that more than one route or service reads, and how long the API waits for an answer."""
 
 from typing import Annotated, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from reflowfy.core.run_reason import RunReason
+
+#: Seconds the public API waits for the manager on the routes it forwards as they are: stats
+#: over a large run can take a while.
+FORWARD_TIMEOUT_SECONDS = 30.0
+#: The same for its execution and schedule routes. A manager route that waits on something of
+#: its own must answer within the one it is reached through, or the API reports a failure
+#: while the manager goes on.
+SHORT_FORWARD_TIMEOUT_SECONDS = 10.0
 
 #: Jobs or records per minute; 0 = no limit. Refused here: a negative or infinite one used to
 #: be accepted and then fail the run in the background.
