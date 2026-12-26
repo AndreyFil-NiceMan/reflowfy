@@ -16,6 +16,7 @@ never blocks the event loop.
 
 import logging
 from datetime import datetime
+from itertools import islice
 from typing import (
     Any,
     Callable,
@@ -454,41 +455,39 @@ def analytics_executions(
         else _ask(lambda: decode_run_cursor(cursor, by))
     )
 
-    def read(
-        since: Optional[RunPosition], rows: int
-    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-        return (
-            _live_executions(db, window, filters, by, since, rows, now),
-            _ask(lambda: queries.executions(window, filters, by, since, rows, now)),
-        )
+    hidden: Set[str] = set()
 
-    found: List[Dict[str, Any]] = []
-    rows, more, hidden = limit + 1, True, 0
-    while more and len(found) <= limit:
-        live, history = read(position, rows)
-        # A run both stores returned is shown as Postgres has it. A run only history returned
-        # that Postgres holds newer is not shown: it is elsewhere in this order, or no longer
-        # passes the filters. Its copy still says how far history was read.
-        newer = {row["execution_id"] for row in live}
-        newer |= _changed_since_copied(db, [row["execution_id"] for row in history])
-        ends = [_position(r[-1], by, now) for r in (live, history) if len(r) == rows]
-        more = bool(ends)
-        # Past the nearer end, one store may have runs that were not read yet.
-        position = (max(ends) if by.descending else min(ends)) if more else None
-        for row in _in_order([*live, *history], by, now):
-            here = _position(row, by, now)
-            if position and (here < position if by.descending else here > position):
-                break
-            if row["source"] == "history" and row["execution_id"] in newer:
-                hidden += 1
-            else:
-                found.append(row)
-        rows = MAX_PAGE + 1  # read again only when copies filled the page: longer, to end sooner
+    def merged(since: Optional[RunPosition], rows: int) -> Iterator[Dict[str, Any]]:
+        while True:
+            live = _live_executions(db, window, filters, by, since, rows, now)
+            history = _ask(lambda: queries.executions(window, filters, by, since, rows, now))
+            # A run both stores returned is shown as Postgres has it. A run only history returned
+            # that Postgres holds newer is not shown: it is elsewhere in this order, or no longer
+            # passes the filters. Its copy still says how far history was read.
+            newer = {row["execution_id"] for row in live}
+            newer |= _changed_since_copied(db, [row["execution_id"] for row in history])
+            ends = [_position(r[-1], by, now) for r in (live, history) if len(r) == rows]
+            # Past the nearer end, one store may have runs that were not read yet.
+            since = (max(ends) if by.descending else min(ends)) if ends else None
+            for row in _in_order([*live, *history], by, now):
+                here = _position(row, by, now)
+                if since and (here < since if by.descending else here > since):
+                    break
+                if row["source"] == "history" and row["execution_id"] in newer:
+                    hidden.add(row["execution_id"])
+                else:
+                    yield row
+            if since is None:
+                return
+            # Read again only when copies filled the page: longer, to end sooner.
+            rows = MAX_PAGE + 1
+
+    found = list(islice(merged(position, limit + 1), limit + 1))
     if hidden:
         logger.debug(
             "History list: %d run(s) changed since their copy left out",
-            hidden,
-            extra={"event": "analytics_stale_rows_hidden", "runs": hidden},
+            len(hidden),
+            extra={"event": "analytics_stale_rows_hidden", "runs": len(hidden)},
         )
     page, rest = found[:limit], found[limit:]
     return {

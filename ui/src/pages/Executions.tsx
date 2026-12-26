@@ -75,7 +75,7 @@ function PipelineMenu({ chosen, counts, onChange }: { chosen: string[]; counts: 
   const pipelines = useStore((s) => s.pipelines)
   const [text, setText] = useState('')
   const deployed = new Set(pipelines.map((p) => p.name))
-  const others = [...new Set([...chosen, ...Object.keys(counts ?? {})])].filter((name) => !deployed.has(name)).sort()
+  const others = [...new Set([...chosen, ...Object.keys(counts ?? {})])].filter((name) => !deployed.has(name)).sort((a, b) => a.localeCompare(b))
   const wanted = text.trim().toLowerCase()
   const found = [...pipelines.map((p) => ({ name: p.name, folder: p.folder })), ...others.map((name) => ({ name, folder: 'not deployed' }))].filter((p) =>
     `${p.folder}/${p.name}`.toLowerCase().includes(wanted),
