@@ -1,6 +1,5 @@
 """Base transformation class with automatic registration."""
 
-import asyncio
 import inspect
 import logging
 from abc import ABCMeta, abstractmethod
@@ -9,7 +8,6 @@ from typing import (
     ClassVar,
     Dict,
     List,
-    Literal,
     NamedTuple,
     Optional,
     Sequence,
@@ -21,20 +19,17 @@ from typing import (
 )
 
 from reflowfy.core.authoring_checks import HookResultError, refuse_none, refuse_unusable
-from reflowfy.core.exceptions import SkipJob, SkipRecord, error_name
 from reflowfy.core.query_loader import QueryLoaderMixin
-from reflowfy.core.async_utils import (
-    await_user_code,
-    call_user_code,
-    run_in_thread,
-    wait_for,
-)
+from reflowfy.core.async_utils import call_user_code
 from reflowfy.core.retry import RetryConfig, input_per_attempt, retry_async, retry_sync
-from reflowfy.core.spans import add_event
 from reflowfy.core.record_steps import (
+    OnError,
+    Skipped,
+    await_within,
+    call_each_record,
+    check_on_error,
     count_skip_reason,
     default_record_concurrency,
-    log_record_skipped,
 )
 from reflowfy.observability.logging import get_logger
 from reflowfy.transformations.registry import transformation_registry
@@ -259,18 +254,6 @@ class RecordFailure(Exception):
         super().__init__(f"record {index + 1}: {type(error).__name__}: {error}")
 
 
-class _Skipped:
-    """Marks a record its transformation dropped with ``SkipRecord``."""
-
-    def __init__(self, reason: str):
-        self.reason = reason
-
-
-OnError = Literal["fail", "skip"]
-"""What a per-record step does with a record whose call raised: fail the job, or skip it."""
-ON_ERROR_CHOICES: Tuple[str, ...] = ("fail", "skip")
-
-
 def check_record_concurrency(owner: str, concurrency: object) -> int:
     """Raise ``ValueError`` unless ``concurrency`` is an integer >= 1.
 
@@ -280,12 +263,6 @@ def check_record_concurrency(owner: str, concurrency: object) -> int:
     if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
         raise ValueError(f"{owner}: concurrency must be an integer >= 1, got {concurrency!r}")
     return concurrency
-
-
-def check_on_error(owner: str, on_error: object) -> None:
-    """Raise ``ValueError`` unless ``on_error`` is ``"fail"`` or ``"skip"``."""
-    if on_error not in ON_ERROR_CHOICES:
-        raise ValueError(f"{owner}: on_error must be 'fail' or 'skip', got {on_error!r}")
 
 
 class RecordContractError(TypeError):
@@ -321,13 +298,6 @@ class RecordResults(NamedTuple):
     records: List[Any]
     skip_reasons: Dict[str, int]
     """``SkipRecord`` reason -> records skipped for it (bounded, see ``MAX_SKIP_REASONS``)."""
-
-
-def _report_skips(drop: SkipJob, results: List[Any]) -> None:
-    """Records already skipped in this step are still reported beside the job's drop."""
-    for result in results:
-        if isinstance(result, _Skipped):
-            count_skip_reason(drop.step_skip_reasons, result.reason)
 
 
 class RecordTransformation(AsyncTransformation):
@@ -406,49 +376,17 @@ class RecordTransformation(AsyncTransformation):
         """Records in flight at once, as the step's report says it; None: one at a time."""
         return self.effective_concurrency()
 
-    async def _call_one(self, record: Any, runtime_params: Dict[str, Any]) -> Any:
-        if self.timeout is None:
-            return await await_user_code(self.apply_record(record, runtime_params))
-        return await wait_for(
-            lambda: await_user_code(self.apply_record(record, runtime_params)), self.timeout
+    def _apply_with_retries(self, record: Any, runtime_params: Dict[str, Any]) -> Any:
+        """One record's call, retried: awaited, but in a :class:`SyncRecordTransformation`."""
+        given = input_per_attempt(record, self.retry)
+        # Each attempt gets the full timeout. Debug: a line per record is volume;
+        # the job's step_retries counts them.
+        return retry_async(
+            lambda: await_within(self.timeout, self.apply_record, given(), runtime_params),
+            self.retry,
+            step=self.name,
+            log_level=logging.DEBUG,
         )
-
-    async def _apply_one(self, index: int, record: Any, runtime_params: Dict[str, Any]) -> Any:
-        try:
-            given = input_per_attempt(record, self.retry)
-            # Each attempt gets the full timeout. Debug: a line per record is volume;
-            # the job's step_retries counts them.
-            result = await retry_async(
-                lambda: self._call_one(given(), runtime_params),
-                self.retry,
-                step=self.name,
-                log_level=logging.DEBUG,
-            )
-        except SkipJob:
-            raise
-        except Exception as exc:
-            return self._raised(index, record, exc)
-        return self._returned(index, record, result)
-
-    def _raised(self, index: int, record: Any, exc: Exception) -> "_Skipped":
-        """A record's call raised: skip it (``SkipRecord``, ``on_error="skip"``) or fail."""
-        if isinstance(exc, SkipRecord):
-            log_record_skipped(logger, self.name, index, str(exc), exc.extra)
-            return _Skipped(str(exc))
-        add_event("record_failed", record_index=index, error_type=type(exc).__name__)
-        if self.on_error == "skip":
-            return _Skipped(error_name(exc))
-        raise RecordFailure(index, record, exc) from exc
-
-    @staticmethod
-    def _returned(index: int, record: Any, result: Any) -> Any:
-        """A record's call returned: check the contract. A wrong type is the step's bug,
-        never skipped, whatever ``on_error`` says."""
-        try:
-            check_record_result(result)
-        except RecordContractError as exc:
-            raise RecordFailure(index, record, exc) from None
-        return result
 
     async def apply_async(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
         return (await self.apply_records(records, runtime_params)).records
@@ -467,7 +405,7 @@ class RecordTransformation(AsyncTransformation):
         kept: List[Any] = []
         skip_reasons: Dict[str, int] = {}
         for result in results:
-            if isinstance(result, _Skipped):
+            if isinstance(result, Skipped):
                 count_skip_reason(skip_reasons, result.reason)
             elif isinstance(result, list):
                 kept.extend(cast(List[Any], result))
@@ -476,30 +414,24 @@ class RecordTransformation(AsyncTransformation):
         return RecordResults(kept, skip_reasons)
 
     async def _apply_all(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
-        results: List[Any] = [None] * len(records)
-        # A fixed pool of workers pulling from one iterator, rather than a task per
-        # record, keeps memory flat for a job of any size. next() never awaits, so
-        # the workers cannot take the same record.
-        pending = iter(enumerate(records))
+        def accept(index: int, result: Any) -> Any:
+            # A wrong type is the step's bug, never skipped, whatever ``on_error`` says.
+            try:
+                check_record_result(result)
+            except RecordContractError as exc:
+                raise RecordFailure(index, records[index], exc) from None
+            return result
 
-        async def worker() -> None:
-            for index, record in pending:
-                results[index] = await self._apply_one(index, record, runtime_params)
-
-        workers = [
-            asyncio.ensure_future(worker())
-            for _ in range(min(self.effective_concurrency(), len(records)))
-        ]
-        try:
-            await asyncio.gather(*workers)
-        except BaseException as exc:
-            for task in workers:
-                task.cancel()
-            await asyncio.gather(*workers, return_exceptions=True)
-            if isinstance(exc, SkipJob):
-                _report_skips(exc, results)
-            raise
-        return results
+        return await call_each_record(
+            records,
+            lambda record: self._apply_with_retries(record, runtime_params),
+            concurrency=self.reported_concurrency(),
+            accept=accept,
+            fail=lambda index, exc: RecordFailure(index, records[index], exc),
+            on_error=self.on_error,
+            step=self.name,
+            log=logger,
+        )
 
 
 class SyncRecordTransformation(RecordTransformation):
@@ -541,28 +473,14 @@ class SyncRecordTransformation(RecordTransformation):
     def reported_concurrency(self) -> Optional[int]:
         return None
 
-    async def _apply_all(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
-        return await run_in_thread(self._apply_all_sync, records, runtime_params)
-
-    def _apply_all_sync(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
-        results: List[Any] = []
-        for index, record in enumerate(records):
-            try:
-                given = input_per_attempt(record, self.retry)
-                result = retry_sync(
-                    lambda: call_user_code(self.apply_record_sync, given(), runtime_params),
-                    self.retry,
-                    step=self.name,
-                    log_level=logging.DEBUG,
-                )
-            except SkipJob as exc:
-                _report_skips(exc, results)
-                raise
-            except Exception as exc:
-                results.append(self._raised(index, record, exc))
-                continue
-            results.append(self._returned(index, record, result))
-        return results
+    def _apply_with_retries(self, record: Any, runtime_params: Dict[str, Any]) -> Any:
+        given = input_per_attempt(record, self.retry)
+        return retry_sync(
+            lambda: call_user_code(self.apply_record_sync, given(), runtime_params),
+            self.retry,
+            step=self.name,
+            log_level=logging.DEBUG,
+        )
 
 
 class DecoratedTransformation(BaseTransformation):

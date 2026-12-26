@@ -54,7 +54,6 @@ from typing import (
     ClassVar,
     Dict,
     List,
-    Literal,
     NamedTuple,
     Optional,
     Sequence,
@@ -69,21 +68,22 @@ from typing_extensions import Concatenate
 from reflowfy.core.record_rate import RecordRateNotSupported, RecordRateStopped
 from reflowfy.core.async_utils import (
     await_user_code,
-    call_user_code,
     for_each_concurrently,
     run_in_thread,
-    wait_for,
 )
 from reflowfy.core.options import option_binder
-from reflowfy.core.exceptions import PipelineError, SkipJob, SkipRecord, error_name
+from reflowfy.core.exceptions import PipelineError, error_name
 from reflowfy.destinations.base import BaseDestination, ConnectionPool, check_concurrency
 from reflowfy.core.exceptions import DestinationError
 from reflowfy.observability.logging import get_logger
-from reflowfy.core.spans import add_event, open_step
+from reflowfy.core.spans import open_step
 from reflowfy.core.record_steps import (
+    OnError,
+    Skipped,
+    await_within,
+    call_each_record,
     count_skip_reason,
     default_record_concurrency,
-    log_record_skipped,
 )
 
 logger = get_logger("destinations.record")
@@ -93,9 +93,6 @@ ADVICE_MIN_RECORDS = 10
 
 # Record destinations already advised: once per process, not once per job.
 _advised: Set[str] = set()
-
-OnError = Literal["fail", "skip"]
-"""What a record whose function raises does: fail the job, or skip the record."""
 
 DestinationOrList = Union[BaseDestination, Sequence[BaseDestination]]
 """What a record destination's function returns for one record."""
@@ -129,13 +126,6 @@ class RouteResult(NamedTuple):
     """The records that got a destination, in input order."""
     skip_reasons: Dict[str, int]
     """Skip reason -> records skipped for it (bounded like a transformation's)."""
-
-
-class RouteSkip:
-    """A record its destination function dropped, and why."""
-
-    def __init__(self, reason: str):
-        self.reason = reason
 
 
 RouteTargets = List[Tuple[BaseDestination, bool]]
@@ -269,7 +259,7 @@ class RecordDestination(BaseDestination):
         kept: List[Any] = []
         skip_reasons: Dict[str, int] = {}
         for record, result in zip(records, results):
-            if isinstance(result, RouteSkip):
+            if isinstance(result, Skipped):
                 count_skip_reason(skip_reasons, result.reason)
                 continue
             groups: List[int] = []
@@ -312,7 +302,7 @@ class RecordDestination(BaseDestination):
         runtime_params: Any,
         positions: Optional[Sequence[int]] = None,
         total: Optional[int] = None,
-    ) -> List[Union[RouteTargets, RouteSkip]]:
+    ) -> List[Union[RouteTargets, Skipped]]:
         """Each record's ``(destination, optional)`` targets, or why it was skipped.
 
         Calls the function for every record; records nothing and sends nothing.
@@ -321,44 +311,30 @@ class RecordDestination(BaseDestination):
         """
         at = list(positions) if positions is not None else list(range(len(records)))
         of = total if total is not None else len(records)
-        results: List[Union[RouteTargets, RouteSkip, None]] = [None] * len(records)
 
-        if inspect.iscoroutinefunction(self.destination_for_record):
+        def fail(index: int, exc: Exception) -> Exception:
+            return RecordDestinationError(
+                f"record_destination {self.name!r} failed on record {at[index] + 1} of {of}: "
+                f"{error_name(exc)}",
+                original_error=exc,
+            )
 
-            async def route_one(index: int, record: Any) -> None:
-                try:
-                    produced = await self._call_async(record, runtime_params)
-                except Exception as exc:
-                    results[index] = self._on_failure(exc, at[index], of)
-                else:
-                    results[index] = self._checked(produced, at[index], of)
+        def call(record: Any) -> Any:
+            if concurrency is None:
+                return self.destination_for_record(record, runtime_params)
+            return await_within(self.timeout, self.destination_for_record, record, runtime_params)
 
-            await for_each_concurrently(records, self.effective_concurrency(), route_one)
-        else:
-
-            def route_all() -> None:
-                for index, record in enumerate(records):
-                    try:
-                        produced = call_user_code(
-                            self.destination_for_record, record, runtime_params
-                        )
-                    except Exception as exc:
-                        results[index] = self._on_failure(exc, at[index], of)
-                    else:
-                        results[index] = self._checked(produced, at[index], of)
-
-            # User code: off the event loop, which the worker's Kafka heartbeat needs.
-            await run_in_thread(route_all)
-
-        # Every slot was filled: each record either got targets, was skipped, or raised.
-        return cast(List[Union[RouteTargets, RouteSkip]], results)
-
-    async def _call_async(self, record: Any, runtime_params: Any) -> Any:
-        if self.timeout is None:
-            return await await_user_code(self.destination_for_record(record, runtime_params))
-        return await wait_for(
-            lambda: await_user_code(self.destination_for_record(record, runtime_params)),
-            self.timeout,
+        concurrency = self.reported_concurrency()
+        return await call_each_record(
+            records,
+            call,
+            concurrency=concurrency,
+            accept=lambda index, produced: self._checked(produced, at[index], of),
+            fail=fail,
+            on_error=self.on_error,
+            step=self.name,
+            log=logger,
+            positions=at,
         )
 
     def _advise(self, routed: int) -> None:
@@ -383,23 +359,6 @@ class RecordDestination(BaseDestination):
             routed,
             extra={"event": "destination_per_record", "record_destination": self.name},
         )
-
-    def _on_failure(self, exc: Exception, index: int, total: int) -> RouteSkip:
-        if isinstance(exc, SkipJob):
-            raise exc
-        if isinstance(exc, SkipRecord):
-            log_record_skipped(logger, self.name, index, str(exc), exc.extra)
-            return RouteSkip(str(exc))
-        add_event("record_failed", record_index=index, error_type=type(exc).__name__)
-        if self.on_error == "skip":
-            # The type, not the message: a message can carry record values, and
-            # reasons are counted.
-            return RouteSkip(error_name(exc))
-        raise RecordDestinationError(
-            f"record_destination {self.name!r} failed on record {index + 1} of {total}: "
-            f"{error_name(exc)}",
-            original_error=exc,
-        ) from exc
 
     def _checked(self, produced: Any, index: int, total: int) -> RouteTargets:
         # A wrong return is a bug in the function, not bad data: it fails the job

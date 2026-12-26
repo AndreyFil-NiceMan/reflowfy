@@ -730,3 +730,26 @@ async def test_the_worker_stores_and_counts_skipped_records(
     assert "'odd id' x2" in skipped.getMessage()
     (applied,) = [r for r in caplog.records if getattr(r, "event", None) == "transform_applied"]
     assert (getattr(applied, "mode"), getattr(applied, "concurrency")) == ("per_record", 4)
+
+
+async def test_a_cancellation_lost_by_a_record_still_stops_the_step():
+    """Before Python 3.12 ``asyncio.wait_for`` swallows one that lands with its result: the
+    step then went on calling the function for the rest of a job that had failed."""
+    called: List[int] = []
+
+    @transformation("ut_rec_lost_cancel", per_record=True, concurrency=2)
+    async def loses_it(record: Any, runtime_params: Any) -> Any:
+        called.append(record["id"])
+        if record["id"] == 0:
+            await asyncio.sleep(0)
+            raise ValueError("bad payload")
+        if record["id"] == 1:
+            try:
+                await asyncio.Event().wait()  # until the cancellation
+            except asyncio.CancelledError:
+                pass
+        return record
+
+    with pytest.raises(TransformationError, match="record 1: ValueError: bad payload"):
+        await apply_transformations_iteratively_async(_Pipeline([loses_it()]), _records(50), {})
+    assert called == [0, 1]

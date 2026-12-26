@@ -43,6 +43,8 @@ from typing import (
     overload,
 )
 
+from reflowfy.core.record_steps import OnError, check_on_error, check_timeout
+
 if TYPE_CHECKING:
     from reflowfy.transformations.base import DecoratedTransformation
     from typing import Awaitable, Mapping, Sequence
@@ -50,7 +52,6 @@ if TYPE_CHECKING:
     from typing_extensions import Concatenate
 
     from reflowfy.core.retry import RetryConfig
-    from reflowfy.transformations.base import OnError
 
     TransformFn = Callable[Concatenate[Any, Any, ...], Any]
     """Shape of a batch transformation: ``(records, runtime_params, **options) -> records``.
@@ -98,7 +99,7 @@ def transformation(
     per_record: Literal[True],
     concurrency: Optional[int] = None,
     timeout: Optional[float] = None,
-    on_error: "OnError" = "fail",
+    on_error: OnError = "fail",
     retry: "Optional[RetryConfig]" = None,
 ) -> Callable[["RecordTransformFn"], "type[DecoratedTransformation]"]: ...
 
@@ -109,7 +110,7 @@ def transformation(
     per_record: bool = False,
     concurrency: Optional[int] = None,
     timeout: Optional[float] = None,
-    on_error: "OnError" = "fail",
+    on_error: OnError = "fail",
     retry: "Optional[RetryConfig]" = None,
 ) -> Any:
     """
@@ -204,12 +205,9 @@ def _check_retry(owner: str, retry: object) -> None:
 def _check_record_knobs(
     owner: str, concurrency: Optional[int], timeout: Optional[float], on_error: object
 ) -> None:
-    from reflowfy.transformations.base import check_on_error
-
     if concurrency is not None and concurrency < 1:
         raise ValueError(f"{owner}: concurrency must be >= 1")
-    if timeout is not None and timeout <= 0:
-        raise ValueError(f"{owner}: timeout must be > 0")
+    check_timeout(owner, timeout)
     check_on_error(owner, on_error)
 
 
@@ -220,7 +218,7 @@ def _decorate(
     per_record: bool,
     concurrency: Optional[int] = None,
     timeout: Optional[float] = None,
-    on_error: "OnError" = "fail",
+    on_error: OnError = "fail",
     retry: "Optional[RetryConfig]" = None,
 ) -> "type[DecoratedTransformation]":
     from reflowfy.transformations.base import (

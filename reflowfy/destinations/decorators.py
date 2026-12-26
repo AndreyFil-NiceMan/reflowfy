@@ -15,15 +15,17 @@ returns ``kafka_destination(...)`` does it.
 import inspect
 from typing import TYPE_CHECKING, Callable, Optional, cast
 
+from reflowfy.core.record_steps import OnError, check_on_error, check_timeout
+
 if TYPE_CHECKING:
-    from reflowfy.destinations.record import OnError, RecordDestination, RecordDestinationFn
+    from reflowfy.destinations.record import RecordDestination, RecordDestinationFn
 
 
 def destination(
     name: Optional[str] = None,
     *,
     per_record: bool = False,
-    on_error: "OnError" = "fail",
+    on_error: OnError = "fail",
     concurrency: Optional[int] = None,
     timeout: Optional[float] = None,
 ) -> Callable[["RecordDestinationFn"], "type[RecordDestination]"]:
@@ -93,18 +95,16 @@ def _check_route_knobs(
 ) -> None:
     from reflowfy.destinations.base import check_concurrency
 
-    if on_error not in ("fail", "skip"):
-        raise ValueError(f"{owner}: on_error must be 'fail' or 'skip', got {on_error!r}")
+    check_on_error(owner, on_error)
     if concurrency is not None:
         check_concurrency(owner, concurrency)
-    if timeout is not None and timeout <= 0:
-        raise ValueError(f"{owner}: timeout must be > 0")
+    check_timeout(owner, timeout)
 
 
 def _record_destination_class(
     func: "RecordDestinationFn",
     name: str,
-    on_error: "OnError",
+    on_error: OnError,
     concurrency: Optional[int],
     timeout: Optional[float],
 ) -> "type[RecordDestination]":
