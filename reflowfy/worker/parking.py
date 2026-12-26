@@ -48,6 +48,7 @@ from reflowfy.destinations.pipeline import PipelineDestination
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.record_rate import SINGLE_SLOT_RPM, tokens_for
 from reflowfy.observability.logging import get_logger
+from reflowfy.store.job_row import drop_chunks
 from reflowfy.store.models import Job, JobRecordChunk
 from reflowfy.worker import record_chunks
 from reflowfy.worker.job_store import EncodedJson, JobStore, decode_json, encode_json
@@ -248,7 +249,7 @@ class JobParking(JobStore):
     ) -> bool:
         """Save ``plan`` on the job (position 0) while this delivery owns it. False, and
         logged, when it cannot be saved: the job is then sent in one delivery."""
-        from sqlalchemy import delete, insert, update
+        from sqlalchemy import insert, update
 
         chunked = park_chunks()
         try:
@@ -275,7 +276,7 @@ class JobParking(JobStore):
                 if chunked:
                     # The fenced parent update locks the job until the chunks and
                     # marker commit together. Repeating an ambiguous commit is safe.
-                    await db.execute(delete(JobRecordChunk).where(JobRecordChunk.job_id == job_id))
+                    await db.execute(drop_chunks(job_id))
                     for first, records in record_chunks.record_chunks(plan.records):
                         await db.execute(
                             insert(JobRecordChunk).values(

@@ -53,13 +53,14 @@ from reflowfy.execution.content_dedup import (
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.observability.logging import get_logger
 from reflowfy.observability.tracing import inject_trace_context
-from reflowfy.store.db_clock import utc_in, utc_now
+from reflowfy.store.db_clock import utc_now
 from reflowfy.store.db_errors import is_deadlock, is_unreachable
 from reflowfy.store.db_settings import async_engine_settings
 from reflowfy.store.db_settings import database_url as env_database_url
+from reflowfy.store.job_row import drop_chunks, queued, without_plan
 from reflowfy.store.pool_settings import pool_settings
 from reflowfy.store.rate_budget import version
-from reflowfy.store.models import Execution, Job, JobRecordChunk, PipelineStart
+from reflowfy.store.models import Execution, Job, PipelineStart
 from reflowfy.store.leases import JobLeases
 from reflowfy.store.states import JobState, ExecutionState, PipelineStartStatus
 from reflowfy.store.storable import storable
@@ -375,10 +376,7 @@ class JobStore:
                 # Paused: the whole backlog may already be in Kafka (up to
                 # MAX_IN_FLIGHT_JOBS), so a pause that only stopped the manager's sends
                 # let the workers carry on. The job goes back to pending, unstarted;
-                # /resume's loop sends it again. next_attempt_at = now: the loop marks
-                # its sends dispatched in groups, after the send, and leaves a pending job
-                # whose next_attempt_at is after the sends began (as for a job_retry
-                # retry); marked dispatched, it waited out the hour-long dispatch lease.
+                # /resume's loop sends it again.
                 # A due job still unstarted was refused for the pause, whatever the
                 # execution's state is by now: asking only "is it paused?" again missed a
                 # /resume that landed in between, and nothing sent the job again.
@@ -387,7 +385,7 @@ class JobStore:
                     .where(
                         Job.job_id == job_id, Job.state.in_(JobState.UNSTARTED), or_(due, paused)
                     )
-                    .values(state=JobState.PENDING, updated_at=now, next_attempt_at=now)
+                    .values(**queued())
                 )
                 if (getattr(handed_back, "rowcount", 0) or 0) == 1:
                     state: Optional[str] = PAUSED_EXECUTION
@@ -637,7 +635,7 @@ class JobStore:
         """Write with the delivery claim. A lost commit response is safe to retry."""
         async with self._async_session() as db:
             try:
-                from sqlalchemy import delete, null, select, update
+                from sqlalchemy import select, update
 
                 state = stats.stored_state
                 now = utc_now()
@@ -659,10 +657,7 @@ class JobStore:
                     # Back in the queue with the position it reached; the next delivery
                     # gets the full JOB_MAX_ATTEMPTS lease budget, like a retry.
                     update_data.update(
-                        completed_at=None,
-                        attempts=0,
-                        parked_sent=stats.parked_sent,
-                        next_attempt_at=utc_in(stats.resume_in_seconds),
+                        queued(stats.resume_in_seconds), attempts=0, parked_sent=stats.parked_sent
                     )
                     if stats.parked_plan is not None:
                         update_data["parked_records"], _ = await asyncio.to_thread(
@@ -671,13 +666,9 @@ class JobStore:
                 elif stats.parked_sent is not None and state in _PLAN_DONE:
                     # Done with its saved records. A failed one keeps them, and so does one
                     # job_retry sends again (pending): run again, it sends on from its position.
-                    update_data.update(parked_records=null(), parked_sent=None)
+                    update_data.update(without_plan())
                 if retry_in is not None:
-                    update_data.update(
-                        completed_at=None,
-                        attempts=0,
-                        next_attempt_at=utc_in(retry_in),
-                    )
+                    update_data.update(queued(retry_in), attempts=0)
 
                 # None too: a job that succeeded after a retry kept the error of the try before
                 # (stats.error_history has it).
@@ -748,7 +739,7 @@ class JobStore:
                     return JobWrite.UNSAVED
 
                 if "parked_records" in update_data and not stats.parked:
-                    await db.execute(delete(JobRecordChunk).where(JobRecordChunk.job_id == job_id))
+                    await db.execute(drop_chunks(job_id))
 
                 if retry_in is None and state in (JobState.COMPLETED, JobState.DEDUPLICATED):
                     await self._add_record_counts(db, execution_id, stats_dict)
@@ -1114,7 +1105,7 @@ class JobStore:
         are dropped here as sent, or are this job's to send) or it waits again, a little
         longer each time. In an execution that ended meanwhile it ends ``cancelled``.
         """
-        from sqlalchemy import delete, null, select, update
+        from sqlalchemy import select, update
 
         delay = min(2.0**stats.dedup_waits, DEDUP_WAIT_MAX_SECONDS) * random.uniform(0.5, 1.0)
         stats.dedup_waits += 1
@@ -1123,7 +1114,6 @@ class JobStore:
         stats.end_time = time.time()
 
         async def write() -> Optional[str]:
-            now = utc_now()
             async with self._async_session() as db:
                 row = (
                     await db.execute(
@@ -1145,21 +1135,18 @@ class JobStore:
                     unsent = {**stats.to_dict(), "success": False}
                     saved = {**saved, **merge_parked_stats(row[0], unsent), "success": True}
                 values: Dict[str, Any] = {
-                    "state": JobState.PENDING,
+                    **queued(delay),
                     "attempts": 0,
-                    "updated_at": now,
-                    "next_attempt_at": utc_in(delay),
                     "stats": storable({**saved, "dedup_waits": stats.dedup_waits}),
                 }
                 if ended:
                     values.update(
                         state=JobState.CANCELLED,
-                        completed_at=now,
+                        completed_at=utc_now(),
                         next_attempt_at=None,
-                        parked_records=null(),
-                        parked_sent=None,
+                        **without_plan(),
                     )
-                    await db.execute(delete(JobRecordChunk).where(JobRecordChunk.job_id == job_id))
+                    await db.execute(drop_chunks(job_id))
                 result = await db.execute(
                     update(Job).where(*self._owned(job_id, stats.claim_token)).values(**values)
                 )
