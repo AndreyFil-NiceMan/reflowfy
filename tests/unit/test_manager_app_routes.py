@@ -1585,3 +1585,33 @@ def test_a_value_refused_for_good_ends_the_resumed_run(factory, db, monkeypatch)
     app_module._resume_execution_sync("e")
     db.expire_all()
     assert db.query(Execution).one().state == "failed"
+
+
+def _refusing(self: Any, params: Any) -> List[str]:
+    return ["cannot reach postgresql://svc:SEKRET1@db/x"]
+
+
+def test_a_refusal_of_the_pipeline_s_own_shows_no_password(client, monkeypatch):
+    # validate_parameters is the user's: its text was answered as it is.
+    monkeypatch.setattr(_RoutesPipeline, "validate_parameters", _refusing)
+    run = client.post("/run", json={"pipeline_name": PIPE})
+    later = client.post("/dlq/schedule", json={"pipeline_name": PIPE, "job_payload": {}})
+    for response in (run, later):
+        assert response.status_code == 422, response.text
+        assert "SEKRET1" not in response.text and "svc:***@db/x" in response.text
+
+
+@pytest.mark.parametrize("path", ["/dlq/jobs/{id}/dispatch", "/dlq/pipelines/{name}/dispatch"])
+def test_a_dispatch_that_is_refused_shows_no_password(client, db, monkeypatch, path):
+    from reflowfy.reflow_manager import periodic
+    from reflowfy.reflow_manager.dlq_scheduler import DLQScheduler
+
+    body = {"pipeline_name": PIPE, "job_payload": {"env": "dev"}}
+    job = client.post("/dlq/schedule", json=body).json()
+    monkeypatch.setitem(
+        periodic._running, DLQScheduler, DLQScheduler(pipeline_runner_factory=lambda: None)
+    )
+    monkeypatch.setattr(_RoutesPipeline, "validate_parameters", _refusing)
+    response = client.post(path.format(id=job["id"], name=PIPE))
+    assert response.status_code == 400, response.text
+    assert "SEKRET1" not in response.text and "svc:***@db/x" in response.text

@@ -13,9 +13,13 @@ import os
 import socket
 import sys
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple, cast
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, cast
 
-from reflowfy.core.secrets import mask_error_text
+from reflowfy.core.secrets import (
+    mask_error_text,
+    mask_url_passwords_in,
+    mask_url_passwords_in_text,
+)
 from reflowfy.observability.context import install_context_filter
 
 # Attributes every LogRecord has. Anything else on a record came from `extra=` or the
@@ -68,6 +72,25 @@ def _service_version() -> str:
         return "unknown"
 
 
+def _message(record: logging.LogRecord) -> str:
+    """The line's own text, masked for what it was given (``"failed: %s", exc``)."""
+    args: Any = record.args or ()
+    given = cast(Mapping[str, object], args).values() if isinstance(args, Mapping) else args
+    return _masked(record.getMessage(), given)
+
+
+def _masked(text: str, given: Iterable[object]) -> str:
+    """``text`` made of ``given``: an exception quotes what one in ``exc_info`` does, and any
+    text can hold a database URL."""
+    failed = any(isinstance(value, BaseException) for value in given)
+    return (mask_error_text(text) if failed else mask_url_passwords_in_text(text)) or ""
+
+
+def _text(value: object) -> str:
+    """A field that is not text yet."""
+    return _masked(str(value), (value,))
+
+
 class ECSJSONFormatter(logging.Formatter):
     """Render a LogRecord as a single ECS-shaped JSON line.
 
@@ -99,7 +122,7 @@ class ECSJSONFormatter(logging.Formatter):
             "log.origin.file.name": record.filename,
             "log.origin.file.line": record.lineno,
             "log.origin.function": record.funcName,
-            "message": record.getMessage(),
+            "message": _message(record),
             **self._static,
         }
         for key, val in record.__dict__.items():
@@ -121,12 +144,14 @@ class ECSJSONFormatter(logging.Formatter):
             if exc is not None:
                 data["error.message"] = mask_error_text(str(exc))
             data["error.stack_trace"] = mask_error_text(self.formatException(record.exc_info))
-        # A stray extra must not lose the whole line: default=str takes a value JSON has no
+        # A stray extra must not lose the whole line: _text takes a value JSON has no
         # form for, _plain a key, a NaN (Elasticsearch refuses the line) or a loop.
         try:
-            line = json.dumps(data, default=str, allow_nan=False)
+            line = json.dumps(data, default=_text, allow_nan=False)
         except (TypeError, ValueError):
-            line = json.dumps(_plain(data), default=str)
+            line = json.dumps(_plain(data), default=_text)
+        if "://" in line:  # a field of `extra=` can quote a URL: a reason to skip, an address
+            line = json.dumps(mask_url_passwords_in(json.loads(line)))
         if "\\ud" not in line:  # no character past the basic plane, whole or cut
             return line
         # Whole pairs become characters again here, so only a cut one is replaced.
@@ -162,6 +187,10 @@ class TextFormatter(logging.Formatter):
         self.leave_out: Dict[str, Optional[str]] = {}
         """Context fields not to show: with this value, or (None) with any."""
 
+    def formatMessage(self, record: logging.LogRecord) -> str:
+        record.message = _message(record)
+        return super().formatMessage(record)
+
     def formatException(self, ei: Any) -> str:
         # As in the JSON line: an exception can quote a database URL with its password, or
         # the values of a statement.
@@ -173,7 +202,7 @@ class TextFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         line = super().format(record)
         tags = [
-            f"{k}={getattr(record, k)}"
+            f"{k}={_text(getattr(record, k))}"
             for k in _TEXT_CONTEXT
             if getattr(record, k, None) and not self._left_out(k, getattr(record, k))
         ]
@@ -181,7 +210,7 @@ class TextFormatter(logging.Formatter):
         shown: object = getattr(record, "_text_fields", ())
         if isinstance(shown, tuple):
             for key in cast(Tuple[object, ...], shown):
-                tags.append(f"{key}={getattr(record, str(key), None)}")
+                tags.append(f"{key}={_text(getattr(record, str(key), None))}")
         return _encodable(f"{line} [{' '.join(tags)}]" if tags else line)
 
 

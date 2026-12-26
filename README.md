@@ -388,9 +388,9 @@ async def enrich(record: Record, runtime_params: RuntimeParams, *, region: str) 
   `@transformation("other_name")` sets another. Names are unique.
 - `def` or `async def`, either way. A per-record `def` runs its records in order in a thread;
   a per-record `async def` runs `concurrency` of them at once (default
-  `TRANSFORM_CONCURRENCY`, 16), each bounded by `timeout`. `concurrency`, `timeout` and
-  `on_error` exist only per record, and `concurrency`/`timeout` only for `async def` —
-  anything else fails when the module is imported, saying why.
+  `TRANSFORM_CONCURRENCY`, 16). `timeout` bounds each record's call, or the whole batch.
+  `concurrency` and `on_error` exist only per record, and `concurrency`/`timeout` only for
+  `async def`; anything else fails when the module is imported, saying why.
 - Parameters after `(records|record, runtime_params)` are options: `enrich(region="eu")`.
   A step without options is listed bare (`clean_names`) or called (`clean_names()`).
 

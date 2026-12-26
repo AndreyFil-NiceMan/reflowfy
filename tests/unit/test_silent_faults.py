@@ -762,7 +762,9 @@ def test_now_in_a_query_string_is_warned_about(caplog: pytest.LogCaptureFixture)
         ([0, 1], {"boolean"}, [False, True]),
         ([1.5], {"double"}, [1.5]),
         ([2.0**63], {"long"}, [2**63 - 1]),
+        ([-1e30], {"long"}, [-(2**63)]),
         ([10], {"integer", "long"}, [10]),
+        ([-(2**31), 2**31 - 1], {"integer", "long"}, [-(2**31), 2**31 - 1]),
     ],
 )
 def test_edges_a_range_query_takes(edges: List[Any], types: Any, fitted: List[Any]) -> None:
@@ -770,8 +772,9 @@ def test_edges_a_range_query_takes(edges: List[Any], types: Any, fitted: List[An
 
 
 def test_an_edge_that_fits_one_index_only_is_refused() -> None:
-    with pytest.raises(SourceError, match="mapped as integer and long"):
-        elastic._fitting_edges([2**40], frozenset({"integer", "long"}), "k")
+    for edge in (2**40, 2**31, -(2**31) - 1):
+        with pytest.raises(SourceError, match="mapped as integer and long"):
+            elastic._fitting_edges([edge], frozenset({"integer", "long"}), "k")
 
 
 @pytest.mark.parametrize(

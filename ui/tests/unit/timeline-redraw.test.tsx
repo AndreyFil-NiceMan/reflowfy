@@ -1,0 +1,74 @@
+// The timeline holds up to 2,000 runs: what does not change them must not lay them out again.
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { execution, fakeApi } from './fakeApi'
+import { onSource, renderAt } from './render'
+
+const laidOut = vi.hoisted(() => [] as string[])
+vi.mock('../../src/lib/timeline', async (original) => {
+  const real = await original<typeof import('../../src/lib/timeline')>()
+  return {
+    ...real,
+    layOut: (...args: Parameters<typeof real.layOut>) => {
+      laidOut.push(args[0][0].pipeline_name)
+      return real.layOut(...args)
+    },
+  }
+})
+
+const plot = () => screen.getByRole('group', { name: /^Run timeline/ })
+const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString().replace('Z', '')
+const RUNS = ['orders_sync', 'billing'].map((pipeline_name) => execution({ execution_id: `e-${pipeline_name}`, pipeline_name, created_at: ago(60) }))
+
+/** The Overview with both runs drawn, and time for what follows between two ticks of its clock (5 s). */
+async function overview() {
+  const api = fakeApi()
+  api.streams = []
+  api.db.executions = structuredClone(RUNS)
+  await renderAt('/')
+  await onSource('live')
+  await waitFor(() => expect(document.querySelectorAll('.rt-bar[data-run]')).toHaveLength(2))
+  document.querySelector('.rt-axis .rt-track')!.getBoundingClientRect = () => ({ left: 200, right: 1100, width: 900, top: 0, bottom: 32, height: 32, x: 200, y: 0, toJSON: () => null })
+  return api
+}
+
+beforeEach(() => void vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] }))
+
+it('is not laid out again as the pointer moves over it, points at a run or draws a range', async () => {
+  await overview()
+  plot().setPointerCapture = () => undefined
+  await act(() => new Promise((done) => setTimeout(done, 400)))
+  laidOut.length = 0
+  for (let x = 300; x < 400; x += 10) fireEvent.pointerMove(plot(), { clientX: x, clientY: 50 })
+  expect(document.querySelector('.rt-cross')).toBeInTheDocument()
+  fireEvent.pointerEnter(document.querySelector('[data-run="e-billing"]')!)
+  expect(document.querySelector('.rt-tip')).toHaveTextContent('billing')
+  fireEvent.pointerDown(plot(), { clientX: 400, clientY: 50, button: 0 })
+  for (let x = 410; x < 500; x += 10) fireEvent.pointerMove(plot(), { clientX: x, clientY: 50 })
+  expect(document.querySelector('.rt-brush')).toBeInTheDocument()
+  expect(laidOut).toEqual([])
+})
+
+it("lays out only the pipeline an event is about", async () => {
+  const api = await overview()
+  await waitFor(() => expect(api.streams).toHaveLength(1))
+  await act(() => new Promise((done) => setTimeout(done, 400)))
+  laidOut.length = 0
+  act(() => api.streams![0].send('executions', [{ ...RUNS[1], jobs_completed: 9 }]))
+  await waitFor(() => expect(laidOut).toContain('billing'))
+  expect(laidOut).not.toContain('orders_sync')
+})
+
+it('asks for the numbers of the open runs it stops at, not of those it passes', async () => {
+  const api = await overview()
+  const asked = () => api.sent('GET', /^\/executions\/e-billing\/stats$/).length
+  await waitFor(() => expect(asked()).toBe(1))
+  // Back past the run and over it again, in one go of the wheel.
+  for (let i = 0; i < 3; i++) {
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Move back in time' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Back to live' }))
+  }
+  await act(() => new Promise((done) => setTimeout(done, 400)))
+  expect(asked()).toBeLessThanOrEqual(2)
+})

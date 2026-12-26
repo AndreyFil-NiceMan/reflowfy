@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from itertools import zip_longest
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, cast
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, cast
 
 from reflowfy.analytics.client import QueryClient
 from reflowfy.analytics.facts import SKIPPED
@@ -37,7 +37,11 @@ from reflowfy.contracts.run_list import (
     RunPosition,
     RunSort,
 )
-from reflowfy.core.secrets import mask_error_text
+from reflowfy.core.secrets import (
+    mask_error_text,
+    mask_url_passwords_in,
+    mask_url_passwords_in_text,
+)
 from reflowfy.observability import metrics
 from reflowfy.store.states import ExecutionState, JobState
 
@@ -618,24 +622,8 @@ LIMIT 100""",
         return {
             "window": window.window(),
             "pipeline": pipeline,
-            "records": [
-                {
-                    "step": str(r["step_name"]),
-                    "reason": str(r["reason"]),
-                    "count": int(r["count"]),
-                    "last_seen": iso(r["last_seen"]),
-                }
-                for r in records
-            ],
-            "jobs": [
-                {
-                    "step": None,
-                    "reason": str(r["reason"]),
-                    "count": int(r["count"]),
-                    "last_seen": iso(r["last_seen"]),
-                }
-                for r in jobs
-            ],
+            "records": _reasons(records),
+            "jobs": _reasons(jobs),
         }
 
     # ----- runs ---------------------------------------------------------------------
@@ -933,10 +921,12 @@ ORDER BY completed_at DESC, step_index""",
                     "records_in": int(s["records_in"]),
                     "records_out": int(s["records_out"]),
                     "records_skipped": int(s["records_skipped"]),
-                    "skip_reasons": {
-                        str(k): int(v)
-                        for k, v in cast(Mapping[Any, Any], s["skip_reasons"]).items()
-                    },
+                    "skip_reasons": mask_url_passwords_in(
+                        {
+                            str(k): int(v)
+                            for k, v in cast(Mapping[Any, Any], s["skip_reasons"]).items()
+                        }
+                    ),
                 }
             )
         found: List[Dict[str, Any]] = []
@@ -1035,6 +1025,21 @@ def history_execution(row: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _reasons(rows: Iterable[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """Reasons to skip, masked: a row copied by an older release holds what the step wrote.
+    Those that become the same are one, seen last when the later was."""
+    found: Dict[Tuple[Any, Any], Dict[str, Any]] = {}
+    for row in rows:
+        step = str(row["step_name"]) if "step_name" in row else None
+        reason, seen = mask_url_passwords_in_text(str(row["reason"])), iso(row["last_seen"])
+        known = found.setdefault(
+            (step, reason), {"step": step, "reason": reason, "count": 0, "last_seen": seen}
+        )
+        known["count"] += int(row["count"])
+        known["last_seen"] = max(known["last_seen"], seen)
+    return sorted(found.values(), key=lambda one: -one["count"])
+
+
 def history_job(row: Mapping[str, Any]) -> Dict[str, Any]:
     return {
         "job_id": str(row["job_id"]),
@@ -1051,7 +1056,7 @@ def history_job(row: Mapping[str, Any]) -> Dict[str, Any]:
         "records_deduplicated": int(row["records_deduplicated"]),
         "destination_type": _blank_none(row["destination_type"]),
         "duration_ms": float(row["duration_ms"]),
-        "skip_reason": _blank_none(row["skip_reason"]),
+        "skip_reason": mask_url_passwords_in_text(_blank_none(row["skip_reason"])),
         "created_at": iso(row["created_at"]),
         "completed_at": iso(row["completed_at"]),
     }

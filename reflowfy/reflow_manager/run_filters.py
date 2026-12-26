@@ -8,6 +8,7 @@ from fastapi import HTTPException, Query
 from reflowfy.analytics.queries import QueryError, asked
 from reflowfy.contracts.run_list import JOB_FILTERS, RunFilters
 from reflowfy.reflow_manager.job_history import naive_utc
+from reflowfy.reflow_manager.route_errors import refused
 from reflowfy.store.states import ExecutionState, ExecutionTrigger
 
 
@@ -31,7 +32,7 @@ def _moment(value: datetime) -> datetime:
     try:
         return naive_utc(asked(value))
     except QueryError as error:
-        raise HTTPException(422, str(error)) from None
+        raise refused(422, error) from None
 
 
 def run_filters(

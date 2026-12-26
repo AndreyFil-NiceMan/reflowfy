@@ -28,6 +28,7 @@ from reflowfy.core.async_utils import (
     wait_for,
 )
 from reflowfy.core.exceptions import SkipJob, SkipRecord, error_name
+from reflowfy.core.secrets import mask_url_passwords_in_text
 from reflowfy.core.spans import add_event
 
 
@@ -60,7 +61,7 @@ def check_on_error(owner: str, on_error: object) -> None:
 
 def check_timeout(owner: str, timeout: Optional[float]) -> None:
     """Raise ``ValueError`` unless a decorator's ``timeout`` is over 0 seconds (or None)."""
-    if timeout is not None and timeout <= 0:
+    if timeout is not None and not timeout > 0:  # NaN too
         raise ValueError(f"{owner}: timeout must be > 0")
 
 
@@ -102,7 +103,8 @@ OTHER_SKIP_REASON = "(other reasons)"
 
 def count_skip_reason(reasons: Dict[str, int], reason: str, times: int = 1) -> None:
     """Add ``times`` skips for ``reason`` to ``reasons``, keeping the dict bounded."""
-    reason = reason[:MAX_SKIP_REASON_LENGTH] or "(no reason)"
+    # Masked before the cut: half a URL has no `@` to tell its password by.
+    reason = (mask_url_passwords_in_text(reason) or "")[:MAX_SKIP_REASON_LENGTH] or "(no reason)"
     if reason not in reasons and len(reasons) >= MAX_SKIP_REASONS:
         reason = OTHER_SKIP_REASON
     reasons[reason] = reasons.get(reason, 0) + times
@@ -190,8 +192,7 @@ class Skipped:
 async def await_within(
     timeout: Optional[float], call: Callable[..., Awaitable[Any]], *args: Any
 ) -> Any:
-    """Await a pipeline's ``async def`` for one record, for ``timeout`` seconds at most
-    (None: no limit)."""
+    """Await a pipeline's ``async def``, for ``timeout`` seconds at most (None: no limit)."""
     if timeout is None:
         return await await_user_code(call(*args))
     return await wait_for(lambda: await_user_code(call(*args)), timeout)

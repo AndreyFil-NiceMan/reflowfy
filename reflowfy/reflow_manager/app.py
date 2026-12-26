@@ -52,7 +52,7 @@ from reflowfy.reflow_manager.execution import (
 from reflowfy.reflow_manager.job_history import naive_utc
 from reflowfy.reflow_manager.execution_list import created_in, run_groups
 from reflowfy.reflow_manager.run_filters import run_filters
-from reflowfy.reflow_manager.route_errors import failed, install_execution_errors
+from reflowfy.reflow_manager.route_errors import failed, install_execution_errors, refused
 from reflowfy.reflow_manager import (
     analytics_sync,
     content_dedup_scheduler,
@@ -290,7 +290,7 @@ def get_pipeline(pipeline_name: str) -> Dict[str, Any]:
     try:
         pipeline = pipeline_registry.require(pipeline_name)
     except PipelineNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+        raise refused(status.HTTP_404_NOT_FOUND, exc)
     return pipeline.to_dict()
 
 
@@ -582,7 +582,7 @@ def list_executions(
     try:
         rows = manager.execution_manager.list_executions(page, limit=limit, offset=offset)
     except LookupError as e:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+        raise refused(status.HTTP_422_UNPROCESSABLE_ENTITY, e)
     return live_rows(manager.db, [redact_row(row.summary_dict()) for row in rows])
 
 
@@ -608,7 +608,7 @@ def page_of_executions(
         try:
             position, now = decode_run_cursor(cursor, by)
         except QueryError as error:
-            raise HTTPException(422, str(error)) from None
+            raise refused(422, error) from None
         if isinstance(position.value, datetime):
             position = position._replace(value=naive_utc(position.value))
     created = created_in(naive_utc(since) if since else None, naive_utc(until) if until else None)
@@ -861,9 +861,9 @@ def run_pipeline(
         try:
             pipeline = check_runnable(request.pipeline_name, runtime_params)
         except PipelineNotFoundError as exc:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+            raise refused(status.HTTP_404_NOT_FOUND, exc)
         except InvalidParametersError as exc:
-            raise HTTPException(status_code=422, detail=str(exc))  # Unprocessable Content
+            raise refused(422, exc)  # Unprocessable Content
         from reflowfy.reflow_manager import factory
 
         no_kafka = factory.distributed_unavailable(request.mode)

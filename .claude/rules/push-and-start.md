@@ -166,7 +166,7 @@ defaults + `records`), indented under `↳ start_pipeline → X (depth n, k reco
 run one at a time per calling depth (lock, not per process: a grandchild is asked from a
 child's thread while its caller waits); the cassette `Session.nested()` gives the job state
 back; the depth limit is the real `PIPELINE_START_MAX_DEPTH` check (`execute(depth=)` →
-`collect_starts`). While a follower is set, a per-record `timeout=` does not count the time a
+`collect_starts`). While a follower is set, a `timeout=` does not count the time a
 followed run takes inside the call (`core/async_utils.wait_for`, used by
 `RecordTransformation._call_one` and `RecordDestination._call_async`; `request_start` wraps the
 follower in `timed_follow(depth)`, counted by one `FollowClock` per calling depth, a run still in

@@ -379,3 +379,21 @@ def test_a_refusal_with_the_clock_running_on_saves_nothing(sessions, monkeypatch
     assert refused is not None and refused.count == 0
     with sessions() as db:
         assert db.query(RateLimitState).one().last_update == now
+
+
+async def test_a_job_with_a_budget_follows_its_rate_and_asks_no_database(monkeypatch):
+    executor = WorkerExecutor(database_url="postgresql://nowhere/x")
+
+    async def lookup(key):
+        raise AssertionError("the budget has the rate")
+
+    monkeypatch.setattr(executor, "_record_rates", lookup)
+    stats = JobStats()
+    stats.budget = JobBudget("e", "a")
+    try:
+        stats.budget.rate = 90.0
+        assert await executor._record_rate_now("k", {"record_rate_limit": 5}, stats=stats) == 90.0
+        stats.budget.rate = 0  # lifted
+        assert await executor._record_rate_now("k", {"record_rate_limit": 5}, stats=stats) is None
+    finally:
+        await executor.close()

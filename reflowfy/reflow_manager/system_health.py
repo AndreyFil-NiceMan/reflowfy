@@ -16,7 +16,7 @@ The overall ``status`` is the worst component's. A probe that raises makes its c
 
 import asyncio
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from sqlalchemy import text
@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from reflowfy.observability.logging import get_logger
 from reflowfy.reflow_manager.redaction import public_row
-from reflowfy.store.db_clock import database_now
+from reflowfy.store.db_clock import database_now, host_now
 from reflowfy.store.models import WorkerProcess
 from reflowfy.store.states import HealthStatus, WorkerStatus
 
@@ -36,10 +36,6 @@ MISSED_BEATS = 3
 LISTED_FOR = timedelta(hours=1)
 #: Seconds the Kafka probe may take before Kafka counts as down.
 KAFKA_PROBE_SECONDS = 5.0
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def worst(statuses: List[str]) -> str:
@@ -210,7 +206,7 @@ async def collect(
 ) -> Dict[str, Any]:
     """The whole report. ``kafka`` (``connect``, ``topic``, ``group_id``) only in
     distributed mode; the database part runs in a thread beside the Kafka probe."""
-    now = _now()
+    now = host_now()
     database = asyncio.to_thread(_database_part, session_factory)
     if mode == "distributed" and kafka is not None:
         db_part, kafka_part = await asyncio.gather(

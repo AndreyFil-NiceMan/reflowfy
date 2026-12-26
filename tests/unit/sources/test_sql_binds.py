@@ -1,6 +1,7 @@
 """sql_source: template values are bind parameters, identifiers need ``| ident``,
 a trailing ``;`` is dropped before wrapping, and ``fetch(limit)`` uses fetchmany."""
 
+import traceback
 import sqlite3
 from pathlib import Path
 from typing import Any, Dict, Iterator, List
@@ -9,6 +10,7 @@ import pytest
 from sqlalchemy import create_engine as real_create_engine
 
 import reflowfy.sources.sql as sql_module
+from reflowfy.core.exceptions import SourceError
 from reflowfy.factories.source_factory import SourceFactory
 from reflowfy.sources.sql import (
     SqlSource,
@@ -348,3 +350,14 @@ def test_a_bytea_value_is_its_bytes_not_an_address() -> None:
     from reflowfy.core.serialization import to_json_safe
 
     assert to_json_safe({"b": memoryview(b"\xde\xad")}) == {"b": "3q0="}  # base64
+
+
+def test_an_error_of_the_database_quotes_no_bound_value():
+    secret = "SEKRET" + "1"  # in no line of the source, which a traceback quotes
+    # The text was cleaned, but the traceback a user prints still held the record.
+    source = sql_source(
+        connection_url="sqlite:///:memory:", query="SELECT * FROM gone WHERE a = {{ a }}"
+    )
+    with pytest.raises(SourceError) as failed:
+        source.fetch({"a": secret})
+    assert secret not in "".join(traceback.format_exception(failed.value))

@@ -4,6 +4,7 @@ import asyncio
 import concurrent.futures
 import contextvars
 import inspect
+import sys
 import threading
 import time
 from typing import Any, Awaitable, Callable, Coroutine, List, Optional, Sequence, Set, TypeVar
@@ -92,15 +93,20 @@ async def wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
         raise TimeoutError(f"timed out after {timeout}s") from exc
 
 
+# Before Python 3.12 ``asyncio.wait_for`` drops a cancellation that lands together with the
+# call's end: a job stopped at its time limit went on to send. ``asyncio.wait`` never does.
+_WAIT_FOR_DROPS_A_STOP = sys.version_info < (3, 12)
+
+
 async def _wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
-    """``asyncio.wait_for(make(), timeout)``, except while ``reflowfy test`` follows
-    started pipelines: the time runs followed from this job's depth take while the call
-    waits is not counted (one blocks the loop, so a sibling record waits on it too), so a
-    child never trips a step's timeout while the step's own time still does.
+    """``asyncio.wait_for(make(), timeout)``, but that a stop is never dropped (see above),
+    and that the time of pipelines ``reflowfy test`` follows from this job's depth meanwhile
+    is not counted (one blocks the loop, so a sibling record waits on it too): a child never
+    trips a step's timeout, while the step's own time still does.
 
     Raises ``asyncio.TimeoutError``, as ``asyncio.wait_for`` does.
     """
-    if not following():
+    if not following() and not _WAIT_FOR_DROPS_A_STOP:
         return await asyncio.wait_for(make(), timeout)
     started, followed = time.monotonic(), follow_seconds()
     task = asyncio.ensure_future(make())
@@ -110,15 +116,63 @@ async def _wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
             # still in progress in a thread) are not this call's time.
             paused = follow_seconds() - followed
             remaining = timeout + paused - (time.monotonic() - started)
-            if remaining <= 0:
+            late = remaining <= 0
+            if late:
+                task.cancel()
+            done, _ = await asyncio.wait({task}, timeout=None if late else remaining)
+            if late and task.cancelled():
                 raise asyncio.TimeoutError()
-            done, _ = await asyncio.wait({task}, timeout=remaining)
-            if done:
+            if done:  # a late call may still have answered, by catching its cancellation
                 return task.result()
     finally:  # timed out, or this call was cancelled: the call goes with it
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+class LoopWatch:
+    """How long the event loop stood still, from ``with`` to its end.
+
+    A callback due every ``EVERY`` seconds measures how late it runs, so it sees whatever
+    holds the loop: code of the watched coroutine that does not ``await``, or of any task it
+    started. Nothing else could run meanwhile, and no ``timeout`` could stop it. Busy Python
+    threads of the process hold it up too, and look the same from here.
+
+    A hold began at some point of the ``EVERY`` seconds before the callback was due, so it
+    reads up to ``EVERY`` too long, never too short. One under ``SLOW`` is not counted.
+    """
+
+    EVERY = 0.02
+    #: A shorter hold is ordinary work between two awaits (what asyncio's debug mode calls slow).
+    SLOW = 0.1
+
+    def __init__(self) -> None:
+        self.held = 0.0
+
+    def __enter__(self) -> "LoopWatch":
+        self._loop = asyncio.get_running_loop()
+        self._again()
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self._timer.cancel()
+        self._measure()  # a hold that ends with the block: the callback has not run
+
+    def _again(self) -> None:
+        self._due = self._loop.time() + self.EVERY
+        self._followed = follow_seconds()
+        self._timer = self._loop.call_later(self.EVERY, self._tick)
+
+    def _tick(self) -> None:
+        self._measure()
+        self._again()
+
+    def _measure(self) -> None:
+        # A pipeline that `reflowfy test` runs at the call holds the loop only there.
+        late = self._loop.time() - self._due - (follow_seconds() - self._followed)
+        held = late + self.EVERY
+        if held >= self.SLOW:
+            self.held += held
 
 
 def call_user_code(fn: Callable[..., T], *args: Any) -> T:

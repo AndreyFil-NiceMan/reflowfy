@@ -1,5 +1,14 @@
 # How each release went
 
+## Before a release
+
+`uv run python scripts/fault_trial.py --since <last release>` puts small faults in the lines changed
+since then and names the ones no unit test noticed (about 7 minutes). The first trial, 2026-12-26,
+on 20 files changed since 1.2.0: 147 of 160 noticed; of the 13 others 7 were missing tests, now
+written, and 6 changed nothing a user could see.
+
+## The numbers
+
 A row per release, added by `python3 scripts/factory_numbers.py --since <last release> --release
 <this one>`. In brackets: the pull requests whose description has a `Gates:` line, which the two
 means are over. Bugs are the GitHub issues labelled `bug` opened since the last release.

@@ -229,7 +229,7 @@ class TestCollect:
             return {0: 0, 1: 7}
 
         monkeypatch.setattr(kafka_lag, "partition_lags", lags)
-        monkeypatch.setattr(sh, "_now", lambda: NOW)
+        monkeypatch.setattr(sh, "host_now", lambda: NOW)
         monkeypatch.setattr(sh, "database_now", lambda db: NOW)
         with factory() as db:
             db.add(_worker("w1", beat_ago=1, partitions=[0], job="j"))
@@ -257,7 +257,7 @@ class TestCollect:
 
         from reflowfy.store.db_clock import utc_now
 
-        monkeypatch.setattr(sh, "_now", lambda: datetime(1999, 1, 1))
+        monkeypatch.setattr(sh, "host_now", lambda: datetime(1999, 1, 1))
         with factory() as db:
             beat = db.execute(select(utc_now())).scalar_one()
             row = _worker("w1", beat_ago=0, partitions=[0])
