@@ -1749,6 +1749,18 @@ def test_one_rpm_checks_controls_without_scanning_jobs_between_tokens(db, monkey
     assert len(dispatcher.sent) == 1
 
 
+def test_a_lease_sweep_while_the_token_accrues_sends_nothing_early(db):
+    _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=1)
+    _add_jobs(db, 2)
+    track = _track(0)  # the sweep is due
+    due = track.slot_due = time.monotonic() + 60
+    track.slot_rate = 1
+    dispatcher = _Dispatcher(db, complete=False)
+    assert _step(_runner(db, dispatcher), track) is None
+    assert track.lease_checked_at > 0  # it swept
+    assert track.slot_due == due and not dispatcher.sent
+
+
 @pytest.mark.parametrize("change", ["rate", "pause", "takeover"])
 def test_idle_dispatch_observes_live_changes_before_token_is_due(db, monkeypatch, change):
     _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=1)
