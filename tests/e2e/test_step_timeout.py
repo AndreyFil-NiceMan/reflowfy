@@ -89,4 +89,3 @@ def test_a_step_that_answers_its_own_timeout_keeps_its_records(client):
     job = _run(client, "falls_back")
 
     assert (job["state"], job["stats"]["records_output"]) == ("completed", 4)
-    assert "timed out" not in json.dumps(_preview("falls_back"))

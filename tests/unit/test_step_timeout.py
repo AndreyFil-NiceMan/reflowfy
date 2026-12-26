@@ -289,7 +289,9 @@ class TestBlockingStep:
             name = "ut_to_wrong_timeout"
             timeout = "5"
 
-        with pytest.raises(TransformationError, match="ut_to_wrong_timeout"):
+        # The step's own error, not one from the report on how long it blocked.
+        wrong = r"'ut_to_wrong_timeout' failed: TypeError: (?!unsupported operand)"
+        with pytest.raises(TransformationError, match=wrong):
             await _apply(Wrong())
 
     async def test_a_subclass_keeps_its_own_timeout_attribute(self, warnings):
