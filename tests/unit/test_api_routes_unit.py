@@ -561,7 +561,7 @@ class TestForwardingToManager:
 
         def handler(request: httpx.Request) -> httpx.Response:
             seen.append(request)
-            return httpx.Response(200, json={"jobs_dispatched": 7})
+            return httpx.Response(200, json={"status": "accepted"})
 
         pipeline = make_pipeline("routes_forward", RouteParams)
         app = _app(pipeline, _distributed(handler))
@@ -571,7 +571,7 @@ class TestForwardingToManager:
         )
 
         assert resp.status_code == 200, resp.text
-        assert resp.json()["status"]["total_jobs"] == 7
+        assert resp.json()["status"]["total_jobs"] == 0
         assert resp.json()["status"]["metadata"]["reflow_manager_url"] == "http://manager:8001"
         assert len(seen) == 1
         assert str(seen[0].url) == "http://manager:8001/run"
@@ -591,7 +591,7 @@ class TestForwardingToManager:
 
         def handler(request: httpx.Request) -> httpx.Response:
             seen.append(request)
-            return httpx.Response(200, json={"jobs_dispatched": 2, "mode": "local"})
+            return httpx.Response(200, json={"status": "accepted", "mode": "local"})
 
         pipeline = make_pipeline("routes_forward_no_mode", ScalarParams)
         resp = TestClient(_app(pipeline, _distributed(handler))).post(

@@ -30,9 +30,9 @@ def _executor(
 
 
 class TestExecute:
-    def test_success_forwards_the_run_and_reports_dispatched_jobs(self):
+    def test_success_forwards_the_run_and_reports_it_accepted(self):
         ex, requests = _executor(
-            lambda r: httpx.Response(200, json={"jobs_dispatched": 7}),
+            lambda r: httpx.Response(200, json={"status": "accepted"}),
             reflow_manager_url="http://manager:8001/",
         )
 
@@ -46,9 +46,9 @@ class TestExecute:
 
         assert status.state == ExecutionState.RUNNING  # jobs run asynchronously
         assert (status.execution_id, status.pipeline_name) == ("exec-1", "orders")
-        assert status.total_jobs == 7
+        assert status.total_jobs == 0  # planned after it answers
         assert status.metadata == {
-            "jobs_dispatched": 7,
+            "jobs_dispatched": 0,
             "reflow_manager_url": "http://manager:8001",
         }
         assert status.error_message is None
@@ -65,19 +65,19 @@ class TestExecute:
         }
 
     def test_the_record_rate_limit_override_is_forwarded(self):
-        ex, requests = _executor(lambda r: httpx.Response(200, json={"jobs_dispatched": 1}))
+        ex, requests = _executor(lambda r: httpx.Response(200, json={"status": "accepted"}))
         ex.execute(PIPELINE, {}, record_rate_limit_override=120.0)
         assert json.loads(requests[0].content)["record_rate_limit"] == 120.0
 
     def test_the_reason_is_sent_only_when_there_is_one(self):
-        ex, requests = _executor(lambda r: httpx.Response(200, json={"jobs_dispatched": 1}))
+        ex, requests = _executor(lambda r: httpx.Response(200, json={"status": "accepted"}))
         ex.execute(PIPELINE, {}, reason="audit")
         ex.execute(PIPELINE, {})
         assert json.loads(requests[0].content)["reason"] == "audit"
         assert "reason" not in json.loads(requests[1].content)
 
     def test_execution_id_is_generated_when_omitted(self):
-        ex, requests = _executor(lambda r: httpx.Response(200, json={"jobs_dispatched": 0}))
+        ex, requests = _executor(lambda r: httpx.Response(200, json={"status": "accepted"}))
 
         status = ex.execute(PIPELINE, {})
 
@@ -89,7 +89,7 @@ class TestExecute:
 
     def test_the_mode_the_manager_answers_is_kept_on_the_status(self):
         ex, requests = _executor(
-            lambda r: httpx.Response(200, json={"jobs_dispatched": 1, "mode": "local"})
+            lambda r: httpx.Response(200, json={"status": "accepted", "mode": "local"})
         )
 
         status = ex.execute(PIPELINE, {})
@@ -98,14 +98,14 @@ class TestExecute:
         assert json.loads(requests[0].content)["mode"] is None
 
     def test_a_named_mode_is_sent_and_an_answer_without_one_adds_none(self):
-        ex, requests = _executor(lambda r: httpx.Response(200, json={"jobs_dispatched": 1}))
+        ex, requests = _executor(lambda r: httpx.Response(200, json={"status": "accepted"}))
 
         status = ex.execute(PIPELINE, {}, mode="distributed")
 
         assert json.loads(requests[0].content)["mode"] == "distributed"
         assert "mode" not in status.metadata
 
-    def test_missing_jobs_dispatched_counts_as_zero(self):
+    def test_an_empty_answer_is_an_accepted_run(self):
         ex, _ = _executor(lambda r: httpx.Response(200, json={}))
         status = ex.execute(PIPELINE, {})
         assert status.total_jobs == 0
@@ -315,7 +315,7 @@ class TestDefaults:
 
 def test_status_payload_shape_is_stable() -> None:
     """Guard the request body keys the manager's /run route reads."""
-    ex, requests = _executor(lambda r: httpx.Response(200, json={"jobs_dispatched": 1}))
+    ex, requests = _executor(lambda r: httpx.Response(200, json={"status": "accepted"}))
     ex.execute(PIPELINE, {"a": 1}, execution_id="x")
     body: Dict[str, Any] = json.loads(requests[0].content)
     assert set(body) == {

@@ -17,7 +17,7 @@ unit = [
   "tests/unit/test_rate_limit_resolution.py::test_buckets_are_per_execution_and_deleted",
   "tests/unit/test_job_manager_queries.py::test_update_job_state_to_completed",
   "tests/unit/test_transformation_registry.py::test_subclass_without_a_name_is_not_registered",
-  "tests/unit/test_distributed_executor.py::TestExecute::test_success_forwards_the_run_and_reports_dispatched_jobs",
+  "tests/unit/test_distributed_executor.py::TestExecute::test_success_forwards_the_run_and_reports_it_accepted",
   "tests/unit/sources/test_api_source.py::TestIDBasedAPISource::test_fetch_batch_sends_body_verbatim",
 ]
 e2e = [

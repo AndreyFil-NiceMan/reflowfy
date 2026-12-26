@@ -188,22 +188,19 @@ class DistributedExecutor:
 
             result = run_response.json()
 
-            total_jobs = result.get("jobs_dispatched", 0)
-
             logger.info(
-                "Dispatched %d jobs via ReflowManager (execution %s)",
-                total_jobs,
+                "The manager accepted execution %s",
                 execution_id,
                 extra={
                     "event": "execution_submitted",
                     "execution_id": execution_id,
                     "pipeline_name": pipeline.name,
-                    "jobs_total": total_jobs,
                 },
             )
 
-            status.total_jobs = total_jobs
-            status.metadata["jobs_dispatched"] = total_jobs
+            # The manager plans after it answers, so how many jobs there are is not known
+            # yet; the key is part of the API's answer.
+            status.metadata["jobs_dispatched"] = 0
             if result.get("mode"):
                 status.metadata["mode"] = result["mode"]
             status.metadata["reflow_manager_url"] = self.reflow_manager_url
