@@ -42,6 +42,7 @@ from reflowfy.analytics.settings import AnalyticsSettings
 from reflowfy.analytics.times import at, maybe_iso, to_ms
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager.database import SessionLocal
+from reflowfy.reflow_manager.execution import add_terminal_listener, remove_terminal_listener
 from reflowfy.reflow_manager.job_manager import retried_jobs
 from reflowfy.reflow_manager.periodic import PeriodicTask
 from reflowfy.reflow_manager.redaction import public_row, redact_row
@@ -111,6 +112,10 @@ class _Stream:
 
     def finished(self) -> ColumnElement[bool]:
         raise NotImplementedError
+
+    def past(self, mark: Optional[Key]) -> ColumnElement[bool]:
+        """The finished rows not copied yet: past the watermark ``mark``."""
+        return and_(self.finished(), after_key(self.ts, self.id, mark))
 
     def read(self, db: Session, where: ColumnElement[bool], limit: Optional[int]) -> List[_Read]:
         raise NotImplementedError
@@ -639,7 +644,7 @@ class AnalyticsSync(PeriodicTask):
         batch = self.settings.sync_batch
         late = self._late(db, stream, watermark, batch) if watermark is not None else []
         room = batch - len(late)
-        new = stream.read(db, after_key(stream.ts, stream.id, watermark), room) if room else []
+        new = stream.read(db, stream.past(watermark), room) if room else []
         if new:
             end = new[-1].key
         elif late and watermark is not None:
@@ -702,16 +707,17 @@ class AnalyticsSync(PeriodicTask):
         return stream.read(db, and_(stream.id.in_([id_ for _, id_ in missing]), overlap), None)
 
     def _present(self, stream: _Stream, low: datetime, high: datetime) -> Set[Tuple[str, datetime]]:
-        id_column, ts_column = stream.key_columns
-        rows = self._connected().query_rows(
-            f"SELECT {id_column}, {ts_column} FROM {self.settings.database}.{stream.key_table} "
-            f"WHERE {ts_column} >= {{low:DateTime64(3, 'UTC')}} "
+        _, ts_column = stream.key_columns
+        return _held(
+            self._connected(),
+            self.settings,
+            stream,
+            f"{ts_column} >= {{low:DateTime64(3, 'UTC')}} "
             f"AND {ts_column} <= {{high:DateTime64(3, 'UTC')}}",
             # As text: a driver before 1.4 sent a datetime to the second, so the rows of the
             # watermark's own second read as missing and were copied (and counted) again.
             {"low": at(low), "high": at(high + timedelta(milliseconds=1))},
         )
-        return {(str(row[0]), to_ms(row[1])) for row in rows}
 
     def _resend(self, db: Session, stream: _Stream, state: AnalyticsSyncState) -> bool:
         """The batch a crash or timeout left unconfirmed: the same ids, the same token."""
@@ -828,10 +834,9 @@ def watermarks(db: Session) -> Dict[str, Optional[Key]]:
     return found
 
 
-#: How each stream is read, for the lag (``_Stream.ts``/``id``/``finished`` only).
-_RUNS = _Executions()
-_LAG_STREAMS: Dict[str, _Stream] = {
-    EXECUTIONS: _RUNS,
+#: Each stream, for what is asked of its rows in Postgres (no row is read with these).
+_ASKED: Dict[str, _Stream] = {
+    EXECUTIONS: _Executions(),
     JOBS: _Jobs(traceback_max_chars=0),
     STARTS: _Starts(),
 }
@@ -844,14 +849,19 @@ def stream_lags(db: Session) -> Dict[str, float]:
     marks = watermarks(db)
     lags: Dict[str, float] = {}
     for name in STREAMS:
-        stream = _LAG_STREAMS[name]
-        oldest = db.execute(
-            select(func.min(stream.ts)).where(
-                stream.finished(), after_key(stream.ts, stream.id, marks[name])
-            )
-        ).scalar()
+        stream = _ASKED[name]
+        oldest = db.execute(select(func.min(stream.ts)).where(stream.past(marks[name]))).scalar()
         lags[name] = max((now - oldest).total_seconds(), 0.0) if oldest is not None else 0.0
     return lags
+
+
+def not_copied(db: Session) -> ColumnElement[bool]:
+    """The runs history does not hold as they are now: open ones, and ended ones past the
+    executions stream's watermark."""
+    return or_(
+        Execution.state.in_(ExecutionState.ACTIVE),
+        _ASKED[EXECUTIONS].past(watermarks(db)[EXECUTIONS]),
+    )
 
 
 def unsynced_execution(db: Session) -> ColumnElement[bool]:
@@ -864,18 +874,13 @@ def unsynced_execution(db: Session) -> ColumnElement[bool]:
     marks = watermarks(db)
     job_after = exists().where(
         Job.execution_id == Execution.execution_id,
-        Job.state.in_(JobState.ENDED),
-        after_key(Job.completed_at, Job.job_id, marks[JOBS]),
+        _ASKED[JOBS].past(marks[JOBS]),
     )
     start_after = exists().where(
         PipelineStart.parent_execution_id == Execution.execution_id,
-        after_key(PipelineStart.updated_at, PipelineStart.execution_id, marks[STARTS]),
+        _ASKED[STARTS].past(marks[STARTS]),
     )
-    return or_(
-        after_key(_RUNS.ts, _RUNS.id, marks[EXECUTIONS]),
-        job_after,
-        start_after,
-    )
+    return or_(_ASKED[EXECUTIONS].past(marks[EXECUTIONS]), job_after, start_after)
 
 
 def unsynced_failed_jobs(
@@ -894,23 +899,33 @@ def unsynced_failed_jobs(
     failed = retried_jobs(execution_id, error_contains, error_type)
     if mark is None:
         return int(db.execute(select(func.count()).where(*failed)).scalar_one())
-    after = int(
-        db.execute(
-            select(func.count()).where(*failed, after_key(Job.completed_at, Job.job_id, mark))
-        ).scalar_one()
-    )
+    jobs = _ASKED[JOBS]
+    after = int(db.execute(select(func.count()).where(*failed, jobs.past(mark))).scalar_one())
     low = mark[0] - timedelta(seconds=settings.sync_overlap_seconds)
-    near = db.execute(
-        select(Job.job_id, Job.completed_at).where(
-            *failed, Job.completed_at >= low, _at_or_before(Job.completed_at, Job.job_id, mark)
-        )
-    ).all()
+    near = jobs.keys(db, and_(*failed, jobs.ts >= low, _at_or_before(jobs.ts, jobs.id, mark)))
     if not near:
         return after
     present = _jobs_in_history(client, execution_id, settings)
     if present is None:
         return after + len(near)
-    return after + sum(1 for job_id, ended in near if (job_id, to_ms(ended)) not in present)
+    return after + sum(1 for (_, job_id), ended in near if (job_id, to_ms(ended)) not in present)
+
+
+def _held(
+    client: HistoryClient,
+    settings: AnalyticsSettings,
+    stream: _Stream,
+    where: str,
+    parameters: Dict[str, Any],
+) -> Set[Tuple[str, datetime]]:
+    """The keys (id, time) of the stream's rows ClickHouse holds."""
+    id_column, ts_column = stream.key_columns
+    rows = client.query_rows(
+        f"SELECT {id_column}, {ts_column} FROM {settings.database}.{stream.key_table} "
+        f"WHERE {where}",
+        parameters,
+    )
+    return {(str(id_), to_ms(ts)) for id_, ts in rows}
 
 
 def _jobs_in_history(
@@ -921,9 +936,11 @@ def _jobs_in_history(
     if client is None:
         return None
     try:
-        rows = client.query_rows(
-            f"SELECT job_id, completed_at FROM {settings.database}.job_outcomes "
-            "WHERE execution_id = {execution:String}",
+        return _held(
+            client,
+            settings,
+            _ASKED[JOBS],
+            "execution_id = {execution:String}",
             {"execution": execution_id},
         )
     except Exception as exc:
@@ -933,7 +950,6 @@ def _jobs_in_history(
             extra={"event": "analytics_unreachable", "error_type": type(exc).__name__},
         )
         return None
-    return {(str(r[0]), to_ms(r[1])) for r in rows}
 
 
 #: The retry's history check answers within this (the public API forwards with
@@ -1009,8 +1025,6 @@ def init_analytics_sync(settings: Optional[AnalyticsSettings] = None) -> Optiona
             extra={"event": "analytics_disabled"},
         )
         return None
-    from reflowfy.reflow_manager.execution import add_terminal_listener
-
     _sync = AnalyticsSync(settings)
     add_terminal_listener(nudge)
     _sync.start()
@@ -1021,8 +1035,6 @@ def stop_analytics_sync() -> None:
     global _sync
     if _sync is None:
         return
-    from reflowfy.reflow_manager.execution import remove_terminal_listener
-
     remove_terminal_listener(nudge)
     _sync.stop()
     _sync.release()

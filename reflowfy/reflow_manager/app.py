@@ -31,7 +31,7 @@ from reflowfy.reflow_manager.database import get_db, init_db, engine, SessionLoc
 from reflowfy.reflow_manager.rate_scheduler import router as budget_router  # noqa: E402
 from reflowfy.reflow_manager.manager import ReflowManager  # noqa: E402
 from reflowfy.reflow_manager.execution import ExecutionManager  # noqa: E402
-from reflowfy.reflow_manager import lifecycle  # noqa: E402
+from reflowfy.reflow_manager import analytics_sync, lifecycle  # noqa: E402
 from reflowfy.core.kafka_settings import KafkaSettings  # noqa: E402
 from reflowfy.reflow_manager.factory import make_manager  # noqa: E402
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner  # noqa: E402
@@ -568,9 +568,10 @@ def _check_history_synced(
     log and count what history loses instead. It asks ClickHouse and waits for the sync, so
     only a route that runs in a thread may call it."""
     from reflowfy.observability import metrics
-    from reflowfy.reflow_manager.analytics_sync import failed_jobs_waiting
 
-    waiting = failed_jobs_waiting(manager.db, execution_id, error_contains, error_type)
+    waiting = analytics_sync.failed_jobs_waiting(
+        manager.db, execution_id, error_contains, error_type
+    )
     if not waiting:
         return
     if not force:
@@ -1169,11 +1170,9 @@ async def _startup() -> None:
         "Pipeline Scheduler", lambda: init_pipeline_scheduler(_pipeline_runner_factory)
     )
     _start_component("Pipeline Start Poller", lambda: init_start_poller(_pipeline_runner_factory))
-    from reflowfy.reflow_manager.analytics_sync import init_analytics_sync
-
     # Before the retention sweeper, which sweeps at once: with no sync registered yet its
     # first sweep held nothing, and deleted runs whose history was not copied
-    _start_component("Analytics Sync", init_analytics_sync)
+    _start_component("Analytics Sync", analytics_sync.init_analytics_sync)
     _start_component("Content Dedup Sweeper", init_content_dedup_scheduler)
     _start_component("Hook Sweeper", lambda: lifecycle.init_hook_sweeper(engine))
 
@@ -1296,9 +1295,7 @@ async def _shutdown() -> None:
             extra={"event": "hooks_abandoned"},
         )
     # Last: the runs and hooks above may still have finished rows to send.
-    from reflowfy.reflow_manager.analytics_sync import stop_analytics_sync
-
-    stop_analytics_sync()
+    analytics_sync.stop_analytics_sync()
     from reflowfy.observability.tracing import shutdown_tracing
 
     await asyncio.to_thread(shutdown_tracing)

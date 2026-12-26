@@ -31,7 +31,7 @@ from typing import (
 )
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import ColumnElement, and_, or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from reflowfy.analytics import telemetry_queries
@@ -69,6 +69,7 @@ from reflowfy.contracts.analytics import (
 )
 from reflowfy.core.pipeline_starts import max_depth
 from reflowfy.core.secrets import mask_error_text
+from reflowfy.reflow_manager.analytics_sync import not_copied, sync_status
 from reflowfy.reflow_manager.database import DBRoute, get_db
 from reflowfy.reflow_manager.execution import with_live_counts
 from reflowfy.reflow_manager.job_history import naive_utc
@@ -179,8 +180,6 @@ def analytics_status(
 ) -> Dict[str, Any]:
     """How far the history is behind Postgres, stream by stream, and the sync's last
     failure. Read from Postgres: it answers while ClickHouse is down."""
-    from reflowfy.reflow_manager.analytics_sync import sync_status
-
     return sync_status(db, settings)
 
 
@@ -341,20 +340,6 @@ def _live_row(summary: Dict[str, Any], job_counts: Mapping[str, int]) -> Dict[st
     }
 
 
-def _not_copied(db: Session) -> ColumnElement[bool]:
-    """The runs history does not hold as they are now: open ones, and ended ones past the
-    executions stream's watermark."""
-    from reflowfy.reflow_manager.analytics_sync import EXECUTIONS, after_key, watermarks
-
-    return or_(
-        Execution.state.in_(ExecutionState.ACTIVE),
-        and_(
-            Execution.state.in_(ExecutionState.TERMINAL),
-            after_key(Execution.completed_at, Execution.execution_id, watermarks(db)[EXECUTIONS]),
-        ),
-    )
-
-
 MILLISECOND = timedelta(milliseconds=1)
 
 
@@ -377,7 +362,7 @@ def _live_executions(
     that millisecond is read as well (ordered by the microsecond, the cut could keep a run
     that the list's order puts after one it left out, which then was on no page)."""
     query = select(Execution).where(
-        _not_copied(db),
+        not_copied(db),
         Execution.created_at >= naive_utc(window.start),
         Execution.created_at < naive_utc(window.end),
     )
@@ -421,7 +406,7 @@ def _changed_since_copied(db: Session, execution_ids: Sequence[str]) -> Set[str]
         return set()
     changed = db.execute(
         select(Execution.execution_id).where(
-            Execution.execution_id.in_(execution_ids), _not_copied(db)
+            Execution.execution_id.in_(execution_ids), not_copied(db)
         )
     ).scalars()
     found = set(changed)
