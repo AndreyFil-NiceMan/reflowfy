@@ -99,26 +99,37 @@ uv run python -m build
 
 ## Feature gates (enforced by hooks)
 
-A change under `reflowfy/`, `reflowfy_pytest/` or `pipelines/` is done only when it is
-covered by unit, e2e **and** distributed tests and the gates in `docs/feature-workflow.md` pass
-on the final code. Start with the coverage map `docs/features/<feature>.toml`: every changed
-source file maps to unit, e2e and distributed tests, and at least one of each kind is new or
-changed in your diff. Each entry also has an `observability` table, which lists the logs,
-metrics and job stats the behaviour added (each must be in the added code; see "Observability"
-below) or gives `none = "<reason>"`. The stages, in order:
+The files a change touches pick its **lane**, and the lane its gates (`feature_gate.py status`
+prints it; only the user lowers it, `REFLOWFY_GATE_LANE`): *none* (Markdown), *small* (tests,
+scripts, a version bump: quality, unit, ci), *console* (`ui/`: its tests, and a reviewer who
+used the page), *normal* (the framework: all of `docs/feature-workflow.md`), *protected*
+(dispatch, claims, leases, parking, dedup, rate limits, job message, database columns, secrets:
+also `run faults` and a second reviewer). A mixed change takes the strictest.
+
+A normal or protected change starts with the coverage map `docs/features/<feature>.toml`: one
+`[[cover]]` per promise, saying what it `crosses` ("nothing" | "services" | "workers"), with one
+new test at the cheapest level that shows it (unit | e2e | distributed), or
+`refactor = "<reason>"` when nothing behaves differently. Every changed source file is in the
+map. The `proof` gate runs each new test on the code before the change and refuses one that
+passes there (a test of what must stay as it was goes under `guards`). Each entry also has an
+`observability` table, which lists the logs, metrics and job stats the behaviour added (each
+must be in the added code; see "Observability" below) or gives `none = "<reason>"`. The stages,
+in order:
 - sync: the branch contains the latest `origin/main` (merge it first, so the gates test what
   will merge);
 - quality: ruff, black, pyright and mypy, plus a `/ponytail-review`;
-- review: an independent read-only `claude -p` reviewer finds no blocker (where `claude -p`
-  is not signed in, e.g. a cloud container, a read-only subagent's report:
-  `run review --notes <file>`, ending `verdict: pass`);
+- review: a reader who did not write it finds no bug a user would meet (`claude -p`; where that
+  is not signed in, e.g. a cloud container, a subagent given `feature_gate.py review-prompt`,
+  its report handed in with `run review --notes <file>`). Hand in failed reports too: later
+  rounds read only the fix, and after three the user decides;
 - unit: the mapped tests pass, and every changed line and branch under `reflowfy/` is covered;
 - ci: what CI runs beyond that, as CI runs it: `tests/cli`, and the unit suite on CI's other
   Pythons (3.10);
+- proof: every new test fails on the old code;
 - e2e: the mapped `tests/e2e` tests pass on Docker, and every changed line under `reflowfy/`
   is reached in the services (coverage measured in the containers; `e2e_exempt` lists lines
   with a reason);
-- e2e-dist: the mapped `tests/e2e_distributed` tests pass on a live stack;
+- e2e-dist: the mapped `tests/e2e_distributed` tests, if any, pass on a live stack;
 - docs: the pages of the **reflowfy-docs** repo that a user would read about this change are
   updated on a pushed branch (`run docs --pages ...`), or `run docs --none "<why>"`;
 - pr: after the push, the PR (and the docs PR) is open, at HEAD, mergeable, and every check

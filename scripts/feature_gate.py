@@ -6,27 +6,37 @@ tied to a fingerprint of every file changed since the base branch, so any later
 edit makes every stamp stale and the gates must be passed again on the final code.
 
 Coverage is proved through a coverage map, ``docs/features/<feature>.toml``: every
-changed source file is listed in a ``[[cover]]`` entry with the unit, e2e and
-distributed tests that cover it, and each kind includes a test the diff added or
-changed. The unit gate also requires every changed line under reflowfy/ to be run
+changed source file is listed in a ``[[cover]]`` entry, one promise each, with a new test
+that proves it at the cheapest level that can, and that fails on the code before the
+change. The unit gate also requires every changed line under reflowfy/ to be run
 (and each changed branch taken both ways) by the unit suite.
+
+Which gates a change needs depends on its lane, picked from the files it touches
+(LANES, LANE_GATES): none, small, console, normal or protected.
 
     python3 scripts/feature_gate.py status             # what is required, what is stale
     python3 scripts/feature_gate.py run sync           # fetch origin/main; the branch contains it
     python3 scripts/feature_gate.py run quality        # ruff, black, pyright, mypy
     python3 scripts/feature_gate.py run ponytail --notes <file>   # record the /ponytail-review
-    python3 scripts/feature_gate.py run review         # independent reviewer (claude -p, read-only)
+    python3 scripts/feature_gate.py run review         # independent reviewer (claude -p)
+    python3 scripts/feature_gate.py review-prompt [second-review]   # what to give a subagent reader
     python3 scripts/feature_gate.py run review --notes <file>   # where claude -p cannot run
     python3 scripts/feature_gate.py run unit           # unit suite, mapped tests, changed-line coverage
     python3 scripts/feature_gate.py run ci             # what CI runs beyond that: tests/cli, and the
                                                        # unit suite on CI's other Pythons
     python3 scripts/feature_gate.py run e2e            # mapped tests/e2e tests, Docker stack
     python3 scripts/feature_gate.py run e2e-dist       # mapped distributed tests, live stack
+    python3 scripts/feature_gate.py run proof          # the new tests fail on the old code
+    python3 scripts/feature_gate.py run console        # ui/: lint, types, unit, browser tests
+    python3 scripts/feature_gate.py run faults         # protected lane: kills, outages, upgrade
+    python3 scripts/feature_gate.py run second-review --notes <file>   # protected lane
     python3 scripts/feature_gate.py run docs --pages docs/x.md,...   # pages changed in reflowfy-docs
     python3 scripts/feature_gate.py run docs --none "<why no docs change>"
-    python3 scripts/feature_gate.py run all            # sync, quality, review, unit, ci, e2e, e2e-dist
+    python3 scripts/feature_gate.py run all            # the lane's gates in order, but for
+                                                       # ponytail, second-review, docs and pr
     python3 scripts/feature_gate.py run fast [--notes <review>]   # sync, then side by side:
-                                                       # quality->unit->ci | e2e | review
+                                                       # quality->unit->ci->console
+                                                       # | e2e->proof | review
     python3 scripts/feature_gate.py run pr             # after the push: the PR is open at HEAD,
                                                        # mergeable, and every check on it passed
     python3 scripts/feature_gate.py verify             # exit 1 listing what is missing
@@ -38,10 +48,14 @@ The hooks in .claude/settings.json call ``hook-edit``, ``hook-bash`` and ``hook-
 Workflow: docs/feature-workflow.md. Stdlib only; runs on the system python3 (3.11+).
 
 Settings (environment, set by the user in .claude/settings.json ``env``, never by an agent):
-  REFLOWFY_REQUIRED_GATES       comma list, default all: sync,quality,ponytail,review,unit,ci,
-                                e2e,e2e-dist,docs,pr
+  REFLOWFY_REQUIRED_GATES       comma list of the gates that count, default all; a lane never
+                                asks for one that is not in it
+  REFLOWFY_GATE_LANE            the lane, whatever files changed: none, small, console, normal
+                                or protected
   REFLOWFY_DOCS_DIR             reflowfy-docs clone for the docs gate, default ../reflowfy-docs
   REFLOWFY_REVIEW_MODEL         model for the review gate's reviewer, default the CLI's
+  REFLOWFY_REVIEW_ROUNDS        how many rounds of a review may fail before the user is asked,
+                                default 3
   REFLOWFY_GATE_BASE            base ref to diff against, default merge-base with origin/main
   REFLOWFY_GATE_ALLOW_MARKERS=1 allow added skip/xfail/type: ignore/noqa/no-cover markers
   REFLOWFY_GATE_ALLOW_CONFIG=1  allow changes to pyproject's [tool.*] check settings
@@ -52,6 +66,7 @@ Settings (environment, set by the user in .claude/settings.json ``env``, never b
 from __future__ import annotations
 
 import ast
+import fnmatch
 import hashlib
 import json
 import os
@@ -73,8 +88,8 @@ else:  # its unit tests also run on CI's 3.10, where pytest brings tomli
 ROOT = Path(__file__).resolve().parent.parent
 STAMPS = ROOT / ".feature-gates"
 # Stages in order.
-ALL_GATES = ("sync", "quality", "ponytail", "review", "unit", "ci", "e2e", "e2e-dist", "docs",
-             "pr")
+ALL_GATES = ("sync", "quality", "console", "ponytail", "review", "unit", "ci", "proof", "e2e",
+             "e2e-dist", "faults", "second-review", "docs", "pr")
 # Gates that can pass only after the branch is pushed: `git push` and pre-push skip them.
 AFTER_PUSH = ("pr",)
 # The CI workflow the ci gate mirrors (its unit job's Python matrix).
@@ -83,6 +98,61 @@ TESTS_WORKFLOW = ROOT / ".github" / "workflows" / "tests.yml"
 REMOVED_GATES = ("approval",)
 # A change under these paths is a feature (or fix) that the gates cover.
 SOURCE_PREFIXES = ("reflowfy/", "reflowfy_pytest/", "pipelines/")
+CONSOLE_PREFIX = "ui/"
+# The lanes, least to most checked: the files a change touches pick one, a mixed change takes
+# the strictest, and its gates are those of every lane it touches.
+LANES = ("none", "small", "console", "normal", "protected")
+_SMALL = ("sync", "quality", "unit", "ci", "pr")
+_NORMAL = ("sync", "quality", "ponytail", "review", "unit", "ci", "proof", "e2e", "e2e-dist",
+           "docs", "pr")
+LANE_GATES: dict[str, tuple[str, ...]] = {
+    "none": (),
+    "small": _SMALL,
+    "console": ("sync", "console", "review", "docs", "pr"),
+    "normal": _NORMAL,
+    "protected": (*_NORMAL, "faults", "second-review"),
+}
+# Where a mistake loses or repeats records, breaks an upgrade or shows a secret: how jobs are
+# sent, claimed, leased, parked and paced, dedup, the job message, the database's columns,
+# secrets. tests/unit/test_feature_gate.py fails when one of these matches no file.
+PROTECTED_LANE = (
+    "reflowfy/store/*.py",
+    "reflowfy/worker/*.py",
+    "reflowfy/execution/content_dedup.py",
+    "reflowfy/execution/job_runner.py",
+    "reflowfy/execution/record_rate.py",
+    "reflowfy/core/api_auth.py",
+    "reflowfy/core/delivery.py",
+    "reflowfy/core/kafka_settings.py",
+    "reflowfy/core/pipeline_starts.py",
+    "reflowfy/core/record_rate.py",
+    "reflowfy/core/secrets.py",
+    "reflowfy/core/start_buffer.py",
+    "reflowfy/destinations/delivered.py",
+    "reflowfy/analytics/schema.py",
+    "reflowfy/reflow_manager/content_dedup_scheduler.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/reflow_manager/*dispatcher.py",
+    "reflowfy/reflow_manager/dlq_scheduler.py",
+    "reflowfy/reflow_manager/drive_loop.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/job_manager.py",
+    "reflowfy/reflow_manager/lease*.py",
+    "reflowfy/reflow_manager/pipeline_runner.py",
+    "reflowfy/reflow_manager/pipeline_scheduler.py",
+    "reflowfy/reflow_manager/rate_limiter.py",
+    "reflowfy/reflow_manager/recovery.py",
+    "reflowfy/reflow_manager/redaction.py",
+    "reflowfy/reflow_manager/start*.py",
+    "reflowfy/reflow_manager/supervisor.py",
+)
+HELM_PREFIX = "reflowfy/helm/"
+# Chart lines that Kubernetes refuses to change on an installed release.
+HELM_FIXED = re.compile(r"volumeClaimTemplates|storageClass|persistence|\bsize:|serviceName"
+                        r"|matchLabels|\bselector\b|\bclusterIP\b")
+# The lines a version bump changes, and the only files it changes under reflowfy/.
+VERSION_FILES = ("reflowfy/__init__.py", "reflowfy/helm/reflowfy/Chart.yaml")
+VERSION_LINE = re.compile(r"""(?:__version__ = |version: |appVersion: )["']?[\w.\-+]+["']?""")
 # Agents may not edit these: they are the gates themselves.
 PROTECTED = (
     ".feature-gates/",
@@ -142,13 +212,14 @@ def git_names(*args: str) -> set[str]:
     out = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
     if out.returncode != 0:
         raise NothingToCompare(f"`git {args[0]}` failed: {out.stderr.strip()}")
-    return set(out.stdout.splitlines())
+    return {name for name in out.stdout.split("\0") if name}
 
 
 def changed_files(base: str) -> list[str]:
-    names = git_names("diff", "--name-only", base)
-    names |= git_names("ls-files", "--others", "--exclude-standard")
-    return sorted(n for n in names if n and not n.startswith(".feature-gates/"))
+    # A file that moved is in both places: its old one picks the lane too.
+    names = git_names("diff", "--name-only", "--no-renames", "-z", base)
+    names |= git_names("ls-files", "--others", "--exclude-standard", "-z")
+    return sorted(n for n in names if not n.startswith(".feature-gates/"))
 
 
 def fingerprint(files: list[str]) -> str:
@@ -160,8 +231,54 @@ def fingerprint(files: list[str]) -> str:
     return h.hexdigest()
 
 
-def source_changed(files: list[str]) -> bool:
-    return any(f.startswith(SOURCE_PREFIXES) for f in files)
+def diff_lines(base: str, name: str) -> list[str]:
+    """The lines the diff added to or removed from a file, without their sign."""
+    return [line[1:] for line in git("diff", "-U0", base, "--", name).splitlines()
+            if line[:1] in "+-" and not line.startswith(("+++", "---"))]
+
+
+def file_lane(base: str, name: str) -> str:
+    if name in VERSION_FILES:
+        lines = diff_lines(base, name)
+        if lines and all(VERSION_LINE.fullmatch(line) for line in lines):
+            return "small"
+    if any(fnmatch.fnmatchcase(name, pattern) for pattern in PROTECTED_LANE):
+        return "protected"
+    if name.startswith(HELM_PREFIX) and any(HELM_FIXED.search(ln)
+                                            for ln in diff_lines(base, name)):
+        return "protected"
+    if name.startswith(SOURCE_PREFIXES):
+        return "normal"
+    # The console's own tests show no page to open; GitHub's console job runs them.
+    if name.startswith(CONSOLE_PREFIX) and not name.startswith("ui/tests/") \
+            and not name.endswith(".md"):
+        return "console"
+    return "none" if is_prose(name) or name.startswith("graphify-out/") else "small"
+
+
+def lanes(base: str, files: list[str]) -> set[str]:
+    """The lanes the changed files are in, each in one. REFLOWFY_GATE_LANE, the user's to
+    set, replaces them all."""
+    chosen = os.environ.get("REFLOWFY_GATE_LANE")
+    if chosen:
+        if chosen not in LANES:
+            sys.exit(f"REFLOWFY_GATE_LANE is {chosen!r}; one of {', '.join(LANES)}")
+        return {chosen}
+    return {file_lane(base, name) for name in files}
+
+
+def strictest(found: set[str]) -> str:
+    return max(found, key=LANES.index, default="none")
+
+
+def needs_map(found: set[str]) -> bool:
+    return bool(found & {"normal", "protected"})
+
+
+def needed_gates(found: set[str]) -> list[str]:
+    """The gates of every lane the change is in, in order, that the user still requires."""
+    wanted = {gate for lane in found for gate in LANE_GATES[lane]}
+    return [gate for gate in ALL_GATES if gate in wanted and gate in required_gates()]
 
 
 def required_gates() -> list[str]:
@@ -222,7 +339,6 @@ def is_new_or_changed(base: str, node_id: str) -> bool:
 
 MAP_DIR = "docs/features/"
 MAP_KINDS = {"unit": "tests/unit/", "e2e": "tests/e2e/", "e2e_dist": "tests/e2e_distributed/"}
-KIND_GATE = {"unit": "unit", "e2e": "e2e", "e2e_dist": "e2e-dist"}
 
 
 def covered_sources(files: list[str]) -> list[str]:
@@ -250,13 +366,14 @@ def load_map(files: list[str]) -> tuple[str, list[dict[str, Any]], list[str]]:
 
 
 def map_problems(base: str, files: list[str]) -> list[str]:
-    """Static checks on the coverage map: every changed source file is mapped, every
-    entry names unit, e2e and distributed tests that exist, and each kind includes at
-    least one test this diff added or changed."""
+    """Static checks on the coverage map: every changed source file is mapped, every entry
+    is one promise with a proof (a test this diff added or changed) at the level its
+    ``crosses`` asks for, and the tests it names exist."""
+    if not needs_map(lanes(base, files)):
+        return []
     path, entries, found = load_map(files)
     if found:
         return found
-    required = {k for k, g in KIND_GATE.items() if g in required_gates()}
     mapped: set[str] = set()
     for i, entry in enumerate(entries, 1):
         where = f"{path} [[cover]] #{i}"
@@ -265,12 +382,8 @@ def map_problems(base: str, files: list[str]) -> list[str]:
         if not sources or not str(entry.get("what", "")).strip():
             found.append(f"{where}: needs `source` and `what` (the behaviour it covers)")
         mapped |= set(sources)
-        for kind in sorted(required):
-            ids = entry.get(kind, [])
-            ids = [ids] if isinstance(ids, str) else list(ids)
-            if not ids:
-                found.append(f"{where}: no {kind} tests listed")
-                continue
+        listed = {kind: entry_tests(entry, kind) for kind in MAP_KINDS}
+        for kind, ids in listed.items():
             for node in ids:
                 file, _, rest = str(node).partition("::")
                 if not file.startswith(MAP_KINDS[kind]) or not rest:
@@ -278,15 +391,58 @@ def map_problems(base: str, files: list[str]) -> list[str]:
                                  f"{MAP_KINDS[kind]}<file>.py::<test>")
                 elif rest not in test_functions(file):
                     found.append(f"{where}: {kind} test {node} does not exist")
-            if not any(is_new_or_changed(base, str(n)) for n in ids):
-                found.append(f"{where}: none of its {kind} tests is new or changed in this "
-                             "diff: add or extend one for this behaviour")
+        found += proof_problems(base, entry, listed, where)
         found += observability_problems(base, files, entry.get("observability"), where)
     missing = [s for s in covered_sources(files) if s not in mapped]
     if missing:
         found.append(f"{path}: changed source files with no [[cover]] entry: "
                      + ", ".join(missing))
     return found
+
+
+def entry_tests(entry: dict[str, Any], kind: str) -> list[str]:
+    value = entry.get(kind, [])
+    return [value] if isinstance(value, str) else [str(node) for node in value]
+
+
+# What an entry's behaviour crosses -> the kind of test that shows it. Below that level a new
+# test proves nothing more, and costs minutes on every run.
+CROSSES: dict[str, tuple[str, ...]] = {
+    "nothing": ("unit", "e2e", "e2e_dist"),
+    "services": ("e2e", "e2e_dist"),
+    "workers": ("e2e_dist",),
+}
+
+
+def proof_problems(base: str, entry: dict[str, Any], listed: dict[str, list[str]],
+                   where: str) -> list[str]:
+    """One proof per promise, at the cheapest level that shows it. ``refactor = "<reason>"``
+    is for an entry that promises no new behaviour: its tests are the ones that were there."""
+    refactor = entry.get("refactor")
+    if refactor is not None:
+        if len(str(refactor).strip()) < 15:
+            return [f"{where}: refactor needs a real reason why nothing behaves differently"]
+        return [] if any(listed.values()) else [
+            f"{where}: list the tests that hold the behaviour this refactor keeps"]
+    crosses = entry.get("crosses")
+    if crosses not in CROSSES:
+        return [f"{where}: crosses must say what the behaviour crosses: \"nothing\" (one process "
+                "shows it), \"services\" (it needs the manager, the API or the database together) "
+                "or \"workers\" (Kafka or several workers change the outcome)"]
+    kinds = CROSSES[crosses]
+    guards = guarded(entry)
+    if not any(is_new_or_changed(base, node) and node not in guards
+               for kind in kinds for node in listed[kind]):
+        return [f"{where}: crosses {crosses}, so it needs a new or changed "
+                f"{' or '.join(kinds)} test that shows the behaviour"]
+    return []
+
+
+def guarded(entry: dict[str, Any]) -> dict[str, str]:
+    """``guards = {"<test>" = "<reason>"}``: new tests of behaviour that must stay as it was,
+    so they pass on the old code too."""
+    table = entry.get("guards", {})
+    return {str(k): str(v) for k, v in table.items()} if isinstance(table, dict) else {}
 
 
 def added_source_text(base: str, files: list[str], metrics_only: bool = False) -> str:
@@ -350,10 +506,7 @@ def map_tests(files: list[str], kind: str) -> list[str]:
     _, entries, _ = load_map(files)
     ids: list[str] = []
     for entry in entries:
-        value = entry.get(kind, [])
-        for node in [value] if isinstance(value, str) else value:
-            if str(node) not in ids:
-                ids.append(str(node))
+        ids += [node for node in entry_tests(entry, kind) if node not in ids]
     return ids
 
 
@@ -435,7 +588,7 @@ def gate_quality(files: list[str]) -> tuple[bool, str]:
 
 
 def junit_results(path: Path) -> dict[str, str] | None:
-    """``module.Class::test`` -> passed | failed | skipped, from a junit report."""
+    """``module.Class::test`` -> passed | failed | error (its setup) | skipped."""
     try:
         root = ET.parse(path).getroot()
     except (OSError, ET.ParseError):
@@ -444,8 +597,10 @@ def junit_results(path: Path) -> dict[str, str] | None:
     for case in root.iter("testcase"):
         name = case.get("name", "").split("[", 1)[0]
         key = f"{case.get('classname', '')}::{name}"
-        if case.find("failure") is not None or case.find("error") is not None:
+        if case.find("failure") is not None:
             outcome = "failed"
+        elif case.find("error") is not None:
+            outcome = "error"
         elif case.find("skipped") is not None:
             outcome = "skipped"
         else:
@@ -472,7 +627,7 @@ def check_listed(report: Path, node_ids: list[str]) -> tuple[bool, str]:
            if results.get(junit_key(n)) != "passed"]
     if bad:
         return False, "listed tests not passing:\n    " + "\n    ".join(bad)
-    failed = sum(1 for r in results.values() if r == "failed")
+    failed = sum(1 for r in results.values() if r in ("failed", "error"))
     if failed:
         return False, f"{failed} other test(s) failed in the run"
     return True, f"{len(node_ids)} mapped test(s) passed"
@@ -584,6 +739,12 @@ def gate_e2e(files: list[str]) -> tuple[bool, str]:
     if problems_ or bad:
         return False, "coverage map: " + "; ".join(problems_ + bad)
     node_ids = map_tests(files, "e2e")
+    if not node_ids:
+        if any(changed_lines(base, f) for f in covered_sources(files)
+               if f.startswith("reflowfy/")):
+            return False, ("the map lists no e2e test: list the ones (old ones will do) that "
+                           "reach the changed lines")
+        return True, "no line under reflowfy/ changed that the services could run"
     if shutil.which("docker") is None or subprocess.run(
         ["docker", "info"], capture_output=True
     ).returncode != 0:
@@ -621,6 +782,8 @@ def gate_e2e_dist(files: list[str]) -> tuple[bool, str]:
     if problems_:
         return False, "coverage map: " + "; ".join(problems_)
     node_ids = map_tests(files, "e2e_dist")
+    if not node_ids:
+        return True, "no promise depends on Kafka or on several workers"
     missing = [v for v in ("E2E_DIST_MANAGER_URL", "E2E_DIST_SINK_URL") if not os.environ.get(v)]
     if missing:
         return False, (
@@ -633,6 +796,156 @@ def gate_e2e_dist(files: list[str]) -> tuple[bool, str]:
     run(["uv", "run", "--all-extras", "pytest", *node_ids, f"--junitxml={report}"])
     good, summary = check_listed(report, node_ids)
     return good, summary + (" on the distributed stack" if good else "")
+
+
+def new_tests(base: str, files: list[str], kind: str) -> list[str]:
+    """The mapped tests this diff added or changed, but for the guards and a refactor's own."""
+    _, entries, _ = load_map(files)
+    guards = {node for entry in entries for node in guarded(entry)}
+    proving = {node for entry in entries if not entry.get("refactor")
+               for node in entry_tests(entry, kind)}
+    return [node for node in map_tests(files, kind)
+            if node in proving - guards and is_new_or_changed(base, node)]
+
+
+OLD_CODE = STAMPS / "old-code"
+
+
+def old_code(base: str, files: list[str]) -> None:
+    """A worktree of the base with this branch's tests over it: the code before the change,
+    asked the new questions."""
+    if OLD_CODE.exists():
+        subprocess.run(["git", "worktree", "remove", "--force", str(OLD_CODE)], cwd=ROOT,
+                       capture_output=True, check=False)
+        shutil.rmtree(OLD_CODE, ignore_errors=True)
+    subprocess.run(["git", "worktree", "prune"], cwd=ROOT, check=True)
+    subprocess.run(["git", "worktree", "add", "--quiet", "--detach", str(OLD_CODE), base],
+                   cwd=ROOT, check=True)
+    for name in files:
+        if not name.startswith("tests/"):
+            continue
+        target = OLD_CODE / name
+        if (ROOT / name).is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, target)
+        else:
+            target.unlink(missing_ok=True)
+
+
+def not_proofs(report: Path, node_ids: list[str]) -> tuple[list[str], list[str]]:
+    """Of the new tests as they went on the old code: those that prove nothing, and those that
+    never got to run there (what they or their fixtures use is part of the change)."""
+    results = junit_results(report)
+    if results is None:
+        return [f"no report of the run on the old code at {report}"], []
+    bad, unloaded = [], []
+    for node in node_ids:
+        outcome = results.get(junit_key(node))
+        module = node.partition("::")[0][:-3].replace("/", ".")
+        if outcome == "error" or (outcome is None and f"::{module}" in results):
+            unloaded.append(node)
+        elif outcome != "failed":
+            bad.append(f"{node}: {outcome or 'did not run'} on the old code")
+    return bad, unloaded
+
+
+def gate_proof(files: list[str]) -> tuple[bool, str]:
+    """Every new test the map lists fails on the code before the change. One that passes there
+    shows nothing about it: it is a guard, and the map says so, or it is no proof."""
+    base = base_ref()
+    problems_ = map_problems(base, files)
+    if problems_:
+        return False, "coverage map: " + "; ".join(problems_)
+    wanted = {kind: new_tests(base, files, kind) for kind in MAP_KINDS}
+    if not any(wanted.values()):
+        return True, "no new behaviour: every entry is a refactor"
+    old_code(base, files)
+    bad: list[str] = []
+    unloaded: list[str] = []
+    for kind, node_ids in wanted.items():
+        if not node_ids:
+            continue
+        report = STAMPS / f"proof-{kind}.xml"
+        report.unlink(missing_ok=True)
+        # Whole files: pytest runs nothing at all when one named test cannot be collected.
+        tests = sorted({node.partition("::")[0] for node in node_ids})
+        run_on_old_code(kind, tests, report)
+        found, missing = not_proofs(report, node_ids)
+        bad += found
+        unloaded += missing
+    subprocess.run(["git", "worktree", "remove", "--force", str(OLD_CODE)], cwd=ROOT, check=False,
+                   capture_output=True)
+    if bad:
+        return False, ("these new tests do not fail without the change, so they do not prove it "
+                       "(fix them, or list them under `guards` with the reason):\n    "
+                       + "\n    ".join(bad))
+    count = sum(len(ids) for ids in wanted.values())
+    return True, (f"{count - len(unloaded)} new test(s) fail on the old code"
+                  + (f", {len(unloaded)} could not run there, for it lacks what they or their "
+                     "fixtures use. Make sure each would fail if the behaviour were wrong:\n    "
+                     + "\n    ".join(unloaded) if unloaded else ""))
+
+
+def run_on_old_code(kind: str, tests: list[str], report: Path) -> None:
+    """Whether it passes is read from the report: this run is meant to fail."""
+    # Paths and environments of this checkout would bring the new code back in.
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT", "E2E_COVERAGE_DIR")}
+    env["PYTHONPATH"] = str(OLD_CODE)
+    if kind == "unit":
+        cmd = ["uv", "run", "--project", str(ROOT), "--all-extras", "pytest", *tests, "-q",
+               "--continue-on-collection-errors", "--timeout=300", "-p", "no:cacheprovider",
+               f"--junitxml={report}"]
+    else:
+        env["PYTEST_ADDOPTS"] = f"--continue-on-collection-errors --junitxml={report}"
+        if kind == "e2e":
+            cmd = ["./scripts/run_e2e_tests.sh", *(a for t in tests for a in ("--test-file", t))]
+        else:
+            up = ["./scripts/e2e_dev.sh", "up", "--distributed"]
+            print(f"\n(old code) $ {' '.join(up)}", flush=True)
+            subprocess.run(up, cwd=OLD_CODE, env=env, check=False)
+            cmd = ["./scripts/e2e_dev.sh", "test", *tests]
+    print(f"\n(old code) $ {' '.join(cmd)}", flush=True)
+    subprocess.run(cmd, cwd=OLD_CODE, env=env, check=False)
+    if kind == "e2e_dist":
+        subprocess.run(["./scripts/e2e_dev.sh", "down"], cwd=OLD_CODE, env=env, check=False)
+
+
+def gate_console(files: list[str]) -> tuple[bool, str]:
+    """The web console, as GitHub checks it (tests.yml, the console job)."""
+    ui = ROOT / "ui"
+    steps = [["npm", "ci", "--ignore-scripts"], ["npm", "run", "lint"], ["npm", "test"],
+             ["npm", "run", "test:e2e:cov"]]
+    for cmd in steps:
+        print(f"\n(ui) $ {' '.join(cmd)}", flush=True)
+        if subprocess.run(cmd, cwd=ui, env={**os.environ, "CI": "1"},
+                          check=False).returncode != 0:
+            return False, f"failed in ui/: {' '.join(cmd)}"
+    return True, "console: lint, types, unit and browser tests pass"
+
+
+def gate_faults(files: list[str]) -> tuple[bool, str]:
+    """What the protected lane adds: runs that go on while a worker is killed, the manager
+    restarts, the database, Kafka or ClickHouse is away, and the last release is upgraded."""
+    for cmd in (["./scripts/e2e_dev.sh", "test", "chaos"],
+                ["uv", "run", "--all-extras", "python", "-m", "scripts.upgrade_check"]):
+        if not run(cmd):
+            return False, f"failed: {' '.join(cmd)}"
+    return True, "runs survive a killed worker, restarts, outages and an upgrade"
+
+
+def gate_second_review(notes: str | None) -> tuple[bool, str]:
+    """Another reader's report, on a protected change: not the first one handed in again."""
+    if not notes:
+        return False, ("give a second reader, who has not seen the first report, what "
+                       "`feature_gate.py review-prompt second-review` prints")
+    stop = too_many_rounds("second-review")
+    if stop:
+        return False, stop
+    ok, detail = review_from_notes(notes, "second reader", "second-review")
+    if ok and REVIEW_NOTES.is_file() and REVIEW_NOTES.read_text() == (ROOT / notes).read_text():
+        return False, f"{notes} is the first review again"
+    return ok, detail
 
 
 def gate_ponytail(files: list[str], notes: str | None) -> tuple[bool, str]:
@@ -658,7 +971,7 @@ REVIEW_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "severity": {"type": "string", "enum": ["blocker", "minor"]},
+                    "severity": {"type": "string", "enum": ["blocker", "note"]},
                     "where": {"type": "string"},
                     "problem": {"type": "string"},
                 },
@@ -669,33 +982,168 @@ REVIEW_SCHEMA = {
     "required": ["verdict", "findings"],
 }
 
-REVIEW_PROMPT = """You are an independent reviewer of a feature in this repository. You did not
-write it. Be strict and concrete; do not change any file.
+# Tried on 29 merged changes that held a known bug (docs/feature-workflow.md, stage 5).
+REVIEW_PROMPT = """You are an independent reviewer of a change in this repository. You did not write it. Your job
+is to find what is wrong with it: the bugs a user would meet, not whether the author's claims
+sound right.
 
-The feature is the diff `git diff {base}` (committed and uncommitted changes, plus new files
-from `git status`). Its coverage map is {map_path}: each [[cover]] entry claims that the
-listed unit, e2e and e2e_dist tests prove the behaviour in `what`, and its `observability`
-table claims what it logs, counts and stores (or why it needs none).
+The change is the diff `git diff <base>` (committed and uncommitted), plus the new files of
+`git status`. Read the changed code, and the code it calls and is called by. <map>
 
-Check, reading the code and the tests themselves:
-1. Each entry's tests really exercise that behaviour and assert its outcome. A test that
-   passes whatever the code does (asserts nothing, asserts True, only checks the run did not
-   crash, mocks away the code under test) is a blocker.
-2. Behaviour the diff changes or adds that no entry covers is a blocker.
-3. Observability, by CLAUDE.md "Observability (check this for every feature)": a new
-   terminal outcome, silent short-circuit, skip, drop or decision a user would ask about
-   must be logged, and where it is an outcome also stored in job stats and counted on the
-   existing metrics. Missing ones are blockers; a `none` reason that does not hold is a
-   blocker.
-4. Anything else that would make the coverage claim false.
+Ask these of every behaviour the diff adds or touches:
+1. Combined with another feature or setting, does it still hold? Retries, splitting into jobs,
+   parking, dedup, fan-out, templates, TLS, a second option of the same call, a setting that was
+   already in the URL, the query or the config.
+2. Is it the same through every way in: the API, the console, a schedule, the DLQ,
+   `start_pipeline`, `reflowfy test`, local and distributed mode?
+3. What happens with odd values: None, NaN, empty, 0, very large numbers, lists, dates and other
+   types a driver returns, text holding `{{`, `%`, `/`, quotes or a line break, names that only
+   look like something else?
+4. Where else does the same rule live? Find the other copies and compare: a count and the query
+   it counts, a check and the thing it checks, the masking of one place and the next.
+5. Can a password, a token or a record's value reach a log, a trace, an error message or an
+   answer?
+6. Does it survive an upgrade, a second process, a restart half way, a lost connection, clocks
+   that differ, work still under way when another part of it fails?
 
-Verdict "fail" if there is any blocker, else "pass". Name files and lines in `where`."""
+Work through them; do not only bear them in mind. For each function, option or route the diff
+touches, list its other options and the settings, fields and types that can reach it, and check
+the ones that change what it does. Most bugs that got past earlier reviews were of this kind:
+the new part was right on its own and wrong with something that was already there.
+
+Find out by running: write small scripts in a temporary folder outside the repository (never
+change the repository itself) that call the changed code with the values you doubt, and read
+what comes back. Read the code of a library when the answer depends on it. A service you cannot
+start is no reason to stop: say what you could not run.
+
+Then the tests: a promise whose test would pass whatever the code does is a finding too, and so
+is an outcome (a drop, a skip, a new end state) that no log, job stat or metric shows.
+
+Write each finding as
+  [blocker] file:line: what goes wrong. Who meets it: <who does what, and what they get> or
+  Disagrees with: <the other place>. Seen by: <what you ran and what it printed, or "read only">
+A blocker names someone who meets the problem doing something reasonable, or two places that
+disagree. Records lost, repeated, changed or sent to the wrong place, a secret shown, a run that
+hangs or cannot start: always a blocker, also when you only read it, when it is rare, or when
+the code around it had it already and the change now relies on it. Anything else you noticed
+(style, a rare case nobody reaches, a wish) is
+  [note] ...
+and does not send the change back. Any other problem that was there before the change is a note.
+End with a line `ran: <what you ran>` and a line `verdict: pass`, or `verdict: fail` when there
+is a blocker."""
+
+CONSOLE_READING = """
+This change is to the web console. Open the changed page in a browser at PC size (the console is
+not made for phones) and use it as its user would: every new control, a long name, no data, an
+answer that fails. Add a line `opened: <page> <width>x<height>` for each page.
+"""
+
+DOCS_READING = """
+The pages users read about this change are in {repo}: `git -C {repo} diff {base} -- {pages}`.
+Hold what they say against the code, and run their examples where you can. A blocker too: a name,
+default, value, error text or order that the code does not have, and a behaviour a user meets in
+the diff that no page tells. Add a line `docs: <the pages you compared>`.
+"""
+
+LATER_ROUND = """
+This is round {number}. Earlier rounds read the whole change; do not read it all again.
+1. For each blocker below: is its cause gone, or only the case it names? Try it again.
+2. Read what changed since (`git diff {since} -- {files}`) as the change under review, with the
+   questions above: a fix is new code. A blocker elsewhere counts only if this fix made it.
+
+The last report:
+{report}
+"""
 
 
 REVIEW_NOTES = STAMPS / "review-notes.md"
+SECOND_REVIEW_NOTES = STAMPS / "second-review-notes.md"
+MAX_REVIEW_ROUNDS = 3
 
 
-def review_from_notes(notes: str, why: str) -> tuple[bool, str]:
+def of_this_change(head: str) -> bool:
+    """Whether what was done at that commit was for this change: not for one that has merged, or
+    that the branch was restarted from under the same name."""
+    base = base_ref()
+    return git("merge-base", head, "HEAD") == head and (
+        head == base or git("merge-base", head, base) != head)
+
+
+def snapshot() -> str:
+    """A commit of the files as they are, new ones too. It changes no branch and no index."""
+    with tempfile.TemporaryDirectory() as folder:
+        env = {**os.environ, "GIT_INDEX_FILE": f"{folder}/index"}
+        out = ""
+        identity = ["-c", "user.name=gate", "-c", "user.email=gate@localhost"]
+        for args in (["read-tree", "HEAD"], ["add", "--all"], ["write-tree"]):
+            out = subprocess.run(["git", *args], cwd=ROOT, env=env, capture_output=True,
+                                 text=True, check=True).stdout.strip()
+        return git(*identity, "commit-tree", out, "-p", "HEAD", "-m", "feature gates: a snapshot")
+
+
+def rounds_of(gate: str) -> tuple[Path, list[dict[str, str]]]:
+    """This branch's rounds of a review: verdict, report, and the code it was about."""
+    branch = git("branch", "--show-current").strip() or "detached"
+    path = STAMPS / f"{gate}-rounds-{branch.replace('/', '-')}.json"
+    rounds = json.loads(path.read_text()) if path.is_file() else []
+    return path, [r for r in rounds if of_this_change(r["head"])]
+
+
+def failed_rounds(rounds: list[dict[str, str]]) -> int:
+    """How many rounds have failed since the last that passed."""
+    verdicts = [r["verdict"] for r in rounds]
+    return len(verdicts) if "pass" not in verdicts else verdicts[::-1].index("pass")
+
+
+def too_many_rounds(gate: str) -> str | None:
+    limit = int(os.environ.get("REFLOWFY_REVIEW_ROUNDS") or MAX_REVIEW_ROUNDS)
+    failed = failed_rounds(rounds_of(gate)[1])
+    if failed < limit:
+        return None
+    return (f"{failed} rounds of {gate} found blockers. Stop and ask the user: show what is still "
+            "open, with your recommendation (fix it another way, make the change smaller, or "
+            "accept it and say so in the pull request). Another round is theirs to allow: "
+            f"REFLOWFY_REVIEW_ROUNDS={failed + 1}")
+
+
+def record_round(gate: str, verdict: str, report: str) -> None:
+    path, rounds = rounds_of(gate)
+    if rounds and rounds[-1]["report"] == report:
+        return  # the same report handed in again is not another round
+    STAMPS.mkdir(exist_ok=True)
+    this = {"verdict": verdict, "report": report, "code": snapshot(),
+            "head": git("rev-parse", "HEAD")}
+    path.write_text(json.dumps([*rounds, this], indent=2) + "\n")
+
+
+def review_prompt(gate: str) -> str:
+    """What a reader of the change is told: `claude -p`, or a subagent where it cannot run."""
+    base = base_ref()
+    files = changed_files(base)
+    maps = [f for f in files if f.startswith("docs/features/") and f.endswith(".toml")]
+    listed = (f"The coverage map {', '.join(maps)} lists what\nthe change promises and the test that "
+              "proves each promise.") if maps else ""
+    prompt = REVIEW_PROMPT.replace("<base>", base).replace("<map>", listed)
+    if "console" in lanes(base, files):
+        prompt += "\n" + CONSOLE_READING
+    docs_from, pages = changed_pages()
+    if pages:
+        prompt += "\n" + DOCS_READING.format(repo=docs_dir(), base=docs_from,
+                                             pages=" ".join(pages))
+    rounds = rounds_of(gate)[1]
+    if rounds:
+        last, now = rounds[-1], snapshot()
+        # git may have cleaned an old snapshot away; then the whole change is read again.
+        code = git("rev-parse", "--verify", "--quiet", f"{last['code']}^{{commit}}") or base
+        since = sorted(git_names("diff", "--name-only", "--no-renames", "-z", code, now)
+                       & set(files))
+        prompt += "\n" + LATER_ROUND.format(number=len(rounds) + 1, since=f"{code} {now}",
+                                            files=" ".join(since) or "(nothing)",
+                                            report=last["report"])
+    return prompt
+
+
+def review_from_notes(notes: str, why: str, gate: str = "review") -> tuple[bool, str]:
     """Where `claude -p` cannot run (not installed, or not signed in, as in a Claude Code
     cloud container), a read-only subagent reviewer's report, given with --notes. It must
     end its findings with a `verdict: pass` line and hold no `[blocker]` finding."""
@@ -707,12 +1155,18 @@ def review_from_notes(notes: str, why: str) -> tuple[bool, str]:
     if len(text.strip()) < 200:
         return False, f"{notes}: missing or too short to be a review"
     lines = [ln.strip().lower() for ln in text.splitlines()]
-    if any(ln.lstrip("-* ").startswith("[blocker]") for ln in lines):
+    if not any(ln.startswith("ran:") for ln in lines):
+        return False, f"{notes}: no `ran:` line: what did the reader run?"
+    if changed_pages()[1] and not any(ln.startswith("docs:") for ln in lines):
+        return False, f"{notes}: no `docs:` line: which docs pages did the reader compare?"
+    if any(re.match(r"[-*\d.) ]*\[blocker\]", ln) or ln.replace(" ", "") == "verdict:fail"
+           for ln in lines):
+        record_round(gate, "fail", text)
         return False, f"{notes}: the review lists blockers; fix them and review again"
     if not any(ln.replace(" ", "") == "verdict:pass" for ln in lines):
         return False, f"{notes}: no `verdict: pass` line"
-    STAMPS.mkdir(exist_ok=True)
-    REVIEW_NOTES.write_text(text)
+    record_round(gate, "pass", text)
+    (REVIEW_NOTES if gate == "review" else SECOND_REVIEW_NOTES).write_text(text)
     return True, f"subagent review recorded from {notes} ({why})"
 
 
@@ -722,15 +1176,19 @@ def claude_unavailable(reply: dict[str, Any]) -> bool:
         re.search(r"sign(ed)?[ -]in|log(ged)?[ -]in|authenticat", str(reply.get("result")), re.I))
 
 
-REVIEW_FALLBACK = ("have a read-only subagent review the diff with the checks in REVIEW_PROMPT "
-                   "(scripts/feature_gate.py), write "
-                   "its findings ([blocker]/[minor] lines, then `verdict: pass|fail`) to a file, "
-                   "and run `run review --notes <file>`")
+REVIEW_FALLBACK = ("give a subagent that did not write the change what `feature_gate.py "
+                   "review-prompt` prints, have it write its report to a file, and run "
+                   "`run review --notes <file>`")
 
 
 def gate_review(files: list[str], notes: str | None = None) -> tuple[bool, str]:
+    stop = too_many_rounds("review")
+    if stop:
+        return False, stop
     base = base_ref()
-    map_path, _, problems_ = load_map(files)
+    if "console" in lanes(base, files) or not needs_map(lanes(base, files)):
+        return console_review(notes)
+    _, _, problems_ = load_map(files)
     if problems_:
         return False, "coverage map: " + "; ".join(problems_)
     claude = shutil.which("claude")
@@ -738,20 +1196,28 @@ def gate_review(files: list[str], notes: str | None = None) -> tuple[bool, str]:
         if notes:
             return review_from_notes(notes, "the claude CLI is not installed")
         return False, "the claude CLI is not installed: " + REVIEW_FALLBACK
+    scratch = tempfile.mkdtemp(prefix="reflowfy-review-")
     cmd = [
-        claude, "-p", REVIEW_PROMPT.format(base=base, map_path=map_path),
+        claude, "-p", f"{review_prompt('review')}\nYour temporary folder: {scratch}",
         "--output-format", "json", "--json-schema", json.dumps(REVIEW_SCHEMA),
         "--allowedTools", "Read", "Grep", "Glob",
         "Bash(git diff:*)", "Bash(git status:*)", "Bash(git log:*)", "Bash(git show:*)",
+        # To try the changed code: a file it changed here fails the gate ("files changed").
+        f"Write(/{scratch}/**)", "Bash(uv run python:*)", "Bash(python3:*)",
+        f"Bash(git -C {docs_dir()} diff:*)",
+        "--add-dir", scratch, *([str(docs_dir())] if changed_pages()[1] else []),
         "--no-session-persistence",
     ]
     if os.environ.get("REFLOWFY_REVIEW_MODEL"):
         cmd += ["--model", os.environ["REFLOWFY_REVIEW_MODEL"]]
-    print("\n$ claude -p <review prompt> (read-only tools)", flush=True)
+    print("\n$ claude -p <review prompt> (it writes to a temporary folder only)", flush=True)
     # The reviewer is a Claude Code session too: REFLOWFY_GATE_REVIEWER makes this
     # repo's hooks stand aside for it.
-    out = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=1800,
-                         env={**os.environ, "REFLOWFY_GATE_REVIEWER": "1"})
+    try:
+        out = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=1800,
+                             env={**os.environ, "REFLOWFY_GATE_REVIEWER": "1"})
+    except subprocess.TimeoutExpired:
+        return False, "the reviewer took more than 30 minutes; run it again"
     try:
         reply = json.loads(out.stdout)
         if claude_unavailable(reply):
@@ -766,15 +1232,54 @@ def gate_review(files: list[str], notes: str | None = None) -> tuple[bool, str]:
     (STAMPS / "review.json").write_text(json.dumps(result, indent=2) + "\n")
     lines = [f"[{f.get('severity')}] {f.get('where')}: {f.get('problem')}" for f in findings]
     print("\n".join(lines) or "no findings")
-    if verdict != "pass" or any(f.get("severity") == "blocker" for f in findings):
+    failed = verdict != "pass" or any(f.get("severity") == "blocker" for f in findings)
+    record_round("review", "fail" if failed else "pass", "\n".join(lines))
+    if failed:
         return False, "the reviewer found blockers (.feature-gates/review.json):\n    " + \
             "\n    ".join(lines)
-    return True, f"independent review passed ({len(findings)} minor finding(s))"
+    return True, f"independent review passed ({len(findings)} note(s))"
+
+
+OPENED = re.compile(r"^opened:\s*\S+", re.M | re.I)
+
+
+def console_review(notes: str | None) -> tuple[bool, str]:
+    """A console change is read by someone who used it: `claude -p` here has no browser."""
+    if not notes:
+        return False, ("have a subagent that did not write the change open the changed page in a "
+                       "browser at PC size and use it, and give its report with --notes")
+    path = (ROOT / notes).resolve()
+    if path.is_file() and not OPENED.search(path.read_text()):
+        return False, f"{notes}: no `opened: <page> <width>x<height>` line: which page was used?"
+    return review_from_notes(notes, "the changed page was used in a browser")
 
 
 def docs_dir() -> Path:
     raw = os.environ.get("REFLOWFY_DOCS_DIR")
     return Path(raw).expanduser() if raw else ROOT.parent / "reflowfy-docs"
+
+
+def docs_git(*args: str) -> str:
+    out = subprocess.run(["git", "-C", str(docs_dir()), *args], capture_output=True, text=True)
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def is_docs_clone() -> bool:
+    return "reflowfy-docs" in docs_git("config", "--get", "remote.origin.url").lower()
+
+
+def docs_base() -> str:
+    """Where the docs branch left its main."""
+    refs = ("origin/main", "main", "origin/master", "master")
+    return next((base for ref in refs if (base := docs_git("merge-base", "HEAD", ref))), "HEAD")
+
+
+def changed_pages() -> tuple[str, list[str]]:
+    """The pages this docs branch changed, for the reviewer. A new page counts once git has it."""
+    if not is_docs_clone():
+        return "", []
+    base = docs_base()
+    return base, docs_git("diff", "--name-only", base, "--", "docs/").splitlines()
 
 
 def gate_docs(pages: list[str], none: str | None) -> tuple[bool, str]:
@@ -791,31 +1296,20 @@ def gate_docs(pages: list[str], none: str | None) -> tuple[bool, str]:
     if not pages:
         return False, ("say what the docs need: --pages <reflowfy-docs page,...> or "
                        "--none \"<why nothing a user reads changed>\"")
-    repo = docs_dir()
-
-    def dgit(*args: str) -> str:
-        out = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
-        return out.stdout.strip() if out.returncode == 0 else ""
-
-    if "reflowfy-docs" not in dgit("config", "--get", "remote.origin.url").lower():
-        return False, (f"no reflowfy-docs clone at {repo}: clone it there, or set "
+    if not is_docs_clone():
+        return False, (f"no reflowfy-docs clone at {docs_dir()}: clone it there, or set "
                        "REFLOWFY_DOCS_DIR")
-    base = ""
-    for ref in ("origin/main", "main", "origin/master", "master"):
-        base = dgit("merge-base", "HEAD", ref)
-        if base:
-            break
-    changed = set(dgit("diff", "--name-only", f"{base or 'HEAD'}..HEAD").splitlines())
+    changed = set(docs_git("diff", "--name-only", f"{docs_base()}..HEAD").splitlines())
     missing = [p for p in pages if p not in changed]
     if missing:
         return False, ("not changed in a commit on the docs branch (vs its main): "
                        + ", ".join(missing))
-    if dgit("status", "--porcelain", "--", *pages):
+    if docs_git("status", "--porcelain", "--", *pages):
         return False, "uncommitted changes to " + ", ".join(pages) + ": commit them"
-    if not dgit("branch", "-r", "--contains", "HEAD"):
+    if not docs_git("branch", "-r", "--contains", "HEAD"):
         return False, "push the reflowfy-docs branch first (no remote branch has its HEAD)"
-    branch = dgit("rev-parse", "--abbrev-ref", "HEAD")
-    return True, f"docs updated on reflowfy-docs {branch}@{dgit('rev-parse', '--short', 'HEAD')}: " \
+    branch = docs_git("rev-parse", "--abbrev-ref", "HEAD")
+    return True, f"docs updated on reflowfy-docs {branch}@{docs_git('rev-parse', '--short', 'HEAD')}: " \
         + ", ".join(pages)
 
 
@@ -914,8 +1408,11 @@ def gate_pr(files: list[str]) -> tuple[bool, str]:
         PR_PENDING.write_text(json.dumps({"fingerprint": fingerprint(files), "pr": number}))
         return False, (f"PR #{number}: CI still running ({', '.join(waiting) or 'no checks yet'})"
                        ". End your turn and let the PR's CI wake you, then run pr again")
+    # What the user allowed here, GitHub does not know: its gate-check stays red, for them to see.
+    allowed = {"gate-check"} if any(os.environ.get(f"REFLOWFY_GATE_{name}") for name in (
+        "LANE", "ALLOW_MARKERS", "ALLOW_CONFIG")) else set()
     red = [f"{r['name']}: {r.get('conclusion')} {r.get('details_url', '')}" for r in runs
-           if r.get("conclusion") not in GREEN]
+           if r.get("conclusion") not in GREEN and r["name"] not in allowed]
     if red:
         return False, f"PR #{number} checks failed (fix, push, run pr):\n    " + \
             "\n    ".join(red)
@@ -938,6 +1435,9 @@ GATES: dict[str, Callable[[list[str]], tuple[bool, str]]] = {
     "unit": gate_unit,
     "e2e": gate_e2e,
     "e2e-dist": gate_e2e_dist,
+    "console": gate_console,
+    "proof": gate_proof,
+    "faults": gate_faults,
 }
 
 
@@ -990,9 +1490,7 @@ def static_problems(base: str, files: list[str]) -> list[str]:
                 "added skip/xfail/ignore/no-cover markers (remove them, or ask the user "
                 "to allow them):\n    " + "\n    ".join(hits[:20])
             )
-    if any(KIND_GATE[k] in required_gates() for k in KIND_GATE):
-        found += [f"coverage map: {p}" for p in map_problems(base, files)]
-    return found
+    return found + [f"coverage map: {p}" for p in map_problems(base, files)]
 
 
 def problems(before_push: bool = False) -> list[str]:
@@ -1003,17 +1501,17 @@ def problems(before_push: bool = False) -> list[str]:
         files = changed_files(base)
     except NothingToCompare as exc:
         return [f"cannot tell what changed: {exc}"]
-    if not source_changed(files):
-        return []
+    needed = needed_gates(lanes(base, files))
     found = static_problems(base, files)
-    for gate in ALL_GATES:
-        if gate not in required_gates() or (before_push and gate in AFTER_PUSH):
+    for gate in needed:
+        if before_push and gate in AFTER_PUSH:
             continue
         state = gate_state(gate, files)
         if state == "passed":
             continue
         hint = {"ponytail": " --notes <review file>",
                 "review": " (or --notes <subagent review> where claude -p cannot run)",
+                "second-review": " --notes <another reviewer's report>",
                 "docs": " --pages <reflowfy-docs pages> | --none \"<why>\""}.get(gate, "")
         found.append(f"gate '{gate}' {state}: run "
                      f"`python3 scripts/feature_gate.py run {gate}{hint}`")
@@ -1023,10 +1521,16 @@ def problems(before_push: bool = False) -> list[str]:
 # --------------------------------------------------------------------------- commands
 
 
+def current_lanes() -> set[str]:
+    base = base_ref()
+    return lanes(base, changed_files(base))
+
+
 def cmd_run(gate: str, notes: str | None, pages: list[str], none: str | None) -> int:
     # `all` runs the checks in order; ponytail and docs need their own call.
     if gate == "all":
-        order = ["sync", "quality", "review", "unit", "ci", "e2e", "e2e-dist"]
+        apart = ("ponytail", "second-review", "docs", "pr")
+        order = [g for g in needed_gates(current_lanes()) if g not in apart]
     else:
         order = [gate]
     for name in order:
@@ -1039,6 +1543,8 @@ def cmd_run(gate: str, notes: str | None, pages: list[str], none: str | None) ->
             ok, detail = gate_docs(pages, none)
         elif name == "review":
             ok, detail = gate_review(files, notes)
+        elif name == "second-review":
+            ok, detail = gate_second_review(notes)
         elif name in GATES:
             ok, detail = GATES[name](files)
         else:
@@ -1059,7 +1565,8 @@ def cmd_run(gate: str, notes: str | None, pages: list[str], none: str | None) ->
 # teardown), so it overlaps the CPU-bound lane; ci stays after unit in one lane because
 # both use every core. e2e-dist is not here: it needs its own stack, which shares the e2e
 # containers' names, so it runs after.
-FAST_LANES = (("quality", "unit", "ci"), ("e2e",), ("review",))
+# The old code's Docker run (proof) uses the same containers as e2e, so it follows it.
+FAST_LANES = (("quality", "unit", "ci", "console"), ("e2e", "proof"), ("review",))
 
 
 def cmd_fast(notes: str | None) -> int:
@@ -1067,7 +1574,8 @@ def cmd_fast(notes: str | None) -> int:
         return 1
     logs = STAMPS / "logs"
     logs.mkdir(parents=True, exist_ok=True)
-    lanes = [[g for g in lane if g in required_gates()] for lane in FAST_LANES]
+    needed = needed_gates(current_lanes())
+    side_by_side = [[g for g in lane if g in needed] for lane in FAST_LANES]
     script = str(Path(__file__).resolve())
     started = time.time()
 
@@ -1081,7 +1589,7 @@ def cmd_fast(notes: str | None) -> int:
         return " && ".join(steps)
 
     procs = [(lane, subprocess.Popen(["bash", "-c", lane_cmd(lane)], cwd=ROOT))
-             for lane in lanes if lane]
+             for lane in side_by_side if lane]
     for lane, _ in procs:
         print(f"lane {' -> '.join(lane)}: logs in {logs.relative_to(ROOT)}/", flush=True)
     for _, proc in procs:
@@ -1100,20 +1608,22 @@ def cmd_fast(notes: str | None) -> int:
                 failed = True
             print(f"[{'PASS' if state == 'passed' else 'FAIL'}] {gate}: {detail}")
     print(f"\nrun fast: {time.time() - started:.0f} s after sync"
-          + ("; next: e2e-dist, ponytail, docs" if not failed else ""))
+          + ("; next: " + ", ".join(
+              g for g in needed if gate_state(g, files) != "passed") if not failed else ""))
     return 1 if failed else 0
 
 
 def cmd_status() -> int:
     base = base_ref()
     files = changed_files(base)
-    required = required_gates()
-    print(f"base {base[:12]}  changed files {len(files)}  source changed: {source_changed(files)}")
+    found = lanes(base, files)
+    required = needed_gates(found)
+    print(f"base {base[:12]}  changed files {len(files)}  lane: {strictest(found)}")
     for gate in ALL_GATES:
         stamp = read_stamp(gate) or {}
-        mark = "required" if gate in required else "optional"
+        mark = "required" if gate in required else "-"
         state = gate_state(gate, files)
-        print(f"  {gate:9} {state:8} {mark:9} {stamp.get('detail', '')}")
+        print(f"  {gate:13} {state:8} {mark:9} {stamp.get('detail', '')}")
     for issue in problems():
         print(f"  ! {issue}")
     return 0
@@ -1129,18 +1639,10 @@ def cmd_install_git_hook() -> int:
 
 
 def cmd_check() -> int:
-    """The checks that need no stamps: the coverage map, markers, config. Writes
-    source_changed=true|false to $GITHUB_OUTPUT when that is set."""
+    """The checks that need no stamps: the coverage map, markers, config."""
     base = base_ref()
     files = changed_files(base)
-    changed = source_changed(files)
-    out = os.environ.get("GITHUB_OUTPUT")
-    if out:
-        with open(out, "a", encoding="utf-8") as fh:
-            fh.write(f"source_changed={'true' if changed else 'false'}\n")
-    if not changed:
-        print("no change under reflowfy/, reflowfy_pytest/ or pipelines/: no gates apply")
-        return 0
+    print(f"lane: {strictest(lanes(base, files))}")
     issues = static_problems(base, files)
     for issue in issues:
         print(f"- {issue}")
@@ -1269,6 +1771,9 @@ def main(argv: list[str]) -> int:
     if cmd == "run" and rest:
         pages = [p.strip() for p in (option(rest, "--pages") or "").split(",") if p.strip()]
         return cmd_run(rest[0], option(rest, "--notes"), pages, option(rest, "--none"))
+    if cmd == "review-prompt":
+        print(review_prompt(rest[0] if rest else "review"))
+        return 0
     handlers: dict[str, Callable[[], int]] = {
         "status": cmd_status,
         "verify": lambda: cmd_verify("--before-push" in rest),
