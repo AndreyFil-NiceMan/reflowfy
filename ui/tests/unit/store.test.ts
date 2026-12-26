@@ -12,9 +12,18 @@ type Store = typeof import('../../src/api/store')
 type Mock = typeof import('../../src/api/mockData')
 type State = import('../../src/api/store').State
 
+let stops: (() => void)[] = []
+
 async function load(): Promise<{ store: Store; mock: Mock; state: () => State }> {
   vi.resetModules()
-  const store = await import('../../src/api/store')
+  const loaded = await import('../../src/api/store')
+  // Stopped after the test: the timer of the demo or of the polls would run on without a page.
+  const start = () => {
+    const stop = loaded.start()
+    stops.push(stop)
+    return stop
+  }
+  const store = { ...loaded, start }
   const mock = await import('../../src/api/mockData')
   const hook = renderHook(() => store.useStore((s) => s))
   return { store, mock, state: () => hook.result.current }
@@ -43,6 +52,8 @@ const byState = (mock: Mock, state: string, pipeline?: string) =>
   mock.EXECUTIONS.find((e) => e.state === state && (!pipeline || e.pipeline_name === pipeline))!
 
 afterEach(() => {
+  stops.forEach((stop) => stop())
+  stops = []
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
