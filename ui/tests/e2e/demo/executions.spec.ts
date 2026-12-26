@@ -1,4 +1,4 @@
-import { expect, open, openRun, pick, test, titled, toast } from '../fixtures'
+import { expect, filterBy, open, openFilter, openRun, test, titled, toast } from '../fixtures'
 
 test('filters the list and opens a run', async ({ page }) => {
   await open(page, '/executions')
@@ -6,9 +6,9 @@ test('filters the list and opens a run', async ({ page }) => {
   const rows = page.getByRole('table').getByRole('row')
   await expect(rows).toHaveCount(16) // header + 15 a page
 
-  await page.getByRole('group', { name: 'State' }).getByRole('button', { name: /Failed/ }).click()
+  await filterBy(page, 'State', /Failed/)
   await expect(page).toHaveURL(/state=failed/)
-  await pick(page, page.getByRole('combobox', { name: 'Pipeline' }), 'invoice_export')
+  await filterBy(page, 'Pipeline', /invoice_export/)
   await expect(rows).toHaveCount(2)
   // The run opens over the list, which stays as it was.
   await openRun(page, rows.nth(1))
@@ -22,24 +22,20 @@ test('filters the list and opens a run', async ({ page }) => {
   await expect(rows).toHaveCount(2)
 })
 
-test('keeps both of two filters picked before the page is drawn again', async ({ page }) => {
+test('keeps both of two choices ticked before the page is drawn again', async ({ page }) => {
   await open(page, '/executions')
   await expect(page.getByRole('table').getByRole('row')).toHaveCount(16)
-  await page.getByRole('combobox', { name: 'Pipeline' }).click()
-  await expect(page.getByRole('option', { name: 'invoice_export' })).toBeVisible()
+  await openFilter(page, 'Pipeline')
   await page.evaluate(() => {
-    const failed = [...document.querySelectorAll<HTMLButtonElement>('[role=group][aria-label=State] button')].find((b) => /Failed/.test(b.textContent!))!
-    const pipeline = [...document.querySelectorAll<HTMLElement>('[role=option]')].find((o) => o.textContent === 'invoice_export')!
-    failed.click()
-    pipeline.click()
+    for (const name of ['invoice_export', 'customer_sync']) [...document.querySelectorAll<HTMLElement>('[data-slot=popover-content] label')].find((l) => l.textContent!.startsWith(name))!.click()
   })
-  await expect(page).toHaveURL(/pipeline=invoice_export/)
-  await expect(page.getByRole('table').getByRole('row')).toHaveCount(2)
+  await expect(page).toHaveURL(/pipeline=invoice_export&pipeline=customer_sync/)
+  await expect(page.getByRole('group', { name: 'Filters' })).toContainText('invoice_export, customer_sync')
 })
 
 test('pauses, resumes and cancels a running run', async ({ page }) => {
   await open(page, '/executions?state=active')
-  await pick(page, page.getByRole('combobox', { name: 'Pipeline' }), 'audit_log_archive')
+  await filterBy(page, 'Pipeline', /audit_log_archive/)
   await openRun(page, page.getByRole('table').getByRole('row').nth(1))
 
   await page.getByRole('button', { name: 'Pause' }).click()
@@ -60,7 +56,7 @@ test('pauses, resumes and cancels a running run', async ({ page }) => {
 
 test('retries one error group from the errors tab', async ({ page }) => {
   await open(page, '/executions?state=failed')
-  await pick(page, page.getByRole('combobox', { name: 'Pipeline' }), 'fx_rates_ingest')
+  await filterBy(page, 'Pipeline', /fx_rates_ingest/)
   await openRun(page, page.getByRole('table').getByRole('row').nth(1))
   await page.getByRole('tab', { name: /Errors/ }).click()
   await page.getByRole('tabpanel').getByRole('button', { name: /Retry these/ }).first().click()
@@ -71,7 +67,7 @@ test('retries one error group from the errors tab', async ({ page }) => {
 
 test('opens a job and shows its steps, message and logs', async ({ page }) => {
   await open(page, '/executions?state=active')
-  await pick(page, page.getByRole('combobox', { name: 'Pipeline' }), 'customer_sync')
+  await filterBy(page, 'Pipeline', /customer_sync/)
   await openRun(page, page.getByRole('table').getByRole('row').nth(1))
   await page.getByRole('list', { name: 'Jobs by state' }).getByRole('button', { name: /Failed/ }).click()
   await page.getByRole('tabpanel').getByRole('row').nth(1).click()
@@ -94,7 +90,7 @@ test('opens a job and shows its steps, message and logs', async ({ page }) => {
 
 test('walks the tabs of a run that started children', async ({ page }) => {
   await open(page, '/executions?state=active')
-  await pick(page, page.getByRole('combobox', { name: 'Pipeline' }), 'returns_backfill')
+  await filterBy(page, 'Pipeline', /returns_backfill/)
   await openRun(page, page.getByRole('table').getByRole('row').nth(1))
   for (const [name, text] of [
     ['Child runs', 'This execution · depth 0'],
@@ -109,7 +105,7 @@ test('walks the tabs of a run that started children', async ({ page }) => {
 
 test('sends a run to the DLQ with its parameters and another limit', async ({ page }) => {
   await open(page, '/executions?state=failed')
-  await pick(page, page.getByRole('combobox', { name: 'Pipeline' }), 'customer_sync')
+  await filterBy(page, 'Pipeline', /customer_sync/)
   await openRun(page, page.getByRole('table').getByRole('row').nth(1))
   await page.getByRole('button', { name: 'More' }).click()
   await page.getByRole('menuitem', { name: /Send to DLQ/ }).click()
@@ -141,4 +137,11 @@ test('an old link to a run opens its panel', async ({ page }) => {
   await open(page, `/executions/${id}?tab=errors`)
   await expect(page).toHaveURL(new RegExp(`#/executions\\?run=${id}&view=errors$`))
   await expect(page.getByRole('dialog').getByRole('tab', { name: /Errors/ })).toHaveAttribute('aria-selected', 'true')
+})
+
+test('every column fits a small PC screen', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await open(page, '/executions')
+  await expect(page.getByRole('table').getByRole('row')).toHaveCount(16)
+  expect(await page.locator('[data-slot=table-container]').evaluate((t) => t.scrollWidth - t.clientWidth)).toBe(0)
 })

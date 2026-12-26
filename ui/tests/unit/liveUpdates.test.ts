@@ -1,4 +1,5 @@
 // Live updates: the store on the API's `GET /events`, and back to polling whenever it is gone.
+import { EVERY_RUN, type ExecutionFilters } from '../../src/api/executionQuery'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SILENCE_MS } from '../../src/api/events'
@@ -240,8 +241,7 @@ describe('the Executions page', () => {
   it('shows a pushed row at once, and is read again after an event only, or every 15 s', async () => {
     const { api, store, streams } = await following()
     await send(streams[0], 'executions', [row({})])
-    const filters = { state: 'all', pipeline: '', trigger: '', hours: null, before: null } as const
-    const page = renderHook(() => store.useExecutionPage(filters, 15))
+    const page = renderHook(() => store.useExecutionPage(EVERY_RUN, 15))
     const reads = () => api.sent('GET', /^\/executions$/).filter((c) => c.query.limit === '16').length
     const shown = () => page.result.current.rows.map((e) => e.execution_id)
     await waitFor(() => expect(shown()).toEqual(['e-run-0001', 'e-done-0002', 'e-old-0003']))
@@ -270,6 +270,35 @@ describe('the Executions page', () => {
     await pass(9_000)
     expect(reads()).toBe(before + 2)
     page.unmount()
+  })
+})
+
+describe('the counts beside the list', () => {
+  it('are asked for with the filters alone, and again within 10 s of an event or a minute without', async () => {
+    const { api, store, streams } = await following()
+    await send(streams[0], 'executions', [row({})])
+    const hook = renderHook((f: Partial<ExecutionFilters>) => store.useRunCounts({ ...EVERY_RUN, ...f }), { initialProps: {} })
+    const reads = () => api.sent('GET', /^\/executions\/counts$/)
+    await waitFor(() => expect(hook.result.current.total).toBe(3))
+    expect(hook.result.current.counts?.states).toEqual({ running: 1, failed: 1, completed: 1 })
+    hook.rerender({ sort: 'jobs', before: 'e-run-0001' }) // the same runs
+    await pass(10_100)
+    const before = reads().length
+    for (let i = 0; i < 2; i++) {
+      streams[0].raw(': keep-alive\n\n')
+      await pass(10_000)
+    }
+    expect(reads()).toHaveLength(before)
+    await send(streams[0], 'executions', [row({ jobs_completed: 9 })])
+    await pass(10_100)
+    expect(reads()).toHaveLength(before + 1)
+
+    // For other filters the total is not known until it is read; the choices keep their counts.
+    hook.rerender({ states: ['failed'] })
+    expect(hook.result.current).toMatchObject({ total: null, counts: { total: 3 } })
+    await waitFor(() => expect(hook.result.current.total).toBe(1))
+    expect(reads().at(-1)!.query).toEqual({ state: 'failed' })
+    hook.unmount()
   })
 })
 

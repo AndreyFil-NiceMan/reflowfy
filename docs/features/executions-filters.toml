@@ -1,0 +1,92 @@
+feature = "The Executions page: filters and order from the columns, over every run"
+no_plan = "a console change with a small addition to the list routes that exist; the user approved its mock on 2026-12-26"
+
+[[cover]]
+what = """GET /executions and GET /analytics/executions list the runs in any of five orders (start,
+pipeline, jobs, records out, duration; both ways), page by page, each run once whichever store has
+it. Both stores give a run the same value: times to the millisecond, names by their bytes, a missing
+record count 0. An open run lasts until now, and in the merged list until the first page was read,
+which the cursor carries with its order; a cursor of another order is a 422."""
+crosses = "services"
+source = [
+    "reflowfy/contracts/run_list.py",
+    "reflowfy/reflow_manager/execution_list.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/analytics_routes.py",
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/analytics/queries.py",
+    "reflowfy/api/execution_routes.py",
+]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_executions_are_sorted_over_every_page",
+    "tests/unit/test_manager_app_routes.py::test_an_open_execution_lasts_until_now",
+    "tests/unit/test_analytics_routes.py::TestExecutions::test_any_order_is_paged_across_both_stores",
+    "tests/unit/test_analytics_routes.py::TestExecutions::test_oldest_first_keeps_every_run_of_one_millisecond",
+    "tests/unit/test_analytics_routes.py::TestExecutions::test_a_cursor_of_another_order_is_a_422",
+    "tests/unit/test_analytics_queries.py::TestRuns::test_a_list_in_another_order_goes_on_after_the_last_value",
+    "tests/unit/test_analytics_queries.py::TestRuns::test_a_cursor_holds_the_place_the_order_and_the_time_open_runs_last_to",
+    "tests/unit/test_analytics_queries.py::TestRuns::test_a_cursor_no_answer_gave_is_refused",
+]
+e2e = ["tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_any_order_lists_each_run_once"]
+
+[cover.observability]
+none = "read-only listing routes: no new outcome, state or decision to observe"
+
+[[cover]]
+what = """The lists take several pipelines (the parameter repeated), several states and triggers
+(comma-separated, a wrong one is a 422 that names the right ones), runs with failed jobs or without
+any job, and an execution ID by how it begins or by the part of it the console shows. The filters
+are read in one place for every route. An open run has failed jobs when its jobs table says so."""
+crosses = "services"
+source = [
+    "reflowfy/contracts/run_list.py",
+    "reflowfy/reflow_manager/run_filters.py",
+    "reflowfy/reflow_manager/execution_list.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/live_feed.py",
+    "reflowfy/reflow_manager/analytics_routes.py",
+    "reflowfy/analytics/queries.py",
+    "reflowfy/api/execution_routes.py",
+]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_executions_filter_by_several_pipelines_jobs_and_id",
+    "tests/unit/test_manager_app_routes.py::test_an_open_execution_with_a_failed_job_has_failed_jobs",
+    "tests/unit/test_manager_app_routes.py::test_an_execution_is_found_by_the_part_of_its_id_that_is_shown",
+    "tests/unit/test_analytics_queries.py::TestRuns::test_a_list_is_filtered_and_paged_by_parameters",
+    "tests/unit/test_analytics_routes.py::TestExecutions::test_filters_reach_both_stores",
+    "tests/unit/test_api_execution_routes.py::test_the_list_is_forwarded_with_its_filters_and_paging",
+]
+e2e = ["tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_filters_and_counts_agree"]
+
+[cover.observability]
+none = "read-only listing routes: no new outcome, state or decision to observe"
+
+[[cover]]
+what = """GET /executions/counts and GET /analytics/executions/counts, forwarded by the API: how many
+runs the list has with these filters, and for each choice of a filter how many it has with the other
+filters as they are. A run that history holds and /retry-failed took back counts once, as Postgres
+has it."""
+crosses = "services"
+source = [
+    "reflowfy/contracts/run_list.py",
+    "reflowfy/contracts/executions.py",
+    "reflowfy/contracts/__init__.py",
+    "reflowfy/reflow_manager/execution_list.py",
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/analytics_routes.py",
+    "reflowfy/analytics/queries.py",
+    "reflowfy/api/manager_proxy.py",
+]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_the_counts_say_what_each_choice_would_show",
+    "tests/unit/test_analytics_routes.py::TestExecutions::test_the_counts_are_of_both_stores_each_run_once",
+    "tests/unit/test_analytics_queries.py::TestRuns::test_the_runs_are_counted_by_what_a_list_is_filtered_by",
+    "tests/unit/test_api_execution_routes.py::test_the_counts_are_forwarded_with_every_pipeline",
+]
+e2e = [
+    "tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_filters_and_counts_agree",
+    "tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_a_reopened_run_is_counted_once",
+]
+
+[cover.observability]
+none = "read-only counting routes: no new outcome, state or decision to observe"

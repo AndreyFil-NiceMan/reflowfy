@@ -1,12 +1,12 @@
 import type { Page } from '@playwright/test'
 import { ago, execution, history, historyStatus, listedPipeline, stats, type FakeApi } from '../../fake/api'
-import { expect, open, pick, test, titled } from '../fixtures'
+import { expect, filterBy, open, openFilter, test, titled } from '../fixtures'
 
 const rows = (page: Page) => page.getByRole('table').getByRole('row').filter({ has: page.getByRole('cell') })
-const state = (page: Page, name: string) => page.getByRole('group', { name: 'State' }).getByRole('button', { name, exact: true })
+const chips = (page: Page) => page.getByRole('group', { name: 'Filters' })
+const sortBy = (page: Page, says: string) => page.getByRole('button', { name: `Sort by ${says}`, exact: true }).click()
 const next = (page: Page) => page.getByRole('button', { name: 'Next page' })
 const previous = (page: Page) => page.getByRole('button', { name: 'Previous page' })
-const filterBox = (page: Page) => page.getByRole('textbox', { name: 'Filter this page by execution ID or pipeline' })
 const LIST = /^\/executions$/
 const HISTORY = /^\/analytics\/executions$/
 /** What the page asked of the list, not the console's own poll of the newest runs. */
@@ -27,8 +27,8 @@ test.describe('the list', () => {
     await expect(page.getByText('No results')).toBeHidden()
     release()
     await expect(rows(page)).toHaveCount(3)
-    await expect(page.getByText('1–3 of 3')).toBeVisible()
-    await expect(page.getByText('Page 1')).toBeVisible()
+    await expect(page.getByText('1–3 of 3 runs')).toBeVisible()
+    await expect(page.getByText(/^Page 1/)).toBeVisible()
     await expect(previous(page)).toBeDisabled()
     await expect(next(page)).toBeDisabled()
   })
@@ -47,30 +47,30 @@ test.describe('the list', () => {
     await expect(rows(page)).toHaveCount(7)
     const row = (id: string) => rows(page).filter({ has: page.getByRole('button', { name: `Copy ${id}` }) })
 
-    await expect(row('e-plan-0001')).toContainText('Schedule · distributed')
+    await expect(row('e-plan-0001')).toContainText(/distributed\s*Schedule/)
     await expect(row('e-plan-0001')).toContainText('Planning jobs…')
-    await expect(row('e-plan-0001').getByRole('cell').nth(4)).toHaveText('—')
     await expect(row('e-plan-0001').getByRole('cell').nth(5)).toHaveText('—')
+    await expect(row('e-plan-0001').getByRole('cell').nth(6)).toHaveText('—')
     await expect(row('e-plan-0001').getByRole('cell').last()).toHaveText('Pending')
-    await expect(row('e-some-0002')).toContainText('DLQ · local')
+    await expect(row('e-some-0002')).toContainText(/local\s*DLQ/)
     await expect(row('e-some-0002').getByRole('cell').last()).toHaveText('Paused')
-    await expect(row('e-kids-0003')).toContainText('Started by a job · depth 2 · distributed')
-    await expect(row('e-kids-0003').getByRole('cell').nth(5)).toContainText('so far')
+    await expect(row('e-kids-0003')).toContainText(/distributed · depth 2\s*Started by a job/)
+    await expect(row('e-kids-0003').getByRole('cell').nth(6)).toContainText('so far')
     await expect(row('e-kids-0003').getByRole('cell').last()).toHaveText('Running')
     await expect(row('e-fail-0004')).toContainText('Chained by a hook')
     await expect(row('e-fail-0004')).toContainText('4 jobs · 2 failed')
-    await expect(row('e-fail-0004').getByRole('cell').nth(4)).toHaveText('12,345')
-    await expect(row('e-fail-0004').getByRole('cell').nth(5)).toHaveText('10m 00s')
+    await expect(row('e-fail-0004').getByRole('cell').nth(5)).toHaveText('12,345')
+    await expect(row('e-fail-0004').getByRole('cell').nth(6)).toHaveText('10m 00s')
     await expect(row('e-none-0005')).toContainText('Manual / API')
     await expect(row('e-none-0005')).toContainText('No jobs')
     await expect(row('e-none-0005').getByTitle('Replay after the mapping fix')).toHaveText('Replay after the mapping fix')
     // Ended before its plan was whole; its totals and its mode were never kept.
     await expect(row('e-stop-0006')).toContainText('Planning did not finish')
-    await expect(row('e-stop-0006')).not.toContainText('Manual / API ·')
-    await expect(row('e-stop-0006').getByRole('cell').nth(4)).toHaveText('—')
+    await expect(row('e-stop-0006')).not.toContainText(/distributed|local/)
+    await expect(row('e-stop-0006').getByRole('cell').nth(5)).toHaveText('—')
     await expect(row('e-stop-0006').getByRole('cell').last()).toHaveText('Cancelled')
     await expect(row('e-long-0007').getByRole('cell').first()).toHaveText(/^\d\d:\d\d\d{1,2} [A-Z][a-z]+/)
-    await expect(row('e-long-0007').getByRole('cell').nth(5)).toHaveText('2h 05m')
+    await expect(row('e-long-0007').getByRole('cell').nth(6)).toHaveText('2h 05m')
     await expect(row('e-long-0007')).toContainText('1 job')
   })
 
@@ -78,46 +78,67 @@ test.describe('the list', () => {
     api.db.executions = []
     api.db.pipelines.push(listedPipeline({ name: 'idle' }))
     await open(page, '/executions', server)
-    await expect(page.getByRole('heading', { name: 'No executions match these filters' })).toBeVisible()
-    await expect(page.getByText('Widen the time range or pick another state.')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'No executions', exact: true })).toBeVisible()
+    await expect(page.getByText('Nothing has run yet, or its runs are no longer kept.')).toBeVisible()
     await expect(page.getByText('No results')).toBeVisible()
-    await pick(page, page.getByRole('combobox', { name: 'Pipeline', exact: true }), 'idle')
-    await expect(page.getByText('idle has no runs in this range.')).toBeVisible()
-    await state(page, 'Cancelled').click()
-    await expect(page.getByText('idle has no cancelled runs in this range.')).toBeVisible()
+    // The filters are in the columns, so those stay.
+    await filterBy(page, 'Pipeline', /^idle/)
+    await expect(page.getByRole('heading', { name: 'No executions match these filters' })).toBeVisible()
+    await expect(chips(page)).toContainText('0 runs')
+    await page.getByRole('button', { name: 'Clear all filters' }).click()
+    await expect(page.getByRole('heading', { name: 'No executions', exact: true })).toBeVisible()
+    expect(search(page)).toBe('')
   })
 
-  test('sorts the page shown, and says that the pages do not follow', async ({ page, api, server }) => {
-    api.db.executions = [
-      execution({ execution_id: 'e-a', total_jobs: 7, state: 'completed', created_at: ago(10), completed_at: ago(9) }),
-      execution({ execution_id: 'e-b', total_jobs: 90, state: 'completed', created_at: ago(20), completed_at: ago(15) }),
-      execution({ execution_id: 'e-c', total_jobs: 40, state: 'completed', created_at: ago(30), completed_at: ago(27) }),
-    ]
+  test('is sorted by the arrow of a column, over all pages', async ({ page, api, server }) => {
+    api.db.executions = []
+    many(api, 16, { total_jobs: 5, state: 'completed', completed_at: ago(0) })
+    // The oldest run, on the second page until the list is sorted by its jobs.
+    api.db.executions.push(
+      execution({ execution_id: 'z-most', pipeline_name: 'a_first', total_jobs: 90, records_out: 1, state: 'completed', created_at: ago(500), completed_at: ago(499.9) }),
+      execution({ execution_id: 'z-none', pipeline_name: 'z_last', total_jobs: 0, records_out: 7_000_000, state: 'completed', created_at: ago(600), completed_at: ago(100) }),
+    )
     await open(page, '/executions', server)
-    const ids = async () => (await rows(page).getByRole('button', { name: /^Copy / }).allTextContents()).join()
-    const column = (name: string) => page.getByRole('columnheader', { name })
-    const by = (name: string) => page.getByRole('button', { name: `Sort by ${name}` }).click()
-    await expect.poll(ids).toBe('e-a,e-b,e-c')
+    const top = () => rows(page).first().getByRole('button', { name: /^Copy / }).textContent()
+    const column = (name: string) => page.getByRole('columnheader', { name, exact: true })
+    await expect(page.getByText('1–15 of 18 runs')).toBeVisible()
+    await expect(page.getByText('Page 1 of 2')).toBeVisible()
     await expect(column('Started')).toHaveAttribute('aria-sort', 'descending')
-    await expect(page.getByText(/^Sorted within this page/)).toBeHidden()
+    await expect(page.getByText('Sorted by start, newest first, over all pages')).toBeVisible()
+    // Page 2, to see that another order starts at its own first page.
+    await next(page).click()
+    await expect(rows(page)).toHaveCount(3)
 
-    await by('Jobs')
-    await expect.poll(ids).toBe('e-b,e-c,e-a')
-    await expect(column('Jobs')).toHaveAttribute('aria-sort', 'descending')
-    await expect(column('Started')).toHaveAttribute('aria-sort', 'none')
-    await expect(page.getByText('Sorted within this page; pages go newest first.')).toBeVisible()
-    await by('Jobs')
-    await expect.poll(ids).toBe('e-a,e-c,e-b')
-    await expect(column('Jobs')).toHaveAttribute('aria-sort', 'ascending')
-    await by('Took')
-    await expect.poll(ids).toBe('e-b,e-c,e-a')
-    await by('Took')
+    for (const [says, name, first, sent] of [
+      ['jobs, most first', 'Jobs', 'z-most', 'jobs desc'],
+      ['jobs, fewest first', 'Jobs', 'z-none', 'jobs asc'],
+      ['pipeline, first name first', 'Pipeline', 'z-most', 'pipeline asc'],
+      ['pipeline, last name first', 'Pipeline', 'z-none', 'pipeline desc'],
+      ['records out, most first', 'Records out', 'z-none', 'records_out desc'],
+      ['records out, fewest first', 'Records out', 'z-most', 'records_out asc'],
+      ['time taken, longest first', 'Took', 'z-none', 'duration desc'],
+      ['time taken, shortest first', 'Took', 'z-most', 'duration asc'],
+    ]) {
+      await sortBy(page, says)
+      await expect.poll(top).toBe(first)
+      await expect(column(name)).toHaveAttribute('aria-sort', sent.endsWith('desc') ? 'descending' : 'ascending')
+      await expect(column('Started')).toHaveAttribute('aria-sort', 'none')
+      await expect.poll(() => asked(api).at(-1)).toMatchObject({ sort: sent.split(' ')[0], order: sent.split(' ')[1] })
+      await expect.poll(() => asked(api).at(-1)!.before).toBeUndefined()
+      await expect(page.getByText('Page 1 of 2')).toBeVisible()
+    }
+    expect(search(page)).toBe('sort=duration&order=asc')
+    await next(page).click()
+    await expect(rows(page)).toHaveCount(3)
+    await expect(page.getByText('16–18 of 18 runs')).toBeVisible()
+    await page.reload()
     await expect(column('Took')).toHaveAttribute('aria-sort', 'ascending')
-    await expect.poll(ids).toBe('e-a,e-c,e-b')
-    await by('Started')
-    await by('Started')
-    await expect.poll(ids).toBe('e-c,e-b,e-a')
-    await expect(column('Started')).toHaveAttribute('aria-sort', 'ascending')
+    await sortBy(page, 'start, newest first')
+    await expect.poll(top).toBe('e-00')
+    expect(search(page)).toBe('')
+    await sortBy(page, 'start, oldest first')
+    await expect.poll(top).toBe('z-none')
+    expect(search(page)).toBe('order=asc')
   })
 
   test('opens a run from its row, from its name and by the keyboard, and marks it in the list', async ({ page, server }) => {
@@ -146,28 +167,59 @@ test.describe('the list', () => {
 })
 
 test.describe('the filters', () => {
-  for (const [name, param, sent] of [
-    ['Active', 'active', 'pending,running,paused'],
-    ['Failed', 'failed', 'failed'],
-    ['Completed', 'completed', 'completed'],
-    ['Cancelled', 'cancelled', 'cancelled'],
-  ]) {
-    test(`${name} is asked of the manager and kept in the address`, async ({ page, api, server }) => {
-      api.db.executions.push(execution({ execution_id: 'e-stop-0004', state: 'cancelled', created_at: ago(200), completed_at: ago(199) }))
-      await open(page, '/executions', server)
-      await expect(rows(page)).toHaveCount(4)
-      await state(page, name).click()
-      await expect(rows(page)).toHaveCount(1)
-      expect(search(page)).toBe(`state=${param}`)
-      expect(asked(api).at(-1)).toMatchObject({ state: sent })
-      await page.reload()
-      await expect(state(page, name)).toHaveAttribute('aria-pressed', 'true')
-      await expect(rows(page)).toHaveCount(1)
-      await state(page, 'All').click()
-      await expect(rows(page)).toHaveCount(4)
-      expect(search(page)).toBe('')
-    })
-  }
+  test('a column that has nothing to filter by is one button, and one that cannot be sorted has no arrow', async ({ page, server }) => {
+    await open(page, '/executions', server)
+    const buttons = (name: string) => page.getByRole('columnheader', { name, exact: true }).getByRole('button')
+    for (const name of ['Started', 'Pipeline', 'Jobs']) await expect(buttons(name)).toHaveCount(2)
+    for (const name of ['Started by', 'Execution', 'Records out', 'Took', 'State']) await expect(buttons(name)).toHaveCount(1)
+  })
+
+  test('states are asked of the manager, one or several, and kept in the address', async ({ page, api, server }) => {
+    api.db.executions.push(execution({ execution_id: 'e-stop-0004', state: 'cancelled', created_at: ago(200), completed_at: ago(199) }))
+    await open(page, '/executions', server)
+    await expect(rows(page)).toHaveCount(4)
+    const menu = await openFilter(page, 'State')
+    await expect(menu.getByRole('checkbox')).toHaveCount(6)
+    await expect(menu).toContainText(/Running\s*1\s*Pending\s*0\s*Paused\s*0\s*Completed\s*1\s*Failed\s*1\s*Cancelled\s*1/)
+    await menu.getByRole('checkbox', { name: /Failed/ }).click()
+    await expect(rows(page)).toHaveCount(1)
+    // The counts of the other states stay: they say what ticking them adds.
+    await expect(menu).toContainText(/Cancelled\s*1/)
+    await menu.getByRole('checkbox', { name: /Cancelled/ }).click()
+    await expect(rows(page)).toHaveCount(2)
+    expect(search(page)).toBe('state=failed%2Ccancelled')
+    await expect.poll(() => asked(api).at(-1)).toMatchObject({ state: 'failed,cancelled' })
+    await page.keyboard.press('Escape')
+    await expect(menu).toBeHidden()
+    await page.reload()
+    await expect(chips(page)).toContainText('2 runs')
+    await expect(chips(page)).toContainText('State: Failed, Cancelled')
+    await (await openFilter(page, 'State')).getByRole('button', { name: 'Clear this filter' }).click()
+    await expect(rows(page)).toHaveCount(4)
+    expect(search(page)).toBe('')
+  })
+
+  test('an old link to the active runs ticks every state a run is open in', async ({ page, api, server }) => {
+    await open(page, '/executions?state=active', server)
+    await expect(rows(page)).toHaveCount(1)
+    await expect(chips(page)).toContainText('State: Pending, Running, Paused')
+    await expect.poll(() => asked(api).at(-1)).toMatchObject({ state: 'pending,running,paused' })
+    await filterBy(page, 'State', /Paused/)
+    await expect.poll(() => search(page)).toBe('state=pending%2Crunning')
+  })
+
+  test('runs with failed jobs and runs without jobs are found', async ({ page, api, server }) => {
+    api.db.executions.push(execution({ execution_id: 'e-none-0004', state: 'completed', total_jobs: 0, jobs_completed: 0, no_data: true, created_at: ago(300), completed_at: ago(299) }))
+    await open(page, '/executions', server)
+    await expect(rows(page)).toHaveCount(4)
+    await filterBy(page, 'Jobs', /No jobs/)
+    await expect(rows(page)).toHaveCount(1)
+    await expect(rows(page)).toContainText('No jobs')
+    await filterBy(page, 'Jobs', /With failed jobs/)
+    await expect(rows(page)).toHaveCount(2)
+    await expect(chips(page)).toContainText('Jobs: No jobs, With failed jobs')
+    await expect.poll(() => asked(api).at(-1)).toMatchObject({ jobs: 'none,failed' })
+  })
 
   for (const [label, trigger] of [
     ['Manual / API', 'api'],
@@ -182,48 +234,80 @@ test.describe('the filters', () => {
       )
       await open(page, '/executions', server)
       await expect(rows(page)).toHaveCount(5)
-      await pick(page, page.getByRole('combobox', { name: 'Started by' }), label)
+      await filterBy(page, 'Started by', new RegExp(`^${label}`))
       await expect(rows(page)).toHaveCount(1)
       await expect(rows(page)).toContainText(`by_${trigger}`)
       expect(search(page)).toBe(`trigger=${trigger}`)
-      expect(asked(api).at(-1)!.triggered_by).toBe(trigger)
+      await expect.poll(() => asked(api).at(-1)!.triggered_by).toBe(trigger)
     })
   }
 
-  test('a pipeline is found by typing, and all of them come back', async ({ page, api, server }) => {
+  test('pipelines are found by name or folder, and several are listed together', async ({ page, api, server }) => {
+    api.db.executions.push(execution({ execution_id: 'e-gone-0004', pipeline_name: 'UsersEU', state: 'completed', created_at: ago(300), completed_at: ago(299) }))
     await open(page, '/executions', server)
-    const list = page.getByRole('combobox', { name: 'Pipeline', exact: true })
-    await list.click()
-    await page.getByRole('combobox', { name: 'Search: Pipeline' }).fill('enr')
-    await expect(page.getByRole('option')).toHaveCount(1)
-    await page.keyboard.press('Enter')
-    await expect(list).toHaveText('enrich_users')
+    const menu = await openFilter(page, 'Pipeline')
+    const box = menu.getByRole('textbox', { name: 'Search pipelines or folders' })
+    await expect(box).toBeFocused()
+    await page.keyboard.type('users')
+    // One of the two is deployed no more, but its runs are still listed.
+    await expect(menu.getByRole('checkbox')).toHaveCount(2)
+    await expect(menu).toContainText(/UsersEU\s*not deployed\s*1/)
+    await menu.getByRole('button', { name: 'Select all 2 found' }).click()
+    await expect(rows(page)).toHaveCount(2)
+    expect(search(page)).toBe('pipeline=enrich_users&pipeline=UsersEU')
+    await expect.poll(() => api.sent('GET', LIST).filter((c) => c.query.limit === '16').at(-1)!.pipelines).toEqual(['enrich_users', 'UsersEU'])
+    await box.fill('')
+    // What is ticked was not taken away by the search, and the others still count their runs.
+    await expect(menu.getByRole('checkbox', { checked: true })).toHaveCount(2)
+    await expect(menu.getByText('orders_sync').locator('..').locator('..')).toContainText('2')
+    await menu.getByRole('checkbox', { name: /UsersEU/ }).click()
     await expect(rows(page)).toHaveCount(1)
-    expect(search(page)).toBe('pipeline=enrich_users')
-    expect(asked(api).at(-1)!.pipeline).toBe('enrich_users')
-    await pick(page, list, 'All pipelines')
-    await expect(rows(page)).toHaveCount(3)
+    await box.fill('nothing like it')
+    await expect(menu).toContainText('No pipeline matches.')
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: 'Clear Pipeline' }).click()
+    await expect(rows(page)).toHaveCount(4)
     expect(search(page)).toBe('')
+  })
+
+  test('many pipelines are shortened above the list', async ({ page, server }) => {
+    await open(page, '/executions?pipeline=a&pipeline=b&pipeline=c&pipeline=d', server)
+    await expect(chips(page)).toContainText('Pipeline: a, b and 2 more')
+  })
+
+  test('a run is found by its ID on any page, asked once the typing stops', async ({ page, api, server }) => {
+    api.db.executions = []
+    many(api, 30)
+    api.db.executions.push(execution({ execution_id: 'sched-nightly-5e6f7a8b', triggered_by: 'schedule', created_at: ago(900) }))
+    await open(page, '/executions', server)
+    await expect(rows(page)).toHaveCount(15)
+    const menu = await openFilter(page, 'Execution')
+    // As the list shows it: the ending of a schedule's run.
+    await menu.getByRole('textbox', { name: 'Execution ID' }).pressSequentially('5E6F7A8B')
+    await expect(rows(page)).toHaveCount(1)
+    expect(search(page)).toBe('id=5E6F7A8B')
+    expect(asked(api).filter((q) => q.id).every((q) => q.id === '5E6F7A8B')).toBe(true)
+    await menu.getByRole('button', { name: 'Clear this filter' }).click()
+    await expect(rows(page)).toHaveCount(15)
   })
 
   test('without history the ranges end at a day', async ({ page, api, server }) => {
     api.db.executions.push(execution({ execution_id: 'e-day-0004', state: 'completed', created_at: ago(60 * 10), completed_at: ago(60 * 9) }))
     await open(page, '/executions', server)
-    const range = page.getByRole('combobox', { name: 'Time range' })
-    await expect(range).toContainText('Any time (about a day kept)')
-    await range.click()
-    for (const name of ['Last 7 days (needs history)', 'Last 30 days (needs history)']) await expect(page.getByRole('option', { name })).toHaveAttribute('aria-disabled', 'true')
-    await page.getByRole('option', { name: 'Last 6 hours' }).click()
+    const menu = await openFilter(page, 'Started')
+    await expect(menu.getByRole('button', { name: 'Any time (about a day kept)' })).toHaveAttribute('aria-pressed', 'true')
+    for (const name of ['Last 7 days (needs history)', 'Last 30 days (needs history)']) await expect(menu.getByRole('button', { name })).toBeDisabled()
+    await menu.getByRole('button', { name: 'Last 6 hours' }).click()
     await expect(rows(page)).toHaveCount(3)
     expect(search(page)).toBe('range=6h')
     const hours = (Date.now() - Date.parse(asked(api).at(-1)!.since)) / 3_600_000
     expect(hours).toBeGreaterThan(5.98)
     expect(hours).toBeLessThan(6.02)
-    await pick(page, range, 'Last 24 hours')
+    await menu.getByRole('button', { name: 'Last 24 hours' }).click()
     await expect(rows(page)).toHaveCount(4)
-    await pick(page, range, /^Any time/)
+    await menu.getByRole('button', { name: /^Any time/ }).click()
     await expect.poll(() => search(page)).toBe('')
-    expect(asked(api).at(-1)!.since).toBeUndefined()
+    await expect.poll(() => asked(api).at(-1)!.since).toBeUndefined()
   })
 
   test('add up, start at the newest page again and are cleared together', async ({ page, api, server }) => {
@@ -231,39 +315,20 @@ test.describe('the filters', () => {
     await open(page, '/executions?state=failed', server)
     await next(page).click()
     await expect.poll(() => search(page)).toBe('state=failed&before=e-14')
-    await pick(page, page.getByRole('combobox', { name: 'Started by' }), 'Schedule')
+    await filterBy(page, 'Started by', /Schedule/)
     await expect.poll(() => search(page)).toBe('state=failed&trigger=schedule')
-    await pick(page, page.getByRole('combobox', { name: 'Time range' }), 'Last 24 hours')
-    await pick(page, page.getByRole('combobox', { name: 'Pipeline', exact: true }), 'orders_sync')
+    await filterBy(page, 'Started', 'Last 24 hours')
+    await filterBy(page, 'Pipeline', /orders_sync/)
+    await sortBy(page, 'jobs, most first')
     await expect.poll(() => asked(api).at(-1)).toMatchObject({ state: 'failed', triggered_by: 'schedule', pipeline: 'orders_sync' })
-    expect(asked(api).at(-1)!.before).toBeUndefined()
-    await page.getByRole('button', { name: 'Clear filters' }).click()
-    expect(search(page)).toBe('')
-    await expect(page.getByRole('button', { name: 'Clear filters' })).toBeHidden()
-    await expect(state(page, 'All')).toHaveAttribute('aria-pressed', 'true')
-  })
-
-  test('the text box reads only the page shown, by pipeline or by ID', async ({ page, api, server }) => {
-    api.db.executions[2].pipeline_name = 'UsersEU'
-    await open(page, '/executions', server)
-    await expect(rows(page)).toHaveCount(3)
-    const before = asked(api).length
-    await filterBox(page).pressSequentially('userse')
-    await expect(rows(page)).toHaveCount(1)
-    await expect(rows(page)).toContainText('UsersEU')
-    expect(search(page)).toBe('q=userse')
-    await filterBox(page).fill(' E-DONE')
-    await expect(rows(page)).toHaveCount(1)
-    await expect(rows(page)).toContainText('orders_sync')
-    // Only the poll may have asked since, never for the text.
-    expect(asked(api).slice(before).every((q) => !('q' in q))).toBe(true)
-
-    await filterBox(page).fill('nothing like it')
-    await expect(page.getByRole('heading', { name: 'No execution on this page matches' })).toBeVisible()
-    await expect(page.getByText('The text filter reads only the page shown; page on, or clear it.')).toBeVisible()
-    await page.getByRole('main').getByRole('button', { name: 'Clear filters' }).last().click()
-    await expect(rows(page)).toHaveCount(3)
-    await expect(filterBox(page)).toHaveValue('')
+    await expect.poll(() => asked(api).at(-1)!.before).toBeUndefined()
+    for (const text of ['20 runs', 'Started: Last 24 hours', 'Pipeline: orders_sync', 'Started by: Schedule', 'State: Failed']) await expect(chips(page)).toContainText(text)
+    await page.getByRole('button', { name: 'Clear State' }).click()
+    await expect.poll(() => search(page)).not.toContain('state=')
+    await page.getByRole('button', { name: 'Clear all' }).click()
+    // The order is not a filter.
+    expect(search(page)).toBe('sort=jobs')
+    await expect(chips(page)).toBeHidden()
   })
 })
 
@@ -272,14 +337,14 @@ test.describe('the pages', () => {
     api.db.executions = []
     many(api, 40)
     await open(page, '/executions', server)
-    await expect(page.getByText('1–15', { exact: true })).toBeVisible()
+    await expect(page.getByText(/^1–15 of/)).toBeVisible()
     await next(page).click()
-    await expect(page.getByText('16–30', { exact: true })).toBeVisible()
-    await expect(page.getByText('Page 2')).toBeVisible()
+    await expect(page.getByText('16–30 of 40 runs')).toBeVisible()
+    await expect(page.getByText(/^Page 2/)).toBeVisible()
     expect(search(page)).toBe('before=e-14')
-    expect(asked(api).at(-1)!.before).toBe('e-14')
+    await expect.poll(() => asked(api).at(-1)!.before).toBe('e-14')
     await next(page).click()
-    await expect(page.getByText('31–40 of 40')).toBeVisible()
+    await expect(page.getByText('31–40 of 40 runs')).toBeVisible()
     await expect(rows(page)).toHaveCount(10)
     await expect(next(page)).toBeDisabled()
 
@@ -287,12 +352,12 @@ test.describe('the pages', () => {
     await page.getByRole('link', { name: 'Schedules' }).first().click()
     await titled(page, 'Schedules')
     await page.goBack()
-    await expect(page.getByText('31–40 of 40')).toBeVisible()
-    await expect(page.getByText('Page 3')).toBeVisible()
+    await expect(page.getByText('31–40 of 40 runs')).toBeVisible()
+    await expect(page.getByText(/^Page 3/)).toBeVisible()
     await previous(page).click()
-    await expect(page.getByText('16–30', { exact: true })).toBeVisible()
+    await expect(page.getByText('16–30 of 40 runs')).toBeVisible()
     await previous(page).click()
-    await expect(page.getByText('1–15', { exact: true })).toBeVisible()
+    await expect(page.getByText(/^1–15 of/)).toBeVisible()
     expect(search(page)).toBe('')
   })
 
@@ -300,14 +365,14 @@ test.describe('the pages', () => {
     api.db.executions = []
     many(api, 21)
     await open(page, '/executions?before=e-04', server)
-    await expect(page.getByText('15 older runs')).toBeVisible()
+    await expect(page.getByText('15 of 21 runs')).toBeVisible()
     await expect(page.getByText(/^Page \d/)).toBeHidden()
     await next(page).click()
-    await expect(page.getByText('1 older run', { exact: true })).toBeVisible()
+    await expect(page.getByText('1 of 21 runs')).toBeVisible()
     await previous(page).click()
     await expect.poll(() => search(page)).toBe('before=e-04')
     await previous(page).click()
-    await expect(page.getByText('Page 1')).toBeVisible()
+    await expect(page.getByText(/^Page 1/)).toBeVisible()
     expect(search(page)).toBe('')
   })
 })
@@ -328,36 +393,41 @@ test.describe('with history on', () => {
     await expect(rows(page)).toHaveCount(15)
     await expect(rows(page).nth(3)).toContainText('9 jobs · 3 failed')
     const sent = () => api.sent('GET', HISTORY).at(-1)!.query
-    expect(sent().limit).toBe('15')
+    await expect.poll(() => sent().limit).toBe('15')
     // "Any time" is as far back as the history answers for.
     expect((Date.now() - Date.parse(sent().from)) / 86_400_000).toBeCloseTo(30, 1)
     await next(page).click()
-    await expect(page.getByText('16–23 of 23')).toBeVisible()
+    await expect(page.getByText('16–23 of 23 runs')).toBeVisible()
     expect(search(page)).toBe('before=at-15')
-    expect(sent().cursor).toBe('at-15')
+    await expect.poll(() => sent().cursor).toBe('at-15')
     await previous(page).click()
-    await expect(page.getByText('1–15', { exact: true })).toBeVisible()
+    await expect(page.getByText(/^1–15 of/)).toBeVisible()
 
-    const range = page.getByRole('combobox', { name: 'Time range' })
-    await expect(range).toContainText('Any time (30 days kept)')
-    await pick(page, range, 'Last 24 hours')
+    const times = await openFilter(page, 'Started')
+    await expect(times.getByRole('button', { name: 'Any time (30 days kept)' })).toHaveAttribute('aria-pressed', 'true')
+    await times.getByRole('button', { name: 'Last 24 hours' }).click()
     await expect(rows(page)).toHaveCount(3)
-    await pick(page, range, 'Last 7 days')
+    await times.getByRole('button', { name: 'Last 7 days' }).click()
     await expect(rows(page)).toHaveCount(15)
     await expect.poll(() => (Date.now() - Date.parse(sent().from)) / 86_400_000).toBeCloseTo(7, 1)
-    await pick(page, range, 'Last 30 days')
+    await times.getByRole('button', { name: 'Last 30 days' }).click()
     expect(search(page)).toBe('range=30d')
+    await page.keyboard.press('Escape')
 
-    await state(page, 'Active').click()
+    await filterBy(page, 'State', /Running/)
     await expect(rows(page)).toHaveCount(3)
-    expect(sent().state).toBe('pending,running,paused')
-    await state(page, 'Failed').click()
-    await pick(page, page.getByRole('combobox', { name: 'Pipeline', exact: true }), 'orders_sync')
+    await expect(chips(page)).toContainText('3 runs')
+    await filterBy(page, 'State', /Running/, /Failed/)
+    await filterBy(page, 'Pipeline', /orders_sync/)
     await expect(rows(page)).toHaveCount(15)
-    expect(sent()).toMatchObject({ state: 'failed', pipeline: 'orders_sync' })
-    await pick(page, page.getByRole('combobox', { name: 'Started by' }), 'DLQ')
-    await expect(page.getByText('orders_sync has no failed runs in this range.')).toBeVisible()
-    expect(sent()).toMatchObject({ state: 'failed', triggered_by: 'dlq' })
+    await expect.poll(sent).toMatchObject({ state: 'failed', pipeline: 'orders_sync' })
+    await expect(chips(page)).toContainText('20 runs')
+    const counted = () => api.sent('GET', /^\/analytics\/executions\/counts$/).at(-1)!.query
+    await expect.poll(counted).toMatchObject({ state: 'failed', pipeline: 'orders_sync' })
+    expect((Date.now() - Date.parse(counted().from)) / 86_400_000).toBeCloseTo(30, 1)
+    await filterBy(page, 'Started by', /DLQ/)
+    await expect(page.getByRole('heading', { name: 'No executions match these filters' })).toBeVisible()
+    await expect.poll(sent).toMatchObject({ state: 'failed', triggered_by: 'dlq' })
   })
 
   test('a row the history kept no counts of shows none', async ({ page, api, server }) => {
@@ -368,18 +438,16 @@ test.describe('with history on', () => {
     await open(page, '/executions', server)
     await expect(rows(page)).toHaveCount(1)
     await expect(rows(page)).toContainText('Planning did not finish')
-    await expect(rows(page).getByRole('cell').nth(4)).toHaveText('—')
+    await expect(rows(page).getByRole('cell').nth(5)).toHaveText('—')
   })
 
   test('a history of fewer days turns off the ranges it cannot answer', async ({ page, api, server }) => {
     api.db.history = history({ status: historyStatus({ max_range_days: 5 }) })
     await open(page, '/executions', server)
-    const range = page.getByRole('combobox', { name: 'Time range' })
-    await expect(range).toContainText('Any time (5 days kept)')
-    await range.click()
-    await expect(page.getByRole('option', { name: 'Last 24 hours' })).not.toHaveAttribute('aria-disabled', 'true')
-    await expect(page.getByRole('option', { name: 'Last 7 days', exact: true })).toHaveAttribute('aria-disabled', 'true')
-    await expect(page.getByRole('option', { name: 'Last 30 days (5 days kept)' })).toHaveAttribute('aria-disabled', 'true')
+    const menu = await openFilter(page, 'Started')
+    await expect(menu.getByRole('button', { name: 'Any time (5 days kept)' })).toBeVisible()
+    await expect(menu.getByRole('button', { name: 'Last 24 hours' })).toBeEnabled()
+    for (const name of ['Last 7 days (5 days kept)', 'Last 30 days (5 days kept)']) await expect(menu.getByRole('button', { name })).toBeDisabled()
   })
 
   test('starts from the newest page when the history comes on under a later one', async ({ page, api, server }) => {
@@ -390,12 +458,12 @@ test.describe('with history on', () => {
     await open(page, '/executions', server)
     await expect(rows(page)).toHaveCount(15)
     await next(page).click()
-    await expect(page.getByText('16–23 of 23')).toBeVisible()
+    await expect(page.getByText('16–23 of 23 runs')).toBeVisible()
     expect(api.sent('GET', HISTORY)).toHaveLength(0)
     mend()
     // The next reading of everything, every 15 s, finds the history on.
     await page.clock.runFor(16_000)
-    await expect(page.getByText('Page 1')).toBeVisible()
+    await expect(page.getByText(/^Page 1/)).toBeVisible()
     await expect(rows(page)).toHaveCount(15)
     await expect.poll(() => search(page)).toBe('')
     // A cursor of Postgres means nothing to the history.
@@ -440,11 +508,23 @@ test.describe('when the list cannot be read', () => {
     await open(page, '/executions?before=e-gone', server)
     const section = page.locator('section').filter({ has: page.getByRole('heading', { name: 'The executions could not be read' }) })
     await expect(section).toContainText('before: no execution e-gone')
-    await expect(section.getByText(/Loading|No results|older run/)).toBeHidden()
+    await expect(section.getByText(/Loading|No results| runs?$/)).toBeHidden()
     mend()
     api.db.executions.push(execution({ execution_id: 'e-gone', created_at: ago(50) }))
     await expect(rows(page)).toHaveCount(1)
-    await expect(page.getByText('1 older run', { exact: true })).toBeVisible()
+    await expect(page.getByText('1 of 4 runs')).toBeVisible()
+  })
+
+  test('the list is shown all the same when only the counts cannot be read', async ({ page, api, server }) => {
+    api.fail('GET', /^\/executions\/counts$/, 502, { error: 'The manager is unavailable' })
+    many(api, 20)
+    await open(page, '/executions', server)
+    await expect(page.getByText('1–15', { exact: true })).toBeVisible()
+    await expect(page.getByText('Page 1', { exact: true })).toBeVisible()
+    await expect((await openFilter(page, 'State')).getByRole('checkbox')).toHaveCount(6)
+    await page.keyboard.press('Escape')
+    await next(page).click()
+    await expect(page.getByText('16–23 of 23 runs')).toBeVisible()
   })
 
   test('the last answer stays, and is said to be the last', async ({ page, api, server }) => {
@@ -548,11 +628,11 @@ test('a refusal for a list that was left is not told of the next one', async ({ 
   await expect(rows(page)).toHaveCount(3)
   const release = server.hold('GET', LIST)
   const mend = api.fail('GET', LIST, 422, { detail: 'state: not one of the known ones' })
-  await state(page, 'Failed').click()
+  await filterBy(page, 'State', /Failed/)
   await expect.poll(() => asked(api).at(-1)!.state).toBe('failed')
   mend()
   const refused = page.waitForResponse((r) => r.url().includes('state=failed'))
-  await state(page, 'All').click()
+  await page.getByRole('button', { name: 'Clear State' }).click()
   release()
   expect((await refused).status()).toBe(422)
   await expect(rows(page)).toHaveCount(3)

@@ -101,12 +101,12 @@ export const LESSONS: Lesson[] = [
     steps: [
       {
         title: 'Show only the failed runs',
-        text: 'Executions lists every run, newest first.',
+        text: 'Executions lists every run, newest first. A column’s name opens its filter, its arrow sorts.',
         target: 'run-states',
         on: (at) => at.pathname === '/executions' && param(at, 'state') !== 'failed',
         go: () => '/executions',
-        task: { text: 'Select Failed.', done: (at) => at.pathname === '/executions' && param(at, 'state') === 'failed' },
-        missing: 'The filters are still loading.',
+        task: { text: 'Select State, then Failed.', done: (at) => at.pathname === '/executions' && param(at, 'state') === 'failed' },
+        missing: 'The list is still loading.',
       },
       {
         title: 'Open one',

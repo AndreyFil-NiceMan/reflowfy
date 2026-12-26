@@ -52,6 +52,18 @@ class ExecutionSummary(Answer):
     records_deduplicated: Optional[int] = None
 
 
+class RunCounts(Answer):
+    """``GET /executions/counts``: ``total`` is how many runs the list holds with the filters
+    asked for; the rest, how many each choice of a filter would show with the others kept."""
+
+    total: int
+    pipelines: Dict[str, int]
+    states: Dict[str, int]
+    triggers: Dict[str, int]
+    # ``failed``: with one or more failed jobs; ``none``: completed without any.
+    jobs: Dict[str, int]
+
+
 class ExecutionRow(ExecutionSummary):
     """An execution row with its runtime parameters (redacted; a push run's records as
     ``{"count": n}``)."""

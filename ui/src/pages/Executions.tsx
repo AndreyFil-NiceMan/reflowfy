@@ -1,83 +1,172 @@
-import { useEffect, useEffectEvent, useMemo, useState } from 'react'
+import { useEffect, useEffectEvent, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
 import { serverNow } from '../api/client'
-import { useExecutionList, useExecutionPage, useMaxRangeDays, useStore } from '../api/store'
-import type { ExecutionStateFilter } from '../api/executionQuery'
-import type { Execution } from '../api/types'
-import { Pick, SearchPick, Segmented } from '../components/controls'
+import type { ExecutionFilters, JobFilter, RunSort } from '../api/executionQuery'
+import { useExecutionList, useExecutionPage, useMaxRangeDays, useRunCounts, useStore } from '../api/store'
+import type { Execution, ExecutionState } from '../api/types'
+import { Choice, ColumnHeader, type ColumnSort, type Direction } from '../components/ColumnHeader'
 import { Crumbs } from '../components/Crumbs'
 import { RunLink } from '../components/RunLink'
 import { runAddress } from '../lib/runAddress'
 import { useLevel } from '../components/levels'
-import { CopyText, Empty, JobsCell, Skeleton, StateBadge, useLoaded } from '../components/bits'
+import { CopyText, Empty, JobsCell, Skeleton, StateBadge } from '../components/bits'
 import { useAddressParams } from '../lib/addressParams'
-import { TRIGGER_LABEL, clock, dayWord, duration, isIdOf, num, plural, shortId, triggerLabel } from '../lib/format'
+import { TRIGGER_LABEL, clock, dayWord, duration, num, plural, shortId, triggerLabel } from '../lib/format'
+import { OPEN_RUN } from '../lib/states'
 import { Card } from '@/components/ui/card'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Button } from '@/components/ui/button'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Table, TableBody, TableCell, TableHeader, TableRow } from '@/components/ui/table'
 
-const STATE_FILTERS: { value: ExecutionStateFilter; label: string }[] = [
-  { value: 'all', label: 'All' },
-  { value: 'active', label: 'Active' },
-  { value: 'failed', label: 'Failed' },
-  { value: 'completed', label: 'Completed' },
-  { value: 'cancelled', label: 'Cancelled' },
-]
-const RANGES: Record<string, number | null> = { '6h': 6, '24h': 24, '7d': 24 * 7, '30d': 24 * 30, all: null }
+const STATES: ExecutionState[] = ['running', 'pending', 'paused', 'completed', 'failed', 'cancelled']
+const RANGES: Record<string, { hours: number; label: string }> = {
+  '6h': { hours: 6, label: 'Last 6 hours' },
+  '24h': { hours: 24, label: 'Last 24 hours' },
+  '7d': { hours: 24 * 7, label: 'Last 7 days' },
+  '30d': { hours: 24 * 30, label: 'Last 30 days' },
+}
+const JOBS: Record<JobFilter, string> = { failed: 'With failed jobs', none: 'No jobs' }
+/** For each order: what the foot calls it, and the words for descending and ascending. */
+const SORTS: Record<RunSort, { name: string; desc: string; asc: string }> = {
+  created_at: { name: 'start', desc: 'newest first', asc: 'oldest first' },
+  pipeline: { name: 'pipeline', desc: 'last name first', asc: 'first name first' },
+  jobs: { name: 'jobs', desc: 'most first', asc: 'fewest first' },
+  records_out: { name: 'records out', desc: 'most first', asc: 'fewest first' },
+  duration: { name: 'time taken', desc: 'longest first', asc: 'shortest first' },
+}
+const FILTERS = ['range', 'pipeline', 'trigger', 'id', 'jobs', 'state']
 const PAGE = 15
+/** More pipelines than this in one address are more than some proxies let through. */
+const SELECT_ALL_MAX = 100
 /** For each later page that was paged to: the cursor of the page before it (null: the newest), so
  * Previous goes back exactly, also after the browser's Back and from another page of the console.
  * Keyed by the list as well, since one run's id can be a cursor of two lists. */
 const pageBefore = new Map<string, string | null>()
 
-function took(e: Execution, now: number) {
-  const end = e.completed_at ? Date.parse(e.completed_at) : now
-  return end - Date.parse(e.created_at)
+const took = (e: Execution, now: number) => (e.completed_at ? Date.parse(e.completed_at) : now) - Date.parse(e.created_at)
+const capital = (text: string) => text[0].toUpperCase() + text.slice(1)
+const toggled = <T,>(all: T[], one: T) => (all.includes(one) ? all.filter((x) => x !== one) : [...all, one])
+
+/** The choices the address holds of each filter that takes several. */
+function picked(params: URLSearchParams) {
+  const listed = (name: string) => (params.get(name) ?? '').split(',').filter(Boolean)
+  return {
+    // A link may say `active` for every state a run is open in.
+    state: [...new Set(listed('state').flatMap((s) => (s === 'active' ? OPEN_RUN : [s as ExecutionState])))],
+    pipeline: params.getAll('pipeline').filter(Boolean),
+    trigger: listed('trigger'),
+    jobs: listed('jobs') as JobFilter[],
+  }
 }
 
-/** One page of the manager's list at a time: the state, pipeline, trigger and range filters
- * and the paging are the manager's (`GET /executions`), so a deployment with a million runs
- * pages through them; the text box and the sort work on the page shown. */
-export function Executions() {
+/** `value` once it has stood still for a moment, so the manager is not asked for every letter. */
+function useSettled(value: string, ms = 300) {
+  const [settled, setSettled] = useState(value)
+  useEffect(() => {
+    const t = window.setTimeout(() => setSettled(value), ms)
+    return () => window.clearTimeout(t)
+  }, [value, ms])
+  return value === '' ? '' : settled
+}
+
+/** The pipelines to pick from: those deployed, and any other that has runs or is picked. */
+function PipelineMenu({ chosen, counts, onChange }: { chosen: string[]; counts: Record<string, number> | null; onChange: (next: (names: string[]) => string[]) => void }) {
   const pipelines = useStore((s) => s.pipelines)
+  const [text, setText] = useState('')
+  const deployed = new Set(pipelines.map((p) => p.name))
+  const others = [...new Set([...chosen, ...Object.keys(counts ?? {})])].filter((name) => !deployed.has(name)).sort()
+  const wanted = text.trim().toLowerCase()
+  const found = [...pipelines.map((p) => ({ name: p.name, folder: p.folder })), ...others.map((name) => ({ name, folder: 'not deployed' }))].filter((p) =>
+    `${p.folder}/${p.name}`.toLowerCase().includes(wanted),
+  )
+  return (
+    <>
+      <InputGroup className="mb-1.5 h-8">
+        <InputGroupInput placeholder="Search pipelines or folders" aria-label="Search pipelines or folders" value={text} onChange={(e) => setText(e.target.value)} />
+        <InputGroupAddon>
+          <Search aria-hidden="true" />
+        </InputGroupAddon>
+      </InputGroup>
+      <div className="max-h-64 overflow-y-auto">
+        {found.map((p) => (
+          <Choice key={p.name} on={chosen.includes(p.name)} onChange={() => onChange((names) => toggled(names, p.name))} count={counts && (counts[p.name] ?? 0)}>
+            <span className="truncate" title={p.name}>
+              {p.name}
+            </span>
+            {p.folder && <span className="text-xs text-muted-foreground">{p.folder}</span>}
+          </Choice>
+        ))}
+        {found.length === 0 && <p className="px-2 py-3 text-sm text-muted-foreground">No pipeline matches.</p>}
+      </div>
+      {wanted && found.length > 1 && found.length <= SELECT_ALL_MAX && (
+        <button
+          type="button"
+          className="mt-1.5 cursor-pointer rounded-md px-2 py-1.5 text-left text-sm font-medium text-link hover:bg-accent"
+          onClick={() => onChange((names) => [...new Set([...names, ...found.map((p) => p.name)])])}
+        >
+          Select all {num(found.length)} found
+        </button>
+      )}
+    </>
+  )
+}
+
+/** One page of the manager's list at a time. The filters, the order and the counts are the
+ * manager's (`GET /executions`, `/executions/counts`, or the history's), so they are of every run
+ * and not of the page shown. */
+export function Executions() {
   const { history } = useLevel()
   const maxDays = useMaxRangeDays()
   const [params, change] = useAddressParams()
-  const [sort, setSort] = useState<{ key: 'started' | 'took' | 'jobs'; dir: 1 | -1 }>({ key: 'started', dir: -1 })
 
-  const state = (params.get('state') ?? 'all') as ExecutionStateFilter
-  const pipeline = params.get('pipeline') ?? ''
-  const trigger = params.get('trigger') ?? ''
-  const range = params.get('range') ?? 'all'
-  const q = params.get('q') ?? ''
+  const { state: states, pipeline: pipelines, trigger: triggers, jobs } = picked(params)
+  const range = params.get('range') ?? ''
+  const id = params.get('id') ?? ''
+  const sort = SORTS[params.get('sort') as RunSort] ? (params.get('sort') as RunSort) : 'created_at'
+  const order: Direction = params.get('order') === 'asc' ? 'asc' : 'desc'
   const before = params.get('before')
   const run = params.get('run')
   const at = useLocation()
   const navigate = useNavigate()
+
+  const chosen: ExecutionFilters = { states, pipelines, triggers, jobs, id: useSettled(id.trim()), hours: RANGES[range]?.hours ?? null, sort, order, before: null }
   // A cursor is one list's (Postgres's is a run's id, the history's its own): when the history
   // turns on or off under a later page, the cursor is dropped and the newest page read.
   const [cursorList, setCursorList] = useState<string | null>(null)
   const list = useExecutionList()
-  const pageKey = (cursor: string | null) => JSON.stringify([list, state, pipeline, trigger, range, cursor])
-  // The cursors of the pages before this one, the newest first. A link that opened a later page
-  // has none, and Previous goes to the newest page.
+  const pageKey = (cursor: string | null) => JSON.stringify([list, chosen, cursor])
+  // The cursors of the pages before this one, the first page's first. A link that opened a later
+  // page has none, and Previous goes to the first page.
   const cursors: (string | null)[] = []
   for (let c = pageBefore.get(pageKey(before)); c !== undefined; c = pageBefore.get(pageKey(c))) cursors.unshift(c)
   const foreign = before !== null && cursorList !== null && cursorList !== list
-  const page = useExecutionPage({ state, pipeline, trigger, hours: RANGES[range] ?? null, before: foreign ? null : before }, PAGE)
-  const loaded = useLoaded(`${state}${pipeline}${trigger}${range}${before}`, 250) && !page.loading
+  const page = useExecutionPage({ ...chosen, before: foreign ? null : before }, PAGE)
+  const { total: counted, counts } = useRunCounts(chosen)
+  const loaded = !page.loading
 
-  const set = (k: string, v: string) => {
+  const set = (name: string, value = '') =>
     change((p) => {
-      if (v) p.set(k, v)
-      else p.delete(k)
-      if (k !== 'before' && k !== 'q') p.delete('before')
-    }, k === 'q')
-  }
-  const clear = () => change((p) => [...p.keys()].forEach((k) => p.delete(k)))
-  const drop = useEffectEvent(() => set('before', ''))
+      if (value) p.set(name, value)
+      else p.delete(name)
+      if (name !== 'before') p.delete('before')
+    }, name === 'id')
+  /** Ticks a choice, or takes the tick away: of the choices as the last click left them. */
+  const toggle = (name: 'state' | 'trigger' | 'jobs', one: string) =>
+    change((p) => {
+      p.set(name, toggled<string>(picked(p)[name], one).join(','))
+      if (!p.get(name)) p.delete(name)
+      p.delete('before')
+    })
+  const pickPipelines = (next: (names: string[]) => string[]) =>
+    change((p) => {
+      const names = next(picked(p).pipeline)
+      p.delete('pipeline')
+      for (const name of names) p.append('pipeline', name)
+      p.delete('before')
+    })
+  const clear = () => change((p) => [...FILTERS, 'before'].forEach((name) => p.delete(name)))
+  const drop = useEffectEvent(() => set('before'))
   useEffect(() => {
     if (foreign) drop()
   }, [foreign])
@@ -89,28 +178,46 @@ export function Executions() {
   const newer = () => set('before', cursors[cursors.length - 1] ?? '')
 
   const now = serverNow()
-  const rows = useMemo(() => {
-    const t = q.trim().toLowerCase()
-    const found = page.rows.filter((e) => !t || isIdOf(e.execution_id, t) || e.pipeline_name.toLowerCase().includes(t))
-    const key = (e: Execution) => (sort.key === 'started' ? Date.parse(e.created_at) : sort.key === 'took' ? took(e, now) : e.total_jobs)
-    return found.sort((a, b) => (key(a) - key(b)) * sort.dir)
-  }, [page.rows, q, sort, now])
-
-  // Its number is known only when the pages were turned from the newest one.
+  // Until the next answer is here the last one stays, dimmed: the page does not jump while the
+  // choices of a filter are ticked.
+  const rows = page.error ? [] : loaded ? page.rows : page.old
+  // Its number is known only when the pages were turned from the first one.
   const known = before === null || cursors[0] === null
   const first = cursors.length * PAGE + 1
-  const filtered = Boolean(pipeline || trigger || q || range !== 'all' || state !== 'all')
+  const last = first + page.rows.length - 1
+  // The counts are read apart from the page, and less often: they never contradict it.
+  const total = known && !page.more ? last : counted === null ? null : Math.max(counted, known ? last + 1 : page.rows.length)
 
-  const sortBtn = (key: typeof sort.key, label: string) => (
-    <button
-      className="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap hover:text-foreground"
-      onClick={() => setSort((s) => ({ key, dir: s.key === key ? ((-s.dir) as 1 | -1) : -1 }))}
-      aria-label={`Sort by ${label}`}
-    >
-      {label}
-      {sort.key === key && (sort.dir === -1 ? <ArrowDown size={12} /> : <ArrowUp size={12} />)}
-    </button>
-  )
+  const chips = [
+    { name: 'Started', param: 'range', text: RANGES[range]?.label ?? '' },
+    { name: 'Pipeline', param: 'pipeline', text: pipelines.length > 3 ? `${pipelines.slice(0, 2).join(', ')} and ${pipelines.length - 2} more` : pipelines.join(', ') },
+    { name: 'Started by', param: 'trigger', text: triggers.map((t) => TRIGGER_LABEL[t as keyof typeof TRIGGER_LABEL] ?? t).join(', ') },
+    { name: 'Execution', param: 'id', text: id },
+    { name: 'Jobs', param: 'jobs', text: jobs.map((j) => JOBS[j] ?? j).join(', ') },
+    { name: 'State', param: 'state', text: states.map(capital).join(', ') },
+  ].filter((c) => c.text)
+
+  const sortBy = (key: RunSort): ColumnSort => {
+    const now = key === sort ? order : null
+    const next: Direction = now === null ? (key === 'pipeline' ? 'asc' : 'desc') : now === 'desc' ? 'asc' : 'desc'
+    return {
+      now,
+      says: `Sort by ${SORTS[key].name}, ${SORTS[key][next]}`,
+      onPress: () =>
+        change((p) => {
+          for (const name of ['sort', 'order', 'before']) p.delete(name)
+          if (key !== 'created_at') p.set('sort', key)
+          if (next === 'asc') p.set('order', next)
+        }),
+    }
+  }
+  const times = [
+    { value: '', label: history ? `Any time (${plural(maxDays, 'day')} kept)` : 'Any time (about a day kept)', off: false },
+    ...Object.entries(RANGES).map(([value, { hours, label }]) => {
+      const off = hours > 24 && (!history || maxDays < hours / 24)
+      return { value, off, label: off ? `${label} (${history ? `${plural(maxDays, 'day')} kept` : 'needs history'})` : label }
+    }),
+  ]
 
   return (
     <>
@@ -118,153 +225,188 @@ export function Executions() {
       <div className="page-head">
         <div>
           <h1>Executions</h1>
-          <p>Every run of every pipeline, newest first.</p>
+          <p>Every run of every pipeline. Select a column’s name to filter, its arrow to sort.</p>
         </div>
       </div>
 
-      <Card render={<section />}>
-        <div className="filters" role="search">
-          <Segmented aria-label="State" data-guide="run-states" value={state} choices={STATE_FILTERS} onChange={(v) => set('state', v === 'all' ? '' : v)} />
-          <InputGroup className="w-40 max-w-72 grow">
-            <InputGroupInput
-              placeholder="Filter this page"
-              aria-label="Filter this page by execution ID or pipeline"
-              value={q}
-              onChange={(e) => set('q', e.target.value)}
-            />
-            <InputGroupAddon>
-              <Search aria-hidden="true" />
-            </InputGroupAddon>
-          </InputGroup>
-          <SearchPick
-            label="Pipeline"
-            value={pipeline}
-            onChange={(v) => set('pipeline', v)}
-            options={[{ value: '', label: 'All pipelines' }, ...pipelines.map((p) => ({ value: p.name, label: p.name }))]}
-          />
-          <Pick
-            label="Started by"
-            value={trigger}
-            onChange={(v) => set('trigger', v)}
-            options={[
-              { value: '', label: 'Any trigger' },
-              ...Object.entries(TRIGGER_LABEL).map(([value, label]) => ({ value, label })),
-            ]}
-          />
-          <Pick
-            label="Time range"
-            value={range}
-            onChange={(v) => set('range', v === 'all' ? '' : v)}
-            options={[
-              { value: '6h', label: 'Last 6 hours' },
-              { value: '24h', label: 'Last 24 hours' },
-              { value: '7d', label: `Last 7 days${history ? '' : ' (needs history)'}`, disabled: !history || maxDays < 7 },
-              {
-                value: '30d',
-                label: `Last 30 days${history ? (maxDays < 30 ? ` (${plural(maxDays, 'day')} kept)` : '') : ' (needs history)'}`,
-                disabled: !history || maxDays < 30,
-              },
-              { value: 'all', label: history ? `Any time (${plural(maxDays, 'day')} kept)` : 'Any time (about a day kept)' },
-            ]}
-          />
-          {filtered && (
+      <Card render={<section />} className="gap-0 py-0">
+        {chips.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5 text-sm" role="group" aria-label="Filters">
+            {total !== null && loaded && !page.error && <b className="mr-1 font-medium tabular-nums">{plural(total, 'run')}</b>}
+            {chips.map((c) => (
+              <span key={c.name} className="inline-flex h-7 items-center gap-1.5 rounded-full border bg-muted/50 pr-1 pl-3">
+                <span className="text-muted-foreground">{c.name}:</span> {c.text}
+                <button type="button" aria-label={`Clear ${c.name}`} className="grid size-5 cursor-pointer place-items-center rounded-full hover:bg-accent" onClick={() => set(c.param)}>
+                  <X size={13} />
+                </button>
+              </span>
+            ))}
             <Button variant="ghost" size="sm" onClick={clear}>
-              <X /> Clear filters
+              Clear all
             </Button>
-          )}
-        </div>
-
+          </div>
+        )}
         {page.note && !page.error && (
           <p role="status" className="px-4 py-2.5 text-sm text-warn">
             {page.note}
           </p>
         )}
+        <Table data-guide={rows.length > 0 ? 'runs' : undefined}>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent has-aria-expanded:bg-transparent">
+              <ColumnHeader
+                label="Started"
+                sort={sortBy('created_at')}
+                filter={{
+                  on: range in RANGES,
+                  onClear: () => set('range'),
+                  menu: times.map((t) => (
+                    <button
+                      key={t.value}
+                      type="button"
+                      aria-pressed={range === t.value}
+                      disabled={t.off}
+                      className="w-full cursor-pointer rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent disabled:pointer-events-none disabled:text-muted-foreground aria-pressed:font-medium aria-pressed:text-link"
+                      onClick={() => set('range', t.value)}
+                    >
+                      {t.label}
+                    </button>
+                  )),
+                }}
+              />
+              <ColumnHeader
+                label="Pipeline"
+                sort={sortBy('pipeline')}
+                filter={{
+                  on: pipelines.length > 0,
+                  onClear: () => set('pipeline'),
+                  width: 'w-80',
+                  menu: <PipelineMenu chosen={pipelines} counts={counts && counts.pipelines} onChange={pickPipelines} />,
+                }}
+              />
+              <ColumnHeader
+                label="Started by"
+                filter={{
+                  on: triggers.length > 0,
+                  onClear: () => set('trigger'),
+                  menu: Object.entries(TRIGGER_LABEL).map(([t, label]) => (
+                    <Choice key={t} on={triggers.includes(t)} onChange={() => toggle('trigger', t)} count={counts && (counts.triggers[t] ?? 0)}>
+                      {label}
+                    </Choice>
+                  )),
+                }}
+              />
+              <ColumnHeader
+                label="Execution"
+                filter={{
+                  on: id !== '',
+                  onClear: () => set('id'),
+                  width: 'w-72',
+                  menu: (
+                    <InputGroup className="h-8">
+                      <InputGroupInput placeholder="Paste or type an ID" aria-label="Execution ID" value={id} onChange={(e) => set('id', e.target.value)} />
+                      <InputGroupAddon>
+                        <Search aria-hidden="true" />
+                      </InputGroupAddon>
+                    </InputGroup>
+                  ),
+                }}
+              />
+              <ColumnHeader
+                label="Jobs"
+                sort={sortBy('jobs')}
+                filter={{
+                  on: jobs.length > 0,
+                  onClear: () => set('jobs'),
+                  menu: (Object.keys(JOBS) as JobFilter[]).map((j) => (
+                    <Choice key={j} on={jobs.includes(j)} onChange={() => toggle('jobs', j)} count={counts && (counts.jobs[j] ?? 0)}>
+                      {JOBS[j]}
+                    </Choice>
+                  )),
+                }}
+              />
+              <ColumnHeader label="Records out" right sort={sortBy('records_out')} />
+              <ColumnHeader label="Took" sort={sortBy('duration')} />
+              <ColumnHeader
+                label="State"
+                filter={{
+                  on: states.length > 0,
+                  onClear: () => set('state'),
+                  width: 'w-52',
+                  guide: 'run-states',
+                  menu: STATES.map((s) => (
+                    <Choice key={s} on={states.includes(s)} onChange={() => toggle('state', s)} count={counts && (counts.states[s] ?? 0)}>
+                      <StateBadge state={s} />
+                    </Choice>
+                  )),
+                }}
+              />
+            </TableRow>
+          </TableHeader>
+          <TableBody aria-busy={!loaded} className="aria-busy:opacity-60">
+            {rows.map((e) => (
+              <TableRow key={e.execution_id} className="run-row cursor-pointer" data-open={e.execution_id === run ? '' : undefined} onClick={() => navigate(runAddress(at, e.execution_id))}>
+                <TableCell className="num">
+                  {clock(e.created_at)}
+                  {dayWord(e.created_at) && <span className="sub">{dayWord(e.created_at)}</span>}
+                </TableCell>
+                <TableCell>
+                  <RunLink id={e.execution_id} className="primary-cell" onClick={(ev) => ev.stopPropagation()}>
+                    {e.pipeline_name}
+                  </RunLink>
+                  <span className="sub">
+                    {[e.mode, e.parent_execution_id && `depth ${e.depth}`].filter(Boolean).join(' · ')}
+                  </span>
+                  {e.reason && (
+                    <span className="sub max-w-[24ch] truncate" title={e.reason}>
+                      {e.reason}
+                    </span>
+                  )}
+                </TableCell>
+                <TableCell className="whitespace-nowrap text-muted-foreground">{triggerLabel(e.triggered_by)}</TableCell>
+                <TableCell>
+                  <CopyText text={e.execution_id}>
+                    <span className="mono">{shortId(e.execution_id)}</span>
+                  </CopyText>
+                </TableCell>
+                <TableCell className="jobs-cell">
+                  <JobsCell e={e}>
+                    {e.jobs.failed > 0 && (
+                      <span style={{ color: 'var(--fail)', fontWeight: 600 }}> · {num(e.jobs.failed)} failed</span>
+                    )}
+                  </JobsCell>
+                </TableCell>
+                <TableCell className="text-right">
+                  {e.state === 'pending' || !e.records_known ? <span className="dim">—</span> : num(e.records_out)}
+                </TableCell>
+                <TableCell className="num">
+                  {e.state === 'pending' ? '—' : duration(took(e, now))}
+                  {!e.completed_at && e.state !== 'pending' && <span className="sub">so far</span>}
+                </TableCell>
+                <TableCell>
+                  <StateBadge state={e.state} />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
         {page.error ? (
           <Empty title="The executions could not be read">{page.error}</Empty>
-        ) : !loaded ? (
+        ) : rows.length > 0 ? null : !loaded ? (
           <Skeleton rows={8} />
-        ) : rows.length === 0 ? (
+        ) : chips.length > 0 ? (
           <Empty
-            title={q && page.rows.length ? 'No execution on this page matches' : 'No executions match these filters'}
+            title="No executions match these filters"
             action={
               <Button variant="outline" onClick={clear}>
-                Clear filters
+                Clear all filters
               </Button>
             }
           >
-            {q && page.rows.length
-              ? 'The text filter reads only the page shown; page on, or clear it.'
-              : pipeline
-                ? `${pipeline} has no ${state === 'all' ? '' : state + ' '}runs in this range.`
-                : 'Widen the time range or pick another state.'}
+            Clear one of the filters above, or all of them.
           </Empty>
         ) : (
-            <Table data-guide="runs">
-              <TableHeader>
-                <TableRow>
-                  <TableHead scope="col" aria-sort={sort.key === 'started' ? (sort.dir === -1 ? 'descending' : 'ascending') : 'none'}>
-                    {sortBtn('started', 'Started')}
-                  </TableHead>
-                  <TableHead scope="col">Pipeline</TableHead>
-                  <TableHead scope="col">Execution</TableHead>
-                  <TableHead scope="col" aria-sort={sort.key === 'jobs' ? (sort.dir === -1 ? 'descending' : 'ascending') : 'none'}>
-                    {sortBtn('jobs', 'Jobs')}
-                  </TableHead>
-                  <TableHead scope="col" className="text-right">Records out</TableHead>
-                  <TableHead scope="col" aria-sort={sort.key === 'took' ? (sort.dir === -1 ? 'descending' : 'ascending') : 'none'}>
-                    {sortBtn('took', 'Took')}
-                  </TableHead>
-                  <TableHead scope="col">State</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {rows.map((e) => (
-                  <TableRow key={e.execution_id} className="run-row cursor-pointer" data-open={e.execution_id === run ? '' : undefined} onClick={() => navigate(runAddress(at, e.execution_id))}>
-                    <TableCell className="num">
-                      {clock(e.created_at)}
-                      {dayWord(e.created_at) && <span className="sub">{dayWord(e.created_at)}</span>}
-                    </TableCell>
-                    <TableCell>
-                      <RunLink id={e.execution_id} className="primary-cell" onClick={(ev) => ev.stopPropagation()}>
-                        {e.pipeline_name}
-                      </RunLink>
-                      <span className="sub">
-                        {triggerLabel(e.triggered_by)}
-                        {e.parent_execution_id && ` · depth ${e.depth}`}
-                        {e.mode && ` · ${e.mode}`}
-                      </span>
-                      {e.reason && (
-                        <span className="sub max-w-[34ch] truncate" title={e.reason}>
-                          {e.reason}
-                        </span>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <CopyText text={e.execution_id}>
-                        <span className="mono">{shortId(e.execution_id)}</span>
-                      </CopyText>
-                    </TableCell>
-                    <TableCell className="jobs-cell">
-                      <JobsCell e={e}>
-                        {e.jobs.failed > 0 && (
-                          <span style={{ color: 'var(--fail)', fontWeight: 600 }}> · {num(e.jobs.failed)} failed</span>
-                        )}
-                      </JobsCell>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      {e.state === 'pending' || !e.records_known ? <span className="dim">—</span> : num(e.records_out)}
-                    </TableCell>
-                    <TableCell className="num">
-                      {e.state === 'pending' ? '—' : duration(took(e, now))}
-                      {!e.completed_at && e.state !== 'pending' && <span className="sub">so far</span>}
-                    </TableCell>
-                    <TableCell>
-                      <StateBadge state={e.state} />
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+          <Empty title="No executions">Nothing has run yet, or its runs are no longer kept.</Empty>
         )}
         <div className="table-foot">
           <span className="num">
@@ -272,18 +414,26 @@ export function Executions() {
               ? ''
               : !loaded
                 ? 'Loading…'
-                : page.rows.length === 0
+                : rows.length === 0
                   ? 'No results'
-                  : known
-                    ? `${num(first)}–${num(first + page.rows.length - 1)}${page.more ? '' : ` of ${num(first + page.rows.length - 1)}`}`
-                    : plural(page.rows.length, 'older run')}
+                  : `${known ? `${num(first)}–${num(last)}` : num(rows.length)}${total === null ? '' : ` of ${plural(total, 'run')}`}`}
           </span>
-          {sort.key !== 'started' && <span>Sorted within this page; pages go newest first.</span>}
+          {loaded && rows.length > 0 && (
+            <span>
+              Sorted by {SORTS[sort].name}
+              {sort !== 'pipeline' && `, ${SORTS[sort][order]}`}, over all pages
+            </span>
+          )}
           <div className="right">
             <Button variant="outline" size="icon-sm" aria-label="Previous page" disabled={!before} onClick={newer}>
               <ChevronLeft />
             </Button>
-            {known && <span className="num">Page {num(cursors.length + 1)}</span>}
+            {known && (
+              <span className="num">
+                Page {num(cursors.length + 1)}
+                {total !== null && ` of ${num(Math.max(1, Math.ceil(total / PAGE)))}`}
+              </span>
+            )}
             <Button variant="outline" size="icon-sm" aria-label="Next page" disabled={!page.more} onClick={older}>
               <ChevronRight />
             </Button>

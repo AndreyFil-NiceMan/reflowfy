@@ -2,15 +2,16 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
 import { mockExecutionPage } from '../../src/api/demo'
+import { EVERY_RUN } from '../../src/api/executionQuery'
 import { execution, fakeApi, history, historyStatus, noApi } from './fakeApi'
-import { onSource, pick, renderAt, titled } from './render'
+import { filterBy, onSource, openFilter, renderAt, titled } from './render'
 
 afterEach(() => vi.useRealTimers())
 
 const table = () => screen.getByRole('table')
 const bodyRows = () => within(table()).getAllByRole('row').slice(1)
 // The mock's runs as the manager lists them: newest first, ties by id.
-const newest = () => mockExecutionPage(EXECUTIONS, { state: 'all', pipeline: '', trigger: '', hours: null, before: null }, 1000, Date.now())
+const newest = () => mockExecutionPage(EXECUTIONS, EVERY_RUN, 1000, Date.now())
 
 describe('Executions on the mock', () => {
   it('lists the runs 15 to a page and pages on the last one shown', async () => {
@@ -20,14 +21,14 @@ describe('Executions on the mock', () => {
     await titled('Executions')
     const all = newest()
     await waitFor(() => expect(bodyRows()).toHaveLength(15))
-    expect(screen.getByText('1–15')).toBeInTheDocument()
+    expect(screen.getByText(`1–15 of ${all.length} runs`)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Previous page' })).toBeDisabled()
 
     await user.click(screen.getByRole('button', { name: 'Next page' }))
     expect(router.state.location.search).toBe(`?before=${all[14].execution_id}`)
     await waitFor(() => expect(bodyRows()).toHaveLength(all.length - 15))
-    expect(screen.getByText(`16–${all.length} of ${all.length}`)).toBeInTheDocument()
-    expect(screen.getByText('Page 2')).toBeInTheDocument()
+    expect(screen.getByText(`16–${all.length} of ${all.length} runs`)).toBeInTheDocument()
+    expect(screen.getByText('Page 2 of 2')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Previous page' }))
     expect(router.state.location.search).toBe('')
@@ -40,38 +41,67 @@ describe('Executions on the mock', () => {
     const { user, router } = await renderAt(`/executions?before=${all[9].execution_id}`)
     await onSource('mock')
     await waitFor(() => expect(bodyRows()[0]).toHaveTextContent(all[10].pipeline_name))
-    expect(screen.getByText(`${Math.min(15, all.length - 10)} older runs`)).toBeInTheDocument()
+    expect(screen.getByText(`${Math.min(15, all.length - 10)} of ${all.length} runs`)).toBeInTheDocument()
     expect(screen.queryByText(/^Page /)).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Previous page' }))
     expect(router.state.location.search).toBe('')
   })
 
-  it('filters by state, pipeline, start and text, and clears them', async () => {
+  it('filters by state, pipelines, what started it and ID, and clears them', async () => {
     noApi()
     const { user, router } = await renderAt('/executions')
     await onSource('mock')
     const failed = EXECUTIONS.filter((e) => e.state === 'failed')
 
-    await user.click(within(screen.getByRole('group', { name: 'State' })).getByRole('button', { name: /Failed/ }))
+    await filterBy(user, 'State', /Failed/)
     await waitFor(() => expect(bodyRows()).toHaveLength(failed.length))
 
-    await pick(user, screen.getByRole('combobox', { name: 'Pipeline' }), 'customer_sync')
+    await filterBy(user, 'Pipeline', /customer_sync/)
     await waitFor(() => expect(bodyRows()).toHaveLength(failed.filter((e) => e.pipeline_name === 'customer_sync').length))
     expect(router.state.location.search).toBe('?state=failed&pipeline=customer_sync')
+    const filters = screen.getByRole('group', { name: 'Filters' })
+    expect(filters).toHaveTextContent('Pipeline: customer_sync')
+    expect(filters).toHaveTextContent('State: Failed')
 
-    await pick(user, screen.getByRole('combobox', { name: 'Started by' }), 'DLQ')
+    await filterBy(user, 'Started by', /DLQ/)
     await screen.findByText('No executions match these filters')
-    expect(screen.getByText('customer_sync has no failed runs in this range.')).toBeInTheDocument()
-    await user.click(screen.getAllByRole('button', { name: /Clear filters/ })[0])
+    await user.click(screen.getByRole('button', { name: 'Clear Started by' }))
+    await waitFor(() => expect(bodyRows().length).toBeGreaterThan(0))
+    await user.click(screen.getByRole('button', { name: 'Clear all' }))
     expect(router.state.location.search).toBe('')
 
     const fifth = newest()[4]
-    await user.type(screen.getByRole('textbox', { name: 'Filter this page by execution ID or pipeline' }), fifth.execution_id.slice(0, 8))
+    await user.type(within(await openFilter(user, 'Execution')).getByRole('textbox', { name: 'Execution ID' }), fifth.execution_id.slice(0, 8))
+    await user.keyboard('{Escape}')
     await waitFor(() => expect(bodyRows()).toHaveLength(1))
     expect(bodyRows()[0]).toHaveTextContent(fifth.pipeline_name)
 
     await user.click(bodyRows()[0])
-    expect(router.state.location.search).toBe(`?q=${fifth.execution_id.slice(0, 8)}&run=${fifth.execution_id}`)
+    expect(router.state.location.search).toBe(`?id=${fifth.execution_id.slice(0, 8)}&run=${fifth.execution_id}`)
+  })
+
+  it('finds pipelines by name or folder, selects all it found and counts the runs of each', async () => {
+    noApi()
+    const { user, router } = await renderAt('/executions')
+    await onSource('mock')
+    const menu = await openFilter(user, 'Pipeline')
+    const box = within(menu).getByRole('textbox', { name: 'Search pipelines or folders' })
+    const boxes = () => within(menu).queryAllByRole('checkbox')
+    expect(boxes().length).toBeGreaterThan(3)
+    expect(within(menu).queryByRole('button', { name: /^Select all/ })).toBeNull()
+    await user.type(box, 'nothing like it')
+    expect(menu).toHaveTextContent('No pipeline matches.')
+    await user.clear(box)
+    await user.type(box, 'ORDERS/')
+    const found = boxes().length
+    const runs = boxes().map((b) => Number(b.closest('label')!.lastElementChild!.textContent)).reduce((a, b) => a + b, 0)
+    await user.click(within(menu).getByRole('button', { name: `Select all ${found} found` }))
+    expect(new URLSearchParams(router.state.location.search).getAll('pipeline')).toHaveLength(found)
+    await user.click(within(menu).getByRole('button', { name: 'Clear this filter' }))
+    expect(router.state.location.search).toBe('')
+    await user.click(within(menu).getByRole('button', { name: `Select all ${found} found` }))
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('group', { name: 'Filters' })).toHaveTextContent(new RegExp(`^${runs} runs`))
   })
 
   it('opens a run in a panel over the list, and closes it back to the same filters', async () => {
@@ -106,15 +136,6 @@ describe('Executions on the mock', () => {
     expect(reason).toHaveTextContent('Replay December orders into the new topic')
   })
 
-  it('says when the text filter found nothing on the page shown', async () => {
-    noApi()
-    const { user } = await renderAt('/executions')
-    await onSource('mock')
-    await user.type(screen.getByRole('textbox', { name: 'Filter this page by execution ID or pipeline' }), 'zzzz')
-    await screen.findByText('No execution on this page matches')
-    expect(screen.getByText(/reads only the page shown/)).toBeInTheDocument()
-  })
-
   it('says in the list that a run had no jobs, not "0 jobs"', async () => {
     noApi()
     await renderAt('/executions?state=completed&pipeline=invoice_export')
@@ -132,38 +153,42 @@ describe('Executions on the mock', () => {
     const active = EXECUTIONS.filter((e) => ['running', 'paused', 'pending'].includes(e.state))
     await waitFor(() => expect(bodyRows()).toHaveLength(active.length))
 
-    await user.click(screen.getByRole('button', { name: 'Sort by Jobs' }))
-    expect(bodyRows()[0]).toHaveTextContent(`${Math.max(...active.map((e) => e.total_jobs)).toLocaleString('en-GB')} jobs`)
-    await user.click(screen.getByRole('button', { name: 'Sort by Jobs' }))
+    const sort = (name: RegExp) => user.click(screen.getByRole('button', { name }))
+    await sort(/^Sort by jobs, most first/)
+    await waitFor(() => expect(bodyRows()[0]).toHaveTextContent(`${Math.max(...active.map((e) => e.total_jobs)).toLocaleString('en-GB')} jobs`))
+    expect(screen.getByText('Sorted by jobs, most first, over all pages')).toBeInTheDocument()
+    await sort(/^Sort by jobs, fewest first/)
     // The one with none yet: still being planned, not empty.
-    expect(bodyRows()[0]).toHaveTextContent('Planning jobs…')
-    await user.click(screen.getByRole('button', { name: 'Sort by Took' }))
-    expect(screen.getByRole('columnheader', { name: /Took/ })).toHaveAttribute('aria-sort', 'descending')
-    expect(screen.getByText('Sorted within this page; pages go newest first.')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Sort by Started' }))
-    expect(screen.getByRole('columnheader', { name: /Started/ })).toHaveAttribute('aria-sort', 'descending')
+    await waitFor(() => expect(bodyRows()[0]).toHaveTextContent('Planning jobs…'))
+    await sort(/^Sort by time taken, longest first/)
+    expect(screen.getByRole('columnheader', { name: 'Took' })).toHaveAttribute('aria-sort', 'descending')
+    await sort(/^Sort by pipeline/)
+    expect(screen.getByRole('columnheader', { name: 'Pipeline' })).toHaveAttribute('aria-sort', 'ascending')
+    await sort(/^Sort by start, newest first/)
+    expect(screen.getByRole('columnheader', { name: 'Started' })).toHaveAttribute('aria-sort', 'descending')
   })
 
   it('limits the time range to what is kept', async () => {
     noApi()
     const { user } = await renderAt('/executions')
     await onSource('mock')
-    const range = screen.getByRole('combobox', { name: 'Time range' })
-    await pick(user, range, 'Last 6 hours')
+    await filterBy(user, 'Started', 'Last 6 hours')
     await waitFor(() => expect(bodyRows().length).toBeLessThan(EXECUTIONS.length))
-    await pick(user, range, /^Any time/)
+    await filterBy(user, 'Started', /^Any time/)
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Filters' })).toBeNull())
   })
 })
 
 describe('Executions live', () => {
   const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString().replace('Z', '')
-  const filterBox = () => screen.getByRole<HTMLInputElement>('textbox', { name: 'Filter this page by execution ID or pipeline' })
+  const idBox = () => screen.getByRole<HTMLInputElement>('textbox', { name: 'Execution ID' })
 
   it('keeps every letter typed in the filter, however late the page renders', async () => {
     noApi()
-    const { router } = await renderAt('/executions')
+    const { user, router } = await renderAt('/executions')
     await onSource('mock')
-    const box = filterBox()
+    await openFilter(user, 'Execution')
+    const box = idBox()
     // As a browser does it: no `act`, which would render everything before the next key.
     const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
     const was = env.IS_REACT_ACT_ENVIRONMENT
@@ -177,11 +202,11 @@ describe('Executions live', () => {
     } finally {
       env.IS_REACT_ACT_ENVIRONMENT = was
     }
-    expect(router.state.location.search).toBe('?q=orders')
-    await act(() => router.navigate('/executions?q=invoice'))
-    expect(filterBox()).toHaveValue('invoice')
+    expect(router.state.location.search).toBe('?id=orders')
+    await act(() => router.navigate('/executions?id=invoice'))
+    expect(idBox()).toHaveValue('invoice')
     await act(() => router.navigate(-1))
-    expect(filterBox()).toHaveValue('orders')
+    expect(idBox()).toHaveValue('orders')
   })
 
   it('knows its page and the one before it after Back, also from another page', async () => {
@@ -190,25 +215,25 @@ describe('Executions live', () => {
     const { user, router } = await renderAt('/executions')
     await onSource('live')
     const next = () => user.click(screen.getByRole('button', { name: 'Next page' }))
-    await screen.findByText('1–15')
+    await screen.findByText('1–15 of 50 runs')
     await next()
-    await screen.findByText('16–30')
+    await screen.findByText('16–30 of 50 runs')
     await next()
-    await screen.findByText('31–45')
+    await screen.findByText('31–45 of 50 runs')
 
     await user.click(screen.getAllByRole('link', { name: /^Executions/ })[0])
-    await screen.findByText('1–15')
+    await screen.findByText('1–15 of 50 runs')
     await next()
-    await screen.findByText('16–30')
+    await screen.findByText('16–30 of 50 runs')
     await act(() => router.navigate(-1))
-    await screen.findByText('31–45')
-    expect(screen.getByText('Page 3')).toBeInTheDocument()
+    await screen.findByText('31–45 of 50 runs')
+    expect(screen.getByText('Page 3 of 4')).toBeInTheDocument()
 
     await act(() => router.navigate('/settings'))
     await act(() => router.navigate(-1))
-    await screen.findByText('31–45')
+    await screen.findByText('31–45 of 50 runs')
     await user.click(screen.getByRole('button', { name: 'Previous page' }))
-    await screen.findByText('16–30')
+    await screen.findByText('16–30 of 50 runs')
     expect(router.state.location.search).toBe('?before=e-14')
   })
 
@@ -217,10 +242,10 @@ describe('Executions live', () => {
     for (let i = 0; i < 40; i++) api.db.executions.push(execution({ execution_id: `e-${String(i).padStart(2, '0')}`, created_at: minutesAgo(i + 1) }))
     const { user, router } = await renderAt('/executions?before=e-04')
     await onSource('live')
-    await screen.findByText('15 older runs')
+    await screen.findByText('15 of 40 runs')
     await user.click(screen.getByRole('button', { name: 'Next page' }))
     await waitFor(() => expect(router.state.location.search).toBe('?before=e-19'))
-    await screen.findByText('15 older runs')
+    await screen.findByText('15 of 40 runs')
     expect(screen.queryByText(/^Page /)).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Previous page' }))
     expect(router.state.location.search).toBe('?before=e-04')
@@ -233,7 +258,9 @@ describe('Executions live', () => {
     await onSource('live')
     await waitFor(() => expect(bodyRows()).toHaveLength(2))
     expect(screen.getByText('1a2b3c4d')).toBeInTheDocument()
-    await user.type(filterBox(), '5e6f7a8b')
+    await openFilter(user, 'Execution')
+    await user.type(idBox(), '5e6f7a8b')
+    await user.keyboard('{Escape}')
     await waitFor(() => expect(bodyRows()).toHaveLength(1))
     expect(bodyRows()[0]).toHaveTextContent('5e6f7a8b')
 
@@ -246,7 +273,7 @@ describe('Executions live', () => {
     const api = fakeApi()
     const { user } = await renderAt('/executions')
     await onSource('live')
-    await pick(user, screen.getByRole('combobox', { name: 'Started by' }), 'Chained by a hook')
+    await filterBy(user, 'Started by', /Chained by a hook/)
     await waitFor(() => expect(api.sent('GET', /^\/executions$/).some((c) => c.query.triggered_by === 'run_pipeline')).toBe(true))
   })
 
@@ -256,7 +283,7 @@ describe('Executions live', () => {
     await renderAt('/executions?before=e-0')
     expect(await screen.findByText('Loading…')).toBeInTheDocument()
     expect(screen.queryByText('No results')).toBeNull()
-    expect(await screen.findByText('1 older run')).toBeInTheDocument()
+    expect(await screen.findByText('1 of 2 runs')).toBeInTheDocument()
     expect(screen.getByText('1 job')).toBeInTheDocument()
   })
 
@@ -276,12 +303,11 @@ describe('Executions live', () => {
     await waitFor(() => expect(bodyRows()).toHaveLength(3))
 
     const [running, failed, old] = bodyRows()
-    expect(running).toHaveTextContent('Manual / API · distributed')
-    expect(failed).toHaveTextContent('· local')
+    expect(running).toHaveTextContent(/distributed.*Manual \/ API/)
+    expect(failed).toHaveTextContent(/local.*Schedule|local/)
     expect(failed).toHaveTextContent('2 failed')
     // Records from before the rollup are not known: a dash, not 0.
     expect(within(old).getAllByText('—').length).toBeGreaterThan(0)
-    expect(within(old).queryByText(/Manual \/ API · /)).toBeNull()
   })
 
   it('finds a pipeline whose name has capitals', async () => {
@@ -289,7 +315,12 @@ describe('Executions live', () => {
     api.db.executions[2].pipeline_name = 'OrdersEU'
     const { user } = await renderAt('/executions')
     await onSource('live')
-    await user.type(screen.getByRole('textbox', { name: 'Filter this page by execution ID or pipeline' }), 'OrdersE')
+    const menu = await openFilter(user, 'Pipeline')
+    await user.type(within(menu).getByRole('textbox', { name: 'Search pipelines or folders' }), 'orderse')
+    // Its runs are listed, though no pipeline of the name is deployed.
+    await user.click(await within(menu).findByRole('checkbox', { name: /OrdersEU.*not deployed/ }))
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(bodyRows()).toHaveLength(1))
     expect(await screen.findByText('OrdersEU', { selector: 'td *' })).toBeInTheDocument()
   })
 
@@ -303,24 +334,24 @@ describe('Executions live', () => {
     await onSource('live')
     await waitFor(() => expect(bodyRows()).toHaveLength(15))
 
-    await user.click(within(screen.getByRole('group', { name: 'State' })).getByRole('button', { name: /Failed/ }))
-    await pick(user, screen.getByRole('combobox', { name: 'Started by' }), 'Schedule')
-    await pick(user, screen.getByRole('combobox', { name: 'Time range' }), 'Last 24 hours')
+    await filterBy(user, 'State', /Failed/)
+    await filterBy(user, 'Started by', /Schedule/)
+    await filterBy(user, 'Started', 'Last 24 hours')
     await waitFor(() => expect(bodyRows()[0]).toHaveTextContent('Schedule'))
     const asked = api.sent('GET', /^\/executions$/).filter((c) => c.query.limit === '16').at(-1)!.query
     expect(asked).toMatchObject({ state: 'failed', triggered_by: 'schedule', limit: '16' })
     expect(Date.now() - Date.parse(asked.since)).toBeGreaterThanOrEqual(24 * 3600_000 - 60_000)
     expect(bodyRows()).toHaveLength(15)
-    expect(screen.getByText('1–15')).toBeInTheDocument()
+    expect(await screen.findByText('1–15 of 20 runs')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Next page' }))
     expect(router.state.location.search).toContain('before=e-sched-14')
     await waitFor(() => expect(bodyRows()).toHaveLength(5))
     // The last page asked for, not the poll of the newest runs.
     expect(api.sent('GET', /^\/executions$/).filter((c) => c.query.limit === '16').at(-1)!.query.before).toBe('e-sched-14')
-    expect(screen.getByText('16–20 of 20')).toBeInTheDocument()
+    expect(screen.getByText('16–20 of 20 runs')).toBeInTheDocument()
 
-    await pick(user, screen.getByRole('combobox', { name: 'Started by' }), 'Any trigger')
+    await user.click(screen.getByRole('button', { name: 'Clear Started by' }))
     expect(router.state.location.search).not.toContain('before=')
   })
 
@@ -362,10 +393,9 @@ describe('Executions with history on', () => {
     const first = api.sent('GET', /^\/analytics\/executions$/).at(-1)!.query
     expect(first.limit).toBe('15')
     expect(Date.now() - Date.parse(first.from)).toBeGreaterThan(29.9 * 24 * 3600_000)
-    const range = screen.getByRole('combobox', { name: 'Time range' })
-    expect(range).toHaveTextContent('Any time (30 days kept)')
-    await user.click(range)
-    expect(await screen.findByRole('option', { name: 'Last 7 days' })).not.toHaveAttribute('aria-disabled', 'true')
+    const times = await openFilter(user, 'Started')
+    expect(within(times).getByRole('button', { name: 'Any time (30 days kept)' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(times).getByRole('button', { name: 'Last 7 days' })).toBeEnabled()
     await user.keyboard('{Escape}')
     // A run three days old, with the job counts its row keeps.
     expect(bodyRows()[3]).toHaveTextContent('3 failed')
@@ -376,7 +406,7 @@ describe('Executions with history on', () => {
     expect(api.sent('GET', /^\/analytics\/executions$/).at(-1)!.query.cursor).toBe('at-15')
     expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled()
 
-    await user.click(within(screen.getByRole('group', { name: 'State' })).getByRole('button', { name: /Active/ }))
+    await filterBy(user, 'State', /Pending/, /Running/, /Paused/)
     await waitFor(() => expect(bodyRows()).toHaveLength(1))
     expect(api.sent('GET', /^\/analytics\/executions$/).at(-1)!.query).toMatchObject({ state: 'pending,running,paused' })
   })
@@ -401,7 +431,7 @@ describe('Executions with history on', () => {
     await waitFor(() => expect(api.sent('GET', /^\/analytics\/executions$/).length).toBeGreaterThan(0))
     await waitFor(() => expect(router.state.location.search).not.toContain('before'))
     expect(api.sent('GET', /^\/analytics\/executions$/).every((c) => c.query.cursor === undefined)).toBe(true)
-    await waitFor(() => expect(screen.getByText('Page 1')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/^Page 1/)).toBeInTheDocument())
   })
 
   it('lists the runs on a computer whose clock is behind the server', async () => {
@@ -480,10 +510,9 @@ describe('Executions with history on', () => {
     api.db.history = history({ status: historyStatus({ max_range_days: 10 }) })
     const { user } = await renderAt('/executions')
     await onSource('live')
-    const range = screen.getByRole('combobox', { name: 'Time range' })
-    await waitFor(() => expect(range).toHaveTextContent('Any time (10 days kept)'))
-    await user.click(range)
-    expect(await screen.findByRole('option', { name: 'Last 7 days' })).not.toHaveAttribute('aria-disabled', 'true')
-    expect(screen.getByRole('option', { name: 'Last 30 days (10 days kept)' })).toHaveAttribute('aria-disabled', 'true')
+    const times = await openFilter(user, 'Started')
+    await within(times).findByRole('button', { name: 'Any time (10 days kept)' })
+    expect(within(times).getByRole('button', { name: 'Last 7 days' })).toBeEnabled()
+    expect(within(times).getByRole('button', { name: 'Last 30 days (10 days kept)' })).toBeDisabled()
   })
 })

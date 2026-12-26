@@ -154,7 +154,11 @@ across both: the order is `(created_at` to the millisecond`, id)`, ClickHouse's 
 stores (`_live_executions` reads the rest of a millisecond the page ends in; a cursor compared at
 Postgres's microseconds left a run on no page), and a history row of a run Postgres holds newer than
 its copy (reopened by `/retry-failed`) is dropped (`_changed_since_copied`), so a state filter
-cannot list a run by its old state. Times are sent as text (`queries.at`): older clickhouse-connect
+cannot list a run by its old state. That is the order by creation; `sort=` orders by another value
+(`execution_list.sort_value` for Postgres and `queries.RUN_SORTS` for ClickHouse must give the same
+number for a run, or a page skips it), and the cursor carries the order and the time open runs are
+measured to. `/analytics/executions/counts` adds the counts of both stores and takes off what the
+history still counts of a reopened run. Times are sent as text (`queries.at`): older clickhouse-connect
 sent a `datetime` to the second. Off: every route is a 404 with the setup hint; a bad range (times
 are 1970 to 2298), metric, interval, cursor, state, `triggered_by` or `outcome` a 422 (`_listed`: a
 filter naming one of a known few is checked, not answered with an empty list); ClickHouse not

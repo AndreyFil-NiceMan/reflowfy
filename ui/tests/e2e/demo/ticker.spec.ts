@@ -1,7 +1,7 @@
 // The demo's engine: runs go forward by themselves, and what is asked of a run that has moved on
 // meanwhile is refused. page.clock takes the demo forward.
 import type { Page } from '@playwright/test'
-import { demoAt, expect, open, openRun, pick, test, toast } from '../fixtures'
+import { demoAt, expect, filterBy, open, openRun, test, toast } from '../fixtures'
 
 test.use({ timezoneId: 'UTC' })
 
@@ -135,7 +135,7 @@ test('the jobs of one state are paged on their own', async ({ page }) => {
 
 test('failed jobs that are requeued run again, to the end', async ({ page }) => {
   await open(page, '/executions?state=failed')
-  await pick(page, page.getByRole('combobox', { name: 'Pipeline' }), 'fx_rates_ingest')
+  await filterBy(page, 'Pipeline', /fx_rates_ingest/)
   await openRun(page, page.getByRole('table').getByRole('row').nth(1))
   await run(page, 'fx_rates_ingest').getByRole('button', { name: 'Retry failed jobs' }).click()
   await page.getByRole('dialog', { name: 'Retry failed jobs' }).getByRole('button', { name: /Requeue/ }).click()

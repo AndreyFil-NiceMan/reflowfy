@@ -1,4 +1,4 @@
-import { expect, open, test, titled } from '../fixtures'
+import { expect, filterBy, open, test, titled } from '../fixtures'
 
 const PAGES: [string, string][] = [
   ['Overview', 'Overview'],
@@ -109,7 +109,7 @@ test('a page opens at its top, Back returns to where it was, and a panel moves n
   await page.mouse.move(700, 300)
   await page.mouse.wheel(0, -260)
   await expect.poll(at).toBe(40)
-  await page.getByRole('group', { name: 'State' }).getByRole('button', { name: 'Completed' }).click()
+  await filterBy(page, 'State', /Completed/)
   await expect(page).toHaveURL(/state=completed/)
   await expect(rows.first()).toContainText('Completed')
   expect(await at()).toBe(40)

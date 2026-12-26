@@ -15,11 +15,12 @@ never blocks the event loop.
 """
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import (
     Any,
     Callable,
     Dict,
+    Iterable,
     Iterator,
     List,
     Mapping,
@@ -44,12 +45,13 @@ from reflowfy.analytics.queries import (
     Queries,
     QueryError,
     TimeRange,
-    asked,
     decode_cursor,
+    decode_run_cursor,
     encode_cursor,
+    encode_run_cursor,
 )
 from reflowfy.analytics.settings import AnalyticsSettings
-from reflowfy.analytics.times import iso, to_ms
+from reflowfy.analytics.times import aware, iso, to_ms
 from reflowfy.contracts.analytics import (
     AnalyticsOverview,
     AnalyticsStatus,
@@ -68,15 +70,35 @@ from reflowfy.contracts.analytics import (
     SystemUsage,
     TimeSeries,
 )
+from reflowfy.contracts.executions import RunCounts
+from reflowfy.contracts.run_list import (
+    RunFilters,
+    RunOrder,
+    RunPosition,
+    RunSort,
+    SortOrder,
+    count_runs,
+)
 from reflowfy.core.pipeline_starts import max_depth
-from reflowfy.reflow_manager.analytics_sync import not_copied, sync_status
+from reflowfy.reflow_manager.analytics_sync import EXECUTIONS, not_copied, sync_status, watermarks
 from reflowfy.reflow_manager.database import DBRoute, get_db
 from reflowfy.reflow_manager.execution import live_rows
+from reflowfy.reflow_manager.execution_list import (
+    MILLISECOND,
+    after,
+    created_in,
+    in_order,
+    passing,
+    run_groups,
+    sort_value,
+)
 from reflowfy.reflow_manager.job_history import naive_utc
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.redaction import public_row, redact_row
+from reflowfy.reflow_manager.run_filters import run_filters
+from reflowfy.store.db_clock import database_now
 from reflowfy.store.models import Execution
-from reflowfy.store.states import ExecutionState, ExecutionTrigger, JobState
+from reflowfy.store.states import JobState
 
 router = APIRouter(prefix="/analytics", tags=["Analytics"], route_class=DBRoute)
 logger = logging.getLogger(__name__)
@@ -141,20 +163,11 @@ def _cursor(cursor: Optional[str]) -> Optional[Tuple[datetime, str]]:
     return None if cursor is None else _ask(lambda: decode_cursor(cursor))
 
 
-def _states(state: Optional[str]) -> List[str]:
-    states = [s for s in (state or "").split(",") if s]
-    for one in states:
-        _listed("state", one, ExecutionState.ALL, "one or more of")
-    return states
-
-
-def _listed(
-    name: str, value: Optional[str], allowed: Sequence[str], what: str = "one of"
-) -> Optional[str]:
+def _listed(name: str, value: Optional[str], allowed: Sequence[str]) -> Optional[str]:
     """A filter that names one of a known few: any other value is a 422 naming them, not
     an empty answer that reads as "nothing happened"."""
     if value is not None and value not in allowed:
-        raise HTTPException(status_code=422, detail=f"{name} is {what} {', '.join(allowed)}")
+        raise HTTPException(status_code=422, detail=f"{name} is one of {', '.join(allowed)}")
     return value
 
 
@@ -321,60 +334,54 @@ def _as_history(row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-MILLISECOND = timedelta(milliseconds=1)
-
-
 def _live_executions(
     db: Session,
     window: TimeRange,
-    *,
-    pipeline: Optional[str],
-    states: Sequence[str],
-    triggered_by: Optional[str],
-    before: Optional[Tuple[datetime, str]],
+    filters: RunFilters,
+    order: RunOrder,
+    position: Optional[RunPosition],
     limit: int,
-    active_since: Optional[datetime],
+    now: datetime,
 ) -> List[Dict[str, Any]]:
     """The first ``limit`` runs of the range that history does not have yet, in the list's
-    order: ``(created_at to the millisecond, id)``, newest first. ClickHouse keeps
-    milliseconds and Postgres microseconds, and the two stores are paged by one cursor,
-    so the millisecond is the key here too: a run created in the cursor's millisecond is
-    before it by its id alone, and when the rows read end inside a millisecond the rest of
-    that millisecond is read as well (ordered by the microsecond, the cut could keep a run
-    that the list's order puts after one it left out, which then was on no page)."""
+    order. ClickHouse keeps milliseconds and Postgres microseconds, and the two stores are
+    paged by one cursor, so in a list by creation the millisecond is the key here too: a run
+    created in the cursor's millisecond is after it by its id alone, and when the rows read end
+    inside a millisecond the rest of that millisecond is read as well (ordered by the
+    microsecond, the cut could keep a run that the list's order puts after one it left out,
+    which then was on no page)."""
     query = select(Execution).where(
         not_copied(db),
-        Execution.created_at >= naive_utc(window.start),
-        Execution.created_at < naive_utc(window.end),
+        *created_in(naive_utc(window.start), naive_utc(window.end)),
+        *passing(filters),
     )
-    if pipeline:
-        query = query.where(Execution.pipeline_name == pipeline)
-    if states:
-        query = query.where(Execution.state.in_(states))
-    if triggered_by:
-        query = query.where(Execution.triggered_by == triggered_by)
-    if active_since is not None:
-        ended = Execution.completed_at
-        query = query.where(or_(ended.is_(None), ended >= naive_utc(active_since)))
-    if before is not None:
-        at, before_id = naive_utc(to_ms(before[0])), before[1]
-        query = query.where(
-            or_(
-                Execution.created_at < at,
-                and_(Execution.created_at < at + MILLISECOND, Execution.execution_id < before_id),
+    value = sort_value(db, order, naive_utc(now))
+    by_creation = order.sort == "created_at"
+    if position is not None and by_creation:
+        at, last_id = naive_utc(to_ms(position.value)), position.execution_id
+        in_it = and_(Execution.created_at >= at, Execution.created_at < at + MILLISECOND)
+        if order.descending:
+            past = or_(Execution.created_at < at, and_(in_it, Execution.execution_id < last_id))
+        else:
+            past = or_(
+                Execution.created_at >= at + MILLISECOND,
+                and_(in_it, Execution.execution_id > last_id),
             )
-        )
-    newest = query.order_by(Execution.created_at.desc(), Execution.execution_id.desc())
-    found = {e.execution_id: e for e in db.execute(newest.limit(limit)).scalars()}
-    if len(found) == limit:
-        last = naive_utc(to_ms(min(e.created_at for e in found.values())))
+        query = query.where(past)
+    elif position is not None:
+        query = query.where(after(value, position, order))
+    first = query.order_by(*in_order(value, order)).limit(limit)
+    found = {e.execution_id: e for e in db.execute(first).scalars()}
+    if by_creation and len(found) == limit:
+        end = min if order.descending else max
+        last = naive_utc(to_ms(end(e.created_at for e in found.values())))
         same_millisecond = query.where(
             Execution.created_at >= last, Execution.created_at < last + MILLISECOND
         )
         found.update({e.execution_id: e for e in db.execute(same_millisecond).scalars()})
     rows = live_rows(db, [redact_row(e.summary_dict()) for e in found.values()])
     db.commit()
-    return sorted(map(_as_history, rows), key=_list_key, reverse=True)[:limit]
+    return _in_order(map(_as_history, rows), order, now)[:limit]
 
 
 def _changed_since_copied(db: Session, execution_ids: Sequence[str]) -> Set[str]:
@@ -393,51 +400,64 @@ def _changed_since_copied(db: Session, execution_ids: Sequence[str]) -> Set[str]
     return found
 
 
-def _list_key(row: Mapping[str, Any]) -> Tuple[datetime, str]:
-    return (datetime.fromisoformat(row["created_at"]), row["execution_id"])
+def _position(row: Mapping[str, Any], order: RunOrder, now: datetime) -> RunPosition:
+    """Where a run is in the list, as both stores order it."""
+    value: Any
+    if order.sort == "pipeline":
+        value = row["pipeline_name"]
+    elif order.sort == "jobs":
+        value = row["total_jobs"]
+    elif order.sort == "records_out":
+        value = row["records_out"] or 0
+    else:
+        value = datetime.fromisoformat(row["created_at"])
+        if order.sort == "duration":
+            ended = row["completed_at"]
+            end = datetime.fromisoformat(ended) if ended else to_ms(now)
+            value = (end - value) // MILLISECOND
+    return RunPosition(value, row["execution_id"])
+
+
+def _in_order(
+    rows: Iterable[Dict[str, Any]], order: RunOrder, now: datetime
+) -> List[Dict[str, Any]]:
+    return sorted(rows, key=lambda row: _position(row, order, now), reverse=order.descending)
 
 
 @router.get("/executions", response_model=HistoryExecutionPage, response_model_exclude_unset=True)
 def analytics_executions(
-    pipeline: Optional[str] = Query(None, description="Only this pipeline's runs"),
-    state: Optional[str] = Query(None, description="Comma-separated execution states"),
-    triggered_by: Optional[str] = Query(
-        None, description=f"Only runs started this way: {', '.join(ExecutionTrigger.ALL)}"
-    ),
+    filters: RunFilters = Depends(run_filters),
     start: Optional[datetime] = FROM,
     end: Optional[datetime] = TO,
-    active_since: Optional[datetime] = Query(
-        None, description="Only runs still open, or ended at or after (UTC)"
+    sort: RunSort = Query("created_at", description="duration: until its end, or now"),
+    order: SortOrder = Query("desc"),
+    cursor: Optional[str] = Query(
+        None, description="`next_cursor` of the page before, in the same order"
     ),
-    cursor: Optional[str] = Query(None, description="`next_cursor` of the page before"),
     limit: int = Query(DEFAULT_PAGE, ge=1, le=MAX_PAGE),
     settings: AnalyticsSettings = Depends(get_settings),
     queries: Queries = Depends(get_queries),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    """Every run created in the range, newest first, open ones from Postgres and finished
-    ones from ClickHouse, each once."""
+    """Every run created in the range, newest first unless ``sort`` and ``order`` say
+    otherwise, open ones from Postgres and finished ones from ClickHouse, each once."""
     window = _window(settings, start, end)
-    states = _states(state)
-    _listed("triggered_by", triggered_by, ExecutionTrigger.ALL)
-    before = _cursor(cursor)
-    filters: Dict[str, Any] = {
-        "pipeline": pipeline,
-        "states": states,
-        "triggered_by": triggered_by,
-        "before": before,
-        "limit": limit + 1,
-        "active_since": _ask(lambda: asked(active_since)) if active_since else None,
-    }
-    live = _live_executions(db, window, **filters)
-    history = _ask(lambda: queries.executions(window, **filters))
+    by = RunOrder(sort, order == "desc")
+    # An open run lasts until the first page was read, on every page after it too.
+    position, now = (
+        (None, aware(database_now(db)))
+        if cursor is None
+        else _ask(lambda: decode_run_cursor(cursor, by))
+    )
+    live = _live_executions(db, window, filters, by, position, limit + 1, now)
+    history = _ask(lambda: queries.executions(window, filters, by, position, limit + 1))
     # A run both stores returned is shown as Postgres has it. A run only history returned
     # that Postgres holds newer (it no longer passes the filters there) is not shown.
     stale = _changed_since_copied(db, [row["execution_id"] for row in history])
     merged: Dict[str, Dict[str, Any]] = {row["execution_id"]: row for row in history}
     merged.update({row["execution_id"]: row for row in live})
     shown = {row["execution_id"] for row in live}
-    ordered = sorted(merged.values(), key=_list_key, reverse=True)
+    ordered = _in_order(merged.values(), by, now)
     read = ordered[:limit]
     more = len(ordered) > limit
     page = [row for row in read if row["execution_id"] in shown or row["execution_id"] not in stale]
@@ -450,10 +470,49 @@ def analytics_executions(
     return {
         "window": window.window(),
         "executions": page,
-        "next_cursor": (
-            encode_cursor(read[-1]["created_at"], read[-1]["execution_id"]) if more else None
-        ),
+        "next_cursor": encode_run_cursor(_position(read[-1], by, now), by, now) if more else None,
     }
+
+
+#: Ids one statement names, so that its address stays short.
+IDS_ASKED = 200
+
+
+def _maybe_copied(db: Session, window: TimeRange) -> List[str]:
+    """The runs Postgres answers for that history may hold an older copy of (reopened by
+    ``/retry-failed``): a run is copied when it ends, so it began before the watermark."""
+    mark = watermarks(db)[EXECUTIONS]
+    if mark is None:
+        return []
+    created = created_in(naive_utc(window.start), naive_utc(window.end))
+    ids = select(Execution.execution_id).where(
+        not_copied(db), Execution.created_at <= mark[0], *created
+    )
+    return list(db.execute(ids).scalars())
+
+
+@router.get("/executions/counts", response_model=RunCounts)
+def analytics_execution_counts(
+    filters: RunFilters = Depends(run_filters),
+    start: Optional[datetime] = FROM,
+    end: Optional[datetime] = TO,
+    settings: AnalyticsSettings = Depends(get_settings),
+    queries: Queries = Depends(get_queries),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """How many runs ``GET /analytics/executions`` lists with these filters, and how many
+    each choice of a filter would show with the others as they are."""
+    window = _window(settings, start, end)
+    created = created_in(naive_utc(window.start), naive_utc(window.end))
+    groups = run_groups(db, filters, [not_copied(db), *created])
+    twice = _maybe_copied(db, window)
+    db.commit()
+    groups += _ask(lambda: queries.run_groups(window, filters))
+    for i in range(0, len(twice), IDS_ASKED):
+        ids = twice[i : i + IDS_ASKED]
+        old = _ask(lambda: queries.run_groups(window, filters, ids))
+        groups += [group._replace(runs=-group.runs) for group in old]
+    return count_runs(groups, filters)
 
 
 @router.get(

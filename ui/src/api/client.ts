@@ -39,7 +39,7 @@ export class ApiError extends Error {
   }
 }
 
-type Query = Record<string, string | number | null | undefined>
+export type Query = Record<string, string | number | readonly string[] | null | undefined>
 
 export interface Call {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
@@ -56,10 +56,10 @@ export function path(template: string, values: Record<string, string>): string {
   return template.replace(/\{(\w+)\}/g, (_, k: string) => encodeURIComponent(values[k] ?? ''))
 }
 
-/** `route?query`, without the values that are not set. */
+/** `route?query`, without the values that are not set; a list is one parameter for each value. */
 export function url(route: string, query?: Query): string {
   const qs = new URLSearchParams()
-  for (const [k, v] of Object.entries(query ?? {})) if (v !== null && v !== undefined) qs.set(k, String(v))
+  for (const [k, v] of Object.entries(query ?? {})) for (const one of Array.isArray(v) ? v : [v]) if (one !== null && one !== undefined) qs.append(k, String(one))
   const s = qs.toString()
   return s ? `${route}?${s}` : route
 }

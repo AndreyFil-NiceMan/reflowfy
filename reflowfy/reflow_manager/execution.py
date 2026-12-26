@@ -1,14 +1,16 @@
 """Execution management for ReflowManager."""
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable, Dict, Any, List, Mapping, NamedTuple, Optional, Sequence, Tuple, cast
 from reflowfy.core.runtime_params import RECORDS_PARAM
-from reflowfy.store.db_clock import utc_now
+from reflowfy.store.db_clock import database_now, utc_now
 from sqlalchemy import and_, exists, func, null, or_, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
+from reflowfy.contracts.run_list import RunFilters, RunOrder, RunPosition
+from reflowfy.reflow_manager.execution_list import after, created_in, in_order, passing, sort_value
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.lease import heartbeat_stale, held_on_host
 from reflowfy.store.models import Execution, Job, PipelineStart
@@ -112,16 +114,12 @@ def live_rows(db: Session, rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any
 
 @dataclass(frozen=True)
 class ExecutionPage:
-    """What ``GET /executions`` asks for: filters (all optional) and a keyset cursor."""
+    """What ``GET /executions`` asks for: filters (all optional), order and a keyset cursor."""
 
-    pipeline: Optional[str] = None
-    states: List[str] = field(default_factory=lambda: [])
-    #: What started them (``ExecutionTrigger`` values; empty: any).
-    triggers: List[str] = field(default_factory=lambda: [])
+    filters: RunFilters = RunFilters()
+    order: RunOrder = RunOrder()
     since: Optional[datetime] = None  # naive UTC, as created_at is stored
     until: Optional[datetime] = None
-    #: Still open, or ended at or after: with ``until``, the runs of a time range.
-    active_since: Optional[datetime] = None
     #: The last execution id of the previous page: rows listed after it.
     before: Optional[str] = None
     #: Only the newest run of each pipeline.
@@ -306,21 +304,14 @@ class ExecutionManager:
     def list_executions(
         self, page: "ExecutionPage", limit: Optional[int] = 50, offset: int = 0
     ) -> List[Execution]:
-        """Executions, newest first, filtered by ``page`` (``limit`` None: all).
+        """Executions as ``page`` asks for them (``limit`` None: all), newest first unless it
+        names another order.
 
         Raises ``LookupError`` when ``page.before`` names no execution.
         """
-        query = self.db.query(Execution)
-        if page.pipeline is not None:
-            query = query.filter(Execution.pipeline_name == page.pipeline)
-        if page.states:
-            query = query.filter(Execution.state.in_(page.states))
-        if page.triggers:
-            query = query.filter(Execution.triggered_by.in_(page.triggers))
-        if page.since is not None:
-            query = query.filter(Execution.created_at >= page.since)
-        if page.until is not None:
-            query = query.filter(Execution.created_at < page.until)
+        query = self.db.query(Execution).filter(
+            *created_in(page.since, page.until), *passing(page.filters)
+        )
         if page.latest:
             newest = (
                 self.db.query(Execution.pipeline_name, func.max(Execution.created_at).label("at"))
@@ -334,31 +325,14 @@ class ExecutionManager:
                     Execution.created_at == newest.c.at,
                 ),
             )
-        if page.active_since is not None:
-            query = query.filter(
-                or_(Execution.completed_at.is_(None), Execution.completed_at >= page.active_since)
-            )
+        value = sort_value(self.db, page.order, database_now(self.db))
         if page.before is not None:
-            cursor = (
-                self.db.query(Execution.created_at)
-                .filter(Execution.execution_id == page.before)
-                .scalar()
-            )
-            if cursor is None:
+            # Its value now: an open run's moves, and the page after it moves along.
+            last = self.db.query(value).filter(Execution.execution_id == page.before).first()
+            if last is None:
                 raise LookupError("before names no execution")
-            query = query.filter(
-                or_(
-                    Execution.created_at < cursor,
-                    and_(Execution.created_at == cursor, Execution.execution_id < page.before),
-                )
-            )
-        return (
-            # Ties by id, descending: the order of idx_executions_created_at, so no sort.
-            query.order_by(Execution.created_at.desc(), Execution.execution_id.desc())
-            .offset(offset)
-            .limit(limit)
-            .all()
-        )
+            query = query.filter(after(value, RunPosition(last[0], page.before), page.order))
+        return query.order_by(*in_order(value, page.order)).offset(offset).limit(limit).all()
 
     def update_execution_state(
         self, execution_id: str, state: str, from_states: Optional[Tuple[str, ...]] = None

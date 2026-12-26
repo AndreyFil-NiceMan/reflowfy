@@ -21,7 +21,9 @@ from reflowfy.reflow_manager import env_file as env_file
 from reflowfy import __version__
 from reflowfy.core.registry import PipelineNotFoundError
 from reflowfy.core.request_checks import install_request_checks
+from reflowfy.contracts import RunCounts
 from reflowfy.contracts.requests import ChangeRateLimits
+from reflowfy.contracts.run_list import RunFilters, RunOrder, RunSort, SortOrder, count_runs
 from reflowfy.core.api_auth import install_api_auth
 from reflowfy.reflow_manager.redaction import public_row, redact_row
 from reflowfy.observability import process
@@ -38,6 +40,8 @@ from reflowfy.reflow_manager.execution import (
     live_rows,
 )
 from reflowfy.reflow_manager.job_history import naive_utc
+from reflowfy.reflow_manager.execution_list import created_in, run_groups
+from reflowfy.reflow_manager.run_filters import run_filters
 from reflowfy.reflow_manager.route_errors import failed, install_execution_errors
 from reflowfy.reflow_manager import (
     analytics_sync,
@@ -534,59 +538,37 @@ def _check_history_synced(
     metrics.analytics_rows_dropped_total.labels(stream=analytics_sync.JOBS).inc(waiting)
 
 
-def _listed(name: str, value: Optional[str], allowed: Tuple[str, ...]) -> List[str]:
-    """A comma-separated filter's values; a 422 naming the first one not in ``allowed``.
-
-    "" and "," alike mean no filter: an empty list would filter everything out.
-    """
-    values = [v.strip() for v in (value or "").split(",") if v.strip()]
-    unknown = sorted(set(values) - set(allowed))
-    if unknown:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Unknown {name} '{unknown[0]}': one of {', '.join(sorted(allowed))}",
-        )
-    return values
+_SINCE = Query(None, description="Created at or after (UTC)")
+_UNTIL = Query(None, description="Created before (UTC)")
 
 
 @app.get("/executions", response_model=List[ExecutionSummary], response_model_exclude_unset=True)
 def list_executions(
-    pipeline: Optional[str] = None,
-    state: Optional[str] = Query(None, description="One state, or several comma-separated"),
-    triggered_by: Optional[str] = Query(
-        None, description="What started it (api, schedule, dlq, …), one or several comma-separated"
-    ),
-    since: Optional[datetime] = Query(None, description="Created at or after (UTC)"),
-    until: Optional[datetime] = Query(None, description="Created before (UTC)"),
-    active_since: Optional[datetime] = Query(
-        None, description="Still open, or ended at or after (UTC)"
-    ),
+    filters: RunFilters = Depends(run_filters),
+    since: Optional[datetime] = _SINCE,
+    until: Optional[datetime] = _UNTIL,
+    sort: RunSort = Query("created_at", description="duration: until its end, or now"),
+    order: SortOrder = Query("desc"),
     limit: int = Query(50, ge=1, le=EXECUTION_PAGE_MAX),
     offset: int = Query(0, ge=0),
     before: Optional[str] = Query(None, description="Only executions listed after this one"),
     latest: bool = Query(False, description="Only the newest execution of each pipeline"),
     manager: ReflowManager = Depends(get_reflow_manager),
 ) -> List[Dict[str, Any]]:
-    """Executions, newest first; ``pipeline``, ``state``, ``triggered_by``, ``since``,
-    ``until`` and ``active_since`` filter, ``limit``/``offset`` page.
+    """Executions, newest first unless ``sort`` and ``order`` say otherwise; ``pipeline``,
+    ``state``, ``triggered_by``, ``jobs``, ``id``, ``since``, ``until`` and ``active_since``
+    filter, ``limit``/``offset`` page.
 
-    ``before`` (the last execution id of the previous page) pages on ``(created_at,
-    execution_id)`` instead, so a run started while you page does not shift the pages.
+    ``before`` (the last execution id of the previous page) pages on that run's place in
+    the order instead, so a run started while you page does not shift the pages.
     Without this route an execution was reachable only by an id kept from its ``/run``
     answer. Rows leave out ``runtime_params`` (``/executions/{id}/stats`` has them).
     """
-    from reflowfy.store.states import ExecutionTrigger
-
-    states = _listed("state", state, ExecutionState.ALL)
-    triggers = _listed("triggered_by", triggered_by, ExecutionTrigger.ALL)
-
     page = ExecutionPage(
-        pipeline=pipeline,
-        states=states,
-        triggers=triggers,
+        filters=filters,
+        order=RunOrder(sort, order == "desc"),
         since=naive_utc(since) if since else None,
         until=naive_utc(until) if until else None,
-        active_since=naive_utc(active_since) if active_since else None,
         before=before,
         latest=latest,
     )
@@ -595,6 +577,19 @@ def list_executions(
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
     return live_rows(manager.db, [redact_row(row.summary_dict()) for row in rows])
+
+
+@app.get("/executions/counts", response_model=RunCounts)
+def count_executions(
+    filters: RunFilters = Depends(run_filters),
+    since: Optional[datetime] = _SINCE,
+    until: Optional[datetime] = _UNTIL,
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """How many executions ``GET /executions`` lists with these filters, and how many each
+    choice of a filter would show with the others as they are."""
+    created = created_in(naive_utc(since) if since else None, naive_utc(until) if until else None)
+    return count_runs(run_groups(db, filters, created), filters)
 
 
 def _live_row(manager: ReflowManager, execution: Execution) -> Dict[str, Any]:

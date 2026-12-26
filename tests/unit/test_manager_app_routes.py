@@ -159,7 +159,8 @@ def client(factory, monkeypatch, background):
 
 def _execution(db: Session, state: str, eid: str = "e", **cols: Any) -> None:
     cols.setdefault("plan_complete", True)
-    db.add(Execution(execution_id=eid, pipeline_name=PIPE, state=state, **cols))
+    cols.setdefault("pipeline_name", PIPE)
+    db.add(Execution(execution_id=eid, state=state, **cols))
     db.commit()
 
 
@@ -1290,6 +1291,100 @@ def test_executions_with_an_unknown_state_or_cursor_are_422(client, query, fragm
 
     assert response.status_code == 422
     assert fragment in response.json()["detail"]
+
+
+def _finished(db, eid: str, pipeline: str, minutes: int, lasted: int, **columns: Any) -> None:
+    started = _at(minutes)
+    columns.setdefault("triggered_by", "api")
+    _execution(
+        db,
+        columns.pop("state", "completed"),
+        eid,
+        pipeline_name=pipeline,
+        created_at=started,
+        completed_at=started + timedelta(seconds=lasted),
+        **columns,
+    )
+
+
+@pytest.fixture
+def various(db):
+    _finished(db, "aa1", "Beta", 9, 30, total_jobs=5, records_out=7)
+    _finished(db, "aa2", "alpha", 8, 10, total_jobs=0)
+    _finished(db, "bb1", "alpha", 7, 20, state="failed", total_jobs=9, jobs_failed=2, records_out=7)
+    _finished(db, "bb2", "gamma", 6, 5, total_jobs=1, records_out=1, triggered_by="schedule")
+    return db
+
+
+@pytest.mark.parametrize(
+    "sort, most_first",
+    [
+        ("created_at", ["bb2", "bb1", "aa2", "aa1"]),
+        ("pipeline", ["bb2", "bb1", "aa2", "aa1"]),
+        ("jobs", ["bb1", "aa1", "bb2", "aa2"]),
+        ("records_out", ["bb1", "aa1", "bb2", "aa2"]),
+        ("duration", ["aa1", "bb1", "aa2", "bb2"]),
+    ],
+)
+def test_executions_are_sorted_over_every_page(client, various, sort, most_first):
+    """The console sorted only the page it had, so "most jobs first" was the most of 50."""
+    for order, expected in (("desc", most_first), ("asc", most_first[::-1])):
+        assert _ids(client, sort=sort, order=order) == expected
+        seen, last = [], {}
+        while page := _ids(client, sort=sort, order=order, limit=1, **last):
+            seen += page
+            last = {"before": page[-1]}
+        assert seen == expected
+
+
+def test_an_open_execution_lasts_until_now(client, various):
+    _execution(various, "running", "open", created_at=_at(5))
+    assert _ids(client, sort="duration") == ["open", "aa1", "bb1", "aa2", "bb2"]
+    assert _ids(client, sort="duration", before="open", limit=1) == ["aa1"]
+
+
+def test_executions_filter_by_several_pipelines_jobs_and_id(client, various):
+    assert _ids(client, pipeline=["alpha", "gamma"]) == ["bb2", "bb1", "aa2"]
+    assert _ids(client, jobs="failed") == ["bb1"]
+    assert _ids(client, jobs="none") == ["aa2"]
+    assert _ids(client, jobs="failed,none", id="AA") == ["aa2"]
+    assert _ids(client, id="a%") == [] and _ids(client, id="_a") == []
+    assert client.get("/executions?jobs=some").status_code == 422
+
+
+def test_an_execution_is_found_by_the_part_of_its_id_that_is_shown(client, db):
+    # Every run of a schedule begins with its name, so the console shows how the id ends.
+    for eid in ("sched-nightly-5e6f7a8b", "dlq-5e6f7a8b9c0d", "5e6f7a8b-1111", "x-5e6f7a8b"):
+        _execution(db, "completed", eid)
+    shown = {"sched-nightly-5e6f7a8b", "dlq-5e6f7a8b9c0d", "5e6f7a8b-1111"}
+    assert set(_ids(client, id="5E6F")) == shown
+    assert _ids(client, id="sched-n") == ["sched-nightly-5e6f7a8b"]
+
+
+def test_an_open_execution_with_a_failed_job_has_failed_jobs(client, various):
+    # Its own count is written when it pauses or ends.
+    _execution(various, "running", "open", created_at=_at(1), total_jobs=2)
+    various.add(Job(job_id="j", execution_id="open", job_payload={}, state="failed"))
+    various.commit()
+    assert _ids(client, jobs="failed") == ["open", "bb1"]
+
+
+def test_the_counts_say_what_each_choice_would_show(client, various):
+    counts = client.get("/executions/counts").json()
+    assert counts == {
+        "total": 4,
+        "pipelines": {"Beta": 1, "alpha": 2, "gamma": 1},
+        "states": {"completed": 3, "failed": 1},
+        "triggers": {"api": 3, "schedule": 1},
+        "jobs": {"failed": 1, "none": 1},
+    }
+    # One filter leaves out itself and keeps the others.
+    chosen = client.get("/executions/counts?pipeline=alpha&state=completed&jobs=none").json()
+    assert chosen["total"] == 1
+    assert chosen["pipelines"] == {"alpha": 1} and chosen["states"] == {"completed": 1}
+    assert chosen["jobs"] == {"failed": 0, "none": 1}
+    since = client.get("/executions/counts", params={"since": _at(8).isoformat(), "id": "b"})
+    assert since.json()["total"] == 2
 
 
 def test_an_empty_state_filter_lists_everything(client, db):
