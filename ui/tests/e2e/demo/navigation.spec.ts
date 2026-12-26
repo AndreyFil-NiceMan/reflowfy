@@ -60,6 +60,8 @@ test('the command palette finds a pipeline from the keyboard', async ({ page }) 
   await page.keyboard.press('Enter')
   await titled(page, 'invoice_export')
   await expect(search).toBeHidden()
+  // In the first 50 ms of a panel's opening, Base UI hides from the accessibility tree what opens over it.
+  await page.getByRole('dialog', { name: 'invoice_export' }).evaluate((d) => Promise.all(d.getAnimations().map((a) => a.finished)))
 
   await page.keyboard.press('/')
   await expect(search).toBeFocused()

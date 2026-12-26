@@ -223,7 +223,7 @@ describe('the width of the drawer', () => {
   it('opens at 720 px with the focus on Close', async () => {
     show()
     expect(handle()).toHaveAttribute('aria-orientation', 'vertical')
-    expect(handle()).toHaveAttribute('aria-valuemin', '400')
+    expect(handle()).toHaveAttribute('aria-valuemin', '480')
     expect(handle()).toHaveAttribute('aria-valuemax', '1216')
     expect(now()).toBe(720)
     expect(drawer().style.width).toBe('720px')
@@ -239,7 +239,7 @@ describe('the width of the drawer', () => {
     expect(now()).toBe(640)
     press('Home')
     press('ArrowRight')
-    expect(now()).toBe(400)
+    expect(now()).toBe(480)
     press('End')
     press('ArrowLeft', true)
     expect(now()).toBe(1216)
@@ -344,31 +344,73 @@ describe('the width of the drawer', () => {
     expect(now()).toBe(820)
   })
 
-  it.each([
-    ['a width saved in a larger window', 1800, 1216],
-    ['the least width', 400, 480],
-  ])('leaves the edge of the panel under it in sight at %s', (_, width, under) => {
-    localStorage.setItem(KEY, JSON.stringify({ width, expanded: false }))
-    render(
-      <Drawer open onClose={() => undefined} title="Run">
-        <Drawer open onClose={() => undefined} title="Job">
-          x
-        </Drawer>
-      </Drawer>,
-    )
+  describe('over another', () => {
+    const over = (width: number) => {
+      localStorage.setItem(KEY, JSON.stringify({ width, expanded: false }))
+      const Pair = () => {
+        const [open, setOpen] = useState(false)
+        return (
+          <Drawer open onClose={() => undefined} title="Run">
+            <button onClick={() => setOpen(true)}>job</button>
+            <Drawer open={open} onClose={() => setOpen(false)} title="Job">
+              x
+            </Drawer>
+          </Drawer>
+        )
+      }
+      render(<Pair />)
+      openJob()
+      return screen.getAllByRole('separator', { hidden: true })[1]
+    }
+    const openJob = () => fireEvent.click(screen.getByRole('button', { name: 'job', hidden: true }))
     const widths = () => screen.getAllByRole('dialog', { hidden: true }).map((d) => parseInt(d.style.width))
-    expect(widths()).toEqual([under, under - 80])
+    const closeJob = async () => {
+      fireEvent.click(within(screen.getByRole('dialog', { name: 'Job' })).getByRole('button', { name: 'Close' }))
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Job' })).toBeNull())
+    }
 
-    // Resizing the one on top takes the one under it along.
-    const edge = screen.getAllByRole('separator', { hidden: true })[1]
-    fireEvent.pointerDown(edge, { clientX: 1000, button: 0, pointerId: 1 })
-    fireEvent.pointerMove(edge, { clientX: 1000 - 700 + under, pointerId: 1 })
-    expect(widths()).toEqual([700, 620])
-    fireEvent.lostPointerCapture(edge, { pointerId: 1 })
-    expect(widths()).toEqual([700, 620])
-    expect(saved()).toEqual({ width: 700, expanded: false })
-    fireEvent.keyDown(edge, { key: 'Home' })
-    expect(widths()).toEqual([480, 400])
+    it.each([
+      ['a width saved in a larger window', 1800, 1216, 1136],
+      ['the usual width', 720, 720, 640],
+      ['the least width', 400, 480, 400],
+    ])('leaves the edge of that one in sight at %s', (_, saved, run, job) => {
+      over(saved)
+      expect(widths()).toEqual([run, job])
+    })
+
+    it('is resized alone, and the width of the other stays the saved one', () => {
+      const edge = over(720)
+      fireEvent.pointerDown(edge, { clientX: 640, button: 0, pointerId: 1 })
+      fireEvent.pointerMove(edge, { clientX: 780, pointerId: 1 })
+      expect(widths()).toEqual([720, 500])
+      fireEvent.pointerMove(edge, { clientX: 380, pointerId: 1 })
+      expect(widths()).toEqual([720, 900])
+      fireEvent.lostPointerCapture(edge, { pointerId: 1 })
+      expect(saved()).toEqual({ width: 720, expanded: false })
+      fireEvent.doubleClick(edge)
+      expect(widths()).toEqual([720, 640])
+      fireEvent.keyDown(edge, { key: 'Home' })
+      expect(widths()).toEqual([720, 400])
+      fireEvent.click(screen.getByRole('button', { name: 'Expand panel' }))
+      expect(widths()).toEqual([720, 1216])
+      expect(saved()).toEqual({ width: 720, expanded: false })
+    })
+
+    it('opens again as narrow as it was made, but never covering the other', async () => {
+      const edge = over(720)
+      fireEvent.keyDown(edge, { key: 'ArrowRight', shiftKey: true })
+      await closeJob()
+      openJob()
+      expect(widths()).toEqual([720, 540])
+      fireEvent.click(screen.getByRole('button', { name: 'Expand panel' }))
+      await closeJob()
+      openJob()
+      expect(widths()).toEqual([720, 540])
+      fireEvent.keyDown(screen.getAllByRole('separator', { hidden: true })[1], { key: 'End' })
+      await closeJob()
+      openJob()
+      expect(widths()).toEqual([720, 640])
+    })
   })
 
   it.each(['not json', 'null', '7', '{"width":"wide"}', '{"width":null,"expanded":true}'])('ignores %s in the storage', (rubbish) => {
