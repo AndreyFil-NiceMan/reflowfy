@@ -151,7 +151,7 @@ def test_a_retried_job_gets_past_its_own_claims(client, run):
     engine.dispose()
     assert _claims(_job(client, first)["job_id"]) == 4  # what the retry meets
 
-    # Forced: a slow ClickHouse is no part of this test, and answers it with a 409.
+    # Forced: a history not synced yet is a 409, and no part of this test.
     retried = client.post(f"/executions/{first}/retry-failed", params={"force": "true"})
     assert retried.status_code < 300, retried.text
     assert _until(lambda: sum(_sent(run).values()) == 8)

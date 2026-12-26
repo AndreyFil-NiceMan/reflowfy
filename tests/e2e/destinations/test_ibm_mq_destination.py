@@ -212,7 +212,7 @@ def test_a_job_stopped_half_way_leaves_whole_units_and_its_retry_the_rest(
     for q in (queue, second_queue):
         assert _ids(q.take_all()) == list(range(1, 501))
 
-    # Forced: a slow ClickHouse is no part of this test, and answers it with a 409.
+    # Forced: a history not synced yet is a 409, and no part of this test.
     resp = manager.post(f"/executions/{execution}/retry-failed", params={"force": "true"})
     assert resp.status_code == 200, resp.text
 
@@ -258,7 +258,7 @@ def test_retry_failed_sends_only_what_a_full_queue_refused(manager, small_queue)
     # Whole units of work only, though the queue had room for 200 more.
     assert _ids(small_queue.take_all()) == list(range(1, 501))
 
-    # Forced: a slow ClickHouse is no part of this test, and answers it with a 409.
+    # Forced: a history not synced yet is a 409, and no part of this test.
     resp = manager.post(f"/executions/{execution}/retry-failed", params={"force": "true"})
     assert resp.status_code == 200, resp.text
 

@@ -140,7 +140,7 @@ class TestLargePush:
         first = _wait(manager, execution_id)
         assert first["state"] == "failed" and first["jobs_failed"] == 3, first
 
-        # Forced: a slow ClickHouse is no part of this test, and answers it with a 409.
+        # Forced: a history not synced yet is a 409, and no part of this test.
         resp = manager.post(f"/executions/{execution_id}/retry-failed", params={"force": "true"})
         assert resp.status_code == 200 and resp.json()["requeued"] == 3, resp.text
         stats = _wait(manager, execution_id)
