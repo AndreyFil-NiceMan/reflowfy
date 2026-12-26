@@ -156,7 +156,7 @@ class SliceKeeps(SlicePipeline):
         return [keep_step]
 
     def define_destination(self, records: Any, runtime_params: Any) -> Any:
-        if all(record["id"] < runtime_params.get("urgent_from", 0) for record in records):
+        if all(record["id"] >= runtime_params.get("urgent_to", 99) for record in records):
             raise SkipJob("none of these is urgent")
         return Keep({"run": runtime_params["run"]})
 
@@ -469,7 +469,7 @@ async def test_a_drop_in_a_later_slice_keeps_the_failed_records_of_every_slice(c
 async def test_a_slice_sent_only_because_of_the_others_keeps_each_failed_record_once(case):
     """The destination is asked about the whole job, for which every slice's steps run again."""
     made, worker = case("keep", SliceKeeps.name)
-    made.params = {"bad": [2, 6], "urgent_from": 5}
+    made.params = {"bad": [2, 6], "urgent_to": 5}
     job = await _to_the_end(made, worker)
     assert (job.state, job.stats["records_failed"]) == ("completed", 2), job.error_message
     assert sent.pop(made.run) == [0, 1, 3, 4, 5, 7, 8, 9, 10, 11]

@@ -12,7 +12,7 @@ from typing import Any, Dict, Iterator, List, cast
 import httpx
 import pytest
 
-from reflowfy import AbstractPipeline, SkipJob, console_destination, transformation
+from reflowfy import AbstractPipeline, RetryConfig, SkipJob, console_destination, transformation
 from reflowfy.sources.static import StaticSource
 from reflowfy.testing import apply_transformation, record_fixture, run_fixture, run_pipeline
 
@@ -328,6 +328,18 @@ class Table:
         raise ValueError("the truth value of a table is ambiguous")
 
 
+TRIES: List[int] = []
+
+
+@transformation("e2e_fr_second_try", retry=RetryConfig(max_attempts=2, min_wait_seconds=0.01))
+def e2e_fr_second_try(records: Any, params: Any) -> Any:
+    TRIES.append(len(records))
+    if len(TRIES) == 1:
+        records.clear()
+        raise ConnectionError("the service was away")
+    return records
+
+
 HELD: List[Any] = []
 
 
@@ -410,6 +422,10 @@ class TestInAProjectsOwnTests:
         lost = run_pipeline("e2e_fr_local")
         assert "more than 100" in str(lost.error), lost.error
 
+        NO_PRICE[:] = range(101)
+        LocalPipeline.steps = [e2e_fr_price]
+        assert "more than 100" in str(run_pipeline("e2e_fr_local").error)
+
     def test_a_step_that_adds_records_up_or_is_listed_late_says_so(self) -> None:
         LocalPipeline.steps = [e2e_fr_add_up, e2e_fr_price]
         NO_PRICE[:] = [1]
@@ -439,6 +455,13 @@ class TestInAProjectsOwnTests:
             assert [kept.record["id"] for kept in result.failed_records] == [2], result.error
         else:
             assert "changed them or runtime_params" in str(result.error)
+
+    def test_and_through_one_that_worked_on_its_second_try(self) -> None:
+        TRIES.clear()
+        LocalPipeline.steps = [e2e_fr_second_try, e2e_fr_price]
+        result = run_pipeline("e2e_fr_local")
+        assert TRIES == [5, 5] and result.ok, result
+        assert [kept.record["id"] for kept in result.failed_records] == [2]
 
     def test_a_record_without_the_key_is_named_by_its_place(self) -> None:
         LocalPipeline.steps = [e2e_fr_nameless]

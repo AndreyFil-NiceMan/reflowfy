@@ -52,6 +52,7 @@ e2e = [
     "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_a_step_may_call_another_on_records_of_its_own",
     "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_a_record_is_followed_through_a_batch_step_that_only_looks",
     "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_a_record_without_the_key_is_named_by_its_place",
+    "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_and_through_one_that_worked_on_its_second_try",
     "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_a_step_that_drops_the_job_keeps_what_it_failed_on",
     "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_a_job_whose_failed_records_leave_nothing_to_drop_fails",
 ]
