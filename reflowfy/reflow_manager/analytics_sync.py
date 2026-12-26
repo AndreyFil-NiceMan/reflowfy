@@ -760,7 +760,10 @@ class AnalyticsSync(PeriodicTask):
             if changed:
                 self._log_changed(table, changed)
             client.insert(
-                f"{self.settings.database}.{table}", rows, schema.COLUMNS[table], f"{token}:{table}"
+                f"{self.settings.database}.{table}",
+                rows,
+                schema.filled_columns(table),
+                f"{token}:{table}",
             )
             metrics.analytics_rows_synced_total.labels(
                 stream=stream.name if table == stream.key_table else table

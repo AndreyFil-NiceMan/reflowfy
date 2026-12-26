@@ -3,6 +3,8 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict
 
+import pytest
+
 from reflowfy.analytics import facts, schema
 
 UTC = timezone.utc
@@ -65,8 +67,8 @@ def test_a_skipped_job_has_its_own_outcome() -> None:
     assert facts.outcome_of("failed", {"skip_reason": "x"}) == "failed"
 
 
-def test_a_job_outcome_row_in_column_order() -> None:
-    row = dict(zip(schema.JOB_COLUMNS, facts.job_outcome_row(_job(), "p", 2, 4000)))
+def test_a_job_outcome_row() -> None:
+    row = facts.job_outcome_row(_job(), "p", 2, 4000)
     assert row["pipeline_name"] == "p" and row["depth"] == 2
     assert (row["outcome"], row["state"], row["batch_number"]) == ("completed", "completed", 3)
     assert (row["records_input"], row["records_output"], row["records_skipped"]) == (10, 8, 2)
@@ -86,7 +88,7 @@ def test_a_failed_job_keeps_its_error_and_a_cut_traceback() -> None:
         error_traceback="x" * 50,
         stats={"error_type": "KeyError", "records_input": True},
     )
-    row = dict(zip(schema.JOB_COLUMNS, facts.job_outcome_row(job, "p", 0, 10)))
+    row = facts.job_outcome_row(job, "p", 0, 10)
     assert (row["outcome"], row["error_type"], row["error_message"]) == (
         "failed",
         "KeyError",
@@ -104,7 +106,7 @@ def test_the_trace_of_the_last_run_and_of_each_failed_one_beside_its_error() -> 
         {"type": "OSError", "message": "gone"},  # its trace was not kept
     ]
     stats = {"trace_id": "t3", "trace_kept": True, "error_history": history}
-    row = dict(zip(schema.JOB_COLUMNS, facts.job_outcome_row(_job(stats=stats), "p", 0, 10)))
+    row = facts.job_outcome_row(_job(stats=stats), "p", 0, 10)
     assert (row["trace_id"], row["trace_kept"]) == ("t3", True)
     assert row["error_trace_ids"] == ["t1", ""]
     assert [entry[0] for entry in row["error_history"]] == ["TimeoutError", "OSError"]
@@ -112,13 +114,13 @@ def test_the_trace_of_the_last_run_and_of_each_failed_one_beside_its_error() -> 
 
 def test_a_job_cancelled_before_it_ran_has_zero_counts() -> None:
     job = _job(state="cancelled", stats=None, completed_at=AT)
-    row = dict(zip(schema.JOB_COLUMNS, facts.job_outcome_row(job, "p", 0, 10)))
+    row = facts.job_outcome_row(job, "p", 0, 10)
     assert row["outcome"] == "cancelled" and row["records_output"] == 0
     assert facts.job_step_rows(job, "p") == []
 
 
 def test_one_step_row_per_step() -> None:
-    rows = [dict(zip(schema.STEP_COLUMNS, r)) for r in facts.job_step_rows(_job(), "p")]
+    rows = facts.job_step_rows(_job(), "p")
     assert [(r["step_index"], r["step_name"], r["mode"]) for r in rows] == [
         (0, "a", "sync"),
         (2, "b", "per_record"),
@@ -147,17 +149,13 @@ def test_an_execution_row_counts_jobs_by_outcome() -> None:
         "completed_at": AT + timedelta(seconds=9),
     }
     counts = {"completed": 2, "failed": 1, facts.SKIPPED: 1}
-    row = dict(zip(schema.EXECUTION_COLUMNS, facts.execution_row(execution, counts)))
+    row = facts.execution_row(execution, counts)
     assert (row["jobs_completed"], row["jobs_failed"], row["jobs_skipped"]) == (2, 1, 1)
     assert row["jobs_cancelled"] == 0 and row["no_data"] is False
     assert row["params_redacted"] == '{"a": "***", "b": 1}'
     assert (row["rate_limit"], row["record_rate_limit"]) == (2.5, None)
     assert row["parent_execution_id"] == "" and row["started_at"] is None
-    without = dict(
-        zip(
-            schema.EXECUTION_COLUMNS, facts.execution_row({**execution, "runtime_params": None}, {})
-        )
-    )
+    without = facts.execution_row({**execution, "runtime_params": None}, {})
     assert without["params_redacted"] == "{}"
 
 
@@ -176,14 +174,12 @@ def test_a_start_row() -> None:
         "started_at": AT.isoformat(),
         "updated_at": AT.isoformat(),
     }
-    row = dict(zip(schema.START_COLUMNS, facts.pipeline_start_row(start)))
+    row = facts.pipeline_start_row(start)
     assert (row["child_execution_id"], row["target"], row["records"]) == ("c1", "child", 4)
     assert row["started_at"] == AT.replace(tzinfo=UTC) and row["error"] == ""
 
 
 def test_a_finished_row_without_its_time_is_refused() -> None:
-    import pytest
-
     with pytest.raises(ValueError, match="completed_at"):
         facts.job_outcome_row(_job(completed_at=None), "p", 0, 10)
 
@@ -192,28 +188,49 @@ class TestFitted:
     """A value its column cannot hold fails the whole insert, and the sync would send the
     same batch again for ever."""
 
-    def test_every_column_the_sync_fills_has_a_type(self) -> None:
-        for table, columns in schema.COLUMNS.items():
-            assert set(columns) <= set(schema.column_types(table)), table
-        # A later version's columns, and a type with commas in it
+    def test_the_columns_are_the_ones_the_migrations_declare(self) -> None:
+        # In the order they are sent, a later version's last, without ClickHouse's own stamp
+        columns = schema.filled_columns("job_outcomes")
+        assert columns[:3] == ("job_id", "execution_id", "pipeline_name")
+        assert columns[-4:] == ("completed_at", "trace_id", "trace_kept", "error_trace_ids")
+        # and a type with commas in it
         types = schema.column_types("job_outcomes")
         assert types["error_trace_ids"] == "Array(String)" and types["trace_kept"] == "Bool"
         assert types["error_history"].startswith("Array(Tuple(type String, message String, at ")
 
+    def test_every_table_the_sync_writes_gets_exactly_its_columns(self) -> None:
+        execution = {"created_at": AT, "completed_at": AT}
+        start = {"created_at": AT, "updated_at": AT}
+        rows = {
+            "executions": facts.execution_row(execution, {}),
+            "job_outcomes": facts.job_outcome_row(_job(), "p", 0, 10),
+            "job_steps": facts.job_step_rows(_job(), "p")[0],
+            "pipeline_starts": facts.pipeline_start_row(start),
+        }
+        for table, row in rows.items():
+            sent, changed = facts.fitted(table, [row])
+            assert dict(zip(schema.filled_columns(table), sent[0])) == row and not changed
+
+    def test_a_row_with_a_column_missing_or_unknown_is_refused(self) -> None:
+        row = facts.pipeline_start_row({"created_at": AT, "updated_at": AT})
+        with pytest.raises(ValueError, match=r"pipeline_starts's columns: \['colour'\]"):
+            facts.fitted("pipeline_starts", [{**row, "colour": "red"}])
+        del row["target"]
+        with pytest.raises(ValueError, match=r"\['target'\]"):
+            facts.fitted("pipeline_starts", [row])
+
     def _changed(self, table: str, **values: Any) -> Any:
         """The values of a row that holds ``values`` as they are sent, and what changed."""
-        columns = schema.COLUMNS[table]
-        sent = {
-            "Map": {},
-            "Array": [],
-            "UInt": 0,
+        types = schema.column_types(table)
+        blank = {"Map": {}, "Array": [], "UInt": 0}
+        row = {
+            column: values.get(
+                column, next((v for k, v in blank.items() if types[column].startswith(k)), "ok")
+            )
+            for column in schema.filled_columns(table)
         }
-        row = tuple(
-            values.get(column, next((v for k, v in sent.items() if kind.startswith(k)), "ok"))
-            for column, kind in ((c, schema.column_types(table)[c]) for c in columns)
-        )
         [out], changed = facts.fitted(table, [row])
-        return {c: v for c, v in zip(columns, out) if c in values}, changed
+        return {c: v for c, v in zip(row, out) if c in values}, changed
 
     def test_a_number_past_its_column_is_the_columns_limit(self) -> None:
         sent, changed = self._changed(
@@ -249,7 +266,7 @@ class TestFitted:
     def test_a_row_that_fits_is_sent_as_it_is(self) -> None:
         row = facts.job_outcome_row(_job(), "p", 1, 100)
         steps = facts.job_step_rows(_job(), "p")
-        assert facts.fitted("job_outcomes", [row]) == ([row], {})
-        assert facts.fitted("job_steps", steps) == (steps, {})
+        assert facts.fitted("job_outcomes", [row]) == ([tuple(row.values())], {})
+        assert facts.fitted("job_steps", steps) == ([tuple(s.values()) for s in steps], {})
         nothing, changed = self._changed("job_steps", concurrency=None)
         assert nothing == {"concurrency": None} and changed == {}
