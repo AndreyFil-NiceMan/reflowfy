@@ -38,8 +38,8 @@ from sqlalchemy.sql.elements import ColumnElement, SQLColumnExpression
 
 from reflowfy.analytics import facts, schema
 from reflowfy.analytics.client import HistoryClient, connect
-from reflowfy.analytics.queries import at
 from reflowfy.analytics.settings import AnalyticsSettings
+from reflowfy.analytics.times import at, maybe_iso, to_ms
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager.database import SessionLocal
 from reflowfy.reflow_manager.job_manager import retried_jobs
@@ -80,11 +80,6 @@ class _Read:
 
     key: Key
     tables: Dict[str, List[facts.Row]]
-
-
-def _ms(moment: datetime) -> int:
-    """A time at ClickHouse's precision (DateTime64(3)): keys compare in milliseconds."""
-    return int(facts.utc(moment).timestamp() * 1000)
 
 
 def after_key(
@@ -706,7 +701,7 @@ class AnalyticsSync(PeriodicTask):
         if not keys:
             return []
         present = self._present(stream, min(copied for _, copied in keys), watermark[0])
-        missing = sorted(key for key, copied in keys if (key[1], _ms(copied)) not in present)[
+        missing = sorted(key for key, copied in keys if (key[1], to_ms(copied)) not in present)[
             :limit
         ]
         if not missing:
@@ -714,7 +709,7 @@ class AnalyticsSync(PeriodicTask):
         self._late_sent = missing[-1]
         return stream.read(db, and_(stream.id.in_([id_ for _, id_ in missing]), overlap), None)
 
-    def _present(self, stream: _Stream, low: datetime, high: datetime) -> Set[Tuple[str, int]]:
+    def _present(self, stream: _Stream, low: datetime, high: datetime) -> Set[Tuple[str, datetime]]:
         id_column, ts_column = stream.key_columns
         rows = self._connected().query_rows(
             f"SELECT {id_column}, {ts_column} FROM {self.settings.database}.{stream.key_table} "
@@ -724,7 +719,7 @@ class AnalyticsSync(PeriodicTask):
             # watermark's own second read as missing and were copied (and counted) again.
             {"low": at(low), "high": at(high + timedelta(milliseconds=1))},
         )
-        return {(str(row[0]), _ms(row[1])) for row in rows}
+        return {(str(row[0]), to_ms(row[1])) for row in rows}
 
     def _resend(self, db: Session, stream: _Stream, state: AnalyticsSyncState) -> bool:
         """The batch a crash or timeout left unconfirmed: the same ids, the same token."""
@@ -923,13 +918,13 @@ def unsynced_failed_jobs(
     present = _jobs_in_history(client, execution_id, settings)
     if present is None:
         return after + len(near)
-    return after + sum(1 for job_id, at in near if (job_id, _ms(at)) not in present)
+    return after + sum(1 for job_id, ended in near if (job_id, to_ms(ended)) not in present)
 
 
 def _jobs_in_history(
     client: Optional[HistoryClient], execution_id: str, settings: AnalyticsSettings
-) -> Optional[Set[Tuple[str, int]]]:
-    """The (job_id, completed_at ms) rows ClickHouse holds for the execution; None when
+) -> Optional[Set[Tuple[str, datetime]]]:
+    """The (job_id, completed_at) rows ClickHouse holds for the execution; None when
     it cannot say: not connected, or the query failed (a timeout, a missing table)."""
     if client is None:
         return None
@@ -946,7 +941,7 @@ def _jobs_in_history(
             extra={"event": "analytics_unreachable", "error_type": type(exc).__name__},
         )
         return None
-    return {(str(r[0]), _ms(r[1])) for r in rows}
+    return {(str(r[0]), to_ms(r[1])) for r in rows}
 
 
 #: The retry's history check answers within this (the public API forwards with
@@ -1042,10 +1037,6 @@ def stop_analytics_sync() -> None:
     _sync = None
 
 
-def _stamp(moment: Optional[datetime]) -> Optional[str]:
-    return None if moment is None else facts.utc(moment).isoformat()
-
-
 def sync_status(db: Session, settings: AnalyticsSettings) -> Dict[str, Any]:
     """``GET /analytics/status``: each stream's watermark, when it last moved, its lag and
     the batch being sent, who copies and the last failure, all from Postgres (any manager
@@ -1062,15 +1053,15 @@ def sync_status(db: Session, settings: AnalyticsSettings) -> Dict[str, Any]:
         "max_range_days": settings.range_days,
         "telemetry": settings.telemetry,
         "sync_owner": lease.owner,
-        "sync_heartbeat_at": _stamp(lease.heartbeat_at),
+        "sync_heartbeat_at": maybe_iso(lease.heartbeat_at),
         "last_error_type": lease.last_error_type,
         "last_error_stream": lease.last_error_stream,
-        "last_error_at": _stamp(lease.last_error_at),
+        "last_error_at": maybe_iso(lease.last_error_at),
         "streams": [
             {
                 "stream": name,
-                "synced_until": _stamp(states[name].watermark_ts),
-                "last_copied_at": _stamp(states[name].synced_at),
+                "synced_until": maybe_iso(states[name].watermark_ts),
+                "last_copied_at": maybe_iso(states[name].synced_at),
                 "lag_seconds": round(lags[name], 3),
                 "pending_rows": len(states[name].pending_ids or []),
             }

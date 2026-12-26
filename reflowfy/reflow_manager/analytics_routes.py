@@ -47,9 +47,9 @@ from reflowfy.analytics.queries import (
     asked,
     decode_cursor,
     encode_cursor,
-    to_ms,
 )
 from reflowfy.analytics.settings import AnalyticsSettings
+from reflowfy.analytics.times import iso, to_ms
 from reflowfy.contracts.analytics import (
     AnalyticsOverview,
     AnalyticsStatus,
@@ -71,6 +71,7 @@ from reflowfy.core.pipeline_starts import max_depth
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.reflow_manager.database import DBRoute, get_db
 from reflowfy.reflow_manager.execution import with_live_counts
+from reflowfy.reflow_manager.job_history import naive_utc
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.redaction import public_row, redact_row
 from reflowfy.store.models import Execution
@@ -314,7 +315,7 @@ def _live_row(summary: Dict[str, Any], job_counts: Mapping[str, int]) -> Dict[st
     row = redact_row(with_live_counts(summary, job_counts))
 
     def ms(value: Any) -> Optional[str]:
-        return None if value is None else to_ms(datetime.fromisoformat(str(value))).isoformat()
+        return None if value is None else iso(to_ms(datetime.fromisoformat(str(value))))
 
     return {
         "execution_id": row["execution_id"],
@@ -354,10 +355,6 @@ def _not_copied(db: Session) -> ColumnElement[bool]:
     )
 
 
-def _naive(moment: datetime) -> datetime:
-    return moment.replace(tzinfo=None)  # stored as naive UTC
-
-
 MILLISECOND = timedelta(milliseconds=1)
 
 
@@ -381,8 +378,8 @@ def _live_executions(
     that the list's order puts after one it left out, which then was on no page)."""
     query = select(Execution).where(
         _not_copied(db),
-        Execution.created_at >= _naive(window.start),
-        Execution.created_at < _naive(window.end),
+        Execution.created_at >= naive_utc(window.start),
+        Execution.created_at < naive_utc(window.end),
     )
     if pipeline:
         query = query.where(Execution.pipeline_name == pipeline)
@@ -392,9 +389,9 @@ def _live_executions(
         query = query.where(Execution.triggered_by == triggered_by)
     if active_since is not None:
         ended = Execution.completed_at
-        query = query.where(or_(ended.is_(None), ended >= _naive(active_since)))
+        query = query.where(or_(ended.is_(None), ended >= naive_utc(active_since)))
     if before is not None:
-        at, before_id = _naive(to_ms(before[0])), before[1]
+        at, before_id = naive_utc(to_ms(before[0])), before[1]
         query = query.where(
             or_(
                 Execution.created_at < at,
@@ -404,7 +401,7 @@ def _live_executions(
     newest = query.order_by(Execution.created_at.desc(), Execution.execution_id.desc())
     found = {e.execution_id: e for e in db.execute(newest.limit(limit)).scalars()}
     if len(found) == limit:
-        last = _naive(to_ms(min(e.created_at for e in found.values())))
+        last = naive_utc(to_ms(min(e.created_at for e in found.values())))
         same_millisecond = query.where(
             Execution.created_at >= last, Execution.created_at < last + MILLISECOND
         )

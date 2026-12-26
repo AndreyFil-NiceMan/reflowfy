@@ -10,11 +10,12 @@ batch for one value, and the sync would send that batch again for ever.
 """
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime
 from functools import lru_cache, partial
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, cast
 
 from reflowfy.analytics import schema
+from reflowfy.analytics.times import aware
 from reflowfy.store.states import JobState
 
 #: One history row: column -> value.
@@ -25,18 +26,10 @@ Row = Dict[str, Any]
 SKIPPED = "skipped"
 
 
-def utc(moment: datetime) -> datetime:
-    """A stored time (naive UTC, the database's clock) as an aware UTC datetime: the
-    ClickHouse client reads a naive one in this process's local timezone."""
-    if moment.tzinfo is None:
-        return moment.replace(tzinfo=timezone.utc)
-    return moment.astimezone(timezone.utc)
-
-
 def _time(value: Any) -> Optional[datetime]:
     if value is None:
         return None
-    return utc(value if isinstance(value, datetime) else datetime.fromisoformat(str(value)))
+    return aware(value if isinstance(value, datetime) else datetime.fromisoformat(str(value)))
 
 
 def _required_time(value: Any, field: str) -> datetime:

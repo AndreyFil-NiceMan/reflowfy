@@ -4,7 +4,8 @@ the same bounded, read-only reader as the history (``queries.Queries``)."""
 from datetime import datetime
 from typing import Any, Dict, List, Mapping, Sequence, Tuple, cast
 
-from reflowfy.analytics.queries import Queries, TimeRange, float_or_none, iso
+from reflowfy.analytics.queries import Queries, TimeRange, float_or_none
+from reflowfy.analytics.times import iso
 
 #: Spans one trace answers with at most (a job keeps at most a few hundred).
 MAX_SPANS = 2000

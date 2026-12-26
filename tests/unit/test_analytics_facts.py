@@ -6,6 +6,7 @@ from typing import Any, Dict
 import pytest
 
 from reflowfy.analytics import facts, schema
+from reflowfy.analytics.times import aware
 
 UTC = timezone.utc
 AT = datetime(2026, 12, 20, 8, 0, 0)
@@ -56,9 +57,9 @@ def _job(**overrides: Any) -> Dict[str, Any]:
 
 
 def test_times_become_aware_utc() -> None:
-    assert facts.utc(AT) == AT.replace(tzinfo=UTC)
+    assert aware(AT) == AT.replace(tzinfo=UTC)
     plus_two = datetime(2026, 12, 20, 10, 0, tzinfo=timezone(timedelta(hours=2)))
-    assert facts.utc(plus_two) == AT.replace(tzinfo=UTC)
+    assert aware(plus_two) == AT.replace(tzinfo=UTC)
 
 
 def test_a_skipped_job_has_its_own_outcome() -> None:
