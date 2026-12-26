@@ -8,17 +8,17 @@ deduplicates and sends, then records the outcome. The row writes and dedup claim
 import asyncio
 import os
 import time
-import traceback
 from dataclasses import dataclass, replace
+import traceback
 from functools import cached_property
 from typing import Any, Callable, Coroutine, Dict, List, Optional, cast
 
+
 import httpx
 
+from reflowfy.worker.rate_budget import BudgetClient, JobBudget
 from reflowfy.core.async_utils import await_user_code
-from reflowfy.core.delivery import acknowledged_scope, delivering, delivery_scope
 from reflowfy.core.exceptions import (
-    DestinationUnhealthy,
     ForcedExit,
     JobTimeoutError,
     RecordRateStopped,
@@ -26,10 +26,11 @@ from reflowfy.core.exceptions import (
     UserCodeError,
     failure_type,
 )
-from reflowfy.core.execution_context import build_flat_runtime_params_from_metadata
 from reflowfy.core.health import health_reasons, unhealthy_message
-from reflowfy.core.literal import literal, literal_params, unmark_records
+from reflowfy.core.execution_context import build_flat_runtime_params_from_metadata
+from reflowfy.core.delivery import acknowledged_scope, delivering, delivery_scope
 from reflowfy.core.registry import PipelineNotFoundError, pipeline_registry
+from reflowfy.core.literal import literal, literal_params, unmark_records
 from reflowfy.core.retry import count_retries
 from reflowfy.core.runtime_params import PUSHED_RECORDS
 from reflowfy.core.secrets import mask_error_text
@@ -41,17 +42,8 @@ from reflowfy.core.start_buffer import (
     current_buffer,
     summarize,
 )
+from reflowfy.core.exceptions import DestinationUnhealthy
 from reflowfy.destinations.record import RecordDestination
-from reflowfy.execution.job_runner import (
-    JobSlices,
-    log_job_dropped,
-    note_job_dropped,
-    places_of,
-    resolve_again_async,
-    resume_job_slice_async,
-    resume_whole_job_async,
-    run_job_records_async,
-)
 from reflowfy.execution.record_rate import (
     HeldTokens,
     JobPacer,
@@ -65,6 +57,16 @@ from reflowfy.execution.record_rate import (
     max_poll_seconds,
     tokens_for,
 )
+from reflowfy.execution.job_runner import (
+    JobSlices,
+    log_job_dropped,
+    note_job_dropped,
+    places_of,
+    resolve_again_async,
+    resume_job_slice_async,
+    resume_whole_job_async,
+    run_job_records_async,
+)
 from reflowfy.factories.source_factory import SourceFactory
 from reflowfy.observability import metrics
 from reflowfy.observability.context import log_context
@@ -74,13 +76,14 @@ from reflowfy.sources.step_fetch import count_fetches, job_fetches
 from reflowfy.store.db_errors import database_error_fields
 from reflowfy.store.states import JobState
 from reflowfy.store.token_bucket import Grant, record_bucket_key
-from reflowfy.worker import job_timeout
+
 from reflowfy.worker.job_stats import (
     JobStats,
     describe_outcome,
     destination_type,
     report_steps,
 )
+from reflowfy.worker import job_timeout
 from reflowfy.worker.job_store import PAUSED_EXECUTION, ClaimAbandoned, JobWrite
 from reflowfy.worker.parking import (
     JobParking,
@@ -93,7 +96,6 @@ from reflowfy.worker.parking import (
     why_not_parked,
     window_size,
 )
-from reflowfy.worker.rate_budget import BudgetClient, JobBudget
 from reflowfy.worker.record_claims import RecordClaims
 
 logger = get_logger("worker.executor")

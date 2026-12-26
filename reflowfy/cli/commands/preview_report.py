@@ -4,29 +4,26 @@ Everything here is presentation; running the batch is ``commands.test``.
 """
 
 import inspect
-import json
 import sysconfig
+import json
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from rich.markup import escape
 
 import reflowfy
+from rich.markup import escape
+
 from reflowfy.cli.utils import console, masked
 from reflowfy.core.authoring_checks import HookResultError
-from reflowfy.core.exceptions import (
-    DestinationError,
-    PipelineError,
-    SkipRecord,
-    TransformationError,
-)
+from reflowfy.core.exceptions import DestinationError, PipelineError, SkipRecord
+from reflowfy.destinations.record import RecordDestinationError
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.core.start_buffer import StartRequest
-from reflowfy.destinations.record import RecordDestinationError
 from reflowfy.execution.kept_records import KeptRecord
 from reflowfy.execution.transformation_runner import SKIPPED_MODE, AppliedStep
+from reflowfy.core.exceptions import TransformationError
 
 # Repr length beyond which a source/destination is truncated at verbosity 0.
 # A mock source's repr embeds every record it holds; dumping that before the

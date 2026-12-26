@@ -3,10 +3,10 @@
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from reflowfy.core.record_steps import count_skip_reason
 from reflowfy.core.start_buffer import StartRequest
 from reflowfy.execution.kept_records import KeptRecord
 from reflowfy.execution.transformation_runner import AppliedStep
+from reflowfy.core.record_steps import count_skip_reason
 
 
 @dataclass

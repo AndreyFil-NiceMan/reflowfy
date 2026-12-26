@@ -277,8 +277,8 @@ def _reserved_param_problems() -> List[str]:
         AbstractPipeline,
         reserved_parameter,
     )
-    from reflowfy.core.registry import pipeline_registry
     from reflowfy.core.runtime_params import FRAMEWORK_KEYS
+    from reflowfy.core.registry import pipeline_registry
 
     problems: List[str] = []
     # Tests register stand-ins with only a name; a real pipeline has parameters.

@@ -6,11 +6,11 @@ from typing import Annotated, Any, Dict, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from reflowfy.contracts import (
-    ErrorGroup,
     ExecutionAction,
     ExecutionRow,
     ExecutionStats,
     ExecutionSummary,
+    ErrorGroup,
     FailedJob,
     FailedJobPage,
     FailedRecord,

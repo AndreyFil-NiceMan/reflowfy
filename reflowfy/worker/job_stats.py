@@ -7,10 +7,6 @@ from datetime import datetime, timedelta
 from enum import Enum, auto
 from typing import Any, Dict, List, Optional, cast
 
-from reflowfy.core.record_steps import StepMode, count_skip_reason
-from reflowfy.core.spans import OpenSpan
-from reflowfy.core.start_buffer import StartRequest
-from reflowfy.destinations.record import all_targets
 from reflowfy.execution.job_runner import (
     log_failed_records,
     log_skipped_records,
@@ -18,9 +14,13 @@ from reflowfy.execution.job_runner import (
 from reflowfy.execution.kept_records import KeptRecord
 from reflowfy.execution.transformation_runner import AppliedStep, add_pass
 from reflowfy.observability import metrics
-from reflowfy.observability.logging import get_logger
 from reflowfy.observability.metrics import JobOutcome
+from reflowfy.observability.logging import get_logger
 from reflowfy.observability.tracing import decide_job_trace, job_spans_dropped
+from reflowfy.core.record_steps import StepMode, count_skip_reason
+from reflowfy.core.spans import OpenSpan
+from reflowfy.core.start_buffer import StartRequest
+from reflowfy.destinations.record import all_targets
 from reflowfy.sources.step_fetch import add_fetches
 from reflowfy.store.states import JobState
 from reflowfy.worker.rate_budget import JobBudget

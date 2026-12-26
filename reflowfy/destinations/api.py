@@ -28,8 +28,6 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from reflowfy.core.async_utils import for_each_concurrently
-from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
-from reflowfy.core.health import log_unhealthy, note_unhealthy
 from reflowfy.core.http_errors import (
     describe_response,
     is_permanent,
@@ -37,6 +35,8 @@ from reflowfy.core.http_errors import (
     retry_after_seconds,
 )
 from reflowfy.core.record_rate import pay_once
+from reflowfy.core.retry import destination_defaults, retry_async
+from reflowfy.destinations.delivered import in_one_send, still_to_send
 from reflowfy.core.record_templates import (
     PLACEHOLDER,
     RecordAt,
@@ -45,10 +45,8 @@ from reflowfy.core.record_templates import (
     fill_value,
     has_placeholders,
 )
-from reflowfy.core.retry import destination_defaults, retry_async
 from reflowfy.destinations.base import RetryConfig
 from reflowfy.destinations.connected import ConnectedDestination
-from reflowfy.destinations.delivered import in_one_send, still_to_send
 from reflowfy.destinations.record_fields import (
     Body,
     encode_body,
@@ -56,8 +54,10 @@ from reflowfy.destinations.record_fields import (
     record_body,
     record_headers,
 )
+from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.http_auth import build_auth_headers, check_auth_type, with_query
 from reflowfy.observability.logging import get_logger
+from reflowfy.core.health import log_unhealthy, note_unhealthy
 
 logger = get_logger(__name__)
 

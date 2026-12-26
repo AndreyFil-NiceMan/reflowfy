@@ -4,13 +4,15 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import case, desc, func
 from sqlalchemy.orm import Session
+from sqlalchemy import func, case, desc
 
 from reflowfy.contracts import ErrorReport, JobsTimeline, Overview
-from reflowfy.core.secrets import mask_error_text
 from reflowfy.reflow_manager.database import DBRoute, get_db
 from reflowfy.reflow_manager.execution import live_rows
+from reflowfy.store.models import Execution, Job, DLQJob, DLQJobArchive
+from reflowfy.store.states import DLQStatus, ExecutionState, JobState
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.reflow_manager.job_history import (
     error_groups,
     failures_over_time,
@@ -20,8 +22,6 @@ from reflowfy.reflow_manager.job_history import (
     timeline,
 )
 from reflowfy.store.db_clock import database_now
-from reflowfy.store.models import DLQJob, DLQJobArchive, Execution, Job
-from reflowfy.store.states import DLQStatus, ExecutionState, JobState
 
 router = APIRouter(prefix="/stats", tags=["Stats"], route_class=DBRoute)
 

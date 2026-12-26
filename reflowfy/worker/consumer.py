@@ -20,8 +20,8 @@ from reflowfy.observability import metrics, process
 from reflowfy.store.job_reference import REFERENCE_SCHEMA_VERSION, resolve_reference
 from reflowfy.worker import job_timeout
 from reflowfy.worker.executor import WorkerExecutor
-from reflowfy.worker.job_store import ClaimAbandoned
 from reflowfy.worker.presence import WorkerPresence
+from reflowfy.worker.job_store import ClaimAbandoned
 
 logger = logging.getLogger(__name__)
 

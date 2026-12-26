@@ -11,12 +11,11 @@ from typing import Any, Callable, Generator
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.pool import QueuePool
-
 from reflowfy.store.db_settings import database_url, sync_connect_args
-from reflowfy.store.models import Base
 from reflowfy.store.pool_settings import pool_settings
+from reflowfy.store.models import Base
 
 logger = logging.getLogger(__name__)
 

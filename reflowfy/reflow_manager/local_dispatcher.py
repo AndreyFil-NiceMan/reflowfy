@@ -2,7 +2,8 @@
 
 import logging
 import threading
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, Any, List, Optional
+
 
 from reflowfy.destinations.pool import close_loop_pool, open_loop_pool
 from reflowfy.reflow_manager.dispatcher import (

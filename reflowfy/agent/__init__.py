@@ -16,11 +16,11 @@ Where each tool looks (OpenCode v2 reads the Claude folder too, so one copy serv
 """
 
 import json
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, cast
+import os
 from urllib.parse import urlsplit, urlunsplit
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 from reflowfy.observability.logging import get_logger
 

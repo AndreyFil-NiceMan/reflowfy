@@ -6,9 +6,8 @@ pipeline. No decorator needed. (To send each record to its own destination, use
 @destination(per_record=True) — see the README.)
 """
 
-import os
 from typing import Any
-
+import os
 from reflowfy import BaseDestination, get_logger, kafka_destination
 
 logger = get_logger(__name__)

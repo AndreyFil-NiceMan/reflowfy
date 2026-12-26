@@ -29,6 +29,28 @@ from rich.markup import escape
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     from reflowfy.core.abstract_pipeline import AbstractPipeline
     from reflowfy.core.push_pipeline import PushPipeline
+from reflowfy.cli.utils import console, masked, quiet_loading
+from reflowfy.core.authoring_checks import refuse_unplannable
+from reflowfy.core.exceptions import PipelineError
+from reflowfy.core.health import health_reasons, unhealthy_message
+from reflowfy.core.async_utils import run_coroutine_sync
+from reflowfy.core.planning import ResolvedPlan, chunk
+from reflowfy.core.delivery import delivering, delivery_scope
+from reflowfy.core.runtime_params import RECORDS_PARAM
+from reflowfy.destinations.pool import loop_pool_scope
+from reflowfy.destinations.record import RecordDestination
+from reflowfy.execution.record_rate import JobPacer, LocalBucket, log_paced, tokens_for
+from reflowfy.sources.static import StaticSource
+from reflowfy.observability.logging import TextFormatter, get_logger, setup_logging
+from reflowfy.core.exceptions import TransformationError
+from reflowfy.core.record_steps import top_skip_reasons
+from reflowfy.core.start_buffer import (
+    ORIGIN_DESTINATION,
+    StartRequest,
+    follow_starts,
+    following,
+)
+
 from reflowfy.cli.commands.preview_inputs import (
     build_flat_params,
     collect_params,
@@ -48,26 +70,6 @@ from reflowfy.cli.commands.preview_report import (
     report_batch,
     summarize,
 )
-from reflowfy.cli.utils import console, masked, quiet_loading
-from reflowfy.core.async_utils import run_coroutine_sync
-from reflowfy.core.authoring_checks import refuse_unplannable
-from reflowfy.core.delivery import delivering, delivery_scope
-from reflowfy.core.exceptions import PipelineError, TransformationError
-from reflowfy.core.health import health_reasons, unhealthy_message
-from reflowfy.core.planning import ResolvedPlan, chunk
-from reflowfy.core.record_steps import top_skip_reasons
-from reflowfy.core.runtime_params import RECORDS_PARAM
-from reflowfy.core.start_buffer import (
-    ORIGIN_DESTINATION,
-    StartRequest,
-    follow_starts,
-    following,
-)
-from reflowfy.destinations.pool import loop_pool_scope
-from reflowfy.destinations.record import RecordDestination
-from reflowfy.execution.record_rate import JobPacer, LocalBucket, log_paced, tokens_for
-from reflowfy.observability.logging import TextFormatter, get_logger, setup_logging
-from reflowfy.sources.static import StaticSource
 
 logger = get_logger("cli.test")
 

@@ -1,9 +1,9 @@
 """``reflowfy test`` inputs: finding the pipeline and collecting its parameters."""
 
 import copy
+import sys
 import importlib.util
 import json
-import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, NoReturn, Optional, Sequence
 
@@ -12,10 +12,10 @@ from rich.markup import escape
 
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     from reflowfy.core.abstract_pipeline import AbstractPipeline
-from reflowfy.cli.project import components_dir, not_in_project
-from reflowfy.cli.select import UNSET, interactive, label, select
-from reflowfy.cli.utils import console, masked_value
 from reflowfy.core.literal import literal_params
+from reflowfy.cli.select import UNSET, interactive, label, select
+from reflowfy.cli.project import components_dir, not_in_project
+from reflowfy.cli.utils import console, masked_value
 from reflowfy.execution.job_runner import preview_runtime_params
 
 
@@ -192,12 +192,13 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
     A name is tried first, because every other part of reflowfy — the API, the
     scheduler, the job payload — keys on the pipeline name. A path still works.
     """
+    from reflowfy.core.registry import pipeline_registry
+
     from reflowfy.core.authoring_checks import loaded_files
     from reflowfy.core.pipeline_discovery import (
         discover_and_load_pipelines,
         registration_problems,
     )
-    from reflowfy.core.registry import pipeline_registry
 
     path = Path(target)
     if path.suffix == ".py" or path.exists():

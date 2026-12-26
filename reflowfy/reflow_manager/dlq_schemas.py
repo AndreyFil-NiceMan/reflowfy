@@ -1,8 +1,7 @@
 """Request schemas of the DLQ (Dead Letter Queue) API; its answers are in
 ``reflowfy.contracts.dlq``."""
 
-from typing import Any, Dict, Optional
-
+from typing import Dict, Any, Optional
 from pydantic import Field
 
 from reflowfy.contracts.requests import RunOptions

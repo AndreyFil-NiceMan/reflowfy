@@ -27,9 +27,9 @@ from typing import (
 from reflowfy.core.authoring_checks import declared_at
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.execution_context import parameter_resolver
-from reflowfy.core.literal import has_template, literal
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.secrets import redact_config
+from reflowfy.core.literal import has_template, literal
 from reflowfy.core.types import Records
 from reflowfy.sources.step_fetch import in_fetch_thread, shared_client, wrap_source_class
 

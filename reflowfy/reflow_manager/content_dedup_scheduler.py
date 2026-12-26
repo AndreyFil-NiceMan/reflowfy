@@ -14,10 +14,6 @@ from typing import Any, Dict, NamedTuple, Optional
 from sqlalchemy import ColumnElement, delete, exists, func, literal, or_, select
 from sqlalchemy.orm import Session
 
-from reflowfy.observability import metrics
-from reflowfy.reflow_manager import analytics_sync
-from reflowfy.reflow_manager.database import SessionLocal
-from reflowfy.reflow_manager.periodic import PeriodicTask, running
 from reflowfy.store.db_clock import database_now
 from reflowfy.store.models import (
     Base,
@@ -30,6 +26,10 @@ from reflowfy.store.models import (
     ProcessedRecord,
 )
 from reflowfy.store.states import DLQStatus, JobState, PipelineStartStatus
+from reflowfy.observability import metrics
+from reflowfy.reflow_manager import analytics_sync
+from reflowfy.reflow_manager.database import SessionLocal
+from reflowfy.reflow_manager.periodic import PeriodicTask, running
 
 logger = logging.getLogger(__name__)
 

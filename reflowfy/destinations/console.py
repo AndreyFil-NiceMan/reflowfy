@@ -2,7 +2,6 @@
 
 import json
 from typing import Any, Dict, List, Optional
-
 from reflowfy.core.secrets import redact_config
 from reflowfy.destinations.base import BaseDestination, RetryConfig
 

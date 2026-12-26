@@ -13,19 +13,17 @@ import logging
 import re
 import ssl
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, Union, cast
-
 from aiokafka import AIOKafkaProducer
 from aiokafka.errors import KafkaError
 from aiokafka.record.legacy_records import LegacyRecordBatchBuilder
-
-from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
-from reflowfy.core.health import log_unhealthy, note_unhealthy
 from reflowfy.core.kafka_settings import connection_kwargs, split_brokers
 from reflowfy.core.record_templates import RecordAt, fill_value
+from reflowfy.destinations.delivered import still_to_send
 from reflowfy.destinations.base import RetryConfig
 from reflowfy.destinations.connected import ConnectedDestination
-from reflowfy.destinations.delivered import still_to_send
 from reflowfy.destinations.record_fields import check_headers, computed, json_value, message_headers
+from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
+from reflowfy.core.health import log_unhealthy, note_unhealthy
 
 logger = logging.getLogger(__name__)
 

@@ -65,14 +65,23 @@ from typing import (
 
 from typing_extensions import Concatenate
 
+from reflowfy.core.record_rate import RecordRateNotSupported
 from reflowfy.core.async_utils import (
     await_user_code,
     for_each_concurrently,
     run_in_thread,
 )
-from reflowfy.core.exceptions import DestinationError, PipelineError, RecordRateStopped, error_name
 from reflowfy.core.options import option_binder
-from reflowfy.core.record_rate import RecordRateNotSupported
+from reflowfy.core.exceptions import PipelineError, error_name
+from reflowfy.destinations.base import (
+    BaseDestination,
+    ConnectionPool,
+    RequestBudget,
+    check_concurrency,
+)
+from reflowfy.core.exceptions import DestinationError, RecordRateStopped
+from reflowfy.observability.logging import get_logger
+from reflowfy.core.spans import open_step
 from reflowfy.core.record_steps import (
     OnError,
     Skipped,
@@ -81,14 +90,6 @@ from reflowfy.core.record_steps import (
     count_skip_reason,
     default_record_concurrency,
 )
-from reflowfy.core.spans import open_step
-from reflowfy.destinations.base import (
-    BaseDestination,
-    ConnectionPool,
-    RequestBudget,
-    check_concurrency,
-)
-from reflowfy.observability.logging import get_logger
 
 logger = get_logger("destinations.record")
 

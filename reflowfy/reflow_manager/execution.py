@@ -3,16 +3,14 @@
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple, cast
-
+from typing import Callable, Dict, Any, List, Mapping, NamedTuple, Optional, Sequence, Tuple, cast
+from reflowfy.core.runtime_params import RECORDS_PARAM
+from reflowfy.store.db_clock import utc_now
 from sqlalchemy import and_, exists, func, null, or_, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
-
-from reflowfy.core.runtime_params import RECORDS_PARAM
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.lease import heartbeat_stale, held_on_host
-from reflowfy.store.db_clock import utc_now
 from reflowfy.store.models import Execution, Job, PipelineStart
 from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
 

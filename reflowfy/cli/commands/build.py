@@ -1,23 +1,20 @@
 """Build and push Docker images to a private registry."""
 
+import typer
 from pathlib import Path
 from typing import Optional
-
-import typer
 from python_on_whales import DockerClient
 from python_on_whales.exceptions import DockerException
 
-from reflowfy.cli.project import DEFAULT_PROJECT, IMAGES, image_repository, require_registry
 from reflowfy.cli.utils import (
     base_image as reflowfy_base_image,
-)
-from reflowfy.cli.utils import (
     check_uv_project,
     console,
     get_dockerfiles_path,
     require_tool,
     warn_if_base_image_missing,
 )
+from reflowfy.cli.project import DEFAULT_PROJECT, IMAGES, image_repository, require_registry
 
 docker = DockerClient()
 

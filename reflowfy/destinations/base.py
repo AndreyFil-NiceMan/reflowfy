@@ -20,21 +20,21 @@ from typing import (
 
 from reflowfy.core.async_utils import await_user_code
 from reflowfy.core.delivery import report_sent
-
-# Re-exported: pipelines written before these moved to core.exceptions import them from here.
-from reflowfy.core.exceptions import DestinationError as DestinationError
-from reflowfy.core.exceptions import PermanentDestinationError as PermanentDestinationError
 from reflowfy.core.record_rate import (
     RecordRateNotSupported,
     current_pacer,
     first_attempts,
 )
 from reflowfy.core.record_steps import default_record_concurrency
+from reflowfy.core.spans import annotate
 from reflowfy.core.retry import RetryConfig, destination_defaults, retry_async
 from reflowfy.core.secrets import redact_config
-from reflowfy.core.spans import annotate
 from reflowfy.destinations.delivered import mark_written, one_send
 from reflowfy.destinations.pool import ConnectionPool
+
+# Re-exported: pipelines written before these moved to core.exceptions import them from here.
+from reflowfy.core.exceptions import DestinationError as DestinationError
+from reflowfy.core.exceptions import PermanentDestinationError as PermanentDestinationError
 
 if TYPE_CHECKING:
     from reflowfy.core.push_pipeline import PushPipeline
