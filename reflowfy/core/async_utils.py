@@ -99,8 +99,8 @@ _WAIT_FOR_DROPS_A_STOP = sys.version_info < (3, 12)
 
 
 async def _wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
-    """``asyncio.wait_for(make(), timeout)``, except while ``reflowfy test`` follows
-    started pipelines: the time runs followed from this job's depth take while the call
+    """``asyncio.wait_for(make(), timeout)``, but that a stop is never dropped (see above),
+    and while ``reflowfy test`` follows started pipelines the time runs followed from this job's depth take while the call
     waits is not counted (one blocks the loop, so a sibling record waits on it too), so a
     child never trips a step's timeout while the step's own time still does.
 
@@ -117,7 +117,11 @@ async def _wait_for(make: Callable[[], Awaitable[T]], timeout: float) -> T:
             paused = follow_seconds() - followed
             remaining = timeout + paused - (time.monotonic() - started)
             if remaining <= 0:
-                raise asyncio.TimeoutError()
+                task.cancel()
+                await asyncio.wait({task})
+                if task.cancelled():
+                    raise asyncio.TimeoutError()
+                return task.result()  # the call caught its cancellation and answered
             done, _ = await asyncio.wait({task}, timeout=remaining)
             if done:
                 return task.result()

@@ -127,6 +127,27 @@ class TestBatchTimeout:
         records, _ = await _apply(falls_back, 1)
         assert records == [{"id": 1, "fallback": True}]
 
+    @pytest.mark.parametrize("before_3_12", [True, False])
+    async def test_a_call_that_answers_its_own_timeout_is_heard(self, monkeypatch, before_3_12):
+        monkeypatch.setattr(async_utils, "_WAIT_FOR_DROPS_A_STOP", before_3_12, raising=False)
+
+        async def falls_back() -> str:
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                return "fallback"
+            return "late"
+
+        async def says_why() -> str:
+            try:
+                await asyncio.sleep(30)
+            finally:
+                raise KeyError("closed")
+
+        assert await async_utils.wait_for(falls_back, 0.02) == "fallback"
+        with pytest.raises(KeyError):
+            await async_utils.wait_for(says_why, 0.02)
+
     async def test_a_class_that_extends_the_step_sets_its_own(self):
         @transformation("ut_to_batch_base")
         async def base(records: Any, runtime_params: Any) -> Any:

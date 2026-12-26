@@ -17,18 +17,21 @@ unit = [
     "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_plain_def_is_refused_since_a_thread_cannot_be_stopped",
     "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_job_stopped_while_the_batch_ends_stays_stopped",
     "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_library_that_ends_its_own_wait_by_cancelling_is_no_stop",
+    "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_call_that_answers_its_own_timeout_is_heard",
     "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_class_that_extends_the_step_sets_its_own",
     "tests/unit/test_step_timeout.py::TestBatchTimeout::test_it_must_be_over_zero",
 ]
 e2e = [
     "tests/e2e/test_step_timeout.py::test_a_batch_step_past_its_timeout_fails_the_job",
     "tests/e2e/test_step_timeout.py::test_a_plain_def_with_a_timeout_is_refused_by_the_installed_package",
+    "tests/e2e/test_step_timeout.py::test_reflowfy_test_ends_a_late_step_too",
+    "tests/e2e/test_step_timeout.py::test_a_step_that_answers_its_own_timeout_keeps_its_records",
     "tests/e2e/test_start_pipeline.py::test_reflowfy_test_runs_each_call_where_it_was_made",
 ]
 e2e_dist = [
     "tests/e2e_distributed/test_step_timeout.py::test_a_batch_step_past_its_timeout_fails_its_job_only_once",
 ]
-guards = { "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_library_that_ends_its_own_wait_by_cancelling_is_no_stop" = "a step that recovers from its own library's cancel worked before the change and must go on working" }
+guards = { "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_library_that_ends_its_own_wait_by_cancelling_is_no_stop" = "a step that recovers from its own library's cancel worked before the change and must go on working", "tests/unit/test_step_timeout.py::TestBatchTimeout::test_a_call_that_answers_its_own_timeout_is_heard" = "a step may answer its own timeout with a fallback, as before", "tests/e2e/test_step_timeout.py::test_a_step_that_answers_its_own_timeout_keeps_its_records" = "the same, on the services and in reflowfy test" }
 
 [cover.observability]
 none = "a timeout is an ordinary step failure: the job_failed line, stats.error_type and jobs_failed_total already say TimeoutError"
