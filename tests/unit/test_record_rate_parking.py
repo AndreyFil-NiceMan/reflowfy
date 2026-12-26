@@ -191,7 +191,7 @@ async def test_a_fan_out_to_a_pipeline_is_not_parked() -> None:
     assert parking.why_not_parked(both) == "it sends to a pipeline"
     # A destination of the project says so itself.
     alone = _Sent()
-    alone.why_not_parked = lambda: "it writes one file per job"  # type: ignore[method-assign]
+    setattr(alone, "why_not_parked", lambda: "it writes one file per job")
     assert parking.why_not_parked(alone) == "it writes one file per job"
 
 

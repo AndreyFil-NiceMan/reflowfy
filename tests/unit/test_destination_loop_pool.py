@@ -10,7 +10,7 @@ from reflowfy.destinations.decorators import destination
 import asyncio
 import gc
 import weakref
-from typing import Any, Dict, List
+from typing import Any, Dict, List, cast
 
 import httpx
 import pytest
@@ -360,7 +360,7 @@ class TestEviction:
         """A send cut short by the close still reports it: there is no pool left to tell."""
         async with loop_pool_scope() as pool:
             dest = kafka_destination("k:9092", "t")
-            await dest._replace(object())  # type: ignore[arg-type]
+            await dest._replace(cast(Any, object()))
             assert len(pool) == 0
 
     async def test_a_pooled_connection_does_not_keep_its_destination(self):
