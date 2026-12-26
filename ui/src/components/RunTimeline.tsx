@@ -30,7 +30,7 @@ import {
   type Totals,
   type Window,
 } from '../lib/timeline'
-import { StateBadge } from './bits'
+import { StateBadge, stateLabel } from './bits'
 import { FolderToggle, useClosedFolders } from './folders'
 import { Tip as Hint } from './controls'
 import type { TimeRange } from './TimeRangeBar'
@@ -42,14 +42,7 @@ import { Kbd } from '@/components/ui/kbd'
 /** The kinds of bar the legend switches off and on. */
 const BARS = [...KINDS, 'scheduled'] as const
 type Bar = (typeof BARS)[number]
-const LABEL: Record<Bar, string> = {
-  completed: 'Completed',
-  running: 'Running',
-  failed: 'Failed',
-  paused: 'Paused',
-  cancelled: 'Cancelled',
-  scheduled: 'Scheduled',
-}
+const barLabel = (bar: Bar) => (bar === 'scheduled' ? 'Scheduled' : stateLabel(bar))
 
 const LANE = 22
 const BAR_TOP = 9
@@ -358,7 +351,7 @@ export function RunTimeline({
               key={k}
               type="button"
               aria-pressed={!hidden.has(k)}
-              title={hidden.has(k) ? `Show ${LABEL[k].toLowerCase()} runs` : `Hide ${LABEL[k].toLowerCase()} runs`}
+              title={hidden.has(k) ? `Show ${barLabel(k).toLowerCase()} runs` : `Hide ${barLabel(k).toLowerCase()} runs`}
               onClick={() => {
                 const next = new Set(hidden)
                 if (!next.delete(k)) next.add(k)
@@ -366,7 +359,7 @@ export function RunTimeline({
               }}
             >
               <i className={`rt-${k}`} aria-hidden="true" />
-              {LABEL[k]} <span className="num">{num(count[k])}</span>
+              {barLabel(k)} <span className="num">{num(count[k])}</span>
             </button>
           ))}
         </CardAction>
@@ -528,7 +521,7 @@ function One({ e, item, now, on, style, pointed, onOpen }: { e: Execution; item:
   const kind = kindOf(e)
   const done = e.jobs.completed + e.jobs.deduplicated + e.jobs.failed
   const counts = !e.completed_at && !noJobs(e) && e.total_jobs > 0
-  const label = `${e.pipeline_name}: ${e.state === 'pending' ? 'Planning' : LABEL[kind]}, started ${at(startOf(e))}, ${duration(endOf(e, now) - startOf(e))}, ${jobCount(e)}${e.jobs.failed ? `, ${num(e.jobs.failed)} failed` : ''}`
+  const label = `${e.pipeline_name}: ${e.state === 'pending' ? 'Planning' : barLabel(kind)}, started ${at(startOf(e))}, ${duration(endOf(e, now) - startOf(e))}, ${jobCount(e)}${e.jobs.failed ? `, ${num(e.jobs.failed)} failed` : ''}`
   return (
     <button type="button" className={`rt-bar rt-${kind}${on ? ' is-on' : ''}`} style={style} aria-label={label} aria-pressed={on} data-run={e.execution_id} onClick={() => onOpen(e)} {...pointed({ kind: 'runs', runs: [e] })}>
       {counts && item.width > 96 && <span className="num">{`${num(done)} / ${num(e.total_jobs)}`}</span>}

@@ -1,3 +1,5 @@
+import type { Trigger } from '../api/types'
+
 const nf = new Intl.NumberFormat('en-GB')
 const compact = new Intl.NumberFormat('en-GB', { notation: 'compact', maximumFractionDigits: 1 })
 
@@ -130,21 +132,17 @@ export function cronText(cron: string): string {
   return cron
 }
 
-/** What started a run, as a list row says it (the execution page says it in a sentence). */
-export function triggerLabel(t: string | null): string {
-  switch (t) {
-    case 'schedule':
-      return 'Schedule'
-    case 'dlq':
-      return 'DLQ'
-    case 'pipeline_start':
-      return 'Started by a job'
-    case 'run_pipeline':
-      return 'Chained by a hook'
-    default:
-      return 'Manual / API'
-  }
+export const TRIGGER_LABEL: Record<Trigger, string> = {
+  api: 'Manual / API',
+  schedule: 'Schedule',
+  dlq: 'DLQ',
+  pipeline_start: 'Started by a job',
+  run_pipeline: 'Chained by a hook',
 }
+
+/** What started a run, as a list row says it (the execution page says it in a sentence). Rows
+ * from before it was kept hold none. */
+export const triggerLabel = (t: string | null): string => TRIGGER_LABEL[t as Trigger] ?? TRIGGER_LABEL.api
 
 /** How a step ran, from the worker's StepMode. */
 export function stepModeLabel(mode: string): string {

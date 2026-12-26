@@ -11,7 +11,7 @@ import { runAddress } from '../lib/runAddress'
 import { useLevel } from '../components/levels'
 import { CopyText, Empty, JobsCell, Skeleton, StateBadge, useLoaded } from '../components/bits'
 import { useAddressParams } from '../lib/addressParams'
-import { clock, dayWord, duration, isIdOf, num, plural, shortId, triggerLabel } from '../lib/format'
+import { TRIGGER_LABEL, clock, dayWord, duration, isIdOf, num, plural, shortId, triggerLabel } from '../lib/format'
 import { Card } from '@/components/ui/card'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Button } from '@/components/ui/button'
@@ -147,11 +147,7 @@ export function Executions() {
             onChange={(v) => set('trigger', v)}
             options={[
               { value: '', label: 'Any trigger' },
-              { value: 'api', label: 'Manual / API' },
-              { value: 'schedule', label: 'Schedule' },
-              { value: 'dlq', label: 'DLQ' },
-              { value: 'pipeline_start', label: 'Started by a job' },
-              { value: 'run_pipeline', label: 'Chained by a hook' },
+              ...Object.entries(TRIGGER_LABEL).map(([value, label]) => ({ value, label })),
             ]}
           />
           <Pick
