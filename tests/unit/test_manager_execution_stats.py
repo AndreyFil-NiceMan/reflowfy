@@ -100,6 +100,14 @@ def test_stats_say_what_the_record_rate_limit_did(db):
     }
 
 
+def test_stats_show_a_hooks_error_without_the_passwords_it_quotes(db):
+    """``hooks.error`` was the row's own text: redaction saw only the top-level fields."""
+    _execution(db, "completed", hook_error="to https://u:p4ss@hooks.example failed")
+    stats = _manager(db).get_execution_stats("e")
+    assert stats is not None and stats["hooks"]["error"] == stats["hook_error"]
+    assert "p4ss" not in str(stats) and "u:***@hooks.example" in stats["hooks"]["error"]
+
+
 def test_batch_states_across_several_batches(db):
     _execution(db)
     _jobs(db, 1, completed=3)  # all done

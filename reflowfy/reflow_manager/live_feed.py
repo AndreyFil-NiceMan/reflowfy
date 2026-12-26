@@ -51,8 +51,8 @@ _STATS: TypeAdapter[ExecutionStats] = TypeAdapter(ExecutionStats)
 
 
 def _json(adapter: TypeAdapter[Any], row: Row) -> bytes:
-    """``row`` redacted, checked against the model the route answers with, and written."""
-    return adapter.dump_json(adapter.validate_python(redact_row(row)), exclude_unset=True)
+    """``row`` (redacted) checked against the model the route answers with, and written."""
+    return adapter.dump_json(adapter.validate_python(row), exclude_unset=True)
 
 
 class _Viewer:
@@ -187,7 +187,7 @@ class LiveFeed:
             rows: Dict[str, bytes] = {}
             for key, row in read.items():
                 counts = counted.get(key, {}) if key in moving else self._settled[key][1]
-                rows[key] = _json(_EXECUTION, with_live_counts(row, counts))
+                rows[key] = _json(_EXECUTION, redact_row(with_live_counts(row, counts)))
                 if row["state"] in ExecutionState.TERMINAL and not any(
                     counts.get(state) for state in _IN_HAND
                 ):

@@ -22,6 +22,7 @@ from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.reflow_manager import drive_loop
 from reflowfy.reflow_manager.job_history import finished_per_minute
+from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
 
 logger = logging.getLogger(__name__)
@@ -209,12 +210,12 @@ class ReflowManager:
     # ===== Statistics =====
 
     def get_execution_stats(self, execution_id: str) -> Optional[Dict[str, Any]]:
-        """Get detailed execution statistics."""
+        """An execution's row, redacted, with its jobs counted, its checkpoints, the runs its
+        jobs started and its hooks."""
         execution = self.get_execution(execution_id)
         if not execution:
             return None
 
-        # Get total job counts from jobs table
         job_counts = self.job_manager.get_job_counts(execution_id)
 
         checkpoints = self._get_batch_checkpoint_stats(execution_id)
@@ -230,11 +231,11 @@ class ReflowManager:
         if current_checkpoint is None and checkpoints:
             current_checkpoint = len(checkpoints)
 
+        # A new column shows here by itself (Execution.summary_dict); what follows replaces
+        # the row's job counters, which the drive loop writes only now and then.
+        row = public_row(execution)
         return {
-            "execution_id": execution.execution_id,
-            "pipeline_name": execution.pipeline_name,
-            "state": execution.state,
-            "total_jobs": execution.total_jobs,
+            **row,
             "jobs_dispatched": jobs_dispatched(job_counts),
             "jobs_pending": job_counts.get(JobState.PENDING, 0),
             # Pending, waiting for a job_retry backoff to pass (included in jobs_pending).
@@ -247,52 +248,22 @@ class ReflowManager:
             "jobs_cancelled": job_counts.get(JobState.CANCELLED, 0),
             "jobs_completed": job_counts.get(JobState.COMPLETED, 0),
             "jobs_failed": job_counts.get(JobState.FAILED, 0),
-            # From the jobs, like the counts above: the row's counter is written only
-            # when the drive loop stores its counts.
             "deduplicated_jobs": job_counts.get(JobState.DEDUPLICATED, 0),
             "current_checkpoint": current_checkpoint,
-            "created_at": execution.created_at.isoformat() if execution.created_at else None,
-            "updated_at": execution.updated_at.isoformat() if execution.updated_at else None,
-            "completed_at": execution.completed_at.isoformat() if execution.completed_at else None,
-            "started_at": execution.started_at.isoformat() if execution.started_at else None,
-            "error_message": execution.error_message,
-            "runtime_params": execution.public_params(),
-            "rate_limit": execution.rate_limit,
-            "record_rate_limit": execution.record_rate_limit,
             # What the record rate limit did to the jobs so far (None: none sent under one).
             "record_rate": (
                 self.job_manager.record_rate_totals(execution_id)
                 if execution.record_rate_limit is not None
                 else None
             ),
-            # When PATCH /executions/{id}/rate-limit last changed a rate (None: never).
-            "rate_limit_changed_at": (
-                execution.rate_limit_changed_at.isoformat()
-                if execution.rate_limit_changed_at
-                else None
-            ),
-            # Completed with nothing from the source (no jobs, or 0 records fetched).
-            "no_data": bool(execution.no_data),
-            "parent_execution_id": execution.parent_execution_id,
-            "depth": execution.depth or 0,
-            "mode": execution.mode,
-            # What started the run (store.states.ExecutionTrigger; None on older rows).
-            "triggered_by": execution.triggered_by,
-            "reason": execution.reason,
-            "plan_complete": bool(execution.plan_complete),
-            **execution.record_counts(),
             # Runs its jobs asked for (start_pipeline / pipeline_destination).
             "child_pipelines": self._child_pipelines(execution_id),
             # Lifecycle hooks: when they fired (once the execution ended) and
             # what failed in them. Never part of the execution's own state.
             "hooks": {
-                "fired_at": (
-                    execution.hooks_fired_at.isoformat() if execution.hooks_fired_at else None
-                ),
-                "finished_at": (
-                    execution.hooks_finished_at.isoformat() if execution.hooks_finished_at else None
-                ),
-                "error": execution.hook_error,
+                "fired_at": row["hooks_fired_at"],
+                "finished_at": row["hooks_finished_at"],
+                "error": row["hook_error"],
             },
             "checkpoints": checkpoints,
         }
@@ -303,7 +274,6 @@ class ReflowManager:
         child execution's state once it exists."""
         from sqlalchemy import func
 
-        from reflowfy.reflow_manager.redaction import public_row
         from reflowfy.store.models import PipelineStart
 
         counts: Dict[str, int] = {}
@@ -334,7 +304,6 @@ class ReflowManager:
         from reflowfy.store.models import Job
         from sqlalchemy import func, case
 
-        # Query unified Job table directly
         results = (
             self.db.query(
                 Job.batch_number,

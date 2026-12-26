@@ -1110,7 +1110,7 @@ def get_execution_stats(
                 detail=f"Execution '{execution_id}' not found",
             )
 
-        return redact_row(stats)
+        return stats
     except HTTPException:
         raise
     except Exception as e:
