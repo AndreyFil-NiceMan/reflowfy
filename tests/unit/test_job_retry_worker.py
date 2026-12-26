@@ -557,7 +557,7 @@ def test_local_mode_sends_nothing_while_the_backoff_runs(db, monkeypatch):
             return len(jobs)
 
     runner = PipelineRunner(ExecutionManager(db), JobManager(db), _Recorder(RateLimiter(db)))
-    track = {"finished": -1.0, "progress_at": 0.0, "warned_at": 0.0, "lease_checked_at": 0.0}
+    track = loop_mod.LoopState(progress_at=0.0, warned_at=0.0)
     monkeypatch.setattr(loop_mod, "CHECKPOINT_POLL_INTERVAL", 0)
     runner.execution_manager.claim_driver("e", "me", 60)
     for _ in range(3):

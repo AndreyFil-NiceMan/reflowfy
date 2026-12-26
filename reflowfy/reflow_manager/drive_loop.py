@@ -12,8 +12,10 @@ import math
 import os
 import threading
 import time
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
+from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.execution.record_rate import LEASE_MAX, SINGLE_SLOT_RPM
 from reflowfy.observability import metrics
 from reflowfy.observability.context import bind_log_context
@@ -155,36 +157,33 @@ def _finished_count(completed: int, failed: int, deduplicated: int) -> int:
     return completed + failed + deduplicated
 
 
-def _run_async(coro: Any) -> Any:
-    """Run async code in sync context, handling nested event loops."""
-    try:
-        asyncio.get_running_loop()
-        running = True
-    except RuntimeError:
-        running = False
-    if not running:
-        # No running loop — safe to call asyncio.run directly. Outside the except
-        # block: inside it, every error the coroutine raised carried "no running event
-        # loop" as its context, at the top of each stored job traceback.
-        return asyncio.run(coro)
-    else:
-        # A loop is already running (e.g. Jupyter, pytest-asyncio).
-        # Use nest_asyncio if available for clean re-entry; otherwise
-        # fall back to a separate thread to avoid deadlocks.
-        try:
-            import nest_asyncio
+@dataclass
+class LoopState:
+    """What one drive loop remembers between its passes (:meth:`DriveLoop._drive_step`).
 
-            nest_asyncio.apply()  # pyright: ignore[reportUnknownMemberType]  # no stubs
-        except (ImportError, ValueError):
-            # ValueError: nest_asyncio can't patch uvloop, which uvicorn runs — the
-            # case for the synchronous DLQ "dispatch now" endpoint. Use the thread.
-            pass
-        else:
-            return asyncio.get_event_loop().run_until_complete(coro)
-        import concurrent.futures
+    Times are ``time.time()``, but for ``slot_due`` and ``renew_at`` (monotonic).
+    """
 
-        with concurrent.futures.ThreadPoolExecutor() as pool:
-            return pool.submit(asyncio.run, coro).result()
+    progress_at: float  # a job finished, or a parked one moved on
+    warned_at: float
+    finished: int = -1
+    lease_checked_at: float = 0.0
+    parked_sent: int = 0
+    #: The manager hands out record tokens at dispatch, so nothing is sent ahead of one.
+    rate_scheduler: bool = field(
+        default_factory=lambda: os.getenv("REFLOWFY_RATE_SCHEDULER") == "1"
+    )
+
+    # Under a record rate limit (records/min; 0: none).
+    record_rate: float = 0.0
+    in_flight_cap: Optional[int] = None  # the last one applied
+    records_per_job: float = 0.0  # of the finished jobs; 0: not known yet
+    sized_at: Optional[float] = None  # when it was read, and with how many jobs finished
+    sized_finished: Optional[int] = None
+    size_probes: int = 0
+    slot_due: Optional[float] = None  # when a very slow run's next token is due
+    slot_rate: Optional[float] = None  # the rate that was reckoned at
+    renew_at: float = 0.0  # the lease renewal while waiting for it
 
 
 def _with_total_batches(payload: Dict[str, Any], total_batches: int) -> Dict[str, Any]:
@@ -251,7 +250,7 @@ class DriveLoop:
             # Whatever the caller read is done with: waiting for the lease can take as long
             # as the run, and must not hold a pooled connection.
             self._rollback()
-            result: Optional[Tuple[int, int, int]] = _run_async(
+            result = run_coroutine_sync(
                 self._drive_async(execution_id, pipeline_name, effective_rate_limit, driver_id)
             )
         finally:
@@ -360,14 +359,7 @@ class DriveLoop:
         )
         ready = False
         started = time.time()
-        # Loop bookkeeping carried between steps.
-        track: Dict[str, float] = {
-            "finished": -1.0,
-            "progress_at": started,
-            "warned_at": started,
-            "lease_checked_at": 0.0,
-            "parked_sent": 0.0,
-        }
+        loop = LoopState(progress_at=started, warned_at=started)
         db_backoff = 0.0
         try:
             while True:
@@ -398,7 +390,7 @@ class DriveLoop:
                         effective_rate_limit,
                         rate_limit_key,
                         driver_id,
-                        track,
+                        loop,
                     )
                 except PERMANENT_DB_ERRORS:
                     raise  # ends the run, with the reason
@@ -491,55 +483,54 @@ class DriveLoop:
                 fresh -= 1
         return kept
 
-    def _parked_progressed(self, execution_id: str, track: Dict[str, float], now: float) -> bool:
+    def _parked_progressed(self, execution_id: str, loop: LoopState, now: float) -> bool:
         """Whether the execution's parked jobs sent records since the last look.
 
         A job parked by its record rate limit finishes nothing while it moves on slice
         by slice (a long one for hours), which is not the stall the warning is about.
         Asked only when the warning is due, so a run that never parks pays nothing.
         """
-        sent = float(self.job_manager.parked_progress(execution_id))
-        if sent == track.get("parked_sent", 0.0):
+        sent = self.job_manager.parked_progress(execution_id)
+        if sent == loop.parked_sent:
             return False
-        track["parked_sent"], track["progress_at"] = sent, now
+        loop.parked_sent, loop.progress_at = sent, now
         return True
 
     def _in_flight_cap(
-        self, execution_id: str, track: Dict[str, float], record_rate: Optional[float]
+        self, execution_id: str, loop: LoopState, record_rate: Optional[float]
     ) -> int:
         """:func:`in_flight_cap` at the execution's record rate now (a PATCH may change it)
         and the size of its finished jobs; logged when it is first applied and whenever it
         changes, so a run held below its rate by the cap says so."""
-        track["record_rate"] = record_rate or 0.0
+        loop.record_rate = record_rate or 0.0
+        previous = MAX_IN_FLIGHT_JOBS if loop.in_flight_cap is None else loop.in_flight_cap
         if not record_rate:
             cap = in_flight_cap(None)
-            if cap != track.get("in_flight_cap", float(MAX_IN_FLIGHT_JOBS)):
+            if cap != previous:
                 logger.info(
                     "No record rate limit now: up to %d jobs in flight again",
                     cap,
                     extra={"event": "record_rate_in_flight_uncapped", "in_flight_cap": cap},
                 )
-            track["in_flight_cap"] = float(cap)
+            loop.in_flight_cap = cap
             return cap
         now = time.time()
         # Avoid aggregating every job's JSON stats on every idle poll. Sample again
         # at the first completion, and periodically for parked or retried jobs.
-        first_completion = not track.get("records_per_job") and track.get("finished") != track.get(
-            "sized_finished"
-        )
+        first_completion = not loop.records_per_job and loop.finished != loop.sized_finished
         if record_rate > SINGLE_SLOT_RPM and (
-            "sized_at" not in track
+            loop.sized_at is None
             or first_completion
-            or now - track["sized_at"] >= RECORD_RATE_SIZE_SECONDS
+            or now - loop.sized_at >= RECORD_RATE_SIZE_SECONDS
         ):
-            track["sized_finished"] = track.get("finished", 0.0)
+            loop.sized_finished = loop.finished
             totals = self.job_manager.record_rate_totals(execution_id)
-            track["records_per_job"] = totals["records"] / totals["jobs_limited"] if totals else 0.0
-            track["sized_at"] = now
+            loop.records_per_job = totals["records"] / totals["jobs_limited"] if totals else 0.0
+            loop.sized_at = now
         # Slow runs always own one slot and need only one token per delivery.
-        records_per_job = track.get("records_per_job") if record_rate > SINGLE_SLOT_RPM else None
+        records_per_job = loop.records_per_job if record_rate > SINGLE_SLOT_RPM else None
         cap = in_flight_cap(record_rate, records_per_job)
-        if cap != track.get("in_flight_cap", float(MAX_IN_FLIGHT_JOBS)):
+        if cap != previous:
             logger.info(
                 "Keeping at most %d jobs in flight for the record rate limit of %g/min",
                 cap,
@@ -553,7 +544,7 @@ class DriveLoop:
                     "max_in_flight_jobs": MAX_IN_FLIGHT_JOBS,
                 },
             )
-        track["in_flight_cap"] = float(cap)
+        loop.in_flight_cap = cap
         return cap
 
     def _start_buckets(
@@ -601,18 +592,18 @@ class DriveLoop:
                 extra={"event": "rate_bucket_cleanup_error"},
             )
 
-    def _record_slot_ready(self, key: str, track: Dict[str, float]) -> bool:
+    def _record_slot_ready(self, key: str, loop: LoopState) -> bool:
         """Admit very slow runs just before the next durable token becomes due.
 
         A hint only. The worker still checks the authoritative bucket after routing.
         Rate changes invalidate the cached deadline and failover recomputes it.
         """
-        rate = track.get("record_rate", 0.0)
+        rate = loop.record_rate
         if not 0 < rate <= SINGLE_SLOT_RPM:
-            track.pop("slot_due", None)
+            loop.slot_due = None
             return True
         now = time.monotonic()
-        if track.get("slot_rate") == rate and track.get("slot_due", 0.0) > now:
+        if loop.slot_rate == rate and loop.slot_due is not None and loop.slot_due > now:
             return False
         row = (
             self.job_manager.db.query(
@@ -630,9 +621,9 @@ class DriveLoop:
         delay = (1 - balance) / row.refill_rate
         # A scheduler can attach the first token at dispatch. Dispatching early
         # leaves a worker waiting for a refill and costs another database trip.
-        if os.getenv("REFLOWFY_RATE_SCHEDULER") != "1":
+        if not loop.rate_scheduler:
             delay -= CHECKPOINT_POLL_INTERVAL
-        track.update(slot_rate=rate, slot_due=now + delay)
+        loop.slot_rate, loop.slot_due = rate, now + delay
         return bool(delay <= 0)
 
     async def _drive_step(
@@ -642,21 +633,21 @@ class DriveLoop:
         effective_rate_limit: Optional[float],
         rate_limit_key: str,
         driver_id: str,
-        track: Dict[str, float],
+        loop: LoopState,
     ) -> Optional[Tuple[int, int, int]]:
         """One pass of the drive loop. Returns the final counts when the loop should end."""
         # Only a previous pass that observed a pending job and a free slot sets a
         # future deadline. Check control state on every poll while that token accrues.
         # Keep lease renewals and job scans on separate deadlines.
-        waiting = "slot_due" in track and track["slot_due"] > time.monotonic()
-        if waiting and time.monotonic() < track.get("renew_at", 0.0):
+        waiting = loop.slot_due is not None and loop.slot_due > time.monotonic()
+        if waiting and time.monotonic() < loop.renew_at:
             snapshot = self.execution_manager.heartbeat_snapshot(
                 execution_id, driver_id, renew=False
             )
         else:
             snapshot = self.execution_manager.heartbeat_snapshot(execution_id, driver_id)
             if waiting:
-                track["renew_at"] = time.monotonic() + DRIVER_LEASE_SECONDS / 3
+                loop.renew_at = time.monotonic() + DRIVER_LEASE_SECONDS / 3
         if snapshot is None:
             # Our heartbeat went stale (a long stall) and another loop took over.
             logger.warning(
@@ -678,16 +669,15 @@ class DriveLoop:
         effective_rate_limit = snapshot.dispatch_rate(effective_rate_limit)
 
         now = time.time()
-        if track.get("slot_rate") != snapshot.record_rate:
-            track.pop("slot_due", None)
-            track.pop("renew_at", None)
-        if now - track["lease_checked_at"] >= LEASE_CHECK_INTERVAL:
+        if loop.slot_rate != snapshot.record_rate:
+            loop.slot_due, loop.renew_at = None, 0.0
+        if now - loop.lease_checked_at >= LEASE_CHECK_INTERVAL:
             self._reclaim_expired_leases(execution_id, pipeline_name)
-            track["lease_checked_at"] = now
-        elif waiting and "slot_due" in track:
+            loop.lease_checked_at = now
+        elif waiting and loop.slot_due is not None:
             # The previous pass checked that work remained. Recheck at the token
             # deadline, a rate change, or the next lease sweep (whichever is first).
-            remaining = max(0.0, track["slot_due"] - time.monotonic())
+            remaining = max(0.0, loop.slot_due - time.monotonic())
             await asyncio.sleep(min(CHECKPOINT_POLL_INTERVAL, remaining, DRIVER_LEASE_SECONDS / 3))
             return None
 
@@ -699,37 +689,37 @@ class DriveLoop:
         finished = _finished_count(
             counts[JobState.COMPLETED], counts[JobState.FAILED], counts[JobState.DEDUPLICATED]
         )
-        if finished != track["finished"]:
-            track["finished"], track["progress_at"] = finished, now
-        elif now - max(track["progress_at"], track["warned_at"]) >= STALL_WARN_SECONDS and (
-            not self._parked_progressed(execution_id, track, now)
+        if finished != loop.finished:
+            loop.finished, loop.progress_at = finished, now
+        elif now - max(loop.progress_at, loop.warned_at) >= STALL_WARN_SECONDS and (
+            not self._parked_progressed(execution_id, loop, now)
         ):
             # No batch timeout fails the run any more, so say so when it's stuck.
             retrying = self.job_manager.count_scheduled_retries(execution_id)
             logger.warning(
                 "No job finished for %.0f min with %d in flight "
                 "and %d pending (%d waiting to be retried) — are workers running?",
-                (now - track["progress_at"]) / 60,
+                (now - loop.progress_at) / 60,
                 in_flight,
                 counts[JobState.PENDING],
                 retrying,
                 extra={
                     "event": "dispatch_stalled",
-                    "stalled_minutes": round((now - track["progress_at"]) / 60),
+                    "stalled_minutes": round((now - loop.progress_at) / 60),
                     "jobs_in_flight": in_flight,
                     "jobs_pending": counts[JobState.PENDING],
                     "jobs_retry_scheduled": retrying,
                 },
             )
-            track["warned_at"] = now
+            loop.warned_at = now
 
-        cap = self._in_flight_cap(execution_id, track, snapshot.record_rate)
+        cap = self._in_flight_cap(execution_id, loop, snapshot.record_rate)
         free_slots = cap - in_flight
         sent = 0
         if (
             counts[JobState.PENDING]
             and free_slots > 0
-            and self._record_slot_ready(record_bucket_key(pipeline_name, execution_id), track)
+            and self._record_slot_ready(record_bucket_key(pipeline_name, execution_id), loop)
         ):
             jobs = self.job_manager.get_pending_jobs(
                 execution_id, limit=min(free_slots, DISPATCH_FETCH_LIMIT)
@@ -738,12 +728,8 @@ class DriveLoop:
                 jobs = self._within_cap(execution_id, jobs, cap - in_flight)
             if jobs:
                 estimate = None
-                if track.get("record_rate") and os.getenv("REFLOWFY_RATE_SCHEDULER") == "1":
-                    estimate = (
-                        track.get("records_per_job", 1)
-                        if track["record_rate"] > SINGLE_SLOT_RPM
-                        else 1
-                    )
+                if loop.record_rate and loop.rate_scheduler:
+                    estimate = loop.records_per_job if loop.record_rate > SINGLE_SLOT_RPM else 1
                 sent = await self._send_jobs(
                     execution_id, rate_limit_key, effective_rate_limit, driver_id, jobs, estimate
                 )
@@ -755,22 +741,20 @@ class DriveLoop:
             # when schedules overlap).
             self.job_manager.db.commit()
             sleep_for = CHECKPOINT_POLL_INTERVAL
-            scheduled = os.getenv("REFLOWFY_RATE_SCHEDULER") == "1"
-            probes = track.get("size_probes", 0.0)
             if (
-                scheduled
+                loop.rate_scheduler
                 and counts[JobState.PENDING]
                 and in_flight
-                and track.get("record_rate", 0) > SINGLE_SLOT_RPM
-                and not track.get("records_per_job")
-                and probes < 2
+                and loop.record_rate > SINGLE_SLOT_RPM
+                and not loop.records_per_job
+                and loop.size_probes < 2
             ):
                 # Learn the job size before an idle full bucket wastes more
                 # than one second of capacity. Bound the extra polls for slow jobs.
-                track["size_probes"] = probes + 1
-                sleep_for = min(sleep_for, 0.5 if probes == 0 else 0.75)
-            if scheduled and "slot_due" in track:
-                remaining = track["slot_due"] - time.monotonic()
+                sleep_for = min(sleep_for, 0.5 if loop.size_probes == 0 else 0.75)
+                loop.size_probes += 1
+            if loop.rate_scheduler and loop.slot_due is not None:
+                remaining = loop.slot_due - time.monotonic()
                 if remaining > 0:
                     sleep_for = min(sleep_for, remaining)
             await asyncio.sleep(sleep_for)

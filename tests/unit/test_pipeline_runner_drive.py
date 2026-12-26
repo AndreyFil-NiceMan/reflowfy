@@ -8,7 +8,7 @@ tests (``test_dispatch_recovery_fixes.py``) reach only on their happy path:
 - ``_drive_step``'s in-flight top-up, lease sweep and no-progress warning (frozen clock);
 - ``_drive_async``'s database backoff;
 - ``_finalize_execution_state`` for every way an execution can end;
-- ``run_pipeline`` / ``run_pipeline_jobs`` error handling and ``_run_async`` in a running loop.
+- ``run_pipeline`` / ``run_pipeline_jobs`` error handling.
 
 Everything runs on SQLite with fake dispatchers; no clock sleeps longer than a few ms.
 """
@@ -19,7 +19,6 @@ import logging
 import socket
 import sys
 import time
-import types
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
@@ -32,6 +31,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from manager_fakes import FakeDispatcher
 import reflowfy.reflow_manager.lease_keeper as lease_keeper
 import reflowfy.reflow_manager.drive_loop as loop_mod
+from reflowfy.reflow_manager.drive_loop import LoopState
 import reflowfy.reflow_manager.pipeline_runner as runner_mod
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.registry import pipeline_registry
@@ -192,11 +192,11 @@ class _Clock:
         return None
 
 
-def _track(at: float, finished: float = -1.0) -> Dict[str, float]:
-    return {"finished": finished, "progress_at": at, "warned_at": at, "lease_checked_at": at}
+def _track(at: float, finished: int = -1) -> LoopState:
+    return LoopState(progress_at=at, warned_at=at, finished=finished, lease_checked_at=at)
 
 
-def _step(runner: PipelineRunner, track: Dict[str, float], driver: str = "me") -> Any:
+def _step(runner: PipelineRunner, track: LoopState, driver: str = "me") -> Any:
     return asyncio.run(runner._drive_step("e", "p", None, "p:e", driver, track))
 
 
@@ -775,7 +775,7 @@ def test_drive_step_sweeps_expired_leases_once_per_interval(db, monkeypatch, cap
     counter = metrics.jobs_processed_total.labels(pipeline="p", status="lease_expired")
     before = counter._value.get()
     track = _track(clock.now)
-    track["lease_checked_at"] = clock.now - loop_mod.LEASE_CHECK_INTERVAL
+    track.lease_checked_at = clock.now - loop_mod.LEASE_CHECK_INTERVAL
 
     with caplog.at_level(logging.WARNING, logger="reflowfy.reflow_manager"):
         _step(runner, track)
@@ -787,7 +787,7 @@ def test_drive_step_sweeps_expired_leases_once_per_interval(db, monkeypatch, cap
     assert states[lost_worker[0]] == "dispatched"
     assert dispatcher.sent == lost_worker
     assert counter._value.get() == before + 1
-    assert track["lease_checked_at"] == clock.now
+    assert track.lease_checked_at == clock.now
     assert any("ease expired" in r.getMessage() for r in caplog.records)
 
     # Within the interval no second sweep runs, even with another stale job.
@@ -811,14 +811,14 @@ def test_drive_step_warns_after_ten_minutes_without_progress(db, monkeypatch, ca
     runner = _runner(db, _Dispatcher(db, complete=False))
     start = clock.now
     track = _track(start)
-    track["lease_checked_at"] = 1e18  # keep the lease sweep out of this test
+    track.lease_checked_at = 1e18  # keep the lease sweep out of this test
 
     def warnings() -> List[str]:
         return [r.getMessage() for r in caplog.records if "o job finished" in r.getMessage()]
 
     with caplog.at_level(logging.WARNING, logger="reflowfy.reflow_manager"):
         _step(runner, track)  # first pass records the finished count as progress
-        assert track["finished"] == 1 and track["progress_at"] == start
+        assert track.finished == 1 and track.progress_at == start
 
         clock.now = start + loop_mod.STALL_WARN_SECONDS - 1
         _step(runner, track)
@@ -828,7 +828,7 @@ def test_drive_step_warns_after_ten_minutes_without_progress(db, monkeypatch, ca
         _step(runner, track)
         assert len(warnings()) == 1
         assert "No job finished for 10 min with 2 in flight and 0 pending" in warnings()[0]
-        assert track["warned_at"] == clock.now
+        assert track.warned_at == clock.now
 
         clock.now += loop_mod.STALL_WARN_SECONDS / 2
         _step(runner, track)
@@ -844,7 +844,7 @@ def test_drive_step_warns_after_ten_minutes_without_progress(db, monkeypatch, ca
         db.commit()
         clock.now += loop_mod.STALL_WARN_SECONDS
         _step(runner, track)
-        assert track["finished"] == 2 and track["progress_at"] == clock.now
+        assert track.finished == 2 and track.progress_at == clock.now
         assert len(warnings()) == 2
 
 
@@ -1426,45 +1426,6 @@ def test_plan_lease_keeps_beating_through_errors_and_survives_a_failed_release(
     assert _exec(db).driver_id.startswith("plan:")  # left to expire
 
 
-# ----- _run_async -----------------------------------------------------------------
-
-
-async def _answer() -> int:
-    await asyncio.sleep(0)
-    return 42
-
-
-def test_run_async_without_a_running_loop():
-    assert loop_mod._run_async(_answer()) == 42
-
-
-def test_run_async_errors_carry_no_unrelated_context():
-    # Run from inside `except RuntimeError`, every error carried "no running event
-    # loop" as its context, at the top of each stored job traceback.
-    async def fail() -> None:
-        raise ValueError("the real error")
-
-    with pytest.raises(ValueError, match="the real error") as info:
-        loop_mod._run_async(fail())
-    assert info.value.__context__ is None
-
-
-async def test_run_async_inside_a_running_loop_without_nest_asyncio(monkeypatch):
-    monkeypatch.setitem(sys.modules, "nest_asyncio", None)  # import -> ImportError
-    assert loop_mod._run_async(_answer()) == 42
-
-
-async def test_run_async_inside_a_uvloop_that_nest_asyncio_cannot_patch(monkeypatch):
-    fake = types.ModuleType("nest_asyncio")
-
-    def refuse() -> None:
-        raise ValueError("Can't patch loop of type <class 'uvloop.Loop'>")
-
-    fake.apply = refuse  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "nest_asyncio", fake)
-    assert loop_mod._run_async(_answer()) == 42
-
-
 @pytest.mark.parametrize("env, expected", [({}, 60.0), ({"JOB_LEASE_SWEEP_SECONDS": "5"}, 5.0)])
 def test_the_lease_sweep_interval_comes_from_the_environment(
     env: Dict[str, str], expected: float
@@ -1572,7 +1533,7 @@ def test_a_record_limited_execution_sends_only_its_cap_and_follows_a_change(
     db.commit()
     assert _step(runner, track) is None
     assert dispatcher.sent == pending[:12]  # still 5
-    track["sized_at"] -= loop_mod.RECORD_RATE_SIZE_SECONDS
+    track.sized_at -= loop_mod.RECORD_RATE_SIZE_SECONDS
     db.query(Job).filter(Job.job_id.in_(pending[7:12])).update(
         {"state": "completed", "stats": _limited_stats(100, 0.5)}, synchronize_session=False
     )
@@ -1632,7 +1593,7 @@ def test_idle_parked_run_does_not_rescan_stats_or_rewrite_counts(db, monkeypatch
     for _ in range(10):
         assert _step(runner, track) is None
     assert reads == []  # its single dispatch slot is independent of job size
-    assert "sized_at" not in track
+    assert track.sized_at is None
 
 
 def test_manager_defers_low_rate_work_until_near_the_token(db, monkeypatch):
@@ -1657,7 +1618,7 @@ def test_manager_defers_low_rate_work_until_near_the_token(db, monkeypatch):
     assert _step(runner, track) is None and not dispatcher.sent
     db.query(RateLimitState).update({"tokens": 1.0})
     db.commit()
-    track["slot_due"] = 0
+    track.slot_due = 0
     assert _step(runner, track) is None and len(dispatcher.sent) == 1
     db.query(Execution).update({"record_rate_limit": 0})
     db.commit()
@@ -1793,7 +1754,8 @@ def test_idle_dispatch_observes_live_changes_before_token_is_due(db, monkeypatch
     _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=1)
     _add_jobs(db, 2)
     track = _track(time.time())
-    track.update(slot_rate=1, slot_due=time.monotonic() + 60, renew_at=time.monotonic() + 20)
+    track.slot_rate, track.slot_due = 1, time.monotonic() + 60
+    track.renew_at = time.monotonic() + 20
     dispatcher = _Dispatcher(db, complete=False)
     runner = _runner(db, dispatcher)
     assert _step(runner, track) is None

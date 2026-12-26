@@ -778,18 +778,23 @@ async def test_a_parked_job_is_not_a_scheduled_retry_and_its_progress_counts(
 
 
 def test_the_stall_warning_waits_while_parked_jobs_move_on() -> None:
-    from reflowfy.reflow_manager.drive_loop import DriveLoop
+    from reflowfy.reflow_manager.drive_loop import DriveLoop, LoopState
 
     progress = iter([5, 5, 10])
     loop = SimpleNamespace(
         job_manager=SimpleNamespace(parked_progress=lambda execution_id: next(progress))
     )
-    track: Dict[str, float] = {"parked_sent": 0.0, "progress_at": 0.0}
+    track = LoopState(progress_at=0.0, warned_at=0.0)
     now = time.time()
     assert DriveLoop._parked_progressed(cast(Any, loop), "e", track, now) is True
-    assert track == {"parked_sent": 5.0, "progress_at": now}
+    assert (track.parked_sent, track.progress_at) == (5, now)
     assert DriveLoop._parked_progressed(cast(Any, loop), "e", track, now + 1) is False
-    assert DriveLoop._parked_progressed(cast(Any, loop), "e", {}, now) is True
+    assert (
+        DriveLoop._parked_progressed(
+            cast(Any, loop), "e", LoopState(progress_at=0.0, warned_at=0.0), now
+        )
+        is True
+    )
 
 
 async def test_resuming_outside_a_job_has_no_start_buffer() -> None:
