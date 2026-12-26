@@ -1,12 +1,13 @@
 """A background thread that runs one task every N seconds until stopped.
 
 The DLQ scheduler, the cron scheduler and the retention sweeper each carried the
-same ``start`` / ``stop`` / ``_run_loop`` body; this is that body once.
+same ``start`` / ``stop`` / ``_run_loop`` body; this is that body once. The manager's
+own tasks are kept here too: ``launch`` in order, ``running`` to find one, ``stop_all``.
 """
 
 import logging
 import threading
-from typing import ClassVar, Optional
+from typing import ClassVar, Dict, Optional, Type, TypeVar
 
 
 class PeriodicTask:
@@ -83,3 +84,29 @@ class PeriodicTask:
         """Run the next tick now instead of after the interval (a tick in progress
         finishes first; several wakes before it starts are one)."""
         self._wake_event.set()
+
+
+Task = TypeVar("Task", bound=PeriodicTask)
+
+# The service's tasks, one of a kind, in the order they were started.
+_running: Dict[Type[PeriodicTask], PeriodicTask] = {}
+
+
+def launch(task: PeriodicTask) -> None:
+    """Start one of the service's tasks; ``running`` finds it from then on."""
+    task.start()
+    _running[type(task)] = task
+
+
+def running(kind: Type[Task]) -> Optional[Task]:
+    """The service's task of this class, None when it did not start or has stopped."""
+    task = _running.get(kind)
+    return task if isinstance(task, kind) else None
+
+
+def stop_all(but: Optional[Type[PeriodicTask]] = None) -> None:
+    """Stop the service's tasks, the last started first, all but the one of class ``but``."""
+    for kind in reversed(list(_running)):
+        if kind is not but:
+            _running[kind].stop()
+            del _running[kind]

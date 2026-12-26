@@ -634,12 +634,7 @@ async def test_startup_installs_the_hooks(monkeypatch, caplog) -> None:
         return None
 
     monkeypatch.setattr(app_module, "_recover_interrupted_executions", no_recovery)
-    monkeypatch.setattr(app_module, "init_dlq_scheduler", lambda f: None)
-    monkeypatch.setattr(
-        app_module, "init_pipeline_scheduler", lambda f: (_ for _ in ()).throw(RuntimeError("skip"))
-    )
-    monkeypatch.setattr(app_module, "init_content_dedup_scheduler", lambda: None)
-    monkeypatch.setattr(app_module, "init_start_poller", lambda f: None)
+    monkeypatch.setattr(app_module, "_BACKGROUND_TASKS", [])
 
     await app_module._startup()
 
@@ -648,13 +643,6 @@ async def test_startup_installs_the_hooks(monkeypatch, caplog) -> None:
 
 
 async def test_shutdown_waits_for_hooks_in_flight(monkeypatch, caplog) -> None:
-    for name in (
-        "stop_pipeline_scheduler",
-        "stop_dlq_scheduler",
-        "stop_start_poller",
-        "stop_content_dedup_scheduler",
-    ):
-        monkeypatch.setattr(app_module, name, lambda: None)
     monkeypatch.setattr(lifecycle, "wait_for_hooks", lambda timeout=None: False)
     await app_module._shutdown()
     assert "lifecycle hooks still running" in caplog.text
@@ -731,11 +719,12 @@ def test_the_hook_sweeper_runs_on_its_interval(engine, monkeypatch) -> None:
         return (0, 0)
 
     monkeypatch.setattr(lifecycle, "sweep_lost_hooks", sweep)
-    sweeper = lifecycle.init_hook_sweeper(engine)
+    sweeper = lifecycle.HookSweeper(engine)
+    sweeper.start()
     try:
         assert done.wait(5)
         assert sweeper.interval_seconds == lifecycle.HOOK_SWEEP_INTERVAL_SECONDS
     finally:
-        lifecycle.stop_hook_sweeper()
-    lifecycle.stop_hook_sweeper()  # idempotent
+        sweeper.stop()
+    sweeper.stop()  # idempotent
     assert ticks == [engine]

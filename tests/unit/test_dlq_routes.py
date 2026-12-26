@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 import reflowfy.reflow_manager.app as app_module
 import reflowfy.reflow_manager.dlq_routes as dlq_routes
 import reflowfy.reflow_manager.dlq_scheduler as dlq_scheduler_mod
+from reflowfy.reflow_manager import periodic
 from reflowfy.reflow_manager.database import get_db
 import reflowfy.reflow_manager.start as start_mod
 from reflowfy.reflow_manager.start import PipelineNotFoundError
@@ -128,7 +129,7 @@ class _Runner:
 def runner(monkeypatch) -> _Runner:
     r = _Runner()
     scheduler = DLQScheduler(pipeline_runner_factory=lambda: None)  # never started: no thread
-    monkeypatch.setattr(dlq_routes, "get_dlq_scheduler", lambda: scheduler)
+    monkeypatch.setitem(periodic._running, DLQScheduler, scheduler)
     monkeypatch.setattr(dlq_scheduler_mod, "stage_execution", r.stage)
     monkeypatch.setattr(start_mod, "start_in_background", r.start)
     return r
@@ -357,8 +358,7 @@ def test_cancel_unknown_is_404(client):
 # ----- dispatching ------------------------------------------------------------------
 
 
-def test_dispatch_needs_the_scheduler(client, monkeypatch):
-    monkeypatch.setattr(dlq_routes, "get_dlq_scheduler", lambda: None)
+def test_dispatch_needs_the_scheduler(client):
     assert client.post("/dlq/jobs/1/dispatch").status_code == 503
     assert client.post("/dlq/pipelines/p/dispatch").status_code == 503
 

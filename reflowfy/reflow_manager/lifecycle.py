@@ -504,23 +504,6 @@ class HookSweeper(PeriodicTask):
         sweep_lost_hooks(self.bind)
 
 
-_sweeper: Optional[HookSweeper] = None
-
-
-def init_hook_sweeper(bind: Any) -> HookSweeper:
-    global _sweeper
-    _sweeper = HookSweeper(bind)
-    _sweeper.start()
-    return _sweeper
-
-
-def stop_hook_sweeper() -> None:
-    global _sweeper
-    if _sweeper:
-        _sweeper.stop()
-        _sweeper = None
-
-
 # ----- chaining --------------------------------------------------------------------
 
 

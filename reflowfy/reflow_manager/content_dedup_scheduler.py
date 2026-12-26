@@ -28,7 +28,7 @@ from reflowfy.store.states import DLQStatus, JobState, PipelineStartStatus
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager import analytics_sync
 from reflowfy.reflow_manager.database import SessionLocal
-from reflowfy.reflow_manager.periodic import PeriodicTask
+from reflowfy.reflow_manager.periodic import PeriodicTask, running
 
 logger = logging.getLogger(__name__)
 
@@ -353,7 +353,7 @@ class ContentDedupScheduler(PeriodicTask):
 
 def _analytics_hold(db: Session) -> Optional[AnalyticsHold]:
     """With the history sync running, keep what it has not copied yet."""
-    sync = analytics_sync.current()
+    sync = running(analytics_sync.AnalyticsSync)
     if sync is None:
         return None
     return AnalyticsHold(analytics_sync.unsynced_execution(db), sync.settings.max_hold_hours)
@@ -381,20 +381,3 @@ def _log_analytics_hold(purged: Purged) -> None:
             },
         )
         metrics.analytics_rows_dropped_total.labels(stream="executions").inc(purged.history_dropped)
-
-
-_sweeper: Optional[ContentDedupScheduler] = None
-
-
-def init_content_dedup_scheduler() -> ContentDedupScheduler:
-    global _sweeper
-    _sweeper = ContentDedupScheduler()
-    _sweeper.start()
-    return _sweeper
-
-
-def stop_content_dedup_scheduler() -> None:
-    global _sweeper
-    if _sweeper:
-        _sweeper.stop()
-        _sweeper = None

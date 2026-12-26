@@ -67,6 +67,21 @@ class PipelineScheduler(PeriodicTask):
     def interval_seconds(self) -> float:
         return self.poll_interval
 
+    def start(self) -> None:
+        """Bring the schedule rows up to date with the code, then start polling.
+
+        In this order: the first poll is at once, and ran what the previous version declared.
+        """
+        try:
+            self.sync()
+        except SQLAlchemyError:
+            # Each tick tries again: left at that, no schedule ran until the next restart.
+            logger.exception(
+                "The schedules could not be read at startup; trying again",
+                extra={"event": "schedule_sync_failed"},
+            )
+        super().start()
+
     def tick(self) -> None:
         if self._sync_first:
             self.sync()
@@ -362,40 +377,3 @@ class PipelineScheduler(PeriodicTask):
                         "paused_reason": existing.paused_reason,
                     },
                 )
-
-
-# Module-level singleton (mirrors dlq_scheduler.py pattern)
-_scheduler: Optional[PipelineScheduler] = None
-
-
-def get_pipeline_scheduler() -> Optional[PipelineScheduler]:
-    """Get the global PipelineScheduler instance."""
-    return _scheduler
-
-
-def init_pipeline_scheduler(pipeline_runner_factory: Callable[..., Any]) -> PipelineScheduler:
-    """Bring the schedule rows up to date with the code, then start the global scheduler.
-
-    In this order: the first poll is at once, and ran what the previous version declared.
-    """
-    global _scheduler
-    scheduler = PipelineScheduler(pipeline_runner_factory=pipeline_runner_factory)
-    try:
-        scheduler.sync()
-    except SQLAlchemyError:
-        # Each tick tries again: left at that, no schedule ran until the next restart.
-        logger.exception(
-            "The schedules could not be read at startup; trying again",
-            extra={"event": "schedule_sync_failed"},
-        )
-    _scheduler = scheduler
-    _scheduler.start()
-    return _scheduler
-
-
-def stop_pipeline_scheduler() -> None:
-    """Stop the global PipelineScheduler."""
-    global _scheduler
-    if _scheduler:
-        _scheduler.stop()
-        _scheduler = None

@@ -463,14 +463,15 @@ def test_the_supervisor_counts_only_the_plans_it_failed(plans, monkeypatch) -> N
     assert sup.dispatch_recoveries.labels(result="plan_failed")._value.get() == before
 
 
-async def test_local_mode_sweeps_plans_but_takes_no_loop_over(monkeypatch) -> None:
+def test_local_mode_sweeps_plans_but_takes_no_loop_over(monkeypatch) -> None:
     monkeypatch.setenv("EXECUTION_MODE", "local")
-    swept = Mock(side_effect=[{"x"}, asyncio.CancelledError])
+    swept = Mock(return_value={"x"})
     monkeypatch.setattr(sup, "_fail_plans", swept)
     monkeypatch.setattr(sup, "_candidates", lambda *_: pytest.fail("no takeover in local mode"))
     sessions = Mock()
-    with pytest.raises(asyncio.CancelledError):
-        await sup._watch(sessions)
+    supervisor = sup.Supervisor(sessions)
+    supervisor.tick()
+    supervisor.tick()
     assert swept.call_args.args == (sessions, {"x"})  # what the first sweep saw
 
 

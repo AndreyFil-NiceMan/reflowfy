@@ -228,7 +228,7 @@ def test_a_component_that_fails_to_start_is_recorded(monkeypatch):
         raise RuntimeError("no database")
 
     app_module._start_component("Pipeline Scheduler", broken)
-    app_module._start_component("Content Dedup Sweeper", lambda: None)
+    app_module._start_component("Content Dedup Sweeper", lambda: None)  # built nothing: it is off
 
     assert app_module._failed_components == ["Pipeline Scheduler"]
 

@@ -42,8 +42,9 @@ from reflowfy.analytics.queries import at
 from reflowfy.analytics.settings import AnalyticsSettings
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager.database import SessionLocal
+from reflowfy.reflow_manager.execution import add_terminal_listener, remove_terminal_listener
 from reflowfy.reflow_manager.job_manager import retried_jobs
-from reflowfy.reflow_manager.periodic import PeriodicTask
+from reflowfy.reflow_manager.periodic import PeriodicTask, running
 from reflowfy.reflow_manager.redaction import public_row, redact_row
 from reflowfy.store.db_clock import database_now, utc_now
 from reflowfy.store.json_sql import json_list_length
@@ -395,6 +396,19 @@ class AnalyticsSync(PeriodicTask):
                 "batch": self.settings.sync_batch,
             },
         )
+
+    def start(self) -> None:
+        add_terminal_listener(self.nudge)
+        super().start()
+
+    def stop(self) -> None:
+        remove_terminal_listener(self.nudge)
+        super().stop()
+        self.release()
+
+    def nudge(self, bind: Any, execution_id: str, state: str) -> None:
+        """A terminal listener: an execution ended, so copy it now rather than next tick."""
+        self.wake()
 
     # ----- one tick -----------------------------------------------------------------
 
@@ -964,7 +978,7 @@ def failed_jobs_waiting(
     there) it would take out of history before the sync copied them: 0 with analytics off.
     Asks ClickHouse on a client of its own (the sync's is the sync thread's: one session runs
     one query at a time); an unreachable ClickHouse counts the jobs it could not check."""
-    sync = _sync
+    sync = running(AnalyticsSync)
     if sync is None:
         return 0
     deadline = time.monotonic() + RETRY_CHECK_SECONDS
@@ -996,47 +1010,16 @@ def failed_jobs_waiting(
     return waiting
 
 
-_sync: Optional[AnalyticsSync] = None
-
-
-def current() -> Optional[AnalyticsSync]:
-    return _sync
-
-
-def nudge(execution: Any, from_state: str, to_state: str) -> None:
-    """A terminal listener: an execution ended, so copy it now rather than next tick."""
-    if _sync is not None:
-        _sync.wake()
-
-
-def init_analytics_sync(settings: Optional[AnalyticsSettings] = None) -> Optional[AnalyticsSync]:
-    """Start the sync when ``ANALYTICS_ENABLED``; None (and nothing started) otherwise."""
-    global _sync
-    settings = settings or AnalyticsSettings.from_env()
-    if not settings.enabled:
-        logger.info(
-            "Analytics off: history stays in Postgres until its purge (ANALYTICS_ENABLED)",
-            extra={"event": "analytics_disabled"},
-        )
-        return None
-    from reflowfy.reflow_manager.execution import add_terminal_listener
-
-    _sync = AnalyticsSync(settings)
-    add_terminal_listener(nudge)
-    _sync.start()
-    return _sync
-
-
-def stop_analytics_sync() -> None:
-    global _sync
-    if _sync is None:
-        return
-    from reflowfy.reflow_manager.execution import remove_terminal_listener
-
-    remove_terminal_listener(nudge)
-    _sync.stop()
-    _sync.release()
-    _sync = None
+def sync_from_env() -> Optional[AnalyticsSync]:
+    """The sync the environment asks for; None without ``ANALYTICS_ENABLED``."""
+    settings = AnalyticsSettings.from_env()
+    if settings.enabled:
+        return AnalyticsSync(settings)
+    logger.info(
+        "Analytics off: history stays in Postgres until its purge (ANALYTICS_ENABLED)",
+        extra={"event": "analytics_disabled"},
+    )
+    return None
 
 
 def _stamp(moment: Optional[datetime]) -> Optional[str]:

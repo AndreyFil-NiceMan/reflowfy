@@ -379,28 +379,3 @@ def _mark_completed(db: Session, jobs: List[DLQJob], execution_id: str) -> None:
         job.status = DLQStatus.COMPLETED
         job.processed_at = now
         job.execution_id = execution_id
-
-
-# Global scheduler instance
-_scheduler: Optional[DLQScheduler] = None
-
-
-def get_dlq_scheduler() -> Optional[DLQScheduler]:
-    """Get the global DLQ scheduler instance."""
-    return _scheduler
-
-
-def init_dlq_scheduler(pipeline_runner_factory: Callable[..., Any]) -> DLQScheduler:
-    """Initialize and start the global DLQ scheduler."""
-    global _scheduler
-    _scheduler = DLQScheduler(pipeline_runner_factory=pipeline_runner_factory)
-    _scheduler.start()
-    return _scheduler
-
-
-def stop_dlq_scheduler() -> None:
-    """Stop the global DLQ scheduler."""
-    global _scheduler
-    if _scheduler:
-        _scheduler.stop()
-        _scheduler = None

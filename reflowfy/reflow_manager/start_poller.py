@@ -155,22 +155,3 @@ class PipelineStartPoller(PeriodicTask):
             pipeline=parent_pipeline, target=row.pipeline_name, status="started"
         ).inc()
         return run
-
-
-_poller: Optional[PipelineStartPoller] = None
-
-
-def init_start_poller(pipeline_runner_factory: Callable[..., Any]) -> PipelineStartPoller:
-    """Create and start the manager's poller."""
-    global _poller
-    _poller = PipelineStartPoller(pipeline_runner_factory)
-    _poller.start()
-    return _poller
-
-
-def stop_start_poller() -> None:
-    """Stop the manager's poller, if running."""
-    global _poller
-    if _poller is not None:
-        _poller.stop()
-        _poller = None

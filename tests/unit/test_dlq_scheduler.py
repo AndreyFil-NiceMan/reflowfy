@@ -21,6 +21,7 @@ from sqlalchemy.pool import StaticPool
 from manager_fakes import with_real_savepoints
 import reflowfy.reflow_manager.dlq_scheduler as dlq_mod
 import reflowfy.reflow_manager.start as start_mod
+from reflowfy.reflow_manager import periodic
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager.dlq_scheduler import DLQScheduler
 from reflowfy.store.models import Base, DLQJob, DLQJobArchive
@@ -493,24 +494,23 @@ def test_a_poll_exception_does_not_kill_the_loop(monkeypatch, caplog):
     assert any(r.getMessage() == "DLQ Scheduler error" for r in caplog.records)
 
 
-def test_the_module_singleton_starts_and_stops(monkeypatch):
+def test_launched_it_is_found_until_it_is_stopped(monkeypatch):
     _counting_poll(monkeypatch)
-    monkeypatch.setattr(dlq_mod, "_scheduler", None)
-    monkeypatch.setattr(dlq_mod, "DLQ_POLL_INTERVAL_SECONDS", 3600)
 
     def factory() -> None:
         return None
 
-    scheduler = dlq_mod.init_dlq_scheduler(factory)
+    scheduler = DLQScheduler(factory, poll_interval=3600)
+    periodic.launch(scheduler)
     try:
-        assert dlq_mod.get_dlq_scheduler() is scheduler
+        assert periodic.running(DLQScheduler) is scheduler
         assert scheduler._running and scheduler.pipeline_runner_factory is factory
     finally:
-        dlq_mod.stop_dlq_scheduler()
+        periodic.stop_all()
 
-    assert dlq_mod.get_dlq_scheduler() is None
+    assert periodic.running(DLQScheduler) is None
     assert not scheduler._running
-    dlq_mod.stop_dlq_scheduler()
+    periodic.stop_all()  # nothing to stop: no-op
 
 
 # ----- a run starts only after its DLQ job is committed (F4) -----------------------

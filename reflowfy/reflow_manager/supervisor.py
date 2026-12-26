@@ -5,23 +5,23 @@ was planned, in either mode, is failed (a plan cannot be continued). Startup rec
 both too, but only when a manager starts.
 """
 
-import asyncio
 import logging
 import threading
-from contextlib import asynccontextmanager
 from functools import partial
-from typing import AsyncGenerator, Callable
+from typing import Callable
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 from reflowfy.observability.metrics import dispatch_recoveries
+from reflowfy.reflow_manager import drive_loop
 from reflowfy.reflow_manager.drive_loop import DRIVER_LEASE_SECONDS
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.factory import execution_mode, make_manager
 from reflowfy.reflow_manager.lease import heartbeat_stale, new_owner
 from reflowfy.reflow_manager.lease_keeper import live_plans
+from reflowfy.reflow_manager.periodic import PeriodicTask
 from reflowfy.reflow_manager.start import on_thread_of_its_own
 from reflowfy.store.db_clock import utc_in
 from reflowfy.store.models import Execution
@@ -134,33 +134,43 @@ def _fail_plans(sessions: Sessions, suspects: set[str]) -> set[str]:
     return seen
 
 
-async def _watch(sessions: Sessions) -> None:
-    active: dict[str, threading.Thread] = {}
-    suspects: set[str] = set()
-    distributed = execution_mode() == "distributed"
-    while True:
-        await asyncio.sleep(30)
+class Supervisor(PeriodicTask):
+    """The sweep, every 30 s."""
+
+    label = "Dispatch Supervisor"
+
+    def __init__(self, sessions: Sessions) -> None:
+        super().__init__()
+        self._sessions = sessions
+        self._distributed = execution_mode() == "distributed"
+        self._active: dict[str, threading.Thread] = {}
+        self._suspects: set[str] = set()
+
+    @property
+    def interval_seconds(self) -> float:
+        return 30.0
+
+    def _run_loop(self) -> None:
+        # Startup recovery has only just looked.
+        self._wake_event.wait(timeout=self.interval_seconds)
+        super()._run_loop()
+
+    def tick(self) -> None:
         try:
-            suspects = await asyncio.to_thread(_fail_plans, sessions, suspects)
-            if not distributed:
-                continue  # a local plan's jobs died with the process that ran them
-            active = {key: t for key, t in active.items() if t.is_alive()}
-            for key in await asyncio.to_thread(_candidates, sessions):
-                if key in active:
+            self._suspects = _fail_plans(self._sessions, self._suspects)
+            if not self._distributed:
+                return  # a local plan's jobs died with the process that ran them
+            self._active = {key: t for key, t in self._active.items() if t.is_alive()}
+            for key in _candidates(self._sessions):
+                # A sweep the database held up past stop() takes nothing over: the runs
+                # are being handed to the next manager.
+                if key in self._active or drive_loop.STOPPING.is_set():
                     continue
-                # A recovered run can live for days. Never occupy the API's shared
-                # executor or hold the scan transaction while it is running.
-                active[key] = on_thread_of_its_own(key, partial(_take_over, sessions, key))
+                # A recovered run can live for days: on a thread of its own, and never
+                # inside the scan's transaction.
+                self._active[key] = on_thread_of_its_own(
+                    key, partial(_take_over, self._sessions, key)
+                )
         except Exception:
             dispatch_recoveries.labels(result="scan_failed").inc()
             logger.exception("Recovery sweep failed", extra={"event": "dispatch_sweep_error"})
-
-
-@asynccontextmanager
-async def supervise(sessions: Sessions) -> AsyncGenerator[None, None]:
-    task = asyncio.create_task(_watch(sessions))
-    try:
-        yield
-    finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)

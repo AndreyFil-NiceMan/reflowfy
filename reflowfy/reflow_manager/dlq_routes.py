@@ -15,10 +15,11 @@ from reflowfy.store.states import DLQStatus
 from reflowfy.contracts.dlq import DLQJobResponse, DLQJobListResponse, DispatchDLQResponse
 from reflowfy.reflow_manager.dlq_schemas import ScheduleDLQJobRequest
 from reflowfy.reflow_manager.dlq_scheduler import (
-    get_dlq_scheduler,
+    DLQScheduler,
     DLQ_DEFAULT_DELAY_MINUTES,
     DLQ_MAX_RETRIES,
 )
+from reflowfy.reflow_manager.periodic import running
 
 logger = logging.getLogger(__name__)
 
@@ -223,7 +224,7 @@ def dispatch_dlq_job(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """Dispatch a specific DLQ job immediately (bypass scheduler)."""
-    scheduler = get_dlq_scheduler()
+    scheduler = running(DLQScheduler)
 
     if not scheduler:
         raise HTTPException(
@@ -282,7 +283,7 @@ def dispatch_pipeline_dlq_jobs(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """Dispatch all pending DLQ jobs for a pipeline immediately."""
-    scheduler = get_dlq_scheduler()
+    scheduler = running(DLQScheduler)
 
     if not scheduler:
         raise HTTPException(

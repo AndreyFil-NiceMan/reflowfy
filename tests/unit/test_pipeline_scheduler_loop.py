@@ -21,6 +21,7 @@ from sqlalchemy.pool import StaticPool
 from manager_fakes import with_real_savepoints
 import reflowfy.reflow_manager.pipeline_scheduler as ps_mod
 import reflowfy.reflow_manager.start as start_mod
+from reflowfy.reflow_manager import periodic
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.store.models import Base, Execution, PipelineSchedule
 from reflowfy.reflow_manager.pipeline_scheduler import PipelineScheduler
@@ -441,6 +442,7 @@ def _counting_poll(monkeypatch, fail_first: bool = False) -> Dict[str, Any]:
             raise RuntimeError("transient")
 
     monkeypatch.setattr(PipelineScheduler, "_poll_and_trigger", poll)
+    monkeypatch.setattr(PipelineScheduler, "sync", lambda self: None)  # no database here
     return state
 
 
@@ -485,24 +487,23 @@ def test_a_poll_exception_does_not_kill_the_loop(monkeypatch, caplog):
     assert any(r.getMessage() == "Pipeline Scheduler error" for r in caplog.records)
 
 
-def test_the_module_singleton_starts_and_stops(monkeypatch, sessions):
+def test_launched_it_is_found_until_it_is_stopped(monkeypatch, sessions):
     _counting_poll(monkeypatch)
-    monkeypatch.setattr(ps_mod, "_scheduler", None)
-    monkeypatch.setattr(ps_mod, "PIPELINE_SCHEDULER_POLL_INTERVAL", 3600)
 
     def factory() -> None:
         return None
 
-    scheduler = ps_mod.init_pipeline_scheduler(factory)
+    scheduler = PipelineScheduler(factory, poll_interval=3600)
+    periodic.launch(scheduler)
     try:
-        assert ps_mod.get_pipeline_scheduler() is scheduler
+        assert periodic.running(PipelineScheduler) is scheduler
         assert scheduler._running and scheduler.pipeline_runner_factory is factory
     finally:
-        ps_mod.stop_pipeline_scheduler()
+        periodic.stop_all()
 
-    assert ps_mod.get_pipeline_scheduler() is None
+    assert periodic.running(PipelineScheduler) is None
     assert not scheduler._running
-    ps_mod.stop_pipeline_scheduler()  # nothing to stop: no-op
+    periodic.stop_all()  # nothing to stop: no-op
 
 
 def test_the_code_is_read_before_the_first_poll(monkeypatch, sessions):
@@ -519,12 +520,12 @@ def test_the_code_is_read_before_the_first_poll(monkeypatch, sessions):
         polled.set()
 
     monkeypatch.setattr(PipelineScheduler, "_poll_and_trigger", poll)
-    monkeypatch.setattr(ps_mod, "_scheduler", None)
-    ps_mod.init_pipeline_scheduler(lambda: None)
+    scheduler = PipelineScheduler(lambda: None)
+    scheduler.start()
     try:
         assert polled.wait(10)
     finally:
-        ps_mod.stop_pipeline_scheduler()
+        scheduler.stop()
     assert "due/removed" not in due_at_first_poll[0]
 
 
@@ -548,12 +549,12 @@ def test_a_database_away_at_startup_does_not_end_the_schedules(monkeypatch, sess
     monkeypatch.setattr(PipelineScheduler, "sync_schedules_from_registry", sync)
     monkeypatch.setattr(PipelineScheduler, "_poll_and_trigger", poll)
     monkeypatch.setattr(PipelineScheduler, "interval_seconds", 0.01)
-    monkeypatch.setattr(ps_mod, "_scheduler", None)
-    ps_mod.init_pipeline_scheduler(lambda: None)
+    scheduler = PipelineScheduler(lambda: None)
+    scheduler.start()
     try:
         assert polled.wait(10)
     finally:
-        ps_mod.stop_pipeline_scheduler()
+        scheduler.stop()
     assert did[:4] == ["sync", "sync", "sync", "poll"]
     assert "schedule_sync_failed" in [getattr(r, "event", "") for r in caplog.records]
 
@@ -602,7 +603,7 @@ def test_health_names_a_scheduler_that_has_not_read_the_code(monkeypatch, synced
 
     scheduler = PipelineScheduler(pipeline_runner_factory=lambda: None)
     scheduler._sync_first = not synced
-    monkeypatch.setattr(ps_mod, "_scheduler", scheduler)
+    monkeypatch.setitem(periodic._running, PipelineScheduler, scheduler)
     monkeypatch.setattr(app_module, "_failed_components", ["DLQ Scheduler"])
     expected = ["DLQ Scheduler"] + ([] if synced else [scheduler.label])
     assert app_module._components_failing() == expected

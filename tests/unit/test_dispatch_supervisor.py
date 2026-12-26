@@ -1,8 +1,6 @@
 """Online recovery must respect ownership, planning and dispatch mode."""
 
-import asyncio
 import threading
-from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
@@ -72,20 +70,17 @@ def test_unavailable_database_does_not_escape_recovery_thread(caplog):
     assert "Could not recover dispatch" in caplog.text
 
 
-async def test_watch_survives_scan_failure_and_deduplicates_threads(monkeypatch):
-    scans = Mock(side_effect=[OSError(), ["lost", "lost"], ["lost"]])
+def test_a_sweep_survives_scan_failure_and_deduplicates_threads(monkeypatch):
+    monkeypatch.setattr(sup, "_fail_plans", lambda sessions, suspects: suspects)
+    monkeypatch.setattr(
+        sup, "_candidates", Mock(side_effect=[OSError(), ["lost", "lost"], ["lost"]])
+    )
     start = Mock()
-
-    async def tick(seconds):
-        assert seconds == 30
-        if scans.call_count >= 3:
-            raise asyncio.CancelledError
-
-    monkeypatch.setattr(sup.asyncio, "sleep", tick)
-    monkeypatch.setattr(sup, "_candidates", scans)
     monkeypatch.setattr(sup, "on_thread_of_its_own", start)
-    with pytest.raises(asyncio.CancelledError):
-        await sup._watch(Mock())
+    supervisor = sup.Supervisor(Mock())
+    assert supervisor.interval_seconds == 30
+    for _ in range(3):
+        supervisor.tick()
     start.assert_called_once()
 
 
@@ -99,51 +94,45 @@ def test_a_run_taken_over_is_handed_over_when_the_manager_stops(monkeypatch):
     )
     monkeypatch.setattr(sup, "_candidates", lambda sessions, *abandoned: ["lost"])
     monkeypatch.setattr(sup, "_fail_plans", lambda sessions, suspects: suspects)
-    ticks = Mock(side_effect=[None, asyncio.CancelledError])
-
-    async def tick(seconds):
-        ticks()
-
-    monkeypatch.setattr(sup.asyncio, "sleep", tick)
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(sup._watch(Mock()))
+    supervisor = sup.Supervisor(Mock())
+    supervisor.tick()
     [run] = [t for t in start._runs if t.name == "run-lost"]
     assert start.stop_runs(timeout=10) == 0
     assert not run.is_alive()
+    supervisor.tick()  # one the database held up until now
+    assert not [t for t in start._runs if t.name == "run-lost"]
 
 
-async def test_the_supervisor_stops_before_the_runs_are_handed_over(monkeypatch):
-    from reflowfy.reflow_manager import app as manager_app
-
-    order = []
-
-    @asynccontextmanager
-    async def supervise(sessions):
-        yield
-        order.append("supervisor stopped")
-
-    async def nothing():
-        pass
-
-    async def shutdown():
-        order.append("shutdown")
-
-    monkeypatch.setattr(sup, "supervise", supervise)
-    monkeypatch.setattr(manager_app, "_startup", nothing)
-    monkeypatch.setattr(manager_app, "_shutdown", shutdown)
-    async with manager_app.lifespan(manager_app.app):
-        pass
-    assert order == ["supervisor stopped", "shutdown"]
-
-
-@pytest.mark.parametrize("mode", ["local", "distributed"])
-async def test_supervisor_lifetime(monkeypatch, mode):
+@pytest.mark.parametrize("mode, scans", [("local", 0), ("distributed", 1)])
+def test_a_local_manager_only_fails_abandoned_plans(monkeypatch, mode, scans):
     monkeypatch.setenv("EXECUTION_MODE", mode)
-    before = asyncio.all_tasks()
-    async with sup.supervise(Mock()):
-        started = asyncio.all_tasks() - before
-        assert len(started) == 1  # local mode too: it fails plans whose planner is gone
-    assert all(t.done() for t in started)
+    fail_plans, candidates = Mock(return_value={"seen"}), Mock(return_value=[])
+    monkeypatch.setattr(sup, "_fail_plans", fail_plans)
+    monkeypatch.setattr(sup, "_candidates", candidates)
+    sessions = Mock()
+    supervisor = sup.Supervisor(sessions)
+    supervisor.tick()
+    supervisor.tick()
+    # Twice in a row is what makes a plan abandoned: the second sweep knows the first's
+    assert [c.args for c in fail_plans.call_args_list] == [(sessions, set()), (sessions, {"seen"})]
+    assert candidates.call_count == 2 * scans
+
+
+def test_the_first_sweep_waits_and_a_stop_ends_the_wait(monkeypatch):
+    swept = threading.Event()
+    monkeypatch.setattr(sup.Supervisor, "tick", lambda self: swept.set())
+    idle = sup.Supervisor(Mock())
+    idle.start()
+    idle.stop()  # at once, not after 30 s
+    assert idle._thread is None and not swept.is_set()
+
+    monkeypatch.setattr(sup.Supervisor, "interval_seconds", 0.01)
+    supervisor = sup.Supervisor(Mock())
+    supervisor.start()
+    try:
+        assert swept.wait(5)
+    finally:
+        supervisor.stop()
 
 
 @pytest.mark.parametrize(
@@ -168,21 +157,13 @@ def test_every_reader_of_execution_mode_agrees(monkeypatch, value, mode):
     assert factory.make_manager(Mock()).dispatcher.mode == mode
 
 
-async def test_a_misspelt_mode_is_supervised_as_a_distributed_one(monkeypatch):
+def test_a_misspelt_mode_is_supervised_as_a_distributed_one(monkeypatch):
     monkeypatch.setenv("EXECUTION_MODE", "Kafka")
-    swept = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    real_sleep = asyncio.sleep
-
-    def candidates(*_args):
-        loop.call_soon_threadsafe(swept.set)
-        return []
-
+    candidates = Mock(return_value=[])
     monkeypatch.setattr(sup, "_fail_plans", lambda *_args: set())
     monkeypatch.setattr(sup, "_candidates", candidates)
-    monkeypatch.setattr(sup.asyncio, "sleep", lambda _seconds: real_sleep(0.01))
-    async with sup.supervise(Mock()):
-        await asyncio.wait_for(swept.wait(), 5)
+    sup.Supervisor(Mock()).tick()
+    candidates.assert_called_once()
 
 
 def test_a_manager_whose_clock_runs_ahead_leaves_live_runs_alone(sessions, monkeypatch):
