@@ -142,7 +142,7 @@ test('the executions list is the manager’s: its filters, and pages on its curs
   const last = /run=([^&]+)/.exec((await rows.nth(15).getByRole('link').first().getAttribute('href'))!)![1]
   await page.getByRole('button', { name: 'Next page' }).click()
   // The cursor is the manager's: the last run's id from Postgres, an opaque one with history on.
-  await expect(page).toHaveURL(/before=[^&]+/)
+  await expect(page).toHaveURL(/after=[^&]+/)
   await expect(page.getByText('Page 2')).toBeVisible()
   await expect(rows.nth(1)).toContainText('e2e_ui_gateway')
   // Page 2 starts after page 1's last run: that run is not listed again.

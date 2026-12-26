@@ -14,6 +14,7 @@ user that may only SELECT (``CLICKHOUSE_QUERY_USER`` in scripts/e2e_lib.sh).
   sync's failure until it copies again (stops ClickHouse, renames a table: serial).
 """
 
+import base64
 import json
 import os
 import subprocess
@@ -579,9 +580,22 @@ class TestTheListsOfRuns:
         assert counts["states"]["paused"] == 1 and counts["jobs"] == {"failed": 1, "none": 0}
         for wrong in ({"active_since": "1900-01-01T00:00:00"}, {"cursor": "no-cursor"}):
             assert api.get(path, params=wrong).status_code == 422, wrong
+        for run_id, value in (("e1", 7), ("e\0", "2026-01-01")):
+            parts = json.dumps(["created_at", True, value, run_id, "2026-01-01"]).encode()
+            cursor = base64.urlsafe_b64encode(parts).decode()
+            assert api.get(path, params={"cursor": cursor}).status_code == 422, value
         cursor = _get(api, path, sort="jobs", limit=1, **asked)["next_cursor"]
         refused = api.get(path, params={"sort": "duration", "cursor": cursor})
         assert refused.status_code == 422 and "another order" in refused.text
+
+    def test_the_plain_list_goes_on_after_the_last_run_seen(
+        self, api: httpx.Client, runs: Dict[str, Any]
+    ) -> None:
+        asked = {"pipeline": self.PIPELINES, "since": runs["since"]}
+        newest = [r["execution_id"] for r in api.get("/executions", params=asked).json()]
+        after = api.get("/executions", params={**asked, "before": newest[1]}).json()
+        assert [r["execution_id"] for r in after] == newest[2:]
+        assert api.get("/executions", params={"before": "no-such-run"}).status_code == 422
 
     def test_a_reopened_run_is_counted_once(self, api: httpx.Client) -> None:
         """``/retry-failed`` takes back a run that the history already has."""

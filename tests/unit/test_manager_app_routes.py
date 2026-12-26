@@ -1312,6 +1312,7 @@ def various(db):
     _finished(db, "aa1", "Beta", 9, 30, total_jobs=5, records_out=7)
     _finished(db, "aa2", "alpha", 8, 10, total_jobs=0)
     _finished(db, "bb1", "alpha", 7, 20, state="failed", total_jobs=9, jobs_failed=2, records_out=7)
+    _job(db, "bb1-j", "failed", eid="bb1")
     _finished(db, "bb2", "gamma", 6, 5, total_jobs=1, records_out=1, triggered_by="schedule")
     return db
 
@@ -1410,12 +1411,15 @@ def test_an_execution_is_found_by_the_part_of_its_id_that_is_shown(client, db):
     assert _ids(client, id="sched-n") == ["sched-nightly-5e6f7a8b"]
 
 
-def test_an_open_execution_with_a_failed_job_has_failed_jobs(client, various):
-    # Its own count is written when it pauses or ends.
-    _execution(various, "running", "open", created_at=_at(1), total_jobs=2)
-    various.add(Job(job_id="j", execution_id="open", job_payload={}, state="failed"))
-    various.commit()
-    assert _ids(client, jobs="failed") == ["open", "bb1"]
+@pytest.mark.parametrize("state", ["running", "cancelled", "failed"])
+def test_a_run_has_failed_jobs_when_its_jobs_say_so(client, various, state):
+    """Its own count is behind while it is open, and stays so when jobs in hand fail after a
+    cancel or the run broke while it sent them: the list showed 1 failed, the filter 0."""
+    _execution(various, state, "behind", created_at=_at(1), total_jobs=2)
+    _job(various, "j", "failed", eid="behind")
+    assert _ids(client, jobs="failed") == ["behind", "bb1"]
+    counts = client.get("/executions/counts?jobs=failed").json()
+    assert (counts["total"], counts["jobs"]["failed"]) == (2, 2)
 
 
 def test_the_counts_say_what_each_choice_would_show(client, various):

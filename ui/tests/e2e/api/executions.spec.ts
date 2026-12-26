@@ -50,7 +50,7 @@ test.describe('the list', () => {
     await expect(row('e-plan-0001')).toContainText(/distributed\s*Schedule/)
     await expect(row('e-plan-0001')).toContainText('Planning jobs…')
     await expect(row('e-plan-0001').getByRole('cell').nth(5)).toHaveText('—')
-    await expect(row('e-plan-0001').getByRole('cell').nth(6)).toHaveText('—')
+    await expect(row('e-plan-0001').getByRole('cell').nth(6)).toHaveText(/so far$/)
     await expect(row('e-plan-0001').getByRole('cell').last()).toHaveText('Pending')
     await expect(row('e-some-0002')).toContainText(/local\s*DLQ/)
     await expect(row('e-some-0002').getByRole('cell').last()).toHaveText('Paused')
@@ -339,7 +339,7 @@ test.describe('the filters', () => {
     many(api, 20, { state: 'failed', triggered_by: 'schedule' })
     await open(page, '/executions?state=failed', server)
     await next(page).click()
-    await expect.poll(() => search(page)).toBe('state=failed&before=e-14')
+    await expect.poll(() => search(page)).toBe('state=failed&after=e-14')
     await filterBy(page, 'Started by', /Schedule/)
     await expect.poll(() => search(page)).toBe('state=failed&trigger=schedule')
     await filterBy(page, 'Started', 'Last 24 hours')
@@ -358,6 +358,27 @@ test.describe('the filters', () => {
 })
 
 test.describe('the pages', () => {
+  test('say how many runs there are now, when runs of the pages before left the list', async ({ page, api, server }) => {
+    api.db.executions = []
+    many(api, 20, { state: 'running', completed_at: null })
+    await open(page, '/executions?state=running', server)
+    await next(page).click()
+    await expect(page.getByText('16–20 of 20 runs')).toBeVisible()
+    await expect(page.getByText('Page 2 of 2')).toBeVisible()
+    const end = (runs: typeof api.db.executions) => runs.forEach((e) => Object.assign(e, { state: 'completed', completed_at: ago(0) }))
+    end(api.db.executions.slice(0, 15))
+    // The counts are read every 10 s.
+    await expect(page.getByText('5 of 5 runs')).toBeVisible({ timeout: 20_000 })
+    await expect(chips(page)).toContainText('5 runs')
+    await expect(page.getByText(/^Page 2/)).toHaveText('Page 2')
+    end(api.db.executions)
+    await expect(page.getByRole('heading', { name: 'No more executions' })).toBeVisible({ timeout: 20_000 })
+    await expect(chips(page)).toContainText('0 runs', { timeout: 20_000 })
+    await page.getByRole('button', { name: 'Go to the first page' }).click()
+    expect(search(page)).toBe('state=running')
+    await expect(page.getByRole('heading', { name: 'No executions match these filters' })).toBeVisible()
+  })
+
   test('go on from the last run shown and back, 15 at a time', async ({ page, api, server }) => {
     api.db.executions = []
     many(api, 40)
@@ -366,7 +387,7 @@ test.describe('the pages', () => {
     await next(page).click()
     await expect(page.getByText('16–30 of 40 runs')).toBeVisible()
     await expect(page.getByText(/^Page 2/)).toBeVisible()
-    expect(search(page)).toBe('before=e-14')
+    expect(search(page)).toBe('after=e-14')
     await expect.poll(() => asked(api).at(-1)!.cursor).toBe('e-14')
     await next(page).click()
     await expect(page.getByText('31–40 of 40 runs')).toBeVisible()
@@ -389,13 +410,13 @@ test.describe('the pages', () => {
   test('are not numbered when a link opened a later one', async ({ page, api, server }) => {
     api.db.executions = []
     many(api, 21)
-    await open(page, '/executions?before=e-04', server)
+    await open(page, '/executions?after=e-04', server)
     await expect(page.getByText('15 of 21 runs')).toBeVisible()
     await expect(page.getByText(/^Page \d/)).toBeHidden()
     await next(page).click()
     await expect(page.getByText('1 of 21 runs')).toBeVisible()
     await previous(page).click()
-    await expect.poll(() => search(page)).toBe('before=e-04')
+    await expect.poll(() => search(page)).toBe('after=e-04')
     await previous(page).click()
     await expect(page.getByText(/^Page 1/)).toBeVisible()
     expect(search(page)).toBe('')
@@ -423,7 +444,7 @@ test.describe('with history on', () => {
     expect((Date.now() - Date.parse(sent().from)) / 86_400_000).toBeCloseTo(30, 1)
     await next(page).click()
     await expect(page.getByText('16–23 of 23 runs')).toBeVisible()
-    expect(search(page)).toBe('before=at-15')
+    expect(search(page)).toBe('after=at-15')
     await expect.poll(() => sent().cursor).toBe('at-15')
     await previous(page).click()
     await expect(page.getByText(/^1–15 of/)).toBeVisible()
@@ -520,7 +541,7 @@ test.describe('with history on', () => {
   test('a later page cannot go on in Postgres, so it says that the history is away', async ({ page, api, server }) => {
     api.db.history = history()
     api.fail('GET', HISTORY, 503, AWAY)
-    await open(page, '/executions?before=at-15', server)
+    await open(page, '/executions?after=at-15', server)
     await expect(page.getByRole('heading', { name: 'The executions could not be read' })).toBeVisible()
     await expect(page.getByRole('main')).toContainText('The history (ClickHouse) did not answer')
     expect(asked(api)).toHaveLength(0)
@@ -530,7 +551,7 @@ test.describe('with history on', () => {
 test.describe('when the list cannot be read', () => {
   test('it says why, and shows the runs as soon as it can', async ({ page, api, server }) => {
     const mend = api.fail('GET', LIST, 422, { detail: 'before: no execution e-gone' })
-    await open(page, '/executions?before=e-gone', server)
+    await open(page, '/executions?after=e-gone', server)
     const section = page.locator('section').filter({ has: page.getByRole('heading', { name: 'The executions could not be read' }) })
     await expect(section).toContainText('before: no execution e-gone')
     await expect(section.getByText(/Loading|No results| runs?$|Page \d+ of/)).toBeHidden()

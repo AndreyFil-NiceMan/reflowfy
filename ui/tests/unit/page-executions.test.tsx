@@ -25,7 +25,7 @@ describe('Executions on the mock', () => {
     expect(screen.getByRole('button', { name: 'Previous page' })).toBeDisabled()
 
     await user.click(screen.getByRole('button', { name: 'Next page' }))
-    expect(router.state.location.search).toBe(`?before=${all[14].execution_id}`)
+    expect(router.state.location.search).toBe(`?after=${all[14].execution_id}`)
     await waitFor(() => expect(bodyRows()).toHaveLength(all.length - 15))
     expect(screen.getByText(`16–${all.length} of ${all.length} runs`)).toBeInTheDocument()
     expect(screen.getByText('Page 2 of 2')).toBeInTheDocument()
@@ -38,7 +38,7 @@ describe('Executions on the mock', () => {
   it('opened on a later page by a link, goes back to the newest page', async () => {
     noApi()
     const all = newest()
-    const { user, router } = await renderAt(`/executions?before=${all[9].execution_id}`)
+    const { user, router } = await renderAt(`/executions?after=${all[9].execution_id}`)
     await onSource('mock')
     await waitFor(() => expect(bodyRows()[0]).toHaveTextContent(all[10].pipeline_name))
     expect(screen.getByText(`${Math.min(15, all.length - 10)} of ${all.length} runs`)).toBeInTheDocument()
@@ -234,21 +234,21 @@ describe('Executions live', () => {
     await screen.findByText('31–45 of 50 runs')
     await user.click(screen.getByRole('button', { name: 'Previous page' }))
     await screen.findByText('16–30 of 50 runs')
-    expect(router.state.location.search).toBe('?before=e-14')
+    expect(router.state.location.search).toBe('?after=e-14')
   })
 
   it('does not number a page reached from a link to a later one, and still goes back to it', async () => {
     const api = fakeApi({ seed: false })
     for (let i = 0; i < 40; i++) api.db.executions.push(execution({ execution_id: `e-${String(i).padStart(2, '0')}`, created_at: minutesAgo(i + 1) }))
-    const { user, router } = await renderAt('/executions?before=e-04')
+    const { user, router } = await renderAt('/executions?after=e-04')
     await onSource('live')
     await screen.findByText('15 of 40 runs')
     await user.click(screen.getByRole('button', { name: 'Next page' }))
-    await waitFor(() => expect(router.state.location.search).toBe('?before=e-19'))
+    await waitFor(() => expect(router.state.location.search).toBe('?after=e-19'))
     await screen.findByText('15 of 40 runs')
     expect(screen.queryByText(/^Page /)).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Previous page' }))
-    expect(router.state.location.search).toBe('?before=e-04')
+    expect(router.state.location.search).toBe('?after=e-04')
   })
 
   it('tells the runs of one schedule apart, and finds one by the ID it shows', async () => {
@@ -280,7 +280,7 @@ describe('Executions live', () => {
   it('says that it is loading, not that there are no results, and counts one run as one', async () => {
     const api = fakeApi({ seed: false })
     for (let i = 0; i < 2; i++) api.db.executions.push(execution({ execution_id: `e-${i}`, created_at: minutesAgo(i + 1), total_jobs: 1, jobs_completed: 1 }))
-    await renderAt('/executions?before=e-0')
+    await renderAt('/executions?after=e-0')
     expect(await screen.findByText('Loading…')).toBeInTheDocument()
     expect(screen.queryByText('No results')).toBeNull()
     expect(await screen.findByText('1 of 2 runs')).toBeInTheDocument()
@@ -345,14 +345,14 @@ describe('Executions live', () => {
     expect(await screen.findByText('1–15 of 20 runs')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Next page' }))
-    expect(router.state.location.search).toContain('before=e-sched-14')
+    expect(router.state.location.search).toContain('after=e-sched-14')
     await waitFor(() => expect(bodyRows()).toHaveLength(5))
     // The last page asked for, not the poll of the newest runs.
     expect(api.sent('GET', /^\/executions\/page$/).filter((c) => c.query.limit === '15').at(-1)!.query.cursor).toBe('e-sched-14')
     expect(screen.getByText('16–20 of 20 runs')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Clear Started by' }))
-    expect(router.state.location.search).not.toContain('before=')
+    expect(router.state.location.search).not.toContain('after=')
   })
 
   it('lists the runs while the pipeline catalog has not answered', async () => {
@@ -367,7 +367,7 @@ describe('Executions live', () => {
   it('says so when the manager refuses the page', async () => {
     const api = fakeApi()
     api.fail('GET', /^\/executions\/page$/, 422, { detail: 'before: no execution e-gone' })
-    await renderAt('/executions?before=e-gone')
+    await renderAt('/executions?after=e-gone')
     await onSource('live')
     const title = await screen.findByText('The executions could not be read')
     // The page's own empty state says why (the poll banner may say it too).
@@ -401,7 +401,7 @@ describe('Executions with history on', () => {
     expect(bodyRows()[3]).toHaveTextContent('3 failed')
 
     await user.click(screen.getByRole('button', { name: 'Next page' }))
-    expect(router.state.location.search).toContain('before=at-15')
+    expect(router.state.location.search).toContain('after=at-15')
     await waitFor(() => expect(bodyRows()).toHaveLength(8))
     expect(api.sent('GET', /^\/analytics\/executions$/).at(-1)!.query.cursor).toBe('at-15')
     expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled()
@@ -424,12 +424,12 @@ describe('Executions with history on', () => {
     await waitFor(() => expect(bodyRows()).toHaveLength(15))
     expect(api.sent('GET', /^\/analytics\/executions$/)).toHaveLength(0)
     await user.click(screen.getByRole('button', { name: 'Next page' }))
-    await waitFor(() => expect(router.state.location.search).toContain('before=e-'))
+    await waitFor(() => expect(router.state.location.search).toContain('after=e-'))
 
     mend()
     store.reloadLive()
     await waitFor(() => expect(api.sent('GET', /^\/analytics\/executions$/).length).toBeGreaterThan(0))
-    await waitFor(() => expect(router.state.location.search).not.toContain('before'))
+    await waitFor(() => expect(router.state.location.search).not.toContain('after='))
     expect(api.sent('GET', /^\/analytics\/executions$/).every((c) => c.query.cursor === undefined)).toBe(true)
     await waitFor(() => expect(screen.getByText(/^Page 1/)).toBeInTheDocument())
   })
@@ -462,7 +462,7 @@ describe('Executions with history on', () => {
 
     await user.click(screen.getByRole('button', { name: 'Next page' }))
     await waitFor(() => expect(bodyRows()).toHaveLength(8))
-    expect(router.state.location.search).toContain('before=e-')
+    expect(router.state.location.search).toContain('after=e-')
 
     mend()
     await act(async () => vi.advanceTimersByTimeAsync(16_000))

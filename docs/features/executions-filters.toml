@@ -4,7 +4,7 @@ no_plan = "a console change with a small addition to the list routes that exist;
 [[cover]]
 what = """GET /executions/page and GET /analytics/executions list the runs in any of five orders
 (start, pipeline, jobs, records out, duration; both ways), page by page, each run once whichever
-store has it. Both stores give a run the same value: times to the millisecond, names and ids by
+store has it (but for a run whose own jobs or records changed between two pages, in an order by them). Both stores give a run the same value: times to the millisecond, names and ids by
 their bytes, a missing record count 0. An open run lasts until the first page was read; the cursor
 carries that time, its order and the value its last run was listed with, so a run that changes
 between two pages does not hide others, and neither does a run reopened since its copy. A cursor
@@ -50,7 +50,8 @@ none = "read-only listing routes: no new outcome, state or decision to observe"
 what = """The lists take several pipelines (the parameter repeated), several states and triggers
 (comma-separated, a wrong one is a 422 that names the right ones), runs with failed jobs or without
 any job, and an execution ID by how it begins or by the part of it the console shows. The filters
-are read in one place for every route. An open run has failed jobs when its jobs table says so."""
+are read in one place for every route. A run has failed jobs when
+its jobs table says so, whatever the count on the run itself, as in the row the list shows."""
 crosses = "services"
 source = [
     "reflowfy/contracts/run_list.py",
@@ -64,7 +65,7 @@ source = [
 ]
 unit = [
     "tests/unit/test_manager_app_routes.py::test_executions_filter_by_several_pipelines_jobs_and_id",
-    "tests/unit/test_manager_app_routes.py::test_an_open_execution_with_a_failed_job_has_failed_jobs",
+    "tests/unit/test_manager_app_routes.py::test_a_run_has_failed_jobs_when_its_jobs_say_so",
     "tests/unit/test_manager_app_routes.py::test_an_execution_is_found_by_the_part_of_its_id_that_is_shown",
     "tests/unit/test_analytics_queries.py::TestRuns::test_a_list_is_filtered_and_paged_by_parameters",
     "tests/unit/test_analytics_routes.py::TestExecutions::test_filters_reach_both_stores",

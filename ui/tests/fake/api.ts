@@ -777,9 +777,13 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
     if (c.method === 'GET' && c.path === '/executions/counts') return ok('GET /executions/counts', countRuns(db.executions, c))
     if (c.method === 'GET' && c.path === '/executions/page') {
       // As the manager answers: every filter, in the order asked for; the cursor says how far.
+      // It goes on from there also when that run no longer passes the filters.
+      const every = listRuns(db.executions, { ...c, query: { sort: c.query.sort, order: c.query.order }, pipelines: [] })
+      const place = (id: string) => every.findIndex((e) => e.execution_id === id)
+      const from = c.query.cursor ? place(c.query.cursor) : -1
+      if (c.query.cursor && from < 0) return json(422, { detail: 'cursor is not one an answer gave' })
       const rows = listRuns(db.executions, c)
-      const start = c.query.cursor ? rows.findIndex((e) => e.execution_id === c.query.cursor) + 1 : 0
-      if (c.query.cursor && start === 0) return json(422, { detail: 'cursor is not one an answer gave' })
+      const start = rows.filter((e) => place(e.execution_id) <= from).length
       const items = rows.slice(start, start + Number(c.query.limit ?? 50)).map(({ runtime_params: _, ...row }) => row)
       return ok('GET /executions/page', { items, next_cursor: start + items.length < rows.length ? items[items.length - 1].execution_id : null })
     }

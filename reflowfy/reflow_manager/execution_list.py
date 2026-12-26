@@ -81,13 +81,10 @@ RUN_ID = by_bytes(Execution.execution_id)
 
 
 def _with_failed_jobs() -> ColumnElement[bool]:
-    """The row's own count is written when a run pauses or ends, so an open run's jobs are
-    looked at (and one ``/retry-failed`` reopened still has the count of its last end)."""
-    failed_now = exists().where(
-        Job.execution_id == Execution.execution_id, Job.state == JobState.FAILED
-    )
-    is_open = Execution.state.in_(ExecutionState.ACTIVE)
-    return case((is_open, failed_now), else_=Execution.jobs_failed > 0)
+    """Its jobs say so, as they do in the row a list shows (``live_rows``): the count on the
+    run itself is written while it is driven, so a run cancelled with jobs in hand, or that
+    broke while it sent them, keeps an old one."""
+    return exists().where(Job.execution_id == Execution.execution_id, Job.state == JobState.FAILED)
 
 
 def _without_jobs() -> ColumnElement[bool]:

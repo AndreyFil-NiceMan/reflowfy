@@ -134,7 +134,7 @@ export function Executions() {
   const id = params.get('id') ?? ''
   const sort = (Object.keys(SORTS) as RunSort[]).find((s) => s === params.get('sort')) ?? 'created_at'
   const order: Direction = params.get('order') === 'asc' ? 'asc' : 'desc'
-  const before = params.get('before')
+  const before = params.get('after')
   const run = params.get('run')
   const at = useLocation()
   const navigate = useNavigate()
@@ -158,33 +158,33 @@ export function Executions() {
     change((p) => {
       if (value) p.set(name, value)
       else p.delete(name)
-      if (name !== 'before') p.delete('before')
+      if (name !== 'after') p.delete('after')
     }, name === 'id')
   /** Ticks a choice, or takes the tick away: of the choices as the last click left them. */
   const toggle = (name: 'state' | 'trigger' | 'jobs', one: string) =>
     change((p) => {
       p.set(name, toggled<string>(picked(p)[name], one).join(','))
       if (!p.get(name)) p.delete(name)
-      p.delete('before')
+      p.delete('after')
     })
   const pickPipelines = (next: (names: string[]) => string[]) =>
     change((p) => {
       const names = next(picked(p).pipeline)
       p.delete('pipeline')
       for (const name of names) p.append('pipeline', name)
-      p.delete('before')
+      p.delete('after')
     })
-  const clear = () => change((p) => [...FILTERS, 'before'].forEach((name) => p.delete(name)))
-  const drop = useEffectEvent(() => set('before'))
+  const clear = () => change((p) => [...FILTERS, 'after'].forEach((name) => p.delete(name)))
+  const drop = useEffectEvent(() => set('after'))
   useEffect(() => {
     if (foreign) drop()
   }, [foreign])
   const older = () => {
     pageBefore.set(pageKey(page.next), before)
     setCursorList(list)
-    set('before', page.next ?? '')
+    set('after', page.next ?? '')
   }
-  const newer = () => set('before', cursors[cursors.length - 1] ?? '')
+  const newer = () => set('after', cursors[cursors.length - 1] ?? '')
 
   const now = serverNow()
   // Until the next answer is here the last one stays, dimmed: the page does not jump while the
@@ -194,9 +194,13 @@ export function Executions() {
   const known = before === null || cursors[0] === null
   const first = cursors.length * PAGE + 1
   const last = first + page.rows.length - 1
-  // The counts are read apart from the page, and less often: they never contradict it.
   const read = loaded && !page.error
-  const total = read && known && !page.more ? last : counted === null ? null : Math.max(counted, !known ? page.rows.length : read ? last + 1 : first)
+  // The first page says it exactly when it is the only one, and that there are more otherwise. Later
+  // it is the counts alone: runs of the pages before may have left the list since.
+  const atLeast = page.more ? last + 1 : last
+  const total = !read ? counted : counted === null ? (page.more ? null : last) : before !== null ? counted : page.more ? Math.max(counted, atLeast) : last
+  // Fewer runs than the pages before were said to hold: where this page is now is not known.
+  const placed = known && (!read || total === null || total >= atLeast)
 
   const chips = [
     { name: 'Started', param: 'range', text: RANGES[range]?.label ?? '' },
@@ -215,7 +219,7 @@ export function Executions() {
       says: `Sort by ${SORTS[key].name}, ${SORTS[key][next]}`,
       onPress: () =>
         change((p) => {
-          for (const name of ['sort', 'order', 'before']) p.delete(name)
+          for (const name of ['sort', 'order', 'after']) p.delete(name)
           if (key !== 'created_at') p.set('sort', key)
           if (next === 'asc') p.set('order', next)
         }),
@@ -364,7 +368,7 @@ export function Executions() {
                   {dayWord(e.created_at) && <span className="sub">{dayWord(e.created_at)}</span>}
                 </TableCell>
                 <TableCell>
-                  <RunLink id={e.execution_id} className="primary-cell" onClick={(ev) => ev.stopPropagation()}>
+                  <RunLink id={e.execution_id} className="primary-cell block w-fit max-w-[36ch] truncate" title={e.pipeline_name} onClick={(ev) => ev.stopPropagation()}>
                     {e.pipeline_name}
                   </RunLink>
                   <span className="sub">
@@ -393,8 +397,8 @@ export function Executions() {
                   {e.state === 'pending' || !e.records_known ? <span className="dim">—</span> : num(e.records_out)}
                 </TableCell>
                 <TableCell className="num">
-                  {e.state === 'pending' ? '—' : duration(took(e, now))}
-                  {!e.completed_at && e.state !== 'pending' && <span className="sub">so far</span>}
+                  {duration(took(e, now))}
+                  {!e.completed_at && <span className="sub">so far</span>}
                 </TableCell>
                 <TableCell>
                   <StateBadge state={e.state} />
@@ -407,6 +411,17 @@ export function Executions() {
           <Empty title="The executions could not be read">{page.error}</Empty>
         ) : rows.length > 0 ? null : !loaded ? (
           <Skeleton rows={8} />
+        ) : before !== null ? (
+          <Empty
+            title="No more executions"
+            action={
+              <Button variant="outline" onClick={() => set('after')}>
+                Go to the first page
+              </Button>
+            }
+          >
+            The runs that were on this page are no longer in the list.
+          </Empty>
         ) : chips.length > 0 ? (
           <Empty
             title="No executions match these filters"
@@ -429,7 +444,7 @@ export function Executions() {
                 ? 'Loading…'
                 : rows.length === 0
                   ? 'No results'
-                  : `${known ? `${num(first)}–${num(last)}` : num(rows.length)}${total === null ? '' : ` of ${plural(total, 'run')}`}`}
+                  : `${placed ? `${num(first)}–${num(last)}` : num(rows.length)}${total === null ? '' : ` of ${plural(total, 'run')}`}`}
           </span>
           {loaded && rows.length > 0 && (
             <span>
@@ -444,7 +459,7 @@ export function Executions() {
             {known && (
               <span className="num">
                 Page {num(cursors.length + 1)}
-                {total !== null && ` of ${num(Math.max(1, Math.ceil(total / PAGE)))}`}
+                {total !== null && placed && total >= first && ` of ${num(Math.ceil(total / PAGE))}`}
               </span>
             )}
             <Button variant="outline" size="icon-sm" aria-label="Next page" disabled={!page.more} onClick={older}>
