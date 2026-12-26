@@ -7,7 +7,7 @@
 | `POST /pipelines/[folder/]<name>/run` | Generated per pipeline with a typed body and Swagger docs. Optional `mode` and `rate_limit`. |
 | `GET /pipelines`, `GET /pipelines/{name}` | List pipelines with parameters, folder, run path, schedules, retry config. |
 | `GET /executions/{id}/status` | Public status. |
-| Manager: `POST /run`, `/executions/{id}/stats`, `/jobs`, `/errors`, `/pause`, `/resume`, `/cancel`, `/retry-failed`, `PATCH /state` | Run and run control ([runs.md](runs.md)). |
+| Manager: `POST /run`, `/executions/{id}/stats`, `/jobs`, `/errors`, `/pause`, `/resume`, `/cancel`, `/retry-failed`, `/failed-records`, `/retry-failed-records`, `PATCH /state` | Run and run control ([runs.md](runs.md)). |
 | Manager stats: `GET /overview`, `/pipelines`, `/pipelines/{name}`, `/failures`, `/dlq` | Aggregate dashboards. |
 | `GET /health`, `GET /metrics` | Always open, even with auth on. |
 | Schedules and DLQ routes | [schedules-and-dlq.md](schedules-and-dlq.md) |

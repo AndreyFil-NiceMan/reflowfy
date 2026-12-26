@@ -6,7 +6,7 @@ Install with `pip install "reflowfy[test]"`. Everything runs through the worker'
 
 | Tool | Use |
 | --- | --- |
-| `run_pipeline(name, params=, records=, jobs=, source=, destination=, send=, limit=, allow_network=, source_stubs=)` | Whole pipeline on your records. Returns a `PipelineResult` with `ok`, `sent`, per-job `JobResult`, and `started_pipelines`. |
+| `run_pipeline(name, params=, records=, jobs=, source=, destination=, send=, limit=, allow_network=, source_stubs=)` | Whole pipeline on your records. Returns a `PipelineResult` with `ok`, `sent`, per-job `JobResult`, `failed_records` (set aside by `on_error="keep"`) and `started_pipelines`. |
 | `apply_transformation(...)` and `StepResult` | One step through the real runner. |
 | `make_records`, `record`, `make_params` | Build inputs. |
 | `CaptureDestination`, `Sent` | Where records go instead of the real destination. |

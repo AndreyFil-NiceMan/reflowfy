@@ -1,4 +1,5 @@
 feature = "A job sends its good records, sets the failed ones aside and runs only those again"
+no_plan = "the user approved it in the project thread on 2026-12-26, before the planning stage existed"
 
 [[cover]]
 what = """on_error="keep" on a per-record step takes a record it failed on out of the job, with all

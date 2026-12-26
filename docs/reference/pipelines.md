@@ -16,6 +16,7 @@ A pipeline subclasses `AbstractPipeline[MyParams]` and sets a `name`. Registrati
 | `enable_duplicate_records` | `True` | `False` turns on per-record content dedup ([limits-and-duplicates.md](limits-and-duplicates.md)). |
 | `dedup_key` | none | Field name, or `staticmethod(lambda record, params: ...)`, naming what identifies a record. Needs `enable_duplicate_records = False`. |
 | `job_retry` | none | A `JobRetryConfig`: retry failed jobs with backoff. |
+| `record_key` | none | The field (dots allowed) that names a record in a step's errors, the logs and the console: `(order_id 123)`. |
 | `record_type` | none | A `TypedRecord[...]` checked right after fetch. |
 | `on_invalid_record` | `"fail"` | `"skip"` drops invalid records instead of failing the job. |
 | `validate_steps` | `False` | Check each step's output against its return annotation. |
