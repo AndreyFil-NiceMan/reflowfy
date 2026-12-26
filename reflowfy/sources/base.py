@@ -171,16 +171,7 @@ class BaseSource(ABC):
         Returns:
             Resolved configuration
         """
-        return self._checked_config(parameter_resolver.resolve(self.config, runtime_params))
-
-    def _checked_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
-        """``config`` with its numbers as numbers (a filled template is text), or a
-        ``ValueError`` for a setting this source cannot use.
-
-        Given every setting once the templates are filled, and those without one when a
-        :class:`ConnectedSource` is built: a setting left out is not checked.
-        """
-        return config
+        return cast(Dict[str, Any], parameter_resolver.resolve(self.config, runtime_params))
 
     def connection_settings(self, config: Dict[str, Any]) -> Any:
         """What this source's connection is built from, out of ``config``.
@@ -363,6 +354,18 @@ class ConnectedSource(BaseSource, Generic[_C]):
         )
         super().__init__(config)
         self._client: Optional[_C] = None
+
+    @abstractmethod
+    def _checked_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
+        """``config`` with its numbers as numbers (a filled template is text), or a
+        ``ValueError`` for a setting this source cannot use.
+
+        Given the settings without a template when the source is built, and every one once
+        they are filled: a setting left out is not checked.
+        """
+
+    def resolve_parameters(self, runtime_params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._checked_config(super().resolve_parameters(runtime_params))
 
     @abstractmethod
     def _connect(self, settings: Any, shared: bool) -> _C:
