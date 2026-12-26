@@ -89,9 +89,14 @@ def faults(source: bytes) -> Iterator[Fault]:
 
 
 def changed_lines(since: str) -> dict[str, set[int]]:
-    """Per file of the package, the lines that are new since that commit."""
+    """Per file of the package, the lines that are new since that release."""
+    tags = subprocess.run(["git", "tag"], cwd=ROOT, capture_output=True, text=True, check=True)
+    # Git gets the name from its own list: one like `--output=x` would be an option to it.
+    release = next((tag for tag in tags.stdout.split() if tag == since), None)
+    if release is None:
+        raise SystemExit(f"No release {since!r} here (`git fetch --tags` gets them).")
     diff = subprocess.run(
-        ["git", "diff", "-U0", "--no-renames", since, "--", "reflowfy/*.py"],
+        ["git", "diff", "-U0", "--no-renames", release, "--", "reflowfy/*.py"],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -152,7 +157,7 @@ def _noticed(copy: Path, file: str, fault: Fault, tests: list[str]) -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--since", required=True, help="a release or commit")
+    parser.add_argument("--since", required=True, help="a release, such as 1.3.0")
     parser.add_argument("--faults", type=int, default=160)
     asked = parser.parse_args()
     lines = changed_lines(asked.since)

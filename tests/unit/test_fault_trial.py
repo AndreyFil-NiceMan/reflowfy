@@ -4,7 +4,7 @@ import ast
 
 import pytest
 
-from scripts.fault_trial import faults
+from scripts.fault_trial import changed_lines, faults
 
 
 @pytest.mark.parametrize(
@@ -29,3 +29,8 @@ def test_one_fault_at_its_place(source: str, after: str) -> None:
 @pytest.mark.parametrize("source", ["logger.info('x', n + 1)", "'a' + b", "x = 1", "a < b < c"])
 def test_what_it_leaves_alone(source: str) -> None:
     assert not list(faults(source.encode()))
+
+
+def test_git_is_given_only_the_name_of_a_release() -> None:
+    with pytest.raises(SystemExit, match="No release '--output=x'"):
+        changed_lines("--output=x")
