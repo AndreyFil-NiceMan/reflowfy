@@ -168,7 +168,7 @@ from fastapi import Response  # noqa: E402
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest  # noqa: E402
 from reflowfy.observability.tracing import init_tracing, instrument_fastapi  # noqa: E402
 from reflowfy.store.leases import JobLeases  # noqa: E402
-from reflowfy.store.states import ExecutionState, JobState  # noqa: E402
+from reflowfy.store.states import ExecutionState, HealthStatus, JobState  # noqa: E402
 from reflowfy.reflow_manager.start import (  # noqa: E402
     InvalidParametersError,
     PipelineNotFoundError,
@@ -250,11 +250,11 @@ async def system_health() -> Dict[str, Any]:
 
     failed = _components_failing()
     if not _db_ready:
-        status, detail = system_health.DOWN, "starting: database not initialized yet"
+        status, detail = HealthStatus.DOWN, "starting: database not initialized yet"
     elif failed:
-        status, detail = system_health.DEGRADED, f"not running: {', '.join(failed)}"
+        status, detail = HealthStatus.DEGRADED, f"not running: {', '.join(failed)}"
     else:
-        status, detail = system_health.OK, f"reflow-manager {__version__}"
+        status, detail = HealthStatus.OK, f"reflow-manager {__version__}"
     component = {
         "name": "manager",
         "status": status,

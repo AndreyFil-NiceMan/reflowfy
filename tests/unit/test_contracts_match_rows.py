@@ -18,6 +18,7 @@ from reflowfy.contracts.executions import ChildRun, ExecutionRow, ExecutionSumma
 from reflowfy.contracts.jobs import ErrorHistoryEntry, JobRow
 from reflowfy.contracts.jobs import JobStats as StatsContract
 from reflowfy.contracts.schedules import ArchivedRun, ScheduleRow
+from reflowfy.contracts.system import WorkerRow
 from reflowfy.core.job_retry import describe_error
 from reflowfy.store.models import (
     DLQJob,
@@ -26,6 +27,7 @@ from reflowfy.store.models import (
     Job,
     PipelineSchedule,
     PipelineStart,
+    WorkerProcess,
 )
 from reflowfy.worker.job_stats import JobStats
 from reflowfy.worker.job_store import _history_entry
@@ -63,6 +65,7 @@ STATS_NOT_IN_THE_CONTRACT = frozenset(
 
 EXECUTION = Execution(execution_id="e", pipeline_name="p", state="running", created_at=T0)
 SCHEDULE = PipelineSchedule(pipeline_name="p", schedule_name="s", enabled="true")
+WORKER = WorkerProcess(worker_id="w", hostname="h", pid=1)
 START = PipelineStart(execution_id="c", parent_execution_id="e", pipeline_name="p")
 
 
@@ -75,6 +78,7 @@ START = PipelineStart(execution_id="c", parent_execution_id="e", pipeline_name="
         (DLQJob(id=1).to_dict(), DLQJobResponse, NONE, {"warnings"}),
         (DLQJobArchive(id=1).to_dict(), ArchivedRun, NONE, NONE),
         (SCHEDULE.to_dict(), ScheduleRow, NONE, {"last_execution_state", "upcoming_runs"}),
+        (WORKER.to_dict(), WorkerRow, NONE, {"status"}),
         (
             START.to_dict(),
             ChildRun,

@@ -3,8 +3,7 @@
 from typing import Dict, List, Optional
 
 from reflowfy.contracts._base import Answer, Timestamp, one_of
-
-_STATUSES = ("ok", "degraded", "down")
+from reflowfy.store.states import HealthStatus, WorkerStatus
 
 
 class PartitionLag(Answer):
@@ -20,7 +19,7 @@ class HealthComponent(Answer):
     the lag, the workers their counts."""
 
     name: str
-    status: str = one_of(_STATUSES, "ok, degraded or down")
+    status: str = one_of(HealthStatus.ALL, "ok, degraded or down")
     detail: Optional[str] = None
     # manager
     version: Optional[str] = None
@@ -56,13 +55,13 @@ class WorkerRow(Answer):
     current_job_id: Optional[str] = None
     current_execution_id: Optional[str] = None
     job_outcomes: Dict[str, int]
-    status: str = one_of(("online", "stale", "stopped"), "online, stale or stopped")
+    status: str = one_of(WorkerStatus.ALL, "online, stale or stopped")
 
 
 class SystemHealth(Answer):
     """The whole report; ``status`` is the worst part's."""
 
-    status: str = one_of(_STATUSES, "The worst part's status")
+    status: str = one_of(HealthStatus.ALL, "The worst part's status")
     checked_at: str
     # The manager's EXECUTION_MODE as set: anything but "distributed" runs jobs in the manager.
     mode: str

@@ -399,7 +399,7 @@ class ExecutionManager:
             query = query.filter(
                 ~exists().where(
                     Job.execution_id == execution_id,
-                    Job.state.in_(JobState.UNSTARTED + (JobState.RUNNING,)),
+                    Job.state.in_(JobState.UNFINISHED),
                 )
             )
         won = query.update(values, synchronize_session=False)

@@ -23,7 +23,7 @@ from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.reflow_manager import drive_loop
 from reflowfy.reflow_manager.job_history import finished_per_minute
 from reflowfy.reflow_manager.redaction import public_row
-from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
+from reflowfy.store.states import CheckpointState, ExecutionState, JobState, jobs_dispatched
 
 logger = logging.getLogger(__name__)
 
@@ -230,7 +230,7 @@ class ReflowManager:
         # Find current checkpoint (first non-completed batch)
         current_checkpoint = None
         for cp in checkpoints:
-            if cp["state"] != JobState.COMPLETED:
+            if cp["state"] != CheckpointState.COMPLETED:
                 current_checkpoint = cp["batch_number"]
                 break
 
@@ -334,13 +334,13 @@ class ReflowManager:
             # already sent.
             done = (row.completed or 0) + (row.deduplicated or 0)
             if row.failed and row.failed > 0:
-                state = "failed"
+                state = CheckpointState.FAILED
             elif done == row.total_jobs:
-                state = "completed"
+                state = CheckpointState.COMPLETED
             elif done > 0:
-                state = "in_progress"
+                state = CheckpointState.IN_PROGRESS
             else:
-                state = "pending"
+                state = CheckpointState.PENDING
 
             batches.append(
                 {
