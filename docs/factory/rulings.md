@@ -11,10 +11,11 @@ deleting data, editing the gates.
 
 | Date | Ruling |
 |---|---|
+| 2026-12-26 | A new feature gets a plan that planning agents check first; the user sees the end plan (user story, how it fits what the framework has) before it is built. Anything else starts without approval, as ruled on 2026-12-20. |
 | 2026-12-26 | Gates by lane, a new test must fail on the old code, a reader that looks for bugs, rules kept in their area's file. Only a change that crosses services needs new Docker or distributed tests. |
+| 2026-12-26 | Lauren Tan's practices are the model for how agents work here: a check before a sentence, a run before an argument, more agents last. |
 | 2026-12-26 | Clean-ups of the framework touch comments in tests, not the tests themselves. |
 | 2026-12-22 | No nightly end-to-end run on GitHub. |
-| 2026-12-20 | No approval step for a plan: start, and let the user see the result. |
 | 2026-12-20 | The e2e gate keeps asking that every changed line is reached in the services. |
 | 2026-12-20 | Watching a pull request is part of the change: do not ask whether to. |
 

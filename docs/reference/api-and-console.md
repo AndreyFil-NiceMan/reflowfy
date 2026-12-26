@@ -1,0 +1,30 @@
+# HTTP API and web console
+
+## HTTP API
+
+| Route | Purpose |
+| --- | --- |
+| `POST /pipelines/[folder/]<name>/run` | Generated per pipeline with a typed body and Swagger docs. Optional `mode` and `rate_limit`. |
+| `GET /pipelines`, `GET /pipelines/{name}` | List pipelines with parameters, folder, run path, schedules, retry config. |
+| `GET /executions/{id}/status` | Public status. |
+| Manager: `POST /run`, `/executions/{id}/stats`, `/jobs`, `/errors`, `/pause`, `/resume`, `/cancel`, `/retry-failed`, `PATCH /state` | Run and run control ([runs.md](runs.md)). |
+| Manager stats: `GET /overview`, `/pipelines`, `/pipelines/{name}`, `/failures`, `/dlq` | Aggregate dashboards. |
+| `GET /health`, `GET /metrics` | Always open, even with auth on. |
+| Schedules and DLQ routes | [schedules-and-dlq.md](schedules-and-dlq.md) |
+
+## Web console
+
+At `/ui` of the API, for a PC screen. It shows what the API knows and does what its routes do.
+
+| Page | For |
+| --- | --- |
+| Overview | A timeline of runs per pipeline over any time range, success, expected finish, errors. |
+| Pipelines | Pipelines by folder; a side panel with parameters, settings and runs; starting a run. |
+| Executions | Runs with filters; a side panel with jobs, the steps of each, errors, pause, resume, cancel, retry failed. |
+| Schedules | Every cron schedule, the next first; pause and resume with a reason. |
+| DLQ | Runs queued for later, their parameters, dispatch now, the archive. |
+| Errors | Failures grouped by message, over time. |
+| System | Health of the services, workers, Kafka and the database. |
+| Settings | Colour, dark mode, this browser's choices. |
+
+**Archaeologist** fills the records of a `PushPipeline` run from an Elasticsearch search: a source of the project's `sources/` folder marked `-> BaseSource`, an index, an ID field and a query. It shows the count and samples first and pushes plain values (`[2838, 2839]`), at most 200,000 documents. `ARCHAEOLOGIST_ENABLED=false` turns it off.
