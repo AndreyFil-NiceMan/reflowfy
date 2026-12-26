@@ -162,9 +162,8 @@ class TestKnobChecks:
         "kwargs, named",
         [
             ({"concurrency": 2}, "concurrency only applies"),
-            ({"timeout": 1.0}, "timeout only applies"),
             ({"on_error": "skip"}, "on_error only applies"),
-            ({"concurrency": 2, "timeout": 1.0}, "concurrency, timeout only apply"),
+            ({"concurrency": 2, "on_error": "skip"}, "concurrency, on_error only apply"),
         ],
     )
     def test_per_record_knobs_on_a_batch_step_fail_at_decoration(
@@ -182,7 +181,7 @@ class TestKnobChecks:
                 return record
 
     def test_bad_on_error_is_rejected(self):
-        with pytest.raises(ValueError, match="on_error must be 'fail' or 'skip'"):
+        with pytest.raises(ValueError, match="on_error must be 'fail', 'skip' or 'keep'"):
             transformation(per_record=True, on_error="ignore")  # type: ignore[call-overload]
 
     @pytest.mark.parametrize("knob", ["concurrency", "timeout"])

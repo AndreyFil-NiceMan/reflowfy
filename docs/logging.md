@@ -70,7 +70,7 @@ Every log line is one ECS-shaped JSON object (`LOG_JSON=false` gives text with t
 - `execution/content_dedup.py`: `dedup_account_unknown`, `dedup_literal_credential`
 - `execution/job_runner.py`: `job_dropped`, `records_skipped`, `skipjob_raised`
 - `execution/record_rate.py`: `record_rate_db_error`, `record_rate_give_back_failed`, `record_rate_paced`, `record_rate_planned`, `record_rate_sent`, `record_rate_wait`, `record_rate_waiting`
-- `execution/transformation_runner.py`: `transform_declined`, `transform_per_record_start`
+- `execution/transformation_runner.py`: `step_blocks_event_loop`, `transform_declined`, `transform_per_record_start`
 - `factories/source_factory.py`: `literal_secret_serialized`, `source_config_incomplete`
 - `observability/tracing.py`: `tracing_enabled`, `tracing_error`, `tracing_flushed`, `tracing_setting_invalid`
 - `reflow_manager/analytics_routes.py`: `analytics_stale_rows_hidden`

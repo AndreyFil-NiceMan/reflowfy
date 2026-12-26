@@ -424,7 +424,7 @@ defaults + `records`), indented under `↳ start_pipeline → X (depth n, k reco
 run one at a time per calling depth (lock, not per process: a grandchild is asked from a
 child's thread while its caller waits); the cassette `Session.nested()` gives the job state
 back; the depth limit is the real `PIPELINE_START_MAX_DEPTH` check (`execute(depth=)` →
-`collect_starts`). While a follower is set, a per-record `timeout=` does not count the time a
+`collect_starts`). While a follower is set, a `timeout=` does not count the time a
 followed run takes inside the call (`core/async_utils.wait_for`, used by
 `RecordTransformation._call_one` and `RecordDestination._call_async`; `request_start` wraps the
 follower in `timed_follow(depth)`, counted by one `FollowClock` per calling depth, a run still in
@@ -516,7 +516,7 @@ and `@destination(per_record=True)` (`destinations/decorators.py`). Both work ba
 name defaults to the function's `__name__` (it is the metric label and must stay unique — the
 registry raises on a duplicate). Knobs are keyword-only and the same everywhere: `name`,
 `per_record`, `concurrency`, `timeout`, `on_error`; ones that cannot apply raise `TypeError` at
-decoration (per-record knobs on a batch step; `concurrency`/`timeout` on a per-record `def`;
+decoration (`concurrency`/`on_error` on a batch step; `concurrency` on a per-record `def`; `timeout` on any `def`;
 `timeout` on a sync router). Typing is `@overload`s on `per_record: Literal[...]`.
 
 - A per-record **`def`** builds a `SyncRecordTransformation` (`transformations/base.py`, a
@@ -589,6 +589,8 @@ signatures return `X | Awaitable[X]` so an async override type-checks. The other
 `should_apply_transformation` returning False was ignored (`bool` of a coroutine is True)
 and the other two failed with unrelated `TypeError`s. Tests:
 `tests/unit/test_source_and_hook_contracts.py`; E2E `tests/e2e/test_streaming_source.py`.
+
+**Blocking.** A `timeout` (per record, or for the whole batch of an `async def`) only ends an `await`. `LoopWatch` (`core/async_utils.py`) measures how long each async step held the loop (up to 50 ms short per hold; under 0.1 s not counted); a second in all, or half the step's own `timeout`, logs the warning `step_blocks_event_loop` and puts `blocked_ms` on the step in `stats.steps` (a failed step has only the log line): the records beside the blocking one time out in its place. An `AsyncTransformation` subclass has no `timeout` knob (the attribute may be its client's). Map: `docs/features/step-timeout.toml`.
 
 Observability: `AppliedStep.mode` / `.concurrency` (worker debug log, `reflowfy test -v`);
 per-step durations stay in `JobStats.transformation_times`. Running a step async adds no job

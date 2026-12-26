@@ -224,8 +224,7 @@ MAX_KEPT_PER_JOB = 100
 async def await_within(
     timeout: Optional[float], call: Callable[..., Awaitable[Any]], *args: Any
 ) -> Any:
-    """Await a pipeline's ``async def`` for one record, for ``timeout`` seconds at most
-    (None: no limit)."""
+    """Await a pipeline's ``async def``, for ``timeout`` seconds at most (None: no limit)."""
     if timeout is None:
         return await await_user_code(call(*args))
     return await wait_for(lambda: await_user_code(call(*args)), timeout)

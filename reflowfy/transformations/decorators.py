@@ -20,8 +20,9 @@ One decorator, two granularities::
 The step's name (logs, metrics, ``reflowfy test``) defaults to the function's name;
 ``@transformation("tax_v2")`` or ``name="tax_v2"`` sets another. Either function may be
 ``def`` or ``async def``. A per-record ``def`` runs its records in order in one thread;
-a per-record ``async def`` runs ``concurrency`` of them at once, each bounded by
-``timeout``. ``concurrency``, ``timeout`` and ``on_error`` only exist per record.
+a per-record ``async def`` runs ``concurrency`` of them at once. ``timeout`` bounds an
+``async def``: each record's call, or the whole batch. ``concurrency`` and ``on_error``
+only exist per record.
 
 Options: parameters after ``(records|record, runtime_params)`` are given as keyword
 arguments when the step is built (``enrich(region="eu")``) and passed to every call.
@@ -44,7 +45,7 @@ from typing import (
 )
 
 from reflowfy.core.options import option_binder
-from reflowfy.core.record_steps import StepOnError, check_on_error, check_timeout
+from reflowfy.core.record_steps import StepOnError, await_within, check_on_error, check_timeout
 from reflowfy.core.retry import RetryConfig
 from reflowfy.transformations.base import (
     AsyncTransformation,
@@ -94,6 +95,7 @@ def transformation(
     name: Optional[str] = None,
     *,
     per_record: Literal[False] = False,
+    timeout: Optional[float] = None,
     retry: Optional[RetryConfig] = None,
 ) -> Callable[["TransformFn"], "type[DecoratedTransformation]"]: ...
 
@@ -136,8 +138,12 @@ def transformation(
         per_record: Call the function once per record instead of once per batch.
         concurrency: Per-record ``async def`` only: records in flight at once.
             Defaults to the ``TRANSFORM_CONCURRENCY`` env var (16).
-        timeout: Per-record ``async def`` only: seconds allowed per record; ``None``
-            means no limit. A timeout counts as the call raising (``on_error``).
+        timeout: ``async def`` only: seconds allowed per record, or for the whole batch
+            without ``per_record=True``; ``None`` means no limit. A timeout counts as the
+            call raising (``on_error``, ``retry``). It can only stop an ``await``: code
+            that blocks (``time.sleep``, ``requests``) runs to its end. A step that blocks
+            for a second in all, or half its ``timeout``, is logged as
+            ``step_blocks_event_loop``.
         on_error: Per record only. ``"fail"`` (default) fails the job when a record's
             call raises, naming its index; ``"skip"`` drops that record, its exception
             type as the skip reason; ``"keep"`` sends the other records and keeps that
@@ -145,8 +151,8 @@ def transformation(
             wrong return type fails the job either way.
         retry: A :class:`RetryConfig`: retry a failed call inside the job. A batch step
             is called again with the batch; a per-record step retries only the record
-            that failed (each attempt gets the full ``timeout``), and ``on_error``
-            applies once its attempts run out. Default ``retry_on``: timeouts,
+            that failed, and ``on_error`` applies once its attempts run out. Each attempt
+            gets the full ``timeout``. Default ``retry_on``: timeouts,
             connection errors, ``SourceError``/``DestinationError``; never ``KeyError``,
             ``TypeError``, ``ValueError``, ``SkipRecord`` or ``SkipJob``. A step that
             changes records in place is retried on the records as it left them.
@@ -176,7 +182,6 @@ def transformation(
             knob
             for knob, value, default in (
                 ("concurrency", concurrency, None),
-                ("timeout", timeout, None),
                 ("on_error", on_error, "fail"),
             )
             if value != default
@@ -186,6 +191,7 @@ def transformation(
                 f"{owner}: {', '.join(given)} only appl{'ies' if len(given) == 1 else 'y'} "
                 "to a per-record step; add per_record=True"
             )
+        check_timeout(owner, timeout)
     else:
         _check_record_knobs(owner, concurrency, timeout, on_error)
 
@@ -234,10 +240,17 @@ def _decorate(
     if not per_record and is_async:
 
         async def apply_async(self: Any, records: Any, runtime_params: Any) -> Any:
-            return await func(records, runtime_params, **self.options)
+            return await await_within(
+                self.timeout, lambda: func(records, runtime_params, **self.options)
+            )
 
-        base, methods = AsyncTransformation, {"apply_async": apply_async}
+        base, methods = AsyncTransformation, {"apply_async": apply_async, "timeout": timeout}
     elif not per_record:
+        if timeout is not None:
+            raise TypeError(
+                f"transformation {name!r}: timeout needs an `async def` function. A plain "
+                "`def` runs in a thread, where a running call cannot be stopped."
+            )
 
         def apply(self: Any, records: Any, runtime_params: Any) -> Any:
             return func(records, runtime_params, **self.options)

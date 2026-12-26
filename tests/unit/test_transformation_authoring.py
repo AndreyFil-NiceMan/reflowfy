@@ -256,7 +256,7 @@ class TestOnError:
             await apply_transformations_iteratively_async(_Pipeline([drop()]), _records(2), {})
 
     def test_an_unknown_value_fails_at_decoration(self):
-        with pytest.raises(ValueError, match="on_error must be 'fail' or 'skip'"):
+        with pytest.raises(ValueError, match="on_error must be 'fail', 'skip' or 'keep'"):
             transformation("ut_onerr_bad", per_record=True, on_error="ignore")  # type: ignore[arg-type]
 
     async def test_the_subclass_form(self):

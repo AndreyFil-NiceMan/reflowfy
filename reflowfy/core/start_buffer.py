@@ -191,14 +191,14 @@ def current_follower() -> Optional[Follower]:
 
 
 def following() -> bool:
-    """True while start requests are run at the call: a per-record timeout then leaves
+    """True while start requests are run at the call: a step's timeout then leaves
     out the time the followed runs take (``async_utils.wait_for``)."""
     return _follower.get() is not None
 
 
 class FollowClock:
     """Seconds followed runs took, counting a run still in progress (overlapping runs once):
-    time a per-record step or route with a ``timeout`` did not spend on its own work."""
+    time a step or route with a ``timeout`` did not spend on its own work."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
