@@ -554,20 +554,25 @@ async def _run_slice(
     earlier: List[AppliedStep] = []
     ran: List[AppliedStep] = []
 
-    async def transform(stop: int) -> Tuple[List[Any], List[Any]]:
-        nonlocal earlier, ran
-        assert slices.read is not None
-        window = await slices.read(slices.taken, stop)
+    async def steps_on(window: List[Any], start: int) -> Tuple[List[Any], List[AppliedStep]]:
+        """The steps on a copy of the job's records from ``start`` on; what they report of a
+        record names its place in the job."""
         given = await asyncio.to_thread(copy.deepcopy, window)
         try:
             transformed, steps = await apply_transformations_iteratively_async(
                 pipeline, given, runtime_params
             )
         except SkipJob as drop:
-            drop.applied_steps = [step.moved(slices.taken) for step in drop.applied_steps]
+            drop.applied_steps = [step.moved(start) for step in drop.applied_steps]
             raise
+        return transformed, [step.moved(start) for step in steps]
+
+    async def transform(stop: int) -> Tuple[List[Any], List[Any]]:
+        nonlocal earlier, ran
+        assert slices.read is not None
+        window = await slices.read(slices.taken, stop)
+        transformed, steps = await steps_on(window, slices.taken)
         slices.check_steps(steps)
-        steps = [step.moved(slices.taken) for step in steps]
         earlier, ran = applied[before:], list(steps)
         applied[before:] = add_pass(earlier, ran)
         slices.taken += len(window)
@@ -584,8 +589,7 @@ async def _run_slice(
 
         async def again(start: int, stop: int) -> List[Any]:
             assert slices.read is not None
-            window = await asyncio.to_thread(copy.deepcopy, await slices.read(start, stop))
-            out, _ = await apply_transformations_iteratively_async(pipeline, window, runtime_params)
+            out, _ = await steps_on(await slices.read(start, stop), start)
             return await asyncio.to_thread(own_records, out)
 
         with collect_starts(starts.depth):  # what the steps ask for is asked by their slice

@@ -36,7 +36,7 @@
 
 ## Records set aside
 
-With `@transformation(per_record=True, on_error="keep")` a job sends its good records, completes, and stores the ones the step failed on as they were fetched. The run counts them (`records_failed`) and lists them at `GET /executions/{id}/failed-records`, without their contents. Running them again runs every step. The job fails instead when all its records failed, more than 100 did, they take over 1 MiB, the run holds 10,000 or 100 MiB of them, or an earlier batch step made new records.
+With `@transformation(per_record=True, on_error="keep")` a job sends its good records, completes, and stores the ones the step failed on as they were fetched. The run counts them (`records_failed`) and lists them at `GET /executions/{id}/failed-records`, without their contents. Running them again runs every step. The job fails instead when all its records failed, more than 100 did, they take over 1 MiB, the run holds 10,000 or 100 MiB of them, one is not JSON, `define_transformations` did not list the step from the start, or an earlier batch step made new records (or changed records of which some were then left out).
 
 ## Job states
 

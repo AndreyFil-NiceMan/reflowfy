@@ -138,6 +138,8 @@ class SkipJob(PipelineError):
         step_skip_reasons: Filled in by the framework: ``SkipRecord`` reasons of
             records that finished in the per-record step the ``SkipJob`` came from,
             before it stopped that step.
+        step_failures: Filled in by the framework: the records that step had failed on by
+            then, to be set aside (``on_error="keep"``).
     """
 
     def __init__(
@@ -151,6 +153,7 @@ class SkipJob(PipelineError):
         self.extra: Dict[str, Any] = dict(extra or {})
         self.applied_steps: List[Any] = []
         self.step_skip_reasons: Dict[str, int] = {}
+        self.step_failures: List[Exception] = []
 
 
 class SkipRecord(PipelineError):

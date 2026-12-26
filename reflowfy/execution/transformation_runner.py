@@ -577,6 +577,25 @@ async def _apply_steps(
             culprit_key=key,
         )
 
+    def keep_back(
+        result: RecordResults, step: str, records_in: int
+    ) -> Tuple[List[Any], List[KeptRecord]]:
+        """What a step gave without the records it failed on, and those, set aside; or the
+        error the job fails with, when they cannot be."""
+        first = result.failures[0]
+        if lineage is None or lineage.origins is None:
+            why = LATE if lineage is None else UNTRACED
+            raise record_failure(first, step, records_in, why) from first.error
+        failures: Dict[int, TransformationError] = {}
+        for failure in result.failures:
+            origin = lineage.origins[failure.index]
+            failures.setdefault(origin, record_failure(failure, step, records_in))
+        if sum(len(done.kept) for done in applied) + len(failures) > MAX_KEPT_PER_JOB:
+            raise record_failure(first, step, records_in, TOO_MANY) from first.error
+        if not lineage.through_record_step(result.sources, failures):
+            raise record_failure(first, step, records_in, UNTRACED) from first.error
+        return lineage.keep_back(result.records, failures)
+
     async def resolve() -> List[Any]:
         if watcher is not None:
             watcher.resolving()
@@ -593,7 +612,8 @@ async def _apply_steps(
         _check_append_only(pipeline, current, applied)
         if len(current) <= len(applied):
             break
-        if not applied and any(getattr(step, "on_error", None) == "keep" for step in current):
+        first = len(applied) == 0
+        if first and any(getattr(step, "on_error", None) == "keep" for step in current):
             lineage = await run_in_thread(Lineage, transformed)
 
         records_in = len(transformed)
@@ -692,23 +712,7 @@ async def _apply_steps(
                 if mode == StepMode.PER_RECORD:
                     skip_reasons = result.skip_reasons
                     if result.failures:
-                        why = LATE if lineage is None else UNTRACED
-                        if lineage is None or lineage.origins is None:
-                            raise record_failure(
-                                result.failures[0], step_name(transformation), records_in, why
-                            )
-                        failures: Dict[int, TransformationError] = {}
-                        for failure in result.failures:
-                            failures.setdefault(
-                                lineage.origins[failure.index],
-                                record_failure(failure, step_name(transformation), records_in),
-                            )
-                        if sum(len(s.kept) for s in applied) + len(failures) > MAX_KEPT_PER_JOB:
-                            raise record_failure(
-                                result.failures[0], step_name(transformation), records_in, TOO_MANY
-                            )
-                        lineage.through_record_step(result.sources)
-                        transformed, kept = lineage.keep_back(transformed, failures)
+                        transformed, kept = keep_back(result, step_name(transformation), records_in)
                     elif lineage is not None:
                         lineage.through_record_step(result.sources)
             else:
@@ -737,10 +741,13 @@ async def _apply_steps(
                 records_failed=len(kept) or None,
             )
         except SkipJob as exc:
-            if exc.step_skip_reasons or blocked:
+            if mode == StepMode.PER_RECORD and exc.step_failures:
+                stopped = RecordResults([], {}, [], cast(List[RecordFailure], exc.step_failures))
+                _, kept = keep_back(stopped, step_name(transformation), records_in)
+            if exc.step_skip_reasons or blocked or kept:
                 # A per-record step stopped part way: the records it had already
-                # skipped are reported (and that it blocked); the job is dropped, so
-                # nothing came out.
+                # skipped or failed on are reported (and that it blocked); the job is
+                # dropped, so nothing came out.
                 applied.append(
                     AppliedStep(
                         name=step_name(transformation),
@@ -751,6 +758,8 @@ async def _apply_steps(
                         concurrency=concurrency,
                         skip_reasons=dict(exc.step_skip_reasons) or None,
                         blocked_seconds=blocked,
+                        kept=tuple(kept),
+                        records_failed=len(kept),
                     )
                 )
             raise

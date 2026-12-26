@@ -24,7 +24,7 @@ from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.start_buffer import collect_starts
 from reflowfy.execution import transformation_runner
-from reflowfy.execution.kept_records import _merged
+from reflowfy.execution.kept_records import _differ
 from reflowfy.execution.job_runner import run_job_records
 from reflowfy.execution.transformation_runner import AppliedStep
 from reflowfy.observability import metrics
@@ -181,7 +181,7 @@ class TestTheSteps:
             return records[1:2]
 
         bad[:] = [1]
-        with pytest.raises(TransformationError, match="changed some and left out others"):
+        with pytest.raises(TransformationError, match="were then left out"):
             _steps_on(_records(3), add_up, price)
 
     @pytest.mark.parametrize("changes", [True, False])
@@ -198,6 +198,40 @@ class TestTheSteps:
         _, (kept,) = _steps_on(_records(3), followed, price)
         assert (kept.position, kept.record) == (1, {"id": 1})
 
+    @pytest.mark.parametrize("batch", [True, False])
+    def test_lines_added_up_and_left_out_by_a_later_step_are_not_lost(self, batch: bool) -> None:
+        @transformation("fr_add_and_mark")
+        def add_and_mark(records: Any, params: Any) -> Any:
+            records[1]["total"] = 3
+            records[2]["merged"] = True
+            return records
+
+        @transformation("fr_unmarked", per_record=not batch)
+        def unmarked(what: Any, params: Any) -> Any:
+            if batch:
+                return [r for r in what if not r.get("merged")]
+            return None if what.get("merged") else what
+
+        bad[:] = [1]
+        with pytest.raises(TransformationError, match="were then left out"):
+            _steps_on(_records(4), add_and_mark, unmarked, price)
+
+    def test_the_step_that_fails_on_a_sum_may_leave_out_its_lines(self) -> None:
+        @transformation("fr_sum_and_mark")
+        def add_and_mark(records: Any, params: Any) -> Any:
+            records[1]["total"] = 3
+            records[2]["merged"] = True
+            return records
+
+        @transformation("fr_price_unmarked", per_record=True, on_error="keep")
+        def price_unmarked(record: Any, params: Any) -> Any:
+            if "total" in record:
+                raise ValueError("no price")
+            return None if "merged" in record else record
+
+        with pytest.raises(TransformationError, match="were then left out"):
+            _steps_on(_records(4), add_and_mark, price_unmarked)
+
     def test_values_that_cannot_be_compared_count_as_changed(self) -> None:
         class Odd:
             def __eq__(self, other: object) -> bool:
@@ -206,9 +240,7 @@ class TestTheSteps:
             def __deepcopy__(self, memo: Any) -> "Odd":
                 return Odd()
 
-        assert _merged([{"a": Odd()}, {}], [{"a": Odd()}, {}], []) is False
-        given = [{"a": Odd()}, {}]
-        assert _merged(given, [{"a": Odd()}, {}], given[:1]) is True
+        assert _differ([{"a": Odd()}], [{"a": Odd()}]) is True
 
     def test_a_batch_step_that_was_retried_is_followed(self) -> None:
         tries: List[int] = []
@@ -416,6 +448,30 @@ class TestTheWorker:
         assert (_job(db).state, [r.position for r in _failed(db)]) == ("completed", [1])
         assert _job(db).stats["skip_reason"] == "not today"
         assert db.query(Execution).one().records_in == 0  # the job that runs it again counts it
+
+    @pytest.mark.parametrize("sync", [True, False])
+    async def test_a_step_that_drops_the_job_stores_what_it_had_failed_on(
+        self, db, db_file, monkeypatch, sync: bool
+    ) -> None:
+        def look_up(record: Any, params: Any) -> Any:
+            if record["id"] == 2:
+                raise SkipJob("the tenant is off")
+            if record["id"] == 0:
+                raise TimeoutError
+            return record
+
+        async def look_up_async(record: Any, params: Any) -> Any:
+            return look_up(record, params)
+
+        step = transformation("fr_drops", per_record=True, on_error="keep")(look_up)
+        if not sync:
+            step = transformation(
+                "fr_drops_async", per_record=True, on_error="keep", concurrency=1
+            )(look_up_async)
+        _use(monkeypatch, _Sent(), [step])
+        assert await _run(db_file, _payload(4, rate=None)) is True
+        assert (_job(db).state, [r.position for r in _failed(db)]) == ("completed", [0])
+        assert _job(db).stats["records_failed"] == 1
 
     async def test_a_drop_does_not_hide_that_every_record_failed(
         self, db, db_file, monkeypatch
@@ -667,29 +723,6 @@ class TestRunningThemAgain:
         db.commit()
         again = client.post("/executions/e/retry-failed-records").json()
         assert (again["requeued"], resumed, _execution(db).state) == (0, ["e"], "completed")
-
-    @pytest.mark.parametrize(
-        "pushed, left",
-        [
-            ([0, 1, 2, 3], [1]),
-            ([{"data": {"id": i}} for i in range(4)], [{"data": {"id": 1}}]),
-            (["a", "b"], ["a", "b"]),  # nothing says which of them fetched it
-        ],
-    )
-    async def test_the_new_job_has_the_pushed_records_of_the_failed_ones(
-        self, db, db_file, monkeypatch, pushed, left
-    ) -> None:
-        params = {"pushed_records": pushed, "region": "eu"}
-        await _ran(db, db_file, monkeypatch, _Sent(), 1)
-        job = _job(db)
-        payload = {**job.job_payload, "job_params": params}
-        payload["metadata"] = {**payload["metadata"], "runtime_params": params}
-        db.query(Job).update({"job_payload": payload})
-        db.commit()
-        assert retry_failed_records(db, "e").requeued == 1
-        new = db.query(Job).filter(Job.job_id != "j").one().job_payload
-        assert new["job_params"] == {"pushed_records": left, "region": "eu"}
-        assert new["metadata"]["runtime_params"] == new["job_params"]
 
     async def test_one_that_fails_again_is_set_aside_again(
         self, db, db_file, monkeypatch, client, resumed

@@ -9,9 +9,6 @@ from sqlalchemy import func, insert, select, update
 from sqlalchemy.orm import Session, undefer
 
 from reflowfy.core.literal import literal
-from reflowfy.core.record_steps import record_name
-from reflowfy.core.registry import pipeline_registry
-from reflowfy.core.runtime_params import PUSHED_RECORDS
 from reflowfy.factories import SourceFactory
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
@@ -110,8 +107,6 @@ def _new_job(db: Session, job_id: str, failed: List[FailedRecord]) -> None:
     original = cast(Dict[str, Any], payload)
     new_id = str(uuid.uuid4())
     source = StaticSource(literal([row.record for row in failed]))
-    context = {**original["metadata"]}
-    context["runtime_params"] = _pushed_for(failed, original, context.get("runtime_params") or {})
     db.execute(
         insert(Job).values(
             job_id=new_id,
@@ -120,8 +115,6 @@ def _new_job(db: Session, job_id: str, failed: List[FailedRecord]) -> None:
             job_payload={
                 **original,
                 "job_id": new_id,
-                "metadata": context,
-                "job_params": _pushed_for(failed, original, original.get("job_params") or {}),
                 "source": SourceFactory.serialize(source, pipeline_name=original["pipeline_name"]),
             },
             **queued(),
@@ -136,24 +129,3 @@ def _new_job(db: Session, job_id: str, failed: List[FailedRecord]) -> None:
         .values(retry_job_id=new_id, record=None)
         .execution_options(synchronize_session=False)
     )
-
-
-def _pushed_for(
-    failed: List[FailedRecord], original: Dict[str, Any], params: Dict[str, Any]
-) -> Dict[str, Any]:
-    """``params`` with the ``pushed_records`` that fetched the ``failed`` ones: a step that looks
-    for each pushed ID would else miss those whose records were sent. All of them stay when
-    the pipeline's ``record_key`` does not say which."""
-    pushed = params.get(PUSHED_RECORDS)
-    field = getattr(pipeline_registry.get(original["pipeline_name"]), "record_key", None)
-    if not isinstance(pushed, list) or field is None:
-        return params
-    names = {row.record_key for row in failed}
-    found: Dict[Any, List[Any]] = {}
-    for record in cast(List[Any], pushed):
-        name = record_name(field, record if isinstance(record, dict) else {field: record})
-        if name is not None and name in names:
-            found.setdefault(name, []).append(record)
-    if len(found) < len(names):
-        return params
-    return {**params, PUSHED_RECORDS: [record for same in found.values() for record in same]}

@@ -31,7 +31,7 @@ export function FailedRecords({ e, set }: { e: Execution; set: SetSpot }) {
           <h3 id="h-failed-records">Failed records</h3>
         </CardTitle>
         <CardDescription className="num">
-          {e.records_failed > 0 ? `${num(e.records_failed)} waiting to run again · the rest of their jobs’ records were sent` : 'all ran again'}
+          {e.records_failed > 0 ? `${num(e.records_failed)} waiting to run again · their jobs went on without them` : 'all ran again'}
         </CardDescription>
       </CardHeader>
       {data ? (

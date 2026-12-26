@@ -257,7 +257,7 @@ async def call_each_record(
     ``MAX_KEPT_PER_JOB`` records; else the first one that raised ends the step with the error
     ``fail(index, exc)`` makes. ``accept(index, result)`` gives what to keep of a result; what
     it raises is a bug of the step, not a bad record, so ``on_error`` does not apply. A
-    ``SkipJob`` takes along the reasons of the records skipped before it.
+    ``SkipJob`` takes along what was skipped, and what failed, before it.
 
     ``positions``: where ``records`` sit in the job, for reports, when they are a part of it.
     ``origins``: which of the job's records each came from, for what a call asks to start.
@@ -316,5 +316,11 @@ async def call_each_record(
         for result in results:
             if isinstance(result, Skipped):
                 count_skip_reason(drop.step_skip_reasons, result.reason)
+        # This step's alone: one that it called has records of its own.
+        drop.step_failures = [
+            fail(at, result.error)
+            for at, result in enumerate(results)
+            if isinstance(result, Failed)
+        ]
         raise
     return results

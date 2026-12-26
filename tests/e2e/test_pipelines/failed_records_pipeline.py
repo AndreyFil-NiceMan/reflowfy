@@ -4,9 +4,6 @@
 job is transformed whole), ``rebuilt`` (a batch step that makes new records: nothing can be set
 aside after it), ``drop`` (a step after it drops the job), ``starts`` (as ``batch``, and every
 record asks for a run of ``e2e_start_child``).
-
-``e2e_failed_records_push``: a PushPipeline that fetches what the pushed IDs name, and whose batch
-step refuses to go on when one of them was not found.
 """
 
 import asyncio
@@ -22,7 +19,6 @@ from reflowfy import (
     BaseSource,
     ExecutionSummary,
     Param,
-    PushPipeline,
     Record,
     Records,
     RuntimeParams,
@@ -75,15 +71,6 @@ def e2e_fr_start(record: Record, runtime_params: FailedRecordsParams) -> Record:
     return record
 
 
-@transformation("e2e_fr_all_found")
-def e2e_fr_all_found(records: Records, runtime_params: FailedRecordsParams) -> Records:
-    found = {record["data"]["order_id"] for record in records}
-    missing = [i for i in runtime_params.get("pushed_records", []) if i not in found]
-    if missing:
-        raise RuntimeError(f"not found: {missing}")
-    return records
-
-
 @transformation("e2e_fr_rebuild")
 def e2e_fr_rebuild(records: Records, runtime_params: FailedRecordsParams) -> Records:
     return [dict(record) for record in records]
@@ -131,27 +118,3 @@ class E2EFailedRecordsPipeline(AbstractPipeline[FailedRecordsParams]):
             headers={"Authorization": "Bearer test-webhook-token"},
             json={},
         ).raise_for_status()
-
-
-class E2EFailedRecordsPushPipeline(PushPipeline[FailedRecordsParams]):
-    name = "e2e_failed_records_push"
-    description = "E2E: the pushed IDs whose record failed are fetched for again, alone"
-    record_key = "order_id"
-
-    def define_source(self, records: List[Any], runtime_params: FailedRecordsParams) -> BaseSource:
-        return e2e_mock(data=[{"order_id": i} for i in records])
-
-    def define_transformations(
-        self, records: Records, runtime_params: FailedRecordsParams
-    ) -> Transformations:
-        return [e2e_fr_all_found, e2e_fr_lookup]
-
-    def define_destination(
-        self, records: Records, runtime_params: FailedRecordsParams
-    ) -> BaseDestination:
-        return api_destination(
-            url=f"{MOCK}/items/{runtime_params['marker']}/{{data.order_id}}",
-            method="PUT",
-            auth_token="test-webhook-token",
-            per_record=True,
-        )

@@ -34,7 +34,7 @@ class Run:
     def start(self, **params: Any) -> "Run":
         limit = {k: params.pop(k) for k in ("record_rate_limit",) if k in params}
         body = {
-            "pipeline_name": params.pop("pipeline", "e2e_failed_records"),
+            "pipeline_name": "e2e_failed_records",
             "runtime_params": {"marker": self.marker, **params},
             **limit,
         }
@@ -182,18 +182,6 @@ def test_a_failed_record_starts_no_run_until_it_runs_again(run: Run):
     assert sorted(child["records"] for child in children) == [1, 13], children
 
 
-def test_the_pushed_ids_of_the_new_job_are_the_failed_ones(run: Run):
-    pipeline = "e2e_failed_records_push"
-    stats = run.start(pipeline=pipeline, records=[1, 2, 3], bad=[2]).ended()
-    assert (stats["state"], stats["records_failed"]) == ("completed", 1), stats
-
-    run.fix()
-    assert run.retry().json()["requeued"] == 1
-    stats = run.ended()
-    assert (stats["state"], stats["records_failed"]) == ("completed", 0), stats
-    assert run.sent == [1, 2, 3]
-
-
 @pytest.mark.parametrize(
     "params, why",
     [
@@ -305,6 +293,13 @@ async def e2e_fr_asks_another(records: Any, params: Any) -> Any:
     return records
 
 
+@transformation("e2e_fr_drops_at_three", per_record=True, on_error="keep")
+def e2e_fr_drops_at_three(record: Any, params: Any) -> Any:
+    if record["id"] == 3:
+        raise SkipJob("the tenant is off")
+    return e2e_fr_price().apply([record], params)[0]
+
+
 @transformation("e2e_fr_drops")
 def e2e_fr_drops(records: Any, params: Any) -> Any:
     raise SkipJob("not today")
@@ -375,10 +370,16 @@ class TestInAProjectsOwnTests:
     def test_a_step_that_adds_records_up_or_is_listed_late_says_so(self) -> None:
         LocalPipeline.steps = [e2e_fr_add_up, e2e_fr_price]
         NO_PRICE[:] = [1]
-        assert "left out others" in str(run_pipeline("e2e_fr_local").error)
+        assert "then left out" in str(run_pipeline("e2e_fr_local").error)
 
         LocalPipeline.steps = [e2e_fr_adds_a_step]
         assert "did not list the step before" in str(run_pipeline("e2e_fr_local").error)
+
+    def test_a_step_that_drops_the_job_keeps_what_it_failed_on(self) -> None:
+        LocalPipeline.steps = [e2e_fr_drops_at_three]
+        result = run_pipeline("e2e_fr_local")
+        assert result.ok and result.sent == []
+        assert [kept.record["id"] for kept in result.failed_records] == [2]
 
     def test_a_step_may_call_another_on_records_of_its_own(self) -> None:
         LocalPipeline.steps = [e2e_fr_asks_another, e2e_fr_price]

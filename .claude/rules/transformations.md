@@ -193,9 +193,9 @@ reflowfy-docs `docs/operations/failed-records.md`.
 
 - **A kept record is the one that was fetched**, so running it again runs the whole chain.
   `execution/kept_records.py` `Lineage` follows records from step to step (by object identity
-  through a batch step); a batch step that makes new records, or changes some and leaves out others
-  (it may have added them up), ends that, and a later failure then fails the job, saying so
-  (`UNTRACED`; `LATE` for a step `define_transformations` listed only after the first one ran).
+  through a batch step); a batch step that makes new records ends that, and so does leaving out a record, in any
+  step, once a batch step changed some (it may have added it up into another). A later failure then
+  fails the job, saying so (`UNTRACED`; `LATE` for a step `define_transformations` listed only after the first one ran).
   With the record goes all that came of it: its exploded siblings and the `start_pipeline` requests
   made while working on it (`start_buffer.tracking_records`).
 - **The job fails instead** when all its records failed (a `SkipJob` after that does not hide it),
@@ -209,10 +209,12 @@ reflowfy-docs `docs/operations/failed-records.md`.
   waits for another's records calls `JobStats.forget_kept()`: it runs again whole.
   `executions.records_failed` counts the waiting ones; `records_in` leaves them out (the job that
   runs them again counts them).
+- A `SkipJob` from the `keep` step itself takes its failed records along (`SkipJob.step_failures`).
+- The new job has its original's params, whole `pushed_records` included: which pushed value fetched
+  a failed record is not known, and guessing by `record_key` sent wrong ones.
 - **The retry** (`reflow_manager/failed_records.py`) locks the execution row, copies each original
   job with a `StaticSource` of its records (`literal`: data, never templates), at most
-  `MAX_RETRIED` (1000) a call (its `pushed_records` narrowed to those `record_key` names,
-  `_pushed_for`), and reopens the run in the same commit. One that fails again is set aside again;
+  `MAX_RETRIED` (1000) a call, and reopens the run in the same commit. One that fails again is set aside again;
   when it is alone in its job, that job fails and `/retry-failed` runs it. 409 while paused or
   planning.
 - Not in ClickHouse (that needs a schema version) and not for destinations. The retention sweep
