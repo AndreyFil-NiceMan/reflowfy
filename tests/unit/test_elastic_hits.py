@@ -63,6 +63,14 @@ def test_user_search_after_pages_from_cursor() -> None:
     assert not src._client.scroll.called  # type: ignore[union-attr]  # never scrolls
 
 
+def test_a_size_in_a_user_search_after_query_gives_way_to_the_page_size() -> None:
+    """The client refuses a size both in the body and as an argument."""
+    src = _src({"sort": [{"id": "asc"}], "search_after": [10], "size": 3}, _hits())
+    assert src.fetch({}) == []
+    (request,) = getattr(src, "_client").search.call_args_list
+    assert "size" not in request.kwargs["body"] and request.kwargs["size"] == src.config["size"]
+
+
 def test_user_search_after_honours_limit() -> None:
     q = {"sort": [{"id": "asc"}], "search_after": [0]}
     page = _hits({"_source": {"id": 1}, "sort": [1]}, {"_source": {"id": 2}, "sort": [2]})

@@ -20,6 +20,7 @@ Pipelines: ``pipelines/dist_review32_c_pipelines.py``.
 index ``reflowfy-logs-*``).
 """
 
+import base64
 import os
 import time
 import uuid
@@ -190,7 +191,7 @@ def test_a_bytea_job_param_reaches_the_worker_as_its_bytes(
     assert_exactly_once(sink, channel, [1, 2])
     # A memoryview used to become "<memory at 0x…>", different on every run.
     (batch,) = sink.batches(channel)
-    assert batch["meta"]["checksum"] == "b'\\x01\\xff'", batch
+    assert batch["meta"]["checksum"] == base64.b64encode(b"\x01\xff").decode(), batch
 
 
 # --------------------------------------------------------------------------------

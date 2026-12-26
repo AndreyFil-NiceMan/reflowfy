@@ -1,23 +1,27 @@
 """DLQ (Dead Letter Queue) API Routes for ReflowManager."""
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.reflow_manager.database import DBRoute, get_db
+from reflowfy.reflow_manager.route_errors import failed
+from reflowfy.store.db_clock import database_now
 from reflowfy.store.models import DLQJob
 from reflowfy.store.states import DLQStatus
 from reflowfy.contracts.dlq import DLQJobResponse, DLQJobListResponse, DispatchDLQResponse
 from reflowfy.reflow_manager.dlq_schemas import ScheduleDLQJobRequest
 from reflowfy.reflow_manager.dlq_scheduler import (
-    get_dlq_scheduler,
+    DLQScheduler,
     DLQ_DEFAULT_DELAY_MINUTES,
     DLQ_MAX_RETRIES,
 )
+from reflowfy.reflow_manager.periodic import running
 
 logger = logging.getLogger(__name__)
 
@@ -34,11 +38,8 @@ def schedule_dlq_job(
 
     The job will be processed after the specified delay (or default delay).
     """
-    from reflowfy.reflow_manager.start import (
-        InvalidParametersError,
-        PipelineNotFoundError,
-        check_runnable,
-    )
+    from reflowfy.core.registry import PipelineNotFoundError
+    from reflowfy.reflow_manager.start import InvalidParametersError, check_runnable
 
     # Reject now, as /run does, rather than failing every retry when the job comes due:
     # an unknown pipeline (404) and params it would refuse (422; they were accepted here
@@ -69,9 +70,7 @@ def schedule_dlq_job(
     delay_minutes = (
         request.delay_minutes if request.delay_minutes is not None else DLQ_DEFAULT_DELAY_MINUTES
     )
-    scheduled_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(
-        minutes=delay_minutes
-    )
+    scheduled_at = database_now(db) + timedelta(minutes=delay_minutes)
 
     dlq_job = DLQJob(
         job_payload=request.job_payload,
@@ -224,7 +223,7 @@ def dispatch_dlq_job(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """Dispatch a specific DLQ job immediately (bypass scheduler)."""
-    scheduler = get_dlq_scheduler()
+    scheduler = running(DLQScheduler)
 
     if not scheduler:
         raise HTTPException(
@@ -238,22 +237,6 @@ def dispatch_dlq_job(
     )
     try:
         execution_id = scheduler.process_job_immediately(db, job_id)
-
-        if not execution_id:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"DLQ job {job_id} not found",
-            )
-
-        return {
-            "dispatched_count": 1,
-            "execution_id": execution_id,
-            "execution_ids": [execution_id],  # the pipeline route's shape (it answered [])
-            "message": f"DLQ job {job_id} dispatched successfully",
-        }
-
-    except HTTPException:
-        raise  # e.g. the 404 above: not a dispatch failure
     except ValueError as e:
         logger.warning(
             "DLQ dispatch rejected: %s",
@@ -267,14 +250,23 @@ def dispatch_dlq_job(
     except Exception as e:
         logger.error(
             "DLQ dispatch failed: %s",
-            e,
+            mask_error_text(str(e)),
             exc_info=True,
             extra={"event": "dlq_dispatch_error", "dlq_job_id": job_id, "trigger": "manual"},
         )
+        raise failed("Failed to dispatch job", e)
+
+    if not execution_id:
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to dispatch job: {str(e)}",
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"DLQ job {job_id} not found",
         )
+    return {
+        "dispatched_count": 1,
+        "execution_id": execution_id,
+        "execution_ids": [execution_id],  # the pipeline route's shape (it answered [])
+        "message": f"DLQ job {job_id} dispatched successfully",
+    }
 
 
 @router.post("/pipelines/{pipeline_name}/dispatch", response_model=DispatchDLQResponse)
@@ -283,7 +275,7 @@ def dispatch_pipeline_dlq_jobs(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """Dispatch all pending DLQ jobs for a pipeline immediately."""
-    scheduler = get_dlq_scheduler()
+    scheduler = running(DLQScheduler)
 
     if not scheduler:
         raise HTTPException(
@@ -340,7 +332,7 @@ def dispatch_pipeline_dlq_jobs(
     except Exception as e:
         logger.error(
             "DLQ dispatch failed: %s",
-            e,
+            mask_error_text(str(e)),
             exc_info=True,
             extra={
                 "event": "dlq_dispatch_error",
@@ -348,7 +340,4 @@ def dispatch_pipeline_dlq_jobs(
                 "trigger": "manual",
             },
         )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to dispatch jobs: {str(e)}",
-        )
+        raise failed("Failed to dispatch jobs", e)

@@ -66,7 +66,7 @@ def test_sql_split_id_range(monkeypatch):
 
     monkeypatch.setattr(
         src,
-        "_get_engine",
+        "_get_client",
         lambda: type("E", (), {"connect": lambda self: _Conn(), "url": make_url("sqlite://")})(),
     )
 
@@ -97,7 +97,7 @@ def test_sql_split_no_id_column_empty_yields_nothing(monkeypatch):
 
     monkeypatch.setattr(
         src,
-        "_get_engine",
+        "_get_client",
         lambda: type("E", (), {"connect": lambda self: _Conn(), "url": make_url("sqlite://")})(),
     )
     assert list(src.split({})) == []
@@ -124,7 +124,7 @@ def test_sql_split_no_id_column_nonempty_yields_self(monkeypatch):
 
     monkeypatch.setattr(
         src,
-        "_get_engine",
+        "_get_client",
         lambda: type("E", (), {"connect": lambda self: _Conn(), "url": make_url("sqlite://")})(),
     )
     subs = list(src.split({}))

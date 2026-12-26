@@ -14,7 +14,9 @@ from sqlalchemy import event, select
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy import JobRetryConfig
+from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.observability import metrics
@@ -133,7 +135,9 @@ async def producer(broker_limit: Optional[int] = None) -> Any:
 async def dispatch(real: Any, jobs: List[Dict[str, Any]]) -> Any:
     limiter = MagicMock()
     limiter.acquire_token.return_value = True
-    kafka = KafkaDispatcher("localhost:1", "reflow.jobs", limiter)
+    kafka = KafkaDispatcher(
+        KafkaSettings(bootstrap_servers="localhost:1", topic="reflow.jobs"), limiter
+    )
     kafka._get_producer = AsyncMock(return_value=real)
     marked: List[str] = []
     refused: List[str] = []
@@ -227,7 +231,7 @@ async def worker(tmp_path: Any) -> Any:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     await engine.dispose()
-    consumer = KafkaJobConsumer("k:9092", "reflow.jobs", database_url=url)
+    consumer = KafkaJobConsumer(KafkaSettings("k:9092", "reflow.jobs"), database_url=url)
     consumer.consumer = SimpleNamespace(commit=AsyncMock())
     yield consumer
     await consumer.executor.close()

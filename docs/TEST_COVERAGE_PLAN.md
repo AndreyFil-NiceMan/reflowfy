@@ -140,7 +140,7 @@ recording calls). No broker is needed.
 | `worker/executor.py` | 82% | `_execute_job_inner` branches: destination failure → `failed` with the error stored, transformation failure, cancelled claim, redelivered claim, heartbeat refresh on a long job. `_claim_job` against a real SQLite DB (`@pytest.mark.real_claim`): every from-state, `attempts` increments, and fail-open on a DB error. `_update_job_in_db` covers stats JSON persistence. |
 | `worker/main.py` | 0% | `test_worker_main.py`: env parsing, pipeline discovery being called, and the signal handler wired to `request_stop`. |
 | `kafka_config.py` | 0% | `test_kafka_config.py`: `get_kafka_config` / `get_kafka_env_vars` for every security protocol and missing env vars. |
-| `execution/distributed_executor.py` | 21% | `test_distributed_executor.py`: `execute` with the HTTP client mocked, covering success, a 4xx/5xx from the manager, a timeout and polling to a terminal state. |
+| `api/run_client.py` | 21% | `test_run_client.py`: `execute` with the HTTP client mocked, covering success, a 4xx/5xx from the manager, a timeout and polling to a terminal state. |
 | `reflow_manager/local_dispatcher.py` | 25% | `test_local_dispatcher.py`: `dispatch_job` and `dispatch_jobs_batch` run in-process, and a job exception marks the job failed without stopping the batch. |
 
 Exit criterion: every job-state transition in *Dispatch loop, leases and redelivery*

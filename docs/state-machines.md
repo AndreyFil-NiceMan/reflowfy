@@ -42,7 +42,7 @@ checked.
 | 11 | Transformation cursor | `applied_count` in `apply_transformations_iteratively_async` | none | invariant unchecked |
 | 12 | SQL template scanner | `_BindPlacer.state` | string (`code`/`quote`/`dquote`/`line_comment`/`block_comment`) | explicit lexer |
 | 13 | Background threads | `PeriodicTask._running`, `ElasticLogHandler._stop`, `LeaseKeeper._stop` | bools/events | thread-local |
-| 14 | API-side execution status | `ExecutionStatus.state` (`distributed_executor.py`) | `ExecutionState` | client-side only |
+| 14 | API-side execution status | `AcceptedRun.state` (`api/run_client.py`) | `ExecutionState.RUNNING` | client-side only |
 
 Machines 1 and 2 are the core: they are the source of truth that every service
 coordinates through. 1a–1d and 3–4 are sub-machines tied to them. The rest are local
@@ -88,7 +88,7 @@ stateDiagram-v2
 | `* → failed` | `start._fail_run` (`drive_execution` raised; retried until the database takes it), `Recovery.fail_abandoned_plan` (startup recovery and the supervisor), `resume_execution` when the pipeline is missing | CAS; `fail_abandoned_plan` takes the stale planning lease and reads `plan_complete` again first |
 | terminal → `running` | `ExecutionManager.reopen_execution` from `/retry-failed` | CAS from terminal; the route starts a loop only when it won |
 
-Every terminal transition goes through `update_execution_state`, which calls the
+Every terminal transition goes through `end_execution`, which calls the
 terminal listeners (lifecycle hooks, 1c). That single funnel is good. What it lacks is a
 transition table: `update_execution_state(id, state)` writes whatever it is given, from
 whatever the row holds.
@@ -196,7 +196,7 @@ not swept until it is resumed.
 
 Sub-state carried beside `state`: `attempts` (claims, the lease budget; reset by a
 retry or a requeue), `next_attempt_at` (a pending job that is not yet due), `stats.retry_count`
-and `stats.error_history` (the `job_retry` budget, read back by `_previous_retries`).
+and `stats.error_history` (the `job_retry` budget, read back with the claim).
 
 ## 3. Worker delivery outcome (`JobStats`)
 
@@ -323,11 +323,11 @@ which shutdown waits on.
 
 ## 14. API-side execution status
 
-`execution/distributed_executor.py`: the API builds an `ExecutionStatus` in `running`
-before it posts `/run`, keeps `running` on a 2xx (the manager row is `pending` at that
-point), and turns it into `failed` on an HTTP error — except that after a timeout, a
-dropped connection or a 5xx it first asks the manager whether the execution exists
-(`_was_accepted`), and reports it accepted if so.
+`api/run_client.py`: `RunClient.start` posts `/run` and answers an `AcceptedRun`, always
+`running` (the manager row is `pending` at that point), or raises `RunRefused` (the API
+answers 422) or `ManagerFailed` (502). After a timeout, a dropped connection or a 5xx it
+first asks the manager whether the execution exists (`_was_accepted`), and reports it
+accepted if so.
 
 ---
 
@@ -338,7 +338,7 @@ Ranked by impact. F1 and F2 were reproduced with throwaway tests against SQLite
 
 ### F1. Execution transitions are read-then-write, so concurrent ones overwrite each other — reproduced, fixed
 
-**Fixed:** `update_execution_state` is a compare-and-set against `ExecutionState.FROM`;
+**Fixed:** `update_execution_state` (and `end_execution`, for the terminal states) is a compare-and-set against `ExecutionState.FROM`;
 the planner moves `pending → running` only; finalize also requires no unfinished job;
 `reopen_execution` is CAS from terminal and `/retry-failed` starts a loop only when it
 reopened; `PATCH …/state` answers 409 when the CAS loses. What follows is the bug as found.

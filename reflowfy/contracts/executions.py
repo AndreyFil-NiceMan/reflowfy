@@ -3,7 +3,12 @@
 from typing import Dict, List, Optional
 
 from reflowfy.contracts._base import Answer, Json, Timestamp, one_of
-from reflowfy.store.states import ExecutionState, ExecutionTrigger, PipelineStartStatus
+from reflowfy.store.states import (
+    CheckpointState,
+    ExecutionState,
+    ExecutionTrigger,
+    PipelineStartStatus,
+)
 
 _STATE = "The execution's state (store.states.ExecutionState)"
 _TRIGGER = "What started the run (store.states.ExecutionTrigger); None on rows from before it"
@@ -78,7 +83,7 @@ class Checkpoint(Answer):
     pending: int
     completed: int
     failed: int
-    state: str = one_of(("pending", "in_progress", "completed", "failed"), "The batch's state")
+    state: str = one_of(CheckpointState.ALL, "The batch's state")
 
 
 class ChildRun(Answer):

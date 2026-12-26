@@ -49,6 +49,7 @@ from reflowfy.core.secrets import (
     redact_config,
 )
 from reflowfy.core.serialization import to_json_safe
+from reflowfy.destinations.base import RequestBudget
 from reflowfy.destinations.record import _group_key
 from reflowfy.sources import elastic
 from reflowfy.sources.static import StaticSource
@@ -134,7 +135,7 @@ class TestTemplatesAreFilledEverywhere:
     def test_a_templated_address_gets_a_connection_of_its_own(self, tmp_path: Path) -> None:
         source = sql_source("sqlite:///{{ db }}", "SELECT 1 AS n")
         assert source.fetch({"db": str(tmp_path / "a.db")}) == [{"data": {"n": 1}}]
-        assert source._engine is None  # not the shared object's: other jobs name another
+        assert source._client is None  # not the shared object's: other jobs name another
         assert list(source.split({"db": str(tmp_path / "a.db")})) == [source]
 
     def test_a_plain_address_keeps_its_connection(self) -> None:
@@ -485,7 +486,7 @@ class TestGroups:
 
     def test_what_a_group_sets_is_not_part_of_it(self) -> None:
         joined, fresh = _Table("t"), _Table("t")
-        joined.send_concurrency = 4
+        joined.request_budget = RequestBudget(4)
         assert _group_key(joined) == _group_key(fresh)
 
     def test_lists_in_the_config(self) -> None:
@@ -777,7 +778,9 @@ def test_an_edge_that_fits_one_index_only_is_refused() -> None:
     "sort", ["v", {"v": "desc"}, [{"v": {"order": "desc", "missing": "_first"}}]]
 )
 def test_a_sort_option_is_added_to_the_first_key(sort: Any) -> None:
-    changed = elastic._with_sort_options({"base_query": {"sort": sort}}, "v", "desc", format="f")
+    base_query = {"sort": sort}
+    key = elastic._first_sort_key(base_query)._replace(order="desc").with_options(format="f")
+    changed = key.sorting({"base_query": base_query})
     first = changed["base_query"]["sort"][0]["v"]
     assert first["order"] == "desc" and first["format"] == "f"
 

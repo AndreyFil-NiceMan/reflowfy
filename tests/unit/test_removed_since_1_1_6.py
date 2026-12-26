@@ -20,7 +20,7 @@ import reflowfy.reflow_manager as reflow_manager
 from reflowfy.core import exceptions, planning, record_steps
 from reflowfy.destinations import base as destinations_base
 from reflowfy.execution import job_runner
-from reflowfy.execution.distributed_executor import DistributedExecutor
+from reflowfy.api.run_client import RunClient
 from reflowfy.reflow_manager import dispatcher, lifecycle
 from reflowfy.reflow_manager.schemas import RunPipelineRequest
 from reflowfy.store import models
@@ -35,8 +35,8 @@ class TestCallbackUrlIsGone:
 
     @pytest.mark.parametrize(
         "function",
-        [DistributedExecutor.execute, lifecycle.run_pipeline],
-        ids=["executor", "run_pipeline"],
+        [RunClient.start, lifecycle.run_pipeline],
+        ids=["run_client", "run_pipeline"],
     )
     def test_no_entry_point_takes_it(self, function) -> None:
         assert "callback_url" not in inspect.signature(function).parameters

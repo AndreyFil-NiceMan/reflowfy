@@ -4,13 +4,13 @@ A route of its own beside ``manager_proxy``: that one reads the manager's whole 
 before it sends it, and this answer has no end.
 """
 
-import os
 from typing import AsyncGenerator, Dict, Optional
 
 import httpx
 from fastapi import APIRouter, Query, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from reflowfy.api.manager_client import manager_url
 from reflowfy.core.api_auth import auth_headers
 from reflowfy.core.serving import until_exit
 from reflowfy.observability.logging import get_logger
@@ -57,7 +57,7 @@ async def events(
     ``GET /executions``) and, with ``execution``, ``execution`` (its stats)."""
     query: Dict[str, str] = {"execution": execution} if execution else {}
     client = httpx.AsyncClient(
-        base_url=os.getenv("REFLOW_MANAGER_URL", "http://localhost:8001"),
+        base_url=manager_url(),
         timeout=httpx.Timeout(10.0, read=SILENCE_SECONDS),
         headers=auth_headers(),
     )

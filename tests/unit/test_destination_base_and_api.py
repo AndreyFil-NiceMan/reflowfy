@@ -174,7 +174,7 @@ async def test_api_close_is_idempotent(transport) -> None:
     await dest.send([])
     await dest.close()
     await dest.close()
-    assert dest._client is None
+    assert dest._own_pool is None
 
 
 # -- destination_identity ----------------------------------------------------------

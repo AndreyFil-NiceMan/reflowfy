@@ -16,8 +16,8 @@ from reflowfy.analytics.queries import (
     TimeRange,
     decode_cursor,
     encode_cursor,
-    to_ms,
 )
+from reflowfy.analytics.times import to_ms
 from reflowfy.observability import metrics
 
 T0 = datetime(2026, 12, 20, 8, 0, tzinfo=timezone.utc)

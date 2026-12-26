@@ -9,7 +9,7 @@ import collections.abc
 import types
 from typing import Any, Dict, List, Optional, Sequence, Union, get_args, get_origin, get_type_hints
 
-from reflowfy.transformations.base import RecordTransformation
+from reflowfy.transformations.base import BaseTransformation, RecordTransformation
 
 _output_types: Dict[type, Any] = {}
 _UNCHECKED = object()
@@ -55,7 +55,9 @@ def _per_record_type(annotation: Any) -> Any:
 
 def _record_type_of(transformation_class: type) -> Any:
     """The record type a decorated function's return annotation promises, or None."""
-    func = getattr(transformation_class, "_transform_fn", None)
+    if not issubclass(transformation_class, BaseTransformation):
+        return None
+    func = transformation_class.decorated_function
     if func is None:
         return None
     try:

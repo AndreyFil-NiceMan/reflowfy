@@ -1,7 +1,7 @@
 """Lifecycle hooks and chaining (``run_pipeline``).
 
 When an execution reaches a terminal state (``completed``, ``failed``, ``cancelled``),
-:meth:`ExecutionManager.update_execution_state` tells its terminal listeners; the
+:meth:`ExecutionManager.end_execution` tells its terminal listeners; the
 manager service installs :func:`on_terminal` as one at startup (:func:`install`). Every
 terminal transition goes through there: the drive loop's end, ``/cancel``, ``PATCH
 /executions/{id}/state``, planning-crash recovery, a run that raised.
@@ -34,15 +34,17 @@ import os
 import threading
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
 
 from sqlalchemy.orm import Session
 
+from reflowfy.core.abstract_pipeline import END_HOOKS, overrides
 from reflowfy.core.literal import literal_params
 from reflowfy.core.execution_summary import ExecutionSummary
 from reflowfy.core.pipeline_starts import PipelineStartError, check_rate_limit, max_depth
-from reflowfy.core.push_pipeline import RECORDS_PARAM
+from reflowfy.core.runtime_params import RECORDS_PARAM
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.reflow_manager.execution import (
     ExecutionManager,
     add_terminal_listener,
@@ -51,10 +53,9 @@ from reflowfy.reflow_manager.execution import (
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.periodic import PeriodicTask
 from reflowfy.store.models import Execution, Job
-from reflowfy.reflow_manager.rate_limiter import RateLimiter, execution_bucket_key
-from reflowfy.store.db_clock import utc_now
-from reflowfy.store.token_bucket import record_bucket_key
-from reflowfy.store.states import ExecutionState, ExecutionTrigger, JobState
+from reflowfy.store.db_clock import database_now, utc_now
+from reflowfy.store.token_bucket import drop_buckets
+from reflowfy.store.states import ExecutionState, ExecutionTrigger, JobState, was_dropped
 from reflowfy.reflow_manager.start import (
     InvalidParametersError,
     check_runnable,
@@ -64,11 +65,9 @@ from reflowfy.reflow_manager.start import (
 
 logger = logging.getLogger(__name__)
 
-HOOK_NAMES: Dict[str, str] = {
-    ExecutionState.COMPLETED: "on_execution_complete",
-    ExecutionState.FAILED: "on_execution_failed",
-    ExecutionState.CANCELLED: "on_execution_cancelled",
-}
+HOOK_NAMES: Dict[str, str] = dict(
+    zip((ExecutionState.COMPLETED, ExecutionState.FAILED, ExecutionState.CANCELLED), END_HOOKS)
+)
 FIRST_ERRORS_MAX = 5
 FIRST_ERROR_CHARS = 300
 HOOK_ERROR_CHARS = 2000
@@ -124,7 +123,7 @@ def build_summary(db: Session, execution: Execution) -> ExecutionSummary:
         totals["retries"] += int(job_stats.get("retry_count") or 0)
         if state == JobState.COMPLETED:
             totals["records_out"] += int(processed or 0)
-            if job_stats.get("skip_reason"):
+            if was_dropped(job_stats):
                 totals["jobs_skipped"] += 1
     first_errors = [
         _short(message, FIRST_ERROR_CHARS)
@@ -139,7 +138,7 @@ def build_summary(db: Session, execution: Execution) -> ExecutionSummary:
         .all()
         if message
     ]
-    finished = execution.completed_at or datetime.now(timezone.utc).replace(tzinfo=None)
+    finished = execution.completed_at or database_now(db)
     duration = round((finished - execution.created_at).total_seconds(), 3)
     return ExecutionSummary(
         execution_id=execution_id,
@@ -164,26 +163,6 @@ def build_summary(db: Session, execution: Execution) -> ExecutionSummary:
         parent_execution_id=execution.parent_execution_id,
         no_data=bool(execution.no_data),
     )
-
-
-def _overridden_hook(pipeline: Any, state: str) -> Optional[Callable[..., Any]]:
-    """The pipeline's hook for ``state``, or None if it does not define one of its own."""
-    from reflowfy.core.abstract_pipeline import AbstractPipeline
-
-    name = HOOK_NAMES.get(state)
-    if name is None or pipeline is None:
-        return None
-    pipeline_type: type = type(cast(object, pipeline))
-    method = getattr(pipeline_type, name, None)
-    if method is None or method is getattr(AbstractPipeline, name):
-        return None
-    hook: Callable[..., Any] = getattr(pipeline, name)
-    return hook
-
-
-def defines_end_hook(pipeline: Any) -> bool:
-    """Whether the pipeline defines any end-of-run hook of its own."""
-    return any(_overridden_hook(pipeline, state) for state in HOOK_NAMES)
 
 
 def _run_hook(
@@ -232,14 +211,15 @@ def _run_hook(
         return error
     if "error" in outcome:
         exc = outcome["error"]
+        message = mask_error_text(str(exc))
         logger.warning(
             "Lifecycle hook %s failed: %s",
             hook_name,
-            exc,
+            message,
             exc_info=(type(exc), exc, exc.__traceback__),
             extra={**extra, "event": "hook_failed", "error_type": type(exc).__name__},
         )
-        return f"{hook_name} raised {type(exc).__name__}: {exc}"
+        return f"{hook_name} raised {type(exc).__name__}: {message}"
     logger.info(
         "Lifecycle hook %s ran (%dms)",
         hook_name,
@@ -269,9 +249,11 @@ def fire_execution_hooks(bind: Any, execution_id: str) -> bool:
             )
             return False
         db.refresh(execution)
+        hook_name = HOOK_NAMES.get(execution.state)
+        if hook_name is None:  # reopened by /retry-failed since: its next end fires them
+            return False
         pipeline = pipeline_registry.get(execution.pipeline_name)
-        hook = _overridden_hook(pipeline, execution.state)
-        if hook is None:
+        if not overrides(pipeline, hook_name):
             manager.finish_hooks(execution_id, None)  # nothing to run
             return True
 
@@ -279,32 +261,23 @@ def fire_execution_hooks(bind: Any, execution_id: str) -> bool:
         runtime_params = dict(execution.runtime_params or {})
         if execution.pushed_records is not None:  # kept for this hook (split_pushed_records)
             runtime_params[RECORDS_PARAM] = execution.pushed_records
-        state = execution.state
         db.commit()  # no transaction held open while the hook runs
         params: Dict[str, Any] = runtime_params
         apply_defaults: Any = getattr(pipeline, "apply_defaults", None)
         if callable(apply_defaults):
             params = cast(Dict[str, Any], apply_defaults(params))
         params = literal_params(pipeline, params)  # data, as in the run's own hooks
-        error = _run_hook(hook, HOOK_NAMES[state], summary, params, bind)
+        error = _run_hook(getattr(pipeline, hook_name), hook_name, summary, params, bind)
         manager.finish_hooks(execution_id, _short(error, HOOK_ERROR_CHARS) if error else None)
         return True
 
 
 def _drop_rate_bucket(bind: Any, execution_id: str) -> None:
-    """Delete the ended execution's token bucket (the drive loop does too; either wins)."""
+    """Delete the ended execution's token buckets (the drive loop does too; either wins)."""
     with Session(bind=bind) as db:
         execution = ExecutionManager(db).get_execution(execution_id)
-        if execution is None:
-            return
-        name = execution.pipeline_name
-        # Only while it is still ended, checked in the delete itself: a /retry-failed that
-        # reopened it has a new loop using them. A job still sending under the record rate
-        # limit finds its bucket gone and stops.
-        RateLimiter(db).delete_buckets_if_ended(
-            execution_id,
-            [execution_bucket_key(name, execution_id), record_bucket_key(name, execution_id)],
-        )
+        if execution is not None:
+            drop_buckets(db, execution.pipeline_name, execution_id)
 
 
 def _report_record_rate(bind: Any, execution_id: str) -> None:
@@ -430,9 +403,9 @@ def sweep_lost_hooks(bind: Any, now: Optional[datetime] = None) -> Tuple[int, in
 
     Never raises for one execution: a failure is logged and the sweep goes on.
     """
-    now = now or datetime.now(timezone.utc).replace(tzinfo=None)
-    window_start = now - timedelta(hours=HOOK_SWEEP_WINDOW_HOURS)
     with Session(bind=bind) as db:
+        now = now or database_now(db)
+        window_start = now - timedelta(hours=HOOK_SWEEP_WINDOW_HOURS)
         unclaimed: List[str] = [
             row.execution_id
             for row in db.query(Execution.execution_id).filter(
@@ -513,23 +486,6 @@ class HookSweeper(PeriodicTask):
         sweep_lost_hooks(self.bind)
 
 
-_sweeper: Optional[HookSweeper] = None
-
-
-def init_hook_sweeper(bind: Any) -> HookSweeper:
-    global _sweeper
-    _sweeper = HookSweeper(bind)
-    _sweeper.start()
-    return _sweeper
-
-
-def stop_hook_sweeper() -> None:
-    global _sweeper
-    if _sweeper:
-        _sweeper.stop()
-        _sweeper = None
-
-
 # ----- chaining --------------------------------------------------------------------
 
 
@@ -546,7 +502,6 @@ def _drive_child(
     execution_id: str,
     pipeline_name: str,
     params: Dict[str, Any],
-    rate_limit: Optional[float],
     mode: Optional[str],
 ) -> None:
     """Plan and dispatch a chained execution to its end (its own thread)."""
@@ -559,7 +514,6 @@ def _drive_child(
         pipeline_name,
         params,
         log=logger,
-        rate_limit_override=rate_limit,
     )
 
 
@@ -661,6 +615,6 @@ def run_pipeline(
     )
     on_thread_of_its_own(
         execution_id,
-        lambda: _drive_child(bind, execution_id, pipeline_name, runtime_params, rate_limit, mode),
+        lambda: _drive_child(bind, execution_id, pipeline_name, runtime_params, mode),
     )
     return execution_id

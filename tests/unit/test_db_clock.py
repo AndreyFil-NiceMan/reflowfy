@@ -8,7 +8,9 @@ the row must still carry the database's time.
 """
 
 import asyncio
+import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -21,11 +23,15 @@ from reflowfy.reflow_manager import job_history as job_history_mod
 from reflowfy.reflow_manager import job_manager as job_manager_mod
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
+from reflowfy.store import db_clock as db_clock_mod
 from reflowfy.store.db_clock import utc_now
 from reflowfy.store.models import Base, Execution, Job, PipelineStart
+from reflowfy.worker import job_stats as job_stats_mod
 from reflowfy.worker import job_store as job_store_mod
 from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.job_store import JobWrite
 from reflowfy.worker.job_stats import JobStats
+from reflowfy.worker.parking import ParkPlan
 
 pytestmark = pytest.mark.real_claim
 
@@ -100,11 +106,11 @@ class TestTheManagersWrites:
         monkeypatch.setattr(execution_mod, "datetime", _BehindClock)
         before = _utc()
 
-        ended = ExecutionManager(db).update_execution_state("e", "completed")
+        ended = ExecutionManager(db).end_execution("e", "completed")
 
         assert ended is not None
-        _on_the_database_clock(ended.completed_at, before)
-        assert ended.updated_at == SKEWED  # updated_at keeps the writer's clock
+        _on_the_database_clock(ended.execution.completed_at, before)
+        _on_the_database_clock(ended.execution.updated_at, before)  # the supervisor compares it
 
     def test_an_execution_starts_on_the_database_clock(self, db, monkeypatch):
         """started_at and completed_at time the run: they must come from one clock."""
@@ -174,12 +180,12 @@ def test_a_worker_whose_clock_runs_behind_stamps_the_database_time(db, db_path, 
     worker = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_path}")
     try:
         stats = JobStats()
-        monkeypatch.setattr(job_store_mod, "datetime", _BehindClock)
+        monkeypatch.setattr(db_clock_mod, "datetime", _BehindClock)
         assert asyncio.run(worker._claim_job("j", stats)) is None
         before = _utc()
         stats.success = True
 
-        assert asyncio.run(worker._update_job_in_db("e", "j", stats)) is True
+        assert asyncio.run(worker._save_outcome("e", "j", stats)) is JobWrite.SAVED
     finally:
         asyncio.run(worker.close())
 
@@ -189,20 +195,64 @@ def test_a_worker_whose_clock_runs_behind_stamps_the_database_time(db, db_path, 
     _on_the_database_clock(row.updated_at, before)
 
 
-def test_a_retried_errors_time_is_the_databases_too(db, db_path, monkeypatch):
-    """error_history[].at sits on the console's timeline beside completed_at."""
+def test_saving_a_parked_jobs_plan_does_not_age_its_lease(db, db_path, monkeypatch):
+    """updated_at is what the lease sweep reads, by the database's clock. A write that does
+    not name it stamped the worker's own: one that ran behind made its live job look dead,
+    and the sweep handed it to another worker, which sent its records again."""
     _execution(db)
-    _job(db, "running", stats={"retry_count": 1, "error_history": []})
+    _job(db, "running")
     worker = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_path}")
-    monkeypatch.setattr(job_store_mod, "datetime", _BehindClock)
+    monkeypatch.setattr(db_clock_mod, "datetime", _BehindClock)
     before = _utc()
     try:
-        previous = asyncio.run(worker._previous_retries("j"))
+        plan = ParkPlan(records=[{"id": 1}], runtime_params={}, starts=[])
+        assert asyncio.run(worker._save_park_plan("j", None, plan)) is True
     finally:
         asyncio.run(worker.close())
 
-    assert previous is not None and previous.retries == 1
-    entry = job_store_mod._history_entry(KeyError("k"), previous.at, JobStats())
+    row = _job_row(db)
+    _on_the_database_clock(row.updated_at, before)
+    swept = JobManager(db).reclaim_expired_leases(
+        "e", running_lease_seconds=300, dispatch_lease_seconds=3600, max_attempts=3
+    )
+    assert swept["requeued_running"] == 0
+
+
+def test_a_new_jobs_updated_at_is_the_databases(db, monkeypatch):
+    monkeypatch.setattr(db_clock_mod, "datetime", _BehindClock)
+    before = _utc()
+    _execution(db)
+    _job(db, "pending")
+    _on_the_database_clock(_job_row(db).updated_at, before)
+
+
+def test_a_new_runs_age_is_by_the_databases_clock(db, monkeypatch):
+    """Recovery and the supervisor compare a run's times with the database's clock: a manager
+    a minute behind it had a run it just started ended as abandoned."""
+    monkeypatch.setattr(db_clock_mod, "datetime", _BehindClock)
+    before = _utc()
+    db.add(Execution(execution_id="new", pipeline_name="p", state="pending"))
+    db.commit()
+    run = db.query(Execution).filter_by(execution_id="new").one()
+    _on_the_database_clock(run.created_at, before)
+    _on_the_database_clock(run.updated_at, before)
+
+
+def test_a_retried_errors_time_is_the_databases_too(db, db_path, monkeypatch):
+    """error_history[].at sits on the console's timeline beside completed_at."""
+    _execution(db)
+    _job(db, "dispatched", stats={"retry_count": 1, "error_history": []})
+    worker = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_path}")
+    monkeypatch.setattr(job_stats_mod, "datetime", _BehindClock)
+    before = _utc()
+    stats = JobStats()
+    try:
+        assert asyncio.run(worker._claim_job("j", stats)) is None
+    finally:
+        asyncio.run(worker.close())
+
+    assert stats.earlier is not None and stats.earlier.retries == 1
+    entry = job_store_mod._history_entry(KeyError("k"), stats.earlier.time_now(), stats)
     _on_the_database_clock(datetime.fromisoformat(entry["at"]), before)
 
 
@@ -259,3 +309,60 @@ class TestPipelineStartsUpdatedAt:
 
         _on_the_database_clock(row.updated_at, before)
         assert row.to_dict()["updated_at"] == row.updated_at.isoformat()
+
+
+def test_only_the_clock_module_reads_this_hosts_time():
+    """A deliberate host time says so (``host_now``), so a forgotten one can be seen."""
+    package = Path(db_clock_mod.__file__).parent.parent
+    reads = [
+        path.name
+        for part in ("store", "worker", "execution")
+        for path in (package / part).rglob("*.py")
+        if "datetime.now(" in path.read_text()
+    ]
+    assert reads == ["db_clock.py"]
+
+
+def test_the_manager_takes_the_time_from_the_database():
+    """A time it writes is compared by another process, and one it compares was written by
+    another: ``utc_now()`` / ``utc_in()`` in SQL, ``database_now(db)`` where Python needs it."""
+    import reflowfy.reflow_manager as package
+
+    own_clock = {
+        path.name
+        for path in Path(package.__file__).parent.glob("*.py")
+        if re.search(r"\bdatetime\.(utc)?now\(|\bdate\.today\(", path.read_text())
+    }
+    # system_health: when the report was made (`checked_at`), shown and compared with nothing.
+    assert own_clock == {"system_health.py"}
+
+
+def test_a_scheduler_whose_host_is_behind_still_sees_what_is_due(tmp_path, monkeypatch):
+    """The due time is written by one manager and read by another."""
+    from reflowfy.reflow_manager import dlq_scheduler as dlq
+    from reflowfy.store.models import DLQJob
+
+    engine = create_engine(f"sqlite:///{tmp_path}/due.db")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    with sessions.begin() as db:
+        for name, minutes in (("due", -1), ("later", 5)):
+            db.add(
+                DLQJob(
+                    job_payload={},
+                    pipeline_name=name,
+                    delay_minutes=1,
+                    scheduled_at=_utc() + timedelta(minutes=minutes),
+                    status="pending",
+                )
+            )
+    monkeypatch.setattr(dlq, "SessionLocal", sessions)
+    monkeypatch.setattr(dlq, "datetime", _BehindClock, raising=False)
+    taken = []
+    scheduler = dlq.DLQScheduler(pipeline_runner_factory=object)
+    monkeypatch.setattr(
+        scheduler, "_stage_groups", lambda db, name, *_: (taken.append(name) or [], None)
+    )
+    scheduler.tick()
+    assert taken == ["due"]
+    engine.dispose()

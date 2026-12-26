@@ -15,134 +15,24 @@ stored twice (and counted twice by the hourly rollup).
 
 import re
 from dataclasses import dataclass, field, replace
-from typing import Dict, List, Mapping, NamedTuple, Optional, Tuple
+from functools import lru_cache
+from typing import Dict, Iterable, List, Mapping, Optional, Tuple
 
 from reflowfy.analytics import telemetry
 from reflowfy.analytics.client import HistoryClient
 from reflowfy.analytics.settings import AnalyticsSettings
 
-#: The tables the sync writes, by stream, and the columns it fills (in order).
-EXECUTION_COLUMNS: Tuple[str, ...] = (
-    "execution_id",
-    "pipeline_name",
-    "state",
-    "triggered_by",
-    "mode",
-    "parent_execution_id",
-    "depth",
-    "no_data",
-    "total_jobs",
-    "jobs_completed",
-    "jobs_failed",
-    "jobs_deduplicated",
-    "jobs_cancelled",
-    "jobs_skipped",
-    "records_in",
-    "records_out",
-    "records_skipped",
-    "records_deduplicated",
-    "rate_limit",
-    "record_rate_limit",
-    "error_message",
-    "hook_error",
-    "params_redacted",
-    "created_at",
-    "started_at",
-    "completed_at",
-)
-JOB_COLUMNS: Tuple[str, ...] = (
-    "job_id",
-    "execution_id",
-    "pipeline_name",
-    "outcome",
-    "state",
-    "error_type",
-    "error_message",
-    "error_traceback",
-    "batch_number",
-    "attempts",
-    "retry_count",
-    "depth",
-    "records_input",
-    "records_output",
-    "records_skipped",
-    "records_deduplicated",
-    "destinations",
-    "destinations_failed_optional",
-    "destination_type",
-    "duration_ms",
-    "destination_write_ms",
-    "step_retries",
-    "error_history",
-    "skip_reason",
-    "skip_reasons",
-    "started_pipelines",
-    "created_at",
-    "dispatched_at",
-    "completed_at",
-    "trace_id",
-    "trace_kept",
-    "error_trace_ids",
-)
-STEP_COLUMNS: Tuple[str, ...] = (
-    "job_id",
-    "execution_id",
-    "pipeline_name",
-    "step_index",
-    "step_name",
-    "mode",
-    "concurrency",
-    "duration_ms",
-    "records_in",
-    "records_out",
-    "records_skipped",
-    "skip_reasons",
-    "completed_at",
-)
-START_COLUMNS: Tuple[str, ...] = (
-    "child_execution_id",
-    "parent_execution_id",
-    "parent_job_id",
-    "target",
-    "status",
-    "records",
-    "depth",
-    "rate_limit",
-    "error",
-    "created_at",
-    "started_at",
-    "updated_at",
-)
-
-#: The columns the sync fills, by table.
-COLUMNS: Dict[str, Tuple[str, ...]] = {
-    "executions": EXECUTION_COLUMNS,
-    "job_outcomes": JOB_COLUMNS,
-    "job_steps": STEP_COLUMNS,
-    "pipeline_starts": START_COLUMNS,
-}
-
-#: Every table this version creates, in creation order (the view after its target).
-TABLES: Tuple[str, ...] = (
-    "schema_migrations",
-    "executions",
-    "job_outcomes",
-    "job_steps",
-    "pipeline_starts",
-    "pipeline_hourly",
-    "pipeline_hourly_mv",
-)
-#: The tables with a retention TTL, and the moment it counts from.
-TTL_COLUMNS: Dict[str, str] = {
-    "executions": "toDateTime(completed_at)",
-    "job_outcomes": "toDateTime(completed_at)",
-    "job_steps": "toDateTime(completed_at)",
-    "pipeline_starts": "toDateTime(created_at)",
-    "pipeline_hourly": "hour",
-}
 DEDUP_WINDOW = 1000
 
 _TS = "DateTime64(3, 'UTC')"
+
+_DATABASE = "CREATE DATABASE IF NOT EXISTS {db}{on_cluster}"
+_VERSIONS = """CREATE TABLE IF NOT EXISTS {db}.schema_migrations{on_cluster} (
+    version UInt32,
+    applied_at DateTime64(3, 'UTC') DEFAULT now64(3)
+)
+ENGINE = {engine:ReplacingMergeTree}
+ORDER BY version"""
 
 #: Version -> statements. Placeholders: {db}, {on_cluster}, {settings}, {ttl_days} and
 #: {engine:<Name>[:<args>]} for an engine that becomes Replicated<Name> on a cluster.
@@ -301,6 +191,8 @@ _COLUMN = re.compile(
     r"^    (?:ADD COLUMN IF NOT EXISTS )?([a-z_]+) (.+?)(?: (?:CODEC|DEFAULT).*)?,?$", re.MULTILINE
 )
 _ENGINE = re.compile(r"\{engine:(\w+)(?::(\w+))?\}")
+_CREATED = re.compile(r"CREATE (?:TABLE|MATERIALIZED VIEW) IF NOT EXISTS \{db\}\.(\w+)")
+_TTL_MOMENT = re.compile(r"^TTL (.+) \+ INTERVAL", re.MULTILINE)
 _TTL_DAYS = re.compile(r"(?:toIntervalDay\((\d+)\)|INTERVAL (\d+) DAY)")
 
 
@@ -313,6 +205,37 @@ def column_types(table: str) -> Dict[str, str]:
             if named and named.group(1) == table:
                 types.update(_COLUMN.findall(statement))
     return types
+
+
+@lru_cache(maxsize=None)
+def filled_columns(table: str) -> Tuple[str, ...]:
+    """The columns of ``table`` the sync fills, in order: all but ClickHouse's own stamp."""
+    return tuple(column for column in column_types(table) if column != "synced_at")
+
+
+def _created(statements: Iterable[str]) -> Tuple[str, ...]:
+    """The tables and views ``statements`` create, in order."""
+    return tuple(name for statement in statements for name in _CREATED.findall(statement))
+
+
+def _ttl_moments(statements: Iterable[str]) -> Dict[str, str]:
+    """The tables of ``statements`` with a retention TTL, and the moment it counts from."""
+    return {
+        table: moment
+        for statement in statements
+        for table in _CREATED.findall(statement)
+        for moment in _TTL_MOMENT.findall(statement)
+    }
+
+
+_HISTORY = [_VERSIONS, *(s for version in sorted(MIGRATIONS) for s in MIGRATIONS[version])]
+
+#: Every table this version creates, in creation order.
+TABLES = _created(_HISTORY)
+#: The tables with a retention TTL, and the moment it counts from.
+TTL_MOMENTS = _ttl_moments(_HISTORY)
+TELEMETRY_TABLES = _created(telemetry.STATEMENTS)
+TELEMETRY_TTL_MOMENTS = _ttl_moments(telemetry.STATEMENTS)
 
 
 def _engine(name: str, version: Optional[str], cluster: str) -> str:
@@ -342,19 +265,22 @@ def render(statement: str, settings: AnalyticsSettings) -> str:
 
 
 def _bootstrap(settings: AnalyticsSettings) -> List[str]:
-    on_cluster = f" ON CLUSTER {settings.cluster}" if settings.cluster else ""
-    return [
-        f"CREATE DATABASE IF NOT EXISTS {settings.database}{on_cluster}",
-        render(
-            """CREATE TABLE IF NOT EXISTS {db}.schema_migrations{on_cluster} (
-    version UInt32,
-    applied_at DateTime64(3, 'UTC') DEFAULT now64(3)
-)
-ENGINE = {engine:ReplacingMergeTree}
-ORDER BY version""",
-            settings,
-        ),
-    ]
+    return [render(_DATABASE, settings), render(_VERSIONS, settings)]
+
+
+def _version(version: int, settings: AnalyticsSettings) -> List[str]:
+    """What one version runs, and the record that it did."""
+    recorded = f"INSERT INTO {{db}}.schema_migrations (version) VALUES ({version})"
+    return [render(statement, settings) for statement in (*MIGRATIONS[version], recorded)]
+
+
+def _telemetry_settings(settings: AnalyticsSettings) -> AnalyticsSettings:
+    """``settings`` with the collector's database and retention in place of the history's."""
+    return replace(
+        settings,
+        database=settings.telemetry_database,
+        retention_days=settings.telemetry_retention_days,
+    )
 
 
 def _telemetry(settings: AnalyticsSettings) -> List[str]:
@@ -362,27 +288,20 @@ def _telemetry(settings: AnalyticsSettings) -> List[str]:
     EXISTS``. None with telemetry off."""
     if not settings.telemetry:
         return []
-    own = replace(
-        settings,
-        database=settings.telemetry_database,
-        retention_days=settings.telemetry_retention_days,
-    )
-    on_cluster = f" ON CLUSTER {settings.cluster}" if settings.cluster else ""
+    own = _telemetry_settings(settings)
+    return [render(statement, own) for statement in (_DATABASE, *telemetry.STATEMENTS)]
+
+
+def _after_bootstrap(settings: AnalyticsSettings, versions: Iterable[int]) -> List[str]:
     return [
-        f"CREATE DATABASE IF NOT EXISTS {own.database}{on_cluster}",
-        *(render(statement, own) for statement in telemetry.STATEMENTS),
+        *(statement for version in versions for statement in _version(version, settings)),
+        *_telemetry(settings),
     ]
 
 
 def statements(settings: AnalyticsSettings) -> List[str]:
     """Everything ``init`` runs on an empty ClickHouse, in order (``--print-sql``)."""
-    rendered = _bootstrap(settings)
-    for version in sorted(MIGRATIONS):
-        rendered += [render(s, settings) for s in MIGRATIONS[version]]
-        rendered.append(
-            f"INSERT INTO {settings.database}.schema_migrations (version) VALUES ({version})"
-        )
-    return rendered + _telemetry(settings)
+    return _bootstrap(settings) + _after_bootstrap(settings, sorted(MIGRATIONS))
 
 
 def print_sql(settings: AnalyticsSettings) -> str:
@@ -408,52 +327,35 @@ def init(client: HistoryClient, settings: AnalyticsSettings) -> InitResult:
     each table's TTL to the configured retention if it differs."""
     for statement in _bootstrap(settings):
         client.command(statement)
-    result = InitResult()
     done = set(applied_versions(client, settings))
-    for version in sorted(MIGRATIONS):
-        if version in done:
-            continue
-        for statement in MIGRATIONS[version]:
-            client.command(render(statement, settings))
-        client.command(
-            f"INSERT INTO {settings.database}.schema_migrations (version) VALUES ({version})"
-        )
-        result.applied.append(version)
-    for statement in _telemetry(settings):
+    result = InitResult(applied=[version for version in sorted(MIGRATIONS) if version not in done])
+    for statement in _after_bootstrap(settings, result.applied):
         client.command(statement)
-    on_cluster = f" ON CLUSTER {settings.cluster}" if settings.cluster else ""
-    for kept in _retentions(settings):
-        for table, days in ttl_days(client, kept.database, kept.moments).items():
-            if days == kept.days:
+    for kept, moments in _retentions(settings):
+        for table, days in ttl_days(client, kept.database, moments).items():
+            if days == kept.retention_days:
                 continue
             # Only new parts get the new TTL at once; existing ones on their next merge
             # (a full rewrite of 30 days of history is not what a setting change asks).
             client.command(
-                f"ALTER TABLE {kept.database}.{table}{on_cluster} MODIFY TTL "
-                f"{kept.moments[table]} + INTERVAL {kept.days} DAY "
-                f"SETTINGS materialize_ttl_after_modify = 0"
+                render(
+                    f"ALTER TABLE {{db}}.{table}{{on_cluster}} MODIFY TTL "
+                    f"{moments[table]} + INTERVAL {{ttl_days}} DAY "
+                    f"SETTINGS materialize_ttl_after_modify = 0",
+                    kept,
+                )
             )
-            result.retention_moved[table] = kept.days
+            result.retention_moved[table] = kept.retention_days
     return result
 
 
-class _Retention(NamedTuple):
-    database: str
-    moments: Mapping[str, str]
-    days: int
-
-
-def _retentions(settings: AnalyticsSettings) -> List[_Retention]:
-    """Each database's TTL tables, and the days they are kept."""
-    kept = [_Retention(settings.database, TTL_COLUMNS, settings.retention_days)]
+def _retentions(
+    settings: AnalyticsSettings,
+) -> List[Tuple[AnalyticsSettings, Mapping[str, str]]]:
+    """Each database (its name and retention) and its TTL tables."""
+    kept: List[Tuple[AnalyticsSettings, Mapping[str, str]]] = [(settings, TTL_MOMENTS)]
     if settings.telemetry:
-        kept.append(
-            _Retention(
-                settings.telemetry_database,
-                telemetry.TTL_MOMENTS,
-                settings.telemetry_retention_days,
-            )
-        )
+        kept.append((_telemetry_settings(settings), TELEMETRY_TTL_MOMENTS))
     return kept
 
 
@@ -508,7 +410,7 @@ def status(client: HistoryClient, settings: AnalyticsSettings) -> Status:
     )
     by_name = {str(name): (str(engine), str(full)) for name, engine, full in rows}
     applied = applied_versions(client, settings) if "schema_migrations" in by_name else []
-    needs_window = [t for t in TTL_COLUMNS if t in by_name]
+    needs_window = [t for t in TTL_MOMENTS if t in by_name]
     without = [
         t
         for t in needs_window
@@ -516,12 +418,12 @@ def status(client: HistoryClient, settings: AnalyticsSettings) -> Status:
         and f"non_replicated_deduplication_window = {DEDUP_WINDOW}" not in by_name[t][1]
     ]
     kept: Dict[str, int] = {}
-    for one in _retentions(settings):
-        kept.update(ttl_days(client, one.database, one.moments))
+    for own, moments in _retentions(settings):
+        kept.update(ttl_days(client, own.database, moments))
     missing_telemetry: List[str] = []
     if settings.telemetry:
         there = _table_names(client, settings.telemetry_database)
-        missing_telemetry = [t for t in telemetry.TABLES if t not in there]
+        missing_telemetry = [t for t in TELEMETRY_TABLES if t not in there]
     return Status(
         server_version=version,
         applied=applied,

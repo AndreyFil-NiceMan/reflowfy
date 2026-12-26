@@ -9,6 +9,9 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from manager_fakes import FakeDispatcher
+import reflowfy.reflow_manager.drive_loop as drive_loop
+from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.registry import pipeline_registry
@@ -17,9 +20,10 @@ from reflowfy.reflow_manager.dispatcher import KafkaDispatcher
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Base, Execution, Job, RateLimitState
+from reflowfy.store.token_bucket import drop_buckets, execution_bucket_key
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.reflow_manager.rate_limiter import resolve_rate_limit
-from reflowfy.reflow_manager.rate_limiter import RateLimiter, execution_bucket_key
+from reflowfy.reflow_manager.rate_limiter import RateLimiter
 from reflowfy.sources.static import StaticSource
 
 
@@ -52,17 +56,16 @@ class _Dynamic:
 
 
 @pytest.mark.parametrize(
-    "override, persisted, dynamic, expected",
+    "persisted, dynamic, expected",
     [
-        (90.0, 30.0, 20.0, 90.0),  # /run override wins
-        (None, 30.0, 20.0, 30.0),  # then what the execution persisted
-        (None, None, 20.0, 20.0),  # then define_rate_limit(params)
-        (None, None, None, 12.0),  # define_rate_limit None -> the attribute
-        (None, None, 0, None),  # 0 means unlimited, as before
+        (30.0, 20.0, 30.0),  # what the execution persisted
+        (None, 20.0, 20.0),  # then define_rate_limit(params)
+        (None, None, 12.0),  # define_rate_limit None -> the attribute
+        (None, 0, None),  # 0 means unlimited, as before
     ],
 )
-def test_precedence(override: Any, persisted: Any, dynamic: Any, expected: Any) -> None:
-    assert resolve_rate_limit(_Dynamic(dynamic), {}, override, persisted) == expected
+def test_precedence(persisted: Any, dynamic: Any, expected: Any) -> None:
+    assert resolve_rate_limit(_Dynamic(dynamic), {}, persisted) == expected
 
 
 def test_define_rate_limit_sees_the_params() -> None:
@@ -112,7 +115,7 @@ class _RatePipeline(AbstractPipeline[RuntimeParams]):
 def test_planning_persists_define_rate_limit_and_drives_with_it(db, monkeypatch) -> None:
     pipeline = _RatePipeline()
     monkeypatch.setattr(pipeline_registry, "get", lambda name: pipeline)
-    runner = PipelineRunner(ExecutionManager(db), JobManager(db), SimpleNamespace())
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
     seen: List[Any] = []
     monkeypatch.setattr(
         runner, "_drive_execution", lambda eid, name, rate: seen.append(rate) or (0, 0, 0)
@@ -130,7 +133,7 @@ def test_job_retry_travels_in_every_job_message(db, monkeypatch) -> None:
 
     pipeline = _RatePipeline(job_retry=JobRetryConfig(max_retries=3))
     monkeypatch.setattr(pipeline_registry, "get", lambda name: pipeline)
-    runner = PipelineRunner(ExecutionManager(db), JobManager(db), SimpleNamespace())
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
     monkeypatch.setattr(runner, "_drive_execution", lambda *a: (0, 0, 0))
     runner.execution_manager.create_execution("e", _RatePipeline.name, {})
     runner.run_pipeline_jobs("e", _RatePipeline.name, {})
@@ -154,7 +157,7 @@ def test_resume_of_an_old_execution_resolves_the_rate_from_the_pipeline(db, monk
     )
     db.add(Job(job_id="j", execution_id="e", job_payload={}, state="pending"))
     db.commit()
-    runner = PipelineRunner(ExecutionManager(db), JobManager(db), SimpleNamespace())
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
     seen: List[Any] = []
     monkeypatch.setattr(
         runner, "_drive_execution", lambda eid, name, rate: seen.append(rate) or (0, 0, 0)
@@ -183,8 +186,8 @@ def test_buckets_are_per_execution_and_deleted(db) -> None:
     assert limiter.consume_tokens(b, 1, 6000.0)
     rates = {s.pipeline_name: s.refill_rate for s in db.query(RateLimitState)}
     assert rates == {a: 1.0, b: 100.0}  # neither overwrote the other's rate
-    assert limiter.delete_buckets_if_ended("e1", [a]) == 1
-    assert limiter.delete_buckets_if_ended("e1", [a]) == 0
+    drop_buckets(db, "p", "e1")
+    drop_buckets(db, "p", "e1")
     assert [s.pipeline_name for s in db.query(RateLimitState)] == [b]
 
 
@@ -196,7 +199,7 @@ async def test_kafka_dispatch_without_a_rate_takes_no_token() -> None:
         def consume_tokens(self, *args: Any) -> bool:
             raise AssertionError("no bucket for an unlimited execution")
 
-    dispatcher = KafkaDispatcher("k:9092", "t", _Limiter())  # type: ignore[arg-type]
+    dispatcher = KafkaDispatcher(KafkaSettings(bootstrap_servers="k:9092", topic="t"), _Limiter())
 
     class _Producer:
         async def send_and_wait(self, **kwargs: Any) -> None:
@@ -217,13 +220,7 @@ def test_the_drive_loop_deletes_the_bucket_once_the_execution_ended(db) -> None:
     limiter = RateLimiter(db)
     limiter.consume_tokens("p:e", 1, 60.0)
 
-    class _Dispatcher:
-        rate_limiter = limiter
-
-        async def close(self) -> None:
-            pass
-
-    runner = PipelineRunner(ExecutionManager(db), JobManager(db), _Dispatcher())  # type: ignore[arg-type]
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
     asyncio.run(runner._drive_async("e", "p", 60.0, "me"))
     assert db.get(Execution, "e").state == "completed"
     assert db.query(RateLimitState).count() == 0
@@ -237,13 +234,7 @@ def test_a_loop_started_for_an_ended_execution_drops_its_bucket(db) -> None:
     limiter = RateLimiter(db)
     limiter.consume_tokens("p:e", 1, 60.0)
 
-    class _Dispatcher:
-        rate_limiter = limiter
-
-        async def close(self) -> None:
-            pass
-
-    runner = PipelineRunner(ExecutionManager(db), JobManager(db), _Dispatcher())
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
     asyncio.run(runner._drive_async("e", "p", 60.0, "me"))
     assert db.query(RateLimitState).count() == 0
 
@@ -253,35 +244,25 @@ def test_a_paused_execution_keeps_its_bucket(db) -> None:
     db.commit()
     limiter = RateLimiter(db)
     limiter.consume_tokens("p:e", 1, 60.0)
-    runner = PipelineRunner(
-        ExecutionManager(db), JobManager(db), SimpleNamespace(rate_limiter=limiter)
-    )
-    runner._drop_rate_bucket("e", "p:e")
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
+    runner._drop_rate_bucket("e", "p")
     assert db.query(RateLimitState).count() == 1
 
 
-def test_bucket_cleanup_errors_are_logged_not_raised(db, caplog) -> None:
-    class _Broken:
-        def delete_buckets_if_ended(self, execution_id: str, keys: Any) -> int:
-            raise RuntimeError("db down")
+def test_bucket_cleanup_errors_are_logged_not_raised(db, monkeypatch, caplog) -> None:
+    def broken(*_: Any) -> None:
+        raise RuntimeError("db down")
 
-    db.add(Execution(execution_id="e", pipeline_name="p", state="failed", plan_complete=True))
-    db.commit()
-    runner = PipelineRunner(
-        ExecutionManager(db), JobManager(db), SimpleNamespace(rate_limiter=_Broken())
-    )
-    runner._drop_rate_bucket("e", "p:e")
+    monkeypatch.setattr(drive_loop, "drop_buckets", broken)
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
+    runner._drop_rate_bucket("e", "p")
     assert "Could not delete the rate-limit bucket" in caplog.text
-    # A dispatcher without a rate limiter (test doubles) is skipped quietly.
-    PipelineRunner(ExecutionManager(db), JobManager(db), SimpleNamespace())._drop_rate_bucket(
-        "e", "p:e"
-    )
 
 
 def test_a_child_executions_depth_travels_in_every_job_message(db, monkeypatch) -> None:
     pipeline = _RatePipeline()
     monkeypatch.setattr(pipeline_registry, "get", lambda name: pipeline)
-    runner = PipelineRunner(ExecutionManager(db), JobManager(db), SimpleNamespace())
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
     monkeypatch.setattr(runner, "_drive_execution", lambda *a: (0, 0, 0))
     runner.execution_manager.create_execution("e", _RatePipeline.name, {}, depth=2)
     runner.run_pipeline_jobs("e", _RatePipeline.name, {})

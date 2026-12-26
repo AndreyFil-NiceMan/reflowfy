@@ -5,7 +5,7 @@ and (with ClickHouse) the history behind it. The plan for the real thing, combin
 UI ground work with the ClickHouse analytics design, is in [`PLAN.md`](PLAN.md). It talks to
 the Reflowfy API, which serves it at `/ui` (see Shipping) and is its only backend
 (`src/api/live.ts`). When the server has no `/config` (`REFLOWFY_API_URL=none npm run dev`), it runs on demo data instead: every pipeline, number
-and error then comes from `src/api/mockData.ts`, and a 2-second ticker in `src/api/store.ts`
+and error then comes from `src/api/mockData.ts`, and a 2-second ticker in `src/api/demo.ts`
 advances running executions. The rail says which one you are looking at.
 
 ```bash
@@ -64,17 +64,13 @@ Each store action mirrors the manager route a real client would call, so swappin
 | `pauseSchedules` / `resumeSchedules` | `POST /schedules/{pipeline}[/{schedule}]/pause` / `resume` |
 | `scheduleDlq` / `cancelDlq` / `dispatchDlq` | `POST /dlq/schedule`, `DELETE /dlq/jobs/{id}`, `POST /dlq/pipelines/{name}/dispatch` |
 
-Some screens need data the services do not serve yet (marked `PLANNED` in
-`src/api/types.ts`): a paged `GET /executions`, per-execution rate history, and job
-detail with step stats.
-
 ## Data levels
 
 Every screen works with ClickHouse off (D10 of the ClickHouse design). Settings → Data
 switches the mock between **live only** (Postgres: ~24 h, no traces), **history**
 (30 days, errors explorer, slowest steps) and **telemetry** (trace waterfalls, processes).
 Panels a level does not have are replaced by one line saying what turns them on.
-Mock answers for `/analytics/*` live in `src/api/analytics.ts`.
+The demo's answers for `/analytics/*` live in `src/api/mockAnalytics.ts`.
 
 ## Design
 
@@ -90,15 +86,22 @@ product brief.
 npm test               # unit tests: Vitest + Testing Library in jsdom (tests/unit)
 npm run test:cov       # the same with coverage; fails under 90% lines/statements/functions, 80% branches
 npm run test:e2e       # build, then the browser tests: Playwright (tests/e2e)
+npm run test:e2e:cov   # the `api` and `demo` ones with coverage of src/; fails under 98% lines, 97% branches (~6 min on 4 cores)
 ```
 
 - **Unit** (`tests/unit`). Every page and component renders on a memory router (`render.tsx`
-  `renderAt`), once on the demo data (`noApi()`) and once against `fakeApi.ts`. That is an
-  in-memory API installed as `fetch` that answers what the real API answers, field for field.
+  `renderAt`), once on the demo data (`noApi()`) and once against `tests/fake/api.ts`. That is an
+  in-memory deployment installed as `fetch` that answers what the real API answers, field for field.
   It keeps every request, so a test can check what the console sent (`api.sent`), and it can
   refuse any route (`api.fail`). The store is one module-level object, so `renderAt` loads the
   modules fresh for each test.
-- **Browser** (`tests/e2e`, `playwright.config.ts`). Two `vite preview` servers:
+- **Browser** (`tests/e2e`, `playwright.config.ts`). Most run in `api`, the others on two
+  `vite preview` servers:
+  - `api` gives each test a deployment of its own, over HTTP (`server.ts`): the build at `/ui` under
+    the API's Content-Security-Policy, and `tests/fake/api.ts` behind it. A test changes the
+    deployment (`api.db`), refuses a route (`api.fail`), pushes a live update (`api.streams`), reads
+    what the console sent (`api.sent`), or takes the server away (`server.down`, `server.hold`).
+    What the console does with any answer belongs here.
   - `demo`, on :4173 with no API behind it, runs every page and action on the demo data with
     nothing else running.
   - `live`, on :4174, proxies to a real API (`REFLOWFY_API_URL`, default the e2e stack's :8003)
@@ -113,6 +116,8 @@ npm run test:e2e       # build, then the browser tests: Playwright (tests/e2e)
 
     It skips when no API answers. Start the stack with `./scripts/e2e_dev.sh up` from the repo
     root. `REFLOWFY_API_TOKEN` signs in when the API needs a token.
+- `test:e2e:cov` writes the report to `coverage-e2e/index.html`. The little that is left is guards
+  no reader can reach and options of the shadcn parts that the console does not use.
 - Every browser test fails on a console error or an uncaught exception
   (`tests/e2e/fixtures.ts`). The only errors it ignores are the expected 404s of API routes on
-  the demo server.
+  the demo server, and in `api` the answers the test asked for.

@@ -421,9 +421,9 @@ class TestDLQRetryAndArchive:
         stats = client.get("/stats/dlq", params={"pipeline_name": REQUIRED_BATCH}).json()
         assert stats["total_dlq_jobs"] >= 2
 
-        # Only the bad one is left: nothing runs, so the error comes back as a 500.
+        # Only the bad one is left: nothing runs, and the answer says why.
         failed = client.post(f"/dlq/pipelines/{REQUIRED_BATCH}/dispatch")
-        assert failed.status_code == 500, failed.text
+        assert failed.status_code == 400, failed.text
         assert "needed" in failed.json()["detail"]
         assert client.get(f"/dlq/jobs/{bad}").json()["retry_count"] == 2
 

@@ -13,9 +13,11 @@ from unittest.mock import patch, MagicMock
 from typer.testing import CliRunner
 
 from reflowfy.cli.main import app
+from reflowfy.cli.utils import get_package_path
 
 pytestmark = [pytest.mark.e2e]
 runner = CliRunner()
+CHART = get_package_path() / "helm" / "reflowfy"
 
 
 @pytest.fixture
@@ -61,7 +63,7 @@ class TestDeployCommand:
         self, mock_chart_path, mock_subprocess, temp_workspace
     ):
         """Deploy should construct a valid helm upgrade --install command."""
-        mock_chart_path.return_value = "/fake/chart/path"
+        mock_chart_path.return_value = CHART
         mock_subprocess.run.return_value = MagicMock(returncode=0)
         mock_subprocess.CalledProcessError = Exception
         mock_subprocess.DEVNULL = -1
@@ -104,7 +106,7 @@ class TestDeployCommand:
     @patch("reflowfy.cli.commands.deploy.get_helm_chart_path")
     def test_deploy_with_keda_enabled(self, mock_chart_path, mock_subprocess, temp_workspace):
         """Deploy with --keda should include KEDA configuration."""
-        mock_chart_path.return_value = "/fake/chart/path"
+        mock_chart_path.return_value = CHART
         mock_subprocess.run.return_value = MagicMock(returncode=0)
         mock_subprocess.CalledProcessError = Exception
         mock_subprocess.DEVNULL = -1
@@ -141,7 +143,7 @@ class TestDeployCommand:
     @patch("reflowfy.cli.commands.deploy.get_helm_chart_path")
     def test_deploy_without_keda(self, mock_chart_path, mock_subprocess, temp_workspace):
         """Deploy without --keda should disable it and set worker replicas."""
-        mock_chart_path.return_value = "/fake/chart/path"
+        mock_chart_path.return_value = CHART
         mock_subprocess.run.return_value = MagicMock(returncode=0)
         mock_subprocess.CalledProcessError = Exception
         mock_subprocess.DEVNULL = -1
@@ -175,7 +177,7 @@ class TestDeployCommand:
     @patch("reflowfy.cli.commands.deploy.get_helm_chart_path")
     def test_deploy_with_external_postgres(self, mock_chart_path, mock_subprocess, temp_workspace):
         """Deploy with --no-deploy-postgres should use external DB config."""
-        mock_chart_path.return_value = "/fake/chart/path"
+        mock_chart_path.return_value = CHART
         mock_subprocess.run.return_value = MagicMock(returncode=0)
         mock_subprocess.CalledProcessError = Exception
         mock_subprocess.DEVNULL = -1
@@ -217,7 +219,7 @@ class TestDeployCommand:
         self, mock_chart_path, mock_subprocess, temp_workspace
     ):
         """Deploy with --postgres-image should set repo and tag."""
-        mock_chart_path.return_value = "/fake/chart/path"
+        mock_chart_path.return_value = CHART
         mock_subprocess.run.return_value = MagicMock(returncode=0)
         mock_subprocess.CalledProcessError = Exception
         mock_subprocess.DEVNULL = -1
@@ -272,7 +274,7 @@ class TestDeployCommand:
     @patch("reflowfy.cli.commands.deploy.get_helm_chart_path")
     def test_deploy_with_image_pull_secret(self, mock_chart_path, mock_subprocess, temp_workspace):
         """Deploy with --image-pull-secret should set the secret name."""
-        mock_chart_path.return_value = "/fake/chart/path"
+        mock_chart_path.return_value = CHART
         mock_subprocess.run.return_value = MagicMock(returncode=0)
         mock_subprocess.CalledProcessError = Exception
         mock_subprocess.DEVNULL = -1

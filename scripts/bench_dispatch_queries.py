@@ -66,7 +66,6 @@ async def benchmark(engine, rate):
         )
         db.commit()
         loop = drive_loop.DriveLoop(ExecutionManager(db), JobManager(db), None)
-        track = dict(finished=-1, progress_at=0, warned_at=0, lease_checked_at=0)
         event.listen(engine, "before_cursor_execute", observe)
         try:
             with (
@@ -79,8 +78,9 @@ async def benchmark(engine, rate):
                 patch.object(drive_loop, "utc_now", lambda: now),
                 patch.dict(os.environ, REFLOWFY_RATE_SCHEDULER="1"),
             ):
+                state = drive_loop.LoopState(progress_at=0, warned_at=0)
                 for _ in range(30):
-                    await loop._drive_step(key, "p", None, "unused", "me", track)
+                    await loop._drive_step(key, "p", None, "unused", "me", state)
         finally:
             event.remove(engine, "before_cursor_execute", observe)
             db.query(Job).filter_by(execution_id=key).delete()

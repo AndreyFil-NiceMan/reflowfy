@@ -11,8 +11,8 @@ Two scopes use the same :class:`ConnectionPool`:
   loop that drives it), and ``reflowfy test`` one per job send: a
   Kafka producer belongs to the loop that started it, so a pool never outlives its loop.
 - **A job's pool**, which a ``@destination(per_record=True)`` gives its routed destinations. It
-  carries the job's request budget and takes its connections from the loop's pool when
-  one is open (else keeps its own, closed with the job).
+  takes its connections from the loop's pool when one is open (else keeps its own, closed
+  with the job).
 
 A destination never closes a pooled connection: ``close()`` only releases it. The pool
 closes connections idle for ``DESTINATION_POOL_IDLE_SECONDS`` (default 300), all of them
@@ -100,43 +100,24 @@ class _Entry:
 
 
 class ConnectionPool:
-    """Connections keyed by a destination's ``_connection_key()``, shared by destinations.
-
-    ``request_limit`` is a job's budget of requests in flight across all its
-    destinations (``@destination(per_record=True)``); a loop's pool has none.
-    """
+    """Connections keyed by a destination's ``_connection_key()``, shared by destinations."""
 
     def __init__(
         self,
-        request_limit: Optional[int] = None,
         idle_seconds: Optional[float] = None,
         name: str = "job",
     ) -> None:
-        self.request_limit = request_limit
         self.idle_seconds = idle_seconds
         self.name = name
         self._entries: Dict[str, _Entry] = {}
         self._held: Dict[int, List[_Entry]] = {}
         self._locks: Dict[str, asyncio.Lock] = {}
-        self._requests: Optional[asyncio.Semaphore] = None
         self._health: Dict[str, float] = {}
         self._health_locks: Dict[str, asyncio.Lock] = {}
         # Evicted while held: closed on their last release, or with the pool.
         self._retired: Set[_Entry] = set()
         # The loop's pool this (job) pool takes its connections from, once it asked.
         self._parent: Optional["ConnectionPool"] = None
-
-    @property
-    def requests(self) -> Optional[asyncio.Semaphore]:
-        """One budget of requests in flight for every destination of the job (or None).
-
-        Created on first use, inside the loop that sends.
-        """
-        if self.request_limit is None:
-            return None
-        if self._requests is None:
-            self._requests = asyncio.Semaphore(self.request_limit)
-        return self._requests
 
     def _delegate(self) -> Optional["ConnectionPool"]:
         """The loop's pool, when this is a job's pool and the loop has one."""

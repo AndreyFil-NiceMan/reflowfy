@@ -17,6 +17,7 @@ import urllib3
 from elasticsearch import Elasticsearch
 
 from reflowfy.core.exceptions import PermanentDestinationError
+from reflowfy.destinations import connected
 from reflowfy.sources.mock import MockSource
 from reflowfy.testing import UnmockedCallError, mock_network
 from reflowfy.testing.cassette import (
@@ -467,22 +468,18 @@ class TestKafka:
         assert len(session.refused) == 1
         assert "allow_network=True" in str(session.refused[0])
 
-    async def test_passthrough_connects_as_aiokafka_does(self, monkeypatch) -> None:
-        import reflowfy.testing.cassette as cassette_mod
+    async def test_passthrough_connects_as_aiokafka_does(self) -> None:
         from aiokafka.client import AIOKafkaClient
+        from aiokafka.errors import KafkaConnectionError
 
-        calls: List[Any] = []
-
-        async def bootstrap(self: Any) -> str:
-            calls.append(self)
-            return "connected"
-
-        monkeypatch.setattr(cassette_mod, "_kafka_bootstrap", bootstrap)
-        client = AIOKafkaClient(bootstrap_servers="localhost:1")
+        original = AIOKafkaClient.bootstrap
         with activate(Session("passthrough")) as session:
-            assert await client.bootstrap() == "connected"
+            assert AIOKafkaClient.bootstrap is not original
+            with pytest.raises(KafkaConnectionError, match="Unable to bootstrap"):
+                await AIOKafkaClient(bootstrap_servers="localhost:1").bootstrap()
 
-        assert calls == [client] and session.refused == []
+        assert session.refused == []
+        assert AIOKafkaClient.bootstrap is original
 
 
 class TestIBMMQ:
@@ -511,14 +508,47 @@ class TestIBMMQ:
             raise PermanentDestinationError("ibm_mq", "its own connect")
 
         monkeypatch.setattr(ibm_mq, "_load_client", no_client)
-        original = getattr(ibm_mq.IBMMQDestination, "_connect")
         with activate(Session("passthrough")) as session:
-            assert getattr(ibm_mq.IBMMQDestination, "_connect") is not original
+            assert connected.connection_guard is not None
             with pytest.raises(PermanentDestinationError, match="its own connect"):
                 await self._destination().send([{"id": 1}])
 
         assert session.refused == []
-        assert getattr(ibm_mq.IBMMQDestination, "_connect") is original
+        assert connected.connection_guard is None
+
+
+class TestADestinationOfTheProject:
+    """One whose client no patch here knows is refused too, without being named anywhere."""
+
+    async def test_replay_refuses_its_connection_naming_the_class(self) -> None:
+        opened: List[str] = []
+
+        class LedgerDestination(connected.ConnectedDestination[object]):
+            def _connection_key(self) -> str:
+                return "ledger"
+
+            async def _open(self) -> object:
+                opened.append("ledger")
+                return object()
+
+            @staticmethod
+            async def _close_connection(connection: object) -> None: ...
+
+            async def _probe(self) -> bool:
+                return True
+
+            async def send(self, records: Any, metadata: Any = None) -> None:
+                await self._connection()
+
+        with activate(Session("replay")) as session:
+            with pytest.raises(UnmockedCallError, match="a connection of LedgerDestination"):
+                await LedgerDestination({}).send([{"id": 1}])
+        assert len(session.refused) == 1 and opened == []
+        assert "allow_network=True" in str(session.refused[0])
+
+        with activate(Session("passthrough")):
+            await LedgerDestination({}).send([{"id": 1}])
+        assert opened == ["ledger"]
 
 
 class TestRabbitMQ:
@@ -535,23 +565,17 @@ class TestRabbitMQ:
         assert len(session.refused) == 1
         assert "allow_network=True" in str(session.refused[0])
 
-    async def test_passthrough_connects_as_aiormq_does(self, monkeypatch) -> None:
+    async def test_passthrough_connects_as_aiormq_does(self) -> None:
         import aiormq
 
-        from reflowfy.testing import rabbitmq_layer
-
-        calls: List[Any] = []
-
-        async def connect(self: Any) -> str:
-            calls.append(self)
-            return "connected"
-
-        monkeypatch.setattr(rabbitmq_layer, "_original_connect", connect)
-        connection = aiormq.Connection("amqp://localhost:1")
+        original = aiormq.Connection.connect
         with activate(Session("passthrough")) as session:
-            assert await connection.connect() == "connected"
+            assert aiormq.Connection.connect is not original
+            with pytest.raises(aiormq.exceptions.AMQPConnectionError):
+                await aiormq.Connection("amqp://localhost:1").connect()
 
-        assert calls == [connection] and session.refused == []
+        assert session.refused == []
+        assert aiormq.Connection.connect is original
 
     def test_a_client_that_is_not_installed_is_left_out(self, monkeypatch) -> None:
         import sys

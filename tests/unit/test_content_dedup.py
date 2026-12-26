@@ -106,7 +106,7 @@ def test_a_setting_that_only_contains_auth_counts():
     ],
 )
 def test_every_name_of_a_credential_is_kept_out(key):
-    from reflowfy.execution.content_dedup import without_secrets
+    from reflowfy.core.secrets import without_secrets
 
     assert without_secrets({"headers": {key: "x", "author": 1, "AUTHOR_ID": 2}}) == {
         "headers": {"author": 1, "AUTHOR_ID": 2}
@@ -136,6 +136,28 @@ def test_a_credential_that_is_an_object_is_not_hashed_by_its_address(caplog):
         "dedup_account_unknown",
         "dedup_literal_credential",
     ]
+
+
+def test_a_secret_with_an_auth_type_is_not_remarked_on(caplog, monkeypatch):
+    """``auth_type`` was taken for a literal credential: "Use secret()", though it does."""
+    from reflowfy import secret
+    from reflowfy.destinations.api import api_destination
+    from reflowfy.execution import content_dedup
+
+    def identity(token, headers):
+        made = api_destination("http://x/y", auth_type="bearer", auth_token=token, headers=headers)
+        return content_dedup.destination_identity(made)
+
+    monkeypatch.setenv("T", "v")
+    content_dedup._REMARKED.clear()
+    caplog.set_level("INFO", logger=content_dedup.logger.name)
+    identity(secret("T"), {})
+    assert caplog.records == []
+    # What is hashed stays as it was, auth_type too: another hash sends records again.
+    kept = identity(secret("T"), {"passwd": "p", "X-OAuth": "o", "Cookie": "c"})
+    assert kept["config"]["headers"] == {"passwd": "p", "Cookie": "c"}
+    assert kept["credential"] == "6b1a7cae26b3b2c571ccc65b1ba238db700ce608c63de30d9cdc55c960653a00"
+    assert [r.event for r in caplog.records] == ["dedup_literal_credential"]  # X-OAuth
 
 
 def test_credentials_in_a_list_count_too():

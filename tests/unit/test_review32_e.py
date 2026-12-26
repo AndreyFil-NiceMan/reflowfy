@@ -21,7 +21,7 @@ from unittest.mock import MagicMock
 import reflowfy.reflow_manager.app as app_module
 from reflowfy import AbstractPipeline, RuntimeParams, pipeline_registry
 from reflowfy.api.routes import create_pipeline_routes
-from reflowfy.execution.distributed_executor import ExecutionStatus
+from reflowfy.api.run_client import AcceptedRun
 from reflowfy.reflow_manager.database import get_db
 from reflowfy.reflow_manager.manager import ReflowManager
 from reflowfy.store.models import Base, Execution, Job
@@ -185,11 +185,8 @@ class _Records(logging.Handler):
 
 def test_the_api_logs_a_run_it_handed_to_the_manager_as_accepted(accepted_pipeline: Any) -> None:
     executor = MagicMock()
-    executor.execute.return_value = ExecutionStatus(
-        execution_id="exec-r32e",
-        pipeline_name=accepted_pipeline.name,
-        state=ExecutionState.RUNNING,
-        metadata={"mode": "local"},
+    executor.start.return_value = AcceptedRun(
+        "exec-r32e", accepted_pipeline.name, "http://manager", mode="local"
     )
     app = FastAPI()
     create_pipeline_routes(app, accepted_pipeline, executor)

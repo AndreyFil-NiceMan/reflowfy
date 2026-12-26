@@ -7,17 +7,15 @@ all start executions. Each used to check the pipeline and its params in its own 
 """
 
 import logging
-import os
-import socket
 import threading
 import time
-import uuid
-from typing import Any, Callable, Dict, Optional, Set
+from typing import Any, Callable, Dict, Iterable, NamedTuple, Optional, Set
 
 from sqlalchemy.orm import Session
 
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
+from reflowfy.reflow_manager.lease import new_owner
 from reflowfy.store.db_errors import TRANSIENT_DB_ERRORS, next_backoff
 from reflowfy.store.states import ExecutionState
 
@@ -26,10 +24,6 @@ logger = logging.getLogger(__name__)
 # The run threads still going (on_thread_of_its_own), for stop_runs to wait on.
 _runs: Set[threading.Thread] = set()
 _runs_lock = threading.Lock()
-
-
-class PipelineNotFoundError(ValueError):
-    """No pipeline of that name is registered in this process (``/run`` answers 404)."""
 
 
 class InvalidParametersError(ValueError):
@@ -44,16 +38,20 @@ def check_runnable(pipeline_name: str, runtime_params: Dict[str, Any]) -> Any:
     """
     from reflowfy.core.registry import pipeline_registry
 
-    pipeline = pipeline_registry.get(pipeline_name)
-    if pipeline is None:
-        raise PipelineNotFoundError(
-            f"Pipeline '{pipeline_name}' not found in registry"
-            f"{pipeline_registry.describe_missing(pipeline_name)}"
-        )
+    pipeline = pipeline_registry.require(pipeline_name)
     errors = pipeline.validate_parameters(pipeline.apply_defaults(dict(runtime_params)))
     if errors:
         raise InvalidParametersError(f"Invalid parameters: {'; '.join(errors)}")
     return pipeline
+
+
+class StagedRun(NamedTuple):
+    """A run whose execution is in a transaction still open; :func:`start_staged` starts
+    it once that has committed."""
+
+    execution_id: str
+    pipeline_name: str
+    runtime_params: Dict[str, Any]
 
 
 def stage_execution(
@@ -68,32 +66,46 @@ def stage_execution(
     reason: Optional[str] = None,
     parent_execution_id: Optional[str] = None,
     depth: int = 0,
-) -> None:
+) -> StagedRun:
     """Check the pipeline can run, then add its execution to ``db``'s transaction.
+
+    In a savepoint: a row the database refuses must not undo the other runs its caller
+    stages in the same transaction.
 
     ``triggered_by`` (an ``ExecutionTrigger``) says which scheduler staged it.
 
     Nothing is committed. The caller commits it together with its own record of the
     start (the DLQ job marked ``completed``, the schedule's ``next_run_at`` advanced)
-    and only then calls :func:`start_in_background`. So a crash or a failed commit in
+    and only then calls :func:`start_staged`. So a crash or a failed commit in
     between can no longer leave an execution running while the DLQ job or schedule
     still looks due (a second run on the next poll): either both are saved or
     neither. An execution saved but never started is ``pending`` with no plan, which
     startup recovery fails with "the manager stopped while planning".
     """
     check_runnable(pipeline_name, runtime_params)
-    ExecutionManager(db).create_execution(
-        execution_id=execution_id,
-        pipeline_name=pipeline_name,
-        runtime_params=runtime_params,
-        rate_limit=rate_limit,
-        record_rate_limit=record_rate_limit,
-        reason=reason,
-        parent_execution_id=parent_execution_id,
-        depth=depth,
-        commit=False,
-        triggered_by=triggered_by,
-    )
+    with db.begin_nested():
+        ExecutionManager(db).create_execution(
+            execution_id=execution_id,
+            pipeline_name=pipeline_name,
+            runtime_params=runtime_params,
+            rate_limit=rate_limit,
+            record_rate_limit=record_rate_limit,
+            reason=reason,
+            parent_execution_id=parent_execution_id,
+            depth=depth,
+            commit=False,
+            triggered_by=triggered_by,
+        )
+    return StagedRun(execution_id, pipeline_name, runtime_params)
+
+
+def start_staged(
+    new_runner: Callable[[], Any], runs: Iterable[StagedRun], log: logging.Logger
+) -> None:
+    """Start committed runs, each on a thread of its own: driven inline a run would hold
+    the poll for as long as it ran."""
+    for run in runs:
+        start_in_background(new_runner, *run, log=log)
 
 
 def start_in_background(
@@ -221,7 +233,7 @@ def fail_run(db: Session, execution_id: str, error: str, log: logging.Logger) ->
                     )
             else:
                 jobs.cancel_unstarted_jobs(execution_id)
-            manager.update_execution_state(execution_id, ExecutionState.FAILED, error_message=error)
+            manager.end_execution(execution_id, ExecutionState.FAILED, error_message=error)
             return
         except TRANSIENT_DB_ERRORS:
             backoff = next_backoff(backoff)
@@ -259,7 +271,7 @@ def fail_unless_driven(db: Session, execution_id: str, exc: Exception) -> None:
     it. Not while another loop or planner holds its lease: that one still runs it."""
     from reflowfy.reflow_manager.drive_loop import DRIVER_LEASE_SECONDS
 
-    owner = f"recover:{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+    owner = new_owner("recover")
     try:
         db.rollback()
         manager = ExecutionManager(db)

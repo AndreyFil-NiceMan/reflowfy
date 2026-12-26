@@ -17,11 +17,7 @@ PostgreSQL: internal ({{ .Release.Name }}-postgresql:5432)
 {{- else }}
 PostgreSQL: external ({{ .Values.postgresql.external.host }}:{{ .Values.postgresql.external.port }})
 {{- end }}
-{{- if .Values.kafka.enabled }}
-Kafka:      internal ({{ .Release.Name }}-kafka:9092)
-{{- else }}
 Kafka:      external ({{ .Values.kafka.external.bootstrapServers }})
-{{- end }}
 Topic:      {{ include "reflowfy.kafka.topic" . }}
 
 Pods:   kubectl get pods -l app.kubernetes.io/instance={{ .Release.Name }}
@@ -47,5 +43,3 @@ cert-manager makes it, create it:
   kubectl create secret tls {{ . }} -n {{ $.Release.Namespace }} --cert=tls.crt --key=tls.key
 {{- end }}
 {{- end }}
-
-See GETTING_STARTED.md for more.

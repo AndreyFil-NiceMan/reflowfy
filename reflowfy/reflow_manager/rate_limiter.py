@@ -2,11 +2,11 @@
 
 import time
 from datetime import datetime
-from typing import Any, Dict, NamedTuple, Optional, Sequence, Tuple
-from sqlalchemy import delete, exists
+from typing import Any, Dict, NamedTuple, Optional, Tuple
 from sqlalchemy.orm import Session
 from reflowfy.core.abstract_pipeline import rate_value
 from reflowfy.core.exceptions import pipeline_step
+from reflowfy.reflow_manager.execution import ExecutionFinished, ExecutionNotFound
 from reflowfy.store import db_clock
 from reflowfy.store.insert_missing import insert_missing
 from reflowfy.store.models import Execution, Job, RateLimitState
@@ -14,11 +14,11 @@ from reflowfy.store.states import ExecutionState, JobState
 from reflowfy.observability.logging import get_logger
 from reflowfy.store.token_bucket import (
     accrue,
-    database_now,
+    bucket_now,
+    execution_bucket_key,
     lock_bucket,
     locked_now,
     record_bucket_key,
-    utc_now,
 )
 
 logger = get_logger(__name__)
@@ -43,21 +43,12 @@ class _Held(NamedTuple):
     taken_at: float  # time.monotonic()
 
 
-def execution_bucket_key(pipeline_name: str, execution_id: str) -> str:
-    """The token bucket of one execution.
-
-    Per execution, not per pipeline: two executions of one pipeline running at once
-    each get their own rate instead of overwriting each other's refill rate.
-    """
-    return f"{pipeline_name}:{execution_id}"
-
-
 class RateLimiter:
     """
     Token bucket rate limiter with database-backed state.
 
     One bucket per key — the drive loop uses one per execution
-    (:func:`execution_bucket_key`) — with persistent state that survives restarts
+    (:func:`~reflowfy.store.token_bucket.execution_bucket_key`) — with persistent state that survives restarts
     and works across multiple instances.
 
     All rate limits in the public API are expressed in **jobs per minute**;
@@ -78,37 +69,14 @@ class RateLimiter:
 
     def _now(self) -> datetime:
         """The clock every bucket is kept by: the database's, shared by all hosts."""
-        return database_now(self.db)
-
-    def delete_buckets_if_ended(self, execution_id: str, keys: Sequence[str]) -> int:
-        """Delete these buckets only while the execution is in a terminal state.
-
-        One statement, so a /retry-failed that reopens the execution (and whose new loop
-        recreates them) cannot fall between the check and the delete.
-        """
-        ended = exists().where(
-            Execution.execution_id == execution_id,
-            Execution.state.in_(ExecutionState.TERMINAL),
-        )
-        result: Any = self.db.execute(
-            delete(RateLimitState)
-            .where(RateLimitState.pipeline_name.in_(list(keys)), ended)
-            .execution_options(synchronize_session=False)
-        )
-        self.db.commit()
-        return int(result.rowcount or 0)
-
-    def ensure_bucket(self, key: str, rate_per_minute: float, commit: bool = True) -> None:
-        """Create the bucket ``key`` at this rate if it is missing, else set its rate.
-
-        The record bucket (records per minute) is made here, by the drive loop, before
-        any job of the run is dispatched: workers only take from it, so a bucket they
-        find missing means the run ended.
-        """
-        self.set_bucket_rate(key, rate_per_minute, commit=commit)
+        return bucket_now(self.db)
 
     def set_bucket_rate(self, key: str, rate_per_minute: float, commit: bool = True) -> None:
         """Set the bucket ``key`` to this rate, creating it if missing (0: no limit now).
+
+        The drive loop makes the record bucket (records per minute) with it before any job
+        of the run is dispatched: workers only take from it, so one they find missing means
+        the run ended.
 
         A rate changed mid-run (``PATCH /executions/{id}/rate-limit``): the tokens it
         accrued at the old rate are kept, capped at the new burst; takers follow the new
@@ -207,11 +175,9 @@ class RateLimiter:
             self.db.rollback()
             return True
 
-        # Calculate how many tokens should have been added
         new_tokens, now, stepped_back = accrue(state, clock)
 
         if new_tokens >= count:
-            # Only update state when we actually consume a token
             ahead = min(spare, int(new_tokens - count), int(state.refill_rate * AHEAD_SECONDS))
             state.tokens = new_tokens - count - ahead
             state.last_update = now
@@ -225,7 +191,6 @@ class RateLimiter:
             self.db.commit()
             return False
 
-        # Release the lock without changes
         self.db.rollback()
         return False
 
@@ -264,15 +229,12 @@ class RateLimiter:
         if self._use_held(pipeline_name, rate_limit):
             return True
 
-        # Calculate how long to wait between tokens
         wait_per_token = 1.0 / self._tokens_per_second(rate_limit)
 
         while True:
-            # Try to consume a token
             if self.consume_tokens(pipeline_name, 1, rate_limit, jobs - 1):
                 return True
 
-            # Check if we've exceeded max wait time
             elapsed = time.time() - start_time
             if elapsed >= max_wait:
                 return False
@@ -304,7 +266,6 @@ class RateLimiter:
 def _resolve(
     pipeline: Any,
     runtime_params: Dict[str, Any],
-    override: Optional[float],
     persisted: Optional[float],
     *,
     attribute: str,
@@ -314,8 +275,6 @@ def _resolve(
 
     The hook is ``define_<attribute>``.
     """
-    if override is not None:
-        return rate_value(override, f"The /run {attribute}", unit)
     if persisted is not None:
         return rate_value(persisted, f"The execution's {attribute}", unit)
     name = getattr(pipeline, "name", "?")
@@ -334,19 +293,16 @@ def _resolve(
 def resolve_rate_limit(
     pipeline: Any,
     runtime_params: Dict[str, Any],
-    override: Optional[float] = None,
     persisted: Optional[float] = None,
 ) -> Optional[float]:
     """The rate (jobs/min) an execution runs at; None = unlimited.
 
-    Precedence: the ``/run`` override > the rate persisted on the execution (what an
-    earlier run of it resolved, reused on resume) > ``pipeline.define_rate_limit(params)``
+    Precedence: the rate persisted on the execution (the one it was started with, else what
+    its planning resolved, reused on resume) > ``pipeline.define_rate_limit(params)``
     > the ``rate_limit`` attribute. ``define_rate_limit`` returning None falls through to
     the attribute. There is no global default: nothing set means unlimited.
     """
-    return _resolve(
-        pipeline, runtime_params, override, persisted, attribute="rate_limit", unit="jobs"
-    )
+    return _resolve(pipeline, runtime_params, persisted, attribute="rate_limit", unit="jobs")
 
 
 def resolve_record_rate_limit(
@@ -356,13 +312,11 @@ def resolve_record_rate_limit(
 ) -> Optional[float]:
     """The records per minute an execution's workers send at; None = no record limit.
 
-    Same precedence as :func:`resolve_rate_limit`. A ``/run`` ``record_rate_limit`` is
-    saved on the execution when it is created, so it arrives here as ``persisted``.
+    Same precedence as :func:`resolve_rate_limit`.
     """
     return _resolve(
         pipeline,
         runtime_params,
-        None,
         persisted,
         attribute="record_rate_limit",
         unit="records",
@@ -370,14 +324,6 @@ def resolve_record_rate_limit(
 
 
 # ----- changing a running execution's rates -------------------------------------------
-
-
-class RateChangeRefused(Exception):
-    """The execution has ended (or does not exist): its rates can no longer change."""
-
-    def __init__(self, message: str, status_code: int) -> None:
-        super().__init__(message)
-        self.status_code = status_code
 
 
 def _move_bucket(limiter: RateLimiter, key: str, rate: Optional[float]) -> None:
@@ -415,17 +361,17 @@ def change_rate_limits(
     )
     if execution is None:
         db.rollback()
-        raise RateChangeRefused(f"Execution '{execution_id}' not found", 404)
+        raise ExecutionNotFound(execution_id)
     if execution.state in ExecutionState.TERMINAL:
         db.rollback()
-        raise RateChangeRefused(f"Execution '{execution_id}' has already finished", 409)
+        raise ExecutionFinished(execution_id)
     old = {"rate_limit": execution.rate_limit, "record_rate_limit": execution.record_rate_limit}
     new = dict(old)
     for field, value in changes.items():
         new[field] = float(value or 0)
     execution.rate_limit = new["rate_limit"]
     execution.record_rate_limit = new["record_rate_limit"]
-    execution.rate_limit_changed_at = utc_now()
+    execution.rate_limit_changed_at = db_clock.host_now()
     name = execution.pipeline_name
     limiter = RateLimiter(db)
     if "rate_limit" in changes:

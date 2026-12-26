@@ -12,22 +12,56 @@ whose ``refill_rate`` is 0 is a run whose record limit was lifted mid-run
 import math
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, NamedTuple, Optional
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, delete, exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from reflowfy.store.models import RateLimitState
+from reflowfy.store.db_clock import host_now
+from reflowfy.store.models import Execution, RateLimitState
+from reflowfy.store.states import ExecutionState
 
 # The record bucket's key is its job bucket's (``<pipeline>:<execution_id>``) plus this.
 RECORDS_SUFFIX = ":records"
 
 
+def execution_bucket_key(pipeline_name: str, execution_id: str) -> str:
+    """The job bucket of one execution.
+
+    Per execution, not per pipeline: two executions of one pipeline running at once
+    each get their own rate instead of overwriting each other's refill rate.
+    """
+    return f"{pipeline_name}:{execution_id}"
+
+
 def record_bucket_key(pipeline_name: str, execution_id: str) -> str:
     """The record bucket of one execution (records per minute), beside its job bucket."""
-    return f"{pipeline_name}:{execution_id}{RECORDS_SUFFIX}"
+    return execution_bucket_key(pipeline_name, execution_id) + RECORDS_SUFFIX
+
+
+def drop_buckets(db: Session, pipeline_name: str, execution_id: str) -> None:
+    """Delete both buckets of an execution, only while it is in a terminal state.
+
+    One statement, so a /retry-failed that reopens the execution (and whose new loop
+    recreates them) cannot fall between the check and the delete. A job still sending
+    under the record rate limit finds its bucket gone and stops.
+    """
+    ended = exists().where(
+        Execution.execution_id == execution_id,
+        Execution.state.in_(ExecutionState.TERMINAL),
+    )
+    keys = [
+        execution_bucket_key(pipeline_name, execution_id),
+        record_bucket_key(pipeline_name, execution_id),
+    ]
+    db.execute(
+        delete(RateLimitState)
+        .where(RateLimitState.pipeline_name.in_(keys), ended)
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
 
 
 def refill(
@@ -36,11 +70,6 @@ def refill(
     """The tokens a bucket holds at ``now``: what it had, plus what accrued, capped."""
     elapsed = max(0.0, (now - last_update).total_seconds())
     return min(tokens + elapsed * rate_per_second, capacity)
-
-
-def utc_now() -> datetime:
-    """This host's clock, as the naive UTC ``rate_limit_state.last_update`` is stored in."""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 # The database's own clock, in the same form. ``now()`` would be the transaction's start,
@@ -52,15 +81,16 @@ def _has_clock(session: Any) -> bool:
     return bool(session.get_bind().dialect.name == "postgresql")
 
 
-def database_now(session: Session) -> datetime:
-    """PostgreSQL's clock; this host's on another database (one host uses it).
+def bucket_now(session: Session) -> datetime:
+    """The clock ``last_update`` is kept by: PostgreSQL's; this host's on another database
+    (one host uses it). Unlike ``db_clock.utc_now`` it is read after a wait for the row.
 
     Every process that takes from a bucket has to read the same clock. With each host's
     own, two hosts 1 s apart each saw the other's last take as a second old and refilled the
     bucket for it: four workers up to 3 s apart sent 558% of the rate.
     """
     if not _has_clock(session):
-        return utc_now()
+        return host_now()
     now: datetime = session.execute(select(_DATABASE_CLOCK)).scalar_one()
     return now
 
@@ -98,7 +128,7 @@ def lock_bucket(session: Any, key: str) -> Any:
 
 def locked_now(found: Any) -> datetime:
     """The clock of a :func:`lock_bucket` row; this host's when the database gave none."""
-    now: datetime = found[1] if len(found) > 1 else utc_now()
+    now: datetime = found[1] if len(found) > 1 else host_now()
     return now
 
 

@@ -64,14 +64,12 @@ job_processing_duration_seconds = Histogram(
     buckets=(0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600),
 )
 
-# Records metrics
 records_processed_total = Counter(
     "reflowfy_records_processed_total",
     "Total number of records processed",
     ["pipeline"],
 )
 
-# Records a per-record transformation dropped with SkipRecord
 records_skipped_total = Counter(
     "reflowfy_records_skipped_total",
     "Records a per-record transformation dropped with SkipRecord",
@@ -103,57 +101,72 @@ record_rate_wait_seconds_total = Counter(
     ["pipeline"],
 )
 
-# Child runs asked for by start_pipeline / pipeline_destination. status: "requested" (a
-# job that asked for it completed; worker), "started" / "failed" (the manager's poller),
-# "dropped" (the job asked, then failed, was dropped or deduplicated; worker). pipeline is
-# the parent, target the child: both pipeline names, so the labels stay bounded.
+
+class StartOutcome:
+    """Every ``status`` label value of ``reflowfy_pipeline_starts_total``."""
+
+    REQUESTED = "requested"  # a job that asked for it completed (worker)
+    DROPPED = "dropped"  # the job asked, then failed, was dropped or deduplicated (worker)
+    STARTED = "started"  # by the manager's poller
+    FAILED = "failed"  # the manager's poller could not start it
+
+
+# Child runs asked for by start_pipeline / pipeline_destination. pipeline is the parent,
+# target the child: both pipeline names, so the labels stay bounded.
 pipeline_starts_total = Counter(
     "reflowfy_pipeline_starts_total",
     "Child pipeline runs asked for by a job (start_pipeline / pipeline_destination)",
     ["pipeline", "target", "status"],
 )
 
-# Records dropped by enable_duplicate_records=False: another job already sent them
 records_deduplicated_total = Counter(
     "reflowfy_records_deduplicated_total",
     "Total number of records not sent because another job already sent them",
     ["pipeline"],
 )
 
-# Worker metrics
 active_workers = Gauge(
     "reflowfy_active_workers",
     "Number of active workers",
 )
 
-# Pipeline execution metrics
 pipeline_executions_total = Counter(
     "reflowfy_pipeline_executions_total",
     "Total number of pipeline executions",
     ["pipeline", "mode"],
 )
 
-# Executions that completed with nothing to move. reason: no_jobs (the source planned
-# none) or no_records (jobs ran, none fetched a record).
+
+class NoDataReason:
+    """Every ``reason`` label value of ``reflowfy_executions_no_data_total``."""
+
+    NO_JOBS = "no_jobs"  # the source planned none
+    NO_RECORDS = "no_records"  # jobs ran, none fetched a record
+
+
 executions_no_data_total = Counter(
     "reflowfy_executions_no_data_total",
     "Executions that completed with no data from their source",
     ["pipeline", "reason"],
 )
 
-# Observability self-metrics
+# Observability self-metrics. The console's System page asks ClickHouse for these two by name.
+LOGS_DROPPED = "reflowfy_logs_dropped_total"
+DLQ_DEPTH = "reflowfy_dlq_depth"
+
 logs_dropped_total = Counter(
-    "reflowfy_logs_dropped_total",
+    LOGS_DROPPED,
     "Log records dropped because the Elastic ship queue was full",
 )
 
 dlq_depth = Gauge(
-    "reflowfy_dlq_depth",
+    DLQ_DEPTH,
     "Number of jobs currently in the dead-letter queue",
 )
 
 # History sync to ClickHouse (ANALYTICS_ENABLED; reflow_manager/analytics_sync.py).
-# stream: executions | jobs | job_steps | pipeline_starts.
+# stream: one of the sync's STREAMS; rows synced also has job_steps (copied with the jobs), and
+# errors has schema (the tables are not ready).
 analytics_rows_synced_total = Counter(
     "reflowfy_analytics_rows_synced_total",
     "History rows copied to ClickHouse",
@@ -198,6 +211,17 @@ live_feed_read_seconds = Histogram(
     "Time one round of the live feed took to read the executions",
     buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5),
 )
+
+
+class RecoveryResult:
+    """Every ``result`` label value of ``reflowfy_dispatch_recoveries_total``."""
+
+    CLAIMED = "claimed"  # an abandoned dispatch loop, taken over
+    FAILED = "failed"  # taking one over raised
+    PLAN_FAILED = "plan_failed"  # an abandoned plan, its run marked failed
+    SCAN_FAILED = "scan_failed"  # the sweep itself raised
+
+
 dispatch_recoveries = Counter(
     "reflowfy_dispatch_recoveries_total",
     "Online dispatch lease recovery attempts and scan failures",

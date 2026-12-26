@@ -49,21 +49,22 @@ def isolated_registry() -> Iterator[None]:
 
 
 @pytest.fixture
-def executors(monkeypatch) -> List[Dict[str, Any]]:
-    """Capture DistributedExecutor construction instead of building real HTTP clients."""
-    calls: List[Dict[str, Any]] = []
+def executors(monkeypatch) -> List[str]:
+    """Capture RunClient construction instead of building real HTTP clients."""
+    calls: List[str] = []
 
-    def fake_executor(**kwargs: Any) -> MagicMock:
-        calls.append(kwargs)
-        return MagicMock(name=f"executor-{kwargs.get('mode')}")
+    def fake_executor(manager_url: str) -> MagicMock:
+        calls.append(manager_url)
+        return MagicMock(name="run-client")
 
-    monkeypatch.setattr(api_app, "DistributedExecutor", fake_executor)
+    monkeypatch.setattr(api_app, "RunClient", fake_executor)
     return calls
 
 
 @pytest.fixture
 def no_logging_setup(monkeypatch) -> None:
     monkeypatch.setattr(api_app, "setup_logging", lambda service_name="api": None)
+    monkeypatch.setattr(api_app.process, "start", lambda service: None)
 
 
 _LISTED_KEYS = (
@@ -113,7 +114,7 @@ class TestLifespan:
             }
 
         # One client for every route; each run names its own mode.
-        assert executors == [{"reflow_manager_url": "http://mgr:9001"}]
+        assert executors == ["http://mgr:9001"]
 
     def test_startup_with_no_pipelines_adds_no_routes(
         self, monkeypatch, isolated_registry, executors, no_logging_setup, caplog
@@ -193,7 +194,7 @@ class TestLifespan:
         monkeypatch.delenv("REFLOW_MANAGER_URL", raising=False)
         _register("app_default_url")
         api_app.setup_pipeline_routes(FastAPI())
-        assert {c["reflow_manager_url"] for c in executors} == {"http://localhost:8001"}
+        assert executors == ["http://localhost:8001"]
 
 
 class TestBuiltinEndpoints:

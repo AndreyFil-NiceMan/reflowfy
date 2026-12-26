@@ -110,12 +110,16 @@ def test_the_settings_and_the_pipelines_secret_of_env_reach_the_chart(
     edited = edited.replace("LOG_JSON=true", "LOG_JSON=false")
     # What `init` used to write for this machine.
     env_file.write_text(edited.replace('ENVIRONMENT=""', "ENVIRONMENT=local"))
-    (project.path / ".env.pipelines").write_text("ORDERS_TOKEN=s3cret\n")
-    values = deployed_values(project, tmp_path / "seen", {"PIPELINE_ENV_SECRET": "pipes"})
+    (project.path / ".env.pipelines").write_text("ORDERS_TOKEN=s3cret\nDB_POOL_SIZE=9\n")
+    # A worker takes 1 for true, the chart does not.
+    parks = {"PIPELINE_ENV_SECRET": "pipes", "REFLOWFY_PARK_CHUNKS": "1"}
+    values = deployed_values(project, tmp_path / "seen", parks)
     assert values["observability.logLevel"] == "DEBUG"
     assert values["observability.logJson"] == "false"
     assert values["extraEnvFrom[0].secretRef.name"] == "pipes"
+    assert values["worker.parkChunks"] == "true"
     assert "observability.environment" not in values  # the chart's production
 
     shown = " ".join(project.cli(*DEPLOY, env={"PATH": "/usr/bin:/bin"}).text.split())
+    assert "Not used by the cluster: DB_POOL_SIZE" in shown, shown
     assert "Not sent to the cluster: ORDERS_TOKEN" in shown and "s3cret" not in shown, shown

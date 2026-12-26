@@ -7,7 +7,7 @@ from typing import Any, Dict, List, cast
 import pytest
 
 from analytics_support import FakeClickHouse, settings
-from reflowfy.analytics import schema, telemetry
+from reflowfy.analytics import schema
 from reflowfy.analytics.client import (
     DEDUP_SETTINGS,
     ClickHouseClient,
@@ -223,7 +223,7 @@ class TestRender:
     def test_single_node_tables_keep_insert_tokens(self) -> None:
         sql = schema.print_sql(settings())
         assert "ReplacingMergeTree(synced_at)" in sql and "ON CLUSTER" not in sql
-        assert sql.count("non_replicated_deduplication_window = 1000") == len(schema.TTL_COLUMNS)
+        assert sql.count("non_replicated_deduplication_window = 1000") == len(schema.TTL_MOMENTS)
         assert "INTERVAL 30 DAY" in sql and "{" not in sql.replace("{shard}", "")
         assert sql.endswith("VALUES (2);\n")
 
@@ -243,6 +243,36 @@ class TestRender:
         for table in schema.TABLES:
             assert f"rf.{table}" in sql
 
+    def test_the_tables_and_what_their_retention_counts_from_are_read_from_the_ddl(self) -> None:
+        assert schema.TABLES == (
+            "schema_migrations",
+            "executions",
+            "job_outcomes",
+            "job_steps",
+            "pipeline_starts",
+            "pipeline_hourly",
+            "pipeline_hourly_mv",
+        )
+        assert schema.TTL_MOMENTS == {
+            "executions": "toDateTime(completed_at)",
+            "job_outcomes": "toDateTime(completed_at)",
+            "job_steps": "toDateTime(completed_at)",
+            "pipeline_starts": "toDateTime(created_at)",
+            "pipeline_hourly": "hour",
+        }
+        assert schema.TELEMETRY_TTL_MOMENTS == {
+            "otel_traces": "toDateTime(Timestamp)",
+            "otel_traces_trace_id_ts": "Start",
+            **{
+                f"otel_metrics_{kind}": "TimeUnix"
+                for kind in ("gauge", "sum", "histogram", "summary", "exponential_histogram")
+            },
+        }
+        assert set(schema.TELEMETRY_TABLES) == {
+            *schema.TELEMETRY_TTL_MOMENTS,
+            "otel_traces_trace_id_ts_mv",
+        }
+
 
 class TestInit:
     def test_creates_everything_once(self) -> None:
@@ -260,13 +290,13 @@ class TestInit:
         client = FakeClickHouse()
         schema.init(client, settings())
         moved = schema.init(client, settings(retention_days=7))
-        assert moved.retention_moved == {t: 7 for t in schema.TTL_COLUMNS}
+        assert moved.retention_moved == {t: 7 for t in schema.TTL_MOMENTS}
         alters = [c for c in client.commands if "MODIFY TTL" in c]
         assert any("rf.pipeline_hourly MODIFY TTL hour + INTERVAL 7 DAY" in a for a in alters)
         assert any("toDateTime(completed_at) + INTERVAL 7 DAY" in a for a in alters)
         assert all(a.endswith("materialize_ttl_after_modify = 0") for a in alters)
-        assert schema.ttl_days(client, "rf", schema.TTL_COLUMNS) == {
-            t: 7 for t in schema.TTL_COLUMNS
+        assert schema.ttl_days(client, "rf", schema.TTL_MOMENTS) == {
+            t: 7 for t in schema.TTL_MOMENTS
         }
 
     def test_on_a_cluster_the_ttl_change_runs_on_every_node(self) -> None:
@@ -287,7 +317,7 @@ class TestInit:
         )
         client.tables["not_ours"] = ("MergeTree", "MergeTree TTL d + toIntervalDay(1)")
         client.tables["job_steps"] = ("ReplacingMergeTree", "ReplacingMergeTree(synced_at)")
-        assert schema.ttl_days(client, "rf", schema.TTL_COLUMNS) == {"executions": 12}
+        assert schema.ttl_days(client, "rf", schema.TTL_MOMENTS) == {"executions": 12}
 
 
 class TestTelemetryTables:
@@ -302,7 +332,7 @@ class TestTelemetryTables:
     def test_on_they_are_made_in_their_own_database_with_their_own_retention(self) -> None:
         sql = schema.print_sql(settings(**self.ON))
         assert "CREATE DATABASE IF NOT EXISTS otel;" in sql
-        for table in telemetry.TABLES:
+        for table in schema.TELEMETRY_TABLES:
             assert f"otel.{table}" in sql
         assert "TTL toDateTime(Timestamp) + INTERVAL 9 DAY" in sql
         assert "TTL toDateTime(completed_at) + INTERVAL 30 DAY" in sql
@@ -315,13 +345,13 @@ class TestTelemetryTables:
     def test_on_a_cluster_they_are_replicated(self) -> None:
         sql = "\n".join(schema._telemetry(settings(cluster="main", **self.ON)))
         assert "CREATE DATABASE IF NOT EXISTS otel ON CLUSTER main" in sql
-        assert sql.count("ReplicatedMergeTree(") == len(telemetry.TTL_MOMENTS)
+        assert sql.count("ReplicatedMergeTree(") == len(schema.TELEMETRY_TTL_MOMENTS)
 
     def test_each_databases_retention_moves_alone(self) -> None:
         client = FakeClickHouse()
         schema.init(client, settings(**self.ON))
         moved = schema.init(client, settings(telemetry=True, telemetry_retention_days=3))
-        assert moved.retention_moved == {t: 3 for t in telemetry.TTL_MOMENTS}
+        assert moved.retention_moved == {t: 3 for t in schema.TELEMETRY_TTL_MOMENTS}
         assert any(
             c.startswith("ALTER TABLE otel.otel_metrics_sum MODIFY TTL TimeUnix + INTERVAL 3 DAY")
             for c in client.commands
@@ -331,7 +361,7 @@ class TestTelemetryTables:
         client = FakeClickHouse()
         schema.init(client, settings())
         found = schema.status(client, settings(**self.ON))
-        assert found.missing_telemetry == list(telemetry.TABLES)
+        assert found.missing_telemetry == list(schema.TELEMETRY_TABLES)
         assert found.ready  # the sync does not write them
 
 
@@ -356,7 +386,7 @@ class TestStatus:
         schema.init(client, settings())
         found = schema.status(client, settings())
         assert found.ready and found.applied == [1, 2]
-        assert found.retention_days == {t: 30 for t in schema.TTL_COLUMNS}
+        assert found.retention_days == {t: 30 for t in schema.TTL_MOMENTS}
 
     def test_a_table_that_would_keep_a_resent_batch_twice_is_named(self) -> None:
         client = FakeClickHouse()

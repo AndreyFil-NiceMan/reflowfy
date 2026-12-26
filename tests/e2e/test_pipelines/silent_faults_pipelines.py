@@ -253,6 +253,7 @@ def e2e_fault_read_s3(records: List[Any], runtime_params: FaultSourceParams) -> 
         "endpoint_url": "{{ bucket_server }}",
         "aws_access_key_id": "e2e",
         "aws_secret_access_key": "e2e",
+        "page_size": None,  # boto3's own
     }
     params = {**runtime_params, "bucket_server": f"http://127.0.0.1:{server.server_port}"}
     try:

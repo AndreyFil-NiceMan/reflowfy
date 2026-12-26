@@ -126,7 +126,7 @@ async def test_kafka_lag_over_the_threshold_is_the_reason_the_job_gets(
         assert group == "downstream"
         return 500
 
-    monkeypatch.setattr(destination, "_get_producer", producer)
+    monkeypatch.setattr(destination, "_connection", producer)
     monkeypatch.setattr(destination, "_get_consumer_lag", lag)
 
     with health_reasons() as reasons:
@@ -171,7 +171,7 @@ async def test_the_workers_job_error_names_what_the_probe_saw(
     async def record(execution_id: str, job_id: str, stats: JobStats) -> None:
         updates.append(stats)
 
-    monkeypatch.setattr(worker, "_update_job_in_db", record)
+    monkeypatch.setattr(worker, "_save_outcome", record)
     payload = {
         "schema_version": 2,
         "execution_id": "e-r32b",

@@ -8,7 +8,6 @@ in-memory capture, and the network is answered by mocks or a recorded fixture.
 """
 
 import copy
-import inspect
 from dataclasses import dataclass, field
 from typing import (
     Any,
@@ -29,13 +28,14 @@ from reflowfy.core.authoring_checks import refuse_unplannable
 from reflowfy.core.literal import literal_params
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import run_coroutine_sync
-from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
+from reflowfy.core.push_pipeline import PushPipeline
+from reflowfy.core.runtime_params import RECORDS_PARAM
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.core.start_buffer import StartBuffer, collect_starts
 from reflowfy.core.planning import PlannedJob, ResolvedPlan
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.pool import loop_pool_scope
-from reflowfy.destinations.record import RecordDestination
+from reflowfy.destinations.record import targets_of
 from reflowfy.execution.job_runner import (
     log_job_dropped,
     log_skipped_records,
@@ -43,7 +43,7 @@ from reflowfy.execution.job_runner import (
     preview_runtime_params,
     run_job_records,
 )
-from reflowfy.execution.transformation_runner import AppliedStep
+from reflowfy.execution.transformation_runner import AppliedStep, step_name, watching_steps
 from reflowfy.factories.source_factory import SourceFactory
 from reflowfy.observability.context import log_context
 from reflowfy.observability.logging import get_logger
@@ -60,7 +60,7 @@ from reflowfy.testing.cassette import (
 from reflowfy.testing.destinations import CaptureDestination
 from reflowfy.testing.result import JobResult, PipelineResult
 from reflowfy.testing.transforms import run_step
-from reflowfy.transformations.base import BaseTransformation, as_transformations
+from reflowfy.transformations.base import BaseTransformation
 from reflowfy.core.exceptions import TransformationError
 
 logger = get_logger("testing")
@@ -104,9 +104,8 @@ def resolve_pipeline(pipeline: PipelineRef) -> "AbstractPipeline[Any]":
 def private_copy(pipeline: "AbstractPipeline[Any]") -> "AbstractPipeline[Any]":
     """A shallow copy of ``pipeline`` for one test run.
 
-    A run instruments the copy's ``define_transformations`` (to know which step is
-    running, and to freeze or record steps), so the registered instance, shared by
-    every run in the process, is never touched.
+    The registered instance is shared by every run in the process: what a hook sets on
+    ``self`` in a test stays with that test.
     """
     return copy.copy(pipeline)
 
@@ -201,75 +200,38 @@ def _of_job(per_job: Optional[List[Any]], job: int) -> Any:
     return per_job[job] if per_job is not None and job < len(per_job) else None
 
 
-@dataclass
-class _Progress:
-    job: int = 0
-    resolutions: int = 0
+class _Watcher:
+    """Tells the session which step is running, and swaps in frozen/recording steps."""
 
+    def __init__(self, session: Session, hooks: StepHooks) -> None:
+        self._session = session
+        self._hooks = hooks
+        self.job = 0
+        """The index of the job running now."""
 
-def _instrument(
-    fork: "AbstractPipeline[Any]", session: Session, hooks: StepHooks, progress: _Progress
-) -> None:
-    """Tell the session which step is running, and swap in frozen/recording steps.
+    def resolving(self) -> None:
+        self._session.in_job = True
+        self._session.current_step = None
 
-    The runner re-resolves ``define_transformations`` before every step and then
-    applies the step at the position it has reached, so the n-th resolution of a
-    job comes right before step n. That is all the bookkeeping this needs, and it
-    leaves the step objects themselves (and their ``isinstance``) alone.
-    """
-    original = fork.define_transformations
-
-    def swap(resolved: Any) -> List[Any]:
-        steps: List[Any] = as_transformations(resolved, original)
-        position = progress.resolutions
-        progress.resolutions += 1
-        if position < len(steps):
-            step = steps[position]
-            names = [str(getattr(s, "name", "<unknown>")) for s in steps[: position + 1]]
-            name = names[-1]
-            use = step_use(name, names.count(name))
-            job_index = progress.job
-            if name in hooks.frozen:
-                steps[position] = _FrozenStep(
-                    name,
-                    _of_job(hooks.outputs.get(use), job_index),
-                    _of_job(hooks.written.get(use), job_index),
-                )
-            elif name in hooks.capture:
-                steps[position] = _RecordingStep(
-                    step,
-                    session,
-                    lambda out, written: hooks.captured.setdefault(use, {}).update(
-                        {job_index: (out, written)}
-                    ),
-                )
-            session.current_step = name
-        return steps
-
-    def start() -> None:
-        session.in_job = True
-        session.current_step = None
-
-    define_transformations: Callable[..., Any]
-    if inspect.iscoroutinefunction(original):
-        # An async hook stays async, so the runner awaits it on the job's loop.
-
-        async def define_transformations_async(
-            records: List[Any], runtime_params: Any
-        ) -> List[Any]:
-            start()
-            return swap(await original(records, runtime_params))
-
-        define_transformations = define_transformations_async
-    else:
-
-        def define_transformations_sync(records: List[Any], runtime_params: Any) -> List[Any]:
-            start()
-            return swap(original(records, runtime_params))
-
-        define_transformations = define_transformations_sync
-
-    setattr(fork, "define_transformations", define_transformations)
+    def chosen(self, chain: List[Any]) -> Any:
+        step, hooks, job = chain[-1], self._hooks, self.job
+        names = [step_name(s) for s in chain]
+        name = names[-1]
+        use = step_use(name, names.count(name))
+        self._session.current_step = name
+        if name in hooks.frozen:
+            return _FrozenStep(
+                name, _of_job(hooks.outputs.get(use), job), _of_job(hooks.written.get(use), job)
+            )
+        if name in hooks.capture:
+            return _RecordingStep(
+                step,
+                self._session,
+                lambda out, written: hooks.captured.setdefault(use, {}).update(
+                    {job: (out, written)}
+                ),
+            )
+        return step
 
 
 # ---------------------------------------------------------------------------
@@ -320,13 +282,9 @@ def _pipeline_targets(destination: Any, records: List[Any]) -> List[Tuple[Any, L
     """The ``pipeline_destination``s among what a job would send to, with their records."""
     from reflowfy.destinations.pipeline import PipelineDestination
 
-    if isinstance(destination, PipelineDestination):
-        return [(destination, list(records))]
-    if not isinstance(destination, RecordDestination):
-        return []
     found: Dict[int, Tuple[Any, List[Any]]] = {}
     for record in records:
-        for target in destination.destinations_for(record):
+        for target in targets_of(destination, record):
             if isinstance(target, PipelineDestination):
                 found.setdefault(id(target), (target, []))[1].append(record)
     return list(found.values())
@@ -383,8 +341,7 @@ def execute(
     ``depth`` is the run's place in a chain of started pipelines (0: started by a user).
     """
     result = PipelineResult(pipeline=fork.name, params=flat)
-    progress = _Progress()
-    _instrument(fork, session, hooks or StepHooks(), progress)
+    watcher = _Watcher(session, hooks or StepHooks())
     refused_before = len(session.refused)  # one mock_http session can serve several runs
     capture = CaptureDestination()
     # The manager's merge, so a job sees what it would in production (a PushPipeline
@@ -406,7 +363,7 @@ def execute(
                 job_params=dict(planned.params),
             )
             result.jobs.append(job)
-            progress.job, progress.resolutions = job.index, 0
+            watcher.job = job.index
             session.main_sources.add(id(sub))
             patch_sources()
             starts = StartBuffer(depth=depth)
@@ -417,6 +374,7 @@ def execute(
                         pipeline_name=job_params.get("pipeline_name"),
                     ),
                     collect_starts(buffer=starts),
+                    watching_steps(watcher),
                 ):
                     # What the manager does to every job at planning: a source a worker
                     # could not rebuild (SourceRoundTripError) fails here too, and a

@@ -1,16 +1,10 @@
-// Shapes mirror the ReflowManager / API JSON (reflowfy/reflow_manager/app.py, stats_routes.py,
-// schedule_routes.py, dlq_routes.py). Fields the real API does not return yet are marked PLANNED.
+// The console's own shapes: `live.ts` turns the API's answers (schema.ts, generated from its
+// OpenAPI document) into them, so an answer of an older server is made whole in one place.
+import type { ExecutionRow, JobRow } from './schema'
 
-export type ExecutionState = 'pending' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled'
+export type ExecutionState = ExecutionRow['state']
 
-export type JobState =
-  | 'pending'
-  | 'dispatched'
-  | 'running'
-  | 'completed'
-  | 'failed'
-  | 'deduplicated'
-  | 'cancelled'
+export type JobState = JobRow['state']
 
 export const JOB_STATES: JobState[] = [
   'completed',
@@ -157,7 +151,7 @@ export interface Execution {
 }
 
 /** What started a run: the manager's ExecutionTrigger values (executions.triggered_by). */
-export type Trigger = 'api' | 'schedule' | 'dlq' | 'pipeline_start' | 'run_pipeline'
+export type Trigger = NonNullable<ExecutionRow['triggered_by']>
 
 export interface StepStat {
   name: string
@@ -287,12 +281,6 @@ export interface ArchivedDlqJob extends RunOptions {
 }
 
 export type ServiceStatus = 'ok' | 'degraded' | 'down'
-
-export interface ServiceHealth {
-  name: string
-  status: ServiceStatus
-  detail: string
-}
 
 /** One part of GET /system/health: manager, postgres, kafka (distributed) or workers. */
 export interface HealthComponent {

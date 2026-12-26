@@ -153,7 +153,7 @@ export function Shell() {
               )}
               {stale && (
                 <p role="status">
-                  <b className="text-warn">Not updating.</b> {pollError}. Showing the last answer.
+                  <b className="text-warn">Not updating.</b> {pollError?.replace(/\.$/, '')}. Showing the last answer.
                 </p>
               )}
             </div>

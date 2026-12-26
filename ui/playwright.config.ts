@@ -1,6 +1,8 @@
 import { defineConfig, devices } from '@playwright/test'
 
 // Browser tests of the built console (`npm run build` first; `npm run test:e2e` does both).
+// - api: each test has a deployment of its own (tests/fake/api.ts, answering as the API does, over
+//   HTTP): what the console shows of any answer, what it sends, and what it says when refused.
 // - demo: `vite preview` with no API behind it, so the console runs on its demo data. Every page
 //   and action, in a real browser, with nothing else running.
 // - live: `vite preview` proxied to a real API (REFLOWFY_API_URL, default the e2e stack on :8003,
@@ -20,7 +22,11 @@ export default defineConfig({
     trace: 'off',
     screenshot: 'only-on-failure',
   },
+  // E2E_COVERAGE=1 (npm run test:e2e:cov): what the tests ran of src/ (tests/e2e/coverage.ts).
+  globalSetup: './tests/e2e/coverage-setup.ts',
+  globalTeardown: './tests/e2e/coverage.ts',
   projects: [
+    { name: 'api', testMatch: /api\/.*\.spec\.ts/, use: { ...devices['Desktop Chrome'] } },
     { name: 'demo', testMatch: /demo\/.*\.spec\.ts/, use: { ...devices['Desktop Chrome'], baseURL: 'http://localhost:4173' } },
     { name: 'live', testMatch: /live\/.*\.spec\.ts/, fullyParallel: false, use: { ...devices['Desktop Chrome'], baseURL: 'http://localhost:4174' } },
   ],

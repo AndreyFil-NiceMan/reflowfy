@@ -2,7 +2,8 @@ import { render } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import type { Connector } from '../../src/api/types'
 import { toPipeline } from '../../src/api/live'
-import { ConnectorIcon, connectorName } from '../../src/components/ConnectorIcon'
+import { ConnectorIcon } from '../../src/components/ConnectorIcon'
+import { connectorName } from '../../src/lib/connectors'
 import { PIPELINE } from './fakeApi'
 
 const shown = (type: string, database?: string) => {

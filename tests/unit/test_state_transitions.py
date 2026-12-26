@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from manager_fakes import FakeDispatcher
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.job_retry import JobRetryConfig
 from reflowfy.core.runtime_params import RuntimeParams
@@ -23,7 +24,8 @@ from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.store.states import ExecutionState, JobState
-from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.executor import WorkerExecutor, _Park
+from reflowfy.worker.job_store import JobWrite
 from reflowfy.worker.job_stats import JobStats
 
 # The worker tests below claim jobs in a real (SQLite) database.
@@ -77,7 +79,7 @@ def _job_row(db: Session, job_id: str = "j") -> Job:
 def test_every_state_has_its_predecessors_declared():
     assert set(ExecutionState.FROM) == set(ExecutionState.ALL)
     for target, sources in ExecutionState.FROM.items():
-        # Nothing leaves a terminal state through update_execution_state.
+        # Nothing leaves a terminal state but reopen_execution.
         assert not set(sources) & set(ExecutionState.TERMINAL), target
 
 
@@ -85,7 +87,10 @@ def test_every_state_has_its_predecessors_declared():
 @pytest.mark.parametrize("target", ExecutionState.ALL)
 def test_a_settled_execution_is_never_moved(db, terminal, target):
     _execution(db, terminal)
-    assert ExecutionManager(db).update_execution_state("e", target) is None
+    manager = ExecutionManager(db)
+    ends = target in ExecutionState.TERMINAL
+    move = manager.end_execution if ends else manager.update_execution_state
+    assert move("e", target) is None
     assert _state(db) == terminal
 
 
@@ -102,11 +107,42 @@ def test_an_unknown_state_is_an_error(db):
         ExecutionManager(db).update_execution_state("e", "done")
 
 
+def test_each_way_to_move_an_execution_refuses_the_other_ones_states(db):
+    """Ending one cancels its jobs and runs its hooks: a plain move would skip both."""
+    _execution(db, "running")
+    with pytest.raises(ValueError, match="use end_execution"):
+        ExecutionManager(db).update_execution_state("e", "failed")
+    with pytest.raises(ValueError, match="does not end"):
+        ExecutionManager(db).end_execution("e", "paused")
+    assert _state(db) == "running"
+
+
+@pytest.mark.parametrize("state, cancelled", [("failed", 1), ("cancelled", 1), ("completed", 0)])
+def test_ending_an_execution_cancels_what_no_worker_started_then_tells(
+    db, monkeypatch, state, cancelled
+):
+    _execution(db, "running")
+    _job(db, "running", "j1")
+    if cancelled:
+        _job(db, "pending", "j2")
+    told = []
+    monkeypatch.setattr(
+        ExecutionManager,
+        "_notify_terminal",
+        lambda self, key, to: told.append(
+            (key, to, db.query(Job).filter_by(state="cancelled").count())
+        ),
+    )
+    ended = ExecutionManager(db).end_execution("e", state)
+    assert (ended.execution.state, ended.cancelled_jobs) == (state, cancelled)
+    assert told == [("e", state, cancelled)]  # the hooks' summary counts them
+
+
 def test_a_refused_transition_tells_no_listener(db, monkeypatch):
     _execution(db, "cancelled")
     told = []
-    monkeypatch.setattr(ExecutionManager, "notify_terminal", lambda *a: told.append(a))
-    assert ExecutionManager(db).update_execution_state("e", "failed") is None
+    monkeypatch.setattr(ExecutionManager, "_notify_terminal", lambda *a: told.append(a))
+    assert ExecutionManager(db).end_execution("e", "failed") is None
     assert told == []
 
 
@@ -131,7 +167,7 @@ def _plan(db: Session, monkeypatch) -> list:
     monkeypatch.setattr(
         PipelineRunner, "_drive_execution", lambda *a, **k: driven.append(1) or (0, 0, 0)
     )
-    runner = PipelineRunner(ExecutionManager(db), JobManager(db), dispatcher=None)  # type: ignore[arg-type]
+    runner = PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
     runner.run_pipeline_jobs("e", _OneJob.name, {})
     return driven
 
@@ -139,7 +175,7 @@ def _plan(db: Session, monkeypatch) -> list:
 def test_a_cancel_before_planning_starts_is_kept(db, monkeypatch):
     """It used to be overwritten by the planner's `running`, and the run went ahead."""
     _execution(db, "pending", pipeline_name=_OneJob.name)
-    assert ExecutionManager(db).cancel_execution("e") is not None
+    assert ExecutionManager(db).end_execution("e", "cancelled") is not None
 
     driven = _plan(db, monkeypatch)
 
@@ -163,7 +199,7 @@ def test_a_pause_before_planning_starts_plans_but_stays_paused(db, monkeypatch):
 
 
 def _runner(db: Session) -> PipelineRunner:
-    return PipelineRunner(ExecutionManager(db), JobManager(db), dispatcher=None)  # type: ignore[arg-type]
+    return PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
 
 
 def test_finalize_does_not_overwrite_a_cancel(db):
@@ -171,7 +207,7 @@ def test_finalize_does_not_overwrite_a_cancel(db):
     _execution(db, "cancelled")
     _job(db, "completed")
 
-    assert _runner(db)._finalize_execution_state("e", 1, (1, 1, 0)) == (1, 1, 0)
+    assert _runner(db)._finalize_execution_state("e", {"total": 1, "completed": 1}) == (1, 1, 0)
     assert _state(db) == "cancelled"
 
 
@@ -180,7 +216,7 @@ def test_finalize_keeps_driving_when_jobs_were_requeued_meanwhile(db):
     _execution(db)
     _job(db, "pending")
 
-    assert _runner(db)._finalize_execution_state("e", 1, (1, 0, 1)) is None
+    assert _runner(db)._finalize_execution_state("e", {"total": 1, "failed": 1}) is None
     assert _state(db) == "running"
 
 
@@ -206,7 +242,7 @@ def test_hooks_are_not_claimed_for_an_open_execution(db):
     _execution(db, "running")
     em = ExecutionManager(db)
     assert em.claim_hooks("e") is False
-    em.update_execution_state("e", "completed")
+    em.end_execution("e", "completed")
     assert em.claim_hooks("e") is True
     assert em.claim_hooks("e") is False
 
@@ -251,10 +287,57 @@ def test_a_worker_that_lost_its_job_does_not_write_it(db, db_path, taken_to):
     db.commit()
 
     stats.success = True
-    assert _run(worker._update_job_in_db("e", "j", stats)) is False
+    assert _run(worker._save_outcome("e", "j", stats)) is JobWrite.SUPERSEDED
 
     assert _job_row(db).state == taken_to
     assert stats.claim_lost and stats.outcome == JobOutcome.SUPERSEDED
+
+
+def test_a_stopped_job_that_lost_its_claim_is_superseded(db, db_path):
+    """It stopped because its run ended, but the row was no longer its to write: counted as
+    stopped, one job showed twice, under the delivery that has it too."""
+    _execution(db)
+    _job(db, "pending")
+    worker = _worker(db_path)
+    stats = _claimed(worker)
+    db.query(Job).update({"claimed_by": "another"})
+    db.commit()
+
+    stats.ending = JobOutcome.RECORD_RATE_STOPPED
+    assert _run(worker._save_outcome("e", "j", stats)) is JobWrite.SUPERSEDED
+
+    assert stats.outcome == JobOutcome.SUPERSEDED
+    assert _job_row(db).state == "running"
+
+
+def test_an_outcome_that_writes_no_row_has_no_state():
+    """It answered "completed" before: right only because nobody asked."""
+    stats = JobStats()
+    stats.success = True
+    assert stats.stored_state == "completed"
+    stats.ending = JobOutcome.REDELIVERED
+    with pytest.raises(KeyError):
+        stats.stored_state
+
+
+@pytest.mark.parametrize(
+    "ending, state",
+    [
+        (JobOutcome.RECORD_RATE_STOPPED, "cancelled"),
+        (JobOutcome.DEDUPLICATED, "failed"),
+        (None, "failed"),
+    ],
+)
+def test_a_refused_outcome_fails_the_job_unless_its_run_had_ended(db, db_path, ending, state):
+    _execution(db)
+    _job(db, "pending")
+    worker = _worker(db_path)
+    stats = _claimed(worker)
+    stats.success, stats.ending = True, ending
+
+    _run(worker._save_refused_outcome("e", "j", stats, ValueError("refused")))
+
+    assert _job_row(db).state == state and not stats.success
 
 
 def test_two_deliveries_only_the_owner_writes(db, db_path):
@@ -270,8 +353,8 @@ def test_two_deliveries_only_the_owner_writes(db, db_path):
     stale.success = False
     stale.error = "late"
     owner.success = True
-    assert _run(first._update_job_in_db("e", "j", stale)) is False
-    assert _run(second._update_job_in_db("e", "j", owner)) is True
+    assert _run(first._save_outcome("e", "j", stale)) is JobWrite.SUPERSEDED
+    assert _run(second._save_outcome("e", "j", owner)) is JobWrite.SAVED
 
     row = _job_row(db)
     assert (row.state, row.error_message) == ("completed", None)
@@ -326,7 +409,9 @@ def test_a_failed_retry_write_of_a_lost_job_writes_nothing(db, db_path):
     db.query(Job).update({"state": JobState.CANCELLED})
     db.commit()
 
-    payload = {"metadata": {"job_retry": JobRetryConfig(max_retries=2, backoff_seconds=1).to_dict()}}
+    payload = {
+        "metadata": {"job_retry": JobRetryConfig(max_retries=2, backoff_seconds=1).to_dict()}
+    }
     stats.success = False
     stats.error = "boom"
     _run(worker._finish_failed_job(payload, "e", "j", stats, ConnectionError("boom")))
@@ -365,26 +450,28 @@ def test_the_ownership_check_fails_open_on_a_database_error(db, db_path, monkeyp
 @pytest.mark.parametrize("target", ["cancelled", "failed"])
 def test_patch_state_answers_409_when_overtaken(db, monkeypatch, target):
     """The route checked "not terminal", then the drive loop settled it first."""
-    from fastapi import HTTPException
+    from fastapi.testclient import TestClient
 
     import reflowfy.reflow_manager.app as app_module
     from reflowfy.reflow_manager.manager import ReflowManager
-    from reflowfy.reflow_manager.schemas import UpdateExecutionStateRequest
 
     _execution(db)
     manager = ReflowManager(db, execution_mode="local")
-    real_update = ExecutionManager.update_execution_state
+    real_end = ExecutionManager.end_execution
 
-    def settle_then_update(self: ExecutionManager, *args: Any, **kwargs: Any) -> Any:
+    def settle_then_end(self: ExecutionManager, *args: Any, **kwargs: Any) -> Any:
         db.query(Execution).update({"state": "completed"})  # the loop got there first
         db.commit()
-        return real_update(self, *args, **kwargs)
+        return real_end(self, *args, **kwargs)
 
-    monkeypatch.setattr(ExecutionManager, "update_execution_state", settle_then_update)
-    request = UpdateExecutionStateRequest(state=target, error_message="stuck")
-    with pytest.raises(HTTPException) as caught:
-        asyncio.run(app_module.update_execution_state("e", request, manager))
-    assert caught.value.status_code == 409
+    monkeypatch.setattr(ExecutionManager, "end_execution", settle_then_end)
+    monkeypatch.setitem(
+        app_module.app.dependency_overrides, app_module.get_reflow_manager, lambda: manager
+    )
+    body = {"state": target, "error_message": "stuck"}
+    answer = TestClient(app_module.app).patch("/executions/e/state", json=body)
+    assert answer.status_code == 409
+    assert answer.json() == {"detail": "Execution 'e' has already finished"}
     assert _state(db) == "completed"
 
 
@@ -395,5 +482,47 @@ def test_once_lost_nothing_more_is_written(db, db_path):
     stats = _claimed(worker)
     stats.claim_lost = True
     stats.success = True
-    assert _run(worker._update_job_in_db("e", "j", stats)) is False
+    assert _run(worker._save_outcome("e", "j", stats)) is JobWrite.SUPERSEDED
     assert _job_row(db).state == "running"  # still the claim's; nothing written
+
+
+def test_a_claim_whose_answer_was_lost_is_still_this_deliverys(db, db_path):
+    """The commit went through before the connection did: asked again, it finds its token."""
+    _execution(db)
+    _job(db, state="dispatched", stats={"retry_count": 2})
+    worker = _worker(db_path)
+    first, again = JobStats(), JobStats()
+    assert _run(worker._claim_job_once("j", first, "token")) is None
+    assert _run(worker._claim_job_once("j", again, "token")) is None
+    for stats in (first, again):
+        assert stats.claim_token == "token" and stats.parked_sent is None
+        assert stats.earlier is not None and stats.earlier.retries == 2
+
+
+def test_a_parked_job_does_not_go_on_without_proof_that_it_is_held(monkeypatch, db_path):
+    worker = _worker(db_path)
+
+    def broken() -> Any:
+        raise RuntimeError("refused")
+
+    monkeypatch.setattr(worker, "_async_session", broken)
+    stats = JobStats()
+    stats.claim_token = "token"
+    assert _run(worker._still_owns("j", stats)) is True  # an ordinary job goes ahead
+    stats.parked_sent = 1
+    with pytest.raises(RuntimeError):
+        _run(worker._still_owns("j", stats))
+
+
+@pytest.mark.parametrize("writes", [1, 2], ids=["park", "cancelled_instead"])
+def test_a_slice_whose_position_is_not_saved_is_no_success(monkeypatch, db_path, writes):
+    worker = _worker(db_path)
+    answers = [JobWrite.EXECUTION_ENDED, JobWrite.UNSAVED][-writes:]
+
+    async def save(*args: Any, **kwargs: Any) -> JobWrite:
+        return answers.pop(0)
+
+    monkeypatch.setattr(worker, "_save_outcome", save)
+    stats = JobStats()
+    assert _run(worker._park("e", "j", stats, _Park(sent=1, total=2, resume_in=1.0), "p")) is False
+    assert (stats.ending, stats.success, answers) == (None, False, [])

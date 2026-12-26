@@ -1,0 +1,18 @@
+feature = "CLICKHOUSE_CLUSTER in the scaffolded .env"
+
+[[cover]]
+what = """The .env that `reflowfy init` writes lists CLICKHOUSE_CLUSTER (blank: one server), and
+the scaffolded compose file passes it to the manager, so `reflowfy analytics init` makes the
+tables ON CLUSTER and `reflowfy deploy` sends the chart clickhouse.cluster. It was read but
+listed nowhere: on several servers `init` made the database on one of them, and the next
+statement, answered by another, failed with "Database reflowfy does not exist"."""
+source = ["reflowfy/templates/.env.template", "reflowfy/templates/docker-compose.yml"]
+unit = [
+    "tests/unit/test_cli_deploy_history.py::test_the_env_template_names_the_variables_that_are_read",
+    "tests/unit/test_analytics_deploy.py::test_the_scaffolded_compose_forwards_analytics_from_env",
+]
+e2e = ["tests/e2e/cli/test_analytics_cli.py::test_the_cluster_named_in_the_scaffolded_env_reaches_every_statement"]
+e2e_dist = ["tests/e2e_distributed/test_deploy_history.py::test_the_values_a_deploy_sends_read_what_the_workers_did"]
+
+[cover.observability]
+none = "a setting that already existed, listed in two scaffolded files: no new outcome or decision"

@@ -24,7 +24,7 @@ from aiormq.exceptions import InvalidFrameError
 
 import reflowfy.destinations.rabbitmq as rabbit
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
-from reflowfy.core.record_rate import acknowledged_scope
+from reflowfy.core.delivery import acknowledged_scope
 from reflowfy.destinations.base import RetryConfig
 from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.rabbitmq import RabbitMQDestination, rabbitmq_destination

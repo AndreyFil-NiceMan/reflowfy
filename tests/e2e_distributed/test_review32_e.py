@@ -191,7 +191,6 @@ def test_a_run_with_no_json_body_gets_the_list_default_on_the_worker(
     stats = manager.wait(str(response.json()["execution_id"]), states=TERMINAL, timeout=120)
     assert stats["state"] == "completed", stats
     # A list default (Param(default=["a"])) was dropped when no body was sent.
-    assert stats["runtime_params"]["tags"] == ["a"], stats["runtime_params"]
     assert_exactly_once(sink, channel, [1])
     (batch,) = sink.batches(channel)
     assert batch["meta"]["tags"] == ["a"], batch

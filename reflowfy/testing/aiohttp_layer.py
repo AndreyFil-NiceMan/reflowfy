@@ -15,7 +15,6 @@ what pipeline code uses: ``status``, ``reason``, ``ok``, ``headers``, ``url``,
 
 import json as _json
 from typing import (
-    TYPE_CHECKING,
     Any,
     AsyncIterator,
     Awaitable,
@@ -31,8 +30,7 @@ import aiohttp
 from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
 
-if TYPE_CHECKING:
-    from reflowfy.testing.cassette import RawResponse, Session
+from reflowfy.testing.cassette import Patch, RawResponse, Session, current_session
 
 _original_request = aiohttp.ClientSession._request  # pyright: ignore[reportPrivateUsage]
 
@@ -80,7 +78,7 @@ class _Content:
 class ReplayedResponse:
     """A recorded or mocked answer, shaped like ``aiohttp.ClientResponse``."""
 
-    def __init__(self, method: str, url: str, raw: "RawResponse") -> None:
+    def __init__(self, method: str, url: str, raw: RawResponse) -> None:
         self.method = method
         self.url = URL(url)
         self.status = raw.status
@@ -201,9 +199,7 @@ def _request_url(session: aiohttp.ClientSession, str_or_url: Any, params: Any) -
 
 
 async def _request(self: aiohttp.ClientSession, method: str, str_or_url: Any, **kwargs: Any) -> Any:
-    from reflowfy.testing.cassette import RawResponse, current_session
-
-    session: Optional["Session"] = current_session()
+    session: Optional[Session] = current_session()
     if session is None:
         return await _original_request(self, method, str_or_url, **kwargs)
     verb = method.upper()
@@ -235,12 +231,6 @@ async def _raise_if_asked(
         await hook(response)
 
 
-def install() -> None:
-    setattr(aiohttp.ClientSession, "_request", _request)
+PATCH = Patch(aiohttp.ClientSession, "_request", _request)
 
-
-def uninstall() -> None:
-    setattr(aiohttp.ClientSession, "_request", _original_request)
-
-
-__all__: List[str] = ["ReplayedResponse", "install", "uninstall"]
+__all__: List[str] = ["PATCH", "ReplayedResponse"]

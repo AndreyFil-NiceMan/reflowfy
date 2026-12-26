@@ -156,7 +156,7 @@ def test_the_env_template_names_the_variables_that_are_read(
         if "=" in line and not line.startswith("#")
     }
     read = {*FULL, "CLICKHOUSE_EXISTING_SECRET", "OTLP_TOKEN_SECRET"}
-    fine_tuning = {"ANALYTICS_MAX_RESULT_ROWS", "CLICKHOUSE_CLUSTER", "OTEL_COLLECTOR_IMAGE"}
+    fine_tuning = {"ANALYTICS_MAX_RESULT_ROWS", "OTEL_COLLECTOR_IMAGE"}
     assert read - fine_tuning - named == set()
     assert {"KIBANA_URL", "CLICKHOUSE_DATABASE", "ANALYTICS_RETENTION_DAYS"} <= named
     prefixes = ("ANALYTICS_", "CLICKHOUSE_", "TELEMETRY_", "OTLP_")

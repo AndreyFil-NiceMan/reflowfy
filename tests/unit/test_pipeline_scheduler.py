@@ -52,7 +52,7 @@ def _make_pipeline_mock(name: str, schedules: list[ScheduledRun]) -> MagicMock:
 def _synced(sessions, pipeline) -> list:
     with patch("reflowfy.core.registry.pipeline_registry") as reg, sessions() as db:
         reg.list_all.return_value = [pipeline]
-        PipelineScheduler().sync_schedules_from_registry(db)
+        PipelineScheduler(lambda: None).sync_schedules_from_registry(db)
         db.commit()
         return db.query(PipelineSchedule).order_by(PipelineSchedule.schedule_name).all()
 
@@ -113,7 +113,7 @@ def test_a_schedule_another_manager_adds_meanwhile_is_left_to_it(sessions, monke
 
 
 def test_sync_preserves_existing_next_run():
-    scheduler = PipelineScheduler()
+    scheduler = PipelineScheduler(lambda: None)
     db = MagicMock()
 
     future = datetime(2099, 1, 1, 0, 0, 0)
@@ -161,7 +161,7 @@ def test_sync_keeps_a_paused_schedule_paused_and_says_so(paused_at, caplog, monk
     restart, even one that changes the cron expression, must not undo a pause."""
     monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)  # for caplog
     caplog.set_level(logging.INFO, logger="reflowfy.reflow_manager.pipeline_scheduler")
-    scheduler = PipelineScheduler()
+    scheduler = PipelineScheduler(lambda: None)
     db = MagicMock()
     existing = _paused_row(paused_at)
     db.query.return_value.filter.return_value.first.return_value = existing
@@ -183,7 +183,7 @@ def test_sync_keeps_a_paused_schedule_paused_and_says_so(paused_at, caplog, monk
 
 
 def test_sync_updates_changed_cron_expression():
-    scheduler = PipelineScheduler()
+    scheduler = PipelineScheduler(lambda: None)
     db = MagicMock()
 
     existing = PipelineSchedule(
@@ -211,7 +211,7 @@ def test_sync_updates_changed_cron_expression():
 
 
 def test_sync_updates_changed_params_without_touching_next_run():
-    scheduler = PipelineScheduler()
+    scheduler = PipelineScheduler(lambda: None)
     db = MagicMock()
 
     future = datetime(2099, 1, 1, 0, 0, 0)
@@ -241,7 +241,7 @@ def test_sync_updates_changed_params_without_touching_next_run():
 
 
 def test_sync_disables_unscheduled_pipeline():
-    scheduler = PipelineScheduler()
+    scheduler = PipelineScheduler(lambda: None)
     db = MagicMock()
 
     orphan_row = PipelineSchedule(
@@ -263,7 +263,7 @@ def test_sync_disables_unscheduled_pipeline():
 
 
 def test_sync_disables_removed_named_schedule_but_keeps_the_other():
-    scheduler = PipelineScheduler()
+    scheduler = PipelineScheduler(lambda: None)
     db = MagicMock()
 
     morning_row = PipelineSchedule(

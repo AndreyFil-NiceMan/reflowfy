@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowRight } from 'lucide-react'
-import type { ErrorRow } from '../api/analytics'
+import type { ErrorRow } from '../api/errorRows'
 import { useCounted, useErrorsIn, useReach, useRuns } from '../api/runs'
 import { useStatsOf, useStore } from '../api/store'
 import type { Execution } from '../api/types'

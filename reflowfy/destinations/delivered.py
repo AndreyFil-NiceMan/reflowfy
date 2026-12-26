@@ -26,11 +26,15 @@ _written: ContextVar[Optional[Tuple[object, Set[int]]]] = ContextVar(
 
 
 @contextmanager
-def one_send(owner: object) -> Generator[None, None, None]:
-    """One send of ``owner`` and its retries: a record written in it is not written again."""
-    token = _written.set((owner, set()))
+def one_send(owner: object) -> Generator[Set[int], None, None]:
+    """One send of ``owner`` and its retries: a record written in it is not written again.
+
+    Yields the positions marked so far.
+    """
+    written: Set[int] = set()
+    token = _written.set((owner, written))
     try:
-        yield
+        yield written
     finally:
         _written.reset(token)
 

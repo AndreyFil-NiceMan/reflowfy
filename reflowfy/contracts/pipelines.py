@@ -3,6 +3,7 @@
 from typing import Any, Dict, List, Optional
 
 from reflowfy.contracts._base import Answer, Json, one_of
+from reflowfy.core.record_steps import StepMode
 
 
 class ParameterInfo(Answer):
@@ -20,7 +21,7 @@ class StepInfo(Answer):
     """A step ``define_transformations`` lists with the defaults, and how it runs."""
 
     name: str
-    mode: str = one_of(("sync", "async", "per_record"), "How the step runs")
+    mode: str = one_of(StepMode.LISTED, "How the step runs")
 
 
 class SourceInfo(Answer):

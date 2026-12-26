@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
-import { mockExecutionPage } from '../../src/api/store'
+import { mockExecutionPage } from '../../src/api/demo'
 import { execution, fakeApi, history, historyStatus, noApi } from './fakeApi'
 import { onSource, pick, renderAt, titled } from './render'
 

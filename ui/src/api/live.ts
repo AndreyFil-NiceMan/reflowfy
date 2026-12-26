@@ -6,6 +6,7 @@
 import { ApiError, api, call, serverNow } from './client'
 import { stringify } from '../lib/exactJson'
 import { noRoute, schedulesOf } from '../lib/pipelines'
+import { isOpen } from '../lib/states'
 import type * as A from './schema'
 import { JOB_STATES } from './types'
 import type {
@@ -161,9 +162,6 @@ export function fromHistory(r: A.HistoryExecution, prev: Execution | undefined, 
     dlq,
   )
 }
-
-/** Not ended: it can still change. */
-export const isOpen = (state: Execution['state']) => state === 'running' || state === 'paused' || state === 'pending'
 
 /** A row of `GET /executions`. The list carries finished-job counts only; the in-flight split
  * comes from `/stats` once the execution is open (`withStats`). */
@@ -384,7 +382,7 @@ export function toJob(r: A.JobRow): Job {
     stats: {
       records_fetched: s.records_input ?? 0,
       records_sent: s.records_output ?? 0,
-      records_left: typeof s.records_left === 'number' ? s.records_left : null,
+      records_left: s.records_left ?? null,
       records_skipped: s.records_skipped ?? 0,
       records_deduplicated: s.records_deduplicated ?? 0,
       record_skip_reasons: s.record_skip_reasons ?? {},
@@ -412,15 +410,15 @@ export function toJob(r: A.JobRow): Job {
       step_retries: s.step_retries ?? {},
       retry_count: s.retry_count ?? 0,
       trace_id: s.trace_id ?? null,
-      error_history: (s.error_history ?? []).map((h) => ({ type: h.type, message: h.message, at: iso(h.at) ?? '', trace_id: typeof h.trace_id === 'string' ? h.trace_id : null })),
+      error_history: (s.error_history ?? []).map((h) => ({ type: h.type, message: h.message, at: iso(h.at) ?? '', trace_id: h.trace_id ?? null })),
       retry_scheduled: s.retry_scheduled === true,
       retry_in_seconds: s.retry_in_seconds ?? null,
       skip_reason: s.skip_reason ?? null,
       started_pipelines: s.started_pipelines ?? {},
       destinations: s.destinations ?? null,
-      destinations_failed_optional: typeof s.destinations_failed_optional === 'number' ? s.destinations_failed_optional : null,
+      destinations_failed_optional: s.destinations_failed_optional ?? null,
       destination_type: s.destination_type ?? null,
-      send_ms: typeof s.destination_write_time === 'number' && s.destination_write_time > 0 ? Math.round(s.destination_write_time * 1000) : null,
+      send_ms: s.destination_write_time ? Math.round(s.destination_write_time * 1000) : null,
     },
   }
 }

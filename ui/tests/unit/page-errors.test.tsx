@@ -90,6 +90,16 @@ describe('Errors on the API', () => {
     expect(router.state.location.search).toBe('?run=e-done-0002&view=errors&job=j-k')
   })
 
+  it('says which types are never retried, subclasses of those the default names too', async () => {
+    const api = fakeApi()
+    api.db.day = { groups: ['SqlTemplateError', 'HookResultError', 'DestinationError'].map((error_type) => errorGroup({ error_type })) }
+    await renderAt('/errors')
+    await onSource('live')
+    await waitFor(() => expect(rowOf('SqlTemplateError')).toHaveTextContent('never retried'))
+    expect(rowOf('HookResultError')).toHaveTextContent('never retried')
+    expect(rowOf('DestinationError')).not.toHaveTextContent('never retried')
+  })
+
   it('keeps what it read, and says so, when the last 24 hours cannot be read again', async () => {
     const api = fakeApi()
     api.db.day = { groups: [errorGroup({ error_type: 'ValueError', count: 3, sample_error_message: 'ValueError: x' })] }

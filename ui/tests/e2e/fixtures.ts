@@ -1,10 +1,58 @@
-// Shared by both projects: a page that fails the test on any console error or uncaught exception,
+// Shared by every project: a page that fails the test on any console error or uncaught exception,
 // so a crash the user would see as a blank panel is a failure here too.
 import { test as base, expect, type Locator, type Page } from '@playwright/test'
+import { deployment, type FakeApi } from '../fake/api'
+import { added, COVERAGE, report, type Ran } from './coverage'
+import { serve, type Served } from './server'
 
 const API_ROUTE = /^\/(config|pipelines|executions|events|schedules|dlq|archive|stats)\b/
 
-export const test = base.extend<{ errors: string[] }>({
+interface Fixtures {
+  errors: string[]
+  covered: void
+  /** The token the deployment wants (`test.use({ token: 'secret' })`); null: none. */
+  token: string | null
+  /** Whether the deployment starts with the pipelines, runs, schedule and queued run of
+   * tests/fake/api.ts; false: empty. */
+  seed: boolean
+  /** The deployment behind the page in the `api` project: change `api.db`, refuse a route
+   * (`api.fail`), read what the console sent (`api.sent`). */
+  api: FakeApi
+  /** The server in front of it: `down()`, `up()`, `hold()`. */
+  server: Served
+}
+
+export const test = base.extend<Fixtures, { ran: Ran }>({
+  token: [null, { option: true }],
+  seed: [true, { option: true }],
+  api: async ({ token, seed }, provide) => {
+    const api = deployment({ token, seed })
+    // As a deployment of this version, which serves live updates.
+    api.streams = []
+    await provide(api)
+  },
+  server: async ({ api }, provide) => {
+    const server = await serve(api)
+    await provide(server)
+    await server.down()
+  },
+  // Added up test by test: kept one by one, the coverage of the whole suite took 8 GB at the end.
+  ran: [
+    async ({}, provide) => {
+      const ran: Ran = { entries: [] }
+      await provide(ran)
+      if (ran.entries.length) await report().add(ran.entries)
+    },
+    { scope: 'worker' },
+  ],
+  covered: [
+    async ({ page, ran }, provide) => {
+      if (COVERAGE) await page.coverage.startJSCoverage({ resetOnNavigation: false })
+      await provide()
+      if (COVERAGE) ran.entries = added(ran.entries, await page.coverage.stopJSCoverage())
+    },
+    { auto: true },
+  ],
   errors: [
     async ({ page }, use, info) => {
       const demo = info.project.name === 'demo'
@@ -19,6 +67,8 @@ export const test = base.extend<{ errors: string[] }>({
         if (demo && missing && API_ROUTE.test(new URL(from).pathname)) return
         // A deployment without history answers 404 once, to the console's one question about it.
         if (missing && new URL(from).pathname === '/analytics/status') return
+        // A test of the `api` project decides what the deployment answers, refusals included.
+        if (info.project.name === 'api' && missing && !new URL(from).pathname.startsWith('/ui')) return
         errors.push(`console: ${m.text()} (${from})`)
       })
       await use(errors)
@@ -30,9 +80,9 @@ export const test = base.extend<{ errors: string[] }>({
 
 export { expect }
 
-/** Open a console route (the console uses a hash router). */
-export async function open(page: Page, route: string) {
-  await page.goto(`/#${route}`)
+/** Open a console route (the console uses a hash router); of `server`, in the `api` project. */
+export async function open(page: Page, route: string, server?: Served) {
+  await page.goto(`${server?.url ?? '/'}#${route}`)
 }
 
 /** The page's title as the breadcrumbs set it. */
@@ -55,4 +105,18 @@ export async function pick(page: Page, list: Locator, option: string | RegExp) {
 export async function openRun(page: Page, row: Locator) {
   await row.getByRole('cell').first().click()
   await expect(page.getByRole('dialog').getByRole('tablist', { name: 'Execution details' })).toBeVisible()
+}
+
+/** Stop the page's clock and the deployment's at `now`, before opening: what is drawn then does not
+ * depend on when the test runs. Timers go on. */
+export async function stopClocks(page: Page, api: FakeApi, now: number) {
+  Object.defineProperty(api, 'ahead', { get: () => now - Date.now(), configurable: true })
+  await page.clock.setFixedTime(now)
+}
+
+/** The demo's clock at `time`, before opening: it goes on from there, and `page.clock` takes it
+ * forward. The demo server's answer has a `Date`, which the console would take for the time. */
+export async function demoAt(page: Page, time: string) {
+  await page.route((url) => url.pathname === '/config', (route) => route.fulfill({ status: 404, headers: {}, body: '' }))
+  await page.clock.install({ time: new Date(time) })
 }

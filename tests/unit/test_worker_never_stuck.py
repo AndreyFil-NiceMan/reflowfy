@@ -14,24 +14,29 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from reflowfy import transformation
+from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.core import async_utils
 from reflowfy.core.async_utils import call_hook, run_in_thread
 from reflowfy.core.exceptions import (
     ForcedExit,
+    JobTimeoutError,
     PipelineError,
     TransformationError,
     UserCodeError,
     failure_type,
 )
 from reflowfy.core.job_retry import JobRetryConfig
-from reflowfy.core.record_rate import delivery_scope
+from reflowfy.core.delivery import delivery_scope
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.decorators import destination
 from reflowfy.execution.job_runner import run_job_records_async
+from reflowfy.observability import process
+from reflowfy.observability.metrics import JobOutcome
 from reflowfy.sources.base import AsyncSource, BaseSource
 from reflowfy.sources.static import StaticSource
-from reflowfy.worker import job_store, job_timeout, parking
+from reflowfy.worker import job_store, job_timeout, parking, record_claims
+from reflowfy.store.db_errors import is_unreachable
 from reflowfy.store.token_bucket import Grant
 from reflowfy.worker.consumer import KafkaJobConsumer
 from reflowfy.worker.executor import WorkerExecutor
@@ -133,11 +138,13 @@ def worker(monkeypatch) -> Any:
     ex = WorkerExecutor(database_url="postgresql://x/y")
     ex.saved = []
 
-    async def save(execution_id: str, job_id: str, stats: Any, retry_in: Any = None) -> bool:
+    async def save(
+        execution_id: str, job_id: str, stats: Any, retry_in: Any = None
+    ) -> job_store.JobWrite:
         ex.saved.append(stats)
-        return True
+        return job_store.JobWrite.SAVED
 
-    monkeypatch.setattr(ex, "_update_job_in_db", save)
+    monkeypatch.setattr(ex, "_save_outcome", save)
     return ex
 
 
@@ -391,8 +398,8 @@ async def test_a_limited_job_whose_claim_fails_is_left_to_its_lease(worker, monk
 
 
 def test_a_connect_timeout_is_an_outage_on_every_python():
-    assert job_store._connection_error(asyncio.TimeoutError())
-    assert not job_store._connection_error(ValueError())
+    assert is_unreachable(asyncio.TimeoutError())
+    assert not is_unreachable(ValueError())
 
 
 @pytest.mark.real_claim
@@ -447,7 +454,7 @@ class TestPostgresAway:
         monkeypatch.setattr(on_db, "_stop_db_wait_seconds", 0.0)
         dest = Dest()
         register(monkeypatch, Pipe(destination=dest))
-        consumer = KafkaJobConsumer("k:1", "t", database_url=rows[0])
+        consumer = KafkaJobConsumer(KafkaSettings("k:1", "t"), database_url=rows[0])
         consumer.executor, consumer.consumer = on_db, AsyncMock()
         count = Mock()
         monkeypatch.setattr(on_db, "record_job_metrics", count)
@@ -471,7 +478,7 @@ class TestPostgresAway:
         on_db.stopping = True
         down[0] = 1000
         stats = JobStats()
-        assert await on_db._persist_job("e", "j", stats) is job_store.JobWrite.UNSAVED
+        assert await on_db._save_outcome("e", "j", stats) is job_store.JobWrite.UNSAVED
 
 
 @pytest.mark.real_claim
@@ -504,9 +511,11 @@ def seen_threads(monkeypatch: Any, module: Any, name: str) -> Any:
 class TestLargeRecordsLeaveTheLoopFree:
     async def test_hashing_runs_in_a_thread(self, on_db, monkeypatch):
         """200 records of 5 MB held up the Kafka heartbeat for 15 s."""
-        threads = seen_threads(monkeypatch, job_store, "compute_record_hash")
+        threads = seen_threads(monkeypatch, record_claims, "compute_record_hash")
         monkeypatch.setattr(
-            job_store, "claim_record_hashes", AsyncMock(side_effect=lambda _, hashes, __: hashes)
+            record_claims,
+            "claim_record_hashes",
+            AsyncMock(side_effect=lambda _, hashes, __: hashes),
         )
         register(monkeypatch, Pipe())
         assert await on_db.execute_job(payload("never_stuck", dedup_check=True)) is True
@@ -570,14 +579,6 @@ class TestTheTimeLimit:
         assert await worker.execute_job(payload("never_stuck")) is True
         assert worker._job_threads is None and not await worker.is_stuck()
 
-    def test_exit_process_flushes_the_logs_first(self, monkeypatch):
-        calls: List[Any] = []
-        monkeypatch.setattr(job_timeout, "flush_tracing", lambda: calls.append("spans"))
-        monkeypatch.setattr(job_timeout.logging, "shutdown", lambda: calls.append("logs"))
-        monkeypatch.setattr(job_timeout.os, "_exit", calls.append)
-        job_timeout.exit_process()
-        assert calls == ["spans", "logs", 1]
-
 
 @pytest.fixture
 def release() -> Any:
@@ -619,12 +620,12 @@ class TestAJobThatNeverReturns:
 
         register(monkeypatch, Pipe(transformation("ns_hang")(hang)))
         exits: List[int] = []
-        monkeypatch.setattr(job_timeout, "exit_process", lambda: exits.append(1))
+        monkeypatch.setattr(process, "leave", exits.append)
         kafka = AsyncMock()
         message = SimpleNamespace(value=json.dumps(payload("never_stuck")).encode())
         kafka.getmany.return_value = {"p": [message]}
         monkeypatch.setattr("reflowfy.worker.consumer.AIOKafkaConsumer", lambda *_, **__: kafka)
-        consumer = KafkaJobConsumer("k:1", "t")
+        consumer = KafkaJobConsumer(KafkaSettings("k:1", "t"))
         consumer.executor = limit
 
         with caplog.at_level("INFO"):
@@ -667,6 +668,22 @@ class TestAJobThatNeverReturns:
         assert await limit.is_stuck()
         release.set()
         assert not await limit.is_stuck()  # its thread is idle in the pool again
+
+    async def test_a_dropped_job_that_runs_out_of_time_is_failed(self, limit, monkeypatch):
+        """Dropped with SkipJob, then given up while that was being written: it was stored as
+        completed, with the timeout as its error, and /retry-failed left it out."""
+        stats = JobStats()
+        stats.ending = JobOutcome.SKIPPED
+        stored: List[str] = []
+
+        async def finish(*_: Any) -> None:
+            stored.append(stats.stored_state)
+
+        monkeypatch.setattr(limit, "_finish_failed_job", finish)
+        stats.claim_token = "t"
+        error = JobTimeoutError("more than 1s")
+        await limit._record_failure({}, stats, "e", "j", "never_stuck", error)
+        assert stored == ["failed"] and stats.outcome is JobOutcome.FAILED
 
     async def test_an_async_step_is_cancelled_and_the_worker_goes_on(
         self, limit, rows, monkeypatch, hanging

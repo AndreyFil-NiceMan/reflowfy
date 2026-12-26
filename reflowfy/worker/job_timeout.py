@@ -11,50 +11,22 @@ Waiting for record-rate tokens or for PostgreSQL is not the job's time (:func:`n
 so at a low rate a hung call beside records that wait for tokens is noticed late.
 """
 
-import logging
 import math
 import os
 import sys
-import threading
 import time
 import traceback
-from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import FrameType
-from typing import Callable, Dict, Generator, List, Optional, Set, TypeVar, cast
+from typing import Dict, Generator, List, Optional, Set, cast
 
-from typing_extensions import ParamSpec
-
-from reflowfy.observability.tracing import flush_tracing
-
-P = ParamSpec("P")
-T = TypeVar("T")
+from reflowfy.core.async_utils import CountedThreads
+from reflowfy.sources.step_fetch import fetch_threads
 
 #: How long a cancelled job may take to clean up, and its threads to come back.
 CANCEL_GRACE_SECONDS = 10.0
 THREAD_GRACE_SECONDS = 5.0
-
-#: The threads ``await source.fetch_async()`` reads in (``sources/step_fetch.py``).
-_FETCH_THREADS = "source-fetch"
-
-
-def _frames() -> Dict[int, FrameType]:
-    """The line every thread is at."""
-    return cast(Dict[int, FrameType], getattr(sys, "_current_frames")())
-
-
-def _fetching() -> Set[int]:
-    """The fetch threads at work. A pool of its own, so :class:`JobThreads` does not see
-    them; an idle one is in the pool's own ``_worker`` loop."""
-    frames = _frames()
-    return {
-        thread.ident
-        for thread in threading.enumerate()
-        if thread.name.startswith(_FETCH_THREADS)
-        and thread.ident in frames
-        and frames[thread.ident].f_code.co_name != "_worker"
-    }
 
 
 def job_timeout_seconds() -> float:
@@ -112,41 +84,26 @@ def not_counted() -> Generator[None, None, None]:
         yield
 
 
-class JobThreads(ThreadPoolExecutor):
+class JobThreads(CountedThreads):
     """The event loop's threads while there is a limit. ``busy`` counts those still running
-    a job's code, and the fetch threads that do."""
+    a job's code, and the threads ``await source.fetch_async()`` reads in that do."""
 
     def __init__(self) -> None:
         super().__init__(thread_name_prefix="reflowfy-job")
-        self._busy: Set[int] = set()
 
-    def submit(self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> "Future[T]":
-        def run() -> T:
-            self._busy.add(threading.get_ident())
-            try:
-                return fn(*args, **kwargs)
-            finally:
-                self._busy.discard(threading.get_ident())
-
-        return super().submit(run)
+    def _at_work(self) -> Set[int]:
+        return self.running | fetch_threads.running
 
     @property
     def busy(self) -> int:
-        return len(self._busy | _fetching())
+        return len(self._at_work())
 
     def where(self) -> str:
         """The innermost lines each busy thread is at (for the log: code, no values)."""
-        frames = _frames()
+        frames = cast(Dict[int, FrameType], getattr(sys, "_current_frames")())
         stacks: List[str] = [
             "".join(traceback.format_stack(frames[ident])[-4:])
-            for ident in self._busy | _fetching()
+            for ident in self._at_work()
             if ident in frames
         ]
         return "\n".join(stacks[:3])
-
-
-def exit_process() -> None:
-    """End the process although a thread is still busy: a normal exit waits for it."""
-    flush_tracing()
-    logging.shutdown()
-    os._exit(1)

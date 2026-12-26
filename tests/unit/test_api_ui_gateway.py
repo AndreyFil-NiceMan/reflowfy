@@ -185,7 +185,7 @@ def isolated_registry() -> Iterator[None]:
 
 
 def _client(monkeypatch) -> TestClient:
-    monkeypatch.setattr(api_app, "setup_logging", lambda service_name="api": None)
+    monkeypatch.setattr(api_app.process, "start", lambda service: None)
     monkeypatch.setattr(api_app, "discover_and_load_pipelines", lambda: None)
     monkeypatch.delenv(ui.UI_DIR_ENV, raising=False)
     return TestClient(api_app.create_app())

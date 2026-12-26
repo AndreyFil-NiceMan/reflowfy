@@ -43,14 +43,21 @@ from typing import (
     overload,
 )
 
+from reflowfy.core.options import option_binder
+from reflowfy.core.record_steps import OnError, check_on_error, check_timeout
+from reflowfy.core.retry import RetryConfig
+from reflowfy.transformations.base import (
+    AsyncTransformation,
+    BaseTransformation,
+    DecoratedTransformation,
+    RecordTransformation,
+    SyncRecordTransformation,
+)
+
 if TYPE_CHECKING:
-    from reflowfy.transformations.base import DecoratedTransformation
     from typing import Awaitable, Mapping, Sequence
 
     from typing_extensions import Concatenate
-
-    from reflowfy.core.retry import RetryConfig
-    from reflowfy.transformations.base import OnError
 
     TransformFn = Callable[Concatenate[Any, Any, ...], Any]
     """Shape of a batch transformation: ``(records, runtime_params, **options) -> records``.
@@ -87,7 +94,7 @@ def transformation(
     name: Optional[str] = None,
     *,
     per_record: Literal[False] = False,
-    retry: "Optional[RetryConfig]" = None,
+    retry: Optional[RetryConfig] = None,
 ) -> Callable[["TransformFn"], "type[DecoratedTransformation]"]: ...
 
 
@@ -98,8 +105,8 @@ def transformation(
     per_record: Literal[True],
     concurrency: Optional[int] = None,
     timeout: Optional[float] = None,
-    on_error: "OnError" = "fail",
-    retry: "Optional[RetryConfig]" = None,
+    on_error: OnError = "fail",
+    retry: Optional[RetryConfig] = None,
 ) -> Callable[["RecordTransformFn"], "type[DecoratedTransformation]"]: ...
 
 
@@ -109,8 +116,8 @@ def transformation(
     per_record: bool = False,
     concurrency: Optional[int] = None,
     timeout: Optional[float] = None,
-    on_error: "OnError" = "fail",
-    retry: "Optional[RetryConfig]" = None,
+    on_error: OnError = "fail",
+    retry: Optional[RetryConfig] = None,
 ) -> Any:
     """
     Turn a function into a transformation step.
@@ -195,8 +202,6 @@ def transformation(
 
 
 def _check_retry(owner: str, retry: object) -> None:
-    from reflowfy.core.retry import RetryConfig
-
     if retry is not None and not isinstance(retry, RetryConfig):
         raise TypeError(f"{owner}: retry must be a RetryConfig or None, got {type(retry).__name__}")
 
@@ -204,12 +209,9 @@ def _check_retry(owner: str, retry: object) -> None:
 def _check_record_knobs(
     owner: str, concurrency: Optional[int], timeout: Optional[float], on_error: object
 ) -> None:
-    from reflowfy.transformations.base import check_on_error
-
     if concurrency is not None and concurrency < 1:
         raise ValueError(f"{owner}: concurrency must be >= 1")
-    if timeout is not None and timeout <= 0:
-        raise ValueError(f"{owner}: timeout must be > 0")
+    check_timeout(owner, timeout)
     check_on_error(owner, on_error)
 
 
@@ -220,16 +222,9 @@ def _decorate(
     per_record: bool,
     concurrency: Optional[int] = None,
     timeout: Optional[float] = None,
-    on_error: "OnError" = "fail",
-    retry: "Optional[RetryConfig]" = None,
+    on_error: OnError = "fail",
+    retry: Optional[RetryConfig] = None,
 ) -> "type[DecoratedTransformation]":
-    from reflowfy.transformations.base import (
-        AsyncTransformation,
-        BaseTransformation,
-        RecordTransformation,
-        SyncRecordTransformation,
-    )
-
     is_async = inspect.iscoroutinefunction(func)
     # Plain `type`: the bases are abstract until the methods below fill them in.
     base: type
@@ -279,9 +274,6 @@ def _make_class(
     func: Callable[..., Any], name: str, base: type, methods: Dict[str, Any]
 ) -> "type[DecoratedTransformation]":
     """Create (and so auto-register) the transformation class for ``func``."""
-    from reflowfy.core.options import option_binder
-    from reflowfy.transformations.base import DecoratedTransformation
-
     bind_options = option_binder(func, f"transformation {name!r}")
 
     cls = type(
@@ -292,7 +284,7 @@ def _make_class(
             **methods,
             "_bind_options": staticmethod(bind_options),
             # Read by validate_steps for the record type the return annotation promises.
-            "_transform_fn": staticmethod(func),
+            "decorated_function": staticmethod(func),
             "__doc__": func.__doc__ or f"Transformation: {name}",
             "__module__": func.__module__,
         },

@@ -29,8 +29,8 @@ class LocalDispatcher(BaseDispatcher):
     Dispatches jobs locally by running them in-process.
 
     Creates a fresh WorkerExecutor for each batch to avoid asyncpg
-    connection issues across event loop boundaries (each batch runs
-    in its own asyncio.run() via _run_async).
+    connection issues across event loop boundaries (each execution's
+    drive loop runs in its own asyncio.run()).
 
     Supports rate limiting via the same token-bucket RateLimiter
     used by KafkaDispatcher.
@@ -39,6 +39,8 @@ class LocalDispatcher(BaseDispatcher):
     execution — and closed by :meth:`close` at the end of it: a Kafka producer
     belongs to the loop that started it.
     """
+
+    mode = "local"
 
     def _create_executor(self) -> "WorkerExecutor":
         """Create a fresh WorkerExecutor instance."""

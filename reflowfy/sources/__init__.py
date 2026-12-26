@@ -1,4 +1,8 @@
-"""Source connectors with job splitting strategies."""
+"""Source connectors with job splitting strategies.
+
+Every built-in one is imported here, which registers it: a worker rebuilds a job's source
+by its class name (``SourceFactory``).
+"""
 
 from reflowfy.sources.base import BaseSource, SourceJob
 from reflowfy.core.exceptions import SourceError
@@ -8,6 +12,10 @@ from reflowfy.sources.api import (
     IDBasedAPISource,
     id_based_api_source,
 )
+from reflowfy.sources.elastic import ElasticSource, elastic_source
+from reflowfy.sources.mock import MockSource, mock_source
+from reflowfy.sources.sql import SqlSource, sql_source
+from reflowfy.sources.static import StaticSource
 
 # Optional S3 source (requires boto3)
 try:
@@ -25,8 +33,14 @@ __all__ = [
     "SourceError",
     "IDBasedAPISource",
     "id_based_api_source",
+    "ElasticSource",
+    "elastic_source",
+    "MockSource",
+    "mock_source",
+    "SqlSource",
+    "sql_source",
+    "StaticSource",
 ]
 
-# Add S3 exports only if available
 if _s3_available:
     __all__.extend(["S3Source", "s3_source"])

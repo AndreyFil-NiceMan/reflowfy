@@ -33,7 +33,8 @@ from fastapi import APIRouter, HTTPException
 
 from reflowfy.contracts import FoundRecords, SearchableSources
 from reflowfy.core.exceptions import SourceError
-from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
+from reflowfy.core.push_pipeline import PushPipeline
+from reflowfy.core.runtime_params import RECORDS_PARAM
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.run_reason import merge_reasons
 from reflowfy.core.secrets import (
@@ -55,7 +56,7 @@ router = APIRouter(route_class=DBRoute)
 
 #: The most documents one search may match: a run holds all their IDs in memory.
 MAX_DOCUMENTS = 200_000
-#: Under the API's MANAGER_TIMEOUT_SECONDS (30): it would give up on a run that then starts.
+#: Under the API's ``contracts.requests.FORWARD_TIMEOUT_SECONDS`` (30): it would give up on a run that then starts.
 SEARCH_SECONDS = 20.0
 SAMPLES = 10
 #: DEFAULT_PIT_KEEP_ALIVE, as the console says it.
@@ -285,16 +286,11 @@ def loaded_run(request: RunFoundRecordsRequest) -> LoadedRun:
         )
     params[RECORDS_PARAM] = found.ids
     where = f"Archaeologist: {name}, {asked.index}, {asked.id_field}, {json.dumps(asked.query)}"
-    run = RunPipelineRequest(
-        pipeline_name=request.pipeline_name,
-        execution_id=None,
-        runtime_params=params,
-        rate_limit=request.rate_limit,
-        record_rate_limit=request.record_rate_limit,
-        # Masked first: cut to the reason's length, half a password could show.
-        reason=merge_reasons([request.reason, mask_url_passwords_in_text(where)]),
-        mode=request.mode,
-    )
+    # Masked first: cut to the reason's length, half a password could show.
+    reason = merge_reasons([request.reason, mask_url_passwords_in_text(where)])
+    # Every other field as it was asked: one that /run does not take is refused, not lost.
+    asked_for = request.model_dump(exclude={"found", "runtime_params", "reason"})
+    run = RunPipelineRequest(**asked_for, runtime_params=params, reason=reason)
     return LoadedRun(run, name, source, asked.pit_id, len(found.ids))
 
 

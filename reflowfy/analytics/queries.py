@@ -26,6 +26,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from reflowfy.analytics.client import QueryClient
 from reflowfy.analytics.facts import SKIPPED
+from reflowfy.analytics.times import at, aware, iso, maybe_iso, to_ms
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.observability import metrics
 from reflowfy.store.states import ExecutionState, JobState
@@ -177,20 +178,6 @@ class TimeRange:
         return {"start": iso(self.start), "end": iso(self.end)}
 
 
-def at(moment: datetime) -> str:
-    """A time as a ``DateTime64(3, 'UTC')`` parameter: text, which the server parses to
-    the millisecond whatever the client's version (a ``datetime`` was sent to the second
-    by older clickhouse-connect releases, and a cursor then skipped the rest of it)."""
-    return _aware(moment).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-
-
-def _aware(moment: datetime) -> datetime:
-    """A time given without a zone is UTC (the database's clock is)."""
-    if moment.tzinfo is None:
-        return moment.replace(tzinfo=timezone.utc)
-    return moment.astimezone(timezone.utc)
-
-
 #: The years a request may name: what ``DateTime64(3)`` holds, from the epoch on.
 YEARS = range(1970, 2299)
 
@@ -200,22 +187,7 @@ def asked(moment: datetime) -> datetime:
     ends of the calendar the conversion itself overflows)."""
     if moment.year not in YEARS:
         raise QueryError(f"times are from {YEARS.start} to {YEARS.stop - 1}")
-    return _aware(moment)
-
-
-def to_ms(moment: datetime) -> datetime:
-    """``moment`` in UTC at ClickHouse's precision (``DateTime64(3)``), so a Postgres time
-    orders and pages like the copy history holds."""
-    moment = _aware(moment)
-    return moment.replace(microsecond=moment.microsecond // 1000 * 1000)
-
-
-def iso(moment: datetime) -> str:
-    return _aware(moment).isoformat()
-
-
-def _maybe_iso(moment: Any) -> Optional[str]:
-    return None if moment is None else iso(moment)
+    return aware(moment)
 
 
 def _blank_none(value: Any) -> Optional[str]:
@@ -944,7 +916,7 @@ def _error_entry(entry: Any) -> Dict[str, Any]:
     return {
         "type": str(kind),
         "message": mask_error_text(str(message)) or "",
-        "at": _maybe_iso(at),
+        "at": maybe_iso(at),
     }
 
 
@@ -980,8 +952,8 @@ def history_execution(row: Mapping[str, Any]) -> Dict[str, Any]:
         "records_deduplicated": int(row["records_deduplicated"]),
         "error_message": mask_error_text(_blank_none(row["error_message"])),
         "created_at": iso(row["created_at"]),
-        "started_at": _maybe_iso(row["started_at"]),
-        "completed_at": _maybe_iso(row["completed_at"]),
+        "started_at": maybe_iso(row["started_at"]),
+        "completed_at": maybe_iso(row["completed_at"]),
     }
 
 

@@ -175,7 +175,8 @@ class TestJobOutcomes:
         assert sink.report(channel)["records"] == 0
 
         sink.flag(channel, "fixed")
-        retry = manager.post(f"/executions/{execution}/retry-failed")
+        # Forced: a history not synced yet is a 409, and no part of this test.
+        retry = manager.post(f"/executions/{execution}/retry-failed", params={"force": "true"})
 
         assert retry.status_code == 200 and retry.json()["requeued"] == 4, retry.text
         stats = manager.wait(execution)
@@ -191,8 +192,10 @@ class TestJobOutcomes:
         none = manager.post(
             f"/executions/{execution}/retry-failed", params={"error_contains": "no such text"}
         )
+        # Forced: a history not synced yet is a 409, and no part of this test.
         some = manager.post(
-            f"/executions/{execution}/retry-failed", params={"error_contains": "injected failure"}
+            f"/executions/{execution}/retry-failed",
+            params={"force": "true", "error_contains": "injected failure"},
         )
 
         assert none.json()["requeued"] == 0
@@ -577,9 +580,9 @@ class TestElasticsearchSource:
         assert stats["state"] == "completed" and stats["total_jobs"] == 40, stats
         assert_exactly_once(sink, channel, ids(20000))
         plan = self._range_plan(execution)
-        # field_caps, min/max, one histogram and the count of docs without seq: not the
-        # 40 search_after pages of a scan
-        assert (plan["method"], plan["requests"], plan["windows"]) == ("histogram", 4, 40), plan
+        # field_caps, the check that seq holds one value, min/max, one histogram and the count of
+        # docs without seq: not the 40 search_after pages of a scan
+        assert (plan["method"], plan["requests"], plan["windows"]) == ("histogram", 5, 40), plan
         assert plan["missing_docs"] == 0, plan
 
 

@@ -62,7 +62,8 @@ def test_retry_failed_sends_a_large_job_again(
     execution = manager.run("dist_large_job", params(records=_records(1)))
     assert manager.wait(execution, timeout=120)["state"] == "failed"
 
-    response = manager.post(f"/executions/{execution}/retry-failed")
+    # Forced: a history not synced yet is a 409, and no part of this test.
+    response = manager.post(f"/executions/{execution}/retry-failed", params={"force": "true"})
     assert response.status_code == 200 and response.json()["requeued"] == 1, response.text
     stats = manager.wait(execution, timeout=120)
     assert stats["state"] == "completed", stats

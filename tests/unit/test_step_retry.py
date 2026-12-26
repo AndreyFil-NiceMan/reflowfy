@@ -37,6 +37,7 @@ from reflowfy.factories.source_factory import SourceFactory
 from reflowfy.sources.elastic import elastic_source
 from reflowfy.sources.static import StaticSource
 from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.job_store import JobWrite
 from reflowfy.worker.job_stats import JobStats
 
 FAST = dict(min_wait_seconds=0.0, max_wait_seconds=0.0, multiplier=0.0)
@@ -710,11 +711,11 @@ class TestWorkerPath:
 
         async def save(execution_id: str, job_id: str, stats: JobStats, retry_in: Any = None):
             saved.append(stats.to_dict())
-            return True
+            return JobWrite.SAVED
 
         # The database is unreachable: the claim fails open, the outcome is captured here.
         executor = WorkerExecutor(database_url="postgresql://x/y")
-        monkeypatch.setattr(executor, "_update_job_in_db", save)
+        monkeypatch.setattr(executor, "_save_outcome", save)
         executor.saved = saved  # type: ignore[attr-defined]
         yield executor
 

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from analytics_support import FakeClickHouse, settings
+from reflowfy.reflow_manager import periodic
 from reflowfy.analytics import schema
 from reflowfy.analytics.settings import AnalyticsSettings
 from reflowfy.observability import metrics
@@ -899,7 +900,7 @@ class TestTheRestOfTheManager:
         assert analytics_sync.unsynced_failed_jobs(db, "e1", clickhouse, cfg) == 1
 
         assert analytics_sync.failed_jobs_waiting(db, "e1") == 0  # analytics off
-        monkeypatch.setattr(analytics_sync, "_sync", sync)
+        monkeypatch.setitem(periodic._running, AnalyticsSync, sync)
         # The sync's thread is not running here: nothing catches up, the job waits
         assert analytics_sync.failed_jobs_waiting(db, "e1") == 1
         assert analytics_sync.failed_jobs_waiting(db, "e1", error_contains="nothing") == 0
@@ -924,9 +925,9 @@ class TestTheRestOfTheManager:
         self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
     ) -> None:
         from reflowfy.analytics.client import connection_kwargs
-        from reflowfy.api.execution_routes import MANAGER_TIMEOUT_SECONDS
+        from reflowfy.contracts.requests import SHORT_FORWARD_TIMEOUT_SECONDS
 
-        assert analytics_sync.RETRY_CHECK_SECONDS < MANAGER_TIMEOUT_SECONDS
+        assert analytics_sync.RETRY_CHECK_SECONDS < SHORT_FORWARD_TIMEOUT_SECONDS
         add_execution(db)
         add_job(db, "j1", state="failed")
         sync = make_sync(factory, clickhouse)  # a lease of 60 s: requests of up to 30
@@ -939,7 +940,7 @@ class TestTheRestOfTheManager:
             return False  # a sync with a backlog: no tick finished in time
 
         monkeypatch.setattr(sync, "catch_up", catch_up)
-        monkeypatch.setattr(analytics_sync, "_sync", sync)
+        monkeypatch.setitem(periodic._running, AnalyticsSync, sync)
         assert analytics_sync.failed_jobs_waiting(db, "e1") == 1  # a 409, in time
         [cfg] = built
         kwargs = connection_kwargs(replace(cfg, url="http://ch:8123"))
@@ -960,7 +961,7 @@ class TestTheRestOfTheManager:
         add_execution(db)
         add_job(db, "j1", state="failed")
         sync = make_sync(factory, clickhouse)
-        monkeypatch.setattr(analytics_sync, "_sync", sync)
+        monkeypatch.setitem(periodic._running, AnalyticsSync, sync)
         monkeypatch.setattr(type(sync), "interval_seconds", property(lambda self: 3600.0))
         sync.start()
         try:
@@ -998,20 +999,20 @@ class TestTheRestOfTheManager:
             release.set()
             sync.stop()
 
-    def test_nudge_wakes_the_running_sync(self, monkeypatch: Any) -> None:
-        analytics_sync.nudge(None, "running", "completed")  # none running: nothing
+    def test_nudge_wakes_the_sync(
+        self, factory: Any, clickhouse: FakeClickHouse, monkeypatch: Any
+    ) -> None:
+        sync = make_sync(factory, clickhouse)
         woken: List[bool] = []
-        fake = type("S", (), {"wake": lambda self: woken.append(True)})()
-        monkeypatch.setattr(analytics_sync, "_sync", fake)
-        analytics_sync.nudge(None, "running", "completed")
+        monkeypatch.setattr(sync, "wake", lambda: woken.append(True))
+        sync.nudge(None, "e1", "completed")
         assert woken == [True]
 
-    def test_off_it_starts_nothing(self, caplog: Any) -> None:
+    def test_off_there_is_nothing_to_start(self, caplog: Any, monkeypatch: Any) -> None:
         caplog.set_level(logging.INFO, logger=analytics_sync.__name__)
-        assert analytics_sync.init_analytics_sync(AnalyticsSettings()) is None
-        assert analytics_sync.current() is None
+        monkeypatch.delenv("ANALYTICS_ENABLED", raising=False)
+        assert analytics_sync.sync_from_env() is None
         assert any(getattr(r, "event", "") == "analytics_disabled" for r in caplog.records)
-        analytics_sync.stop_analytics_sync()  # nothing to stop
 
     def test_on_it_listens_for_ends_and_stops_cleanly(
         self, factory: Any, db: Session, clickhouse: FakeClickHouse, monkeypatch: Any
@@ -1020,16 +1021,19 @@ class TestTheRestOfTheManager:
 
         monkeypatch.setattr(analytics_sync, "SessionLocal", factory)
         monkeypatch.setattr(analytics_sync, "connect", lambda s: clickhouse)
-        monkeypatch.setattr(AnalyticsSync, "start", lambda self: None)
-        sync = analytics_sync.init_analytics_sync(settings())
+        monkeypatch.setattr(AnalyticsSync, "_run_loop", lambda self: None)
+        monkeypatch.setattr(AnalyticsSettings, "from_env", lambda: settings())
+        sync = analytics_sync.sync_from_env()
+        assert sync is not None
+        periodic.launch(sync)
         try:
-            assert sync is not None and analytics_sync.current() is sync
-            assert analytics_sync.nudge in execution._terminal_listeners
+            assert periodic.running(AnalyticsSync) is sync
+            assert sync.nudge in execution._terminal_listeners
             sync.tick()  # holds the lease now
         finally:
-            analytics_sync.stop_analytics_sync()
-        assert analytics_sync.current() is None
-        assert analytics_sync.nudge not in execution._terminal_listeners
+            periodic.stop_all()
+        assert periodic.running(AnalyticsSync) is None
+        assert sync.nudge not in execution._terminal_listeners
         # Stopping released the lease: the next manager copies at once, not a lease later
         add_execution(db)
         make_sync(factory, clickhouse, "m2").tick()

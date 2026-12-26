@@ -1,8 +1,8 @@
 """The analytics settings, read from the environment once per use."""
 
 import os
-from dataclasses import dataclass, replace
-from typing import Mapping, Optional
+from dataclasses import Field, dataclass, field, fields, replace
+from typing import Any, Dict, Mapping, Optional, Union
 from urllib.parse import urlsplit
 
 from reflowfy.core.secrets import mask_url_password
@@ -10,7 +10,7 @@ from reflowfy.core.secrets import mask_url_password
 TRUE = frozenset({"1", "true", "yes", "on"})
 
 
-def _int(env: Mapping[str, str], name: str, default: int, minimum: int = 0) -> int:
+def _int(env: Mapping[str, str], name: str, default: int, minimum: int) -> int:
     raw = env.get(name, "").strip()
     if not raw:
         return default
@@ -23,6 +23,24 @@ def _int(env: Mapping[str, str], name: str, default: int, minimum: int = 0) -> i
     return value
 
 
+def _env(
+    variable: str, default: Union[str, int], minimum: int = 0, as_written: bool = False
+) -> Any:
+    """A setting read from ``variable``; unset or blank: ``default``."""
+    metadata = {"variable": variable, "minimum": minimum, "as_written": as_written}
+    return field(default=default, metadata=metadata)
+
+
+def _read(env: Mapping[str, str], setting: "Field[Any]") -> Any:
+    name, default = setting.metadata["variable"], setting.default
+    if isinstance(default, bool):
+        return env.get(name, "").strip().lower() in TRUE
+    if isinstance(default, int):
+        return _int(env, name, default, setting.metadata["minimum"])
+    value = env.get(name, "")
+    return value if setting.metadata["as_written"] else value.strip() or str(default)
+
+
 @dataclass(frozen=True)
 class AnalyticsSettings:
     """Where history goes and how it is copied.
@@ -33,37 +51,37 @@ class AnalyticsSettings:
     CLUSTER`` with the ``Replicated`` engines.
     """
 
-    enabled: bool = False
-    url: str = ""
-    user: str = "default"
-    password: str = ""
-    database: str = "reflowfy"
-    cluster: str = ""
-    ca_certs: str = ""
-    retention_days: int = 30
-    sync_interval_seconds: int = 10
-    sync_batch: int = 10_000
-    sync_overlap_seconds: int = 30
-    lease_seconds: int = 60
-    max_hold_hours: int = 72
-    traceback_max_chars: int = 4000
+    enabled: bool = _env("ANALYTICS_ENABLED", False)
+    url: str = _env("CLICKHOUSE_URL", "")
+    user: str = _env("CLICKHOUSE_USER", "default")
+    password: str = _env("CLICKHOUSE_PASSWORD", "", as_written=True)
+    database: str = _env("CLICKHOUSE_DATABASE", "reflowfy")
+    cluster: str = _env("CLICKHOUSE_CLUSTER", "")
+    ca_certs: str = _env("CLICKHOUSE_CA_CERTS", "")
+    retention_days: int = _env("ANALYTICS_RETENTION_DAYS", 30, minimum=1)
+    sync_interval_seconds: int = _env("ANALYTICS_SYNC_INTERVAL_SECONDS", 10, minimum=1)
+    sync_batch: int = _env("ANALYTICS_SYNC_BATCH", 10_000, minimum=1)
+    sync_overlap_seconds: int = _env("ANALYTICS_SYNC_OVERLAP_SECONDS", 30)
+    lease_seconds: int = _env("ANALYTICS_SYNC_LEASE_SECONDS", 60, minimum=1)
+    max_hold_hours: int = _env("ANALYTICS_MAX_HOLD_HOURS", 72)
+    traceback_max_chars: int = _env("ANALYTICS_TRACEBACK_MAX_CHARS", 4000)
     #: Seconds one ClickHouse request may take; 0: half the lease (``request_timeout_seconds``).
     request_timeout: float = 0
-    #: The ``/analytics/*`` routes' ClickHouse user (``CLICKHOUSE_QUERY_USER``): a read-only
-    #: one, separate from the writer the sync uses. Unset: the writer's.
-    query_user: str = ""
-    query_password: str = ""
+    #: The ``/analytics/*`` routes' ClickHouse user: a read-only one, separate from the
+    #: writer the sync uses. Unset: the writer's.
+    query_user: str = _env("CLICKHOUSE_QUERY_USER", "")
+    query_password: str = _env("CLICKHOUSE_QUERY_PASSWORD", "", as_written=True)
     #: The widest time range one ``/analytics/*`` request may ask for; 0: the retention.
-    max_range_days: int = 0
+    max_range_days: int = _env("ANALYTICS_MAX_RANGE_DAYS", 0)
     #: Seconds one ``/analytics/*`` query may run (ClickHouse's ``max_execution_time``).
-    query_timeout_seconds: int = 10
+    query_timeout_seconds: int = _env("ANALYTICS_QUERY_TIMEOUT_SECONDS", 10, minimum=1)
     #: Rows one ``/analytics/*`` query may return before ClickHouse refuses it.
-    max_result_rows: int = 100_000
+    max_result_rows: int = _env("ANALYTICS_MAX_RESULT_ROWS", 100_000, minimum=1)
     #: Spans and metrics the collector writes to this ClickHouse (``telemetry.py``): their
     #: tables are made by ``analytics init`` and read by the trace and system routes.
-    telemetry: bool = False
-    telemetry_database: str = "otel"
-    telemetry_retention_days: int = 30
+    telemetry: bool = _env("TELEMETRY_ENABLED", False)
+    telemetry_database: str = _env("TELEMETRY_DATABASE", "otel")
+    telemetry_retention_days: int = _env("TELEMETRY_RETENTION_DAYS", 30, minimum=1)
 
     def __post_init__(self) -> None:
         if self.url:
@@ -103,30 +121,11 @@ class AnalyticsSettings:
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "AnalyticsSettings":
         env = os.environ if env is None else env
-        settings = cls(
-            enabled=env.get("ANALYTICS_ENABLED", "").strip().lower() in TRUE,
-            url=env.get("CLICKHOUSE_URL", "").strip(),
-            user=env.get("CLICKHOUSE_USER", "").strip() or "default",
-            password=env.get("CLICKHOUSE_PASSWORD", ""),
-            database=env.get("CLICKHOUSE_DATABASE", "").strip() or "reflowfy",
-            cluster=env.get("CLICKHOUSE_CLUSTER", "").strip(),
-            ca_certs=env.get("CLICKHOUSE_CA_CERTS", "").strip(),
-            retention_days=_int(env, "ANALYTICS_RETENTION_DAYS", 30, minimum=1),
-            sync_interval_seconds=_int(env, "ANALYTICS_SYNC_INTERVAL_SECONDS", 10, minimum=1),
-            sync_batch=_int(env, "ANALYTICS_SYNC_BATCH", 10_000, minimum=1),
-            sync_overlap_seconds=_int(env, "ANALYTICS_SYNC_OVERLAP_SECONDS", 30),
-            lease_seconds=_int(env, "ANALYTICS_SYNC_LEASE_SECONDS", 60, minimum=1),
-            max_hold_hours=_int(env, "ANALYTICS_MAX_HOLD_HOURS", 72),
-            traceback_max_chars=_int(env, "ANALYTICS_TRACEBACK_MAX_CHARS", 4000),
-            query_user=env.get("CLICKHOUSE_QUERY_USER", "").strip(),
-            query_password=env.get("CLICKHOUSE_QUERY_PASSWORD", ""),
-            max_range_days=_int(env, "ANALYTICS_MAX_RANGE_DAYS", 0),
-            query_timeout_seconds=_int(env, "ANALYTICS_QUERY_TIMEOUT_SECONDS", 10, minimum=1),
-            max_result_rows=_int(env, "ANALYTICS_MAX_RESULT_ROWS", 100_000, minimum=1),
-            telemetry=env.get("TELEMETRY_ENABLED", "").strip().lower() in TRUE,
-            telemetry_database=env.get("TELEMETRY_DATABASE", "").strip() or "otel",
-            telemetry_retention_days=_int(env, "TELEMETRY_RETENTION_DAYS", 30, minimum=1),
-        )
+        settings = cls(**{f.name: _read(env, f) for f in fields(cls) if f.metadata})
         if settings.enabled and not settings.url:
             raise ValueError("ANALYTICS_ENABLED is set but CLICKHOUSE_URL is not")
         return settings
+
+    def by_variable(self) -> Dict[str, Union[str, int]]:
+        """The settings under the names of their variables."""
+        return {f.metadata["variable"]: getattr(self, f.name) for f in fields(self) if f.metadata}

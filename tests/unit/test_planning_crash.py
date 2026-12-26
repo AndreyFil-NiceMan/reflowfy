@@ -9,18 +9,22 @@ saved and holds a heartbeated lease while it runs; recovery fails an execution w
 planner is gone and leaves one whose planner is alive alone.
 """
 
+import logging
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, List
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import create_engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
+from manager_fakes import FakeDispatcher
 import reflowfy.reflow_manager.drive_loop as loop_mod
 import reflowfy.reflow_manager.pipeline_runner as runner_mod
-import reflowfy.reflow_manager.recovery as recovery_mod
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Base, Execution, Job
@@ -67,20 +71,32 @@ def _jobs(db: Session, n: int) -> List[str]:
     ids = [f"j{i}" for i in range(n)]
     for job_id in ids:
         db.add(
-            Job(job_id=job_id, execution_id="e", job_payload={"job_id": job_id},
-                batch_number=1, state="pending")
+            Job(
+                job_id=job_id,
+                execution_id="e",
+                job_payload={"job_id": job_id},
+                batch_number=1,
+                state="pending",
+            )
         )
     db.commit()
     return ids
 
 
-class _Dispatcher:
+class _Dispatcher(FakeDispatcher):
     def __init__(self, db: Session):
-        self.db = db
+        super().__init__(db)
         self.sent: List[str] = []
 
-    async def dispatch_jobs_batch(self, jobs, pipeline_name, rate_limit=None,
-                                  on_sent=None, should_stop=None, on_unsendable=None):
+    async def dispatch_jobs_batch(
+        self,
+        jobs,
+        pipeline_name,
+        rate_limit=None,
+        on_sent=None,
+        should_stop=None,
+        on_unsendable=None,
+    ):
         for payload in jobs:
             self.sent.append(payload["job_id"])
             on_sent(payload)
@@ -164,7 +180,7 @@ def test_a_live_planner_is_waited_for_not_failed(db, monkeypatch):
             db.commit()
         real_sleep(0)
 
-    monkeypatch.setattr(recovery_mod.time, "sleep", sleeper)
+    monkeypatch.setattr(loop_mod.STOPPING, "wait", sleeper)
 
     _runner(db).resume_execution("e")
 
@@ -186,12 +202,35 @@ def test_planner_that_finishes_while_we_wait_is_resumed_not_failed(db, monkeypat
             )
             db.commit()
 
-    monkeypatch.setattr(recovery_mod.time, "sleep", sleeper)
+    monkeypatch.setattr(loop_mod.STOPPING, "wait", sleeper)
 
     runner.resume_execution("e")
 
     assert sorted(runner.dispatcher.sent) == ["j0", "j1"]
     assert _state(db).state == "completed"
+
+
+@pytest.mark.parametrize("why", ["a live planner", "a database error"])
+def test_a_resume_that_waits_ends_at_once_when_the_manager_stops(db, monkeypatch, caplog, why):
+    """It slept on (15 s, or up to a minute of backoff), and stop_runs waited for it."""
+    monkeypatch.setattr(loop_mod, "DRIVER_RETRY_SECONDS", 15.0)
+    monkeypatch.setattr(logging.getLogger("reflowfy"), "propagate", True)
+    caplog.set_level(logging.INFO)
+    _execution(db, plan_complete=False, driver="plan:old-pod:1:x", beat=_now())
+    runner = _runner(db)
+    if why == "a database error":
+        gone = OperationalError("SELECT 1", {}, Exception("gone"))
+        monkeypatch.setattr(runner, "_resume", Mock(side_effect=gone))
+    stopper = threading.Timer(0.2, loop_mod.STOPPING.set)
+    stopper.start()
+    before = time.monotonic()
+
+    runner.resume_execution("e")
+
+    assert time.monotonic() - before < 4
+    assert _state(db).state == "running"  # the next manager's recovery looks at it again
+    events = [getattr(r, "event", None) for r in caplog.records]
+    assert events.count("dispatch_handed_over") == 1
 
 
 def test_a_just_created_execution_is_not_mistaken_for_an_orphan(db, monkeypatch):
@@ -211,8 +250,13 @@ def test_a_just_created_execution_is_not_mistaken_for_an_orphan(db, monkeypatch)
 
 def test_recovery_finds_pending_executions_with_unfinished_plans(db):
     for i, (state, flag) in enumerate(
-        [("pending", False), ("pending", True), ("running", True), ("running", False),
-         ("completed", False)]
+        [
+            ("pending", False),
+            ("pending", True),
+            ("running", True),
+            ("running", False),
+            ("completed", False),
+        ]
     ):
         db.add(Execution(execution_id=f"e{i}", pipeline_name="p", state=state, plan_complete=flag))
     db.commit()
@@ -279,8 +323,14 @@ def test_a_finished_plan_flips_the_flag_and_releases_the_lease(db, engine, monke
 
     monkeypatch.undo()  # use the real registry for this one
     assert pipeline_registry.get("planning_crash_tiny") is not None
-    db.add(Execution(execution_id="e", pipeline_name="planning_crash_tiny", state="pending",
-                     plan_complete=False))
+    db.add(
+        Execution(
+            execution_id="e",
+            pipeline_name="planning_crash_tiny",
+            state="pending",
+            plan_complete=False,
+        )
+    )
     db.commit()
     runner = _runner(db)
     monkeypatch.setattr(PipelineRunner, "_drive_execution", lambda *a, **k: (0, 0, 0))

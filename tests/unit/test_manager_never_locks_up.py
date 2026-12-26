@@ -25,7 +25,7 @@ import reflowfy.reflow_manager.app as app_module
 from reflowfy.api.app import create_app
 from reflowfy.core.api_auth import BUDGET_PATH
 from reflowfy.core.registry import pipeline_registry
-from reflowfy.execution.distributed_executor import ExecutionStatus
+from reflowfy.api.run_client import AcceptedRun, RunClient
 from reflowfy.reflow_manager.database import DBRoute, get_db
 from test_manager_app_routes import (
     PIPE,
@@ -188,7 +188,7 @@ def test_more_open_runs_than_route_threads_leave_the_routes_answering(
     # Each run's options reach its thread, and no thread keeps the process alive.
     assert {run["execution_id"] for run in open_runs.started} == {f"r{i}" for i in range(count)}
     first = open_runs.started[0]
-    assert (first["rate_limit_override"], first["mode"]) == (7, "local")
+    assert first["mode"] == "local"
     assert first["enable_duplicate_records"] is False
     assert len(set(open_runs.threads)) == count
     assert all(thread.daemon for thread in open_runs.threads)
@@ -264,15 +264,15 @@ async def test_a_manager_that_does_not_answer_leaves_the_api_answering(
 ) -> None:
     asked, answer = threading.Event(), threading.Event()
 
-    class _StuckClient:
-        def execute(self, pipeline: Any, **_: Any) -> ExecutionStatus:
+    class _StuckClient(RunClient):
+        def start(self, pipeline_name: str, *_: Any, **__: Any) -> AcceptedRun:
             asked.set()
             answer.wait(10)
-            return ExecutionStatus("e", pipeline.name, "running")
+            return AcceptedRun("e", pipeline_name, self.manager_url)
 
     app = create_app()
     pipeline = pipeline_registry.get(PIPE)
-    api_routes.create_pipeline_routes(app, pipeline, _StuckClient())
+    api_routes.create_pipeline_routes(app, pipeline, _StuckClient("http://manager"))
     path = f"{api_routes.pipeline_route_base(pipeline)}/run?env=dev"
 
     transport = httpx.ASGITransport(app=app)

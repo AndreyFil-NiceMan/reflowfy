@@ -41,7 +41,7 @@ async def test_worker_fetches_static_source_and_runs(monkeypatch):
     monkeypatch.setattr(pipeline_registry, "get", lambda name: pipe)
 
     ex = WorkerExecutor(database_url="postgresql://x/y")
-    monkeypatch.setattr(ex, "_update_job_in_db", _async_noop)
+    monkeypatch.setattr(ex, "_save_outcome", _async_noop)
 
     payload = {
         "schema_version": 2,
@@ -97,7 +97,7 @@ async def test_worker_closes_destination_on_success(monkeypatch):
     monkeypatch.setattr(pipeline_registry, "get", lambda name: pipe)
 
     ex = WorkerExecutor(database_url="postgresql://x/y")
-    monkeypatch.setattr(ex, "_update_job_in_db", _async_noop)
+    monkeypatch.setattr(ex, "_save_outcome", _async_noop)
 
     ok = await ex.execute_job(_static_payload())
     assert ok is True
@@ -116,7 +116,7 @@ async def test_worker_closes_destination_when_health_check_fails(monkeypatch):
     monkeypatch.setattr(pipeline_registry, "get", lambda name: pipe)
 
     ex = WorkerExecutor(database_url="postgresql://x/y")
-    monkeypatch.setattr(ex, "_update_job_in_db", _async_noop)
+    monkeypatch.setattr(ex, "_save_outcome", _async_noop)
 
     ok = await ex.execute_job(_static_payload())
     assert ok is False
@@ -151,7 +151,7 @@ async def test_worker_applies_transformations(monkeypatch):
     monkeypatch.setattr(pipeline_registry, "get", lambda name: _Pipe())
 
     ex = WorkerExecutor(database_url="postgresql://x/y")
-    monkeypatch.setattr(ex, "_update_job_in_db", _async_noop)
+    monkeypatch.setattr(ex, "_save_outcome", _async_noop)
 
     payload = {
         "schema_version": 2,
@@ -185,7 +185,7 @@ async def test_worker_empty_records_short_circuits(monkeypatch):
     async def _capture(execution_id, job_id, stats):
         updated["called"] = True
 
-    monkeypatch.setattr(ex, "_update_job_in_db", _capture)
+    monkeypatch.setattr(ex, "_save_outcome", _capture)
 
     payload = {
         "schema_version": 2,
@@ -214,7 +214,7 @@ async def test_worker_missing_pipeline_fails(monkeypatch):
 
     monkeypatch.setattr(pipeline_registry, "get", lambda name: None)
     ex = WorkerExecutor(database_url="postgresql://x/y")
-    monkeypatch.setattr(ex, "_update_job_in_db", _async_noop)
+    monkeypatch.setattr(ex, "_save_outcome", _async_noop)
 
     payload = {
         "schema_version": 2,
@@ -256,7 +256,7 @@ async def test_worker_normalizes_non_json_records(monkeypatch):
     monkeypatch.setattr(pipeline_registry, "get", lambda name: _Pipe())
 
     ex = WorkerExecutor(database_url="postgresql://x/y")
-    monkeypatch.setattr(ex, "_update_job_in_db", _async_noop)
+    monkeypatch.setattr(ex, "_save_outcome", _async_noop)
 
     dt = _dt.datetime(2026, 6, 24, 10, 0, 0)
     payload = {
@@ -316,7 +316,7 @@ async def test_v2_payload_survives_kafka_json_wire(monkeypatch):
     monkeypatch.setattr(pipeline_registry, "get", lambda name: _Pipe())
 
     ex = WorkerExecutor(database_url="postgresql://x/y")
-    monkeypatch.setattr(ex, "_update_job_in_db", _async_noop)
+    monkeypatch.setattr(ex, "_save_outcome", _async_noop)
 
     ts = _dt.datetime(2026, 6, 24, 10, 0, 0)
     sub = StaticSource([{"ts": ts, "n": 1}])
@@ -360,7 +360,7 @@ async def test_job_logs_carry_the_pushed_records_count(monkeypatch):
 
     monkeypatch.setattr(pipeline_registry, "get", lambda name: _FakePipeline())
     ex = WorkerExecutor(database_url="postgresql://x/y")
-    monkeypatch.setattr(ex, "_update_job_in_db", _async_noop)
+    monkeypatch.setattr(ex, "_save_outcome", _async_noop)
 
     payload = _static_payload()
     ids = ["user-42", "u2"]

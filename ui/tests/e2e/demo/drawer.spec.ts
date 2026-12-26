@@ -39,7 +39,7 @@ test('the drawer is dragged wider, stays open, and keeps its width over a reload
   // Narrower: the pointer passes over the drawer's own text, and stops at the least width.
   await dragTo(page, 1200)
   await expect(drawer).toBeVisible()
-  expect(await widthOf(page)).toBe(400)
+  expect(await widthOf(page)).toBe(480)
   expect(await page.evaluate(() => getSelection()?.toString())).toBe('')
   await expect(drawer).not.toHaveAttribute('data-replayed')
 
@@ -88,6 +88,24 @@ test('a panel opened from another is narrower and leaves its edge in sight', asy
   await expect.poll(() => widthOf(page)).toBe(640)
   // Nothing in it is cut off at the side.
   expect(await page.getByRole('dialog').evaluate((d) => d.scrollWidth - d.clientWidth)).toBe(0)
+
+  // Dragged either way, the one under it stays where it is.
+  await page.getByRole('dialog').evaluate((d) => Promise.all(d.getAnimations().map((x) => x.finished)))
+  const run = page.locator('[data-slot=sheet-content]').first()
+  const place = () => run.evaluate((d) => { const r = d.getBoundingClientRect(); return [r.left, r.width] })
+  expect(await place()).toEqual([560, 720])
+  await dragTo(page, 1280 - 500)
+  expect(await widthOf(page)).toBe(500)
+  expect(await place()).toEqual([560, 720])
+  // Narrow, a step's name still has its line: the time bar goes under it.
+  const step = page.getByRole('dialog').locator('.js-row').first()
+  expect(await step.evaluate((d) => d.getBoundingClientRect().height)).toBeLessThan(90)
+  await dragTo(page, 1280 - 680)
+  expect(await widthOf(page)).toBe(680)
+  expect(await place()).toEqual([560, 720])
+  await page.keyboard.press('Escape')
+  await expect(page.locator('[data-slot=sheet-content]')).toHaveCount(1)
+  expect(await widthOf(page)).toBe(720)
 })
 
 test('a run opened over its pipeline shows all its tabs', async ({ page }) => {

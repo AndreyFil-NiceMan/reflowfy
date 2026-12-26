@@ -9,6 +9,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from typing import Annotated, Any, Dict, List, Literal, Tuple, Union, cast
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -213,7 +214,7 @@ async def test_a_header_http_cannot_carry_fails_the_job_before_any_request(value
         return httpx.Response(200)
 
     sink = ApiDestination(url="http://sink.test/{id}", per_record=True, headers={"X-T": "{t}"})
-    sink._client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    sink._open = AsyncMock(return_value=httpx.AsyncClient(transport=httpx.MockTransport(answer)))
     records = [{"id": 1, "t": "a\tb"}, {"id": 2, "t": value}]
     with pytest.raises(ValueError, match="header 'X-T' on record 2 of 2 holds a line break"):
         await sink.send(records)
@@ -229,7 +230,7 @@ async def test_a_space_at_the_end_of_a_header_is_left_out():
         return httpx.Response(200)
 
     sink = ApiDestination(url="http://sink.test/{id}", per_record=True, headers={"X-T": "{t}"})
-    sink._client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    sink._open = AsyncMock(return_value=httpx.AsyncClient(transport=httpx.MockTransport(answer)))
     await sink.send([{"id": 1, "t": "a b"}, {"id": 2, "t": " c\t "}])
     assert sorted(sent) == ["a b", "c"]
 

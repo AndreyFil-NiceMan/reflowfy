@@ -60,16 +60,11 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional,
 
 from reflowfy.core.abstract_pipeline import AbstractPipeline, PipelineParameter
 from reflowfy.core.authoring_checks import refuse_none, takes_pushed_records
-from reflowfy.core.runtime_params import P
+from reflowfy.core.runtime_params import PUSHED_RECORDS, RECORDS_PARAM, P
 
 if TYPE_CHECKING:
     from reflowfy.sources.base import BaseSource
 from reflowfy.core.planning import PlannedJob, chunk
-
-#: The built-in parameter every PushPipeline takes: the records pushed to it.
-RECORDS_PARAM = "records"
-#: The job's share of the pushed records, as every hook of that job sees it.
-PUSHED_RECORDS = "pushed_records"
 
 _RECORDS_PARAMETER = PipelineParameter(
     name=RECORDS_PARAM,

@@ -8,7 +8,7 @@ tests (``test_dispatch_recovery_fixes.py``) reach only on their happy path:
 - ``_drive_step``'s in-flight top-up, lease sweep and no-progress warning (frozen clock);
 - ``_drive_async``'s database backoff;
 - ``_finalize_execution_state`` for every way an execution can end;
-- ``run_pipeline`` / ``run_pipeline_jobs`` error handling and ``_run_async`` in a running loop.
+- ``run_pipeline`` / ``run_pipeline_jobs`` error handling.
 
 Everything runs on SQLite with fake dispatchers; no clock sleeps longer than a few ms.
 """
@@ -19,7 +19,6 @@ import logging
 import socket
 import sys
 import time
-import types
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
@@ -29,8 +28,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
+from manager_fakes import FakeDispatcher
 import reflowfy.reflow_manager.lease_keeper as lease_keeper
 import reflowfy.reflow_manager.drive_loop as loop_mod
+from reflowfy.reflow_manager.drive_loop import LoopState
 import reflowfy.reflow_manager.pipeline_runner as runner_mod
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.registry import pipeline_registry
@@ -39,7 +40,6 @@ from reflowfy.execution.job_runner import job
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
-from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.store import token_bucket
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner, _PlanLease
@@ -111,13 +111,13 @@ def _exec(db: Session) -> Execution:
     return db.query(Execution).one()
 
 
-class _Dispatcher:
+class _Dispatcher(FakeDispatcher):
     """Sends ``per_call`` jobs per call; ``complete`` plays an instant worker.
 
     ``after_send`` runs once after each call, to change the world mid-loop."""
 
     def __init__(self, db: Session, complete: bool = True, per_call: int = 10**9) -> None:
-        self.db = db
+        super().__init__(db)
         self.complete = complete
         self.per_call = per_call
         self.sent: List[str] = []
@@ -153,14 +153,8 @@ class _Dispatcher:
         self.closed = True
 
 
-class _LocalDispatcher(LocalDispatcher, _Dispatcher):
-    """A LocalDispatcher (for the isinstance check) that behaves like _Dispatcher."""
-
-    def __init__(self, db: Session) -> None:
-        _Dispatcher.__init__(self, db)
-
-    dispatch_jobs_batch = _Dispatcher.dispatch_jobs_batch
-    close = _Dispatcher.close
+class _LocalDispatcher(_Dispatcher):
+    mode = "local"
 
 
 def _runner(db: Session, dispatcher: Any = None) -> PipelineRunner:
@@ -198,11 +192,11 @@ class _Clock:
         return None
 
 
-def _track(at: float, finished: float = -1.0) -> Dict[str, float]:
-    return {"finished": finished, "progress_at": at, "warned_at": at, "lease_checked_at": at}
+def _track(at: float, finished: int = -1) -> LoopState:
+    return LoopState(progress_at=at, warned_at=at, finished=finished, lease_checked_at=at)
 
 
-def _step(runner: PipelineRunner, track: Dict[str, float], driver: str = "me") -> Any:
+def _step(runner: PipelineRunner, track: LoopState, driver: str = "me") -> Any:
     return asyncio.run(runner._drive_step("e", "p", None, "p:e", driver, track))
 
 
@@ -283,7 +277,7 @@ def test_resume_cancelled_mid_loop_stops_and_stays_cancelled(db, registry):
     dispatcher = _Dispatcher(db, per_call=1)
 
     def cancel() -> None:
-        if ExecutionManager(db).cancel_execution("e"):
+        if ExecutionManager(db).end_execution("e", "cancelled"):
             JobManager(db).cancel_unstarted_jobs("e")
 
     dispatcher.after_send = cancel
@@ -323,7 +317,7 @@ def test_resume_does_not_overwrite_a_cancelled_execution(db, registry):
     _execution(db)
     _add_jobs(db, 1, state="completed")
     _add_jobs(db, 3)
-    ExecutionManager(db).cancel_execution("e")
+    ExecutionManager(db).end_execution("e", "cancelled")
     JobManager(db).cancel_unstarted_jobs("e")
 
     _runner(db).resume_execution("e")
@@ -343,17 +337,14 @@ def test_resume_of_an_unplanned_execution_that_was_settled_elsewhere_does_nothin
 
 
 @pytest.mark.parametrize(
-    "override, persisted, class_rate, expected",
+    "persisted, class_rate, expected",
     [
-        (None, None, 12.0, 12.0),  # falls back to the pipeline's class rate_limit
-        (None, 30.0, 12.0, 30.0),  # the persisted /run override wins over the class
-        (90.0, 30.0, 12.0, 90.0),  # an explicit override wins over both
-        (None, None, None, None),  # unlimited
+        (None, 12.0, 12.0),  # falls back to the pipeline's class rate_limit
+        (30.0, 12.0, 30.0),  # the persisted rate wins over the class
+        (None, None, None),  # unlimited
     ],
 )
-def test_resume_rate_limit_precedence(
-    db, registry, monkeypatch, override, persisted, class_rate, expected
-):
+def test_resume_rate_limit_precedence(db, registry, monkeypatch, persisted, class_rate, expected):
     registry.rate_limit = class_rate
     _execution(db, rate_limit=persisted)
     _add_jobs(db, 1)
@@ -365,7 +356,7 @@ def test_resume_rate_limit_precedence(
         return 0, 0, 0
 
     monkeypatch.setattr(runner, "_drive_execution", fake_drive)
-    runner.resume_execution("e", rate_limit_override=override)
+    runner.resume_execution("e")
 
     assert seen == {"rate": expected}
 
@@ -573,7 +564,7 @@ def test_a_database_error_while_claiming_is_retried(db, monkeypatch):
 
 def test_drive_loop_that_never_gets_the_lease_returns_synced_counts(db):
     _execution(db, driver_id="other", driver_heartbeat_at=_now())
-    ExecutionManager(db).cancel_execution("e")
+    ExecutionManager(db).end_execution("e", "cancelled")
     _add_jobs(db, 2, state="completed")
     _add_jobs(db, 1, state="failed")
     dispatcher = _Dispatcher(db)
@@ -703,6 +694,15 @@ def test_a_lease_that_cannot_be_released_does_not_fail_the_run(db, monkeypatch, 
     assert any("Could not release dispatch lease" in r.getMessage() for r in caplog.records)
 
 
+def test_a_run_taken_over_by_the_supervisor_logs_its_end_too(db, caplog):
+    _execution(db, driver_id="me", driver_heartbeat_at=_now())
+    _add_jobs(db, 2, state="completed")
+    with caplog.at_level(logging.INFO, logger="reflowfy.reflow_manager"):
+        _runner(db).drive_claimed("e", "p", None, "me")
+    [ended] = [r for r in caplog.records if getattr(r, "event", "") == "execution_drive_end"]
+    assert ended.__dict__["jobs_completed"] == 2
+
+
 # ----- _drive_step ----------------------------------------------------------------
 
 
@@ -775,7 +775,7 @@ def test_drive_step_sweeps_expired_leases_once_per_interval(db, monkeypatch, cap
     counter = metrics.jobs_processed_total.labels(pipeline="p", status="lease_expired")
     before = counter._value.get()
     track = _track(clock.now)
-    track["lease_checked_at"] = clock.now - loop_mod.LEASE_CHECK_INTERVAL
+    track.lease_checked_at = clock.now - loop_mod.LEASE_CHECK_INTERVAL
 
     with caplog.at_level(logging.WARNING, logger="reflowfy.reflow_manager"):
         _step(runner, track)
@@ -787,7 +787,7 @@ def test_drive_step_sweeps_expired_leases_once_per_interval(db, monkeypatch, cap
     assert states[lost_worker[0]] == "dispatched"
     assert dispatcher.sent == lost_worker
     assert counter._value.get() == before + 1
-    assert track["lease_checked_at"] == clock.now
+    assert track.lease_checked_at == clock.now
     assert any("ease expired" in r.getMessage() for r in caplog.records)
 
     # Within the interval no second sweep runs, even with another stale job.
@@ -811,14 +811,14 @@ def test_drive_step_warns_after_ten_minutes_without_progress(db, monkeypatch, ca
     runner = _runner(db, _Dispatcher(db, complete=False))
     start = clock.now
     track = _track(start)
-    track["lease_checked_at"] = 1e18  # keep the lease sweep out of this test
+    track.lease_checked_at = 1e18  # keep the lease sweep out of this test
 
     def warnings() -> List[str]:
         return [r.getMessage() for r in caplog.records if "o job finished" in r.getMessage()]
 
     with caplog.at_level(logging.WARNING, logger="reflowfy.reflow_manager"):
         _step(runner, track)  # first pass records the finished count as progress
-        assert track["finished"] == 1 and track["progress_at"] == start
+        assert track.finished == 1 and track.progress_at == start
 
         clock.now = start + loop_mod.STALL_WARN_SECONDS - 1
         _step(runner, track)
@@ -828,7 +828,7 @@ def test_drive_step_warns_after_ten_minutes_without_progress(db, monkeypatch, ca
         _step(runner, track)
         assert len(warnings()) == 1
         assert "No job finished for 10 min with 2 in flight and 0 pending" in warnings()[0]
-        assert track["warned_at"] == clock.now
+        assert track.warned_at == clock.now
 
         clock.now += loop_mod.STALL_WARN_SECONDS / 2
         _step(runner, track)
@@ -844,7 +844,7 @@ def test_drive_step_warns_after_ten_minutes_without_progress(db, monkeypatch, ca
         db.commit()
         clock.now += loop_mod.STALL_WARN_SECONDS
         _step(runner, track)
-        assert track["finished"] == 2 and track["progress_at"] == clock.now
+        assert track.finished == 2 and track.progress_at == clock.now
         assert len(warnings()) == 2
 
 
@@ -878,6 +878,11 @@ def test_send_jobs_hands_control_back_when_the_chunk_runs_out(db, monkeypatch):
 # ----- _finalize_execution_state --------------------------------------------------
 
 
+def _finalize(runner: PipelineRunner, planned: int) -> Any:
+    counts = runner.job_manager.get_job_counts("e")
+    return runner._finalize_execution_state("e", {**counts, "total": planned})
+
+
 @pytest.mark.parametrize(
     "jobs, expected_state, expected_counts",
     [
@@ -894,7 +899,7 @@ def test_finalize_sets_the_terminal_state_from_the_jobs(db, jobs, expected_state
     for state, n in jobs.items():
         _add_jobs(db, n, state=state)
 
-    result = _runner(db)._finalize_execution_state("e", 3, (0, 0, 0))
+    result = _finalize(_runner(db), 3)
 
     assert result == expected_counts
     execution = _exec(db)
@@ -908,7 +913,7 @@ def test_finalize_fails_an_execution_with_jobs_missing(db, caplog):
     _add_jobs(db, 2, state="completed")  # the third planned job has no row
 
     with caplog.at_level(logging.WARNING, logger="reflowfy.reflow_manager"):
-        assert _runner(db)._finalize_execution_state("e", 3, (0, 0, 0)) == (2, 2, 0)
+        assert _finalize(_runner(db), 3) == (2, 2, 0)
 
     assert _exec(db).state == "failed"
     assert any("Only 2 of 3 jobs finished" in r.getMessage() for r in caplog.records)
@@ -931,7 +936,7 @@ def test_a_failed_run_says_why_on_the_execution(db, jobs, expected_message):
     for state, n in jobs.items():
         _add_jobs(db, n, state=state)
 
-    _runner(db)._finalize_execution_state("e", 3, (0, 0, 0))
+    _finalize(_runner(db), 3)
 
     execution = _exec(db)
     assert execution.state == ("completed" if expected_message is None else "failed")
@@ -939,46 +944,42 @@ def test_a_failed_run_says_why_on_the_execution(db, jobs, expected_message):
 
 
 @pytest.mark.parametrize(
-    "fallback, expected_message",
+    "jobs, expected_message",
     [
-        ((5, 5, 0), None),
-        ((5, 4, 1), "1 of 5 jobs failed; see /executions/e/errors"),
-        ((5, 3, 0), "Only 3 of 5 jobs finished; see /executions/e/stats"),
+        ({"completed": 5}, None),
+        ({"completed": 4, "failed": 1}, "1 of 5 jobs failed; see /executions/e/errors"),
+        ({"completed": 3, "cancelled": 2}, "Only 3 of 5 jobs finished; see /executions/e/stats"),
     ],
 )
-def test_the_reason_comes_from_the_in_memory_counts_when_the_sync_fails(
-    db, monkeypatch, fallback, expected_message
+def test_a_database_error_while_settling_is_retried_by_the_loop(
+    db, monkeypatch, caplog, jobs, expected_message
 ):
+    """It settled the run from the counts it had in memory; the loop waits the outage out
+    and settles it from the database's."""
     _execution(db)
+    for state, n in jobs.items():
+        _add_jobs(db, n, state=state)
     runner = _runner(db)
+    real = runner.execution_manager.store_job_counts
+    calls: List[str] = []
 
-    def broken_sync(_execution_id):
-        raise _db_error()
+    def failing_once(execution_id: str, counts: Any) -> Any:
+        calls.append(execution_id)
+        if len(calls) == 1:
+            raise _db_error()
+        return real(execution_id, counts)
 
-    monkeypatch.setattr(runner, "_sync_counts_from_db", broken_sync)
+    monkeypatch.setattr(runner.execution_manager, "store_job_counts", failing_once)
+    monkeypatch.setattr(loop_mod, "next_backoff", lambda *_: 0)
+    with caplog.at_level(logging.INFO, logger="reflowfy.reflow_manager"):
+        runner._drive_execution("e", "p", None)
 
-    runner._finalize_execution_state("e", 5, fallback)
-
-    assert _exec(db).error_message == expected_message
-
-
-@pytest.mark.parametrize(
-    "fallback, expected_state",
-    [((5, 5, 0), "completed"), ((5, 4, 1), "failed"), ((5, 3, 0), "failed")],
-)
-def test_finalize_falls_back_to_in_memory_counts_when_the_sync_fails(
-    db, monkeypatch, fallback, expected_state
-):
-    _execution(db)
-    runner = _runner(db)
-
-    def broken_sync(_execution_id):
-        raise _db_error()
-
-    monkeypatch.setattr(runner, "_sync_counts_from_db", broken_sync)
-
-    assert runner._finalize_execution_state("e", 5, fallback) == fallback
-    assert _exec(db).state == expected_state
+    execution = _exec(db)
+    assert len(calls) == 2
+    assert execution.state == ("completed" if expected_message is None else "failed")
+    assert execution.error_message == expected_message
+    [ended] = [r for r in caplog.records if getattr(r, "event", "") == "execution_drive_end"]
+    assert ended.__dict__["jobs_completed"] == jobs["completed"]
 
 
 # ----- run_pipeline_jobs ------------------------------------------
@@ -1189,7 +1190,7 @@ def test_an_empty_plan_cancelled_before_it_ends_stays_cancelled(db, monkeypatch)
 
     def cancel_meanwhile(execution_id: str, *, distributed: bool) -> None:
         real_mark(execution_id, distributed=distributed)
-        runner.execution_manager.update_execution_state(execution_id, "cancelled")
+        runner.execution_manager.end_execution(execution_id, "cancelled")
 
     monkeypatch.setattr(runner.execution_manager, "mark_plan_complete", cancel_meanwhile)
     before = _no_data_count("no_jobs")
@@ -1230,16 +1231,16 @@ def test_an_empty_plan_whose_end_hits_a_database_error_is_settled_by_the_loop(
     # which retries database errors, finds no jobs and completes it as no_data.
     _pending_counted_plan(db)
     runner = _runner(db)
-    real_update = runner.execution_manager.update_execution_state
+    real_end = runner.execution_manager.end_execution
     calls = {"n": 0}
 
     def blip_on_the_empty_end(execution_id: str, state: str, **kwargs: Any) -> Any:
         if state == "completed" and kwargs.get("no_data") and calls["n"] == 0:
             calls["n"] += 1
             raise _db_error()
-        return real_update(execution_id, state, **kwargs)
+        return real_end(execution_id, state, **kwargs)
 
-    monkeypatch.setattr(runner.execution_manager, "update_execution_state", blip_on_the_empty_end)
+    monkeypatch.setattr(runner.execution_manager, "end_execution", blip_on_the_empty_end)
     with caplog.at_level(logging.INFO, logger="reflowfy.reflow_manager"):
         runner.run_pipeline_jobs("e", _CountedPlan.name, {"n": 0})
 
@@ -1263,7 +1264,7 @@ def test_no_data_describes_the_latest_end_of_a_reopened_run(db):
     )
     db.commit()
     manager = ExecutionManager(db)
-    manager.update_execution_state("e", "completed", no_data=True)
+    manager.end_execution("e", "completed", no_data=True)
     assert _exec(db).no_data is True
 
     # /retry-failed reopens it: the flag is cleared until its next end decides again.
@@ -1273,7 +1274,7 @@ def test_no_data_describes_the_latest_end_of_a_reopened_run(db):
     # Every end writes the flag, so a stale True cannot outlive an end with data.
     db.query(Execution).filter_by(execution_id="e").update({"no_data": True})
     db.commit()
-    manager.update_execution_state("e", "completed")
+    manager.end_execution("e", "completed")
     assert (_exec(db).state, _exec(db).no_data) == ("completed", False)
 
 
@@ -1323,7 +1324,7 @@ def test_finalize_marks_a_run_that_fetched_no_record(db, caplog, jobs, expected_
     before = _no_data_count("no_records")
 
     with caplog.at_level(logging.INFO, logger="reflowfy.reflow_manager"):
-        _runner(db)._finalize_execution_state("e", len(jobs), (0, 0, 0))
+        _finalize(_runner(db), len(jobs))
 
     execution = _exec(db)
     assert (execution.state, execution.no_data) == (expected_state, no_data)
@@ -1359,7 +1360,7 @@ def test_a_failed_no_data_check_still_settles_the_run_as_an_ordinary_success(
 
     monkeypatch.setattr(runner.job_manager, "any_records_fetched", broken)
     with caplog.at_level(logging.WARNING, logger="reflowfy.reflow_manager"):
-        assert runner._finalize_execution_state("e", 1, (0, 0, 0)) == (1, 1, 0)
+        assert _finalize(runner, 1) == (1, 1, 0)
 
     execution = _exec(db)
     assert (execution.state, execution.no_data) == ("completed", False)
@@ -1423,45 +1424,6 @@ def test_plan_lease_keeps_beating_through_errors_and_survives_a_failed_release(
     assert any("Planning heartbeat failed" in m for m in messages)
     assert any("Could not release the planning lease" in m for m in messages)
     assert _exec(db).driver_id.startswith("plan:")  # left to expire
-
-
-# ----- _run_async -----------------------------------------------------------------
-
-
-async def _answer() -> int:
-    await asyncio.sleep(0)
-    return 42
-
-
-def test_run_async_without_a_running_loop():
-    assert loop_mod._run_async(_answer()) == 42
-
-
-def test_run_async_errors_carry_no_unrelated_context():
-    # Run from inside `except RuntimeError`, every error carried "no running event
-    # loop" as its context, at the top of each stored job traceback.
-    async def fail() -> None:
-        raise ValueError("the real error")
-
-    with pytest.raises(ValueError, match="the real error") as info:
-        loop_mod._run_async(fail())
-    assert info.value.__context__ is None
-
-
-async def test_run_async_inside_a_running_loop_without_nest_asyncio(monkeypatch):
-    monkeypatch.setitem(sys.modules, "nest_asyncio", None)  # import -> ImportError
-    assert loop_mod._run_async(_answer()) == 42
-
-
-async def test_run_async_inside_a_uvloop_that_nest_asyncio_cannot_patch(monkeypatch):
-    fake = types.ModuleType("nest_asyncio")
-
-    def refuse() -> None:
-        raise ValueError("Can't patch loop of type <class 'uvloop.Loop'>")
-
-    fake.apply = refuse  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "nest_asyncio", fake)
-    assert loop_mod._run_async(_answer()) == 42
 
 
 @pytest.mark.parametrize("env, expected", [({}, 60.0), ({"JOB_LEASE_SWEEP_SECONDS": "5"}, 5.0)])
@@ -1571,7 +1533,7 @@ def test_a_record_limited_execution_sends_only_its_cap_and_follows_a_change(
     db.commit()
     assert _step(runner, track) is None
     assert dispatcher.sent == pending[:12]  # still 5
-    track["sized_at"] -= loop_mod.RECORD_RATE_SIZE_SECONDS
+    track.sized_at -= loop_mod.RECORD_RATE_SIZE_SECONDS
     db.query(Job).filter(Job.job_id.in_(pending[7:12])).update(
         {"state": "completed", "stats": _limited_stats(100, 0.5)}, synchronize_session=False
     )
@@ -1631,7 +1593,7 @@ def test_idle_parked_run_does_not_rescan_stats_or_rewrite_counts(db, monkeypatch
     for _ in range(10):
         assert _step(runner, track) is None
     assert reads == []  # its single dispatch slot is independent of job size
-    assert "sized_at" not in track
+    assert track.sized_at is None
 
 
 def test_manager_defers_low_rate_work_until_near_the_token(db, monkeypatch):
@@ -1656,7 +1618,7 @@ def test_manager_defers_low_rate_work_until_near_the_token(db, monkeypatch):
     assert _step(runner, track) is None and not dispatcher.sent
     db.query(RateLimitState).update({"tokens": 1.0})
     db.commit()
-    track["slot_due"] = 0
+    track.slot_due = 0
     assert _step(runner, track) is None and len(dispatcher.sent) == 1
     db.query(Execution).update({"record_rate_limit": 0})
     db.commit()
@@ -1672,7 +1634,7 @@ def test_scheduled_dispatch_wakes_at_refill_without_polling_extra_columns(db, mo
     _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=5.0)
     _add_jobs(db, 1)
     clock = _now()
-    monkeypatch.setattr(token_bucket, "utc_now", lambda: clock)
+    monkeypatch.setattr(token_bucket, "host_now", lambda: clock)
     db.add(
         RateLimitState(
             pipeline_name="p:e:records",
@@ -1740,7 +1702,7 @@ def test_one_rpm_checks_controls_without_scanning_jobs_between_tokens(db, monkey
     utc_start = _now()
     start = clock.now
     monkeypatch.setattr(
-        token_bucket, "utc_now", lambda: utc_start + timedelta(seconds=clock.now - start)
+        token_bucket, "host_now", lambda: utc_start + timedelta(seconds=clock.now - start)
     )
     _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=1)
     _add_jobs(db, 1)
@@ -1787,12 +1749,25 @@ def test_one_rpm_checks_controls_without_scanning_jobs_between_tokens(db, monkey
     assert len(dispatcher.sent) == 1
 
 
+def test_a_lease_sweep_while_the_token_accrues_sends_nothing_early(db):
+    _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=1)
+    _add_jobs(db, 2)
+    track = _track(0)  # the sweep is due
+    due = track.slot_due = time.monotonic() + 60
+    track.slot_rate = 1
+    dispatcher = _Dispatcher(db, complete=False)
+    assert _step(_runner(db, dispatcher), track) is None
+    assert track.lease_checked_at > 0  # it swept
+    assert track.slot_due == due and not dispatcher.sent
+
+
 @pytest.mark.parametrize("change", ["rate", "pause", "takeover"])
 def test_idle_dispatch_observes_live_changes_before_token_is_due(db, monkeypatch, change):
     _execution(db, driver_id="me", driver_heartbeat_at=_now(), record_rate_limit=1)
     _add_jobs(db, 2)
     track = _track(time.time())
-    track.update(slot_rate=1, slot_due=time.monotonic() + 60, renew_at=time.monotonic() + 20)
+    track.slot_rate, track.slot_due = 1, time.monotonic() + 60
+    track.renew_at = time.monotonic() + 20
     dispatcher = _Dispatcher(db, complete=False)
     runner = _runner(db, dispatcher)
     assert _step(runner, track) is None

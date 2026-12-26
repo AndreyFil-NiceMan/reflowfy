@@ -31,13 +31,13 @@ class Runs:
         return str(response.json()["execution_id"])
 
     def retry_while_running(self) -> Dict[str, Any]:
-        """A run of four jobs that fail, 5 s apart, whose first is retried before the second
+        """A run of four jobs that fail, 10 s apart, whose first is retried before the second
         is sent: the manager has not marked the first as sent yet (it does with the next
         send). Taken for one already sent, the retried job waited an hour."""
         sent = {
             "pipeline_name": "e2e_fault_retried",
             "runtime_params": {"run": self.run, "records": [{"id": i} for i in range(4)]},
-            "rate_limit": 12,
+            "rate_limit": 6,
         }
         response = self.manager.post("/run", json=sent)
         assert response.status_code == 202, response.text

@@ -19,8 +19,10 @@ from sqlalchemy.orm import Session, sessionmaker
 import reflowfy.reflow_manager.app as app_module
 import reflowfy.reflow_manager.dlq_routes as dlq_routes
 import reflowfy.reflow_manager.dlq_scheduler as dlq_scheduler_mod
+from reflowfy.reflow_manager import periodic
 from reflowfy.reflow_manager.database import get_db
-from reflowfy.reflow_manager.start import PipelineNotFoundError
+import reflowfy.reflow_manager.start as start_mod
+from reflowfy.core.registry import PipelineNotFoundError
 from reflowfy.reflow_manager.dlq_scheduler import (
     DLQ_DEFAULT_DELAY_MINUTES,
     DLQ_MAX_RETRIES,
@@ -117,6 +119,7 @@ class _Runner:
         )
         if self.fail:
             raise RuntimeError("source unreachable")
+        return start_mod.StagedRun(execution_id, pipeline_name, params)
 
     def start(self, factory: Any, execution_id: str, *_: Any, **__: Any) -> None:
         self.started.append(execution_id)
@@ -126,9 +129,9 @@ class _Runner:
 def runner(monkeypatch) -> _Runner:
     r = _Runner()
     scheduler = DLQScheduler(pipeline_runner_factory=lambda: None)  # never started: no thread
-    monkeypatch.setattr(dlq_routes, "get_dlq_scheduler", lambda: scheduler)
+    monkeypatch.setitem(periodic._running, DLQScheduler, scheduler)
     monkeypatch.setattr(dlq_scheduler_mod, "stage_execution", r.stage)
-    monkeypatch.setattr(dlq_scheduler_mod, "start_in_background", r.start)
+    monkeypatch.setattr(start_mod, "start_in_background", r.start)
     return r
 
 
@@ -355,8 +358,7 @@ def test_cancel_unknown_is_404(client):
 # ----- dispatching ------------------------------------------------------------------
 
 
-def test_dispatch_needs_the_scheduler(client, monkeypatch):
-    monkeypatch.setattr(dlq_routes, "get_dlq_scheduler", lambda: None)
+def test_dispatch_needs_the_scheduler(client):
     assert client.post("/dlq/jobs/1/dispatch").status_code == 503
     assert client.post("/dlq/pipelines/p/dispatch").status_code == 503
 
@@ -403,6 +405,28 @@ def test_dispatch_failure_is_500_and_schedules_a_retry(client, db, runner):
     row = _row(db, job_id)
     assert row.retry_count == 1 and row.error_message == "source unreachable"
     assert row.status == "pending"  # rescheduled with backoff, not lost
+
+
+@pytest.mark.parametrize("whole_pipeline", [False, True])
+def test_a_failed_dispatch_answers_without_the_passwords_its_error_quotes(
+    client, runner, logs, monkeypatch, whole_pipeline
+):
+    """The 500 of both dispatch routes held the error's text as it was raised."""
+
+    def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError("cannot connect to postgresql://app:hunter2@db:5432/x")
+
+    monkeypatch.setattr(dlq_scheduler_mod, "stage_execution", broken)
+    job_id = _schedule(client)["id"]
+
+    path = "/dlq/pipelines/p/dispatch" if whole_pipeline else f"/dlq/jobs/{job_id}/dispatch"
+    response = client.post(path)
+
+    assert response.status_code == 500
+    assert response.json()["detail"].startswith("Failed to dispatch job")
+    assert "hunter2" not in response.text and "app:***@db" in response.text
+    (line,) = [r for r in logs.events("dlq_dispatch_error") if r.name == dlq_routes.logger.name]
+    assert "hunter2" not in line.getMessage()
 
 
 def test_dispatch_unknown_job_is_404(client, runner):

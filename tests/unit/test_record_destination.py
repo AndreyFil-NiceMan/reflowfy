@@ -736,7 +736,7 @@ async def dedup_worker(tmp_path):
     async def record(execution_id: str, job_id: str, stats: JobStats) -> None:
         updates.append(stats)
 
-    w._update_job_in_db = record  # type: ignore[method-assign]
+    w._save_outcome = record
     w.updates = updates  # type: ignore[attr-defined]
     yield w
     await w.close()
@@ -774,7 +774,7 @@ class TestWorkerDedup:
 
         register(_Pipeline("rd-dedup-topic", other))
         again = await self._run(dedup_worker, "rd-dedup-topic", "b", [{"id": 1, "region": "x"}])
-        assert again.records_output == 1 and not again.deduplicated
+        assert again.records_output == 1 and again.outcome != "deduplicated"
         assert set(Sink.ledger) == {"dev.x", "elsewhere"}
 
     async def test_records_sharing_a_destination_are_hashed_against_it(
@@ -792,4 +792,4 @@ class TestWorkerDedup:
         register(_Pipeline("rd-dedup-full", by_topic))
         await self._run(dedup_worker, "rd-dedup-full", "a", _records("x"))
         again = await self._run(dedup_worker, "rd-dedup-full", "b", _records("x"))
-        assert again.deduplicated and again.records_output == 0
+        assert again.outcome == "deduplicated" and again.records_output == 0

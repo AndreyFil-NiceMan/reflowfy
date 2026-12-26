@@ -8,7 +8,7 @@ worker that crashed between claiming a hash and finishing the send.
 
 import logging
 import os
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta
 from typing import Any, Dict, NamedTuple, Optional
 
 from sqlalchemy import ColumnElement, delete, exists, func, literal, or_, select
@@ -28,7 +28,7 @@ from reflowfy.store.states import DLQStatus, JobState, PipelineStartStatus
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager import analytics_sync
 from reflowfy.reflow_manager.database import SessionLocal
-from reflowfy.reflow_manager.periodic import PeriodicTask
+from reflowfy.reflow_manager.periodic import PeriodicTask, running
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +75,7 @@ def purge_expired_content(
 ) -> int:
     """Delete dedup claims (processed_records) older than retention_hours, committing
     every ``chunk_size`` rows. Returns count."""
-    now = now or datetime.now(timezone.utc).replace(tzinfo=None)
+    now = now or database_now(db)
     cutoff = now - timedelta(hours=retention_hours)
     chunk = chunk_size or PURGE_CHUNK_SIZE
     return _purge_in_chunks(
@@ -220,7 +220,7 @@ def purge_expired_starts(
     """
     if retention_hours <= 0:
         return {}
-    now = now or datetime.now(timezone.utc).replace(tzinfo=None)
+    now = now or database_now(db)
     cutoff = now - timedelta(hours=retention_hours)
     purged = {
         "pipeline_starts": _purge_in_chunks(
@@ -353,7 +353,7 @@ class ContentDedupScheduler(PeriodicTask):
 
 def _analytics_hold(db: Session) -> Optional[AnalyticsHold]:
     """With the history sync running, keep what it has not copied yet."""
-    sync = analytics_sync.current()
+    sync = running(analytics_sync.AnalyticsSync)
     if sync is None:
         return None
     return AnalyticsHold(analytics_sync.unsynced_execution(db), sync.settings.max_hold_hours)
@@ -380,21 +380,6 @@ def _log_analytics_hold(purged: Purged) -> None:
                 "executions_dropped": purged.history_dropped,
             },
         )
-        metrics.analytics_rows_dropped_total.labels(stream="executions").inc(purged.history_dropped)
-
-
-_sweeper: Optional[ContentDedupScheduler] = None
-
-
-def init_content_dedup_scheduler() -> ContentDedupScheduler:
-    global _sweeper
-    _sweeper = ContentDedupScheduler()
-    _sweeper.start()
-    return _sweeper
-
-
-def stop_content_dedup_scheduler() -> None:
-    global _sweeper
-    if _sweeper:
-        _sweeper.stop()
-        _sweeper = None
+        metrics.analytics_rows_dropped_total.labels(stream=analytics_sync.EXECUTIONS).inc(
+            purged.history_dropped
+        )
