@@ -317,9 +317,13 @@ export function mockExecutionPage(all: Execution[], f: ExecutionFilters, limit: 
   const value = (e: Execution) => ({ created_at: Date.parse(e.created_at), pipeline: e.pipeline_name, jobs: e.total_jobs, records_out: e.records_out, duration: mockTook(e, now) })[f.sort]
   const compare = (a: string | number, b: string | number) => (a < b ? -1 : a > b ? 1 : 0)
   const way = f.order === 'desc' ? -1 : 1
-  const rows = mockPassing(all, f, now).sort((a, b) => way * (compare(value(a), value(b)) || compare(a.execution_id, b.execution_id)))
-  const from = f.before ? rows.findIndex((e) => e.execution_id === f.before) + 1 : 0
-  return rows.slice(from, from + limit)
+  const inOrder = (a: Execution, b: Execution) => way * (compare(value(a), value(b)) || compare(a.execution_id, b.execution_id))
+  // It goes on after that run also when the run no longer passes the filters.
+  const last = f.before ? all.find((e) => e.execution_id === f.before) : undefined
+  return mockPassing(all, f, now)
+    .sort(inOrder)
+    .filter((e) => !last || inOrder(e, last) > 0)
+    .slice(0, limit)
 }
 
 /** What `GET /executions/counts` answers: each filter's counts leave out that filter itself. */

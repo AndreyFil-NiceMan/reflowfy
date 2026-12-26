@@ -688,6 +688,11 @@ describe('the Executions list query', () => {
     const page = (before: string | null) => mockExecutionPage(runs, { ...EVERY_RUN, before }, 10, Date.parse(at)).map((e) => e.execution_id)
     expect(page(null)).toEqual(['c', 'b', 'a'])
     expect(page('c')).toEqual(['b', 'a'])
+    // The run it goes on from may have left the list meanwhile.
+    runs[0].state = 'failed'
+    runs[1].state = 'running'
+    runs[2].state = 'failed'
+    expect(mockExecutionPage(runs, { ...EVERY_RUN, states: ['failed'], before: 'c' }, 10, Date.parse(at)).map((e) => e.execution_id)).toEqual(['b', 'a'])
   })
 })
 

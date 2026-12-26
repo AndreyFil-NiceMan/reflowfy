@@ -195,12 +195,12 @@ export function Executions() {
   const first = cursors.length * PAGE + 1
   const last = first + page.rows.length - 1
   const read = loaded && !page.error
-  // The first page says it exactly when it is the only one, and that there are more otherwise. Later
-  // it is the counts alone: runs of the pages before may have left the list since.
-  const atLeast = page.more ? last + 1 : last
-  const total = !read ? counted : counted === null ? (page.more ? null : last) : before !== null ? counted : page.more ? Math.max(counted, atLeast) : last
-  // Fewer runs than the pages before were said to hold: where this page is now is not known.
-  const placed = known && (!read || total === null || total >= atLeast)
+  // A first page without another after it says itself how many runs there are. All else is the
+  // counts', which are read less often: a first page with another after it has at least one more run.
+  const total = before === null && read ? (!page.more ? last : counted === null ? null : Math.max(counted, last + 1)) : counted
+  // Runs start and leave the list while a later page is open. Where it is now is known only while its
+  // number and the counts say the same.
+  const placed = known && (!read || total === null || (page.more ? total > last : total === last))
 
   const chips = [
     { name: 'Started', param: 'range', text: RANGES[range]?.label ?? '' },

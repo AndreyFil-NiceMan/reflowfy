@@ -379,6 +379,19 @@ test.describe('the pages', () => {
     await expect(page.getByRole('heading', { name: 'No executions match these filters' })).toBeVisible()
   })
 
+  test('the last one does not say there is another after it when runs start', async ({ page, api, server }) => {
+    api.db.executions = []
+    many(api, 20)
+    await open(page, '/executions', server)
+    await next(page).click()
+    await expect(page.getByText('16–20 of 20 runs')).toBeVisible()
+    for (let i = 0; i < 14; i++) api.db.executions.push(execution({ execution_id: `new-${i}`, created_at: ago(0) }))
+    // The counts are read every 10 s.
+    await expect(page.getByText('5 of 34 runs')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByText(/^Page 2/)).toHaveText('Page 2')
+    await expect(next(page)).toBeDisabled()
+  })
+
   test('go on from the last run shown and back, 15 at a time', async ({ page, api, server }) => {
     api.db.executions = []
     many(api, 40)
@@ -570,7 +583,11 @@ test.describe('when the list cannot be read', () => {
     await expect((await openFilter(page, 'State')).getByRole('checkbox')).toHaveCount(6)
     await page.keyboard.press('Escape')
     await next(page).click()
-    await expect(page.getByText('16–23 of 23 runs')).toBeVisible()
+    // How many there are nobody says: runs of the page before may have left the list.
+    await expect(page.getByText('16–23', { exact: true })).toBeVisible()
+    await page.reload()
+    await expect(rows(page)).toHaveCount(8)
+    await expect(page.getByText('8', { exact: true })).toBeVisible()
   })
 
   test('the last answer stays, and is said to be the last', async ({ page, api, server }) => {
