@@ -50,6 +50,8 @@ e2e = [
     "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_too_many_of_two_steps_together_fail_the_job",
     "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_a_step_that_adds_records_up_or_is_listed_late_says_so",
     "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_a_step_may_call_another_on_records_of_its_own",
+    "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_a_record_is_followed_through_a_batch_step_that_only_looks",
+    "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_a_record_without_the_key_is_named_by_its_place",
     "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_a_step_that_drops_the_job_keeps_what_it_failed_on",
     "tests/e2e/test_failed_records.py::TestInAProjectsOwnTests::test_a_job_whose_failed_records_leave_nothing_to_drop_fails",
 ]
@@ -120,6 +122,8 @@ e2e = [
     "tests/e2e/test_failed_records.py::test_only_the_records_that_timed_out_run_again",
     "tests/e2e/test_failed_records.py::test_a_record_that_cannot_be_set_aside_fails_the_job",
     "tests/e2e/test_failed_records.py::test_a_job_that_was_dropped_still_sets_them_aside",
+    "tests/e2e/test_transform_per_slice.py::test_past_a_limit_a_later_slice_fails_the_job",
+    "tests/e2e/test_transform_per_slice.py::test_a_failed_record_that_json_cannot_hold_fails_the_job",
     "tests/e2e/test_dedup_overlap.py::test_a_run_waits_for_the_one_that_holds_its_records",
 ]
 
@@ -174,6 +178,8 @@ unit = [
 e2e = [
     "tests/e2e/test_failed_records.py::test_a_job_sent_in_parts_keeps_the_ones_of_every_part",
     "tests/e2e/test_failed_records.py::test_a_job_sent_in_parts_whose_every_record_failed_is_a_failed_job",
+    "tests/e2e/test_transform_per_slice.py::test_a_drop_in_a_later_slice_keeps_the_failed_records_of_every_slice",
+    "tests/e2e/test_transform_per_slice.py::test_a_slice_sent_only_because_of_the_others_keeps_each_failed_record_once",
     "tests/e2e/test_failed_records.py::test_a_failed_record_starts_no_run_until_it_runs_again",
 ]
 e2e_dist = [

@@ -26,7 +26,7 @@ from reflowfy import (
     transformation,
 )
 from reflowfy.reflow_manager.rate_limiter import RateLimiter
-from reflowfy.store.models import Execution, Job, PipelineStart, RateLimitState
+from reflowfy.store.models import Execution, FailedRecord, Job, PipelineStart, RateLimitState
 from reflowfy.store.token_bucket import record_bucket_key
 from reflowfy.worker.executor import WorkerExecutor
 from tests.e2e.conftest import SQL_CONNECTION_URL
@@ -137,6 +137,30 @@ class SliceDecides(SlicePipeline):
         return True
 
 
+@transformation("e2e_slice_keep", per_record=True, on_error="keep")
+def keep_step(record: Any, params: Any) -> Any:
+    if record["id"] in params["bad"]:
+        raise ValueError("no price")
+    if record["id"] == params.get("drop_at"):
+        raise SkipJob("enough")
+    return record
+
+
+class SliceKeeps(SlicePipeline):
+    """Its steps set aside the records in ``bad``."""
+
+    name = "e2e_slice_keeps"
+    record_key = "id"
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+        return [keep_step]
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Any:
+        if all(record["id"] < runtime_params.get("urgent_from", 0) for record in records):
+            raise SkipJob("none of these is urgent")
+        return Keep({"run": runtime_params["run"]})
+
+
 class _Case:
     """One job of 12 ids at 6000 records a minute, in slices of 5."""
 
@@ -172,6 +196,11 @@ class _Case:
         return self.db.get(Job, self.run)
 
     @property
+    def kept(self) -> List[Any]:
+        rows = self.db.query(FailedRecord).filter_by(job_id=self.run)
+        return [(r.position, r.record_key) for r in rows.order_by(FailedRecord.position)]
+
+    @property
     def starts(self) -> List[Any]:
         return self.db.query(PipelineStart).filter_by(parent_job_id=self.run).all()
 
@@ -192,6 +221,7 @@ async def case(check_postgres, monkeypatch):
         await worker.close()
         for made in cases:
             db.query(PipelineStart).filter_by(parent_job_id=made.run).delete()
+            db.query(FailedRecord).filter_by(job_id=made.run).delete()
             db.query(Job).filter_by(job_id=made.run).delete()
             key = record_bucket_key(made.pipeline, made.run)
             db.query(RateLimitState).filter_by(pipeline_name=key).delete()
@@ -425,3 +455,53 @@ async def test_every_slice_looks_its_records_up(case, monkeypatch, chunks):
     # One per record. define_transformations' is empty, so asked for again before and after
     # the step of each of the 3 slices; choosing to slice asked for it once.
     assert (fetched["calls"], fetched["records"]) == (12 + 6 + 1, 12)
+
+
+async def test_a_drop_in_a_later_slice_keeps_the_failed_records_of_every_slice(case):
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6], "drop_at": 7}
+    job = await _to_the_end(made, worker)
+    assert (job.state, job.stats["skip_reason"]) == ("completed", "enough"), job.error_message
+    assert sent.pop(made.run) == [0, 1, 3, 4]
+    assert made.kept == [(2, "id 2"), (6, "id 6")]
+
+
+async def test_a_slice_sent_only_because_of_the_others_keeps_each_failed_record_once(case):
+    """The destination is asked about the whole job, for which every slice's steps run again."""
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6], "urgent_from": 5}
+    job = await _to_the_end(made, worker)
+    assert (job.state, job.stats["records_failed"]) == ("completed", 2), job.error_message
+    assert sent.pop(made.run) == [0, 1, 3, 4, 5, 7, 8, 9, 10, 11]
+    assert made.kept == [(2, "id 2"), (6, "id 6")]
+
+
+@pytest.mark.parametrize(
+    "limit, value, why",
+    [
+        ("MAX_KEPT_PER_JOB", 1, "more than 1 of the job's records failed"),
+        ("MAX_RUN_RECORDS", 1, "the run already keeps 1 failed records (at most 1)"),
+        ("MAX_RUN_BYTES", 9, "failed records already take 9 bytes (at most 9)"),
+    ],
+)
+async def test_past_a_limit_a_later_slice_fails_the_job(case, monkeypatch, limit, value, why):
+    """The first slice's failed record fits, the second slice's does not."""
+    monkeypatch.setattr(f"reflowfy.worker.failed_records.{limit}", value)
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6]}
+    assert await made.deliver(worker) is True
+    assert await made.deliver(worker) is False
+    job = made.job
+    assert job.state == "failed"
+    assert why in job.error_message and "id 6" in job.error_message
+    assert sent.pop(made.run) == [0, 1, 3, 4]
+
+
+async def test_a_failed_record_that_json_cannot_hold_fails_the_job(case):
+    made, worker = case("keep", SliceKeeps.name)
+    made.records[2]["price"] = float("nan")
+    made.params = {"bad": [2]}
+    assert await made.deliver(worker) is False
+    job = made.job
+    assert job.state == "failed" and "it is not JSON (ValueError)" in job.error_message
+    assert made.run not in sent and made.kept == []

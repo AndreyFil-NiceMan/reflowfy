@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from typing import Any, Dict, Iterator, List, cast
@@ -265,6 +266,11 @@ def e2e_fr_copy(records: Any, params: Any) -> Any:
     return copies
 
 
+@transformation("e2e_fr_nameless", per_record=True, on_error="keep")
+def e2e_fr_nameless(record: Any, params: Any) -> Any:
+    return {"price": 10 / record["amount"]}
+
+
 NO_STOCK: List[int] = []
 
 
@@ -303,6 +309,43 @@ def e2e_fr_drops_at_three(record: Any, params: Any) -> Any:
 @transformation("e2e_fr_drops")
 def e2e_fr_drops(records: Any, params: Any) -> Any:
     raise SkipJob("not today")
+
+
+class Box:
+    """A value with no ``==`` of its own."""
+
+    def __init__(self, inside: Any) -> None:
+        self.inside = inside
+
+
+class Table:
+    """Like a DataFrame: ``==`` answers no plain yes or no."""
+
+    def __init__(self, inside: Any = None) -> None:
+        self.inside = inside
+
+    def __eq__(self, other: object) -> bool:
+        raise ValueError("the truth value of a table is ambiguous")
+
+
+HELD: List[Any] = []
+
+
+@transformation("e2e_fr_holds", per_record=True)
+def e2e_fr_holds(record: Any, params: Any) -> Any:
+    return {**record, "value": HELD[0]}
+
+
+@transformation("e2e_fr_looks")
+def e2e_fr_looks(records: Any, params: Any) -> Any:
+    return records
+
+
+@transformation("e2e_fr_writes_ids_out")
+def e2e_fr_writes_ids_out(records: Any, params: Any) -> Any:
+    for record in records:
+        record["amount"] = str(record["amount"])
+    return records
 
 
 class LocalPipeline(AbstractPipeline[Any]):
@@ -374,6 +417,34 @@ class TestInAProjectsOwnTests:
 
         LocalPipeline.steps = [e2e_fr_adds_a_step]
         assert "did not list the step before" in str(run_pipeline("e2e_fr_local").error)
+
+    @pytest.mark.parametrize(
+        "value, step, followed",
+        [
+            (Box([1]), e2e_fr_looks, True),
+            (Table(), e2e_fr_looks, True),
+            ((threading.Lock(), [1]), e2e_fr_looks, True),
+            (Table(lambda: 1), e2e_fr_looks, False),
+            (None, e2e_fr_writes_ids_out, False),
+        ],
+        ids=["object", "table", "lock", "cannot be compared", "changed"],
+    )
+    def test_a_record_is_followed_through_a_batch_step_that_only_looks(
+        self, value: Any, step: Any, followed: bool
+    ) -> None:
+        HELD[:] = [value]
+        LocalPipeline.steps = [e2e_fr_holds, step, e2e_fr_price]
+        result = run_pipeline("e2e_fr_local")
+        if followed:
+            assert [kept.record["id"] for kept in result.failed_records] == [2], result.error
+        else:
+            assert "changed them or runtime_params" in str(result.error)
+
+    def test_a_record_without_the_key_is_named_by_its_place(self) -> None:
+        LocalPipeline.steps = [e2e_fr_nameless]
+        LocalPipeline.rows = [{"amount": 5}, {"amount": 0}]
+        (kept,) = run_pipeline("e2e_fr_local").failed_records
+        assert (kept.position, kept.error.culprit_key) == (1, None)
 
     def test_a_step_that_drops_the_job_keeps_what_it_failed_on(self) -> None:
         LocalPipeline.steps = [e2e_fr_drops_at_three]
