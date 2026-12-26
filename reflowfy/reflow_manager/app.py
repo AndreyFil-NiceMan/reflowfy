@@ -36,6 +36,8 @@ from reflowfy.reflow_manager.execution import (  # noqa: E402
     ExecutionFinished,
     ExecutionManager,
     ExecutionNotFound,
+    ExecutionPage,
+    live_rows,
 )
 from reflowfy.reflow_manager.job_history import naive_utc  # noqa: E402
 from reflowfy.reflow_manager.route_errors import failed, install_execution_errors  # noqa: E402
@@ -167,6 +169,7 @@ _include_archaeologist_routes()
 from fastapi import Response  # noqa: E402
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest  # noqa: E402
 from reflowfy.observability.tracing import init_tracing, instrument_fastapi  # noqa: E402
+from reflowfy.store.models import Execution  # noqa: E402
 from reflowfy.store.leases import JobLeases  # noqa: E402
 from reflowfy.store.states import ExecutionState, HealthStatus, JobState  # noqa: E402
 from reflowfy.reflow_manager.start import (  # noqa: E402
@@ -605,7 +608,6 @@ def list_executions(
 
     states = _listed("state", state, ExecutionState.ALL)
     triggers = _listed("triggered_by", triggered_by, ExecutionTrigger.ALL)
-    from reflowfy.reflow_manager.execution import ExecutionPage, with_live_counts
 
     page = ExecutionPage(
         pipeline=pipeline,
@@ -621,20 +623,12 @@ def list_executions(
         rows = manager.execution_manager.list_executions(page, limit=limit, offset=offset)
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
-    counts = manager.job_manager.counts_by_execution([row.execution_id for row in rows])
-    return [
-        redact_row(with_live_counts(row.summary_dict(), counts.get(row.execution_id, {})))
-        for row in rows
-    ]
+    return live_rows(manager.db, [redact_row(row.summary_dict()) for row in rows])
 
 
-def _live_row(manager: ReflowManager, execution: Any) -> Dict[str, Any]:
-    """:func:`public_row` with the job counters read from the jobs table: the row's own
-    are written only at drive-loop checkpoints, so pause and cancel echoed stale ones."""
-    from reflowfy.reflow_manager.execution import with_live_counts
-
-    counts = manager.job_manager.counts_by_execution([execution.execution_id])
-    return with_live_counts(public_row(execution), counts.get(execution.execution_id, {}))
+def _live_row(manager: ReflowManager, execution: Execution) -> Dict[str, Any]:
+    """The answer of an action: pause and cancel used to echo the row's own stale counters."""
+    return live_rows(manager.db, [public_row(execution)])[0]
 
 
 # ===== Jobs =====

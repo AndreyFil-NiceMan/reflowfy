@@ -9,7 +9,7 @@ from sqlalchemy import func, case, desc
 
 from reflowfy.contracts import ErrorReport, JobsTimeline, Overview
 from reflowfy.reflow_manager.database import DBRoute, get_db
-from reflowfy.reflow_manager.execution import live_job_counts
+from reflowfy.reflow_manager.execution import live_rows
 from reflowfy.store.models import Execution, Job, DLQJob, DLQJobArchive
 from reflowfy.store.states import DLQStatus, ExecutionState, JobState
 from reflowfy.core.secrets import mask_error_text
@@ -24,6 +24,12 @@ from reflowfy.reflow_manager.job_history import (
 from reflowfy.store.db_clock import database_now
 
 router = APIRouter(prefix="/stats", tags=["Stats"], route_class=DBRoute)
+
+
+def _success_rate(completed: int, failed: int) -> float:
+    """Percent of the finished jobs that completed; 100 while none finished."""
+    finished = completed + failed
+    return round((completed / finished) * 100, 2) if finished > 0 else 100.0
 
 
 # ===== 1. Global Overview =====
@@ -44,7 +50,6 @@ def get_overview_stats(
     Returns total executions, jobs by state, success rate, and DLQ summary; with
     ``since``, also hourly job and record counts from then on.
     """
-    # Execution counts by state
     exec_rows = (
         db.query(
             Execution.state,
@@ -60,7 +65,6 @@ def get_overview_stats(
         executions_by_state[state] = count
         total_executions += count
 
-    # Job counts by state
     job_rows = (
         db.query(
             Job.state,
@@ -76,13 +80,9 @@ def get_overview_stats(
         jobs_by_state[state] = count
         total_jobs += count
 
-    # Success rate
     completed_jobs = jobs_by_state.get(JobState.COMPLETED, 0)
     failed_jobs = jobs_by_state.get(JobState.FAILED, 0)
-    finished = completed_jobs + failed_jobs
-    success_rate = round((completed_jobs / finished) * 100, 2) if finished > 0 else 100.0
 
-    # DLQ summary
     dlq_rows = (
         db.query(
             DLQJob.status,
@@ -101,7 +101,7 @@ def get_overview_stats(
         "executions_by_state": executions_by_state,
         "total_jobs": total_jobs,
         "jobs_by_state": jobs_by_state,
-        "success_rate": success_rate,
+        "success_rate": _success_rate(completed_jobs, failed_jobs),
         "dlq": dlq_by_status,
     }
     if since is not None:
@@ -177,7 +177,6 @@ def get_pipeline_stats(db: Session = Depends(get_db)) -> Dict[str, Any]:
 
     Returns execution counts, job totals, and success rate per pipeline.
     """
-    # Execution counts per pipeline
     exec_rows = (
         db.query(
             Execution.pipeline_name,
@@ -192,7 +191,6 @@ def get_pipeline_stats(db: Session = Depends(get_db)) -> Dict[str, Any]:
         .all()
     )
 
-    # Build per-pipeline map
     pipelines: Dict[str, Any] = {}
     for pipeline_name, state, count, last_at in exec_rows:
         if pipeline_name not in pipelines:
@@ -208,7 +206,6 @@ def get_pipeline_stats(db: Session = Depends(get_db)) -> Dict[str, Any]:
         if last_at and (p["last_execution_at"] is None or last_at > p["last_execution_at"]):
             p["last_execution_at"] = last_at
 
-    # Job counts per pipeline (via join)
     job_rows = (
         db.query(
             Execution.pipeline_name,
@@ -229,20 +226,17 @@ def get_pipeline_stats(db: Session = Depends(get_db)) -> Dict[str, Any]:
         if p:
             completed_int = int(completed or 0)
             failed_int = int(failed or 0)
-            finished = completed_int + failed_int
             p["total_jobs"] = total_jobs
             p["jobs_completed"] = completed_int
             p["jobs_failed"] = failed_int
-            p["success_rate"] = (
-                round((completed_int / finished) * 100, 2) if finished > 0 else 100.0
-            )
+            p["success_rate"] = _success_rate(completed_int, failed_int)
 
     # Ensure all pipelines have job fields
     for p in pipelines.values():
         p.setdefault("total_jobs", 0)
         p.setdefault("jobs_completed", 0)
         p.setdefault("jobs_failed", 0)
-        p.setdefault("success_rate", 100.0)
+        p.setdefault("success_rate", _success_rate(0, 0))
         if p["last_execution_at"]:
             p["last_execution_at"] = p["last_execution_at"].isoformat()
 
@@ -295,12 +289,11 @@ def get_pipeline_detail(
             "total_jobs": 0,
             "jobs_completed": 0,
             "jobs_failed": 0,
-            "success_rate": 100.0,
+            "success_rate": _success_rate(0, 0),
             "recent_executions": [],
             **{k: v for k, v in pipeline_meta.items() if k != "name"},
         }
 
-    # Execution counts by state
     exec_rows = (
         db.query(
             Execution.state,
@@ -319,7 +312,6 @@ def get_pipeline_detail(
         executions_by_state[state] = count
         total_executions += count
 
-    # Job counts
     job_row = (
         db.query(
             func.count(Job.job_id).label("total_jobs"),
@@ -339,10 +331,7 @@ def get_pipeline_detail(
     total_jobs = job_row.total_jobs if job_row else 0
     jobs_completed = int(job_row.jobs_completed or 0) if job_row else 0
     jobs_failed = int(job_row.jobs_failed or 0) if job_row else 0
-    finished = jobs_completed + jobs_failed
-    success_rate = round((jobs_completed / finished) * 100, 2) if finished > 0 else 100.0
 
-    # Recent executions
     recent = (
         db.query(Execution)
         .filter(
@@ -364,8 +353,6 @@ def get_pipeline_detail(
         }
         for ex in recent
     ]
-    live = live_job_counts(db, [row["execution_id"] for row in rows])
-    recent_executions: List[Dict[str, Any]] = [{**row, **live[row["execution_id"]]} for row in rows]
 
     return {
         "pipeline_name": pipeline_name,
@@ -374,8 +361,8 @@ def get_pipeline_detail(
         "total_jobs": total_jobs,
         "jobs_completed": jobs_completed,
         "jobs_failed": jobs_failed,
-        "success_rate": success_rate,
-        "recent_executions": recent_executions,
+        "success_rate": _success_rate(jobs_completed, jobs_failed),
+        "recent_executions": live_rows(db, rows),
     }
 
 
@@ -509,13 +496,11 @@ def get_dlq_stats(
         jobs_by_status[dlq_status] = count
         total_dlq_jobs += count
 
-    # Archived count
     archive_query = db.query(func.count(DLQJobArchive.id))
     if pipeline_name:
         archive_query = archive_query.filter(DLQJobArchive.pipeline_name == pipeline_name)
     total_archived = archive_query.scalar() or 0
 
-    # Per-pipeline breakdown
     pipeline_query = db.query(
         DLQJob.pipeline_name,
         DLQJob.status,
@@ -533,7 +518,6 @@ def get_dlq_stats(
         DLQJob.status,
     ).all()
 
-    # Build per-pipeline map
     pipeline_map: Dict[str, Any] = {}
     # avg_retry_count is per (pipeline, status) row; weight it by the row's count so
     # the pipeline's figure covers all of its jobs, not whichever status came last.
@@ -558,7 +542,6 @@ def get_dlq_stats(
         if dlq_status == DLQStatus.PENDING and oldest:
             p["oldest_pending_at"] = oldest.isoformat()
 
-    # Add archived counts per pipeline
     archive_pipeline_rows = db.query(
         DLQJobArchive.pipeline_name,
         func.count(DLQJobArchive.id),

@@ -103,6 +103,12 @@ def live_job_counts(db: Session, execution_ids: List[str]) -> Dict[str, Dict[str
     return {key: count_columns(counts.get(key, {})) for key in execution_ids}
 
 
+def live_rows(db: Session, rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """These executions' dicts, each :func:`with_live_counts`: one query for them all."""
+    live = live_job_counts(db, [row["execution_id"] for row in rows])
+    return [{**row, **live[row["execution_id"]]} for row in rows]
+
+
 @dataclass(frozen=True)
 class ExecutionPage:
     """What ``GET /executions`` asks for: filters (all optional) and a keyset cursor."""
