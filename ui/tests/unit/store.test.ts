@@ -228,6 +228,19 @@ describe('the mock stand-in', () => {
     await act(async () => expect((await store.retryFailed(byState(mock, 'failed', 'fx_rates_ingest').execution_id)).requeued).toBe(12))
   })
 
+  it('runs the records that were set aside again', async () => {
+    const { store, mock, state } = await mockStore()
+    const run = mock.EXECUTIONS.find((e) => e.records_failed > 0)!
+    const listed = store.failedRecordsOf(run)
+    expect(listed).toHaveLength(run.records_failed)
+
+    await act(async () => expect(await store.retryFailedRecords(run.execution_id)).toEqual({ requeued: run.records_failed, left: 0 }))
+    const after = state().executions.find((x) => x.execution_id === run.execution_id)!
+    expect(after).toMatchObject({ state: 'running', records_failed: 0, total_jobs: run.total_jobs + new Set(listed.map((r) => r.job_id)).size })
+    await expect(store.retryFailedRecords(run.execution_id)).rejects.toThrow('No failed records are waiting')
+    await expect(store.retryFailedRecords(byState(mock, 'paused').execution_id)).rejects.toThrow('resume it first (409)')
+  })
+
   it('force-fails an open run with a message, or a default one', async () => {
     const { store, mock, state } = await mockStore()
     const a = mock.EXECUTIONS.filter((e) => e.state === 'running')[0]

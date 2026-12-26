@@ -9,7 +9,8 @@ import { useHistory } from '../api/useHistory'
 import { short, shortId, triggerLabel } from '../lib/format'
 import { noJobs } from '../lib/noJobs'
 import { closeRun, type RunView } from '../lib/runAddress'
-import { CopyText, Empty, NoJobsTag, Skeleton, StateBadge } from './bits'
+import { CopyText, Empty, FailedRecordsTag, NoJobsTag, Skeleton, StateBadge } from './bits'
+import { FailedRecords } from './FailedRecords'
 import { KibanaLink } from './levels'
 import { Drawer } from './overlays'
 import { PastRun } from './PastRun'
@@ -62,6 +63,7 @@ export function ExecutionPanel() {
           <span className="mt-1 flex items-center gap-2 whitespace-nowrap">
             <StateBadge state={run.state} />
             {(e ? noJobs(e) === 'none' : run.state === 'completed' && !run.total_jobs) && <NoJobsTag />}
+            {e && e.records_failed > 0 && <FailedRecordsTag count={e.records_failed} />}
             <span>{triggerLabel(run.triggered_by ?? null)}</span>
             {(run.depth ?? 0) > 0 && <Badge variant="secondary">depth {run.depth}</Badge>}
             <CopyText text={run.execution_id}>
@@ -111,7 +113,7 @@ function Body({ e, unread, set, act, ask, asked }: { e: Execution; unread: boole
             Jobs {e.total_jobs > 0 && <Badge variant="secondary">{short(e.total_jobs)}</Badge>}
           </TabsTrigger>
           <TabsTrigger value="errors" data-guide="tab-errors">
-            Errors {e.jobs.failed > 0 && <Badge variant="destructive">{short(e.jobs.failed)}</Badge>}
+            Errors {(e.jobs.failed || e.records_failed) > 0 && <Badge variant="destructive">{short(e.jobs.failed || e.records_failed)}</Badge>}
           </TabsTrigger>
           <TabsTrigger value="lineage">
             Child runs {runs > 0 && <Badge variant="secondary">{short(runs)}</Badge>}
@@ -128,7 +130,8 @@ function Body({ e, unread, set, act, ask, asked }: { e: Execution; unread: boole
           <JobsTab e={e} unread={unread} set={set} />
         </TabsContent>
         <TabsContent value="errors" className="grid gap-5" data-guide="run-panel">
-          <ErrorsTab e={e} errors={errors} ask={ask} set={set} />
+          <FailedRecords e={e} set={set} />
+          {(e.records_failed === 0 || e.jobs.failed > 0) && <ErrorsTab e={e} errors={errors} ask={ask} set={set} />}
         </TabsContent>
         <TabsContent value="lineage" className="grid gap-5">
           <ChildrenTab e={e} unread={unread} />

@@ -20,6 +20,8 @@ class StepStats(Answer):
     duration_ms: float
     concurrency: Optional[int] = None
     skip_reasons: Optional[Dict[str, int]] = None
+    #: Records it failed on and set aside (``on_error="keep"``).
+    records_failed: Optional[int] = None
     #: How long an ``async def`` step held the worker's event loop, when it was worth a warning.
     blocked_ms: Optional[float] = None
 

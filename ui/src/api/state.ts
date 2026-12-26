@@ -117,6 +117,8 @@ export interface Actions {
   resumeExecution(id: string): Promise<void>
   /** `force`: also the failures the history does not hold yet, which it then never will. */
   retryFailed(id: string, errorType?: string | null, force?: boolean): Promise<{ requeued: number }>
+  /** Run the records its jobs set aside again; `left`: those that still wait. */
+  retryFailedRecords(id: string): Promise<{ requeued: number; left: number }>
   forceFail(id: string, message: string): Promise<void>
   /** The new run's id. */
   runPipeline(name: string, params: Record<string, unknown>, opts: RunOptions & { mode: ExecutionMode | null }): Promise<string>

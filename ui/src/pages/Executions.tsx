@@ -10,7 +10,7 @@ import { Crumbs } from '../components/Crumbs'
 import { RunLink } from '../components/RunLink'
 import { runAddress } from '../lib/runAddress'
 import { useLevel } from '../components/levels'
-import { CopyText, Empty, JobsCell, Skeleton, StateBadge, useLoaded } from '../components/bits'
+import { CopyText, Empty, FailedRecordsTag, JobsCell, Skeleton, StateBadge, useLoaded } from '../components/bits'
 import { useAddressParams } from '../lib/addressParams'
 import { TRIGGER_LABEL, clock, dayWord, duration, isIdOf, num, plural, shortId, triggerLabel } from '../lib/format'
 import { Card } from '@/components/ui/card'
@@ -259,7 +259,10 @@ export function Executions() {
                       {!e.completed_at && e.state !== 'pending' && <span className="sub">so far</span>}
                     </TableCell>
                     <TableCell>
-                      <StateBadge state={e.state} />
+                      <span className="flex items-center gap-1.5">
+                        <StateBadge state={e.state} />
+                        {e.records_failed > 0 && <FailedRecordsTag count={e.records_failed} />}
+                      </span>
                     </TableCell>
                   </TableRow>
                 ))}

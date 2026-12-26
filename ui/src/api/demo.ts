@@ -4,6 +4,7 @@ import { scheduleStanding, schedulesOf } from '../lib/pipelines'
 import { isOver } from '../lib/states'
 import { executionQuery, type ExecutionFilters } from './executionQuery'
 import { ARCHIVE, DLQ, EXECUTIONS, PIPELINES, SCHEDULES, SEARCHABLE, errorsFor, foundIn, jobAt, rng, upcoming } from './mockData'
+import type { FailedRecord } from './schema'
 import { ActionError, commit, state, type Actions } from './state'
 import type { ArchivedDlqJob, DlqJob, Execution, ExecutionMode, HealthComponent, Job, JobState, RunOptions, Schedule } from './types'
 
@@ -66,6 +67,23 @@ async function retryFailed(id: string, errorType: string | null = null): Promise
   return { requeued: n }
 }
 
+async function retryFailedRecords(id: string): Promise<{ requeued: number; left: number }> {
+  const e = find(id)
+  if (e.state === 'paused') throw new ActionError('Execution is paused: resume it first (409)')
+  if (e.records_failed === 0) throw new ActionError('No failed records are waiting')
+  const jobs = new Set(failedRecordsOf(e).map((r) => r.job_id)).size
+  patchExecution(id, (x) => ({
+    ...x,
+    state: 'running',
+    completed_at: null,
+    hooks: null,
+    total_jobs: x.total_jobs + jobs,
+    records_failed: 0,
+    jobs: { ...x.jobs, pending: x.jobs.pending + jobs },
+  }))
+  return { requeued: e.records_failed, left: 0 }
+}
+
 async function forceFail(id: string, message: string) {
   const e = find(id)
   if (isOver(e.state)) throw new ActionError(`Execution is already ${e.state}`)
@@ -108,6 +126,7 @@ function newRun(
     records_out: 0,
     records_skipped: 0,
     records_deduplicated: 0,
+    records_failed: 0,
     rate_limit: opts.rate_limit ?? p.rate_limit,
     record_rate_limit: opts.record_rate_limit ?? p.record_rate_limit,
     reason: opts.reason,
@@ -247,6 +266,7 @@ export const demoActions: Actions = {
   pauseExecution,
   resumeExecution,
   retryFailed,
+  retryFailedRecords,
   forceFail,
   runPipeline: async (name, params, opts) => newRun(name, params, opts),
   searchableSources: async () => SEARCHABLE,
@@ -282,6 +302,20 @@ export function mockFindJob(e: Execution, jobId: string): Job | null {
     if (j.job_id === jobId) return j
   }
   return null
+}
+
+/** The records its jobs set aside, as `/failed-records` lists them. */
+export function failedRecordsOf(e: Execution): FailedRecord[] {
+  return Array.from({ length: e.records_failed }, (_, i) => ({
+    job_id: jobAt(e, Math.floor(i / 2) * 41 + 7).job_id,
+    position: 118 + i * 233,
+    record_key: `customer_id ${48_213 + i * 977}`,
+    transformation: 'lookup_segment',
+    error_type: 'TimeoutError',
+    error_message: `Transformation 'lookup_segment' failed: record ${119 + i * 233} (customer_id ${48_213 + i * 977}): TimeoutError: timed out after 10s`,
+    created_at: e.completed_at,
+    retry_job_id: null,
+  }))
 }
 
 export const MOCK_SERVICES: HealthComponent[] = [

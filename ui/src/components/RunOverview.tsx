@@ -55,7 +55,7 @@ export const UnreadValue = ({ failed }: { failed: boolean }) => <span className=
 /** The states its jobs are in. Until /stats is read, only those of the jobs that have ended are known. */
 export const jobStates = (e: Execution) => JOB_STATES.filter((s) => e.jobs[s] > 0 && (e.stats_read || isOver(e) || ['completed', 'failed', 'deduplicated'].includes(s)))
 
-export function RunOverview({ e, unread, errors, set, ask }: { e: Execution; unread: boolean; errors: ReturnType<typeof useErrorGroups>; set: SetSpot; ask: (what: Ask) => void }) {
+export function RunOverview({ e, unread, errors, set, ask }: { e: Execution; unread: boolean; errors: ReturnType<typeof useErrorGroups>; set: SetSpot; ask: (what: Ask) => void}) {
   const pipeline = useStore((s) => s.pipelines.find((p) => p.name === e.pipeline_name))
   const parent = useStore((s) => s.executions.find((x) => x.execution_id === e.parent_execution_id))
   const clock = useNow(1000)
@@ -83,6 +83,20 @@ export function RunOverview({ e, unread, errors, set, ask }: { e: Execution; unr
           note={unplanned && 'The source position is not saved, so a plan cannot be continued.'}
           action={unplanned && again('Run again with the same params')}
         />
+      )}
+      {e.records_failed > 0 && (
+        <Alert variant="warning">
+          <CircleAlert aria-hidden="true" />
+          <AlertDescription>
+            <strong>{plural(e.records_failed, 'record')} failed.</strong> The other records of the same jobs were sent. “Retry failed records” runs only{' '}
+            {e.records_failed === 1 ? 'this one' : 'these'} again.
+          </AlertDescription>
+          <AlertAction>
+            <Button variant="outline" size="sm" onClick={() => set({ view: 'errors' })}>
+              See {e.records_failed === 1 ? 'it' : 'them'}
+            </Button>
+          </AlertAction>
+        </Alert>
       )}
       {empty === 'none' && <NoJobsCallout state={e.state} action={over && again('Change parameters and run again')} />}
       {e.state === 'paused' && !empty && (

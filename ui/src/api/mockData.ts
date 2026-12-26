@@ -374,6 +374,7 @@ interface RunSeed {
   progress?: number
   failed?: number
   dedup?: number
+  failedRecords?: number
   trigger?: Execution['triggered_by']
   mode?: Execution['mode']
   error?: string
@@ -401,7 +402,7 @@ const RUNS: RunSeed[] = [
   { pipeline: 'audit_log_archive', state: 'completed', agoMin: 66, durationMin: 14, totalJobs: 380, trigger: 'schedule' },
   { pipeline: 'catalog_snapshot', state: 'completed', agoMin: 31, durationMin: 6, totalJobs: 210, trigger: 'schedule', params: { market: 'de' } },
   { pipeline: 'order_enrichment', state: 'cancelled', agoMin: 140, durationMin: 3, totalJobs: 300, progress: 0.4, error: 'Cancelled by operator', params: { currency: 'USD', records: { count: 30000 } } },
-  { pipeline: 'customer_sync', state: 'completed', agoMin: 131, durationMin: 18, totalJobs: 1120, dedup: 240, trigger: 'schedule', params: { tenant: 'eu-west' } },
+  { pipeline: 'customer_sync', state: 'completed', agoMin: 131, durationMin: 18, totalJobs: 1120, dedup: 240, failedRecords: 4, trigger: 'schedule', params: { tenant: 'eu-west' } },
   { pipeline: 'invoice_export', state: 'failed', agoMin: 12 * 60 + 40, durationMin: 9, totalJobs: 84, failed: 2, trigger: 'schedule', error: '2 jobs failed: RecordValidationError', params: { date: '2026-12-15' } },
   { pipeline: 'orders_to_kafka', state: 'completed', agoMin: 13 * 60 + 30, durationMin: 41, totalJobs: 2402, dedup: 31, trigger: 'schedule', params: { since: '2026-12-15', filter_status: 'active' } },
   { pipeline: 'fx_rates_ingest', state: 'failed', agoMin: 3 * 60 + 5, durationMin: 2, totalJobs: 12, failed: 12, trigger: 'schedule', error: '12 jobs failed: DestinationError' },
@@ -488,6 +489,7 @@ RUNS.forEach((seed, i) => {
     records_out: Math.max(0, recordsIn - skipped - dedupRecords - failedRecords),
     records_skipped: skipped,
     records_deduplicated: dedupRecords,
+    records_failed: seed.failedRecords ?? 0,
     rate_limit: pipeline.rate_limit,
     record_rate_limit: seed.recordRate ?? pipeline.record_rate_limit,
     reason: seed.reason ?? null,

@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { Ban, CalendarPlus, ChevronDown, ExternalLink, History, OctagonX, Pause, Play, RotateCcw } from 'lucide-react'
 import { kibanaLogsUrl } from '../api/analytics'
-import { ActionError, cancelExecution, failure, forceFail, historyBehind, pauseExecution, resumeExecution, retryFailed, useStore } from '../api/store'
+import { ActionError, cancelExecution, failure, forceFail, historyBehind, pauseExecution, resumeExecution, retryFailed, retryFailedRecords, useStore } from '../api/store'
 import type { ErrorGroup, Execution } from '../api/types'
 import { num, plural } from '../lib/format'
 import { ActionMenu, Pick, type Action } from './controls'
@@ -24,8 +24,8 @@ export const isOver = (e: Execution) => ['completed', 'failed', 'cancelled'].inc
 export interface RunAct {
   /** The run has an action under way. */
   busy: boolean
-  /** Does what the click asked for and says what came of it (null: nothing to say). */
-  send: (click: MouseEvent, fn: () => Promise<string | null>) => Promise<void>
+  /** Does what the click (null: a choice in a menu) asked for and says what came of it (null: nothing to say). */
+  send: (click: MouseEvent | null, fn: () => Promise<string | null>) => Promise<void>
 }
 
 /** The actions of the run on the screen, one at a time for each run. */
@@ -36,7 +36,7 @@ export function useRunAct(id: string | null): RunAct {
   const send: RunAct['send'] = async (click, fn) => {
     // The second click of a double click was meant for the button the first one hit, which may
     // have made room for another (Pause for Resume).
-    if (id === null || click.detail > 1 || sending.has(id)) return
+    if (id === null || (click?.detail ?? 0) > 1 || sending.has(id)) return
     sending.add(id)
     render((n) => n + 1)
     try {
@@ -57,9 +57,16 @@ export function RunActions({ e, act, ask }: { e: Execution; act: RunAct; ask: (w
   const kibana = useKibanaUrl()
   const over = isOver(e)
   const canRetry = e.jobs.failed > 0 && e.state !== 'paused'
+  const recordsWait = e.records_failed > 0 && e.state !== 'paused' && e.plan_complete
+  const retryRecords = (click: MouseEvent | null) =>
+    void act.send(click, async () => {
+      const { requeued, left } = await retryFailedRecords(e.execution_id)
+      return `Running ${plural(requeued, 'record')} again.${left > 0 ? ` ${num(left)} more wait: retry again for those.` : ''}`
+    })
   const more: (Action | false)[] = [
     !over && canRetry && { label: 'Retry failed jobs…', icon: <RotateCcw />, run: () => ask({ kind: 'retry', type: null }) },
-    over && canRetry && registered && { label: 'Run again…', icon: <Play />, run: () => ask({ kind: 'rerun' }) },
+    recordsWait && (!over || canRetry) && { label: 'Retry failed records', icon: <RotateCcw />, run: () => retryRecords(null) },
+    over && (canRetry || recordsWait) && registered && { label: 'Run again…', icon: <Play />, run: () => ask({ kind: 'rerun' }) },
     { label: 'Send to DLQ…', icon: <CalendarPlus />, run: () => ask({ kind: 'queue' }) },
     kibana !== null && {
       label: 'View logs in Kibana',
@@ -90,7 +97,12 @@ export function RunActions({ e, act, ask }: { e: Execution; act: RunAct; ask: (w
           <RotateCcw /> Retry failed jobs
         </Button>
       )}
-      {over && !canRetry && registered && (
+      {over && !canRetry && recordsWait && (
+        <Button size="sm" disabled={act.busy} onClick={retryRecords}>
+          <RotateCcw /> Retry failed records
+        </Button>
+      )}
+      {over && !canRetry && !recordsWait && registered && (
         <Button size="sm" onClick={() => ask({ kind: 'rerun' })}>
           <Play /> Run again
         </Button>

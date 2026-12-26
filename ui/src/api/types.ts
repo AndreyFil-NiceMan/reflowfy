@@ -123,6 +123,8 @@ export interface Execution {
   records_out: number
   records_skipped: number
   records_deduplicated: number
+  /** Set aside by a step with `on_error="keep"`, and not run again yet. */
+  records_failed: number
   /** Jobs per minute, and records per minute over all workers; null or 0: none. */
   rate_limit: number | null
   record_rate_limit: number | null
@@ -215,6 +217,8 @@ export interface Job {
     records_left?: number | null
     records_skipped: number
     records_deduplicated: number
+    /** Set aside to be run again (`on_error="keep"`); not kept by the history. */
+    records_failed?: number
     record_skip_reasons: Record<string, number>
     steps: StepStat[]
     /** Empty: a job of an older worker, or read from the history. */
