@@ -108,6 +108,19 @@ test.describe('a run as a bar', () => {
     await expect(bar(page, 'cut')).toBeVisible()
   })
 
+  test('leaves the legend clear of the note beside it, with a run panel open too', async ({ page, api, server }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    // A length in view as long as they get: "177 runs · 17.4 minutes in view".
+    await show(page, api, server, Array.from({ length: 177 }, (_, i) => run(`n${i}`, 16 - i / 20, 15 - i / 20)))
+    await row(page, 'orders_sync').getByRole('button').first().click()
+    await expect(timeline(page)).toContainText('minutes in view')
+    await page.locator('[data-run]').first().click()
+    await expect(page.getByRole('complementary', { name: /^Run of/ })).toBeVisible()
+    const note = timeline(page).locator('[data-slot=card-description]')
+    const words = () => note.evaluate((el) => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect().right })
+    await expect.poll(async () => (await timeline(page).locator('.rt-legend').boundingBox())!.x - (await words())).toBeGreaterThan(0)
+  })
+
   test('is an empty outline when there was nothing to run, and its row says so', async ({ page, api, server }) => {
     const none = (id: string, began: number, ended: number, pipeline_name: string) => run(id, began, ended, { pipeline_name, total_jobs: 0, jobs_dispatched: 0, jobs_completed: 0, plan_complete: true, records_out: 0 })
     await show(page, api, server, [
