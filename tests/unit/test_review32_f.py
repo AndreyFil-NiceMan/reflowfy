@@ -112,7 +112,7 @@ async def dedup_worker(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     async def record(execution_id: str, job_id: str, stats: JobStats) -> None:
         updates.append(stats)
 
-    monkeypatch.setattr(worker, "_update_job_in_db", record)
+    monkeypatch.setattr(worker, "_save_outcome", record)
     setattr(worker, "updates", updates)
     yield worker
     await worker.close()
@@ -159,7 +159,7 @@ async def test_a_job_handed_back_for_a_paused_execution_logs_job_paused(
     monkeypatch.setattr(pipeline_registry, "get", get)
     worker = WorkerExecutor(database_url="postgresql://x/y")
     monkeypatch.setattr(worker, "_claim_job", AsyncMock(return_value=PAUSED_EXECUTION))
-    monkeypatch.setattr(worker, "_update_job_in_db", AsyncMock())
+    monkeypatch.setattr(worker, "_save_outcome", AsyncMock())
 
     ok = await worker.execute_job(
         {"schema_version": 2, "execution_id": "e", "job_id": "j", "pipeline_name": "r32f-paused"}

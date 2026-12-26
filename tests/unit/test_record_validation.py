@@ -484,7 +484,7 @@ def _worker(monkeypatch: pytest.MonkeyPatch, pipeline: Any) -> Tuple[WorkerExecu
     async def save(execution_id: str, job_id: str, stats: Any) -> None:
         saved.append(stats)
 
-    monkeypatch.setattr(ex, "_update_job_in_db", save)
+    monkeypatch.setattr(ex, "_save_outcome", save)
     return ex, saved
 
 

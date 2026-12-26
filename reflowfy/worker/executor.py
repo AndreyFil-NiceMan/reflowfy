@@ -771,7 +771,7 @@ class WorkerExecutor(JobParking):
             stats.parked_plan = park.plan.with_starts(starts.requests)
         stats.success = True
         stats.end_time = time.time()
-        outcome = await self._persist_job(execution_id, job_id, stats)
+        outcome = await self._save_outcome(execution_id, job_id, stats)
         if outcome is JobWrite.SAVED:
             logger.info(
                 "Job parked by its record rate limit: %d of %d records sent, %d left, "
@@ -809,7 +809,7 @@ class WorkerExecutor(JobParking):
             extra={"event": "record_rate_stopped", "tokens_taken": stats.record_rate_tokens},
         )
         self._drop_starts(pipeline_name, "its execution ended")
-        outcome = await self._persist_job(execution_id, job_id, stats, require_ended=True)
+        outcome = await self._save_outcome(execution_id, job_id, stats, require_ended=True)
         if outcome is JobWrite.UNSAVED:
             stats.ending, stats.success = None, False
             return False
@@ -1141,7 +1141,7 @@ class WorkerExecutor(JobParking):
                     # Its records were processed by another job, which asked for its own
                     # starts: asking again would start every child twice.
                     self._drop_starts(pipeline_name, "every record was already processed")
-                    await self._update_job_in_db(execution_id, job_id, stats)
+                    await self._save_outcome(execution_id, job_id, stats)
                     return True
                 if stats.records_deduplicated:
                     logger.info(
@@ -1307,7 +1307,7 @@ class WorkerExecutor(JobParking):
                 },
             )
 
-            if await self._update_job_in_db(execution_id, job_id, stats):
+            if await self._save_outcome(execution_id, job_id, stats) is JobWrite.SAVED:
                 self._report_starts(pipeline_name, stats)
             if not stats.success:
                 self._drop_starts(pipeline_name, "the job's outcome could not be saved")
@@ -1329,7 +1329,7 @@ class WorkerExecutor(JobParking):
             stats.end_time = time.time()
             await claims.release()
             self._drop_starts(pipeline_name, "its execution ended")
-            await self._update_job_in_db(execution_id, job_id, stats)
+            await self._save_outcome(execution_id, job_id, stats)
             return True
 
         except (asyncio.CancelledError, GeneratorExit, ForcedExit):
@@ -1395,7 +1395,7 @@ class WorkerExecutor(JobParking):
             self._take_starts(stats)
         else:
             self._drop_starts(pipeline_name, "the job was dropped")
-        if await self._update_job_in_db(execution_id, job_id, stats):
+        if await self._save_outcome(execution_id, job_id, stats) is JobWrite.SAVED:
             self._report_starts(pipeline_name, stats)
         return True
 

@@ -736,7 +736,7 @@ async def dedup_worker(tmp_path):
     async def record(execution_id: str, job_id: str, stats: JobStats) -> None:
         updates.append(stats)
 
-    w._update_job_in_db = record  # type: ignore[method-assign]
+    w._save_outcome = record  # type: ignore[method-assign]
     w.updates = updates  # type: ignore[attr-defined]
     yield w
     await w.close()

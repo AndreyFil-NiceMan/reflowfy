@@ -24,6 +24,7 @@ from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.store.states import ExecutionState, JobState
 from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.job_store import JobWrite
 from reflowfy.worker.job_stats import JobStats
 
 # The worker tests below claim jobs in a real (SQLite) database.
@@ -251,7 +252,7 @@ def test_a_worker_that_lost_its_job_does_not_write_it(db, db_path, taken_to):
     db.commit()
 
     stats.success = True
-    assert _run(worker._update_job_in_db("e", "j", stats)) is False
+    assert _run(worker._save_outcome("e", "j", stats)) is JobWrite.SUPERSEDED
 
     assert _job_row(db).state == taken_to
     assert stats.claim_lost and stats.outcome == JobOutcome.SUPERSEDED
@@ -268,7 +269,7 @@ def test_a_stopped_job_that_lost_its_claim_is_superseded(db, db_path):
     db.commit()
 
     stats.ending = JobOutcome.RECORD_RATE_STOPPED
-    assert _run(worker._update_job_in_db("e", "j", stats)) is False
+    assert _run(worker._save_outcome("e", "j", stats)) is JobWrite.SUPERSEDED
 
     assert stats.outcome == JobOutcome.SUPERSEDED
     assert _job_row(db).state == "running"
@@ -317,8 +318,8 @@ def test_two_deliveries_only_the_owner_writes(db, db_path):
     stale.success = False
     stale.error = "late"
     owner.success = True
-    assert _run(first._update_job_in_db("e", "j", stale)) is False
-    assert _run(second._update_job_in_db("e", "j", owner)) is True
+    assert _run(first._save_outcome("e", "j", stale)) is JobWrite.SUPERSEDED
+    assert _run(second._save_outcome("e", "j", owner)) is JobWrite.SAVED
 
     row = _job_row(db)
     assert (row.state, row.error_message) == ("completed", None)
@@ -444,5 +445,5 @@ def test_once_lost_nothing_more_is_written(db, db_path):
     stats = _claimed(worker)
     stats.claim_lost = True
     stats.success = True
-    assert _run(worker._update_job_in_db("e", "j", stats)) is False
+    assert _run(worker._save_outcome("e", "j", stats)) is JobWrite.SUPERSEDED
     assert _job_row(db).state == "running"  # still the claim's; nothing written

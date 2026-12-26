@@ -69,7 +69,7 @@ async def test_worker_path_drops_the_job(monkeypatch):
         recorded["stats"] = stats
 
     executor = WorkerExecutor(database_url="postgresql://x/y")
-    monkeypatch.setattr(executor, "_update_job_in_db", _capture)
+    monkeypatch.setattr(executor, "_save_outcome", _capture)
 
     ok = await executor.execute_job(
         {
@@ -173,7 +173,9 @@ def test_records_skipped_before_a_drop_are_reported(where):
     assert (records, transformed, destination) == ([], [], None)
     assert runtime_params["skip_reason"]
     skipping = [s for s in applied if s.records_skipped]
-    assert [(s.name, s.skip_reasons) for s in skipping] == [("skip_job_test_skip_one", {"bad id": 1})]
+    assert [(s.name, s.skip_reasons) for s in skipping] == [
+        ("skip_job_test_skip_one", {"bad id": 1})
+    ]
 
 
 async def test_worker_stores_and_logs_both_skip_record_and_skip_job(monkeypatch):
@@ -189,7 +191,7 @@ async def test_worker_stores_and_logs_both_skip_record_and_skip_job(monkeypatch)
         recorded["stats"] = stats
 
     executor = WorkerExecutor(database_url="postgresql://x/y")
-    monkeypatch.setattr(executor, "_update_job_in_db", _capture)
+    monkeypatch.setattr(executor, "_save_outcome", _capture)
 
     events = []
 

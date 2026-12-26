@@ -28,6 +28,7 @@ from reflowfy.store.models import Base, Execution, Job
 from reflowfy.transformations.base import BaseTransformation
 from reflowfy.observability.metrics import JobOutcome
 from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.job_store import JobWrite
 from reflowfy.worker.job_stats import JobStats
 
 EXECUTOR_LOGGER = "reflowfy.worker.executor"
@@ -191,7 +192,7 @@ def stub_worker(monkeypatch):
     async def record(execution_id: str, job_id: str, stats: JobStats) -> None:
         updates.append(stats)
 
-    monkeypatch.setattr(worker, "_update_job_in_db", record)
+    monkeypatch.setattr(worker, "_save_outcome", record)
     worker.updates = updates  # type: ignore[attr-defined]
     return worker
 
@@ -548,7 +549,7 @@ class TestUpdateJobInDb:
         stats.success = True
         stats.end_time = stats.start_time + 2
         try:
-            await worker._update_job_in_db("e", "j", stats)
+            await worker._save_outcome("e", "j", stats)
         finally:
             await worker.close()
 
@@ -570,7 +571,7 @@ class TestUpdateJobInDb:
         stats.error, stats.error_traceback = "boom", "Traceback ...boom"
         stats.end_time = stats.start_time
         try:
-            await worker._update_job_in_db("e", "j", stats)
+            await worker._save_outcome("e", "j", stats)
         finally:
             await worker.close()
 
@@ -586,7 +587,7 @@ class TestUpdateJobInDb:
         stats = JobStats()
         stats.success, stats.ending = True, JobOutcome.DEDUPLICATED
         try:
-            await worker._update_job_in_db("e", "j", stats)
+            await worker._save_outcome("e", "j", stats)
         finally:
             await worker.close()
         assert (await _rows(url))["j"].state == "deduplicated"
@@ -596,7 +597,7 @@ class TestUpdateJobInDb:
         worker = WorkerExecutor(database_url=url)
         try:
             with capture_logs() as logs:
-                await worker._update_job_in_db("e", "ghost", JobStats())
+                await worker._save_outcome("e", "ghost", JobStats())
         finally:
             await worker.close()
         assert "Job not found in database" in logs
@@ -607,7 +608,7 @@ class TestUpdateJobInDb:
         worker._save_retry_delays = (0.0, 0.0)
         try:
             with capture_logs() as logs:
-                assert await worker._update_job_in_db("e", "j", JobStats()) is False
+                assert await worker._save_outcome("e", "j", JobStats()) is JobWrite.UNSAVED
         finally:
             await worker.close()
         assert sum(m.startswith("Failed to update database (attempt") for m in logs) == 2
@@ -631,7 +632,7 @@ class TestUpdateJobInDb:
         try:
             stats = JobStats()
             stats.success = True
-            assert await worker._update_job_in_db("e", "j", stats) is True
+            assert await worker._save_outcome("e", "j", stats) is JobWrite.SAVED
         finally:
             await worker.close()
         assert (await _rows(url))["j"].state == "completed"

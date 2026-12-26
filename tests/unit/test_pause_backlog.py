@@ -184,7 +184,7 @@ async def test_the_message_is_skipped_counted_and_commits(monkeypatch):
     worker = WorkerExecutor(database_url="postgresql://x/y")
     monkeypatch.setattr(worker, "_claim_job", AsyncMock(return_value=PAUSED_EXECUTION))
     update = AsyncMock()
-    monkeypatch.setattr(worker, "_update_job_in_db", update)
+    monkeypatch.setattr(worker, "_save_outcome", update)
     seen: List[Any] = []
     record = WorkerExecutor.record_job_metrics
 

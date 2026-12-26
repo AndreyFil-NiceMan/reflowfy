@@ -243,8 +243,7 @@ class JobStore:
 
     async def close(self) -> None:
         """Close database connections."""
-        if self._engine:
-            await self._engine.dispose()
+        await self._engine.dispose()
 
     async def load_payload(self, execution_id: str, job_id: str) -> Optional[Dict[str, Any]]:
         """The job's saved message (its Kafka one only refers to it), or None with no row.
@@ -488,12 +487,7 @@ class JobStore:
             extra={"event": "job_claim_lost", "state": state},
         )
 
-    async def _update_job_in_db(
-        self, execution_id: str, job_id: str, stats: JobStats, retry_in: Optional[float] = None
-    ) -> bool:
-        return await self._persist_job(execution_id, job_id, stats, retry_in) is JobWrite.SAVED
-
-    async def _persist_job(
+    async def _save_outcome(
         self,
         execution_id: str,
         job_id: str,
@@ -531,13 +525,14 @@ class JobStore:
         parked = stats.ending is JobOutcome.PARKED
 
         async def write() -> JobWrite:
-            if require_ended:
-                return await self._write_job_row(
-                    execution_id, job_id, stats, retry_in, require_ended=True
-                )
-            return await self._write_job_row(execution_id, job_id, stats, retry_in)
+            return await self._write_job_row(
+                execution_id, job_id, stats, retry_in, require_ended=require_ended
+            )
 
-        for attempt, delay in enumerate((*self._save_retry_delays, None), start=1):
+        attempt = 0
+        while True:
+            delay = (*self._save_retry_delays, None)[attempt]
+            attempt += 1
             try:
                 written = await self._retry_db_operation(write, "save_job_outcome")
                 stats.outcome_saved = written is JobWrite.SAVED
@@ -564,7 +559,6 @@ class JobStore:
                     extra={"event": "db_update_error", "attempt": attempt},
                 )
                 await asyncio.sleep(delay)
-        return JobWrite.UNSAVED  # unreachable: the last attempt returns or logs and returns
 
     async def _save_refused_outcome(
         self, execution_id: str, job_id: str, stats: JobStats, error: Exception
@@ -836,7 +830,7 @@ class JobStore:
             )
             retry = None
         if retry is None:
-            await self._update_job_in_db(execution_id, job_id, stats)
+            await self._save_outcome(execution_id, job_id, stats)
             return
 
         earlier = stats.earlier
@@ -847,7 +841,7 @@ class JobStore:
                 extra={"event": "job_retry_exhausted", "error_type": failure_type(error)},
             )
             stats.error_history = [_history_entry(error, None, stats)]  # no database time
-            await self._update_job_in_db(execution_id, job_id, stats)
+            await self._save_outcome(execution_id, job_id, stats)
             return
         previous_count = earlier.retries
         stats.retry_count = previous_count
@@ -861,7 +855,8 @@ class JobStore:
             stats.retry_count = retry_number
             stats.ending = JobOutcome.RETRY_SCHEDULED
             stats.retry_in_seconds = round(delay, 3)
-            if await self._update_job_in_db(execution_id, job_id, stats, retry_in=delay):
+            written = await self._save_outcome(execution_id, job_id, stats, retry_in=delay)
+            if written is JobWrite.SAVED:
                 logger.info(
                     "Job failed (%s), retry %d/%d in %.0fs",
                     error_type,
@@ -898,7 +893,7 @@ class JobStore:
                     "retry_count": previous_count,
                 },
             )
-        await self._update_job_in_db(execution_id, job_id, stats)
+        await self._save_outcome(execution_id, job_id, stats)
 
     async def _claim_or_wait(
         self, job_id: str, stats: JobStats, claim: Callable[[], Awaitable[Claimed]]

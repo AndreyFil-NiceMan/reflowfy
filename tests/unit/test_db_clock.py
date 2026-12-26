@@ -28,6 +28,7 @@ from reflowfy.store.models import Base, Execution, Job, PipelineStart
 from reflowfy.worker import job_stats as job_stats_mod
 from reflowfy.worker import job_store as job_store_mod
 from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.job_store import JobWrite
 from reflowfy.worker.job_stats import JobStats
 from reflowfy.worker.parking import ParkPlan
 
@@ -183,7 +184,7 @@ def test_a_worker_whose_clock_runs_behind_stamps_the_database_time(db, db_path, 
         before = _utc()
         stats.success = True
 
-        assert asyncio.run(worker._update_job_in_db("e", "j", stats)) is True
+        assert asyncio.run(worker._save_outcome("e", "j", stats)) is JobWrite.SAVED
     finally:
         asyncio.run(worker.close())
 

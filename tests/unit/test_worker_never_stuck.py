@@ -135,11 +135,13 @@ def worker(monkeypatch) -> Any:
     ex = WorkerExecutor(database_url="postgresql://x/y")
     ex.saved = []
 
-    async def save(execution_id: str, job_id: str, stats: Any, retry_in: Any = None) -> bool:
+    async def save(
+        execution_id: str, job_id: str, stats: Any, retry_in: Any = None
+    ) -> job_store.JobWrite:
         ex.saved.append(stats)
-        return True
+        return job_store.JobWrite.SAVED
 
-    monkeypatch.setattr(ex, "_update_job_in_db", save)
+    monkeypatch.setattr(ex, "_save_outcome", save)
     return ex
 
 
@@ -473,7 +475,7 @@ class TestPostgresAway:
         on_db.stopping = True
         down[0] = 1000
         stats = JobStats()
-        assert await on_db._persist_job("e", "j", stats) is job_store.JobWrite.UNSAVED
+        assert await on_db._save_outcome("e", "j", stats) is job_store.JobWrite.UNSAVED
 
 
 @pytest.mark.real_claim
@@ -508,7 +510,9 @@ class TestLargeRecordsLeaveTheLoopFree:
         """200 records of 5 MB held up the Kafka heartbeat for 15 s."""
         threads = seen_threads(monkeypatch, record_claims, "compute_record_hash")
         monkeypatch.setattr(
-            record_claims, "claim_record_hashes", AsyncMock(side_effect=lambda _, hashes, __: hashes)
+            record_claims,
+            "claim_record_hashes",
+            AsyncMock(side_effect=lambda _, hashes, __: hashes),
         )
         register(monkeypatch, Pipe())
         assert await on_db.execute_job(payload("never_stuck", dedup_check=True)) is True
