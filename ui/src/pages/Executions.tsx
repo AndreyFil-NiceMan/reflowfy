@@ -10,7 +10,7 @@ import { Crumbs } from '../components/Crumbs'
 import { RunLink } from '../components/RunLink'
 import { runAddress } from '../lib/runAddress'
 import { useLevel } from '../components/levels'
-import { CopyText, Empty, FailedRecordsTag, JobsCell, Skeleton, StateBadge } from '../components/bits'
+import { CopyText, Empty, JobsCell, Skeleton, StateBadge } from '../components/bits'
 import { useAddressParams } from '../lib/addressParams'
 import { TRIGGER_LABEL, clock, dayWord, duration, num, plural, shortId, triggerLabel } from '../lib/format'
 import { OPEN_RUN } from '../lib/states'
@@ -401,10 +401,12 @@ export function Executions() {
                   {!e.completed_at && <span className="sub">so far</span>}
                 </TableCell>
                 <TableCell>
-                  <span className="flex flex-col items-start gap-1">
-                    <StateBadge state={e.state} />
-                    {e.records_failed > 0 && <FailedRecordsTag count={e.records_failed} />}
-                  </span>
+                  <StateBadge state={e.state} />
+                  {e.records_failed > 0 && (
+                    <span className="sub mt-1" style={{ color: 'var(--fail)', fontWeight: 600 }}>
+                      {plural(e.records_failed, 'record')} failed
+                    </span>
+                  )}
                 </TableCell>
               </TableRow>
             ))}
