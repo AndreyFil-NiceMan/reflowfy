@@ -1,6 +1,6 @@
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { CornerDownLeft, GripVertical, Maximize2, Minimize2, Search, X } from 'lucide-react'
+import { ArrowLeft, CornerDownLeft, GripVertical, Maximize2, Minimize2, Search, X } from 'lucide-react'
 import { cn } from 'cn'
 import { Button } from '@/components/ui/button'
 import { Dialog as DialogRoot, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -73,8 +73,6 @@ const DRAWER_WIDTH = 720
 // The same limits as the panel's own classes below, which hold it to them whatever width is asked for.
 const DRAWER_MIN = 400
 const DRAWER_PAGE_STRIP = 64
-/** What stays in sight of a panel under another: its step numbers. */
-const PANEL_EDGE = 80
 
 /** `width` is the one the reader chose, kept as it is while the window is too small for it. */
 interface DrawerSize {
@@ -82,14 +80,19 @@ interface DrawerSize {
   expanded: boolean
 }
 
-/** What a panel tells the one opened from it. They share one size, so that resizing either keeps
- * the edge of the one under it in sight. */
+/** What a panel tells the one opened from it, which takes its place at its size. The first one stays
+ * in the page, hidden, so it is as it was when the reader goes back to it. */
 interface UnderPanel {
-  depth: number
+  title: ReactNode
+  /** False while it closes, and what was opened from it with it. */
+  open: boolean
   size: DrawerSize
   setSize: (size: DrawerSize) => void
-  /** How many panels are open over it now. */
-  setOver: (n: number) => void
+  setCovered: (covered: boolean) => void
+  /** Whether it, or one it was opened from, holds something typed. */
+  unsaved: boolean
+  /** Closes it and those it was opened from. */
+  closeAll: () => void
 }
 const Under = createContext<UnderPanel | null>(null)
 
@@ -127,8 +130,10 @@ function onWindowResize(changed: () => void) {
   return () => window.removeEventListener('resize', changed)
 }
 
+/** The panel at the right. One opened inside another replaces it on the screen: Back, Esc and a
+ * `SheetClose` return to the first, while Close and a click beside it close them all. */
 export function Drawer({
-  open,
+  open: asked,
   onClose,
   title,
   copy,
@@ -146,37 +151,40 @@ export function Drawer({
   actions?: ReactNode
   children: ReactNode
 }) {
-  // Opened from another panel: narrower, so the edge of each one behind it stays in sight.
   const under = useContext(Under)
-  const depth = under ? under.depth + 1 : 0
-  const inset = depth * PANEL_EDGE
+  const open = asked && under?.open !== false
   const ref = useRef<HTMLDivElement>(null)
-  const closeButton = useRef<HTMLButtonElement>(null)
+  const firstButton = useRef<HTMLButtonElement>(null)
   const own = useState<DrawerSize>(() => savedSize() ?? { width: DRAWER_WIDTH, expanded: false })
   const [size, setSize] = under ? [under.size, under.setSize] : own
-  const [over, setOver] = useState(0)
-  const setOverUnder = under?.setOver
+  const [covered, setCovered] = useState(false)
+  const cover = under?.setCovered
   useLayoutEffect(() => {
-    if (!open || !setOverUnder) return
-    setOverUnder(over + 1)
-    return () => setOverUnder(0)
-  }, [open, over, setOverUnder])
+    if (!open || !cover) return
+    cover(true)
+    return () => cover(false)
+  }, [open, cover])
 
   const [unsaved, setUnsaved] = useState(false)
-  const [asking, setAsking] = useState(false)
-  const leave = () => (unsaved ? setAsking(true) : onClose())
+  const closeAll = under ? under.closeAll : onClose
+  const anyUnsaved = unsaved || under?.unsaved === true
+  /** What the reader asked for, while the question about what they typed is open. */
+  const [asking, setAsking] = useState<'back' | 'close' | null>(null)
+  const back = () => (unsaved ? setAsking('back') : onClose())
+  const close = () => (anyUnsaved ? setAsking('close') : closeAll())
 
   const [wasOpen, setWasOpen] = useState(open)
+  // Closed together with the one that took its place: it does not show again on its way out.
+  const [leftCovered, setLeftCovered] = useState(false)
   if (open !== wasOpen) {
     setWasOpen(open)
-    setAsking(false)
+    setAsking(null)
+    setLeftCovered(!open && covered)
     // Another drawer may have been resized since.
     if (open && !under) own[1]((s) => savedSize() ?? s)
   }
-  // With the least width on top, each one under it is an edge wider.
-  const min = DRAWER_MIN + (depth + over) * PANEL_EDGE
-  const max = Math.max(min, useSyncExternalStore(onWindowResize, () => window.innerWidth) - DRAWER_PAGE_STRIP)
-  const clamp = (width: number) => Math.round(Math.min(max, Math.max(min, width)))
+  const max = Math.max(DRAWER_MIN, useSyncExternalStore(onWindowResize, () => window.innerWidth) - DRAWER_PAGE_STRIP)
+  const clamp = (width: number) => Math.round(Math.min(max, Math.max(DRAWER_MIN, width)))
   const width = size.expanded ? max : clamp(size.width)
 
   const resize = useCallback((next: DrawerSize) => {
@@ -207,7 +215,7 @@ export function Drawer({
   }
   const onKeyDown = (e: KeyboardEvent) => {
     const step = e.shiftKey ? 100 : 20
-    const to = { ArrowLeft: width + step, ArrowRight: width - step, Home: min, End: max }[e.key]
+    const to = { ArrowLeft: width + step, ArrowRight: width - step, Home: DRAWER_MIN, End: max }[e.key]
     if (to === undefined) return
     e.preventDefault()
     resize({ width: clamp(to), expanded: false })
@@ -218,73 +226,84 @@ export function Drawer({
   }, [open, endDrag])
   const wider = size.expanded ? 'Restore panel width' : 'Expand panel'
   return (
-    <Sheet open={open} onOpenChange={(o) => !o && leave()}>
+    <Sheet open={open} onOpenChange={(o, { reason }) => !o && (reason === 'outside-press' ? close() : back())}>
       <SheetContent
         ref={ref}
-        initialFocus={closeButton}
+        initialFocus={firstButton}
         showCloseButton={false}
-        className="gap-0 shadow-2xl data-resizing:select-none data-[side=right]:w-auto data-[side=right]:max-w-[calc(100vw-64px)] data-[side=right]:min-w-[400px] data-[side=right]:sm:max-w-[calc(100vw-64px)]"
-        style={{ width: width - inset }}
-        onTop={depth > 0}
+        className={cn(
+          'gap-0 shadow-2xl data-resizing:select-none data-[side=right]:w-auto data-[side=right]:max-w-[calc(100vw-64px)] data-[side=right]:min-w-[400px] data-[side=right]:sm:max-w-[calc(100vw-64px)]',
+          // It takes the other's place at once: sliding in, it would look like a second panel.
+          under && 'transition-none data-ending-style:opacity-100 data-starting-style:opacity-100 data-[side=right]:data-ending-style:translate-x-0 data-[side=right]:data-starting-style:translate-x-0',
+          (covered || leftCovered) && 'invisible',
+        )}
+        style={{ width }}
+        inPlace={under !== null}
       >
-        <Held open={open}>
-          <div
-            className="group/handle absolute inset-y-0 -left-1.5 z-10 flex w-3 cursor-col-resize touch-none items-center justify-center outline-none after:absolute after:inset-y-0 after:left-1.5 after:w-px hover:after:bg-ring focus-visible:after:w-0.5 focus-visible:after:bg-ring in-data-resizing:after:bg-ring"
-            role="separator"
-            tabIndex={0}
-            aria-label="Resize panel"
-            aria-orientation="vertical"
-            aria-valuenow={width}
-            aria-valuemin={min}
-            aria-valuemax={max}
-            aria-valuetext={`${width} pixels wide`}
-            title="Drag to resize, double-click to reset"
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onLostPointerCapture={endDrag}
-            onDoubleClick={() => resize({ width: DRAWER_WIDTH, expanded: false })}
-            onKeyDown={onKeyDown}
-          >
-            <span className="z-10 flex h-8 w-3.5 items-center justify-center rounded-sm border bg-card text-muted-foreground group-hover/handle:text-foreground">
-              <GripVertical size={12} aria-hidden="true" />
-            </span>
-          </div>
-          <div className="flex items-start gap-2 border-b px-6 py-4">
-            <div className="mr-auto min-w-0">
-              <div className="flex items-center gap-1.5">
-                <SheetTitle className="text-lg font-semibold">{title}</SheetTitle>
-                {copy && (
-                  <CopyText text={copy}>
-                    <></>
-                  </CopyText>
-                )}
-              </div>
-              {sub && <SheetDescription render={<div />}>{sub}</SheetDescription>}
+        {/* Not in Held: what was opened from this panel has to hear that it closes. */}
+        <Under.Provider value={{ title, open, size, setSize, setCovered, unsaved: anyUnsaved, closeAll }}>
+          <Held open={open}>
+            <div
+              className="group/handle absolute inset-y-0 -left-1.5 z-10 flex w-3 cursor-col-resize touch-none items-center justify-center outline-none after:absolute after:inset-y-0 after:left-1.5 after:w-px hover:after:bg-ring focus-visible:after:w-0.5 focus-visible:after:bg-ring in-data-resizing:after:bg-ring"
+              role="separator"
+              tabIndex={0}
+              aria-label="Resize panel"
+              aria-orientation="vertical"
+              aria-valuenow={width}
+              aria-valuemin={DRAWER_MIN}
+              aria-valuemax={max}
+              aria-valuetext={`${width} pixels wide`}
+              title="Drag to resize, double-click to reset"
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onLostPointerCapture={endDrag}
+              onDoubleClick={() => resize({ width: DRAWER_WIDTH, expanded: false })}
+              onKeyDown={onKeyDown}
+            >
+              <span className="z-10 flex h-8 w-3.5 items-center justify-center rounded-sm border bg-card text-muted-foreground group-hover/handle:text-foreground">
+                <GripVertical size={12} aria-hidden="true" />
+              </span>
             </div>
-            {actions}
-            <Button variant="ghost" size="icon" onClick={() => resize({ ...size, expanded: !size.expanded })} aria-label={wider} title={wider}>
-              {size.expanded ? <Minimize2 /> : <Maximize2 />}
-            </Button>
-            <Button ref={closeButton} variant="ghost" size="icon" onClick={leave} aria-label="Close">
-              <X />
-            </Button>
-          </div>
-          <div className="grid flex-1 grid-cols-[minmax(0,1fr)] content-start gap-5 overflow-y-auto px-6 py-5">
-            <Under.Provider value={{ depth, size, setSize, setOver }}>
+            <div className="flex items-start gap-2 border-b px-6 py-4">
+              <div className="min-w-0 flex-1">
+                {under && (
+                  <Button ref={firstButton} variant="ghost" size="sm" className="mb-1 -ml-2 max-w-full text-muted-foreground" onClick={back}>
+                    <ArrowLeft /> <span className="truncate">Back to {under.title}</span>
+                  </Button>
+                )}
+                <div className="flex items-center gap-1.5">
+                  <SheetTitle className="text-lg font-semibold">{title}</SheetTitle>
+                  {copy && (
+                    <CopyText text={copy}>
+                      <></>
+                    </CopyText>
+                  )}
+                </div>
+                {sub && <SheetDescription render={<div />}>{sub}</SheetDescription>}
+              </div>
+              {actions}
+              <Button variant="ghost" size="icon" onClick={() => resize({ ...size, expanded: !size.expanded })} aria-label={wider} title={wider}>
+                {size.expanded ? <Minimize2 /> : <Maximize2 />}
+              </Button>
+              <Button ref={under ? undefined : firstButton} variant="ghost" size="icon" onClick={close} aria-label="Close">
+                <X />
+              </Button>
+            </div>
+            <div className="grid flex-1 grid-cols-[minmax(0,1fr)] content-start gap-5 overflow-y-auto px-6 py-5">
               <Unsaved.Provider value={setUnsaved}>{children}</Unsaved.Provider>
-            </Under.Provider>
-          </div>
-        </Held>
+            </div>
+          </Held>
+        </Under.Provider>
         <Dialog
-          open={open && asking}
-          onClose={() => setAsking(false)}
+          open={open && asking !== null}
+          onClose={() => setAsking(null)}
           title="Discard what you typed?"
           footer={
             <>
-              <Button variant="outline" onClick={() => setAsking(false)}>
+              <Button variant="outline" onClick={() => setAsking(null)}>
                 Keep editing
               </Button>
-              <Button variant="outline" onClick={onClose}>
+              <Button variant="outline" onClick={asking === 'close' ? closeAll : onClose}>
                 Discard
               </Button>
             </>

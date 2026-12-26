@@ -109,7 +109,7 @@ export function RunActions({ e, act, ask }: { e: Execution; act: RunAct; ask: (w
 
 const cancelled = (jobs: number) => `Cancelled. ${plural(jobs, 'job')} that had not started ${jobs === 1 ? 'was' : 'were'} cancelled.`
 
-/** Rendered inside the run's panel, so each opens on top of it. */
+/** Rendered inside the run's panel, so each opens from it and leads back to it. */
 export function RunDialogs({ e, errors, act, asked, ask }: { e: Execution; errors: ErrorGroup[]; act: RunAct; asked: Ask | null; ask: (what: Ask | null) => void }) {
   const pipeline = useStore((s) => s.pipelines.find((p) => p.name === e.pipeline_name))
   const [failMsg, setFailMsg] = useState('')

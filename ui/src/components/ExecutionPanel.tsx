@@ -104,7 +104,7 @@ function Body({ e, unread, set, act, ask, asked }: { e: Execution; unread: boole
   return (
     <>
       <Tabs value={view} onValueChange={(v: RunView) => set({ view: v })} className="gap-5">
-        {/* Narrow, so that all six fit in the panel over another one. */}
+        {/* Narrow, so that all six fit in a panel of the usual width. */}
         <TabsList variant="line" aria-label="Execution details" className="pipeline-tabs w-full *:px-2 justify-start px-0">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="jobs">

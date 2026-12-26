@@ -366,7 +366,7 @@ export function TimelineTab({ e }: { e: Execution }) {
   )
 }
 
-/** One job, over its run's panel. */
+/** One job, in place of its run's panel. */
 export function JobPanel({ e, set }: { e: Execution; set: SetSpot }) {
   const [params] = useAddressParams()
   const id = params.get('job')

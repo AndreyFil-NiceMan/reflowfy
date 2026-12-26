@@ -86,7 +86,7 @@ test('opens a job and shows its steps, message and logs', async ({ page }) => {
   await page.keyboard.press('Escape')
   await expect(page.getByRole('menuitem', { name: /The whole execution/ })).toBeHidden()
   await expect(drawer).toBeVisible()
-  await drawer.getByRole('button', { name: 'Close' }).click()
+  await drawer.getByRole('button', { name: 'Back to customer_sync' }).click()
   await expect(drawer).toBeHidden()
   // Closing the job leaves its run open.
   await expect(page.getByRole('dialog', { name: 'customer_sync' })).toBeVisible()

@@ -10,6 +10,7 @@ import { RunLink } from '../components/RunLink'
 import { SchedulePanel } from '../components/SchedulePanel'
 import { useAddressParams } from '../lib/addressParams'
 import { ago, countdown, cronText, dayClock } from '../lib/format'
+import { closeRun } from '../lib/runAddress'
 import { lastRunState, scheduleStanding } from '../lib/pipelines'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -29,7 +30,13 @@ export function Schedules() {
   const [filter, setFilter] = useState<'all' | 'active' | 'paused'>('all')
   const asked = address.get('schedule')
   const open = schedules.find((s) => idOf(s) === asked) ?? null
-  const show = (s: Schedule | null) => changeAddress((p) => (s ? p.set('schedule', idOf(s)) : p.delete('schedule')))
+  const show = (s: Schedule) => changeAddress((p) => p.set('schedule', idOf(s)))
+  /** With a run opened from it, which would stay open without it. */
+  const close = () =>
+    changeAddress((p) => {
+      p.delete('schedule')
+      closeRun(p)
+    })
 
   const count = (as: 'active' | 'paused') => schedules.filter((s) => scheduleStanding(s) === as).length
   const text = q.trim().toLowerCase()
@@ -139,7 +146,7 @@ export function Schedules() {
         )}
       </Card>
 
-      <SchedulePanel asked={asked} schedule={open} now={now} onOpen={show} onClose={() => show(null)} />
+      <SchedulePanel asked={asked} schedule={open} now={now} onOpen={show} onClose={close} />
     </>
   )
 }

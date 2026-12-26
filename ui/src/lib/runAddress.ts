@@ -34,7 +34,7 @@ export function runAddress(at: Place, id: string, spot: RunSpot = {}): string {
   return `${over.pathname}?${params}`
 }
 
-/** Does the page at `at` have a panel of its own open? A run's is then opened inside it, on top. */
+/** Does the page at `at` have a panel of its own open? A run's is then opened inside it, and leads back to it. */
 export const hasPanel = ({ pathname, search }: Place) =>
   /^\/pipelines\/[^/]+(\/run)?$/.test(pathname) || (pathname === '/schedules' && new URLSearchParams(search).has('schedule'))
 

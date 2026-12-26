@@ -41,17 +41,18 @@ function SheetContent({
   children,
   side = "right",
   showCloseButton = true,
-  onTop = false,
+  inPlace = false,
   ...props
 }: SheetPrimitive.Popup.Props & {
   side?: "top" | "right" | "bottom" | "left"
   showCloseButton?: boolean
-  /** Over another sheet, which gets darker. */
-  onTop?: boolean
+  /** In the place of the sheet it was opened from, which darkens the page already. Its own backdrop
+   * is clear, and there for a click beside it. */
+  inPlace?: boolean
 }) {
   return (
     <SheetPortal>
-      <SheetOverlay forceRender={onTop} className={onTop ? "bg-black/25" : undefined} />
+      <SheetOverlay forceRender={inPlace} className={inPlace ? "bg-transparent" : undefined} />
       <SheetPrimitive.Popup
         data-slot="sheet-content"
         data-side={side}
