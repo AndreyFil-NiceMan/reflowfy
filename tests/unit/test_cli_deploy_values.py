@@ -285,6 +285,8 @@ def test_a_variable_that_loses_to_the_charts_own_is_told_its_chart_value(
     assert "DB_POOL_SIZE (set reflowManager.dbPool.size and worker.dbPool.size)" in output
     output = deploy(*BASE, "--set", "worker.dbPool.size=9,reflowManager.pipelineModule=m").output
     assert "Not used by the cluster" not in output
+    named = "worker.extraEnv[0].name=DB_POOL_SIZE,extraEnv[0].name=PIPELINE_MODULE"
+    assert "Not used by the cluster" not in deploy(*BASE, "--set", named).output
 
 
 def test_a_secret_with_no_known_names_is_only_named(tmp_path: Path) -> None:

@@ -9,12 +9,13 @@ import json
 import re
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Dict, List, NoReturn, Optional, Set, Tuple, cast
+from typing import Any, Collection, Dict, List, NoReturn, Optional, Set, Tuple, cast
 
 import typer
 import yaml
 
 from reflowfy.cli import SHELL_ENV
+from reflowfy.cli.deploy_values import OPTIONS
 from reflowfy.cli.utils import console
 from reflowfy.core.secrets import mask_url_passwords_in_text
 
@@ -145,7 +146,12 @@ def flatten(values: Dict[str, Any], prefix: str = "") -> Dict[str, Any]:
 
 
 class HelmValues:
-    """The settings of one deploy, each from the strongest place that has it."""
+    """The settings of one deploy, each from the strongest place that has it.
+
+    A setting of ``OPTIONS`` is asked for and sent by its chart key alone: the command's option for
+    it is known here. Of any other setting deploy says what it would send (``value``) and, when
+    that comes from an option, which (``option``).
+    """
 
     def __init__(
         self, ctx: typer.Context, files: List[Path], set_options: List[str], chart: Path
@@ -153,6 +159,12 @@ class HelmValues:
         self.files = [VALUES_FILE, *files] if VALUES_FILE.is_file() else list(files)
         self._ctx = ctx
         self._env = {p.name: str(getattr(p, "envvar", None)) for p in ctx.command.params}
+        #: Chart key -> its option's value, None when not given, and the option.
+        self._options = {
+            OPTIONS[variable]: (_as_sent(OPTIONS[variable], ctx.params[option]), option)
+            for option, variable in self._env.items()
+            if option and variable in OPTIONS
+        }
         self._from_files: Dict[str, Tuple[Any, str]] = {}
         for path in self.files:
             if "," in str(path):
@@ -232,24 +244,32 @@ class HelmValues:
         credential = is_secret_key(key) or key.endswith(".existingSecret")
         return None if credential and chosen[0] == "" else chosen
 
+    def _given(self, key: str, value: Any, option: Optional[str]) -> Tuple[Any, Optional[str]]:
+        """What deploy itself has for ``key``: its option's value, when the caller names none."""
+        return self._options.get(key, (None, option)) if value is None else (value, option)
+
     def get(self, key: str, value: Any = None, option: Optional[str] = None) -> Any:
         """What the release will use for ``key`` when deploy itself has ``value``."""
+        value, option = self._given(key, value, option)
         chosen = self._chosen(key)
         if chosen is None or (chosen[1] != "--set" and self._source(option).startswith("--")):
             return value
         return chosen[0]
 
-    def is_on(self, key: str, value: bool, option: Optional[str] = None) -> bool:
+    def is_on(self, key: str, value: Optional[bool] = None) -> bool:
         """`get` for an on/off setting: ``--set x=false`` is a text."""
         chosen = self._from_files.get(key)
         if chosen and isinstance(chosen[0], str):  # the chart takes any text for "on"
             fail(f"{chosen[1]}: {key} must be true or false, without quotes.")
-        return str(self.get(key, value, option)).lower() == "true"
+        return str(self.get(key, value)).lower() == "true"
 
-    def flag(self, key: str, value: bool, option: str) -> bool:
-        """Send an on/off setting as `put` does, and return what the release will use."""
-        self.put(key, str(value).lower(), option)
-        return self.is_on(key, value, option)
+    def put_options(self, leave_out: Collection[str]) -> None:
+        """Send every option that was given, but for the credentials (`put_credential`) and the
+        settings that this deploy has no use for."""
+        for key, (value, option) in self._options.items():
+            credential = is_secret_key(key) or key.endswith(".existingSecret")
+            if value is not None and not credential and key not in leave_out:
+                self.put(key, value, option)
 
     def put(self, key: str, value: Any, option: Optional[str] = None, source: str = "") -> None:
         """Send ``key=value``, unless a values file has it and ``option`` was not typed."""
@@ -288,16 +308,16 @@ class HelmValues:
     def put_credential(
         self,
         key: str,
-        value: Optional[str],
-        option: Optional[str],
         secret_key: str,
+        value: Optional[str] = None,
         secret: Optional[str] = None,
-        secret_option: Optional[str] = None,
         source: str = "",
     ) -> bool:
         """Send a credential, or the name of the existing secret that holds it, whichever comes
         from the stronger place: the chart itself always prefers the secret. False: neither is
         set."""
+        value, option = self._given(key, value, None)
+        secret, secret_option = self._given(secret_key, secret, None)
         by_value = self._strength(key, value, option)
         by_secret = self._strength(secret_key, secret, secret_option)
         if by_value > by_secret:
@@ -376,6 +396,16 @@ class HelmValues:
             f"{key} = {_masked(value, key)}  ({source})"
             for key, (value, source) in sorted(self._final().items())
         ]
+
+
+def _as_sent(key: str, value: Any) -> Any:
+    """An option's value as the chart gets it, None when there is none. Only a password keeps the
+    spaces around it."""
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, str) and not key.lower().endswith("password"):
+        value = value.strip()
+    return None if value == "" else value
 
 
 def env_source(name: str) -> str:

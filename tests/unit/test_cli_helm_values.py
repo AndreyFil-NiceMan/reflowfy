@@ -61,6 +61,14 @@ class TestPrecedence:
         assert set_map(calls[0]["cmd"])["worker.replicaCount"] == "5"
         assert "is not used" not in result.output
 
+    def test_the_tag_shown_is_the_one_deployed(self, calls):
+        """The panel named the package's version while the file's tag was deployed."""
+        version = harness.reflowfy.__version__
+        assert f"(tag: {version})" in flat(deploy(*NO_SASL))
+        write("api: {image: {tag: 7}}\n")
+        assert f"(tag: 7, {version})" in flat(deploy(*NO_SASL))
+        assert "(tag: 8)" in flat(deploy(*NO_SASL, "--tag", "8"))
+
     def test_what_deploy_always_sent_can_be_changed(self, calls):
         write("api: {service: {type: NodePort}, image: {pullPolicy: IfNotPresent}}\n")
         assert deploy(*NO_SASL).exit_code == 0

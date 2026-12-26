@@ -242,14 +242,18 @@ def pipelines_env_note(
     )
 
 
-def values_file_note(root: Path, is_set: Callable[[str], bool]) -> Optional[str]:
+def values_file_note(
+    root: Path, is_set: Callable[[str], bool], sent: AbstractSet[str] = frozenset()
+) -> Optional[str]:
     """The project's variables that only a chart value can set. ``is_set``: whether this deploy
-    gives the chart a value for that key."""
+    gives the chart a value for that key; ``sent``: as for `pipelines_env_note`."""
     in_env, in_file = own_variables(root)
     ignored = [
         f"{name} (set {' and '.join(VALUES_FILE_ONLY[name])})"
         for name in dict.fromkeys(in_file + in_env)
-        if name in VALUES_FILE_ONLY and not any(map(is_set, VALUES_FILE_ONLY[name]))
+        if name in VALUES_FILE_ONLY
+        and name not in sent
+        and not any(map(is_set, VALUES_FILE_ONLY[name]))
     ]
     if not ignored:
         return None
