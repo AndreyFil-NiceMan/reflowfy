@@ -1,5 +1,48 @@
 # Untangle plan (decision log)
 
+## Second pass, 2026-12-26
+
+Options chosen: **Comments** (yes), **Tests** (no). The framework was read in ten parts at once
+(119 fixes proposed), each part was fixed on a branch of its own, and four reviewers compared
+the merged result with main. Behaviour is unchanged but for the small bugs in the pull request.
+
+What each part's main fixes were:
+
+- **Core:** one table of framework keys, one rule for which error is retried (`core/error_match.py`),
+  one lookup of a pipeline by name (`PipelineNotFoundError`).
+- **Sources:** settings are filled and checked in one place, and a slice is a copy of the config
+  (`BaseSource._narrowed`), so a new setting reaches every job by itself.
+- **Destinations:** `destinations/connected.py` opens, shares, replaces, probes and closes the connection of
+  all five; `record_fields.py` is the one owner of per-record values, keys and headers.
+- **Execution:** the runner tells who watches which step runs; `call_each_record` holds every
+  per-record rule.
+- **Worker and store:** the claim returns what the job's earlier runs left, so nothing reads it
+  again; dedup claims are `record_claims.py`; `store/job_row.py` writes a job's row.
+- **Manager:** one lease (`lease.py`), one list of background tasks, `end_execution` for every end.
+- **Routes and API:** `api/manager_client.py` is the one way to the manager; request bodies are
+  contracts; errors become answers in `route_errors.py`.
+- **History and logs:** on/off outcomes are constants; `docs/logging.md`'s event list is generated.
+- **CLI and deploy:** each chart setting's option, `.env` name and chart key in one table; what
+  the three pods share is in `_helpers.tpl`.
+- **Testing and console:** one table of patched clients; `store.ts` split by what changes together.
+
+Left for the owner to decide (kept as it was):
+
+- A user's subclass of a built-in source is planned as the built-in class, so an overridden
+  `fetch` does not run in a sliced job.
+- An `api_destination(headers=<function>)` does not count the headers in the duplicate check: the
+  same record for a second tenant can be dropped. Counting them changes every hash once.
+- On/off variables accept different spellings: `ELASTIC_LOG_VERIFY_CERTS=1` leaves certificates
+  unchecked.
+- `/run` ignores framework keys and `_` names in the params; the CLI and the schedules refuse them.
+- The three standalone Helm charts, which nothing uses.
+- The public run route lets a negative or infinite rate through.
+
+Bigger, not started: the worker's `execute_job` as a row of steps, and the console's side panels
+(another change edits them).
+
+## First pass, 2026-11
+
 Skill: `untangle-codebase`. Options chosen: **Comments** (yes), **Tests** (no).
 Status: **bug fixes landed; structural fixes not started.** First full audit pass done (2026-11-09):
 scripted scans plus four area audits (core, execution/worker, manager/api,

@@ -91,26 +91,21 @@ def check_project(target: Optional[str] = None) -> None:
     only warned about here: it may need settings this machine lacks. Not the ``target``
     pipeline's own: the caller's "No pipeline named" gives that reason.
     """
-    from reflowfy.core.pipeline_discovery import load_failures, unnamed_problems
-    from reflowfy.core.registry import pipeline_registry
+    from reflowfy.core.pipeline_discovery import (
+        load_failures,
+        registration_problems,
+        unnamed_problems,
+    )
 
     broken = load_failures()
-    conflicts = pipeline_registry.conflicts()
     for path, reason in sorted(broken.items()):
         console.print(f"[red]❌ {escape(path)} failed to load: {escape(reason)}[/red]")
-    for name, places in sorted(conflicts.items()):
-        console.print(
-            f"[red]❌ Pipeline name '{escape(name)}' is used by {len(places)} classes: "
-            f"{escape(', '.join(places))} — rename one[/red]"
-        )
+    conflicts = _say_name_problems()
     for problem in unnamed_problems():
         console.print(f"[yellow]⚠️  {escape(problem)}[/yellow]")
-    for name, reason in sorted(pipeline_registry.failures().items()):
-        if name == target:
-            continue
-        console.print(
-            f"[yellow]⚠️  Pipeline '{escape(name)}' failed to register: {escape(reason)}[/yellow]"
-        )
+    for name, problem in registration_problems().items():
+        if name != target:
+            console.print(f"[yellow]⚠️  {_as_sentence(problem)}[/yellow]")
     if broken or conflicts:
         console.print(
             "[red]Fix the project first: the services would load it the same way "
@@ -121,23 +116,33 @@ def check_project(target: Optional[str] = None) -> None:
         raise typer.Exit(1)
 
 
+def _as_sentence(problem: str) -> str:
+    """A problem as ``core.pipeline_discovery`` words it, to start a line of markup."""
+    return escape(problem[0].upper() + problem[1:])
+
+
+def _say_name_problems() -> bool:
+    """Print the pipeline names that two classes claim. True if there are any."""
+    from reflowfy.core.pipeline_discovery import name_problems
+
+    problems = name_problems()
+    for problem in problems:
+        console.print(f"[red]❌ {_as_sentence(problem)} — rename one[/red]")
+    return bool(problems)
+
+
 def _say_why_not_registered(known: Dict[str, str]) -> None:
-    """The pipelines of a file loaded on its own that did not register, beyond ``known``."""
+    """The pipelines of a file loaded on its own that did not register, beyond the ``known``
+    problems."""
     from reflowfy.core.authoring_checks import unnamed_pipelines
-    from reflowfy.core.registry import pipeline_registry
+    from reflowfy.core.pipeline_discovery import registration_problems
 
     for problem in unnamed_pipelines([_BY_PATH]):
         console.print(f"[yellow]⚠️  {escape(problem)}[/yellow]")
-    for name, reason in sorted(pipeline_registry.failures().items()):
-        if known.get(name) != reason:
-            console.print(
-                f"[red]❌ Pipeline '{escape(name)}' failed to register: {escape(reason)}[/red]"
-            )
-    for name, places in sorted(pipeline_registry.conflicts().items()):
-        console.print(
-            f"[red]❌ Pipeline name '{escape(name)}' is used by {len(places)} classes: "
-            f"{escape(', '.join(places))} — rename one[/red]"
-        )
+    for name, problem in registration_problems().items():
+        if known.get(name) != problem:
+            console.print(f"[red]❌ {_as_sentence(problem)}[/red]")
+    _say_name_problems()
 
 
 def refuse_misspelled(pipeline: "AbstractPipeline[Any]") -> None:
@@ -190,7 +195,10 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
     from reflowfy.core.registry import pipeline_registry
 
     from reflowfy.core.authoring_checks import loaded_files
-    from reflowfy.core.pipeline_discovery import discover_and_load_pipelines
+    from reflowfy.core.pipeline_discovery import (
+        discover_and_load_pipelines,
+        registration_problems,
+    )
 
     path = Path(target)
     if path.suffix == ".py" or path.exists():
@@ -207,7 +215,7 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
             # a file discovery already imported would register its steps twice (and
             # what is wrong in it was said).
             before = set(pipeline_registry.list_names())
-            broken = pipeline_registry.failures()
+            broken = registration_problems()
             load_from_path(path.resolve())
             _say_why_not_registered(broken)
             pipelines = [p for p in pipeline_registry.list_all() if p.name not in before]
@@ -279,8 +287,8 @@ def collect_params(
     from rich.prompt import Confirm, Prompt
 
     from reflowfy.core.abstract_pipeline import reserved_parameter
-    from reflowfy.core.push_pipeline import RECORDS_PARAM, PushPipeline
-    from reflowfy.core.runtime_params import FRAMEWORK_KEYS
+    from reflowfy.core.push_pipeline import PushPipeline
+    from reflowfy.core.runtime_params import FRAMEWORK_KEYS, RECORDS_PARAM
 
     params: Dict[str, Any] = {}
     parameters = pipeline.get_all_parameters()
@@ -316,7 +324,7 @@ def collect_params(
     # key it does not declare is a typo: the run used to go on with a warning and
     # the default, and exit 0. (A pipeline that declares none still gets them all.)
     declared = {param.name for param in parameters}
-    undeclared = [k for k in supplied if k not in declared]
+    undeclared = pipeline.undeclared_names(supplied, exact=True)
     if undeclared:
         for key in undeclared:
             console.print(

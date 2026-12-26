@@ -6,8 +6,8 @@ used by the API, Worker, and ReflowManager services.
 It recursively scans the following user directories (including any nested
 subdirectories, with or without ``__init__.py``):
 - pipelines/          → Pipeline definitions (auto-registered via metaclass)
-- sources/            → Reusable source configurations (@source decorator)
-- destinations/       → Reusable destination configurations (@destination decorator)
+- sources/            → Reusable source configurations (functions) and BaseSource subclasses
+- destinations/       → Reusable destination configurations (functions, @destination(per_record=True))
 - transformations/    → Shared transformations (@transformation decorator or BaseTransformation subclass)
 """
 
@@ -126,8 +126,8 @@ def discover_and_load_pipelines(module_name: Optional[str] = None) -> int:
     - 'transformations/' — shared transformations
 
     Pipelines are auto-registered via metaclass when their class is defined.
-    Sources/destinations are registered via @source/@destination decorators.
-    Transformations are registered via metaclass or @transformation decorator.
+    A BaseSource subclass registers itself with SourceFactory the same way, and a
+    transformation via metaclass or the @transformation decorator.
 
     Args:
         module_name: Name of the module/directory containing pipelines.
@@ -206,6 +206,26 @@ def load_failures() -> Dict[str, str]:
     return dict(_load_failures)
 
 
+def registration_problems() -> Dict[str, str]:
+    """The pipelines whose construction raised: name -> what to say about it."""
+    from reflowfy.core.registry import pipeline_registry
+
+    return {
+        name: f"pipeline '{name}' failed to register: {reason}"
+        for name, reason in sorted(pipeline_registry.failures().items())
+    }
+
+
+def name_problems() -> List[str]:
+    """The pipeline names that two classes claim."""
+    from reflowfy.core.registry import pipeline_registry
+
+    return [
+        f"pipeline name '{name}' is used by {len(places)} classes: {', '.join(places)}"
+        for name, places in sorted(pipeline_registry.conflicts().items())
+    ]
+
+
 def project_problems() -> List[str]:
     """What is wrong with the discovered project, one line each, for the CLI to show.
 
@@ -213,17 +233,9 @@ def project_problems() -> List[str]:
     name claimed by two classes, a misspelled setting and a pipeline with no name. Empty
     when every file loaded and every pipeline registered under a name of its own.
     """
-    from reflowfy.core.registry import pipeline_registry
-
     problems = [f"{path}: {reason}" for path, reason in sorted(_load_failures.items())]
-    problems += [
-        f"pipeline '{name}' failed to register: {reason}"
-        for name, reason in sorted(pipeline_registry.failures().items())
-    ]
-    problems += [
-        f"pipeline name '{name}' is used by {len(places)} classes: {', '.join(places)}"
-        for name, places in sorted(pipeline_registry.conflicts().items())
-    ]
+    problems += registration_problems().values()
+    problems += name_problems()
     problems += misspelling_problems()
     problems += unnamed_problems()
     problems += _reserved_param_problems()
@@ -243,10 +255,9 @@ def _schedule_problems() -> List[str]:
     for pipeline in sorted(pipeline_registry.list_all(), key=lambda p: p.name):
         if not isinstance(cast(object, pipeline), AbstractPipeline) or not pipeline.schedules:
             continue
-        declared = {p.name for p in pipeline.get_all_parameters()}
         for run in pipeline.schedules:
             errors = pipeline.validate_parameters(pipeline.apply_defaults(dict(run.params)))
-            unknown = sorted(set(run.params) - declared) if declared else []
+            unknown = sorted(pipeline.undeclared_names(run.params, exact=True))
             if unknown:
                 errors.append(f"undeclared parameter(s) {unknown}")
             if errors:

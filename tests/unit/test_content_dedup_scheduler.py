@@ -15,6 +15,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import reflowfy.reflow_manager.content_dedup_scheduler as sweep_mod
+from reflowfy.reflow_manager import periodic
+from reflowfy.reflow_manager.analytics_sync import AnalyticsSync
 from reflowfy.reflow_manager.content_dedup_scheduler import ContentDedupScheduler
 from reflowfy.store.models import Base, Execution, Job, PipelineStart, ProcessedRecord
 
@@ -180,20 +182,19 @@ def test_start_and_stop_are_idempotent(sessions, monkeypatch):
     assert scheduler._thread is None
 
 
-def test_the_module_singleton_starts_and_stops(sessions, monkeypatch):
+def test_launched_it_runs_until_it_is_stopped(sessions, monkeypatch):
     _count_sweeps(monkeypatch)
-    monkeypatch.setattr(sweep_mod, "_sweeper", None)
 
-    sweeper = sweep_mod.init_content_dedup_scheduler()
+    sweeper = ContentDedupScheduler()
+    periodic.launch(sweeper)
     try:
         assert sweeper._running
-        assert sweep_mod._sweeper is sweeper
+        assert periodic.running(ContentDedupScheduler) is sweeper
     finally:
-        sweep_mod.stop_content_dedup_scheduler()
+        periodic.stop_all()
 
-    assert sweep_mod._sweeper is None
+    assert periodic.running(ContentDedupScheduler) is None
     assert not sweeper._running
-    sweep_mod.stop_content_dedup_scheduler()
 
 
 @pytest.mark.parametrize(
@@ -298,7 +299,6 @@ def test_a_run_kept_for_a_pending_child_request_is_logged(sessions, caplog):
 
 
 def test_with_analytics_on_the_sweep_holds_unsynced_runs_and_says_so(sessions, monkeypatch, caplog):
-    from types import SimpleNamespace
 
     from reflowfy.analytics.settings import AnalyticsSettings
     from reflowfy.observability import metrics
@@ -315,10 +315,10 @@ def test_with_analytics_on_the_sweep_holds_unsynced_runs_and_says_so(sessions, m
         )
     db.commit()
     # Nothing has been copied yet (no watermark): every run is unsynced
-    monkeypatch.setattr(
-        sweep_mod.analytics_sync,
-        "current",
-        lambda: SimpleNamespace(settings=AnalyticsSettings(max_hold_hours=72)),
+    monkeypatch.setitem(
+        periodic._running,
+        AnalyticsSync,
+        AnalyticsSync(AnalyticsSettings(max_hold_hours=72)),
     )
     dropped = metrics.analytics_rows_dropped_total.labels(stream="executions")
     before = dropped._value.get()

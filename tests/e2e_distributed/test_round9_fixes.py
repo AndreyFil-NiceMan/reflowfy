@@ -99,8 +99,10 @@ class TestApiForwardsErrorsAndRetry:
         assert unmatched.json() == {"execution_id": execution, "requeued": 0}
         assert manager.stats(execution)["state"] == "failed"
 
+        # Forced: a history not synced yet is a 409, and no part of this test.
         retried = api.post(
-            f"/executions/{execution}/retry-failed", params={"error_contains": "503"}
+            f"/executions/{execution}/retry-failed",
+            params={"force": "true", "error_contains": "503"},
         )
 
         assert retried.status_code == 200, retried.text

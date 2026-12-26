@@ -61,6 +61,14 @@ class TestPrecedence:
         assert set_map(calls[0]["cmd"])["worker.replicaCount"] == "5"
         assert "is not used" not in result.output
 
+    def test_the_tag_shown_is_the_one_deployed(self, calls):
+        """The panel named the package's version while the file's tag was deployed."""
+        version = harness.reflowfy.__version__
+        assert f"(tag: {version})" in flat(deploy(*NO_SASL))
+        write("api: {image: {tag: 7}}\n")
+        assert f"(tag: 7, {version})" in flat(deploy(*NO_SASL))
+        assert "(tag: 8)" in flat(deploy(*NO_SASL, "--tag", "8"))
+
     def test_what_deploy_always_sent_can_be_changed(self, calls):
         write("api: {service: {type: NodePort}, image: {pullPolicy: IfNotPresent}}\n")
         assert deploy(*NO_SASL).exit_code == 0
@@ -370,6 +378,16 @@ class TestMistakes:
         result = deploy(*NO_SASL, "--set", option)
         assert result.exit_code == 1 and reason in flat(result) and calls == []
         assert "hunter2" not in result.output
+
+    def test_a_file_is_judged_by_the_chart_that_is_installed(self, calls, monkeypatch, tmp_path):
+        """A project with a chart of its own had its file judged by the packaged one."""
+        chart = tmp_path / "helm/reflowfy"
+        chart.mkdir(parents=True)
+        (chart / "values.yaml").write_text("mine: {size: 1}\n")
+        monkeypatch.setattr(deploy_mod, "get_helm_chart_path", lambda: chart)
+        write("mine:\n")
+        result = deploy(*NO_SASL)
+        assert result.exit_code == 1 and "mine has no settings below it" in flat(result)
 
     def test_a_later_file_replaces_a_section_or_fills_a_value(self, calls):
         write("worker: {keda: {pollingInterval: 9}}\nextra: 1\n")

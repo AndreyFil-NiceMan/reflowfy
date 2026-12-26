@@ -7,7 +7,6 @@ loop (``drive_loop``), one class per concern stacked by inheritance.
 import json
 import logging
 import os
-import socket
 import time
 import uuid
 from typing import Any, Callable, Dict, Iterator, List, Optional
@@ -25,8 +24,8 @@ from reflowfy.observability import metrics
 from reflowfy.observability.context import bind_log_context
 from reflowfy.observability.tracing import inject_trace_context, linked_span
 from reflowfy.reflow_manager.execution import ExecutionManager
+from reflowfy.reflow_manager.lease import new_owner
 from reflowfy.reflow_manager.lease_keeper import LeaseKeeper, live_plans, renew_every
-from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.store.models import PipelineStart
 from reflowfy.store.states import ExecutionState
 
@@ -128,7 +127,7 @@ class _PlanLease(LeaseKeeper):
         super().__init__(
             bind,
             execution_id,
-            f"plan:{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}",
+            new_owner("plan"),
             renew_every(drive_loop.DRIVER_LEASE_SECONDS, PLAN_HEARTBEAT_SECONDS),
         )
         self._claimed = False
@@ -211,7 +210,6 @@ class PipelineRunner(Recovery):
         execution_id: str,
         pipeline_name: str,
         runtime_params: Dict[str, Any],
-        rate_limit_override: Optional[float] = None,
         enable_duplicate_records: Optional[bool] = None,
     ) -> None:
         """
@@ -223,7 +221,6 @@ class PipelineRunner(Recovery):
             execution_id: Existing execution identifier
             pipeline_name: Name of the registered pipeline
             runtime_params: Runtime parameters for the pipeline
-            rate_limit_override: Optional override for jobs per minute
             enable_duplicate_records: True = every record is sent (default);
                 False = each record is sent at most once per destination.
                 None falls back to the pipeline's own enable_duplicate_records setting.
@@ -241,7 +238,6 @@ class PipelineRunner(Recovery):
                 execution_id,
                 pipeline_name,
                 runtime_params,
-                rate_limit_override,
                 enable_duplicate_records,
                 lease,
                 plan_span,
@@ -272,7 +268,6 @@ class PipelineRunner(Recovery):
         execution_id: str,
         pipeline_name: str,
         runtime_params: Dict[str, Any],
-        rate_limit_override: Optional[float],
         enable_duplicate_records: Optional[bool],
         plan_lease: "_PlanLease",
         plan_span: OpenSpan,
@@ -281,16 +276,11 @@ class PipelineRunner(Recovery):
         from reflowfy.core.execution_context import ExecutionContext
         from reflowfy.core.registry import pipeline_registry
 
-        pipeline = pipeline_registry.get(pipeline_name)
-        if not pipeline:
-            raise ValueError(
-                f"Pipeline '{pipeline_name}' not found in registry"
-                f"{pipeline_registry.describe_missing(pipeline_name)}"
-            )
+        pipeline = pipeline_registry.require(pipeline_name)
 
         # Count the execution here (the convergence point for both the API /run
         # path and run_pipeline / scheduler paths).
-        mode = "local" if isinstance(self.dispatcher, LocalDispatcher) else "distributed"
+        mode = self.dispatcher.mode
         metrics.pipeline_executions_total.labels(pipeline=pipeline_name, mode=mode).inc()
         self.execution_manager.set_mode(execution_id, mode)
         logger.info(
@@ -345,9 +335,7 @@ class PipelineRunner(Recovery):
         # define_rate_limit and define_record_rate_limit are user code: they may be slow.
         self._release_connection()
         # The rate it runs at, persisted so a resume (manager restart, /resume) reuses it.
-        effective_rate_limit = resolve_rate_limit(
-            pipeline, enriched_params, override=rate_limit_override, persisted=saved_rate
-        )
+        effective_rate_limit = resolve_rate_limit(pipeline, enriched_params, persisted=saved_rate)
         # Records per minute, applied by the workers: every job carries it, and the drive
         # loop creates the run's record bucket from the saved value before dispatching.
         record_rate_limit = resolve_record_rate_limit(
@@ -462,7 +450,6 @@ class PipelineRunner(Recovery):
         if self._stopped_while_planning(execution_id, plan_span):
             return
 
-        # Set total_jobs correctly (once, after all jobs saved)
         self._set_total_jobs(execution_id, job_count)
         # The plan is whole: from here on a restarted manager may safely dispatch it.
         self.execution_manager.mark_plan_complete(execution_id, distributed=mode == "distributed")
@@ -492,19 +479,4 @@ class PipelineRunner(Recovery):
         self._total_batches[execution_id] = total_batches
 
         # Phase 2: keep the in-flight window full until every job has finished
-        drive_counts = self._drive_execution(execution_id, pipeline_name, effective_rate_limit)
-        if drive_counts is None:
-            return  # handed over to the next manager (dispatch_handed_over)
-        dispatched, completed, failed = drive_counts
-        logger.info(
-            "Execution drive ended: %d dispatched, %d completed, %d failed",
-            dispatched,
-            completed,
-            failed,
-            extra={
-                "event": "execution_drive_end",
-                "jobs_dispatched": dispatched,
-                "jobs_completed": completed,
-                "jobs_failed": failed,
-            },
-        )
+        self._drive_execution(execution_id, pipeline_name, effective_rate_limit)

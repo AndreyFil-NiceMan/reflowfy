@@ -30,10 +30,8 @@ from reflowfy import (
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.destinations.fan_out import as_destination
 from reflowfy.destinations.record import RecordDestination
-from reflowfy.execution.transformation_runner import (
-    StepMode,
-    apply_transformations_iteratively_async,
-)
+from reflowfy.core.record_steps import StepMode
+from reflowfy.execution.transformation_runner import apply_transformations_iteratively_async
 from reflowfy.sources.mock import MockSource
 from reflowfy.testing import CaptureDestination, run_pipeline
 from reflowfy.transformations.base import (

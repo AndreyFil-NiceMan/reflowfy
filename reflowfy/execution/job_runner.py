@@ -44,7 +44,10 @@ from reflowfy.core.authoring_checks import (
     refuse_unplannable,
     refuse_unusable,
 )
-from reflowfy.core.execution_context import ExecutionContext, build_flat_runtime_params
+from reflowfy.core.execution_context import (
+    ExecutionContext,
+    build_flat_runtime_params_from_metadata,
+)
 from reflowfy.core.exceptions import (
     RecordValidationError,
     SkipJob,
@@ -54,7 +57,7 @@ from reflowfy.core.exceptions import (
 from reflowfy.core.literal import literal, literal_params, own_records, unmark_records
 from reflowfy.core.pipeline_starts import PipelineStartError
 from reflowfy.core.planning import PlannedJob
-from reflowfy.core.runtime_params import FRAMEWORK_KEYS
+from reflowfy.core.runtime_params import FRAMEWORK_KEYS, PUSHED_RECORDS
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import retry_async
 from reflowfy.core.spans import open_step
@@ -71,14 +74,18 @@ from reflowfy.destinations.fan_out import as_destination
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.transformation_runner import (
     AppliedStep,
-    StepMode,
     add_pass,
     apply_transformations_iteratively_async,
     per_record_steps,
 )
 from reflowfy.observability.logging import get_logger
 from reflowfy.sources.step_fetch import job_fetches, main_source
-from reflowfy.core.record_steps import count_skip_reason, skip_log_extra, top_skip_reasons
+from reflowfy.core.record_steps import (
+    StepMode,
+    count_skip_reason,
+    skip_log_extra,
+    top_skip_reasons,
+)
 
 logger = get_logger("execution.job_runner")
 
@@ -92,15 +99,6 @@ ROUTE_MODE = StepMode.ROUTE
 
 Not a transformation: reported as a step so its time and skipped records show up
 wherever a transformation's do."""
-
-
-def _route_concurrency(destination: RecordDestination) -> Optional[int]:
-    """Records routed at once, for an ``async def`` destination function; else None."""
-    import inspect
-
-    if not inspect.iscoroutinefunction(destination.destination_for_record):
-        return None
-    return destination.effective_concurrency()
 
 
 def check_record_type(pipeline: Any, records: List[Any]) -> Tuple[List[Any], AppliedStep]:
@@ -199,16 +197,10 @@ def preview_runtime_params(pipeline_name: str, params: Dict[str, Any]) -> Dict[s
         execution_id=str(uuid.uuid4()),
         pipeline_name=pipeline_name,
         runtime_params=params,
-    )
-    return build_flat_runtime_params(
-        params,
-        execution_id=context.execution_id,
-        batch_id=context.batch_id or "",
-        pipeline_name=context.pipeline_name,
-        created_at=context.created_at.isoformat(),
         batch_number=1,
         total_batches=1,
     )
+    return build_flat_runtime_params_from_metadata(context.to_dict())
 
 
 def plan_slices(jobs: Any, runtime_params: Dict[str, Any]) -> Iterator[PlannedJob]:
@@ -300,7 +292,7 @@ def _set_pushed_records(pipeline: Any, records: List[Any], runtime_params: Dict[
     change the records. A ``define_source`` pipeline already has it; one that
     overrides ``define_jobs`` gets only what its own ``job(...)`` calls attach.
     """
-    from reflowfy.core.push_pipeline import PUSHED_RECORDS, PushPipeline
+    from reflowfy.core.push_pipeline import PushPipeline
 
     if (
         isinstance(pipeline, PushPipeline)
@@ -413,7 +405,7 @@ async def resolve_destination_async(
             records_out=len(routed.records),
             records_skipped=len(sending) - len(routed.records),
             destinations=len(destination.destinations),
-            concurrency=_route_concurrency(destination),
+            concurrency=destination.reported_concurrency(),
         )
     step = AppliedStep(
         name=destination.name,
@@ -421,10 +413,24 @@ async def resolve_destination_async(
         records_in=len(sending),
         records_out=len(routed.records),
         mode=ROUTE_MODE,
-        concurrency=_route_concurrency(destination),
+        concurrency=destination.reported_concurrency(),
         skip_reasons=routed.skip_reasons or None,
     )
     return routed.records, destination, step
+
+
+async def resolve_again_async(
+    pipeline: Any, kept: List[Any], runtime_params: Dict[str, Any], depth: int
+) -> Tuple[List[Any], Any, Optional[AppliedStep], StartBuffer]:
+    """:func:`resolve_destination_async` for the records dedup left of a job, whose hook saw
+    them all: what it returns, and the pipelines asked for meanwhile, apart from the job's
+    own (the caller decides which of the two stay). ``depth``: the job's run's."""
+    asked = StartBuffer(depth)
+    with collect_starts(buffer=asked), job_fetches():
+        routed, destination, route = await resolve_destination_async(
+            pipeline, literal(kept), runtime_params, sending=kept
+        )
+    return routed, destination, route, asked
 
 
 class _StepsChanged(Exception):
@@ -637,15 +643,16 @@ async def _run_slice(
 def note_job_dropped(pipeline: Any, exc: SkipJob, runtime_params: Dict[str, Any]) -> None:
     """Keep why a job was dropped on ``runtime_params`` (a per-job dict), where the caller
     finds it for the job's stats and metrics."""
-    runtime_params["skip_reason"] = str(exc)
+    reason = str(exc) or "no reason given"
+    runtime_params["skip_reason"] = reason
     if exc.extra:
         runtime_params["skip_extra"] = exc.extra
     name = getattr(pipeline, "name", "<unknown>")
     logger.debug(
         "Pipeline '%s': job dropped (%s)",
         name,
-        exc,
-        extra={"event": "skipjob_raised", "pipeline_name": name, "skip_reason": str(exc)},
+        reason,
+        extra={"event": "skipjob_raised", "pipeline_name": name, "skip_reason": reason},
     )
 
 

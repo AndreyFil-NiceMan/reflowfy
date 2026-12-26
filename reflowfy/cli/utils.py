@@ -2,7 +2,6 @@
 
 import logging
 import os
-import re
 import shutil
 import subprocess
 from functools import partial
@@ -10,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import typer
+from dotenv import dotenv_values
 from rich.console import Console
 
 console = Console()
@@ -132,25 +132,8 @@ def base_image(project_dir: Path = Path(".")) -> str:
     image = os.environ.get("REFLOWFY_BASE_IMAGE", "").strip()
     if image:
         return image
-    env_file = project_dir / ".env"
-    if env_file.is_file():
-        for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
-            key, sep, value = line.strip().partition("=")
-            image = _dotenv_value(value)
-            if sep and key.strip() == "REFLOWFY_BASE_IMAGE" and image:
-                return image
-    return DEFAULT_BASE_IMAGE
-
-
-def _dotenv_value(value: str) -> str:
-    """A ``.env`` value as Docker Compose reads it: a quoted one up to its closing quote,
-    an unquoted one up to a `` #`` comment. The scaffolded line carries a comment, which
-    was read as part of the image name."""
-    value = value.strip()
-    if value[:1] in ("'", '"'):
-        quote = value[0]
-        return value[1:].partition(quote)[0]
-    return re.split(r"\s#", value, maxsplit=1)[0].strip()
+    from_file = dotenv_values(project_dir / ".env").get("REFLOWFY_BASE_IMAGE") or ""
+    return from_file.strip() or DEFAULT_BASE_IMAGE
 
 
 #: How long Docker has to answer a question about an image. A working one takes well under a

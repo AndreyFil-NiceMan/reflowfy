@@ -55,6 +55,7 @@ def skewed_index():
                     "@timestamp": {"type": "date"},
                     "score": {"type": "double"},  # the same skew, as decimal seconds
                     "n": {"type": "long"},
+                    "refunded": {"type": "long"},  # in no document
                 }
             },
             settings={"number_of_shards": 1, "number_of_replicas": 0},
@@ -190,12 +191,20 @@ class TestRangeWindowPlanning:
 
         plan = self._plan_of(execution_id)
         assert (plan["method"], plan.get("fallback_reason")) == (method, reason), plan
-        if method == "histogram":  # field_caps, min/max, one histogram, the missing count
-            assert plan["requests"] == 4, plan
+        # field_caps, min/max, one histogram, the missing count, the check for arrays
+        if method == "histogram":
+            assert plan["requests"] == 5, plan
         assert (plan["missing_docs"] > 0) is (sort_field == "amount"), plan
         jobs = plan["windows"] + (1 if plan["missing_docs"] else 0)
         assert jobs == stats["total_jobs"] and plan["windows"] >= 2, (plan, stats)
         self._assert_each_doc_delivered_once("e2e-test-events")
+
+    def test_a_sort_field_no_document_has_leaves_them_all_to_one_job(self, client, skewed_index):
+        params = {"index": SKEW_INDEX, "sort_field": "refunded", "docs_per_job": 20}
+        _, stats = self._run(client, params)
+
+        assert (stats["total_jobs"], stats["records_in"]) == (1, skewed_index), stats
+        self._assert_each_doc_delivered_once(SKEW_INDEX)
 
     @pytest.mark.parametrize(
         "sort_field,order",

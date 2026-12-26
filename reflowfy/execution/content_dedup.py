@@ -11,46 +11,21 @@ PostgreSQL using whatever AsyncSession factory the worker provides.
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union, cast
 
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy import delete, select, update
 
-from reflowfy.core.secrets import SecretRef
+from reflowfy.core.runtime_params import PUSHED_RECORDS, RECORDS_PARAM
+from reflowfy.core.secrets import SecretRef, names_credential, without_secrets
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.observability.logging import get_logger
-from reflowfy.store.db_clock import utc_in
+from reflowfy.store.db_clock import host_now, utc_in
 from reflowfy.store.leases import JobLeases
 from reflowfy.store.models import Execution, Job, ProcessedRecord
 from reflowfy.store.states import ExecutionState, JobState
 
 logger = get_logger(__name__)
-
-# A credential's key in a destination's config: api_key, apiKey, X-API-Key, authToken…
-_SECRET_KEY = re.compile(r"password|secret|token|credential|api[-_]?key", re.IGNORECASE)
-# Every "auth" (oauth2, X-Authentication, Authorization) but the one of "author".
-_AUTH_WORD = re.compile(r"[Aa]uth(?!or(?!i[sz]))|AUTH(?!OR(?!I[SZ]))")
-
-
-def _is_secret_key(key: Any) -> bool:
-    name = str(key)
-    return _SECRET_KEY.search(name) is not None or _AUTH_WORD.search(name) is not None
-
-
-def without_secrets(value: Any) -> Any:
-    """``value`` with every credential-looking key removed, at any depth.
-
-    For callers that write a config somewhere a person will read it, or that must not
-    change with a rotated credential (``reflowfy.testing`` fixtures).
-    """
-    if isinstance(value, dict):
-        mapping = cast(Dict[Any, Any], value)
-        return {k: without_secrets(v) for k, v in mapping.items() if not _is_secret_key(k)}
-    if isinstance(value, list):
-        return [without_secrets(v) for v in cast(List[Any], value)]
-    return value
-
 
 _LITERAL = "literal"
 
@@ -70,7 +45,7 @@ def _accounts(value: Any) -> List[Any]:
     found: List[Any] = []
     for key in sorted(mapping, key=str):
         item = mapping[key]
-        if not _is_secret_key(key):
+        if not names_credential(key):
             found += _accounts(item)
         elif item and not (named and "password" in str(key).lower()):
             found.append([str(key), *_account(item, mapping)])
@@ -117,7 +92,8 @@ def _account_fingerprint(destination: str, config: Dict[str, Any]) -> Dict[str, 
         return type(value).__qualname__
 
     text = json.dumps(accounts, sort_keys=True, default=as_text)
-    if any(kind == _LITERAL for _key, kind, _value in accounts):
+    # ``auth_type`` tells accounts apart like the rest, but it is no credential.
+    if any(kind == _LITERAL and key != "auth_type" for key, kind, _value in accounts):
         _remark(
             destination,
             "dedup_literal_credential",
@@ -170,7 +146,7 @@ def with_place(identity: Dict[str, Any], destination: Any, record: Any) -> Dict[
 
 # Plan keys that only say which slice a job is. Two jobs can carry the same record
 # under different pushed_records (overlapping slices), and that must still dedup.
-_SLICE_PARAMS = ("pushed_records", "records")
+_SLICE_PARAMS = (PUSHED_RECORDS, RECORDS_PARAM)
 
 # Rows per INSERT/DELETE statement when claiming or releasing record hashes.
 CLAIM_CHUNK_SIZE = 1000
@@ -295,7 +271,7 @@ async def claim_record_hashes(
     won: Set[bytes] = set()
     if not unique:
         return won
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = host_now()
     async with session_factory() as db:
         for part in _chunks(unique):
             stmt = (

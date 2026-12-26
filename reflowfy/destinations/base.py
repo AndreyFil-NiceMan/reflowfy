@@ -1,11 +1,12 @@
 """Base destination interface with retry logic."""
 
+import asyncio
+import contextlib
 from abc import ABC, abstractmethod
 from typing import (
     TYPE_CHECKING,
     Any,
-    Awaitable,
-    Callable,
+    AsyncContextManager,
     Dict,
     List,
     Literal,
@@ -18,18 +19,18 @@ from typing import (
 )
 
 from reflowfy.core.async_utils import await_user_code
+from reflowfy.core.delivery import report_sent
 from reflowfy.core.record_rate import (
     RecordRateNotSupported,
     current_pacer,
     first_attempts,
-    observing_sends,
-    report_sent,
 )
+from reflowfy.core.record_steps import default_record_concurrency
 from reflowfy.core.spans import annotate
 from reflowfy.core.retry import RetryConfig, destination_defaults, retry_async
 from reflowfy.core.secrets import redact_config
-from reflowfy.destinations.delivered import one_send
-from reflowfy.destinations.pool import ConnectionPool, loop_pool
+from reflowfy.destinations.delivered import mark_written, one_send
+from reflowfy.destinations.pool import ConnectionPool
 
 # Re-exported: pipelines written before these moved to core.exceptions import them from here.
 from reflowfy.core.exceptions import DestinationError as DestinationError
@@ -54,6 +55,14 @@ T = TypeVar("T")
 RecordPacing = Literal["batch", "slices", "per_request", "none", "refuse"]
 
 
+class RequestBudget:
+    """At most ``limit`` requests in flight over all the destinations of one job."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.slots = asyncio.Semaphore(limit)
+
+
 class BaseDestination(ABC):
     """
     Base class for all destinations.
@@ -65,7 +74,6 @@ class BaseDestination(ABC):
     """
 
     record_pacing: RecordPacing = "batch"
-    reports_acks = False  # API and Kafka observe individual successes, even on partial failure
 
     def __init__(self, config: Dict[str, Any], retry_config: Optional[RetryConfig] = None):
         """
@@ -86,45 +94,31 @@ class BaseDestination(ABC):
         # What identifies this destination for content dedup; None = the whole config.
         self.dedup_identity: Optional[Any] = None
         # Set by a @destination(per_record=True): connections shared with the job's other
-        # destinations. None: this destination opens and closes its own.
+        # destinations (used by ConnectedDestination).
         self.connection_pool: Optional[ConnectionPool] = None
-        # Set by a @destination(per_record=True): requests in flight at once, for destinations
-        # that send one request per record. None: the destination's default.
-        self.send_concurrency: Optional[int] = None
-        # The pool this destination took a connection from, released by close().
-        self._used_pool: Optional[ConnectionPool] = None
+        # Set by a @destination(per_record=True): requests in flight at once over all the
+        # job's destinations. None: the default, for this destination alone.
+        self.request_budget: Optional[RequestBudget] = None
 
-    def _active_pool(self) -> Optional[ConnectionPool]:
-        """Where this destination's connections come from: its job's pool, else the loop's.
+    def _concurrency(self) -> int:
+        """How many records' requests to work on at once, for a destination that sends one
+        per record. Each request also takes a :meth:`_request_slot`."""
+        if self.request_budget is None:
+            return default_record_concurrency()
+        return self.request_budget.limit
 
-        None outside any pool scope: the destination opens and closes its own.
-        """
-        return self.connection_pool if self.connection_pool is not None else loop_pool()
+    def _request_slot(self) -> AsyncContextManager[None]:
+        """Held while one request is on the wire: the job's destinations share the slots."""
+        if self.request_budget is None:
+            return contextlib.nullcontext()
+        return self.request_budget.slots
 
-    async def _pooled(
-        self,
-        pool: ConnectionPool,
-        key: str,
-        create: Callable[[], Awaitable[T]],
-        close: Callable[[T], Awaitable[None]],
-    ) -> T:
-        """The pooled connection for ``key``, held until :meth:`_release_pooled`."""
-        self._used_pool = pool
-        return await pool.get(key, create, close, holder=self)
-
-    async def _release_pooled(self) -> None:
-        """Release (never close) the pooled connections this destination used."""
-        pool, self._used_pool = self._used_pool, None
-        if pool is not None:
-            await pool.release(self)
-
-    async def _cached_health(self, probe: Callable[[], Awaitable[bool]]) -> bool:
-        """``probe()``, reused for ``HEALTH_CACHE_SECONDS`` per ``health_key()`` when pooled."""
-        pool = self._active_pool()
-        key = self.health_key()
-        if pool is None or key is None:
-            return await probe()
-        return await pool.cached_health(key, probe)
+    def why_not_parked(self) -> Optional[str]:
+        """Why a job sending here must not stop between slices to wait for a record rate
+        limit (None: it may). Logged as the ``reason`` of ``record_rate_park_unavailable``."""
+        if self.record_pacing == "refuse":
+            return "its destination cannot be paced per record"
+        return None
 
     @abstractmethod
     async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
@@ -236,13 +230,6 @@ class BaseDestination(ABC):
         pacer = current_pacer()
         if pacer is None or self.record_pacing == "none" or not records:
             await self._send_retrying(records, metadata)
-            if (
-                records
-                and not self.reports_acks
-                and self.record_pacing != "none"
-                and observing_sends()
-            ):
-                await report_sent(self, records, metadata)
             return
         if self.record_pacing == "refuse":
             raise RecordRateNotSupported(
@@ -267,14 +254,12 @@ class BaseDestination(ABC):
                 await pacer.acquire(size)
             part = records[start : start + size]
             await self._send_retrying(part, metadata)
-            if not self.reports_acks and observing_sends():
-                await report_sent(self, part, metadata)
             start += len(part)
 
     async def _send_retrying(self, records: List[Any], metadata: Optional[Dict[str, Any]]) -> None:
         # A destination that writes record by record skips, on a retry, the records the
         # failed attempt already wrote (reflowfy.destinations.delivered).
-        with one_send(self):
+        with one_send(self) as written:
             await retry_async(
                 lambda: await_user_code(self.send(records, metadata)),
                 self.retry_config,
@@ -283,6 +268,24 @@ class BaseDestination(ABC):
                 # A per-record API send retries each request itself.
                 final=lambda e: isinstance(e, DestinationError) and e.retried_by is self,
             )
+        # A destination that acknowledges nothing itself took them all, now that it returned.
+        if records and not written and self.record_pacing != "none":
+            await report_sent(self, records, metadata)
+
+    async def _acknowledged(
+        self, records: List[Any], positions: Sequence[int], metadata: Optional[Dict[str, Any]]
+    ) -> None:
+        """The records at ``positions`` are written: say so as soon as it is known.
+
+        A retry of this send leaves them out, and whoever follows the job's sends (content
+        dedup, the pacer's progress, ``on_record_sent``) is told, even if the send then fails.
+        A destination that never calls this is taken to have written everything it was given
+        when its ``send`` returns.
+        """
+        for position in positions:
+            mark_written(self, position)
+        if positions:
+            await report_sent(self, [records[i] for i in positions], metadata)
 
     def __repr__(self) -> str:
         # Shown in logs and tracebacks: credentials (sasl_password, auth_token,

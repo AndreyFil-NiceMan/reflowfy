@@ -4,12 +4,16 @@ import logging
 import threading
 from typing import TYPE_CHECKING, Dict, List, Optional
 
-from reflowfy.core.authoring_checks import failure_reason
+from reflowfy.core.authoring_checks import declared_at, failure_reason
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from reflowfy.core.abstract_pipeline import AbstractPipeline
+
+
+class PipelineNotFoundError(ValueError):
+    """No pipeline of that name is registered in this process (``/run`` answers 404)."""
 
 
 class PipelineRegistry:
@@ -88,7 +92,7 @@ class PipelineRegistry:
         with self._registry_lock:
             existing = self._pipelines.get(pipeline.name)
             if existing is not None:
-                first, second = _location(existing), _location(pipeline)
+                first, second = declared_at(type(existing)), declared_at(type(pipeline))
                 if first != second:
                     places = self._conflicts.setdefault(pipeline.name, [first])
                     if second not in places:
@@ -140,6 +144,19 @@ class PipelineRegistry:
         with self._registry_lock:
             return self._pipelines.get(name)
 
+    def require(self, name: str, where: str = "registry") -> "AbstractPipeline":
+        """The pipeline registered as ``name``.
+
+        Raises:
+            PipelineNotFoundError: there is none in ``where``, and why, when that is known.
+        """
+        pipeline = self.get(name)
+        if pipeline is None:
+            raise PipelineNotFoundError(
+                f"Pipeline '{name}' not found in {where}{self.describe_missing(name)}"
+            )
+        return pipeline
+
     def list_all(self) -> List["AbstractPipeline"]:
         """
         Get all registered pipelines.
@@ -159,19 +176,6 @@ class PipelineRegistry:
         """
         with self._registry_lock:
             return list(self._pipelines.keys())
-
-    def exists(self, name: str) -> bool:
-        """
-        Check if a pipeline is registered.
-
-        Args:
-            name: Pipeline name
-
-        Returns:
-            True if pipeline exists, False otherwise
-        """
-        with self._registry_lock:
-            return name in self._pipelines
 
     def unregister(self, name: str) -> bool:
         """
@@ -197,13 +201,6 @@ class PipelineRegistry:
             self._conflicts.clear()
 
 
-def _location(pipeline: "AbstractPipeline") -> str:
-    """Where a pipeline's class is defined: ``module.QualName``."""
-    cls = type(pipeline)
-    return f"{cls.__module__}.{cls.__qualname__}"
-
-
-# Global singleton instance
 pipeline_registry = PipelineRegistry()
 
 

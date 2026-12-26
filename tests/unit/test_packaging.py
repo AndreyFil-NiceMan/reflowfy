@@ -369,6 +369,19 @@ def _check_a_stopping_service_pod_waits_for_the_ingress_to_let_go() -> None:
         assert grace[name] >= int(command[1]) + stopping[name], name
 
 
+class _NoKeyTwice(yaml.SafeLoader):
+    """YAML keeps the last of two equal keys in one map; strict tools refuse the manifest."""
+
+
+def _map_without_a_key_twice(loader: _NoKeyTwice, node: yaml.MappingNode) -> Any:
+    keys = [key.value for key, _ in node.value]
+    assert len(keys) == len(set(keys)), keys
+    return yaml.SafeLoader.construct_mapping(loader, node, deep=True)
+
+
+_NoKeyTwice.add_constructor("tag:yaml.org,2002:map", _map_without_a_key_twice)
+
+
 def _render_file(tmp_path: Path, text: str) -> dict[tuple[str, str], dict[str, Any]]:
     """The rendered objects by kind and name, for these settings in a values file."""
     path = tmp_path / "values.yaml"
@@ -382,7 +395,7 @@ def _render_file(tmp_path: Path, text: str) -> dict[tuple[str, str], dict[str, A
         timeout=120,
     )
     assert rendered.returncode == 0, rendered.stderr
-    docs = [d for d in yaml.safe_load_all(rendered.stdout) if d]
+    docs = [d for d in yaml.load_all(rendered.stdout, _NoKeyTwice) if d]
     return {(d["kind"], d["metadata"]["name"]): d for d in docs}
 
 
@@ -561,6 +574,13 @@ def _check_postgres_takes_an_existing_secret(tmp_path: Path) -> None:
     assert ("Secret", "smoke-postgresql") not in objects
 
 
+def _check_a_switch_for_a_kafka_there_is_not_does_nothing(tmp_path: Path) -> None:
+    """It pointed every service at a <release>-kafka that nobody creates."""
+    objects = _render_file(tmp_path, "kafka: {enabled: true, external: {bootstrapServers: k:1}}")
+    for service in ("api", "reflow-manager", "worker"):
+        assert _variables(objects, service)["KAFKA_BOOTSTRAP_SERVERS"] == "k:1", service
+
+
 def _check_a_misspelled_setting_is_refused() -> None:
     assert _helm is not None
     _objects("kafka.sasl.username=123")  # --set makes a number of it
@@ -608,7 +628,7 @@ def test_the_schema_knows_every_setting_of_the_chart():
 
     documented = keys(yaml.safe_load((chart / "values.yaml").read_text()))
     assert documented <= known, documented - known
-    # Asked for by the templates only: Helm's usual pair, and a switch for a Kafka there is not.
+    # Asked for by the templates only: Helm's usual pair. And a switch that older files may have.
     assert known - documented == {"nameOverride", "fullnameOverride", "kafka.enabled"}
 
     text = "".join(p.read_text() for p in (chart / "templates").iterdir())
@@ -655,6 +675,7 @@ def test_helm_lint_and_template(
         _check_a_fixed_port_only_where_kubernetes_takes_one(tmp_path)
         _check_keda_takes_every_setting(tmp_path)
         _check_postgres_takes_an_existing_secret(tmp_path)
+        _check_a_switch_for_a_kafka_there_is_not_does_nothing(tmp_path)
         _check_a_misspelled_setting_is_refused()
 
 

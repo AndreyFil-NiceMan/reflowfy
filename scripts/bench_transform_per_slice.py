@@ -96,7 +96,7 @@ async def _run(url: str, records: int, per_slice: Optional[bool]) -> None:
         db.flush()
         db.add(Job(job_id=run, execution_id=run, state="pending", job_payload={}))
         db.commit()
-        RateLimiter(db).ensure_bucket(record_bucket_key(BenchSlices.name, run), 5)
+        RateLimiter(db).set_bucket_rate(record_bucket_key(BenchSlices.name, run), 5)
         watch = _Watch(engine)
         watch.start()
         worker = WorkerExecutor(database_url=url)

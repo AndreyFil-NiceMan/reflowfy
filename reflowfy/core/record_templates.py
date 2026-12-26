@@ -15,7 +15,7 @@ Used by ``kafka_destination`` (``headers=``, ``key=``) and ``api_destination`` (
 """
 
 import re
-from typing import Any, Callable, Dict, Optional, cast
+from typing import Any, Callable, Dict, NamedTuple, Optional, cast
 
 PLACEHOLDER = re.compile(r"\{(\w+(?:\.\w+)*)\}")
 
@@ -24,6 +24,17 @@ _MISSING = object()
 
 class TemplateError(ValueError):
     """A template names a field the record does not have."""
+
+
+class RecordAt(NamedTuple):
+    """Which record of a send something is built from, for the errors about it."""
+
+    owner: str
+    position: int  # from 0
+    total: int
+
+    def __str__(self) -> str:
+        return f"record {self.position + 1} of {self.total}"
 
 
 _JSON_TYPE = re.compile(r"Object of type (\w+) is not JSON serializable")
@@ -64,10 +75,9 @@ def key_names(mapping: Dict[str, Any], limit: int = 10) -> str:
     return (", ".join(names) or "none") + more
 
 
-def _missing(owner: str, what: str, field: str, index: int, total: int) -> TemplateError:
+def _missing(what: str, field: str, at: RecordAt) -> TemplateError:
     return TemplateError(
-        f"{owner}: {what} placeholder {{{field}}} has no matching field on "
-        f"record {index + 1} of {total}"
+        f"{at.owner}: {what} placeholder {{{field}}} has no matching field on {at}"
     )
 
 
@@ -75,10 +85,8 @@ def fill(
     template: str,
     record: Any,
     *,
-    owner: str,
     what: str,
-    index: int,
-    total: int,
+    at: RecordAt,
     encode: Optional[Callable[[Any], str]] = None,
 ) -> str:
     """``template`` with every ``{field}`` replaced by the record's value, as text.
@@ -93,7 +101,7 @@ def fill(
     def substitute(match: "re.Match[str]") -> str:
         value = lookup(record, match.group(1))
         if value is _MISSING:
-            raise _missing(owner, what, match.group(1), index, total)
+            raise _missing(what, match.group(1), at)
         if encode is None:
             return str(value)
         try:
@@ -102,8 +110,7 @@ def fill(
             # A UnicodeError's own message quotes the value.
             problem = "cannot be encoded" if isinstance(e, UnicodeError) else e
             raise TemplateError(
-                f"{owner}: {what} placeholder {{{match.group(1)}}} {problem} on "
-                f"record {index + 1} of {total}"
+                f"{at.owner}: {what} placeholder {{{match.group(1)}}} {problem} on {at}"
             ) from None
 
     return PLACEHOLDER.sub(substitute, template)
@@ -113,10 +120,8 @@ def fill_value(
     value: Any,
     record: Any,
     *,
-    owner: str,
     what: str,
-    index: int,
-    total: int,
+    at: RecordAt,
     encode: Optional[Callable[[Any], str]] = None,
 ) -> Any:
     """Like :func:`fill`, but ``"{field}"`` alone keeps the value's own type.
@@ -130,6 +135,6 @@ def fill_value(
     if whole:
         found = lookup(record, whole.group(1))
         if found is _MISSING:
-            raise _missing(owner, what, whole.group(1), index, total)
+            raise _missing(what, whole.group(1), at)
         return found
-    return fill(value, record, owner=owner, what=what, index=index, total=total, encode=encode)
+    return fill(value, record, what=what, at=at, encode=encode)

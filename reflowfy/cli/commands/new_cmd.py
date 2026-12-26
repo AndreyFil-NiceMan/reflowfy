@@ -37,6 +37,24 @@ def check_name(name: str, what: str) -> None:
     raise typer.Exit(2)
 
 
+def _write_component(kind: str, name: str, content: str) -> None:
+    """Write a new ``kind`` (pipeline, source…) called ``name``. Exits when the name cannot be
+    used, this is no project or the file is there already."""
+    from rich.console import Console
+
+    console = Console()
+
+    check_name(name, kind)
+    target = _folder(f"{kind}s") / f"{name}.py"
+    if target.exists():
+        console.print(f"⚠️  File already exists: {target}", style="yellow")
+        raise typer.Exit(1)
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content)
+    console.print(f"✅ Created {kind}: {target}", style="green")
+
+
 def _pipeline_test(name: str, push: bool = False) -> str:
     """The starter test written beside a new pipeline.
 
@@ -159,45 +177,9 @@ class {class_name}(PushPipeline[{class_name}Params]):
 '''
 
 
-def register(app: typer.Typer) -> None:
-    """Register the new command."""
-
-    new_app = typer.Typer(
-        help="Add a pipeline, source, destination or transformation.", no_args_is_help=True
-    )
-    app.add_typer(new_app, name="new")
-
-    @new_app.command()
-    def pipeline(
-        name: str = typer.Argument(help="Name of the pipeline (snake_case)"),
-        push: bool = typer.Option(
-            False,
-            "--push",
-            help="A PushPipeline: its records are pushed to it (the /run body, or "
-            "another pipeline) instead of read from a source.",
-        ),
-    ) -> None:
-        """Create a new pipeline file."""
-        from rich.console import Console
-
-        console = Console()
-
-        check_name(name, "pipeline")
-        target = _folder("pipelines") / f"{name}.py"
-        if target.exists():
-            console.print(f"⚠️  File already exists: {target}", style="yellow")
-            raise typer.Exit(1)
-
-        target.parent.mkdir(parents=True, exist_ok=True)
-
-        class_name = "".join(word.capitalize() for word in name.split("_"))
-        if not class_name.endswith("Pipeline"):
-            class_name += "Pipeline"
-
-        if push:
-            target.write_text(_push_pipeline_source(name, class_name))
-        else:
-            target.write_text(f'''"""
+def _pipeline_source(name: str, class_name: str) -> str:
+    """The file ``reflowfy new pipeline`` writes."""
+    return f'''"""
 Pipeline: {name}
 
 Auto-registered — no need to call pipeline_registry.register().
@@ -282,8 +264,38 @@ class {class_name}(AbstractPipeline[{class_name}Params]):
         self, records: List[Any], runtime_params: {class_name}Params
     ) -> Sequence[BaseTransformation]:
         return []
-''')
-        console.print(f"✅ Created pipeline: {target}", style="green")
+'''
+
+
+def register(app: typer.Typer) -> None:
+    """Register the new command."""
+
+    new_app = typer.Typer(
+        help="Add a pipeline, source, destination or transformation.", no_args_is_help=True
+    )
+    app.add_typer(new_app, name="new")
+
+    @new_app.command()
+    def pipeline(
+        name: str = typer.Argument(help="Name of the pipeline (snake_case)"),
+        push: bool = typer.Option(
+            False,
+            "--push",
+            help="A PushPipeline: its records are pushed to it (the /run body, or "
+            "another pipeline) instead of read from a source.",
+        ),
+    ) -> None:
+        """Create a new pipeline file."""
+        from rich.console import Console
+
+        console = Console()
+
+        class_name = "".join(word.capitalize() for word in name.split("_"))
+        if not class_name.endswith("Pipeline"):
+            class_name += "Pipeline"
+
+        source = _push_pipeline_source if push else _pipeline_source
+        _write_component("pipeline", name, source(name, class_name))
         console.print(
             "   Next: implement "
             + ("define_destination" if push else "define_source and define_destination")
@@ -302,19 +314,10 @@ class {class_name}(AbstractPipeline[{class_name}Params]):
         name: str = typer.Argument(help="Name of the reusable source (snake_case)"),
     ) -> None:
         """Create a new reusable source configuration."""
-        from rich.console import Console
-
-        console = Console()
-
-        check_name(name, "source")
-        target = _folder("sources") / f"{name}.py"
-        if target.exists():
-            console.print(f"⚠️  File already exists: {target}", style="yellow")
-            raise typer.Exit(1)
-
-        target.parent.mkdir(parents=True, exist_ok=True)
-
-        target.write_text(f'''"""
+        _write_component(
+            "source",
+            name,
+            f'''"""
 Reusable source: {name}
 
 A plain function returning a configured source: import it in any pipeline.
@@ -338,27 +341,18 @@ def {name}(**overrides: Any) -> BaseSource:
     # Example (import os, and elastic_source from reflowfy):
     #   return elastic_source(url=os.environ["ELASTICSEARCH_URL"], **overrides)
     raise NotImplementedError("Configure your source here")
-''')
-        console.print(f"✅ Created source: {target}", style="green")
+''',
+        )
 
     @new_app.command(name="destination")
     def destination_(
         name: str = typer.Argument(help="Name of the reusable destination (snake_case)"),
     ) -> None:
         """Create a new reusable destination configuration."""
-        from rich.console import Console
-
-        console = Console()
-
-        check_name(name, "destination")
-        target = _folder("destinations") / f"{name}.py"
-        if target.exists():
-            console.print(f"⚠️  File already exists: {target}", style="yellow")
-            raise typer.Exit(1)
-
-        target.parent.mkdir(parents=True, exist_ok=True)
-
-        target.write_text(f'''"""
+        _write_component(
+            "destination",
+            name,
+            f'''"""
 Reusable destination: {name}
 
 A plain function returning a configured destination: import it in any pipeline.
@@ -383,27 +377,18 @@ def {name}(**overrides: Any) -> BaseDestination:
     # Example (import os, and kafka_destination from reflowfy):
     #   return kafka_destination(bootstrap_servers=os.environ["KAFKA_SERVERS"], **overrides)
     raise NotImplementedError("Configure your destination here")
-''')
-        console.print(f"✅ Created destination: {target}", style="green")
+''',
+        )
 
     @new_app.command(name="transformation")
     def transformation_(
         name: str = typer.Argument(help="Name of the transformation (snake_case)"),
     ) -> None:
         """Create a new reusable transformation."""
-        from rich.console import Console
-
-        console = Console()
-
-        check_name(name, "transformation")
-        target = _folder("transformations") / f"{name}.py"
-        if target.exists():
-            console.print(f"⚠️  File already exists: {target}", style="yellow")
-            raise typer.Exit(1)
-
-        target.parent.mkdir(parents=True, exist_ok=True)
-
-        target.write_text(f'''"""
+        _write_component(
+            "transformation",
+            name,
+            f'''"""
 Transformation: {name}
 
 Registered when the module is imported. Use it in any pipeline:
@@ -431,5 +416,5 @@ def {name}(records: Records, runtime_params: Dict[str, Any]) -> Records:
     """
     # Your transformation logic here
     return records
-''')
-        console.print(f"✅ Created transformation: {target}", style="green")
+''',
+        )

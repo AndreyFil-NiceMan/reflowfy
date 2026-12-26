@@ -10,7 +10,7 @@ import pytest
 from reflowfy import SkipJob, fan_out, transformation
 from reflowfy.contracts.jobs import JobStats as StatsAnswer
 from reflowfy.core import spans
-from reflowfy.core.record_rate import RecordRateStopped
+from reflowfy.core.exceptions import RecordRateStopped
 from reflowfy.core.spans import MAX_TIMELINE, open_step, record_timeline
 from reflowfy.worker import job_timeout
 from reflowfy.worker.job_stats import JobStats, merge_parked_stats

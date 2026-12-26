@@ -23,8 +23,7 @@ _DB_PW = "pw"
 
 runner = CliRunner()
 
-CHART = Path("/charts/reflowfy")
-REAL_CHART = Path(reflowfy.__file__).parent / "helm/reflowfy"
+CHART = Path(reflowfy.__file__).parent / "helm/reflowfy"
 
 # Every envvar the command reads; a developer's shell or .env must not leak in.
 DEPLOY_ENV = [
@@ -339,7 +338,7 @@ class TestHelmCommand:
         result = deploy(*BASE, "--no-deploy-postgres")
         assert result.exit_code == 0, result.output
         assert set_map(calls[0]["cmd"])["postgresql.external.options"] == options
-        helpers = (REAL_CHART / "templates/_helpers.tpl").read_text()
+        helpers = (CHART / "templates/_helpers.tpl").read_text()
         assert "?{{ .Values.postgresql.external.options }}" in helpers
 
     @pytest.mark.parametrize("name", ["password", "sslpassword", "sslmode=require&PASSWORD"])
@@ -352,12 +351,12 @@ class TestHelmCommand:
     def test_a_kafka_with_tls_and_no_login_gets_its_protocol(self):
         """The protocol was written only beside the SASL user: the pods connected in plain
         text."""
-        helpers = (REAL_CHART / "templates/_helpers.tpl").read_text()
+        helpers = (CHART / "templates/_helpers.tpl").read_text()
         assert '{{- define "reflowfy.kafka.tlsOnly" -}}' in helpers
         for service in ("worker", "reflow-manager"):
-            template = (REAL_CHART / f"templates/{service}.yaml").read_text()
+            template = (CHART / f"templates/{service}.yaml").read_text()
             assert 'with include "reflowfy.kafka.securityEnv" .' in template
-        worker = (REAL_CHART / "templates/worker.yaml").read_text()
+        worker = (CHART / "templates/worker.yaml").read_text()
         assert 'else if include "reflowfy.kafka.tlsOnly" .' in worker
 
     def test_external_database_default_port(self, calls, monkeypatch):

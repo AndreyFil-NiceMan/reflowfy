@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { CornerDownLeft, GripVertical, Maximize2, Minimize2, Search, X } from 'lucide-react'
 import { cn } from 'cn'
@@ -76,22 +76,15 @@ const DRAWER_PAGE_STRIP = 64
 /** What stays in sight of a panel under another: its step numbers. */
 const PANEL_EDGE = 80
 
-/** `width` is the one the reader chose, kept as it is while the window is too small for it. */
+/** `width` is the one the reader chose, kept as it is while the window is too small for it. Null, for
+ * a panel over another: as wide as leaves the edge of that one in sight. */
 interface DrawerSize {
-  width: number
+  width: number | null
   expanded: boolean
 }
 
-/** What a panel tells the one opened from it. They share one size, so that resizing either keeps
- * the edge of the one under it in sight. */
-interface UnderPanel {
-  depth: number
-  size: DrawerSize
-  setSize: (size: DrawerSize) => void
-  /** How many panels are open over it now. */
-  setOver: (n: number) => void
-}
-const Under = createContext<UnderPanel | null>(null)
+/** The width of the panel this one was opened from; null: opened from the page. */
+const Under = createContext<number | null>(null)
 
 /** What a form tells the panel it is in: whether it holds anything the reader put in. */
 const Unsaved = createContext<(typed: boolean) => void>(() => {})
@@ -146,21 +139,14 @@ export function Drawer({
   actions?: ReactNode
   children: ReactNode
 }) {
-  // Opened from another panel: narrower, so the edge of each one behind it stays in sight.
+  // Opened from another panel: narrower, so that one's edge stays in sight. Each has a width of its
+  // own: resizing the one on top does not move the one under it.
   const under = useContext(Under)
-  const depth = under ? under.depth + 1 : 0
-  const inset = depth * PANEL_EDGE
+  const beside = under === null ? DRAWER_WIDTH : under - PANEL_EDGE
   const ref = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
-  const own = useState<DrawerSize>(() => savedSize() ?? { width: DRAWER_WIDTH, expanded: false })
-  const [size, setSize] = under ? [under.size, under.setSize] : own
-  const [over, setOver] = useState(0)
-  const setOverUnder = under?.setOver
-  useLayoutEffect(() => {
-    if (!open || !setOverUnder) return
-    setOverUnder(over + 1)
-    return () => setOverUnder(0)
-  }, [open, over, setOverUnder])
+  const usual: DrawerSize = { width: under === null ? DRAWER_WIDTH : null, expanded: false }
+  const [size, setSize] = useState<DrawerSize>(() => (under === null ? savedSize() : null) ?? usual)
 
   const [unsaved, setUnsaved] = useState(false)
   const [asking, setAsking] = useState(false)
@@ -170,19 +156,19 @@ export function Drawer({
   if (open !== wasOpen) {
     setWasOpen(open)
     setAsking(false)
-    // Another drawer may have been resized since.
-    if (open && !under) own[1]((s) => savedSize() ?? s)
+    // Another drawer may have been resized since. One over another never opens covering it.
+    if (open) setSize((s) => (under === null ? (savedSize() ?? s) : s.width !== null && s.width < beside ? { ...s, expanded: false } : usual))
   }
-  // With the least width on top, each one under it is an edge wider.
-  const min = DRAWER_MIN + (depth + over) * PANEL_EDGE
+  // The first one stays wide enough for its edge to show beside the narrowest one over it.
+  const min = under === null ? DRAWER_MIN + PANEL_EDGE : DRAWER_MIN
   const max = Math.max(min, useSyncExternalStore(onWindowResize, () => window.innerWidth) - DRAWER_PAGE_STRIP)
   const clamp = (width: number) => Math.round(Math.min(max, Math.max(min, width)))
-  const width = size.expanded ? max : clamp(size.width)
+  const width = size.expanded ? max : clamp(size.width ?? beside)
 
   const resize = useCallback((next: DrawerSize) => {
     setSize(next)
-    saveSize(next)
-  }, [setSize])
+    if (under === null) saveSize(next)
+  }, [under])
 
   // The width follows the pointer, and is saved when the drag ends. What is in the drawer does not
   // render again: its elements stay the same.
@@ -224,8 +210,8 @@ export function Drawer({
         initialFocus={closeButton}
         showCloseButton={false}
         className="gap-0 shadow-2xl data-resizing:select-none data-[side=right]:w-auto data-[side=right]:max-w-[calc(100vw-64px)] data-[side=right]:min-w-[400px] data-[side=right]:sm:max-w-[calc(100vw-64px)]"
-        style={{ width: width - inset }}
-        onTop={depth > 0}
+        style={{ width }}
+        onTop={under !== null}
       >
         <Held open={open}>
           <div
@@ -242,7 +228,7 @@ export function Drawer({
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onLostPointerCapture={endDrag}
-            onDoubleClick={() => resize({ width: DRAWER_WIDTH, expanded: false })}
+            onDoubleClick={() => resize(usual)}
             onKeyDown={onKeyDown}
           >
             <span className="z-10 flex h-8 w-3.5 items-center justify-center rounded-sm border bg-card text-muted-foreground group-hover/handle:text-foreground">
@@ -269,8 +255,8 @@ export function Drawer({
               <X />
             </Button>
           </div>
-          <div className="grid flex-1 grid-cols-[minmax(0,1fr)] content-start gap-5 overflow-y-auto px-6 py-5">
-            <Under.Provider value={{ depth, size, setSize, setOver }}>
+          <div className="@container/drawer grid flex-1 grid-cols-[minmax(0,1fr)] content-start gap-5 overflow-y-auto px-6 py-5">
+            <Under.Provider value={width}>
               <Unsaved.Provider value={setUnsaved}>{children}</Unsaved.Provider>
             </Under.Provider>
           </div>

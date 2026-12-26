@@ -1,12 +1,14 @@
-"""Elasticsearch source with scroll-based pagination."""
+"""Elasticsearch source: one scroll, or jobs that each read a window of the documents."""
 
 import inspect
 import re
 import time
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
+from itertools import islice
 from math import ceil
-from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple, cast
+from typing import Any, Callable, Dict, Generator, Iterator, List, NamedTuple, Optional, Tuple, cast
 
 from elasticsearch import Elasticsearch
 from elasticsearch.exceptions import ApiError
@@ -17,8 +19,14 @@ from reflowfy.core.literal import literal
 from reflowfy.core.record_templates import key_names
 from reflowfy.core.types import Record, Records, wrap_as_record
 from reflowfy.observability.logging import get_logger
-from reflowfy.sources.base import WHOLE_RECORD_HINT, BaseSource, SourceContractError
-from reflowfy.sources.step_fetch import MAX_THREADS, is_lookup, shared_client
+from reflowfy.sources.base import (
+    WHOLE_RECORD_HINT,
+    ConnectedSource,
+    SourceContractError,
+    with_positive_ints,
+    constructor_settings,
+)
+from reflowfy.sources.step_fetch import MAX_THREADS, is_lookup
 from reflowfy.core.exceptions import SourceError
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.health import log_unhealthy
@@ -78,20 +86,6 @@ CLIENT_SETTINGS = frozenset(inspect.signature(Elasticsearch.__init__).parameters
     "_transport",
 }
 
-# What else a config may hold: how to plan, and what split() gives one job.
-PLAN_SETTINGS = frozenset(
-    {
-        "docs_per_job",
-        "max_slices",
-        "window_mode",
-        "num_slices",
-        "pit_id",
-        "slice",
-        "window",
-        "composite_page",
-    }
-)
-
 logger = get_logger(__name__)
 
 
@@ -125,6 +119,38 @@ def _search(client: Any, **request: Any) -> Dict[str, Any]:
     return _complete(client.search(allow_partial_search_results=False, **request))
 
 
+def _hits(
+    client: Any, body: Dict[str, Any], page_size: int, total: Optional[int] = None, **target: Any
+) -> Iterator[Dict[str, Any]]:
+    """The hits of a sorted query, a page at a time from its ``search_after`` (if any), until
+    a page comes back empty or ``total`` were read."""
+    seen = 0
+    while total is None or seen < total:
+        size = page_size if total is None else min(page_size, total - seen)
+        # A body per request: the client writes its keyword arguments into it.
+        hits = _search(client, body=dict(body), size=size, **target)["hits"]["hits"]
+        if not hits:
+            return
+        yield from hits
+        seen += len(hits)
+        body = {**body, "search_after": hits[-1]["sort"]}
+
+
+def _records(hits: Iterator[Dict[str, Any]], limit: Optional[int]) -> Records:
+    """The first ``limit`` hits (0 or None: all of them) as records."""
+    return [_hit_record(hit) for hit in islice(hits, limit or None)]
+
+
+@contextmanager
+def _own_pit(client: Any, index: str, keep_alive: str, what: str) -> Generator[str, None, None]:
+    """A PIT closed when the block ends (:func:`_close_pit`)."""
+    pit_id = client.open_point_in_time(index=index, keep_alive=keep_alive)["id"]
+    try:
+        yield pit_id
+    finally:
+        _close_pit(client, pit_id, what)
+
+
 def _close_pit(client: Any, pit_id: str, what: str) -> None:
     """Close a PIT no job needs. Best effort: it expires on its own."""
     try:
@@ -143,8 +169,36 @@ def _pit_keep_alive(config: Dict[str, Any]) -> str:
     return str(config.get("pit_keep_alive") or DEFAULT_PIT_KEEP_ALIVE)
 
 
-def _first_sort_key(base_query: Dict[str, Any]) -> Tuple[str, str]:
-    """``(field, "asc"|"desc")`` of the query's first sort key, for range windows.
+def _pit(resolved: Dict[str, Any]) -> Dict[str, Any]:
+    """A search's ``pit``: the config's ``pit_id``, kept alive by each search."""
+    return {"id": resolved["pit_id"], "keep_alive": _pit_keep_alive(resolved)}
+
+
+def _on_pit(resolved: Dict[str, Any]) -> Dict[str, Any]:
+    """The query on the config's PIT, in an order that pages can be cut from."""
+    return {"sort": ["_shard_doc"], **resolved["base_query"], "pit": _pit(resolved)}
+
+
+class _SortKey(NamedTuple):
+    """A query's first sort key."""
+
+    field: str
+    order: str  # "asc" or "desc"
+    options: Dict[str, Any]  # as written, its order included
+
+    def with_options(self, **more: str) -> "_SortKey":
+        return self._replace(options={**self.options, **more})
+
+    def sorting(self, resolved: Dict[str, Any]) -> Dict[str, Any]:
+        """``resolved`` with this key as its query's first."""
+        sort: Any = resolved["base_query"]["sort"]
+        others: List[Any] = cast(List[Any], sort)[1:] if isinstance(sort, list) else []
+        first = {self.field: {"order": self.order, **self.options}}
+        return {**resolved, "base_query": {**resolved["base_query"], "sort": [first, *others]}}
+
+
+def _first_sort_key(base_query: Dict[str, Any]) -> _SortKey:
+    """The query's first sort key, for range windows.
 
     Range windows cut the result set by value of this key, so it must be a real field.
     ``_shard_doc`` / ``_doc`` / ``_score`` (and no sort at all) order documents in
@@ -156,6 +210,7 @@ def _first_sort_key(base_query: Dict[str, Any]) -> Tuple[str, str]:
         first = cast(List[Any], sort)[0]
     field: Optional[str] = None
     order = "asc"
+    options: Dict[str, Any] = {}
     if isinstance(first, str):
         field = first
     elif isinstance(first, dict) and len(first) == 1:  # pyright: ignore[reportUnknownArgumentType]
@@ -164,7 +219,8 @@ def _first_sort_key(base_query: Dict[str, Any]) -> Tuple[str, str]:
         if isinstance(opts, str):
             order = opts
         elif isinstance(opts, dict):
-            order = str(cast(Dict[str, Any], opts).get("order", "asc"))
+            options = cast(Dict[str, Any], opts)
+            order = str(options.get("order", "asc"))
     if not field or field in ("_shard_doc", "_doc", "_score") or order not in ("asc", "desc"):
         got = "no sort" if sort is None else f"got {first!r}"
         raise SourceError(
@@ -173,7 +229,7 @@ def _first_sort_key(base_query: Dict[str, Any]) -> Tuple[str, str]:
             f'[{{"@timestamp": "asc"}}] — the windows are ranges of that field ({got})',
             None,
         )
-    return field, order
+    return _SortKey(field, order, options)
 
 
 # A date sort value as text. The number is milliseconds or nanoseconds by the field's type,
@@ -319,18 +375,8 @@ def _range_clause(
     return {"range": {field: bounds}}
 
 
-def _with_sort_options(
-    resolved: Dict[str, Any], field: str, order: str, **options: str
-) -> Dict[str, Any]:
-    """``resolved`` with ``options`` on its query's first sort key (``field``)."""
-    sort: Any = resolved["base_query"]["sort"]
-    keys: List[Any] = list(cast(List[Any], sort)) if isinstance(sort, list) else [sort]
-    first: Any = keys[0]
-    own: Any = cast(Dict[str, Any], first)[field] if isinstance(first, dict) else {}
-    if isinstance(own, str):  # {"field": "desc"}
-        own = {}
-    keys[0] = {field: {"order": order, **own, **options}}
-    return {**resolved, "base_query": {**resolved["base_query"], "sort": keys}}
+def _is_one_job(count: int, docs_per_job: int, max_slices: int) -> bool:
+    return count <= docs_per_job or max_slices <= 1
 
 
 def _windows(count: int, docs_per_job: int, max_slices: int) -> Tuple[int, int]:
@@ -340,11 +386,10 @@ def _windows(count: int, docs_per_job: int, max_slices: int) -> Tuple[int, int]:
     1000 windows of 5, and the 1024-window count used to plan one empty job at the end.
     A cap by ``max_slices`` is logged: it used to override ``docs_per_job`` silently.
     """
+    if _is_one_job(count, docs_per_job, max_slices):
+        return 1, count
     wanted = ceil(count / docs_per_job)
-    windows = min(wanted, max_slices)
-    if windows <= 1:
-        return windows, count
-    size = ceil(count / windows)
+    size = ceil(count / min(wanted, max_slices))
     windows = ceil(count / size)
     if wanted > max_slices:
         logger.info(
@@ -359,18 +404,6 @@ def _windows(count: int, docs_per_job: int, max_slices: int) -> Tuple[int, int]:
     return windows, size
 
 
-def _check_positive_int(name: str, value: Any) -> None:
-    """0 or a negative number used to plan one job for the whole query (docs_per_job,
-    max_slices) or to read nothing at all (size), silently."""
-    if value is None or (isinstance(value, str) and "{{" in value):
-        return  # unset, or a template checked once split() has resolved it
-    number: Any = value
-    if isinstance(value, str):  # a rendered template is text: "10"
-        number = int(value) if value.strip().isdigit() else None
-    if isinstance(number, bool) or not isinstance(number, int) or number < 1:
-        raise ValueError(f"elastic_source: {name} must be an int >= 1, got {value!r}")
-
-
 class _Bucket:
     """Documents with a sort value in ``[lo, hi)``: one histogram bucket, clipped."""
 
@@ -380,13 +413,17 @@ class _Bucket:
         self.lo, self.hi, self.count = lo, hi, count
 
 
-class _PlannedEdges:
-    """What :meth:`ElasticSource._histogram_boundaries` found, and what it cost."""
+class _Counted:
+    """An Elasticsearch client that counts what planning asks through it."""
 
-    def __init__(self) -> None:
-        self.boundaries: Optional[List[Any]] = None
-        self.reason: Optional[str] = None
+    def __init__(self, client: Elasticsearch) -> None:
+        self._client = client
         self.requests = 0
+
+    def __getattr__(self, name: str) -> Any:
+        if name in ("search", "count", "field_caps"):
+            self.requests += 1
+        return getattr(self._client, name)
 
 
 def _field_types(caps: Dict[str, Any], field: str) -> "frozenset[str]":
@@ -535,17 +572,6 @@ def _prune_to_path(aggs: Dict[str, Any], path: Tuple[str, ...]) -> List[str]:
     return dropped
 
 
-def _check_window_mode(mode: Any) -> None:
-    """A mode other than snapshot or range (a typo: "rnage") used to plan snapshot jobs."""
-    if isinstance(mode, str) and "{{" in mode:
-        return  # a template: checked once split() has resolved it
-    if mode not in (WINDOW_SNAPSHOT, WINDOW_RANGE, None):
-        raise ValueError(
-            f"elastic_source: window_mode must be {WINDOW_SNAPSHOT!r} or {WINDOW_RANGE!r}, "
-            f"got {mode!r}"
-        )
-
-
 def _refuse_objects_in_terms(query: Any) -> None:
     """A whole record in the list of a ``terms`` query, where a value belongs.
 
@@ -604,18 +630,21 @@ def _leaves(value: Any) -> Iterator[Any]:
         yield value
 
 
-class ElasticSource(BaseSource):
+class ElasticSource(ConnectedSource[Elasticsearch]):
     """
     Elasticsearch source connector.
 
     Supports:
     - Runtime parameter resolution in queries (Jinja2)
-    - Scroll API for pagination
-    - Job splitting per scroll page
+    - Scroll API for a single job
+    - Jobs that are windows or slices of the documents, or pages of a composite aggregation
     """
 
     # Hidden in API responses; of (username, password) only the password.
     secret_fields = ("auth", "api_key", "bearer_auth", "headers")
+
+    _plan_settings = frozenset({"docs_per_job", "max_slices", "window_mode", "num_slices"})
+    _slice_settings = frozenset({"pit_id", "slice", "window", "composite_page"})
 
     def __init__(
         self,
@@ -647,7 +676,8 @@ class ElasticSource(BaseSource):
             **kwargs: Additional Elasticsearch client params (``request_timeout``,
                 ``api_key``, ``ca_certs``…); a name the client does not take raises
         """
-        unknown = sorted(set(kwargs) - CLIENT_SETTINGS - PLAN_SETTINGS)
+        planned = self._plan_settings | self._slice_settings
+        unknown = sorted(set(kwargs) - CLIENT_SETTINGS - planned)
         if unknown:
             raise TypeError(
                 f"elastic_source: unknown setting {', '.join(unknown)}; it takes its own "
@@ -665,12 +695,29 @@ class ElasticSource(BaseSource):
             "verify_certs": verify_certs,
             **kwargs,
         }
-        _check_window_mode(config.get("window_mode", WINDOW_SNAPSHOT))
         _refuse_objects_in_terms(base_query)
-        for name in ("docs_per_job", "max_slices", "size"):
-            _check_positive_int(name, config.get(name))
         super().__init__(config)
-        self._client: Optional[Elasticsearch] = None
+
+    @classmethod
+    def _narrowed(cls, config: Dict[str, Any], **changes: Any) -> "ElasticSource":
+        """As every source's, without what a user's subclass keeps in ``config`` for itself:
+        its slices are plain ``ElasticSource``s, which refuse a setting they do not know."""
+        known = CLIENT_SETTINGS.union(constructor_settings(ElasticSource) or ())
+        return super()._narrowed({k: v for k, v in config.items() if k in known}, **changes)
+
+    def _checked_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
+        mode = config.get("window_mode")
+        if mode not in (WINDOW_SNAPSHOT, WINDOW_RANGE, None):  # "rnage" planned snapshot jobs
+            raise ValueError(
+                f"elastic_source: window_mode must be {WINDOW_SNAPSHOT!r} or {WINDOW_RANGE!r}, "
+                f"got {mode!r}"
+            )
+        names = ("docs_per_job", "max_slices", "size")
+        given = [name for name in names if config.get(name) is not None]
+        checked = with_positive_ints("elastic_source", config, *given)
+        if config.get("num_slices") is not None:  # 0 is one job
+            checked["num_slices"] = int(config["num_slices"])
+        return checked
 
     def connection_settings(self, config: Dict[str, Any]) -> Dict[str, Any]:
         """The arguments of the ``Elasticsearch`` client."""
@@ -693,9 +740,6 @@ class ElasticSource(BaseSource):
         if url.lower().startswith("https://") and not verify_certs:
             kwargs.setdefault("ssl_show_warn", False)
         return kwargs
-
-    def disconnect(self) -> None:
-        self._client = None
 
     def connection_only(self, params: Dict[str, Any]) -> "ElasticSource":
         """The same Elasticsearch and login with no index or query, its templates filled
@@ -786,25 +830,14 @@ class ElasticSource(BaseSource):
         client = self._get_client().options(request_timeout=CLOSE_SECONDS, max_retries=0)
         _close_pit(client, pit_id, "the PIT of an ID search")
 
-    def _get_client(self) -> Elasticsearch:
-        """Get or create Elasticsearch client."""
-        if self._client is None:
-            kwargs = self.connection_settings(self.config)
-
-            def create_shared() -> Elasticsearch:
-                # The client's default is 10: a step's other concurrent fetches would wait.
-                pooled: Dict[str, Any] = {"connections_per_node": MAX_THREADS, **kwargs}
-                return Elasticsearch(**pooled)
-
-            shared = shared_client(self, kwargs, create_shared, lambda client: client.close())
-            if shared is not None:
-                return shared
-            self._client = Elasticsearch(**kwargs)
-        return self._client
+    def _connect(self, settings: Dict[str, Any], shared: bool) -> Elasticsearch:
+        # The client's default is 10: a step's other concurrent fetches would wait.
+        pool: Dict[str, Any] = {"connections_per_node": MAX_THREADS} if shared else {}
+        return Elasticsearch(**{**pool, **settings})
 
     def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
         """
-        Fetch data from Elasticsearch (local mode).
+        Fetch data from Elasticsearch.
 
         Args:
             runtime_params: Runtime parameters for query template
@@ -813,125 +846,78 @@ class ElasticSource(BaseSource):
         Returns:
             List of documents
         """
-        resolved_config = self.resolve_parameters(runtime_params)
-
-        if resolved_config is None:
-            raise SourceError("elasticsearch", "No valid configuration resolved", None)
-
-        client = self.filled(resolved_config)._get_client()
-
-        path = _composite_path(resolved_config["base_query"])
-        if path:
-            return self._fetch_composite(client, resolved_config, path, limit)
-
-        if "search_after" in resolved_config["base_query"] and not resolved_config.get("pit_id"):
-            return self._fetch_search_after(client, resolved_config, limit)
-
-        window = resolved_config.get("window")
-        if window is not None and window.get("mode") == WINDOW_RANGE:
-            return self._fetch_range_window(client, resolved_config, window, limit)
-
-        pit_id = resolved_config.get("pit_id")
-        if pit_id and window is not None:
-            # Deterministic positional window (docs_per_job path): resume from this
-            # job's ``search_after`` cursor and pull exactly ``size`` docs. Adjacent
-            # windows share boundary cursors, so there is no overlap or gap.
-            try:
-                body = dict(resolved_config["base_query"])
-                body["pit"] = {"id": pit_id, "keep_alive": _pit_keep_alive(resolved_config)}
-                body.setdefault("sort", ["_shard_doc"])
-                target = int(window["size"])
-                search_after = window.get("search_after")
-                out: List[Any] = []
-                while len(out) < target:
-                    page_body = dict(body)
-                    if search_after is not None:
-                        page_body["search_after"] = search_after
-                    remaining = target - len(out)
-                    page = _search(
-                        client, body=page_body, size=min(resolved_config["size"], remaining)
-                    )
-                    hits = page["hits"]["hits"]
-                    if not hits:
-                        break
-                    out.extend(_hit_record(h) for h in hits)
-                    search_after = hits[-1]["sort"]
-                    if limit and len(out) >= limit:
-                        return out[:limit]
-                return out[:target]
-            except (ApiError, TransportError) as e:
-                raise SourceError("elasticsearch", f"Failed to fetch data: {e}", e)
-
-        slice_spec = resolved_config.get("slice")
-        if pit_id and slice_spec is not None:
-            try:
-                body = dict(resolved_config["base_query"])
-                body["slice"] = slice_spec
-                body["pit"] = {"id": pit_id, "keep_alive": _pit_keep_alive(resolved_config)}
-                records: List[Any] = []
-                search_after = None
-                while True:
-                    page_body = dict(body)
-                    if search_after is not None:
-                        page_body["search_after"] = search_after
-                    page_body.setdefault("sort", ["_shard_doc"])
-                    resp = _search(client, body=page_body, size=resolved_config["size"])
-                    hits = resp["hits"]["hits"]
-                    if not hits:
-                        break
-                    records.extend(_hit_record(h) for h in hits)
-                    search_after = hits[-1]["sort"]
-                    if limit and len(records) >= limit:
-                        return records[:limit]
-                return records
-            except (ApiError, TransportError) as e:
-                raise SourceError("elasticsearch", f"Failed to fetch data: {e}", e)
-
+        client, resolved = self._opened(runtime_params)
         try:
-            # Scroll through the whole job. ``size`` is the per-page batch
-            # size, not a cap on the job — a single job fetches every matching
-            # document. ``limit`` (test/preview only) caps the sample early.
-            page_size = min(limit, resolved_config["size"]) if limit else resolved_config["size"]
-            scroll = resolved_config["scroll"]
+            return self._read(client, resolved, limit)
+        except (ApiError, TransportError) as e:
+            raise SourceError("elasticsearch", f"Failed to fetch data: {e}", e)
 
-            if is_lookup(self):
-                # A lookup from the pipeline's own code: usually one page, so ask without
-                # a scroll (two requests more, and a cluster allows 500 open ones).
-                page = _search(
-                    client,
-                    index=resolved_config["index"],
-                    body=dict(resolved_config["base_query"]),
-                    size=page_size,
-                )
-                hits = page["hits"]["hits"]
-                if len(hits) < page_size or limit == page_size:
-                    return [_hit_record(hit) for hit in hits]
+    def _read(
+        self, client: Elasticsearch, resolved: Dict[str, Any], limit: Optional[int]
+    ) -> Records:
+        """Read what the config describes: a slice :meth:`split` gave this job, or everything."""
+        path = _composite_path(resolved["base_query"])
+        if path:
+            return self._fetch_composite(client, resolved, path, limit)
+        pit_id, window = resolved.get("pit_id"), resolved.get("window")
+        if "search_after" in resolved["base_query"] and not pit_id:
+            return self._fetch_search_after(client, resolved, limit)
+        if window is not None and window.get("mode") == WINDOW_RANGE:
+            return self._fetch_range_window(client, resolved, window, limit)
+        if pit_id and window is not None:
+            # A positional window (docs_per_job): exactly ``size`` documents from this job's
+            # cursor. Adjacent windows share a cursor, so there is no overlap and no gap.
+            body = _on_pit(resolved)
+            if window.get("search_after") is not None:
+                body["search_after"] = window["search_after"]
+            return _records(_hits(client, body, resolved["size"], int(window["size"])), limit)
+        if pit_id and resolved.get("slice") is not None:
+            body = {**_on_pit(resolved), "slice": resolved["slice"]}
+            return _records(_hits(client, body, resolved["size"]), limit)
+        return self._fetch_scroll(client, resolved, limit)
 
+    def _fetch_scroll(
+        self, client: Elasticsearch, resolved: Dict[str, Any], limit: Optional[int]
+    ) -> Records:
+        """Scroll through every matching document. ``size`` is the page's, not a cap."""
+        page_size = min(limit, resolved["size"]) if limit else resolved["size"]
+        scroll = resolved["scroll"]
+
+        if is_lookup(self):
+            # A lookup from the pipeline's own code: usually one page, so ask without
+            # a scroll (two requests more, and a cluster allows 500 open ones).
             page = _search(
                 client,
-                index=resolved_config["index"],
-                body=resolved_config["base_query"],
-                scroll=scroll,
+                index=resolved["index"],
+                body=dict(resolved["base_query"]),
                 size=page_size,
             )
+            hits = page["hits"]["hits"]
+            if len(hits) < page_size or limit == page_size:
+                return [_hit_record(hit) for hit in hits]
+
+        page = _search(
+            client,
+            index=resolved["index"],
+            body=resolved["base_query"],
+            scroll=scroll,
+            size=page_size,
+        )
+        scroll_id = page["_scroll_id"]
+        hits = page["hits"]["hits"]
+
+        records: Records = []
+        while hits:
+            records.extend(_hit_record(hit) for hit in hits)
+            if limit and len(records) >= limit:
+                records = records[:limit]
+                break
+            page = _complete(client.scroll(scroll_id=scroll_id, scroll=scroll))
             scroll_id = page["_scroll_id"]
             hits = page["hits"]["hits"]
 
-            records = []
-            while hits:
-                records.extend(_hit_record(hit) for hit in hits)
-                if limit and len(records) >= limit:
-                    records = records[:limit]
-                    break
-                page = _complete(client.scroll(scroll_id=scroll_id, scroll=scroll))
-                scroll_id = page["_scroll_id"]
-                hits = page["hits"]["hits"]
-
-            client.clear_scroll(scroll_id=scroll_id)
-            return records
-
-        except (ApiError, TransportError) as e:
-            raise SourceError("elasticsearch", f"Failed to fetch data: {e}", e)
+        client.clear_scroll(scroll_id=scroll_id)
+        return records
 
     def _fetch_search_after(
         self, client: Any, resolved: Dict[str, Any], limit: Optional[int]
@@ -939,33 +925,21 @@ class ElasticSource(BaseSource):
         """Page a query that brings its own ``search_after`` cursor.
 
         Elasticsearch rejects ``search_after`` inside a scroll, so the default
-        scroll path can't serve it. Resume from the given cursor and keep going
-        with the last hit's ``sort`` until a page comes back empty.
+        scroll path can't serve it.
 
         ponytail: no PIT, so the caller's ``sort`` must end in a unique
         tiebreaker (e.g. ``_doc`` or an id) or ties can repeat/skip across pages.
         """
-        body = deepcopy(resolved["base_query"])
+        # The client refuses a size in the query beside the page's.
+        body = {k: v for k, v in resolved["base_query"].items() if k != "size"}
         if not body.get("sort"):
             raise SourceError(
                 "elasticsearch",
                 "'search_after' needs a 'sort' in the query; it is the cursor's key.",
                 None,
             )
-        body["size"] = min(limit, resolved["size"]) if limit else resolved["size"]
-        records: Records = []
-        try:
-            while True:
-                page = _search(client, index=resolved["index"], body=body)
-                hits = page["hits"]["hits"]
-                if not hits:
-                    return records
-                records.extend(_hit_record(h) for h in hits)
-                if limit and len(records) >= limit:
-                    return records[:limit]
-                body["search_after"] = hits[-1]["sort"]
-        except (ApiError, TransportError) as e:
-            raise SourceError("elasticsearch", f"Failed to fetch data: {e}", e)
+        page_size = min(limit, resolved["size"]) if limit else resolved["size"]
+        return _records(_hits(client, body, page_size, index=resolved["index"]), limit)
 
     def _composite_request(
         self, resolved: Dict[str, Any], path: Tuple[str, ...], size: Optional[int] = None
@@ -981,7 +955,7 @@ class ElasticSource(BaseSource):
         # body dict we reuse across pages, so page 2 would send ``size`` twice.
         body["size"] = 0
         if resolved.get("pit_id"):
-            body["pit"] = {"id": resolved["pit_id"], "keep_alive": _pit_keep_alive(resolved)}
+            body["pit"] = _pit(resolved)
         aggs = _sub_aggs(body)
         dropped = _prune_to_path(aggs, path)
         if dropped:
@@ -1007,10 +981,7 @@ class ElasticSource(BaseSource):
         """Run one composite request; return ``(buckets, after_key)``."""
         # A search on a PIT must not name the index: the PIT holds it.
         target = {} if "pit" in body else {"index": resolved["index"]}
-        try:
-            resp = _search(client, body=body, **target)
-        except (ApiError, TransportError) as e:
-            raise SourceError("elasticsearch", f"Failed to fetch data: {e}", e)
+        resp = _search(client, body=body, **target)
         agg: Any = resp.get("aggregations", {})
         for name in path:
             if not isinstance(agg, dict) or name not in agg:
@@ -1078,13 +1049,13 @@ class ElasticSource(BaseSource):
 
     def _split_composite(
         self, client: Any, resolved: Dict[str, Any], path: Tuple[str, ...], page_size: int
-    ) -> Iterator["ElasticSource"]:
-        """Yield one sub-source per composite page of ``page_size`` buckets.
+    ) -> Iterator[Optional[Dict[str, Any]]]:
+        """The slice of each composite page of ``page_size`` buckets (None: one job).
 
         ``resolved`` holds the ``pit_id`` every page is planned and read on: a page is
         "the next ``page_size`` buckets after this key", so on the live index a bucket
         that appeared in between pushed one off the end of its page, read by no job.
-        A single page needs no such position: that job is ``self``.
+        A single page needs no such position.
 
         The scan keeps only each page's ``after_key`` — sub-aggregations are
         stripped so it stays cheap — and workers re-read their own page. Jobs
@@ -1106,12 +1077,10 @@ class ElasticSource(BaseSource):
             last = len(buckets) < page_size or not after_key
             if last and not pages:
                 pages = 1
-                yield self
+                yield None
                 break
-            sub = self._sub_source(resolved)
-            sub.config["composite_page"] = {"after": literal(cursor), "size": page_size}
             pages += 1
-            yield sub
+            yield {"composite_page": {"after": literal(cursor), "size": page_size}}
             if last:
                 break
             cursor = composite["after"] = after_key
@@ -1161,32 +1130,10 @@ class ElasticSource(BaseSource):
             after, upto = window.get("after"), window.get("upto")
             clause = _range_clause(field, order, after, upto, window.get("format"))
             base["query"] = _and(user_query, clause)
-        page_size = int(resolved["size"])
-        pit_id: Optional[str] = None
-        try:
-            pit_id = client.open_point_in_time(
-                index=resolved["index"], keep_alive=RANGE_JOB_PIT_KEEP_ALIVE
-            )["id"]
-            base["pit"] = {"id": pit_id, "keep_alive": RANGE_JOB_PIT_KEEP_ALIVE}
-            out: List[Any] = []
-            search_after: Any = None
-            while True:
-                page_body = dict(base)
-                if search_after is not None:
-                    page_body["search_after"] = search_after
-                page = _search(client, body=page_body, size=page_size)
-                hits = page["hits"]["hits"]
-                if not hits:
-                    return out
-                out.extend(_hit_record(h) for h in hits)
-                search_after = hits[-1]["sort"]
-                if limit and len(out) >= limit:
-                    return out[:limit]
-        except (ApiError, TransportError) as e:
-            raise SourceError("elasticsearch", f"Failed to fetch data: {e}", e)
-        finally:
-            if pit_id:
-                _close_pit(client, pit_id, "PIT for a range window")
+        keep_alive = RANGE_JOB_PIT_KEEP_ALIVE
+        with _own_pit(client, resolved["index"], keep_alive, "PIT for a range window") as pit_id:
+            base["pit"] = {"id": pit_id, "keep_alive": keep_alive}
+            return _records(_hits(client, base, resolved["size"]), limit)
 
     def _split_range_windows(
         self, client: Elasticsearch, resolved: Dict[str, Any], count: int
@@ -1205,10 +1152,11 @@ class ElasticSource(BaseSource):
         A range matches no document that lacks the field, so those get one more job of
         their own (``window["missing"]``), and the windows are sized on the rest.
         """
-        field, order = _first_sort_key(resolved["base_query"])
-        docs_per_job = int(resolved["docs_per_job"])
-        max_slices = int(resolved.get("max_slices", 1024))
-        if min(ceil(count / docs_per_job), max_slices) <= 1:
+        key = _first_sort_key(resolved["base_query"])
+        field, order = key.field, key.order
+        docs_per_job: int = resolved["docs_per_job"]
+        max_slices: int = resolved.get("max_slices", 1024)
+        if _is_one_job(count, docs_per_job, max_slices):
             yield self  # one job, no range: it reads every document
             return
         if "search_after" in resolved["base_query"]:
@@ -1219,12 +1167,15 @@ class ElasticSource(BaseSource):
                 None,
             )
         started = time.monotonic()
+        counted = _Counted(client)
+        client = cast(Elasticsearch, counted)
         self._check_one_value_each(client, resolved, field)
         types = self._types_of(client, resolved, field)
         dates = bool(types) and types <= _DATE_TYPES
         if len(types) > 1 and dates:
             # One index sorts by milliseconds and the other by nanoseconds.
-            resolved = _with_sort_options(resolved, field, order, numeric_type="date_nanos")
+            key = key.with_options(numeric_type="date_nanos")
+            resolved = key.sorting(resolved)
         missing = self._count_missing(client, resolved, field)
         present = count - missing
         if not present:
@@ -1233,28 +1184,26 @@ class ElasticSource(BaseSource):
         if num_windows <= 1:
             yield self
             return
-        planned = self._histogram_boundaries(
-            client, resolved, field, order, types, window_size, num_windows
+        boundaries, fallback_reason = self._histogram_boundaries(
+            client, resolved, key, types, window_size, num_windows
         )
         date_format: Optional[str] = None
-        if planned.boundaries is None:
+        method = "histogram"
+        if boundaries is None:
+            method = "scan"
             scanned = resolved
             if dates:
                 date_format = _DATE_EDGE_FORMAT
-                scanned = _with_sort_options(resolved, field, order, format=date_format)
+                scanned = key.with_options(format=date_format).sorting(resolved)
             boundaries = self._scan_boundaries(client, scanned, field, window_size, num_windows)
             boundaries = _fitting_edges(boundaries, types, field)
-            method, requests = "scan", planned.requests + ceil(present / int(resolved["size"]))
             if boundaries and not self._count_window(
                 client, resolved, field, order, boundaries[-1], date_format
             ):
                 # The last edge was the field's last value: the window after it was empty.
                 boundaries.pop()
-            requests += 1
         else:
-            boundaries = _fitting_edges(planned.boundaries, types, field)
-            method, requests = "histogram", planned.requests
-        requests += 3  # the field's type, its values, and the documents without it
+            boundaries = _fitting_edges(boundaries, types, field)
         took = round(time.monotonic() - started, 3)
         logger.info(
             "Planned %d range windows on %s by %s in %.1fs (%d requests)",
@@ -1262,14 +1211,14 @@ class ElasticSource(BaseSource):
             field,
             method,
             took,
-            requests,
+            counted.requests,
             extra={
                 "event": "range_windows_planned",
                 "method": method,
-                "fallback_reason": planned.reason,
+                "fallback_reason": fallback_reason,
                 "windows": len(boundaries) + 1,
                 "missing_docs": missing,
-                "requests": requests,
+                "requests": counted.requests,
                 "duration_seconds": took,
             },
         )
@@ -1283,8 +1232,7 @@ class ElasticSource(BaseSource):
             )
         edges: List[Any] = [None, *boundaries, None]
         for after, upto in zip(edges[:-1], edges[1:]):
-            sub = self._sub_source(resolved)
-            sub.config["window"] = {
+            window = {
                 "mode": WINDOW_RANGE,
                 "field": field,
                 "order": order,
@@ -1292,16 +1240,10 @@ class ElasticSource(BaseSource):
                 "upto": literal(upto),
                 **({"format": date_format} if date_format else {}),
             }
-            yield sub
+            yield ElasticSource._narrowed(resolved, window=window)
         if missing:
-            sub = self._sub_source(resolved)
-            sub.config["window"] = {
-                "mode": WINDOW_RANGE,
-                "field": field,
-                "order": order,
-                "missing": True,
-            }
-            yield sub
+            window = {"mode": WINDOW_RANGE, "field": field, "order": order, "missing": True}
+            yield ElasticSource._narrowed(resolved, window=window)
 
     @staticmethod
     def _types_of(client: Elasticsearch, resolved: Dict[str, Any], field: str) -> "frozenset[str]":
@@ -1389,13 +1331,10 @@ class ElasticSource(BaseSource):
         """
         with_value = _and(resolved["base_query"].get("query"), {"exists": {"field": field}})
         resolved = {**resolved, "base_query": {**resolved["base_query"], "query": with_value}}
-        pit_id = client.open_point_in_time(
-            index=resolved["index"], keep_alive=_pit_keep_alive(resolved)
-        )["id"]
-        try:
-            cursors = self._scan_window_cursors(client, resolved, pit_id, window_size, num_windows)
-        finally:
-            _close_pit(client, pit_id, "the planning PIT")
+        keep_alive = _pit_keep_alive(resolved)
+        with _own_pit(client, resolved["index"], keep_alive, "the planning PIT") as pit_id:
+            on_pit = {**resolved, "pit_id": pit_id}
+            cursors = self._scan_window_cursors(client, on_pit, window_size, num_windows)
         boundaries: List[Any] = []
         for cursor in cursors[1:]:  # cursors[0] is None: window 0 starts at the beginning
             value = cursor[0]
@@ -1407,16 +1346,15 @@ class ElasticSource(BaseSource):
         self,
         client: Elasticsearch,
         resolved: Dict[str, Any],
-        field: str,
-        order: str,
+        key: _SortKey,
         types: "frozenset[str]",
         window_size: int,
         num_windows: int,
-    ) -> "_PlannedEdges":
-        """Window edges from histogram counts of ``field``, in sort order.
+    ) -> Tuple[Optional[List[Any]], Optional[str]]:
+        """Window edges from histogram counts of the sort field, in sort order.
 
-        ``boundaries`` is None (with the ``reason``) when the field is not numeric or a
-        date, has no values, or the cluster refuses the aggregation: the caller scans.
+        None, and the reason, when the field is not numeric or a date, has no values, or
+        the cluster refuses the aggregation: the caller scans.
 
         One request finds the field's min/max, one buckets the range into
         ``HISTOGRAM_BUCKETS`` equal-width buckets; then up to ``HISTOGRAM_REFINE_ROUNDS``
@@ -1425,25 +1363,21 @@ class ElasticSource(BaseSource):
         the running count to ``window_size``. Edges sit on bucket edges, so the windows
         are exact partitions of the axis whatever the bucket counts.
         """
-        index = resolved["index"]
-        planned = _PlannedEdges()
+        index, field = resolved["index"], key.field
         try:
             if not types or not types <= HISTOGRAM_FIELD_TYPES:
-                planned.reason = f"field type {'/'.join(sorted(types)) or 'unknown'}"
-                return planned
+                return None, f"field type {'/'.join(sorted(types)) or 'unknown'}"
             integer = types <= INTEGER_FIELD_TYPES
             matching = _matching(resolved["base_query"])
 
             def aggregate(aggs: Dict[str, Any]) -> Dict[str, Any]:
-                planned.requests += 1
                 body = {**matching, "size": 0, "track_total_hits": False, "aggs": aggs}
                 return cast(Dict[str, Any], _search(client, index=index, body=body)["aggregations"])
 
             bounds = aggregate({"lo": {"min": {"field": field}}, "hi": {"max": {"field": field}}})
             lo, hi = bounds["lo"]["value"], bounds["hi"]["value"]
             if lo is None or hi is None:
-                planned.reason = "no values"
-                return planned
+                return None, "no values"
             interval = _bucket_width(hi - lo + (1 if integer else 0), HISTOGRAM_BUCKETS, integer)
             top = aggregate(
                 {"h": {"histogram": {"field": field, "interval": interval, "min_doc_count": 1}}}
@@ -1474,11 +1408,9 @@ class ElasticSource(BaseSource):
                             split[(b.lo, b.hi)] = parts
                 buckets = [nb for b in buckets for nb in split.get((b.lo, b.hi), [b])]
         except (ApiError, TransportError) as e:
-            planned.reason = f"aggregation refused: {type(e).__name__}"
-            return planned
+            return None, f"aggregation refused: {type(e).__name__}"
 
-        planned.boundaries = _cut_buckets(buckets, window_size, num_windows, order, integer)
-        return planned
+        return _cut_buckets(buckets, window_size, num_windows, key.order, integer), None
 
     def split(self, runtime_params: Dict[str, Any]) -> Iterator["ElasticSource"]:
         """:meth:`_split`, with an Elasticsearch error during planning a ``SourceError``.
@@ -1509,18 +1441,18 @@ class ElasticSource(BaseSource):
         No documents are fetched here — the query is counted first, so a query
         matching no documents yields no jobs. A single job yields ``self``.
         """
-        resolved = self.resolve_parameters(runtime_params) or self.config
+        resolved = self.resolve_parameters(runtime_params)
         # Not for `yield self`: one job reads one point in time anyway.
         resolved = _with_fixed_now(resolved)
         path = _composite_path(resolved["base_query"])
         source = self.filled(resolved)
+        docs_per_job: Optional[int] = resolved.get("docs_per_job")
         if path:
-            if int(resolved.get("num_slices") or 1) > 1:
+            if (resolved.get("num_slices") or 1) > 1:
                 logger.warning(
                     "elastic source: num_slices is ignored for composite aggregations",
                     extra={"event": "source_option_ignored"},
                 )
-            docs_per_job = int(resolved.get("docs_per_job") or 0)
             if docs_per_job:
                 client = source._get_client()
                 yield from self._split_on_pit(
@@ -1536,16 +1468,12 @@ class ElasticSource(BaseSource):
         if count == 0:
             return
 
-        for name in ("docs_per_job", "max_slices", "size"):  # templates, resolved
-            _check_positive_int(name, resolved.get(name))
-        docs_per_job = int(resolved.get("docs_per_job") or 0)
-        _check_window_mode(resolved.get("window_mode", WINDOW_SNAPSHOT))  # a template, resolved
         if docs_per_job and resolved.get("window_mode") == WINDOW_RANGE:
             yield from self._split_range_windows(client, resolved, count)
             return
         if docs_per_job:
-            max_slices = int(resolved.get("max_slices", 1024))
-            if min(ceil(count / docs_per_job), max_slices) <= 1:
+            max_slices: int = resolved.get("max_slices", 1024)
+            if _is_one_job(count, docs_per_job, max_slices):
                 yield self
                 return
             yield from self._split_on_pit(
@@ -1555,26 +1483,22 @@ class ElasticSource(BaseSource):
             )
             return
 
-        num_slices = int(resolved.get("num_slices", 1))
+        num_slices: int = resolved.get("num_slices", 1)
         if num_slices <= 1:
             yield self
             return
 
-        def slices(on_pit: Dict[str, Any]) -> Iterator["ElasticSource"]:
-            for i in range(num_slices):
-                sub = self._sub_source(on_pit)
-                sub.config["slice"] = {"id": i, "max": num_slices}
-                yield sub
-
-        yield from self._split_on_pit(client, resolved, slices)
+        slices = [{"slice": {"id": i, "max": num_slices}} for i in range(num_slices)]
+        yield from self._split_on_pit(client, resolved, lambda on_pit: iter(slices))
 
     def _split_on_pit(
         self,
         client: Elasticsearch,
         resolved: Dict[str, Any],
-        plan: Callable[[Dict[str, Any]], Iterator["ElasticSource"]],
+        plan: Callable[[Dict[str, Any]], Iterator[Optional[Dict[str, Any]]]],
     ) -> Iterator["ElasticSource"]:
-        """Jobs that all read one new PIT; ``plan`` gets ``resolved`` with its ``pit_id``.
+        """Jobs that all read one new PIT, a job per slice of ``plan`` (None: the whole
+        source, no PIT), which gets ``resolved`` with the ``pit_id``.
 
         The jobs share the PIT and nothing knows which one is the last to read it, so it is
         left to expire. When no job got it (no documents, one job, a failed plan) it is
@@ -1585,26 +1509,27 @@ class ElasticSource(BaseSource):
         )["id"]
         used = False
         try:
-            for sub in plan({**resolved, "pit_id": pit_id}):
-                if sub is not self:
-                    sub.config["pit_id"] = pit_id
-                    used = True
-                yield sub
+            for slice_ in plan({**resolved, "pit_id": pit_id}):
+                if slice_ is None:
+                    yield self
+                    continue
+                used = True
+                yield ElasticSource._narrowed(resolved, **slice_, pit_id=pit_id)
         finally:
             if not used:
                 _close_pit(client, pit_id, "a PIT no job was given")
 
     def _split_snapshot(
         self, client: Any, resolved: Dict[str, Any], docs_per_job: int, max_slices: int
-    ) -> Iterator["ElasticSource"]:
-        """Windows of ``docs_per_job`` documents, by position in the PIT.
+    ) -> Iterator[Optional[Dict[str, Any]]]:
+        """Windows of ``docs_per_job`` documents, by position in the PIT (None: one job).
 
         Sized by a count on the PIT itself: documents that became visible between a count
         of the index and the PIT were past the last window, so others were read by no job.
         """
         body: Dict[str, Any] = {
             **_matching(resolved["base_query"]),
-            "pit": {"id": resolved["pit_id"], "keep_alive": _pit_keep_alive(resolved)},
+            "pit": _pit(resolved),
             "track_total_hits": True,
         }
         count = int(_search(client, body=body, size=0)["hits"]["total"]["value"])
@@ -1612,39 +1537,21 @@ class ElasticSource(BaseSource):
             return
         num_windows, window_size = _windows(count, docs_per_job, max_slices)
         if num_windows <= 1:
-            yield self
+            yield None
             return
-        cursors = self._scan_window_cursors(
-            client, resolved, resolved["pit_id"], window_size, num_windows
-        )
+        cursors = self._scan_window_cursors(client, resolved, window_size, num_windows)
         for start in cursors:
-            sub = self._sub_source(resolved)
-            sub.config["window"] = {"search_after": literal(start), "size": window_size}
-            yield sub
-
-    def _sub_source(self, resolved: Dict[str, Any]) -> "ElasticSource":
-        """Build a narrowed child source carrying the parent's connection config."""
-        return ElasticSource(
-            url=resolved["url"],
-            index=resolved["index"],
-            base_query=resolved["base_query"],
-            scroll=resolved["scroll"],
-            size=resolved["size"],
-            auth=resolved.get("auth"),
-            verify_certs=resolved["verify_certs"],
-            pit_keep_alive=_pit_keep_alive(resolved),
-            **_client_settings(resolved),
-        )
+            yield {"window": {"search_after": literal(start), "size": window_size}}
 
     def _scan_window_cursors(
         self,
         client: Any,
         resolved: Dict[str, Any],
-        pit_id: str,
         window_size: int,
         num_windows: int,
     ) -> List[Any]:
-        """Return the ``search_after`` start cursor for each of ``num_windows`` windows.
+        """Return the ``search_after`` start cursor for each of ``num_windows`` windows (2 or
+        more) on the PIT of ``resolved``.
 
         One O(count) pass over the sort keys (``_source: false``), recording the
         cursor at every ``window_size``-th doc. Window 0 starts at the beginning
@@ -1653,26 +1560,10 @@ class ElasticSource(BaseSource):
         ponytail: single pre-scan is O(count); the alternative (each job doing
         ``from = k*window_size``) hits ``index.max_result_window`` past ~10k docs.
         """
-        base = dict(resolved["base_query"])
-        base["pit"] = {"id": pit_id, "keep_alive": _pit_keep_alive(resolved)}
-        base.setdefault("sort", ["_shard_doc"])
-        base["_source"] = False
-        page_size = int(resolved["size"])
-        cursors: List[Any] = [None]  # window 0 starts at the beginning
-        seen = 0
-        search_after = None
-        while len(cursors) < num_windows:
-            page = dict(base)
-            if search_after is not None:
-                page["search_after"] = search_after
-            hits = _search(client, body=page, size=page_size)["hits"]["hits"]
-            if not hits:
-                break
-            for h in hits:
-                seen += 1
-                search_after = h["sort"]
-                if seen % window_size == 0 and len(cursors) < num_windows:
-                    cursors.append(h["sort"])
+        cursors: List[Any] = [None]
+        body = {**_on_pit(resolved), "_source": False}
+        ends = islice(_hits(client, body, resolved["size"]), window_size - 1, None, window_size)
+        cursors.extend(hit["sort"] for hit in islice(ends, num_windows - 1))
         return cursors
 
     def health_check(self) -> bool:

@@ -30,13 +30,19 @@ LITERAL_MARKER = "$literal"
 #: What a redacted value is replaced with.
 REDACTED = "***"
 
-# Config / params keys whose value is a credential whatever the source declares. Matched
-# anywhere in the key (``auth_token``, ``aws_secret_access_key``, ``sasl_password``,
-# ``X-Api-Key``), case-insensitively.
+# The words that make a key a credential's, matched anywhere in it (``auth_token``,
+# ``aws_secret_access_key``, ``sasl_password``, ``X-Api-Key``), case-insensitively.
+# :func:`names_credential` adds every "auth", redaction the words below. A word added here
+# (or to ``_AUTH_WORD``) changes what is hashed for content dedup and the keys of saved
+# fixtures; one that only has to be hidden goes in ``_SENSITIVE_KEY``.
+_CREDENTIAL_WORDS = r"password|secret|token|credential|api[-_]?key"
+_CREDENTIAL_KEY = re.compile(_CREDENTIAL_WORDS, re.IGNORECASE)
+# Every "auth" (oauth2, X-Authentication, Authorization) but the one of "author".
+_AUTH_WORD = re.compile(r"[Aa]uth(?!or(?!i[sz]))|AUTH(?!OR(?!I[SZ]))")
+
+# Config / params keys whose value is hidden whatever the source declares.
 _SENSITIVE_KEY = re.compile(
-    r"password|passwd|pwd|secret|token|api[-_]?key|authorization|credential|cookie"
-    r"|private[-_]?key",
-    re.IGNORECASE,
+    _CREDENTIAL_WORDS + r"|passwd|pwd|authorization|cookie|private[-_]?key", re.IGNORECASE
 )
 # Exact names that are too short to match as a substring safely.
 _SENSITIVE_EXACT = frozenset({"auth", "basic_auth", "http_auth"})
@@ -55,6 +61,27 @@ _URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://\S*$")
 _URL_PASSWORD_IN_TEXT = re.compile(rf"{_URL_LOGIN}[^@\s]{{0,4096}}(?:@[^/?#@\s]*(?=@))*@")
 #: A URL with a query inside free text: up to whitespace, a quote or a bracket.
 _URL_QUERY_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s'\"<>()\[\]]*\?[^\s'\"<>()\[\]]*")
+
+
+def names_credential(key: Any) -> bool:
+    """Whether a config key belongs to an account's credentials rather than to where the
+    config points (``auth_type`` too: it says how the account signs in)."""
+    name = str(key)
+    return _CREDENTIAL_KEY.search(name) is not None or _AUTH_WORD.search(name) is not None
+
+
+def without_secrets(value: Any) -> Any:
+    """``value`` with every credential-looking key removed, at any depth.
+
+    For callers that write a config somewhere a person will read it, or that must not
+    change with a rotated credential (``reflowfy.testing`` fixtures).
+    """
+    if isinstance(value, dict):
+        mapping = cast(Dict[Any, Any], value)
+        return {k: without_secrets(v) for k, v in mapping.items() if not names_credential(k)}
+    if isinstance(value, list):
+        return [without_secrets(v) for v in cast(List[Any], value)]
+    return value
 
 
 class SecretError(KeyError):

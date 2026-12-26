@@ -13,6 +13,7 @@ from reflowfy import AbstractPipeline, RuntimeParams, console_destination
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
+from reflowfy.reflow_manager.dispatcher import KafkaDispatcher
 from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.reflow_manager.manager import ReflowManager
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
@@ -21,6 +22,7 @@ from reflowfy.sources.static import StaticSource
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.store.states import ExecutionState
 from reflowfy.transformations.base import BaseTransformation
+from reflowfy.observability.metrics import JobOutcome
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.execution.transformation_runner import AppliedStep
 from reflowfy.worker.job_stats import JobStats, step_entry
@@ -185,7 +187,7 @@ def _finished(token: str, *, deduplicated: bool = False) -> JobStats:
     stats = JobStats()
     stats.claim_token = token
     stats.success = True
-    stats.deduplicated = deduplicated
+    stats.ending = JobOutcome.DEDUPLICATED if deduplicated else None
     stats.records_input = 10
     stats.records_output = 0 if deduplicated else 6
     stats.records_skipped = 1
@@ -355,7 +357,7 @@ def test_started_at_is_the_first_move_to_running_and_survives_resume_and_reopen(
     executions.update_execution_state("s", ExecutionState.PAUSED)
     executions.update_execution_state("s", ExecutionState.RUNNING)  # /resume
     assert started() == first
-    executions.update_execution_state("s", ExecutionState.FAILED)
+    executions.end_execution("s", ExecutionState.FAILED)
     executions.reopen_execution("s")  # /retry-failed
     assert started() == first
 
@@ -398,7 +400,10 @@ class _Planned(AbstractPipeline[RuntimeParams]):
 
 @pytest.mark.parametrize(
     "dispatcher, mode",
-    [(None, "distributed"), (LocalDispatcher.__new__(LocalDispatcher), "local")],
+    [
+        (KafkaDispatcher.__new__(KafkaDispatcher), "distributed"),
+        (LocalDispatcher.__new__(LocalDispatcher), "local"),
+    ],
 )
 def test_the_planner_records_the_mode_it_dispatches_in(
     db: Session,

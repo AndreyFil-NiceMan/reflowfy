@@ -6,7 +6,7 @@ Covers:
   P1.2 - Jobs of an execution (/jobs)
   P1.3 - Cron validation at class-definition time
   P1.4 - Deduplication audit trail (deduplicated_jobs in stats)
-  P2.3 - Async/sync bridging (nest_asyncio graceful fallback)
+  P2.3 - Async/sync bridging (a run on a thread of its own)
   P2.5 - ExecutionContext enrichment (batch_number + total_batches in job metadata)
   P3.1 - Scheduling HA (SELECT FOR UPDATE SKIP LOCKED — already in scheduler)
 
@@ -33,6 +33,7 @@ MAX_WAIT = 90
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _run(client: httpx.Client, pipeline_name: str, **extra) -> str:
     body = {"pipeline_name": pipeline_name, **extra}
     r = client.post("/run", json=body)
@@ -56,6 +57,7 @@ def _wait(client: httpx.Client, execution_id: str, max_wait: int = MAX_WAIT) -> 
 # Fixtures
 # ---------------------------------------------------------------------------
 
+
 @pytest.fixture(scope="module")
 def client(check_reflow_manager):
     with httpx.Client(base_url=REFLOW_MANAGER_URL, timeout=120.0) as c:
@@ -65,6 +67,7 @@ def client(check_reflow_manager):
 # ---------------------------------------------------------------------------
 # P1.1 – Worker Error Propagation
 # ---------------------------------------------------------------------------
+
 
 class TestWorkerErrorPropagation:
     """P1.1: failed jobs expose error_message and error_traceback via /errors."""
@@ -122,6 +125,7 @@ class TestWorkerErrorPropagation:
 # P1.2 – Checkpoint / Job Terminology
 # ---------------------------------------------------------------------------
 
+
 class TestJobsEndpoint:
     """P1.2: /jobs lists an execution's jobs."""
 
@@ -147,6 +151,7 @@ class TestJobsEndpoint:
 # P1.3 – Cron Validation at Class Definition
 # ---------------------------------------------------------------------------
 
+
 class TestCronValidation:
     """P1.3: invalid cron expression raises ValueError at class-definition time."""
 
@@ -158,6 +163,7 @@ class TestCronValidation:
         from reflowfy.destinations.console import ConsoleDestination
 
         with pytest.raises(ValueError, match="invalid cron"):
+
             class BadCronPipeline(AbstractPipeline):
                 name = "bad_cron_test_pipeline_dx"
                 schedules = [ScheduledRun(name="default", cron="not-a-cron")]
@@ -203,6 +209,7 @@ class TestCronValidation:
         from reflowfy.destinations.console import ConsoleDestination
 
         with pytest.raises(ValueError, match="invalid cron"):
+
             class SixFieldCronPipeline(AbstractPipeline):
                 name = "six_field_cron_pipeline_dx"
                 # 6 fields — Quartz style, not valid in croniter
@@ -221,6 +228,7 @@ class TestCronValidation:
 # ---------------------------------------------------------------------------
 # P1.4 – Deduplication Audit Trail
 # ---------------------------------------------------------------------------
+
 
 class TestDeduplicationAuditTrail:
     """P1.4: deduplicated_jobs count is surfaced in execution stats."""
@@ -257,50 +265,24 @@ class TestDeduplicationAuditTrail:
 # P2.3 – Async/Sync Bridging Fix
 # ---------------------------------------------------------------------------
 
+
 class TestAsyncSyncBridging:
-    """P2.3: nest_asyncio integration doesn't break existing execution."""
+    """P2.3: a run's event loop doesn't break the service's."""
 
     @pytest.mark.dx
     def test_pipeline_runs_successfully_with_async_fix(self, client):
-        """A normal pipeline completes successfully after the _run_async fix."""
+        """A normal pipeline completes successfully on the event loop of its own thread."""
         eid = _run(client, "crash_recovery_test")
         stats = _wait(client, eid)
         assert stats["state"] in ("completed", "failed")
         # Specifically test that it doesn't deadlock or raise RuntimeError
         assert stats["state"] != "running", "Execution should have terminated"
 
-    @pytest.mark.dx
-    def test_nest_asyncio_import_graceful(self):
-        """_run_async handles missing nest_asyncio gracefully."""
-        import sys
-        import importlib
-
-        # Temporarily hide nest_asyncio if it is installed
-        saved = sys.modules.get("nest_asyncio", None)
-        sys.modules["nest_asyncio"] = None  # type: ignore[assignment]
-
-        try:
-            import importlib
-            import reflowfy.reflow_manager.drive_loop as pr_module
-            importlib.reload(pr_module)
-            # _run_async should still work — uses ThreadPoolExecutor fallback
-            result = pr_module._run_async(_identity_coro(42))
-            assert result == 42
-        finally:
-            if saved is None:
-                del sys.modules["nest_asyncio"]
-            else:
-                sys.modules["nest_asyncio"] = saved
-            importlib.reload(pr_module)
-
-
-async def _identity_coro(value):
-    return value
-
 
 # ---------------------------------------------------------------------------
 # P2.5 – ExecutionContext Enrichment
 # ---------------------------------------------------------------------------
+
 
 class TestExecutionContextEnrichment:
     """P2.5: job metadata includes batch_number and total_batches."""
@@ -316,9 +298,9 @@ class TestExecutionContextEnrichment:
         for job in jobs:
             payload = job.get("job_payload") or {}
             metadata = payload.get("metadata", {}) if isinstance(payload, dict) else {}
-            assert "batch_number" in metadata, (
-                f"Job {job['job_id']} missing batch_number in metadata"
-            )
+            assert (
+                "batch_number" in metadata
+            ), f"Job {job['job_id']} missing batch_number in metadata"
 
     @pytest.mark.dx
     def test_job_metadata_has_total_batches(self, client):
@@ -331,9 +313,9 @@ class TestExecutionContextEnrichment:
         for job in jobs:
             payload = job.get("job_payload") or {}
             metadata = payload.get("metadata", {}) if isinstance(payload, dict) else {}
-            assert "total_batches" in metadata, (
-                f"Job {job['job_id']} missing total_batches in metadata"
-            )
+            assert (
+                "total_batches" in metadata
+            ), f"Job {job['job_id']} missing total_batches in metadata"
 
     @pytest.mark.dx
     def test_batch_numbers_are_consistent(self, client):
@@ -348,9 +330,9 @@ class TestExecutionContextEnrichment:
             bn = metadata.get("batch_number", 0)
             tb = metadata.get("total_batches", 0)
             if tb > 0:
-                assert 1 <= bn <= tb, (
-                    f"batch_number={bn} out of range [1, {tb}] for job {job['job_id']}"
-                )
+                assert (
+                    1 <= bn <= tb
+                ), f"batch_number={bn} out of range [1, {tb}] for job {job['job_id']}"
 
     @pytest.mark.dx
     def test_execution_context_has_new_fields(self):
@@ -373,6 +355,7 @@ class TestExecutionContextEnrichment:
 # ---------------------------------------------------------------------------
 # P3.1 – Scheduling HA (distributed lock already in place)
 # ---------------------------------------------------------------------------
+
 
 class TestSchedulingHA:
     """P3.1: PipelineScheduler uses SELECT FOR UPDATE SKIP LOCKED."""

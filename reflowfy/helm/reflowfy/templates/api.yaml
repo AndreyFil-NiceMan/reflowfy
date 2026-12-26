@@ -38,72 +38,18 @@ spec:
       app.kubernetes.io/instance: {{ .Release.Name }}
   template:
     metadata:
-      {{- if or .Values.deployTimestamp .Values.api.podAnnotations }}
-      annotations:
-        {{- if .Values.deployTimestamp }}
-        reflowfy.io/restartedAt: {{ .Values.deployTimestamp | quote }}
-        {{- end }}
-        {{- with .Values.api.podAnnotations }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
-      {{- end }}
-      labels:
-        app: reflowfy-api
-        app.kubernetes.io/instance: {{ .Release.Name }}
-        app.kubernetes.io/component: api
-        {{- with omit (.Values.api.podLabels | default dict) "app" "app.kubernetes.io/instance" "app.kubernetes.io/component" }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
+      {{- include "reflowfy.podMetadata" (dict "root" . "service" .Values.api "name" "api") | nindent 6 }}
     spec:
       {{- include "reflowfy.placement" .Values.api | nindent 6 }}
-      {{- include "reflowfy.drain.podSpec" . | nindent 6 }}
-      {{- with .Values.hostAliases }}
-      hostAliases:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      initContainers:
-        - name: wait-for-dependencies
-          image: {{ .Values.busybox.image }}
-          command:
-            - sh
-            - -c
-            - |
-              echo "Waiting for ReflowManager at $REFLOW_MANAGER_HOST:$REFLOW_MANAGER_PORT..."
-              until nc -w 1 $REFLOW_MANAGER_HOST $REFLOW_MANAGER_PORT </dev/null; do
-                echo "ReflowManager not ready, sleeping 2s..."
-                sleep 2
-              done
-              echo "ReflowManager is ready!"
-
-              echo "Waiting for Kafka at $KAFKA_BOOTSTRAP_SERVERS..."
-              # Extract host and port from the first broker in the list
-              first_broker=$(echo $KAFKA_BOOTSTRAP_SERVERS | cut -d, -f1)
-              host=$(echo $first_broker | cut -d: -f1)
-              port=$(echo $first_broker | cut -d: -f2)
-              until nc -w 1 $host $port </dev/null; do
-                echo "Kafka not ready ($host:$port), sleeping 2s..."
-                sleep 2
-              done
-              echo "Kafka is ready!"
-          env:
-            - name: REFLOW_MANAGER_HOST
-              value: "{{ .Release.Name }}-reflow-manager"
-            - name: REFLOW_MANAGER_PORT
-              value: "{{ .Values.reflowManager.service.port }}"
-            - name: KAFKA_BOOTSTRAP_SERVERS
-              value: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
+      {{- /* Kubernetes' default 30 s plus the wait of reflowfy.drain.lifecycle. */}}
+      terminationGracePeriodSeconds: 35
+      {{- include "reflowfy.podCommon" . | nindent 6 }}
+      {{- include "reflowfy.waitFor" (dict "root" . "for" (list "manager" "kafka")) | nindent 6 }}
       containers:
         - name: api
           image: "{{ .Values.api.image.repository }}:{{ include "reflowfy.text" .Values.api.image.tag }}"
           imagePullPolicy: {{ .Values.api.image.pullPolicy }}
-          {{- with .Values.securityContext }}
-          securityContext:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+          {{- include "reflowfy.containerSecurity" . | nindent 10 }}
           ports:
             - name: http
               containerPort: 8000
@@ -134,10 +80,6 @@ spec:
             failureThreshold: 3
           resources:
             {{- toYaml .Values.api.resources | nindent 12 }}
-      {{- with .Values.global.imagePullSecrets }}
-      imagePullSecrets:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
 ---
 apiVersion: v1
 kind: Service

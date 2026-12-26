@@ -1,12 +1,12 @@
 // The console's reads of /analytics/* (run history in ClickHouse), each answer shaped as the
-// row the screens already draw. The mock's stand-ins for the same routes are in analytics.ts.
+// row the screens already draw. The mock's stand-ins for the same routes are in mockAnalytics.ts.
 import { call, serverNow } from './client'
 import { fromAttempt } from './live'
 import type * as A from './schema'
 import type { Job } from './types'
 import type { Bucket, Totals } from '../lib/timeline'
-import type { DailyRow, ErrorRow, RangeKey, StepRow } from './analytics'
-import { NEVER_RETRIED, RANGE_HOURS } from './analytics'
+import { RANGE_HOURS, type RangeKey } from '../lib/range'
+import { toErrorRow, type ErrorRow } from './errorRows'
 
 const none = {}
 const HOUR = 3_600_000
@@ -19,22 +19,6 @@ export function since(hours: number | null, maxDays: number, now = serverNow()):
 }
 
 const fromRange = (range: RangeKey, maxDays: number, now = serverNow()) => ({ from: since(RANGE_HOURS[range], maxDays, now) })
-
-function toErrorRow(pipeline: string, e: A.ErrorTypeHistory): ErrorRow {
-  return {
-    error_type: e.error_type,
-    message: e.sample_message ?? '',
-    failures: e.failures,
-    failed_jobs: e.failed_jobs,
-    pipelines: [pipeline],
-    affected_runs: e.runs,
-    first_seen: e.first_seen,
-    last_seen: e.last_seen,
-    sample: e.sample_job_id ? { execution_id: e.sample_execution_id, job_id: e.sample_job_id } : null,
-    series: e.over_time,
-    retried: !NEVER_RETRIED.has(e.error_type),
-  }
-}
 
 /** What a read is of: from a time on, until another or now. */
 export type Between = { from: string; to?: string }
@@ -60,6 +44,18 @@ export async function errorsBetween(query: Between, pipeline = '', parts: number
     .sort((a, b) => b.failed_jobs - a.failed_jobs || b.failures - a.failures)
 }
 
+export interface StepRow {
+  step: string
+  mode: string
+  runs: number
+  p50_ms: number
+  p95_ms: number
+  p99_ms: number
+  records_in: number
+  records_out: number
+  skipped: number
+}
+
 /** `GET /analytics/pipelines/{name}/steps`, slowest (p95) first. */
 export async function steps(pipeline: string, range: RangeKey, maxDays: number): Promise<StepRow[]> {
   const answer = await call('GET /analytics/pipelines/{pipeline_name}/steps', { pipeline_name: pipeline }, { query: fromRange(range, maxDays) })
@@ -74,6 +70,12 @@ export async function steps(pipeline: string, range: RangeKey, maxDays: number):
     records_out: s.records_out,
     skipped: s.records_skipped,
   }))
+}
+
+export interface DailyRow {
+  at: string
+  jobs: number
+  failed: number
 }
 
 /** Jobs and failures per hour (24 h) or per day: two reads of
@@ -141,3 +143,18 @@ export const jobTrace = (jobId: string, traceId: string | null): Promise<A.JobTr
 /** CPU, memory and dropped log lines of every process, over the last `hours`. */
 export const system = (hours: number, now = serverNow()): Promise<A.SystemUsage> =>
   call('GET /analytics/system', none, { query: { from: new Date(now - hours * HOUR).toISOString() } })
+
+/** A stream of `GET /analytics/status`. */
+export interface SyncStream {
+  stream: string
+  table: string
+  lag_s: number
+  pending_rows: number
+  synced_until: string | null
+}
+
+export const STREAM_TABLES: Record<string, string> = {
+  executions: 'executions',
+  jobs: 'job_outcomes + job_steps',
+  pipeline_starts: 'pipeline_starts',
+}

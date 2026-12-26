@@ -13,7 +13,9 @@ from opentelemetry.sdk.trace import TracerProvider
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
+import reflowfy.reflow_manager.start as start_mod
 import reflowfy.reflow_manager.start_poller as poller_mod
+from reflowfy.reflow_manager import periodic
 from reflowfy.core.exceptions import SkipJob
 from reflowfy.core.pipeline_starts import start_pipeline
 from reflowfy.core.registry import pipeline_registry
@@ -334,7 +336,7 @@ def poller(db_file: str, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(poller_mod, "SessionLocal", sessionmaker(bind=engine))
     started: List[Any] = []
     monkeypatch.setattr(
-        poller_mod,
+        start_mod,
         "start_in_background",
         lambda factory, execution_id, name, params, log=None: started.append(
             (execution_id, name, params)
@@ -448,14 +450,14 @@ def test_the_poller_ticks_and_has_an_interval(monkeypatch: pytest.MonkeyPatch) -
     assert polled == [1]
 
 
-def test_init_and_stop_the_poller(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_start_and_stop_the_poller(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(poller_mod.PipelineStartPoller, "_run_loop", lambda self: None)
-    monkeypatch.setattr(poller_mod, "_poller", None)
-    task = poller_mod.init_start_poller(lambda: None)
-    assert poller_mod._poller is task
-    poller_mod.stop_start_poller()
-    assert poller_mod._poller is None
-    poller_mod.stop_start_poller()  # a second stop is harmless
+    task = poller_mod.PipelineStartPoller(lambda: None)
+    periodic.launch(task)
+    assert periodic.running(poller_mod.PipelineStartPoller) is task
+    periodic.stop_all()
+    assert periodic.running(poller_mod.PipelineStartPoller) is None
+    task.stop()  # a second stop is harmless
 
 
 def test_child_params() -> None:
@@ -664,7 +666,7 @@ async def test_a_retry_after_a_refused_success_sends_only_what_went_nowhere(
     """What was sent is not sent again, but the child runs, refused with the outcome, start:
     for a ``pipeline_destination`` they are the only delivery there is."""
     from reflowfy import pipeline_destination
-    from reflowfy.core.record_rate import report_sent
+    from reflowfy.core.delivery import report_sent
 
     class Reporting(_Destination):
         async def send_with_retry(self, records: List[Any], params: Any) -> None:

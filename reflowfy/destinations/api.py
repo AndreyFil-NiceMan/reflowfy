@@ -1,7 +1,6 @@
 """API destination for webhooks and REST endpoints."""
 
 import asyncio
-import contextlib
 import functools
 import json
 import logging
@@ -35,22 +34,29 @@ from reflowfy.core.http_errors import (
     log_response_body,
     retry_after_seconds,
 )
-from reflowfy.core.record_rate import observing_sends, pay_once, report_sent
+from reflowfy.core.record_rate import pay_once
 from reflowfy.core.retry import destination_defaults, retry_async
-from reflowfy.destinations.delivered import in_one_send, mark_written, still_to_send
+from reflowfy.destinations.delivered import in_one_send, still_to_send
 from reflowfy.core.record_templates import (
     PLACEHOLDER,
+    RecordAt,
     TemplateError,
     fill,
     fill_value,
     has_placeholders,
-    json_problem,
 )
-from reflowfy.destinations.base import BaseDestination, RetryConfig
+from reflowfy.destinations.base import RetryConfig
+from reflowfy.destinations.connected import ConnectedDestination
+from reflowfy.destinations.record_fields import (
+    Body,
+    encode_body,
+    payload_of,
+    record_body,
+    record_headers,
+)
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.http_auth import build_auth_headers, check_auth_type, with_query
 from reflowfy.observability.logging import get_logger
-from reflowfy.core.record_steps import default_record_concurrency
 from reflowfy.core.health import log_unhealthy, note_unhealthy
 
 logger = get_logger(__name__)
@@ -100,33 +106,7 @@ HEALTH_PROBE_DEADLINE = 10.0
 """Seconds one health probe may take in all."""
 
 
-class _Body(NamedTuple):
-    """A request body as it goes on the wire."""
-
-    content: Optional[bytes]
-    is_json: bool
-    #: A large body's value, encoded again when its request is sent (``content`` is None):
-    #: a job of 200 records of 5 MB would hold another GB of encoded bodies until its end.
-    value: Any = None
-
-    async def bytes_to_send(self) -> Optional[bytes]:
-        if self.value is None:
-            return self.content
-        return (await asyncio.to_thread(_encode_body, self.value)).content
-
-
-KEEP_ENCODED_BYTES = 64 * 1024
-"""A per-record body up to this size stays encoded from the check until it is sent."""
-
-
-def _encode_body(body: Any) -> _Body:
-    """``dict``/``list``/scalar → JSON, as httpx's own ``json=`` writes it; str/bytes → raw."""
-    if body is None or isinstance(body, bytes):
-        return _Body(body, False)
-    if isinstance(body, str):
-        return _Body(body.encode("utf-8"), False)
-    text = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-    return _Body(text.encode("utf-8"), True)
+_OWNER = "api_destination"
 
 
 def _full_url(url: str, params: Optional[Dict[str, Any]]) -> str:
@@ -141,7 +121,7 @@ class _Request(NamedTuple):
     """One request, fully built before anything is sent."""
 
     url: str  # with the query parameters
-    body: _Body
+    body: Optional[Body]
     headers: Optional[Dict[str, str]]
 
 
@@ -249,7 +229,7 @@ def origin(url: str) -> str:
     return f"{parsed.scheme}://{parsed.host}{port}"
 
 
-class ApiDestination(BaseDestination):
+class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
     """
     API destination for sending data to webhooks and REST endpoints.
 
@@ -277,6 +257,8 @@ class ApiDestination(BaseDestination):
     - Timeout configuration
     - Custom headers
     """
+
+    mocked_by_its_client = True
 
     def __init__(
         self,
@@ -390,11 +372,9 @@ class ApiDestination(BaseDestination):
         }
         super().__init__(config, retry_config)
         # A record rate limit: one token per request; a single batch request cannot follow one.
-        self.reports_acks = bool(per_record)
         self.record_pacing = "per_request" if per_record else "refuse"
         # A function is not config: its repr is an address (like Kafka's headers=).
         self._headers_fn = headers_fn
-        self._client: Optional[httpx.AsyncClient] = None
         self._client_replaced = False
         self._body_error_logged = False
 
@@ -423,12 +403,7 @@ class ApiDestination(BaseDestination):
             sort_keys=True,
         )
 
-    def _concurrency(self) -> int:
-        """Requests in flight per job: the record destination's limit, else the default."""
-
-        return self.send_concurrency or default_record_concurrency()
-
-    def _new_client(self) -> httpx.AsyncClient:
+    async def _open(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
             headers=wire_headers(self._client_headers()),
             timeout=self.config["timeout"],
@@ -442,21 +417,9 @@ class ApiDestination(BaseDestination):
             event_hooks={"response": [_keep_answer]},
         )
 
-    async def _get_client(self) -> httpx.AsyncClient:
-        """The HTTP client: the pool's one for this host and settings, else this destination's."""
-        pool = self._active_pool()
-        if pool is not None:
-
-            async def create() -> httpx.AsyncClient:
-                return self._new_client()
-
-            async def close(client: httpx.AsyncClient) -> None:
-                await client.aclose()
-
-            return await self._pooled(pool, self._connection_key(), create, close)
-        if self._client is None:
-            self._client = self._new_client()
-        return self._client
+    @staticmethod
+    async def _close_connection(connection: httpx.AsyncClient) -> None:
+        await connection.aclose()
 
     async def send(self, records: List[Any], metadata: Optional[Dict[str, Any]] = None) -> None:
         """
@@ -477,7 +440,8 @@ class ApiDestination(BaseDestination):
         if self.config.get("body") is None and records:
             self._warn_no_body(len(records))
         try:
-            body = await asyncio.to_thread(_encode_body, self.config.get("body"))
+            given = self.config.get("body")
+            body = None if given is None else await asyncio.to_thread(encode_body, given)
         except (TypeError, ValueError) as e:
             # The type only: the message can hold record values.
             raise PermanentDestinationError("api", f"Invalid request: {type(e).__name__}", e)
@@ -520,10 +484,9 @@ class ApiDestination(BaseDestination):
         requests = await asyncio.to_thread(self._build_requests, records)
         total = len(requests)
         concurrency = self._concurrency()
-        budget = self.connection_pool.requests if self.connection_pool is not None else None
         # A bare send() is one attempt: send_with_retry is what retries.
         retry = self.retry_config if in_one_send(self) else None
-        pending = still_to_send(self, total, "api_destination")
+        pending = still_to_send(self, total, _OWNER)
 
         failures: List[DestinationError] = []
         # The tasks whose request is not on the wire right now, which a failure may stop.
@@ -539,7 +502,7 @@ class ApiDestination(BaseDestination):
             async def attempt() -> bool:
                 """Whether the record was written; False: no longer worth trying again."""
                 # A record destination's limit covers all its destinations together.
-                async with budget if budget is not None else contextlib.nullcontext():
+                async with self._request_slot():
                     (retried if index in tried else tried).add(index)
                     waiting.discard(task)
                     try:
@@ -562,9 +525,7 @@ class ApiDestination(BaseDestination):
             waiting.discard(task)
             if not written:
                 return
-            mark_written(self, index)
-            if observing_sends():
-                await report_sent(self, [records[index]], metadata)
+            await self._acknowledged(records, [index], metadata)
 
         async def send_one(_: int, index: int) -> None:
             if failures:
@@ -635,31 +596,18 @@ class ApiDestination(BaseDestination):
         total = len(records)
         requests: List[_Request] = []
         for index, record in enumerate(records):
-            payload: Any = record
-            if isinstance(record, dict):
-                fields = cast(Dict[str, Any], record)
-                if body_field and body_field in fields:
-                    payload = fields[body_field]
-                elif params_field and params_field in fields:
-                    # The field is request metadata, not part of the record sent.
-                    payload = {k: v for k, v in fields.items() if k != params_field}
-            try:
-                body = _encode_body(payload)
-            except (TypeError, ValueError) as e:
-                raise ValueError(
-                    f"api_destination: record {index + 1} of {total} is not JSON "
-                    f"serializable: {json_problem(e)}"
-                ) from e
-            if body.content is not payload and len(body.content or b"") > KEEP_ENCODED_BYTES:
-                body = _Body(None, body.is_json, payload)
+            at = RecordAt(_OWNER, index, total)
+            payload = payload_of(record, body_field)
+            fields = cast(Dict[str, Any], record) if isinstance(record, dict) else {}
+            if payload is record and params_field and params_field in fields:
+                # The field is request metadata, not part of the record sent.
+                payload = {k: v for k, v in fields.items() if k != params_field}
             requests.append(
                 _Request(
-                    url=_full_url(
-                        self._record_url(record, index, total),
-                        self._record_params(record, index, total),
-                    ),
-                    body=body,
-                    headers=self._record_headers(record, index, total),
+                    # The body first: a record with two faults is told of that one.
+                    body=None if payload is None else record_body(payload, at=at),
+                    url=_full_url(self._record_url(record, at), self._record_params(record, at)),
+                    headers=self._record_headers(record, at),
                 )
             )
         if (
@@ -678,7 +626,7 @@ class ApiDestination(BaseDestination):
             )
         return requests
 
-    def _record_url(self, record: Any, index: int, total: int) -> str:
+    def _record_url(self, record: Any, at: RecordAt) -> str:
         """``config["url"]`` filled from ``record``, still naming the resource it was written for.
 
         A None, ``.`` or ``..`` in the path would write somewhere else: ``/users/{id}/notes``
@@ -689,15 +637,7 @@ class ApiDestination(BaseDestination):
             return template
 
         def filled(text: str, encode: Callable[[Any], str]) -> str:
-            return fill(
-                text,
-                record,
-                owner="api_destination",
-                what="url",
-                index=index,
-                total=total,
-                encode=encode,
-            )
+            return fill(text, record, what="url", at=at, encode=encode)
 
         path, mark, query = template.partition("?")
         path_url = filled(path, _path_value)
@@ -705,79 +645,42 @@ class ApiDestination(BaseDestination):
         for written, segment in zip(path.split("/"), path_url.split("/")):
             if segment in (".", "..") and segment != written:
                 raise TemplateError(
-                    f"api_destination: url path segment {written} is {segment!r} on record "
-                    f"{index + 1} of {total}, which would change the path"
+                    f"api_destination: url path segment {written} is {segment!r} on {at}, "
+                    "which would change the path"
                 )
         return path_url + mark + filled(query, lambda value: quote(_as_text(value), safe=""))
 
-    def _record_headers(self, record: Any, index: int, total: int) -> Optional[Dict[str, str]]:
-        """This request's own headers: filled templates, then the function's (which win)."""
-        own: Dict[str, str] = {
-            name: fill(
-                template,
-                record,
-                owner="api_destination",
-                what=f"header {name!r}",
-                index=index,
-                total=total,
-                encode=_as_text,
-            )
-            for name, template in cast(Dict[str, str], self.config["headers"]).items()
-            if has_placeholders(template)
+    def _record_headers(self, record: Any, at: RecordAt) -> Optional[Dict[str, str]]:
+        """This request's own headers: the function's, or the filled templates."""
+        templates: Dict[str, str] = {
+            k: v for k, v in self.config["headers"].items() if has_placeholders(v)
         }
-        if self._headers_fn is not None:
-            try:
-                produced: Any = self._headers_fn(record)
-            except Exception as e:
-                raise ValueError(
-                    f"api_destination: headers function failed on record {index + 1} of "
-                    f"{total}: {type(e).__name__}"
-                ) from e
-            if produced is not None:
-                if not isinstance(produced, Mapping):
-                    raise ValueError(
-                        f"api_destination: headers function returned "
-                        f"{type(produced).__name__} for record {index + 1} of {total}; "
-                        "expected a mapping or None"
-                    )
-                for name, value in cast(Mapping[Any, Any], produced).items():
-                    if not isinstance(name, str) or not isinstance(value, str):
-                        raise ValueError(
-                            f"api_destination: headers on record {index + 1} of {total} "
-                            "must map str to str"
-                        )
-                    own[name] = value
+        own: Dict[str, str] = record_headers(
+            record, self._headers_fn, templates, at=at, check=_check_header, encode=_as_text
+        )
         # A space at either end is not part of the value in HTTP, and the client refuses it.
         own = {name: value.strip(" \t") for name, value in own.items()}
         for name, value in own.items():
             if not _HEADER_NAME.fullmatch(name):  # a name can be made from a record too
                 raise ValueError(
-                    f"api_destination: a header name on record {index + 1} of {total} holds "
-                    "a character HTTP does not allow in one"
+                    f"api_destination: a header name on {at} holds a character HTTP does not "
+                    "allow in one"
                 )
             if _NOT_IN_A_HEADER.search(value):
                 raise ValueError(
-                    f"api_destination: header {name!r} on record {index + 1} of {total} holds "
-                    "a line break or another control character, which HTTP does not allow"
+                    f"api_destination: header {name!r} on {at} holds a line break or another "
+                    "control character, which HTTP does not allow"
                 )
         return own or None
 
-    def _record_params(self, record: Any, index: int, total: int) -> Optional[Dict[str, Any]]:
+    def _record_params(self, record: Any, at: RecordAt) -> Optional[Dict[str, Any]]:
         """``config["params"]`` with placeholders filled, then ``record[params_field]`` over it."""
         static: Optional[Dict[str, Any]] = self.config.get("params")
         fields = cast(Dict[str, Any], record) if isinstance(record, dict) else {}
         params: Optional[Dict[str, Any]] = None
         if static is not None:
             params = {
-                name: fill_value(
-                    value,
-                    record,
-                    owner="api_destination",
-                    what=f"params[{name!r}]",
-                    index=index,
-                    total=total,
-                    encode=_as_text,
-                )
+                name: fill_value(value, record, what=f"params[{name!r}]", at=at, encode=_as_text)
                 for name, value in static.items()
             }
 
@@ -786,9 +689,8 @@ class ApiDestination(BaseDestination):
             own = fields[params_field]
             if own is not None and not isinstance(own, dict):
                 raise ValueError(
-                    f"api_destination: params_field {params_field!r} on record "
-                    f"{index + 1} of {total} must be a dict of query parameters, got "
-                    f"{type(own).__name__}"
+                    f"api_destination: params_field {params_field!r} on {at} must be a dict of "
+                    f"query parameters, got {type(own).__name__}"
                 )
             merged = dict(params or {})
             for name, value in cast(Dict[str, Any], own or {}).items():
@@ -798,7 +700,7 @@ class ApiDestination(BaseDestination):
                     merged[str(name)] = value
             params = merged if own is not None else params
         for name, value in (params or {}).items():
-            _check_query_value(name, value, index, total)
+            _check_query_value(name, value, at)
         return params
 
     async def _request(self, request: _Request) -> None:
@@ -811,15 +713,20 @@ class ApiDestination(BaseDestination):
             PermanentDestinationError: a redirect, or a 4xx other than 408/425/429 (not retried).
             DestinationError: any other failure; a 429/503 carries its Retry-After.
         """
-        client = await self._get_client()
+        client = await self._connection()
         # Only this request's own; the client has the rest.
         own = dict(request.headers or {})
-        if request.body.is_json and not any(
-            name.lower() == "content-type" for name in (*self.config["headers"], *own)
+        body = request.body
+        if (
+            body is not None
+            and body.is_json
+            and not any(name.lower() == "content-type" for name in (*self.config["headers"], *own))
         ):
             own["Content-Type"] = "application/json"
         extra: Dict[str, Any] = {"headers": wire_headers(own)} if own else {}
-        content = await request.body.bytes_to_send()
+        content = body.content if body is not None else None
+        if body is not None and content is None:
+            content = await asyncio.to_thread(body.encoded)
         timeout: Optional[float] = self.config["timeout"]
         try:
             response, body_error = await _answered(
@@ -894,13 +801,14 @@ class ApiDestination(BaseDestination):
         """After a connection error: the host is probed again, and the client replaced once.
 
         Once per destination: httpx drops the connection that broke by itself, and every
-        replaced client stays open until the job ends.
+        replaced client stays open until the job ends. Never one of this destination's own:
+        that is closed at once, and its other requests are still using it.
         """
-        if self._used_pool is not None:
-            self._used_pool.forget_health(self.health_key())
-            if not self._client_replaced:
-                self._client_replaced = True
-                await self._used_pool.evict(self._connection_key(), client)
+        if self._client_replaced or self._own_pool is not None:
+            self._forget_health()
+        else:
+            self._client_replaced = True
+            await self._replace(client)
 
     health_retry_delay: float = 1.0
     """Seconds between a failed health probe and its one retry."""
@@ -933,7 +841,7 @@ class ApiDestination(BaseDestination):
 
     async def _probe(self) -> bool:
         try:
-            client = await self._get_client()
+            client = await self._connection()
             # A per-record URL template is probed up to its first placeholder.
             url = self.config["url"].split("{", 1)[0]
             try:
@@ -980,15 +888,13 @@ class ApiDestination(BaseDestination):
         """One probe per host (and client settings) per job."""
         return f"{self._connection_key()}|{self.config.get('health_check_enabled', True)}"
 
-    async def close(self) -> None:
-        """Close this destination's own client; a pooled one is only released."""
-        await self._release_pooled()
-        if self._client:
-            await self._client.aclose()
-            self._client = None
+
+def _check_header(name: Any, value: Any, at: RecordAt) -> None:
+    if not isinstance(name, str) or not isinstance(value, str):
+        raise ValueError(f"api_destination: headers on {at} must map str to str")
 
 
-def _check_query_value(name: str, value: Any, index: int, total: int) -> None:
+def _check_query_value(name: str, value: Any, at: RecordAt) -> None:
     """``ValueError`` for a filled ``params`` value httpx would send as a Python repr.
 
     ``params={"v": "{version}"}`` with a dict ``version`` sent ``v={'a': 1}``.
@@ -1000,7 +906,7 @@ def _check_query_value(name: str, value: Any, index: int, total: int) -> None:
     bad = kinds[0] if kinds else None
     if bad is not None:
         raise ValueError(
-            f"api_destination: params[{name!r}] on record {index + 1} of {total} is a "
+            f"api_destination: params[{name!r}] on {at} is a "
             f"{bad}; a query parameter is a scalar or a list of scalars "
             "(send it in the body, or JSON-encode it in a transformation)"
         )

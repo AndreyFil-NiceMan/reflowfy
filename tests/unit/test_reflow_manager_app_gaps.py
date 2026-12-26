@@ -66,7 +66,7 @@ def test_dispatch_failure_is_logged_even_when_the_execution_cannot_be_marked(
         raise RuntimeError("database down")
 
     monkeypatch.setattr(ReflowManager, "run_pipeline_jobs", planner_crashed)
-    monkeypatch.setattr(ExecutionManager, "update_execution_state", database_down)
+    monkeypatch.setattr(ExecutionManager, "end_execution", database_down)
     messages: List[str] = []
 
     class _Handler(logging.Handler):

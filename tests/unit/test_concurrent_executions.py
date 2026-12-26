@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from manager_fakes import FakeDispatcher
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.runtime_params import RuntimeParams
 from reflowfy.execution.job_runner import job
@@ -60,8 +61,14 @@ def test_simultaneous_executions_each_get_their_own_jobs(tmp_path, monkeypatch, 
     Session = sessionmaker(bind=engine)
     with Session() as db:
         for k in range(1, executions + 1):
-            db.add(Execution(execution_id=f"e{k}", pipeline_name=_Counting.name, state="pending",
-                             plan_complete=False))
+            db.add(
+                Execution(
+                    execution_id=f"e{k}",
+                    pipeline_name=_Counting.name,
+                    state="pending",
+                    plan_complete=False,
+                )
+            )
         db.commit()
 
     # Hold every execution right after its resolve(), so all of them have resolved before
@@ -81,7 +88,7 @@ def test_simultaneous_executions_each_get_their_own_jobs(tmp_path, monkeypatch, 
     def run(k: int) -> None:
         try:
             with Session() as db:
-                runner = PipelineRunner(ExecutionManager(db), JobManager(db), dispatcher=None)  # type: ignore[arg-type]
+                runner = PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
                 runner.run_pipeline_jobs(f"e{k}", _Counting.name, {"n": k})
         except BaseException as exc:  # surfaced below, not lost in the thread
             errors.append(exc)
@@ -96,4 +103,6 @@ def test_simultaneous_executions_each_get_their_own_jobs(tmp_path, monkeypatch, 
             k: db.query(Job).filter(Job.execution_id == f"e{k}").count()
             for k in range(1, executions + 1)
         }
-    assert planned == {k: k for k in range(1, executions + 1)}, f"jobs planned per execution: {planned}"
+    assert planned == {
+        k: k for k in range(1, executions + 1)
+    }, f"jobs planned per execution: {planned}"

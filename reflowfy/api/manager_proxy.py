@@ -10,14 +10,12 @@ wrong), and a 503 (a store behind the manager not answering); any other error, o
 answer, is a 502.
 """
 
-import os
 from typing import Any, Awaitable, Callable, Dict, List, Tuple
 from urllib.parse import quote
 
-import httpx
 from fastapi import APIRouter, Request, Response
-from fastapi.responses import JSONResponse
 
+from reflowfy.api.manager_client import Area, forward
 from reflowfy.contracts import (
     ArchiveList,
     DispatchDLQResponse,
@@ -53,7 +51,7 @@ from reflowfy.contracts.analytics import (
     TimeSeries,
 )
 from reflowfy.contracts.schedules import ArchivedRun
-from reflowfy.core.api_auth import auth_headers
+from reflowfy.contracts.requests import FORWARD_TIMEOUT_SECONDS
 from reflowfy.observability.logging import get_logger
 
 logger = get_logger("api.manager_proxy")
@@ -119,51 +117,25 @@ FORWARDED: Tuple[Tuple[str, str, Any], ...] = (
 #: manager up and a store behind it not answering (the history's ClickHouse).
 PASSED_ON = frozenset({400, 404, 409, 422, 503})
 
-#: Seconds to wait for the manager: stats over a large run can take a while.
-MANAGER_TIMEOUT_SECONDS = 30.0
-
-
-def _unavailable(method: str, route: str, status_code: int | None, reason: str) -> Response:
-    # The route template, never the path: the path holds request values.
-    logger.warning(
-        "Manager route %s %s failed: %s",
-        method,
-        route,
-        reason,
-        extra={"event": "manager_proxy_failed", "route": route, "status_code": status_code},
-    )
-    return JSONResponse(status_code=502, content={"error": "The manager is unavailable"})
+_AREA = Area(logger, "manager_proxy_failed", "The manager is unavailable")
 
 
 def _forwarder(method: str, route: str) -> Callable[[Request], Awaitable[Response]]:
-    async def forward(request: Request) -> Response:
+    async def forward_request(request: Request) -> Response:
         path = route.format(**{k: quote(v, safe="") for k, v in request.path_params.items()})
         query = request.url.query
-        url = f"{os.getenv('REFLOW_MANAGER_URL', 'http://localhost:8001')}{path}"
-        headers = auth_headers()
-        content_type = request.headers.get("content-type")
-        if content_type:
-            headers["Content-Type"] = content_type
-        try:
-            async with httpx.AsyncClient(
-                timeout=MANAGER_TIMEOUT_SECONDS, headers=headers
-            ) as client:
-                answer = await client.request(
-                    method,
-                    f"{url}?{query}" if query else url,
-                    content=await request.body(),
-                )
-        except httpx.HTTPError as e:
-            return _unavailable(method, route, None, type(e).__name__)
-        if answer.status_code >= 400 and answer.status_code not in PASSED_ON:
-            return _unavailable(method, route, answer.status_code, f"HTTP {answer.status_code}")
-        return Response(
-            content=answer.content,
-            status_code=answer.status_code,
-            media_type=answer.headers.get("content-type", "application/json"),
+        return await forward(
+            _AREA,
+            method,
+            route,
+            f"{path}?{query}" if query else path,
+            timeout=FORWARD_TIMEOUT_SECONDS,
+            passed_on=PASSED_ON,
+            content=await request.body(),
+            content_type=request.headers.get("content-type"),
         )
 
-    return forward
+    return forward_request
 
 
 for _method, _route, _answer in FORWARDED:

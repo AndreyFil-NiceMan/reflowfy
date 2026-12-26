@@ -22,7 +22,6 @@ logger = logging.getLogger(__name__)
 
 DATABASE_URL = database_url()
 
-# Create engine with connection pooling
 engine = create_engine(
     DATABASE_URL,
     poolclass=QueuePool,

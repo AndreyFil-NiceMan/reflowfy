@@ -27,6 +27,7 @@ from typing import (
     NamedTuple,
     Optional,
     Sequence,
+    Tuple,
     TypeVar,
     Union,
     cast,
@@ -37,11 +38,11 @@ from opentelemetry import trace
 from reflowfy.core.async_utils import run_in_thread
 from reflowfy.core.exceptions import DestinationError, PermanentDestinationError
 from reflowfy.core.health import log_unhealthy
-from reflowfy.core.record_rate import observing_sends, report_sent
-from reflowfy.core.record_templates import fill
-from reflowfy.destinations.base import BaseDestination, RetryConfig
-from reflowfy.destinations.delivered import mark_written, still_to_send
-from reflowfy.destinations.message_fields import computed, json_value
+from reflowfy.core.record_templates import RecordAt
+from reflowfy.destinations.base import RetryConfig
+from reflowfy.destinations.connected import ConnectedDestination
+from reflowfy.destinations.delivered import still_to_send
+from reflowfy.destinations.record_fields import computed, filled, json_value
 from reflowfy.observability.logging import get_logger
 
 logger = get_logger(__name__)
@@ -313,7 +314,7 @@ def _failure(doing: str, error: Exception) -> DestinationError:
     return kind("ibm_mq", f"{doing}: {name} ({reason})", error)
 
 
-class IBMMQDestination(BaseDestination):
+class IBMMQDestination(ConnectedDestination[_Connection]):
     """
     IBM MQ destination connector: one message per record, on one queue.
 
@@ -324,9 +325,7 @@ class IBMMQDestination(BaseDestination):
     - Message properties, per record
     """
 
-    # A record rate limit sends the job in slices of about a second's worth of records.
     record_pacing = "slices"
-    reports_acks = True
 
     def __init__(
         self,
@@ -431,7 +430,6 @@ class IBMMQDestination(BaseDestination):
             config["properties"] = _checked_properties(properties, "")
         super().__init__(config, retry_config)
         self._properties_fn = properties_fn
-        self._connection: Optional[_Connection] = None
 
     # ------------------------------------------------------------ connection
 
@@ -444,7 +442,7 @@ class IBMMQDestination(BaseDestination):
         }
         return "ibm_mq:" + json.dumps(settings, sort_keys=True)
 
-    async def _connect(self) -> _Connection:
+    async def _open(self) -> _Connection:
         doing = f"Could not connect to queue manager '{self.config['queue_manager']}'"
         # The client tries its servers one after another.
         limit = CONNECT_TIMEOUT_SECONDS * len(self.config["conn_name"].split(","))
@@ -461,25 +459,16 @@ class IBMMQDestination(BaseDestination):
         connection.reused = False
         return connection
 
-    async def _get_connection(self) -> _Connection:
-        """The pool's connection for these settings, else this destination's own."""
-        pool = self._active_pool()
-        if pool is not None:
-            return await self._pooled(
-                pool, self._connection_key(), self._connect, _Connection.close
-            )
-        if self._connection is None:
-            self._connection = await self._connect()
-        return self._connection
+    @staticmethod
+    async def _close_connection(connection: _Connection) -> None:
+        await connection.close()
 
-    async def _drop(self, connection: _Connection) -> None:
-        """A connection that failed is replaced: the next use gets a fresh one."""
-        if self._used_pool is not None:
-            self._used_pool.forget_health(self.health_key())
-            await self._used_pool.evict(self._connection_key(), connection)
-        else:
-            self._connection = None
-            await connection.close()
+    def unmocked(self) -> Tuple[str, str]:
+        return (
+            f"an IBM MQ connection to {self.config['conn_name']}",
+            "IBM MQ is not mocked: leave the destination as the capture, or pass "
+            "allow_network=True to send to the real queue manager.",
+        )
 
     # ------------------------------------------------------------ messages
 
@@ -492,53 +481,32 @@ class IBMMQDestination(BaseDestination):
         value_field = self.config["value_field"]
         messages: List[_Message] = []
         for index, record in enumerate(records):
-            body = json_value(
-                record, value_field, owner="ibm_mq_destination", index=index, total=total
-            )
-            message = _Message(body, self._properties_of(record, index, total))
+            at = RecordAt("ibm_mq_destination", index, total)
+            body = json_value(record, value_field, at=at)
+            message = _Message(body, self._properties_of(record, at))
             for name, text in message.properties.items():
                 try:
                     text.encode("utf-8")
                 except UnicodeEncodeError as e:
                     raise ValueError(
-                        f"ibm_mq_destination: property {name!r} on record {index + 1} of "
-                        f"{total} is not valid Unicode text"
+                        f"ibm_mq_destination: property {name!r} on {at} is not valid Unicode text"
                     ) from e
                 if "\x00" in text:
                     raise ValueError(
-                        f"ibm_mq_destination: property {name!r} on record {index + 1} of "
-                        f"{total} has a NUL character, where MQ would cut it off"
+                        f"ibm_mq_destination: property {name!r} on {at} has a NUL character, "
+                        "where MQ would cut it off"
                     )
             messages.append(message)
         return messages
 
-    def _properties_of(self, record: Any, index: int, total: int) -> Dict[str, str]:
+    def _properties_of(self, record: Any, at: RecordAt) -> Dict[str, str]:
         if self._properties_fn is None:
             static: Dict[str, str] = self.config.get("properties") or {}
-            return {
-                name: fill(
-                    template,
-                    record,
-                    owner="ibm_mq_destination",
-                    what=f"property {name!r}",
-                    index=index,
-                    total=total,
-                )
-                for name, template in static.items()
-            }
-        produced = computed(
-            self._properties_fn,
-            record,
-            owner="ibm_mq_destination",
-            what="properties",
-            index=index,
-            total=total,
-        )
+            return filled(static, record, what="property", at=at)
+        produced = computed(self._properties_fn, record, what="properties", at=at)
         if isinstance(produced, Mapping):
             produced = {name: value for name, value in produced.items() if value is not None}
-        return _checked_properties(
-            {} if produced is None else produced, f" on record {index + 1} of {total}"
-        )
+        return _checked_properties({} if produced is None else produced, f" on {at}")
 
     # ------------------------------------------------------------ send
 
@@ -569,7 +537,7 @@ class IBMMQDestination(BaseDestination):
         pending = still_to_send(self, total, "ibm_mq_destination")
         units = 0
         for unit in _units(pending, messages):
-            connection = await self._get_connection()
+            connection = await self._connection()
             stopped = threading.Event()
             try:
                 await connection.run(
@@ -582,10 +550,10 @@ class IBMMQDestination(BaseDestination):
             except asyncio.CancelledError:
                 stopped.set()
                 # It may be the reason for the stop (JOB_TIMEOUT_SECONDS): not for the next job.
-                await self._drop(connection)
+                await self._replace(connection)
                 raise
             except Exception as e:
-                await self._drop(connection)
+                await self._replace(connection)
                 which = f"record {unit[0] + 1}"
                 if len(unit) > 1:
                     which = f"records {unit[0] + 1}-{unit[-1] + 1}"
@@ -598,10 +566,7 @@ class IBMMQDestination(BaseDestination):
                     )
                 raise _failure(doing, e) from e
             units += 1
-            for index in unit:
-                mark_written(self, index)
-            if observing_sends():
-                await report_sent(self, [records[i] for i in unit], metadata)
+            await self._acknowledged(records, unit, metadata)
         logger.debug(
             "Sent %d messages to %s in %d units of work",
             len(pending),
@@ -625,15 +590,8 @@ class IBMMQDestination(BaseDestination):
         """One check per queue: each has its own permission."""
         return f"{self._connection_key()}|{self.config['queue']}"
 
-    async def health_check(self) -> bool:
-        """
-        Check that the queue manager answers and the queue can be opened for output.
-
-        Pooled (a worker), a healthy result is reused for 30 s per :meth:`health_key`.
-        """
-        return await self._cached_health(self._probe)
-
     async def _probe(self) -> bool:
+        """Whether the queue manager answers and the queue can be opened for output."""
         try:
             while not await self._queue_opens():
                 pass
@@ -644,15 +602,15 @@ class IBMMQDestination(BaseDestination):
     async def _queue_opens(self) -> bool:
         """Open the queue; False when only an earlier connection was dead (ask again)."""
         queue_name = self.config["queue"]
-        connection = await self._get_connection()
+        connection = await self._connection()
         reused = connection.reused
         try:
             await connection.run(connection.check, queue_name)
         except asyncio.CancelledError:
-            await self._drop(connection)
+            await self._replace(connection)
             raise
         except Exception as e:
-            await self._drop(connection)
+            await self._replace(connection)
             failure = _failure(f"Could not open queue '{queue_name}'", e)
             # A connection the queue manager has closed since (a restart) says nothing
             # about it now.
@@ -660,13 +618,6 @@ class IBMMQDestination(BaseDestination):
                 return False
             raise failure from e
         return True
-
-    async def close(self) -> None:
-        """Close this destination's own connection; a pooled one is only released."""
-        await self._release_pooled()
-        connection, self._connection = self._connection, None
-        if connection is not None:
-            await connection.close()
 
 
 def _units(pending: Sequence[int], messages: Sequence[_Message]) -> Iterator[List[int]]:

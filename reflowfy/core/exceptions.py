@@ -219,6 +219,14 @@ class RecordValidationError(PipelineError):
         super().__init__(message)
 
 
+class RecordRateStopped(PipelineError):
+    """The execution ended (cancelled or failed) while this job was waiting for tokens.
+
+    Its record bucket is gone, so nothing more may be sent: the job stops and ends
+    ``cancelled``. A :class:`PipelineError`, so no step retry or ``job_retry`` retries it.
+    """
+
+
 # ----- connector and step errors ---------------------------------------------------
 # Defined here, at the bottom of the package, so core (pipeline_step, job_retry's
 # defaults) can name them without importing the connectors. The module each used to

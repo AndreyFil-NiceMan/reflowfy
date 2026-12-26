@@ -21,7 +21,7 @@ HTTP server's ``/gaps/{run}/{name}``, per-test keys, so no test here reads the s
 Not here: the API's 502 without an ``execution_id`` when the manager refuses the API's
 token (0a7641c) — on this stack the API and the manager read one ``REFLOWFY_API_TOKEN``,
 so the manager never refuses the API; ``tests/unit/test_api_routes_unit.py`` and
-``tests/unit/test_distributed_executor.py`` cover it. The CLI fixes of this round are in
+``tests/unit/test_run_client.py`` cover it. The CLI fixes of this round are in
 ``tests/e2e/cli/test_round8_cli.py``.
 """
 

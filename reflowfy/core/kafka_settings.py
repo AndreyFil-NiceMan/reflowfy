@@ -12,7 +12,7 @@ import os
 import ssl
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Union
 
 DEFAULT_BOOTSTRAP_SERVERS = "localhost:9092"
 DEFAULT_JOB_TOPIC = "reflow.jobs"
@@ -28,6 +28,21 @@ def _default_ssl_context(cert_file: Optional[str], cert_dir: Optional[str]) -> s
     environment). Clients are pooled by their arguments, a context being itself: a new one
     per client meant two new producers for every job, each open until it was idle."""
     return ssl.create_default_context()
+
+
+def split_brokers(servers: Union[str, List[str]]) -> Union[str, List[str]]:
+    """The addresses of a comma-separated list; one address, or a list, as it is."""
+    if isinstance(servers, str) and "," in servers:
+        return [s.strip() for s in servers.split(",") if s.strip()]
+    return servers
+
+
+def max_poll_interval_ms() -> int:
+    """How long a worker may spend on one message (``KAFKA_MAX_POLL_INTERVAL_MS``).
+
+    A job is processed inline between polls, so one big job must fit in this window or the
+    broker evicts the worker from the group. Kafka's default of 5 min is too short."""
+    return int(os.getenv("KAFKA_MAX_POLL_INTERVAL_MS", "3600000"))
 
 
 def connection_kwargs(
@@ -55,7 +70,7 @@ def connection_kwargs(
             f"the SASL user {given} for Kafka is set but the {missing} is empty: the "
             "connection would go without credentials"
         )
-    kwargs: Dict[str, Any] = {"bootstrap_servers": bootstrap_servers}
+    kwargs: Dict[str, Any] = {"bootstrap_servers": split_brokers(bootstrap_servers)}
     if sasl_username and sasl_password:
         kwargs.update(
             security_protocol=security_protocol or DEFAULT_SASL_PROTOCOL,
@@ -102,6 +117,16 @@ class KafkaSettings:
     @property
     def uses_sasl(self) -> bool:
         return bool(self.sasl_username and self.sasl_password)
+
+    def connection_kwargs(self) -> Dict[str, Any]:
+        """The aiokafka arguments for these settings (:func:`connection_kwargs`)."""
+        return connection_kwargs(
+            self.bootstrap_servers,
+            security_protocol=self.security_protocol,
+            sasl_mechanism=self.sasl_mechanism,
+            sasl_username=self.sasl_username,
+            sasl_password=self.sasl_password,
+        )
 
     def describe_auth(self) -> str:
         """``SASL_SSL / SCRAM-SHA-512``, ``SSL`` or ``PLAINTEXT``: for a startup log line."""

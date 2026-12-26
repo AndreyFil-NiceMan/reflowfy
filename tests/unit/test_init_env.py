@@ -175,7 +175,7 @@ def test_init_inside_another_project_copies_the_packages_files(
     names = ["Dockerfile.api", "Dockerfile.reflow-manager", "Dockerfile.worker"]
     for name in [*names, "docker-compose.yml", "otel-collector.yaml"]:
         made = (tmp_path / "new" / name).read_text()
-        assert made == (init_cmd.get_package_path() / "templates" / name).read_text(), name
+        assert made == (utils.get_package_path() / "templates" / name).read_text(), name
     # Run again in an older project, it adds what is missing and keeps the rest.
     result = CliRunner().invoke(app, ["init", ".", "--no-lock", "--agent", "none"])
     assert result.exit_code == 0, result.output

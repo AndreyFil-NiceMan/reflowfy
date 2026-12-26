@@ -1,0 +1,438 @@
+import type { Page } from '@playwright/test'
+import { errorGroup, execution, listedPipeline, stats, type FakeApi } from '../../fake/api'
+import { expect, open, pick, test, toast } from '../fixtures'
+
+type Run = ReturnType<typeof execution>
+
+const RUN = 'e-run-0001'
+const FAILED = 'e-done-0002'
+const DONE = 'e-old-0003'
+const UNKNOWN = 'The API did not answer, so it is not known whether this was done. Look before you try again.'
+const BEHIND = 'Not requeued: the history does not have all of these failures yet'
+const RETRY = /^\/executions\/[^/]+\/retry-failed$/
+/** The manager's words when ClickHouse lacks failures that a retry would overwrite. */
+const LAGS = { detail: "2 failed job(s) of execution 'e-done-0002' are not in the analytics history yet. Try again in a moment, or retry anyway with force=true: their failures are then left out of the history." }
+
+const panel = (page: Page, name = 'orders_sync') => page.getByRole('dialog', { name, exact: true })
+const button = (page: Page, name: string) => panel(page).getByRole('button', { name, exact: true })
+const state = (page: Page, name: string) => panel(page).locator(`[data-state=${name}]`).first()
+const dialog = (page: Page, name: string) => page.getByRole('dialog', { name })
+const retryBox = (page: Page) => dialog(page, 'Retry failed jobs')
+
+function run(api: FakeApi, over: Partial<Run>, at = 0) {
+  const e = api.db.executions[at]
+  Object.assign(e, over)
+  api.db.stats.delete(e.execution_id)
+  return e
+}
+
+async function more(page: Page, item: string, name?: string) {
+  await panel(page, name).getByRole('button', { name: 'More' }).click()
+  await page.getByRole('menuitem', { name: item }).click()
+}
+const menu = async (page: Page) => {
+  await panel(page).getByRole('button', { name: 'More' }).click()
+  await expect(page.getByRole('menu')).toBeVisible()
+  const items = await page.getByRole('menuitem').allTextContents()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('menu')).toBeHidden()
+  return items
+}
+
+test.describe('pause and resume', () => {
+  test('a running run pauses, and goes on again', async ({ page, api, server }) => {
+    await open(page, `/executions?run=${RUN}`, server)
+    await button(page, 'Pause').click()
+    await expect(toast(page)).toContainText('Paused. Jobs already in flight will finish; nothing new is sent.')
+    await expect(state(page, 'paused')).toHaveText('Paused')
+    await expect(button(page, 'Pause')).toBeHidden()
+    await button(page, 'Resume').click()
+    await expect(toast(page)).toContainText('Resumed. A new dispatch loop picked the execution up.')
+    await expect(state(page, 'running')).toHaveText('Running')
+    expect(api.sent('POST', /^\/executions\//).map((c) => c.path)).toEqual([`/executions/${RUN}/pause`, `/executions/${RUN}/resume`])
+  })
+
+  test('one action of a run is under way at a time, and a double click is one', async ({ page, api, server }) => {
+    const release = server.hold('POST', /\/pause$/)
+    await open(page, `/executions?run=${RUN}`, server)
+    await button(page, 'Pause').dblclick()
+    await expect(button(page, 'Pause')).toBeDisabled()
+    await expect(button(page, 'Cancel')).toBeDisabled()
+    release()
+    await expect(state(page, 'paused')).toBeVisible()
+    await expect(button(page, 'Cancel')).toBeEnabled()
+    expect(api.sent('POST', /\/(pause|resume)$/)).toHaveLength(1)
+  })
+
+  test('the second click of a double click does not hit the button that took its place', async ({ page, api, server }) => {
+    await open(page, `/executions?run=${RUN}`, server)
+    await button(page, 'Pause').click()
+    await expect(button(page, 'Resume')).toBeVisible()
+    await button(page, 'Resume').dispatchEvent('click', { detail: 2 })
+    await expect(state(page, 'paused')).toBeVisible()
+    await button(page, 'Resume').click()
+    await expect(state(page, 'running')).toBeVisible()
+    expect(api.sent('POST', /\/resume$/)).toHaveLength(1)
+  })
+
+  for (const [name, status, body, said] of [
+    ['409', 409, { detail: `Execution '${RUN}' is not running` }, `Execution '${RUN}' is not running (409)`],
+    ['422', 422, { detail: [{ loc: ['path', 'execution_id'], msg: 'String should match pattern', type: 'string_pattern_mismatch' }] }, 'String should match pattern'],
+    ['502', 502, { error: 'The manager is unavailable' }, 'The manager is unavailable (502)'],
+  ] as const) {
+    test(`a pause refused with ${name} says why, and the run stays as it was`, async ({ page, api, server }) => {
+      api.fail('POST', /\/pause$/, status, body)
+      await open(page, `/executions?run=${RUN}`, server)
+      await button(page, 'Pause').click()
+      await expect(toast(page)).toContainText(said)
+      await expect(state(page, 'running')).toBeVisible()
+      await expect(button(page, 'Pause')).toBeEnabled()
+    })
+  }
+
+  test('a resume that is refused says why', async ({ page, api, server }) => {
+    run(api, { state: 'paused' })
+    api.fail('POST', /\/resume$/, 409, { detail: `Execution '${RUN}' is not paused` })
+    await open(page, `/executions?run=${RUN}`, server)
+    await button(page, 'Resume').click()
+    await expect(toast(page)).toContainText(`Execution '${RUN}' is not paused (409)`)
+  })
+
+  test('without an answer nobody knows whether it was done', async ({ page, server }) => {
+    await open(page, `/executions?run=${RUN}`, server)
+    await expect(button(page, 'Pause')).toBeVisible()
+    // A font still on its way would be an error of the page.
+    await page.evaluate(() => document.fonts.ready.then(() => undefined))
+    await server.down()
+    await button(page, 'Pause').click()
+    await expect(toast(page)).toContainText(UNKNOWN)
+  })
+})
+
+test.describe('cancel', () => {
+  test('asks first, saying what it stops, and can be left', async ({ page, api, server }) => {
+    await open(page, `/executions?run=${RUN}`, server)
+    await button(page, 'Cancel').click()
+    const ask = dialog(page, 'Cancel this execution?')
+    await expect(ask).toContainText('Jobs no worker has started (4) are marked cancelled')
+    await expect(ask).toContainText('Jobs already running (2) cannot be interrupted')
+    await ask.getByRole('button', { name: 'Keep running' }).click()
+    await expect(ask).toBeHidden()
+    await button(page, 'Cancel').click()
+    await page.keyboard.press('Escape')
+    await expect(ask).toBeHidden()
+    await expect(panel(page)).toBeVisible()
+    expect(api.sent('POST', /./)).toEqual([])
+  })
+
+  test('counts nothing it has not read', async ({ page, api, server }) => {
+    api.fail('GET', /\/stats$/, 502)
+    await open(page, `/executions?run=${RUN}`, server)
+    await button(page, 'Cancel').click()
+    await expect(dialog(page, 'Cancel this execution?')).toContainText('Jobs no worker has started are marked cancelled')
+    await expect(dialog(page, 'Cancel this execution?')).toContainText('Jobs already running cannot be interrupted')
+  })
+
+  test('done, says how many jobs it stopped, and offers nothing for an open run', async ({ page, api, server }) => {
+    await open(page, `/executions?run=${RUN}`, server)
+    await button(page, 'Cancel').click()
+    await dialog(page, 'Cancel this execution?').getByRole('button', { name: 'Cancel execution' }).click()
+    await expect(toast(page)).toContainText('Cancelled. 3 jobs that had not started were cancelled.')
+    await expect(state(page, 'cancelled')).toBeVisible()
+    await expect(button(page, 'Cancel')).toBeHidden()
+    await expect(button(page, 'Run again')).toBeVisible()
+    expect(api.sent('POST', /\/cancel$/)).toHaveLength(1)
+    expect(await menu(page)).toEqual(['Send to DLQ…'])
+  })
+
+  for (const [answer, said] of [
+    [1, 'Cancelled. 1 job that had not started was cancelled.'],
+    [undefined, 'Cancelled. 0 jobs that had not started were cancelled.'],
+  ] as const) {
+    test(`reads an answer of ${answer ?? 'no'} cancelled jobs`, async ({ page, api, server }) => {
+      api.fail('POST', /\/cancel$/, 200, { message: 'Execution cancelled', execution: api.db.executions[0], cancelled_jobs: answer })
+      await open(page, `/executions?run=${RUN}`, server)
+      await button(page, 'Cancel').click()
+      await dialog(page, 'Cancel this execution?').getByRole('button', { name: 'Cancel execution' }).click()
+      await expect(toast(page)).toContainText(said)
+    })
+  }
+
+  test('of a run that ended meanwhile is refused', async ({ page, api, server }) => {
+    api.fail('POST', /\/cancel$/, 409, { detail: `Execution '${RUN}' has already finished` })
+    await open(page, `/executions?run=${RUN}`, server)
+    await button(page, 'Cancel').click()
+    await dialog(page, 'Cancel this execution?').getByRole('button', { name: 'Cancel execution' }).click()
+    await expect(toast(page)).toContainText(`Execution '${RUN}' has already finished (409)`)
+    await expect(dialog(page, 'Cancel this execution?')).toBeHidden()
+  })
+
+  test('a question that was left with the run is not asked again', async ({ page, server }) => {
+    await open(page, '/executions', server)
+    await page.getByRole('table').getByRole('row').nth(1).getByRole('cell').first().click()
+    await button(page, 'Cancel').click()
+    await expect(dialog(page, 'Cancel this execution?')).toBeVisible()
+    await page.goBack()
+    await expect(panel(page)).toBeHidden()
+    await page.goForward()
+    await expect(panel(page)).toBeVisible()
+    await expect(dialog(page, 'Cancel this execution?')).toBeHidden()
+  })
+})
+
+test.describe('force fail', () => {
+  const ask = (page: Page) => dialog(page, 'Force-fail this execution?')
+
+  test('ends a stuck run with the message, and says that its hook runs', async ({ page, api, server }) => {
+    await open(page, `/executions?run=${RUN}`, server)
+    await more(page, 'Force fail…')
+    await ask(page).getByLabel('Error message').fill('Stuck after the Kafka outage')
+    await ask(page).getByRole('button', { name: 'Mark failed' }).click()
+    await expect(toast(page)).toContainText('Marked failed. Its on_execution_failed hook will run once.')
+    await expect(state(page, 'failed')).toBeVisible()
+    await expect(panel(page)).toContainText('Stuck after the Kafka outage')
+    expect(api.sent('PATCH', /./).map((c) => [c.path, c.body])).toEqual([[`/executions/${RUN}/state`, { state: 'failed', error_message: 'Stuck after the Kafka outage' }]])
+  })
+
+  test('needs no message, and names no hook that there is not', async ({ page, api, server }) => {
+    api.db.pipelines[0].end_hooks = []
+    run(api, { state: 'paused' })
+    await open(page, `/executions?run=${RUN}`, server)
+    await more(page, 'Force fail…')
+    await ask(page).getByRole('button', { name: 'Back' }).click()
+    await expect(ask(page)).toBeHidden()
+    expect(api.sent('PATCH', /./)).toEqual([])
+    await more(page, 'Force fail…')
+    await ask(page).getByRole('button', { name: 'Mark failed' }).click()
+    await expect(toast(page).getByText('Marked failed.', { exact: true })).toBeVisible()
+    expect(api.sent('PATCH', /./)[0].body).toEqual({ state: 'failed', error_message: null })
+  })
+
+  test('of a run that ended meanwhile is refused', async ({ page, api, server }) => {
+    api.fail('PATCH', /\/state$/, 409, { detail: `Execution '${RUN}' is already completed` })
+    await open(page, `/executions?run=${RUN}`, server)
+    await more(page, 'Force fail…')
+    await ask(page).getByRole('button', { name: 'Mark failed' }).click()
+    await expect(toast(page)).toContainText(`Execution '${RUN}' is already completed (409)`)
+    await expect(state(page, 'running')).toBeVisible()
+  })
+})
+
+test.describe('retry', () => {
+  test('requeues every failed job, and the run is open again', async ({ page, api, server }) => {
+    await open(page, `/executions?run=${FAILED}`, server)
+    await button(page, 'Retry failed jobs').click()
+    await expect(retryBox(page)).toContainText('unless content dedup drops them (it is on for this pipeline)')
+    await expect(retryBox(page)).toContainText(`Sent as POST /executions/${FAILED}/retry-failed`)
+    await retryBox(page).getByRole('button', { name: 'Back' }).click()
+    await expect(retryBox(page)).toBeHidden()
+    expect(api.sent('POST', RETRY)).toEqual([])
+    await button(page, 'Retry failed jobs').click()
+    await retryBox(page).getByRole('button', { name: 'Requeue all failed jobs' }).click()
+    await expect(toast(page)).toContainText('2 jobs requeued. The execution is running again.')
+    await expect(retryBox(page)).toBeHidden()
+    await expect(state(page, 'running')).toBeVisible()
+    expect(api.sent('POST', RETRY).map((c) => c.query)).toEqual([{}])
+  })
+
+  test('requeues one type of error, also the jobs stored without one', async ({ page, api, server }) => {
+    api.db.pipelines[0].enable_duplicate_records = true
+    run(api, { jobs_failed: 3, jobs_completed: 1 }, 1)
+    api.db.errors.set(FAILED, [errorGroup({ count: 1, error_type: 'KeyError' }), errorGroup({ count: 2, error_type: null })])
+    await open(page, `/executions?run=${FAILED}`, server)
+    await expect(panel(page).getByRole('region', { name: 'Errors' })).toContainText('KeyError')
+    await button(page, 'Retry failed jobs').click()
+    await expect(retryBox(page)).toContainText('sends those records again.')
+    const which = retryBox(page).getByRole('combobox', { name: 'Which jobs' })
+    await expect(which).toContainText('Any error (3 jobs)')
+    await which.click()
+    await expect(page.getByRole('option')).toHaveText(['Any error (3 jobs)', 'KeyError (1 job)', 'Stored without an error type (2 jobs)'])
+    await page.getByRole('option', { name: /^KeyError/ }).click()
+    await expect(retryBox(page)).toContainText('/retry-failed?error_type=KeyError')
+    await expect(retryBox(page).getByRole('button', { name: 'Requeue matching jobs' })).toBeVisible()
+    await pick(page, which, /^Any error/)
+    await expect(retryBox(page).getByRole('button', { name: 'Requeue all failed jobs' })).toBeVisible()
+    await pick(page, which, /^Stored without/)
+    await retryBox(page).getByRole('button', { name: 'Requeue matching jobs' }).click()
+    await expect(toast(page)).toContainText('requeued')
+    expect(api.sent('POST', RETRY).map((c) => c.query)).toEqual([{ error_type: '' }])
+  })
+
+  test('from a group of the Errors tab asks about that group', async ({ page, api, server }) => {
+    api.db.errors.set(FAILED, [errorGroup({ count: 1, error_type: 'KeyError' })])
+    run(api, { jobs_failed: 1, jobs_completed: 3 }, 1)
+    await open(page, `/executions?run=${FAILED}&view=errors`, server)
+    await panel(page).getByRole('button', { name: 'Retry these 1' }).click()
+    await expect(retryBox(page).getByRole('combobox', { name: 'Which jobs' })).toContainText('KeyError (1 job)')
+    await retryBox(page).getByRole('button', { name: 'Requeue matching jobs' }).click()
+    await expect(toast(page)).toContainText('1 job requeued.')
+    expect(api.sent('POST', RETRY)[0].query).toEqual({ error_type: 'KeyError' })
+  })
+
+  test('of an open run is in its menu', async ({ page, api, server }) => {
+    run(api, { jobs_failed: 1 })
+    await open(page, `/executions?run=${RUN}`, server)
+    expect(await menu(page)).toEqual(['Retry failed jobs…', 'Send to DLQ…', 'Force fail…'])
+    await more(page, 'Retry failed jobs…')
+    await retryBox(page).getByRole('button', { name: 'Requeue all failed jobs' }).click()
+    await expect(toast(page)).toContainText('1 job requeued.')
+  })
+
+  test('is not offered for a paused run', async ({ page, api, server }) => {
+    run(api, { state: 'paused', jobs_failed: 1 })
+    await open(page, `/executions?run=${RUN}`, server)
+    await expect(button(page, 'Resume')).toBeVisible()
+    expect(await menu(page)).toEqual(['Send to DLQ…', 'Force fail…'])
+  })
+
+  test('that finds nothing says so, and one that is refused why', async ({ page, api, server }) => {
+    const mend = api.fail('POST', RETRY, 200, { execution_id: FAILED, requeued: 0 })
+    await open(page, `/executions?run=${FAILED}`, server)
+    await button(page, 'Retry failed jobs').click()
+    await retryBox(page).getByRole('button', { name: 'Requeue all failed jobs' }).click()
+    await expect(toast(page)).toContainText('No failed jobs match')
+    await expect(retryBox(page)).toBeHidden()
+    mend()
+    api.fail('POST', RETRY, 409, { detail: `Execution '${FAILED}' is paused; resume it first` })
+    await button(page, 'Retry failed jobs').click()
+    await retryBox(page).getByRole('button', { name: 'Requeue all failed jobs' }).click()
+    await expect(toast(page)).toContainText('is paused; resume it first (409)')
+    await expect(retryBox(page)).toBeHidden()
+  })
+
+  test('refused while the history lags can be tried again, or go on without it', async ({ page, api, server }) => {
+    const mend = api.fail('POST', RETRY, 409, LAGS)
+    await open(page, `/executions?run=${FAILED}`, server)
+    await button(page, 'Retry failed jobs').click()
+    await retryBox(page).getByRole('button', { name: 'Requeue all failed jobs' }).click()
+    await expect(retryBox(page)).toContainText(BEHIND)
+    await expect(toast(page)).not.toContainText('requeued')
+    await retryBox(page).getByRole('button', { name: 'Try again' }).click()
+    await expect.poll(() => api.sent('POST', RETRY).length).toBe(2)
+    await expect(retryBox(page)).toContainText(BEHIND)
+    mend()
+    await retryBox(page).getByRole('button', { name: 'Requeue without history' }).click()
+    await expect(toast(page)).toContainText('2 jobs requeued.')
+    expect(api.sent('POST', RETRY).map((c) => c.query)).toEqual([{}, {}, { force: 'true' }])
+  })
+
+  test('another choice of jobs is a new question to the history', async ({ page, api, server }) => {
+    api.fail('POST', RETRY, 409, LAGS)
+    await open(page, `/executions?run=${FAILED}`, server)
+    await expect(panel(page).getByRole('region', { name: 'Errors' })).toContainText('DestinationError')
+    await button(page, 'Retry failed jobs').click()
+    await retryBox(page).getByRole('button', { name: 'Requeue all failed jobs' }).click()
+    await expect(retryBox(page)).toContainText(BEHIND)
+    await pick(page, retryBox(page).getByRole('combobox', { name: 'Which jobs' }), /^DestinationError/)
+    await expect(retryBox(page)).not.toContainText(BEHIND)
+    await expect(retryBox(page).getByRole('button', { name: 'Requeue without history' })).toBeHidden()
+  })
+
+  test('says it is under way, and an answer for a closed question is told as a message', async ({ page, api, server }) => {
+    api.fail('POST', RETRY, 409, LAGS)
+    const release = server.hold('POST', RETRY)
+    await open(page, `/executions?run=${FAILED}`, server)
+    await button(page, 'Retry failed jobs').click()
+    await retryBox(page).getByRole('button', { name: 'Requeue all failed jobs' }).click()
+    await expect(retryBox(page).getByRole('button', { name: 'Requeuing…' })).toBeDisabled()
+    await retryBox(page).getByRole('button', { name: 'Back' }).click()
+    await more(page, 'Send to DLQ…')
+    release()
+    await expect(toast(page)).toContainText(`${BEHIND}. Retry them again in a moment.`)
+    await expect(dialog(page, 'Send to the DLQ')).toBeVisible()
+    await expect(retryBox(page)).toBeHidden()
+  })
+
+  test('done after its question was closed leaves the one that is open by then', async ({ page, server }) => {
+    const release = server.hold('POST', RETRY)
+    await open(page, `/executions?run=${FAILED}`, server)
+    await button(page, 'Retry failed jobs').click()
+    await retryBox(page).getByRole('button', { name: 'Requeue all failed jobs' }).click()
+    await retryBox(page).getByRole('button', { name: 'Back' }).click()
+    await more(page, 'Send to DLQ…')
+    release()
+    await expect(toast(page)).toContainText('2 jobs requeued.')
+    await expect(dialog(page, 'Send to the DLQ')).toBeVisible()
+  })
+
+  test('refused after the panel was left, is told all the same', async ({ page, api, server }) => {
+    api.fail('POST', RETRY, 502, { error: 'The manager is unavailable' })
+    const release = server.hold('POST', RETRY)
+    await open(page, `/executions?run=${FAILED}`, server)
+    await button(page, 'Retry failed jobs').click()
+    await retryBox(page).getByRole('button', { name: 'Requeue all failed jobs' }).click()
+    await retryBox(page).getByRole('button', { name: 'Back' }).click()
+    await button(page, 'Close').click()
+    await expect(panel(page)).toBeHidden()
+    release()
+    await expect(toast(page)).toContainText('The manager is unavailable (502)')
+  })
+})
+
+test.describe('run again', () => {
+  const form = (page: Page, name = 'orders_sync') => dialog(page, `Run ${name}`)
+
+  test('starts a run with the parameters of this one, limits and reason left out', async ({ page, api, server }) => {
+    const e = run(api, { state: 'completed', jobs_failed: 0, jobs_completed: 4, rate_limit: 7, reason: 'Backfill' }, 1)
+    api.db.stats.set(FAILED, stats(e, { runtime_params: { region: 'us', limit: 5 } }))
+    await open(page, `/executions?run=${FAILED}`, server)
+    await button(page, 'Run again').click()
+    await expect(form(page)).toContainText('Filled in from execution e-done-0.')
+    await expect(form(page).getByRole('combobox', { name: /^region/ })).toContainText('us')
+    await form(page).getByRole('button', { name: 'Next: when and how' }).click()
+    await expect(form(page)).toContainText('region=us · limit=5')
+    await form(page).getByRole('button', { name: 'Next: check and start' }).click()
+    await form(page).getByRole('button', { name: 'Start orders_sync' }).click()
+    await expect(toast(page)).toContainText('orders_sync started.')
+    await expect(form(page)).toBeHidden()
+    const [sent] = api.sent('POST', /\/run$/)
+    expect({ ...sent.query, ...(sent.body as object) }).toEqual({ region: 'us', limit: '5' })
+    await toast(page).getByRole('link', { name: 'Open the run' }).click()
+    await expect(page).toHaveURL(/run=e-new-0003$/)
+    await expect(panel(page)).toContainText('Pending')
+  })
+
+  test('of a run with failures is in the menu, behind the retry', async ({ page, server }) => {
+    await open(page, `/executions?run=${FAILED}`, server)
+    expect(await menu(page)).toEqual(['Run again…', 'Send to DLQ…'])
+    await more(page, 'Run again…')
+    await form(page).getByRole('button', { name: 'Close' }).click()
+    await expect(form(page)).toBeHidden()
+    await expect(panel(page)).toBeVisible()
+  })
+
+  test('is not offered for a pipeline that is not registered any more', async ({ page, api, server }) => {
+    api.db.pipelines = [listedPipeline({ name: 'other' })]
+    await open(page, `/executions?run=${FAILED}`, server)
+    await expect(button(page, 'Retry failed jobs')).toBeVisible()
+    expect(await menu(page)).toEqual(['Send to DLQ…'])
+    await button(page, 'Retry failed jobs').click()
+    // Whether dedup is on is not known, so nothing is said of it.
+    await expect(retryBox(page)).toContainText('sends those records again.')
+    await open(page, `/executions?run=${DONE}`, server)
+    await expect(panel(page, 'enrich_users').getByRole('button', { name: 'More' })).toBeVisible()
+    await expect(panel(page, 'enrich_users').getByRole('button', { name: 'Run again' })).toBeHidden()
+  })
+})
+
+test.describe('logs in Kibana', () => {
+  for (const [id, over] of [
+    [RUN, /to:now\)/],
+    [FAILED, /to:'\d{4}-\d\d-\d\dT[\d:.]+Z'\)/],
+  ] as const) {
+    test(`open for the time of the run ${id}`, async ({ page, context, api, server }) => {
+      api.db.config!.kibana_url = 'https://kibana.test/s/ops/'
+      await context.route('https://kibana.test/**', (r) => r.fulfill({ contentType: 'text/html', body: '<title>Discover</title>' }))
+      await open(page, `/executions?run=${id}`, server)
+      const popup = context.waitForEvent('page')
+      await more(page, 'View logs in Kibana')
+      const logs = await popup
+      await logs.waitForURL(/kibana/)
+      const url = decodeURIComponent(logs.url())
+      expect(url).toContain('https://kibana.test/s/ops/app/discover#/')
+      expect(url).toContain(id)
+      expect(url).toMatch(over)
+      expect(await logs.evaluate(() => window.opener)).toBeNull()
+    })
+  }
+})

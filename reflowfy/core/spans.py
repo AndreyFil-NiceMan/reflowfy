@@ -29,16 +29,17 @@ from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.trace import Span, SpanContext, Status, StatusCode, Tracer
 
-from reflowfy.core.exceptions import SkipJob, failure_type
-from reflowfy.core.record_rate import RecordRateStopped
+from reflowfy.core.exceptions import RecordRateStopped, SkipJob, failure_type
 
 logger = logging.getLogger(__name__)
 
 #: Events kept on one span; a per-record step over a large job would add thousands.
 MAX_EVENTS = 20
 TRACER_NAME = "reflowfy"
+#: What the framework's own attributes start with; the job's trace is read back without it.
+ATTRIBUTE_PREFIX = "reflowfy."
 #: Set on a root span the framework always records: a job's (``job``), a plan's (``plan``).
-ROOT_KIND = "reflowfy.kind"
+ROOT_KIND = f"{ATTRIBUTE_PREFIX}kind"
 JOB_KIND = "job"
 PLAN_KIND = "plan"
 #: Steps kept in a job's timeline, the last one always: one transformed per slice can run
@@ -105,7 +106,7 @@ def set_attributes(span: Span, attributes: Mapping[str, Any]) -> None:
     """Set ``reflowfy.<key>`` for each value that is set (None is left out)."""
     for key, value in attributes.items():
         if value is not None:
-            span.set_attribute(f"reflowfy.{key}", value)
+            span.set_attribute(f"{ATTRIBUTE_PREFIX}{key}", value)
 
 
 def mark_failed(span: Span, error: BaseException) -> None:
@@ -117,7 +118,7 @@ def mark_failed(span: Span, error: BaseException) -> None:
     and keeps its status.
     """
     if isinstance(error, (SkipJob, RecordRateStopped, asyncio.CancelledError)):
-        span.set_attribute("reflowfy.stopped_by", type(error).__name__)
+        span.set_attribute(f"{ATTRIBUTE_PREFIX}stopped_by", type(error).__name__)
         return
     _set_failed(span, failure_type(error))
 
@@ -231,4 +232,5 @@ def add_event(name: str, **attributes: Any) -> None:
         span.add_event(name, {k: v for k, v in attributes.items() if v is not None})
         return
     kept: Any = getattr(span, "attributes", None) or {}
-    span.set_attribute("reflowfy.events_dropped", int(kept.get("reflowfy.events_dropped", 0)) + 1)
+    dropped = f"{ATTRIBUTE_PREFIX}events_dropped"
+    span.set_attribute(dropped, int(kept.get(dropped, 0)) + 1)

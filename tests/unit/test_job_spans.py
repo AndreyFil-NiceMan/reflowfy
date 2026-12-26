@@ -20,6 +20,7 @@ from opentelemetry.trace import SpanContext, StatusCode, TraceFlags
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from manager_fakes import FakeDispatcher
 from reflowfy import (
     AbstractPipeline,
     RetryConfig,
@@ -33,7 +34,7 @@ from reflowfy import (
 )
 from reflowfy.core import spans
 from reflowfy.core.exceptions import DestinationError
-from reflowfy.core.record_rate import RecordRateStopped
+from reflowfy.core.exceptions import RecordRateStopped
 from reflowfy.destinations.api import api_destination
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.kafka import kafka_destination
@@ -47,6 +48,7 @@ from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.store.models import Base, Execution, Job, PipelineStart
 from reflowfy.worker.executor import WorkerExecutor
 from reflowfy.worker.job_stats import JobStats, merge_parked_stats
+from reflowfy.worker.record_claims import RecordClaims
 from test_worker_executor_paths import (
     _make_db,
     _payload,
@@ -449,10 +451,10 @@ class TestAJobsTrace:
         traces: Traces,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        async def claim(self: Any, pipeline: Any, name: str, job: str, records: Any, *_: Any):
-            return records[:1], [], False
+        async def claim(self: Any, pipeline: Any, name: str, records: Any, *_: Any):
+            return records[:1], False
 
-        monkeypatch.setattr(WorkerExecutor, "_claim_records", claim)
+        monkeypatch.setattr(RecordClaims, "claim", claim)
         await run_job(tmp_path, Pipe("spans_dedup", Sink("eu")), register, dedup_check=True)
         assert attrs(traces.one("dedup")) == {
             "records_in": 4,
@@ -550,8 +552,7 @@ class TestAPlansTrace:
                         )
                     )
                 db.commit()
-                dispatcher: Any = None
-                runner = PipelineRunner(ExecutionManager(db), JobManager(db), dispatcher)
+                runner = PipelineRunner(ExecutionManager(db), JobManager(db), FakeDispatcher(db))
                 runner.run_pipeline_jobs("e", Planned.name, params)
                 return [row.job_payload for row in db.query(Job).all()]
 

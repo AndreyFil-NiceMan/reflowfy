@@ -233,12 +233,25 @@ export const LESSONS: Lesson[] = [
 
 const KEY = 'reflowfy.guide'
 
+/** What a browser that refuses its storage (blocked, or full) has seen since the page opened. */
+let unsaved: string[] = []
+
 export function guideMarks(): string[] {
-  return (localStorage.getItem(KEY) ?? '').split(',').filter(Boolean)
+  let saved = ''
+  try {
+    saved = localStorage.getItem(KEY) ?? ''
+  } catch {
+    // Blocked: only this page's marks are known.
+  }
+  return [...new Set([...saved.split(',').filter(Boolean), ...unsaved])]
 }
 
 export function markGuide(mark: string): string[] {
   const marks = [...new Set([...guideMarks(), mark])]
-  localStorage.setItem(KEY, marks.join(','))
+  try {
+    localStorage.setItem(KEY, marks.join(','))
+  } catch {
+    unsaved = marks
+  }
   return marks
 }

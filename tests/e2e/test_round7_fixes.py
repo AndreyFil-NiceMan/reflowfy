@@ -607,6 +607,8 @@ class TestGbKafkaDestination:
         self, manager: httpx.Client
     ) -> None:
         from aiokafka import AIOKafkaProducer
+        from aiokafka.admin import AIOKafkaAdminClient
+        from aiokafka.errors import KafkaError
 
         from tests.e2e.test_pipelines.gaps_b_pipelines import GB_LAG_TOPIC
 
@@ -618,6 +620,22 @@ class TestGbKafkaDestination:
             await producer.send_and_wait(GB_LAG_TOPIC, json.dumps({"run": run}).encode())
         finally:
             await producer.stop()
+
+        # A broker makes its offsets topic when it is first asked for a group, and refuses
+        # until it has; a lag check then passes (it fails open).
+        admin = AIOKafkaAdminClient(bootstrap_servers=GB_KAFKA_SERVERS, **GB_KAFKA_SASL)
+        await admin.start()
+        try:
+            deadline = time.time() + 30
+            while True:
+                try:
+                    await admin.list_consumer_group_offsets(group)
+                    break
+                except KafkaError:
+                    assert time.time() < deadline, "the broker never answered for the group"
+                    await asyncio.sleep(0.5)
+        finally:
+            await admin.close()
 
         params = {"run": run, "group": group, "lag_threshold": 0}
         _, job = await asyncio.to_thread(_one_job, manager, "e2e_gb_kafka_lag", params, "failed")

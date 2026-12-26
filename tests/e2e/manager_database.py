@@ -35,9 +35,11 @@ def queries_to_list(database_url: str, pipeline: str, limit: int) -> List[str]:
                 triggered_by=None,
                 since=None,
                 until=None,
+                active_since=None,
                 limit=limit,
                 offset=0,
                 before=None,
+                latest=False,
                 manager=manager,
             )
         assert len(rows) == limit

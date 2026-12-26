@@ -152,6 +152,30 @@ def test_a_list_that_shrinks_below_the_steps_run_fails_the_job():
     assert "define_transformations of pipeline 'fake_pipeline'" in str(exc.value)
 
 
+def test_an_append_only_failure_tells_which_steps_ran():
+    """`reflowfy test` showed none of the steps that had run before one."""
+    calls = {"n": 0}
+
+    def define(records, params):
+        calls["n"] += 1
+        return [AppendMarker(), Marker2()] if calls["n"] <= 2 else [AppendMarker(), Marker3()]
+
+    with pytest.raises(TransformationError) as changed:
+        apply_transformations_iteratively(FakePipeline(define), [{"id": 1}], {})
+    ran = changed.value.applied_steps
+    assert [step.name for step in ran] == ["append_marker", "marker2"]
+    assert (changed.value.step_index, changed.value.records_in) == (1, ran[1].records_in)
+
+
+def test_a_runaway_chain_tells_which_steps_ran():
+    grow = FakePipeline(lambda records, params: [AppendMarker() for _ in range(9)])
+    with pytest.raises(TransformationError, match="max_steps=2") as exc:
+        apply_transformations_iteratively(grow, [{"id": 1}], {}, max_steps=2)
+    ran = exc.value.applied_steps
+    assert [step.name for step in ran] == ["append_marker"] * 2
+    assert (exc.value.step_index, exc.value.records_in) == (2, ran[1].records_out)
+
+
 def test_appending_after_the_steps_run_is_fine():
     calls = {"n": 0}
 

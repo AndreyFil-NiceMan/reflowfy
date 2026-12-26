@@ -1,7 +1,7 @@
 // The console's readers of /analytics/*: how a range becomes `from`, and how the answers are
 // shaped into the rows the screens draw.
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { rangeAllowed } from '../../src/api/analytics'
+import { rangeAllowed } from '../../src/lib/range'
 import * as historyRead from '../../src/api/history'
 import { errorHistory, fakeApi, history } from './fakeApi'
 

@@ -2,7 +2,12 @@
 
 import logging
 import threading
-from typing import Any, Dict, Optional, Type
+from typing import TYPE_CHECKING, Dict, Optional, Type
+
+from reflowfy.core.authoring_checks import declared_at
+
+if TYPE_CHECKING:
+    from reflowfy.transformations.base import BaseTransformation
 
 logger = logging.getLogger(__name__)
 
@@ -19,11 +24,10 @@ class TransformationRegistry:
     _instance: "Optional[TransformationRegistry]" = None
     _lock = threading.Lock()
 
-    _transformations: Dict[str, Type[Any]]
+    _transformations: "Dict[str, Type[BaseTransformation]]"
     _registry_lock: threading.RLock
 
     def __new__(cls) -> "TransformationRegistry":
-        """Singleton pattern to ensure single registry instance."""
         if cls._instance is None:
             with cls._lock:
                 if cls._instance is None:
@@ -32,16 +36,8 @@ class TransformationRegistry:
                     cls._instance._registry_lock = threading.RLock()
         return cls._instance
 
-    def register(self, transformation_class: Type[Any]) -> None:
-        """
-        Register a transformation class.
-
-        Args:
-            transformation_class: Transformation class to register
-
-        Raises:
-            ValueError: If transformation with same name already registered
-        """
+    def register(self, transformation_class: "Type[BaseTransformation]") -> None:
+        """``ValueError`` for a name that another transformation has."""
         with self._registry_lock:
             name = transformation_class.name
 
@@ -72,32 +68,20 @@ class TransformationRegistry:
                 "Registered transformation: %s", name, extra={"event": "transformation_registered"}
             )
 
-    def get(self, name: str) -> Optional[Type[Any]]:
-        """
-        Get transformation class by name.
-
-        Args:
-            name: Transformation name
-
-        Returns:
-            Transformation class or None if not found
-        """
+    def get(self, name: str) -> "Optional[Type[BaseTransformation]]":
         with self._registry_lock:
             return self._transformations.get(name)
 
 
-# Global singleton instance
 transformation_registry = TransformationRegistry()
 
 
-def _same_declaration(existing: Type[Any], new: Type[Any]) -> bool:
-    """True when ``new`` is ``existing`` declared again by the same code.
-
-    The same module and qualified name — of the ``@transformation`` function, else of
-    the class — as the pipeline registry decides: a declaration inside a hook
-    (``define_transformations`` runs again before every step), or a module imported a
-    second time. Two different functions or classes taking one name are still refused.
-    """
-    old: Any = getattr(existing, "_transform_fn", None) or existing
-    fresh: Any = getattr(new, "_transform_fn", None) or new
-    return (old.__module__, old.__qualname__) == (fresh.__module__, fresh.__qualname__)
+def _same_declaration(
+    existing: "Type[BaseTransformation]", new: "Type[BaseTransformation]"
+) -> bool:
+    """True when ``new`` is ``existing`` declared again by the same code: the same
+    ``@transformation`` function, else the same class. Two different ones taking one name
+    are still refused."""
+    return declared_at(existing.decorated_function or existing) == declared_at(
+        new.decorated_function or new
+    )

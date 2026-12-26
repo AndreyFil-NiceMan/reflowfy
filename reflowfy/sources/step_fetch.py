@@ -21,7 +21,6 @@ import pickle
 import threading
 import time
 import weakref
-from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
 from contextlib import contextmanager
 from typing import (
@@ -38,7 +37,7 @@ from typing import (
     cast,
 )
 
-from reflowfy.core.async_utils import call_user_code, run_in_thread
+from reflowfy.core.async_utils import CountedThreads, call_user_code, run_in_thread
 from reflowfy.core.literal import literal
 from reflowfy.core.retry import retry_async, retry_sync
 from reflowfy.observability.logging import get_logger
@@ -54,7 +53,7 @@ MAX_THREADS = 32
 """Fetches of ``fetch_async`` running at once in a process. Its own pool: asyncio's has
 CPU count + 4 threads, which would cap a step's concurrency on a small pod."""
 
-_threads = ThreadPoolExecutor(max_workers=MAX_THREADS, thread_name_prefix="source-fetch")
+fetch_threads = CountedThreads(max_workers=MAX_THREADS, thread_name_prefix="source-fetch")
 _MISSING: Any = object()
 
 
@@ -262,7 +261,7 @@ async def in_fetch_thread(call: Callable[[], T]) -> T:
     with _set(_in_pool, True):
         context = copy_context()
     return await asyncio.get_running_loop().run_in_executor(
-        _threads, lambda: context.run(call_user_code, call)
+        fetch_threads, lambda: context.run(call_user_code, call)
     )
 
 
@@ -302,9 +301,7 @@ def _pickled(value: Any) -> Optional[bytes]:
 def _memory_key(source: Any, args: Tuple[Any, ...], kwargs: Dict[str, Any]) -> Optional[bytes]:
     """The whole call: everything the source holds (a class may keep state outside its
     config) and every param (it may read any, and a step may have changed one)."""
-    held = cast(Dict[str, Any], vars(source))
-    state = {k: v for k, v in held.items() if k != "_resolved_config"}
-    pickled = _pickled([id(source.__class__), state, args, kwargs])
+    pickled = _pickled([id(source.__class__), vars(source), args, kwargs])
     return None if pickled is None else hashlib.sha256(pickled).digest()
 
 

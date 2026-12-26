@@ -7,6 +7,7 @@ import httpx
 from rich.console import Console
 from typing_extensions import TypedDict
 
+from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.cli.commands import preview_report
 from reflowfy.cli.commands.preview_report import TestOptions, render_failure
 from reflowfy.core.record_validation import _type_arguments, find_invalid_records
@@ -15,7 +16,7 @@ from reflowfy.destinations.api import origin
 from reflowfy.destinations.fan_out import fan_out
 from reflowfy.core.record_templates import json_problem as _json_problem
 from reflowfy.destinations.record import RecordDestinationError
-from reflowfy.execution.distributed_executor import _rejection
+from reflowfy.api.run_client import _rejection
 from reflowfy.reflow_manager.dispatcher import KafkaDispatcher
 from reflowfy.reflow_manager.lifecycle import _chained_depth
 from reflowfy.reflow_manager.redaction import _redact_stats
@@ -75,7 +76,10 @@ def test_a_rejection_is_read_only_from_an_http_status_error() -> None:
 
 
 async def test_discarding_with_no_producer_does_nothing() -> None:
-    dispatcher = KafkaDispatcher("localhost:9092", "reflow.jobs", rate_limiter=cast(Any, None))
+    dispatcher = KafkaDispatcher(
+        KafkaSettings(bootstrap_servers="localhost:9092", topic="reflow.jobs"),
+        rate_limiter=cast(Any, None),
+    )
     await dispatcher._discard_producer()
     assert dispatcher._producer is None
 

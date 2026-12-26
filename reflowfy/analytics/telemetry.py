@@ -149,11 +149,3 @@ WHERE TraceId != ''
 GROUP BY TraceId""",
     *(_metric_table(name, columns) for name, columns in _METRICS.items()),
 ]
-
-#: The tables with a retention TTL, and the moment it counts from.
-TTL_MOMENTS: Dict[str, str] = {
-    "otel_traces": "toDateTime(Timestamp)",
-    "otel_traces_trace_id_ts": "Start",
-    **{name: "TimeUnix" for name in _METRICS},
-}
-TABLES = (*TTL_MOMENTS, "otel_traces_trace_id_ts_mv")

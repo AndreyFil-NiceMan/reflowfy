@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from reflowfy.reflow_manager import system_health as sh
 from reflowfy.store.models import Base, WorkerProcess
+from reflowfy.store.states import HealthStatus
 
 
 class _Events(logging.Handler):
@@ -75,9 +76,11 @@ def _worker(
 
 
 def test_worst_of_the_statuses() -> None:
-    assert sh.worst([]) == sh.OK
-    assert sh.worst([sh.OK, sh.DEGRADED]) == sh.DEGRADED
-    assert sh.worst([sh.DEGRADED, sh.DOWN, sh.OK]) == sh.DOWN
+    assert sh.worst([]) == HealthStatus.OK
+    assert sh.worst([HealthStatus.OK, HealthStatus.DEGRADED]) == HealthStatus.DEGRADED
+    assert (
+        sh.worst([HealthStatus.DEGRADED, HealthStatus.DOWN, HealthStatus.OK]) == HealthStatus.DOWN
+    )
 
 
 class TestPostgres:
@@ -85,11 +88,11 @@ class TestPostgres:
         with factory() as db:
             component = sh.postgres_component(db)
 
-        assert component["status"] == sh.OK
+        assert component["status"] == HealthStatus.OK
         assert component["detail"].startswith("answering in ")
         assert "connections" not in component
 
-    @pytest.mark.parametrize("used, status", [(31, sh.OK), (180, sh.DEGRADED)])
+    @pytest.mark.parametrize("used, status", [(31, HealthStatus.OK), (180, HealthStatus.DEGRADED)])
     def test_connections_of_max_on_postgresql(self, used: int, status: str) -> None:
         answers = {"pg_stat_activity": used, "max_connections": "200"}
         asked: List[str] = []
@@ -139,7 +142,7 @@ class TestWorkers:
 
     def test_none_online_is_down(self) -> None:
         component = sh.workers_component([{"status": "stale", "partitions": [0]}], [0])
-        assert (component["status"], component["detail"]) == (sh.DOWN, "no worker online")
+        assert (component["status"], component["detail"]) == (HealthStatus.DOWN, "no worker online")
         assert component["stale"] == 1
 
     def test_a_partition_no_online_worker_holds_is_degraded(self) -> None:
@@ -151,7 +154,7 @@ class TestWorkers:
 
         component = sh.workers_component(workers, [0, 1, 2, 3])
 
-        assert component["status"] == sh.DEGRADED
+        assert component["status"] == HealthStatus.DEGRADED
         assert component["unassigned_partitions"] == [3]
         assert component["detail"] == (
             "2 online · 1 busy · 1 stale · partition 3 held by no worker"
@@ -162,7 +165,7 @@ class TestWorkers:
 
         component = sh.workers_component(workers, None)
 
-        assert (component["status"], component["detail"]) == (sh.OK, "1 online · 0 busy")
+        assert (component["status"], component["detail"]) == (HealthStatus.OK, "1 online · 0 busy")
 
 
 class TestKafka:
@@ -197,13 +200,13 @@ class TestKafka:
         component = await sh.kafka_component(dict, "t", "g")
 
         assert (component["status"], component["detail"]) == (
-            sh.DEGRADED,
+            HealthStatus.DEGRADED,
             "topic t has no partitions",
         )
 
 
 def _manager() -> Dict[str, Any]:
-    return {"name": "manager", "status": sh.OK, "detail": "reflow-manager"}
+    return {"name": "manager", "status": HealthStatus.OK, "detail": "reflow-manager"}
 
 
 class TestCollect:
@@ -212,7 +215,7 @@ class TestCollect:
     ) -> None:
         report = await sh.collect(mode="local", manager=_manager(), session_factory=factory)
 
-        assert report["status"] == sh.OK
+        assert report["status"] == HealthStatus.OK
         assert [c["name"] for c in report["components"]] == ["manager", "postgres", "workers"]
         assert report["components"][2]["detail"] == "jobs run in the manager (local mode)"
         assert report["workers"] == []
@@ -242,7 +245,7 @@ class TestCollect:
         by_name = {c["name"]: c for c in report["components"]}
         assert by_name["kafka"]["lag"] == 7
         assert by_name["workers"]["unassigned_partitions"] == [1]
-        assert report["status"] == sh.DEGRADED
+        assert report["status"] == HealthStatus.DEGRADED
         assert [w["worker_id"] for w in report["workers"]] == ["w1"]
         assert report["checked_at"] == NOW.isoformat()
 
@@ -288,10 +291,10 @@ class TestCollect:
         by_name = {c["name"]: c for c in report["components"]}
         assert by_name["kafka"] == {
             "name": "kafka",
-            "status": sh.DOWN,
+            "status": HealthStatus.DOWN,
             "detail": "probe failed: TimeoutError",
         }
-        assert by_name["workers"]["status"] == sh.DOWN  # none registered
+        assert by_name["workers"]["status"] == HealthStatus.DOWN  # none registered
         assert {"event": "system_health_probe_failed", "component": "kafka"} in events
 
     async def test_postgres_down_makes_the_workers_unknown(
@@ -308,13 +311,13 @@ class TestCollect:
         )
 
         by_name = {c["name"]: c for c in report["components"]}
-        assert by_name["postgres"]["status"] == sh.DOWN
+        assert by_name["postgres"]["status"] == HealthStatus.DOWN
         assert by_name["workers"] == {
             "name": "workers",
-            "status": sh.DOWN,
+            "status": HealthStatus.DOWN,
             "detail": "unknown: worker rows unreadable",
         }
-        assert report["status"] == sh.DOWN
+        assert report["status"] == HealthStatus.DOWN
         assert {"event": "system_health_probe_failed", "component": "postgres"} in events
 
     async def test_unreadable_worker_rows(
@@ -328,7 +331,7 @@ class TestCollect:
         report = await sh.collect(mode="distributed", manager=_manager(), session_factory=factory)
 
         by_name = {c["name"]: c for c in report["components"]}
-        assert by_name["postgres"]["status"] == sh.OK
+        assert by_name["postgres"]["status"] == HealthStatus.OK
         assert by_name["workers"]["detail"] == "unknown: worker rows unreadable"
         assert {"event": "system_health_probe_failed", "component": "workers"} in events
 
@@ -348,7 +351,7 @@ class TestTheRoute:
 
         manager = report["components"][0]
         assert (manager["status"], manager["detail"]) == (
-            sh.OK,
+            HealthStatus.OK,
             f"reflow-manager {app_mod.__version__}",
         )
         assert report["mode"] == "local"
@@ -356,14 +359,14 @@ class TestTheRoute:
         monkeypatch.setattr(app_mod, "_failed_components", ["pipeline_scheduler"])
         manager = (await app_mod.system_health())["components"][0]
         assert (manager["status"], manager["detail"]) == (
-            sh.DEGRADED,
+            HealthStatus.DEGRADED,
             "not running: pipeline_scheduler",
         )
 
         monkeypatch.setattr(app_mod, "_db_ready", False)
         manager = (await app_mod.system_health())["components"][0]
         assert (manager["status"], manager["detail"]) == (
-            sh.DOWN,
+            HealthStatus.DOWN,
             "starting: database not initialized yet",
         )
 
@@ -392,6 +395,25 @@ class TestTheRoute:
         assert seen["kafka"]["connect"]()["bootstrap_servers"] == "kafka:9092"
 
 
+async def test_a_misspelt_mode_is_reported_as_set_with_kafka_checked(
+    factory: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Jobs go to Kafka then: the report left Kafka out and said they run in the manager."""
+    from reflowfy.reflow_manager import app as app_mod
+
+    seen: Dict[str, Any] = {}
+
+    async def collect(**kwargs: Any) -> Dict[str, Any]:
+        seen.update(kwargs)
+        return {"mode": kwargs["mode"]}
+
+    monkeypatch.setattr(sh, "collect", collect)
+    monkeypatch.setenv("EXECUTION_MODE", "Distributed")
+
+    assert (await app_mod.system_health())["mode"] == "Distributed"
+    assert seen["mode"] == "distributed" and seen["kafka"] is not None
+
+
 async def test_half_a_kafka_credential_is_kafkas_fault_not_a_500(
     factory: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -408,7 +430,7 @@ async def test_half_a_kafka_credential_is_kafkas_fault_not_a_500(
     report = await app_mod.system_health()
 
     [kafka] = [c for c in report["components"] if c["name"] == "kafka"]
-    assert kafka["status"] == sh.DOWN and "probe failed" in kafka["detail"]
+    assert kafka["status"] == HealthStatus.DOWN and "probe failed" in kafka["detail"]
 
 
 async def test_partition_lags_per_partition(monkeypatch: pytest.MonkeyPatch) -> None:

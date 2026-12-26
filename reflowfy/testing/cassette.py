@@ -65,11 +65,10 @@ from urllib3.connectionpool import HTTPConnectionPool
 from urllib3.response import HTTPResponse
 
 from reflowfy.core.literal import literal
-from reflowfy.core.secrets import REDACTED, mask_url_password
+from reflowfy.core.secrets import REDACTED, mask_url_password, without_secrets
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.core.types import wrap_as_record
-from reflowfy.destinations.ibm_mq import IBMMQDestination
-from reflowfy.execution.content_dedup import without_secrets
+from reflowfy.destinations import connected
 from reflowfy.sources.base import BaseSource, materialize_fetch
 
 
@@ -656,8 +655,8 @@ class Session:
 _local = threading.local()
 _active: Optional[Session] = None
 _install_lock = threading.Lock()
-# (source class, "fetch" | "fetch_async") -> the original method.
-_patched_sources: Dict[Tuple[type, str], Any] = {}
+# (class, method name) -> the original method, while a session is active.
+_patched: Dict[Tuple[type, str], Any] = {}
 _SOURCE_FETCH_METHODS = ("fetch", "fetch_async")
 # Context variables, not thread-locals: an async fetch awaits, and other tasks run on
 # the same thread meanwhile. Both travel into to_thread and run_coroutine_sync.
@@ -670,42 +669,50 @@ _MISSING = object()
 _httpx_sync = httpx.HTTPTransport.handle_request
 _httpx_async = httpx.AsyncHTTPTransport.handle_async_request
 _urllib3_urlopen = HTTPConnectionPool.urlopen
-_kafka_bootstrap = AIOKafkaClient.bootstrap
-_ibm_mq_connect_original = getattr(IBMMQDestination, "_connect")
 
 
-async def _kafka_connect(self: Any, *args: Any, **kwargs: Any) -> Any:
-    """aiokafka's first connection (every producer, consumer and admin client makes it).
+def refused_in_replay(
+    connect: Callable[..., Awaitable[Any]], what: Callable[[Any], str], system: str, real: str
+) -> Callable[..., Awaitable[Any]]:
+    """``connect`` of a system that does not speak HTTP, so nothing mocks it.
 
-    Kafka speaks its own protocol, not HTTP, so nothing mocks it: in replay mode a
-    connection is refused like an unmocked request, else a test of
-    ``destination="real"`` wrote to the real topic without ``allow_network=True``.
+    In replay mode the connection is refused like an unmocked request, else a test of
+    ``destination="real"`` would write to the real system without ``allow_network=True``.
+    ``what`` names the connection, from the object it is made on.
+    """
+
+    async def refusing(self: Any, *args: Any, **kwargs: Any) -> Any:
+        session = _active
+        if session is not None and session.mode == "replay":
+            raise session.refuse(
+                what(self),
+                f"{system} is not mocked: leave the destination as the capture, or pass "
+                f"allow_network=True to send to the real {real}.",
+            )
+        return await connect(self, *args, **kwargs)
+
+    return refusing
+
+
+def _guard_connection(destination: "connected.ConnectedDestination[Any]") -> None:
+    """A destination about to connect, refused in replay mode as Kafka's.
+
+    Every destination whose client none of the patches here covers: one more is refused
+    without anything added here. IBM's client is a C library a test machine need not have.
     """
     session = _active
-    if session is not None and session.mode == "replay":
-        servers = getattr(self, "_bootstrap_servers", "?")
-        raise session.refuse(
-            f"a Kafka connection to {servers}",
-            "Kafka is not mocked: leave the destination as the capture, or pass "
-            "allow_network=True to send to the real cluster.",
-        )
-    return await _kafka_bootstrap(self, *args, **kwargs)
+    if session is None or session.mode != "replay" or destination.mocked_by_its_client:
+        return
+    raise session.refuse(*destination.unmocked())
 
 
-async def _ibm_mq_connect(self: Any) -> Any:
-    """``ibm_mq_destination``'s connection, refused in replay mode as Kafka's.
-
-    Patched in the destination, not in IBM's client: that is a C library a test machine
-    need not have.
-    """
-    session = _active
-    if session is not None and session.mode == "replay":
-        raise session.refuse(
-            f"an IBM MQ connection to {self.config['conn_name']}",
-            "IBM MQ is not mocked: leave the destination as the capture, or pass "
-            "allow_network=True to send to the real queue manager.",
-        )
-    return await _ibm_mq_connect_original(self)
+# aiokafka's first connection: every producer, consumer and admin client makes it.
+_kafka_connect = refused_in_replay(
+    AIOKafkaClient.bootstrap,
+    lambda client: f"a Kafka connection to {getattr(client, '_bootstrap_servers', '?')}",
+    "Kafka",
+    "cluster",
+)
 
 
 def current_session() -> Optional[Session]:
@@ -860,6 +867,20 @@ def _wrap_fetch_async(original: Callable[..., Any]) -> Callable[..., Any]:
     return fetch_async
 
 
+class Patch(NamedTuple):
+    """One method a session puts itself in front of."""
+
+    owner: type
+    attribute: str
+    replacement: Any
+
+
+def _patch(owner: type, attribute: str, replacement: Any) -> None:
+    """Replace a method until the session ends, which puts back what was there."""
+    _patched[(owner, attribute)] = owner.__dict__[attribute]
+    setattr(owner, attribute, replacement)
+
+
 def _all_subclasses(cls: type) -> Iterator[type]:
     for sub in cls.__subclasses__():
         yield sub
@@ -870,30 +891,34 @@ def patch_sources() -> None:
     """Intercept ``fetch`` on every source class defined so far.
 
     Called when a session starts and again before each job, so a source class
-    created in between (a ``@source`` factory, a class defined in the test) is
-    covered too.
+    created in between (one defined in the test) is covered too.
     """
     with _install_lock:
         if _active is None:
             return
         for cls in _all_subclasses(BaseSource):
             for attr in _SOURCE_FETCH_METHODS:
-                if (cls, attr) in _patched_sources or attr not in cls.__dict__:
+                if (cls, attr) in _patched or attr not in cls.__dict__:
                     continue
-                original = cls.__dict__[attr]
-                _patched_sources[(cls, attr)] = original
                 wrap = _wrap_fetch_async if attr == "fetch_async" else _wrap_fetch
-                setattr(cls, attr, wrap(original))
+                _patch(cls, attr, wrap(cls.__dict__[attr]))
 
 
-def _optional_layers(action: str) -> None:
-    """Install or remove the patches of the optional clients that are installed at all."""
+def _client_patches() -> List[Patch]:
+    """What stands in for each client, for those that are installed at all."""
+    patches = [
+        Patch(httpx.HTTPTransport, "handle_request", _sync_handle),
+        Patch(httpx.AsyncHTTPTransport, "handle_async_request", _async_handle),
+        Patch(HTTPConnectionPool, "urlopen", _urlopen),
+        Patch(AIOKafkaClient, "bootstrap", _kafka_connect),
+    ]
     for name in ("aiohttp_layer", "rabbitmq_layer"):
         try:
             layer = importlib.import_module(f"reflowfy.testing.{name}")
         except ImportError:  # without the client there is nothing to patch
             continue
-        getattr(layer, action)()
+        patches.append(layer.PATCH)
+    return patches
 
 
 @contextmanager
@@ -908,27 +933,19 @@ def activate(session: Session) -> Generator[Session, None, None]:
         if _active is not None:
             raise RuntimeError("a reflowfy.testing session is already active")
         _active = session
-        setattr(httpx.HTTPTransport, "handle_request", _sync_handle)
-        setattr(httpx.AsyncHTTPTransport, "handle_async_request", _async_handle)
-        setattr(HTTPConnectionPool, "urlopen", _urlopen)
-        setattr(AIOKafkaClient, "bootstrap", _kafka_connect)
-        setattr(IBMMQDestination, "_connect", _ibm_mq_connect)
-        _optional_layers("install")
+        for patch in _client_patches():
+            _patch(*patch)
+        connected.connection_guard = _guard_connection
     patch_sources()
     try:
         yield session
     finally:
         with _install_lock:
             _active = None
-            setattr(httpx.HTTPTransport, "handle_request", _httpx_sync)
-            setattr(httpx.AsyncHTTPTransport, "handle_async_request", _httpx_async)
-            setattr(HTTPConnectionPool, "urlopen", _urllib3_urlopen)
-            setattr(AIOKafkaClient, "bootstrap", _kafka_bootstrap)
-            setattr(IBMMQDestination, "_connect", _ibm_mq_connect_original)
-            _optional_layers("uninstall")
-            for (cls, attr), original in _patched_sources.items():
+            connected.connection_guard = None
+            for (cls, attr), original in _patched.items():
                 setattr(cls, attr, original)
-            _patched_sources.clear()
+            _patched.clear()
 
 
 @contextmanager

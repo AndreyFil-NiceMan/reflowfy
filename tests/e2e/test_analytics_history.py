@@ -314,7 +314,8 @@ def test_a_batch_inserted_twice_with_its_token_is_stored_once() -> None:
 
     pipeline = f"e2e_dedup_{uuid.uuid4().hex[:8]}"
     at = datetime.now(timezone.utc)
-    row = dict.fromkeys(schema.JOB_COLUMNS, 0)
+    columns = schema.filled_columns("job_outcomes")
+    row = dict.fromkeys(columns, 0)
     row.update(
         job_id="j1",
         execution_id="e1",
@@ -343,9 +344,9 @@ def test_a_batch_inserted_twice_with_its_token_is_stored_once() -> None:
         AnalyticsSettings(enabled=True, url=CLICKHOUSE_URL, password=CLICKHOUSE_PASSWORD)
     )
     try:
-        values = [tuple(row[c] for c in schema.JOB_COLUMNS)]
+        values = [tuple(row[c] for c in columns)]
         for _ in range(2):  # a batch whose answer was lost, sent again
-            client.insert(f"{DATABASE}.job_outcomes", values, schema.JOB_COLUMNS, pipeline)
+            client.insert(f"{DATABASE}.job_outcomes", values, columns, pipeline)
     finally:
         client.close()
 

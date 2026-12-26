@@ -5,7 +5,7 @@ and what the routes return, and a ``(str, Enum)`` formats as ``JobState.PENDING`
 Python 3.11+ but as ``pending`` on 3.10, which this package also supports.
 """
 
-from typing import Mapping, Tuple
+from typing import Any, Mapping, Tuple
 
 
 class JobState:
@@ -32,9 +32,13 @@ class JobState:
     )
     # No worker has started it: a worker may claim it, a cancel may drop it.
     UNSTARTED: Tuple[str, ...] = (PENDING, DISPATCHED)
+    # Not over: its count can still move.
+    UNFINISHED: Tuple[str, ...] = (PENDING, DISPATCHED, RUNNING)
     IN_FLIGHT: Tuple[str, ...] = (DISPATCHED, RUNNING)
     # A worker reported an outcome.
     FINISHED: Tuple[str, ...] = (COMPLETED, FAILED, DEDUPLICATED)
+    # It has its final outcome (``completed_at`` is set).
+    ENDED: Tuple[str, ...] = (*FINISHED, CANCELLED)
 
 
 class ExecutionState:
@@ -51,7 +55,7 @@ class ExecutionState:
     TERMINAL: Tuple[str, ...] = (COMPLETED, FAILED, CANCELLED)
     ACTIVE: Tuple[str, ...] = (PENDING, RUNNING, PAUSED)
 
-    # The states each state may be entered from. ``ExecutionManager.update_execution_state``
+    # The states each state may be entered from. ``ExecutionManager``
     # writes ``UPDATE … WHERE state IN FROM[to]`` (compare-and-set), so of two concurrent
     # transitions only one that is still legal lands: a cancel is never overwritten by the
     # planner's ``running``, a finished run is never paused. Leaving a terminal state is
@@ -105,11 +109,49 @@ class ExecutionTrigger:
     ALL: Tuple[str, ...] = (API, SCHEDULE, DLQ, PIPELINE_START, RUN_PIPELINE)
 
 
+class CheckpointState:
+    """A planning batch of an execution's jobs (its "checkpoint"), counted from them."""
+
+    PENDING = "pending"
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+    ALL: Tuple[str, ...] = (PENDING, IN_PROGRESS, COMPLETED, FAILED)
+
+
+class HealthStatus:
+    """One part of the platform, or all of it (``GET /system/health``)."""
+
+    OK = "ok"
+    DEGRADED = "degraded"
+    DOWN = "down"
+
+    #: From the best to the worst.
+    ALL: Tuple[str, ...] = (OK, DEGRADED, DOWN)
+
+
+class WorkerStatus:
+    """A worker process, judged from its ``worker_processes`` row."""
+
+    ONLINE = "online"
+    STALE = "stale"  # it stopped beating without saying so
+    STOPPED = "stopped"  # drained
+
+    ALL: Tuple[str, ...] = (ONLINE, STALE, STOPPED)
+
+
 class ScheduleEnabled:
     """``pipeline_schedules.enabled`` holds a string, not a boolean."""
 
     TRUE = "true"
     FALSE = "false"
+
+
+def was_dropped(stats: Mapping[str, Any]) -> bool:
+    """Whether the completed job of these stored ``stats`` was dropped (``SkipJob``): there
+    is no state for it, and a drop always stores a reason (``job_runner.note_job_dropped``)."""
+    return bool(stats.get("skip_reason"))
 
 
 def jobs_dispatched(counts: Mapping[str, int]) -> int:

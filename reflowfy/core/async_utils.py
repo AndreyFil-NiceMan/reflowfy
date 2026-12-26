@@ -4,12 +4,16 @@ import asyncio
 import concurrent.futures
 import contextvars
 import inspect
+import threading
 import time
-from typing import Any, Awaitable, Callable, Coroutine, List, Sequence, TypeVar
+from typing import Any, Awaitable, Callable, Coroutine, List, Optional, Sequence, Set, TypeVar
+
+from typing_extensions import ParamSpec
 
 from reflowfy.core.exceptions import ForcedExit, UserCodeError
 from reflowfy.core.start_buffer import follow_seconds, following
 
+P = ParamSpec("P")
 T = TypeVar("T")
 
 _NOT_FROM_A_THREAD = (
@@ -22,6 +26,26 @@ _NOT_FROM_A_THREAD = (
 )
 
 
+class CountedThreads(concurrent.futures.ThreadPoolExecutor):
+    """A pool that knows which of its threads run something now (``running``)."""
+
+    def __init__(self, *, thread_name_prefix: str, max_workers: Optional[int] = None) -> None:
+        super().__init__(max_workers=max_workers, thread_name_prefix=thread_name_prefix)
+        self.running: Set[int] = set()
+
+    def submit(
+        self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+    ) -> "concurrent.futures.Future[T]":
+        def run() -> T:
+            self.running.add(threading.get_ident())
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                self.running.discard(threading.get_ident())
+
+        return super().submit(run)
+
+
 def run_coroutine_sync(coro: Coroutine[Any, Any, T]) -> T:
     """Run ``coro`` to completion from synchronous code and return its result.
 
@@ -29,9 +53,6 @@ def run_coroutine_sync(coro: Coroutine[Any, Any, T]) -> T:
     running (sync callers inside async tests), the coroutine runs on a fresh loop in a helper
     thread: blocking the running loop on itself would deadlock. The caller's
     contextvars travel along, so ``log_context`` fields stay bound.
-
-    Unlike the manager's ``_run_async`` this never patches the running loop with
-    ``nest_asyncio``: a job's transformations should not run on the server's loop.
     """
     try:
         asyncio.get_running_loop()

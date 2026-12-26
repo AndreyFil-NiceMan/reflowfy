@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-import reflowfy.worker.job_store as executor_mod
+import reflowfy.worker.record_claims as claims_mod
 from test_worker_executor_paths import (  # type: ignore[import-not-found]  # noqa: F401
     FakeDest,
     FakePipeline,
@@ -24,7 +24,7 @@ async def test_shutdown_mid_send_without_dedup_propagates_and_releases_nothing(
     dest = FakeDest(send_delay=30)
     register(FakePipeline("gaps-cancel-nodedup", dest))
     release = AsyncMock()
-    monkeypatch.setattr(executor_mod, "release_record_hashes", release)
+    monkeypatch.setattr(claims_mod, "release_record_hashes", release)
 
     with pytest.raises(asyncio.CancelledError):
         await cancelled_once(dest.sending, stub_worker.execute_job(_payload("gaps-cancel-nodedup")))

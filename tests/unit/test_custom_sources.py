@@ -265,3 +265,47 @@ def test_an_argument_left_out_of_the_config_is_a_warning_at_planning(
     assert len(lines) == warned
     if warned:
         assert "LeavesOutSource: constructor argument(s) size are not in its config" in lines[0]
+
+
+class TestASubclassWithASettingOfItsOwn:
+    """It keeps the setting in ``config``, for the worker to rebuild it. The slices are the
+    built-in class, which does not know the setting."""
+
+    def test_an_elastic_source_is_still_cut_into_slices(self, monkeypatch):
+        from reflowfy.sources.elastic import ElasticSource
+
+        class _Client:
+            def count(self, **_):
+                return {"count": 30, "_shards": {"failed": 0}}
+
+            def open_point_in_time(self, **_):
+                return {"id": "pit"}
+
+        class TenantElastic(ElasticSource):
+            def __init__(self, tenant, **settings):
+                super().__init__(**settings)
+                self.config["tenant"] = tenant
+
+        monkeypatch.setattr(ElasticSource, "_get_client", lambda self: _Client())
+        source = TenantElastic(
+            tenant="b",
+            url="http://es:9200",
+            index="docs",
+            base_query={"query": {"match_all": {}}},
+            request_timeout=7,
+            num_slices=3,
+        )
+        slices = list(source.split({}))
+        assert [s.config["slice"]["id"] for s in slices] == [0, 1, 2]
+        assert all(s.config["request_timeout"] == 7 and "tenant" not in s.config for s in slices)
+
+    def test_a_mock_source_is_still_cut_into_slices(self):
+        from reflowfy.sources.mock import MockSource
+
+        class TaggedMock(MockSource):
+            def __init__(self, data, batch_size, tag):
+                super().__init__(data, batch_size)
+                self.config["tag"] = tag
+
+        slices = list(TaggedMock([{"id": i} for i in range(5)], 2, "t").split({}))
+        assert [len(s.config["data"]) for s in slices] == [2, 2, 1]

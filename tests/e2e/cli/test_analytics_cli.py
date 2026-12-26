@@ -8,6 +8,7 @@ history the manager syncs into ``reflowfy`` is left alone.
 - telemetry's tables are made and checked in a database of their own;
 - a retention other than the tables' is marked (`!`) and moved by the next `init`;
 - `--print-sql` prints the statements and connects to nothing;
+- `CLICKHOUSE_CLUSTER`, set where the scaffolded `.env` lists it, makes them `ON CLUSTER`;
 - a table that would keep a retried batch twice is named and `status` exits 1;
 - an unreachable server is exit 1, settings that cannot work (a URL that is not ClickHouse's
   HTTP interface, a count that is not one) exit 2 naming the variable.
@@ -113,6 +114,21 @@ def test_print_sql_connects_to_nothing(project: Project, database: str) -> None:
     assert printed.code == 0, str(printed)
     assert f"CREATE DATABASE IF NOT EXISTS {database}" in printed.out
     assert not query(f"SELECT name FROM system.databases WHERE name = '{database}'")
+
+
+def test_the_cluster_named_in_the_scaffolded_env_reaches_every_statement(
+    project: Project, database: str
+) -> None:
+    """Without it, a ClickHouse of several servers got the database on one of them only."""
+    env_file = project.path / ".env"
+    scaffolded = env_file.read_text()
+    assert scaffolded.count('CLICKHOUSE_CLUSTER=""') == 1
+    env_file.write_text(scaffolded.replace('CLICKHOUSE_CLUSTER=""', "CLICKHOUSE_CLUSTER=main"))
+    printed = project.cli("analytics", "init", "--print-sql", env=_env(database))
+    assert printed.code == 0, str(printed)
+    assert f"CREATE DATABASE IF NOT EXISTS {database} ON CLUSTER main;" in printed.out
+    created = [line for line in printed.out.splitlines() if line.startswith("CREATE ")]
+    assert created and all(" ON CLUSTER main" in line for line in created), printed.out
 
 
 def test_unreachable_and_unusable_settings_exit_non_zero(project: Project, database: str) -> None:

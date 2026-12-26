@@ -3,6 +3,7 @@
 // starts when it was turned on.
 import { useEffect, useMemo, useState } from 'react'
 import type { PipelineRuns } from '../lib/pipelines'
+import { isOpen } from '../lib/states'
 import * as historyRead from './history'
 import * as live from './live'
 import { newestFirst, useMaxRangeDays, useStore } from './store'
@@ -66,7 +67,7 @@ export function lastRuns(rows: Execution[], history: Map<string, PipelineHistory
     if (seen.has(e.execution_id)) continue
     seen.add(e.execution_id)
     const known = of.get(e.pipeline_name) ?? { last: { state: e.state, at: e.created_at, failed_jobs: e.jobs.failed, kept: true }, open: 0 }
-    of.set(e.pipeline_name, { ...known, open: known.open + (live.isOpen(e.state) ? 1 : 0) })
+    of.set(e.pipeline_name, { ...known, open: known.open + (isOpen(e.state) ? 1 : 0) })
     if (e.completed_at) ended.set(e.pipeline_name, Math.max(ended.get(e.pipeline_name) ?? 0, Date.parse(e.completed_at)))
   }
   // Postgres keeps a failed run longer than the others, so what it holds may not be the last. The
@@ -74,7 +75,7 @@ export function lastRuns(rows: Execution[], history: Map<string, PipelineHistory
   for (const h of history?.values() ?? []) {
     const at = live.iso(h.last_run_at)
     const last = of.get(h.pipeline)?.last
-    if (!at || (last?.state && live.isOpen(last.state)) || Date.parse(at) <= (ended.get(h.pipeline) ?? 0)) continue
+    if (!at || (last?.state && isOpen(last.state)) || Date.parse(at) <= (ended.get(h.pipeline) ?? 0)) continue
     of.set(h.pipeline, { open: of.get(h.pipeline)?.open ?? 0, last: { state: h.last_state as ExecutionState | null, at, failed_jobs: 0, kept: false } })
   }
   // A schedule remembers when it last started a run, for good.

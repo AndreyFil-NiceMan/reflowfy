@@ -203,6 +203,7 @@ export interface ErrorHistoryEntry {
   type: string
   message: string
   at?: string | null
+  trace_id?: string | null
   [key: string]: unknown
 }
 
@@ -625,6 +626,7 @@ export interface JobRow {
   attempts: number
   next_attempt_at?: string | null
   processed_records?: number | null
+  parked_sent?: number | null
   error_message?: string | null
   error_traceback?: string | null
   stats?: JobStats | null
@@ -655,7 +657,10 @@ export interface JobStats {
   error_type?: string | null
   started_pipelines?: Record<string, StartedPipeline> | null
   destinations?: number | null
+  destinations_failed_optional?: number | null
   destination_type?: string | null
+  destination_write_time?: number | null
+  records_left?: number | null
   trace_id?: string | null
   [key: string]: unknown
 }

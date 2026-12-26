@@ -157,7 +157,7 @@ def test_health_check_down(tmp_path: Path) -> None:
 
 def test_engine_is_created_once(db_url: str) -> None:
     src = sql_source(db_url, "SELECT 1")
-    assert src._get_engine() is src._get_engine()
+    assert src._get_client() is src._get_client()
 
 
 # -- wire round-trip ----------------------------------------------------------
@@ -177,4 +177,4 @@ def test_source_factory_round_trip_of_a_planned_slice(db_url: str) -> None:
 
 def test_engine_kwargs_reach_create_engine(db_url: str) -> None:
     src = SqlSource(connection_url=db_url, query="SELECT 1", echo=True)
-    assert src._get_engine().echo is True
+    assert src._get_client().echo is True

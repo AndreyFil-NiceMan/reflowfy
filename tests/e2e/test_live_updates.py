@@ -323,3 +323,18 @@ class TestServicesStop:
                 _wait_until_served(f"{API_URL}/executions?limit=1")
         with stream() as answer:
             assert next(events(answer))[0] == "executions"
+
+    def test_a_manager_that_does_not_answer_is_told_as_that(self) -> None:
+        """Frozen, it takes the request and says nothing: whether a run began is not known."""
+        listed = httpx.get(f"{API_URL}/pipelines", timeout=30).json()["pipelines"]
+        run_path = next(p["run_path"] for p in listed if p["name"] == PIPELINE)
+        _docker("pause", MANAGER)
+        try:
+            silent = httpx.get(f"{API_URL}/schedules", timeout=30)
+            assert silent.status_code == 502 and silent.json()["error"], silent.text
+            unknown = httpx.post(f"{API_URL}{run_path}", timeout=120)
+        finally:
+            _docker("unpause", MANAGER)
+            _wait_until_served(f"{REFLOW_MANAGER_URL}/health")
+        assert unknown.status_code == 502, unknown.text
+        assert "could not be asked whether" in unknown.text and "/status before" in unknown.text

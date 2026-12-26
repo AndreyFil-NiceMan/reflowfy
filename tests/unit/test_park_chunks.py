@@ -161,7 +161,7 @@ async def test_terminal_chunk_lifetime(storage, monkeypatch, outcome):
         stats.claim_token = "owner"
         stats.parked_sent = 0
         stats.success = outcome == "completed"
-        await worker._update_job_in_db(job, job, stats)
+        await worker._save_outcome(job, job, stats)
     db.expire_all()
     assert db.get(Job, job).state == outcome
     chunks = list(db.scalars(select(JobRecordChunk).where(JobRecordChunk.job_id == job)))

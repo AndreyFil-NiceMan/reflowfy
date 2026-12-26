@@ -1,5 +1,5 @@
-"""Postgres rows as history rows: one function per table, in the column order of
-``schema.*_COLUMNS``.
+"""Postgres rows as history rows: one function per table, each value under the
+name of its column.
 
 Each takes the row as a route returns it (``public_row``: ``to_dict()`` through
 ``redact_row``), so nothing leaves Postgres that a route would not show: no job payload
@@ -10,32 +10,26 @@ batch for one value, and the sync would send that batch again for ever.
 """
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime
 from functools import lru_cache, partial
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, cast
 
 from reflowfy.analytics import schema
-from reflowfy.store.states import JobState
+from reflowfy.analytics.times import aware
+from reflowfy.observability.metrics import JobOutcome
+from reflowfy.store.states import JobState, was_dropped
 
-Row = Tuple[Any, ...]
+#: One history row: column -> value.
+Row = Dict[str, Any]
 
-#: What a job's outcome is called in history. Postgres has no ``skipped`` state: a job
-#: dropped with ``SkipJob`` is stored ``completed`` with ``stats.skip_reason``.
-SKIPPED = "skipped"
-
-
-def utc(moment: datetime) -> datetime:
-    """A stored time (naive UTC, the database's clock) as an aware UTC datetime: the
-    ClickHouse client reads a naive one in this process's local timezone."""
-    if moment.tzinfo is None:
-        return moment.replace(tzinfo=timezone.utc)
-    return moment.astimezone(timezone.utc)
+#: The outcome of a dropped job (``states.was_dropped``), in history as in the metrics.
+SKIPPED = JobOutcome.SKIPPED.value
 
 
 def _time(value: Any) -> Optional[datetime]:
     if value is None:
         return None
-    return utc(value if isinstance(value, datetime) else datetime.fromisoformat(str(value)))
+    return aware(value if isinstance(value, datetime) else datetime.fromisoformat(str(value)))
 
 
 def _required_time(value: Any, field: str) -> datetime:
@@ -67,7 +61,7 @@ def _stats(row: Mapping[str, Any]) -> Dict[str, Any]:
 
 def outcome_of(state: str, stats: Mapping[str, Any]) -> str:
     """``skipped`` for a job dropped by ``SkipJob``; otherwise its state."""
-    if state == JobState.COMPLETED and stats.get("skip_reason"):
+    if state == JobState.COMPLETED and was_dropped(stats):
         return SKIPPED
     return state
 
@@ -115,49 +109,49 @@ def _started_runs(value: Any) -> Dict[str, int]:
 def job_outcome_row(
     row: Mapping[str, Any], pipeline_name: str, depth: int, traceback_max_chars: int
 ) -> Row:
-    """One finished job (``schema.JOB_COLUMNS``), from ``Job.summary_dict`` redacted;
+    """One finished job (``job_outcomes``), from ``Job.summary_dict`` redacted;
     ``pipeline_name`` and ``depth`` are its execution's. A job cancelled before it ran
     has no stats: zero counts."""
     stats = _stats(row)
     state = _str(row.get("state"))
-    return (
-        _str(row.get("job_id")),
-        _str(row.get("execution_id")),
-        pipeline_name,
-        outcome_of(state, stats),
-        state,
-        _str(stats.get("error_type")),
-        _str(row.get("error_message")),
-        _truncated(row.get("error_traceback"), traceback_max_chars),
-        _int(row.get("batch_number")),
-        _int(row.get("attempts")),
-        _int(stats.get("retry_count")),
-        depth,
-        _int(stats.get("records_input")),
-        _int(stats.get("records_output")),
-        _int(stats.get("records_skipped")),
-        _int(stats.get("records_deduplicated")),
-        _int(stats.get("destinations")),
-        _int(stats.get("destinations_failed_optional")),
-        _str(stats.get("destination_type")),
-        float(stats.get("duration_seconds") or 0) * 1000,
-        float(stats.get("destination_write_time") or 0) * 1000,
-        _counts(stats.get("step_retries")),
-        _error_history(stats.get("error_history")),
-        _str(stats.get("skip_reason")),
-        _counts(stats.get("record_skip_reasons")),
-        _started_runs(stats.get("started_pipelines")),
-        _required_time(row.get("created_at"), "created_at"),
-        _time(row.get("dispatched_at")),
-        _required_time(row.get("completed_at"), "completed_at"),
-        _str(stats.get("trace_id")),
-        bool(stats.get("trace_kept")),
-        _error_trace_ids(stats.get("error_history")),
-    )
+    return {
+        "job_id": _str(row.get("job_id")),
+        "execution_id": _str(row.get("execution_id")),
+        "pipeline_name": pipeline_name,
+        "outcome": outcome_of(state, stats),
+        "state": state,
+        "error_type": _str(stats.get("error_type")),
+        "error_message": _str(row.get("error_message")),
+        "error_traceback": _truncated(row.get("error_traceback"), traceback_max_chars),
+        "batch_number": _int(row.get("batch_number")),
+        "attempts": _int(row.get("attempts")),
+        "retry_count": _int(stats.get("retry_count")),
+        "depth": depth,
+        "records_input": _int(stats.get("records_input")),
+        "records_output": _int(stats.get("records_output")),
+        "records_skipped": _int(stats.get("records_skipped")),
+        "records_deduplicated": _int(stats.get("records_deduplicated")),
+        "destinations": _int(stats.get("destinations")),
+        "destinations_failed_optional": _int(stats.get("destinations_failed_optional")),
+        "destination_type": _str(stats.get("destination_type")),
+        "duration_ms": float(stats.get("duration_seconds") or 0) * 1000,
+        "destination_write_ms": float(stats.get("destination_write_time") or 0) * 1000,
+        "step_retries": _counts(stats.get("step_retries")),
+        "error_history": _error_history(stats.get("error_history")),
+        "skip_reason": _str(stats.get("skip_reason")),
+        "skip_reasons": _counts(stats.get("record_skip_reasons")),
+        "started_pipelines": _started_runs(stats.get("started_pipelines")),
+        "created_at": _required_time(row.get("created_at"), "created_at"),
+        "dispatched_at": _time(row.get("dispatched_at")),
+        "completed_at": _required_time(row.get("completed_at"), "completed_at"),
+        "trace_id": _str(stats.get("trace_id")),
+        "trace_kept": bool(stats.get("trace_kept")),
+        "error_trace_ids": _error_trace_ids(stats.get("error_history")),
+    }
 
 
 def job_step_rows(row: Mapping[str, Any], pipeline_name: str) -> List[Row]:
-    """Each step the job ran (``stats.steps``, ``schema.STEP_COLUMNS``); none for a job
+    """Each step the job ran (``stats.steps``, ``job_steps``); none for a job
     that ran no step."""
     steps = _stats(row).get("steps")
     if not isinstance(steps, list):
@@ -171,76 +165,78 @@ def job_step_rows(row: Mapping[str, Any], pipeline_name: str) -> List[Row]:
         reasons = _counts(step.get("skip_reasons"))
         concurrency = step.get("concurrency")
         rows.append(
-            (
-                _str(row.get("job_id")),
-                _str(row.get("execution_id")),
-                pipeline_name,
-                index,
-                _str(step.get("name")),
-                _str(step.get("mode")),
-                _int(concurrency) if concurrency is not None else None,
-                float(step.get("duration_ms") or 0),
-                _int(step.get("records_in")),
-                _int(step.get("records_out")),
-                sum(reasons.values()),
-                reasons,
-                completed_at,
-            )
+            {
+                "job_id": _str(row.get("job_id")),
+                "execution_id": _str(row.get("execution_id")),
+                "pipeline_name": pipeline_name,
+                "step_index": index,
+                "step_name": _str(step.get("name")),
+                "mode": _str(step.get("mode")),
+                "concurrency": _int(concurrency) if concurrency is not None else None,
+                "duration_ms": float(step.get("duration_ms") or 0),
+                "records_in": _int(step.get("records_in")),
+                "records_out": _int(step.get("records_out")),
+                "records_skipped": sum(reasons.values()),
+                "skip_reasons": reasons,
+                "completed_at": completed_at,
+            }
         )
     return rows
 
 
 def execution_row(row: Mapping[str, Any], job_counts: Mapping[str, int]) -> Row:
-    """One finished execution (``schema.EXECUTION_COLUMNS``). ``job_counts`` are its jobs
+    """One finished execution (``executions``). ``job_counts`` are its jobs
     by history outcome (``outcome_of``): the row's own counters have no cancelled or
     skipped."""
     params = row.get("runtime_params")
-    return (
-        _str(row.get("execution_id")),
-        _str(row.get("pipeline_name")),
-        _str(row.get("state")),
-        _str(row.get("triggered_by")),
-        _str(row.get("mode")),
-        _str(row.get("parent_execution_id")),
-        _int(row.get("depth")),
-        bool(row.get("no_data")),
-        _int(row.get("total_jobs")),
-        job_counts.get(JobState.COMPLETED, 0),
-        job_counts.get(JobState.FAILED, 0),
-        job_counts.get(JobState.DEDUPLICATED, 0),
-        job_counts.get(JobState.CANCELLED, 0),
-        job_counts.get(SKIPPED, 0),
-        _int(row.get("records_in")),
-        _int(row.get("records_out")),
-        _int(row.get("records_skipped")),
-        _int(row.get("records_deduplicated")),
-        row.get("rate_limit"),
-        row.get("record_rate_limit"),
-        _str(row.get("error_message")),
-        _str(row.get("hook_error")),
-        json.dumps(params if params is not None else {}, sort_keys=True, default=str),
-        _required_time(row.get("created_at"), "created_at"),
-        _time(row.get("started_at")),
-        _required_time(row.get("completed_at"), "completed_at"),
-    )
+    return {
+        "execution_id": _str(row.get("execution_id")),
+        "pipeline_name": _str(row.get("pipeline_name")),
+        "state": _str(row.get("state")),
+        "triggered_by": _str(row.get("triggered_by")),
+        "mode": _str(row.get("mode")),
+        "parent_execution_id": _str(row.get("parent_execution_id")),
+        "depth": _int(row.get("depth")),
+        "no_data": bool(row.get("no_data")),
+        "total_jobs": _int(row.get("total_jobs")),
+        "jobs_completed": job_counts.get(JobState.COMPLETED, 0),
+        "jobs_failed": job_counts.get(JobState.FAILED, 0),
+        "jobs_deduplicated": job_counts.get(JobState.DEDUPLICATED, 0),
+        "jobs_cancelled": job_counts.get(JobState.CANCELLED, 0),
+        "jobs_skipped": job_counts.get(SKIPPED, 0),
+        "records_in": _int(row.get("records_in")),
+        "records_out": _int(row.get("records_out")),
+        "records_skipped": _int(row.get("records_skipped")),
+        "records_deduplicated": _int(row.get("records_deduplicated")),
+        "rate_limit": row.get("rate_limit"),
+        "record_rate_limit": row.get("record_rate_limit"),
+        "error_message": _str(row.get("error_message")),
+        "hook_error": _str(row.get("hook_error")),
+        "params_redacted": json.dumps(
+            params if params is not None else {}, sort_keys=True, default=str
+        ),
+        "created_at": _required_time(row.get("created_at"), "created_at"),
+        "started_at": _time(row.get("started_at")),
+        "completed_at": _required_time(row.get("completed_at"), "completed_at"),
+    }
 
 
 def pipeline_start_row(row: Mapping[str, Any]) -> Row:
-    """One child-run request (``schema.START_COLUMNS``); its latest status wins."""
-    return (
-        _str(row.get("execution_id")),
-        _str(row.get("parent_execution_id")),
-        _str(row.get("parent_job_id")),
-        _str(row.get("pipeline_name")),
-        _str(row.get("status")),
-        _int(row.get("records")),
-        _int(row.get("depth")),
-        row.get("rate_limit"),
-        _str(row.get("error")),
-        _required_time(row.get("created_at"), "created_at"),
-        _time(row.get("started_at")),
-        _required_time(row.get("updated_at"), "updated_at"),
-    )
+    """One child-run request (``pipeline_starts``); its latest status wins."""
+    return {
+        "child_execution_id": _str(row.get("execution_id")),
+        "parent_execution_id": _str(row.get("parent_execution_id")),
+        "parent_job_id": _str(row.get("parent_job_id")),
+        "target": _str(row.get("pipeline_name")),
+        "status": _str(row.get("status")),
+        "records": _int(row.get("records")),
+        "depth": _int(row.get("depth")),
+        "rate_limit": row.get("rate_limit"),
+        "error": _str(row.get("error")),
+        "created_at": _required_time(row.get("created_at"), "created_at"),
+        "started_at": _time(row.get("started_at")),
+        "updated_at": _required_time(row.get("updated_at"), "updated_at"),
+    }
 
 
 # ----- values their columns can hold ---------------------------------------------------
@@ -248,29 +244,31 @@ def pipeline_start_row(row: Mapping[str, Any]) -> Row:
 _Fit = Callable[[Any], Any]
 
 
-def fitted(table: str, rows: Sequence[Row]) -> Tuple[List[Row], Dict[str, int]]:
-    """``rows`` with every value one its column can hold, and how many were changed, by
-    column: a number past the column's range is its limit, and text that is not Unicode
-    (half of a surrogate pair, from a cut emoji) has ``?`` in its place."""
+def fitted(table: str, rows: Sequence[Row]) -> Tuple[List[Tuple[Any, ...]], Dict[str, int]]:
+    """``rows`` in the order of ``schema.filled_columns``, with every value one its column
+    can hold, and how many were changed, by column: a number past the column's range is its
+    limit, and text that is not Unicode (half of a surrogate pair, from a cut emoji) has
+    ``?`` in its place. A row that does not hold exactly the table's columns is a
+    ``ValueError``."""
     fits = _fits(table)
     changed: Dict[str, int] = {}
-    good: List[Row] = []
+    good: List[Tuple[Any, ...]] = []
     for row in rows:
-        values = list(row)
-        for index, column, fit in fits:
-            values[index] = fit(row[index])
-            if values[index] is not row[index]:
+        if row.keys() != fits.keys():
+            raise ValueError(f"not {table}'s columns: {sorted(row.keys() ^ fits.keys())}")
+        values = tuple(fit(row[column]) for column, fit in fits.items())
+        for column, value in zip(fits, values):
+            if value is not row[column]:
                 changed[column] = changed.get(column, 0) + 1
-        good.append(tuple(values))
+        good.append(values)
     return good, changed
 
 
 @lru_cache(maxsize=None)
-def _fits(table: str) -> List[Tuple[int, str, _Fit]]:
-    """The columns of ``table`` a value may not fit: position, name and what makes it."""
+def _fits(table: str) -> Dict[str, _Fit]:
+    """What makes a value one its column can hold, by column in the order they are sent."""
     types = schema.column_types(table)
-    fits = [(i, column, _fit(types[column])) for i, column in enumerate(schema.COLUMNS[table])]
-    return [one for one in fits if one[2] is not _as_is]
+    return {column: _fit(types[column]) for column in schema.filled_columns(table)}
 
 
 def _fit(kind: str) -> _Fit:
