@@ -61,10 +61,14 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # its unit tests also run on CI's 3.10, where pytest brings tomli
+    import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 STAMPS = ROOT / ".feature-gates"

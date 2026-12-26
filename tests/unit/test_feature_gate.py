@@ -12,9 +12,6 @@ from pathlib import Path
 
 import pytest
 
-# The gate script needs tomllib, as the machines that run it have.
-pytestmark = pytest.mark.skipif(sys.version_info < (3, 11), reason="the gates run on 3.11+")
-
 REPO = Path(__file__).resolve().parents[2]
 PUSH = json.dumps({"tool_input": {"command": "git push -u origin feature"}})
 
@@ -106,4 +103,4 @@ def test_a_clone_without_main_fails_and_says_what_to_fetch(clone):
 def test_the_repository_names_no_base_of_its_own():
     """A ref in the shared settings exists in the clone it was made in, and in no other."""
     settings = json.loads((REPO / ".claude/settings.json").read_text())
-    assert "REFLOWFY_GATE_BASE" not in settings["env"]
+    assert "REFLOWFY_GATE_BASE" not in settings.get("env", {})
