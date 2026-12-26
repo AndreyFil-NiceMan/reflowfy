@@ -746,6 +746,20 @@ class _Parts:
         return self._itself(value)
 
 
+def targets_of(destination: Any, record: Any) -> List[Any]:
+    """Every destination a routed ``record`` goes to: a plain ``destination`` is the only one."""
+    if isinstance(destination, RecordDestination):
+        return destination.destinations_for(record)
+    return [destination]
+
+
+def all_targets(destination: Any) -> List[Any]:
+    """The distinct destinations a job sends to: a plain ``destination`` is the only one."""
+    if isinstance(destination, RecordDestination):
+        return destination.destinations
+    return [destination]
+
+
 def make_record_destination(
     func: RecordDestinationFn,
     name: str,

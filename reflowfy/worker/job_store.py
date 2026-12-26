@@ -50,7 +50,7 @@ from reflowfy.execution.content_dedup import (
     record_identity,
     release_record_hashes,
 )
-from reflowfy.destinations.record import RecordDestination
+from reflowfy.destinations.record import RecordDestination, targets_of
 from reflowfy.observability.logging import get_logger
 from reflowfy.observability.tracing import inject_trace_context
 from reflowfy.store.db_clock import utc_in, utc_now
@@ -1029,11 +1029,6 @@ class JobStore:
                 identities[id(target)] = destination_identity(target)
             return identities[id(target)]
 
-        def targets_of(record: Any) -> List[Any]:
-            if isinstance(destination, RecordDestination):
-                return list(destination.destinations_for(record))
-            return [destination]
-
         def hash_of(record: Any) -> List[Tuple[Any, bytes]]:
             identity = record_identity(record, dedup_key, runtime_params)
             return [
@@ -1046,7 +1041,7 @@ class JobStore:
                         job_params,
                     ),
                 )
-                for target in targets_of(record)
+                for target in targets_of(destination, record)
             ]
 
         # Off the loop: large records take seconds, and the Kafka heartbeat runs on it.

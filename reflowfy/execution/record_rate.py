@@ -36,7 +36,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
 from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.record_rate import RecordRateStopped
-from reflowfy.destinations.record import RecordDestination
+from reflowfy.destinations.record import targets_of
 from reflowfy.observability.logging import get_logger
 from reflowfy.store import token_bucket
 
@@ -69,12 +69,11 @@ def database_error_fields(error: Exception) -> Dict[str, str]:
 def tokens_for(destination: Any, records: List[Any]) -> int:
     """Record-rate tokens a send takes: one per record per destination it goes to (a
     ``pipeline_destination``, paced ``none``, takes none)."""
-    if isinstance(destination, RecordDestination):
-        return sum(
-            sum(1 for d in destination.destinations_for(record) if d.record_pacing != "none")
-            for record in records
-        )
-    return 0 if destination.record_pacing == "none" else len(records)
+    return sum(
+        target.record_pacing != "none"
+        for record in records
+        for target in targets_of(destination, record)
+    )
 
 
 class LocalBucket:

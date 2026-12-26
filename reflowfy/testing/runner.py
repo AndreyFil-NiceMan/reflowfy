@@ -35,7 +35,7 @@ from reflowfy.core.start_buffer import StartBuffer, collect_starts
 from reflowfy.core.planning import PlannedJob, ResolvedPlan
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.pool import loop_pool_scope
-from reflowfy.destinations.record import RecordDestination
+from reflowfy.destinations.record import targets_of
 from reflowfy.execution.job_runner import (
     log_job_dropped,
     log_skipped_records,
@@ -320,13 +320,9 @@ def _pipeline_targets(destination: Any, records: List[Any]) -> List[Tuple[Any, L
     """The ``pipeline_destination``s among what a job would send to, with their records."""
     from reflowfy.destinations.pipeline import PipelineDestination
 
-    if isinstance(destination, PipelineDestination):
-        return [(destination, list(records))]
-    if not isinstance(destination, RecordDestination):
-        return []
     found: Dict[int, Tuple[Any, List[Any]]] = {}
     for record in records:
-        for target in destination.destinations_for(record):
+        for target in targets_of(destination, record):
             if isinstance(target, PipelineDestination):
                 found.setdefault(id(target), (target, []))[1].append(record)
     return list(found.values())
