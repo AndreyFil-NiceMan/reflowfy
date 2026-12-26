@@ -121,6 +121,49 @@ postgresql://{{ include "reflowfy.postgresql.username" . }}:$(DATABASE_PASSWORD)
 {{- end }}
 
 {{/*
+What the manager and the workers reach the database with.
+*/}}
+{{- define "reflowfy.database.env" -}}
+- name: DATABASE_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "reflowfy.postgresql.secretName" . }}
+      key: {{ include "reflowfy.postgresql.secretKey" . }}
+- name: DATABASE_URL
+  value: {{ include "reflowfy.databaseUrl" . | quote }}
+{{- end }}
+
+{{/*
+A service's connections to the database (`<service>.dbPool`). One left blank is left out: the
+service's own default.
+*/}}
+{{- define "reflowfy.dbPool.env" -}}
+{{- if not (or (kindIs "invalid" .size) (eq (toString .size) "")) }}
+- name: DB_POOL_SIZE
+  value: {{ .size | quote }}
+{{- end }}
+{{- if not (or (kindIs "invalid" .maxOverflow) (eq (toString .maxOverflow) "")) }}
+- name: DB_MAX_OVERFLOW
+  value: {{ .maxOverflow | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
+The Secret (key token) that the chart makes for the rate scheduler, unless
+reflowManager.rateSchedulerSecret names one of yours.
+*/}}
+{{- define "reflowfy.rateScheduler.ownSecret" -}}
+{{- printf "%s-rate-scheduler" .Release.Name }}
+{{- end }}
+{{- define "reflowfy.rateScheduler.tokenEnv" -}}
+- name: REFLOWFY_RATE_SCHEDULER_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.reflowManager.rateSchedulerSecret | default (include "reflowfy.rateScheduler.ownSecret" .) | quote }}
+      key: token
+{{- end }}
+
+{{/*
 Kafka bootstrap servers
 */}}
 {{- define "reflowfy.kafka.bootstrapServers" -}}
@@ -443,11 +486,8 @@ in the access log; nothing decides access by it or by the scheme.
 {{/*
 Keeps a stopping pod serving until the Ingress controller has stopped sending to it. SIGTERM
 arrives before the controller's endpoint list changes, so without this every deploy answered
-502 for a second or two. The grace period is Kubernetes' default 30 s plus this wait.
+502 for a second or two.
 */}}
-{{- define "reflowfy.drain.podSpec" -}}
-terminationGracePeriodSeconds: 35
-{{- end -}}
 {{- define "reflowfy.drain.lifecycle" -}}
 lifecycle:
   preStop:
@@ -510,6 +550,120 @@ Whole Secrets and ConfigMaps as variables (`extraEnvFrom`, `<service>.extraEnvFr
 envFrom:
   {{- toYaml . | nindent 2 }}
 {{- end }}
+{{- end -}}
+
+{{/*
+What the pods of every service carry: `root`, `service` (its values) and `name`. The Service and
+the Deployment find the pods by the first labels, so `podLabels` cannot change those.
+*/}}
+{{- define "reflowfy.podMetadata" -}}
+{{- if or .root.Values.deployTimestamp .service.podAnnotations }}
+annotations:
+  {{- if .root.Values.deployTimestamp }}
+  reflowfy.io/restartedAt: {{ .root.Values.deployTimestamp | quote }}
+  {{- end }}
+  {{- with .service.podAnnotations }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
+{{- end }}
+labels:
+  app: reflowfy-{{ .name }}
+  app.kubernetes.io/instance: {{ .root.Release.Name }}
+  app.kubernetes.io/component: {{ .name }}
+  {{- with omit (.service.podLabels | default dict) "app" "app.kubernetes.io/instance" "app.kubernetes.io/component" }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
+{{- end -}}
+
+{{/*
+The settings every service's pod and container take from the top of values.yaml.
+*/}}
+{{- define "reflowfy.podCommon" -}}
+{{- with .Values.hostAliases }}
+hostAliases:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.podSecurityContext }}
+securityContext:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.global.imagePullSecrets }}
+imagePullSecrets:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end -}}
+{{- define "reflowfy.containerSecurity" -}}
+{{- with .Values.securityContext }}
+securityContext:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/*
+The init container that waits for what a service needs: `root` and `for`, a list of manager,
+database and kafka in the order to wait.
+*/}}
+{{- define "reflowfy.waitFor" -}}
+{{- $scripts := list -}}
+{{- range .for -}}
+{{- $scripts = append $scripts (include (printf "reflowfy.waitFor.%s.script" .) $.root) -}}
+{{- end -}}
+initContainers:
+  - name: wait-for-dependencies
+    image: {{ .root.Values.busybox.image }}
+    command:
+      - sh
+      - -c
+      - |
+        {{- join "\n\n" $scripts | nindent 8 }}
+    env:
+      {{- range .for }}
+      {{- include (printf "reflowfy.waitFor.%s.env" .) $.root | nindent 6 }}
+      {{- end }}
+{{- end -}}
+{{- define "reflowfy.waitFor.manager.script" -}}
+echo "Waiting for ReflowManager at $REFLOW_MANAGER_HOST:$REFLOW_MANAGER_PORT..."
+until nc -w 1 $REFLOW_MANAGER_HOST $REFLOW_MANAGER_PORT </dev/null; do
+  echo "ReflowManager not ready, sleeping 2s..."
+  sleep 2
+done
+echo "ReflowManager is ready!"
+{{- end -}}
+{{- define "reflowfy.waitFor.manager.env" -}}
+- name: REFLOW_MANAGER_HOST
+  value: "{{ .Release.Name }}-reflow-manager"
+- name: REFLOW_MANAGER_PORT
+  value: "{{ .Values.reflowManager.service.port }}"
+{{- end -}}
+{{- define "reflowfy.waitFor.database.script" -}}
+echo "Waiting for PostgreSQL at $DATABASE_HOST:$DATABASE_PORT..."
+until nc -w 1 $DATABASE_HOST $DATABASE_PORT </dev/null; do
+  echo "PostgreSQL not ready, sleeping 2s..."
+  sleep 2
+done
+echo "PostgreSQL is ready!"
+{{- end -}}
+{{- define "reflowfy.waitFor.database.env" -}}
+- name: DATABASE_HOST
+  value: {{ include "reflowfy.postgresql.host" . | quote }}
+- name: DATABASE_PORT
+  value: {{ include "reflowfy.postgresql.port" . | quote }}
+{{- end -}}
+{{- define "reflowfy.waitFor.kafka.script" -}}
+echo "Waiting for Kafka at $KAFKA_BOOTSTRAP_SERVERS..."
+# Extract host and port from the first broker in the list
+first_broker=$(echo $KAFKA_BOOTSTRAP_SERVERS | cut -d, -f1)
+host=$(echo $first_broker | cut -d: -f1)
+port=$(echo $first_broker | cut -d: -f2)
+until nc -w 1 $host $port </dev/null; do
+  echo "Kafka not ready ($host:$port), sleeping 2s..."
+  sleep 2
+done
+echo "Kafka is ready!"
+{{- end -}}
+{{- define "reflowfy.waitFor.kafka.env" -}}
+- name: KAFKA_BOOTSTRAP_SERVERS
+  value: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
 {{- end -}}
 
 {{/*

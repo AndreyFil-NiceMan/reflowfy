@@ -369,6 +369,19 @@ def _check_a_stopping_service_pod_waits_for_the_ingress_to_let_go() -> None:
         assert grace[name] >= int(command[1]) + stopping[name], name
 
 
+class _NoKeyTwice(yaml.SafeLoader):
+    """YAML keeps the last of two equal keys in one map; strict tools refuse the manifest."""
+
+
+def _map_without_a_key_twice(loader: _NoKeyTwice, node: yaml.MappingNode) -> Any:
+    keys = [key.value for key, _ in node.value]
+    assert len(keys) == len(set(keys)), keys
+    return yaml.SafeLoader.construct_mapping(loader, node, deep=True)
+
+
+_NoKeyTwice.add_constructor("tag:yaml.org,2002:map", _map_without_a_key_twice)
+
+
 def _render_file(tmp_path: Path, text: str) -> dict[tuple[str, str], dict[str, Any]]:
     """The rendered objects by kind and name, for these settings in a values file."""
     path = tmp_path / "values.yaml"
@@ -382,7 +395,7 @@ def _render_file(tmp_path: Path, text: str) -> dict[tuple[str, str], dict[str, A
         timeout=120,
     )
     assert rendered.returncode == 0, rendered.stderr
-    docs = [d for d in yaml.safe_load_all(rendered.stdout) if d]
+    docs = [d for d in yaml.load_all(rendered.stdout, _NoKeyTwice) if d]
     return {(d["kind"], d["metadata"]["name"]): d for d in docs}
 
 
