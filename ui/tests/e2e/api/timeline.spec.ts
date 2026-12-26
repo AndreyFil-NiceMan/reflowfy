@@ -1,0 +1,624 @@
+import type { Page } from '@playwright/test'
+import type { ExecutionRow } from '../../../src/api/schema'
+import { execution, history, historyStatus, listedPipeline, stats, SCHEDULE, type FakeApi } from '../../fake/api'
+import { expect, open, stopClocks, test } from '../fixtures'
+import type { Served } from '../server'
+
+// Noon of a day without a change of the clock, by the reader's own clock whatever its zone.
+const NOW = new Date(2026, 11, 17, 12, 0).getTime()
+const MIN = 60_000
+const HOUR = 60 * MIN
+/** `minutes` before now, as the manager writes a time. */
+const at = (minutes: number) => new Date(NOW - minutes * MIN).toISOString().replace('Z', '')
+
+/** A run that began and ended so many minutes ago; `ended` null: still open. */
+const run = (execution_id: string, began: number, ended: number | null, over: Partial<ExecutionRow> = {}) =>
+  execution({
+    execution_id,
+    state: ended === null ? 'running' : 'completed',
+    created_at: at(began),
+    started_at: at(began),
+    completed_at: ended === null ? null : at(ended),
+    total_jobs: 10,
+    jobs_dispatched: 10,
+    jobs_completed: 10,
+    ...over,
+  })
+
+test.use({ seed: false })
+test.beforeEach(({ page, api }) => stopClocks(page, api, NOW))
+
+const timeline = (page: Page) => page.getByRole('region', { name: 'Timeline' })
+const plot = (page: Page) => page.getByRole('group', { name: /^Run timeline/ })
+const row = (page: Page, pipeline: string) => page.locator(`[data-pipeline="${pipeline}"]`)
+const folder = (page: Page, name: string) => page.locator(`[data-folder="${name}"]`)
+const bar = (page: Page, id: string) => page.locator(`[data-run="${id}"]`)
+const legend = (page: Page, state: string) => page.getByRole('group', { name: 'Show runs by state' }).getByRole('button', { name: new RegExp(`^${state}`) })
+const range = (page: Page) => page.locator('.range-button')
+const filter = (page: Page) => page.getByRole('searchbox', { name: 'Filter pipelines' })
+const tip = (page: Page) => page.locator('.rt-tip')
+
+async function show(page: Page, api: FakeApi, server: Served, runs: ExecutionRow[], route = '/') {
+  api.db.executions = runs
+  await open(page, route, server)
+  if (runs.length) await expect(page.locator('.rt-bar').first()).toBeVisible()
+}
+
+/** Where a time is on the axis, in page pixels, in a view from `from` to `to`. */
+async function axisOf(page: Page, from = NOW - 6 * HOUR, to = NOW + HOUR) {
+  const box = (await page.locator('.rt-axis .rt-track').boundingBox())!
+  return { ...box, left: box.x, x: (t: number) => box.x + ((t - from) / (to - from)) * box.width, right: box.x + box.width, under: box.y + box.height + 12 }
+}
+
+const boxOf = async (page: Page, id: string) => (await bar(page, id).boundingBox())!
+
+test.describe('a run as a bar', () => {
+  test('is as long as it took, named by its state, start, length and jobs', async ({ page, api, server }) => {
+    await show(page, api, server, [
+      run('a', 300, 270),
+      run('b', 240, 180, { state: 'failed', jobs_completed: 7, jobs_failed: 3, pipeline_name: 'billing' }),
+      run('c', 120, 60, { state: 'cancelled', jobs_completed: 2, pipeline_name: 'crm_sync' }),
+      run('d', 30, null, { state: 'paused', jobs_completed: 4, pipeline_name: 'invoices' }),
+      run('e', 10, null, { state: 'pending', total_jobs: 0, jobs_dispatched: 0, jobs_completed: 0, plan_complete: false, pipeline_name: 'planned' }),
+    ])
+    for (const [id, name] of [
+      ['a', 'orders_sync: Completed, started 07:00, 30m 00s, 10 jobs'],
+      ['b', 'billing: Failed, started 08:00, 1h 00m, 10 jobs, 3 failed'],
+      ['c', 'crm_sync: Cancelled, started 10:00, 1h 00m, 10 jobs'],
+      ['d', 'invoices: Paused, started 11:30, 30m 00s, 10 jobs'],
+      ['e', 'planned: Planning, started 11:50, 10m 00s, Planning jobs…'],
+    ])
+      await expect(bar(page, id)).toHaveAccessibleName(name)
+
+    const axis = await axisOf(page)
+    const b = await boxOf(page, 'b')
+    expect(Math.abs(b.x - axis.x(NOW - 4 * HOUR))).toBeLessThan(2)
+    expect(Math.abs(b.x + b.width - axis.x(NOW - 3 * HOUR))).toBeLessThan(2)
+    for (const [state, n] of [['Completed', 1], ['Running', 1], ['Failed', 1], ['Paused', 1], ['Cancelled', 1], ['Scheduled', 0]] as const) await expect(legend(page, state)).toHaveText(`${state} ${n}`)
+    await expect(timeline(page)).toContainText('5 runs · 7 hours in view')
+  })
+
+  test('counts the jobs of a run under way as far as it has room, and says when it will be done', async ({ page, api, server }) => {
+    const rows = [
+      run('wide', 200, null, { pipeline_name: 'wide', total_jobs: 1000, jobs_completed: 400 }),
+      run('mid', 50, null, { pipeline_name: 'mid', total_jobs: 1000, jobs_completed: 250, jobs_failed: 5 }),
+      run('small', 5, null, { pipeline_name: 'small', total_jobs: 10, jobs_completed: 5 }),
+      run('slow', 45, null, { pipeline_name: 'slow', total_jobs: 1000, jobs_completed: 45 }),
+      // From before a run's start was kept: it counts from its creation.
+      run('old', 45, null, { pipeline_name: 'old', started_at: null, total_jobs: 100, jobs_completed: 50 }),
+      run('soon', 40, null, { pipeline_name: 'soon', total_jobs: 41, jobs_completed: 40 }),
+    ]
+    const rates = { wide: 20, mid: 25, slow: 1, soon: 60, small: 1, old: 5 }
+    for (const r of rows) api.db.stats.set(r.execution_id, stats(r, { jobs_per_minute: Array<number>(30).fill(rates[r.execution_id as keyof typeof rates]) }))
+    await show(page, api, server, rows)
+    await expect(bar(page, 'wide')).toHaveText('400 / 1,000')
+    await expect(bar(page, 'mid')).toHaveText('25%')
+    await expect(bar(page, 'small')).toHaveText('')
+    // A run with failed jobs that goes on is marked.
+    await expect(bar(page, 'mid').locator('u')).toBeAttached()
+    await expect(bar(page, 'wide').locator('u')).toHaveCount(0)
+    // 600 left at 20 a minute; at 1 a minute it ends past the edge.
+    await expect(row(page, 'wide').locator('.rt-eta')).toHaveCount(1)
+    await expect(row(page, 'slow').locator('.rt-eta')).toHaveText(/^until Tomorrow 03:55$/)
+    await expect(row(page, 'mid').locator('.rt-eta')).toBeVisible()
+    await expect(row(page, 'soon').locator('.rt-eta')).toHaveCount(0)
+    await expect(row(page, 'old').locator('.rt-eta')).toBeVisible()
+    const axis = await axisOf(page)
+    const eta = (await row(page, 'mid').locator('.rt-eta').boundingBox())!
+    expect(Math.abs(eta.x + eta.width - axis.x(NOW + 29.8 * MIN))).toBeLessThan(2)
+  })
+
+  test('has a lane of its own while others of its pipeline are under way, four at most', async ({ page, api, server }) => {
+    await show(page, api, server, [run('a', 300, 100), run('b', 280, 90), run('c', 80, 40), ...[1, 2, 3, 4, 5].map((n) => run(`x${n}`, 300 - n, 100, { pipeline_name: 'busy' }))])
+    const [a, b, c] = [await boxOf(page, 'a'), await boxOf(page, 'b'), await boxOf(page, 'c')]
+    expect(b.y).toBeGreaterThanOrEqual(a.y + a.height)
+    expect(c.y).toBe(a.y)
+    const tops = await Promise.all([1, 2, 3, 4, 5].map(async (n) => (await boxOf(page, `x${n}`)).y))
+    expect(new Set(tops).size).toBe(4)
+    expect(tops[4]).toBe(tops[3])
+  })
+
+  test('is told about under the pointer, and no longer once it leaves', async ({ page, api, server }) => {
+    await show(page, api, server, [
+      run('a', 300, 200, { jobs_completed: 8, jobs_failed: 2, state: 'failed', triggered_by: 'schedule', records_out: 12_345 }),
+      run('b', 60, null, { pipeline_name: 'unplanned', total_jobs: 0, jobs_dispatched: 0, jobs_completed: 0, plan_complete: false, records_out: null, records_in: null, records_skipped: null, records_deduplicated: null }),
+    ])
+    await bar(page, 'a').hover()
+    await expect(tip(page)).toContainText('orders_sync')
+    await expect(tip(page)).toContainText('Failed')
+    await expect(tip(page)).toContainText('Started07:00, schedule')
+    await expect(tip(page)).toContainText('Took1h 40m')
+    await expect(tip(page)).toContainText('Jobs10 of 10')
+    await expect(tip(page)).toContainText('Failed jobs2')
+    await expect(tip(page)).toContainText('Records out12.3k')
+    await bar(page, 'b').hover()
+    await expect(tip(page)).toContainText('Running for1h 00m')
+    await expect(tip(page)).toContainText('JobsPlanning jobs…')
+    await expect(tip(page)).not.toContainText('Records out')
+    await page.mouse.move(5, 5)
+    await expect(tip(page)).toBeHidden()
+    await expect(page.locator('.rt-cross')).toHaveCount(0)
+  })
+
+  test('is told about above the pointer low on the page, and inside its right edge', async ({ page, api, server }) => {
+    const names = Array.from({ length: 16 }, (_, i) => `p${String(i).padStart(2, '0')}`)
+    await show(page, api, server, names.map((n) => run(n, 40, null, { pipeline_name: n })))
+    await bar(page, 'p15').scrollIntoViewIfNeeded()
+    await page.evaluate(() => window.scrollTo(0, 0))
+    // The lowest bar that is on the screen.
+    const boxes = await Promise.all(names.map((n) => boxOf(page, n)))
+    const low = boxes.filter((b) => b.y + b.height < 700).at(-1)!
+    expect(low.y).toBeGreaterThan(720 * 0.6)
+    await page.mouse.move(low.x + low.width / 2, low.y + low.height / 2)
+    const told = (await tip(page).boundingBox())!
+    expect(told.y + told.height).toBeLessThanOrEqual(low.y + low.height / 2)
+    expect(told.x + told.width).toBeLessThanOrEqual(1280)
+  })
+})
+
+test.describe('many short runs', () => {
+  /** Twenty runs of a second, 12 s apart, from two hours ago. */
+  const burst = (pipeline_name: string, stateOf: (i: number) => ExecutionRow['state']) =>
+    Array.from({ length: 20 }, (_, i) =>
+      run(`${pipeline_name}-${i}`, 119.5 - i / 5, 119.5 - i / 5 - 1 / 60, { pipeline_name, state: stateOf(i), jobs_completed: stateOf(i) === 'completed' ? 10 : 8, jobs_failed: stateOf(i) === 'failed' ? 2 : 0 }),
+    )
+
+  test('are one block that says how many and how they went, and zooms in on them', async ({ page, api, server }) => {
+    await show(page, api, server, [
+      ...burst('orders_sync', (i) => (i === 3 ? 'failed' : i === 4 ? 'cancelled' : 'completed')),
+      ...burst('billing', () => 'failed'),
+      ...burst('crm_sync', () => 'cancelled'),
+    ])
+    const block = row(page, 'orders_sync').getByRole('button')
+    await expect(block).toHaveCount(1)
+    await expect(block).toHaveText('20')
+    await expect(block).toHaveAccessibleName('orders_sync: 20 runs from 10:00, 1 failed, 1 cancelled. Zoom in on them')
+    await expect(block).toHaveClass(/rt-completed/)
+    await expect(block.locator('u')).toBeAttached()
+    await expect(row(page, 'billing').getByRole('button')).toHaveClass(/rt-failed/)
+    await expect(row(page, 'crm_sync').getByRole('button')).toHaveClass(/rt-cancelled/)
+    await expect(row(page, 'crm_sync').getByRole('button')).toHaveAccessibleName(/, 0 failed, 20 cancelled\. /)
+
+    await block.hover()
+    await expect(tip(page)).toContainText('Runs20')
+    await expect(tip(page)).toContainText('Failed runs1')
+    await expect(tip(page)).toContainText('Cancelled runs1')
+    await expect(tip(page)).toContainText('Jobs finished198')
+    await expect(tip(page)).toContainText('From10:00')
+    await expect(tip(page)).toContainText('To10:04')
+    await expect(tip(page)).toContainText('Click to zoom in on them')
+
+    await block.click()
+    await expect(row(page, 'orders_sync').getByRole('button')).toHaveCount(20)
+    await expect(range(page)).toHaveText('Today 10:00 to 10:04')
+    await expect(bar(page, 'orders_sync-3')).toHaveAccessibleName(/: Failed, started 10:01, 1s, 10 jobs, 2 failed$/)
+  })
+
+  test('that all went well are said to have, with none failed or cancelled', async ({ page, api, server }) => {
+    await show(page, api, server, burst('orders_sync', () => 'completed'))
+    const block = row(page, 'orders_sync').getByRole('button')
+    await expect(block).toHaveAccessibleName('orders_sync: 20 runs from 10:00, 0 failed. Zoom in on them')
+    await block.hover()
+    await expect(tip(page)).toContainText('Runs20')
+    await expect(tip(page)).not.toContainText('Failed runs')
+    await expect(tip(page)).not.toContainText('Cancelled runs')
+  })
+
+  test('all day long are blocks beside each other, none over another', async ({ page, api, server }) => {
+    await show(page, api, server, Array.from({ length: 180 }, (_, i) => run(`r${String(i).padStart(3, '0')}`, 2 + i * 1.9, 1.9 + i * 1.9)))
+    await expect(legend(page, 'Completed')).toHaveText('Completed 180')
+    const boxes = await row(page, 'orders_sync').locator('.rt-bar').evaluateAll((all) => all.map((b) => b.getBoundingClientRect()).map((b) => [b.left, b.right]))
+    expect(boxes.length).toBeGreaterThan(5)
+    expect(boxes.length).toBeLessThan(60)
+    for (let i = 1; i < boxes.length; i++) expect(boxes[i][0]).toBeGreaterThan(boxes[i - 1][1])
+  })
+})
+
+test.describe('the rows', () => {
+  const project = (api: FakeApi) => {
+    api.db.pipelines = [
+      listedPipeline({ name: 'orders_sync', folder: 'sales' }),
+      listedPipeline({ name: 'returns', folder: 'sales' }),
+      listedPipeline({ name: 'invoices', folder: 'finance' }),
+      listedPipeline({ name: 'archive', folder: 'finance' }),
+      listedPipeline({ name: 'crm_sync', folder: 'crm' }),
+    ]
+  }
+  const runs = () => [
+    run('ok', 300, 280, { pipeline_name: 'orders_sync' }),
+    run('bad', 200, 180, { pipeline_name: 'returns', state: 'failed', jobs_completed: 6, jobs_failed: 4 }),
+    run('late', 170, 150, { pipeline_name: 'returns' }),
+    run('inv', 100, 90, { pipeline_name: 'invoices' }),
+    run('arc', 100, null, { pipeline_name: 'archive', jobs_completed: 3 }),
+    run('crm', 100, 90, { pipeline_name: 'crm_sync' }),
+    run('gone', 100, 90, { pipeline_name: 'a_deleted_one' }),
+  ]
+  const order = (page: Page) => page.locator('[data-folder], [data-pipeline]').evaluateAll((all) => all.map((r) => (r as HTMLElement).dataset.folder ?? (r as HTMLElement).dataset.pipeline))
+  const end = (page: Page, pipeline: string) => row(page, pipeline).locator('.rt-end')
+
+  test('have what failed first, then what runs, then the names, folders and those in none alike', async ({ page, api, server }) => {
+    project(api)
+    await show(page, api, server, runs())
+    await expect.poll(() => order(page)).toEqual(['sales', 'returns', 'orders_sync', 'finance', 'archive', 'invoices', 'a_deleted_one', 'crm', 'crm_sync'])
+    await expect(end(page, 'returns')).toHaveText('480%')
+    await expect(end(page, 'orders_sync')).toHaveText('100%')
+    // The folder's are those of its pipelines.
+    await expect(folder(page, 'sales').locator('.rt-end')).toHaveText('486.6%')
+    await expect(row(page, 'returns').getByRole('link', { name: 'returns' })).toHaveAttribute('href', '#/pipelines/returns')
+  })
+
+  test('of a closed folder are one line of when they ran, after a reload too', async ({ page, api, server }) => {
+    project(api)
+    await show(page, api, server, runs())
+    const sales = page.getByRole('button', { name: 'sales/, 2 pipelines' })
+    await expect(sales).toHaveAttribute('aria-expanded', 'true')
+    await expect(folder(page, 'sales').locator('.rt-strip')).toHaveCount(0)
+    await sales.click()
+    await expect(row(page, 'returns')).toHaveCount(0)
+    await expect(row(page, 'invoices')).toBeVisible()
+    await expect(folder(page, 'sales').locator('.rt-strip.rt-failed')).toHaveCount(1)
+    await expect(folder(page, 'sales').locator('.rt-strip.rt-completed')).toHaveCount(2)
+
+    await page.reload()
+    await expect(sales).toHaveAttribute('aria-expanded', 'false')
+    await expect(row(page, 'returns')).toHaveCount(0)
+    await sales.click()
+    await expect(row(page, 'returns')).toBeVisible()
+  })
+
+  test('close and open together', async ({ page, api, server }) => {
+    project(api)
+    await show(page, api, server, runs())
+    await page.getByRole('button', { name: 'Close all folders' }).click()
+    await expect.poll(() => order(page)).toEqual(['sales', 'finance', 'a_deleted_one', 'crm'])
+    await page.getByRole('button', { name: 'Open all folders' }).click()
+    await expect.poll(() => order(page)).toHaveLength(9)
+  })
+
+  test('of a closed folder put the runs that touch together', async ({ page, api, server }) => {
+    project(api)
+    await show(page, api, server, [run('a', 300, 200, { pipeline_name: 'orders_sync' }), run('b', 250, 150, { pipeline_name: 'returns' }), run('c', 240, 230, { pipeline_name: 'returns' }), run('d', 60, 30, { pipeline_name: 'orders_sync' })])
+    await page.getByRole('button', { name: 'sales/, 2 pipelines' }).click()
+    const strips = folder(page, 'sales').locator('.rt-strip')
+    await expect(strips).toHaveCount(2)
+    const axis = await axisOf(page)
+    const first = (await strips.first().boundingBox())!
+    expect(Math.abs(first.x - axis.x(NOW - 5 * HOUR))).toBeLessThan(2)
+    expect(Math.abs(first.x + first.width - axis.x(NOW - 2.5 * HOUR))).toBeLessThan(2)
+  })
+
+  test('are all open when what the browser kept cannot be read', async ({ page, api, server }) => {
+    await page.addInitScript(() => localStorage.setItem('reflowfy.overview.closed-folders', '{not json'))
+    project(api)
+    await show(page, api, server, runs())
+    await expect(row(page, 'returns')).toBeVisible()
+  })
+
+  test('are filtered by name or folder, in closed folders too', async ({ page, api, server }) => {
+    project(api)
+    await show(page, api, server, runs())
+    await page.getByRole('button', { name: 'finance/, 2 pipelines' }).click()
+    await filter(page).fill('  FINANCE ')
+    await expect.poll(() => order(page)).toEqual(['finance', 'archive', 'invoices'])
+    await expect(page.getByRole('button', { name: 'finance/, 2 pipelines' })).toBeDisabled()
+    await expect(timeline(page)).toContainText('2 runs ·')
+    await filter(page).fill('s')
+    // One folder is found by its name, the others by a pipeline's.
+    await expect.poll(() => order(page)).toEqual(['sales', 'returns', 'orders_sync', 'crm', 'crm_sync', 'finance', 'invoices'])
+    await expect(page.getByRole('button', { name: 'Close all folders' })).toBeDisabled()
+    await filter(page).fill('nothing like it')
+    await expect(timeline(page)).toContainText('No run in this range matches the filters. Zoom out or go back to live.')
+    await filter(page).fill('')
+    await expect(row(page, 'invoices')).toHaveCount(0)
+    await expect(row(page, 'returns')).toBeVisible()
+  })
+
+  test('lose the runs of a state the legend turns off, and keep their numbers', async ({ page, api, server }) => {
+    project(api)
+    await show(page, api, server, runs())
+    await expect(legend(page, 'Completed')).toHaveAttribute('aria-pressed', 'true')
+    await expect(legend(page, 'Completed')).toHaveAttribute('title', 'Hide completed runs')
+    await legend(page, 'Completed').click()
+    await expect(legend(page, 'Completed')).toHaveAttribute('title', 'Show completed runs')
+    await expect(row(page, 'orders_sync')).toHaveCount(0)
+    await expect(bar(page, 'late')).toHaveCount(0)
+    await expect(bar(page, 'bad')).toBeVisible()
+    await expect(end(page, 'returns')).toHaveText('480%')
+    // How many there are is said of those that are hidden too.
+    await expect(legend(page, 'Completed')).toHaveText('Completed 5')
+    await legend(page, 'Failed').click()
+    await legend(page, 'Running').click()
+    await expect(timeline(page)).toContainText('No run in this range matches the filters.')
+    await legend(page, 'Completed').click()
+    await expect(bar(page, 'late')).toBeVisible()
+  })
+
+  test('are none in a range nothing ran in', async ({ page, api, server }) => {
+    await show(page, api, server, [])
+    await expect(timeline(page)).toContainText('No run in this range. Zoom out or go back to live.')
+    await expect(timeline(page)).toContainText('0 runs · 7 hours in view')
+  })
+})
+
+test.describe('scheduled runs', () => {
+  const schedule = (over: Partial<typeof SCHEDULE>) => ({ ...SCHEDULE, last_triggered_at: null, next_run_at: at(-10), upcoming_runs: [], ...over })
+  /** A cron that fires `minutes` after now, once a day. */
+  const daily = (minutes: number) => {
+    const d = new Date(NOW + minutes * MIN)
+    return `${d.getUTCMinutes()} ${d.getUTCHours()} * * *`
+  }
+
+  test('are ahead of now, one by one or together, and say when and by which schedule', async ({ page, api, server }) => {
+    api.db.schedules = [
+      schedule({ pipeline_name: 'orders_sync', schedule_name: 'lunch', cron_expression: daily(30) }),
+      schedule({ pipeline_name: 'billing', schedule_name: 'often', cron_expression: '*/2 * * * *', next_run_at: at(-2) }),
+      schedule({ pipeline_name: 'billing', schedule_name: 'too', cron_expression: daily(14), next_run_at: at(-14) }),
+      schedule({ pipeline_name: 'resting', schedule_name: 'p', cron_expression: '* * * * *', paused: true }),
+      schedule({ pipeline_name: 'dropped', schedule_name: 'd', cron_expression: '* * * * *', enabled: false }),
+    ]
+    await show(page, api, server, [])
+    const one = row(page, 'orders_sync').getByRole('button')
+    await expect(one).toHaveAccessibleName('orders_sync: scheduled at 12:30')
+    const axis = await axisOf(page)
+    expect(Math.abs((await one.boundingBox())!.x - axis.x(NOW + 30 * MIN))).toBeLessThan(2)
+    await one.hover()
+    await expect(tip(page)).toContainText('orders_syncScheduled12:30, in 30 minSchedulelunch')
+    await one.click()
+    await expect(range(page)).toHaveText('Last 6 hours')
+
+    await expect(row(page, 'resting')).toHaveCount(0)
+    await expect(row(page, 'dropped')).toHaveCount(0)
+    await expect(legend(page, 'Scheduled')).toHaveText('Scheduled 32')
+
+    const first = row(page, 'billing').getByRole('button').first()
+    await expect(first).toHaveAccessibleName(/^billing: \d+ scheduled runs from 12:02$/)
+    const n = Number(/(\d+) scheduled/.exec((await first.getAttribute('aria-label'))!)![1])
+    await expect(first).toHaveText(String(n))
+    await first.hover()
+    await expect(tip(page)).toContainText(`Scheduled runs${n}First12:02, in 2 min`)
+    await expect(tip(page)).toContainText(/Scheduleoften(, too)?$/)
+    await first.click()
+    await expect(range(page)).toHaveText('Today 11:59 to 12:30')
+    await expect(row(page, 'billing').getByRole('button', { name: 'billing: scheduled at 12:04' })).toBeVisible()
+  })
+
+  test('of a cron only the manager can read are the times it named', async ({ page, api, server }) => {
+    api.db.schedules = [
+      schedule({ pipeline_name: 'named', schedule_name: 'last', cron_expression: '0 0 L * *', next_run_at: at(-20), upcoming_runs: [at(-20), at(-45), at(-600)] }),
+      schedule({ pipeline_name: 'next', schedule_name: 'only', cron_expression: '0 0 L * *', next_run_at: at(-20) }),
+      schedule({ pipeline_name: 'far', schedule_name: 'only', cron_expression: '0 0 L * *', next_run_at: at(-600) }),
+    ]
+    await show(page, api, server, [])
+    await expect(row(page, 'named').getByRole('button')).toHaveCount(2)
+    await expect(row(page, 'named').getByRole('button').last()).toHaveAccessibleName('named: scheduled at 12:45')
+    await expect(row(page, 'next').getByRole('button')).toHaveAccessibleName('next: scheduled at 12:20')
+    await expect(row(page, 'far')).toHaveCount(0)
+  })
+
+  test('are left out when the legend turns them off, or the filter does not name them', async ({ page, api, server }) => {
+    api.db.schedules = [schedule({ pipeline_name: 'orders_sync', cron_expression: daily(30) }), schedule({ pipeline_name: 'billing', cron_expression: daily(40), next_run_at: at(-40) })]
+    await show(page, api, server, [run('a', 60, 30)])
+    await expect(row(page, 'orders_sync').getByRole('button')).toHaveCount(2)
+    await filter(page).fill('orders')
+    await expect(legend(page, 'Scheduled')).toHaveText('Scheduled 1')
+    await filter(page).fill('')
+    await legend(page, 'Scheduled').click()
+    await expect(row(page, 'billing')).toHaveCount(0)
+    await expect(row(page, 'orders_sync').getByRole('button')).toHaveCount(1)
+  })
+})
+
+test.describe('the pointer', () => {
+  test('dragged across the plot zooms to what it crossed, either way', async ({ page, api, server }) => {
+    await show(page, api, server, [run('a', 300, 100)])
+    const axis = await axisOf(page)
+    const y = axis.under
+    await page.mouse.move(axis.x(NOW - 3 * HOUR), y)
+    await expect(page.locator('.rt-cross')).toBeVisible()
+    await expect(page.locator('.rt-over.is-axis')).toHaveText(/^(09:00|08:59)$/)
+    await page.mouse.down()
+    await page.mouse.move(axis.x(NOW - 3 * HOUR) + 3, y)
+    await expect(page.locator('.rt-brush')).toHaveCount(0)
+    await page.mouse.move(axis.x(NOW - HOUR), y, { steps: 4 })
+    await expect(page.locator('.rt-brush')).toBeVisible()
+    await expect(page.locator('.rt-cross')).toHaveCount(0)
+    await expect(page.locator('.rt-over.is-axis')).toHaveText(/^(09:00|08:59) – (11:00|10:59)$/)
+    await page.mouse.up()
+    await expect(range(page)).toHaveText(/^Today (09:00|08:59) to (11:00|10:59)$/)
+    await expect(timeline(page)).toContainText('2 hours in view')
+    // The drag crossed the bar, and did not open it.
+    await expect(page.getByRole('complementary', { name: /^Run of/ })).toHaveCount(0)
+
+    // From right to left, and off the end of the axis: until its end.
+    await page.mouse.move(axis.left + axis.width / 2, y)
+    await page.mouse.down()
+    await page.mouse.move(axis.left - 60, y, { steps: 4 })
+    await page.mouse.up()
+    await expect(timeline(page)).toContainText('1 hour in view')
+    await expect(range(page)).toHaveText(/^Today (09:00|08:59) to (10:00|09:59)$/)
+  })
+
+  test('that ends a drag on a bar does not open it, and the next click does', async ({ page, api, server }) => {
+    await show(page, api, server, [run('a', 300, 60)])
+    const b = await boxOf(page, 'a')
+    const y = b.y + b.height / 2
+    await page.mouse.move(b.x + 40, y)
+    await page.mouse.down()
+    await page.mouse.move(b.x + b.width - 40, y, { steps: 4 })
+    await expect(tip(page)).toHaveCount(0)
+    await page.mouse.up()
+    await expect(range(page)).toContainText(' to ')
+    await expect(page.getByRole('complementary', { name: /^Run of/ })).toHaveCount(0)
+    await bar(page, 'a').click()
+    await expect(page.getByRole('complementary', { name: 'Run of orders_sync' })).toBeVisible()
+  })
+
+  test('does not zoom when the drag is given up, comes back, or is not a drag', async ({ page, api, server }) => {
+    await show(page, api, server, [run('a', 300, 100)])
+    const axis = await axisOf(page)
+    const from = async (x: number, y = axis.under, button: 'left' | 'right' = 'left') => {
+      await page.mouse.move(x, y)
+      await page.mouse.down({ button })
+      await page.mouse.move(x + 150, y, { steps: 3 })
+    }
+    const mid = axis.left + 200
+    // Escape.
+    await from(mid)
+    await expect(page.locator('.rt-brush')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.rt-brush')).toHaveCount(0)
+    await page.mouse.up()
+    await expect(range(page)).toHaveText('Last 6 hours')
+    // Back to where it began.
+    await from(mid)
+    await page.mouse.move(mid + 2, axis.under, { steps: 3 })
+    await page.mouse.up()
+    await expect(range(page)).toHaveText('Last 6 hours')
+    // Another button, the names beside the plot, and the filter.
+    await from(mid, axis.under, 'right')
+    await expect(page.locator('.rt-brush')).toHaveCount(0)
+    await page.mouse.up({ button: 'right' })
+    const name = (await row(page, 'orders_sync').locator('.rt-name').boundingBox())!
+    await from(name.x + name.width - 20, name.y + name.height - 3)
+    await expect(page.locator('.rt-brush')).toHaveCount(0)
+    await page.mouse.up()
+    // The browser takes the pointer away: only its event says so.
+    await from(mid)
+    await plot(page).dispatchEvent('pointercancel')
+    await expect(page.locator('.rt-brush')).toHaveCount(0)
+    await page.mouse.up()
+    await expect(range(page)).toHaveText('Last 6 hours')
+  })
+
+  test('twice on an empty place zooms out around it, on a bar does not', async ({ page, api, server }) => {
+    await show(page, api, server, [run('a', 180, 100)], `/?from=${NOW - 4 * HOUR}&to=${NOW - HOUR}`)
+    const axis = await axisOf(page, NOW - 4 * HOUR, NOW - HOUR)
+    await page.mouse.dblclick(axis.x(NOW - 2.5 * HOUR), axis.y + axis.height / 2)
+    await expect(timeline(page)).toContainText('6 hours in view')
+    await expect(range(page)).toHaveText(/^Today (06:30|06:29) to (12:30|12:29)$/)
+    await bar(page, 'a').dblclick()
+    await expect(page.getByRole('complementary', { name: 'Run of orders_sync' })).toBeVisible()
+    await expect(timeline(page)).toContainText('6 hours in view')
+    const name = (await row(page, 'orders_sync').locator('.rt-name').boundingBox())!
+    await page.mouse.dblclick(name.x + name.width - 10, name.y + name.height - 3)
+    await expect(timeline(page)).toContainText('6 hours in view')
+  })
+
+  test('says the second it is at in a short range, inside the edges of the axis', async ({ page, api, server }) => {
+    await show(page, api, server, [run('a', 180, 1)], `/?from=${NOW - 30 * MIN}&to=${NOW - 20 * MIN}`)
+    const axis = await axisOf(page)
+    const flag = page.locator('.rt-over.is-axis .rt-flag')
+    await page.mouse.move(axis.left + axis.width / 2, axis.under)
+    await expect(flag).toHaveText(/^11:(35:0[0-2]|34:5[89])$/)
+    await page.mouse.move(axis.right - 1, axis.under)
+    await expect(flag).toHaveText(/^11:39:5\d$/)
+    const f = (await flag.boundingBox())!
+    expect(f.x + f.width).toBeLessThanOrEqual(axis.right + 1)
+    await page.mouse.move(axis.left + 1, axis.under)
+    await expect(flag).toHaveText(/^11:30:0\d$/)
+    expect((await flag.boundingBox())!.x).toBeGreaterThanOrEqual(axis.left - 1)
+    // Over the names there is no time to tell.
+    await page.mouse.move(axis.left - 30, axis.under)
+    await expect(flag).toHaveCount(0)
+  })
+})
+
+test.describe('the wheel', () => {
+  test('with Ctrl zooms at the pointer, in and out, one step to undo', async ({ page, api, server }) => {
+    await show(page, api, server, [run('a', 180, 170)])
+    const b = await boxOf(page, 'a')
+    await page.mouse.move(b.x + 1, b.y + 5)
+    await page.keyboard.down('Control')
+    for (let i = 0; i < 6; i++) await page.mouse.wheel(0, -100)
+    await page.keyboard.up('Control')
+    // Six times e^-0.24 of 7 hours.
+    await expect(timeline(page)).toContainText('1.7 hours in view')
+    // What was under the pointer still is.
+    expect(Math.abs((await boxOf(page, 'a')).x - b.x)).toBeLessThan(3)
+    await page.keyboard.down('Control')
+    await page.mouse.wheel(0, 100)
+    await page.keyboard.up('Control')
+    await expect(timeline(page)).toContainText('2.1 hours in view')
+    await page.getByRole('button', { name: 'Back to the previous range' }).click()
+    await expect(range(page)).toHaveText('Last 6 hours')
+    await expect(page.getByRole('button', { name: 'Back to the previous range' })).toBeDisabled()
+  })
+
+  test('with Shift, or sideways, moves in time and keeps the zoom', async ({ page, api, server }) => {
+    await show(page, api, server, [run('a', 600, 590), run('b', 180, 170)])
+    const axis = await axisOf(page)
+    await page.mouse.move(axis.left + 100, axis.under)
+    await page.keyboard.down('Shift')
+    await page.mouse.wheel(0, -500)
+    await page.keyboard.up('Shift')
+    // 40% of seven hours.
+    await expect(range(page)).toHaveText('Today 03:12 to 10:12')
+    await page.mouse.wheel(250, 0)
+    await expect(range(page)).toHaveText('Today 04:36 to 11:36')
+    await expect(timeline(page)).toContainText('7 hours in view')
+  })
+
+  test('alone scrolls the page', async ({ page, api, server }) => {
+    await show(page, api, server, Array.from({ length: 25 }, (_, i) => run(`r${i}`, 100, 60, { pipeline_name: `p${i}` })))
+    const axis = await axisOf(page)
+    await page.mouse.move(axis.left + 100, axis.under)
+    const y = async () => (await page.locator('.rt-axis').boundingBox())!.y
+    const before = await y()
+    await page.mouse.wheel(0, 150)
+    await expect.poll(y).toBeLessThan(before - 100)
+    await expect(range(page)).toHaveText('Last 6 hours')
+  })
+})
+
+test('years of history have an axis of whole months', async ({ page, api, server }) => {
+  api.db.history = history({ status: historyStatus({ retention_days: 2000, max_range_days: 2000 }) })
+  await show(page, api, server, [], `/?from=${NOW - 1500 * 24 * HOUR}&to=${NOW}`)
+  await expect(timeline(page)).toContainText('days in view')
+  const ticks = await plot(page).locator('.rt-tick').allInnerTexts()
+  expect(ticks.length).toBeGreaterThan(3)
+  expect(ticks.length).toBeLessThan(20)
+})
+
+test('the keys zoom, move and go back to live, unless they are typed or the browser\'s', async ({ page, api, server }) => {
+  await show(page, api, server, [run('a', 180, 100)])
+  const view = timeline(page)
+  await bar(page, 'a').focus()
+  await page.keyboard.press('+')
+  await expect(view).toContainText('3.5 hours in view')
+  await page.keyboard.press('=')
+  await expect(view).toContainText('1.8 hours in view')
+  await page.keyboard.press('-')
+  await expect(range(page)).toHaveText('Today 09:00 to 12:30')
+  await plot(page).focus()
+  await page.keyboard.press('ArrowLeft')
+  await expect(range(page)).toHaveText('Today 08:07 to 11:37')
+  await page.keyboard.press('ArrowRight')
+  await expect(range(page)).toHaveText('Today 09:00 to 12:30')
+  for (const other of ['Alt+-', 'x', 'Escape']) await page.keyboard.press(other)
+  await filter(page).pressSequentially('-0+')
+  await expect(filter(page)).toHaveValue('-0+')
+  await expect(range(page)).toHaveText('Today 09:00 to 12:30')
+  await filter(page).fill('')
+  await bar(page, 'a').focus()
+  await page.keyboard.press('0')
+  await expect(range(page)).toHaveText('Last 6 hours')
+})
+
+test.describe('in a zone that changes its clock', () => {
+  test.use({ timezoneId: 'Europe/Berlin' })
+
+  test('a long day is one day of the axis, and the times are the reader\'s', async ({ page, api, server }) => {
+    // Sunday 25 October 2026 has 25 hours in Berlin.
+    const now = Date.parse('2026-10-27T11:00:00Z')
+    await stopClocks(page, api, now)
+    api.db.history = history()
+    api.db.executions = []
+    await open(page, `/?from=${Date.parse('2026-10-22T10:00:00Z')}&to=${Date.parse('2026-10-28T10:00:00Z')}`, server)
+    await expect(range(page)).toHaveText('22 Oct 12:00 to Tomorrow 11:00')
+    const days = page.locator('.rt-axis .rt-tick')
+    await expect(days.filter({ hasText: 'Oct' })).toHaveText(['23 Oct', '24 Oct', '25 Oct', '26 Oct', /27 Oct|28 Oct/, '28 Oct'].slice(0, await days.filter({ hasText: 'Oct' }).count()))
+    const x = async (day: string) => (await days.filter({ hasText: day }).boundingBox())!.x
+    const [a, b, c] = [await x('24 Oct'), await x('25 Oct'), await x('26 Oct')]
+    expect((c - b) / (b - a)).toBeCloseTo(25 / 24, 1)
+  })
+})

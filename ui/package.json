@@ -11,7 +11,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:cov": "vitest run --coverage",
-    "test:e2e": "npm run build && playwright test"
+    "test:e2e": "npm run build && playwright test",
+    "test:e2e:cov": "tsc -b && E2E_COVERAGE=1 vite build && E2E_COVERAGE=1 playwright test --project=api --project=demo"
   },
   "dependencies": {
     "@base-ui/react": "^1.10.0",
@@ -28,6 +29,7 @@
     "tw-animate-css": "^1.5.0"
   },
   "devDependencies": {
+    "@bcoe/v8-coverage": "^1.0.2",
     "@playwright/test": "^1.63.0",
     "@tailwindcss/vite": "^4.3.5",
     "@testing-library/jest-dom": "^8.0.0",
@@ -39,6 +41,7 @@
     "@vitejs/plugin-react": "^6.3.1",
     "@vitest/coverage-v8": "^5.1.2",
     "jsdom": "^31.3.0",
+    "monocart-coverage-reports": "^3.3.3",
     "oxlint": "^1.97.0",
     "tailwindcss": "^4.3.5",
     "typescript": "~7.0.2",

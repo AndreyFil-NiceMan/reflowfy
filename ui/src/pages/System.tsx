@@ -87,7 +87,7 @@ export function System() {
               : day24.error
                 ? 'could not be read'
                 : dropped === null
-                  ? 'reading'
+                  ? (day24.data?.reason ?? 'reading')
                   : dropped
                     ? 'Elasticsearch was slower than the logs, or down'
                     : 'none was lost'} />

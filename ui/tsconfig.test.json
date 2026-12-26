@@ -17,12 +17,12 @@
     "noEmit": true,
     "jsx": "react-jsx",
 
-    /* Linting: the unit tests and their fake API are checked like the console, so a fake
+    /* Linting: the tests and their fake API are checked like the console, so a fake
        answer that says other than the API's contract (src/api/schema.ts) fails the build. */
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["tests/unit", "src", "vitest.config.ts"]
+  "include": ["tests", "src", "vitest.config.ts", "playwright.config.ts"]
 }

@@ -1,5 +1,6 @@
 // Synthetic demonstration data. Every pipeline, number and error below is invented and shaped
 // like the real manager JSON; the UI labels it as mock data.
+import { cronTimes } from '../lib/cron'
 import type { FoundRecords, SearchableSource } from './schema'
 import type {
   ArchivedDlqJob,
@@ -47,21 +48,8 @@ const MIN = 60_000
 const HOUR = 60 * MIN
 const iso = (t: number) => new Date(t).toISOString()
 
-/** Next time a 5-field cron of the simple shapes used here fires after `from`. */
-export function nextCron(cron: string, from: number): number {
-  const [m, h] = cron.split(' ')
-  const d = new Date(from)
-  d.setSeconds(0, 0)
-  for (let i = 0; i < 60 * 24 * 2; i++) {
-    d.setMinutes(d.getMinutes() + 1)
-    const mm = d.getMinutes()
-    const hh = d.getHours()
-    const minuteOk = m === '*' || (m.startsWith('*/') ? mm % Number(m.slice(2)) === 0 : mm === Number(m))
-    const hourOk = h === '*' || (h.startsWith('*/') ? hh % Number(h.slice(2)) === 0 : hh === Number(h))
-    if (minuteOk && hourOk) return d.getTime()
-  }
-  return from + HOUR
-}
+/** When a cron of the demo, which fires every day at least, next does after `from`. */
+const nextCron = (cron: string, from: number) => cronTimes(cron, from + 1, from + 48 * HOUR)![0]
 
 interface ScheduleSeed {
   name: string
