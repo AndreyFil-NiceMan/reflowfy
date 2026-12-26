@@ -281,12 +281,7 @@ class PipelineRunner(Recovery):
         from reflowfy.core.execution_context import ExecutionContext
         from reflowfy.core.registry import pipeline_registry
 
-        pipeline = pipeline_registry.get(pipeline_name)
-        if not pipeline:
-            raise ValueError(
-                f"Pipeline '{pipeline_name}' not found in registry"
-                f"{pipeline_registry.describe_missing(pipeline_name)}"
-            )
+        pipeline = pipeline_registry.require(pipeline_name)
 
         # Count the execution here (the convergence point for both the API /run
         # path and run_pipeline / scheduler paths).

@@ -11,10 +11,10 @@ from sqlalchemy.pool import StaticPool
 
 from reflowfy import AbstractPipeline, RuntimeParams, pipeline_registry
 from reflowfy.core.abstract_pipeline import PipelineParameter
+from reflowfy.core.registry import PipelineNotFoundError
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.start import (
     InvalidParametersError,
-    PipelineNotFoundError,
     check_runnable,
     drive_execution,
 )

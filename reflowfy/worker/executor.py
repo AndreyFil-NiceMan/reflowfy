@@ -30,7 +30,7 @@ from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.execution_context import build_flat_runtime_params_from_metadata
 from reflowfy.core.delivery import delivering
 from reflowfy.core.record_rate import RecordRateStopped, acknowledged_scope, delivery_scope
-from reflowfy.core.registry import pipeline_registry
+from reflowfy.core.registry import PipelineNotFoundError, pipeline_registry
 from reflowfy.core.literal import literal, literal_params, unmark_records
 from reflowfy.core.retry import count_retries
 from reflowfy.core.runtime_params import PUSHED_RECORDS
@@ -481,14 +481,13 @@ class WorkerExecutor(JobParking):
     @staticmethod
     def _pipeline_of(pipeline_name: str) -> Any:
         """The registered pipeline (the worker resolves the job's steps against it)."""
-        pipeline = pipeline_registry.get(pipeline_name)
-        if pipeline is None:
+        try:
+            return pipeline_registry.require(pipeline_name, "worker registry")
+        except PipelineNotFoundError as exc:
+            # RuntimeError is this failure's error_type in the job's stats and the metrics.
             raise RuntimeError(
-                f"Pipeline '{pipeline_name}' not found in worker registry"
-                f"{pipeline_registry.describe_missing(pipeline_name)}; "
-                "worker-side sourcing requires the pipeline to be discoverable."
-            )
-        return pipeline
+                f"{exc}; worker-side sourcing requires the pipeline to be discoverable."
+            ) from None
 
     async def _park_plan_of(
         self, job_id: str, stats: JobStats, limit: Optional[int] = None

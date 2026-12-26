@@ -34,11 +34,8 @@ def schedule_dlq_job(
 
     The job will be processed after the specified delay (or default delay).
     """
-    from reflowfy.reflow_manager.start import (
-        InvalidParametersError,
-        PipelineNotFoundError,
-        check_runnable,
-    )
+    from reflowfy.core.registry import PipelineNotFoundError
+    from reflowfy.reflow_manager.start import InvalidParametersError, check_runnable
 
     # Reject now, as /run does, rather than failing every retry when the job comes due:
     # an unknown pipeline (404) and params it would refuse (422; they were accepted here

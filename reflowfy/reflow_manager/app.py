@@ -16,6 +16,7 @@ from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
 from dotenv import load_dotenv
 
+from reflowfy.core.registry import PipelineNotFoundError
 from reflowfy.core.request_checks import install_request_checks
 
 # Load .env file if present
@@ -163,7 +164,6 @@ from reflowfy.store.leases import JobLeases  # noqa: E402
 from reflowfy.store.states import ExecutionState, JobState  # noqa: E402
 from reflowfy.reflow_manager.start import (  # noqa: E402
     InvalidParametersError,
-    PipelineNotFoundError,
     check_runnable,
     drive_execution,
 )
@@ -287,15 +287,10 @@ def get_pipeline(pipeline_name: str) -> Dict[str, Any]:
     """Get metadata for a registered pipeline by name."""
     from reflowfy.core.registry import pipeline_registry
 
-    pipeline = pipeline_registry.get(pipeline_name)
-    if not pipeline:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=(
-                f"Pipeline '{pipeline_name}' not found in registry"
-                f"{pipeline_registry.describe_missing(pipeline_name)}"
-            ),
-        )
+    try:
+        pipeline = pipeline_registry.require(pipeline_name)
+    except PipelineNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     return pipeline.to_dict()
 
 

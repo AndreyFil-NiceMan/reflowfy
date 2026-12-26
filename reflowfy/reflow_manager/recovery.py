@@ -65,7 +65,7 @@ class Recovery(DriveLoop):
                 time.sleep(backoff)
 
     def _resume(self, execution_id: str, rate_limit_override: Optional[float]) -> None:
-        from reflowfy.core.registry import pipeline_registry
+        from reflowfy.core.registry import PipelineNotFoundError, pipeline_registry
 
         execution = self.execution_manager.get_execution(execution_id)
         if not execution:
@@ -85,8 +85,9 @@ class Recovery(DriveLoop):
 
         pipeline_name = execution.pipeline_name
 
-        pipeline = pipeline_registry.get(pipeline_name)
-        if not pipeline:
+        try:
+            pipeline = pipeline_registry.require(pipeline_name, "registry during recovery")
+        except PipelineNotFoundError as exc:
             logger.warning(
                 "Pipeline not in registry, marking execution as failed",
                 extra={"event": "resume_pipeline_missing", "pipeline_name": pipeline_name},
@@ -94,10 +95,7 @@ class Recovery(DriveLoop):
             self.execution_manager.update_execution_state(
                 execution_id,
                 ExecutionState.FAILED,
-                error_message=(
-                    f"Pipeline '{pipeline_name}' not found in registry during recovery"
-                    f"{pipeline_registry.describe_missing(pipeline_name)}"
-                ),
+                error_message=str(exc),
             )
             return
 

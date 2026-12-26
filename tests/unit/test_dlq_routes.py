@@ -20,7 +20,7 @@ import reflowfy.reflow_manager.app as app_module
 import reflowfy.reflow_manager.dlq_routes as dlq_routes
 import reflowfy.reflow_manager.dlq_scheduler as dlq_scheduler_mod
 from reflowfy.reflow_manager.database import get_db
-from reflowfy.reflow_manager.start import PipelineNotFoundError
+from reflowfy.core.registry import PipelineNotFoundError
 from reflowfy.reflow_manager.dlq_scheduler import (
     DLQ_DEFAULT_DELAY_MINUTES,
     DLQ_MAX_RETRIES,

@@ -28,10 +28,6 @@ _runs: Set[threading.Thread] = set()
 _runs_lock = threading.Lock()
 
 
-class PipelineNotFoundError(ValueError):
-    """No pipeline of that name is registered in this process (``/run`` answers 404)."""
-
-
 class InvalidParametersError(ValueError):
     """The runtime params fail the pipeline's own validation (``/run`` answers 422)."""
 
@@ -44,12 +40,7 @@ def check_runnable(pipeline_name: str, runtime_params: Dict[str, Any]) -> Any:
     """
     from reflowfy.core.registry import pipeline_registry
 
-    pipeline = pipeline_registry.get(pipeline_name)
-    if pipeline is None:
-        raise PipelineNotFoundError(
-            f"Pipeline '{pipeline_name}' not found in registry"
-            f"{pipeline_registry.describe_missing(pipeline_name)}"
-        )
+    pipeline = pipeline_registry.require(pipeline_name)
     errors = pipeline.validate_parameters(pipeline.apply_defaults(dict(runtime_params)))
     if errors:
         raise InvalidParametersError(f"Invalid parameters: {'; '.join(errors)}")

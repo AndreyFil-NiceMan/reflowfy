@@ -12,6 +12,10 @@ if TYPE_CHECKING:
     from reflowfy.core.abstract_pipeline import AbstractPipeline
 
 
+class PipelineNotFoundError(ValueError):
+    """No pipeline of that name is registered in this process (``/run`` answers 404)."""
+
+
 class PipelineRegistry:
     """
     Thread-safe singleton registry for pipelines.
@@ -139,6 +143,19 @@ class PipelineRegistry:
         """
         with self._registry_lock:
             return self._pipelines.get(name)
+
+    def require(self, name: str, where: str = "registry") -> "AbstractPipeline":
+        """The pipeline registered as ``name``.
+
+        Raises:
+            PipelineNotFoundError: there is none in ``where``, and why, when that is known.
+        """
+        pipeline = self.get(name)
+        if pipeline is None:
+            raise PipelineNotFoundError(
+                f"Pipeline '{name}' not found in {where}{self.describe_missing(name)}"
+            )
+        return pipeline
 
     def list_all(self) -> List["AbstractPipeline"]:
         """
