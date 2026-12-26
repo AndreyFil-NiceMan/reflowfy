@@ -44,7 +44,10 @@ from reflowfy.core.authoring_checks import (
     refuse_unplannable,
     refuse_unusable,
 )
-from reflowfy.core.execution_context import ExecutionContext, build_flat_runtime_params
+from reflowfy.core.execution_context import (
+    ExecutionContext,
+    build_flat_runtime_params_from_metadata,
+)
 from reflowfy.core.exceptions import (
     RecordValidationError,
     SkipJob,
@@ -199,16 +202,10 @@ def preview_runtime_params(pipeline_name: str, params: Dict[str, Any]) -> Dict[s
         execution_id=str(uuid.uuid4()),
         pipeline_name=pipeline_name,
         runtime_params=params,
-    )
-    return build_flat_runtime_params(
-        params,
-        execution_id=context.execution_id,
-        batch_id=context.batch_id or "",
-        pipeline_name=context.pipeline_name,
-        created_at=context.created_at.isoformat(),
         batch_number=1,
         total_batches=1,
     )
+    return build_flat_runtime_params_from_metadata(context.to_dict())
 
 
 def plan_slices(jobs: Any, runtime_params: Dict[str, Any]) -> Iterator[PlannedJob]:

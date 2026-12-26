@@ -73,75 +73,24 @@ class ExecutionContext:
         }
 
 
-def build_flat_runtime_params(
-    base_params: Dict[str, Any],
-    *,
-    execution_id: str,
-    batch_id: str,
-    pipeline_name: str,
-    created_at: str,
-    batch_number: int = 0,
-    total_batches: int = 0,
-    retry_count: int = 0,
-    is_retry: bool = False,
-) -> Dict[str, Any]:
-    """
-    Build a flat mutable runtime_params dict shared by a transformation chain.
-
-    User/runtime values are used as the base. Reserved execution-context keys are
-    merged on top so they cannot be shadowed by user input.
-
-    Args:
-        base_params: Base runtime parameters (user params + optional enrichments)
-        execution_id: Execution identifier
-        batch_id: Execution batch identifier
-        pipeline_name: Pipeline name
-        created_at: ISO timestamp
-        batch_number: Current batch number
-        total_batches: Total batch count (if known)
-        retry_count: Retry attempt count
-        is_retry: Whether this is a retry run
-
-    Returns:
-        Flat mutable dict for transformations and destination metadata
-    """
-    runtime_params = dict(base_params)
-    runtime_params.update(
-        {
-            "execution_id": execution_id,
-            "batch_id": batch_id,
-            "pipeline_name": pipeline_name,
-            "created_at": created_at,
-            "batch_number": batch_number,
-            "total_batches": total_batches,
-            "retry_count": retry_count,
-            "is_retry": is_retry,
-        }
-    )
-    return runtime_params
-
-
 def build_flat_runtime_params_from_metadata(metadata: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Build flat runtime_params from serialized job metadata.
+    """The flat mutable ``runtime_params`` of one job, from its serialized
+    :meth:`ExecutionContext.to_dict` (the job message's ``metadata``).
 
-    Args:
-        metadata: Job metadata payload created by PipelineRunner
-
-    Returns:
-        Flat mutable dict for worker transformation execution
+    The run's own params are the base; the execution-context keys go on top, so user input
+    cannot shadow them.
     """
-    return build_flat_runtime_params(
-        metadata.get("runtime_params", {}) or {},
-        execution_id=metadata.get("execution_id", ""),
-        batch_id=metadata.get("batch_id", ""),
-        pipeline_name=metadata.get("pipeline_name", ""),
-        created_at=metadata.get("created_at", ""),
-        batch_number=metadata.get("batch_number", 0),
-        total_batches=metadata.get("total_batches", 0),
-        retry_count=metadata.get("retry_count", 0),
-        is_retry=metadata.get("is_retry", False),
-    )
+    return {
+        **(metadata.get("runtime_params") or {}),
+        "execution_id": metadata.get("execution_id", ""),
+        "batch_id": metadata.get("batch_id", ""),
+        "pipeline_name": metadata.get("pipeline_name", ""),
+        "created_at": metadata.get("created_at", ""),
+        "batch_number": metadata.get("batch_number", 0),
+        "total_batches": metadata.get("total_batches", 0),
+        "retry_count": metadata.get("retry_count", 0),
+        "is_retry": metadata.get("is_retry", False),
+    }
 
 
 class _FailsWhenRendered(Undefined):

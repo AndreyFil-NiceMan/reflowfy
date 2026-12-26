@@ -39,20 +39,8 @@ from typing_extensions import TypedDict, TypeVar
 # define_parameters derivation depends on.
 
 
-class RuntimeParams(TypedDict, total=False):
-    """The keys reflowfy itself puts into ``runtime_params``.
-
-    Every key is optional on purpose. The execution context is built per job
-    (``build_flat_runtime_params``), so ``define_source``/``define_jobs`` run
-    *before* these keys exist — only ``define_transformations``,
-    ``define_destination`` and transformations are guaranteed to see them.
-    Read them with ``.get()`` rather than subscripting.
-
-    User parameters live in the same flat namespace; subclass this TypedDict to
-    declare yours. Keys your own code *writes* into ``runtime_params`` (source
-    enrichments, values a transformation passes down the chain) need declaring
-    too, otherwise a type checker will reject the assignment.
-    """
+class _FrameworkParams(TypedDict, total=False):
+    """The keys the framework writes into every job's params (:data:`FRAMEWORK_KEYS`)."""
 
     execution_id: str
     batch_id: str
@@ -67,6 +55,28 @@ class RuntimeParams(TypedDict, total=False):
     # retries a job by itself (a re-run after a lost worker, /retry-failed).
     retry_count: int
     is_retry: bool
+    # Written by the framework when a hook raises SkipJob: the reason the job
+    # was dropped. Lands in the job's stats row and its worker log line.
+    skip_reason: str
+    # Written with it: the SkipJob's `extra`, for the job's `job_dropped` log line.
+    skip_extra: Dict[str, Any]
+
+
+class RuntimeParams(_FrameworkParams, total=False):
+    """The keys reflowfy itself puts into ``runtime_params``.
+
+    Every key is optional on purpose. The execution context is built per job
+    (``ExecutionContext``), so ``define_source``/``define_jobs`` run
+    *before* these keys exist — only ``define_transformations``,
+    ``define_destination`` and transformations are guaranteed to see them.
+    Read them with ``.get()`` rather than subscripting.
+
+    User parameters live in the same flat namespace; subclass this TypedDict to
+    declare yours. Keys your own code *writes* into ``runtime_params`` (source
+    enrichments, values a transformation passes down the chain) need declaring
+    too, otherwise a type checker will reject the assignment.
+    """
+
     # PushPipeline only. `records` is the caller's whole pushed list, and exists
     # only while the execution is still being planned: `define_jobs` is called
     # once, before any job exists, so it is the one hook that reads it. The
@@ -76,11 +86,6 @@ class RuntimeParams(TypedDict, total=False):
     # (what it fetches with); without, the worker sets it from the job's records.
     records: List[Any]
     pushed_records: List[Any]
-    # Written by the framework when a hook raises SkipJob: the reason the job
-    # was dropped. Lands in the job's stats row and its worker log line.
-    skip_reason: str
-    # Written with it: the SkipJob's `extra`, for the job's `job_dropped` log line.
-    skip_extra: Dict[str, Any]
     # Set by the DLQ scheduler on a replayed run.
     _dlq_source: bool
     _dlq_job_ids: List[Any]
@@ -93,20 +98,7 @@ PUSHED_RECORDS = "pushed_records"
 
 #: The keys of a job's params the framework writes itself, over any value of the same name.
 #: (``records`` and ``pushed_records`` are the author's to pass, so they are not here.)
-FRAMEWORK_KEYS = frozenset(
-    {
-        "execution_id",
-        "batch_id",
-        "pipeline_name",
-        "created_at",
-        "batch_number",
-        "total_batches",
-        "retry_count",
-        "is_retry",
-        "skip_reason",
-        "skip_extra",
-    }
-)
+FRAMEWORK_KEYS = frozenset(_FrameworkParams.__annotations__)
 
 # Bound so a params type must extend RuntimeParams; defaulted to Any so that a
 # bare `AbstractPipeline` subclass behaves exactly as it did before this module
