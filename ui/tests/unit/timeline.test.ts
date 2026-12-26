@@ -148,6 +148,13 @@ describe('kindOf', () => {
     expect(ended('failed', { completed: 500, failed: 4, cancelled: 496 })).toBe('failed')
   })
 
+  it('is empty when it completed with no jobs, and only then', () => {
+    const none = { total_jobs: 0, jobs: NO_JOBS }
+    expect(kindOf(run(NOW - HOUR, NOW, none))).toBe('empty')
+    expect(kindOf(run(NOW - HOUR, NOW, { ...none, state: 'failed', plan_complete: false }))).toBe('failed')
+    expect(kindOf(run(NOW - HOUR, null, { ...none, plan_complete: false }))).toBe('running')
+  })
+
   it('is the state of any other run', () => {
     expect(ended('running', { completed: 996, failed: 4 })).toBe('running')
     expect(ended('pending', {})).toBe('running')

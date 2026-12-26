@@ -13,8 +13,8 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@/components/ui/popover'
 
-/** `partial`: a failed run, some of whose jobs went well (`kindOf`). */
-type Shown = ExecutionState | JobState | 'partial'
+/** `partial`: a failed run, some of whose jobs went well (`kindOf`). `empty`: completed, with no jobs to run. */
+type Shown = ExecutionState | JobState | 'partial' | 'empty'
 
 const STATE_LABEL: Record<Shown, string> = {
   pending: 'Pending',
@@ -24,6 +24,7 @@ const STATE_LABEL: Record<Shown, string> = {
   completed: 'Completed',
   failed: 'Failed',
   partial: 'Partly failed',
+  empty: 'No jobs',
   cancelled: 'Cancelled',
   deduplicated: 'Deduplicated',
 }

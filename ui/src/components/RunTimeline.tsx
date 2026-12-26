@@ -67,6 +67,8 @@ interface Row {
   fires: Fire[][]
   totals: Totals
   active: boolean
+  /** All its runs in the range had no jobs. */
+  empty: boolean
 }
 
 /** The pipelines of a folder, or one that is in none. */
@@ -125,7 +127,7 @@ export function RunTimeline({
   const known = sorted.filter((e) => named(e.pipeline_name))
   const inView = known.filter((e) => isIn(e, view, now))
   const shown = inView.filter((e) => !hidden.has(kindOf(e)))
-  const count: Record<Bar, number> = { completed: 0, running: 0, partial: 0, failed: 0, paused: 0, cancelled: 0, scheduled: 0 }
+  const count: Record<Bar, number> = { completed: 0, empty: 0, running: 0, partial: 0, failed: 0, paused: 0, cancelled: 0, scheduled: 0 }
   for (const e of inView) count[kindOf(e)]++
   const fires = new Map<string, Fire[]>()
   for (const s of schedules) {
@@ -158,6 +160,7 @@ export function RunTimeline({
       // The server names only the pipelines that finished a job.
       totals: counted ? (counted.pipelines.get(name) ?? NOTHING) : totalsOf(all, view, now),
       active: mine.some((e) => !e.completed_at),
+      empty: all.length > 0 && all.every((e) => kindOf(e) === 'empty'),
     }
   })
   const byFolder = new Map<string, Group>()
@@ -303,13 +306,14 @@ export function RunTimeline({
           )
         })}
       </div>
-      <End totals={r.totals} />
+      <End totals={r.totals} empty={r.empty} />
     </div>
   )
 
   return (
     <Card className="rt pb-0" render={<section />} aria-labelledby="h-timeline" data-guide="timeline">
-      <CardHeader>
+      {/* The legend stays on one line; the note beside it wraps instead. */}
+      <CardHeader className="has-data-[slot=card-action]:grid-cols-[minmax(150px,1fr)_minmax(0,max-content)]">
         <CardTitle><h2 id="h-timeline">Timeline</h2></CardTitle>
         <CardDescription className="num">
           {plural(shown.length, 'run')} · {spanText(span)} in view{note && <> · {note}</>}
@@ -458,11 +462,11 @@ function FolderRow({ group, closed, fixed, dim, view, width, now, lines, onToggl
   )
 }
 
-function End({ totals }: { totals: Totals }) {
+function End({ totals, empty = false }: { totals: Totals; empty?: boolean }) {
   return (
     <div className="rt-end">
       <span className="fail num">{totals.failed > 0 && num(totals.failed)}</span>
-      <span className={totals.failed > 0 ? 'num' : 'muted num'}>{rate(successRate(totals))}</span>
+      <span className={totals.failed > 0 ? 'num' : 'muted num'}>{empty ? 'No jobs' : rate(successRate(totals))}</span>
     </div>
   )
 }
@@ -470,7 +474,7 @@ function End({ totals }: { totals: Totals }) {
 /** How many of these runs ended badly, and how. */
 function endsOf(runs: Execution[]) {
   const of = (kind: Kind) => runs.filter((e) => kindOf(e) === kind).length
-  return { failed: of('failed'), partly: of('partial'), cancelled: of('cancelled') }
+  return { failed: of('failed'), partly: of('partial'), cancelled: of('cancelled'), empty: of('empty') }
 }
 
 type Pointed = (o: Over) => { onPointerEnter: () => void; onPointerLeave: () => void }
@@ -479,11 +483,12 @@ function One({ e, item, now, on, style, pointed, onOpen }: { e: Execution; item:
   const kind = kindOf(e)
   const done = e.jobs.completed + e.jobs.deduplicated + e.jobs.failed
   const counts = !e.completed_at && !noJobs(e) && e.total_jobs > 0
-  const label = `${e.pipeline_name}: ${e.state === 'pending' ? 'Planning' : barLabel(kind)}, started ${at(startOf(e))}, ${duration(endOf(e, now) - startOf(e))}, ${jobCount(e)}${e.jobs.failed ? `, ${num(e.jobs.failed)} failed` : ''}`
+  const label = `${e.pipeline_name}: ${e.state === 'pending' ? 'Planning' : barLabel(kind)}, started ${at(startOf(e))}, ${duration(endOf(e, now) - startOf(e))}${kind === 'empty' ? '' : `, ${jobCount(e)}`}${e.jobs.failed ? `, ${num(e.jobs.failed)} failed` : ''}`
   return (
     <button type="button" className={`rt-bar rt-${kind}${on ? ' is-on' : ''}`} style={style} aria-label={label} aria-pressed={on} data-run={e.execution_id} onClick={() => onOpen(e)} {...pointed({ kind: 'runs', runs: [e] })}>
       {counts && item.width > 96 && <span className="num">{`${num(done)} / ${num(e.total_jobs)}`}</span>}
       {counts && item.width > 46 && item.width <= 96 && <span className="num">{`${Math.floor((done / e.total_jobs) * 100)}%`}</span>}
+      {kind === 'empty' && item.width > 58 && <span>No jobs</span>}
       {kind === 'partial' && item.width > 72 && <span className="num">{num(e.jobs.failed)} failed</span>}
       {e.jobs.failed > 0 && kind !== 'failed' && <u aria-hidden="true" style={kind === 'partial' ? { width: `${(e.jobs.failed / done) * 100}%` } : undefined} />}
     </button>
@@ -491,15 +496,15 @@ function One({ e, item, now, on, style, pointed, onOpen }: { e: Execution; item:
 }
 
 function Many({ item, now, style, pointed, zoomTo }: { item: Item; now: number; style: CSSProperties; pointed: Pointed; zoomTo: (a: number, b: number) => void }) {
-  const { failed, partly, cancelled } = endsOf(item.runs)
-  const kind = failed + cancelled < item.runs.length ? 'completed' : failed > 0 ? 'failed' : 'cancelled'
+  const { failed, partly, cancelled, empty } = endsOf(item.runs)
+  const kind = empty === item.runs.length ? 'empty' : failed + cancelled < item.runs.length ? 'completed' : failed > 0 ? 'failed' : 'cancelled'
   const first = item.runs[0]
   return (
     <button
       type="button"
       className={`rt-bar rt-${kind} is-many num`}
       style={style}
-      aria-label={`${first.pipeline_name}: ${item.runs.length} runs from ${at(startOf(first))}, ${failed} failed${partly ? `, ${partly} partly failed` : ''}${cancelled ? `, ${cancelled} cancelled` : ''}. Zoom in on them`}
+      aria-label={`${first.pipeline_name}: ${item.runs.length} runs from ${at(startOf(first))}, ${failed} failed${partly ? `, ${partly} partly failed` : ''}${cancelled ? `, ${cancelled} cancelled` : ''}${empty ? `, ${empty} without jobs` : ''}. Zoom in on them`}
       onClick={() => zoomTo(startOf(first), Math.max(...item.runs.map((e) => endOf(e, now))))}
       {...pointed({ kind: 'runs', runs: item.runs })}
     >
@@ -542,7 +547,7 @@ function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
       const t = jobsIn(r, view, now)
       return { ...sum, done: sum.done + t.done, failed: sum.failed + t.failed }
     }, NOTHING)
-    const { failed, partly, cancelled } = endsOf(over.runs)
+    const { failed, partly, cancelled, empty } = endsOf(over.runs)
     return (
       <>
         <b>{e.pipeline_name}</b>
@@ -552,6 +557,7 @@ function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
             failed > 0 && ['Failed runs', bad(failed)],
             partly > 0 && ['Partly failed runs', bad(partly)],
             cancelled > 0 && ['Cancelled runs', num(cancelled)],
+            empty > 0 && ['Runs without jobs', num(empty)],
             ['Jobs finished', num(total.done + total.failed)],
             ['From', at(startOf(e))],
             ['To', at(Math.max(...over.runs.map((r) => endOf(r, now))))],

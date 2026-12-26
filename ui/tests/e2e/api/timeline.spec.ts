@@ -105,6 +105,38 @@ test.describe('a run as a bar', () => {
     await expect(bar(page, 'cut')).toBeVisible()
   })
 
+  test('is an empty outline when there was nothing to run, and its row says so', async ({ page, api, server }) => {
+    const none = (id: string, began: number, ended: number, pipeline_name: string) => run(id, began, ended, { pipeline_name, total_jobs: 0, jobs_dispatched: 0, jobs_completed: 0, plan_complete: true, records_out: 0 })
+    await show(page, api, server, [
+      none('wide', 300, 200, 'nothing'),
+      none('brief', 100, 99.9, 'nothing'),
+      run('full', 300, 200, { pipeline_name: 'mixed' }),
+      none('gap', 100, 99.9, 'mixed'),
+      ...Array.from({ length: 20 }, (_, i) => none(`n${i}`, 119.5 - i / 5, 119.5 - i / 5 - 1 / 60, 'often')),
+    ])
+    await expect(bar(page, 'wide')).toHaveClass(/rt-empty/)
+    await expect(bar(page, 'wide')).toHaveText('No jobs')
+    await expect(bar(page, 'wide')).toHaveAccessibleName('nothing: No jobs, started 07:00, 1h 40m')
+    await expect(bar(page, 'brief')).toHaveText('')
+    await expect(bar(page, 'full')).toHaveClass(/rt-completed/)
+    await expect(row(page, 'nothing').locator('.rt-end')).toHaveText('No jobs')
+    await expect(row(page, 'mixed').locator('.rt-end')).toHaveText('100%')
+    await expect(legend(page, 'No jobs')).toHaveText('No jobs 23')
+
+    const block = row(page, 'often').getByRole('button')
+    await expect(block).toHaveClass(/rt-empty/)
+    await expect(block).toHaveAccessibleName('often: 20 runs from 10:00, 0 failed, 20 without jobs. Zoom in on them')
+    await block.hover()
+    await expect(tip(page)).toContainText('Runs without jobs20')
+    await bar(page, 'wide').hover()
+    await expect(tip(page)).toContainText('No jobs')
+    await expect(tip(page)).not.toContainText('Completed')
+
+    await legend(page, 'No jobs').click()
+    await expect(row(page, 'nothing')).toHaveCount(0)
+    await expect(bar(page, 'full')).toBeVisible()
+  })
+
   test('counts the jobs of a run under way as far as it has room, and says when it will be done', async ({ page, api, server }) => {
     const rows = [
       run('wide', 200, null, { pipeline_name: 'wide', total_jobs: 1000, jobs_completed: 400 }),

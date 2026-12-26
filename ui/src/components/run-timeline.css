@@ -324,6 +324,14 @@
   background: var(--rt-hatch);
 }
 
+/* Nothing to run: the outline of a completed run, with nothing in it. */
+.rt-empty {
+  border: 1.5px solid var(--ok);
+  background: var(--surface);
+  color: var(--ok);
+  line-height: 15px;
+}
+
 /* Its share of failed jobs is drawn over it; a key and a folder's strip have only their red end or foot. */
 .rt-partial {
   background: var(--ok);

@@ -74,7 +74,7 @@ export const LESSONS: Lesson[] = [
       {
         ...page('/'),
         title: 'What ran, and what runs next',
-        text: 'One row per pipeline and one bar per run. A red bar failed, a green one with a red end failed in part, and a dashed one is scheduled. Drag across it to zoom in, and select a bar to see its run.',
+        text: 'One row per pipeline and one bar per run. A red bar failed, a green one with a red end failed in part, an empty one had no jobs, and a dashed one is scheduled. Drag across it to zoom in, and select a bar to see its run.',
         target: 'timeline',
         missing: 'The timeline fills in once a pipeline has run.',
       },
