@@ -39,7 +39,7 @@ from reflowfy.transformations.decorators import transformation
 from reflowfy.worker import executor as executor_mod
 from reflowfy.worker import parking
 from reflowfy.worker.executor import WorkerExecutor
-from reflowfy.worker.job_stats import merge_parked_stats
+from reflowfy.worker.job_stats import STATS, JobStats, merge_parked_stats
 from reflowfy.worker.parking import ParkPlan
 
 pytestmark = pytest.mark.real_claim
@@ -254,6 +254,38 @@ def test_merged_stats_add_up_the_deliveries() -> None:
     assert merged["throughput_records_per_second"] == round(12 / 110, 2)
     assert merge_parked_stats(None, now) is now
     assert "steps" not in merged
+
+
+def test_a_failed_optional_destination_of_an_earlier_slice_is_still_told() -> None:
+    """The last slice's 0 replaced it: the console and the history showed no failure."""
+    failed = {"destinations": 2, "destinations_failed_optional": 1}
+    worked = {"destinations": 1, "destinations_failed_optional": 0}
+
+    for first, last in ((failed, worked), (worked, failed), (failed, {})):
+        merged = merge_parked_stats(first, last)
+        assert (merged["destinations"], merged["destinations_failed_optional"]) == (2, 1)
+    assert "destinations" not in merge_parked_stats({}, {})
+
+
+def test_every_stat_says_how_two_deliveries_make_one(monkeypatch: Any) -> None:
+    """A stat missing from the table silently kept only a parked job's last delivery's."""
+    monkeypatch.setenv("REFLOWFY_RATE_SCHEDULER_URL", "http://manager")
+    stats = JobStats()
+    stats.end_time = stats.start_time + 1
+    stats.steps = [{}]
+    stats.timeline = [{"duration_ms": 1.0}]
+    stats.error_type = stats.destination_type = stats.trace_id = "x"
+    stats.dedup_waits = stats.record_rate_parks = 1
+    stats.destinations = stats.destinations_failed_optional = stats.retry_count = 1
+    stats.sent_by_earlier_run = stats.transformed_per_slice = True
+    stats.retry_scheduled = stats.record_rate_stopped = stats.parked = True
+    stats.step_retries = {"s": 1}
+    stats.source_fetches = {"S": {}}
+    stats.error_history = []
+    stats.record_rate_limit = 60.0
+    stats.started_pipelines = {"p": {"runs": 1}}
+
+    assert set(stats.to_dict()) == set(STATS)
 
 
 def test_merged_stats_keep_the_steps_of_the_first_delivery() -> None:

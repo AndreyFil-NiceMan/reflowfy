@@ -3,6 +3,7 @@
 
 import os
 import time
+from enum import Enum, auto
 from typing import Any, Dict, List, Optional, cast
 
 from reflowfy.execution.job_runner import (
@@ -424,24 +425,71 @@ def destination_type(destination: Any) -> Optional[str]:
     return type(destination).__name__
 
 
-# What a parked job's deliveries add up (summed into the row's stats); every other field
-# is the latest delivery's, but for the ones the first delivery alone knows (below).
-_SUMMED = (
-    "records_output",
-    "records_deduplicated",
-    "records_skipped",
-    "destination_write_time",
-    "record_rate_tokens",
-    "record_rate_sends",
-    "record_rate_carried",
-    "record_rate_preallocated",
-    "record_rate_refills",
-    "record_rate_wait_seconds",
-)
-# The first delivery ran the job's steps over all its records (its route included: the
-# job runner routes every record before the job parks); a resumed one only re-routes its
-# window of records already routed, so adding its steps would count them twice.
-_FIRST = ("start_time", "records_input", "transformation_times", "steps", "skip_reason")
+class Merge(Enum):
+    """How two deliveries of one parked job make one figure in the row's stats."""
+
+    LATEST = auto()  # as this delivery says
+    FIRST = auto()  # as the first delivery said
+    SUM = auto()
+    SUM_BY_KEY = auto()  # a dict of counts
+    MAX = auto()  # a count of distinct things: two deliveries may count the same ones
+    OWN_RULE = auto()  # in merge_parked_stats
+
+
+#: Every key :meth:`JobStats.to_dict` can give. The steps ran over all the records in the
+#: first delivery (its route included: the job runner routes every record before the job
+#: parks); a resumed one only re-routes its window of records already routed, so adding its
+#: steps would count them twice (a job transformed per slice has a rule of its own).
+STATS: Dict[str, Merge] = {
+    "start_time": Merge.FIRST,
+    "end_time": Merge.LATEST,
+    "duration_seconds": Merge.OWN_RULE,
+    "throughput_records_per_second": Merge.OWN_RULE,
+    "records_input": Merge.FIRST,
+    "records_output": Merge.SUM,
+    "records_deduplicated": Merge.SUM,
+    "records_skipped": Merge.SUM,
+    "record_skip_reasons": Merge.SUM_BY_KEY,
+    "transformation_times": Merge.FIRST,
+    "steps": Merge.FIRST,
+    "transformed_per_slice": Merge.OWN_RULE,
+    "destination_write_time": Merge.SUM,
+    "timeline": Merge.LATEST,
+    "error": Merge.LATEST,
+    "error_type": Merge.LATEST,
+    "success": Merge.LATEST,
+    "skip_reason": Merge.FIRST,
+    "destination_type": Merge.LATEST,
+    "destinations": Merge.MAX,
+    "destinations_failed_optional": Merge.MAX,
+    "dedup_waits": Merge.LATEST,  # these three count on from the row's
+    "retry_count": Merge.LATEST,
+    "record_rate_parks": Merge.LATEST,
+    "sent_by_earlier_run": Merge.OWN_RULE,
+    "step_retries": Merge.SUM_BY_KEY,
+    "source_fetches": Merge.OWN_RULE,
+    "error_history": Merge.LATEST,
+    "retry_scheduled": Merge.LATEST,
+    "retry_in_seconds": Merge.LATEST,
+    "record_rate_limit": Merge.OWN_RULE,
+    "record_rate_tokens": Merge.SUM,
+    "record_rate_sends": Merge.SUM,
+    "record_rate_carried": Merge.SUM,
+    "record_rate_preallocated": Merge.SUM,
+    "record_rate_refills": Merge.SUM,
+    "record_rate_wait_seconds": Merge.SUM,
+    "record_rate_stopped": Merge.LATEST,
+    "parked": Merge.LATEST,
+    "records_left": Merge.LATEST,
+    "resume_in_seconds": Merge.LATEST,
+    "started_pipelines": Merge.LATEST,
+    "trace_id": Merge.OWN_RULE,
+    "trace_kept": Merge.OWN_RULE,
+}
+
+
+def _keys(rule: Merge) -> List[str]:
+    return [key for key, merge in STATS.items() if merge is rule]
 
 
 def _without_failed_slice(now: Dict[str, Any], *, once: bool) -> Dict[str, Any]:
@@ -497,13 +545,16 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
     merged = dict(now)
     if was_per_slice and not went_whole:
         merged["transformed_per_slice"] = True
-    for key in _SUMMED:
+    for key in _keys(Merge.SUM):
         if key in previous or key in now:
             total = (previous.get(key) or 0) + (now.get(key) or 0)
             merged[key] = round(total, 3) if isinstance(total, float) else total
-    for key in _FIRST:
+    for key in _keys(Merge.FIRST):
         if previous.get(key) is not None:
             merged[key] = previous[key]
+    for key in _keys(Merge.MAX):
+        if key in previous or key in now:
+            merged[key] = max(previous.get(key) or 0, now.get(key) or 0)
     if merged.get("record_rate_limit") is None and "record_rate_limit" in previous:
         # Lifted since: the job was still held back by it, which its waits are counted by.
         merged["record_rate_limit"] = previous["record_rate_limit"]
@@ -512,7 +563,7 @@ def merge_parked_stats(previous: Optional[Dict[str, Any]], now: Dict[str, Any]) 
     if previous.get("trace_kept") and not now.get("trace_kept"):
         # Each delivery is a trace of its own: point at one that can be opened.
         merged.update(trace_id=previous.get("trace_id"), trace_kept=True)
-    added = ["record_skip_reasons", "step_retries"]
+    added = _keys(Merge.SUM_BY_KEY)
     if now.get("transformed_per_slice") or went_whole:
         # Every delivery transformed its own slice, or, going over to the whole job, all
         # that was left of it.
