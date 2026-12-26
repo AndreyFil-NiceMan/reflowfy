@@ -14,6 +14,7 @@ from typing import Any, Dict, Iterator, List, Optional
 
 import pytest
 from prometheus_client import REGISTRY
+from sqlalchemy import URL
 from sqlalchemy.pool import NullPool
 
 from reflowfy import (
@@ -470,7 +471,7 @@ class TestConnections:
 
     def test_sql_engines_are_shared_in_a_job_except_in_memory(self, tmp_path):
         def engine(url: str, **kwargs: Any) -> Any:
-            return sql_source(url, "SELECT 1", **kwargs)._get_engine()
+            return sql_source(url, "SELECT 1", **kwargs)._get_client()
 
         file = f"sqlite:///{tmp_path}/x.db"
         with job_fetches():
@@ -480,6 +481,14 @@ class TestConnections:
             assert engine(file, poolclass=NullPool) is engine(file, poolclass=NullPool)
             assert engine(file, poolclass=NullPool) is not engine(file)
             assert engine("sqlite://") is not engine("sqlite://")
+
+    def test_two_logins_never_share_an_engine(self):
+        def engine(password: str) -> Any:
+            url = URL.create("postgresql", "u", password, "db")  # its repr is u:***@db
+            return sql_source(url, "SELECT 1")._get_client()
+
+        with job_fetches():
+            assert engine("a") is engine("a") is not engine("b")
 
     def test_s3_clients_are_shared_in_a_job(self):
         def client() -> Any:
@@ -495,7 +504,7 @@ class TestConnections:
         for db in ["a", "a", "a", "a", "b"]:
             kept.config["connection_url"] = f"sqlite:///{tmp_path}/{db}.db"
             with job_fetches():
-                engines.append(kept._get_engine())
+                engines.append(kept._get_client())
         first, second, third, fourth, other = engines
         assert first is not second  # until a second job reads it, it is the job's own
         assert second is third is fourth
@@ -507,7 +516,7 @@ class TestConnections:
 
         source = ById(f"sqlite:///{tmp_path}/a.db", "SELECT 1")
         with job_fetches():
-            assert source._get_engine() is source._get_engine()
+            assert source._get_client() is source._get_client()
 
     def test_a_fetch_still_running_after_its_job_opens_nothing(self):
         with pytest.raises(RuntimeError, match="has ended"), job_fetches():

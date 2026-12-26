@@ -54,5 +54,4 @@ class StaticSource(BaseSource):
         yield self
 
     def health_check(self) -> bool:
-        """An in-memory source is always healthy."""
         return True

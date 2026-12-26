@@ -63,7 +63,7 @@ def logs() -> Iterator[List[str]]:
 
 
 def test_an_unrecognised_sort_option_defaults_to_ascending() -> None:
-    assert _first_sort_key({"sort": [{"ts": 1}]}) == ("ts", "asc")
+    assert _first_sort_key({"sort": [{"ts": 1}]}) == ("ts", "asc", {})
 
 
 def test_a_malformed_aggregation_is_not_mistaken_for_a_composite() -> None:
@@ -150,6 +150,14 @@ def test_a_composite_fetch_error_is_a_source_error() -> None:
 
     with pytest.raises(SourceError, match="Failed to fetch data"):
         src.fetch({})
+
+
+def test_a_composite_planning_error_says_it_was_planning() -> None:
+    src = _src(COMPOSITE, docs_per_job=2)
+    src._client.search.side_effect = _api_error()
+
+    with pytest.raises(SourceError, match="Failed to plan jobs"):
+        list(src.split({}))
 
 
 # ----- composite edge cases ---------------------------------------------------------------

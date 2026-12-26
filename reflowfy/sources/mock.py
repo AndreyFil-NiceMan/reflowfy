@@ -2,7 +2,7 @@
 
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence
 from reflowfy.core.types import Records, wrap_as_record
-from reflowfy.sources.base import BaseSource
+from reflowfy.sources.base import BaseSource, with_positive_ints
 
 
 class MockSource(BaseSource):
@@ -28,7 +28,7 @@ class MockSource(BaseSource):
             "data": data,
             "batch_size": batch_size,
         }
-        super().__init__(config)
+        super().__init__(with_positive_ints("mock_source", config, "batch_size"))
 
     def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
         """
@@ -53,10 +53,9 @@ class MockSource(BaseSource):
         data = self.config["data"]
         size = self.config["batch_size"]
         for i in range(0, len(data), size):
-            yield MockSource(data=data[i : i + size], batch_size=size)
+            yield MockSource._narrowed(self.config, data=data[i : i + size])
 
     def health_check(self) -> bool:
-        """Mock source is always healthy."""
         return True
 
 

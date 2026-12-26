@@ -4,22 +4,39 @@ import copy
 import inspect
 import json
 import logging
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any, ClassVar, Dict, Iterator, List, Optional, Sized, Tuple, Type, TypeVar, cast
+from typing import (
+    Any,
+    ClassVar,
+    Dict,
+    FrozenSet,
+    Generic,
+    Iterator,
+    List,
+    Optional,
+    Sized,
+    Tuple,
+    Type,
+    TypeVar,
+    cast,
+)
 
 from reflowfy.core.authoring_checks import declared_at
+from reflowfy.core.exceptions import SourceError
 from reflowfy.core.execution_context import parameter_resolver
 from reflowfy.core.retry import RetryConfig
 from reflowfy.core.secrets import redact_config
-from reflowfy.core.literal import literal
+from reflowfy.core.literal import has_template, literal
 from reflowfy.core.types import Records
-from reflowfy.sources.step_fetch import in_fetch_thread, wrap_source_class
+from reflowfy.sources.step_fetch import in_fetch_thread, shared_client, wrap_source_class
 
 logger = logging.getLogger(__name__)
 
 _S = TypeVar("_S", bound="BaseSource")
+_C = TypeVar("_C")
 
 
 @dataclass
@@ -36,6 +53,26 @@ class SourceJob:
 
     records: Records
     metadata: Dict[str, Any]
+
+
+def with_positive_ints(owner: str, config: Dict[str, Any], *names: str) -> Dict[str, Any]:
+    """``config`` with each of ``names`` it holds as an int of at least 1; whole-number
+    text (a filled template) is its number.
+
+    0 or less used to plan no jobs at all, windows forever, or one job for the whole query.
+    """
+    checked = dict(config)
+    for name in names:
+        if name not in config:
+            continue
+        value: object = config[name]
+        number = value
+        if isinstance(value, str) and re.fullmatch(r"\s*-?\d+\s*", value):
+            number = int(value)
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            raise ValueError(f"{owner}: {name} must be an int >= 1, got {value!r}")
+        checked[name] = number
+    return checked
 
 
 class BaseSource(ABC):
@@ -60,6 +97,11 @@ class BaseSource(ABC):
     # ``api_key``…) and passwords inside URLs are hidden whether listed or not.
     secret_fields: ClassVar[Tuple[str, ...]] = ()
 
+    # Config keys only split() reads, and those it gives one job. The constructor takes
+    # both; a job's config holds none it was not given (:meth:`_narrowed`).
+    _plan_settings: ClassVar[FrozenSet[str]] = frozenset()
+    _slice_settings: ClassVar[FrozenSet[str]] = frozenset()
+
     # How this source's fetch is retried inside the job when it fails (a
     # ``RetryConfig``); None = not retried. Set as a class attribute on a custom
     # source, or per instance with :meth:`with_retry` / a factory's ``retry=``. It
@@ -81,7 +123,6 @@ class BaseSource(ABC):
             config: Source-specific configuration
         """
         self.config = config
-        self._resolved_config: Optional[Dict[str, Any]] = None
 
     @classmethod
     def from_config(cls: "type[_S]", config: Dict[str, Any]) -> _S:
@@ -92,10 +133,16 @@ class BaseSource(ABC):
         subclass that keeps ``BaseSource``'s ``__init__(self, config)`` signature.
         Override it when the constructor takes something else.
         """
-        params = list(inspect.signature(cls.__init__).parameters.values())[1:]
-        if [p.name for p in params] == ["config"]:
-            return cls(config)  # __init__(self, config)
+        if constructor_settings(cls) is None:
+            return cls(config)
         return cls(**config)
+
+    @classmethod
+    def _narrowed(cls: "type[_S]", config: Dict[str, Any], **changes: Any) -> _S:
+        """One job's source: ``config`` as it is, but for ``changes`` (its slice)."""
+        planned = cls._plan_settings | cls._slice_settings
+        kept = {k: v for k, v in config.items() if k not in planned}
+        return cls.from_config({**kept, **changes})
 
     def with_retry(self: _S, retry: Optional[RetryConfig]) -> _S:
         """Retry this source's fetch per ``retry`` (None: don't); returns the source.
@@ -117,7 +164,7 @@ class BaseSource(ABC):
         """Stable type name used to serialize/reconstruct this source."""
         return self.__class__.__name__
 
-    def resolve_parameters(self, runtime_params: Dict[str, Any]) -> Dict[str, Any] | None:
+    def resolve_parameters(self, runtime_params: Dict[str, Any]) -> Dict[str, Any]:
         """
         Resolve Jinja2 templates in configuration with runtime parameters.
 
@@ -127,14 +174,13 @@ class BaseSource(ABC):
         Returns:
             Resolved configuration
         """
-        self._resolved_config = parameter_resolver.resolve(self.config, runtime_params)
-        return self._resolved_config
+        return cast(Dict[str, Any], parameter_resolver.resolve(self.config, runtime_params))
 
     def connection_settings(self, config: Dict[str, Any]) -> Any:
         """What this source's connection is built from, out of ``config``.
 
-        A built-in source that keeps a client overrides it, so :meth:`filled` knows
-        whether a template changes the connection.
+        A source that keeps a client overrides it (and :meth:`disconnect`), so
+        :meth:`filled` knows whether a template changes the connection.
         """
         return None
 
@@ -256,6 +302,15 @@ def _shortened(value: Any) -> Any:
     return value
 
 
+def constructor_settings(source_class: Type[BaseSource]) -> Optional[List[str]]:
+    """The settings ``source_class`` is built from by name; None: from the ``config`` dict,
+    as ``BaseSource`` itself."""
+    parameters = list(inspect.signature(source_class.__init__).parameters.values())[1:]
+    if [p.name for p in parameters] == ["config"]:
+        return None
+    return [p.name for p in parameters if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)]
+
+
 class AsyncSource(BaseSource):
     """A source whose fetch is a coroutine: implement :meth:`fetch_async`.
 
@@ -290,6 +345,63 @@ class AsyncSource(BaseSource):
             return materialize_fetch(await self.fetch_async(runtime_params, limit), self)
 
         return run_coroutine_sync(fetch_all())
+
+
+class ConnectedSource(BaseSource, Generic[_C]):
+    """A built-in source that reads through a client it keeps: says what the client is
+    built from (:meth:`connection_settings`) and how (:meth:`_connect`)."""
+
+    def __init__(self, config: Dict[str, Any]):
+        self._checked_config(
+            {k: v for k, v in config.items() if not (isinstance(v, str) and has_template(v))}
+        )
+        super().__init__(config)
+        self._client: Optional[_C] = None
+
+    @abstractmethod
+    def _checked_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
+        """``config`` with its numbers as numbers (a filled template is text), or a
+        ``ValueError`` for a setting this source cannot use.
+
+        Given the settings without a template when the source is built, and every one once
+        they are filled: a setting left out is not checked.
+        """
+
+    def resolve_parameters(self, runtime_params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._checked_config(super().resolve_parameters(runtime_params))
+
+    @abstractmethod
+    def _connect(self, settings: Any, shared: bool) -> _C:
+        """A client for ``settings``; ``shared`` by every fetch of a job that needs the same."""
+
+    def _close(self, client: _C) -> None:
+        cast(Any, client).close()
+
+    def _shares_connection(self) -> bool:
+        return True
+
+    def disconnect(self) -> None:
+        self._client = None
+
+    def _get_client(self) -> _C:
+        """This source's client, or its job's (:func:`shared_client`)."""
+        if self._client is None:
+            settings = self.connection_settings(self.config)
+            if self._shares_connection():
+                shared = shared_client(
+                    self, settings, lambda: self._connect(settings, shared=True), self._close
+                )
+                if shared is not None:
+                    return shared
+            self._client = self._connect(settings, shared=False)
+        return self._client
+
+    def _opened(self, runtime_params: Dict[str, Any]) -> Tuple[_C, Dict[str, Any]]:
+        """The client to read with, and the settings to read by: templates filled in both."""
+        resolved = self.resolve_parameters(runtime_params)
+        if not isinstance(cast(object, resolved), dict):  # an override that forgot its return
+            raise SourceError(type(self).__name__, "No valid configuration resolved", None)
+        return self.filled(resolved)._get_client(), resolved
 
 
 class SourceContractError(TypeError):
