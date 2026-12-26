@@ -329,13 +329,13 @@ class TestTheConsumerBeats:
         in_job: List[Any] = []
 
         async def inner(payload: Any, stats: Any, *_: Any) -> bool:
-            # The beat task registers concurrently: wait for its row, not for a time.
-            rows: List[WorkerProcess] = []
+            # The beat task registers concurrently, and is done when it says so: its row can be
+            # read a little earlier, and a worker that drains right then cancels it in between.
             for _attempt in range(500):
-                rows = await _rows(sessions)
-                if rows:
+                if "worker_registered" in events:
                     break
                 await asyncio.sleep(0.01)
+            rows = await _rows(sessions)
             in_job.extend((r.partitions, r.stopped_at) for r in rows)
             stats.success = True
             return True
