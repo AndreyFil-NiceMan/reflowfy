@@ -260,6 +260,13 @@ export interface ExecutionAction {
   [key: string]: unknown
 }
 
+/** `GET /executions/page`. */
+export interface ExecutionListPage {
+  items: ExecutionSummary[]
+  next_cursor: string | null
+  [key: string]: unknown
+}
+
 /** An execution row with its runtime parameters (redacted; a push run's records as `{"count": n}`). */
 export interface ExecutionRow {
   execution_id: string
@@ -934,6 +941,16 @@ export interface RunAccepted {
   [key: string]: unknown
 }
 
+/** `GET /executions/counts`: `total` is how many runs the list holds with the filters asked for; the rest, how many each choice of a filter would show with the others kept. */
+export interface RunCounts {
+  total: number
+  pipelines: Record<string, number>
+  states: Record<string, number>
+  triggers: Record<string, number>
+  jobs: Record<string, number>
+  [key: string]: unknown
+}
+
 /** The answer to a pause or resume: the schedules it changed (those not already in that state) and every schedule it named, as they are now. */
 export interface ScheduleChange {
   pipeline_name: string
@@ -1190,6 +1207,7 @@ export interface WorkerRow {
 export interface Answers {
   'GET /analytics/errors': ErrorsHistory
   'GET /analytics/executions': HistoryExecutionPage
+  'GET /analytics/executions/counts': RunCounts
   'GET /analytics/executions/{execution_id}': HistoryExecutionDetail
   'GET /analytics/executions/{execution_id}/jobs': HistoryJobPage
   'GET /analytics/executions/{execution_id}/lineage': Lineage
@@ -1217,6 +1235,8 @@ export interface Answers {
   'POST /dlq/schedule': DLQJobResponse
   'GET /events': unknown
   'GET /executions': ExecutionSummary[]
+  'GET /executions/counts': RunCounts
+  'GET /executions/page': ExecutionListPage
   'POST /executions/{execution_id}/cancel': ExecutionAction
   'GET /executions/{execution_id}/errors': ErrorGroup[] | FailedJob[]
   'GET /executions/{execution_id}/errors/page': FailedJobPage

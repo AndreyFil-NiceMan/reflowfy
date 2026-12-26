@@ -14,7 +14,8 @@ from sqlalchemy.pool import StaticPool
 import reflowfy.reflow_manager.app as app_module
 from analytics_support import settings
 from reflowfy.analytics import telemetry_queries
-from reflowfy.analytics.queries import HistoryUnavailable, Queries, decode_cursor
+from reflowfy.analytics.queries import HistoryUnavailable, Queries, decode_cursor, decode_run_cursor
+from reflowfy.contracts.run_list import RunFilters, RunGroup, RunOrder
 from reflowfy.reflow_manager import analytics_routes
 from reflowfy.reflow_manager.analytics_routes import get_queries, get_settings, get_telemetry
 from reflowfy.reflow_manager.database import get_db
@@ -70,6 +71,21 @@ def span(span_id: str, parent: str = "", nanos: int = 0, failed: bool = False) -
     }
 
 
+def _lasted(row: Dict[str, Any]) -> int:
+    end, start = (datetime.fromisoformat(row[k]) for k in ("completed_at", "created_at"))
+    return (end - start) // timedelta(milliseconds=1)
+
+
+#: What ClickHouse sorts a run by, for each ``sort``.
+HISTORY_VALUES: Dict[str, Any] = {
+    "created_at": lambda r: datetime.fromisoformat(r["created_at"]),
+    "pipeline": lambda r: r["pipeline_name"],
+    "jobs": lambda r: r["total_jobs"],
+    "records_out": lambda r: r["records_out"],
+    "duration": _lasted,
+}
+
+
 class FakeQueries:
     """:class:`Queries` whose answers are set by the test; ``asked`` keeps the calls."""
 
@@ -123,19 +139,36 @@ class FakeQueries:
         self._check("skip_reasons", pipeline)
         return {"window": window.window(), "pipeline": pipeline, "records": [], "jobs": []}
 
-    def executions(self, window: Any, **filters: Any) -> List[Dict[str, Any]]:
-        self._check("executions", filters)
-        rows = sorted(
-            self.history, key=lambda r: (r["created_at"], r["execution_id"]), reverse=True
-        )
-        before = filters["before"]
-        if before is not None:
-            rows = [
-                r
-                for r in rows
-                if (datetime.fromisoformat(r["created_at"]), r["execution_id"]) < before
-            ]
-        return rows[: filters["limit"]]
+    def executions(
+        self,
+        window: Any,
+        filters: RunFilters,
+        order: RunOrder,
+        position: Any,
+        limit: int,
+        now: datetime,
+    ) -> List[Dict[str, Any]]:
+        self._check("executions", filters, order, position, limit)
+        rows = [((HISTORY_VALUES[order.sort](r), r["execution_id"]), r) for r in self.history]
+        rows.sort(key=lambda row: row[0], reverse=order.descending)
+        if position is not None:
+            rows = [r for r in rows if (r[0] < position) == order.descending and r[0] != position]
+        return [row for _, row in rows[:limit]]
+
+    def run_groups(self, window: Any, filters: RunFilters, ids: Any = None) -> List[RunGroup]:
+        self._check("run_groups", filters, ids)
+        return [
+            RunGroup(
+                r["pipeline_name"],
+                r["state"],
+                r["triggered_by"],
+                r.get("jobs_failed", 0) > 0,
+                r["state"] == "completed" and r["total_jobs"] == 0,
+                1,
+            )
+            for r in self.history
+            if ids is None or r["execution_id"] in ids
+        ]
 
     def execution(self, execution_id: str) -> Optional[Dict[str, Any]]:
         self._check("execution", execution_id)
@@ -480,14 +513,48 @@ class TestExecutions:
         ]
         (hidden,) = [r for r in caplog.records if r.event == "analytics_stale_rows_hidden"]
         assert hidden.runs == 1
-        # the page is still cut where the stores were read to, so no later run is skipped
+        # A copy that is left out leaves no gap: the page goes on to the next run.
         page = client.get("/analytics/executions", params={"state": "failed", "limit": 1}).json()
-        assert page["executions"] == [] and page["next_cursor"] is not None
-        after = client.get(
-            "/analytics/executions",
-            params={"state": "failed", "limit": 1, "cursor": page["next_cursor"]},
-        )
-        assert after.status_code == 200
+        assert [r["execution_id"] for r in page["executions"]] == ["ended"]
+        assert page["next_cursor"] is None
+
+    @pytest.mark.parametrize("order", ["asc", "desc"])
+    @pytest.mark.parametrize("sort", ["created_at", "duration", "records_out"])
+    @pytest.mark.parametrize("limit", [2, 5])
+    def test_runs_reopened_since_their_copy_leave_no_run_out(
+        self,
+        client: TestClient,
+        queries: FakeQueries,
+        db: Session,
+        sort: str,
+        order: str,
+        limit: int,
+    ) -> None:
+        """A reopened run has another place in the order than its copy: taking the page's end
+        from it left every finished run between the two on no page."""
+        copied_until(db, ago(minutes=5))
+        ids = [f"r{i:02}" for i in range(20)]
+        for i, run_id in enumerate(ids):
+            created = ago(minutes=60 - i)
+            queries.history.append(
+                {
+                    **history_row(run_id, created, state="failed"),
+                    "completed_at": (created + timedelta(seconds=i + 1)).isoformat(),
+                    "records_out": i,
+                }
+            )
+            if i in (1, 2, 3, 4, 5, 6, 12):
+                add_execution(db, run_id, "running", created, records_out=1000 + i)
+        seen: List[str] = []
+        params: Dict[str, Any] = {"sort": sort, "order": order, "limit": limit}
+        while True:
+            page = client.get("/analytics/executions", params=params).json()
+            seen += [r["execution_id"] for r in page["executions"]]
+            if page["next_cursor"] is None:
+                break
+            assert len(page["executions"]) == limit
+            params["cursor"] = page["next_cursor"]
+        assert sorted(seen) == ids
 
     def test_runs_of_one_millisecond_are_paged_by_id_as_history_orders_them(
         self, client: TestClient, queries: FakeQueries, db: Session
@@ -540,11 +607,11 @@ class TestExecutions:
             params={"pipeline": "orders", "state": "paused,failed", "triggered_by": "schedule"},
         )
         assert [r["execution_id"] for r in response.json()["executions"]] == ["b"]
-        _, filters = queries.asked[0]
-        assert (filters["pipeline"], filters["states"], filters["triggered_by"]) == (
-            "orders",
-            ["paused", "failed"],
-            "schedule",
+        filters = queries.asked[0][1]
+        assert (filters.pipelines, filters.states, filters.triggers) == (
+            ("orders",),
+            ("paused", "failed"),
+            ("schedule",),
         )
 
     def test_the_runs_active_in_a_range_come_from_both_stores(
@@ -557,8 +624,8 @@ class TestExecutions:
         rows = client.get("/analytics/executions", params={"active_since": since.isoformat()})
         listed = [r["execution_id"] for r in rows.json()["executions"]]
         assert sorted(listed) == ["ended", "open"]
-        _, filters = queries.asked[0]
-        assert filters["active_since"].replace(tzinfo=None) == since.replace(tzinfo=None)
+        filters = queries.asked[0][1]
+        assert filters.active_since.replace(tzinfo=None) == since.replace(tzinfo=None)
         refused = client.get("/analytics/executions", params={"active_since": "0001-01-01"})
         assert refused.status_code == 422
 
@@ -569,7 +636,7 @@ class TestExecutions:
         "no such runs"."""
         response = client.get("/analytics/executions", params={"triggered_by": "cron"})
         assert response.status_code == 422
-        assert "triggered_by is one of api, " in response.json()["detail"]
+        assert "triggered_by is one or more of api, " in response.json()["detail"]
         queries.known["e1"] = history_row("e1", ago(hours=1))
         response = client.get("/analytics/executions/e1/jobs", params={"outcome": "done"})
         assert response.status_code == 422
@@ -602,11 +669,125 @@ class TestExecutions:
             if cursor is None:
                 break
         assert seen == ["l1", "h1", "l2", "h2"]
-        (_, first), (_, second) = queries.asked
-        assert first["limit"] == 3 and first["before"] is None
-        assert second["before"] == decode_cursor(
-            client.get("/analytics/executions", params={"limit": 2}).json()["next_cursor"]
+        (*_, first_position, first_limit), (*_, second_position, _) = queries.asked
+        assert first_limit == 3 and first_position is None
+        cursor = client.get("/analytics/executions", params={"limit": 2}).json()["next_cursor"]
+        assert second_position == decode_run_cursor(cursor, RunOrder())[0]
+
+    @pytest.mark.parametrize(
+        "sort, most_first",
+        [
+            ("created_at", ["l1", "h1", "l2", "h2"]),
+            ("pipeline", ["l2", "h2", "h1", "l1"]),
+            ("jobs", ["h1", "l2", "l1", "h2"]),
+            ("records_out", ["l1", "h2", "h1", "l2"]),
+            ("duration", ["l2", "l1", "h2", "h1"]),
+        ],
+    )
+    @pytest.mark.parametrize("limit", [1, 3, 10])
+    def test_any_order_is_paged_across_both_stores(
+        self,
+        client: TestClient,
+        queries: FakeQueries,
+        db: Session,
+        sort: str,
+        most_first: List[str],
+        limit: int,
+    ) -> None:
+        """Each run once, in one order over all pages, whichever store has it. Open runs
+        last until the first page was read; equal values go by id."""
+        add_execution(db, "l1", "running", ago(minutes=1), pipeline_name="a", records_out=9)
+        add_execution(db, "l2", "running", ago(minutes=3), pipeline_name="z")
+        db.query(Execution).filter_by(execution_id="l2").update({"total_jobs": 4})
+        db.commit()
+        queries.history = [
+            {**history_row("h1", ago(minutes=2)), "total_jobs": 7, "records_out": 1},
+            {**history_row("h2", ago(minutes=4)), "total_jobs": 0, "records_out": 3},
+        ]
+        for order, expected in (("desc", most_first), ("asc", most_first[::-1])):
+            seen: List[str] = []
+            params: Dict[str, Any] = {"sort": sort, "order": order, "limit": limit}
+            while True:
+                page = client.get("/analytics/executions", params=params).json()
+                seen += [r["execution_id"] for r in page["executions"]]
+                if page["next_cursor"] is None:
+                    break
+                params["cursor"] = page["next_cursor"]
+            assert seen == expected, order
+
+    def test_a_run_that_ends_between_two_pages_keeps_its_place(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        for run_id, minutes in (("long", 9), ("ends", 6), ("short", 3)):
+            add_execution(db, run_id, "running", ago(minutes=minutes))
+        params: Dict[str, Any] = {"sort": "duration", "limit": 1}
+        first = client.get("/analytics/executions", params=params).json()
+        # By the time it ended it had lasted longer than the run the page before ended with.
+        db.query(Execution).filter_by(execution_id="ends").update(
+            {"state": "completed", "completed_at": ago(minutes=-5)}
         )
+        db.commit()
+        params["cursor"] = first["next_cursor"]
+        second = client.get("/analytics/executions", params=params).json()
+        assert [p["executions"][0]["execution_id"] for p in (first, second)] == ["long", "ends"]
+
+    def test_oldest_first_keeps_every_run_of_one_millisecond(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        base = ago(minutes=1)
+        add_execution(db, "a", "running", base + timedelta(microseconds=900))
+        add_execution(db, "b", "running", base + timedelta(microseconds=500))
+        add_execution(db, "c", "running", base + timedelta(microseconds=100))
+        add_execution(db, "newer", "running", base + timedelta(milliseconds=1))
+        seen: List[str] = []
+        params: Dict[str, Any] = {"order": "asc", "limit": 1}
+        for _ in range(4):
+            page = client.get("/analytics/executions", params=params).json()
+            seen += [r["execution_id"] for r in page["executions"]]
+            params["cursor"] = page["next_cursor"]
+        assert seen == ["a", "b", "c", "newer"] and params["cursor"] is None
+
+    def test_a_cursor_of_another_order_is_a_422(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        for n in range(2):
+            add_execution(db, f"r{n}", "running", ago(minutes=n + 1))
+        first = client.get("/analytics/executions", params={"limit": 1, "sort": "jobs"}).json()
+        response = client.get(
+            "/analytics/executions", params={"limit": 1, "cursor": first["next_cursor"]}
+        )
+        assert response.status_code == 422 and "another order" in response.json()["detail"]
+
+    def test_the_counts_are_of_both_stores_each_run_once(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        add_execution(db, "open", "running", ago(minutes=1), pipeline_name="refunds")
+        # reopened: history still counts its failed end, and Postgres has it running
+        add_execution(db, "again", "running", ago(minutes=30))
+        copied_until(db, ago(minutes=20))
+        queries.history = [
+            {**history_row("again", ago(minutes=30), state="failed"), "jobs_failed": 1},
+            {**history_row("old", ago(hours=2), state="failed"), "jobs_failed": 1},
+            {**history_row("empty", ago(hours=3)), "total_jobs": 0},
+        ]
+        counts = client.get("/analytics/executions/counts").json()
+        assert counts == {
+            "total": 4,
+            "pipelines": {"refunds": 1, "orders": 3},
+            "states": {"running": 2, "failed": 1, "completed": 1},
+            "triggers": {"api": 4},
+            "jobs": {"failed": 1, "none": 1},
+        }
+        only = client.get("/analytics/executions/counts", params={"state": "failed"}).json()
+        assert (only["total"], only["pipelines"]) == (1, {"orders": 1})
+        assert only["states"] == counts["states"]  # what choosing another state would show
+        assert client.get("/analytics/executions/counts?state=done").status_code == 422
+
+    def test_before_the_first_copy_every_run_is_counted_once(
+        self, client: TestClient, db: Session
+    ) -> None:
+        add_execution(db, "open", "running", ago(minutes=1))
+        assert client.get("/analytics/executions/counts").json()["total"] == 1
 
     def test_a_cursor_no_answer_gave_is_a_422(self, client: TestClient) -> None:
         response = client.get("/analytics/executions", params={"cursor": "%%%"})

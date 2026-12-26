@@ -1,11 +1,11 @@
 """`reflowfy test` runs the pipelines a job starts, at the call (``--follow-starts``)."""
 
 import asyncio
-import gc
 import json
 import threading
 import time
-from typing import Any, Dict, List
+from contextvars import ContextVar
+from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 from typer.testing import CliRunner
@@ -58,6 +58,22 @@ from reflowfy.transformations.decorators import transformation
 EVENTS: List[str] = []
 _active = {"now": 0, "peak": 0}
 _active_lock = threading.Lock()
+
+
+@pytest.fixture
+def long_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A started run that sleeps 20 ms takes 200 s, by the clock that every timeout reads.
+
+    So a step's 30 s are far less than what its runs take, and far more than what the step
+    itself takes on any machine. With real sleeps the two were 40 ms apart, and a machine that
+    was busy for that long failed the test."""
+    monotonic, ahead = time.monotonic, [0.0]
+
+    def sleep(seconds: float) -> None:
+        ahead[0] += seconds * 10_000
+
+    monkeypatch.setattr(time, "sleep", sleep)
+    monkeypatch.setattr(time, "monotonic", lambda: monotonic() + ahead[0])
 
 
 def _quiet() -> ConsoleDestination:
@@ -186,7 +202,7 @@ class _ToPush(_Parent):
         return pipeline_destination(_Child.name)
 
 
-@transformation(per_record=True, concurrency=4, timeout=0.04)
+@transformation(per_record=True, concurrency=4, timeout=30)
 async def follow_ask_per_record(record: Any, params: Any) -> Any:
     start_pipeline(_Child.name, records=[record["id"]])
     await asyncio.sleep(0)
@@ -397,8 +413,8 @@ def test_without_the_lock_the_children_would_overlap(monkeypatch: pytest.MonkeyP
     assert _active["peak"] > 1
 
 
+@pytest.mark.usefixtures("long_runs")
 def test_a_followed_run_does_not_trip_the_timeout_of_the_step_that_asked() -> None:
-    # Each child run takes longer than the 40 ms timeout, counting its siblings.
     reports = run_pipeline_test(_PerRecord(), {}, _follow())
 
     assert reports[0].ok, reports[0].error
@@ -644,49 +660,69 @@ def test_render_the_notes_and_the_verb() -> None:
 # ----- per-record timeouts: a followed run's time does not count ---------------------------
 
 
-@pytest.fixture
-def no_collection_pauses() -> Any:
-    """Automatic garbage collection off for a test that times a step against a 50 ms
-    budget: in a process holding the whole unit suite, a full collection that lands in
-    the step's own time takes ~80 ms (measured), a pause of the process that is no part
-    of the step and would time it out."""
-    gc.disable()
-    try:
-        yield
-    finally:
-        gc.enable()
-
-
 def _slow_follower(request: StartRequest, depth: int) -> None:
-    time.sleep(0.2)  # a child run, far over the 50 ms timeouts below
+    time.sleep(0.2)
+    if turns := _loop_turns.get():
+        ran, seen = turns
+        ran.set()
+        seen.wait()
 
 
-@transformation(per_record=True, timeout=0.05)
+#: Set around a start asked off the loop: the run lasts until the loop has seen its time pass.
+_loop_turns: ContextVar[Optional[Tuple[threading.Event, threading.Event]]] = ContextVar(
+    "loop_turns", default=None
+)
+
+
+async def _ask_off_the_loop(record: Any) -> None:
+    """Start the child from a thread, the loop free to fire the step's timer while it runs."""
+    ran, seen = threading.Event(), threading.Event()
+    _loop_turns.set((ran, seen))
+    asking = asyncio.ensure_future(
+        asyncio.to_thread(start_pipeline, _Child.name, records=[record["id"]])
+    )
+    try:
+        while not (ran.is_set() or asking.done()):
+            await asyncio.sleep(0)
+        for _ in range(10):  # the timer fires, the step's wait wakes, and would cancel this
+            await asyncio.sleep(0)
+    finally:
+        seen.set()
+    await asking
+
+
+@transformation(per_record=True)
 async def follow_timed_step(record: Any, params: Any) -> Any:
     start_pipeline(_Child.name, records=[record["id"]])
     await asyncio.sleep(params.get("own_s", 0))
     return record
 
 
-@transformation(per_record=True, timeout=0.05)
+@transformation(per_record=True)
 async def follow_timed_threaded(record: Any, params: Any) -> Any:
-    # Off the loop: the 50 ms timer can fire while the child runs, so only leaving the
+    # Off the loop: the timer can fire while the child runs, so only leaving the
     # followed time out (async_utils.wait_for) keeps this record from timing out.
-    await asyncio.to_thread(start_pipeline, _Child.name, records=[record["id"]])
+    await _ask_off_the_loop(record)
     return record
 
 
-@transformation(per_record=True, on_error="skip", timeout=0.05)
+@transformation(per_record=True, on_error="skip")
 async def follow_timed_skip(record: Any, params: Any) -> Any:
     await asyncio.sleep(params.get("own_s", 0))
     return record
 
 
-@destination(per_record=True, timeout=0.05)
+@destination(per_record=True)
 async def follow_timed_route(record: Any, params: Any) -> Any:
-    await asyncio.to_thread(start_pipeline, _Child.name, records=[record["id"]])
+    await _ask_off_the_loop(record)
     await asyncio.sleep(params.get("own_s", 0))
     return _quiet()
+
+
+def _within(step: Any, params: Any) -> Any:
+    """``step`` with the timeout a test asks for: a short one only where it must run out."""
+    step.timeout = params.get("timeout", 30)
+    return step
 
 
 class _Timed(_Parent):
@@ -696,7 +732,7 @@ class _Timed(_Parent):
         return StaticSource([{"id": 1}])
 
     def define_transformations(self, records: Any, params: Any) -> Any:
-        return [follow_timed_step]
+        return [_within(follow_timed_step(), params)]
 
     def define_destination(self, records: Any, params: Any) -> Any:
         return _quiet()
@@ -706,64 +742,68 @@ class _TimedThreaded(_Timed):
     name = "follow_timed_threaded"
 
     def define_transformations(self, records: Any, params: Any) -> Any:
-        return [follow_timed_threaded]
+        return [_within(follow_timed_threaded(), params)]
 
 
 class _TimedSkip(_Timed):
     name = "follow_timed_skip"
 
     def define_transformations(self, records: Any, params: Any) -> Any:
-        return [follow_timed_skip]
+        return [_within(follow_timed_skip(), params)]
 
 
-def _timed(pipeline: str, own_s: float, follower: Any = _slow_follower) -> Any:
-    with follow_starts(follower):
-        return run_pipeline(pipeline, params={"own_s": own_s}, wrap=False)
+def _timed(pipeline: str, **params: Any) -> Any:
+    with follow_starts(_slow_follower):
+        return run_pipeline(pipeline, params=params, wrap=False)
 
 
-@pytest.mark.usefixtures("no_collection_pauses")
+@pytest.mark.usefixtures("long_runs")
 def test_a_followed_run_does_not_count_toward_the_steps_timeout() -> None:
-    result = _timed(_Timed.name, own_s=0)
+    result = _timed(_Timed.name)
 
     assert result.ok, result.error
 
 
-@pytest.mark.usefixtures("no_collection_pauses")
+@pytest.mark.usefixtures("long_runs")
 def test_a_followed_run_off_the_loop_does_not_trip_the_timeout() -> None:
     # Plain asyncio.wait_for would fire here: the loop is free while the child runs.
-    result = _timed(_TimedThreaded.name, own_s=0)
+    result = _timed(_TimedThreaded.name)
 
     assert result.ok, result.error
 
 
 def test_the_steps_own_time_still_times_out_while_following() -> None:
     started = time.monotonic()
-    result = _timed(_Timed.name, own_s=10)  # interrupted, not waited for
+    result = _timed(_Timed.name, own_s=10, timeout=0.05)  # interrupted, not waited for
 
     assert "timed out after 0.05s" in str(result.error)
     assert time.monotonic() - started < 2
 
 
 def test_on_error_skip_still_skips_a_timed_out_record_while_following() -> None:
-    result = _timed(_TimedSkip.name, own_s=10)
+    result = _timed(_TimedSkip.name, own_s=10, timeout=0.05)
 
     assert result.ok, result.error
     assert result.skip_reasons == {"TimeoutError": 1}
 
 
 def test_not_following_the_timeout_is_asyncio_wait_for() -> None:
-    result = run_pipeline(_Timed.name, params={"own_s": 0.2}, wrap=False)
+    result = run_pipeline(_Timed.name, params={"own_s": 10, "timeout": 0.05}, wrap=False)
 
     assert "timed out after 0.05s" in str(result.error)
 
 
-@pytest.mark.usefixtures("no_collection_pauses")
-@pytest.mark.parametrize("own_s, timed_out", [(0, False), (10, True)])
-def test_a_record_destination_route_while_following(own_s: float, timed_out: bool) -> None:
+@pytest.mark.usefixtures("long_runs")
+@pytest.mark.parametrize("own_s, timeout, timed_out", [(0, 30, False), (10, 0.05, True)])
+def test_a_record_destination_route_while_following(
+    own_s: float, timeout: float, timed_out: bool
+) -> None:
     from reflowfy.core.async_utils import run_coroutine_sync
 
     async def route() -> Any:
-        return await follow_timed_route().route([{"id": 1}], {"own_s": own_s})
+        return await _within(follow_timed_route(), {"timeout": timeout}).route(
+            [{"id": 1}], {"own_s": own_s}
+        )
 
     with follow_starts(_slow_follower), collect_starts():
         if timed_out:
@@ -839,7 +879,7 @@ def test_cancelling_a_timed_call_while_following_cancels_its_work() -> None:
     assert cancelled == ["inner"]
 
 
-@transformation(per_record=True, concurrency=2, timeout=0.2)
+@transformation(per_record=True, concurrency=2, timeout=30)
 async def follow_one_asks_one_waits(record: Any, params: Any) -> Any:
     if record["id"] == 0:
         start_pipeline(_Child.name, records=[0])  # blocks the loop for the child's run
@@ -858,7 +898,7 @@ class _Siblings(_Parent):
         return [follow_one_asks_one_waits]
 
 
-@pytest.mark.usefixtures("no_collection_pauses")
+@pytest.mark.usefixtures("long_runs")
 def test_a_sibling_record_is_not_timed_out_by_a_run_that_blocks_the_loop() -> None:
     with follow_starts(lambda request, depth: time.sleep(0.5)):
         result = run_pipeline(_Siblings.name, wrap=False)

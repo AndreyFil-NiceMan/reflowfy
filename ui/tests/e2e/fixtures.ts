@@ -100,6 +100,25 @@ export async function pick(page: Page, list: Locator, option: string | RegExp) {
   await expect(popup).toBeHidden()
 }
 
+/** The menu that a column's name opens. */
+export async function openFilter(page: Page, column: string): Promise<Locator> {
+  const name = new RegExp(`^Filter by ${column}( \\(on\\))?$`, 'i')
+  await page.getByRole('button', { name }).click()
+  const menu = page.getByRole('dialog', { name })
+  await expect(menu).toBeVisible()
+  // Playwright scrolls the page to reach a choice that still moves.
+  await menu.evaluate((m) => Promise.all(m.getAnimations().map((a) => a.finished)))
+  return menu
+}
+
+/** Pick `choices` in the filter of a column (of Started: one range), and close it. */
+export async function filterBy(page: Page, column: string, ...choices: (string | RegExp)[]) {
+  const menu = await openFilter(page, column)
+  for (const name of choices) await menu.getByRole(column === 'Started' ? 'button' : 'checkbox', { name }).click()
+  await page.keyboard.press('Escape')
+  await expect(menu).toBeHidden()
+}
+
 /** Open a run's panel from its row. The click is on the start time: the middle of a row can be
  * its Copy ID button. */
 export async function openRun(page: Page, row: Locator) {

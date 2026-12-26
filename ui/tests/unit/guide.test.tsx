@@ -4,7 +4,7 @@ import type { UserEvent } from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { LESSONS } from '../../src/lib/guide'
 import { execution, fakeApi, noApi } from './fakeApi'
-import { onSource, renderAt } from './render'
+import { filterBy, onSource, renderAt } from './render'
 
 const card = () => screen.getByRole('dialog', { name: (_, el) => el.classList.contains('guide-card') })
 const says = (text: RegExp | string) => waitFor(() => expect(card()).toHaveTextContent(text))
@@ -45,9 +45,9 @@ describe('the guide', () => {
 
   it('moves on when the reader does the step, on the real page', async () => {
     const { user, router } = await lesson(/why a run failed/)
-    await says('Select Failed.')
+    await says('Select State, then Failed.')
     expect(router.state.location.pathname).toBe('/executions')
-    await user.click(within(screen.getByRole('group', { name: 'State' })).getByRole('button', { name: 'Failed' }))
+    await filterBy(user, 'State', /Failed/)
     await says('Select a run.')
     await user.click((await screen.findAllByRole('row'))[1])
     await says('How much of it failed')
@@ -55,7 +55,7 @@ describe('the guide', () => {
 
   it('does a step for a reader who asks', async () => {
     const { user, router } = await lesson(/why a run failed/)
-    await says('Select Failed.')
+    await says('Select State, then Failed.')
     await user.click(within(card()).getByRole('button', { name: 'Do it for me' }))
     await waitFor(() => expect(router.state.location.search).toBe('?state=failed'))
     await says('Select a run.')
@@ -80,7 +80,7 @@ describe('the guide', () => {
 
   it('stays when the panel of its step is closed, points at nothing, and leads back', async () => {
     const { user } = await lesson(/why a run failed/)
-    await says('Select Failed.')
+    await says('Select State, then Failed.')
     await next(user, 2)
     await says('How much of it failed')
     const panel = await screen.findByRole('dialog', { name: 'customer_sync' })
@@ -95,7 +95,7 @@ describe('the guide', () => {
 
   it('starts the next lesson though the last one left a panel open', async () => {
     const { user, router } = await lesson(/why a run failed/)
-    await says('Select Failed.')
+    await says('Select State, then Failed.')
     for (let i = 1; i <= 6; i++) {
       await says(`${i} of 6`)
       await next(user, 1)
@@ -120,8 +120,8 @@ describe('the guide', () => {
   it('names only elements that a page has', () => {
     const files = import.meta.glob<string>('../../src/**/*.tsx', { eager: true, query: '?raw', import: 'default' })
     const source = Object.values(files).join('\n')
-    // Built from the tab's key, the link's label, and the run panel's steps.
-    const built = ['tab-errors', 'nav-pipelines', 'parameters', 'run-options', 'request']
+    // Built from the tab's key, the link's label, the run panel's steps, a column's filter, and a list that has runs.
+    const built = ['tab-errors', 'run-states', 'runs', 'nav-pipelines', 'parameters', 'run-options', 'request']
     for (const name of LESSONS.flatMap((l) => l.steps.map((s) => s.target))) {
       if (!built.includes(name)) expect(source, name).toContain(`data-guide="${name}"`)
     }

@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { expect, open, test, titled } from '../fixtures'
+import { expect, filterBy, open, test, titled } from '../fixtures'
 
 const rail = (page: Page) => page.getByRole('complementary', { name: 'Main' })
 const main = (page: Page) => page.evaluate(() => document.documentElement.style.getPropertyValue('--main'))
@@ -88,7 +88,7 @@ test('the guide goes on once the reader has done what a step asks', async ({ pag
   await page.getByRole('dialog', { name: 'What do you want to do?' }).getByRole('button', { name: 'Find out why a run failed' }).click()
   const step = page.getByRole('dialog').filter({ hasText: 'of 6' })
   await expect(step).toContainText('Show only the failed runs')
-  await page.getByRole('main').getByRole('group', { name: 'State' }).getByRole('button', { name: /^Failed/ }).click()
+  await filterBy(page, 'State', /Failed/)
   await expect(step).toContainText('Open one')
   await expect(page).toHaveURL(/state=failed/)
 })

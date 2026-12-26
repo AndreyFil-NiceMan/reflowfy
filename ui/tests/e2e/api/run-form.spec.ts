@@ -890,12 +890,12 @@ test.describe('A list that is searched', () => {
   })
 
   test('shows a value that is not in it as it is', async ({ page, server }) => {
-    await open(page, '/executions?pipeline=gone_since', server)
+    await open(page, '/errors?pipeline=gone_since', server)
     const list = page.getByRole('combobox', { name: 'Pipeline' })
     await expect(list).toHaveText('gone_since')
     await list.click()
     await page.getByRole('combobox', { name: 'Search: Pipeline' }).fill('all')
     await page.getByRole('option', { name: 'All pipelines' }).click()
-    await expect(page).toHaveURL(/#\/executions$/)
+    await expect(page).toHaveURL(/#\/errors$/)
   })
 })

@@ -32,6 +32,8 @@ from reflowfy.contracts import (
     Overview,
     RetryFailedRecordsAnswer,
     RunAccepted,
+    ExecutionListPage,
+    RunCounts,
     SearchableSources,
     SystemHealth,
 )
@@ -66,6 +68,8 @@ router = APIRouter()
 #: API's OpenAPI document (the console's generated client) says what is forwarded.
 FORWARDED: Tuple[Tuple[str, str, Any], ...] = (
     # Executions
+    ("GET", "/executions/page", ExecutionListPage),
+    ("GET", "/executions/counts", RunCounts),
     ("GET", "/executions/{execution_id}/stats", ExecutionStats),
     ("GET", "/executions/{execution_id}/jobs", List[JobRow]),
     ("GET", "/executions/{execution_id}/jobs/{job_id}", JobRow),
@@ -109,6 +113,7 @@ FORWARDED: Tuple[Tuple[str, str, Any], ...] = (
     ("GET", "/analytics/pipelines/{pipeline_name}/steps", PipelineSteps),
     ("GET", "/analytics/pipelines/{pipeline_name}/skip-reasons", PipelineSkipReasons),
     ("GET", "/analytics/executions", HistoryExecutionPage),
+    ("GET", "/analytics/executions/counts", RunCounts),
     ("GET", "/analytics/executions/{execution_id}", HistoryExecutionDetail),
     ("GET", "/analytics/executions/{execution_id}/jobs", HistoryJobPage),
     ("GET", "/analytics/executions/{execution_id}/lineage", Lineage),

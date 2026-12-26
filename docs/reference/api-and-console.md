@@ -6,6 +6,7 @@
 | --- | --- |
 | `POST /pipelines/[folder/]<name>/run` | Generated per pipeline with a typed body and Swagger docs. Optional `mode` and `rate_limit`. |
 | `GET /pipelines`, `GET /pipelines/{name}` | List pipelines with parameters, folder, run path, schedules, retry config. |
+| `GET /executions`, `/executions/page`, `/executions/counts` | Runs, filtered (several pipelines, states, what started them, failed or no jobs, ID, time); `/page` in any order (start, pipeline, jobs, records out, duration) with a cursor; and how many each filter's choices have. `/analytics/executions` and its `/counts` do the same with the ClickHouse history. |
 | `GET /executions/{id}/status` | Public status. |
 | Manager: `POST /run`, `/executions/{id}/stats`, `/jobs`, `/errors`, `/pause`, `/resume`, `/cancel`, `/retry-failed`, `/failed-records`, `/retry-failed-records`, `PATCH /state` | Run and run control ([runs.md](runs.md)). |
 | Manager stats: `GET /overview`, `/pipelines`, `/pipelines/{name}`, `/failures`, `/dlq` | Aggregate dashboards. |
@@ -20,7 +21,7 @@ At `/ui` of the API, for a PC screen. It shows what the API knows and does what 
 | --- | --- |
 | Overview | A timeline of runs per pipeline over any time range, success, expected finish, errors. |
 | Pipelines | Pipelines by folder; a side panel with parameters, settings and runs; starting a run. |
-| Executions | Runs with filters; a side panel with jobs, the steps of each, errors, pause, resume, cancel, retry failed. |
+| Executions | Every run; a column's name filters, its arrow sorts, over all pages; a side panel with jobs, the steps of each, errors, pause, resume, cancel, retry failed. |
 | Schedules | Every cron schedule, the next first; pause and resume with a reason. |
 | DLQ | Runs queued for later, their parameters, dispatch now, the archive. |
 | Errors | Failures grouped by message, over time. |

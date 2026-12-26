@@ -72,9 +72,11 @@ _LIST_ROUTE = "/executions"
 
 @router.get(_LIST_ROUTE, response_model=List[ExecutionSummary], response_model_exclude_unset=True)
 async def list_executions(
-    pipeline: Optional[str] = None,
+    pipeline: Optional[List[str]] = Query(None, description="One pipeline; repeat it for more"),
     state: Optional[str] = None,
     triggered_by: Optional[str] = None,
+    jobs: Optional[str] = Query(None, description="failed, none (completed without jobs), or both"),
+    id_prefix: Optional[str] = Query(None, alias="id", max_length=255),
     since: Optional[datetime] = None,
     until: Optional[datetime] = None,
     active_since: Optional[datetime] = None,
@@ -83,19 +85,23 @@ async def list_executions(
     before: Optional[str] = None,
     latest: bool = False,
 ) -> Any:
-    """Executions, newest first; ``pipeline``, ``state`` and ``triggered_by`` (each
-    comma-separated for several), ``since`` and ``until`` (when it was created) and
+    """Executions, newest first (``/executions/page``: in any order). ``pipeline``
+    (repeated for several), ``state``, ``triggered_by`` and ``jobs`` (each comma-separated for
+    several), ``id`` (how it begins), ``since`` and ``until`` (when it was created) and
     ``active_since`` (still open, or ended from then on) filter, ``limit``/``offset`` page, or
     ``before`` (the last id of the previous page) for pages a new run does not shift.
     ``latest``: only the newest execution of each pipeline.
 
     Each row is the execution without its runtime params (``/executions/{id}/status``).
+    ``/executions/counts`` says how many there are.
     """
     query: Dict[str, Any] = {"limit": limit, "offset": offset}
     for key, value in (
         ("pipeline", pipeline),
         ("state", state),
         ("triggered_by", triggered_by),
+        ("jobs", jobs),
+        ("id", id_prefix),
         ("before", before),
         ("latest", latest or None),
     ):

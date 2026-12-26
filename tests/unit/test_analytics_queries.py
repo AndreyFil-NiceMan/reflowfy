@@ -2,6 +2,8 @@
 what each statement is asked with, and how its rows become an answer. The statements
 themselves run on a real ClickHouse in ``tests/e2e/test_analytics_api.py``."""
 
+import base64
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -15,9 +17,12 @@ from reflowfy.analytics.queries import (
     QueryError,
     TimeRange,
     decode_cursor,
+    decode_run_cursor,
     encode_cursor,
+    encode_run_cursor,
 )
 from reflowfy.analytics.times import to_ms
+from reflowfy.contracts.run_list import RunFilters, RunGroup, RunOrder, RunPosition
 from reflowfy.observability import metrics
 
 T0 = datetime(2026, 12, 20, 8, 0, tzinfo=timezone.utc)
@@ -451,35 +456,94 @@ class TestOnePipeline:
 class TestRuns:
     def test_a_list_is_filtered_and_paged_by_parameters(self) -> None:
         queries, client = asking([EXECUTION])
-        before = (T0 - timedelta(hours=1), "e9")
-        (row,) = queries.executions(
-            WINDOW,
-            pipeline="orders",
-            states=["failed"],
-            triggered_by="api",
-            before=before,
-            limit=11,
+        filters = RunFilters(
+            pipelines=("orders", "refunds"),
+            states=("failed",),
+            triggers=("api",),
+            jobs=("failed",),
+            id_prefix="E1",
             active_since=T0 - timedelta(hours=2),
         )
+        last = RunPosition(T0 - timedelta(hours=1), "e9")
+        (row,) = queries.executions(WINDOW, filters, RunOrder(), last, limit=11, now=T0)
         sql, parameters = client.asked[0]
         assert parameters["active_since"] == "2026-12-20 06:00:00.000"
         assert "executions FINAL" in sql and "ORDER BY created_at DESC, execution_id DESC" in sql
-        assert parameters["states"] == ["failed"] and parameters["limit"] == 11
-        assert (parameters["paged"], parameters["before_at"], parameters["before_id"]) == (
-            1,
+        assert parameters["pipelines"] == ["orders", "refunds"]
+        assert (parameters["states"], parameters["triggers"]) == (["failed"], ["api"])
+        assert (parameters["jobs"], parameters["id_prefix"]) == (["failed"], "e1")
+        assert (parameters["last"], parameters["last_id"], parameters["limit"]) == (
             "2026-12-20 07:00:00.000",
             "e9",
+            11,
         )
         assert row["source"] == "history" and row["mode"] is None
         assert row["parent_execution_id"] is None and "pw" not in row["error_message"]
         assert row["started_at"] is None
 
+    def test_a_list_in_another_order_goes_on_after_the_last_value(self) -> None:
+        queries, client = asking([])
+        order = RunOrder("jobs", descending=False)
+        queries.executions(WINDOW, RunFilters(), order, RunPosition(12, "e9"), limit=5, now=T0)
+        sql, parameters = client.asked[0]
+        assert "ORDER BY toInt64(total_jobs) ASC, execution_id ASC" in sql
+        assert "toInt64(total_jobs) > {last:Int64}" in sql and parameters["last"] == 12
+
+    def test_a_run_lasts_until_the_list_was_first_read_at_most(self) -> None:
+        queries, client = asking([])
+        queries.executions(WINDOW, RunFilters(), RunOrder("duration"), None, limit=5, now=T0)
+        sql, parameters = client.asked[0]
+        assert "least(completed_at, {now:" in sql and parameters["now"] == "2026-12-20 08:00:00.000"
+
+    def test_the_runs_are_counted_by_what_a_list_is_filtered_by(self) -> None:
+        found = {"pipeline_name": "orders", "state": "failed", "triggered_by": "", "runs": "3"}
+        queries, client = asking([{**found, "failed": 1, "none": 0}], [])
+        groups = queries.run_groups(WINDOW, RunFilters(id_prefix="e"))
+        assert groups == [RunGroup("orders", "failed", None, True, False, 3)]
+        assert queries.run_groups(WINDOW, RunFilters(), ["e1"]) == []
+        (all_sql, _), (some_sql, some) = client.asked
+        assert "{ids:" not in all_sql and "{ids:Array(String)}" in some_sql
+        assert some["ids"] == ["e1"]
+
+    @pytest.mark.parametrize(
+        "order, value",
+        [
+            (RunOrder(), T0),
+            (RunOrder("pipeline", False), "orders"),
+            (RunOrder("duration"), 1500),
+        ],
+    )
+    def test_a_cursor_holds_the_place_the_order_and_the_time_open_runs_last_to(
+        self, order: RunOrder, value: Any
+    ) -> None:
+        position = RunPosition(value, "e1")
+        cursor = encode_run_cursor(position, order, T0)
+        assert decode_run_cursor(cursor, order) == (position, T0)
+        with pytest.raises(QueryError, match="another order"):
+            decode_run_cursor(cursor, RunOrder("jobs"))
+
+    @pytest.mark.parametrize(
+        "parts",
+        [
+            ["jobs", True, "3", "e1", T0.isoformat()],  # a value of another type
+            ["jobs", True, 3, 7, T0.isoformat()],
+            ["jobs", True, 3, "e1", "soon"],
+            ["jobs", True, 3, "e1", None],
+            ["jobs", True, 3, "e\0", T0.isoformat()],  # a character Postgres refuses
+            ["jobs", True, 3, "e\ud800", T0.isoformat()],
+            ["jobs"],
+            7,
+        ],
+    )
+    def test_a_cursor_no_answer_gave_is_refused(self, parts: Any) -> None:
+        cursor = base64.urlsafe_b64encode(json.dumps(parts).encode()).decode()
+        with pytest.raises(QueryError, match="not one an answer gave"):
+            decode_run_cursor(cursor, RunOrder("jobs"))
+
     def test_a_run_carries_its_jobs_and_records_under_the_live_lists_names(self) -> None:
         """What the console's list shows per run: how many jobs ended each way."""
         queries, client = asking([EXECUTION])
-        (row,) = queries.executions(
-            WINDOW, pipeline=None, states=[], triggered_by=None, before=None, limit=5
-        )
+        (row,) = queries.executions(WINDOW, RunFilters(), RunOrder(), None, limit=5, now=T0)
         assert "jobs_failed" in client.asked[0][0] and "jobs_deduplicated" in client.asked[0][0]
         assert (row["jobs_completed"], row["jobs_failed"], row["deduplicated_jobs"]) == (2, 1, 0)
         assert (row["records_skipped"], row["records_deduplicated"]) == (1, 0)
@@ -490,18 +554,15 @@ class TestRuns:
         ``GET /executions``): a run's numbers stay the same once it is read from history."""
         ended = {**EXECUTION, "jobs_completed": 3, "jobs_skipped": 2, "jobs_deduplicated": 4}
         queries, _ = asking([ended])
-        (row,) = queries.executions(
-            WINDOW, pipeline=None, states=[], triggered_by=None, before=None, limit=5
-        )
+        (row,) = queries.executions(WINDOW, RunFilters(), RunOrder(), None, limit=5, now=T0)
         assert (row["jobs_completed"], row["jobs_failed"], row["deduplicated_jobs"]) == (9, 1, 4)
 
     def test_the_first_page_has_no_position(self) -> None:
         queries, client = asking([])
-        queries.executions(
-            WINDOW, pipeline=None, states=[], triggered_by=None, before=None, limit=5
-        )
+        queries.executions(WINDOW, RunFilters(), RunOrder(), None, limit=5, now=T0)
         parameters = client.asked[0][1]
-        assert (parameters["paged"], parameters["pipeline"], parameters["trigger"]) == (0, "", "")
+        assert "last" not in parameters
+        assert (parameters["pipelines"], parameters["triggers"], parameters["jobs"]) == ([], [], [])
 
     def test_a_run_not_in_the_history_is_none(self) -> None:
         queries, _ = asking([])

@@ -3,9 +3,9 @@
 // every action calls the real route; without one the demo (demo.ts) takes its place.
 import { useEffect, useMemo, useState } from 'react'
 import { ApiError, TOKEN_KEY, UNKNOWN_OUTCOME, api, dropToken, isConfig, isSignedOut, serverNow, type ApiConfig } from './client'
-import { MOCK_SERVICES, demoActions, mockExecutionPage, mockJobs, showDemo, stopTicker } from './demo'
+import { MOCK_SERVICES, demoActions, mockExecutionPage, mockJobs, mockRunCounts, showDemo, stopTicker } from './demo'
 import { followEvents, type LiveEvent } from './events'
-import { executionQuery, historyExecutionQuery, type ExecutionFilters } from './executionQuery'
+import { countsQuery, executionQuery, historyCountsQuery, historyExecutionQuery, type ExecutionFilters } from './executionQuery'
 import * as live from './live'
 import { errorsFor as demoErrorsFor } from './mockData'
 import type * as A from './schema'
@@ -615,7 +615,7 @@ export function useErrorGroups(e: Execution | undefined): { groups: ErrorGroup[]
   return { groups, failed: groups === null && unread === id, again }
 }
 
-// ---- The Executions list: one page of GET /executions ------------------------------------
+// ---- The Executions list: one page of GET /executions/page -------------------------------
 
 /** Which list `useExecutionPage` reads: a cursor of one means nothing to another. */
 export function useExecutionList(): 'mock' | 'postgres' | 'history' {
@@ -623,8 +623,7 @@ export function useExecutionList(): 'mock' | 'postgres' | 'history' {
 }
 
 /** A page of executions: the manager's when live (read again every 3 s), the mock's
- * otherwise. `more` says whether an older page exists (one row past the page is asked for);
- * `note`, what the rows shown leave out. */
+ * otherwise. `more` says whether there is a page after it; `note`, what the rows shown leave out. */
 export function useExecutionPage(f: ExecutionFilters, size: number) {
   const liveMode = useStore((s) => s.source === 'live')
   // With history on, the list is the merged one: any range the history keeps, one cursor. A
@@ -670,11 +669,10 @@ export function useExecutionPage(f: ExecutionFilters, size: number) {
     const tick = inOrder(async () => {
       read = { pushes, at: Date.now() }
       if (maxDays === null) {
-        const rows = await live.read.executionPage(executionQuery(filters, size + 1, serverNow()))
+        const answer = await live.read.sortedExecutionPage(executionQuery(filters, size, serverNow()))
         return () => {
           const prev = known()
-          const page = rows.map((r) => live.toExecution(r, prev.get(String(r.execution_id)), startedBy.schedule, startedBy.dlq))
-          show(page.slice(0, size), page.length > size ? page[size - 1].execution_id : null)
+          show(answer.items.map((r) => live.toExecution(r, prev.get(String(r.execution_id)), startedBy.schedule, startedBy.dlq)), answer.next_cursor)
         }
       }
       const answer = await live.read.historyExecutionPage(historyExecutionQuery(filters, size, maxDays, serverNow()))
@@ -710,6 +708,8 @@ export function useExecutionPage(f: ExecutionFilters, size: number) {
     next,
     more: next !== null,
     loading: !mock && !answered,
+    /** While loading: the rows of the list shown before. */
+    old: mock || answered ? [] : (fetched?.rows ?? []),
     /** Why there is nothing to show. */
     error: answered?.rows ? null : error,
     note: error
@@ -718,6 +718,49 @@ export function useExecutionPage(f: ExecutionFilters, size: number) {
         ? 'The run history (ClickHouse) does not answer. Only the runs Postgres still holds are listed: older ones are missing.'
         : null,
   }
+}
+
+/** How often the counts beside the list are read again while it is open: they are of every run, so
+ * they cost the manager more than a page does. */
+const COUNTS_MS = 10_000
+
+/** How many runs the list has with these filters, and with each other choice of one. `total` is null
+ * until it is known for the filters as they are; the choices keep the counts read last meanwhile. */
+export function useRunCounts(f: ExecutionFilters): { total: number | null; counts: A.RunCounts | null } {
+  const list = useExecutionList()
+  const asked = useStore((s) => s.history_asked)
+  const maxDays = useStore((s) => s.history?.max_range_days ?? 0)
+  const all = useStore((s) => s.executions)
+  // The order and the page change neither.
+  const key = JSON.stringify({ ...f, ...{ sort: 'created_at', order: 'desc', before: null } })
+  const [fetched, setFetched] = useState<{ key: string; counts: A.RunCounts } | null>(null)
+  useEffect(() => {
+    if (list === 'mock' || !asked) return
+    const filters = JSON.parse(key) as ExecutionFilters
+    let alive = true
+    let read = { pushes, at: 0 }
+    const tick = inOrder(async () => {
+      read = { pushes, at: Date.now() }
+      const counts = await (list === 'history'
+        ? live.read.historyRunCounts(historyCountsQuery(filters, maxDays, serverNow()))
+        : live.read.runCounts(countsQuery(filters, serverNow())))
+      return () => {
+        if (alive) setFetched({ key, counts })
+      }
+    })
+    void tick()
+    const t = window.setInterval(() => {
+      if (document.hidden || (state().pushed && read.pushes === pushes && Date.now() - read.at < 6 * COUNTS_MS)) return
+      void tick(true)
+    }, COUNTS_MS)
+    return () => {
+      alive = false
+      window.clearInterval(t)
+    }
+  }, [list, asked, key, maxDays])
+  const mock = useMemo(() => (list === 'mock' ? mockRunCounts(all, JSON.parse(key) as ExecutionFilters, Date.now()) : null), [list, all, key])
+  const counts = mock ?? fetched?.counts ?? null
+  return { counts, total: mock?.total ?? (fetched?.key === key ? fetched.counts.total : null) }
 }
 
 /** How many jobs of a run the filter holds. */

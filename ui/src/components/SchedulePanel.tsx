@@ -2,6 +2,7 @@
 import { Link } from 'react-router-dom'
 import { ArrowUpRight, CalendarClock, CalendarOff, Pause, Play } from 'lucide-react'
 import { useExecutionPage, useStore } from '../api/store'
+import { EVERY_RUN } from '../api/executionQuery'
 import type { Schedule } from '../api/types'
 import { ago, clock, countdown, cronText, dayClock, dayWord, duration, plural } from '../lib/format'
 import { scheduleStanding } from '../lib/pipelines'
@@ -51,7 +52,7 @@ function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Sch
   const beside = (as: 'active' | 'paused') => siblings.filter((x) => scheduleStanding(x) === as).length
   const alsoPaused = beside('paused')
   // A run does not say which schedule of its pipeline started it.
-  const page = useExecutionPage({ state: 'all', pipeline: s.pipeline_name, trigger: 'schedule', hours: null, before: null }, RUNS_SHOWN)
+  const page = useExecutionPage({ ...EVERY_RUN, pipelines: [s.pipeline_name], triggers: ['schedule'] }, RUNS_SHOWN)
   const next = s.upcoming_runs?.length ? s.upcoming_runs.slice(0, NEXT_SHOWN) : [s.next_run_at]
 
   return (

@@ -2,7 +2,7 @@
 // The preview server sends none, so it is added here, and the browser logs (the fixture fails on)
 // whatever it refuses. The parts that open over the page are the ones that would add a <style>.
 import { readFileSync } from 'node:fs'
-import { expect, open, openRun, pick, test, titled } from '../fixtures'
+import { expect, filterBy, open, openRun, test, titled } from '../fixtures'
 
 const source = readFileSync(new URL('../../../../reflowfy/api/ui.py', import.meta.url), 'utf8')
 const POLICY = [...source.matchAll(/"([a-z]+-(?:src|uri|action|ancestors) '[^"]*)"/g)].map((m) => m[1]).join('')
@@ -15,8 +15,8 @@ test('lists, menus, panels and dialogs open under the policy the API sends', asy
   })
   await open(page, '/executions?state=active')
   await titled(page, 'Executions')
-  await pick(page, page.getByRole('combobox', { name: 'Started by' }), /Schedule/)
-  await pick(page, page.getByRole('combobox', { name: 'Pipeline' }), 'customer_sync')
+  await filterBy(page, 'Started by', /Schedule/)
+  await filterBy(page, 'Pipeline', /customer_sync/)
   await openRun(page, page.getByRole('table').getByRole('row').nth(1))
   await page.getByRole('button', { name: 'More' }).click()
   await page.getByRole('menuitem', { name: /Send to DLQ/ }).click()

@@ -13,6 +13,8 @@ export interface Call {
   method: string
   path: string
   query: Record<string, string>
+  /** `pipeline` is the one parameter that may be repeated: every value of it. */
+  pipelines: string[]
   body: unknown
   /** The body as it was sent: a number too large for JavaScript is changed in `body`. */
   text: string | null
@@ -610,6 +612,66 @@ export interface FakeApi {
 }
 
 /** A deployment in memory. `token`: the API wants this bearer token (else no auth). */
+const created = (e: A.ExecutionRow) => Date.parse(`${String(e.created_at)}Z`)
+const ended = (e: A.ExecutionRow) => (e.completed_at ? Date.parse(`${e.completed_at}Z`) : null)
+/** What a list of runs is filtered by, and what a run has of each. */
+const RUN_FACETS = {
+  pipelines: { asked: (c: Call) => c.pipelines, of: (e: A.ExecutionRow) => [String(e.pipeline_name)] },
+  states: { asked: (c: Call) => several(c.query.state), of: (e: A.ExecutionRow) => [String(e.state)] },
+  triggers: { asked: (c: Call) => several(c.query.triggered_by), of: (e: A.ExecutionRow) => (e.triggered_by ? [String(e.triggered_by)] : []) },
+  jobs: {
+    asked: (c: Call) => several(c.query.jobs),
+    of: (e: A.ExecutionRow) => [...(Number(e.jobs_failed) > 0 ? ['failed'] : []), ...(e.state === 'completed' && e.total_jobs === 0 ? ['none'] : [])],
+  },
+}
+type Facet = keyof typeof RUN_FACETS
+const several = (value: string | undefined) => (value ?? '').split(',').filter(Boolean)
+
+/** The runs that pass every filter of the request but one, as both lists of the manager read them. */
+function passingRuns(runs: A.ExecutionRow[], { query: q, ...c }: Call, but?: Facet): A.ExecutionRow[] {
+  const from = q.since ?? q.from
+  const to = q.until ?? q.to
+  return runs.filter((e) => {
+    const end = ended(e)
+    return (
+      (Object.keys(RUN_FACETS) as Facet[]).every((name) => {
+        const asked = RUN_FACETS[name].asked({ query: q, ...c })
+        return name === but || asked.length === 0 || RUN_FACETS[name].of(e).some((x) => asked.includes(x))
+      }) &&
+      (!q.id || [String(e.execution_id), String(e.execution_id).slice(-8)].some((x) => x.toLowerCase().startsWith(q.id.toLowerCase()))) &&
+      (!from || created(e) >= Date.parse(from)) &&
+      (!to || created(e) <= Date.parse(to)) &&
+      (!q.active_since || end === null || end >= Date.parse(q.active_since))
+    )
+  })
+}
+
+/** In the order asked for, newest first when none is; ties by id in the same direction. */
+function listRuns(runs: A.ExecutionRow[], c: Call): A.ExecutionRow[] {
+  const value = (e: A.ExecutionRow): string | number =>
+    c.query.sort === 'pipeline'
+      ? String(e.pipeline_name)
+      : c.query.sort === 'jobs'
+        ? Number(e.total_jobs ?? 0)
+        : c.query.sort === 'records_out'
+          ? Number(e.records_out ?? 0)
+          : c.query.sort === 'duration'
+            ? (ended(e) ?? Date.now()) - created(e)
+            : created(e)
+  const compare = (a: string | number, b: string | number) => (a < b ? -1 : a > b ? 1 : 0)
+  const way = c.query.order === 'asc' ? 1 : -1
+  return passingRuns(runs, c).sort((a, b) => way * (compare(value(a), value(b)) || compare(String(a.execution_id), String(b.execution_id))))
+}
+
+function countRuns(runs: A.ExecutionRow[], c: Call): A.RunCounts {
+  const count = (name: Facet) => {
+    const found: Record<string, number> = {}
+    for (const e of passingRuns(runs, c, name)) for (const value of RUN_FACETS[name].of(e)) found[value] = (found[value] ?? 0) + 1
+    return found
+  }
+  return { total: passingRuns(runs, c).length, pipelines: count('pipelines'), states: count('states'), triggers: count('triggers'), jobs: { failed: 0, none: 0, ...count('jobs') } }
+}
+
 export function deployment(opts: { token?: string | null; seed?: boolean } = {}): FakeApi {
   const seed = opts.seed ?? true
   const failures: { method: string; route: RegExp; status: number; body: unknown }[] = []
@@ -734,25 +796,23 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
     if (c.method === 'GET' && c.path === '/config') return db.config ? ok('GET /config', db.config) : json(404, { detail: 'Not Found' })
     if (c.method === 'GET' && c.path === '/pipelines') return ok('GET /pipelines', { pipelines: db.pipelines, problems: db.problems })
     if (c.method === 'GET' && c.path === '/schedules') return ok('GET /schedules', { schedules: db.schedules, total: db.schedules.length })
+    if (c.method === 'GET' && c.path === '/executions/counts') return ok('GET /executions/counts', countRuns(db.executions, c))
+    if (c.method === 'GET' && c.path === '/executions/page') {
+      // As the manager answers: every filter, in the order asked for; the cursor says how far.
+      // It goes on from there also when that run no longer passes the filters.
+      const every = listRuns(db.executions, { ...c, query: { sort: c.query.sort, order: c.query.order }, pipelines: [] })
+      const place = (id: string) => every.findIndex((e) => e.execution_id === id)
+      const from = c.query.cursor ? place(c.query.cursor) : -1
+      if (c.query.cursor && from < 0) return json(422, { detail: 'cursor is not one an answer gave' })
+      const rows = listRuns(db.executions, c)
+      const start = rows.filter((e) => place(e.execution_id) <= from).length
+      const items = rows.slice(start, start + Number(c.query.limit ?? 50)).map(({ runtime_params: _, ...row }) => row)
+      return ok('GET /executions/page', { items, next_cursor: start + items.length < rows.length ? items[items.length - 1].execution_id : null })
+    }
     if (c.method === 'GET' && c.path === '/executions') {
-      // As the manager answers: every filter, newest first (ties by id, descending), then the
-      // rows after `before` (422 for an id it does not list).
-      const states = (c.query.state ?? '').split(',').filter(Boolean)
-      const triggers = (c.query.triggered_by ?? '').split(',').filter(Boolean)
-      const since = c.query.since ? Date.parse(c.query.since) : null
-      const created = (e: A.ExecutionRow) => Date.parse(`${String(e.created_at)}Z`)
-      const rows = db.executions
-        .filter(
-          (e) =>
-            (!states.length || states.includes(String(e.state))) &&
-            (!triggers.length || triggers.includes(String(e.triggered_by))) &&
-            (!c.query.pipeline || e.pipeline_name === c.query.pipeline) &&
-            (since === null || created(e) >= since) &&
-            (!c.query.until || created(e) <= Date.parse(c.query.until)) &&
-            (!c.query.active_since || !e.completed_at || Date.parse(`${e.completed_at}Z`) >= Date.parse(c.query.active_since)),
-        )
-        .sort((a, b) => created(b) - created(a) || String(b.execution_id).localeCompare(String(a.execution_id)))
-        .filter((e, i, all) => c.query.latest !== 'true' || all.findIndex((x) => x.pipeline_name === e.pipeline_name) === i)
+      // As the manager answers: every filter, newest first, then the rows after
+      // `before` (422 for an id it does not list).
+      const rows = listRuns(db.executions, c).filter((e, i, all) => c.query.latest !== 'true' || all.findIndex((x) => x.pipeline_name === e.pipeline_name) === i)
       let from = 0
       if (c.query.before) {
         from = rows.findIndex((e) => e.execution_id === c.query.before) + 1
@@ -818,6 +878,7 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
         return attempts ? ok('GET /analytics/jobs/{job_id}', { job_id, attempts }) : json(404, { detail: 'Job not in the history' })
       }
       if (c.path === '/analytics/system') return ok('GET /analytics/system', h.system)
+      if (c.path === '/analytics/executions/counts') return ok('GET /analytics/executions/counts', countRuns([...db.executions, ...db.purged], c))
       if ((hit = m(/^\/analytics\/executions\/([^/]+)(\/jobs)?$/))) {
         const id = decodeURIComponent(hit[1])
         const run = h.runs[id]
@@ -834,20 +895,7 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
       }
       if (c.path === '/analytics/executions') {
         // The merged list: the same runs, newest first; the cursor is the position to go on from.
-        const states = (c.query.state ?? '').split(',').filter(Boolean)
-        const from = c.query.from ? Date.parse(c.query.from) : 0
-        const created = (e: A.ExecutionRow) => Date.parse(`${String(e.created_at)}Z`)
-        const rows = [...db.executions, ...db.purged]
-          .filter(
-            (e) =>
-              (!states.length || states.includes(String(e.state))) &&
-              (!c.query.triggered_by || e.triggered_by === c.query.triggered_by) &&
-              (!c.query.pipeline || e.pipeline_name === c.query.pipeline) &&
-              created(e) >= from &&
-              (!c.query.active_since || !e.completed_at || Date.parse(`${e.completed_at}Z`) >= Date.parse(c.query.active_since)) &&
-              (!c.query.to || created(e) <= Date.parse(c.query.to)),
-          )
-          .sort((a, b) => created(b) - created(a) || String(b.execution_id).localeCompare(String(a.execution_id)))
+        const rows = listRuns([...db.executions, ...db.purged], c)
         const start = c.query.cursor ? Number(c.query.cursor.replace('at-', '')) : 0
         if (Number.isNaN(start)) return json(422, { detail: 'cursor: not one this API gave' })
         const end = start + Number(c.query.limit ?? 50)
@@ -992,6 +1040,7 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
       method: init?.method ?? 'GET',
       path: u.pathname,
       query: Object.fromEntries(u.searchParams),
+      pipelines: u.searchParams.getAll('pipeline'),
       body: typeof init?.body === 'string' ? JSON.parse(init.body) : null,
       text: typeof init?.body === 'string' ? init.body : null,
       auth: headers.get('Authorization'),

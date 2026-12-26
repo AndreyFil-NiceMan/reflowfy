@@ -38,6 +38,20 @@ export async function pick(user: UserEvent, list: HTMLElement, option: RegExp | 
   await user.click(await screen.findByRole('option', { name: option }))
 }
 
+/** Tick `choices` in the filter a column's name opens, and close it. */
+export async function filterBy(user: UserEvent, column: string, ...choices: (RegExp | string)[]) {
+  const menu = await openFilter(user, column)
+  for (const choice of choices) await user.click(within(menu).getByRole(column === 'Started' ? 'button' : 'checkbox', { name: choice }))
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(menu).not.toBeInTheDocument())
+}
+
+export async function openFilter(user: UserEvent, column: string) {
+  const name = new RegExp(`^Filter by ${column}( \\(on\\))?$`, 'i')
+  await user.click(screen.getByRole('button', { name }))
+  return screen.findByRole('dialog', { name })
+}
+
 /** Close every toast. Their buttons show once the pointer is over them. */
 export async function closeToasts(user: UserEvent) {
   const region = screen.getByRole('region', { name: 'Notifications' })
