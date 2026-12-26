@@ -54,15 +54,20 @@ A stage whose gate is not in the lane is skipped. Each stage lists what it takes
 
 ### 1. Spec and coverage map
 - **In:** the request.
-- **Out:** a short plan, and the **coverage map** `docs/features/<feature>.toml` (one per
+- **First, for a new feature:** a plan that three readers checked and the user approved, as
+  [factory/planning.md](factory/planning.md) says. The map names it
+  (`plan = "docs/plans/<feature>.md"`) and `check` refuses one that is incomplete or not approved.
+  Any other change says `no_plan = "<why>"`.
+- **Out:** the **coverage map** `docs/features/<feature>.toml` (one per
   feature branch). It lists what must hold once the change is in, one promise per entry, with
   the source files it changes, the test that proves it, and the observability (log, job stats,
   metric) per CLAUDE.md. Larger features also get a spec:
   `docs/superpowers/specs/<date>-<name>.md`.
-- **Check:** the user agrees with the plan before you build anything big.
+- **Check:** `python3 scripts/feature_gate.py check`.
 
 ```toml
 feature = "Kafka message headers per record"
+plan = "docs/plans/kafka-headers.md"    # or: no_plan = "a bug fix: headers lost on a retry"
 
 [[cover]]
 what = "headers= as a mapping with {field} placeholders, filled per record"
@@ -114,6 +119,10 @@ The gates enforce the map:
   changes under `reflowfy/` must be run by the e2e stack (the API, the manager and the test
   process, measured with coverage inside the containers), except lines listed in
   `e2e_exempt` with a reason.
+
+`docs/reference/` is what planners and their readers know of the framework, so a feature that is not
+in it does not exist for them. `tests/unit/test_reference_docs.py` fails when a name an author
+can import, set, implement or type is missing there.
 
 ### 2. Implement
 - **In:** the plan.

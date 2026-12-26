@@ -56,7 +56,8 @@ def clone(tmp_path: Path) -> Clone:
     """A branch off main with one commit that breaks the framework."""
     made = Clone(tmp_path)
     (tmp_path / "scripts").mkdir()
-    shutil.copy(REPO / "scripts/feature_gate.py", tmp_path / "scripts/feature_gate.py")
+    for script in ("feature_gate.py", "feature_plan.py"):
+        shutil.copy(REPO / "scripts" / script, tmp_path / "scripts" / script)
     made.git("init", "-q", "-b", "main")
     (tmp_path / "pyproject.toml").write_text("")
     made.commit("reflowfy/planning.py", "def plan():\n    return 1\n")
@@ -116,10 +117,12 @@ def test_the_repository_names_no_base_of_its_own():
 
 @pytest.fixture(scope="module")
 def script():
+    sys.path.insert(0, str(REPO / "scripts"))  # as when it is run: it imports a file beside it
     spec = importlib.util.spec_from_file_location("gate", REPO / "scripts/feature_gate.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module
+    yield module
+    sys.path.remove(str(REPO / "scripts"))
 
 
 def required(clone: Clone, **env: str) -> "tuple[str, list[str]]":
@@ -189,6 +192,7 @@ def test_every_protected_path_still_names_a_file(script):
 # --------------------------------------------------------------------------- proofs
 
 MAP = """
+no_plan = "not a feature: a test of the gates"
 [[cover]]
 what = "plan answers 2"
 source = "reflowfy/planning.py"
