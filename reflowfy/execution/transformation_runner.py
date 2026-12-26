@@ -17,7 +17,7 @@ import time
 from datetime import date, timedelta
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple, cast
 
-from reflowfy.core.abstract_pipeline import AbstractPipeline
+from reflowfy.core.abstract_pipeline import overrides
 from reflowfy.core.async_utils import await_user_code, call_hook, run_in_thread
 from reflowfy.core.authoring_checks import refuse_none
 from reflowfy.core.exceptions import SkipJob, SkipRecord
@@ -228,17 +228,6 @@ def _check_step_output(
     )
 
 
-def _decides_steps(pipeline: Any) -> bool:
-    """Whether ``pipeline`` overrides ``should_apply_transformation``.
-
-    The default always says yes; not calling it saves a thread hop per step.
-    """
-    hook = getattr(cast(object, type(pipeline)), "should_apply_transformation", None)
-    if hook is None:
-        return False
-    return hook is not AbstractPipeline.should_apply_transformation
-
-
 def _keeps_nothing(step: Any) -> bool:
     """Whether ``step`` surely treats each record on its own: a per-record function whose
     options are plain values. A subclass may keep state across the records it is given
@@ -265,7 +254,7 @@ async def per_record_steps(
     params it writes included (it may look at the records). No steps, or a pipeline that
     decides on the batch which steps apply: None.
     """
-    if _decides_steps(pipeline):
+    if overrides(pipeline, "should_apply_transformation"):
         return None
 
     # Every question starts from the params as they are, as every slice will: what one
@@ -444,7 +433,8 @@ async def _apply_steps(
 ) -> Tuple[List[Any], List[AppliedStep]]:
     transformed = original_records
     applied_count = 0
-    decides_steps = _decides_steps(pipeline)
+    # The default always says yes; not calling it saves a thread hop per step.
+    decides_steps = overrides(pipeline, "should_apply_transformation")
 
     async def resolve() -> List[Any]:
         # Called before every step: it fetches a source once, and a start asked for here,

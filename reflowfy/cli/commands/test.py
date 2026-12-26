@@ -937,9 +937,7 @@ def runs_push_batches(pipeline: "AbstractPipeline[Any]") -> TypeGuard["PushPipel
     """
     from reflowfy.core.push_pipeline import PushPipeline
 
-    if not isinstance(pipeline, PushPipeline):
-        return False
-    return type(pipeline).define_jobs is PushPipeline.define_jobs
+    return isinstance(pipeline, PushPipeline) and pipeline.plans_pushed_records()
 
 
 def run_single(

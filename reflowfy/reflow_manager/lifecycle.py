@@ -39,6 +39,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple, cast
 
 from sqlalchemy.orm import Session
 
+from reflowfy.core.abstract_pipeline import END_HOOKS, overrides
 from reflowfy.core.literal import literal_params
 from reflowfy.core.execution_summary import ExecutionSummary
 from reflowfy.core.pipeline_starts import PipelineStartError, check_rate_limit, max_depth
@@ -64,11 +65,9 @@ from reflowfy.reflow_manager.start import (
 
 logger = logging.getLogger(__name__)
 
-HOOK_NAMES: Dict[str, str] = {
-    ExecutionState.COMPLETED: "on_execution_complete",
-    ExecutionState.FAILED: "on_execution_failed",
-    ExecutionState.CANCELLED: "on_execution_cancelled",
-}
+HOOK_NAMES: Dict[str, str] = dict(
+    zip((ExecutionState.COMPLETED, ExecutionState.FAILED, ExecutionState.CANCELLED), END_HOOKS)
+)
 FIRST_ERRORS_MAX = 5
 FIRST_ERROR_CHARS = 300
 HOOK_ERROR_CHARS = 2000
@@ -166,26 +165,6 @@ def build_summary(db: Session, execution: Execution) -> ExecutionSummary:
     )
 
 
-def _overridden_hook(pipeline: Any, state: str) -> Optional[Callable[..., Any]]:
-    """The pipeline's hook for ``state``, or None if it does not define one of its own."""
-    from reflowfy.core.abstract_pipeline import AbstractPipeline
-
-    name = HOOK_NAMES.get(state)
-    if name is None or pipeline is None:
-        return None
-    pipeline_type: type = type(cast(object, pipeline))
-    method = getattr(pipeline_type, name, None)
-    if method is None or method is getattr(AbstractPipeline, name):
-        return None
-    hook: Callable[..., Any] = getattr(pipeline, name)
-    return hook
-
-
-def defines_end_hook(pipeline: Any) -> bool:
-    """Whether the pipeline defines any end-of-run hook of its own."""
-    return any(_overridden_hook(pipeline, state) for state in HOOK_NAMES)
-
-
 def _run_hook(
     hook: Callable[..., Any],
     hook_name: str,
@@ -270,8 +249,8 @@ def fire_execution_hooks(bind: Any, execution_id: str) -> bool:
             return False
         db.refresh(execution)
         pipeline = pipeline_registry.get(execution.pipeline_name)
-        hook = _overridden_hook(pipeline, execution.state)
-        if hook is None:
+        hook_name = HOOK_NAMES[execution.state]
+        if not overrides(pipeline, hook_name):
             manager.finish_hooks(execution_id, None)  # nothing to run
             return True
 
@@ -279,14 +258,13 @@ def fire_execution_hooks(bind: Any, execution_id: str) -> bool:
         runtime_params = dict(execution.runtime_params or {})
         if execution.pushed_records is not None:  # kept for this hook (split_pushed_records)
             runtime_params[RECORDS_PARAM] = execution.pushed_records
-        state = execution.state
         db.commit()  # no transaction held open while the hook runs
         params: Dict[str, Any] = runtime_params
         apply_defaults: Any = getattr(pipeline, "apply_defaults", None)
         if callable(apply_defaults):
             params = cast(Dict[str, Any], apply_defaults(params))
         params = literal_params(pipeline, params)  # data, as in the run's own hooks
-        error = _run_hook(hook, HOOK_NAMES[state], summary, params, bind)
+        error = _run_hook(getattr(pipeline, hook_name), hook_name, summary, params, bind)
         manager.finish_hooks(execution_id, _short(error, HOOK_ERROR_CHARS) if error else None)
         return True
 

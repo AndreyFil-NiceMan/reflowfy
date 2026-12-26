@@ -46,7 +46,6 @@ def split_pushed_records(
     Any other pipeline's params are stored as they are.
     """
     from reflowfy.core.registry import pipeline_registry
-    from reflowfy.reflow_manager.lifecycle import defines_end_hook
 
     pipeline = pipeline_registry.get(pipeline_name)
     records: Any = runtime_params.get(RECORDS_PARAM)
@@ -58,7 +57,7 @@ def split_pushed_records(
         return runtime_params, None, None
     pushed = cast(List[Any], records)
     params = {k: v for k, v in runtime_params.items() if k != RECORDS_PARAM}
-    return params, len(pushed), pushed if defines_end_hook(pipeline) else None
+    return params, len(pushed), pushed if pipeline.has_end_hook() else None
 
 
 def count_columns(counts: Mapping[str, int]) -> Dict[str, int]:

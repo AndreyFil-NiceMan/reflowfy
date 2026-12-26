@@ -1361,15 +1361,11 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             self._not_describable("steps", exc)
             return []
 
-    def _defines(self, hook: str) -> bool:
-        """Whether the pipeline has a hook of its own in place of the default one."""
-        return getattr(type(self), hook) is not getattr(AbstractPipeline, hook)
-
     def _own_end_hooks(self) -> List[str]:
         """The end-of-run hooks the pipeline defines (of ``on_execution_complete`` /
         ``_failed`` / ``_cancelled``): the manager marks every ended run's hook as fired,
         also where there was none to call."""
-        return [hook for hook in END_HOOKS if self._defines(hook)]
+        return [hook for hook in END_HOOKS if overrides(self, hook)]
 
     def has_end_hook(self) -> bool:
         """Whether the pipeline defines any end-of-run hook of its own."""
@@ -1540,8 +1536,8 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
             "rate_limit": self.rate_limit,
             "record_rate_limit": self.record_rate_limit,
             # The attributes above are then not what a run gets: that depends on its params.
-            "computes_rate_limit": self._defines("define_rate_limit"),
-            "computes_record_rate_limit": self._defines("define_record_rate_limit"),
+            "computes_rate_limit": overrides(self, "define_rate_limit"),
+            "computes_record_rate_limit": overrides(self, "define_record_rate_limit"),
             "config": redact_config(self.config),
             **copy.deepcopy(self._code_description),
             "has_end_hook": self.has_end_hook(),
@@ -1568,8 +1564,15 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
 # Held only while a pipeline's own describe lock is made (AbstractPipeline._describe_lock).
 _DESCRIBE_LOCKS_LOCK = threading.Lock()
 
-#: The end-of-run hooks (lifecycle.HOOK_NAMES on the manager calls them).
+#: The end-of-run hooks, of a run that completed, failed and was cancelled.
 END_HOOKS = ("on_execution_complete", "on_execution_failed", "on_execution_cancelled")
+
+
+def overrides(pipeline: Any, hook: str) -> bool:
+    """Whether the class of ``pipeline`` has a ``hook`` of its own in place of
+    AbstractPipeline's default. Any object will do: one without the hook has none."""
+    own = getattr(cast(object, type(pipeline)), hook, None)
+    return own is not None and own is not getattr(AbstractPipeline, hook)
 
 
 def _step_mode(step: Any) -> str:
