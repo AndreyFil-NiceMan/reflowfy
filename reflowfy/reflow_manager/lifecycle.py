@@ -546,7 +546,6 @@ def _drive_child(
     execution_id: str,
     pipeline_name: str,
     params: Dict[str, Any],
-    rate_limit: Optional[float],
     mode: Optional[str],
 ) -> None:
     """Plan and dispatch a chained execution to its end (its own thread)."""
@@ -559,7 +558,6 @@ def _drive_child(
         pipeline_name,
         params,
         log=logger,
-        rate_limit_override=rate_limit,
     )
 
 
@@ -661,6 +659,6 @@ def run_pipeline(
     )
     on_thread_of_its_own(
         execution_id,
-        lambda: _drive_child(bind, execution_id, pipeline_name, runtime_params, rate_limit, mode),
+        lambda: _drive_child(bind, execution_id, pipeline_name, runtime_params, mode),
     )
     return execution_id

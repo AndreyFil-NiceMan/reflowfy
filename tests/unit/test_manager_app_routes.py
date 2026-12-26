@@ -367,7 +367,6 @@ def test_run_accepts_persists_and_schedules_the_dispatch(client, db, background)
             "execution_id": "run-1",
             "pipeline_name": PIPE,
             "runtime_params": {"env": "prod"},
-            "rate_limit_override": 120,
             "mode": "local",
             "enable_duplicate_records": False,
         }

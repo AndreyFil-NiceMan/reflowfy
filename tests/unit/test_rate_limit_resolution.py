@@ -53,17 +53,16 @@ class _Dynamic:
 
 
 @pytest.mark.parametrize(
-    "override, persisted, dynamic, expected",
+    "persisted, dynamic, expected",
     [
-        (90.0, 30.0, 20.0, 90.0),  # /run override wins
-        (None, 30.0, 20.0, 30.0),  # then what the execution persisted
-        (None, None, 20.0, 20.0),  # then define_rate_limit(params)
-        (None, None, None, 12.0),  # define_rate_limit None -> the attribute
-        (None, None, 0, None),  # 0 means unlimited, as before
+        (30.0, 20.0, 30.0),  # what the execution persisted
+        (None, 20.0, 20.0),  # then define_rate_limit(params)
+        (None, None, 12.0),  # define_rate_limit None -> the attribute
+        (None, 0, None),  # 0 means unlimited, as before
     ],
 )
-def test_precedence(override: Any, persisted: Any, dynamic: Any, expected: Any) -> None:
-    assert resolve_rate_limit(_Dynamic(dynamic), {}, override, persisted) == expected
+def test_precedence(persisted: Any, dynamic: Any, expected: Any) -> None:
+    assert resolve_rate_limit(_Dynamic(dynamic), {}, persisted) == expected
 
 
 def test_define_rate_limit_sees_the_params() -> None:

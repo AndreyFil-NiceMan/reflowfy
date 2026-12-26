@@ -337,17 +337,14 @@ def test_resume_of_an_unplanned_execution_that_was_settled_elsewhere_does_nothin
 
 
 @pytest.mark.parametrize(
-    "override, persisted, class_rate, expected",
+    "persisted, class_rate, expected",
     [
-        (None, None, 12.0, 12.0),  # falls back to the pipeline's class rate_limit
-        (None, 30.0, 12.0, 30.0),  # the persisted /run override wins over the class
-        (90.0, 30.0, 12.0, 90.0),  # an explicit override wins over both
-        (None, None, None, None),  # unlimited
+        (None, 12.0, 12.0),  # falls back to the pipeline's class rate_limit
+        (30.0, 12.0, 30.0),  # the persisted rate wins over the class
+        (None, None, None),  # unlimited
     ],
 )
-def test_resume_rate_limit_precedence(
-    db, registry, monkeypatch, override, persisted, class_rate, expected
-):
+def test_resume_rate_limit_precedence(db, registry, monkeypatch, persisted, class_rate, expected):
     registry.rate_limit = class_rate
     _execution(db, rate_limit=persisted)
     _add_jobs(db, 1)
@@ -359,7 +356,7 @@ def test_resume_rate_limit_precedence(
         return 0, 0, 0
 
     monkeypatch.setattr(runner, "_drive_execution", fake_drive)
-    runner.resume_execution("e", rate_limit_override=override)
+    runner.resume_execution("e")
 
     assert seen == {"rate": expected}
 

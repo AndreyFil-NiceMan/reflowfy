@@ -460,12 +460,14 @@ class _RateFromRecords(_Push):
         return float(len(runtime_params["records"]))  # gone after planning
 
 
-@pytest.mark.parametrize("override, expected", [(None, None), (30.0, 30.0)])
-def test_resuming_a_push_run_uses_the_rate_its_plan_saved(db, monkeypatch, override, expected):
+@pytest.mark.parametrize("saved", [None, 30.0])
+def test_resuming_a_push_run_uses_the_rate_its_plan_saved(db, monkeypatch, saved):
     _create(db, "p6", _RateFromRecords.name, records=RECORDS)
     manager = ExecutionManager(db)
     manager.update_execution_state("p6", "running")
-    db.query(Execution).filter(Execution.execution_id == "p6").update({"plan_complete": True})
+    db.query(Execution).filter(Execution.execution_id == "p6").update(
+        {"plan_complete": True, "rate_limit": saved}
+    )
     db.add(Job(job_id="j6", execution_id="p6", job_payload={}, state="pending"))
     db.commit()
     runner = PipelineRunner(manager, JobManager(db), object())
@@ -474,9 +476,9 @@ def test_resuming_a_push_run_uses_the_rate_its_plan_saved(db, monkeypatch, overr
         runner, "_drive_execution", lambda e, p, rate: seen.append(rate) or (0, 0, 0)
     )
 
-    runner.resume_execution("p6", rate_limit_override=override)
+    runner.resume_execution("p6")
 
-    assert seen == [expected]
+    assert seen == [saved]
 
 
 def test_large_payloads_are_loaded_a_few_jobs_at_a_time(db: Session, monkeypatch):

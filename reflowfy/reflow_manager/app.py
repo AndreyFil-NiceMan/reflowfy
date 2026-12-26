@@ -993,7 +993,6 @@ def run_pipeline(
                 execution_id=execution_id,
                 pipeline_name=request.pipeline_name,
                 runtime_params=runtime_params,
-                rate_limit_override=request.rate_limit,
                 mode=request.mode,
                 enable_duplicate_records=request.enable_duplicate_records,
             )
@@ -1071,7 +1070,6 @@ def _dispatch_pipeline_jobs(
     execution_id: str,
     pipeline_name: str,
     runtime_params: Dict[str, Any],
-    rate_limit_override: Optional[float] = None,
     mode: Optional[str] = None,
     enable_duplicate_records: Optional[bool] = None,
 ) -> None:
@@ -1083,7 +1081,6 @@ def _dispatch_pipeline_jobs(
         pipeline_name,
         runtime_params,
         log=logger,
-        rate_limit_override=rate_limit_override,
         enable_duplicate_records=enable_duplicate_records,
     )
 

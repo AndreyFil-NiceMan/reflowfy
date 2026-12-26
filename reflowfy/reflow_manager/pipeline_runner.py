@@ -210,7 +210,6 @@ class PipelineRunner(Recovery):
         execution_id: str,
         pipeline_name: str,
         runtime_params: Dict[str, Any],
-        rate_limit_override: Optional[float] = None,
         enable_duplicate_records: Optional[bool] = None,
     ) -> None:
         """
@@ -222,7 +221,6 @@ class PipelineRunner(Recovery):
             execution_id: Existing execution identifier
             pipeline_name: Name of the registered pipeline
             runtime_params: Runtime parameters for the pipeline
-            rate_limit_override: Optional override for jobs per minute
             enable_duplicate_records: True = every record is sent (default);
                 False = each record is sent at most once per destination.
                 None falls back to the pipeline's own enable_duplicate_records setting.
@@ -240,7 +238,6 @@ class PipelineRunner(Recovery):
                 execution_id,
                 pipeline_name,
                 runtime_params,
-                rate_limit_override,
                 enable_duplicate_records,
                 lease,
                 plan_span,
@@ -271,7 +268,6 @@ class PipelineRunner(Recovery):
         execution_id: str,
         pipeline_name: str,
         runtime_params: Dict[str, Any],
-        rate_limit_override: Optional[float],
         enable_duplicate_records: Optional[bool],
         plan_lease: "_PlanLease",
         plan_span: OpenSpan,
@@ -344,9 +340,7 @@ class PipelineRunner(Recovery):
         # define_rate_limit and define_record_rate_limit are user code: they may be slow.
         self._release_connection()
         # The rate it runs at, persisted so a resume (manager restart, /resume) reuses it.
-        effective_rate_limit = resolve_rate_limit(
-            pipeline, enriched_params, override=rate_limit_override, persisted=saved_rate
-        )
+        effective_rate_limit = resolve_rate_limit(pipeline, enriched_params, persisted=saved_rate)
         # Records per minute, applied by the workers: every job carries it, and the drive
         # loop creates the run's record bucket from the saved value before dispatching.
         record_rate_limit = resolve_record_rate_limit(

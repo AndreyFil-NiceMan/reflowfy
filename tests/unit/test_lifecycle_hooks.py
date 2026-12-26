@@ -417,7 +417,7 @@ def test_run_pipeline_from_a_hook_records_the_parent(db, engine, monkeypatch) ->
     # The child is started in its own thread: wait for it rather than poll for a fixed
     # second, which a loaded machine (coverage, a busy CI runner) overran.
     assert started.wait(timeout=30)
-    assert driven[0][1:] == (child_id, PIPE, {"step": 2}, None, None)
+    assert driven[0][1:] == (child_id, PIPE, {"step": 2}, None)
 
 
 def test_a_chained_run_is_one_deeper_than_its_parent(engine, monkeypatch) -> None:
@@ -556,13 +556,12 @@ def test_drive_child_runs_the_plan_and_fails_the_execution_on_error(db, engine, 
             seen.append(kwargs)
 
     monkeypatch.setattr(factory, "make_manager", lambda db, mode=None: _Manager())
-    lifecycle._drive_child(engine, "e", PIPE, {"a": 1}, 7.0, "local")
+    lifecycle._drive_child(engine, "e", PIPE, {"a": 1}, "local")
     assert seen == [
         {
             "execution_id": "e",
             "pipeline_name": PIPE,
             "runtime_params": {"a": 1},
-            "rate_limit_override": 7.0,
         }
     ]
 
@@ -571,7 +570,7 @@ def test_drive_child_runs_the_plan_and_fails_the_execution_on_error(db, engine, 
             raise RuntimeError("plan blew up")
 
     monkeypatch.setattr(factory, "make_manager", lambda db, mode=None: _Broken())
-    lifecycle._drive_child(engine, "e", PIPE, {}, None, None)
+    lifecycle._drive_child(engine, "e", PIPE, {}, None)
     row = _row(db)
     assert row.state == "failed" and row.error_message == "plan blew up"
 
@@ -588,7 +587,7 @@ def test_drive_child_survives_a_failure_to_mark_failed(engine, monkeypatch, capl
         "update_execution_state",
         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db down")),
     )
-    lifecycle._drive_child(engine, "e", PIPE, {}, None, None)
+    lifecycle._drive_child(engine, "e", PIPE, {}, None)
     assert "Failed to mark execution as failed" in caplog.text
 
 

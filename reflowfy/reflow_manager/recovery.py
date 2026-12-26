@@ -11,7 +11,7 @@ import socket
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 from reflowfy.observability.context import bind_log_context
 from reflowfy.reflow_manager.execution import ExecutionManager, count_columns
@@ -30,11 +30,7 @@ class Recovery(DriveLoop):
     """Resume and planning-crash recovery on top of the dispatch loop."""
 
     @bind_log_context("execution_id")
-    def resume_execution(
-        self,
-        execution_id: str,
-        rate_limit_override: Optional[float] = None,
-    ) -> None:
+    def resume_execution(self, execution_id: str) -> None:
         """
         Resume an interrupted execution from where it left off, waiting out database errors
         (the caller only logs an error, and the run stayed ``running`` with no loop).
@@ -45,12 +41,11 @@ class Recovery(DriveLoop):
 
         Args:
             execution_id: Execution identifier to resume
-            rate_limit_override: Optional override for jobs per minute
         """
         backoff = 0.0
         while True:
             try:
-                return self._resume(execution_id, rate_limit_override)
+                return self._resume(execution_id)
             except PERMANENT_DB_ERRORS:
                 raise
             except TRANSIENT_DB_ERRORS:
@@ -64,7 +59,7 @@ class Recovery(DriveLoop):
                 self._rollback()
                 time.sleep(backoff)
 
-    def _resume(self, execution_id: str, rate_limit_override: Optional[float]) -> None:
+    def _resume(self, execution_id: str) -> None:
         from reflowfy.core.registry import pipeline_registry
 
         execution = self.execution_manager.get_execution(execution_id)
@@ -128,14 +123,14 @@ class Recovery(DriveLoop):
         # define_source added, a push run's records). Only an execution planned before the
         # rate was persisted (neither mode nor records_count set) resolves it again.
         planned_rate_saved = execution.mode is not None or execution.records_count is not None
-        if planned_rate_saved and rate_limit_override is None:
+        if planned_rate_saved:
             effective_rate_limit = execution.rate_limit
         else:
             params: Dict[str, Any] = dict(execution.runtime_params or {})
             if hasattr(pipeline, "apply_defaults"):
                 params = pipeline.apply_defaults(params)
             effective_rate_limit = resolve_rate_limit(
-                pipeline, params, override=rate_limit_override, persisted=execution.rate_limit
+                pipeline, params, persisted=execution.rate_limit
             )
 
         logger.info(

@@ -304,7 +304,6 @@ class RateLimiter:
 def _resolve(
     pipeline: Any,
     runtime_params: Dict[str, Any],
-    override: Optional[float],
     persisted: Optional[float],
     *,
     attribute: str,
@@ -314,8 +313,6 @@ def _resolve(
 
     The hook is ``define_<attribute>``.
     """
-    if override is not None:
-        return rate_value(override, f"The /run {attribute}", unit)
     if persisted is not None:
         return rate_value(persisted, f"The execution's {attribute}", unit)
     name = getattr(pipeline, "name", "?")
@@ -334,19 +331,16 @@ def _resolve(
 def resolve_rate_limit(
     pipeline: Any,
     runtime_params: Dict[str, Any],
-    override: Optional[float] = None,
     persisted: Optional[float] = None,
 ) -> Optional[float]:
     """The rate (jobs/min) an execution runs at; None = unlimited.
 
-    Precedence: the ``/run`` override > the rate persisted on the execution (what an
-    earlier run of it resolved, reused on resume) > ``pipeline.define_rate_limit(params)``
+    Precedence: the rate persisted on the execution (the one it was started with, else what
+    its planning resolved, reused on resume) > ``pipeline.define_rate_limit(params)``
     > the ``rate_limit`` attribute. ``define_rate_limit`` returning None falls through to
     the attribute. There is no global default: nothing set means unlimited.
     """
-    return _resolve(
-        pipeline, runtime_params, override, persisted, attribute="rate_limit", unit="jobs"
-    )
+    return _resolve(pipeline, runtime_params, persisted, attribute="rate_limit", unit="jobs")
 
 
 def resolve_record_rate_limit(
@@ -356,13 +350,11 @@ def resolve_record_rate_limit(
 ) -> Optional[float]:
     """The records per minute an execution's workers send at; None = no record limit.
 
-    Same precedence as :func:`resolve_rate_limit`. A ``/run`` ``record_rate_limit`` is
-    saved on the execution when it is created, so it arrives here as ``persisted``.
+    Same precedence as :func:`resolve_rate_limit`.
     """
     return _resolve(
         pipeline,
         runtime_params,
-        None,
         persisted,
         attribute="record_rate_limit",
         unit="records",
