@@ -613,6 +613,25 @@ class TestTheListsOfRuns:
             assert [r["execution_id"] for r in rows] == [execution_id]
         assert _ended(api, execution_id)["state"] == "failed"
 
+    def test_a_page_of_failed_runs_is_full_while_one_is_retried(self, api: httpx.Client) -> None:
+        """The copy of the retried run still says failed; the page goes on to the run after it."""
+        since = (_now() - timedelta(seconds=1)).isoformat()
+        older = _run(api, [{"id": 1, "fail": True}])
+        assert _ended(api, older)["state"] == "failed"
+        # Its job runs for some seconds each time, so that it is running while the list is read.
+        retried = _run(api, [{"id": 1, "seconds": 5}, {"id": 2, "fail": True}])
+        assert _ended(api, retried)["state"] == "failed"
+        wait_until_copied([older, retried])
+        asked = {"pipeline": PIPELINE, "from": since, "state": "failed", "limit": 1}
+        first = _get(api, "/analytics/executions", **asked)
+        assert [r["execution_id"] for r in first["executions"]] == [retried]
+        assert api.post(f"/executions/{retried}/retry-failed").status_code == 200
+        page = _get(api, "/analytics/executions", **asked)
+        assert _get(api, f"/executions/{retried}/stats")["state"] == "running"
+        assert [r["execution_id"] for r in page["executions"]] == [older]
+        assert page["next_cursor"] is None
+        assert _ended(api, retried)["state"] == "failed"
+
 
 def _utc(value: str) -> datetime:
     moment = datetime.fromisoformat(value)

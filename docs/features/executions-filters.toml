@@ -40,7 +40,10 @@ unit = [
     "tests/unit/test_analytics_queries.py::TestRuns::test_a_cursor_holds_the_place_the_order_and_the_time_open_runs_last_to",
     "tests/unit/test_analytics_queries.py::TestRuns::test_a_cursor_no_answer_gave_is_refused",
 ]
-e2e = ["tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_any_order_lists_each_run_once"]
+e2e = [
+    "tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_any_order_lists_each_run_once",
+    "tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_a_page_of_failed_runs_is_full_while_one_is_retried",
+]
 e2e_exempt = { "reflowfy/reflow_manager/execution_list.py:55-56" = "the SQLite form of the duration; the services run on Postgres; unit tests run on SQLite", "reflowfy/reflow_manager/execution_list.py:75-76" = "the SQLite form of the bytewise order; the services run on Postgres; unit tests run on SQLite" }
 
 [cover.observability]
