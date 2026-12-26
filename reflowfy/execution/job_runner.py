@@ -544,6 +544,7 @@ async def _run_slice(
             pipeline, await asyncio.to_thread(copy.deepcopy, window), runtime_params
         )
         slices.check_steps(steps)
+        steps = [step.moved(slices.taken) for step in steps]
         earlier, ran = applied[before:], list(steps)
         applied[before:] = add_pass(earlier, ran)
         slices.taken += len(window)
@@ -839,6 +840,9 @@ async def _run_job(
         )
         applied = checks + applied
         steps = applied
+        kept = [record for step in applied for record in step.kept]
+        if len(kept) == len(checked):
+            raise kept[0].error  # nothing to send without them: the job itself failed
         transformed_records = await asyncio.to_thread(own_records, transformed_records)
         if routing_window is not None:
             size, remainder = routing_window

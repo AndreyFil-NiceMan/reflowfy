@@ -143,7 +143,7 @@ class ParkPlan:
             ),
             "records_input": self.records_input,
             "runtime_params": self.runtime_params,
-            "starts": [asdict(s) for s in self.starts],
+            "starts": [_start_json(s) for s in self.starts],
         }
         if self.untransformed:
             value["steps"] = self.steps
@@ -163,7 +163,7 @@ class ParkPlan:
 
     def with_starts(self, starts: List[StartRequest]) -> Optional[Dict[str, Any]]:
         """The column's value with the start requests made so far (None: as it is)."""
-        value = [asdict(s) for s in starts]
+        value = [_start_json(s) for s in starts]
         if self.saved is None or value == self.saved["starts"]:
             return None
         return {**self.saved, "starts": value}
@@ -189,6 +189,14 @@ class ParkPlan:
             saved=raw,
             starts=[StartRequest(**cast(Dict[str, Any], s)) for s in cast(List[Any], starts)],
         )
+
+
+def _start_json(request: StartRequest) -> Dict[str, Any]:
+    """A start request as the plan keeps it. Not which record asked for it: the steps are
+    done with it, and a worker from before that field could not read the plan."""
+    saved = asdict(request)
+    del saved["record"]
+    return saved
 
 
 def park_chunks() -> bool:

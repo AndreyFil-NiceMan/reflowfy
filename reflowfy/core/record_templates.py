@@ -21,6 +21,8 @@ PLACEHOLDER = re.compile(r"\{(\w+(?:\.\w+)*)\}")
 
 _MISSING = object()
 
+MAX_KEY_LENGTH = 200
+
 
 class TemplateError(ValueError):
     """A template names a field the record does not have."""
@@ -66,6 +68,16 @@ def lookup(record: Any, path: str) -> Any:
             return _MISSING
         value = cast(Dict[str, Any], value)[part]
     return value
+
+
+def key_value(record: Any, path: str) -> Optional[str]:
+    """What identifies ``record``, for a person: its value at ``path``, looked up under
+    ``data`` too, where a source puts what it fetched. None when it has none there."""
+    for place in (path, f"data.{path}"):
+        value = lookup(record, place)
+        if isinstance(value, (str, int, float)) and value != "":
+            return str(value)[:MAX_KEY_LENGTH]
+    return None
 
 
 def key_names(mapping: Dict[str, Any], limit: int = 10) -> str:

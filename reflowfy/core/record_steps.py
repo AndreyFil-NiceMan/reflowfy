@@ -17,6 +17,7 @@ from typing import (
     Mapping,
     Optional,
     Sequence,
+    Union,
     cast,
 )
 
@@ -28,7 +29,9 @@ from reflowfy.core.async_utils import (
     wait_for,
 )
 from reflowfy.core.exceptions import SkipJob, SkipRecord, error_name
+from reflowfy.core.record_templates import key_value
 from reflowfy.core.spans import add_event
+from reflowfy.core.start_buffer import mark_record
 
 
 class StepMode:
@@ -51,11 +54,20 @@ class StepMode:
 OnError = Literal["fail", "skip"]
 """What a per-record step does with a record whose call raised: fail the job, or skip it."""
 
+StepOnError = Literal["fail", "skip", "keep"]
+"""A per-record transformation's ``on_error``: ``"keep"`` sends the rest of the job and keeps
+the record, to be run again on its own (``execution.kept_records``)."""
 
-def check_on_error(owner: str, on_error: object) -> None:
-    """Raise ``ValueError`` unless ``on_error`` is ``"fail"`` or ``"skip"``."""
-    if on_error not in ("fail", "skip"):
-        raise ValueError(f"{owner}: on_error must be 'fail' or 'skip', got {on_error!r}")
+
+def check_on_error(owner: str, on_error: object, *, can_keep: bool = False) -> None:
+    """Raise ``ValueError`` unless ``on_error`` is ``"fail"``, ``"skip"`` or, for a
+    transformation (``can_keep``), ``"keep"``."""
+    allowed = ("fail", "skip", "keep") if can_keep else ("fail", "skip")
+    if on_error not in allowed:
+        *others, last = map(repr, allowed)
+        raise ValueError(
+            f"{owner}: on_error must be {', '.join(others)} or {last}, got {on_error!r}"
+        )
 
 
 def check_timeout(owner: str, timeout: Optional[float]) -> None:
@@ -92,6 +104,17 @@ def wrapped_key_hint(error: BaseException, record: Any) -> str:
     if key in record or not isinstance(fetched, dict) or key not in fetched:
         return ""
     return f" ({key!r} is under record['data'], where a source puts what it fetched)"
+
+
+def record_name(field: Optional[str], *records: Any) -> Optional[str]:
+    """``"order_id 123"``: a pipeline's ``record_key`` and its value on the first of
+    ``records`` that has it. None without one, or when no record does."""
+    if field is not None:
+        for record in records:
+            value = key_value(record, field)
+            if value is not None:
+                return f"{field} {value}"
+    return None
 
 
 MAX_SKIP_REASONS = 20
@@ -187,6 +210,17 @@ class Skipped:
         self.reason = reason
 
 
+class Failed:
+    """A record whose call raised, set aside with ``on_error="keep"``."""
+
+    def __init__(self, error: Exception):
+        self.error = error
+
+
+MAX_KEPT_PER_JOB = 100
+"""Failed records one job may keep; with more the job fails, as with ``on_error="fail"``."""
+
+
 async def await_within(
     timeout: Optional[float], call: Callable[..., Awaitable[Any]], *args: Any
 ) -> Any:
@@ -204,19 +238,21 @@ async def call_each_record(
     concurrency: Optional[int],
     accept: Callable[[int, Any], Any],
     fail: Callable[[int, Exception], Exception],
-    on_error: OnError,
+    on_error: StepOnError,
     step: str,
     log: Any,
     positions: Optional[Sequence[int]] = None,
 ) -> List[Any]:
-    """What ``call`` gave for each of ``records``, in their order, or why it was :class:`Skipped`.
+    """What ``call`` gave for each of ``records``, in their order, or why it was :class:`Skipped`
+    or :class:`Failed`.
 
     ``concurrency`` records at once when ``call`` is async; None when it is not: the
     records go one after another, in one thread (off the event loop, which the worker's
     Kafka heartbeat needs).
 
     A record is skipped by ``SkipRecord``, and by any other exception with
-    ``on_error="skip"``; else the first one that raised ends the step with the error
+    ``on_error="skip"``; with ``"keep"`` it is :class:`Failed`, for up to
+    ``MAX_KEPT_PER_JOB`` records; else the first one that raised ends the step with the error
     ``fail(index, exc)`` makes. ``accept(index, result)`` gives what to keep of a result; what
     it raises is a bug of the step, not a bad record, so ``on_error`` does not apply. A
     ``SkipJob`` takes along the reasons of the records skipped before it.
@@ -224,8 +260,10 @@ async def call_each_record(
     ``positions``: where ``records`` sit in the job, for reports, when they are a part of it.
     """
     results: List[Any] = [None] * len(records)
+    kept = 0
 
-    def raised(index: int, exc: Exception) -> Skipped:
+    def raised(index: int, exc: Exception) -> Union[Skipped, Failed]:
+        nonlocal kept
         position = index if positions is None else positions[index]
         if isinstance(exc, SkipRecord):
             log_record_skipped(log, step, position, str(exc), exc.extra)
@@ -235,9 +273,14 @@ async def call_each_record(
             # The type, not the message: a message can carry record values, and
             # reasons are counted.
             return Skipped(error_name(exc))
+        if on_error == "keep":
+            kept += 1  # on one thread: the event loop's, or the sync step's
+            if kept <= MAX_KEPT_PER_JOB:
+                return Failed(exc)
         raise fail(index, exc) from exc
 
     async def call_one(index: int, record: Any) -> None:
+        mark_record(index)
         try:
             result = await call(record)
         except SkipJob:
@@ -249,6 +292,7 @@ async def call_each_record(
 
     def call_all() -> None:
         for index, record in enumerate(records):
+            mark_record(index)
             try:
                 result = call_user_code(call, record)
             except SkipJob:

@@ -27,6 +27,7 @@ from reflowfy.core.start_buffer import (
     current_buffer,
     current_follower,
     current_origin,
+    current_record,
     timed_follow,
 )
 
@@ -271,6 +272,7 @@ def start_pipeline(
             params=given,
             rate_limit=rate_limit,
             origin=current_origin(),
+            record=current_record(),
         ),
         owner,
     )

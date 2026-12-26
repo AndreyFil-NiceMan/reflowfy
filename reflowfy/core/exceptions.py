@@ -302,6 +302,7 @@ class TransformationError(Exception):
         records_in: How many records this step received, or None if unknown.
         culprit_index: Index of the implicated record, or None if not identified.
         culprit_record: The implicated record itself, or None.
+        culprit_key: What the pipeline's ``record_key`` calls it (``order_id 123``), or None.
         applied_steps: The steps that succeeded before this one, in order.
     """
 
@@ -317,6 +318,7 @@ class TransformationError(Exception):
         records_in: Optional[int] = None,
         culprit_index: Optional[int] = None,
         culprit_record: Optional[Any] = None,
+        culprit_key: Optional[str] = None,
         applied_steps: Optional[List[Any]] = None,
     ):
         self.transformation_name = transformation_name
@@ -325,6 +327,7 @@ class TransformationError(Exception):
         self.records_in = records_in
         self.culprit_index = culprit_index
         self.culprit_record = culprit_record
+        self.culprit_key = culprit_key
         self.applied_steps: List[Any] = applied_steps or []
         super().__init__(f"Transformation '{transformation_name}' failed: {message}")
 
