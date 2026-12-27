@@ -1,0 +1,38 @@
+feature = "A run ends soon after its last job, and a fast worker pool keeps its window full"
+no_plan = "a speed fix: the dispatch loop slept a flat 2 s whenever nothing could be sent"
+
+[[cover]]
+what = """How long the dispatch loop waits between passes while jobs are in flight. It was always
+CHECKPOINT_POLL_INTERVAL (2 s): a run was marked completed, and its end hooks and chained pipelines
+started, up to 2 s after its last job, and a window of MAX_IN_FLIGHT_JOBS (1000) was filled at most
+every 2 s, so a pool that finishes over 500 jobs/s stood idle. It now waits half the time the
+jobs in flight last at the pace jobs finished since the last wait, or, when none finished or the
+last ones were only just sent, 0.1 s doubled at every pass. Never over CHECKPOINT_POLL_INTERVAL.
+The bound on what this costs: never under 0.1 s nor under ten times what the pass's queries took
+(under a tenth of a run's time is spent in them), and no more passes than before while the
+jobs in flight last four seconds or more. A run with a record rate and a run with nothing in flight
+(local mode, jobs waiting for a retry) wait as before."""
+crosses = "nothing"
+source = ["reflowfy/reflow_manager/drive_loop.py"]
+unit = [
+    "tests/unit/test_drive_loop_wait.py::test_a_short_run_ends_soon_after_its_last_job",
+    "tests/unit/test_drive_loop_wait.py::test_a_long_run_ends_soon_after_its_last_job",
+    "tests/unit/test_drive_loop_wait.py::test_with_nothing_finishing_it_backs_off_to_the_usual_wait",
+    "tests/unit/test_drive_loop_wait.py::test_a_pool_that_empties_the_window_fast_always_has_jobs",
+    "tests/unit/test_drive_loop_wait.py::test_a_slow_pass_is_not_repeated_before_ten_times_what_it_took",
+    "tests/unit/test_drive_loop_wait.py::test_a_steady_run_is_polled_no_more_often_than_before",
+    "tests/unit/test_drive_loop_wait.py::test_a_run_with_a_record_rate_or_nothing_in_flight_waits_as_before",
+]
+e2e = [
+    "tests/e2e/test_no_data.py::test_a_run_where_one_job_fetched_a_record_is_not_marked_no_data",
+    "tests/e2e/test_round2_fixes.py::TestRetryOnKeyError::test_a_job_retry_named_for_key_error_retries_the_job",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_no_data.py::test_a_run_where_one_worker_job_fetched_a_record_is_not_marked_no_data",
+    "tests/e2e_distributed/test_push_pipelines.py::TestPlanning::test_a_large_push_arrives_once_and_every_job_knows_the_batch_count",
+    "tests/e2e_distributed/test_push_pipelines.py::TestPlanning::test_ten_thousand_ids_in_batches_of_a_hundred",
+]
+e2e_exempt = { "reflowfy/reflow_manager/drive_loop.py:648-657" = "local mode, which this gate runs, has no job in flight between two passes (the loop runs them itself), so it never gets here; unit-tested, and every distributed run goes through it", "reflowfy/reflow_manager/drive_loop.py:777" = "as above: only with jobs in flight on workers" }
+
+[cover.observability]
+none = "how soon the loop looks again; no new outcome, and execution_finished already says when a run ended"

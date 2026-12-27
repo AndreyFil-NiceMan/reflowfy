@@ -59,7 +59,12 @@ loop per execution:
   by every place that decides it; an error in the middle of sending rolls the session back and
   leaves the sent jobs `pending` (`sent_jobs_unmarked`; the worker's claim makes the second message
   harmless);
-- runs in one event loop, so the Kafka producer is created once per execution.
+- runs in one event loop, so the Kafka producer is created once per execution;
+- waits between passes by `_drain_wait` while jobs are in flight: half the time the window lasts at
+  the pace jobs finish, from 0.1 s (and never under ten times what the pass took) to
+  `CHECKPOINT_POLL_INTERVAL` (2 s). A flat 2 s ended a 0.1 s run after 2 s and left a pool of over
+  500 jobs/s idle. A run with a record rate, or with nothing in flight (local mode, retries not
+  due), keeps the 2 s and its own waits.
 
 **The execution row is read for its state, not its params.** `executions.runtime_params` is a
 deferred column (`store/models.py`), and the planner and drive loop check the state about once a
