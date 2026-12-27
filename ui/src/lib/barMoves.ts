@@ -20,9 +20,10 @@ function places(widths: number[]): Place[] {
 const same = (a: number, b: number) => Math.abs(a - b) < 1e-9
 
 /** Moves the parts of a bar (the element of the ref, whose children they are) from where they were to
- * where they are now. They have their new width at once, and only a transform brings them there: a
- * `width` that moves lays out the page at each frame. At rest there is no transform, so the browser
- * draws whole pixels. A part that is new is as wide as it is from the start. */
+ * where they are now, with a transform: a `width` that moves lays out the page at each frame. They
+ * have their new width, and at rest nothing else, so the browser draws whole pixels. While it moves a
+ * part is as wide as the track and scaled down: scaled up from a narrow one, the rounding of its box
+ * to whole pixels would grow with it. A part that is new is as wide as it is from the start. */
 export function useBarMoves<T extends HTMLElement>(widths: Widths) {
   const bar = useRef<T>(null)
   const last = useRef<{ from: Widths; to: Widths; moves: Animation[] } | null>(null)
@@ -41,11 +42,14 @@ export function useBarMoves<T extends HTMLElement>(widths: Widths) {
 
     const start = places(parts.map((p) => from[p]))
     const end = places(parts.map((p) => widths[p]))
-    parts.forEach((p, i) => {
+    const shrunk = parts.reduce((sum, p) => sum + widths[p], 0) > 1 + 1e-9
+    parts.forEach((_, i) => {
       const [a, b] = [start[i], end[i]]
-      if (!widths[p] || (same(a.from, b.from) && same(a.to, b.to))) return
-      const wide = (end[i + 1]?.from ?? b.to) - b.from
-      const at = (x: Place) => ({ transform: `translateX(${((x.from - b.from) / wide) * 100}%) scaleX(${(x.to - x.from) / wide})` })
+      if (!shrunk && same(a.from, b.from) && same(a.to, b.to)) return
+      // The margin takes back what the box is wider than the part, so the next ones stay where they are.
+      const room = (end[i + 1]?.from ?? b.to) - b.from
+      const box = { width: '100%', flexShrink: 0, marginRight: `${(room - 1) * 100}%` }
+      const at = (x: Place) => ({ ...box, transform: `translateX(${(x.from - b.from) * 100}%) scaleX(${x.to - x.from})` })
       // As `--ease`, which an animation started here cannot read.
       moves.push(bar.current!.children[i].animate([at(a), at(b)], { duration: 500, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }))
     })

@@ -39,9 +39,16 @@ describe('the parts of a bar', () => {
     const { rerender } = render(<Bar ok={0.25} run={0.5} />, { wrapper: StrictMode })
     rerender(<Bar ok={0.5} run={0.25} />)
     expect(now()).toEqual([
-      ['ok', 'translateX(0%) scaleX(1)', 'translateX(0%) scaleX(1.25)'],
-      ['run', 'translateX(-100%) scaleX(2)', 'translateX(0%) scaleX(1)'],
+      ['ok', 'translateX(0%) scaleX(0.5)', 'translateX(0%) scaleX(0.625)'],
+      ['run', 'translateX(-25%) scaleX(0.5)', 'translateX(0%) scaleX(0.25)'],
     ])
+  })
+
+  it('are never scaled up, however narrow they end', () => {
+    const { rerender } = render(<Bar ok={0.3} run={0.7} />)
+    rerender(<Bar ok={0.999} run={0.001} />)
+    rerender(<Bar ok={1} run={0} />)
+    for (const [, ...at] of now()) for (const t of at) expect(Number(/scaleX\((.*)\)/.exec(t)![1])).toBeLessThanOrEqual(1)
   })
 
   it('that did not move are left alone, in whole pixels', () => {
@@ -63,7 +70,7 @@ describe('the parts of a bar', () => {
   it('shrink to fit when a new one takes its place at once, and close up when one is gone', () => {
     const { rerender } = render(<Bar ok={1} />)
     rerender(<Bar ok={0.5} fail={0.5} />)
-    expect(now()[1]).toEqual(['fail', `translateX(${(1 / 1.5 - 0.5) * 200}%) scaleX(${(1 - 1 / 1.5) * 2})`, 'translateX(0%) scaleX(1)'])
+    expect(now()[1]).toEqual(['fail', `translateX(${(1 / 1.5 - 0.5) * 100}%) scaleX(${1 - 1 / 1.5})`, 'translateX(0%) scaleX(0.5)'])
     rerender(<Bar fail={0.5} />)
     expect(now()).toEqual([])
   })

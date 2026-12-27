@@ -1,6 +1,7 @@
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { ago, errorGroup, execution, history, purgedRun, stats, type FakeApi } from '../../fake/api'
 import { expect, open, test, titled } from '../fixtures'
+import { painted } from '../bars'
 
 type Run = ReturnType<typeof execution>
 type Stats = ReturnType<typeof stats>
@@ -29,6 +30,24 @@ const EMPTY = { total_jobs: 0, jobs_dispatched: 0, jobs_completed: 0, records_in
 async function streamOf(api: FakeApi, id: string) {
   await expect.poll(() => api.streams!.some((s) => s.open && s.execution === id)).toBe(true)
   return api.streams!.find((s) => s.open && s.execution === id)!
+}
+
+/** Holds the bars where they start to move, to be moved by hand: how many frames the browser draws is no matter. */
+async function holdBars(page: Page) {
+  await page.evaluate(() => {
+    const w = window as unknown as { moving: Animation[] }
+    w.moving = []
+    const hold = () => {
+      for (const a of document.getAnimations()) {
+        if (w.moving.includes(a) || !((a.effect as KeyframeEffect).target as Element).matches('.flow > span, .capacity-fill')) continue
+        a.pause()
+        a.currentTime = 0
+        w.moving.push(a)
+      }
+      requestAnimationFrame(hold)
+    }
+    hold()
+  })
 }
 
 test.describe('a run that is', () => {
@@ -339,20 +358,7 @@ test.describe('live', () => {
     await open(page, `/executions?run=${RUN}`, server)
     await expect(jobs(page)).toContainText('of 10 finished')
     const stream = await streamOf(api, RUN)
-    // Held where they start, to be moved by hand: how many frames the browser draws is no matter.
-    await page.evaluate(() => {
-      const w = window as unknown as { moving: Animation[] }
-      w.moving = []
-      const hold = () => {
-        for (const a of document.getAnimations()) {
-          if (w.moving.includes(a) || !((a.effect as KeyframeEffect).target as Element).matches('.flow > span, .capacity-fill')) continue
-          a.pause()
-          w.moving.push(a)
-        }
-        requestAnimationFrame(hold)
-      }
-      hold()
-    })
+    await holdBars(page)
     stream.send('execution', pushed(e, { jobs_completed: 7, jobs_running: 1, jobs_pending: 2, max_in_flight: 10 }))
     const moving = () => page.evaluate(() => (window as unknown as { moving: Animation[] }).moving.map((a) => ((a.effect as KeyframeEffect).target as Element).className))
     await expect.poll(moving).toEqual(expect.arrayContaining(['seg-completed', 'capacity-fill']))
@@ -370,6 +376,25 @@ test.describe('live', () => {
     })
     // 40 frames; what else the page does meanwhile (its clock) lays it out once or twice.
     expect((await layouts()) - before).toBeLessThan(10)
+  })
+
+  test('its bars move from where they were, however little is left', async ({ page, api, server }) => {
+    const e = run(api, { total_jobs: 1000, jobs_dispatched: 1000, jobs_completed: 300 }, { jobs_running: 700, jobs_pending: 0 })
+    await open(page, `/executions?run=${RUN}`, server)
+    const track = jobs(page).locator('.capacity-track')
+    const flow = jobs(page).locator('.flow')
+    const of = async (bar: Locator, part: string) => (await painted(bar)).filter((p) => p === part).length
+    await expect(jobs(page)).toContainText('700 / 1,000 in flight')
+    const before = { inFlight: await of(track, 'capacity-fill'), running: await of(flow, 'seg-running') }
+    const stream = await streamOf(api, RUN)
+    await holdBars(page)
+    for (const left of [1, 0]) {
+      stream.send('execution', pushed(e, { jobs_completed: 1000 - left, jobs_running: left, jobs_pending: 0 }))
+      await expect(jobs(page)).toContainText(`${left} / 1,000 in flight`)
+      expect(Math.abs((await of(track, 'capacity-fill')) - before.inFlight), `${left} in flight`).toBeLessThanOrEqual(1)
+      // The last one ran: its part is gone, as the state is.
+      if (left) expect(Math.abs((await of(flow, 'seg-running')) - before.running)).toBeLessThanOrEqual(1)
+    }
   })
 
   test('an answer asked for before an event does not undo it', async ({ page, api, server }) => {

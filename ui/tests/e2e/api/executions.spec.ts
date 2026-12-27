@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test'
 import { ago, execution, history, historyStatus, listedPipeline, stats, type FakeApi } from '../../fake/api'
 import { expect, filterBy, open, openFilter, test, titled } from '../fixtures'
+import { painted } from '../bars'
 
 const rows = (page: Page) => page.getByRole('table').getByRole('row').filter({ has: page.getByRole('cell') })
 const chips = (page: Page) => page.getByRole('group', { name: 'Filters' })
@@ -41,36 +42,12 @@ test.describe('the list', () => {
     ]
     await open(page, '/executions', server)
     await expect(rows(page)).toHaveCount(2)
-    // Reads the pictures: the console's own policy lets no script of the test draw in it.
-    const reader = await page.context().newPage()
     for (const width of [1280, 1440, 1600, 1920]) {
       await page.setViewportSize({ width, height: 900 })
       for (const bar of await page.locator('.flow').all()) {
-        const colours = await bar.locator('span').evaluateAll((all) => all.map((s) => getComputedStyle(s).backgroundColor))
-        // Drawn from the whole pixel nearest to its start to the one nearest to its last part's end.
-        const [first, end] = await bar.evaluate((b) => {
-          const x = b.getBoundingClientRect().left
-          return [x, Math.max(...[...b.children].map((part) => part.getBoundingClientRect().right))].map((edge) => Math.round(edge) - Math.floor(x))
-        })
-        const picture = (await bar.screenshot()).toString('base64')
-        // Along its middle, each pixel is the green or the red (the round ends let a little through).
-        const mixed = await reader.evaluate(
-          async ({ png, colours, first, end }) => {
-            const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob())
-            const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d')!
-            const pixels = (y: number, w: number) => Array.from({ length: w }, (_, x) => [...canvas.getImageData(x, y, 1, 1).data].slice(0, 3))
-            const solid = colours.map((c) => {
-              canvas.fillStyle = c
-              canvas.fillRect(0, 0, 1, 1)
-              return pixels(0, 1)[0]
-            })
-            canvas.drawImage(image, 0, 0)
-            const row = pixels(Math.floor(image.height / 2), image.width)
-            return row.map((p, x) => ({ x, p })).slice(first, end).filter(({ p }) => !solid.some((c) => c.every((v, i) => Math.abs(v - p[i]) <= 20)))
-          },
-          { png: picture, colours, first, end },
-        )
-        expect(mixed, `at ${width}`).toEqual([])
+        // To the whole pixel nearest to where its last part ends.
+        const long = await bar.evaluate((b) => Math.round(b.lastElementChild!.getBoundingClientRect().right) - Math.round(b.getBoundingClientRect().left))
+        expect((await painted(bar)).slice(0, long), `at ${width}`).not.toContain('other')
       }
     }
   })
