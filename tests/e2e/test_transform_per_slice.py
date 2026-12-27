@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, TypedDict
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, func, text
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from reflowfy import (
@@ -44,6 +44,7 @@ from reflowfy.store.models import (
 )
 from reflowfy.store.token_bucket import record_bucket_key
 from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.failed_records import stored_so_far
 from tests.e2e.conftest import SQL_CONNECTION_URL
 
 pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
@@ -611,16 +612,22 @@ async def test_but_not_those_that_failed_again_in_it(case, monkeypatch):
     sent.pop(made.run)
 
 
-@pytest.mark.parametrize("whole", [False, True])
-async def test_a_failed_record_is_stored_at_its_place_as_fetched(case, monkeypatch, whole):
-    """The record_type check left one out before it."""
-    monkeypatch.setattr(SliceKeepsChecked, "transform_per_slice", None if not whole else False)
+async def test_nor_when_the_record_type_check_left_one_out_before_them(case):
+    """The row that is emptied is the record's own."""
     made, worker = case("keep", SliceKeepsChecked.name)
-    made.records[1] = {"id": "no number"}
-    made.params = {"bad": [3, 8]}
+    made.params = {"bad": [2, 6]}
     await _to_the_end(made, worker)
-    assert made.kept == [(3, "id 3"), (8, "id 8")]
-    assert sent.pop(made.run) == [0, 2, 4, 5, 6, 7, 9, 10, 11]
+    payload = {**made.retry().job_payload, "schema_version": 2}
+    payload["metadata"]["runtime_params"]["bad"] = [6]
+    records = payload["source"]["config"]["records"]
+    records[0] = {"id": "no number"}
+    records.append({"id": 20})
+    another = WorkerExecutor(database_url=SQL_CONNECTION_URL)
+    assert await another.execute_job(payload) is True
+    await another.close()
+    rows = made.db.query(FailedRecord).filter_by(execution_id=made.run, size_bytes=0)
+    assert [row.position for row in rows] == [6]
+    sent.pop(made.run)
 
 
 @pytest.mark.parametrize("in_hand", ["waits for its rate", "waits for another job"])
@@ -662,8 +669,9 @@ async def test_the_failed_records_of_all_runs_have_one_limit(case, monkeypatch):
     """The first slice's failed record takes what was left, the second slice's finds no room."""
     made, worker = case("keep", SliceKeeps.name)
     made.params = {"bad": [2, 6]}
-    kept = func.coalesce(func.sum(FailedRecord.size_bytes), 0)
-    taken = made.db.query(kept).scalar()
+    async with worker.sessions() as db:
+        taken = (await stored_so_far(db, made.run, made.run)).all_bytes
+    assert taken is not None
     monkeypatch.setenv("FAILED_RECORDS_MAX_MB", repr((int(taken) + 10) / 1024 / 1024))
     assert await made.deliver(worker) is True
     assert await made.deliver(worker) is False

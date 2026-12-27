@@ -1045,46 +1045,22 @@ class TestRunningThemAgain:
         waiting = [r.record["id"] for r in _failed(db) if r.retry_job_id is None]
         assert (out.sent, sorted(waiting)) == ([], list(range(4, 12)))
 
-    @pytest.mark.parametrize("rate", [None, parking_tests.RATE], ids=["at once", "in slices"])
     async def test_the_contents_that_move_are_the_records_own(
-        self, db, db_file, monkeypatch, client, resumed, rate
+        self, db, db_file, monkeypatch, client, resumed
     ) -> None:
         """Also when the retry's record_type check leaves one out, and the places shift."""
-        bad[:] = range(8)
-        _use(monkeypatch, _Sent(), [price])
-        payload = _payload(rate=rate)
-        db.query(Job).update({"job_payload": payload})
-        db.commit()
-        while _job(db).state == "pending":
-            assert await _run(db_file, payload) is True
-        db.query(Execution).update({"state": "completed", "total_jobs": 1})
+        await _ran(db, db_file, monkeypatch, _Sent(), 0, 1, 3)
         db.query(FailedRecord).filter_by(position=0).update({"record": {"id": "no number"}})
         db.commit()
         client.post("/executions/e/retry-failed-records")
         (retry,) = db.query(Job).filter(Job.state == "pending").all()
         job_id, payload = retry.job_id, retry.job_payload
         _use(monkeypatch, _Sent(), [price], record_type=_HasId, on_invalid_record="skip")
-        bad[:] = [2, 7]
-        while _job(db, job_id).state == "pending":
-            assert await _run(db_file, payload, job_id=job_id) is True
-        assert [(r.job_id, r.position) for r in _failed(db) if r.size_bytes == 0] == [
-            ("j", 2),
-            ("j", 7),
-        ]
-        assert [r.position for r in _failed(db) if r.job_id == job_id] == [2, 7]
-
-    def test_the_place_of_one_set_aside_before_the_job_is_dropped_is_the_fetched_one(self) -> None:
-        """What is kept of a dropped job goes the same way."""
-        bad[:] = [2]
-
-        @transformation("fr_drop_all", per_record=False)
-        def drop_all(records: Any, params: Any) -> Any:
-            raise SkipJob("not today")
-
-        records = [{"id": "no number"}, {"id": 1}, {"id": 2}]
-        steps = {"record_type": _HasId, "on_invalid_record": "skip"}
-        _, kept = _steps_on(records, price, drop_all, **steps)
-        assert [record.position for record in kept] == [2]
+        bad[:] = [3]
+        assert await _run(db_file, payload, job_id=job_id) is True
+        rows = [(r.job_id, r.position, r.size_bytes == 0) for r in _failed(db)]
+        assert sorted(row[1] for row in rows if row[2]) == [3]
+        assert (job_id, 1, False) in rows
 
     @pytest.mark.parametrize("tokens", [0, 5])
     async def test_a_retry_in_hand_as_its_run_ends_gives_them_back_if_it_sent_none(

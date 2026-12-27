@@ -27,7 +27,6 @@ from typing import (
     NamedTuple,
     Optional,
     Protocol,
-    Sequence,
     Tuple,
     Type,
     cast,
@@ -113,15 +112,16 @@ class AppliedStep(NamedTuple):
     records_failed: int = 0
     """How many those are; without the records once the job's row is read back."""
 
-    def moved(self, by: int, places: Optional[Sequence[int]] = None) -> "AppliedStep":
-        """The step of a slice that starts at record ``by`` of its job. ``places``: where each
-        of the job's records was fetched, when the ``record_type`` check left some out."""
-        if not self.kept or not (by or places):
+    def moved(self, by: int) -> "AppliedStep":
+        """The step of a slice that starts at record ``by`` of its job."""
+        if not self.kept or not by:
             return self
-        at = [record.position + by for record in self.kept]
-        if places:
-            at = [places[position] for position in at]
-        kept = tuple(replace(r, position=p) for r, p in zip(self.kept, at, strict=True))
+        kept = tuple(replace(record, position=record.position + by) for record in self.kept)
+        return self._replace(kept=kept)
+
+    def fetched_from(self, places: List[int]) -> "AppliedStep":
+        """The step of a job whose records were at ``places`` among those it fetched."""
+        kept = tuple(replace(record, fetched_at=places[record.position]) for record in self.kept)
         return self._replace(kept=kept)
 
     @property

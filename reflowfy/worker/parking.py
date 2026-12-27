@@ -123,8 +123,6 @@ class ParkPlan:
     untransformed: bool = False
     #: The steps every slice of such a plan runs (None: not checked).
     steps: Optional[List[str]] = None
-    #: Where each record of such a plan was fetched (``JobSlices.places``).
-    places: Optional[List[int]] = None
     #: What the job row holds (without the records of a chunked plan).
     saved: Optional[Dict[str, Any]] = None
     saved_bytes: int = 0
@@ -151,8 +149,6 @@ class ParkPlan:
         }
         if self.untransformed:
             value["steps"] = self.steps
-            if self.places is not None:
-                value["places"] = self.places
         if chunked:
             value.update(
                 format=record_chunks.SOURCE_FORMAT if self.untransformed else record_chunks.FORMAT,
@@ -192,7 +188,6 @@ class ParkPlan:
             records_input=raw.get("records_input"),
             untransformed=untransformed,
             steps=raw.get("steps"),
-            places=raw.get("places"),
             saved=raw,
             starts=[StartRequest(**cast(Dict[str, Any], s)) for s in cast(List[Any], starts)],
         )

@@ -34,12 +34,14 @@ class KeptRecord:
     """One record kept back from a job."""
 
     position: int
-    """Its place, from 0: among the records its step's chain began with, and once the steps ran
-    (``AppliedStep.moved``) among those the job fetched."""
+    """Its place among the records the job transformed, from 0."""
     record: Any
     """As the source gave it."""
     error: TransformationError
     """What the job would have failed with; its ``culprit_key`` names the record."""
+    fetched_at: Optional[int] = None
+    """Its place among the records the job fetched, when that is another one: the
+    ``record_type`` check left some out. Only of a job transformed whole."""
 
     def refused(self, why: str) -> TransformationError:
         """The error the job fails with after all, as this record cannot be kept."""

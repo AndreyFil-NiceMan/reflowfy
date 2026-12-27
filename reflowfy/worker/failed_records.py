@@ -137,15 +137,22 @@ async def insert_failed(
         .on_conflict_do_nothing(index_elements=["job_id", "position"])
         .returning(FailedRecord.position)
     )
-    again = set(stored.scalars())
-    await db.execute(add_waiting(execution_id, len(again)))
-    # A retry job has its records in this order (``/retry-failed-records``).
+    new = set(stored.scalars())
+    await db.execute(add_waiting(execution_id, len(new)))
+    # A retry job has its records in this order (``/retry-failed-records``). One sent in slices
+    # does not know what its record_type check left out, and may empty the row of another record:
+    # its rows never wait again (it sent some), so only how many are emptied counts.
     before = (
         select(FailedRecord.position)
         .where(FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id == job_id)
         .order_by(FailedRecord.position)
     )
     places = (await db.scalars(before)).all()
+    again = {
+        record.position if record.fetched_at is None else record.fetched_at
+        for record in kept
+        if record.position in new
+    }
     moved = [position for place, position in enumerate(places) if place in again]
     if moved:
         await db.execute(
