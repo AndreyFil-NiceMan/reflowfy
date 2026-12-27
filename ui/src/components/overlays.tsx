@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { CornerDownLeft, GripVertical, Maximize2, Minimize2, Search, X } from 'lucide-react'
 import { cn } from 'cn'
@@ -299,7 +299,27 @@ const same = (a: Item, b: Item | null) => a.group === b?.group && a.label === b.
 /** A whole execution ID: of a run from the API or a hook, of a schedule's, of the DLQ's. */
 const EXECUTION_ID = /^([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|sched-[\w.-]+-[0-9a-f]{8}|dlq-[0-9a-f]{12})$/
 
-export function CommandPalette({ open, onClose, onGuide }: { open: boolean; onClose: () => void; onGuide: () => void }) {
+interface PaletteProps {
+  open: boolean
+  onClose: () => void
+  onGuide: () => void
+}
+
+export function CommandPalette(props: PaletteProps) {
+  const input = useRef<HTMLInputElement>(null)
+  return (
+    <DialogRoot open={props.open} onOpenChange={(o) => !o && props.onClose()}>
+      {/* Not autoFocus: it takes the focus before the dialog has seen where to give it back. */}
+      <DialogContent showCloseButton={false} initialFocus={input} className="top-[14vh] translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-xl">
+        <PaletteSearch {...props} input={input} />
+      </DialogContent>
+    </DialogRoot>
+  )
+}
+
+/** What the palette holds. The dialog has it in the page only while it is open, so a closed one
+ * neither follows the runs nor searches them. */
+function PaletteSearch({ open, onClose, onGuide, input }: PaletteProps & { input: RefObject<HTMLInputElement | null> }) {
   const navigate = useNavigate()
   const at = useLocation()
   const executions = useStore((s) => s.executions)
@@ -307,8 +327,8 @@ export function CommandPalette({ open, onClose, onGuide }: { open: boolean; onCl
   const [q, setQ] = useState('')
   // The item itself, not its place: a run that starts meanwhile moves the others down.
   const [sel, setSel] = useState<Item | null>(null)
-  const input = useRef<HTMLInputElement>(null)
 
+  // Opened again while it was still closing.
   useEffect(() => {
     if (open) {
       setQ('')
@@ -365,86 +385,83 @@ export function CommandPalette({ open, onClose, onGuide }: { open: boolean; onCl
 
   let lastGroup = ''
   return (
-    <DialogRoot open={open} onOpenChange={(o) => !o && onClose()}>
-      {/* Not autoFocus: it takes the focus before the dialog has seen where to give it back. */}
-      <DialogContent showCloseButton={false} initialFocus={input} className="top-[14vh] translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-xl">
-        <DialogTitle className="sr-only">Search</DialogTitle>
-        <div className="border-b p-2">
-          <InputGroup className="h-9 border-0! bg-transparent ring-0! dark:bg-transparent">
-            <InputGroupAddon>
-              <Search aria-hidden="true" />
-            </InputGroupAddon>
-            <InputGroupInput
-              ref={input}
-              value={q}
-              placeholder="Pipeline, execution ID or page"
-              aria-label="Search pipelines, executions and pages"
-              aria-controls="palette-list"
-              aria-activedescendant={now >= 0 ? `opt-${now}` : undefined}
-              role="combobox"
-              aria-expanded="true"
-              onChange={(e) => {
-                setQ(e.target.value)
-                setSel(null)
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'ArrowDown') {
-                  e.preventDefault()
-                  move(1)
-                } else if (e.key === 'ArrowUp') {
-                  e.preventDefault()
-                  move(-1)
-                } else if (e.key === 'Enter') {
-                  e.preventDefault()
-                  go(items[now])
-                }
-              }}
-            />
-            <InputGroupAddon align="inline-end">
-              <Kbd>Esc</Kbd>
-            </InputGroupAddon>
-          </InputGroup>
-        </div>
-        <ul id="palette-list" role="listbox" aria-label="Results" className="max-h-[50vh] overflow-y-auto p-1">
-          {items.length === 0 && <li className="p-4 text-muted-foreground">Nothing matches “{q}”. Try a pipeline name or the start of an execution ID. Only recent runs are searched: for an older one, paste its whole ID.</li>}
-          {items.map((i, n) => {
-            const head =
-              i.group !== lastGroup ? (
-                <li className="px-2 pt-3 pb-1 text-xs font-medium text-muted-foreground" role="presentation" key={`g-${i.group}-${n}`}>
-                  {i.group}
-                </li>
-              ) : null
-            lastGroup = i.group
-            return [
-              head,
-              <li
-                key={`${i.group}-${i.label}-${i.to}`}
-                id={`opt-${n}`}
-                role="option"
-                aria-selected={n === now}
-                className={cn('flex cursor-pointer scroll-mt-9 items-center gap-2 rounded-md px-2 py-1.5', n === now && 'bg-accent')}
-                // Not onMouseEnter, which also comes when the list moves under a pointer at rest.
-                onMouseMove={() => setSel(i)}
-                onClick={() => go(i)}
-              >
-                <span>{i.label}</span>
-                {i.sub && <span className="ml-auto text-xs text-muted-foreground">{i.sub}</span>}
-              </li>,
-            ]
-          })}
-        </ul>
-        <div className="flex gap-4 border-t bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-          <span className="flex items-center gap-1">
-            <Kbd>↑</Kbd> <Kbd>↓</Kbd> move
-          </span>
-          <span className="flex items-center gap-1">
-            <Kbd>
-              <CornerDownLeft />
-            </Kbd>{' '}
-            open
-          </span>
-        </div>
-      </DialogContent>
-    </DialogRoot>
+    <>
+      <DialogTitle className="sr-only">Search</DialogTitle>
+      <div className="border-b p-2">
+        <InputGroup className="h-9 border-0! bg-transparent ring-0! dark:bg-transparent">
+          <InputGroupAddon>
+            <Search aria-hidden="true" />
+          </InputGroupAddon>
+          <InputGroupInput
+            ref={input}
+            value={q}
+            placeholder="Pipeline, execution ID or page"
+            aria-label="Search pipelines, executions and pages"
+            aria-controls="palette-list"
+            aria-activedescendant={now >= 0 ? `opt-${now}` : undefined}
+            role="combobox"
+            aria-expanded="true"
+            onChange={(e) => {
+              setQ(e.target.value)
+              setSel(null)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault()
+                move(1)
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault()
+                move(-1)
+              } else if (e.key === 'Enter') {
+                e.preventDefault()
+                go(items[now])
+              }
+            }}
+          />
+          <InputGroupAddon align="inline-end">
+            <Kbd>Esc</Kbd>
+          </InputGroupAddon>
+        </InputGroup>
+      </div>
+      <ul id="palette-list" role="listbox" aria-label="Results" className="max-h-[50vh] overflow-y-auto p-1">
+        {items.length === 0 && <li className="p-4 text-muted-foreground">Nothing matches “{q}”. Try a pipeline name or the start of an execution ID. Only recent runs are searched: for an older one, paste its whole ID.</li>}
+        {items.map((i, n) => {
+          const head =
+            i.group !== lastGroup ? (
+              <li className="px-2 pt-3 pb-1 text-xs font-medium text-muted-foreground" role="presentation" key={`g-${i.group}-${n}`}>
+                {i.group}
+              </li>
+            ) : null
+          lastGroup = i.group
+          return [
+            head,
+            <li
+              key={`${i.group}-${i.label}-${i.to}`}
+              id={`opt-${n}`}
+              role="option"
+              aria-selected={n === now}
+              className={cn('flex cursor-pointer scroll-mt-9 items-center gap-2 rounded-md px-2 py-1.5', n === now && 'bg-accent')}
+              // Not onMouseEnter, which also comes when the list moves under a pointer at rest.
+              onMouseMove={() => setSel(i)}
+              onClick={() => go(i)}
+            >
+              <span>{i.label}</span>
+              {i.sub && <span className="ml-auto text-xs text-muted-foreground">{i.sub}</span>}
+            </li>,
+          ]
+        })}
+      </ul>
+      <div className="flex gap-4 border-t bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+        <span className="flex items-center gap-1">
+          <Kbd>↑</Kbd> <Kbd>↓</Kbd> move
+        </span>
+        <span className="flex items-center gap-1">
+          <Kbd>
+            <CornerDownLeft />
+          </Kbd>{' '}
+          open
+        </span>
+      </div>
+    </>
   )
 }

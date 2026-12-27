@@ -10,7 +10,7 @@ import { jobAttempts } from '../api/history'
 import { useHistory } from '../api/useHistory'
 import { useAddressParams } from '../lib/addressParams'
 import { ago, dayClock, duration, fullTime, num, short, shortId, triggerLabel } from '../lib/format'
-import { Empty, NoJobsCallout, Skeleton } from './bits'
+import { Empty, NoJobsCallout, Skeleton, useNow } from './bits'
 import { Pick } from './controls'
 import type { SetSpot } from './ExecutionPanel'
 import { JobDetail } from './JobDetail'
@@ -62,6 +62,7 @@ const jobsOf = (run: Run) => Math.max(run.execution.total_jobs ?? 0, Object.valu
 function Overview({ run, set }: { run: Run; set: SetSpot }) {
   const { execution: e, jobs_by_outcome: byOutcome, durations, slowest_jobs: slowest, failures } = run
   const begun = e.started_at ?? e.created_at
+  const now = useNow(1000)
   // A run only completes on a whole plan: this one's held no job.
   const none = e.state === 'completed' && !e.total_jobs
   // A cancelled job took no time: it never ran.
@@ -126,7 +127,7 @@ function Overview({ run, set }: { run: Run; set: SetSpot }) {
       </Card>
 
       <dl className="pipeline-facts">
-        <Fact name="Started" value={dayClock(begun)} note={ago(begun)} />
+        <Fact name="Started" value={dayClock(begun)} note={ago(begun, now)} />
         <Fact name="Took" value={e.completed_at ? duration(Date.parse(e.completed_at) - Date.parse(begun)) : '—'} note={e.mode ?? ''} />
         <Fact name="Records in" value={short(e.records_in ?? 0)} note="from the source" />
         <Fact name="Records out" value={short(e.records_out ?? 0)} note="to the destination" />
