@@ -14,7 +14,7 @@ from typing import AbstractSet, Callable, Dict, FrozenSet, List, Optional, Set, 
 
 from dotenv import dotenv_values, load_dotenv
 
-from reflowfy.cli.project import template_path
+from reflowfy.cli.project import project_file, template_path
 
 #: The variables the user's pipelines read (``secret("ORDERS_DB_URL")``): the CLI, docker
 #: compose and, as a Secret made from it, the cluster's pods get the same file.
@@ -201,10 +201,10 @@ def _literal(path: Path) -> Dict[str, str]:
 def load_pipelines_env(root: Path) -> None:
     """Put ``.env.pipelines`` in this process's environment, as the containers get it. What is
     set already (the shell, ``.env``) stays."""
-    path = root / PIPELINES_ENV
+    path = project_file(root, PIPELINES_ENV)
     if not path.is_file():
         return
-    if not _reads_literally(root):
+    if not _reads_literally(path.parent):
         load_dotenv(dotenv_path=path)
         return
     for name, value in _literal(path).items():
@@ -213,8 +213,8 @@ def load_pipelines_env(root: Path) -> None:
 
 def own_variables(root: Path) -> Tuple[List[str], List[str]]:
     """The names only the user's code can read: in ``.env``, and in ``.env.pipelines``."""
-    in_env = [name for name in _names(root / ".env") if name not in _KNOWN]
-    return in_env, _names(root / PIPELINES_ENV)
+    in_env = [name for name in _names(project_file(root, ".env")) if name not in _KNOWN]
+    return in_env, _names(project_file(root, PIPELINES_ENV))
 
 
 def pipelines_env_note(

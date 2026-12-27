@@ -594,11 +594,17 @@ def register(app: typer.Typer) -> None:
                 # Air-gapped: the TLS copy-certs init container defaults to
                 # bitnami/os-shell on Docker Hub. It only needs sh/cp/chmod, which the
                 # postgres image has, so reuse that image instead of pulling another.
+                ours = {"repository": repo, "tag": pg_tag or "latest"}
                 for image in ("postgresql.image", "postgresql.volumePermissions.image"):
-                    values.put(f"{image}.repository", repo, "postgres_image")
-                    values.put(f"{image}.tag", pg_tag or "latest", "postgres_image")
-                    # Sent blank too: a digest of a values file would win over the tag.
-                    values.put(f"{image}.digest", digest, "postgres_image")
+                    for field, wanted in ours.items():
+                        values.put(f"{image}.{field}", wanted, "postgres_image")
+                    # The chart prefers a digest to the tag, so ours goes only with the image
+                    # it pins; blank, it replaces one of a values file.
+                    pinned = all(
+                        str(values.get(f"{image}.{field}", wanted, "postgres_image")) == wanted
+                        for field, wanted in ours.items()
+                    )
+                    values.put(f"{image}.digest", digest if pinned else "", "postgres_image")
                     # Else the chart puts its own registry in front of the custom repository
                     values.put(f"{image}.registry", "", "postgres_image")
                 # Enable insecure images to bypass Bitnami's check for unrecognized images

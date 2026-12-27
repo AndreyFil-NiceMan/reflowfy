@@ -22,6 +22,7 @@ from reflowfy.cli.helm_values import VALUES_FILE
 from reflowfy.cli.project import cd
 from reflowfy.cli.project import template_path as project_template
 from reflowfy.cli.utils import console
+from reflowfy.core.text_file import write_file
 
 #: The starter pipeline's name in templates/pipeline_template.py; init writes --name.
 _TEMPLATE_PIPELINE_NAME = "simple_test_pipeline"
@@ -43,7 +44,7 @@ def _write_new(path: Path, content: str, label: str) -> bool:
     if path.exists():
         console.print(f"  ⏭️  Kept existing {label}: {rel}", style="dim")
         return False
-    path.write_text(content, encoding="utf-8")
+    write_file(path, content)
     console.print(f"  ✅ Created {label}: {rel}", style="green")
     return True
 
@@ -57,7 +58,7 @@ def _write_config(
     content = project_template(template).read_text(encoding="utf-8")
     for old, new in (replacements or {}).items():
         content = content.replace(old, new)
-    path.write_text(content, encoding="utf-8")
+    write_file(path, content)
     console.print(f"  ✅ Created {path.name}{note}", style="green")
     return True
 
@@ -125,7 +126,7 @@ def _write_files(target_dir: Path, name: str) -> None:
         folder_dir.mkdir(parents=True, exist_ok=True)
         init_file = folder_dir / "__init__.py"
         if not init_file.exists():
-            init_file.write_text("")
+            write_file(init_file, "")
         if existed:
             console.print(f"  ✔ Exists src/{folder}/")
         else:
@@ -142,17 +143,18 @@ def _write_files(target_dir: Path, name: str) -> None:
     (tests_dir / "fixtures").mkdir(parents=True, exist_ok=True)
     conftest = tests_dir / "conftest.py"
     if not conftest.exists():
-        shutil.copyfile(project_template("conftest_template.py.tmpl"), conftest)
+        starter = project_template("conftest_template.py.tmpl")
+        write_file(conftest, starter.read_text(encoding="utf-8"))
     test_file = tests_dir / f"test_{name}.py"
     # Only for the real template: its test imports its classes.
     is_template = b"def filter_active_users" in sample_pipeline.read_bytes()
     if is_template and not test_file.exists():
-        test_file.write_text(
+        write_file(
+            test_file,
             project_template("pipeline_test_template.py.tmpl")
             .read_text(encoding="utf-8")
             .replace("__PIPELINE_MODULE__", name)
             .replace(_TEMPLATE_PIPELINE_NAME, name),
-            encoding="utf-8",
         )
         console.print(f"  ✅ Created tests: tests/test_{name}.py", style="green")
 
@@ -170,7 +172,7 @@ def _write_files(target_dir: Path, name: str) -> None:
         dest_file = target_dir / dockerfile
         if not dest_file.exists():
             # The package's own, not this folder's: that may be another project.
-            shutil.copy(project_template(dockerfile), dest_file)
+            write_file(dest_file, project_template(dockerfile).read_text(encoding="utf-8"))
             console.print(f"  ✅ Copied {dockerfile}", style="green")
 
     # uv project: the images install exactly what uv.lock pins.
@@ -191,7 +193,7 @@ def _write_files(target_dir: Path, name: str) -> None:
     if not chart_values.exists():
         content = project_template("deploy_values.yaml.template").read_text(encoding="utf-8")
         chart_values.parent.mkdir(parents=True, exist_ok=True)
-        chart_values.write_text(content, encoding="utf-8")
+        write_file(chart_values, content)
         console.print(f"  ✅ Created {VALUES_FILE.as_posix()}", style="green")
 
 

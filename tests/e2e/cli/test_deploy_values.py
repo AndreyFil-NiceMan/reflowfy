@@ -289,6 +289,34 @@ def test_run_history_and_the_pipelines_secret_in_the_file(project, tmp_path, wor
     assert "the Secret given; it must hold ORDERS_KEY." in flat(off), str(off)
 
 
+def test_a_deploy_from_a_folder_below_uses_the_same_settings(project, tmp_path, work):
+    (work / ".env").write_text("REGISTRY=reg-e2e\nORDERS_URL=x\n")
+    (work / ".env.pipelines").write_text("SHOP_URL=y\n")
+    (work / "deploy/values.yaml").write_text("worker: {replicaCount: 3}\n")
+    (work / "src").mkdir()
+
+    done = project.cli(*PLAIN, cwd=work / "src", env=_env(tmp_path))
+
+    assert done.code == 0, str(done)
+    ran = _called(tmp_path)
+    assert ran[ran.index("-f") + 1] == str(work / "deploy/values.yaml"), ran
+    assert "Not sent to the cluster: SHOP_URL, ORDERS_URL." in flat(done), str(done)
+
+
+def test_a_digest_goes_only_with_the_image_it_pins(project, tmp_path, work):
+    (work / ".env").write_text("POSTGRES_IMAGE=mirror:5000/postgres:15@sha256:abc\n")
+    env = _env(tmp_path)
+
+    pinned = project.cli(*PLAIN, cwd=work, env=env)
+    assert pinned.code == 0, str(pinned)
+    assert "postgresql.image.digest=sha256:abc" in _called(tmp_path)
+    assert "postgresql.image.repository=mirror:5000/postgres" in _called(tmp_path)
+
+    other = project.cli(*PLAIN, "--set", "postgresql.image.tag=17", cwd=work, env=env)
+    assert other.code == 0, str(other)
+    assert "postgresql.image.digest=" in _called(tmp_path), _called(tmp_path)
+
+
 def test_init_writes_the_values_file(project, tmp_path):
     made = project.cli("init", "shop", "--no-lock", "--agent", "none", cwd=tmp_path)
     values = tmp_path / "shop/deploy/values.yaml"

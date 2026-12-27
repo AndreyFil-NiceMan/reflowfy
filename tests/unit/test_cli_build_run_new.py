@@ -350,6 +350,27 @@ class TestNew:
         assert (tmp_path / "src" / "etl" / "flows" / "orders.py").is_file()
         assert (tmp_path / "src" / "sources" / "orders.py").is_file()
 
+    @pytest.mark.parametrize("module", ["etl.flows", None])
+    def test_the_starter_test_finds_the_pipeline(self, tmp_path, monkeypatch, module):
+        """pytest does not read .env: with PIPELINE_MODULE there, it looked in `pipelines`."""
+        folder = tmp_path.joinpath("src", *(module or "pipelines").split("."))
+        folder.mkdir(parents=True, exist_ok=True)
+        monkeypatch.delenv("PIPELINE_MODULE", raising=False)
+        with monkeypatch.context() as read_from_env:
+            if module:
+                read_from_env.setenv("PIPELINE_MODULE", module)
+            assert cli("new", "pipeline", "orders").exit_code == 0
+
+        done = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],
+            cwd=tmp_path,
+            env={**os.environ, "PYTHONPATH": str(tmp_path / "src")},  # not this repo's pipelines/
+            capture_output=True,
+            text=True,
+        )
+
+        assert "1 xfailed" in done.stdout, done.stdout + done.stderr
+
     @pytest.mark.parametrize("command", [["new", "pipeline", "orders"], ["init", "--no-lock"]])
     def test_files_are_utf_8_whatever_the_locale(self, tmp_path, command):
         """As on Windows, whose own encoding is not UTF-8: there the text was written in it."""

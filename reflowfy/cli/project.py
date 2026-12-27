@@ -15,6 +15,9 @@ from reflowfy.cli.utils import console, get_package_path
 RELEASE = "reflowfy"
 DEFAULT_PROJECT = "reflowfy"
 
+#: The package of a project's pipelines, unless PIPELINE_MODULE names another.
+DEFAULT_MODULE = "pipelines"
+
 #: Image name per service, and the Dockerfile.<service> it is built from.
 IMAGES: Dict[str, str] = {
     "api": "reflowfy-api",
@@ -33,9 +36,18 @@ def require_registry(registry: Optional[str]) -> str:
     if registry:
         return registry
     console.print("❌ Registry is required. Set --registry or REGISTRY in .env", style="red")
-    if not Path(".env").exists():
-        console.print("⚠️  No .env file found in current directory.", style="yellow")
+    if not project_file(Path("."), ".env").exists():
+        console.print("⚠️  No .env file found in this folder or one above it.", style="yellow")
     raise typer.Exit(code=1)
+
+
+def project_file(root: Path, name: str) -> Path:
+    """The settings file ``name`` of the project at or above ``root``: ``root``'s own, else the
+    one beside the nearest ``.env`` above it, which is the one in use. May not exist."""
+    own = root / name
+    folder = root.absolute()
+    above = (up / name for up in folder.parents if (up / ".env").is_file())
+    return own if own.exists() or (root / ".env").is_file() else next(above, own)
 
 
 def template_path(name: str) -> Path:
@@ -51,7 +63,7 @@ def dockerfile_path(service: str) -> Path:
 
 def pipelines_dir(base: Path) -> Path:
     """The folder under ``base`` that the services load pipelines from."""
-    return base.joinpath(*os.getenv("PIPELINE_MODULE", "pipelines").split("."))
+    return base.joinpath(*os.getenv("PIPELINE_MODULE", DEFAULT_MODULE).split("."))
 
 
 def _has_pipelines(folder: Path) -> bool:

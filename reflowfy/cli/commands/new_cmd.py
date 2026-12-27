@@ -1,12 +1,15 @@
 """Scaffold new Reflowfy components."""
 
+import json
 import keyword
+import os
 from pathlib import Path
 
 import typer
 
-from reflowfy.cli.project import components_dir, not_in_project, pipelines_dir
+from reflowfy.cli.project import DEFAULT_MODULE, components_dir, not_in_project, pipelines_dir
 from reflowfy.cli.utils import console
+from reflowfy.core.text_file import write_file
 
 
 def _folder(kind: str) -> Path:
@@ -44,7 +47,7 @@ def _write_component(kind: str, name: str, content: str) -> None:
         raise typer.Exit(1)
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
+    write_file(target, content)
     console.print(f"✅ Created {kind}: {target}", style="green")
 
 
@@ -63,6 +66,11 @@ def _pipeline_test(name: str, push: bool = False) -> str:
     else:
         how = "# `records` replaces the pipeline's source, so define_source is not called."
         expected = '[{"data": {"id": 1, "name": "example"}}]'
+    module = os.getenv("PIPELINE_MODULE", DEFAULT_MODULE)
+    imports = looks_in = ""
+    if module != DEFAULT_MODULE:  # pytest does not read .env, where the command found it
+        imports = "import os\n\n"
+        looks_in = f'\nos.environ.setdefault("PIPELINE_MODULE", {json.dumps(module)})\n'
     return f'''"""
 Tests for the {name} pipeline. Run them with:  uv run pytest
 (needs reflowfy[test] in the dev dependencies; if it is not there yet:
@@ -73,10 +81,10 @@ records you give it, and keeps what it would have sent in memory: no Docker,
 Kafka or database.
 """
 
-import pytest
+{imports}import pytest
 
 from reflowfy.testing import assert_ok, run_pipeline
-
+{looks_in}
 
 def test_{name}_on_sample_records():
     {how}
@@ -295,7 +303,7 @@ def register(app: typer.Typer) -> None:
         test_file = Path("tests") / f"test_{name}.py"
         if not test_file.exists():
             test_file.parent.mkdir(parents=True, exist_ok=True)
-            test_file.write_text(_pipeline_test(name, push), encoding="utf-8")
+            write_file(test_file, _pipeline_test(name, push))
             console.print(f"✅ Created test: {test_file}  (run: uv run pytest)", style="green")
 
     @new_app.command(name="source")

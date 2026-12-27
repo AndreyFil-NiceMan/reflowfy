@@ -17,7 +17,8 @@
 | `reflowfy skill install [--docs-url URL]` | Give a project's coding agents `AGENTS.md`, the Reflowfy skill and the docs server. |
 | `reflowfy version` or `-v` | Print the version. |
 
-Every command reads the `.env` of the current folder, or of the nearest folder above it that has one.
+Every command reads the `.env` of the current folder, or of the nearest folder above it that has one,
+and the `.env.pipelines` and `deploy/values.yaml` beside it when the current folder has none of its own.
 
 ## `reflowfy test`
 

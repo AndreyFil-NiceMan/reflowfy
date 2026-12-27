@@ -319,6 +319,26 @@ class TestHelmCommand:
             shown = [values[f"{key}.{part}"] for part in ("repository", "tag", "digest")]
             assert shown == [repo, tag, "sha256:abc"]
 
+    @pytest.mark.parametrize("stronger", ["file", "--set", "--set of another repository"])
+    def test_a_digest_goes_only_with_the_image_it_pins(self, calls, monkeypatch, stronger):
+        """The chart prefers a digest to the tag: .env's digest undid the tag that beats .env."""
+        monkeypatch.setenv("POSTGRES_IMAGE", "mirror.lab:5000/postgres:15@sha256:abc")
+        extra = []
+        if stronger == "file":
+            Path("deploy").mkdir()
+            Path("deploy/values.yaml").write_text("postgresql: {image: {tag: 17}}")
+        elif stronger == "--set":
+            extra = ["--set", "postgresql.image.tag=17"]
+        else:
+            extra = ["--set", "postgresql.image.repository=other/postgres"]
+
+        result = deploy(*BASE, *extra)
+
+        assert result.exit_code == 0, result.output
+        values = set_map(calls[0]["cmd"])
+        assert values["postgresql.image.digest"] == ""
+        assert values["postgresql.volumePermissions.image.digest"] == "sha256:abc"
+
     def test_postgres_password_and_route(self, calls):
         result = deploy(*BASE, "--postgres-password", "pgpw", "--pg-route")
         assert result.exit_code == 0, result.output
