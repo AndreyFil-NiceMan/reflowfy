@@ -60,7 +60,10 @@ def forget_sent(db: Session, execution_id: str) -> int:
         payload = cast(
             Dict[str, Any], db.scalar(select(Job.job_payload).where(Job.job_id == job_id))
         )
-        emptied: Dict[str, Any] = {**payload, "source": {**payload["source"], "config": {"records": []}}}
+        emptied: Dict[str, Any] = {
+            **payload,
+            "source": {**payload["source"], "config": {"records": []}},
+        }
         db.execute(
             update(Job)
             .where(Job.job_id == job_id)

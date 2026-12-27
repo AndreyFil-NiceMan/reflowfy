@@ -26,6 +26,7 @@ that fails."""
 crosses = "nothing"
 source = [
     "reflowfy/store/failed_rows.py",
+    "reflowfy/store/models.py",
     "reflowfy/reflow_manager/execution.py",
 ]
 unit = [
