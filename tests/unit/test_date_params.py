@@ -2,7 +2,7 @@
 
 import json
 from datetime import date, datetime, timezone
-from typing import Any, Dict, Iterator, List, Literal, Optional, cast
+from typing import Any, Dict, List, Literal, Optional, cast
 
 import pytest
 from fastapi import FastAPI
@@ -32,13 +32,13 @@ A_MOMENT = "Parameter 'since' must be a date and time with a zone, as 2026-12-27
 
 
 @pytest.fixture(autouse=True)
-def empty_registry(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Only this test's pipelines; nothing is loaded from disk (the conftest restores it)."""
-    pipeline_registry._pipelines.clear()
-    pipeline_registry._failures.clear()
+def empty_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only this test's pipelines and problems, and nothing loaded from disk."""
+    for held in ("_pipelines", "_failures", "_conflicts"):
+        monkeypatch.setattr(pipeline_registry, held, {})
+    monkeypatch.setattr(pipeline_discovery, "_load_failures", {})
     monkeypatch.setattr(pipeline_discovery, "discover_and_load_pipelines", lambda *a, **k: 0)
     monkeypatch.setattr(console, "_width", 250)
-    yield
 
 
 class DateParams(RuntimeParams, total=False):

@@ -83,7 +83,7 @@ def test_validate_lists_every_wrong_declaration(project: Project) -> None:
     result = project.cli("validate", env=live_env())
 
     assert result.code == 1, str(result)
-    out = " ".join(result.output.split())
+    out = " ".join(result.text.split())
     must = "must be a date as YYYY-MM-DD, got"
     by_hand = "pipeline 'cli_dates_by_hand' parameter"
     for told in (
@@ -99,9 +99,7 @@ def test_validate_lists_every_wrong_declaration(project: Project) -> None:
 
     tested = project.cli("test", "cli_dates_by_hand", "--no-input", env=live_env())
     assert tested.code == 1, str(tested)
-    assert "Parameter 'b': format=\"date\" is for a str parameter" in " ".join(
-        tested.output.split()
-    )
+    assert "Parameter 'b': format=\"date\" is for a str parameter" in " ".join(tested.text.split())
 
 
 def test_a_wrong_day_stops_the_test_run(project: Project) -> None:
@@ -112,4 +110,4 @@ def test_a_wrong_day_stops_the_test_run(project: Project) -> None:
     assert fine.code == 0, str(fine)
     empty = project.cli(*given, "since=", env=live_env())
     assert empty.code == 2, str(empty)
-    assert "must be a date and time with a zone" in " ".join(empty.output.split())
+    assert "must be a date and time with a zone" in " ".join(empty.text.split())

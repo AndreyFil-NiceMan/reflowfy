@@ -23,8 +23,7 @@ def api(check_reflow_manager: Any, check_mock_http: Any) -> Iterator[httpx.Clien
 def _runs(api: httpx.Client) -> int:
     answer = api.get("/executions", params={"pipeline": NAME})
     assert answer.status_code == 200, answer.text
-    total: int = answer.json()["total"]
-    return total
+    return len(answer.json())
 
 
 def test_a_right_day_and_moment_reach_the_hooks_as_they_were_sent(api: httpx.Client) -> None:
