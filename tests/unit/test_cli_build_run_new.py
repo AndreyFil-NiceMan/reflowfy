@@ -361,6 +361,7 @@ class TestNew:
         """pytest does not read .env: with PIPELINE_MODULE there, it looked in `pipelines`."""
         folder = tmp_path.joinpath("src", *(module or "pipelines").split("."))
         folder.mkdir(parents=True, exist_ok=True)
+        (folder / "__init__.py").touch()  # as `init` makes it
         monkeypatch.delenv("PIPELINE_MODULE", raising=False)
         with monkeypatch.context() as read_from_env:
             if module:
@@ -368,10 +369,12 @@ class TestNew:
             assert cli("new", "pipeline", "orders").exit_code == 0
         assert (folder / "orders.py").is_file()
 
+        # The project before this repository, which has a pipelines/ too.
+        path = os.pathsep.join([str(tmp_path / "src"), str(utils.get_package_path().parent)])
         done = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],
             cwd=tmp_path,
-            env={**os.environ, "PYTHONPATH": str(tmp_path / "src")},  # not this repo's pipelines/
+            env={**os.environ, "PYTHONPATH": path},
             capture_output=True,
             text=True,
         )
