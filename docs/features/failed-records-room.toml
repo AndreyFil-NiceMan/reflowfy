@@ -56,8 +56,9 @@ logs = ["failed_records_deleted", "failed_records_not_deleted"]
 
 [[cover]]
 what = """A retry cancelled before it sent anything gives each of its records back once, also those
-that failed again in it; one that had sent some gives none back. Until such a retry has sent
-something, what failed again in it is not run again by itself (409)."""
+that failed again in it; one that had sent a slice gives none back. Until such a retry has sent
+something, what failed again in it is not run again by itself (409; a run that ended while a
+worker had that retry opens again, so that the retry can finish)."""
 crosses = "nothing"
 source = [
     "reflowfy/store/failed_rows.py",
@@ -71,12 +72,16 @@ unit = [
     "tests/unit/test_failed_records.py::TestRunningThemAgain::test_also_when_a_worker_had_it_in_hand",
     "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_retry_that_went_whole_after_its_first_slice_sends_none_twice",
     "tests/unit/test_failed_records.py::TestRunningThemAgain::test_once_it_sent_what_failed_again_runs_alone",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_slice_another_job_had_sent_is_not_one_it_sent",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_retry_whose_worker_died_runs_on_in_the_run_opened_again",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_an_ordinary_job_cancelled_keeps_what_it_set_aside",
 ]
 e2e = [
     "tests/e2e/test_transform_per_slice.py::test_a_cancelled_retry_gives_each_back_once",
     "tests/e2e/test_transform_per_slice.py::test_also_when_a_worker_had_it_in_hand",
+    "tests/e2e/test_transform_per_slice.py::test_a_slice_another_job_had_sent_is_not_one_it_sent",
 ]
-guards = { "tests/unit/test_failed_records.py::TestRunningThemAgain::test_once_it_sent_what_failed_again_runs_alone" = "it could be run again before; the new 409 must not stop it" }
+guards = { "tests/unit/test_failed_records.py::TestRunningThemAgain::test_once_it_sent_what_failed_again_runs_alone" = "it could be run again before; the new 409 must not stop it", "tests/unit/test_failed_records.py::TestRunningThemAgain::test_an_ordinary_job_cancelled_keeps_what_it_set_aside" = "nothing was deleted on a cancel before; these must stay", "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_retry_whose_worker_died_runs_on_in_the_run_opened_again" = "any retry opened the run before; the new 409 must not stop it" }
 
 [cover.observability]
-logs = ["failed_records_returned"]
+none = "failed_records_returned already says that a cancelled retry gave its records back, with how many; the 409 says why nothing ran"

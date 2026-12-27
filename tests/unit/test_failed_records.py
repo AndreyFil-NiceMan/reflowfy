@@ -25,6 +25,7 @@ from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.retry import RetryConfig, copied
 from reflowfy.core.start_buffer import collect_starts
 from reflowfy.execution import transformation_runner
+from reflowfy.execution.content_dedup import RecordsInFlight
 from reflowfy.execution.kept_records import _unchanged
 from reflowfy.execution.job_runner import run_job_records
 from reflowfy.execution.transformation_runner import AppliedStep
@@ -1035,7 +1036,7 @@ class TestRunningThemAgain:
     ) -> None:
         await _ran(db, db_file, monkeypatch, _Sent(), 1, 3)
         client.post("/executions/e/retry-failed-records")
-        db.query(Job).filter(Job.job_id != "j").update({"parked_sent": 1})
+        db.query(Job).filter(Job.job_id != "j").update({"parked_sent": 1, "processed_records": 1})
         db.commit()
         client.post("/executions/e/cancel")
         assert _execution(db).records_failed == 0
@@ -1079,12 +1080,70 @@ class TestRunningThemAgain:
     ) -> None:
         steps = (reverse, price)
         job_id, out = await _retry_fails_to_send(db, db_file, monkeypatch, client, *steps)
-        out.fail_after = None
+        out.fail_after = 5
         client.post("/executions/e/retry-failed")
         while _job(db, job_id).state == "pending":
-            assert await _run(db_file, _job(db, job_id).job_payload, job_id=job_id) is True
-        assert sorted(_ids(out.sent)) == [2, 3, 4, 6, 8, 9, 10, 11]
+            await _run(db_file, _job(db, job_id).job_payload, job_id=job_id)
+        row = _job(db, job_id)
+        assert row.state == "failed" and 0 < row.processed_records < 8
         assert client.post("/executions/e/retry-failed-records").json()["requeued"] == 2
+
+    async def test_a_retry_whose_worker_died_runs_on_in_the_run_opened_again(
+        self, db, db_file, monkeypatch, client, resumed
+    ) -> None:
+        steps = (reverse, price)
+        job_id, _ = await _retry_fails_to_send(db, db_file, monkeypatch, client, *steps)
+        db.query(Job).filter_by(job_id=job_id).update({"state": "running", "claimed_by": "gone"})
+        db.commit()
+        resumed.clear()
+        answer = client.post("/executions/e/retry-failed-records")
+        assert (answer.status_code, answer.json()["requeued"], answer.json()["left"]) == (200, 0, 2)
+        assert (_execution(db).state, resumed) == ("running", ["e"])
+        assert client.post("/executions/e/retry-failed-records").status_code == 409
+
+    async def test_an_ordinary_job_cancelled_keeps_what_it_set_aside(
+        self, db, db_file, monkeypatch, client
+    ) -> None:
+        await _ran(db, db_file, monkeypatch, _Sent(), 1, 3)
+        db.query(Job).update({"state": "pending", "processed_records": 0})
+        db.query(Execution).update({"state": "running"})
+        db.commit()
+        assert client.post("/executions/e/cancel").json()["cancelled_jobs"] == 1
+        assert [r.position for r in _failed(db)] == [1, 3]
+        assert _execution(db).records_failed == 2
+
+    @pytest.mark.parametrize("sent", [0, 4])
+    @pytest.mark.parametrize("by", ["cancel", "its rate", "another job"])
+    async def test_a_slice_another_job_had_sent_is_not_one_it_sent(
+        self, db, db_file, monkeypatch, client, resumed, by, sent
+    ) -> None:
+        """Its position moved on over it; what the job sent itself is what counts."""
+        await _ran(db, db_file, monkeypatch, _Sent(), 1, 3)
+        client.post("/executions/e/retry-failed-records")
+        (new,) = db.query(Job).filter(Job.job_id != "j").all()
+        job_id, so_far = new.job_id, {"records_output": sent}
+        db.query(Job).filter_by(job_id=job_id).update(
+            {"parked_sent": 5, "processed_records": sent, "stats": so_far}
+        )
+        db.commit()
+        if by == "cancel":
+            client.post("/executions/e/cancel")
+        else:
+            db.query(Job).filter_by(job_id=job_id).update({"state": "running", "claimed_by": "w"})
+            db.query(Execution).update({"state": "cancelled"})
+            db.commit()
+            stats = JobStats()
+            stats.claim_token, stats.parked_sent, stats.previous_stats = "w", 5, so_far
+            worker = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_file}")
+            if by == "its rate":
+                stats.ending = metrics.JobOutcome.RECORD_RATE_STOPPED
+                await worker._save_outcome("e", job_id, stats)
+            else:
+                await worker._wait_for_other_job(job_id, stats, RecordsInFlight(1, ["o"]))
+            await worker.close()
+        assert _job(db, job_id).state == "cancelled"
+        waiting = [r.position for r in _failed(db) if r.retry_job_id is None]
+        assert (waiting, _execution(db).records_failed) == (([], 0) if sent else ([1, 3], 2))
 
     @pytest.mark.parametrize("in_hand", [False, True])
     async def test_a_retry_that_went_whole_after_its_first_slice_sends_none_twice(

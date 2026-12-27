@@ -613,6 +613,30 @@ async def test_also_when_a_worker_had_it_in_hand(case, monkeypatch):
     assert made.waiting == [[2, 6], 2] and made.run not in sent
 
 
+async def test_a_slice_another_job_had_sent_is_not_one_it_sent(case):
+    """The retry's position moves on over it. Cancelled then, it gives all it had back."""
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6]}
+    await _to_the_end(made, worker)
+    retry = made.retry()
+    payload = {**retry.job_payload, "schema_version": 2, "dedup_check": True}
+    payload["metadata"]["runtime_params"]["bad"] = []
+    payload["source"]["config"]["records"] += [{"id": i} for i in range(20, 30)]
+    where = destination_identity(Keep({"run": made.run}))
+    hashes = [compute_record_hash(made.pipeline, {"id": i}, where) for i in (2, 6, 20, 21, 22)]
+    await claim_record_hashes(worker._async_session, hashes, made.run)  # as the first job's
+    sent.pop(made.run)
+
+    assert await worker.execute_job(payload) is True
+    made.db.expire_all()
+    job = made.db.get(Job, payload["job_id"])
+    assert (job.state, job.parked_sent, made.run in sent) == ("pending", 5, False)
+    made.db.query(Execution).filter_by(execution_id=made.run).update({"state": "running"})
+    made.db.commit()
+    ReflowManager(made.db, execution_mode="local").cancel_execution(made.run)
+    assert made.waiting == [[2, 6], 2]
+
+
 @pytest.mark.parametrize("in_hand", ["waits for its rate", "waits for another job"])
 async def test_and_when_a_worker_had_it_in_hand_but_sent_none(case, in_hand):
     made, worker = case("keep", SliceKeeps.name)

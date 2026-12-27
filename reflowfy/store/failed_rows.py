@@ -18,7 +18,8 @@ _JOBS_AT_ONCE = 100
 
 
 def none_sent() -> ColumnElement[bool]:
-    """A job no delivery of which sent a record."""
+    """A job no delivery of which is known to have sent a record. Not its ``parked_sent``: that
+    position moves on over records other jobs had sent, and is 0 again once a job goes whole."""
     return func.coalesce(Job.processed_records, 0) == 0
 
 

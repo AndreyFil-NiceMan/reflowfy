@@ -477,7 +477,7 @@ class JobManager:
         self, execution_id: str, cancelled_ids: Select[Tuple[str]]
     ) -> None:
         """Those that the cancelled jobs were to run again and sent none of."""
-        unsent = cancelled_ids.where(func.coalesce(Job.parked_sent, 0) == 0, none_sent())
+        unsent = cancelled_ids.where(none_sent())
         dropped = self.db.execute(drop_stored_by_retry(execution_id, unsent))
         result = self.db.execute(wait_again(execution_id, unsent))
         returned = int(getattr(result, "rowcount", 0))

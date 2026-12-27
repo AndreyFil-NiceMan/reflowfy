@@ -744,10 +744,7 @@ class JobStore:
                 if retry_in is None and state in JobState.WENT_WELL:
                     await self._add_record_counts(db, execution_id, stats_dict)
 
-                # Transformed whole after a first slice, its position is 0 again: its stats
-                # say what the deliveries before sent.
-                sent = stats.parked_sent or stats.records_output or update_data["processed_records"]
-                if state == JobState.CANCELLED and not sent:
+                if state == JobState.CANCELLED and not update_data["processed_records"]:
                     await self._failed_records_wait_again(db, execution_id, job_id)
 
                 if stats.kept:
@@ -1025,7 +1022,7 @@ class JobStore:
                     _update(Job).where(*self._owned(job_id, stats.claim_token)).values(**values)
                 )
                 written = bool(getattr(result, "rowcount", 0))
-                if written and ended and not (stats.parked_sent or saved.get("records_output")):
+                if written and ended and not saved.get("records_output"):
                     await self._failed_records_wait_again(db, row[2], job_id)
                 await db.commit()
                 return values["state"] if written else None

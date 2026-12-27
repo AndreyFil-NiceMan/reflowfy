@@ -555,7 +555,7 @@ def retry_records(
             ),
         )
     retried = retry_failed_records(manager.db, execution_id)
-    if retried.held and not retried.requeued:
+    if retried.held and not (retried.requeued or retried.reopened):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
