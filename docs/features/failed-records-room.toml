@@ -23,6 +23,7 @@ e2e = [
     "tests/e2e/test_transform_per_slice.py::test_a_record_that_fails_again_is_stored_once",
     "tests/e2e/test_transform_per_slice.py::test_zero_is_no_limit_and_no_number_is_refused",
 ]
+e2e_exempt = { "reflowfy/worker/main.py:17" = "no worker process in local mode; run by the distributed suite and tests/unit/test_worker_main.py", "reflowfy/worker/main.py:53" = "no worker process in local mode; run by the distributed suite and tests/unit/test_worker_main.py" }
 
 [cover.observability]
 none = "the job fails, and its error in the log and the job's row says that this limit was the reason"
