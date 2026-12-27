@@ -41,11 +41,11 @@ export function JobsFinished({
   const buckets = counted ? gathered(counted.buckets, step).filter((b) => b.at < to && nextStep(b.at, step) > from) : jobsOverTime(runs.filter((e) => isIn(e, view, now)), view, step, now)
   // The parts of a newly picked range that the last count did not reach: not known yet, which is not zero.
   const end = Math.min(to, now)
-  const unknown: Window[] = []
+  const unknown: { side: string; at: Window }[] = []
   if (counting && counted) {
     const [first, last] = counted.window
-    if (from < first) unknown.push([from, Math.min(first, end)])
-    if (last < end) unknown.push([Math.max(last, from), end])
+    if (from < first) unknown.push({ side: 'before', at: [from, Math.min(first, end)] })
+    if (last < end) unknown.push({ side: 'after', at: [Math.max(last, from), end] })
   }
   const peak = Math.max(1, ...buckets.map((b) => b.done + b.failed))
 
@@ -83,8 +83,8 @@ export function JobsFinished({
             {unknown.length > 0 ? 'counting…' : `peak ${num(Math.round(peak))} per ${spanText(step).replace(/^1 /, '')}`}
           </span>
           <div className="jobs-bars" ref={track} style={{ height: PEAK }}>
-            {unknown.map(([a, b]) => (
-              <div key={a} className="jobs-unknown" style={{ left: x(a), width: x(b) - x(a) }} />
+            {unknown.map(({ side, at: [a, b] }) => (
+              <div key={side} className="jobs-unknown" style={{ left: x(a), width: x(b) - x(a) }} />
             ))}
             {buckets.map((b) => {
               const jobs = b.done + b.failed

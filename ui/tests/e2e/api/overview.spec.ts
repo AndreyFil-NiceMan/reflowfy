@@ -214,6 +214,12 @@ test.describe('jobs finished', () => {
     release = server.hold('GET', /^\/stats\/timeline$/)
     await quick(page, 'Last hour')
     await expect.poll(parts).toEqual([[0, 86]])
+    // The same mark when its edge moves (a zoom, the clock), so it does not fade in again.
+    await unknown.evaluate((e) => e.setAttribute('data-same', ''))
+    await page.keyboard.press('Escape')
+    await button(page, 'Zoom in').click()
+    await expect(range(page)).toContainText(' to ')
+    await expect(unknown).toHaveAttribute('data-same', '')
     release()
     await expect(unknown).toHaveCount(0)
   })
