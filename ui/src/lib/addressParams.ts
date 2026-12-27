@@ -1,18 +1,20 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useRef } from 'react'
-import { useSearchParams, type createHashRouter } from 'react-router-dom'
+import { useLocation, useSearchParams, type createHashRouter } from 'react-router-dom'
 
 /** The console's router (App.tsx). Its state is as it is now, `useNavigation`'s as last rendered. */
 export const Router = createContext<ReturnType<typeof createHashRouter> | null>(null)
 
-/** Asks whether the reader is on the way to another page, whose code is still being fetched: this one
- * is on the screen until then. */
+/** Asks whether the reader is on the way to another page than the one the caller is drawn on. That
+ * one is on the screen until the other's code is there, and a moment longer: the router is at the new
+ * address before React has drawn its page. */
 export function useLeaving(): () => boolean {
   const router = useContext(Router)
+  const { pathname } = useLocation()
   return useCallback(() => {
     if (router === null) return false
     const { navigation, location } = router.state
-    return navigation.location !== undefined && navigation.location.pathname !== location.pathname
-  }, [router])
+    return (navigation.location ?? location).pathname !== pathname
+  }, [router, pathname])
 }
 
 /** The filters and open panel a page keeps in its address, and how to change them. `change` gets
