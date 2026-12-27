@@ -102,6 +102,7 @@ unit = [
 e2e = [
     "tests/e2e/test_core_fixes.py::TestApiToManagerErrors::test_a_manager_422_with_a_list_detail_is_the_answer",
     "tests/e2e/test_core_fixes.py::TestApiToManagerErrors::test_an_unreachable_manager_is_an_upstream_error_with_nothing_created",
+    "tests/e2e/test_service_surface.py::test_an_explicit_local_mode_through_the_api_still_runs_locally",
 ]
 guards = { "tests/unit/test_run_client.py::TestExecute::test_unserialisable_params_fail_instead_of_raising" = "input that cannot be sent was the caller's to correct before, and still is" }
 e2e_exempt = { "reflowfy/api/run_client.py:162-178" = "needs another server at the manager's address; unit-tested over a mocked transport" }
