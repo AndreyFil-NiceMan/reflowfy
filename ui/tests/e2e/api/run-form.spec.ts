@@ -711,9 +711,9 @@ test.describe('Filled in from an earlier run', () => {
     }
     await expect(page.getByRole('checkbox', { name: 'With the token' })).toBeChecked()
     await expect(chosen(page, 'use_secret')).toHaveText('Not set')
-    await expect(page.getByText('Not copied, because plain does not declare it: old_name.')).toBeVisible()
     await field(page, 'url').fill('postgresql://app:new@db/orders')
     await next(page)
+    await expect(page.getByText('Not copied, because plain does not declare it: old_name.')).toBeVisible()
     await check(page)
     await press(page, 'Start plain')
     await expect(toast(page)).toContainText('plain started.')
