@@ -58,6 +58,12 @@ paths:
   name, mode, records in/out, `duration_ms`, `concurrency`/`skip_reasons` when set) beside
   `transformation_times`. The UI (`ui/src/api/live.ts`) reads them.
 
+`ui.py` gzips the console's text files itself (`GZIPPED_TYPES`; a font is compressed already), once
+per file and in a thread, and keeps them by path, times and size, as `REFLOWFY_UI_DIR` can be replaced
+under a running API. A range gets the plain file; the gzipped copy has the plain one's ETag made weak
+(Starlette's 304 check ignores the `W/`). Never put a compressing middleware on the whole app:
+`/events` must not be buffered.
+
 **Typed answers:** every JSON object the console reads is a pydantic model in `reflowfy/contracts/`
 (`Answer`: `extra="allow"`, so a key the model does not name passes; `one_of(store.states values)`
 fields are checked, so a value the code does not write from a constant is a 500, not handed out — a
