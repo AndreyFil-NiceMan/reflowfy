@@ -366,6 +366,7 @@ class TestNew:
             if module:
                 read_from_env.setenv("PIPELINE_MODULE", module)
             assert cli("new", "pipeline", "orders").exit_code == 0
+        assert (folder / "orders.py").is_file()
 
         done = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],

@@ -103,6 +103,7 @@ e2e = [
     "tests/e2e/cli/test_cov_a_cli_commands.py::test_init_again_keeps_the_users_files",
     "tests/e2e/cli/test_cov_a_cli_commands.py::test_init_options",
 ]
+guards = { "tests/e2e/cli/test_cov_a_cli_commands.py::test_init_options" = "init with a docs address must go on naming the server the agents read" }
 [cover.e2e_exempt]
 "reflowfy/core/text_file.py:17-20" = "only a disk that fills up while a file is written gets here; the unit test does that with a file size limit"
 
