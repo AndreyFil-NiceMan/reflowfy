@@ -78,13 +78,15 @@ what = """A dry run builds the one request of an api_destination as the send doe
 not JSON, or `params` for a URL that is not valid, fails it. An optional destination that refuses
 (any type) fails alone there too, logged and counted as in the send"""
 crosses = "nothing"
-source = ["reflowfy/destinations/api.py", "reflowfy/destinations/record.py"]
+source = ["reflowfy/destinations/api.py", "reflowfy/destinations/record.py", "reflowfy/cli/commands/test.py"]
 unit = [
     "tests/unit/test_check_messages.py::TestDestinations::test_a_batch_api_refuses_what_its_send_would",
     "tests/unit/test_check_messages.py::test_an_optional_destination_that_refuses_fails_alone",
+    "tests/unit/test_cli_test_command_send.py::test_a_dry_run_counts_an_optional_destination_that_refuses",
 ]
 e2e = [
     "tests/e2e/cli/test_flags_and_odd_errors_cli.py::test_a_dry_run_builds_the_request_of_a_batch_api",
+    "tests/e2e/cli/test_flags_and_odd_errors_cli.py::test_a_dry_run_counts_an_optional_destination_that_refuses",
     "tests/e2e/destinations/test_api_destination.py::TestPipelineExecution::test_pipeline_completes_with_valid_params",
 ]
 [cover.observability]

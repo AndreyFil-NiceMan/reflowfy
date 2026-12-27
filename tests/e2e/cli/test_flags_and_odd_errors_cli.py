@@ -94,3 +94,10 @@ def test_an_error_that_names_a_list_fails_its_step(cli: Any) -> None:
 def test_a_dry_run_builds_the_request_of_a_batch_api(cli: Any, optional: str, code: int) -> None:
     done = cli("cli_not_json", "--dry-run", "-p", f"flag={optional}")
     assert done.code == code and "Invalid request: TypeError" in done.text, str(done)
+    failed_alone = "records processed, but 1 optional destination(s) failed" in done.text
+    assert failed_alone is (code == 0), str(done)
+
+
+def test_a_dry_run_counts_an_optional_destination_that_refuses(cli: Any) -> None:
+    done = cli("cli_not_json", "--dry-run", "--json", "-p", "flag=yes")
+    assert done.code == 0 and '"destinations_failed_optional": 1' in done.out, str(done)
