@@ -3,9 +3,9 @@ import { Link } from 'react-router-dom'
 import { ChevronDown, Database, ExternalLink, History } from 'lucide-react'
 import type { DataLevel } from '../api/store'
 import { useMaxRangeDays, useStore } from '../api/store'
-import { MOCK_KIBANA_URL } from '../api/mockAnalytics'
+import { useLevel } from '../api/level'
 import { plural } from '../lib/format'
-import { kibanaLogsUrl, logQuery, type LogFilter } from '../lib/kibana'
+import { DEMO_KIBANA_URL, kibanaLogsUrl, logQuery, type LogFilter } from '../lib/kibana'
 import { RANGE_HOURS, rangeAllowed, type RangeKey } from '../lib/range'
 import { useNow } from './bits'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -19,10 +19,7 @@ export const LEVEL_LABEL: Record<DataLevel, string> = {
   telemetry: 'History + telemetry',
 }
 
-export function useLevel() {
-  const level = useStore((s) => s.level)
-  return { level, history: level !== 'live', telemetry: level === 'telemetry' }
-}
+export { useLevel }
 
 /** Whether the API has said which level it is: until then "off" would be a guess. */
 export const useLevelKnown = () => useStore((s) => s.source !== 'live' || s.history_asked)
@@ -82,7 +79,7 @@ export function RangePicker({ value, onChange, label = 'Time range' }: { value: 
 
 /** Where this deployment's logs are read (`KIBANA_URL`); null: not set, or not known yet. */
 export function useKibanaUrl(): string | null {
-  return useStore((s) => (s.source === 'mock' ? MOCK_KIBANA_URL : (s.config?.kibana_url ?? null)))
+  return useStore((s) => (s.source === 'mock' ? DEMO_KIBANA_URL : (s.config?.kibana_url ?? null)))
 }
 
 /** The log lines of a job or an execution; nothing without a Kibana to show them. */

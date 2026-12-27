@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { CalendarPlus, Play, RotateCcw, X } from 'lucide-react'
 import { cancelDlq, dispatchDlq, failure, useStore } from '../api/store'
 import type { ArchivedDlqJob, DlqJob, Execution } from '../api/types'
@@ -8,6 +8,7 @@ import { Crumbs } from '../components/Crumbs'
 import { Empty, ParamTags, StateBadge, useNow } from '../components/bits'
 import { Dialog, useToast } from '../components/overlays'
 import { QueueRun, type QueueFrom } from '../components/QueueRun'
+import { useAddressParams } from '../lib/addressParams'
 import { ago, countdown, dayClock, num, shortId } from '../lib/format'
 import { queuedLimits } from '../lib/limits'
 import { Badge } from '@/components/ui/badge'
@@ -72,7 +73,7 @@ export function Dlq() {
   const unread = useStore((s) => s.dlq_unread)
   const archiveUnread = useStore((s) => s.archive_unread)
   const executions = useStore((s) => s.executions)
-  const [params, setParams] = useSearchParams()
+  const [params, change] = useAddressParams()
   const tab = params.get('tab') === 'archive' ? 'archive' : 'queue'
   const now = useNow(5000)
   const toast = useToast()
@@ -121,7 +122,7 @@ export function Dlq() {
 
       <Tabs value={tab} onValueChange={(t) => {
           setActed((all) => Object.fromEntries(Object.entries(all).filter(([, a]) => a.busy)))
-          setParams(t === 'archive' ? { tab: 'archive' } : {}, { replace: true })
+          change((p) => (t === 'archive' ? p.set('tab', t) : p.delete('tab')))
         }}
       >
         <TabsList aria-label="DLQ">

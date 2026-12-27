@@ -33,7 +33,7 @@ import {
 import { StateBadge, stateLabel } from './bits'
 import { FolderToggle, useClosedFolders } from './folders'
 import { ChartTip, Facts, Ticks, at, bad, runFacts, spanText, useWidth } from './chartParts'
-import { Tip } from './controls'
+import { Tip } from './Tip'
 import type { TimeRange } from './TimeRangeBar'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'

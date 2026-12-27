@@ -17,9 +17,10 @@ import {
   type Window,
 } from '../lib/timeline'
 import { useAddressParams } from '../lib/addressParams'
-import { Tip } from './controls'
+import { Tip } from './Tip'
+import { Later } from './Later'
+import { calendar } from './parts'
 import { clock, dayClock, duration, plural } from '../lib/format'
-import { Calendar } from '@/components/ui/calendar'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Button } from '@/components/ui/button'
 import { FieldLabel } from '@/components/ui/field'
@@ -64,15 +65,19 @@ export function useTimeRange(now: number, reach: number): TimeRange {
   }, [search])
   // Written once the wheel rests: a browser refuses hundreds of address changes in a row.
   useEffect(() => {
-    const t = window.setTimeout(() => {
+    let t = 0
+    const write = () => {
       const next = new URLSearchParams(rangeToSearch(range))
       if (next.toString() === written.current) return
-      written.current = next.toString()
-      change((all) => {
+      const wrote = change((all) => {
         for (const k of OWN) all.delete(k)
         for (const [k, v] of next) all.set(k, v)
       })
-    }, 300)
+      if (wrote) written.current = next.toString()
+      // On the way to another page, which the reader may still call off.
+      else t = window.setTimeout(write, 300)
+    }
+    t = window.setTimeout(write, 300)
     return () => window.clearTimeout(t)
   }, [range, change])
 
@@ -202,25 +207,29 @@ function RangeMenu({ time, history, onClose }: { time: TimeRange; history: boole
         </ul>
       </div>
       <form onSubmit={apply} className="flex flex-col">
-        <Calendar
-          mode="range"
-          className="mx-auto p-3 [--cell-size:--spacing(8)]"
-          aria-label="Days"
-          resetOnSelect
-          showOutsideDays={false}
-          weekStartsOn={1}
-          numberOfMonths={sameMonth(earliest, latest) ? 1 : 2}
-          defaultMonth={new Date(time.window[0])}
-          startMonth={new Date(earliest)}
-          endMonth={new Date(latest)}
-          disabled={{ before: new Date(earliest), after: new Date(latest) }}
-          selected={days}
-          onSelect={(next) => {
-            setDays(next ?? { from: undefined })
-            // Days picked are whole days until a time is typed.
-            setFrom('00:00')
-            setTo('23:59')
-            setError(null)
+        <Later
+          of={calendar}
+          waiting={<div className={sameMonth(earliest, latest) ? 'h-70 w-60' : 'h-70 w-117'} />}
+          with={{
+            mode: 'range',
+            className: 'mx-auto p-3 [--cell-size:--spacing(8)]',
+            'aria-label': 'Days',
+            resetOnSelect: true,
+            showOutsideDays: false,
+            weekStartsOn: 1,
+            numberOfMonths: sameMonth(earliest, latest) ? 1 : 2,
+            defaultMonth: new Date(time.window[0]),
+            startMonth: new Date(earliest),
+            endMonth: new Date(latest),
+            disabled: { before: new Date(earliest), after: new Date(latest) },
+            selected: days,
+            onSelect: (next: DateRange | undefined) => {
+              setDays(next ?? { from: undefined })
+              // Days picked are whole days until a time is typed.
+              setFrom('00:00')
+              setTo('23:59')
+              setError(null)
+            },
           }}
         />
         <div className="grid grid-cols-2 gap-3 border-t p-3 *:min-w-0">

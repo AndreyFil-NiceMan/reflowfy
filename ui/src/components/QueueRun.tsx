@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom'
 import { CalendarClock, CircleAlert } from 'lucide-react'
 import { failure, scheduleDlq, useStore, useWatchExecution } from '../api/store'
 import type { ArchivedDlqJob, Execution, Pipeline } from '../api/types'
+import { useLeaving } from '../lib/addressParams'
 import { dayClock, shortId } from '../lib/format'
 import { useRunForm, type Prefill } from '../lib/runForm'
 import { Drawer, useToast, useUnsaved } from './overlays'
@@ -58,6 +59,7 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
   const [chooseErr, setChooseErr] = useState(false)
   const [refused, setRefused] = useState('')
   const [busy, setBusy] = useState(false)
+  const leaving = useLeaving()
   // Whether the panel is still open when the answer comes: another may be by then.
   const open = useRef(true)
   useEffect(() => {
@@ -107,7 +109,7 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
       )
       if (open.current) onClose()
     } catch (e) {
-      if (!open.current) toast('fail', `${p.name} was not queued: ${failure(e)}`)
+      if (!open.current || leaving()) toast('fail', `${p.name} was not queued: ${failure(e)}`)
       setRefused(failure(e))
       setBusy(false)
     }

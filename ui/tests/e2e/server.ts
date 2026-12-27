@@ -20,6 +20,9 @@ const policy = /"Content-Security-Policy": \(([\s\S]*?)\)/.exec(python)
 if (!policy) throw new Error('no Content-Security-Policy found in reflowfy/api/ui.py')
 const CSP = [...policy[1].matchAll(/"([^"]*)"/g)].map((m) => m[1]).join('')
 
+/** The ports of the servers a test took away, at any time. */
+export const takenAway = new Set<string>()
+
 export interface Served {
   /** Where the console is: `http://127.0.0.1:<port>/ui/`. */
   url: string
@@ -88,6 +91,7 @@ export async function serve(api: FakeApi): Promise<Served> {
     down: () =>
       new Promise<void>((done) => {
         if (!server.listening) return done()
+        takenAway.add(String(port))
         server.close(() => done())
         server.closeAllConnections()
       }),

@@ -136,6 +136,15 @@ through `FORWARDED`, which reads a whole answer first).
   Files under `/ui/assets/` are cached for good and everything else is `no-cache` (`api/ui.py`), or
   a browser runs the old console after an upgrade: a file that is not named by its content's hash
   must not go in `assets/`.
+- **The first page fetches its own code only.** Every page, the run panel and the calendar are a
+  `part` (`components/parts.ts`), shown by `Later`; the rest is fetched while the browser is idle,
+  and the router keeps the old page until the next one's code is there. `api/demo.ts` and the
+  `mock*` files are reached through `api/standIn.ts` alone, once the demo is shown: importing one
+  of them in a page, or a page in `Shell.tsx`, puts it back into every first load. An open tab
+  whose files an upgrade removed loads itself again, once (`lib/newVersion.ts`).
+  While that code comes, the page being left is still mounted: a write to its address would call
+  the way off, so change the address through `useAddressParams`, never `useSearchParams`, and ask
+  `useLeaving()` before a `navigate` that follows an answer.
 - **The console's parts are shadcn/ui** (`ui/src/components/ui`, on Base UI and Tailwind 4), for a
   PC screen only: read `ui/DESIGN.md` before changing a page. A library that adds a `<style>` at run
   time is blocked by the API's `style-src 'self'`; never loosen it.

@@ -19,6 +19,10 @@ function find(id: string): Execution {
   return e
 }
 
+// All of the demo is asked for here (standIn.ts).
+export * from './mockAnalytics'
+export { errorsFor } from './mockData'
+
 const nowIso = () => new Date().toISOString()
 
 // ---- Execution actions (POST /executions/{id}/…) -------------------------------------------

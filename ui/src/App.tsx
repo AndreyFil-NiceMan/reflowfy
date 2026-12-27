@@ -1,22 +1,16 @@
 // The console's routes and its root: main.tsx mounts it, the tests render it on a memory router.
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, type ReactNode } from 'react'
 import { createHashRouter, Link, Navigate, Outlet, RouterProvider, useLocation, useParams, type RouteObject } from 'react-router-dom'
 import { start } from './api/store'
 import { Shell } from './components/Shell'
 import { Crumbs } from './components/Crumbs'
-import { Empty } from './components/bits'
+import { Empty, Skeleton } from './components/bits'
+import { pages } from './components/parts'
+import { Later, type Part } from './components/Later'
 import { ToastProvider } from './components/overlays'
+import { Router } from './lib/addressParams'
 import { movedRun } from './lib/runAddress'
 import { buttonVariants } from '@/components/ui/button'
-import { Overview } from './pages/Overview'
-import { Executions } from './pages/Executions'
-import { Pipelines } from './pages/Pipelines'
-import { Schedules } from './pages/Schedules'
-import { Dlq } from './pages/Dlq'
-import { Settings } from './pages/Settings'
-import { Errors } from './pages/Errors'
-import { System } from './pages/System'
-import { SignIn } from './pages/SignIn'
 
 function NotFound() {
   return (
@@ -42,6 +36,16 @@ function MovedRun() {
   return <Navigate replace to={movedRun(id, useLocation().search)} />
 }
 
+/** A page whose code is fetched when it is first gone to. The router waits for that with the page
+ * before it still on the screen; only the first page of all has none, and shows `waiting`. */
+function later<P extends object>(page: Part<P>, props: P, waiting: ReactNode = <Skeleton rows={8} />): Pick<RouteObject, 'lazy' | 'hydrateFallbackElement'> {
+  return {
+    // Not there: `Later` asks once more, and says so.
+    lazy: () => page.load().then(() => null, () => null).then(() => ({ element: <Later of={page} with={props} waiting={waiting} /> })),
+    hydrateFallbackElement: <>{waiting}</>,
+  }
+}
+
 /** Every screen: sign-in outside the shell, the rest inside it. */
 export const routes: RouteObject[] = [
   {
@@ -52,21 +56,21 @@ export const routes: RouteObject[] = [
       </ToastProvider>
     ),
     children: [
-      { path: '/sign-in', element: <SignIn /> },
+      { path: '/sign-in', ...later(pages.SignIn, {}, null) },
       {
         element: <Shell />,
         children: [
-          { path: '/', element: <Overview /> },
-          { path: '/executions', element: <Executions /> },
+          { path: '/', ...later(pages.Overview, {}) },
+          { path: '/executions', ...later(pages.Executions, {}) },
           { path: '/executions/:id', element: <MovedRun /> },
           // One page, so the list stays as it is while the panels of a pipeline open and close over it.
-          { path: '/pipelines/:name?', element: <Pipelines /> },
-          { path: '/pipelines/:name/run', element: <Pipelines run /> },
-          { path: '/schedules', element: <Schedules /> },
-          { path: '/dlq', element: <Dlq /> },
-          { path: '/errors', element: <Errors /> },
-          { path: '/system', element: <System /> },
-          { path: '/settings', element: <Settings /> },
+          { path: '/pipelines/:name?', ...later(pages.Pipelines, {}) },
+          { path: '/pipelines/:name/run', ...later(pages.Pipelines, { run: true }) },
+          { path: '/schedules', ...later(pages.Schedules, {}) },
+          { path: '/dlq', ...later(pages.Dlq, {}) },
+          { path: '/errors', ...later(pages.Errors, {}) },
+          { path: '/system', ...later(pages.System, {}) },
+          { path: '/settings', ...later(pages.Settings, {}) },
           { path: '*', element: <NotFound /> },
         ],
       },
@@ -78,5 +82,9 @@ export const routes: RouteObject[] = [
 export function App({ router }: { router?: ReturnType<typeof createHashRouter> }) {
   useEffect(() => start(), [])
   const hashRouter = useMemo(() => router ?? createHashRouter(routes), [router])
-  return <RouterProvider router={hashRouter} />
+  return (
+    <Router value={hashRouter}>
+      <RouterProvider router={hashRouter} />
+    </Router>
+  )
 }

@@ -2,14 +2,27 @@
 // the store is one module-level object, so each test gets its own.
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'
+import type { RouteObject } from 'react-router-dom'
 import { expect, vi } from 'vitest'
+
+/** The routes with every page's code there, as after a page's first moments: a click then shows the
+ * page it leads to at once. How the code is fetched is tested in parts.test.ts and in the browser (loading.spec.ts). */
+const fetched = (routes: RouteObject[]): Promise<RouteObject[]> =>
+  Promise.all(
+    routes.map(async ({ lazy, children, ...route }) => {
+      const page = typeof lazy === 'function' ? await lazy() : {}
+      return { ...route, ...page, ...(children && { children: await fetched(children) }) } as RouteObject
+    }),
+  )
 
 export async function renderAt(path: string) {
   vi.resetModules()
   const { App, routes } = await import('../../src/App')
   const { createMemoryRouter } = await import('react-router-dom')
+  const { calendar, runPanel } = await import('../../src/components/parts')
+  await Promise.all([calendar.load(), runPanel.load()])
   const store = await import('../../src/api/store')
-  const router = createMemoryRouter(routes, { initialEntries: [path] })
+  const router = createMemoryRouter(await fetched(routes), { initialEntries: [path] })
   const user = userEvent.setup()
   const view = render(<App router={router as never} />)
   return { ...view, router, store, user }

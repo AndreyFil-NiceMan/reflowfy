@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import {
   dailyRuns,
   errorsExplorer,
@@ -9,6 +9,7 @@ import {
   traceIdOf,
 } from '../../src/api/mockAnalytics'
 import { EXECUTIONS, hash, jobAt, PIPELINES } from '../../src/api/mockData'
+import { loadDemo } from '../../src/api/standIn'
 import type { Job } from '../../src/api/types'
 import { kibanaLogsUrl } from '../../src/lib/kibana'
 import { rangeAllowed, RANGE_HOURS } from '../../src/lib/range'
@@ -33,6 +34,8 @@ describe('history ranges', () => {
 })
 
 describe('errorsExplorer', () => {
+  beforeAll(() => loadDemo())
+
   it('groups failures by type, scales them by range and sorts the largest first', () => {
     for (const range of ['24h', '7d', '30d'] as const) {
       const rows = errorsExplorer(EXECUTIONS, range)

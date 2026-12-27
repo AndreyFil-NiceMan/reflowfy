@@ -3,18 +3,19 @@
 // every action calls the real route; without one the demo (demo.ts) takes its place.
 import { useEffect, useMemo, useState } from 'react'
 import { ApiError, TOKEN_KEY, UNKNOWN_OUTCOME, api, dropToken, isConfig, isSignedOut, serverNow, type ApiConfig } from './client'
-import { MOCK_SERVICES, demoActions, mockExecutionPage, mockJobs, mockRunCounts, showDemo, stopTicker } from './demo'
 import { followEvents, type LiveEvent } from './events'
 import { countsQuery, executionQuery, historyCountsQuery, historyExecutionQuery, type ExecutionFilters } from './executionQuery'
 import * as live from './live'
-import { errorsFor as demoErrorsFor } from './mockData'
 import type * as A from './schema'
+import { demo, loadDemo, stopDemo, type Demo } from './standIn'
 import { isOpen } from '../lib/states'
 import { ActionError, commit, state, useStore, type Actions, type DataLevel, type State } from './state'
 import type { ErrorGroup, Execution, HealthComponent, Job, JobState, SystemHealth } from './types'
 
 export { ActionError, useStore, type DataLevel, type State } from './state'
-export { failedRecordsOf, mockFindJob } from './demo'
+
+export const failedRecordsOf: Demo['failedRecordsOf'] = (e) => demo().failedRecordsOf(e)
+export const mockFindJob: Demo['mockFindJob'] = (e, jobId) => demo().mockFindJob(e, jobId)
 
 /** A retry refused because the history does not hold the failures yet: the one refusal that offers
  * `force=true` (`_check_history_synced` in the manager). */
@@ -346,6 +347,21 @@ async function refresh(what: 'executions' | 'all' = 'executions', poll = false) 
   commit({ poll_error: pollError(), loaded: state().loaded || (haveRead.executions && haveRead.catalog) })
 }
 
+/** What is behind this page: an API (its configuration; null: it wants a token first) or none. */
+async function behindPage(): Promise<ApiConfig | null | 'demo'> {
+  try {
+    const cfg = await api<unknown>('/config')
+    return isConfig(cfg) ? cfg : 'demo'
+  } catch (err) {
+    const status = err instanceof ApiError ? err.status : 0
+    // 401 is the API with a token missing or revoked: live, after sign-in.
+    if (status === 401) return null
+    // Something answered that has no such route: the page is served without an API.
+    if (status === 404) return 'demo'
+    throw err
+  }
+}
+
 let started = false
 /** Find out whether an API is behind this page, then poll it (or run the mock ticker). */
 export function start(): () => void {
@@ -375,28 +391,24 @@ export function start(): () => void {
   }
   let again: number | undefined
   let stopped = false
-  const connect = () =>
-    api<unknown>('/config').then(
-      (cfg) => {
-        if (!stopped) (isConfig(cfg) ? goLive : showDemo)(cfg as ApiConfig)
-      },
-      (err: unknown) => {
-        if (stopped) return
-        const status = err instanceof ApiError ? err.status : 0
-        // 401 is the API with a token missing or revoked: live, after sign-in.
-        if (status === 401) return goLive(null)
-        // Something answered that has no such route: the page is served without an API.
-        if (status === 404) return showDemo()
-        // No answer, or one that failed, says nothing about what is there: never invented data.
-        commit({ poll_error: message(err) })
-        again = window.setTimeout(connect, 3000)
-      },
-    )
+  const connect = async () => {
+    try {
+      const found = await behindPage()
+      // The demo's code comes first: until it is there the page goes on connecting.
+      const show = found === 'demo' ? (await loadDemo()).showDemo : () => goLive(found)
+      if (!stopped) show()
+    } catch (err) {
+      if (stopped) return
+      // No answer, or one that failed, says nothing about what is there: never invented data.
+      commit({ poll_error: message(err) })
+      again = window.setTimeout(connect, 3000)
+    }
+  }
   void connect()
   return () => {
     stopped = true
     started = false // React's strict mode leaves a page and opens it again
-    stopTicker()
+    stopDemo()
     window.clearTimeout(again)
     window.clearInterval(fast)
     window.clearInterval(slow)
@@ -547,7 +559,7 @@ const liveActions: Actions = {
   },
 }
 
-const actions = () => (isLive() ? liveActions : demoActions)
+const actions = () => (isLive() ? liveActions : demo().demoActions)
 export const cancelExecution: Actions['cancelExecution'] = (...args) => actions().cancelExecution(...args)
 export const pauseExecution: Actions['pauseExecution'] = (...args) => actions().pauseExecution(...args)
 export const resumeExecution: Actions['resumeExecution'] = (...args) => actions().resumeExecution(...args)
@@ -570,7 +582,7 @@ const errorCache = new Map<string, ErrorGroup[]>()
 
 /** The error groups of an execution: `/errors` once fetched (useErrors), else its error message. */
 export function errorsFor(e: Execution): ErrorGroup[] {
-  if (!isLive()) return demoErrorsFor(e)
+  if (!isLive()) return demo().errorsFor(e)
   const cached = errorCache.get(e.execution_id)
   if (cached) return cached
   if (e.jobs.failed === 0 && !e.error_message) return []
@@ -611,7 +623,7 @@ export function useErrorGroups(e: Execution | undefined): { groups: ErrorGroup[]
     }
   }, [liveMode, id, failed, asked])
   if (!e || failed === 0) return { groups: [], failed: false, again }
-  const groups = liveMode ? (errorCache.get(e.execution_id) ?? null) : demoErrorsFor(e)
+  const groups = liveMode ? (errorCache.get(e.execution_id) ?? null) : demo().errorsFor(e)
   return { groups, failed: groups === null && unread === id, again }
 }
 
@@ -693,7 +705,7 @@ export function useExecutionPage(f: ExecutionFilters, size: number) {
     }
   }, [liveMode, asked, key, size, maxDays])
   const mock = useMemo(
-    () => (liveMode ? null : mockExecutionPage(all, JSON.parse(key) as ExecutionFilters, size + 1, Date.now())),
+    () => (liveMode ? null : demo().mockExecutionPage(all, JSON.parse(key) as ExecutionFilters, size + 1, Date.now())),
     [liveMode, all, key, size],
   )
   const answered = fetched?.key === key ? fetched : null
@@ -758,7 +770,7 @@ export function useRunCounts(f: ExecutionFilters): { total: number | null; count
       window.clearInterval(t)
     }
   }, [list, asked, key, maxDays])
-  const mock = useMemo(() => (list === 'mock' ? mockRunCounts(all, JSON.parse(key) as ExecutionFilters, Date.now()) : null), [list, all, key])
+  const mock = useMemo(() => (list === 'mock' ? demo().mockRunCounts(all, JSON.parse(key) as ExecutionFilters, Date.now()) : null), [list, all, key])
   const counts = mock ?? fetched?.counts ?? null
   return { counts, total: mock?.total ?? (fetched?.key === key ? fetched.counts.total : null) }
 }
@@ -770,7 +782,7 @@ export const jobTotal = (e: Execution, filter: JobState | 'all') => (filter === 
 export function useJobs(e: Execution | undefined, filter: JobState | 'all', offset: number, limit: number) {
   const liveMode = useStore((s) => s.source === 'live')
   const total = e ? jobTotal(e, filter) : 0
-  const mock = useMemo(() => (!liveMode && e ? mockJobs(e, filter, offset, limit) : null), [liveMode, e, filter, offset, limit])
+  const mock = useMemo(() => (!liveMode && e ? demo().mockJobs(e, filter, offset, limit) : null), [liveMode, e, filter, offset, limit])
   const [fetched, setFetched] = useState<{ key: string; jobs: Job[]; error: string | null } | null>(null)
   const id = e?.execution_id
   const [asked, setAsked] = useState(0)
@@ -862,7 +874,7 @@ const SERVICE_NAMES: Record<string, string> = { manager: 'Manager', postgres: 'P
 
 /** Each service: the health probe's, or what the polls themselves say. */
 export function services(health: SystemHealth | null): HealthComponent[] {
-  if (!isLive()) return MOCK_SERVICES
+  if (!isLive()) return demo().MOCK_SERVICES
   const { poll_error, config } = state()
   const down = Boolean(poll_error)
   const api: HealthComponent = {

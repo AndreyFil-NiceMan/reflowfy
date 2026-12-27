@@ -1,5 +1,5 @@
 import { services, useStore } from '../api/store'
-import { systemUsage, syncStreams } from '../api/mockAnalytics'
+import { systemUsage, syncStreams } from '../api/analytics'
 import { Crumbs } from '../components/Crumbs'
 import * as analytics from '../api/history'
 import { useHistory, type HistoryRead } from '../api/useHistory'
@@ -30,7 +30,7 @@ export function System() {
   const day24 = useHistory('system 24h', () => analytics.system(24), usage, telemetry, everyMinute)
   const dropped = day24.data?.processes?.reduce((n, p) => n + p.logs_dropped, 0) ?? null
   const status = useStore((s) => s.history)
-  // Live: the streams of GET /analytics/status; the mock's otherwise.
+  // The streams of GET /analytics/status; none when a deployment keeps no history.
   const streams: analytics.SyncStream[] = status
     ? status.streams.map((st) => ({
         stream: st.stream,
@@ -39,7 +39,9 @@ export function System() {
         pending_rows: st.pending_rows,
         synced_until: st.synced_until,
       }))
-    : syncStreams(syncedAt, now)
+    : mock
+      ? syncStreams(syncedAt, now)
+      : []
   // Distributed, and the manager could not read the workers' rows: nothing is known of them.
   const unread = health !== null && health.mode !== 'local' && health.online === null
   const worstLag = Math.max(0, ...streams.map((st) => st.lag_s))

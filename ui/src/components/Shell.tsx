@@ -9,10 +9,12 @@ import {
   Sun,
 } from 'lucide-react'
 import { failedRecently, signOut, useStore } from '../api/store'
-import { CommandPalette } from './overlays'
-import { ExecutionPanel } from './ExecutionPanel'
+import { CommandPalette, Drawer } from './overlays'
+import { Later } from './Later'
+import { fetchTheRest, runPanel } from './parts'
 import { PAGES, type ConsolePage } from '../lib/pages'
-import { hasPanel } from '../lib/runAddress'
+import { useAddressParams } from '../lib/addressParams'
+import { closeRun, hasPanel } from '../lib/runAddress'
 import { scheduleStanding } from '../lib/pipelines'
 import { GuideLesson, GuideMenu } from './Guide'
 import { guideMarks, markGuide, type Lesson } from '../lib/guide'
@@ -40,6 +42,18 @@ function Connecting({ error }: { error: string | null }) {
       Trying again every few seconds.
     </Empty>
   )
+}
+
+/** The run in the address, over the page. */
+function OpenRun() {
+  const [params, change] = useAddressParams()
+  const open = params.get('run') !== null
+  const frame = (inside: ReactNode) => (
+    <Drawer open title="Execution" onClose={() => change(closeRun)}>
+      {inside}
+    </Drawer>
+  )
+  return <Later of={runPanel} with={{}} wanted={open} waiting={frame(<Skeleton rows={6} />)} frame={frame} />
 }
 
 export function Shell() {
@@ -81,6 +95,10 @@ export function Shell() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
+
+  useEffect(() => {
+    if (read) return fetchTheRest()
+  }, [read])
 
   /** What stands beside a page's name. */
   const counts: Record<string, ReactNode> = {
@@ -219,7 +237,7 @@ export function Shell() {
         </main>
       </div>
       {/* Over any page. A page whose own panel is open shows it inside that one. */}
-      {read && !hasPanel(location) && <ExecutionPanel />}
+      {read && !hasPanel(location) && <OpenRun />}
       <CommandPalette open={palette} onClose={() => setPalette(false)} onGuide={openGuide} />
       <GuideMenu open={guide === 'menu'} done={marks} onClose={() => setGuide((g) => (g === 'menu' ? null : g))} onPick={setGuide} />
       {guide !== null && guide !== 'menu' && (

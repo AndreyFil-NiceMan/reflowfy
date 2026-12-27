@@ -1,7 +1,7 @@
 import { memo, useCallback, useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowRight, ChevronsDownUp, ChevronsUpDown, Pause, Search, X } from 'lucide-react'
-import { pipelineSummaries } from '../api/mockAnalytics'
+import { pipelineSummaries } from '../api/analytics'
 import * as historyRead from '../api/history'
 import { useLastRuns } from '../api/lastRuns'
 import { useMaxRangeDays, useStore } from '../api/store'
