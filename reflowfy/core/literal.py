@@ -40,11 +40,10 @@ def _holds_template(value: Any) -> bool:
         else:
             children = item
         for child in children:
-            kind = type(child)
-            if kind is str:
+            if type(child) is str:
                 if "{" in child and has_template(child):
                     return True
-            elif kind in _NO_TEXT:
+            elif type(child) in _NO_TEXT:
                 continue
             elif isinstance(child, str):
                 if has_template(child):

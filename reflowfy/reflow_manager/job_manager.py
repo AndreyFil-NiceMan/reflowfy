@@ -95,8 +95,9 @@ class JobManager:
         now = database_now(self.db)
         # The payload is bound as its text: the JSON column would serialize it once more,
         # and a pushed job's payload holds its records.
+        table: Any = Job.__table__
         self.db.execute(
-            insert(Job.__table__).values(job_payload=bindparam("payload_text", type_=Text)),
+            insert(table).values(job_payload=bindparam("payload_text", type_=Text)),
             [
                 {
                     "execution_id": row["execution_id"],
