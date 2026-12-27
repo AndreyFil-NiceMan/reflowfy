@@ -268,3 +268,8 @@ class TestInATerminal:
         result = self.run("--no-input", "-p", "from_day=2026-12-27", "-p", f"since={value}")
         assert result.exit_code == 2, result.output
         assert f"--param since: {A_MOMENT}{value!r}" in result.output
+
+    def test_an_empty_optional_text_is_still_let_through(self) -> None:
+        by_hand("dates_cli_text", PipelineParameter("note"))
+        result = CliRunner().invoke(app, ["test", "dates_cli_text", "--dry-run", "-p", "note="])
+        assert result.exit_code == 0, result.output

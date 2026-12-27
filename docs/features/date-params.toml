@@ -20,10 +20,14 @@ unit = [
     "tests/unit/test_date_params.py::TestAValue::test_a_credentials_value_is_not_quoted",
     "tests/unit/test_date_params.py::TestInATerminal::test_it_shows_the_format_and_asks_again",
     "tests/unit/test_date_params.py::TestInATerminal::test_a_wrong_or_empty_flag_is_refused",
+    "tests/unit/test_date_params.py::TestInATerminal::test_an_empty_optional_text_is_still_let_through",
 ]
 e2e = [
     "tests/e2e/cli/test_date_params.py::test_a_wrong_day_stops_the_test_run",
 ]
+
+[cover.guards]
+"tests/unit/test_date_params.py::TestInATerminal::test_an_empty_optional_text_is_still_let_through" = "an optional text may still be empty, as before"
 
 [cover.observability]
 none = "a refused run is the 422 and the log line there already are; nothing new can happen to a job"
