@@ -24,6 +24,7 @@ from reflowfy.execution.content_dedup import (
     destination_identity,
     keep_sent_hashes,
     mark_record_hashes_sent,
+    record_hasher,
     record_identity,
     release_record_hashes,
     with_place,
@@ -84,25 +85,23 @@ class RecordClaims:
         A record left with nowhere to go is dropped.
         """
         dedup_key = getattr(pipeline, "dedup_key", None)
-        identities: Dict[int, Dict[str, Any]] = {}
+        # Per target: its identity, and the hash of a record that goes to it.
+        targets: Dict[int, Tuple[Dict[str, Any], Callable[[Any], bytes]]] = {}
 
-        def identity_of(target: Any) -> Dict[str, Any]:
-            if id(target) not in identities:
-                identities[id(target)] = destination_identity(target)
-            return identities[id(target)]
+        def hash_at(target: Any, record: Any, identity: Any) -> bytes:
+            if id(target) not in targets:
+                where = destination_identity(target)
+                targets[id(target)] = where, record_hasher(pipeline_name, where, job_params)
+            where, hashed_there = targets[id(target)]
+            placed = with_place(where, target, record)
+            if placed is where:
+                return hashed_there(identity)
+            return compute_record_hash(pipeline_name, identity, placed, job_params)
 
         def hash_of(record: Any) -> List[Tuple[Any, bytes]]:
             identity = record_identity(record, dedup_key, runtime_params)
             return [
-                (
-                    target,
-                    compute_record_hash(
-                        pipeline_name,
-                        identity,
-                        with_place(identity_of(target), target, record),
-                        job_params,
-                    ),
-                )
+                (target, hash_at(target, record, identity))
                 for target in targets_of(destination, record)
             ]
 

@@ -511,7 +511,7 @@ def seen_threads(monkeypatch: Any, module: Any, name: str) -> Any:
 class TestLargeRecordsLeaveTheLoopFree:
     async def test_hashing_runs_in_a_thread(self, on_db, monkeypatch):
         """200 records of 5 MB held up the Kafka heartbeat for 15 s."""
-        threads = seen_threads(monkeypatch, record_claims, "compute_record_hash")
+        threads = seen_threads(monkeypatch, record_claims, "record_identity")
         monkeypatch.setattr(
             record_claims,
             "claim_record_hashes",

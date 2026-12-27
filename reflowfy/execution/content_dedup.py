@@ -14,7 +14,7 @@ import re
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union, cast
 
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy import delete, select, update
+from sqlalchemy import Table, delete, select, update
 
 from reflowfy.core.runtime_params import PUSHED_RECORDS, RECORDS_PARAM
 from reflowfy.core.secrets import SecretRef, names_credential, without_secrets
@@ -224,14 +224,36 @@ def compute_record_hash(
     work. Slice keys (``pushed_records``, ``records``) are left out so overlapping slices
     still match. Transformation names are left out: the hash is over what is sent.
     """
-    stable: Dict[str, Any] = {"pipeline_name": pipeline_name, "record": identity}
+    return record_hasher(pipeline_name, destination, job_params)(identity)
+
+
+# As ``json.dumps(..., sort_keys=True, default=str)`` writes it. Stored hashes are of this text:
+# another one sends every record of the retention window again.
+_encode = json.JSONEncoder(sort_keys=True, default=str).encode
+
+
+def record_hasher(
+    pipeline_name: str,
+    destination: Optional[Dict[str, Any]] = None,
+    job_params: Optional[Dict[str, Any]] = None,
+) -> Callable[[Any], bytes]:
+    """:func:`compute_record_hash` of one identity after another: what the records of a job
+    share is encoded once, not with each."""
+    stable: Dict[str, Any] = {"pipeline_name": pipeline_name}
     if destination:
         stable["destination"] = destination
     own = {k: v for k, v in (job_params or {}).items() if k not in _SLICE_PARAMS}
     if own:
         stable["job_params"] = own
-    content = json.dumps(stable, sort_keys=True, default=str)
-    return hashlib.sha256(content.encode()).digest()
+    # The keys are sorted, and "record" comes after all of them.
+    start = hashlib.sha256(f'{_encode(stable)[:-1]}, "record": '.encode())
+
+    def hash_of(identity: Any) -> bytes:
+        digest = start.copy()
+        digest.update(f"{_encode(identity)}}}".encode())
+        return digest.digest()
+
+    return hash_of
 
 
 def _chunks(items: List[bytes], size: int = CLAIM_CHUNK_SIZE) -> List[List[bytes]]:
@@ -248,6 +270,18 @@ def _still_sending(state: str, beating: bool, execution_state: Optional[str]) ->
     if state != JobState.RUNNING:
         return False
     return beating or execution_state == ExecutionState.RUNNING
+
+
+_CLAIMS = cast(Table, ProcessedRecord.__table__)
+
+# One row's worth of SQL, whatever the job's size: the rows go beside it, and SQLAlchemy sends
+# them as one ``VALUES`` list in the order given. In ``.values([...])`` every value of every row
+# was compiled, for each job. The table, not the class: the ORM would look at each row.
+_CLAIM = (
+    pg_insert(_CLAIMS)
+    .on_conflict_do_nothing(index_elements=["record_hash"])
+    .returning(_CLAIMS.c.record_hash)
+)
 
 
 async def claim_record_hashes(
@@ -274,13 +308,8 @@ async def claim_record_hashes(
     now = host_now()
     async with session_factory() as db:
         for part in _chunks(unique):
-            stmt = (
-                pg_insert(ProcessedRecord)
-                .values([{"record_hash": h, "job_id": job_id, "created_at": now} for h in part])
-                .on_conflict_do_nothing(index_elements=["record_hash"])
-                .returning(ProcessedRecord.record_hash)
-            )
-            inserted = set((await db.execute(stmt)).scalars())
+            rows = [{"record_hash": h, "job_id": job_id, "created_at": now} for h in part]
+            inserted = set((await db.execute(_CLAIM, rows)).scalars())
             won |= inserted
             taken = [h for h in part if h not in inserted]
             if not taken:
