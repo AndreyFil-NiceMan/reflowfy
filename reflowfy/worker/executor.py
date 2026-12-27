@@ -607,7 +607,7 @@ class WorkerExecutor(JobParking):
 
         slices.active, slices.read, slices.size = True, read, resume.window
         slices.total, slices.taken, slices.params = plan.total, sent, plan.runtime_params
-        slices.steps = plan.steps
+        slices.steps, slices.places = plan.steps, plan.places
         logger.info(
             "Resuming a job parked by its record rate limit: %d of %d records sent, %d left",
             sent,
@@ -653,6 +653,7 @@ class WorkerExecutor(JobParking):
                 starts=[],
                 untransformed=True,
                 steps=slices.steps,
+                places=slices.places,
             )
             if not await self._save_park_plan(job_id, stats.claim_token, plan):
                 raise RuntimeError(

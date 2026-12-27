@@ -483,6 +483,8 @@ class JobSlices:
     total: int = 0
     #: Position in the records as fetched: the next slice starts here.
     taken: int = 0
+    #: Where each of ``records`` was fetched (None: the check left none out).
+    places: Optional[List[int]] = None
     #: The runtime params before any transformation: every slice starts from these.
     params: Dict[str, Any] = field(default_factory=lambda: cast(Dict[str, Any], {}))
 
@@ -563,9 +565,9 @@ async def _run_slice(
                 pipeline, given, runtime_params
             )
         except SkipJob as drop:
-            drop.applied_steps = [step.moved(start) for step in drop.applied_steps]
+            drop.applied_steps = [step.moved(start, slices.places) for step in drop.applied_steps]
             raise
-        return transformed, [step.moved(start) for step in steps]
+        return transformed, [step.moved(start, slices.places) for step in steps]
 
     async def transform(stop: int) -> Tuple[List[Any], List[Any]]:
         nonlocal earlier, ran
@@ -850,13 +852,18 @@ async def _run_job(
         _set_pushed_records(pipeline, records, runtime_params)
         checked = records
         checks: List[AppliedStep] = []
+        places: Optional[List[int]] = None
         if getattr(pipeline, "record_type", None) is not None:
             with open_step("record_type.validate", records_in=len(records)) as validated:
                 checked, check = await run_in_thread(check_record_type, pipeline, records)
                 validated.set(records_out=len(checked), records_skipped=check.records_skipped)
             checks.append(check)
+            if len(checked) < len(records):
+                places = places_of(checked, records)
         steps = checks
         checks_run = list(checks)
+        if slices is not None:
+            slices.places = places
         if slices is not None and await slices.begin(pipeline, checked, runtime_params):
             try:
                 with attempt_scope():
@@ -871,10 +878,14 @@ async def _run_job(
                 slices.active = False
                 runtime_params.clear()
                 runtime_params.update(slices.params)
-        transformed_records, applied = await apply_transformations_iteratively_async(
-            pipeline, checked, runtime_params
-        )
-        applied = checks + applied
+        try:
+            transformed_records, applied = await apply_transformations_iteratively_async(
+                pipeline, checked, runtime_params
+            )
+        except SkipJob as drop:
+            drop.applied_steps = [step.moved(0, places) for step in drop.applied_steps]
+            raise
+        applied = checks + [step.moved(0, places) for step in applied]
         steps = applied
         _refuse_all_kept(applied, checked)
         transformed_records = await asyncio.to_thread(own_records, transformed_records)

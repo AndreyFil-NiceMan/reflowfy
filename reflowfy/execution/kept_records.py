@@ -34,7 +34,8 @@ class KeptRecord:
     """One record kept back from a job."""
 
     position: int
-    """Its place among the records the job transformed, from 0."""
+    """Its place, from 0: among the records its step's chain began with, and once the steps ran
+    (``AppliedStep.moved``) among those the job fetched."""
     record: Any
     """As the source gave it."""
     error: TransformationError

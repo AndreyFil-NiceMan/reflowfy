@@ -6,7 +6,7 @@ multiplies its records, a destination that cannot be sent to in slices.
 """
 
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, TypedDict
 from uuid import uuid4
 
 import pytest
@@ -177,10 +177,28 @@ class SliceKeeps(SlicePipeline):
 
 
 class SliceKeepsWhole(SliceKeeps):
-    """Transformed whole: what it sets aside is stored with its plan, before it sends any."""
+    """Transformed whole: what it sets aside is stored with its plan, before it sends any. Its
+    hook makes the contents of a record differ from the time before."""
 
     name = "e2e_slice_keeps_whole"
     transform_per_slice = False
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+        for line, record in enumerate(records):
+            record["line"] = line
+        return super().define_transformations(records, runtime_params)
+
+
+class _Checked(TypedDict):
+    id: int
+
+
+class SliceKeepsChecked(SliceKeeps):
+    """Leaves out the records without a number."""
+
+    name = "e2e_slice_keeps_checked"
+    record_type = _Checked
+    on_invalid_record = "skip"
 
 
 class _Case:
@@ -591,6 +609,18 @@ async def test_but_not_those_that_failed_again_in_it(case, monkeypatch):
     rows = made.db.query(FailedRecord).filter_by(execution_id=made.run, retry_job_id=None)
     assert sorted(row.record["id"] for row in rows) == [2, 6]
     sent.pop(made.run)
+
+
+@pytest.mark.parametrize("whole", [False, True])
+async def test_a_failed_record_is_stored_at_its_place_as_fetched(case, monkeypatch, whole):
+    """The record_type check left one out before it."""
+    monkeypatch.setattr(SliceKeepsChecked, "transform_per_slice", None if not whole else False)
+    made, worker = case("keep", SliceKeepsChecked.name)
+    made.records[1] = {"id": "no number"}
+    made.params = {"bad": [3, 8]}
+    await _to_the_end(made, worker)
+    assert made.kept == [(3, "id 3"), (8, "id 8")]
+    assert sent.pop(made.run) == [0, 2, 4, 5, 6, 7, 9, 10, 11]
 
 
 @pytest.mark.parametrize("in_hand", ["waits for its rate", "waits for another job"])

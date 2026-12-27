@@ -13,7 +13,7 @@ from reflowfy.core.exceptions import failure_type
 from reflowfy.core.record_steps import MAX_KEPT_PER_JOB
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.execution.kept_records import KeptRecord
-from reflowfy.store.failed_rows import EMPTIED, HAS_CONTENTS, add_waiting
+from reflowfy.store.failed_rows import EMPTIED, add_waiting
 from reflowfy.store.models import FailedRecord, Job
 from reflowfy.store.states import JobState
 
@@ -137,20 +137,16 @@ async def insert_failed(
         .on_conflict_do_nothing(index_elements=["job_id", "position"])
         .returning(FailedRecord.position)
     )
-    new = set(stored.scalars())
-    await db.execute(add_waiting(execution_id, len(new)))
-    again = [_encoded(record) for record in kept if record.position in new]
-    # By what they hold: a record_type check can shift the places of a retry's records.
-    before = select(FailedRecord.position, FailedRecord.record).where(
-        FailedRecord.execution_id == execution_id,
-        FailedRecord.retry_job_id == job_id,
-        HAS_CONTENTS,
+    again = set(stored.scalars())
+    await db.execute(add_waiting(execution_id, len(again)))
+    # A retry job has its records in this order (``/retry-failed-records``).
+    before = (
+        select(FailedRecord.position)
+        .where(FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id == job_id)
+        .order_by(FailedRecord.position)
     )
-    moved: List[int] = []
-    for position, record in (await db.execute(before)).all():
-        if (text := json.dumps(record)) in again:
-            again.remove(text)
-            moved.append(position)
+    places = (await db.scalars(before)).all()
+    moved = [position for place, position in enumerate(places) if place in again]
     if moved:
         await db.execute(
             update(FailedRecord)
