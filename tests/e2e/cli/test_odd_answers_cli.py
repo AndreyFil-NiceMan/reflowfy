@@ -83,7 +83,9 @@ async def look_up(records: List[Any], runtime_params: Any) -> List[Any]:
             nothing = await response.json()
         async with session.get(os.environ["ODD_API_URL"] + "/plain") as response:
             plain = await response.json(content_type="text/plain")
-    found = {"users": users, "nothing": nothing, "plain": plain}
+        async with session.get(os.environ["ODD_API_URL"] + "/json-api") as response:
+            json_api = await response.json()
+    found = {"users": users, "nothing": nothing, "plain": plain, "json_api": json_api}
     return [{**r, **found} for r in records]
 
 
@@ -111,7 +113,7 @@ class CliSlopNewest(CliSlopLookup):
 
 @transformation("cli_slop_skip", per_record=True)
 def skip_it(record: Any, runtime_params: Any) -> Any:
-    raise SkipRecord("the first is not wanted")
+    raise SkipRecord("[eu] is not wanted")
 
 
 class CliSlopSkip(CliSlopLookup):
@@ -148,6 +150,7 @@ ANSWERS: Dict[str, Any] = {
     "/text": ("application/json", b'"SEKRET maintenance"'),
     "/empty": ("application/json", b""),
     "/plain": ("text/plain", b"[3]"),
+    "/json-api": ("application/vnd.api+json", b"[4]"),
 }
 
 
@@ -208,9 +211,7 @@ def test_a_size_in_the_query_is_said_to_be_ignored(cli: Any, pipeline: str) -> N
 
 def test_a_reason_to_skip_is_shown(cli: Any) -> None:
     skipped = cli("cli_slop_skip")
-    assert skipped.code == 0 and "skipped 1: the first is not wanted" in _flat(skipped), str(
-        skipped
-    )
+    assert skipped.code == 0 and "skipped 1: [eu] is not wanted" in _flat(skipped), str(skipped)
 
 
 def test_a_lookup_is_recorded_and_replayed_as_the_real_client_answers(
@@ -220,7 +221,7 @@ def test_a_lookup_is_recorded_and_replayed_as_the_real_client_answers(
     assert saved.code == 0, str(saved)
     sent = str(json.loads((project.path / "f.json").read_text())["expected"])
     assert "'nothing': None" in sent and "'plain': [3]" in sent, sent
-    assert "'users': 2" in sent, sent
+    assert "'users': 2" in sent and "'json_api': [4]" in sent, sent
     replayed = cli("cli_slop_lookup", "--fixture", "f.json")
     assert replayed.code == 0 and "Matches" in replayed.text, str(replayed)
 
