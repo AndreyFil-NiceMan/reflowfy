@@ -28,6 +28,8 @@ for (const name of ['ResizeObserver', 'IntersectionObserver'] as const) {
     disconnect() {}
   }
 }
+// Over at once.
+if (!HTMLElement.prototype.animate) HTMLElement.prototype.animate = () => ({ cancel: () => undefined, effect: null }) as unknown as Animation
 if (!HTMLElement.prototype.scrollIntoView) HTMLElement.prototype.scrollIntoView = () => undefined
 if (!HTMLDialogElement.prototype.showModal) {
   HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {

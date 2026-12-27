@@ -33,6 +33,62 @@ test.describe('the list', () => {
     await expect(next(page)).toBeDisabled()
   })
 
+  test('draws the jobs of a run in whole pixels, to the end of its bar, however wide', async ({ page, api, server }) => {
+    const ended = { state: 'failed' as const, created_at: ago(30), completed_at: ago(20) }
+    api.db.executions = [
+      execution({ ...ended, execution_id: 'e-half-0001', total_jobs: 300, jobs_completed: 150, jobs_failed: 150 }),
+      execution({ ...ended, execution_id: 'e-tenth-0002', total_jobs: 300, jobs_completed: 270, jobs_failed: 30 }),
+    ]
+    await open(page, '/executions', server)
+    await expect(rows(page)).toHaveCount(2)
+    // Reads the pictures: the console's own policy lets no script of the test draw in it.
+    const reader = await page.context().newPage()
+    for (const width of [1280, 1440, 1600, 1920]) {
+      await page.setViewportSize({ width, height: 900 })
+      for (const bar of await page.locator('.flow').all()) {
+        const colours = await bar.locator('span').evaluateAll((all) => all.map((s) => getComputedStyle(s).backgroundColor))
+        // Drawn from the whole pixel nearest to its start to the one nearest to its last part's end.
+        const [first, end] = await bar.evaluate((b) => {
+          const x = b.getBoundingClientRect().left
+          return [x, Math.max(...[...b.children].map((part) => part.getBoundingClientRect().right))].map((edge) => Math.round(edge) - Math.floor(x))
+        })
+        const picture = (await bar.screenshot()).toString('base64')
+        // Along its middle, each pixel is the green or the red (the round ends let a little through).
+        const mixed = await reader.evaluate(
+          async ({ png, colours, first, end }) => {
+            const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob())
+            const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d')!
+            const pixels = (y: number, w: number) => Array.from({ length: w }, (_, x) => [...canvas.getImageData(x, y, 1, 1).data].slice(0, 3))
+            const solid = colours.map((c) => {
+              canvas.fillStyle = c
+              canvas.fillRect(0, 0, 1, 1)
+              return pixels(0, 1)[0]
+            })
+            canvas.drawImage(image, 0, 0)
+            const row = pixels(Math.floor(image.height / 2), image.width)
+            return row.map((p, x) => ({ x, p })).slice(first, end).filter(({ p }) => !solid.some((c) => c.every((v, i) => Math.abs(v - p[i]) <= 20)))
+          },
+          { png: picture, colours, first, end },
+        )
+        expect(mixed, `at ${width}`).toEqual([])
+      }
+    }
+  })
+
+  test('a part of a bar that stays is not covered by the one that moves beside it', async ({ page, api, server }) => {
+    api.db.executions = [execution({ state: 'failed', total_jobs: 10, jobs_completed: 5, jobs_failed: 5, completed_at: ago(1) })]
+    await open(page, '/executions', server)
+    await expect(rows(page)).toHaveCount(1)
+    const onTop = await page.locator('.flow').evaluate((bar) => {
+      const [completed, failed] = bar.children
+      const { left, top, width, height } = failed.getBoundingClientRect()
+      // On its way it lies under half of the next one, so that no track shows between them.
+      completed.animate([{ transform: 'scaleX(1.5)' }, { transform: 'scaleX(1.5)' }], 60_000)
+      return document.elementFromPoint(left + width / 4, top + height / 2) === failed
+    })
+    expect(onTop).toBe(true)
+  })
+
   test('shows of each run what started it, how it ran and what it moved', async ({ page, api, server }) => {
     api.db.executions = [
       execution({ execution_id: 'e-plan-0001', state: 'pending', total_jobs: 0, jobs_dispatched: 0, jobs_completed: 0, plan_complete: false, created_at: ago(1), triggered_by: 'schedule' }),

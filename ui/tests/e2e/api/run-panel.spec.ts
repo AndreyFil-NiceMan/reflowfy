@@ -343,13 +343,15 @@ test.describe('live', () => {
     await page.evaluate(() => {
       const w = window as unknown as { moving: Animation[] }
       w.moving = []
-      document.addEventListener('transitionrun', ({ target }) => {
-        if (!(target as Element).matches('.flow > span, .capacity-fill')) return
-        for (const a of (target as Element).getAnimations()) {
+      const hold = () => {
+        for (const a of document.getAnimations()) {
+          if (w.moving.includes(a) || !((a.effect as KeyframeEffect).target as Element).matches('.flow > span, .capacity-fill')) continue
           a.pause()
           w.moving.push(a)
         }
-      })
+        requestAnimationFrame(hold)
+      }
+      hold()
     })
     stream.send('execution', pushed(e, { jobs_completed: 7, jobs_running: 1, jobs_pending: 2, max_in_flight: 10 }))
     const moving = () => page.evaluate(() => (window as unknown as { moving: Animation[] }).moving.map((a) => ((a.effect as KeyframeEffect).target as Element).className))
@@ -361,7 +363,8 @@ test.describe('live', () => {
     const before = await layouts()
     await page.evaluate(async () => {
       for (let ms = 10; ms <= 400; ms += 10) {
-        for (const a of (window as unknown as { moving: Animation[] }).moving) a.currentTime = ms
+        // One that was cancelled would start again.
+        for (const a of (window as unknown as { moving: Animation[] }).moving) if (a.playState !== 'idle') a.currentTime = ms
         await new Promise(requestAnimationFrame)
       }
     })
