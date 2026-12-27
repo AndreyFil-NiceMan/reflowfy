@@ -6,12 +6,13 @@ multiplies its records, a destination that cannot be sent to in slices.
 """
 
 import threading
-from typing import Any, Dict, List, Optional, TypedDict
+from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
+from typing_extensions import TypedDict
 
 from reflowfy import (
     AbstractPipeline,

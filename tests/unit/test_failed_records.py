@@ -9,10 +9,11 @@ import json
 import threading
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from typing import Any, Dict, List, TypedDict
+from typing import Any, Dict, List
 
 import pytest
 from fastapi.testclient import TestClient
+from typing_extensions import TypedDict
 
 import reflowfy.reflow_manager.app as app_module
 from reflowfy import SkipJob, SkipRecord, transformation
