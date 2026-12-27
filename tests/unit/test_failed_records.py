@@ -34,6 +34,7 @@ from reflowfy.reflow_manager.failed_records import retry_failed_records
 from reflowfy.reflow_manager.lifecycle import build_summary
 from reflowfy.reflow_manager.manager import ReflowManager
 from reflowfy.sources.static import StaticSource
+from reflowfy.store.db_clock import utc_now
 from reflowfy.store.models import Execution, FailedRecord, Job, PipelineStart, ProcessedRecord
 from reflowfy.testing import apply_transformation
 from reflowfy.worker import failed_records as storage
@@ -736,7 +737,7 @@ async def _ran(db: Any, db_file: str, monkeypatch: Any, out: Any, *ids: int, **m
     db.query(Job).update({"job_payload": payload})
     db.commit()
     assert await _run(db_file, payload) is True
-    db.query(Execution).update({"state": "completed", "total_jobs": 1})
+    db.query(Execution).update({"state": "completed", "total_jobs": 1, "completed_at": utc_now()})
     db.commit()
 
 
@@ -758,6 +759,9 @@ class TestRunningThemAgain:
         assert resumed == ["e"]
         run = _execution(db)
         assert (run.state, run.total_jobs, run.records_failed) == ("running", 2, 0)
+        (kept,) = client.get("/executions/e/stats").json()["idle_periods"]
+        assert (kept["jobs_completed"], kept["jobs_failed"]) == (1, 0)
+        assert (kept["jobs_requeued"], kept["records_requeued"]) == (1, 2)
         (new,) = db.query(Job).filter(Job.job_id != "j").all()
         assert (new.state, new.batch_number, new.attempts) == ("pending", 1, 0)
         assert new.job_payload["job_id"] == new.job_id

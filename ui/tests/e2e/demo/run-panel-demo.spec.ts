@@ -60,6 +60,7 @@ test('one type of error is retried first, then all the rest', async ({ page }) =
   await expect(toast(page)).toContainText('56 jobs requeued.')
   await expect(stateOf(page, 'customer_sync', 'running')).toBeVisible()
   await expect(run.getByRole('list', { name: 'Jobs by state' }).getByRole('button', { name: /Failed/ })).toContainText('346')
+  await expect(run.getByRole('region', { name: 'Retries' }).getByRole('row').nth(2)).toContainText(/^Retry 1only TimeoutError.*5600$/)
   await run.getByRole('button', { name: 'More' }).click()
   await page.getByRole('menuitem', { name: 'Retry failed jobs…' }).click()
   await ask.getByRole('button', { name: 'Requeue all failed jobs' }).click()

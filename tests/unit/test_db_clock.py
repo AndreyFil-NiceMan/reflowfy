@@ -24,6 +24,7 @@ from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store import db_clock as db_clock_mod
 from reflowfy.store.db_clock import utc_now
+from reflowfy.store.idle import Retry
 from reflowfy.store.models import Base, Execution, Job, PipelineStart
 from reflowfy.worker import job_stats as job_stats_mod
 from reflowfy.worker import job_store as job_store_mod
@@ -130,7 +131,7 @@ class TestTheManagersWrites:
         monkeypatch.setattr(execution_mod, "datetime", _BehindClock)
         before = _utc()
 
-        reopened = ExecutionManager(db).reopen_execution("e")
+        reopened = ExecutionManager(db).reopen_execution("e", Retry(1))
 
         assert reopened is not None
         db.expire_all()

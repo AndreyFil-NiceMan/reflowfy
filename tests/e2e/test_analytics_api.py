@@ -418,7 +418,8 @@ class TestARetriedFailure:
         self, api: httpx.Client
     ) -> None:
         since = (_now() - timedelta(seconds=1)).isoformat()
-        execution_id = _run(api, [{"id": 1, "fail": True}])
+        # A job that completes and one that fails.
+        execution_id = _run(api, [{"id": 1}, {"id": 2}, {"id": 3, "fail": True}])
         first = _ended(api, execution_id)
         assert first["idle_periods"] == []
         _copied(execution_id)
@@ -430,6 +431,8 @@ class TestARetriedFailure:
         [idle] = last["idle_periods"]
         assert idle["ended_at"][:23] == first["completed_at"][:23]
         assert other["completed_at"] < idle["reopened_at"] <= last["completed_at"]
+        ran = {"jobs_completed": 1, "jobs_failed": 1, "jobs_requeued": 1}
+        assert ran.items() <= idle.items(), idle
         wait_until_copied([execution_id, longer])
 
         asked = {"pipeline": PIPELINE, "sort": "duration", "order": "asc"}
@@ -441,6 +444,7 @@ class TestARetriedFailure:
         assert [r["source"] for r in copied] == ["history", "history"]
         [kept] = copied[0]["idle_periods"]
         assert _utc(kept["reopened_at"]) == _utc(idle["reopened_at"])
+        assert ran.items() <= kept.items(), kept
 
     def test_a_retry_while_other_jobs_still_run_lies_ended_for_no_time(
         self, api: httpx.Client

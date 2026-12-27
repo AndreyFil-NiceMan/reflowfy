@@ -636,6 +636,11 @@ export interface HourOutcomes {
 export interface IdlePeriod {
   ended_at: string
   reopened_at: string
+  jobs_completed?: number | null
+  jobs_failed?: number | null
+  jobs_requeued?: number | null
+  records_requeued?: number | null
+  error_type?: string | null
   [key: string]: unknown
 }
 

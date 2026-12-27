@@ -97,6 +97,42 @@ test.describe('a run as a bar', () => {
     await expect(tip(page)).toContainText('Retried11:40')
   })
 
+  test('that was retried says what each bar ran, and so does its panel', async ({ page, api, server }) => {
+    const retried = run('again', 300, 5, {
+      total_jobs: 202,
+      jobs_completed: 202,
+      idle_periods: [
+        { ended_at: at(280), reopened_at: at(200), jobs_completed: 188, jobs_failed: 12, jobs_requeued: 12, records_requeued: null, error_type: null },
+        { ended_at: at(180), reopened_at: at(100), jobs_completed: 197, jobs_failed: 3, jobs_requeued: 2, records_requeued: null, error_type: null },
+        { ended_at: at(90), reopened_at: at(60), jobs_completed: 199, jobs_failed: 1, jobs_requeued: 1, records_requeued: null, error_type: 'KeyError' },
+        { ended_at: at(50), reopened_at: at(20), jobs_completed: 200, jobs_failed: 0, jobs_requeued: 2, records_requeued: 7, error_type: null },
+      ],
+    })
+    api.db.stats.set('again', stats(retried))
+    await show(page, api, server, [retried])
+    const bars = bar(page, 'again')
+    await expect(bars).toHaveCount(5)
+    await expect(bars.nth(0)).toHaveAccessibleName('orders_sync: First run, Partly failed, started 07:00, 20m 00s, 200 jobs, 12 failed')
+    await expect(bars.nth(4)).toHaveAccessibleName('orders_sync: Retry 4 of 4, Completed, started 11:40, 15m 00s, 2 jobs')
+    await expect(bars.nth(0).locator('u')).toBeVisible()
+    await expect(bars.nth(4).locator('u')).toHaveCount(0)
+
+    await bars.nth(1).hover()
+    await expect(tip(page)).toHaveText('orders_syncPartly failedRetried08:40Retry1 of 4Took20m 00sJobs run again12Completed9Failed again3Whole run took1h 15m')
+    await bars.nth(0).hover()
+    await expect(tip(page)).toContainText('First run07:00Took20m 00sJobs200Completed188Failed12')
+
+    await bars.nth(1).click()
+    await page.getByRole('link', { name: 'Open run' }).click()
+    const rows = page.getByRole('region', { name: 'Retries' }).getByRole('row')
+    await expect(rows).toHaveCount(6)
+    await expect(rows.nth(1)).toHaveText(/^First run.*20m 00s20018812$/)
+    await expect(rows.nth(2)).toHaveText(/^Retry 1all failed jobs.*20m 00s1293$/)
+    await expect(rows.nth(3)).toHaveText(/^Retry 22 of 3 failed jobs.*10m 00s220$/)
+    await expect(rows.nth(4)).toHaveText(/^Retry 3only KeyError.*10m 00s110$/)
+    await expect(rows.nth(5)).toHaveText(/^Retry 4only 7 failed records.*15m 00s220$/)
+  })
+
   test('is red only as far as its jobs failed, when the others went well', async ({ page, api, server }) => {
     const partly = (id: string, jobs_failed: number, began = 300, ended = 100) => run(id, began, ended, { pipeline_name: id, state: 'failed', total_jobs: 1000, jobs_completed: 1000 - jobs_failed, jobs_failed })
     await show(page, api, server, [partly('few', 4), partly('half', 500), partly('brief', 4, 60, 50), partly('tiny', 4, 60, 57), run('cut', 300, 100, { pipeline_name: 'cut', state: 'failed', total_jobs: 1000, jobs_completed: 500, jobs_failed: 4 })])

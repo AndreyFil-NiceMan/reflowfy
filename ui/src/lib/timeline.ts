@@ -134,8 +134,10 @@ interface Part {
   start: number
   end: number
   last: boolean
+  /** Which of its parts: 0 is the first run, then each retry. */
+  nth: number
 }
-const partsOfAll = (runs: Execution[], now: number): Part[] => runs.flatMap((e) => partsOf(e, now).map(([start, end], i, all) => ({ e, start, end, last: i === all.length - 1 })))
+const partsOfAll = (runs: Execution[], now: number): Part[] => runs.flatMap((e) => partsOf(e, now).map(([start, end], nth, all) => ({ e, start, end, last: nth === all.length - 1, nth })))
 
 /** The state a run is drawn as: one that is planning is under way, and one that got through all its
  * jobs with only some of them failed is partly failed. One that completed with no jobs is empty. */
@@ -146,6 +148,43 @@ export function kindOf(e: Execution): Kind {
   if (e.state === 'completed' && noJobs(e) === 'none') return 'empty'
   const partly = e.state === 'failed' && e.jobs.failed > 0 && finished(e) > 0 && finished(e) + e.jobs.failed >= e.total_jobs
   return partly ? 'partial' : e.state
+}
+
+/** How the run stood when its `nth` part ended, by its jobs. What was not kept is told as the run is now. */
+export function stoodAt(e: Execution, nth: number): { kind: Kind; done: number; failed: number } {
+  const then = e.idle_periods[nth] as IdlePeriods[number] | undefined
+  if (!then || then.jobs_completed === null || then.jobs_failed === null) return { kind: kindOf(e), done: finished(e), failed: e.jobs.failed }
+  const { jobs_completed: done, jobs_failed: failed } = then
+  return { kind: failed === 0 ? 'completed' : done > 0 ? 'partial' : 'failed', done, failed }
+}
+
+/** The first run, or a retry: when it ran, what it ran, and how that ended. */
+export interface Go {
+  start: number
+  end: number
+  jobs: number
+  completed: number
+  failed: number
+  /** What the retry was asked for; null: the first run. */
+  asked: IdlePeriods[number] | null
+}
+/** The first run and each retry of a run that was retried after it ended. None where the server did
+ * not keep what a retry ran. */
+export function goesOf(e: Execution, now: number): Go[] {
+  const retries = e.idle_periods
+  if (retries.length === 0 || retries.some((r) => r.jobs_requeued === null)) return []
+  // Failed records run again in new jobs, which the first run did not have.
+  const added = retries.reduce((sum, r) => sum + (r.records_requeued === null ? 0 : r.jobs_requeued!), 0)
+  return partsOf(e, now).map(([start, end], nth) => {
+    const { done, failed } = stoodAt(e, nth)
+    if (nth === 0) return { start, end, jobs: e.total_jobs - added, completed: done, failed, asked: null }
+    const asked = retries[nth - 1]
+    const completed = Math.max(0, done - asked.jobs_completed!)
+    // Those it did not run stay failed.
+    const again = Math.max(0, failed - asked.jobs_failed! + (asked.records_requeued === null ? asked.jobs_requeued! : 0))
+    // More than it was asked for: others were retried while it ran.
+    return { start, end, jobs: Math.max(asked.jobs_requeued!, completed + again), completed, failed: again, asked }
+  })
 }
 
 export interface Totals {
@@ -238,6 +277,8 @@ export interface Item {
   to: number
   /** It ends where its run does, or is at now: not a part from before a retry. */
   last: boolean
+  /** Which part of its (first) run: 0 is the first run, then each retry. */
+  nth: number
   left: number
   width: number
   lane: number
@@ -287,7 +328,7 @@ export function layOut(runs: Execution[], [from, to]: Window, width: number, now
     const least = together.length > 1 ? LEAST_BLOCK : LEAST
     const before = lane.bars.at(-1)
     const left = Math.max(x(start), before ? before.right + GAP : 0)
-    lane.bars.push({ runs: together, from: start, to: until, last: pieces.some((p) => p.last), left, right: Math.max(x(until), left + least), least })
+    lane.bars.push({ runs: together, from: start, to: until, last: pieces.some((p) => p.last), nth: pieces[0].nth, left, right: Math.max(x(until), left + least), least })
   }
   // Nothing that has begun may reach past now: what does goes back, and moves those before it.
   for (const { bars } of lanes) {
@@ -309,7 +350,7 @@ export function stripOf(runs: Execution[], [from, to]: Window, width: number, no
   const x = (t: number) => ((Math.min(Math.max(t, from), to) - from) / (to - from)) * width
   return STRIP.flatMap((kind) => {
     const parts: { kind: Kind; left: number; width: number }[] = []
-    const inView = partsOfAll(runs.filter((r) => kindOf(r) === kind), now).filter((p) => p.start <= to && p.end >= from)
+    const inView = partsOfAll(runs, now).filter((p) => stoodAt(p.e, p.nth).kind === kind && p.start <= to && p.end >= from)
     for (const p of inView.toSorted((a, b) => a.start - b.start)) {
       const left = x(p.start)
       const right = Math.max(x(p.end), left + 4)

@@ -14,6 +14,7 @@ from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.sources.static import StaticSource
+from reflowfy.store.idle import Retry
 from reflowfy.store.job_row import queued
 from reflowfy.store.models import Execution, FailedRecord, Job
 
@@ -84,7 +85,10 @@ def retry_failed_records(db: Session, execution_id: str) -> Retried:
                 records_failed=Execution.records_failed - requeued,
             )
         )
-    reopened = requeued > 0 and ExecutionManager(db).reopen_execution(execution_id) is not None
+    retry = Retry(new_jobs, records=requeued)
+    reopened = (
+        requeued > 0 and ExecutionManager(db).reopen_execution(execution_id, retry) is not None
+    )
     db.commit()
     if requeued:
         logger.info(

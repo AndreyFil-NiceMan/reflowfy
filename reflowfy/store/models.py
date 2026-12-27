@@ -62,9 +62,10 @@ class Execution(Base):
     started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     # From each end of the run to the retry that opened it again (reopen_execution), oldest
     # first: completed_at is the last end only, so created_at -> completed_at of a run retried
-    # a day later is a day. idle_ms is how long they are together (what a list sorts by).
+    # a day later is a day. Each also has how many jobs had completed and failed at that end, and
+    # what the retry ran. idle_ms is how long they are together (what a list sorts by).
     # None: never opened again, or only by a version from before the columns.
-    idle_periods: Mapped[Optional[List[Dict[str, str]]]] = mapped_column(JSON, nullable=True)
+    idle_periods: Mapped[Optional[List[Dict[str, Any]]]] = mapped_column(JSON, nullable=True)
     idle_ms: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     # Deferred: loaded only when read. A PushPipeline's runtime_params hold every pushed

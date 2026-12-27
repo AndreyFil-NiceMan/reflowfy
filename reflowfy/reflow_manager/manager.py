@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from sqlalchemy.orm import Session
 
 from reflowfy.core.kafka_settings import KafkaSettings
+from reflowfy.store.idle import Retry
 from reflowfy.store.models import Execution
 from reflowfy.reflow_manager.execution import EndedExecution, ExecutionManager, ExecutionNotFound
 from reflowfy.reflow_manager.job_manager import JobManager
@@ -135,7 +136,9 @@ class ReflowManager:
         cannot settle while a job is pending)."""
         self.job_manager.lock_execution(execution_id)
         requeued = self.job_manager.requeue_failed(execution_id, error_contains, error_type)
-        reopened = requeued > 0 and self.execution_manager.reopen_execution(execution_id)
+        reopened = requeued > 0 and self.execution_manager.reopen_execution(
+            execution_id, Retry(requeued, error_type=error_type)
+        )
         self.db.commit()
         return requeued, bool(reopened)
 

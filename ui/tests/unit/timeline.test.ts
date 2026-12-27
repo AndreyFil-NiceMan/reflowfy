@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { EXECUTIONS, SCHEDULES } from '../../src/api/mockData'
-import type { Execution, Schedule } from '../../src/api/types'
+import type { Execution, IdlePeriod, Schedule } from '../../src/api/types'
 import {
   DAY,
   DEFAULT_RANGE,
@@ -11,6 +11,7 @@ import {
   finishAt,
   firesIn,
   floorTo,
+  goesOf,
   groupTimes,
   isIn,
   jobsIn,
@@ -19,6 +20,7 @@ import {
   lasted,
   layOut,
   reopenedAt,
+  stoodAt,
   rangeFromSearch,
   rangeToSearch,
   stepFor,
@@ -32,6 +34,17 @@ import {
 
 const NOW = Date.parse('2026-12-17T12:00:00Z')
 const iso = (t: number) => new Date(t).toISOString()
+/** A retry from before its counts were kept, unless `over` says them. */
+const lay = (ended: number, reopened: number, over: Partial<IdlePeriod> = {}): IdlePeriod => ({
+  ended_at: iso(ended),
+  reopened_at: iso(reopened),
+  jobs_completed: null,
+  jobs_failed: null,
+  jobs_requeued: null,
+  records_requeued: null,
+  error_type: null,
+  ...over,
+})
 const NO_JOBS = { pending: 0, dispatched: 0, running: 0, completed: 0, failed: 0, deduplicated: 0, cancelled: 0 }
 
 const run = (from: number, to: number | null, over: Partial<Execution> = {}): Execution => ({
@@ -168,7 +181,7 @@ describe('a run retried a day after it ended', () => {
   // Ten minutes, a day of nothing, then five more.
   const first = NOW - DAY - 15 * MIN
   const again = NOW - 5 * MIN
-  const retried = (to: number | null, over: Partial<Execution> = {}) => run(first, to, { idle_periods: [{ ended_at: iso(first + 10 * MIN), reopened_at: iso(again) }], ...over })
+  const retried = (to: number | null, over: Partial<Execution> = {}) => run(first, to, { idle_periods: [lay(first + 10 * MIN, again)], ...over })
   const view: [number, number] = [NOW - 2 * DAY, NOW]
 
   it('took the time it was at work, not the day between', () => {
@@ -198,7 +211,7 @@ describe('a run retried a day after it ended', () => {
   })
 
   it('is one run where its parts are too close to be told apart', () => {
-    const soon = run(NOW - DAY, NOW - DAY + 4000, { idle_periods: [{ ended_at: iso(NOW - DAY + 1000), reopened_at: iso(NOW - DAY + 3000) }] })
+    const soon = run(NOW - DAY, NOW - DAY + 4000, { idle_periods: [lay(NOW - DAY + 1000, NOW - DAY + 3000)] })
     const others = Array.from({ length: 5 }, (_, i) => run(NOW - DAY + 10_000 + i, NOW - DAY + 11_000))
     expect(layOut([soon, ...others], view, 600, NOW).items.map((i) => i.runs.length)).toEqual([6])
   })
@@ -218,6 +231,38 @@ describe('a run retried a day after it ended', () => {
 
   it('is two marks in the strip of a closed folder', () => {
     expect(stripOf([retried(NOW)], view, 600, NOW)).toHaveLength(2)
+  })
+
+  it('says what the first run and each retry ran, and how that ended', () => {
+    const jobs = { ...NO_JOBS, completed: 205, failed: 1 }
+    const e = run(first, NOW, {
+      state: 'failed',
+      total_jobs: 206,
+      jobs,
+      idle_periods: [
+        lay(first + 10 * MIN, first + HOUR, { jobs_completed: 188, jobs_failed: 12, jobs_requeued: 5, error_type: 'KeyError' }),
+        lay(first + 2 * HOUR, again, { jobs_completed: 191, jobs_failed: 9, jobs_requeued: 6, records_requeued: 20 }),
+      ],
+    })
+    const told = (x: Execution) => goesOf(x, NOW).map((g) => [g.jobs, g.completed, g.failed])
+    expect(goesOf(e, NOW).map((g) => [g.start, g.end])).toEqual([[first, first + 10 * MIN], [first + HOUR, first + 2 * HOUR], [again, NOW]])
+    // Of the last one more jobs ended than its six: the other failed ones were retried while it ran.
+    expect(told(e)).toEqual([[200, 188, 12], [5, 3, 2], [14, 14, 0]])
+    // A new job of failed records that failed as a whole.
+    expect(told({ ...e, jobs: { ...jobs, completed: 196, failed: 10 } }).at(-1)).toEqual([6, 5, 1])
+    // Still running: what has ended so far.
+    expect(told({ ...e, state: 'running', completed_at: null, jobs: { ...jobs, completed: 192, failed: 9 } }).at(-1)).toEqual([6, 1, 0])
+    expect([0, 1, 2].map((nth) => stoodAt(e, nth).kind)).toEqual(['partial', 'partial', 'partial'])
+    expect(stripOf([{ ...e, state: 'completed', jobs: { ...jobs, failed: 0 } }], view, 600, NOW).map((s) => s.kind)).toEqual(['completed', 'partial', 'partial'])
+  })
+
+  it('stood as its jobs did when a part of it ended', () => {
+    const stood = (jobs_completed: number, jobs_failed: number) => stoodAt(run(first, NOW, { idle_periods: [lay(first + MIN, again, { jobs_completed, jobs_failed, jobs_requeued: 1 })] }), 0).kind
+    expect([stood(0, 3), stood(4, 3), stood(4, 0)]).toEqual(['failed', 'partial', 'completed'])
+    // Retried before that was kept: drawn as the run is now, and nothing is made up.
+    expect(stoodAt(retried(NOW), 0).kind).toBe(kindOf(retried(NOW)))
+    expect(goesOf(retried(NOW), NOW)).toEqual([])
+    expect(goesOf(run(first, NOW), NOW)).toEqual([])
   })
 
   it('is expected to finish by the time it was at work', () => {

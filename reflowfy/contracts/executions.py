@@ -19,6 +19,14 @@ class IdlePeriod(Answer):
 
     ended_at: str
     reopened_at: str
+    # At that end, over the whole run. None, as what follows: a retry from before they were kept.
+    jobs_completed: Optional[int] = None
+    jobs_failed: Optional[int] = None
+    # What the retry ran: failed jobs, or new jobs holding only `records_requeued` failed records.
+    jobs_requeued: Optional[int] = None
+    records_requeued: Optional[int] = None
+    # The one error type it was limited to ("": the jobs without one).
+    error_type: Optional[str] = None
 
 
 class ExecutionSummary(Answer):

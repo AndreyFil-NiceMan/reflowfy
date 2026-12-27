@@ -8,7 +8,7 @@ import type { ExecutionFilters, JobFilter } from './executionQuery'
 import { ARCHIVE, DLQ, EXECUTIONS, PIPELINES, SCHEDULES, SEARCHABLE, errorsFor, foundIn, jobAt, rng, upcoming } from './mockData'
 import type { FailedRecord, RunCounts } from './schema'
 import { ActionError, commit, state, type Actions } from './state'
-import type { ArchivedDlqJob, DlqJob, Execution, ExecutionMode, HealthComponent, Job, JobState, RunOptions, Schedule } from './types'
+import type { ArchivedDlqJob, DlqJob, Execution, ExecutionMode, HealthComponent, IdlePeriod, Job, JobState, RunOptions, Schedule } from './types'
 
 function patchExecution(id: string, fn: (e: Execution) => Execution) {
   commit({ executions: state().executions.map((e) => (e.execution_id === id ? fn(e) : e)) })
@@ -55,6 +55,10 @@ async function resumeExecution(id: string) {
   patchExecution(id, (x) => ({ ...x, state: 'running' }))
 }
 
+/** What a retry adds to them, for a run that had ended. */
+const lainEnded = (e: Execution, ran: Pick<IdlePeriod, 'jobs_requeued' | 'records_requeued' | 'error_type'>): IdlePeriod[] =>
+  e.completed_at ? [...e.idle_periods, { ended_at: e.completed_at, reopened_at: nowIso(), jobs_completed: e.jobs.completed + e.jobs.deduplicated, jobs_failed: e.jobs.failed, ...ran }] : e.idle_periods
+
 async function retryFailed(id: string, errorType: string | null = null): Promise<{ requeued: number }> {
   const e = find(id)
   if (e.state === 'paused') throw new ActionError('Execution is paused: resume it first (409)')
@@ -66,7 +70,7 @@ async function retryFailed(id: string, errorType: string | null = null): Promise
     ...x,
     state: 'running',
     completed_at: null,
-    idle_periods: [...x.idle_periods, { ended_at: x.completed_at ?? nowIso(), reopened_at: nowIso() }],
+    idle_periods: lainEnded(x, { jobs_requeued: n, records_requeued: null, error_type: errorType }),
     error_message: null,
     hooks: null,
     jobs: { ...x.jobs, failed: x.jobs.failed - n, pending: x.jobs.pending + n },
@@ -83,7 +87,7 @@ async function retryFailedRecords(id: string): Promise<{ requeued: number; left:
     ...x,
     state: 'running',
     completed_at: null,
-    idle_periods: [...x.idle_periods, { ended_at: x.completed_at ?? nowIso(), reopened_at: nowIso() }],
+    idle_periods: lainEnded(x, { jobs_requeued: jobs, records_requeued: x.records_failed, error_type: null }),
     hooks: null,
     total_jobs: x.total_jobs + jobs,
     records_failed: 0,
