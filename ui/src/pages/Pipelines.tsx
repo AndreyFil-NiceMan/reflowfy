@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react'
+import { memo, useCallback, useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowRight, ChevronsDownUp, ChevronsUpDown, Pause, Search, X } from 'lucide-react'
 import { pipelineSummaries } from '../api/mockAnalytics'
 import * as historyRead from '../api/history'
-import { useLastRuns, type LastRuns } from '../api/lastRuns'
+import { useLastRuns } from '../api/lastRuns'
 import { useMaxRangeDays, useStore } from '../api/store'
 import type { PipelineHistory } from '../api/schema'
 import type { Connector, Pipeline } from '../api/types'
@@ -11,7 +11,7 @@ import { useHistory } from '../api/useHistory'
 import { ConnectorIcon } from '../components/ConnectorIcon'
 import { connectorName, connectorTypes } from '../lib/connectors'
 import { Crumbs } from '../components/Crumbs'
-import { Empty, Spark, StateBadge } from '../components/bits'
+import { Empty, Spark, StateBadge, TimeText } from '../components/bits'
 import { Pick, Segmented, Tip } from '../components/controls'
 import { FolderToggle, useClosedFolders } from '../components/folders'
 import { LoadProblems } from '../components/LoadProblems'
@@ -21,7 +21,8 @@ import { RunDrawer } from '../components/RunDrawer'
 import { RunPipelineLink } from '../components/RunPipelineLink'
 import { ago, countdown, cronText, num, plural, rate } from '../lib/format'
 import { rangeAllowed, type RangeKey } from '../lib/range'
-import { nextSchedule, olderOpen, stands, type Standing } from '../lib/pipelines'
+import { sameValues } from '../lib/sameValues'
+import { nextSchedule, olderOpen, stands, type PipelineRuns, type Standing } from '../lib/pipelines'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -50,7 +51,7 @@ function NextRun({ p }: { p: Pipeline }) {
     <span className="flex items-center gap-2 whitespace-nowrap">
       {next && (
         <span>
-          in {countdown(next.next_run_at)}
+          in <TimeText of={next.next_run_at} as={countdown} />
           <span className="sub">{cronText(next.cron)}</span>
         </span>
       )}
@@ -63,16 +64,16 @@ function NextRun({ p }: { p: Pipeline }) {
   )
 }
 
-function LastRunCell({ p, runs }: { p: Pipeline; runs: LastRuns }) {
-  const of = runs.of.get(p.name)
-  const older = of ? olderOpen(of) : 0
-  if (!of?.last) return <span className="dim">{runs.known ? runs.none : runs.error ? 'Not read' : '…'}</span>
+/** `none`: what a pipeline without a last run is said to be. */
+function LastRunCell({ of, none }: { of: PipelineRuns | undefined; none: string }) {
+  if (!of?.last) return <span className="dim">{none}</span>
+  const older = olderOpen(of)
   const { state, at, failed_jobs } = of.last
   return (
     <span className="flex items-center gap-2 whitespace-nowrap">
       {state && <StateBadge state={state} />}
       <span className="dim">
-        {ago(at)}
+        <TimeText of={at} as={ago} />
         {failed_jobs > 0 && <span className="sub text-fail">{plural(failed_jobs, 'job')} failed</span>}
         {older > 0 && <span className="sub text-run">{plural(older, 'older run')} open</span>}
       </span>
@@ -91,6 +92,67 @@ function End({ of }: { of: Connector }) {
     </Tip>
   )
 }
+
+/** What a row says that a run does not change: its links and tooltips cost the most to draw. */
+const NameAndRoute = memo(function NameAndRoute({ p }: { p: Pipeline }) {
+  return (
+    <>
+      <TableCell>
+        <div className="pipeline-id">
+          <Link className="primary-cell" to={`/pipelines/${p.name}`} onClick={(e) => e.stopPropagation()}>
+            {p.name}
+          </Link>
+          <span className="sub" title={p.description}>
+            {p.description}
+          </span>
+        </div>
+      </TableCell>
+      <TableCell>
+        <span className="pipeline-route">
+          <End of={p.source} /> <ArrowRight aria-label="to" /> <End of={p.destination} />
+        </span>
+      </TableCell>
+    </>
+  )
+})
+
+const RunCell = memo(function RunCell({ p }: { p: Pipeline }) {
+  return (
+    <TableCell className="text-right">
+      <RunPipelineLink p={p} className={buttonVariants({ variant: 'outline', size: 'sm' })} aria-label={`Run ${p.name}`} onClick={(e) => e.stopPropagation()} />
+    </TableCell>
+  )
+})
+
+interface RowProps {
+  p: Pipeline
+  runs: PipelineRuns | undefined
+  noRuns: string
+  /** Whether there is a column of success rates, and how the read of them stands. */
+  history: boolean
+  past: PipelineHistory | undefined
+  rates: 'read' | 'loading' | 'failed'
+  selected: boolean
+  onOpen: (name: string) => void
+}
+
+/** One pipeline. Drawn again only when what it says changed: the page itself is drawn on every live
+ * event and every letter typed, and each read makes new objects of the same values. */
+const Row = memo(function Row({ p, runs, noRuns, history, past, rates, selected, onOpen }: RowProps) {
+  return (
+    <TableRow className="pipeline-row cursor-pointer" data-open={selected ? '' : undefined} onClick={() => onOpen(p.name)}>
+      <NameAndRoute p={p} />
+      <TableCell>
+        <LastRunCell of={runs} none={noRuns} />
+      </TableCell>
+      {history && <TableCell>{rates === 'failed' ? <span className="dim">Not read</span> : <Success of={past} loading={rates === 'loading'} />}</TableCell>}
+      <TableCell>
+        <NextRun p={p} />
+      </TableCell>
+      <RunCell p={p} />
+    </TableRow>
+  )
+}, sameValues)
 
 const typesOf = (pipelines: Pipeline[], end: 'source' | 'destination') =>
   [...new Set(pipelines.flatMap((p) => connectorTypes(p[end])))].sort((a, b) => a.localeCompare(b))
@@ -143,7 +205,8 @@ export function Pipelines({ run = false }: { run?: boolean }) {
   }
   const names = groups.map(([f]) => f).filter(Boolean)
   const allClosed = names.length > 0 && names.every((f) => folders.closed.has(f))
-  const open = (p: Pipeline) => navigate(`/pipelines/${p.name}`)
+  const open = useCallback((of: string) => void navigate(`/pipelines/${of}`), [navigate])
+  const noRuns = lastRuns.known ? lastRuns.none : lastRuns.error ? 'Not read' : '…'
 
   return (
     <>
@@ -254,37 +317,19 @@ export function Pipelines({ run = false }: { run?: boolean }) {
                     </TableRow>
                   )}
                   {!closed &&
-                    list.map((p) => {
-                      return (
-                        <TableRow key={p.name} className="pipeline-row cursor-pointer" data-open={p.name === name ? '' : undefined} onClick={() => open(p)}>
-                          <TableCell>
-                            <div className="pipeline-id">
-                              <Link className="primary-cell" to={`/pipelines/${p.name}`} onClick={(e) => e.stopPropagation()}>
-                                {p.name}
-                              </Link>
-                              <span className="sub" title={p.description}>
-                                {p.description}
-                              </span>
-                            </div>
-                          </TableCell>
-                          <TableCell>
-                            <span className="pipeline-route">
-                              <End of={p.source} /> <ArrowRight aria-label="to" /> <End of={p.destination} />
-                            </span>
-                          </TableCell>
-                          <TableCell>
-                            <LastRunCell p={p} runs={lastRuns} />
-                          </TableCell>
-                          {history && <TableCell>{past.error && !past.data ? <span className="dim">Not read</span> : <Success of={past.data?.get(p.name)} loading={past.loading} />}</TableCell>}
-                          <TableCell>
-                            <NextRun p={p} />
-                          </TableCell>
-                          <TableCell className="text-right">
-                            <RunPipelineLink p={p} className={buttonVariants({ variant: 'outline', size: 'sm' })} aria-label={`Run ${p.name}`} onClick={(e) => e.stopPropagation()} />
-                          </TableCell>
-                        </TableRow>
-                      )
-                    })}
+                    list.map((p) => (
+                      <Row
+                        key={p.name}
+                        p={p}
+                        runs={lastRuns.of.get(p.name)}
+                        noRuns={noRuns}
+                        history={history}
+                        past={past.data?.get(p.name)}
+                        rates={past.error && !past.data ? 'failed' : past.loading ? 'loading' : 'read'}
+                        selected={p.name === name}
+                        onOpen={open}
+                      />
+                    ))}
                 </TableBody>
               )
             })}

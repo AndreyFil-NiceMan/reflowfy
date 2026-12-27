@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Check, Copy, PackageOpen, X } from 'lucide-react'
 import { serverNow } from '../api/client'
 import type { Execution, ExecutionState, JobState } from '../api/types'
@@ -250,6 +250,27 @@ export function useNow(intervalMs = 1000): number {
     return () => window.clearInterval(t)
   }, [intervalMs])
   return now
+}
+
+const tickers = new Set<() => void>()
+let ticking: number | undefined
+
+/** One clock for every TimeText, however many there are. */
+function onTick(tick: () => void) {
+  tickers.add(tick)
+  ticking ??= window.setInterval(() => tickers.forEach((t) => t()), 1000)
+  return () => {
+    tickers.delete(tick)
+    if (tickers.size > 0) return
+    window.clearInterval(ticking)
+    ticking = undefined
+  }
+}
+
+/** A time in words that go on with the clock ("4 min ago"): `as` words it, and only a change of the
+ * words draws it again. What stands around it need not be drawn for that. */
+export function TimeText({ of, as }: { of: string; as: (iso: string) => string }) {
+  return useSyncExternalStore(onTick, () => as(of))
 }
 
 const PARAM_SHOWN = 40
