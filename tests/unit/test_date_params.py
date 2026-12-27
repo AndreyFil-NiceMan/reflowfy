@@ -2,7 +2,7 @@
 
 import json
 from datetime import date, datetime, timezone
-from typing import Any, Dict, Iterator, List, Literal, Optional
+from typing import Any, Dict, Iterator, List, Literal, Optional, cast
 
 import pytest
 from fastapi import FastAPI
@@ -140,7 +140,7 @@ class TestADeclaration:
         ("annotation", "told"),
         [
             (
-                Annotated[str, Param(format="day")],  # type: ignore[arg-type]
+                Annotated[str, Param(format=cast(Any, "day"))],
                 'DayParams.from_day: format= is "datetime", "date" or left out, got \'day\'',
             ),
             (
@@ -177,11 +177,11 @@ class TestADeclaration:
         ("parameter", "told"),
         [
             (
-                PipelineParameter("d", format=date),  # type: ignore[arg-type]
+                PipelineParameter("d", format=cast(Any, date)),
                 'format= is "datetime", "date" or left out, got <class \'datetime.date\'>',
             ),
             (
-                PipelineParameter("d", format=["date"]),  # type: ignore[arg-type]
+                PipelineParameter("d", format=cast(Any, ["date"])),
                 'format= is "datetime", "date" or left out, got [\'date\']',
             ),
             (
