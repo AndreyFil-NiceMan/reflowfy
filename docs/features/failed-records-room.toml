@@ -23,6 +23,7 @@ e2e = [
     "tests/e2e/test_transform_per_slice.py::test_a_record_that_fails_again_is_stored_once",
     "tests/e2e/test_transform_per_slice.py::test_zero_is_no_limit_and_no_number_is_refused",
 ]
+guards = { "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_retry_needs_no_room_for_what_it_runs_again" = "before there was no limit, so a retry always had room; it must stay so", "tests/e2e/test_transform_per_slice.py::test_a_retry_needs_no_room_for_what_it_runs_again" = "before there was no limit, so a retry always had room; it must stay so" }
 e2e_exempt = { "reflowfy/worker/main.py:17" = "no worker process in local mode; run by the distributed suite and tests/unit/test_worker_main.py", "reflowfy/worker/main.py:53" = "no worker process in local mode; run by the distributed suite and tests/unit/test_worker_main.py" }
 
 [cover.observability]
@@ -50,6 +51,7 @@ e2e = [
     "tests/e2e/test_transform_per_slice.py::test_the_contents_of_records_that_ran_again_are_deleted_as_the_run_ends",
     "tests/e2e/test_transform_per_slice.py::test_a_run_ends_also_when_those_contents_cannot_be_deleted",
 ]
+guards = { "tests/unit/test_failed_records.py::TestRunningThemAgain::test_but_not_of_those_whose_retry_did_not_complete" = "nothing was deleted before; these must stay", "tests/e2e/test_transform_per_slice.py::test_a_run_ends_also_when_those_contents_cannot_be_deleted" = "a run ended before without this step, and must when it fails" }
 
 [cover.observability]
 logs = ["failed_records_deleted", "failed_records_not_deleted"]
