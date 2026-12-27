@@ -7,7 +7,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
 import { commit, state, useStore, type State } from '../../src/api/state'
 import { CommandPalette } from '../../src/components/overlays'
+import { PastRun } from '../../src/components/PastRun'
 import { ErrorsTab } from '../../src/components/RunTabs'
+import { purgedRun } from './fakeApi'
 
 const drawn = vi.fn()
 beforeEach(() => {
@@ -80,4 +82,14 @@ it('counts up how long ago an error was seen, without anything new about the run
   render(<ErrorsTab e={EXECUTIONS[0]} errors={{ groups, failed: false, again: () => undefined }} ask={() => undefined} set={() => undefined} />)
   act(() => void vi.advanceTimersByTime(10_000))
   expect(screen.getByText(/last 10s ago/)).toBeInTheDocument()
+})
+
+it('counts up how long ago a run of the history started', () => {
+  vi.useFakeTimers()
+  const { detail } = purgedRun()
+  const begun = new Date().toISOString()
+  const run = { ...detail, execution: { ...detail.execution, started_at: begun } }
+  render(<PastRun run={run} set={() => undefined} />, { wrapper: MemoryRouter })
+  act(() => void vi.advanceTimersByTime(10_000))
+  expect(screen.getByText('10s ago')).toBeInTheDocument()
 })
