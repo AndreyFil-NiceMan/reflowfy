@@ -3,8 +3,9 @@ no_plan = "a small addition to failed records (PR 256): one setting and a clean-
 
 [[cover]]
 what = """The failed records of all runs together take at most FAILED_RECORDS_MAX_MB (1024; 0: no
-limit), counted without what this job runs again or a retry sent already. A value that is no number stops the worker.
-A job whose failed records find no room fails before it sends them, and says so."""
+limit). A record that fails again is stored once: its contents move to the new row, so a retry needs
+no room, and what a retry sent does not count. A value that is no number stops the worker. A job
+whose failed records find no room fails before it sends them, and says so."""
 crosses = "nothing"
 source = [
     "reflowfy/worker/failed_records.py",
@@ -13,11 +14,13 @@ source = [
 unit = [
     "tests/unit/test_failed_records.py::TestTheWorker::test_all_runs_together_have_a_limit",
     "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_retry_needs_no_room_for_what_it_runs_again",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_record_that_fails_again_is_stored_once",
     "tests/unit/test_worker_main.py::test_a_bad_limit_for_failed_records_stops_the_worker",
 ]
 e2e = [
     "tests/e2e/test_transform_per_slice.py::test_the_failed_records_of_all_runs_have_one_limit",
     "tests/e2e/test_transform_per_slice.py::test_a_retry_needs_no_room_for_what_it_runs_again",
+    "tests/e2e/test_transform_per_slice.py::test_a_record_that_fails_again_is_stored_once",
     "tests/e2e/test_transform_per_slice.py::test_zero_is_no_limit_and_no_number_is_refused",
 ]
 
@@ -26,8 +29,7 @@ none = "the job fails, and its error in the log and the job's row says that this
 
 [[cover]]
 what = """When a run ends, the contents of its failed records whose retry completed (or found
-them sent before) are deleted, in
-their rows and in the retry's job. Those whose retry did not complete stay. The run ends also when
+them sent before) are deleted, in their rows and in the retry's job. Those whose retry did not complete stay. The run ends also when
 that fails."""
 crosses = "nothing"
 source = [

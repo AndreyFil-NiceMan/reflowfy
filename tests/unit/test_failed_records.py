@@ -823,7 +823,7 @@ class TestRunningThemAgain:
                 row = {"job_id": name, "position": i, "execution_id": "e", "record": {"id": i}}
                 db.add(FailedRecord(**row, **failed))
         db.commit()
-        monkeypatch.setenv("FAILED_RECORDS_MAX_MB", repr(6 * 9 / 1024 / 1024))  # just these six
+        monkeypatch.setenv("FAILED_RECORDS_MAX_MB", "0.000001")  # lowered since: 1 byte
         client.post("/executions/e/retry-failed-records")
         retries = db.query(Job).filter(Job.state == "pending").all()
         assert len(retries) == 3
@@ -831,10 +831,36 @@ class TestRunningThemAgain:
         out.sent.clear()
         for job_id, payload in [(job.job_id, job.job_payload) for job in retries]:
             assert await _run(db_file, payload, job_id=job_id) is True
-            db.query(Job).filter_by(job_id=job_id).update({"state": "completed"})
-            db.commit()
         assert _ids(out.sent) == [1, 1, 1]
         assert len([r for r in _failed(db) if r.retry_job_id is None]) == 3
+
+    async def test_a_record_that_fails_again_is_stored_once(
+        self, db, db_file, monkeypatch, client, resumed
+    ) -> None:
+        """Also while the retry, sent in slices, waits between two: others count its records."""
+        bad[:] = range(10)
+        _use(monkeypatch, _Sent(), [price])
+        db.query(Job).update({"job_payload": _payload()})
+        db.commit()
+        while _job(db).state == "pending":
+            assert await _run(db_file, _payload()) is True
+        db.query(Execution).update({"state": "completed", "total_jobs": 1})
+        db.commit()
+        assert len(_failed(db)) == 10
+        client.post("/executions/e/retry-failed-records")
+        (retry,) = db.query(Job).filter(Job.state == "pending").all()
+        job_id, payload = retry.job_id, retry.job_payload
+        bad[:] = [1, 3]
+        assert await _run(db_file, payload, job_id=job_id) is True
+        assert _job(db, job_id).state == "pending"
+        moved = [(r.job_id, r.position) for r in _failed(db) if r.record is None]
+        assert moved == [("j", 1), ("j", 3)]
+        assert sorted(r.record["id"] for r in _failed(db) if r.record) == list(range(10))
+
+        db.add(Job(job_id="k", execution_id="e", job_payload={}, state="pending"))
+        db.commit()
+        monkeypatch.setenv("FAILED_RECORDS_MAX_MB", repr(11 * 9 / 1024 / 1024))  # one more
+        assert await _run(db_file, _payload(3, rate=None), job_id="k") is True
 
     async def test_the_contents_of_those_a_job_before_had_sent_are_deleted_too(
         self, db, db_file, monkeypatch, client, resumed
@@ -867,7 +893,7 @@ class TestRunningThemAgain:
         assert again["source"] == {"type": "StaticSource", "config": {"records": []}}
         assert {**again, "source": None} == {**payload, "source": None}
         (log,) = _events(caplog, "failed_records_deleted")
-        assert log.records == 2
+        assert log.records == 1  # the other one failed again
 
         # The one that failed twice still runs again, with its record.
         assert client.post("/executions/e/retry-failed-records").json()["requeued"] == 1

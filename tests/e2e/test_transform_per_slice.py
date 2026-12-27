@@ -620,11 +620,8 @@ async def test_a_retry_needs_no_room_for_what_it_runs_again(case, monkeypatch):
     made, worker = case("keep", SliceKeeps.name)
     made.params = {"bad": [2, 6]}
     await _to_the_end(made, worker)
-    kept = func.coalesce(func.sum(FailedRecord.size_bytes), 0)
-    taken = made.db.query(kept).filter(FailedRecord.record.isnot(None)).scalar()
-    monkeypatch.setenv("FAILED_RECORDS_MAX_MB", repr(int(taken) / 1024 / 1024))  # all of it
+    monkeypatch.setenv("FAILED_RECORDS_MAX_MB", "0.000001")  # lowered since: 1 byte
     another = WorkerExecutor(database_url=SQL_CONNECTION_URL)
-    # The second time the contents of the first are still there: its run has not ended.
     for bad, waiting in (([2, 6], [[0, 1], 2]), ([6], [[1], 1])):
         payload = {**made.retry().job_payload, "schema_version": 2}
         payload["metadata"]["runtime_params"]["bad"] = bad
@@ -633,6 +630,26 @@ async def test_a_retry_needs_no_room_for_what_it_runs_again(case, monkeypatch):
         assert made.waiting == waiting
     await another.close()
     assert sent.pop(made.run)[-3:] == [20, 2, 20]
+
+
+async def test_a_record_that_fails_again_is_stored_once(case):
+    """Also while the retry, sent in slices, waits between two."""
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6]}
+    await _to_the_end(made, worker)
+    retry = made.retry()
+    payload = {**retry.job_payload, "schema_version": 2}
+    payload["metadata"]["runtime_params"]["bad"] = [2]
+    payload["source"]["config"]["records"] += [{"id": i} for i in range(20, 30)]
+    another = WorkerExecutor(database_url=SQL_CONNECTION_URL)
+    assert await another.execute_job(payload) is True
+    await another.close()
+    made.db.expire_all()
+    assert made.db.get(Job, retry.job_id).state == "pending"
+    rows = made.db.query(FailedRecord).filter_by(execution_id=made.run).all()
+    assert sorted(row.record["id"] for row in rows if row.record) == [2, 6]
+    assert [(r.job_id, r.position) for r in rows if r.record is None] == [(made.run, 2)]
+    sent.pop(made.run)
 
 
 async def _retried_well(made: _Case, worker: WorkerExecutor) -> str:

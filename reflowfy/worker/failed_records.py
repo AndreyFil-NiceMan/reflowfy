@@ -5,7 +5,7 @@ import math
 import os
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence
 
-from sqlalchemy import exists, func, or_, select, update
+from sqlalchemy import exists, func, null, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -53,8 +53,9 @@ class Stored(NamedTuple):
     job: int = 0
     job_bytes: int = 0
     """Of the job: what the slices it sent before set aside."""
-    all_bytes: int = 0
-    """Of every run: those whose contents are still needed, but for what this job runs again."""
+    all_bytes: Optional[int] = None
+    """Of every run: those whose contents are still needed. None for a job that runs failed
+    records again: what it stores had its room before (``insert_failed`` moves it)."""
 
 
 async def stored_so_far(db: AsyncSession, execution_id: str, job_id: str) -> Stored:
@@ -62,16 +63,23 @@ async def stored_so_far(db: AsyncSession, execution_id: str, job_id: str) -> Sto
     of_run = (FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id.is_(None))
     run = (await db.execute(select(func.count(), size).where(*of_run))).one()
     job = (await db.execute(select(func.count(), size).where(FailedRecord.job_id == job_id))).one()
-    # Reads the table: 0.5 s for a full 1 GiB of 1 KB records, in a job that has failed ones.
-    # Not what this job runs again, nor what a retry sent already (deleted as its run ends): a
-    # record that fails again takes the room it had.
-    replaced = exists().where(
-        Job.job_id == FailedRecord.retry_job_id,
-        or_(Job.job_id == job_id, Job.state.in_(JobState.WENT_WELL)),
-    )
-    of_all = select(size).where(FailedRecord.record.is_not(None), ~replaced)
-    total = (await db.execute(of_all)).scalar_one()
-    return Stored(int(run[0]), int(run[1]), int(job[0]), int(job[1]), int(total))
+    total: Optional[int] = None
+    if not await _runs_again(db, execution_id, job_id):
+        # Reads the table: 0.5 s for a full 1 GiB of 1 KB records, in a job that has failed ones.
+        # Not what a retry sent already: that is deleted as its run ends.
+        sent = exists().where(
+            Job.job_id == FailedRecord.retry_job_id, Job.state.in_(JobState.WENT_WELL)
+        )
+        of_all = select(size).where(FailedRecord.record.is_not(None), ~sent)
+        total = int((await db.execute(of_all)).scalar_one())
+    return Stored(int(run[0]), int(run[1]), int(job[0]), int(job[1]), total)
+
+
+async def _runs_again(db: AsyncSession, execution_id: str, job_id: str) -> Sequence[int]:
+    """The positions of the failed records ``job_id`` runs again, in the order it has them."""
+    of_job = (FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id == job_id)
+    ordered = select(FailedRecord.position).where(*of_job).order_by(FailedRecord.position)
+    return (await db.scalars(ordered)).all()
 
 
 def check_room(kept: Sequence[KeptRecord], stored: Stored, job_records: Optional[int]) -> None:
@@ -99,7 +107,7 @@ def check_room(kept: Sequence[KeptRecord], stored: Stored, job_records: Optional
             f"the run's failed records already take {stored.run_bytes:,} bytes "
             f"(at most {MAX_RUN_BYTES:,})"
         )
-    elif stored.all_bytes + size > max_bytes():
+    elif stored.all_bytes is not None and stored.all_bytes + size > max_bytes():
         why = (
             f"the failed records of all runs already take {stored.all_bytes:,} bytes "
             f"(at most {max_bytes():,.0f}: FAILED_RECORDS_MAX_MB)"
@@ -113,7 +121,8 @@ async def insert_failed(
     db: AsyncSession, execution_id: str, job_id: str, kept: Sequence[KeptRecord]
 ) -> None:
     """Store ``kept`` and count them on the run, in the caller's transaction. One stored
-    already (the answer to the commit was lost) is left as it is."""
+    already (the answer to the commit was lost) is left as it is. The contents of a record that
+    failed again move: the row of the time before loses them, so they never count twice."""
     rows: List[Dict[str, Any]] = [
         {
             "job_id": job_id,
@@ -140,6 +149,19 @@ async def insert_failed(
         .where(Execution.execution_id == execution_id)
         .values(records_failed=func.coalesce(Execution.records_failed, 0) + new)
     )
+    again = {record.position for record in kept}
+    before = await _runs_again(db, execution_id, job_id)
+    if moved := [position for i, position in enumerate(before) if i in again]:
+        await db.execute(
+            update(FailedRecord)
+            .where(
+                FailedRecord.execution_id == execution_id,
+                FailedRecord.retry_job_id == job_id,
+                FailedRecord.position.in_(moved),
+            )
+            .values(record=null())
+            .execution_options(synchronize_session=False)
+        )
 
 
 def _encoded(record: KeptRecord) -> str:

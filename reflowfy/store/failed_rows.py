@@ -76,7 +76,9 @@ def forget_sent(db: Session, execution_id: str) -> int:
         result = db.execute(
             update(FailedRecord)
             .where(
-                FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id.in_(job_ids)
+                FailedRecord.execution_id == execution_id,
+                FailedRecord.retry_job_id.in_(job_ids),
+                FailedRecord.record.is_not(None),
             )
             .values(record=null())
             .execution_options(synchronize_session=False)
