@@ -47,7 +47,7 @@ def test_runs_still_going_after_the_wait_are_counted_and_logged(caplog, monkeypa
 
 def test_the_manager_is_given_two_minutes_to_hand_its_runs_over():
     """RUN_STOP_TIMEOUT_SECONDS (20) plus the hooks' wait must fit in the time the
-    platform waits after SIGTERM before it kills the manager: the charts' grace period
+    platform waits after SIGTERM before it kills the manager: the chart's grace period
     and the scaffolded compose file's stop_grace_period."""
     from pathlib import Path
 
@@ -56,20 +56,13 @@ def test_the_manager_is_given_two_minutes_to_hand_its_runs_over():
     import reflowfy
 
     package = Path(reflowfy.__file__).parent
-    templates = {
-        "helm/reflowfy-reflow-manager/templates/deployment.yaml": (
-            "terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds | default 120 }}"
-        ),
-        "helm/reflowfy/templates/reflow-manager.yaml": (
-            "terminationGracePeriodSeconds: "
-            "{{ .Values.reflowManager.terminationGracePeriodSeconds | default 120 }}"
-        ),
-    }
-    for path, line in templates.items():
-        assert line in (package / path).read_text(), path
-    standalone = yaml.safe_load((package / "helm/reflowfy-reflow-manager/values.yaml").read_text())
-    umbrella = yaml.safe_load((package / "helm/reflowfy/values.yaml").read_text())
-    assert standalone["terminationGracePeriodSeconds"] == 120
-    assert umbrella["reflowManager"]["terminationGracePeriodSeconds"] == 120
+    chart = package / "helm/reflowfy"
+    line = (
+        "terminationGracePeriodSeconds: "
+        "{{ .Values.reflowManager.terminationGracePeriodSeconds | default 120 }}"
+    )
+    assert line in (chart / "templates/reflow-manager.yaml").read_text()
+    values = yaml.safe_load((chart / "values.yaml").read_text())
+    assert values["reflowManager"]["terminationGracePeriodSeconds"] == 120
     compose = yaml.safe_load((package / "templates/docker-compose.yml").read_text())
     assert compose["services"]["reflow-manager"]["stop_grace_period"] == "2m"

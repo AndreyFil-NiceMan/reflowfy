@@ -150,6 +150,7 @@ api:
   tolerations: []
   affinity: {}
   serviceAccountName: ''       # an existing one; blank: the namespace's default
+  automountServiceAccountToken: false  # true: for a pipeline or sidecar that calls the cluster's API
   extraVolumes: []
   extraVolumeMounts: []
 
@@ -193,6 +194,7 @@ reflowManager:
   tolerations: []
   affinity: {}
   serviceAccountName: ''       # an existing one; blank: the namespace's default
+  automountServiceAccountToken: false  # true: for a pipeline or sidecar that calls the cluster's API
   extraVolumes: []
   extraVolumeMounts: []
 
@@ -231,6 +233,7 @@ worker:
   tolerations: []
   affinity: {}
   serviceAccountName: ''       # an existing one; blank: the namespace's default
+  automountServiceAccountToken: false  # true: for a pipeline or sidecar that calls the cluster's API
   extraVolumes: []
   extraVolumeMounts: []
   # KEDA autoscaling (disabled by default for local testing)
@@ -272,7 +275,8 @@ global:
   security:
     allowInsecureImages: false
 
-# Pod security context (set runAsNonRoot: true for OpenShift if images support it)
+# Pod security context. runAsNonRoot: true needs a runAsUser beside it on plain Kubernetes: the init
+# container that waits for the dependencies (busybox) runs as root otherwise, and the pod never starts.
 podSecurityContext:
   {}
   # runAsNonRoot: true
