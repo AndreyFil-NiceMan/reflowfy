@@ -42,7 +42,7 @@ test('an emptied limit is lifted, and a paused run says when it holds', async ({
   await jobs(page).fill('')
   await records(page).fill('0')
   await change(page).click()
-  await expect(toast(page)).toContainText('Job rate limit: None. Record rate limit: None. It holds once the run is resumed.')
+  await expect(toast(page)).toContainText('Job rate limit: None. Record rate limit: None. Nothing new is sent until the run is resumed.')
   expect(bodies(api)).toEqual([{ rate_limit: 0, record_rate_limit: 0 }])
 })
 
@@ -82,6 +82,12 @@ test('warns that an API destination may not keep to a record limit', async ({ pa
   await expect(form(page)).not.toContainText('cannot keep to a record limit')
   await records(page).fill('500')
   await expect(form(page)).toContainText('cannot keep to a record limit')
+})
+
+test('while its jobs are planned, a run may still get its pipeline’s limits', async ({ page, api, server }) => {
+  run(api, { plan_complete: false })
+  await open(page, `/executions?run=${RUN}`, server)
+  await expect(panel(page)).toContainText('None so far')
 })
 
 test('a run that is over, or has not started, offers no change', async ({ page, api, server }) => {

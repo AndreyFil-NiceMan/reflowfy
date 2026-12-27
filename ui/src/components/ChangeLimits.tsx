@@ -50,7 +50,7 @@ export function ChangeLimits({ e }: { e: Execution }) {
       .then(
         () => {
           setOpen(false)
-          toast('ok', `${said.join(' ')} ${e.state === 'paused' ? 'It holds once the run is resumed.' : 'It holds within about a second.'}`)
+          toast('ok', `${said.join(' ')} ${e.state === 'paused' ? 'Nothing new is sent until the run is resumed.' : 'It holds within about a second.'}`)
         },
         // The form stays, with what was typed, for another try.
         (err: unknown) => toast('fail', failure(err)),

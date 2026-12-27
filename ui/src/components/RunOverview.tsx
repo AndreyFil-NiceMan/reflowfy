@@ -147,9 +147,9 @@ export function RunOverview({ e, unread, errors, set, ask }: { e: Execution; unr
           </ul>
           {!over && e.stats_read && <Capacity used={e.in_flight} max={e.max_in_flight} />}
           {canChangeLimits(e) && (
-            <div className="flex items-center gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-3 text-xs">
               <span className="dim">Rate limits</span>
-              <span className="num">{e.rate_limit || e.record_rate_limit ? [e.rate_limit && limitText(e.rate_limit, 'jobs'), e.record_rate_limit && limitText(e.record_rate_limit, 'records')].filter(Boolean).join(' · ') : 'None'}</span>
+              <span className="num">{e.rate_limit || e.record_rate_limit ? [e.rate_limit && limitText(e.rate_limit, 'jobs'), e.record_rate_limit && limitText(e.record_rate_limit, 'records')].filter(Boolean).join(' · ') : e.plan_complete ? 'None' : 'None so far'}</span>
               <span className="ml-auto">
                 <ChangeLimits e={e} />
               </span>

@@ -256,14 +256,14 @@ export interface ErrorGroup {
 
 /** What a run is started with besides its parameters, now or from the DLQ. A null limit is the
  * pipeline's own, 0 lifts it. */
-/** The limits to change on a run that is going on; one left out keeps its rate, 0 lifts it. */
-export type LimitChange = Partial<Record<'rate_limit' | 'record_rate_limit', number>>
-
 export interface RunOptions {
   rate_limit: number | null
   record_rate_limit: number | null
   reason: string | null
 }
+
+/** The limits to change on a run that is going on; one left out keeps its rate, 0 lifts it. */
+export type LimitChange = Partial<Record<'rate_limit' | 'record_rate_limit', number>>
 
 export interface DlqJob extends RunOptions {
   job_id: string
