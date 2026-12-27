@@ -1,12 +1,11 @@
-feature = "A job costs its worker a quarter less CPU for its database writes"
+feature = "A job costs its worker less CPU for its database writes"
 no_plan = "a speed fix: the same statements reach PostgreSQL, built and executed with less work"
 
 [[cover]]
-what = """The worker's UPDATEs of its job row and of the run's totals pass
-synchronize_session=False, as the manager's do: its sessions hold no objects, so the evaluator
-that SQLAlchemy compiled for each statement, and the search for changed objects after it, were
-waste. The SQL is the same, but for a job_id that SQLAlchemy added to the claim's RETURNING for
-that search"""
+what = """The UPDATEs in job_store.py (the job's claim, heartbeat, hand-back and outcome, and the
+run's totals) pass synchronize_session=False, as the manager's do: the worker's sessions hold no
+objects, so looking for changed ones after each UPDATE was waste. The SQL is the same, but for a
+job_id that SQLAlchemy added to RETURNING for that search"""
 crosses = "nothing"
 source = ["reflowfy/worker/job_store.py"]
 unit = ["tests/unit/test_worker_job_statements.py::test_no_update_looks_for_objects_in_the_session"]
