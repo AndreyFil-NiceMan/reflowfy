@@ -3,6 +3,7 @@ import { Check, Copy, PackageOpen, X } from 'lucide-react'
 import { serverNow } from '../api/client'
 import type { Execution, ExecutionState, JobState } from '../api/types'
 import { JOB_STATES } from '../api/types'
+import { useBarMoves } from '../lib/barMoves'
 import { copyText } from '../lib/clipboard'
 import { Empty as EmptyRoot, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton as Shimmer } from '@/components/ui/skeleton'
@@ -77,17 +78,18 @@ export function Flap({ value, className }: { value: string; className?: string }
 
 export function JobFlow({ e, large }: { e: Pick<Execution, 'jobs' | 'total_jobs' | 'state' | 'plan_complete'>; large?: boolean }) {
   const total = Math.max(1, e.total_jobs)
+  const shown = JOB_STATES.filter((s) => e.jobs[s] > 0)
+  const bar = useBarMoves<HTMLDivElement>(Object.fromEntries(shown.map((s) => [s, e.jobs[s] / total])))
   return (
     <div
+      ref={bar}
       className={`flow ${large ? 'flow-lg' : ''}`}
       role="img"
-      aria-label={JOB_STATES.filter((s) => e.jobs[s] > 0)
+      aria-label={shown
         .map((s) => `${num(e.jobs[s])} ${s}`)
         .join(', ') || jobCount(e)}
     >
-      {JOB_STATES.map((s) =>
-        e.jobs[s] > 0 ? <span key={s} className={`seg-${s}`} style={{ width: `${(e.jobs[s] / total) * 100}%` }} /> : null,
-      )}
+      {shown.map((s) => <span key={s} className={`seg-${s}`} style={{ width: `${(e.jobs[s] / total) * 100}%` }} />)}
     </div>
   )
 }
@@ -141,10 +143,12 @@ export function NoJobsCallout({ state, action }: { state: ExecutionState; action
 }
 
 export function Capacity({ used, max, label }: { used: number; max: number; label?: string }) {
+  const percent = Math.min(100, pct(used, max))
+  const track = useBarMoves<HTMLDivElement>({ used: percent / 100 })
   return (
     <div className="capacity">
-      <div className="capacity-track" role="meter" aria-valuemin={0} aria-valuemax={max} aria-valuenow={used} aria-label="Jobs in flight">
-        <div className="capacity-fill" style={{ width: `${Math.min(100, pct(used, max))}%` }} />
+      <div ref={track} className="capacity-track" role="meter" aria-valuemin={0} aria-valuemax={max} aria-valuenow={used} aria-label="Jobs in flight">
+        <div className="capacity-fill" style={{ width: `${percent}%` }} />
       </div>
       <span className="capacity-label num">{label ?? `${num(used)} / ${num(max)} in flight`}</span>
     </div>

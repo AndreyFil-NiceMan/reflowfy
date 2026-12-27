@@ -133,8 +133,10 @@ a.primary-cell:hover {
 }
 
 .flow > span {
+  /* One that stays is painted in its turn too, not under those that move. */
+  position: relative;
   height: 100%;
-  transition: width 500ms var(--ease);
+  transform-origin: left;
 }
 
 .flow-lg {
@@ -201,7 +203,7 @@ a.primary-cell:hover {
 .capacity-fill {
   position: absolute;
   inset: 0 auto 0 0;
-  transition: width 500ms var(--ease);
+  transform-origin: left;
   background: var(--run);
 }
 
