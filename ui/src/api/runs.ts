@@ -245,8 +245,8 @@ export interface Counted {
   buckets: Bucket[]
   /** What each bucket spans. */
   step: number
-  /** How long a time was counted: the range may have moved on since. */
-  span: number
+  /** The time that was counted: the range may have moved on since. */
+  window: Window
   pipelines: Map<string, Totals>
   /** The history counts every attempt of a job, Postgres each job once. */
   attempts: boolean
@@ -268,7 +268,7 @@ async function countedByManager(from: number, to: number | null, now: number): P
     before: from - span >= now - DAY ? totals(answer.before) : null,
     buckets: answer.buckets.map((b) => ({ at: Date.parse(`${b.at}Z`), done: b.completed + b.deduplicated, failed: b.failed })),
     step,
-    span,
+    window: [from, to ?? now],
     pipelines: new Map(answer.pipelines.map((p) => [p.pipeline, totals(p)])),
     attempts: false,
   }
@@ -280,7 +280,7 @@ async function countedByHistory(from: number, to: number, oldest: number): Promi
     historyRead.jobsBetween({ from: iso(from), to: iso(to) }),
     earlier >= oldest ? historyRead.jobsBetween({ from: iso(earlier), to: iso(from) }) : null,
   ])
-  return { total: current.total, before: before?.total ?? null, buckets: current.hours, step: HOUR, span: to - from, pipelines: current.pipelines, attempts: true }
+  return { total: current.total, before: before?.total ?? null, buckets: current.hours, step: HOUR, window: [from, to], pipelines: current.pipelines, attempts: true }
 }
 
 /** The window's jobs as the server counted them, and those of as long before it: by the history

@@ -265,7 +265,7 @@ The Overview's lead card, three columns on one shared axis: names (208px), the p
 A 420px panel at the right edge that is part of the page, not a dialog: the page shrinks beside it and stays in use. Progress, facts, the top error, then Open run, See errors and Zoom to this run. Escape closes it and gives the bar its focus back.
 
 ### Jobs finished (Overview)
-Its own card above the timeline, so the numbers come first, always about every pipeline: finished, succeeded, failed (attempts, where the history counted them) and records out, each against the period before, beside a histogram of the range (completed green, failed hatched red on top). While a newly picked range is counted, the figures (and the timeline's results) are those of the range before, faded to 40%, and the histogram draws what it has of the new one.
+Its own card above the timeline, so the numbers come first, always about every pipeline: finished, succeeded, failed (attempts, where the history counted them) and records out, each against the period before, beside a histogram of the range (completed green, failed hatched red on top). While a newly picked range is counted, the figures (and the timeline's results) are those of the range before, faded to 40%, and the histogram draws what it has of the new one, with Idle Wash over the parts not counted yet.
 
 ### Errors on the Overview
 A full-width table of the range: error type, latest message (opens the run it came from), pipelines, when (24 red bars, 20px high at most, for the failures over the range, with the time of the last) and failed jobs. Pointing at a row fades the pipelines it did not hit to 28% on the timeline.

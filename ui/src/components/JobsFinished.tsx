@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { Counted } from '../api/runs'
 import type { Execution } from '../api/types'
 import { clock, num, rate, short } from '../lib/format'
-import { DAY, MIN, floorTo, isIn, jobsOverTime, nextStep, stepFor, successRate, totalsOf, type Bucket, type Totals } from '../lib/timeline'
+import { DAY, MIN, floorTo, isIn, jobsOverTime, nextStep, stepFor, successRate, totalsOf, type Bucket, type Totals, type Window } from '../lib/timeline'
 import { ChartTip, Facts, Ticks, at, bad, spanText, useWidth } from './chartParts'
 import { rangeText, type TimeRange } from './TimeRangeBar'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -39,6 +39,14 @@ export function JobsFinished({
   const least = stepFor(to - from, Math.min(90, width / 9))
   const step = counted ? Math.max(counted.step, least) : least
   const buckets = counted ? gathered(counted.buckets, step).filter((b) => b.at < to && nextStep(b.at, step) > from) : jobsOverTime(runs.filter((e) => isIn(e, view, now)), view, step, now)
+  // The parts of a newly picked range that the last count did not reach: not known yet, which is not zero.
+  const end = Math.min(to, now)
+  const unknown: Window[] = []
+  if (counting && counted) {
+    const [first, last] = counted.window
+    if (from < first) unknown.push([from, Math.min(first, end)])
+    if (last < end) unknown.push([Math.max(last, from), end])
+  }
   const peak = Math.max(1, ...buckets.map((b) => b.done + b.failed))
 
   return (
@@ -52,7 +60,7 @@ export function JobsFinished({
           <div>
             <dt>Finished</dt>
             <dd>{num(total.done + total.failed)}</dd>
-            {compare && <dd>{compared(total, compare, counted?.span ?? past)}</dd>}
+            {compare && <dd>{compared(total, compare, counted ? counted.window[1] - counted.window[0] : past)}</dd>}
           </div>
           <div>
             <dt>Succeeded</dt>
@@ -72,9 +80,12 @@ export function JobsFinished({
         </dl>
         <div className="jobs-chart">
           <span className="jobs-peak num">
-            peak {num(Math.round(peak))} per {spanText(step).replace(/^1 /, '')}
+            {unknown.length > 0 ? 'counting…' : `peak ${num(Math.round(peak))} per ${spanText(step).replace(/^1 /, '')}`}
           </span>
           <div className="jobs-bars" ref={track} style={{ height: PEAK }}>
+            {unknown.map(([a, b]) => (
+              <div key={a} className="jobs-unknown" style={{ left: x(a), width: x(b) - x(a) }} />
+            ))}
             {buckets.map((b) => {
               const jobs = b.done + b.failed
               const left = Math.max(0, x(b.at))

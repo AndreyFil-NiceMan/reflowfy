@@ -270,6 +270,20 @@
   height: 26px;
 }
 
+/* Not counted yet; as slow to show as the figures are to fade. */
+.jobs-unknown {
+  position: absolute;
+  inset-block: 0;
+  background: var(--idle-soft);
+  animation: jobs-unknown 0.15s 0.3s backwards;
+}
+
+@keyframes jobs-unknown {
+  from {
+    opacity: 0;
+  }
+}
+
 .jobs-bar {
   position: absolute;
   bottom: 0;

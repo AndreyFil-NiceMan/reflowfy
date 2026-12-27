@@ -174,6 +174,50 @@ test.describe('jobs finished', () => {
     await expect(timeline(page)).not.toHaveAttribute('data-counting')
   })
 
+  test('say which part of a newly picked range is not counted yet', async ({ page, api, server }) => {
+    api.db.executions = [run('a', 180, 90)]
+    api.db.timeline = counted({ total: counts(10, 0), buckets: [{ at: at(130), ...counts(10, 0) }] })
+    await open(page, '/?from=' + (NOW - 3 * HOUR) + '&to=' + (NOW - HOUR), server)
+    await expect(figure(page, 'Finished')).toHaveText('Finished10')
+    const unknown = jobs(page).locator('.jobs-unknown')
+    /** The uncounted parts, in percent of the chart. */
+    const parts = () =>
+      unknown.evaluateAll((all) =>
+        all.map((e) => {
+          const [box, chart] = [e.getBoundingClientRect(), e.parentElement!.getBoundingClientRect()]
+          return [(box.left - chart.left) / chart.width, (box.right - chart.left) / chart.width].map((n) => Math.round(n * 100))
+        }),
+      )
+    await expect(unknown).toHaveCount(0)
+
+    let release = server.hold('GET', /^\/stats\/timeline$/)
+    // Four hours, from 08:00 to 12:00: an hour more on either side.
+    await button(page, 'Zoom out').click()
+    await expect(jobs(page)).toContainText('counting…')
+    expect(await parts()).toEqual([[0, 25], [75, 100]])
+    await expect(jobs(page).locator('.jobs-bar')).toHaveCount(1)
+    release()
+    await expect(unknown).toHaveCount(0)
+    await expect(jobs(page)).toContainText('peak 10 per')
+
+    // Wholly before what was counted.
+    release = server.hold('GET', /^\/stats\/timeline$/)
+    await range(page).click()
+    await page.getByRole('textbox', { name: 'From', exact: true }).fill('05:00')
+    await page.getByRole('textbox', { name: 'To', exact: true }).fill('06:00')
+    await button(page, 'Apply').click()
+    await expect.poll(parts).toEqual([[0, 100]])
+    release()
+    await expect(unknown).toHaveCount(0)
+
+    // And wholly after it.
+    release = server.hold('GET', /^\/stats\/timeline$/)
+    await quick(page, 'Last hour')
+    await expect.poll(parts).toEqual([[0, 86]])
+    release()
+    await expect(unknown).toHaveCount(0)
+  })
+
   test('have nothing to be compared with when the range before is purged, or nothing ran in it', async ({ page, api, server }) => {
     api.db.timeline = counted({ total: counts(5, 0), before: counts(0, 0) })
     await open(page, '/', server)
