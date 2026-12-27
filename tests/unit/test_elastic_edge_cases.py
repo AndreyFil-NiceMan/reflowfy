@@ -6,6 +6,7 @@ scroll, sliced PIT search, a PIT that can be destroyed, and cluster health.
 """
 
 from types import SimpleNamespace
+import logging
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -13,6 +14,7 @@ from elastic_transport import ApiResponseMeta, HttpHeaders, NodeConfig
 from elasticsearch import NotFoundError
 
 from reflowfy.core.exceptions import SourceError
+from reflowfy.sources import elastic
 from reflowfy.sources.elastic import ElasticSource, elastic_source
 from test_elastic_range_windows import _FakeEs  # type: ignore[import-not-found]
 
@@ -234,3 +236,61 @@ def test_health_check_unreachable(monkeypatch) -> None:
 
     es.cluster = SimpleNamespace(health=down)
     assert _src(es, monkeypatch).health_check() is False
+
+
+# -- a size in the query, and settings given as None --------------------------------
+
+
+class _RealClientsSizeRule(_Es):
+    """The client refuses a size both in the body and as an argument."""
+
+    def search(self, **kw: Any) -> Dict[str, Any]:
+        if "size" in kw and "size" in (kw.get("body") or {}):
+            raise ValueError("Received multiple values for 'size'")
+        return super().search(**kw)
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [{}, {"num_slices": 2}, {"docs_per_job": 5}, {"docs_per_job": 5, "window_mode": "range"}],
+    ids=["scroll", "slices", "snapshot", "range"],
+)
+def test_a_size_in_the_query_is_ignored_and_said_so(monkeypatch, caplog, kw) -> None:
+    monkeypatch.setattr(elastic, "_sized", set())
+    query = {"query": {"match_all": {}}, "sort": [{"v": "asc"}], "size": 5}
+    src = _src(_RealClientsSizeRule(list(range(1, 21))), monkeypatch, base_query=query, **kw)
+
+    with caplog.at_level(logging.WARNING, logger="reflowfy.sources.elastic"):
+        subs = list(src.split({}))
+
+    assert _ids([r for s in subs for r in s.fetch({})]) == list(range(20))
+    assert len(_said_ignored(caplog)) == 1
+
+
+def test_a_size_in_the_query_of_a_lookup_is_said_once(monkeypatch, caplog) -> None:
+    """A source read inside a step is never planned, and planning alone said it. A per-record
+    step builds one source per record."""
+    monkeypatch.setattr(elastic, "_sized", set())
+    query = {"query": {"match_all": {}}, "sort": [{"v": "asc"}], "size": 1}
+    with caplog.at_level(logging.WARNING, logger="reflowfy.sources.elastic"):
+        for _ in range(3):
+            src = _src(_RealClientsSizeRule([1, 2, 3]), monkeypatch, base_query=query)
+            assert len(src.fetch({})) == 3
+    assert len(_said_ignored(caplog)) == 1
+
+
+def _said_ignored(caplog) -> list:
+    return [r for r in caplog.records if "size in base_query is ignored" in r.message]
+
+
+@pytest.mark.parametrize(
+    "kw, jobs",
+    [
+        ({"num_slices": None}, 1),
+        ({"docs_per_job": 5, "max_slices": None}, 4),
+        ({"docs_per_job": 5, "max_slices": None, "window_mode": "range"}, 4),
+    ],
+)
+def test_a_slice_setting_of_none_is_its_default(monkeypatch, kw, jobs) -> None:
+    src = _src(_Es(list(range(1, 21))), monkeypatch, **kw)
+    assert len(list(src.split({}))) == jobs

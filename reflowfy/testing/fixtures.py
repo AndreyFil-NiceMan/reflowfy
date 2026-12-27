@@ -29,7 +29,6 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union, cast
 import reflowfy
 from reflowfy.core.authoring_checks import refuse_unplannable
 from reflowfy.core.exceptions import failure_type
-from reflowfy.core.literal import literal_params
 from reflowfy.core.record_steps import MAX_SKIP_REASON_LENGTH
 from reflowfy.core.runtime_params import FRAMEWORK_KEYS
 from reflowfy.core.serialization import to_json_safe
@@ -40,7 +39,7 @@ from reflowfy.core.secrets import (
     redact_config,
 )
 from reflowfy.execution.content_dedup import destination_identity
-from reflowfy.execution.job_runner import job, preview_runtime_params
+from reflowfy.execution.job_runner import job
 from reflowfy.testing.cassette import FixtureError, Session, UnmockedCallError, activate
 from reflowfy.testing.diff import REDACTED, diff_values, redact, summarize, without_fields
 from reflowfy.testing.result import JobResult, PipelineResult
@@ -49,7 +48,9 @@ from reflowfy.testing.runner import (
     StepHooks,
     execute,
     private_copy,
+    refuse_undeclared,
     resolve_pipeline,
+    starting_params,
 )
 
 FIXTURE_VERSION = 1
@@ -221,8 +222,7 @@ def expected_from(result: PipelineResult) -> Dict[str, Any]:
 def _prepare(pipeline: PipelineRef, params: Dict[str, Any]) -> Tuple[Any, Dict[str, Any]]:
     """A private copy of the pipeline and the flat params a run of it starts from."""
     fork = private_copy(resolve_pipeline(pipeline))
-    user_params = dict(fork.apply_defaults(dict(params)))
-    return fork, preview_runtime_params(fork.name, literal_params(fork, user_params))
+    return fork, starting_params(fork, params)
 
 
 def replay(
@@ -476,15 +476,16 @@ def record_fixture(
             the expected output.
         ignore: Fields left out when a replay is compared, e.g. a timestamp.
         freeze_steps: Steps whose output is saved and replayed instead of run, for
-            a step whose calls cannot be recorded (aiohttp, a database driver).
+            a step whose calls cannot be recorded (a raw socket, a database driver).
         max_body_kb: Largest HTTP response body stored.
 
     Raises:
-        ValueError: Invalid parameters.
+        ValueError: Invalid parameters, or one the pipeline does not declare.
         FixtureError: The pipeline failed, fetched nothing, or the fixture does not
             replay (a step's request depends on a redacted field).
     """
-    fork, flat = _prepare(pipeline, dict(params or {}))
+    fork, flat = _prepare(pipeline, params or {})
+    refuse_undeclared(fork, params or {})
     user_params = {k: v for k, v in flat.items() if k not in FRAMEWORK_KEYS}
     errors = fork.validate_parameters(user_params)
     if errors:
@@ -595,14 +596,25 @@ def record_fixture(
     fixture.expected = expected_from(replayed)
 
     # A second replay must give the same output, or the fixture can never pass.
-    unstable = diff_fixture(replay(fixture), fixture)
+    again = replay(fixture)
+    unstable = diff_fixture(again, fixture)
     if unstable:
-        fields = sorted({_field_of(line) for line in unstable})
+        outputs = [fixture.expected, expected_from(again)]
+        # A count of records or jobs that changes has no field to ignore.
+        fields = [
+            name
+            for name in sorted({_field_of(line) for line in unstable})
+            if without_fields(outputs, [name]) != outputs
+        ]
+        ignoring = (
+            f"Leave what changes out of the comparison (--ignore {','.join(fields)}), or freeze"
+            if fields
+            else "Freeze"
+        )
         raise FixtureError(
             "the pipeline's output changes from one run to the next, so this fixture "
             f"would fail every time:\n{summarize(unstable, limit=5)}\n"
-            f"Leave what changes out of the comparison (--ignore {','.join(fields)}), "
-            "or freeze the step that produces it (--freeze-step)."
+            f"{ignoring} the step that produces it (--freeze-step)."
         )
     other = _unlike_the_recording(kept, replayed, fixture)
     if other:

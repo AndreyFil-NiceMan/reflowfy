@@ -64,6 +64,16 @@ def test_fetch_per_id_one_request_per_id_and_404_is_skipped(transport) -> None:
     ]
 
 
+def test_a_format_spec_alone_is_per_id_mode(transport) -> None:
+    seen = transport(lambda req: httpx.Response(200, json={}))
+    src = id_based_api_source("https://api.test", "/items/{id:05d}", ids=[7, 8], batch_size=1)
+
+    for job in src.split({}):
+        job.fetch({})
+
+    assert [r.url.path for r in seen] == ["/items/00007", "/items/00008"]
+
+
 def test_ids_not_found_are_logged_as_a_count(transport, caplog) -> None:
     transport(_users)
     src = id_based_api_source("https://api.test", "/users/{id}", ids=[1, 404, 3])
@@ -256,6 +266,25 @@ def test_a_response_the_key_does_not_fit_is_an_error(response_key, payload, mess
     src = IDBasedAPISource("https://api.test", "/b", response_key=response_key)
     with pytest.raises(SourceContractError, match=message):
         src._extract_records(payload, response_key)
+
+
+def test_batch_mode_honours_limit(transport) -> None:
+    transport(lambda req: httpx.Response(200, json=[1, 2, 3]))
+    src = id_based_api_source("https://api.test", "/items")
+
+    assert [r["data"] for r in src.fetch({}, limit=2)] == [1, 2]
+    assert len(src.fetch({})) == 3
+
+
+@pytest.mark.parametrize("payload, kind", [("oops", "str"), (7, "int"), (False, "bool")])
+def test_an_answer_that_is_no_list_is_refused_without_its_value(payload, kind) -> None:
+    with pytest.raises(TypeError) as err:
+        IDBasedAPISource._extract_records(payload, None)
+    assert str(err.value) == f"id_based_api: the response is a JSON {kind}, not a list"
+
+
+def test_a_null_answer_is_no_records() -> None:
+    assert IDBasedAPISource._extract_records(None, None) == []
 
 
 def test_the_key_list_is_cut_at_ten() -> None:

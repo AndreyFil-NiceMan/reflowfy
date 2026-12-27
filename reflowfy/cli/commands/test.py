@@ -2,8 +2,7 @@
 
 One execution path serves both plain pipelines and PushPipelines: each "batch" (a
 single run, or one job of a PushPipeline) goes through :func:`run_batch`, and everything
-else is presentation. That matters because the reporting below is the whole
-point of the command, and it used to be written twice.
+else is presentation: the reporting below is the whole point of the command.
 
 Planning, fetching, transforming and sending go through the same loop
 ``reflowfy.testing`` uses (``reflowfy.testing.runner.execute``), which drives the
@@ -31,7 +30,7 @@ if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotation
     from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.cli.utils import console, error_text, masked, quiet_loading
 from reflowfy.core.authoring_checks import refuse_unplannable
-from reflowfy.core.exceptions import PipelineError
+from reflowfy.core.exceptions import PipelineError, TransformationError
 from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.planning import ResolvedPlan, chunk
@@ -42,7 +41,6 @@ from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.record_rate import JobPacer, LocalBucket, log_paced, tokens_for
 from reflowfy.sources.static import StaticSource
 from reflowfy.observability.logging import TextFormatter, get_logger, setup_logging
-from reflowfy.core.exceptions import TransformationError
 from reflowfy.core.record_steps import top_skip_reasons
 from reflowfy.core.start_buffer import (
     ORIGIN_DESTINATION,
@@ -187,9 +185,9 @@ def _send_job(
     job_params: Dict[str, Any],
     opts: TestOptions,
     report: BatchReport,
-    indent: str = "",
-    rates: Optional[RunRates] = None,
-    pipeline: Any = None,
+    indent: str,
+    rates: RunRates,
+    pipeline: "AbstractPipeline[Any]",
 ) -> None:
     """Send one job's records to its own resolved destination.
 
@@ -199,7 +197,6 @@ def _send_job(
     job and stops the batch.
     """
     console.print(f"{indent}[bold]📤 Destination:[/bold] {summarize(destination, opts.verbose)}")
-    rates = rates if rates is not None else RunRates()
     pacer = rates.record_pacer(destination, records)
     paced: Dict[str, float] = {}  # the job's rate wait, when its send started
 
@@ -277,7 +274,7 @@ def run_batch(
     Never raises: the failure is captured on the report so the caller decides
     whether to stop or carry on to the next batch.
     """
-    from reflowfy.testing.cassette import Session, activate, current_session
+    from reflowfy.testing.cassette import Session, session_in_use
     from reflowfy.testing.runner import execute, private_copy
 
     report = BatchReport(label=label)
@@ -326,12 +323,8 @@ def run_batch(
     # Nothing is mocked here: a preview talks to the real systems.
     token = _batch.set((report, indent))  # where a pipeline started at a call reports
     try:
-        active = current_session()
-        if active is not None:
-            go(active)
-        else:
-            with activate(Session("passthrough")) as session:
-                go(session)
+        with session_in_use("passthrough") as session:
+            go(session)
     finally:
         _batch.reset(token)
 
@@ -760,7 +753,7 @@ def register(app: typer.Typer) -> None:
                         by_step[step.name] = by_step.get(step.name, 0) + step.records_skipped
             outcome += (
                 f", {total_skipped} skipped ("
-                + ", ".join(f"{name}: {n}" for name, n in by_step.items())
+                + ", ".join(f"{escape(name)}: {n}" for name, n in by_step.items())
                 + ")"
             )
         if records_failed:
@@ -843,11 +836,13 @@ def record_fixture_file(
     if recorded.source_calls:
         console.print(f"[green]✓ Recorded {len(recorded.source_calls)} source call(s)[/green]")
     if recorded.frozen_steps:
-        console.print(f"[green]✓ Frozen step(s): {', '.join(recorded.frozen_steps)}[/green]")
+        console.print(
+            f"[green]✓ Frozen step(s): {escape(', '.join(recorded.frozen_steps))}[/green]"
+        )
     skipped = expected["records_skipped"]
     outcome = f"{would_send} would be sent"
     if skipped:
-        outcome += f", {skipped} skipped ({top_skip_reasons(expected['skip_reasons'])})"
+        outcome += f", {skipped} skipped ({escape(top_skip_reasons(expected['skip_reasons']))})"
     console.print(f"[green]✓ {outcome}[/green]")
     console.print(f"[bold green]✅ Fixture written: {path}[/bold green]")
     for note in recorded.notes:

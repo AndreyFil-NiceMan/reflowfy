@@ -158,7 +158,7 @@ def _pipeline(
     name: str,
     *,
     transforms: Optional[List[BaseTransformation]] = None,
-    destination: Optional[AsyncMock] = None,
+    destination: Any = None,
     params_type: Any = RuntimeParams,
     source_error: Optional[BaseException] = None,
     batch_size: int = 10,
@@ -736,6 +736,25 @@ class TestRun:
         assert result.exit_code == 0, result.output
         assert "2 skipped (skip_odd: 2)" in result.output
         assert "cli_keep_all:" not in result.output
+
+    def test_brackets_in_a_skip_reason_and_a_step_name_are_printed(self, tmp_path):
+        @transformation("cli_step [/x]", per_record=True)
+        def bracketed(record: Any, runtime_params: Any) -> Any:
+            if record["data"]["id"] == 1:
+                raise SkipRecord("bad path [/data/x]")
+            return record
+
+        _pipeline("cli_brackets", transforms=[bracketed()])
+        result = invoke("cli_brackets", "--no-input")
+        assert result.exit_code == 0, result.output
+        assert "skipped 1: bad path [/data/x]" in result.output
+        assert "1 skipped (cli_step [/x]: 1)" in result.output
+
+        _pipeline("cli_brackets_kept", transforms=[bracketed()], destination=console_destination())
+        save = ["cli_brackets_kept", "--no-input", "--save-fixture", str(tmp_path / "f.json")]
+        assert "1 skipped ('bad path [/data/x]' x1)" in invoke(*save).output
+        frozen = invoke(*save, "--freeze-step", "cli_step [/x]")
+        assert "Frozen step(s): cli_step [/x]" in frozen.output
 
     def test_skip_record_in_json(self):
         _pipeline("cli_skip_json", transforms=[skip_odd()])

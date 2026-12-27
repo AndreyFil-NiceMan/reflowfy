@@ -17,13 +17,17 @@ from rich.markup import escape
 
 from reflowfy.cli.utils import console, error_text, masked
 from reflowfy.core.authoring_checks import HookResultError
-from reflowfy.core.exceptions import DestinationError, PipelineError, SkipRecord
+from reflowfy.core.exceptions import (
+    DestinationError,
+    PipelineError,
+    SkipRecord,
+    TransformationError,
+)
 from reflowfy.destinations.record import RecordDestinationError
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.core.start_buffer import StartRequest
 from reflowfy.execution.kept_records import KeptRecord
 from reflowfy.execution.transformation_runner import SKIPPED_MODE, AppliedStep
-from reflowfy.core.exceptions import TransformationError
 
 # Repr length beyond which a source/destination is truncated at verbosity 0.
 # A mock source's repr embeds every record it holds; dumping that before the
@@ -358,7 +362,7 @@ def render_steps(report: BatchReport, opts: TestOptions, indent: str = "") -> No
     if isinstance(error, TransformationError):
         received = f"{error.records_in} records in" if error.records_in is not None else ""
         console.print(
-            f"{indent}  [red]✗[/red] [bold red]{error.transformation_name}[/bold red]  "
+            f"{indent}  [red]✗[/red] [bold red]{escape(error.transformation_name)}[/bold red]  "
             f"[red]{received} → failed[/red]"
         )
 
@@ -375,7 +379,7 @@ def _render_step_lines(totals: List[StepTotal], jobs: int, opts: TestOptions, in
         if step.mode == SKIPPED_MODE:
             # Shown whatever the verbosity: "why didn't my step run?" is the question.
             console.print(
-                f"{indent}  [dim]– {step.name}  not applied{some} "
+                f"{indent}  [dim]– {escape(step.name)}  not applied{some} "
                 f"(should_apply_transformation declined it)[/dim]"
             )
             continue
@@ -393,12 +397,12 @@ def _render_step_lines(totals: List[StepTotal], jobs: int, opts: TestOptions, in
             timing = f"  [dim]{step.duration * 1000:.1f}ms, {mode}[/dim]"
         marker = "[green]✓[/green]"
         line = (
-            f"{indent}  {marker} [bold]{step.name}[/bold]  "
+            f"{indent}  {marker} [bold]{escape(step.name)}[/bold]  "
             f"{step.records_in} → {step.records_out} records  ({change}){some}{timing}"
         )
         console.print(line)
         for reason, times in sorted((step.skip_reasons or {}).items(), key=lambda kv: -kv[1]):
-            console.print(f"{indent}    [dim]skipped {times}: {reason}[/dim]")
+            console.print(f"{indent}    [dim]skipped {times}: {escape(reason)}[/dim]")
         if step.kept:
             console.print(
                 f"{indent}    [yellow]set {len(step.kept)} failed record(s) aside "
@@ -433,7 +437,7 @@ def render_failure(exc: BaseException, opts: TestOptions, indent: str = "") -> N
         position = f"#{exc.step_index + 1} " if exc.step_index is not None else ""
         console.print(
             f"\n{indent}[bold red]❌ Transformation {position}failed:[/bold red] "
-            f"[bold]{exc.transformation_name}[/bold]"
+            f"[bold]{escape(exc.transformation_name)}[/bold]"
         )
     elif isinstance(exc, RecordDestinationError):
         # Its message names the destination, the record's position and the type; the
@@ -522,7 +526,7 @@ def render_params(params: Dict[str, Any], opts: TestOptions, indent: str = "") -
     console.print(f"\n{indent}[bold]🔧 runtime_params:[/bold]")
     shown = masked(params)
     for key in sorted(shown):
-        console.print(f"{indent}  [dim]{key}[/dim] = {escape(repr(shown[key]))}")
+        console.print(f"{indent}  [dim]{escape(key)}[/dim] = {escape(repr(shown[key]))}")
 
 
 def _render_failure_of(
@@ -580,7 +584,7 @@ def render_starts(report: BatchReport, indent: str = "") -> None:
     verb = "production would start" if report.children else "would start"
     for request in report.started_pipelines:
         what = f"{request.record_count} records" if request.records is not None else "no records"
-        params = f", params {masked(request.params)}" if request.params else ""
+        params = f", params {escape(str(masked(request.params)))}" if request.params else ""
         console.print(f"{indent}[cyan]→ {verb} {request.pipeline} ({what}{params})[/cyan]")
 
 

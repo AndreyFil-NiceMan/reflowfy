@@ -21,8 +21,6 @@ from reflowfy.execution.job_runner import preview_runtime_params
 
 def _is_json_object(text: object) -> bool:
     """True for text that parses as one JSON object (``{"id": 1}``)."""
-    import json
-
     try:
         return isinstance(json.loads(str(text)), dict)
     except ValueError:
@@ -68,8 +66,6 @@ def load_from_path(path: Path) -> None:
 
 def _pipelines_in_file(path: Path) -> List["AbstractPipeline[Any]"]:
     """The registered pipelines whose class is defined in ``path``."""
-    import sys
-
     from reflowfy.core.registry import pipeline_registry
 
     found: List["AbstractPipeline[Any]"] = []
@@ -459,7 +455,6 @@ def collect_params(
                 )
             no_input = True
             _use_default(param, params, "there is no input to prompt for it")
-            continue
 
     return params
 
