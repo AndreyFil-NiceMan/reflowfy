@@ -893,6 +893,47 @@ def test_a_fixture_of_an_earlier_release_still_matches(tmp_path):
     assert run_fixture(path).ok
 
 
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "lookup failed " + "x" * 148 + " postgresql://bob:SEKRET1@db/x is away",  # cut in the login
+        "404 for 'http://h.test/u?api_key=SEKRET1' "
+        + "y" * 120
+        + " see https://docs.test/404/more",
+        "z" * 150 + " http://bob:p@h.test/x " + "z" * 60,  # longer once it is masked
+    ],
+)
+def test_a_reason_that_1_3_0_cut_before_it_masked_it_is_the_same_reason(tmp_path, reason):
+    """Masked after the cut it is another text, and half a URL shows its password."""
+
+    @transformation("fx_cut_skip", per_record=True)
+    def skip(record, runtime_params):
+        if record["data"]["id"] == 2:
+            raise SkipRecord(reason)
+        return record
+
+    class Cut(AbstractPipeline[RuntimeParams]):
+        name = "fx_cut"
+
+        def define_source(self, runtime_params):
+            return MockSource(data=[{"id": 1}, {"id": 2}])
+
+        def define_transformations(self, records, runtime_params):
+            return [skip]
+
+        def define_destination(self, records, runtime_params):
+            return kafka_destination(topic="t", bootstrap_servers="kafka:9092")
+
+    fixture = load_fixture(record_fixture("fx_cut").save(tmp_path / "f.json"))
+    fixture.expected["skip_reasons"] = {reason[:200]: 1}
+    result = replay(fixture)
+    assert diff_fixture(result, fixture) == []
+
+    fixture.expected["skip_reasons"] = {("another " + reason)[:200]: 1}
+    lines = diff_fixture(result, fixture)
+    assert lines and "another" in str(lines) and "SEKRET" not in str(lines)
+
+
 def test_secrets_of_a_run_and_of_its_fixture_are_masked_alike(tmp_path, monkeypatch):
     """An object is opened only on its way to JSON, and masking a text twice can hide more."""
     monkeypatch.setenv("FX_PW", "hunter2")

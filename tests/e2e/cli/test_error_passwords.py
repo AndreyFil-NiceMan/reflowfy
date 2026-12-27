@@ -1,5 +1,6 @@
 """What ``reflowfy test`` prints of an error that quotes a connection URL."""
 
+import json
 from typing import Any
 
 from tests.cli.conftest import Project
@@ -145,6 +146,15 @@ def test_a_replay_that_fails_prints_no_password(project: Project) -> None:
     fixture.write_text(fixture.read_text().replace('"***"', '"a"', 1))
     same = run("--fixture", "ok.json")
     assert same.code == 0, str(same)
+
+    # 1.3.0 cut a reason to skip at 200 characters as it was: here before the @ of a URL.
+    old = json.loads(fixture.read_text())
+    cut = ("y" * 177 + " postgresql://u:SEKRET1@db/x")[:200]
+    old["expected"]["skip_reasons"] = {cut: 1}
+    (project.path / "old.json").write_text(json.dumps(old))
+    differs = run("--fixture", "old.json")
+    assert differs.code == 1 and "yyy" in differs.text, str(differs)
+    assert "SEKRET" not in differs.text, str(differs)
 
     for failed in (
         run("--fixture", "ok.json", step=RAISES),

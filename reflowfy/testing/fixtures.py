@@ -20,6 +20,7 @@ answers and the expectation always agree with each other.
 
 import copy
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,6 +30,7 @@ import reflowfy
 from reflowfy.core.authoring_checks import refuse_unplannable
 from reflowfy.core.exceptions import failure_type
 from reflowfy.core.literal import literal_params
+from reflowfy.core.record_steps import MAX_SKIP_REASON_LENGTH
 from reflowfy.core.runtime_params import FRAMEWORK_KEYS
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.core.secrets import (
@@ -277,11 +279,27 @@ def _masked(key: str, pinned: Any) -> Any:
     return mask_url_passwords_in(pinned)
 
 
+def _as_now(expected: Dict[str, int], actual: Dict[str, int]) -> Dict[str, int]:
+    """``expected`` with the reasons 1.3.0 cut before it masked them as a run gives them now.
+    The start of such a reason is all its fixture knows: it is the run's reason that starts so.
+    A URL at the cut is left out, for half of one has no ``@`` to tell its password by."""
+    now: Dict[str, int] = {}
+    for reason, times in expected.items():
+        if len(reason) >= MAX_SKIP_REASON_LENGTH and reason not in actual:
+            start = mask_url_passwords_in_text(re.sub(r"\S*://\S*$", "", reason)) or ""
+            like = [r for r in actual if start and (r.startswith(start) or start.startswith(r))]
+            reason = like[0] if len(like) == 1 else f"{start}…"
+        now[reason] = now.get(reason, 0) + times
+    return now
+
+
 def _diff_pinned(key: str, expected: Any, actual: Any) -> List[str]:
     """The differences under ``key``, which quote no secret. A fixture of an earlier release
     can hold one that a run now hides: only that is no difference."""
     if not diff_values(expected, actual, key):
         return []
+    if key == "skip_reasons":
+        expected = _as_now(expected or {}, actual)
     return diff_values(_masked(key, expected), _masked(key, actual), key)
 
 
