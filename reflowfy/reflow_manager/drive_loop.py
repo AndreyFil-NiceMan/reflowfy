@@ -40,7 +40,14 @@ from reflowfy.store.states import JobState, ExecutionState
 
 logger = logging.getLogger(__name__)
 
-CHECKPOINT_POLL_INTERVAL = 2.0  # seconds between drive-loop polls when nothing can be sent
+CHECKPOINT_POLL_INTERVAL = 2.0  # most seconds between drive-loop polls when nothing can be sent
+
+# While jobs are in flight it polls sooner when their end is near (DriveLoop._drain_wait), so
+# a run ends promptly and a fast pool never empties its window. Never sooner than this, nor
+# than POLL_COST_FACTOR times what the pass took, so slow passes (many jobs to count, many
+# runs open) space out.
+DRAIN_POLL_SECONDS = 0.1
+POLL_COST_FACTOR = 10
 
 # Phase 2 is a continuous loop, not a batch barrier: it keeps up to this many jobs
 # in flight (dispatched or running) and tops the window up as jobs finish. This is
@@ -170,6 +177,9 @@ class LoopState:
     finished: int = -1
     lease_checked_at: float = 0.0
     parked_sent: int = 0
+    wait: float = 0.0  # the last _drain_wait; 0 after a send
+    waited_at: Optional[float] = None  # when that was, and with how many jobs finished
+    waited_finished: int = 0
     #: The manager hands out record tokens at dispatch, so nothing is sent ahead of one.
     rate_scheduler: bool = field(
         default_factory=lambda: os.getenv("REFLOWFY_RATE_SCHEDULER") == "1"
@@ -627,6 +637,25 @@ class DriveLoop:
         loop.slot_rate, loop.slot_due = rate, now + delay
         return bool(delay <= 0)
 
+    def _drain_wait(self, loop: LoopState, began: float, in_flight: int, pending: int) -> float:
+        """Seconds until the next pass while ``in_flight`` jobs run on the workers.
+
+        Half the time they last at the pace jobs finished since the last wait, so a window
+        that lasts four seconds or more is polled no more often than
+        ``CHECKPOINT_POLL_INTERVAL``. That pace says nothing when no job finished, or when
+        the last jobs were only just sent: then a short wait, doubled each time.
+        """
+        now = time.time()
+        finished = loop.finished - loop.waited_finished
+        if loop.waited_at is not None and finished > 0 and (pending or loop.wait):
+            wait = in_flight * (now - loop.waited_at) / finished / 2
+        else:
+            wait = loop.wait * 2
+        wait = max(wait, DRAIN_POLL_SECONDS, (now - began) * POLL_COST_FACTOR)
+        loop.wait = min(wait, CHECKPOINT_POLL_INTERVAL)
+        loop.waited_at, loop.waited_finished = now, loop.finished
+        return loop.wait
+
     async def _drive_step(
         self,
         execution_id: str,
@@ -637,6 +666,7 @@ class DriveLoop:
         loop: LoopState,
     ) -> Optional[Tuple[int, int, int]]:
         """One pass of the drive loop. Returns the final counts when the loop should end."""
+        began = time.time()
         # Only a previous pass that observed a pending job and a free slot sets a
         # future deadline. Check control state on every poll while that token accrues.
         # Keep lease renewals and job scans on separate deadlines.
@@ -735,13 +765,17 @@ class DriveLoop:
                     execution_id, rate_limit_key, effective_rate_limit, driver_id, jobs, estimate
                 )
                 self._sync_counts_from_db(execution_id)
-        if not sent:
+        if sent:
+            loop.wait = 0.0
+        else:
             # Window full, nothing pending, or the send failed: wait, but return the
             # pooled connection first (the count query opened a transaction; holding it
             # across the sleep pins a connection per execution and exhausts the pool
             # when schedules overlap).
             self.job_manager.db.commit()
             sleep_for = CHECKPOINT_POLL_INTERVAL
+            if in_flight and not loop.record_rate:
+                sleep_for = self._drain_wait(loop, began, in_flight, counts[JobState.PENDING])
             if (
                 loop.rate_scheduler
                 and counts[JobState.PENDING]
