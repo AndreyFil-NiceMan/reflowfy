@@ -2,6 +2,7 @@
 `init` on a broken install, and the `reflowfy test` failure/step renderers."""
 
 import importlib.util
+import os
 import sys
 import types
 from pathlib import Path
@@ -11,6 +12,7 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
+from reflowfy.core.exceptions import TransformationError
 from reflowfy.core.planning import PlannedJob
 from reflowfy.cli.commands import test as test_cmd
 from reflowfy.cli.commands import preview_report as report_mod
@@ -18,7 +20,7 @@ from reflowfy.cli.commands import preview_inputs as inputs_mod
 from reflowfy.cli.commands.preview_report import BatchReport
 from reflowfy.cli.commands.preview_report import TestOptions as Opts
 from reflowfy.cli.main import app
-from reflowfy.cli.utils import console
+from reflowfy.cli.utils import console, get_package_path
 from reflowfy.core.exceptions import PipelineError, SkipRecord
 from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.core.registry import pipeline_registry
@@ -27,7 +29,6 @@ from reflowfy.destinations.console import console_destination
 from reflowfy.execution.transformation_runner import AppliedStep
 from reflowfy.sources.mock import MockSource
 from reflowfy.transformations.base import BaseTransformation
-from reflowfy.core.exceptions import TransformationError
 from reflowfy.transformations.registry import transformation_registry
 from test_cli_deploy_unit import BASE, calls, deploy  # type: ignore[import-not-found]  # noqa: F401
 import reflowfy.cli.project as project_mod
@@ -43,8 +44,6 @@ def test_the_cli_reads_the_project_env_file_on_startup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`reflowfy` run from a project root picks up its .env (REGISTRY, KAFKA_..., ...)."""
-    import os
-
     import reflowfy.cli.main as main_mod
 
     probe = "REFLOWFY_GAPS_DOTENV_PROBE"
@@ -61,6 +60,29 @@ def test_the_cli_reads_the_project_env_file_on_startup(
         assert os.environ.get(probe) == "from-dotenv"
     finally:
         os.environ.pop(probe, None)
+
+
+@pytest.mark.parametrize("module", ["cli/main.py", "reflow_manager/env_file.py"])
+def test_the_env_file_is_looked_for_from_the_current_folder_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module: str
+) -> None:
+    """The search started at the installed package: a command run elsewhere read the settings,
+    and the passwords, of the project whose .venv holds it."""
+    installed = tmp_path / "other" / ".venv" / "module.py"
+    installed.parent.mkdir(parents=True)
+    installed.write_text((get_package_path() / module).read_text())
+    (tmp_path / "other" / ".env").write_text("ENV_PROBE_OTHER=other\n")
+    folder = tmp_path / "mine" / "src" / "pipelines"
+    folder.mkdir(parents=True)
+    (tmp_path / "mine" / ".env").write_text("ENV_PROBE_MINE=mine\n")
+    monkeypatch.chdir(folder)
+
+    spec = importlib.util.spec_from_file_location("env_search_probe", installed)
+    assert spec is not None and spec.loader is not None
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
+
+    assert os.environ.get("ENV_PROBE_MINE") == "mine"
+    assert "ENV_PROBE_OTHER" not in os.environ
 
 
 # ----- build / deploy validation ------------------------------------------------------
@@ -112,35 +134,35 @@ def test_deploy_rejects_an_unparseable_database_url(
 # ----- init on a broken install ---------------------------------------------------------
 
 
-def test_init_still_scaffolds_a_project_when_the_package_files_are_unreadable(
+def test_init_fails_when_a_package_file_is_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def broken() -> Path:
-        raise OSError("package data missing")
+    monkeypatch.setattr(project_mod, "get_package_path", lambda: tmp_path / "no_package")
 
-    monkeypatch.setattr(project_mod, "get_package_path", broken)
-    monkeypatch.setattr(console, "_width", 300)
+    result = runner.invoke(app, ["init", str(tmp_path / "proj"), "--no-lock"])
 
-    result = runner.invoke(app, ["init", str(tmp_path / "proj"), "--name", "orders_sync"])
+    assert result.exit_code == 1, result.output
+    assert "Could not make the project" in result.output
+    assert "pipeline_template.py" in result.output
+    assert "initialized!" not in result.output
 
-    assert result.exit_code == 0, result.output
-    project = tmp_path / "proj" / "src"
-    fallback = (project / "pipelines" / "orders_sync.py").read_text()
-    assert "class OrdersSync(AbstractPipeline):" in fallback
-    for what in (
-        "example source",
-        "example destination",
-        "example transformation",
-        "example_query.sql",
-        "example_query.json",
-        "Dockerfiles",
-        "pyproject.toml",
-        ".env",
-    ):
-        assert (
-            f"Could not create {what}" in result.output or f"Could not copy {what}" in result.output
-        )
-    assert not (project / "sources" / "example_source.py").exists()
+
+@pytest.mark.parametrize(
+    "blocked",
+    ["tests/conftest.py", "Dockerfile.api", "pyproject.toml", ".env", "AGENTS.md"],
+)
+def test_init_fails_when_a_file_cannot_be_written(tmp_path: Path, blocked: str) -> None:
+    """It warned, said "Project initialized!" and exited 0."""
+    path = tmp_path / "proj" / blocked
+    path.parent.mkdir(parents=True)
+    path.symlink_to(tmp_path / "gone" / "file")  # writing through it fails, for root too
+
+    result = runner.invoke(app, ["init", str(tmp_path / "proj"), "--no-lock"])
+
+    assert result.exit_code == 1, result.output
+    assert result.output.count("Could not make the project") == 1
+    assert "No such file" in result.output
+    assert "initialized!" not in result.output
 
 
 # ----- `reflowfy test` renderers --------------------------------------------------------

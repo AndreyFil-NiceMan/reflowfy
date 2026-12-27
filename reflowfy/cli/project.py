@@ -1,7 +1,5 @@
-"""What `build`, `deploy`, `check` and `init` agree on about a Reflowfy project.
-
-The image names, the Helm release, the registry requirement and where a bundled
-template is found used to be written into each command separately.
+"""What `build`, `deploy`, `check` and `init` agree on about a Reflowfy project:
+the image names, the Helm release, the registry requirement and where a template is found.
 """
 
 import os
@@ -41,17 +39,25 @@ def require_registry(registry: Optional[str]) -> str:
 
 
 def template_path(name: str) -> Path:
-    """A file under ``reflowfy/templates``: the installed package's, else the source
-    tree's (running from a checkout). May not exist; callers check."""
-    bundled = get_package_path() / "templates" / name
-    return bundled if bundled.exists() else Path("reflowfy/templates") / name
+    """A file under ``reflowfy/templates``: may not exist; callers check."""
+    return get_package_path() / "templates" / name
+
+
+def dockerfile_path(service: str) -> Path:
+    """The Dockerfile one service is built from: the project's own, else the package's."""
+    own = Path(f"Dockerfile.{service}")
+    return own if own.exists() else template_path(own.name)
+
+
+def pipelines_dir(base: Path) -> Path:
+    """The folder under ``base`` that the services load pipelines from."""
+    return base.joinpath(*os.getenv("PIPELINE_MODULE", "pipelines").split("."))
 
 
 def _has_pipelines(folder: Path) -> bool:
     """Whether the services would find a project's pipelines in ``folder``."""
-    module = os.getenv("PIPELINE_MODULE", "pipelines")
     try:
-        return folder.joinpath(*module.split(".")).is_dir()
+        return pipelines_dir(folder).is_dir()
     except OSError:  # a folder of somebody else's
         return False
 

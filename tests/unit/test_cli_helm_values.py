@@ -649,7 +649,7 @@ class TestInit:
         harness.runner.invoke(harness.app, init)
         assert path.read_text() == "worker: {}\n"
 
-    def test_a_file_in_the_way_is_a_warning(self, calls):
+    def test_a_file_in_the_way_is_an_error(self, calls):
         Path("deploy").write_text("")
         result = harness.runner.invoke(harness.app, ["init", ".", "--no-lock", "--agent", "none"])
-        assert result.exit_code == 0 and "Could not create deploy/values.yaml" in result.output
+        assert result.exit_code == 1 and "Could not make the project" in result.output

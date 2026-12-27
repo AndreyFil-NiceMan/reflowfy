@@ -1,0 +1,80 @@
+feature = "The command line: what the audit of 2026-12-27 found there"
+no_plan = "bug fixes and removals: the audited findings, each one picked by the user on 2026-12-27"
+
+[[cover]]
+what = """--postgres-image takes a registry with a port and an image pinned by digest. The port was
+read as the tag, and the digest was cut in two"""
+crosses = "nothing"
+source = ["reflowfy/cli/commands/deploy.py"]
+unit = [
+    "tests/unit/test_cli_deploy_unit.py::TestHelmCommand::test_a_postgres_image_with_a_digest",
+    "tests/unit/test_cli_deploy_unit.py::TestHelmCommand::test_custom_postgres_image",
+]
+e2e = ["tests/e2e/cli/test_deploy_values.py::test_mistakes_stop_before_helm"]
+e2e_exempt = { "reflowfy/cli/commands/deploy.py:505" = "only an install whose Helm chart is missing gets here; unit-tested" }
+[cover.observability]
+none = "The deploy command prints the settings it sends, as before."
+
+[[cover]]
+what = """reflowfy new and init write UTF-8 whatever the locale, and new pipeline writes where
+PIPELINE_MODULE says the services look"""
+crosses = "nothing"
+source = [
+    "reflowfy/cli/commands/new_cmd.py",
+    "reflowfy/cli/commands/init_cmd.py",
+    "reflowfy/cli/project.py",
+]
+unit = [
+    "tests/unit/test_cli_build_run_new.py::TestNew::test_files_are_utf_8_whatever_the_locale",
+    "tests/unit/test_cli_build_run_new.py::TestNew::test_a_new_pipeline_goes_where_the_services_look",
+]
+e2e = [
+    "tests/e2e/cli/test_agent_context.py::test_the_scaffolded_context_is_there_and_its_example_pipeline_runs",
+    "tests/e2e/cli/test_deploy_values.py::test_init_writes_the_values_file",
+]
+[cover.observability]
+none = "The command prints the path it wrote, as before."
+
+[[cover]]
+what = """Each image is built from the project's own Dockerfile when it has that one, else from the
+package's. One folder was chosen for all three"""
+crosses = "nothing"
+source = [
+    "reflowfy/cli/commands/build.py",
+    "reflowfy/cli/project.py",
+    "reflowfy/cli/utils.py",
+]
+unit = [
+    "tests/unit/test_cli_build_run_new.py::TestUtils::test_each_image_is_built_from_the_projects_dockerfile_or_the_packages",
+]
+e2e = ["tests/e2e/cli/test_cli_against_services.py::test_build_builds_the_three_images"]
+[cover.observability]
+none = "build prints the Dockerfile it uses for each image, as before."
+
+[[cover]]
+what = """The CLI and the manager look for .env from the current folder up. The search started at the installed
+package, so a command run elsewhere read the settings, and the passwords, of the project whose .venv holds it"""
+crosses = "nothing"
+source = ["reflowfy/cli/main.py", "reflowfy/reflow_manager/env_file.py"]
+unit = ["tests/unit/test_cli_gaps.py::test_the_env_file_is_looked_for_from_the_current_folder_up"]
+e2e = ["tests/e2e/cli/test_deploy_values.py::test_init_writes_the_values_file"]
+[cover.observability]
+none = "It changes which settings file is read at startup; no new outcome."
+
+[[cover]]
+what = """reflowfy init stops with one error and exit 1 when a file of the package is missing or one of the
+project cannot be written. It warned, said "Project initialized!" and exited 0"""
+crosses = "nothing"
+source = ["reflowfy/cli/commands/init_cmd.py"]
+unit = [
+    "tests/unit/test_cli_gaps.py::test_init_fails_when_a_file_cannot_be_written",
+    "tests/unit/test_cli_gaps.py::test_init_fails_when_a_package_file_is_missing",
+    "tests/unit/test_cli_helm_values.py::TestInit::test_a_file_in_the_way_is_an_error",
+]
+e2e = [
+    "tests/e2e/cli/test_deploy_values.py::test_init_writes_the_values_file",
+    "tests/e2e/cli/test_cov_a_cli_commands.py::test_init_again_keeps_the_users_files",
+    "tests/e2e/cli/test_cov_a_cli_commands.py::test_init_options",
+]
+[cover.observability]
+none = "A command on the user's machine: the error on the screen and the exit code are what it tells."

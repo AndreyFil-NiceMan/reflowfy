@@ -4,7 +4,7 @@
 
 | Command | What it does |
 | --- | --- |
-| `reflowfy init [path] --name --lock/--no-lock` | Scaffold a project: `src/pipelines`, `sources`, `destinations`, `transformations`, `queries`, `pyproject.toml`, `uv.lock`, three Dockerfiles, `.env`, `docker-compose.yml`, starter tests. |
+| `reflowfy init [path] --name --lock/--no-lock` | Scaffold a project: `src/pipelines`, `sources`, `destinations`, `transformations`, `queries`, `pyproject.toml`, `uv.lock`, three Dockerfiles, `.env`, `docker-compose.yml`, starter tests. A file that cannot be written stops it with an error (exit 1); only a failed `uv lock` is a warning. |
 | `reflowfy new pipeline <name> [--push]` | Scaffold a pipeline and its test. `--push` makes a `PushPipeline`. |
 | `reflowfy new source \| destination \| transformation <name>` | Scaffold a reusable component. |
 | `reflowfy test <pipeline or file>` | Run a pipeline locally, no Docker (see below). |
@@ -16,6 +16,8 @@
 | `reflowfy analytics init \| status` | Create or check the tables of the run history in ClickHouse. |
 | `reflowfy skill install [--docs-url URL]` | Give a project's coding agents `AGENTS.md`, the Reflowfy skill and the docs server. |
 | `reflowfy version` or `-v` | Print the version. |
+
+Every command reads the `.env` of the current folder, or of the nearest folder above it that has one.
 
 ## `reflowfy test`
 

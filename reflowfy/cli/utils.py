@@ -44,14 +44,6 @@ def get_helm_chart_path() -> Path:
     )
 
 
-def get_dockerfiles_path() -> Path:
-    """Where `build` finds the Dockerfiles: the project's own, else the package's."""
-    if Path("Dockerfile.api").exists() or Path("Dockerfile.reflow-manager").exists():
-        return Path(".")
-
-    return get_package_path() / "templates"
-
-
 def check_uv_project(project_dir: Path = Path(".")) -> None:
     """Exit with a clear message unless the project has pyproject.toml and uv.lock.
 
@@ -199,8 +191,7 @@ def quiet_loading(ctx: typer.Context) -> None:
 def masked(params: Dict[str, Any]) -> Dict[str, Any]:
     """``params`` as the CLI may print them: credential-named values and URL passwords hidden.
 
-    ``reflowfy test -p api_token=…`` used to echo the token on the Params line, the
-    ``--param`` line, the -v ``runtime_params`` dump and ``--json`` (CI logs keep them).
+    CI logs keep what ``reflowfy test`` prints, and with it ``-p api_token=…``.
     """
     from reflowfy.core.secrets import redact_config
 

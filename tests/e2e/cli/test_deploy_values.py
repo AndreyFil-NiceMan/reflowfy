@@ -302,4 +302,4 @@ def test_init_writes_the_values_file(project, tmp_path):
     values.parent.rmdir()
     values.parent.write_text("a file in the way")
     blocked = project.cli("init", "shop", "--no-lock", "--agent", "none", cwd=tmp_path)
-    assert blocked.code == 0 and "Could not create deploy/values.yaml" in flat(blocked)
+    assert blocked.code == 1 and "Could not make the project" in flat(blocked), str(blocked)
