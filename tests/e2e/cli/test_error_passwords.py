@@ -102,6 +102,7 @@ def test_a_failed_test_run_prints_no_password(project: Project) -> None:
             ("cli_pw_step", "--json"),
             ("cli_pw_step", "-vv"),
             ("cli_pw_route",),
+            ("cli_pw_route", "--json"),
             ("cli_pw_params",),
             ("cli_pw_step", "--save-fixture", "pw.json"),
             (str(broken),),
@@ -132,7 +133,8 @@ def test_a_replay_that_fails_prints_no_password(project: Project) -> None:
     for failed in (
         run("--fixture", "ok.json", step=RAISES),
         run("--fixture", "ok.json", params=RAISES),
-        run("--no-input", "--json", step=RAISES),  # the cause of the step's error
+        run("--fixture", "ok.json", "--update-fixture", step=RAISES),
+        run("--no-input", "--json", step=RAISES),
     ):
         assert failed.code == 1, str(failed)
         assert "SEKRET1" not in failed.text, str(failed)
