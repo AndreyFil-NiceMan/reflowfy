@@ -5,7 +5,7 @@
 import { useMemo, useState } from 'react'
 import type { FoundRecords } from '../api/schema'
 import type { Pipeline, PipelineParameter, RunOptions } from '../api/types'
-import { dayOf } from './day'
+import { dayOf, fieldText, isSent, momentOf, sentText } from './day'
 import { parse, stringify } from './exactJson'
 import { num, plural } from './format'
 
@@ -53,6 +53,9 @@ export const unsetBool = (x: PipelineParameter) => isFlag(x) && !x.required && x
 /** What a list of choices holds for one: its JSON, so that 1 and "1" stay apart. */
 export const choiceKey = (c: unknown) => stringify(c)
 
+/** A value as its field shows it: a moment on the reader's clock, the rest as `asText`. */
+export const shownText = (x: PipelineParameter, v: unknown) => (x.type === 'datetime' && isSent(String(v)) ? fieldText(new Date(String(v))) : asText(v))
+
 /** A choice as it reads: as JSON where its text alone is blank or could be another choice. */
 export const choiceLabel = (x: PipelineParameter, c: unknown) =>
   String(c).trim() === '' || x.choices!.filter((o) => String(o) === String(c)).length > 1 ? stringify(c) : String(c)
@@ -77,7 +80,7 @@ function initialValues(p: Pipeline, from: Record<string, unknown> | undefined): 
   const v: Values = {}
   for (const x of p.parameters) {
     const prior = from?.[x.name]
-    const text = (value: unknown) => (x.choices ? choiceValue(x, value) : asText(value))
+    const text = (value: unknown) => (x.choices ? choiceValue(x, value) : shownText(x, value))
     if (masked(prior)) v[x.name] = isFlag(x) ? boolField(x, x.default) : ''
     else if (fits(x, prior)) v[x.name] = isFlag(x) ? boolField(x, prior) : text(prior)
     else if (isFlag(x)) v[x.name] = boolField(x, x.default)
@@ -116,6 +119,7 @@ function parameterError(x: PipelineParameter, v: string | boolean | undefined): 
   if (x.type === 'int' && !/^-?\d+$/.test(s)) return 'Enter a whole number, e.g. 5000.'
   if (x.type === 'float' && !Number.isFinite(Number(s))) return 'Enter a number, e.g. 2.5.'
   if (x.type === 'date' && !dayOf(s)) return 'Enter a day that exists as YYYY-MM-DD, e.g. 2026-12-27.'
+  if (x.type === 'datetime' && !momentOf(s)) return 'Enter a date and time that exist, e.g. 2026-12-27 17:30:00.'
   if (x.type === 'dict' && !isObject(parseJson(s))) return 'Enter a JSON object, e.g. {"region": "eu"}.'
   if (x.type === 'list' && /^["[{]/.test(s) && !readItems(s)) return 'Not a valid JSON list, e.g. ["a", "b"].'
   return null
@@ -179,6 +183,7 @@ function coerce(x: PipelineParameter, v: string | boolean): unknown {
   if (x.type === 'list') return readList(String(v).trim())
   if (x.type === 'dict') return parseJson(String(v))
   if (x.type === 'date') return String(v).trim()
+  if (x.type === 'datetime') return momentOf(String(v).trim()) && sentText(String(v).trim())
   return v
 }
 
@@ -323,7 +328,9 @@ export function useRunForm(p: Pipeline | undefined, from: Prefill | undefined, l
     if (from?.params[x.name] === null && !nullable && x.default !== undefined && !(x.name in typed.values))
       notes[`p-${x.name}`] = 'That run was given null. Only a queued run can be, so this is the default.'
     if (String(v).trim() === '') continue
-    params[x.name] = coerce(x, v)
+    // A moment that was not touched goes as it was given: a fraction of a second is not shown.
+    const given = [from?.params[x.name], x.default].find((g) => typeof g === 'string' && isSent(g) && shownText(x, g) === v)
+    params[x.name] = x.type === 'datetime' && given ? given : coerce(x, v)
   }
   if (push && !found) params.records = read.records ?? []
   if (prior.note) notes.records = prior.note

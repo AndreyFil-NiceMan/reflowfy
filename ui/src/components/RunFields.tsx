@@ -6,7 +6,7 @@ import type { SearchableSource } from '../api/schema'
 import { failure, searchableSources, useStore } from '../api/store'
 import type { Pipeline, PipelineParameter } from '../api/types'
 import { num, plural } from '../lib/format'
-import { asText, choiceKey, choiceLabel, describeRecords, isFlag, masked, REASON_MAX, unsetBool, type RunForm } from '../lib/runForm'
+import { choiceKey, choiceLabel, describeRecords, isFlag, masked, REASON_MAX, shownText, unsetBool, type RunForm } from '../lib/runForm'
 import { Archaeologist } from './Archaeologist'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
@@ -15,6 +15,7 @@ import { Field, FieldDescription, FieldError, FieldLabel, FieldTitle } from '@/c
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import { DateField } from './DateField'
+import { DateTimeField } from './DateTimeField'
 import { Hint, Pick } from './controls'
 
 const EXAMPLE_RECORDS = JSON.stringify(
@@ -149,6 +150,7 @@ export function ParamFields({ p, form, search }: { p: Pipeline; form: RunForm; s
               key={x.name}
               x={x}
               value={form.values[x.name]}
+              sent={form.params[x.name]}
               note={form.notes[`p-${x.name}`]}
               empty={form.empties[x.name]}
               error={form.show(`p-${x.name}`)}
@@ -197,6 +199,7 @@ export function ExtraParams({ p, form }: { p: Pipeline; form: RunForm }) {
 function ParamField({
   x,
   value,
+  sent,
   note,
   empty,
   error,
@@ -204,6 +207,7 @@ function ParamField({
 }: {
   x: PipelineParameter
   value: string | boolean
+  sent: unknown
   note?: string
   /** What the earlier run gave, where the field shows nothing. */
   empty?: string
@@ -231,7 +235,7 @@ function ParamField({
       </Field>
     )
   }
-  const placeholder = empty ?? (hasDefault ? `Default: ${asText(x.default)}` : undefined)
+  const placeholder = empty ?? (hasDefault ? `Default: ${shownText(x, x.default)}` : undefined)
   const common = {
     id,
     'aria-invalid': Boolean(error),
@@ -260,6 +264,8 @@ function ParamField({
         />
       ) : x.type === 'date' ? (
         <DateField {...common} name={x.name} value={String(value)} placeholder={placeholder ?? 'YYYY-MM-DD'} onChange={onChange} />
+      ) : x.type === 'datetime' ? (
+        <DateTimeField {...common} name={x.name} value={String(value)} placeholder={placeholder ?? 'YYYY-MM-DD HH:MM:SS'} onChange={onChange} />
       ) : (
         <Input
           {...common}
@@ -282,6 +288,7 @@ function ParamField({
               </>
             )}
             {x.description} {!x.choices && (x.type === 'int' || x.type === 'float') ? `(${x.type})` : ''}
+            {x.type === 'datetime' && Boolean(sent) && <span className="num block">Sent as {String(sent)}</span>}
             {x.type === 'list' && 'Commas between the items; quote a number to send it as text.'}
           </>
         )}
