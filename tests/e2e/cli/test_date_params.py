@@ -111,3 +111,11 @@ def test_a_wrong_day_stops_the_test_run(project: Project) -> None:
     empty = project.cli(*given, "since=", env=live_env())
     assert empty.code == 2, str(empty)
     assert "must be a date and time with a zone" in " ".join(empty.text.split())
+
+    # Asked for, the day is asked again; the end of the input leaves the moment out.
+    asked = project.cli(
+        "test", "cli_dates_fine", input="2026-02-30\n2026-12-27\n\n", env=live_env()
+    )
+    assert asked.code == 0, str(asked)
+    assert "date YYYY-MM-DD, required" in asked.text
+    assert "got '2026-02-30'" in " ".join(asked.text.split())
