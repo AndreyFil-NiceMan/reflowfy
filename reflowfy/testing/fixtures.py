@@ -263,27 +263,26 @@ def replay(
         return execute(fork, flat, lambda: plan, session, hooks=hooks)
 
 
-def _masked(expected: Dict[str, Any]) -> Dict[str, Any]:
-    """The part of a run a fixture pins down, without secrets, to compare and print.
-
-    Both sides go through it, so they are masked alike: a fixture of an earlier release holds
-    what a run now hides, and masking can differ between an object and its JSON.
-    """
-    shown = dict(expected)
-    for key in ("skip_reasons", "jobs_dropped"):
-        if key in shown:
-            shown[key] = mask_url_passwords_in(shown[key])
-    if "destinations" in shown:
-        shown["destinations"] = [d and redact_config(d) for d in shown["destinations"]]
-    if "started_pipelines" in shown:
-        shown["started_pipelines"] = [
-            [
-                {**start, "params": redact_config(start["params"])} if "params" in start else start
-                for start in job
-            ]
-            for job in shown["started_pipelines"]
+def _masked(key: str, pinned: Any) -> Any:
+    """What a fixture pins down under ``key``, as JSON and without secrets."""
+    pinned = json.loads(json.dumps(pinned, default=str))
+    if key == "destinations":
+        configs: List[Any] = pinned or []
+        return [config and redact_config(config) for config in configs]
+    if key == "started_pipelines":
+        return [
+            [{**start, "params": redact_config(start.get("params") or {})} for start in job]
+            for job in pinned
         ]
-    return shown
+    return mask_url_passwords_in(pinned)
+
+
+def _diff_pinned(key: str, expected: Any, actual: Any) -> List[str]:
+    """The differences under ``key``, which quote no secret. A fixture of an earlier release
+    can hold one that a run now hides: only that is no difference."""
+    if not diff_values(expected, actual, key):
+        return []
+    return diff_values(_masked(key, expected), _masked(key, actual), key)
 
 
 def diff_fixture(result: PipelineResult, fixture: PipelineFixture) -> List[str]:
@@ -291,8 +290,8 @@ def diff_fixture(result: PipelineResult, fixture: PipelineFixture) -> List[str]:
     if result.error is not None:
         failed = f"the pipeline failed: {type(result.error).__name__}: {result.error}"
         return [mask_url_passwords_in_text(failed) or ""]
-    expected: Dict[str, Any] = without_fields(_masked(fixture.expected), fixture.ignore)
-    actual: Dict[str, Any] = without_fields(_masked(expected_from(result)), fixture.ignore)
+    expected: Dict[str, Any] = without_fields(fixture.expected, fixture.ignore)
+    actual: Dict[str, Any] = without_fields(expected_from(result), fixture.ignore)
     lines: List[str] = []
     sent_before: List[Any] = list(expected.get("sent") or [])
     sent_after: List[Any] = list(actual["sent"])
@@ -306,12 +305,12 @@ def diff_fixture(result: PipelineResult, fixture: PipelineFixture) -> List[str]:
                 f"job {index}, record {position}: {line}" for line in diff_values(old, new)
             )
     for key in ("records_skipped", "skip_reasons", "jobs_dropped", "destinations"):
-        lines.extend(diff_values(expected.get(key), actual[key], key))
+        lines.extend(_diff_pinned(key, expected.get(key), actual[key]))
     # Fixtures saved before started_pipelines existed do not hold it: not compared.
     if "started_pipelines" in expected:
         lines.extend(
-            diff_values(
-                expected["started_pipelines"], actual["started_pipelines"], "started_pipelines"
+            _diff_pinned(
+                "started_pipelines", expected["started_pipelines"], actual["started_pipelines"]
             )
         )
     # Only in the fixtures of runs that set records aside (on_error="keep").

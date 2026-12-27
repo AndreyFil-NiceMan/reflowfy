@@ -27,6 +27,7 @@ from reflowfy.cli.commands import test as test_cmd
 from reflowfy.cli.commands import preview_inputs as inputs_mod
 from reflowfy.cli.main import app
 from reflowfy.cli.utils import console
+from reflowfy.core.secrets import secret
 from reflowfy.destinations.base import BaseDestination
 from reflowfy.sources.mock import MockSource
 from reflowfy.testing import (
@@ -892,8 +893,9 @@ def test_a_fixture_of_an_earlier_release_still_matches(tmp_path):
     assert run_fixture(path).ok
 
 
-def test_secrets_of_a_run_and_of_its_fixture_are_masked_alike(tmp_path):
+def test_secrets_of_a_run_and_of_its_fixture_are_masked_alike(tmp_path, monkeypatch):
     """An object is opened only on its way to JSON, and masking a text twice can hide more."""
+    monkeypatch.setenv("FX_PW", "hunter2")
 
     @dataclass
     class Account:
@@ -901,7 +903,7 @@ def test_secrets_of_a_run_and_of_its_fixture_are_masked_alike(tmp_path):
 
     class Custom(BaseDestination):
         def __init__(self) -> None:
-            super().__init__({"account": Account()})
+            super().__init__({"account": Account(), "other": Account(secret("FX_PW"))})
 
         async def send(self, records, metadata=None):
             return True
@@ -946,6 +948,6 @@ def test_secrets_of_a_run_and_of_its_fixture_are_masked_alike(tmp_path):
     fixture = load_fixture(path)
     assert run_fixture(path).ok
 
-    fixture.expected["destinations"][0]["config"]["account"]["other"] = 1
+    fixture.expected["destinations"][0]["config"]["account"]["more"] = 1
     [line] = diff_fixture(replay(fixture), fixture)
-    assert "other" in line and "hunter2" not in line
+    assert "more" in line and "hunter2" not in line
