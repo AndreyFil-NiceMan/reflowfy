@@ -123,7 +123,7 @@ a.primary-cell:hover {
 /* ---------- Progress of jobs (state flow) ---------- */
 
 .flow {
-  display: flex;
+  position: relative;
   width: 100%;
   min-width: 120px;
   height: 8px;
@@ -133,8 +133,10 @@ a.primary-cell:hover {
 }
 
 .flow > span {
-  height: 100%;
-  transition: width 500ms var(--ease);
+  position: absolute;
+  inset: 0;
+  transform-origin: left;
+  transition: transform 500ms var(--ease);
 }
 
 .flow-lg {
@@ -200,8 +202,9 @@ a.primary-cell:hover {
 
 .capacity-fill {
   position: absolute;
-  inset: 0 auto 0 0;
-  transition: width 500ms var(--ease);
+  inset: 0;
+  transform-origin: left;
+  transition: transform 500ms var(--ease);
   background: var(--run);
 }
 

@@ -334,6 +334,41 @@ test.describe('live', () => {
     await expect(panel(page).getByRole('button', { name: 'Run again' })).toBeVisible()
   })
 
+  test('its bars move without laying out the page at each frame', async ({ page, api, server }) => {
+    const e = run(api, {}, { max_in_flight: 10 })
+    await open(page, `/executions?run=${RUN}`, server)
+    await expect(jobs(page)).toContainText('of 10 finished')
+    const stream = await streamOf(api, RUN)
+    // Held where they start, to be moved by hand: how many frames the browser draws is no matter.
+    await page.evaluate(() => {
+      const w = window as unknown as { moving: Animation[] }
+      w.moving = []
+      document.addEventListener('transitionrun', ({ target }) => {
+        if (!(target as Element).matches('.flow > span, .capacity-fill')) return
+        for (const a of (target as Element).getAnimations()) {
+          a.pause()
+          w.moving.push(a)
+        }
+      })
+    })
+    stream.send('execution', pushed(e, { jobs_completed: 7, jobs_running: 1, jobs_pending: 2, max_in_flight: 10 }))
+    const moving = () => page.evaluate(() => (window as unknown as { moving: Animation[] }).moving.map((a) => ((a.effect as KeyframeEffect).target as Element).className))
+    await expect.poll(moving).toEqual(expect.arrayContaining(['seg-completed', 'capacity-fill']))
+
+    const browser = await page.context().newCDPSession(page)
+    await browser.send('Performance.enable')
+    const layouts = async () => (await browser.send('Performance.getMetrics')).metrics.find((m) => m.name === 'LayoutCount')!.value
+    const before = await layouts()
+    await page.evaluate(async () => {
+      for (let ms = 10; ms <= 400; ms += 10) {
+        for (const a of (window as unknown as { moving: Animation[] }).moving) a.currentTime = ms
+        await new Promise(requestAnimationFrame)
+      }
+    })
+    // 40 frames; what else the page does meanwhile (its clock) lays it out once or twice.
+    expect((await layouts()) - before).toBeLessThan(10)
+  })
+
   test('an answer asked for before an event does not undo it', async ({ page, api, server }) => {
     const e = run(api, { records_out: 390 })
     await open(page, `/executions?run=${RUN}`, server)

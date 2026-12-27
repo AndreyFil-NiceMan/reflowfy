@@ -61,17 +61,34 @@ describe('job flow and capacity', () => {
     const { container, rerender } = render(<JobFlow e={{ jobs: jobs({ completed: 3, failed: 1 }), total_jobs: 4, state: 'completed', plan_complete: true }} large />)
     expect(screen.getByRole('img')).toHaveAccessibleName('3 completed, 1 failed')
     expect(container.querySelector('.flow')).toHaveClass('flow-lg')
-    expect(container.querySelector('.seg-completed')).toHaveStyle({ width: '75%' })
+    expect(container.querySelector('.seg-completed')).toHaveStyle({ transform: 'translateX(0%) scaleX(0.75)' })
     rerender(<JobFlow e={{ jobs: jobs(), total_jobs: 0, state: 'running', plan_complete: false }} />)
     expect(screen.getByRole('img')).toHaveAccessibleName('Planning jobs…')
     rerender(<JobFlow e={{ jobs: jobs(), total_jobs: 0, state: 'completed', plan_complete: true }} />)
     expect(screen.getByRole('img')).toHaveAccessibleName('No jobs')
   })
 
+  it('lays each colour under the one before it, to where its own jobs end', () => {
+    const covered = () => [...document.querySelectorAll<HTMLElement>('.flow > span')].map((x) => [x.className, x.style.transform])
+    const { rerender } = render(<JobFlow e={{ jobs: jobs({ completed: 4, running: 2, failed: 1 }), total_jobs: 8, state: 'running', plan_complete: true }} />)
+    // The first is drawn last, over the others. The last job is in no state yet: the track shows.
+    expect(covered()).toEqual([
+      ['seg-failed', 'translateX(37.5%) scaleX(0.5)'],
+      ['seg-running', 'translateX(25%) scaleX(0.5)'],
+      ['seg-completed', 'translateX(0%) scaleX(0.5)'],
+    ])
+    // Counted while it is planned: more jobs than the run says it has still fit the track.
+    rerender(<JobFlow e={{ jobs: jobs({ completed: 1, pending: 3 }), total_jobs: 2, state: 'running', plan_complete: false }} />)
+    expect(covered()).toEqual([
+      ['seg-pending', 'translateX(12.5%) scaleX(0.875)'],
+      ['seg-completed', 'translateX(0%) scaleX(0.25)'],
+    ])
+  })
+
   it('fills to at most 100% and takes a custom label', () => {
     const { container, rerender } = render(<Capacity used={1500} max={1000} />)
     expect(screen.getByRole('meter', { name: 'Jobs in flight' })).toHaveAttribute('aria-valuenow', '1500')
-    expect(container.querySelector('.capacity-fill')).toHaveStyle({ width: '100%' })
+    expect(container.querySelector('.capacity-fill')).toHaveStyle({ transform: 'translateX(0%) scaleX(1)' })
     expect(screen.getByText('1,500 / 1,000 in flight')).toBeInTheDocument()
     rerender(<Capacity used={1} max={4} label="1 of 4 workers" />)
     expect(screen.getByText('1 of 4 workers')).toBeInTheDocument()
