@@ -696,12 +696,13 @@ describe('the Executions list query', () => {
     expect(ids({ sort: 'duration' })).toEqual(['b', 's', 'a'])
     expect(ids({ sort: 'pipeline', order: 'asc' })).toEqual(['a', 's', 'b'])
     expect(ids({ id: 'C0FF' })).toEqual(['s'])
+    expect(ids({ jobs: ['some'] })).toEqual(['s', 'a'])
     expect(mockRunCounts(runs, { ...EVERY_RUN, jobs: ['failed', 'none'], pipelines: ['x'] }, NOW)).toEqual({
       total: 1,
       pipelines: { x: 1, y: 1 },
       states: { failed: 1 },
       triggers: {},
-      jobs: { failed: 1, none: 0 },
+      jobs: { failed: 1, none: 0, some: 2 },
     })
   })
 

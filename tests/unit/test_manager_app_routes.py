@@ -1397,9 +1397,20 @@ def test_executions_filter_by_several_pipelines_jobs_and_id(client, various):
     assert _ids(client, jobs="failed") == ["bb1"]
     assert _ids(client, jobs="none") == ["aa2"]
     assert _ids(client, jobs="failed,none", id="AA") == ["aa2"]
+    assert _ids(client, jobs="none,some") == ["bb2", "bb1", "aa2", "aa1"]
     assert _ids(client, id="a%") == [] and _ids(client, id="_a") == []
-    assert client.get("/executions?jobs=some").status_code == 422
+    assert client.get("/executions?jobs=most").status_code == 422
     assert len(_ids(client, pipeline="")) == 4  # blank is no filter, as in the others
+
+
+def test_only_the_runs_that_completed_without_jobs_are_left_out(client, various):
+    """A run that is planning, or broke before its plan was whole, counts 0 jobs as well: who
+    hides the runs that had nothing to do still wants to see those."""
+    for eid, state in (("plans", "pending"), ("broke", "failed")):
+        _execution(various, state, eid, created_at=_at(1), total_jobs=0)
+    assert set(_ids(client, jobs="some")) == {"plans", "broke", "bb2", "bb1", "aa1"}
+    counts = client.get("/executions/counts?jobs=some").json()
+    assert (counts["total"], counts["jobs"]["some"], counts["jobs"]["none"]) == (5, 5, 1)
 
 
 def test_an_execution_is_found_by_the_part_of_its_id_that_is_shown(client, db):
@@ -1429,13 +1440,13 @@ def test_the_counts_say_what_each_choice_would_show(client, various):
         "pipelines": {"Beta": 1, "alpha": 2, "gamma": 1},
         "states": {"completed": 3, "failed": 1},
         "triggers": {"api": 3, "schedule": 1},
-        "jobs": {"failed": 1, "none": 1},
+        "jobs": {"failed": 1, "none": 1, "some": 3},
     }
     # One filter leaves out itself and keeps the others.
     chosen = client.get("/executions/counts?pipeline=alpha&state=completed&jobs=none").json()
     assert chosen["total"] == 1
     assert chosen["pipelines"] == {"alpha": 1} and chosen["states"] == {"completed": 1}
-    assert chosen["jobs"] == {"failed": 0, "none": 1}
+    assert chosen["jobs"] == {"failed": 0, "none": 1, "some": 0}
     since = client.get("/executions/counts", params={"since": _at(8).isoformat(), "id": "b"})
     assert since.json()["total"] == 2
     # A run from before its trigger was kept is in the total, under no choice.

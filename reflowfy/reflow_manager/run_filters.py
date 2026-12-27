@@ -42,7 +42,9 @@ def run_filters(
         None, description="What started it (api, schedule, dlq, …), one or several comma-separated"
     ),
     jobs: Optional[str] = Query(
-        None, description="failed (one or more failed jobs), none (completed without jobs), or both"
+        None,
+        description="failed (one or more failed jobs), none (completed without jobs), "
+        "some (every run but those), one or several comma-separated",
     ),
     id_prefix: Optional[str] = Query(
         None, alias="id", max_length=255, description="How the execution id begins"

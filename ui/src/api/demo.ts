@@ -332,7 +332,7 @@ export const MOCK_SERVICES: HealthComponent[] = [
 ]
 
 const mockTook = (e: Execution, now: number) => (e.completed_at ? Date.parse(e.completed_at) : now) - Date.parse(e.created_at)
-const byJobs = (e: Execution): JobFilter[] => [...(e.jobs.failed > 0 ? ['failed' as const] : []), ...(e.state === 'completed' && e.total_jobs === 0 ? ['none' as const] : [])]
+const byJobs = (e: Execution): JobFilter[] => [...(e.jobs.failed > 0 ? ['failed' as const] : []), e.state === 'completed' && e.total_jobs === 0 ? 'none' : 'some']
 
 /** The runs that pass every filter but the one named. */
 function mockPassing(all: Execution[], f: ExecutionFilters, now: number, but?: 'pipelines' | 'states' | 'triggers' | 'jobs'): Execution[] {
@@ -375,7 +375,7 @@ export function mockRunCounts(all: Execution[], f: ExecutionFilters, now: number
     pipelines: count('pipelines', (e) => [e.pipeline_name]),
     states: count('states', (e) => [e.state]),
     triggers: count('triggers', (e) => [e.triggered_by]),
-    jobs: { failed: 0, none: 0, ...count('jobs', byJobs) },
+    jobs: { failed: 0, none: 0, some: 0, ...count('jobs', byJobs) },
   }
 }
 

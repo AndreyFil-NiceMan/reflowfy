@@ -26,7 +26,9 @@ const RANGES: Record<string, { hours: number; label: string }> = {
   '7d': { hours: 24 * 7, label: 'Last 7 days' },
   '30d': { hours: 24 * 30, label: 'Last 30 days' },
 }
-const JOBS: Record<JobFilter, string> = { failed: 'With failed jobs', none: 'No jobs' }
+const JOBS: Record<JobFilter, string> = { some: 'With jobs', none: 'No jobs', failed: 'With failed jobs' }
+/** The ones to choose from. Failed runs are found by their state; `failed` is only in older links. */
+const JOB_CHOICES: JobFilter[] = ['some', 'none']
 /** For each order: what the foot calls it, and the words for descending and ascending. */
 const SORTS: Record<RunSort, { name: string; desc: string; asc: string }> = {
   created_at: { name: 'start', desc: 'newest first', asc: 'oldest first' },
@@ -335,7 +337,7 @@ export function Executions() {
                 filter={{
                   on: jobs.length > 0,
                   onClear: () => set('jobs'),
-                  menu: (Object.keys(JOBS) as JobFilter[]).map((j) => (
+                  menu: JOB_CHOICES.map((j) => (
                     <Choice key={j} on={jobs.includes(j)} onChange={() => toggle('jobs', j)} count={counts && (counts.jobs[j] ?? 0)}>
                       {JOBS[j]}
                     </Choice>
