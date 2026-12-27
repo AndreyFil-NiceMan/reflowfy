@@ -1092,14 +1092,57 @@ class TestRunningThemAgain:
         self, db, db_file, monkeypatch, client, resumed
     ) -> None:
         steps = (reverse, price)
-        job_id, _ = await _retry_fails_to_send(db, db_file, monkeypatch, client, *steps)
+        job_id, out = await _retry_fails_to_send(db, db_file, monkeypatch, client, *steps)
         db.query(Job).filter_by(job_id=job_id).update({"state": "running", "claimed_by": "gone"})
         db.commit()
         resumed.clear()
         answer = client.post("/executions/e/retry-failed-records")
-        assert (answer.status_code, answer.json()["requeued"], answer.json()["left"]) == (200, 0, 2)
+        assert answer.status_code == 409 and "is open again" in answer.json()["detail"]
         assert (_execution(db).state, resumed) == ("running", ["e"])
-        assert client.post("/executions/e/retry-failed-records").status_code == 409
+        answer = client.post("/executions/e/retry-failed-records")
+        assert answer.status_code == 409 and "let it finish" in answer.json()["detail"]
+        assert resumed == ["e"]
+        # The run's loop takes it back, and it runs on from its plan.
+        db.query(Job).filter_by(job_id=job_id).update({"state": "pending", "claimed_by": None})
+        db.commit()
+        out.fail_after = None
+        while _job(db, job_id).state == "pending":
+            assert await _run(db_file, _job(db, job_id).job_payload, job_id=job_id) is True
+        assert sorted(_ids(out.sent)) == [2, 3, 4, 6, 8, 9, 10, 11]
+        assert client.post("/executions/e/retry-failed-records").json()["requeued"] == 2
+
+    async def test_a_plan_that_could_not_be_read_forgets_no_slice_it_sent(
+        self, db, db_file, monkeypatch, client, resumed
+    ) -> None:
+        bad[:] = range(2, 12)
+        out = _Sent()
+        _use(monkeypatch, out, [price])
+        db.query(Job).update({"job_payload": _payload()})
+        db.commit()
+        while _job(db).state == "pending":
+            assert await _run(db_file, _payload()) is True
+        db.query(Execution).update({"state": "completed", "total_jobs": 1})
+        db.commit()
+        client.post("/executions/e/retry-failed-records")
+        (retry,) = db.query(Job).filter(Job.state == "pending").all()
+        job_id, payload = retry.job_id, retry.job_payload
+        bad.clear()
+        out.sent.clear()
+        assert await _run(db_file, payload, job_id=job_id) is True
+        first = _ids(out.sent)
+        assert first and _job(db, job_id).state == "pending"
+
+        async def unread(*_: Any) -> None:
+            raise RuntimeError("statement timeout")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(WorkerExecutor, "_load_park_plan", unread)
+            assert await _run(db_file, payload, job_id=job_id) is False
+        assert _job(db, job_id).processed_records == len(first)
+        assert client.post("/executions/e/retry-failed").json()["requeued"] == 1
+        client.post("/executions/e/cancel")
+        assert [r for r in _failed(db) if r.retry_job_id is None] == []
+        assert (_execution(db).records_failed, _ids(out.sent)) == (0, first)
 
     async def test_an_ordinary_job_cancelled_keeps_what_it_set_aside(
         self, db, db_file, monkeypatch, client

@@ -118,6 +118,18 @@ def retry_failed_records(db: Session, execution_id: str) -> Retried:
                 "jobs": new_jobs,
             },
         )
+    if held:
+        logger.info(
+            "%d failed record(s) not run again: the retry they failed in has not sent anything yet%s",
+            len(held),
+            "; the run is open again so that it can finish" if reopened and not requeued else "",
+            extra={
+                "event": "failed_records_held",
+                "execution_id": execution_id,
+                "records": len(held),
+                "reopened": reopened,
+            },
+        )
     return Retried(requeued, total - requeued + len(held), reopened, len(held))
 
 

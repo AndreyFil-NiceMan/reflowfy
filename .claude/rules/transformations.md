@@ -224,7 +224,7 @@ reflowfy-docs `docs/operations/failed-records.md`.
   the worker's `_write_job_row` (rate stop) and `_wait_for_other_job`. One that had sent some does not:
   `parked_sent` does not tell (0 again once a job goes whole after a slice, moved on over records other jobs sent); `none_sent()` does, but for a send that failed half way (counted 0).
   What failed again in it goes first (`drop_stored_by_retry`), or it would wait twice. So that no other job
-  takes those meanwhile, `retry_failed_records` leaves them out (`held`, 409) until that job has sent some. Held by a job whose worker died in a run that ended: the run opens again, so its loop takes the job back.
+  takes those meanwhile, `retry_failed_records` leaves them out (`held`, 409) until that job has sent some. Held by a job whose worker died in a run that ended: that 409 opens the run, so its loop takes the job back.
 - **All runs share `FAILED_RECORDS_MAX_MB`** (worker, 1024; 0: none): `size_bytes` of the rows whose
   `record` is still there, but for those a retry sent already. A retry job is not held to it, or a full
   limit could never be emptied. Read before the send without a lock: jobs ending together can pass it.

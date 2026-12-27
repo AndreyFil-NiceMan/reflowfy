@@ -555,16 +555,21 @@ def retry_records(
             ),
         )
     retried = retry_failed_records(manager.db, execution_id)
-    if retried.held and not (retried.requeued or retried.reopened):
+    if retried.reopened:
+        _resume_on_thread_of_its_own(execution_id)
+    if retried.held and not retried.requeued:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
                 f"{retried.held} failed record(s) are of a retry that has not sent anything yet. "
-                "Retry its failed job, or let it finish, and then these"
+                + (
+                    "The run had ended before that retry did, and is open again so that it can "
+                    "finish. Then retry these"
+                    if retried.reopened
+                    else "Retry its failed job, or let it finish, and then these"
+                )
             ),
         )
-    if retried.reopened:
-        _resume_on_thread_of_its_own(execution_id)
     return {"execution_id": execution_id, "requeued": retried.requeued, "left": retried.left}
 
 
