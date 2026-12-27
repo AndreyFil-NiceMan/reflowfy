@@ -263,12 +263,16 @@ def replay(
         return execute(fork, flat, lambda: plan, session, hooks=hooks)
 
 
-def _masked_as_now(expected: Dict[str, Any]) -> Dict[str, Any]:
-    """What a fixture expects, masked as :func:`expected_from` masks a run: one saved by an
-    earlier release holds secrets that this one hides, which would differ, and be printed."""
+def _masked(expected: Dict[str, Any]) -> Dict[str, Any]:
+    """The part of a run a fixture pins down, without secrets, to compare and print.
+
+    Both sides go through it, so they are masked alike: a fixture of an earlier release holds
+    what a run now hides, and masking can differ between an object and its JSON.
+    """
     shown = dict(expected)
-    if "jobs_dropped" in shown:
-        shown["jobs_dropped"] = mask_url_passwords_in(shown["jobs_dropped"])
+    for key in ("skip_reasons", "jobs_dropped"):
+        if key in shown:
+            shown[key] = mask_url_passwords_in(shown[key])
     if "destinations" in shown:
         shown["destinations"] = [d and redact_config(d) for d in shown["destinations"]]
     if "started_pipelines" in shown:
@@ -287,8 +291,8 @@ def diff_fixture(result: PipelineResult, fixture: PipelineFixture) -> List[str]:
     if result.error is not None:
         failed = f"the pipeline failed: {type(result.error).__name__}: {result.error}"
         return [mask_url_passwords_in_text(failed) or ""]
-    expected: Dict[str, Any] = without_fields(_masked_as_now(fixture.expected), fixture.ignore)
-    actual: Dict[str, Any] = without_fields(expected_from(result), fixture.ignore)
+    expected: Dict[str, Any] = without_fields(_masked(fixture.expected), fixture.ignore)
+    actual: Dict[str, Any] = without_fields(_masked(expected_from(result)), fixture.ignore)
     lines: List[str] = []
     sent_before: List[Any] = list(expected.get("sent") or [])
     sent_after: List[Any] = list(actual["sent"])

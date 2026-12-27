@@ -4,6 +4,7 @@ and the `reflowfy test --save-fixture / --fixture / --update-fixture` flags."""
 import json
 import random
 import sys
+from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List
 
 import httpx
@@ -26,6 +27,7 @@ from reflowfy.cli.commands import test as test_cmd
 from reflowfy.cli.commands import preview_inputs as inputs_mod
 from reflowfy.cli.main import app
 from reflowfy.cli.utils import console
+from reflowfy.destinations.base import BaseDestination
 from reflowfy.sources.mock import MockSource
 from reflowfy.testing import (
     FixtureError,
@@ -888,3 +890,62 @@ def test_a_fixture_of_an_earlier_release_still_matches(tmp_path):
     path.write_text(json.dumps(saved))
 
     assert run_fixture(path).ok
+
+
+def test_secrets_of_a_run_and_of_its_fixture_are_masked_alike(tmp_path):
+    """An object is opened only on its way to JSON, and masking a text twice can hide more."""
+
+    @dataclass
+    class Account:
+        password: str = "hunter2"
+
+    class Custom(BaseDestination):
+        def __init__(self) -> None:
+            super().__init__({"account": Account()})
+
+        async def send(self, records, metadata=None):
+            return True
+
+        async def health_check(self):
+            return True
+
+    class Child(AbstractPipeline[RuntimeParams]):
+        name = "fx_masked_child"
+
+        def define_source(self, runtime_params):
+            return MockSource(data=[{"id": 1}, {"id": 2}])
+
+        def define_transformations(self, records, runtime_params):
+            return []
+
+        def define_destination(self, records, runtime_params):
+            return Custom()
+
+    @transformation("fx_masked_skip", per_record=True)
+    def skip(record, runtime_params):
+        if record["data"]["id"] == 2:
+            raise SkipRecord("not in postgresql://bob:hunter2@db/x")
+        return record
+
+    class Parent(Child):
+        name = "fx_masked"
+
+        def define_transformations(self, records, runtime_params):
+            return [skip]
+
+        def define_destination(self, records, runtime_params):
+            dsn = "postgresql://u:p@h/db?options=-c search_path=x"
+            start_pipeline("fx_masked_child", params={"secret_dsn": dsn})
+            return Custom()
+
+    path = record_fixture("fx_masked").save(tmp_path / "f.json")
+    assert run_fixture(path).ok
+    saved = json.loads(path.read_text())
+    saved["expected"]["skip_reasons"] = {"not in postgresql://bob:hunter2@db/x": 1}  # 1.3.0
+    path.write_text(json.dumps(saved))
+    fixture = load_fixture(path)
+    assert run_fixture(path).ok
+
+    fixture.expected["destinations"][0]["config"]["account"]["other"] = 1
+    [line] = diff_fixture(replay(fixture), fixture)
+    assert "other" in line and "hunter2" not in line
