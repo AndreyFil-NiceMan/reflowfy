@@ -20,10 +20,13 @@ from typing import (
     List,
     Optional,
     Tuple,
+    Type,
     TypeVar,
+    Union,
     cast,
 )
 
+from sqlalchemy import BindParameter, ColumnElement, Update, bindparam, exists, or_, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
@@ -69,6 +72,62 @@ _PLAN_DONE = (*_FINISHED, JobState.CANCELLED)
 
 
 T = TypeVar("T")
+
+
+def _update(table: Type[Union[Job, Execution]]) -> Update:
+    """An UPDATE of ``table``. The worker's sessions hold no objects, so SQLAlchemy is not
+    to look for any that the statement changed (by default it compiles one to do so)."""
+    return update(table).execution_options(synchronize_session=False)
+
+
+def _still_due() -> ColumnElement[bool]:
+    return or_(Job.next_attempt_at.is_(None), Job.next_attempt_at <= utc_now())
+
+
+def _run_paused() -> ColumnElement[bool]:
+    return exists().where(
+        Execution.execution_id == Job.execution_id,
+        Execution.state == ExecutionState.PAUSED,
+    )
+
+
+# What every job runs is built once and given its values at each execution, so that no job
+# pays for building it.
+
+# A pending job whose job_retry backoff has not passed is not claimed: an old message
+# delivered again must not cut the backoff short. Nor is a job of a paused execution.
+_CLAIM = (
+    _update(Job)
+    .where(
+        Job.job_id == bindparam("job"),
+        Job.state.in_(JobState.UNSTARTED),
+        _still_due(),
+        ~_run_paused(),
+    )
+    .values(
+        state=JobState.RUNNING,
+        attempts=Job.attempts + 1,
+        updated_at=utc_now(),
+        next_attempt_at=None,
+        claimed_by=bindparam("token"),
+    )
+    # A job parked by its record rate limit resumes where it stopped.
+    # Its row's stats: what earlier deliveries left.
+    .returning(Job.parked_sent, Job.stats, utc_now())
+)
+
+# See JobStore._add_record_counts.
+_ADD_RECORD_COUNTS = (
+    _update(Execution)
+    .where(Execution.execution_id == bindparam("execution"))
+    .values(
+        # Without those set aside: the job that runs them again counts them.
+        records_in=Execution.records_in + bindparam("read") - bindparam("failed"),
+        records_out=Execution.records_out + bindparam("sent"),
+        records_skipped=Execution.records_skipped + bindparam("skipped"),
+        records_deduplicated=Execution.records_deduplicated + bindparam("deduplicated"),
+    )
+)
 
 
 class JobWrite(Enum):
@@ -248,7 +307,6 @@ class JobStore:
         Waits while PostgreSQL is unreachable, like :meth:`_claim_job`, and like it raises
         :class:`ClaimAbandoned` when the worker is asked to stop meanwhile.
         """
-        from sqlalchemy import select
 
         async def read() -> Any:
             async with self._async_session() as db:
@@ -289,14 +347,6 @@ class JobStore:
     async def _claim_job_once(
         self, job_id: str, stats: Optional["JobStats"], token: str
     ) -> Optional[str]:
-        from sqlalchemy import exists, or_, select, update
-
-        now = utc_now()
-        paused = exists().where(
-            Execution.execution_id == Job.execution_id,
-            Execution.state == ExecutionState.PAUSED,
-        )
-        due = or_(Job.next_attempt_at.is_(None), Job.next_attempt_at <= now)
         try:
             async with self._async_session() as db:
                 budget = stats.budget if stats is not None else None
@@ -322,28 +372,7 @@ class JobStore:
                         budget.saved_reservation = snapshot[0]
                     budget.rate = snapshot[1] or 0.0
                     budget.revision = version(snapshot[2])
-                # A pending job whose job_retry backoff has not passed is not claimed: an
-                # old message delivered again must not cut the backoff short. Nor is a
-                # job of a paused execution (below).
-                result = await db.execute(
-                    update(Job)
-                    .where(
-                        Job.job_id == job_id,
-                        Job.state.in_(JobState.UNSTARTED),
-                        due,
-                        ~paused,
-                    )
-                    .values(
-                        state=JobState.RUNNING,
-                        attempts=Job.attempts + 1,
-                        updated_at=now,
-                        next_attempt_at=None,
-                        claimed_by=token,
-                    )
-                    # A job parked by its record rate limit resumes where it stopped.
-                    # Its row's stats: what earlier deliveries left.
-                    .returning(Job.parked_sent, Job.stats, utc_now())
-                )
+                result = await db.execute(_CLAIM, {"job": job_id, "token": token})
                 claimed = result.first()
                 if claimed is not None:
                     await db.commit()
@@ -358,9 +387,11 @@ class JobStore:
                 # execution's state is by now: asking only "is it paused?" again missed a
                 # /resume that landed in between, and nothing sent the job again.
                 handed_back = await db.execute(
-                    update(Job)
+                    _update(Job)
                     .where(
-                        Job.job_id == job_id, Job.state.in_(JobState.UNSTARTED), or_(due, paused)
+                        Job.job_id == job_id,
+                        Job.state.in_(JobState.UNSTARTED),
+                        or_(_still_due(), _run_paused()),
                     )
                     .values(**queued())
                 )
@@ -404,15 +435,13 @@ class JobStore:
         (``claim_token``) is refreshed: a stalled worker must not keep alive the lease of
         the delivery that took its job over.
         """
-        from sqlalchemy import update
-
         interval = JobLeases.from_env().heartbeat_seconds
         while True:
             await asyncio.sleep(interval)
             try:
                 async with self._async_session() as db:
                     await db.execute(
-                        update(Job)
+                        _update(Job)
                         .where(*self._owned(job_id, claim_token))
                         .values(updated_at=utc_now())
                     )
@@ -425,12 +454,17 @@ class JobStore:
                 )
 
     @staticmethod
-    def _owned(job_id: str, claim_token: Optional[str]) -> Tuple[Any, ...]:
+    def _owned(
+        job_id: Union[str, BindParameter[str]],
+        claim_token: Union[str, BindParameter[str], None],
+    ) -> Tuple[Any, ...]:
         """WHERE clauses matching the job only while this delivery owns it."""
         clauses: Tuple[Any, ...] = (Job.job_id == job_id, Job.state == JobState.RUNNING)
         if claim_token is not None:
             clauses += (Job.claimed_by == claim_token,)
         return clauses
+
+    _OWNED_JOB = select(Job.job_id).where(*_owned(bindparam("job"), bindparam("token")))
 
     async def _still_owns(self, job_id: str, stats: "JobStats") -> bool:
         """Whether this delivery still owns the job; marks ``stats.claim_lost`` if not.
@@ -447,14 +481,10 @@ class JobStore:
         return await self._check_claim(job_id, stats)
 
     async def _check_claim(self, job_id: str, stats: JobStats) -> bool:
-        from sqlalchemy import select
-
         try:
             async with self._async_session() as db:
                 owned = (
-                    await db.execute(
-                        select(Job.job_id).where(*self._owned(job_id, stats.claim_token))
-                    )
+                    await db.execute(self._OWNED_JOB, {"job": job_id, "token": stats.claim_token})
                 ).first()
                 state = None
                 if owned is None:
@@ -603,8 +633,6 @@ class JobStore:
         """Write with the delivery claim. A lost commit response is safe to retry."""
         async with self._async_session() as db:
             try:
-                from sqlalchemy import select, update
-
                 state = stats.stored_state
                 parked = stats.ending is JobOutcome.PARKED
                 if not parked and state not in _FINISHED:
@@ -651,7 +679,7 @@ class JobStore:
                 # Only while this delivery owns the job (see _claim_job): it used to be
                 # by job_id alone, so a worker whose lease expired overwrote a job that
                 # was cancelled, failed by the sweep, or running on another worker.
-                stmt = update(Job).where(*self._owned(job_id, stats.claim_token))
+                stmt = _update(Job).where(*self._owned(job_id, stats.claim_token))
                 if retry_in is not None or parked or require_ended:
                     # A job of an execution that was cancelled or force-failed meanwhile
                     # is not put back in the queue (nothing would ever take it).
@@ -768,21 +796,16 @@ class JobStore:
         ``stats`` is what the row stores (a parked job's: every delivery's, summed).
         Totals still NULL (an execution from before the columns) stay NULL rather than show
         a fraction of the run."""
-        from sqlalchemy import update
-
         await db.execute(
-            update(Execution)
-            .where(Execution.execution_id == execution_id)
-            .values(
-                # Without those set aside: the job that runs them again counts them.
-                records_in=Execution.records_in
-                + (stats.get("records_input") or 0)
-                - (stats.get("records_failed") or 0),
-                records_out=Execution.records_out + (stats.get("records_output") or 0),
-                records_skipped=Execution.records_skipped + (stats.get("records_skipped") or 0),
-                records_deduplicated=Execution.records_deduplicated
-                + (stats.get("records_deduplicated") or 0),
-            )
+            _ADD_RECORD_COUNTS,
+            {
+                "execution": execution_id,
+                "read": stats.get("records_input") or 0,
+                "failed": stats.get("records_failed") or 0,
+                "sent": stats.get("records_output") or 0,
+                "skipped": stats.get("records_skipped") or 0,
+                "deduplicated": stats.get("records_deduplicated") or 0,
+            },
         )
 
     @staticmethod
@@ -953,8 +976,6 @@ class JobStore:
         are dropped here as sent, or are this job's to send) or it waits again, a little
         longer each time. In an execution that ended meanwhile it ends ``cancelled``.
         """
-        from sqlalchemy import select, update
-
         delay = min(2.0**stats.dedup_waits, DEDUP_WAIT_MAX_SECONDS) * random.uniform(0.5, 1.0)
         stats.dedup_waits += 1
         stats.forget_kept()
@@ -997,7 +1018,7 @@ class JobStore:
                     )
                     await db.execute(drop_chunks(job_id))
                 result = await db.execute(
-                    update(Job).where(*self._owned(job_id, stats.claim_token)).values(**values)
+                    _update(Job).where(*self._owned(job_id, stats.claim_token)).values(**values)
                 )
                 written = bool(getattr(result, "rowcount", 0))
                 if written and ended and not stats.parked_sent:
