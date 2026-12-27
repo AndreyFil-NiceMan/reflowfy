@@ -28,6 +28,7 @@ const RANGES: Record<string, { hours: number; label: string }> = {
 }
 /** What a link may hold. The menu is one checkbox, for `some`: failed runs are found by their state. */
 const JOBS: Record<JobFilter, string> = { some: 'With jobs', none: 'No jobs', failed: 'With failed jobs' }
+const onlyWithJobs = (jobs: JobFilter[]) => jobs.join() === 'some'
 /** For each order: what the foot calls it, and the words for descending and ascending. */
 const SORTS: Record<RunSort, { name: string; desc: string; asc: string }> = {
   created_at: { name: 'start', desc: 'newest first', asc: 'oldest first' },
@@ -131,7 +132,6 @@ export function Executions() {
   const [params, change] = useAddressParams()
 
   const { state: states, pipeline: pipelines, trigger: triggers, jobs } = picked(params)
-  const onlyWithJobs = jobs.join() === 'some'
   const range = Object.keys(RANGES).find((r) => r === params.get('range')) ?? ''
   const id = params.get('id') ?? ''
   const sort = (Object.keys(SORTS) as RunSort[]).find((s) => s === params.get('sort')) ?? 'created_at'
@@ -167,6 +167,12 @@ export function Executions() {
     change((p) => {
       p.set(name, toggled<string>(picked(p)[name], one).join(','))
       if (!p.get(name)) p.delete(name)
+      p.delete('after')
+    })
+  const toggleWithJobs = () =>
+    change((p) => {
+      if (onlyWithJobs(picked(p).jobs)) p.delete('jobs')
+      else p.set('jobs', 'some')
       p.delete('after')
     })
   const pickPipelines = (next: (names: string[]) => string[]) =>
@@ -338,7 +344,7 @@ export function Executions() {
                   on: jobs.length > 0,
                   onClear: () => set('jobs'),
                   menu: (
-                    <Choice on={onlyWithJobs} onChange={() => set('jobs', onlyWithJobs ? '' : 'some')} count={counts && (counts.jobs.some ?? 0)}>
+                    <Choice on={onlyWithJobs(jobs)} onChange={toggleWithJobs} count={counts && (counts.jobs.some ?? 0)}>
                       Only runs with jobs
                     </Choice>
                   ),
