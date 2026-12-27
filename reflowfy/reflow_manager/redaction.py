@@ -1,6 +1,7 @@
 """Hide credentials in the job, execution, schedule and DLQ rows the manager's routes return.
 
-The stored rows are unchanged: only what the API hands out is redacted.
+Nothing here changes a stored row. The columns of an error text are stored masked already
+(``store.storable.ErrorText``), but rows of older releases hold it as it was.
 """
 
 from typing import Any, Dict, List, Protocol, cast

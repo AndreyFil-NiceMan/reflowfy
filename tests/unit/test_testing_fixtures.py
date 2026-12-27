@@ -903,7 +903,8 @@ def test_a_fixture_of_an_earlier_release_still_matches(tmp_path):
 )
 def test_another_reason_to_skip_is_reported_without_half_a_url(saved, ran):
     """Half a URL has no ``@`` to tell its password by, and is never taken for a whole one."""
-    lines = fixtures_mod._diff_pinned("skip_reasons", {saved[:200]: 1}, {ran[:200]: 1})
+    before = {saved[:200]: 1, "no email": 2}
+    lines = fixtures_mod._diff_pinned("skip_reasons", before, {ran[:200]: 1, "no email": 2})
     assert len(lines) == 2 and "SEKRET" not in str(lines), lines
 
 
