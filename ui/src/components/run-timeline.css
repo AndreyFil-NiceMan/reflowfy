@@ -210,6 +210,18 @@
   padding: 0 var(--card-spacing);
 }
 
+/* Numbers of the range before, until the new one is counted. A quick answer shows no blink. */
+.jobs-facts,
+.rt-row:not(.rt-axis) .rt-end {
+  transition: opacity 0.15s;
+}
+
+.jobs-body[aria-busy='true'] .jobs-facts,
+.rt[data-counting] .rt-row:not(.rt-axis) .rt-end {
+  opacity: 0.4;
+  transition-delay: 0.3s;
+}
+
 .jobs-facts {
   display: grid;
   grid-template-columns: 1fr 1fr;

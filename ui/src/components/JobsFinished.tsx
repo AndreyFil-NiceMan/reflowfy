@@ -14,12 +14,15 @@ export function JobsFinished({
   runs,
   since,
   counted,
+  counting,
   time,
 }: {
   runs: Execution[]
   /** Every run created since then is in `runs`. */
   since: number
   counted: Counted | null
+  /** The range is still being counted: `counted` is of the one before. */
+  counting: boolean
   time: TimeRange
 }) {
   const { window: view, now } = time
@@ -35,7 +38,7 @@ export function JobsFinished({
 
   const least = stepFor(to - from, Math.min(90, width / 9))
   const step = counted ? Math.max(counted.step, least) : least
-  const buckets = counted ? gathered(counted.buckets, step) : jobsOverTime(runs.filter((e) => isIn(e, view, now)), view, step, now)
+  const buckets = counted ? gathered(counted.buckets, step).filter((b) => b.at < to && nextStep(b.at, step) > from) : jobsOverTime(runs.filter((e) => isIn(e, view, now)), view, step, now)
   const peak = Math.max(1, ...buckets.map((b) => b.done + b.failed))
 
   return (
@@ -44,12 +47,12 @@ export function JobsFinished({
         <CardTitle><h2 id="h-jobs">Jobs finished</h2></CardTitle>
         <CardDescription className="num">{rangeText(time.range).toLowerCase()}, all pipelines</CardDescription>
       </CardHeader>
-      <div className="jobs-body">
+      <div className="jobs-body" aria-busy={counting}>
         <dl className="jobs-facts num">
           <div>
             <dt>Finished</dt>
             <dd>{num(total.done + total.failed)}</dd>
-            {compare && <dd>{compared(total, compare, past)}</dd>}
+            {compare && <dd>{compared(total, compare, counted?.span ?? past)}</dd>}
           </div>
           <div>
             <dt>Succeeded</dt>

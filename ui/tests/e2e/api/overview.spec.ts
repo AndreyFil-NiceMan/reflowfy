@@ -131,6 +131,49 @@ test.describe('jobs finished', () => {
     expect(asked()).toHaveLength(n)
   })
 
+  test('stay the count of the last range, faded, until the picked one is counted', async ({ page, api, server }) => {
+    // By its run alone, spread evenly, two thirds of its jobs would be in the hour picked below.
+    api.db.executions = [run('a', 180, 90, { total_jobs: 900, jobs_completed: 900 })]
+    api.db.timeline = counted({
+      total: counts(890, 10),
+      before: counts(400, 50),
+      buckets: [
+        { at: at(170), ...counts(800, 0) },
+        { at: at(130), ...counts(60, 10) },
+        { at: at(30), ...counts(30, 0) },
+      ],
+      pipelines: [{ pipeline: 'orders_sync', ...counts(890, 10) }],
+    })
+    await open(page, '/', server)
+    const body = jobs(page).locator('.jobs-body')
+    const bars = jobs(page).locator('.jobs-bar')
+    const ends = row(page, 'orders_sync').locator('.rt-end')
+    await expect(figure(page, 'Finished')).toHaveText('Finished900100% more than the 6 hours before')
+    await expect(bars).toHaveCount(3)
+
+    const release = server.hold('GET', /^\/stats\/timeline$/)
+    api.db.timeline = counted({ total: counts(65, 10), buckets: [{ at: at(130), ...counts(65, 10) }], pipelines: [{ pipeline: 'orders_sync', ...counts(65, 10) }] })
+    await range(page).click()
+    await page.getByRole('textbox', { name: 'From', exact: true }).fill('09:30')
+    await page.getByRole('textbox', { name: 'To', exact: true }).fill('10:30')
+    await button(page, 'Apply').click()
+    await expect(range(page)).toHaveText('Today 09:30 to 10:30')
+    await expect.poll(() => jobs(page).locator('.jobs-axis').textContent()).toContain('10:00')
+    // No number of its own making; the bars it has of that hour are where they belong.
+    await expect(figure(page, 'Finished')).toHaveText('Finished900100% more than the 6 hours before')
+    await expect(ends).toHaveText('1098.8%')
+    await expect(bars).toHaveCount(1)
+    await expect(jobs(page)).toContainText('peak 70 per minute')
+    await expect(body).toHaveAttribute('aria-busy', 'true')
+    await expect(timeline(page)).toHaveAttribute('data-counting', '')
+
+    release()
+    await expect(figure(page, 'Finished')).toHaveText('Finished75')
+    await expect(ends).toHaveText('1086.6%')
+    await expect(body).toHaveAttribute('aria-busy', 'false')
+    await expect(timeline(page)).not.toHaveAttribute('data-counting')
+  })
+
   test('have nothing to be compared with when the range before is purged, or nothing ran in it', async ({ page, api, server }) => {
     api.db.timeline = counted({ total: counts(5, 0), before: counts(0, 0) })
     await open(page, '/', server)

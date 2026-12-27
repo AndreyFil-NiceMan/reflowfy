@@ -245,6 +245,8 @@ export interface Counted {
   buckets: Bucket[]
   /** What each bucket spans. */
   step: number
+  /** How long a time was counted: the range may have moved on since. */
+  span: number
   pipelines: Map<string, Totals>
   /** The history counts every attempt of a job, Postgres each job once. */
   attempts: boolean
@@ -266,6 +268,7 @@ async function countedByManager(from: number, to: number | null, now: number): P
     before: from - span >= now - DAY ? totals(answer.before) : null,
     buckets: answer.buckets.map((b) => ({ at: Date.parse(`${b.at}Z`), done: b.completed + b.deduplicated, failed: b.failed })),
     step,
+    span,
     pipelines: new Map(answer.pipelines.map((p) => [p.pipeline, totals(p)])),
     attempts: false,
   }
@@ -277,13 +280,15 @@ async function countedByHistory(from: number, to: number, oldest: number): Promi
     historyRead.jobsBetween({ from: iso(from), to: iso(to) }),
     earlier >= oldest ? historyRead.jobsBetween({ from: iso(earlier), to: iso(from) }) : null,
   ])
-  return { total: current.total, before: before?.total ?? null, buckets: current.hours, step: HOUR, pipelines: current.pipelines, attempts: true }
+  return { total: current.total, before: before?.total ?? null, buckets: current.hours, step: HOUR, span: to - from, pipelines: current.pipelines, attempts: true }
 }
 
 /** The window's jobs as the server counted them, and those of as long before it: by the history
  * a day and longer, by Postgres within its last day. Null for a shorter window of older days,
- * which the history has by the hour only, and in the demo: their runs are counted. */
-export function useCounted([from, to]: Window, following: boolean, now: number): Counted | null {
+ * which the history has by the hour only, in the demo, and when the server cannot say: their runs
+ * are counted. `counting`: the server is still at it, and `counted` is its answer for the window
+ * before. The runs would give other numbers than it is about to. */
+export function useCounted([from, to]: Window, following: boolean, now: number): { counted: Counted | null; counting: boolean } {
   const live = useStore((s) => s.source === 'live')
   const history = useStore((s) => s.source === 'live' && s.history !== null)
   const reach = useReach()
@@ -305,5 +310,9 @@ export function useCounted([from, to]: Window, following: boolean, now: number):
     wanted && settled,
     () => (ended ? null : byHistory ? 60_000 : 10_000),
   )
-  return read.data
+  const counting = wanted && (!settled || read.loading)
+  const [last, setLast] = useState<Counted | null>(null)
+  const counted = counting ? last : read.data
+  if (counted !== last) setLast(counted)
+  return { counted, counting }
 }
