@@ -255,7 +255,7 @@ async def case(check_postgres, monkeypatch):
         await worker.close()
         for made in cases:
             db.query(PipelineStart).filter_by(parent_job_id=made.run).delete()
-            db.query(FailedRecord).filter_by(job_id=made.run).delete()
+            db.query(FailedRecord).filter_by(execution_id=made.run).delete()
             db.query(Job).filter_by(execution_id=made.run).delete()
             key = record_bucket_key(made.pipeline, made.run)
             db.query(RateLimitState).filter_by(pipeline_name=key).delete()
@@ -623,13 +623,16 @@ async def test_a_retry_needs_no_room_for_what_it_runs_again(case, monkeypatch):
     kept = func.coalesce(func.sum(FailedRecord.size_bytes), 0)
     taken = made.db.query(kept).filter(FailedRecord.record.isnot(None)).scalar()
     monkeypatch.setenv("FAILED_RECORDS_MAX_MB", repr(int(taken) / 1024 / 1024))  # all of it
-    payload = {**made.retry().job_payload, "schema_version": 2}
-    payload["metadata"]["runtime_params"]["bad"] = [6]
     another = WorkerExecutor(database_url=SQL_CONNECTION_URL)
-    assert await another.execute_job(payload) is True
+    # The second time the contents of the first are still there: its run has not ended.
+    for bad, waiting in (([2, 6], [[0, 1], 2]), ([6], [[1], 1])):
+        payload = {**made.retry().job_payload, "schema_version": 2}
+        payload["metadata"]["runtime_params"]["bad"] = bad
+        payload["source"]["config"]["records"].append({"id": 20})  # one that goes well
+        assert await another.execute_job(payload) is True
+        assert made.waiting == waiting
     await another.close()
-    assert made.waiting == [[1], 1]
-    assert sent.pop(made.run)[-1] == 2
+    assert sent.pop(made.run)[-3:] == [20, 2, 20]
 
 
 async def _retried_well(made: _Case, worker: WorkerExecutor) -> str:

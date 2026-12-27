@@ -223,10 +223,12 @@ reflowfy-docs `docs/operations/failed-records.md`.
   in the commit that cancels it. Three writers cancel a job, and each does it: `JobManager._cancel_unstarted`,
   the worker's `_write_job_row` (rate stop) and `_wait_for_other_job`. One that had sent some does not.
 - **All runs share `FAILED_RECORDS_MAX_MB`** (worker, 1024; 0: none): `size_bytes` of the rows whose
-  `record` is still there, but for those the job runs again, read before the send without a lock, so jobs ending together can pass it.
+  `record` is still there, but for those this job runs again or a retry sent already, so a record that
+  fails again takes the room it had. Read before the send without a lock: jobs ending together can pass it.
 - **Contents are deleted as the run ends** (`end_execution` → `failed_rows.forget_sent`) for those whose
-  retry job completed or was deduplicated: `record` becomes NULL and that job's payload loses its records. Not when the retry
-  failed: `/retry-failed` and a cancel after it still need them. The rows stay until the run is purged.
+  retry job completed or was deduplicated: `record` becomes NULL and that job's payload loses its
+  records. Not when the retry failed: `/retry-failed` and a cancel after it still need them. The rows
+  stay until the run is purged.
 - A frozen fixture step (`--freeze-step`) saves which record each of its output came from
   (`step_origins`, through `StepWatcher.ran`), else a replay could keep nothing after it.
 - Not in ClickHouse (that needs a schema version) and not for destinations. The retention sweep

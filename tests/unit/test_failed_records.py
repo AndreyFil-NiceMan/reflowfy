@@ -815,13 +815,26 @@ class TestRunningThemAgain:
         """The limit is reached, and running them again is how to make room."""
         out = _Sent()
         await _ran(db, db_file, monkeypatch, out, 1, 3)
-        monkeypatch.setenv("FAILED_RECORDS_MAX_MB", repr(18 / 1024 / 1024))  # just these two
+        first = {"execution_id": "e", "job_payload": _job(db).job_payload, "state": "completed"}
+        failed = {"transformation": "t", "error_type": "E", "error_message": "m", "size_bytes": 9}
+        for name in ("j2", "j3"):
+            db.add(Job(job_id=name, batch_number=1, **first))
+            for i in (1, 3):
+                row = {"job_id": name, "position": i, "execution_id": "e", "record": {"id": i}}
+                db.add(FailedRecord(**row, **failed))
+        db.commit()
+        monkeypatch.setenv("FAILED_RECORDS_MAX_MB", repr(6 * 9 / 1024 / 1024))  # just these six
         client.post("/executions/e/retry-failed-records")
-        (new,) = db.query(Job).filter(Job.job_id != "j").all()
+        retries = db.query(Job).filter(Job.state == "pending").all()
+        assert len(retries) == 3
         bad[:] = [3]
         out.sent.clear()
-        assert await _run(db_file, new.job_payload, job_id=new.job_id) is True
-        assert (_ids(out.sent), _execution(db).records_failed) == ([1], 1)
+        for job_id, payload in [(job.job_id, job.job_payload) for job in retries]:
+            assert await _run(db_file, payload, job_id=job_id) is True
+            db.query(Job).filter_by(job_id=job_id).update({"state": "completed"})
+            db.commit()
+        assert _ids(out.sent) == [1, 1, 1]
+        assert len([r for r in _failed(db) if r.retry_job_id is None]) == 3
 
     async def test_the_contents_of_those_a_job_before_had_sent_are_deleted_too(
         self, db, db_file, monkeypatch, client, resumed

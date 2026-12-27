@@ -5,7 +5,7 @@ import math
 import os
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,7 +13,8 @@ from reflowfy.core.exceptions import failure_type
 from reflowfy.core.record_steps import MAX_KEPT_PER_JOB
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.execution.kept_records import KeptRecord
-from reflowfy.store.models import Execution, FailedRecord
+from reflowfy.store.models import Execution, FailedRecord, Job
+from reflowfy.store.states import JobState
 
 #: What a job, and all the jobs of a run, may leave in the database to be run again. (The
 #: number of records per job is ``core.record_steps.MAX_KEPT_PER_JOB``.)
@@ -53,7 +54,7 @@ class Stored(NamedTuple):
     job_bytes: int = 0
     """Of the job: what the slices it sent before set aside."""
     all_bytes: int = 0
-    """Of every run: those whose contents are still there, but for what this job runs again."""
+    """Of every run: those whose contents are still needed, but for what this job runs again."""
 
 
 async def stored_so_far(db: AsyncSession, execution_id: str, job_id: str) -> Stored:
@@ -61,10 +62,14 @@ async def stored_so_far(db: AsyncSession, execution_id: str, job_id: str) -> Sto
     of_run = (FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id.is_(None))
     run = (await db.execute(select(func.count(), size).where(*of_run))).one()
     job = (await db.execute(select(func.count(), size).where(FailedRecord.job_id == job_id))).one()
-    # Without an index: 0.3 s for a full 1 GiB of 1 KB records, asked by a job that has failed ones.
-    # What this job runs again is there already: one that fails again needs no more room.
-    others = or_(FailedRecord.retry_job_id.is_(None), FailedRecord.retry_job_id != job_id)
-    of_all = select(size).where(FailedRecord.record.is_not(None), others)
+    # Reads the table: 0.5 s for a full 1 GiB of 1 KB records, in a job that has failed ones.
+    # Not what this job runs again, nor what a retry sent already (deleted as its run ends): a
+    # record that fails again takes the room it had.
+    replaced = exists().where(
+        Job.job_id == FailedRecord.retry_job_id,
+        or_(Job.job_id == job_id, Job.state.in_(JobState.WENT_WELL)),
+    )
+    of_all = select(size).where(FailedRecord.record.is_not(None), ~replaced)
     total = (await db.execute(of_all)).scalar_one()
     return Stored(int(run[0]), int(run[1]), int(job[0]), int(job[1]), int(total))
 

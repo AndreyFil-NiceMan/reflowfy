@@ -3,7 +3,7 @@ no_plan = "a small addition to failed records (PR 256): one setting and a clean-
 
 [[cover]]
 what = """The failed records of all runs together take at most FAILED_RECORDS_MAX_MB (1024; 0: no
-limit), counted without what the job itself runs again. A value that is no number stops the worker.
+limit), counted without what this job runs again or a retry sent already. A value that is no number stops the worker.
 A job whose failed records find no room fails before it sends them, and says so."""
 crosses = "nothing"
 source = [
