@@ -305,6 +305,9 @@ def run_batch(
     def send(destination: Any, records: List[Any], job_params: Dict[str, Any]) -> None:
         _send_job(destination, records, job_params, opts, report, indent, rates, job_pipeline)
 
+    def checked(destination: Any) -> None:
+        _report_failed_optional(destination, report, indent, "a send would fail there")
+
     # Use the same instance for routing and observing the write.
     job_pipeline = private_copy(pipeline)
 
@@ -317,6 +320,7 @@ def run_batch(
             send=not opts.dry_run,
             limit=opts.limit,
             sender=send,
+            checked=checked,
             job_logger=logger,
             depth=depth,
         )
@@ -331,8 +335,6 @@ def run_batch(
         report.jobs_not_run = result.jobs_not_run
         for job in result.jobs:
             report.start_notes.extend(start_notes(job))
-            if opts.dry_run:
-                _report_failed_optional(job.destination, report, indent, "a send would fail there")
 
     # Nothing is mocked here: a preview talks to the real systems.
     token = _batch.set((report, indent))  # where a pipeline started at a call reports

@@ -8,6 +8,8 @@ not one send for the whole batch merged together.
 
 from unittest.mock import AsyncMock
 
+import pytest
+
 from reflowfy import api_destination, fan_out
 from reflowfy.cli.commands.preview_report import TestOptions
 from reflowfy.cli.commands.test import run_single
@@ -123,11 +125,20 @@ def test_a_synchronous_close_is_called():
     assert report.ok and _SyncClose.closed == 3
 
 
-def test_a_dry_run_counts_an_optional_destination_that_refuses():
-    refused = api_destination(url="http://h/x", body={"at": object()})
-    pipeline = _SplittingPipeline(fan_out(ConsoleDestination(), refused, optional=[refused]))
+@pytest.mark.parametrize("bad", [1, 2, 3])
+def test_a_dry_run_counts_an_optional_destination_that_refuses(bad: int):
+    """Job by job: the three jobs share one fan_out, and one of them is refused."""
+    records = [{"id": n} if n == bad else {"id": n, "tenant": "a"} for n in (1, 2, 3)]
+    picky = api_destination(url="http://h/{data.tenant}", per_record=True)
 
+    class Tenants(_SplittingPipeline):
+        name = "test_cli_dry_run_optional_pipeline"
+
+        def define_source(self, runtime_params):
+            return MockSource(data=records, batch_size=1)
+
+    pipeline = Tenants(fan_out(ConsoleDestination(), picky, optional=[picky]))
     report = run_single(pipeline, {}, TestOptions(limit=100, dry_run=True))
 
     assert report.ok
-    assert report.failed_optional == ["ApiDestination"] * 3  # once per job
+    assert report.failed_optional == ["ApiDestination"]
