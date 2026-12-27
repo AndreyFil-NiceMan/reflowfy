@@ -142,8 +142,7 @@ class TestExecute:
         ("body", "expected"),
         [
             ({"detail": [{"loc": ["body", "x"], "msg": "extra"}]}, '[{"loc": ["body", "x"]'),
-            ({"other": 1}, "ReflowManager HTTP error:"),
-            (["not", "a", "dict"], "ReflowManager HTTP error:"),
+            ({"detail": {"loc": "x"}}, '{"loc": "x"}'),
         ],
     )
     def test_a_refusal_without_a_text_reason(self, body, expected):
@@ -165,14 +164,6 @@ class TestExecute:
         assert {r.name for r in caplog.records} == {"reflowfy.execution.distributed_executor"}
         assert "Extra inputs" in caplog.text and "Dana" not in caplog.text
         assert "Dana" not in str(refused.value)
-
-    def test_a_refusal_that_is_not_json_keeps_the_http_error(self):
-        ex, _ = _executor(lambda r: httpx.Response(400, text="<html>bad</html>"))
-
-        with pytest.raises(RunRefused, match="^ReflowManager HTTP error:") as refused:
-            ex.start(PIPELINE, {}, execution_id="e")
-
-        assert refused.value.execution_id is None
 
     def test_timeout_without_an_answer_from_the_manager_is_reported_as_unknown(self):
         def timeout(request: httpx.Request) -> httpx.Response:
@@ -288,16 +279,23 @@ class TestExecute:
             httpx.Response(200, json=["not", "the manager"]),
             httpx.Response(301, headers={"location": "https://login.example"}),
             httpx.Response(302, json={"mode": "local"}),
+            httpx.Response(400, text="<html>bad</html>"),
+            httpx.Response(404, text="<html>nginx</html>"),
+            httpx.Response(405, json={"message": "Method Not Allowed"}),
+            httpx.Response(422, json=["not", "a", "dict"]),
         ],
-        ids=["html", "list", "redirect", "redirect-with-json"],
+        ids=["html", "list", "redirect", "redirect-json", "400", "404", "405-json", "422-list"],
     )
     def test_an_answer_that_is_not_the_managers_is_an_upstream_error(self, answer, caplog):
-        ex, _ = _executor(lambda r: answer)
+        ex, requests = _executor(lambda r: answer)
         with pytest.raises(ManagerFailed, match="check REFLOW_MANAGER_URL") as failed:
             ex.start(PIPELINE, {}, execution_id="e5")
         assert f"HTTP {answer.status_code}" in str(failed.value)
-        assert failed.value.execution_id == "e5"  # the manager may have taken it
-        (line,) = [r for r in caplog.records if r.levelname == "ERROR"]
+        assert "://" not in str(failed.value)  # the manager's internal address
+        # Behind a page with a 200 the manager may have taken it; the others refused it.
+        assert failed.value.execution_id == ("e5" if answer.is_success else None)
+        assert [r.method for r in requests] == ["POST"]
+        line = [r for r in caplog.records if r.levelname == "ERROR"][-1]
         assert (line.event, line.http_status) == ("execution_submit_error", answer.status_code)
 
     def test_unserialisable_params_fail_instead_of_raising(self):

@@ -147,7 +147,8 @@ class RunClient:
                         **named,
                     },
                 )
-                answer.raise_for_status()
+                if _is_the_managers(answer):
+                    answer.raise_for_status()
         except httpx.HTTPError as e:
             return self._after_error(e, execution_id, pipeline_name)
         except Exception as e:
@@ -158,8 +159,7 @@ class RunClient:
             )
             raise RunRefused(f"Failed to run pipeline: {e}", execution_id) from e
 
-        taken = _json_object(answer) if answer.is_success else None
-        if taken is None:  # a proxy or another server answered: not the caller's input
+        if not _is_the_managers(answer):  # a proxy or another server: not the caller's input
             message = (
                 f"The manager's address gave an answer (HTTP {answer.status_code}) that is not "
                 "the manager's: check REFLOW_MANAGER_URL on the API and what stands in between"
@@ -174,14 +174,16 @@ class RunClient:
                     **named,
                 },
             )
-            raise ManagerFailed(message, execution_id)
+            # A page with a 200 may stand before a manager that took the run.
+            raise ManagerFailed(message, execution_id if answer.is_success else None)
 
         logger.info(
             "The manager accepted execution %s",
             execution_id,
             extra={"event": "execution_submitted", **named},
         )
-        return AcceptedRun(execution_id, pipeline_name, self.manager_url, mode=taken.get("mode"))
+        mode = (_json_object(answer) or {}).get("mode")
+        return AcceptedRun(execution_id, pipeline_name, self.manager_url, mode=mode)
 
     def _after_error(
         self, error: httpx.HTTPError, execution_id: str, pipeline_name: str
@@ -278,6 +280,16 @@ class RunClient:
 def _rejection(error: Exception) -> Optional[str]:
     """The manager's own reason for a 4xx (its ``detail``), or None."""
     return _detail(error.response) if isinstance(error, httpx.HTTPStatusError) else None
+
+
+def _is_the_managers(answer: httpx.Response) -> bool:
+    """Whether an answer of ``/run`` can be the manager's. It takes a run with a JSON object
+    and refuses one with a ``detail``; a 401, a 403 and a 5xx have their own handling, whoever
+    sent them."""
+    status = answer.status_code
+    if status < 400:
+        return answer.is_success and _json_object(answer) is not None
+    return status in (401, 403) or status >= 500 or _detail(answer) is not None
 
 
 def _json_object(response: httpx.Response) -> Optional[Dict[str, Any]]:

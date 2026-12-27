@@ -326,7 +326,7 @@ which shutdown waits on.
 `api/run_client.py`: `RunClient.start` posts `/run` and answers an `AcceptedRun`, always
 `running` (the manager row is `pending` at that point), or raises `RunRefused` (the API
 answers 422) or `ManagerFailed` (502, also for an answer that is not the manager's: a
-redirect, a proxy's page). After a timeout, a dropped connection or a 5xx it
+redirect, a proxy's page, a 4xx without a `detail`). After a timeout, a dropped connection or a 5xx it
 first asks the manager whether the execution exists (`_was_accepted`), and reports it
 accepted if so.
 

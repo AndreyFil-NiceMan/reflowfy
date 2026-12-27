@@ -51,7 +51,7 @@ unit = [
     "tests/unit/test_run_client.py::TestExecute::test_an_answer_that_is_not_the_managers_confirms_nothing",
     "tests/unit/test_run_client.py::TestExecute::test_the_log_does_not_call_a_local_run_distributed",
 ]
-e2e_exempt = { "reflowfy/api/run_client.py:260-270" = "needs /run to fail after the manager took the run; unit-tested over a mocked transport", "reflowfy/api/run_client.py:210" = "needs /run to fail after the manager took the run; unit-tested over a mocked transport" }
+e2e_exempt = { "reflowfy/api/run_client.py:262-272" = "needs /run to fail after the manager took the run; unit-tested over a mocked transport", "reflowfy/api/run_client.py:212" = "needs /run to fail after the manager took the run; unit-tested over a mocked transport" }
 [cover.observability]
 none = "The same events are logged at the same moments; one message is corrected."
 
@@ -91,7 +91,7 @@ none = "pure refactor: the help text of reflowfy_logs_dropped_total now names ev
 
 [[cover]]
 what = """POST /run answers 502 when the manager's address gives something that is not the manager's
-(a proxy's page, a redirect, JSON that is no object). It answered 422, as if the caller's input were
+(a proxy's page, a redirect, JSON that is no object, a 4xx without the manager's `detail`). It answered 422, as if the caller's input were
 wrong. Params that cannot be written as JSON stay a 422"""
 crosses = "nothing"
 source = ["reflowfy/api/run_client.py"]
@@ -102,9 +102,9 @@ unit = [
 e2e = [
     "tests/e2e/test_core_fixes.py::TestApiToManagerErrors::test_a_manager_422_with_a_list_detail_is_the_answer",
     "tests/e2e/test_core_fixes.py::TestApiToManagerErrors::test_an_unreachable_manager_is_an_upstream_error_with_nothing_created",
+    "tests/e2e/test_core_fixes.py::TestApiToManagerErrors::test_another_server_at_the_managers_address_is_an_upstream_error",
     "tests/e2e/test_service_surface.py::test_an_explicit_local_mode_through_the_api_still_runs_locally",
 ]
 guards = { "tests/unit/test_run_client.py::TestExecute::test_unserialisable_params_fail_instead_of_raising" = "input that cannot be sent was the caller's to correct before, and still is" }
-e2e_exempt = { "reflowfy/api/run_client.py:162-178" = "needs another server at the manager's address; unit-tested over a mocked transport" }
 [cover.observability]
 logs = ["execution_submit_error"]
