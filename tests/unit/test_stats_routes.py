@@ -4,13 +4,14 @@ Each endpoint is checked on an empty database, on a database holding executions 
 every state, and with its pipeline filter, asserting that the counts add up.
 """
 
+import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Dict
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
 import reflowfy.reflow_manager.app as app_module
@@ -151,6 +152,22 @@ def test_overview_on_an_empty_database(client):
         "success_rate": 100.0,
         "dlq": {},
     }
+
+
+def test_overview_counts_jobs_from_the_state_alone(client, engine, mixed):
+    """Any other column makes Postgres read every job's row, payload and all, where the index
+    on state holds the answer."""
+    asked = []
+
+    def record(conn: Any, cursor: Any, statement: str, *_: Any) -> None:
+        asked.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    body = client.get("/stats/overview").json()
+
+    [jobs] = [statement for statement in asked if "FROM jobs" in statement]
+    assert set(re.findall(r"jobs\.(\w+)", jobs)) == {"state"}
+    assert body["total_jobs"] == 14
 
 
 def test_overview_counts_every_state(client, mixed):

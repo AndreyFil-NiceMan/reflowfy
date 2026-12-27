@@ -13,7 +13,7 @@ import math
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple, cast
 
-from sqlalchemy import and_, extract, func
+from sqlalchemy import extract, func, select, union_all
 from sqlalchemy.orm import Session
 
 from reflowfy.core.secrets import mask_error_text
@@ -76,27 +76,50 @@ def finished_per_minute(
     return [counts.get(m, 0) for m in range(first, current + 1)]
 
 
+def _finished_jobs(
+    db: Session, start: datetime, end: datetime, by: Sequence[Any], *sums: Any
+) -> Sequence[Any]:
+    """The jobs that finished in ``[start, end)``, in one read: rows of (``*by``, state, jobs,
+    records sent, ``*sums``), a group each. ``by`` may name the job's execution.
+
+    The records sent are ``processed_records``, which the worker writes with the stats:
+    parsing the stats JSON of every job in a range is most of what such a read costs. Not a
+    failed job's: ``/retry-failed`` clears the stats alone, so a job whose worker is then
+    lost still has the count of its try before. Its stats say it, in a SELECT of their own,
+    or every job's stats would be carried through the grouping (sorted on disk).
+    """
+
+    def of(states: Sequence[str], sent: Any) -> Any:
+        return (
+            select(*by, Job.state, func.count(), func.coalesce(func.sum(sent), 0), *sums)
+            .select_from(Job)
+            # Every job has its execution; an outer join is one Postgres leaves out when
+            # `by` does not name it.
+            .outerjoin(Execution, Execution.execution_id == Job.execution_id)
+            .where(Job.completed_at >= start, Job.completed_at < end, Job.state.in_(states))
+            .group_by(*by, Job.state)
+        )
+
+    succeeded = [state for state in JobState.FINISHED if state != JobState.FAILED]
+    return db.execute(
+        union_all(
+            of(succeeded, Job.processed_records),
+            of([JobState.FAILED], Job.stats["records_output"].as_integer()),
+        )
+    ).all()
+
+
 def hourly(db: Session, since: datetime, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
     """Jobs finished in each hour from ``since`` to now (the last hour in progress), by
     outcome, with the records they fetched and sent."""
     now = now or database_now(db)  # completed_at is the database's clock
     first, last = int(_epoch(since) // 3600), int(_epoch(now) // 3600)
-    bucket = _bucket(3600)
-    rows = (
-        db.query(
-            bucket,
-            Job.state,
-            func.count(),
-            func.coalesce(func.sum(Job.stats["records_input"].as_integer()), 0),
-            func.coalesce(func.sum(Job.stats["records_output"].as_integer()), 0),
-        )
-        .filter(
-            Job.completed_at >= since,
-            Job.completed_at < _at((last + 1) * 3600),  # not one finished after `now`
-            Job.state.in_(JobState.FINISHED),
-        )
-        .group_by(bucket, Job.state)
-        .all()
+    rows = _finished_jobs(
+        db,
+        since,
+        _at((last + 1) * 3600),  # not one finished after `now`
+        [_bucket(3600)],
+        func.coalesce(func.sum(Job.stats["records_input"].as_integer()), 0),
     )
     hours: Dict[int, Dict[str, Any]] = {
         h: {
@@ -107,7 +130,7 @@ def hourly(db: Session, since: datetime, now: Optional[datetime] = None) -> List
         }
         for h in range(first, last + 1)
     }
-    for b, state, count, records_in, records_out in rows:
+    for b, state, count, records_out, records_in in rows:
         entry = hours[int(b)]
         entry[state] += int(count)
         entry["records_in"] += int(records_in)
@@ -125,12 +148,6 @@ def timeline(db: Session, since: datetime, until: datetime, step: int) -> Dict[s
     in all, per ``step`` seconds (whole steps since 1970, so the first and the last bucket
     may reach past the range but count only what is in it), per pipeline, and in the range
     as long just before."""
-    records = func.coalesce(func.sum(Job.stats["records_output"].as_integer()), 0)
-
-    def finished(start: datetime, end: datetime) -> Any:
-        return and_(
-            Job.completed_at >= start, Job.completed_at < end, Job.state.in_(JobState.FINISHED)
-        )
 
     def counted(rows: Sequence[Any]) -> Dict[str, int]:
         """(..., state, jobs, records) rows added up."""
@@ -140,25 +157,14 @@ def timeline(db: Session, since: datetime, until: datetime, step: int) -> Dict[s
             total["records_out"] += int(sent)
         return total
 
-    bucket = _bucket(step)
-    in_range = (  # one read, so the steps and the pipelines add up to the same total
-        db.query(bucket, Execution.pipeline_name, Job.state, func.count(), records)
-        .join(Execution, Execution.execution_id == Job.execution_id)
-        .filter(finished(since, until))
-        .group_by(bucket, Execution.pipeline_name, Job.state)
-        .all()
-    )
+    # One read, so the steps and the pipelines add up to the same total.
+    in_range = _finished_jobs(db, since, until, [_bucket(step), Execution.pipeline_name])
     per_step: Dict[int, List[Any]] = {}
     per_pipeline: Dict[str, List[Any]] = {}
     for row in in_range:
         per_step.setdefault(int(row[0]), []).append(row)
         per_pipeline.setdefault(str(row[1]), []).append(row)
-    before = (
-        db.query(Job.state, func.count(), records)
-        .filter(finished(since - (until - since), since))
-        .group_by(Job.state)
-        .all()
-    )
+    before = _finished_jobs(db, since - (until - since), since, [])
     return {
         "total": counted(in_range),
         "before": counted(before),

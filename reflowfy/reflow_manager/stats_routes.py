@@ -68,7 +68,7 @@ def get_overview_stats(
     job_rows = (
         db.query(
             Job.state,
-            func.count(Job.job_id),
+            func.count(),  # not of a column: the index on state alone answers it
         )
         .group_by(Job.state)
         .all()

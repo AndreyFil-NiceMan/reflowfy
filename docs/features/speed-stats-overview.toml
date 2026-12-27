@@ -1,0 +1,43 @@
+feature = "The job counts of a time range read a plain column, not every job's stats JSON"
+no_plan = "a speed fix: the same answers from /stats/overview and /stats/timeline, for less work in Postgres"
+
+[[cover]]
+what = """The records a range's jobs sent are summed from jobs.processed_records, and the stats JSON is
+parsed for a failed job only (its column may be of the try before /retry-failed) and, in the hourly
+counts, for the records fetched, which no column holds."""
+crosses = "nothing"  # which values the statement reads
+source = ["reflowfy/reflow_manager/job_history.py"]
+unit = [
+    "tests/unit/test_job_history.py::test_a_timeline_parses_no_stats_but_a_failed_jobs",
+    "tests/unit/test_job_history.py::test_hourly_parses_a_jobs_stats_for_what_it_fetched_only",
+    "tests/unit/test_job_history.py::test_hourly_sums_jobs_and_records_per_hour",
+    "tests/unit/test_job_history.py::test_timeline_counts_a_range_by_step_by_pipeline_and_the_one_before",
+]
+e2e = [
+    "tests/e2e/test_ui_gateway.py::TestUiGatewayHistory::test_a_run_reports_its_window_rate_errors_and_trimmed_jobs",
+    "tests/e2e/test_ui_gateway.py::TestUiGatewayHistory::test_a_time_range_is_counted_by_the_database",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_reports_its_window_rate_errors_and_trimmed_jobs",
+]
+
+[cover.observability]
+none = "the same answers from a cheaper read: no new outcome or decision to observe"
+
+[[cover]]
+what = "/stats/overview counts all jobs by state from the index on state, without their rows"
+crosses = "nothing"  # which columns the statement names
+source = ["reflowfy/reflow_manager/stats_routes.py"]
+unit = [
+    "tests/unit/test_stats_routes.py::test_overview_counts_jobs_from_the_state_alone",
+    "tests/unit/test_stats_routes.py::test_overview_counts_every_state",
+]
+e2e = [
+    "tests/e2e/test_stats_routes.py::TestDashboardStats::test_stats_count_a_completed_and_a_failed_run",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_ui_gateway.py::test_a_distributed_run_reports_its_window_rate_errors_and_trimmed_jobs",
+]
+
+[cover.observability]
+none = "the same answers from a cheaper read: no new outcome or decision to observe"
