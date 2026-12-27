@@ -15,7 +15,7 @@
 
 ## Web console
 
-At `/ui` of the API, for a PC screen. It shows what the API knows and does what its routes do.
+At `/ui` of the API, for a PC screen. It shows what the API knows and does what its routes do. Its scripts and styles go out gzipped to a browser that accepts it (about 390 KB instead of 1.3 MB), so it needs no compressing proxy in front. The API's own answers are not compressed.
 
 | Page | For |
 | --- | --- |

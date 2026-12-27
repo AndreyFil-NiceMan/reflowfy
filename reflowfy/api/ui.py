@@ -6,18 +6,27 @@ another built UI instead (``npm run build`` in ``ui/`` writes ``ui/dist``), and 
 the UI off. A package built without the UI has no ``/ui``. The files are served without the API
 token: they hold no data, and the UI asks for the token before it calls the API. Every file is
 served, and every answer under it (a 404 too) carries, a strict Content-Security-Policy: the UI loads nothing from anywhere else.
+
+Its text files go out gzipped to a browser that takes it: a cluster often has no proxy in front
+that would. Only these files: the API's own answers are never compressed here.
 """
 
+import asyncio
+import gzip
 import logging
 import os
+import re
+from functools import lru_cache
+from mimetypes import guess_type
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Tuple
 
 from fastapi import FastAPI
+from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
-from starlette.responses import Response
+from starlette.responses import FileResponse, Response
 from starlette.staticfiles import StaticFiles
-from starlette.types import Scope
+from starlette.types import Receive, Scope, Send
 
 from reflowfy.observability.logging import get_logger
 
@@ -48,11 +57,82 @@ UI_HEADERS: Dict[str, str] = {
 CACHE_FOR_GOOD = "public, max-age=31536000, immutable"
 ASK_EVERY_TIME = "no-cache"
 
+#: What is sent gzipped. A font (woff2) or a picture is compressed already.
+GZIPPED_TYPES = frozenset(
+    {
+        "application/javascript",
+        "application/json",
+        "image/svg+xml",
+        "text/css",
+        "text/html",
+        "text/javascript",
+    }
+)
+_REFUSED = re.compile(r"\s*q\s*=\s*0(\.0*)?\s*", re.IGNORECASE)
+
+
+def _takes_gzip(request: Headers) -> bool:
+    """Whether the ``Accept-Encoding`` sent names gzip (or ``*``) and does not refuse it (q=0)."""
+    takes: Dict[str, bool] = {}
+    for item in ",".join(request.getlist("accept-encoding")).split(","):
+        coding, _, weight = item.partition(";")
+        takes[coding.strip().lower()] = not _REFUSED.fullmatch(weight)
+    return takes.get("gzip", takes.get("*", False))
+
+
+@lru_cache(maxsize=256)
+def _gzipped(path: str, version: Tuple[int, int, int]) -> bytes:
+    """The file gzipped, once: ``version`` is only there to tell a replaced file from the one
+    kept. The oldest go first, so a folder replaced many times does not pile up."""
+    return gzip.compress(Path(path).read_bytes(), mtime=0)
+
+
+class _GzippedFile(FileResponse):
+    """The whole file, gzipped. Never a part of it: a range is of the file as it is on disk."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        file = self.stat_result
+        assert file is not None  # StaticFiles looked the file up
+        # The change time too: a reproducible build gives every file the same modification time.
+        version = (file.st_mtime_ns, file.st_ctime_ns, file.st_size)
+        body = await asyncio.to_thread(_gzipped, str(self.path), version)
+        self.headers["Content-Encoding"] = "gzip"
+        self.headers["Content-Length"] = str(len(body))
+        del self.headers["Accept-Ranges"]
+        await send(
+            {
+                "type": "http.response.start",
+                "status": self.status_code,
+                "headers": self.raw_headers,
+            }
+        )
+        sent = b"" if scope["method"] == "HEAD" else body
+        await send({"type": "http.response.body", "body": sent})
+
 
 class _UiFiles(StaticFiles):
     """The UI's files, every answer with :data:`UI_HEADERS`. A missing file or a wrong method
     is raised as an HTTPException and answered by the app's handler, outside this mount, so
     the headers ride on the exception (the handler sends ``exc.headers``)."""
+
+    def file_response(
+        self,
+        full_path: "str | os.PathLike[str]",
+        stat_result: os.stat_result,
+        scope: Scope,
+        status_code: int = 200,
+    ) -> Response:
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        text = guess_type(str(full_path))[0] in GZIPPED_TYPES
+        request = Headers(scope=scope)
+        if text and _takes_gzip(request) and "range" not in request:
+            if response.status_code != 304:
+                response = _GzippedFile(full_path, status_code, stat_result=stat_result)
+            # Weak: the same file as the plain answer's strong tag names, in other bytes.
+            response.headers["ETag"] = f"W/{response.headers['etag']}"
+        if text:
+            response.headers["Vary"] = "Accept-Encoding"
+        return response
 
     async def get_response(self, path: str, scope: Scope) -> Response:
         try:
