@@ -55,9 +55,14 @@ async function resumeExecution(id: string) {
   patchExecution(id, (x) => ({ ...x, state: 'running' }))
 }
 
-/** What a retry adds to them, for a run that had ended. */
-const lainEnded = (e: Execution, ran: Pick<IdlePeriod, 'jobs_requeued' | 'records_requeued' | 'error_type'>): IdlePeriod[] =>
-  e.completed_at ? [...e.idle_periods, { ended_at: e.completed_at, reopened_at: nowIso(), jobs_completed: e.jobs.completed + e.jobs.deduplicated, jobs_failed: e.jobs.failed, ...ran }] : e.idle_periods
+/** The run's, once a retry requeued these: one more, or, while a retry still runs, more in that one. */
+function lainEnded(e: Execution, jobs_requeued: number, records_requeued: number, error_type: string | null): IdlePeriod[] {
+  const jobs_completed = e.jobs.completed + e.jobs.deduplicated
+  if (e.completed_at) return [...e.idle_periods, { ended_at: e.completed_at, reopened_at: nowIso(), state: e.state, total_jobs: e.total_jobs, jobs_completed, jobs_failed: e.jobs.failed, jobs_requeued, records_requeued, error_type }]
+  return e.idle_periods.map((p, i, all) =>
+    i < all.length - 1 ? p : { ...p, jobs_requeued: p.jobs_requeued! + jobs_requeued, records_requeued: p.records_requeued! + records_requeued, error_type: jobs_requeued === 0 || p.error_type === error_type ? p.error_type : p.jobs_requeued === 0 ? error_type : null },
+  )
+}
 
 async function retryFailed(id: string, errorType: string | null = null): Promise<{ requeued: number }> {
   const e = find(id)
@@ -70,7 +75,7 @@ async function retryFailed(id: string, errorType: string | null = null): Promise
     ...x,
     state: 'running',
     completed_at: null,
-    idle_periods: lainEnded(x, { jobs_requeued: n, records_requeued: null, error_type: errorType }),
+    idle_periods: lainEnded(x, n, 0, errorType),
     error_message: null,
     hooks: null,
     jobs: { ...x.jobs, failed: x.jobs.failed - n, pending: x.jobs.pending + n },
@@ -87,7 +92,7 @@ async function retryFailedRecords(id: string): Promise<{ requeued: number; left:
     ...x,
     state: 'running',
     completed_at: null,
-    idle_periods: lainEnded(x, { jobs_requeued: jobs, records_requeued: x.records_failed, error_type: null }),
+    idle_periods: lainEnded(x, 0, x.records_failed, null),
     hooks: null,
     total_jobs: x.total_jobs + jobs,
     records_failed: 0,

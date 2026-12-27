@@ -7,13 +7,16 @@ _MILLISECOND = timedelta(milliseconds=1)
 
 
 class Retry(NamedTuple):
-    """What a retry put back in the queue."""
+    """What a retry put in the queue."""
 
-    jobs: int
-    records: Optional[int] = None
-    """How many failed records, when those ran again and not whole jobs."""
+    failed_jobs: int = 0
+    """Failed jobs, leaving out those that the retry still running had run before."""
     error_type: Optional[str] = None
-    """The one error type it was limited to."""
+    """The one error type those jobs were limited to."""
+    records: int = 0
+    """Failed records..."""
+    new_jobs: int = 0
+    """...and the new jobs that hold them."""
 
 
 def idle_period(ended: datetime, reopened: datetime) -> Dict[str, str]:

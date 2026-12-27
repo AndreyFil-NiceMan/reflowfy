@@ -85,7 +85,7 @@ def retry_failed_records(db: Session, execution_id: str) -> Retried:
                 records_failed=Execution.records_failed - requeued,
             )
         )
-    retry = Retry(new_jobs, records=requeued)
+    retry = Retry(records=requeued, new_jobs=new_jobs)
     reopened = (
         requeued > 0 and ExecutionManager(db).reopen_execution(execution_id, retry) is not None
     )

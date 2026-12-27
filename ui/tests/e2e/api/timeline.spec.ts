@@ -98,14 +98,15 @@ test.describe('a run as a bar', () => {
   })
 
   test('that was retried says what each bar ran, and so does its panel', async ({ page, api, server }) => {
+    const entry = (ended: number, reopened: number, total_jobs: number, jobs_completed: number, jobs_failed: number, jobs_requeued: number, over = {}) => ({ ended_at: at(ended), reopened_at: at(reopened), state: 'failed', total_jobs, jobs_completed, jobs_failed, jobs_requeued, records_requeued: 0, error_type: null, ...over })
     const retried = run('again', 300, 5, {
       total_jobs: 202,
       jobs_completed: 202,
       idle_periods: [
-        { ended_at: at(280), reopened_at: at(200), jobs_completed: 188, jobs_failed: 12, jobs_requeued: 12, records_requeued: null, error_type: null },
-        { ended_at: at(180), reopened_at: at(100), jobs_completed: 197, jobs_failed: 3, jobs_requeued: 2, records_requeued: null, error_type: null },
-        { ended_at: at(90), reopened_at: at(60), jobs_completed: 199, jobs_failed: 1, jobs_requeued: 1, records_requeued: null, error_type: 'KeyError' },
-        { ended_at: at(50), reopened_at: at(20), jobs_completed: 200, jobs_failed: 0, jobs_requeued: 2, records_requeued: 7, error_type: null },
+        entry(280, 200, 200, 188, 12, 12),
+        entry(180, 100, 200, 197, 3, 2),
+        entry(90, 60, 200, 199, 1, 1, { error_type: 'KeyError' }),
+        entry(50, 20, 200, 200, 0, 0, { state: 'cancelled', records_requeued: 7 }),
       ],
     })
     api.db.stats.set('again', stats(retried))
@@ -119,6 +120,10 @@ test.describe('a run as a bar', () => {
 
     await bars.nth(1).hover()
     await expect(tip(page)).toHaveText('orders_syncPartly failedRetried08:40Retry1 of 4Took20m 00sJobs run again12Completed9Failed again3Whole run took1h 15m')
+    await bars.nth(2).hover()
+    await expect(tip(page)).toContainText('Jobs run again2Completed2Not retried1Whole')
+    await bars.nth(3).hover()
+    await expect(tip(page)).toContainText('Cancelled')
     await bars.nth(0).hover()
     await expect(tip(page)).toContainText('First run07:00Took20m 00sJobs200Completed188Failed12')
 
@@ -129,8 +134,8 @@ test.describe('a run as a bar', () => {
     await expect(rows.nth(1)).toHaveText(/^First run.*20m 00s20018812$/)
     await expect(rows.nth(2)).toHaveText(/^Retry 1all failed jobs.*20m 00s1293$/)
     await expect(rows.nth(3)).toHaveText(/^Retry 22 of 3 failed jobs.*10m 00s220$/)
-    await expect(rows.nth(4)).toHaveText(/^Retry 3only KeyError.*10m 00s110$/)
-    await expect(rows.nth(5)).toHaveText(/^Retry 4only 7 failed records.*15m 00s220$/)
+    await expect(rows.nth(4)).toHaveText(/^Retry 3only KeyError, cancelled.*10m 00s110$/)
+    await expect(rows.nth(5)).toHaveText(/^Retry 47 failed records.*15m 00s220$/)
   })
 
   test('is red only as far as its jobs failed, when the others went well', async ({ page, api, server }) => {

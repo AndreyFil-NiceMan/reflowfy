@@ -54,11 +54,11 @@ export function Unread({ failed }: { failed: boolean }) {
 /** The same for one value in a line. */
 export const UnreadValue = ({ failed }: { failed: boolean }) => <span className="dim">{failed ? 'Could not be read' : 'Reading…'}</span>
 
-/** What a retry was asked to run. */
+/** What a retry ran again. */
 function askedFor({ jobs_requeued, jobs_failed, records_requeued, error_type }: IdlePeriod): string {
-  if (records_requeued !== null) return `only ${plural(records_requeued, 'failed record')}`
-  if (error_type !== null) return error_type === '' ? 'only jobs without an error type' : `only ${error_type}`
-  return jobs_requeued! < jobs_failed! ? `${num(jobs_requeued!)} of ${num(jobs_failed!)} failed jobs` : 'all failed jobs'
+  const some = jobs_requeued! < jobs_failed! ? `${num(jobs_requeued!)} of ${num(jobs_failed!)} failed jobs` : 'all failed jobs'
+  const jobs = error_type === null ? some : error_type === '' ? 'only jobs without an error type' : `only ${error_type}`
+  return [jobs_requeued! > 0 && jobs, records_requeued! > 0 && plural(records_requeued!, 'failed record')].filter(Boolean).join(' and ')
 }
 
 /** The first run and each retry, with what it ran and how that ended. */
@@ -86,7 +86,7 @@ function Retries({ goes }: { goes: Go[] }) {
               <TableRow key={g.start}>
                 <TableCell>
                   {nth === 0 ? 'First run' : `Retry ${nth}`}
-                  {g.asked && <span className="dim block text-xs whitespace-normal wrap-anywhere">{askedFor(g.asked)}</span>}
+                  <span className="dim block text-xs whitespace-normal wrap-anywhere">{[g.asked && askedFor(g.asked), g.stood.kind === 'cancelled' && 'cancelled'].filter(Boolean).join(', ')}</span>
                 </TableCell>
                 <TableCell className="num">{dayClock(new Date(g.start).toISOString())}</TableCell>
                 <TableCell className="num text-right">{duration(g.end - g.start)}</TableCell>

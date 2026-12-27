@@ -98,6 +98,8 @@ export function goFacts(e: Execution, goes: Go[], nth: number, now: number): (Fa
     [first ? 'Jobs' : 'Jobs run again', num(go.jobs)],
     ['Completed', num(go.completed)],
     go.failed > 0 && [first ? 'Failed' : 'Failed again', bad(go.failed)],
+    // The rest of the run, which this retry did not run: why its bar may be red.
+    go.stood.failed > go.failed && ['Not retried', bad(go.stood.failed - go.failed)],
     e.completed_at !== null && ['Whole run took', duration(lasted(e, now))],
   ]
 }

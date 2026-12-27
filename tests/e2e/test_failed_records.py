@@ -119,7 +119,8 @@ def test_only_the_records_that_timed_out_run_again(run: Run):
     assert (stats["state"], stats["records_failed"]) == ("completed", 0), stats
     assert (stats["total_jobs"], stats["records_in"], stats["records_out"]) == (4, 6, 6), stats
     [retry] = stats["idle_periods"]
-    assert (retry["jobs_requeued"], retry["records_requeued"]) == (2, 2), retry
+    assert (retry["state"], retry["total_jobs"]) == ("completed", 2), retry
+    assert (retry["jobs_requeued"], retry["records_requeued"]) == (0, 2), retry
     assert (retry["jobs_completed"], retry["jobs_failed"]) == (2, 0), retry
     assert run.sent == [1, 2, 3, 4, 5, 6]
     assert {row["retry_job_id"] for row in run.failed} < {job["job_id"] for job in run.jobs}

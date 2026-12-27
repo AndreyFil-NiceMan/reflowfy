@@ -102,17 +102,20 @@ export interface ChildRun {
   error: string | null
 }
 
-/** A time a run lay ended, until a retry opened it again. The counts are of the whole run at that end;
- * null: the retry was made before they were kept. */
+/** A time a run lay ended, until a retry opened it again: the run as the retry found it, and what ran
+ * again. Null: a retry from before that was kept. */
 export interface IdlePeriod {
   ended_at: string
   reopened_at: string
+  state: ExecutionState | null
+  total_jobs: number | null
   jobs_completed: number | null
   jobs_failed: number | null
-  /** The jobs the retry ran: failed ones, or new ones with only `records_requeued` failed records. */
+  /** This many of the failed jobs, */
   jobs_requeued: number | null
+  /** and this many failed records, in new jobs. */
   records_requeued: number | null
-  /** The one error type it was limited to; '': the jobs without one. */
+  /** The one error type those jobs were limited to; '': the jobs without one. */
   error_type: string | null
 }
 

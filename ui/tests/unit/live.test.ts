@@ -268,9 +268,9 @@ describe('withStats', () => {
     const idle_periods = [{ ended_at: '2026-12-01T10:00:00.000', reopened_at: '2026-12-02T10:00:00.000' }]
     const again = live.withStats(ended, stats(execution({ started_at: '2026-12-01T09:00:00', idle_periods })))
     expect(again).toMatchObject({ started_at: '2026-12-01T09:00:00Z', completed_at: null, hooks: null })
-    const kept = { jobs_completed: null, jobs_failed: null, jobs_requeued: null, records_requeued: null, error_type: null }
+    const kept = { state: null, total_jobs: null, jobs_completed: null, jobs_failed: null, jobs_requeued: null, records_requeued: null, error_type: null }
     expect(again.idle_periods).toEqual([{ ...kept, ended_at: '2026-12-01T10:00:00.000Z', reopened_at: '2026-12-02T10:00:00.000Z' }])
-    const ran = { jobs_completed: 7, jobs_failed: 3, jobs_requeued: 2, records_requeued: 9, error_type: 'KeyError' }
+    const ran = { state: 'failed', total_jobs: 10, jobs_completed: 7, jobs_failed: 3, jobs_requeued: 2, records_requeued: 9, error_type: 'KeyError' }
     const told = live.withStats(ended, stats(execution({ idle_periods: [{ ...idle_periods[0], ...ran }] })))
     expect(told.idle_periods[0]).toMatchObject(ran)
   })

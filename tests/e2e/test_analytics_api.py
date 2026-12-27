@@ -431,7 +431,13 @@ class TestARetriedFailure:
         [idle] = last["idle_periods"]
         assert idle["ended_at"][:23] == first["completed_at"][:23]
         assert other["completed_at"] < idle["reopened_at"] <= last["completed_at"]
-        ran = {"jobs_completed": 1, "jobs_failed": 1, "jobs_requeued": 1}
+        ran = {
+            "state": "failed",
+            "total_jobs": 2,
+            "jobs_completed": 1,
+            "jobs_failed": 1,
+            "jobs_requeued": 1,
+        }
         assert ran.items() <= idle.items(), idle
         wait_until_copied([execution_id, longer])
 
@@ -462,6 +468,17 @@ class TestARetriedFailure:
         assert (retried.status_code, retried.json()["requeued"]) == (200, 1), retried.text
         ended = _ended(api, execution_id)
         assert (ended["state"], ended["idle_periods"]) == ("failed", [])
+        # Of a retry that still runs: part of that one, and each job counted once.
+        for requeued in (2, 1):
+            retried = api.post(f"/executions/{execution_id}/retry-failed", params={"force": "true"})
+            assert (retried.status_code, retried.json()["requeued"]) == (200, requeued)
+            if requeued == 2:
+                _eventually(
+                    lambda: [j["state"] for j in _postgres_jobs(execution_id)],
+                    lambda s: "failed" in s,
+                )
+        [retry] = _ended(api, execution_id)["idle_periods"]
+        assert (retry["jobs_failed"], retry["jobs_requeued"]) == (2, 2), retry
 
     def test_it_is_two_failures_and_one_failed_job(self, api: httpx.Client) -> None:
         execution_id = _run(api, [{"id": 1, "fail": True}])

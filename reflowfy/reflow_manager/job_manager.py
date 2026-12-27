@@ -531,6 +531,19 @@ class JobManager:
         self.db.commit()
         return failed
 
+    def failed_since(
+        self,
+        since: Optional[datetime],
+        execution_id: str,
+        error_contains: Optional[str] = None,
+        error_type: Optional[str] = None,
+    ) -> int:
+        """How many of :func:`retried_jobs` failed after ``since`` (None: 0)."""
+        if since is None:
+            return 0
+        where = retried_jobs(execution_id, error_contains, error_type)
+        return self.db.query(Job).filter(*where, Job.completed_at >= since).count()
+
     def requeue_failed(
         self,
         execution_id: str,

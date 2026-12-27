@@ -21,7 +21,6 @@ import {
   kindOf,
   layOut,
   startOf,
-  stoodAt,
   stripOf,
   stepFor,
   successRate,
@@ -52,7 +51,7 @@ const BAR_TOP = 9
 
 /** What the pointer is over. */
 type Over =
-  | { kind: 'runs'; runs: Execution[]; from: number; to: number; nth: number }
+  | { kind: 'runs'; item: Item }
   | { kind: 'fires'; pipeline: string; fires: Fire[] }
 
 interface Fire {
@@ -575,9 +574,9 @@ function End({ totals, empty = false }: { totals: Totals; empty?: boolean }) {
   )
 }
 
-/** How many of these runs ended badly, and how. */
-function endsOf(runs: Execution[]) {
-  const of = (kind: Kind) => runs.filter((e) => kindOf(e) === kind).length
+/** How many of the runs of a bar had ended badly by then, and how. */
+function endsOf({ stood }: Item) {
+  const of = (kind: Kind) => stood.filter((s) => s.kind === kind).length
   return { failed: of('failed'), partly: of('partial'), cancelled: of('cancelled'), empty: of('empty') }
 }
 
@@ -585,21 +584,21 @@ type Pointed = (o: Over) => { onPointerEnter: () => void; onPointerLeave: () => 
 
 function One({ e, item, now, on, style, pointed, onOpen }: { e: Execution; item: Item; now: number; on: boolean; style: CSSProperties; pointed: Pointed; onOpen: (e: Execution) => void }) {
   const { nth } = item
-  const { kind, failed, done: completed } = stoodAt(e, nth)
+  const [{ kind, failed, done: completed }] = item.stood
   const done = completed + failed
   const counts = item.last && !e.completed_at && !noJobs(e) && e.total_jobs > 0
   // Words, not places: they stay while the range moves.
   const label = useMemo(() => {
     const goes = goesOf(e, now)
-    if (goes.length > 0) {
-      const { start, end, jobs, failed: bad } = goes[nth]
+    if (nth !== null && goes.length > 0) {
+      const { start, end, jobs, failed: bad, stood } = goes[nth]
       const which = nth === 0 ? 'First run' : `Retry ${nth} of ${goes.length - 1}`
-      return `${e.pipeline_name}: ${which}, ${barLabel(stoodAt(e, nth).kind)}, started ${at(start)}, ${duration(end - start)}, ${plural(jobs, 'job')}${bad ? `, ${num(bad)} failed` : ''}`
+      return `${e.pipeline_name}: ${which}, ${barLabel(stood.kind)}, started ${at(start)}, ${duration(end - start)}, ${plural(jobs, 'job')}${bad ? `, ${num(bad)} failed` : ''}`
     }
     return `${e.pipeline_name}: ${e.state === 'pending' ? 'Planning' : barLabel(kindOf(e))}, started ${at(startOf(e))}, ${duration(lasted(e, now))}${kindOf(e) === 'empty' ? '' : `, ${jobCount(e)}`}${e.jobs.failed ? `, ${num(e.jobs.failed)} failed` : ''}`
   }, [e, now, nth])
   return (
-    <button type="button" className={`rt-bar rt-${kind}${on ? ' is-on' : ''}`} style={style} aria-label={label} aria-pressed={on} data-run={e.execution_id} onClick={() => onOpen(e)} {...pointed({ kind: 'runs', runs: [e], from: item.from, to: item.to, nth: item.nth })}>
+    <button type="button" className={`rt-bar rt-${kind}${on ? ' is-on' : ''}`} style={style} aria-label={label} aria-pressed={on} data-run={e.execution_id} onClick={() => onOpen(e)} {...pointed({ kind: 'runs', item })}>
       {counts && item.width > 96 && <span className="num">{`${num(done)} / ${num(e.total_jobs)}`}</span>}
       {counts && item.width > 46 && item.width <= 96 && <span className="num">{`${Math.floor((done / e.total_jobs) * 100)}%`}</span>}
       {kind === 'empty' && item.width > 58 && <span>No jobs</span>}
@@ -610,7 +609,7 @@ function One({ e, item, now, on, style, pointed, onOpen }: { e: Execution; item:
 }
 
 function Many({ item, style, pointed, zoomTo }: { item: Item; style: CSSProperties; pointed: Pointed; zoomTo: (a: number, b: number) => void }) {
-  const { failed, partly, cancelled, empty } = endsOf(item.runs)
+  const { failed, partly, cancelled, empty } = endsOf(item)
   const kind = empty === item.runs.length ? 'empty' : failed + cancelled < item.runs.length ? 'completed' : failed > 0 ? 'failed' : 'cancelled'
   const first = item.runs[0]
   return (
@@ -620,7 +619,7 @@ function Many({ item, style, pointed, zoomTo }: { item: Item; style: CSSProperti
       style={style}
       aria-label={`${first.pipeline_name}: ${item.runs.length} runs from ${at(item.from)}, ${failed} failed${partly ? `, ${partly} partly failed` : ''}${cancelled ? `, ${cancelled} cancelled` : ''}${empty ? `, ${empty} without jobs` : ''}. Zoom in on them`}
       onClick={() => zoomTo(item.from, item.to)}
-      {...pointed({ kind: 'runs', runs: item.runs, from: item.from, to: item.to, nth: item.nth })}
+      {...pointed({ kind: 'runs', item })}
     >
       {item.width > 18 && num(item.runs.length)}
       {failed + partly > 0 && kind !== 'failed' && <u aria-hidden="true" />}
@@ -656,26 +655,27 @@ function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
       </>
     )
   }
-  const [e] = over.runs
-  if (over.runs.length > 1) {
-    const total = over.runs.reduce((sum, r) => {
+  const { runs, stood, nth, from, to } = over.item
+  const [e] = runs
+  if (runs.length > 1) {
+    const total = runs.reduce((sum, r) => {
       const t = jobsIn(r, view, now)
       return { ...sum, done: sum.done + t.done, failed: sum.failed + t.failed }
     }, NOTHING)
-    const { failed, partly, cancelled, empty } = endsOf(over.runs)
+    const { failed, partly, cancelled, empty } = endsOf(over.item)
     return (
       <>
         <b>{e.pipeline_name}</b>
         <Facts
           of={[
-            ['Runs', num(over.runs.length)],
+            ['Runs', num(runs.length)],
             failed > 0 && ['Failed runs', bad(failed)],
             partly > 0 && ['Partly failed runs', bad(partly)],
             cancelled > 0 && ['Cancelled runs', num(cancelled)],
             empty > 0 && ['Runs without jobs', num(empty)],
             ['Jobs finished', num(total.done + total.failed)],
-            ['From', at(over.from)],
-            ['To', at(over.to)],
+            ['From', at(from)],
+            ['To', at(to)],
           ]}
         />
         <p className="dim">Click to zoom in on them</p>
@@ -687,9 +687,9 @@ function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
     <>
       <div className="rt-tip-head">
         <b>{e.pipeline_name}</b>
-        <StateBadge state={stoodAt(e, over.nth).kind} />
+        <StateBadge state={stood[0].kind} />
       </div>
-      <Facts of={goes.length > 0 ? goFacts(e, goes, over.nth, now) : runFacts(e, now)} />
+      <Facts of={nth !== null && goes.length > 0 ? goFacts(e, goes, nth, now) : runFacts(e, now)} />
     </>
   )
 }

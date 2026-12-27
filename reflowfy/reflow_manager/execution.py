@@ -644,34 +644,65 @@ class ExecutionManager:
                 synchronize_session=False,
             )
         )
+        if not reopened:
+            self._add_to_last_retry(execution_id, retry)
         self.db.commit()
         if not reopened:
             return None
         return self.get_execution(execution_id)  # fresh: the commit expired it
+
+    def retrying_since(self, execution_id: str) -> Optional[datetime]:
+        """When the retry that a run is still busy with opened it again. None for one that has
+        ended, or was never retried."""
+        periods = self.db.scalar(
+            select(Execution.idle_periods).where(
+                Execution.execution_id == execution_id,
+                Execution.state.notin_(ExecutionState.TERMINAL),
+            )
+        )
+        return datetime.fromisoformat(periods[-1]["reopened_at"]) if periods else None
+
+    def _add_to_last_retry(self, execution_id: str, retry: Retry) -> None:
+        """Failed jobs and records retried while a retry runs are part of that one: the run did
+        not end between them."""
+        if self.retrying_since(execution_id) is None:
+            return
+        run = Execution.execution_id == execution_id
+        *before, last = self.db.scalars(select(Execution.idle_periods).where(run)).one() or []
+        jobs = last.get("jobs_requeued") or 0
+        same = not retry.failed_jobs or last.get("error_type") == retry.error_type
+        changed = {
+            **last,
+            "jobs_requeued": jobs + retry.failed_jobs,
+            "records_requeued": (last.get("records_requeued") or 0) + retry.records,
+            "error_type": last.get("error_type") if same else None if jobs else retry.error_type,
+        }
+        self.db.execute(update(Execution).where(run).values(idle_periods=[*before, changed]))
 
     def _idle_until_now(self, execution_id: str, retry: Retry) -> Dict[Any, Any]:
         """What a reopen adds to ``idle_periods``: the time since the run ended, on the
         database's clock, how its jobs had ended then, and what ``retry`` runs. Nothing for an
         open run."""
         row = self.db.execute(
-            select(Execution.completed_at, Execution.idle_periods, utc_now()).where(
-                Execution.execution_id == execution_id
-            )
+            select(
+                Execution.completed_at, Execution.idle_periods, utc_now(), Execution.state
+            ).where(Execution.execution_id == execution_id)
         ).one_or_none()
         if row is None or row[0] is None:
             return {}
         ended, now = row[0], row[2]
         before: Optional[List[Dict[str, Any]]] = row[1]
-        counts = count_columns(
-            JobManager(self.db).counts_by_execution([execution_id]).get(execution_id, {})
-        )
-        # Its failed jobs are in the queue already; failed records leave their jobs as they are.
-        requeued = retry.jobs if retry.records is None else 0
+        self.db.flush()  # the retry's new jobs: counted, and taken off, whoever added them
+        by_state = JobManager(self.db).counts_by_execution([execution_id]).get(execution_id, {})
+        counts = count_columns(by_state)
         period = {
             **idle_period(ended, max(ended, now)),
+            "state": row[3],
+            "total_jobs": sum(by_state.values()) - retry.new_jobs,
             "jobs_completed": counts["jobs_completed"],
-            "jobs_failed": counts["jobs_failed"] + requeued,
-            "jobs_requeued": retry.jobs,
+            # They are in the queue already
+            "jobs_failed": counts["jobs_failed"] + retry.failed_jobs,
+            "jobs_requeued": retry.failed_jobs,
             "records_requeued": retry.records,
             "error_type": retry.error_type,
         }

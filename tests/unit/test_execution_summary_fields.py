@@ -413,26 +413,39 @@ def test_a_retry_keeps_what_it_ran_and_how_the_jobs_had_ended(db: Session) -> No
         stats = {"error_type": error_type} if error_type else None
         job = {"job_id": f"r{n}", "execution_id": "r", "job_payload": {}, "batch_number": 1}
         db.add(Job(**job, state=state, stats=stats))
-    db.query(Execution).update({"completed_at": datetime.now(timezone.utc).replace(tzinfo=None)})
+    ended = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=1)
+    db.query(Execution).update({"completed_at": ended})
+    db.query(Job).update({"completed_at": ended})
     db.commit()
     manager = ReflowManager(db, execution_mode="local")
 
-    assert manager.retry_failed("r", None, "KeyError") == (2, True)
-    # Of a run still open: no end to keep.
-    assert manager.retry_failed("r", None, None) == (1, False)
-    manager.execution_manager.end_execution("r", ExecutionState.FAILED)
-    db.query(Job).filter(Job.job_id.in_(["r3", "r4"])).update({"state": "completed"})
-    db.query(Job).filter(Job.job_id == "r5").update({"state": "failed"})
-    db.commit()
-    assert manager.retry_failed("r", None, None) == (1, True)
+    names = ("state", "total_jobs", "jobs_completed", "jobs_failed", "jobs_requeued", "error_type")
 
-    db.expire_all()
-    kept = public_row(db.query(Execution).filter_by(execution_id="r").one())["idle_periods"]
-    names = ("jobs_completed", "jobs_failed", "jobs_requeued", "records_requeued", "error_type")
-    assert [tuple(period[name] for name in names) for period in kept] == [
-        (2, 3, 2, None, "KeyError"),
-        (4, 1, 1, None, None),
-    ]
+    def kept() -> List[Any]:
+        db.expire_all()
+        row = public_row(db.query(Execution).filter_by(execution_id="r").one())
+        return [tuple(period[name] for name in names) for period in row["idle_periods"]]
+
+    def failed_now(*jobs: str) -> None:
+        ended = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=5)
+        failed = {"state": "failed", "completed_at": ended}
+        db.query(Job).filter(Job.job_id.in_(jobs)).update(failed)
+        db.commit()
+
+    assert manager.retry_failed("r", None, "KeyError") == (2, True)
+    assert kept() == [("failed", 6, 2, 3, 2, "KeyError")]
+    # Retried while that retry runs: part of it. One of the two had failed again, and is not a
+    # third job.
+    failed_now("r3")
+    assert manager.retry_failed("r", None, None) == (2, False)
+    assert kept() == [("failed", 6, 2, 3, 3, None)]
+    assert manager.retry_failed("r", None, None) == (0, False)
+
+    failed_now("r5")
+    db.query(Job).filter(Job.job_id.in_(["r3", "r4"])).update({"state": "completed"})
+    manager.execution_manager.end_execution("r", ExecutionState.CANCELLED)
+    assert manager.retry_failed("r", None, None) == (1, True)
+    assert kept()[1:] == [("cancelled", 6, 4, 1, 1, None)]
 
 
 @pytest.mark.parametrize("how", ["resume", "retry_failed"])

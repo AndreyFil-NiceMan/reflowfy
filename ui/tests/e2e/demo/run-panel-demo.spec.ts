@@ -65,6 +65,8 @@ test('one type of error is retried first, then all the rest', async ({ page }) =
   await page.getByRole('menuitem', { name: 'Retry failed jobs…' }).click()
   await ask.getByRole('button', { name: 'Requeue all failed jobs' }).click()
   await expect(toast(page)).toContainText('346 jobs requeued.')
+  // The run was still at the first retry: they are one.
+  await expect(run.getByRole('region', { name: 'Retries' }).getByRole('row').last()).toContainText(/^Retry 1all failed jobs.*40200$/)
   await expect(run.getByRole('tab', { name: 'Errors', exact: true })).toBeVisible()
 })
 

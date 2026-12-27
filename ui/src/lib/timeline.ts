@@ -150,22 +150,32 @@ export function kindOf(e: Execution): Kind {
   return partly ? 'partial' : e.state
 }
 
-/** How the run stood when its `nth` part ended, by its jobs. What was not kept is told as the run is now. */
-export function stoodAt(e: Execution, nth: number): { kind: Kind; done: number; failed: number } {
-  const then = e.idle_periods[nth] as IdlePeriods[number] | undefined
-  if (!then || then.jobs_completed === null || then.jobs_failed === null) return { kind: kindOf(e), done: finished(e), failed: e.jobs.failed }
-  const { jobs_completed: done, jobs_failed: failed } = then
-  return { kind: failed === 0 ? 'completed' : done > 0 ? 'partial' : 'failed', done, failed }
+export interface Standing {
+  kind: Kind
+  /** Of the whole run. */
+  total: number
+  done: number
+  failed: number
 }
+/** How the run stood when its `nth` part ended: the last, or one of which that was not kept, as it is now. */
+export function stoodAt(e: Execution, nth: number): Standing {
+  const { state, total_jobs, jobs_completed, jobs_failed } = e.idle_periods[nth] ?? NOT_KEPT
+  if (state === null || total_jobs === null || jobs_completed === null || jobs_failed === null) return { kind: kindOf(e), total: e.total_jobs, done: finished(e), failed: e.jobs.failed }
+  const jobs = { ...e.jobs, completed: jobs_completed, deduplicated: 0, failed: jobs_failed }
+  return { kind: kindOf({ ...e, state, total_jobs, jobs }), total: total_jobs, done: jobs_completed, failed: jobs_failed }
+}
+const NOT_KEPT = { state: null, total_jobs: null, jobs_completed: null, jobs_failed: null }
 
-/** The first run, or a retry: when it ran, what it ran, and how that ended. */
+/** The first run, or a retry: when it ran, the jobs it ran, and how those ended. */
 export interface Go {
   start: number
   end: number
   jobs: number
   completed: number
   failed: number
-  /** What the retry was asked for; null: the first run. */
+  /** How the whole run stood after it. */
+  stood: Standing
+  /** What was retried; null: the first run. */
   asked: IdlePeriods[number] | null
 }
 /** The first run and each retry of a run that was retried after it ended. None where the server did
@@ -173,17 +183,16 @@ export interface Go {
 export function goesOf(e: Execution, now: number): Go[] {
   const retries = e.idle_periods
   if (retries.length === 0 || retries.some((r) => r.jobs_requeued === null)) return []
-  // Failed records run again in new jobs, which the first run did not have.
-  const added = retries.reduce((sum, r) => sum + (r.records_requeued === null ? 0 : r.jobs_requeued!), 0)
   return partsOf(e, now).map(([start, end], nth) => {
-    const { done, failed } = stoodAt(e, nth)
-    if (nth === 0) return { start, end, jobs: e.total_jobs - added, completed: done, failed, asked: null }
+    const stood = stoodAt(e, nth)
+    if (nth === 0) return { start, end, jobs: stood.total, completed: stood.done, failed: stood.failed, stood, asked: null }
     const asked = retries[nth - 1]
-    const completed = Math.max(0, done - asked.jobs_completed!)
-    // Those it did not run stay failed.
-    const again = Math.max(0, failed - asked.jobs_failed! + (asked.records_requeued === null ? asked.jobs_requeued! : 0))
-    // More than it was asked for: others were retried while it ran.
-    return { start, end, jobs: Math.max(asked.jobs_requeued!, completed + again), completed, failed: again, asked }
+    const before = stoodAt(e, nth - 1)
+    // The jobs that hold failed records are new ones.
+    const jobs = asked.jobs_requeued! + Math.max(0, stood.total - before.total)
+    // The failed jobs it did not run stay failed.
+    const failed = Math.max(0, stood.failed - (before.failed - asked.jobs_requeued!))
+    return { start, end, jobs, completed: Math.max(0, stood.done - before.done), failed, stood, asked }
   })
 }
 
@@ -277,8 +286,10 @@ export interface Item {
   to: number
   /** It ends where its run does, or is at now: not a part from before a retry. */
   last: boolean
-  /** Which part of its (first) run: 0 is the first run, then each retry. */
-  nth: number
+  /** For each of `runs`, how it stood at the end of the time the bar stands for. */
+  stood: Standing[]
+  /** Which part of its only run it is: 0 is the first run, then each retry. Null: several of them. */
+  nth: number | null
   left: number
   width: number
   lane: number
@@ -319,7 +330,10 @@ export function layOut(runs: Execution[], [from, to]: Window, width: number, now
 
   const lanes: { until: number; bars: (Omit<Item, 'width' | 'lane'> & { right: number; least: number })[] }[] = []
   for (const pieces of drawn) {
-    const together = [...new Set(pieces.map((p) => p.e))]
+    // Of a run with several parts here, the last one.
+    const latest = new Map(pieces.map((p) => [p.e, p.nth]))
+    const together = [...latest.keys()]
+    const stood = [...latest].map(([e, nth]) => stoodAt(e, nth))
     const { start } = pieces[0]
     const until = Math.max(...pieces.map((p) => p.end))
     let lane = lanes.find((l) => l.until <= start)
@@ -328,7 +342,7 @@ export function layOut(runs: Execution[], [from, to]: Window, width: number, now
     const least = together.length > 1 ? LEAST_BLOCK : LEAST
     const before = lane.bars.at(-1)
     const left = Math.max(x(start), before ? before.right + GAP : 0)
-    lane.bars.push({ runs: together, from: start, to: until, last: pieces.some((p) => p.last), nth: pieces[0].nth, left, right: Math.max(x(until), left + least), least })
+    lane.bars.push({ runs: together, from: start, to: until, last: pieces.some((p) => p.last), stood, nth: pieces.length === 1 ? pieces[0].nth : null, left, right: Math.max(x(until), left + least), least })
   }
   // Nothing that has begun may reach past now: what does goes back, and moves those before it.
   for (const { bars } of lanes) {
