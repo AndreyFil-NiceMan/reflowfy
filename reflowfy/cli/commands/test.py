@@ -316,7 +316,7 @@ def run_batch(
         report.transformed = result.records
         report.applied = result.steps
         report.job_steps = [job.steps for job in result.jobs]
-        report.jobs_dropped = [error_text(reason) for reason in result.jobs_dropped]
+        report.jobs_dropped = result.jobs_dropped
         report.started_pipelines = result.started_pipelines
         report.error = result.error
         report.jobs_not_run = result.jobs_not_run

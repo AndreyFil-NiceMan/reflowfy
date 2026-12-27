@@ -49,7 +49,7 @@ def database_address(url: str) -> str:
     if any(mark in login for mark in "@/?#"):
         # Not percent-encoded, one of these ends the password, or the host, too early: a part
         # of the password would pass for the host.
-        return "(not shown: a password in the URL needs its @ / ? # percent-encoded)"
+        return "(not shown: what comes before the last @ needs its @ / ? # percent-encoded)"
     given = make_url(url)
     place = URL.create("db", host=given.host, port=given.port, database=given.database)
     return place.render_as_string().partition("://")[2]

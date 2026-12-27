@@ -29,6 +29,7 @@ from reflowfy.cli.commands.preview_inputs import collect_params
 from reflowfy.cli.commands import preview_report as report_mod
 from reflowfy.cli.main import app
 from reflowfy.cli.utils import console
+from reflowfy.destinations.console import console_destination
 from reflowfy.core.authoring_checks import failure_reason
 from reflowfy.destinations.decorators import destination
 from reflowfy.sources.base import BaseSource
@@ -1695,8 +1696,18 @@ class TestErrorsQuoteNoPassword:
 
     def test_in_a_replay_that_fails(self, monkeypatch, tmp_path):
         path = str(tmp_path / "f.json")
-        pipe = _pipeline("cli_quotes_replay")
+        pipe = _pipeline("cli_quotes_replay", destination=console_destination())
+        why = "late"
+
+        def drop(*args: Any, **kwargs: Any) -> Any:
+            raise SkipJob(f"{why} {self.URL}")
+
+        monkeypatch.setattr(type(pipe), "define_destination", drop)
         assert invoke("cli_quotes_replay", "--no-input", "--save-fixture", path).exit_code == 0
+        why = "too late"
+        differs = invoke("cli_quotes_replay", "--fixture", path)
+        assert "too late postgresql://bob:***@db/x" in differs.output
+        assert "hunter2" not in differs.output
 
         def refuse(*args: Any, **kwargs: Any) -> Any:
             raise ValueError(f"cannot use {self.URL}")
