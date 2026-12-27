@@ -206,3 +206,14 @@ def test_a_local_run_gives_hooks_every_reserved_key_a_worker_job_has():
 def test_records_that_are_no_list_are_one_error():
     errors = _ListSourcePipeline().validate_parameters({"records": "x"})
     assert errors == ["Parameter 'records' must be array, got str"]
+
+
+def test_records_that_cannot_be_compared_with_a_list_are_one_error():
+    class Table:
+        """As a pandas DataFrame: comparing it with a list raises."""
+
+        def __eq__(self, other: object) -> bool:
+            raise ValueError("ambiguous")
+
+    errors = _ListSourcePipeline().validate_parameters({"records": Table()})
+    assert errors == ["Parameter 'records' must be array, got Table"]

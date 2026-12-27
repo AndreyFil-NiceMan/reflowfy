@@ -21,6 +21,7 @@ crosses = "nothing"
 source = ["reflowfy/core/push_pipeline.py"]
 unit = [
     "tests/unit/test_push_pipeline_resolve_source.py::test_records_that_are_no_list_are_one_error",
+    "tests/unit/test_push_pipeline_resolve_source.py::test_records_that_cannot_be_compared_with_a_list_are_one_error",
     "tests/unit/test_job_planning_scale.py::TestPushPipelineOnUnifiedPlanner::test_ids_parameter_is_still_injected_and_validated",
 ]
 e2e = [
@@ -74,17 +75,24 @@ none = "Only the pool's own bookkeeping changes; opening and closing are logged 
 
 [[cover]]
 what = """A dry run builds the one request of an api_destination as the send does, so a body that is
-not JSON, or `params` for a URL that is not valid, fails it"""
+not JSON, or `params` for a URL that is not valid, fails it. An optional destination that refuses
+(any type) fails alone there too, logged and counted as in the send"""
 crosses = "nothing"
-source = ["reflowfy/destinations/api.py"]
-unit = ["tests/unit/test_check_messages.py::TestDestinations::test_a_batch_api_refuses_what_its_send_would"]
-e2e = ["tests/e2e/destinations/test_api_destination.py::TestPipelineExecution::test_pipeline_completes_with_valid_params"]
+source = ["reflowfy/destinations/api.py", "reflowfy/destinations/record.py"]
+unit = [
+    "tests/unit/test_check_messages.py::TestDestinations::test_a_batch_api_refuses_what_its_send_would",
+    "tests/unit/test_check_messages.py::test_an_optional_destination_that_refuses_fails_alone",
+]
+e2e = [
+    "tests/e2e/cli/test_flags_and_odd_errors_cli.py::test_a_dry_run_builds_the_request_of_a_batch_api",
+    "tests/e2e/destinations/test_api_destination.py::TestPipelineExecution::test_pipeline_completes_with_valid_params",
+]
 [cover.observability]
 none = "The dry run reports the send's own error; nothing is sent or stored."
 
 [[cover]]
-what = """The address shown for an API destination keeps the brackets of an IPv6 host, and a failed
-health probe writes it through the same function"""
+what = """The address shown for an API destination keeps the brackets of an IPv6 host, and an international
+host is shown encoded (xn--…), as the health probe's log already did; a failed health probe writes it through the same function"""
 crosses = "nothing"
 source = ["reflowfy/destinations/api.py"]
 unit = ["tests/unit/test_api_destination_errors.py::TestRequestsHttpxRefusesToBuild::test_origin_keeps_the_brackets_of_an_ipv6_address"]

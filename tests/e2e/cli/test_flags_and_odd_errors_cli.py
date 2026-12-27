@@ -1,5 +1,5 @@
 """Through ``reflowfy test``: the words of a flag, a source that says nothing of its
-health, and an error that no record holds as a key."""
+health, an error that no record holds as a key, and a dry run of a request that is not JSON."""
 
 from typing import Any
 
@@ -13,8 +13,8 @@ from typing import Any, List
 
 from typing_extensions import Annotated, NotRequired
 
-from reflowfy import AbstractPipeline, BaseSource, RuntimeParams, console_destination
-from reflowfy import transformation
+from reflowfy import AbstractPipeline, BaseSource, RuntimeParams, api_destination
+from reflowfy import console_destination, fan_out, transformation
 from reflowfy.core.runtime_params import Param
 
 
@@ -55,6 +55,15 @@ class CliOddError(CliFlag):
 
     def define_transformations(self, records: List[Any], runtime_params: CliFlagParams) -> Any:
         return [odd_error]
+
+
+class CliNotJson(CliFlag):
+    name = "cli_not_json"
+
+    def define_destination(self, records: List[Any], runtime_params: CliFlagParams) -> Any:
+        refused = api_destination(url="http://localhost:1/x", body={"at": object()})
+        optional = [refused] if runtime_params["flag"] else []
+        return fan_out(console_destination(), refused, optional=optional)
 """
 
 
@@ -79,3 +88,9 @@ def test_an_error_that_names_a_list_fails_its_step(cli: Any) -> None:
     failed = cli("cli_odd_error")
     assert failed.code == 1 and "KeyError" in failed.text, str(failed)
     assert "cli_flag_odd_error" in failed.text, str(failed)
+
+
+@pytest.mark.parametrize("optional, code", [("yes", 0), ("no", 1)])
+def test_a_dry_run_builds_the_request_of_a_batch_api(cli: Any, optional: str, code: int) -> None:
+    done = cli("cli_not_json", "--dry-run", "-p", f"flag={optional}")
+    assert done.code == code and "Invalid request: TypeError" in done.text, str(done)

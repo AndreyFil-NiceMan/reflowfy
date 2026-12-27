@@ -510,10 +510,16 @@ class RecordDestination(BaseDestination):
     # ------------------------------------------------------------------ destination API
 
     def check_messages(self, records: List[Any]) -> None:
-        """Each group's messages for the records routed to it (routed by the job runner)."""
+        """Each group's messages for the records routed to it (routed by the job runner). An
+        optional one that refuses fails alone, as in the send."""
         routed = [r for r in records if id(r) in self._groups_of_record]
         for index, batch in self._buckets(routed):
-            self._groups[index].check_messages(batch)
+            destination = self._groups[index]
+            try:
+                destination.check_messages(batch)
+            except Exception as exc:
+                if not self.failed_alone(destination, exc, len(batch)):
+                    raise
 
     def check_records(self, records: List[Any]) -> None:
         """Each required group's; an optional one that refuses fails alone, in its send."""

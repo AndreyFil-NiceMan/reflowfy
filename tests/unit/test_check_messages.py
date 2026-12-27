@@ -8,7 +8,7 @@ from typing import Any, Iterator, List
 
 import pytest
 
-from reflowfy import AbstractPipeline, RuntimeParams, api_destination, destination
+from reflowfy import AbstractPipeline, RuntimeParams, api_destination, destination, fan_out
 from reflowfy.core.exceptions import PermanentDestinationError
 from reflowfy.core.record_templates import TemplateError
 from reflowfy.destinations.console import ConsoleDestination
@@ -98,3 +98,23 @@ def test_a_run_that_does_not_send_fails_where_the_send_would(pipeline: str) -> N
 
     assert isinstance(result.error, TemplateError)
     assert "key placeholder {tenant}" in str(result.error)
+
+
+@pytest.mark.parametrize("optional", [True, False])
+def test_an_optional_destination_that_refuses_fails_alone(optional: bool) -> None:
+    """As in the send; without ``optional`` the same request fails the dry run."""
+    refused = api_destination(url="http://h/x", body={"at": object()})
+
+    class FannedOut(Keyed):
+        name = "cm_fanned_out"
+
+        def define_destination(self, records: Any, runtime_params: Any) -> Any:
+            return fan_out(ConsoleDestination(), refused, optional=[refused] if optional else [])
+
+    result = run_pipeline(FannedOut, send=False)
+
+    if optional:
+        assert result.error is None
+        assert result.jobs[0].destination.failed_optional == ["ApiDestination"]
+    else:
+        assert isinstance(result.error, PermanentDestinationError)
