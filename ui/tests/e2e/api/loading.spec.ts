@@ -17,11 +17,19 @@ const heading = (page: Page, name: string) => page.getByRole('heading', { level:
 const rail = (page: Page, name: string) => page.getByRole('complementary', { name: 'Main' }).getByRole('link', { name })
 const missing = (page: Page) => page.getByText('This part of the console could not be loaded')
 
-/** The file of `name` is gone. The browser logs each time it is asked for, which these tests expect. */
-const gone = (page: Page, name: string) => page.route(`**/assets/${name}-*.js`, (route) => route.fulfill({ status: 404 }))
-const expected = (errors: string[]) => {
-  expect(errors.length).toBeGreaterThan(0)
-  for (const e of errors.splice(0)) expect(e).toContain('404')
+/** The file of `name` is gone. The browser logs each time it is asked for, a moment after the page
+ * knows: what comes back waits for all of these and takes them off the errors of the test. */
+async function gone(page: Page, name: string) {
+  let asked = 0
+  await page.route(`**/assets/${name}-*.js`, async (route) => {
+    await route.fulfill({ status: 404 })
+    asked++
+  })
+  return async (errors: string[]) => {
+    expect(asked).toBeGreaterThan(0)
+    await expect.poll(() => errors.length).toBe(asked)
+    for (const e of errors.splice(0)) expect(e).toContain('404')
+  }
 }
 
 test('the first page waits for its own code only; the rest comes after it, and the demo never', async ({ page, server }) => {
@@ -207,7 +215,7 @@ test('a run opened before the code of its panel is there shows a panel that is l
 })
 
 test('after an upgrade, the page is not loaded again under a reader who has gone elsewhere', async ({ page, server, errors }) => {
-  await gone(page, 'Settings')
+  const expected = await gone(page, 'Settings')
   let loads = 0
   page.on('request', (r) => void (r.isNavigationRequest() && loads++))
   await open(page, '/pipelines', server)
@@ -231,11 +239,11 @@ test('after an upgrade, the page is not loaded again under a reader who has gone
   await page.waitForTimeout(500)
   await expect(search).toHaveValue('orders')
   expect(loads).toBe(1)
-  expected(errors)
+  await expected(errors)
 })
 
 test('after an upgrade, a page whose file is gone opens in the new version, loaded once', async ({ page, server, errors }) => {
-  await gone(page, 'Settings')
+  const expected = await gone(page, 'Settings')
   let loads = 0
   page.on('request', (r) => void (r.isNavigationRequest() && loads++))
   await open(page, '/', server)
@@ -251,11 +259,11 @@ test('after an upgrade, a page whose file is gone opens in the new version, load
   await rail(page, 'Settings').click()
   await expect(heading(page, 'Settings')).toBeVisible()
   expect(loads).toBe(2)
-  expected(errors)
+  await expected(errors)
 })
 
 test('a file that stays away does not load the page again and again', async ({ page, server, errors }) => {
-  await gone(page, 'Settings')
+  const expected = await gone(page, 'Settings')
   let loads = 0
   page.on('request', (r) => void (r.isNavigationRequest() && loads++))
   await open(page, '/', server)
@@ -268,11 +276,11 @@ test('a file that stays away does not load the page again and again', async ({ p
   // The rest of the console goes on.
   await rail(page, 'Schedules').click()
   await expect(heading(page, 'Schedules')).toBeVisible()
-  expected(errors)
+  await expected(errors)
 })
 
 test('the panel of a run says that it could not be loaded, and tries again', async ({ page, server, errors }) => {
-  await gone(page, 'ExecutionPanel')
+  const expected = await gone(page, 'ExecutionPanel')
   await open(page, '/executions', server)
   await page.getByRole('table').getByRole('row').nth(1).getByRole('cell').first().click()
   const panel = page.getByRole('dialog', { name: 'Execution' })
@@ -280,11 +288,11 @@ test('the panel of a run says that it could not be loaded, and tries again', asy
   await page.unroute('**/assets/ExecutionPanel-*.js')
   await panel.getByRole('button', { name: 'Try again' }).click()
   await expect(page.getByRole('dialog').getByRole('tablist', { name: 'Execution details' })).toBeVisible()
-  expected(errors)
+  await expected(errors)
 })
 
 test('the panel that could not be loaded closes, and its page stays', async ({ page, server, errors }) => {
-  await gone(page, 'ExecutionPanel')
+  const expected = await gone(page, 'ExecutionPanel')
   await open(page, '/executions', server)
   await page.getByRole('table').getByRole('row').nth(1).getByRole('cell').first().click()
   const panel = page.getByRole('dialog', { name: 'Execution' })
@@ -292,5 +300,5 @@ test('the panel that could not be loaded closes, and its page stays', async ({ p
   await panel.getByRole('button', { name: 'Close' }).click()
   await expect(panel).toBeHidden()
   await expect(heading(page, 'Executions')).toBeVisible()
-  expected(errors)
+  await expected(errors)
 })
