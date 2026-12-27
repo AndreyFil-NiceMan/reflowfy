@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session, sessionmaker
 from typing_extensions import Annotated, NotRequired, Required
@@ -1168,6 +1168,17 @@ def test_executions_are_listed_newest_first_and_redacted(client, db):
     # A list row carries error_message (not runtime_params): its URL password is masked.
     assert "postgresql://app:" in answer[0]["error_message"]
     assert "hunter2" not in str(answer)
+
+
+def test_an_error_an_older_release_stored_is_masked_when_it_is_shown(client, db):
+    _execution(db, "failed", "old", created_at=_at(1))
+    raw = "connect to postgresql://app:hunter2@db:5432/x failed"  # no column type in between
+    db.execute(text("UPDATE executions SET error_message = :raw"), {"raw": raw})
+    db.commit()
+
+    answer = client.get("/executions").json()
+
+    assert answer[0]["error_message"] == "connect to postgresql://app:***@db:5432/x failed"
 
 
 def test_executions_are_filtered_by_state_pipeline_and_time(client, db):

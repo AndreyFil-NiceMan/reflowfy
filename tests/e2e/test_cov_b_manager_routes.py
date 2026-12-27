@@ -552,6 +552,37 @@ class TestResumingWhatTheManagerDidNotPlan:
 
 
 class TestStoredRowsAreRedacted:
+    def test_an_error_is_stored_without_the_password_it_quotes(self, db: Any):
+        """In PostgreSQL itself: a child run whose pipeline cannot be found is refused by the
+        poller, and the refusal quotes the name it was given."""
+        from sqlalchemy import text
+
+        from reflowfy.store.models import PipelineStart
+
+        child = f"cov-b-{uuid.uuid4().hex[:12]}"
+        db.add(
+            PipelineStart(
+                execution_id=child,
+                parent_execution_id="cov-b-none",
+                parent_job_id="cov-b-none",
+                pipeline_name="postgresql://bob:s3cr3tpw@db.internal/x",
+                params={},
+            )
+        )
+        db.commit()
+
+        stored = text("SELECT status, error FROM pipeline_starts WHERE execution_id = :id")
+        deadline = time.monotonic() + 60
+        while True:
+            status, error = db.execute(stored, {"id": child}).one()
+            db.rollback()
+            if status != "pending" or time.monotonic() > deadline:
+                break
+            time.sleep(POLL_INTERVAL)
+        assert status == "failed"
+        assert "postgresql://bob:***@db.internal/x" in error
+        assert "s3cr3tpw" not in error
+
     def test_credentials_in_params_payloads_and_errors_are_hidden(
         self, client: httpx.Client, db: Any
     ):
@@ -560,7 +591,12 @@ class TestStoredRowsAreRedacted:
             db,
             HOOKS,
             "failed",
-            runtime_params={"password": "hunter2pw", "dsn": url, "keep": "visible-value"},
+            runtime_params={
+                "password": "hunter2pw",
+                "api_keys": ["live-key-1", "live-key-2"],
+                "dsn": url,
+                "keep": "visible-value",
+            },
             error_message=f"could not connect to {url}",
             jobs=[
                 {
@@ -585,7 +621,7 @@ class TestStoredRowsAreRedacted:
         ]
         for response in responses:
             assert response.status_code == 200, response.text
-            for secret in ("s3cr3tpw", "hunter2pw", "key-abc-123"):
+            for secret in ("s3cr3tpw", "hunter2pw", "key-abc-123", "live-key"):
                 assert secret not in response.text, (response.url, secret)
         assert "visible-value" in responses[0].text
         assert "db.internal" in responses[2].text  # masked, not dropped

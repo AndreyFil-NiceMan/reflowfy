@@ -14,7 +14,7 @@ from functools import lru_cache
 from typing import Dict, Tuple
 from urllib.parse import quote
 
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL, make_url
 
 from reflowfy.observability.logging import get_logger
 
@@ -40,6 +40,14 @@ def database_url() -> str:
         if encoded != password:
             url = url.replace(raw, f":{encoded}@", 1)
     return url
+
+
+def database_address(url: str) -> str:
+    """Where ``url`` points (host, port, database), to log. Built from those parts: a
+    password can be in the login or among the options after the ``?``."""
+    given = make_url(url)
+    place = URL.create("db", host=given.host, port=given.port, database=given.database)
+    return place.render_as_string().partition("://")[2]
 
 
 def _seconds(name: str, default: int) -> int:

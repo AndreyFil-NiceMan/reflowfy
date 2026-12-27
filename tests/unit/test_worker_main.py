@@ -285,3 +285,23 @@ def test_a_job_time_limit_is_said_at_startup_and_a_bad_one_stops_the_worker(harn
     with pytest.raises(ValueError, match="JOB_TIMEOUT_SECONDS"):
         main_mod.main()
     assert len(FakeConsumer.instances) == 1
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"postgresql://app@db.internal:5432/r?password={_SECRET_DB_PW}",
+        f"postgresql://db.internal:5432/r?user=app&password={_SECRET_DB_PW}&sslmode=require",
+    ],
+)
+def test_startup_log_leaves_out_a_password_among_the_options(harness, monkeypatch, url):
+    # The URL was cut at its "@": the options stayed, and without a scheme the log's own
+    # masking no longer saw a URL.
+    monkeypatch.setenv("DATABASE_URL", url)
+
+    with capture_logs(main_mod.logger.name) as logs:
+        main_mod.main()
+
+    text = "\n".join(logs)
+    assert "database=db.internal:5432/r" in text
+    assert _SECRET_DB_PW not in text

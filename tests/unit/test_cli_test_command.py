@@ -1605,3 +1605,44 @@ class TestOptionalDestinationFailures:
 
         payload = json.loads(invoke("cli_optional_fail", "--no-input", "--json").stdout)
         assert payload["batches"][0]["destinations_failed_optional"] == 1
+
+
+class TestErrorsQuoteNoPassword:
+    URL = "postgresql://bob:hunter2@db/x"
+
+    @pytest.fixture(autouse=True)
+    def failing(self, monkeypatch):
+        def refuse(*args: Any, **kwargs: Any) -> Any:
+            raise ValueError(f"cannot use {self.URL}")
+
+        for name in ("cli_quotes_json", "cli_quotes_screen"):
+            _pipeline(name)
+            monkeypatch.setattr(pipeline_registry.get(name), "define_source", refuse)
+
+    def test_in_the_json_report(self):
+        result = invoke("cli_quotes_json", "--no-input", "--json")
+
+        assert result.exit_code == 1
+        assert "cannot use postgresql://bob:***@db/x" in result.stdout
+        assert "hunter2" not in result.output
+
+    def test_on_the_screen_with_the_full_traceback(self):
+        result = invoke("cli_quotes_screen", "--no-input", "-vv")
+
+        assert result.exit_code == 1
+        assert "full traceback" in result.output
+        assert "cannot use postgresql://bob:***@db/x" in result.output
+        assert "hunter2" not in result.output
+
+    def test_of_a_file_that_fails_to_import(self, tmp_path):
+        path = tmp_path / "broken.py"
+        path.write_text(f"raise RuntimeError('[db] {self.URL}')\n")
+        result = invoke(str(path), "--no-input")
+
+        assert "[db] postgresql://bob:***@db/x" in result.output
+        assert "hunter2" not in result.output
+
+    def test_what_the_database_says_of_the_statement_stays(self):
+        # Unlike in a log: the line that failed is what the author is looking for.
+        said = 'syntax error at or near "FORM"\nLINE 1: SELECT * FORM orders'
+        assert report_mod.describe_error(ValueError(said))["message"] == said

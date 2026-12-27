@@ -29,7 +29,7 @@ from rich.markup import escape
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     from reflowfy.core.abstract_pipeline import AbstractPipeline
     from reflowfy.core.push_pipeline import PushPipeline
-from reflowfy.cli.utils import console, masked, quiet_loading
+from reflowfy.cli.utils import console, error_text, masked, quiet_loading
 from reflowfy.core.authoring_checks import refuse_unplannable
 from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.health import health_reasons, unhealthy_message
@@ -822,7 +822,7 @@ def record_fixture_file(
             max_body_kb=max_body_kb,
         )
     except (FixtureError, ValueError) as exc:
-        console.print(f"[red]❌ {escape(str(exc))}[/red]")
+        console.print(f"[red]❌ {escape(error_text(exc))}[/red]")
         raise typer.Exit(1)
     recorded.save(path)
 
@@ -871,7 +871,7 @@ def replay_fixture_file(pipeline: "AbstractPipeline[Any]", path: Path, update: b
         else:
             changes = diff_fixture(replay(loaded), loaded)
     except (FixtureError, UnmockedCallError) as exc:
-        console.print(f"[red]❌ {escape(str(exc))}[/red]")
+        console.print(f"[red]❌ {escape(error_text(exc))}[/red]")
         raise typer.Exit(1)
 
     if update:

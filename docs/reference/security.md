@@ -7,4 +7,4 @@
 ## Secrets and API auth
 
 - `REFLOWFY_API_TOKEN` on the API and manager makes every route except `/health` and `/metrics` require `Authorization: Bearer <token>` (Helm: `auth.apiToken` or `auth.existingSecret`).
-- Stored rows are returned through `public_row`, which hides declared credential fields, any credential-named key at any depth, and URL passwords.
+- Stored rows are returned through `public_row`, which hides declared credential fields, any credential-named key at any depth, and URL passwords. The text of an error is stored without URL passwords and without the values a database quotes.
