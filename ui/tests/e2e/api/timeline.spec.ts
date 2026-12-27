@@ -98,7 +98,7 @@ test.describe('a run as a bar', () => {
   })
 
   test('that was retried says what each bar ran, and so does its panel', async ({ page, api, server }) => {
-    const entry = (ended: number, reopened: number, total_jobs: number, jobs_completed: number, jobs_failed: number, jobs_requeued: number, over = {}) => ({ ended_at: at(ended), reopened_at: at(reopened), state: 'failed', total_jobs, jobs_completed, jobs_failed, jobs_requeued, records_requeued: 0, error_type: null, ...over })
+    const entry = (ended: number, reopened: number, total_jobs: number, jobs_completed: number, jobs_failed: number, jobs_requeued: number, over = {}) => ({ ended_at: at(ended), reopened_at: at(reopened), state: 'failed', total_jobs, jobs_completed, jobs_failed, jobs_running: 0, jobs_requeued, records_requeued: 0, error_type: null, ...over })
     const retried = run('again', 300, 5, {
       total_jobs: 202,
       jobs_completed: 202,
@@ -136,6 +136,21 @@ test.describe('a run as a bar', () => {
     await expect(rows.nth(3)).toHaveText(/^Retry 22 of 3 failed jobs.*10m 00s220$/)
     await expect(rows.nth(4)).toHaveText(/^Retry 3only KeyError, cancelled.*10m 00s110$/)
     await expect(rows.nth(5)).toHaveText(/^Retry 47 failed records.*15m 00s220$/)
+  })
+
+  test('that was retried often, and again a day later, says of one bar only what it stands for', async ({ page, api, server }) => {
+    const found = { state: 'failed', total_jobs: 10, jobs_completed: 6, jobs_failed: 4, jobs_running: 0, jobs_requeued: 4, records_requeued: 0, error_type: null }
+    const often = [4300, 4298, 4296, 4294, 4292, 4290, 4288].map((m) => ({ ended_at: at(m), reopened_at: at(m - 1), ...found }))
+    const idle_periods = [...often, { ended_at: at(4280), reopened_at: at(20), ...found }]
+    api.db.history = history()
+    await show(page, api, server, [run('often', 4310, 10, { idle_periods })], '/?last=2592000000')
+    const bars = bar(page, 'often')
+    await expect(bars).toHaveCount(2)
+    await expect(bars.nth(0)).toHaveAccessibleName(/^orders_sync: Partly failed, .* to .*, 4 failed$/)
+    await bars.nth(0).hover()
+    await expect(tip(page)).toHaveText(/^orders_syncPartly failedFrom.*To.*Jobs10 of 10Failed jobs4$/)
+    await bars.nth(1).hover()
+    await expect(tip(page)).toContainText('Retry8 of 8')
   })
 
   test('is red only as far as its jobs failed, when the others went well', async ({ page, api, server }) => {

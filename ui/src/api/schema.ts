@@ -640,6 +640,7 @@ export interface IdlePeriod {
   total_jobs?: number | null
   jobs_completed?: number | null
   jobs_failed?: number | null
+  jobs_running?: number | null
   jobs_requeued?: number | null
   records_requeued?: number | null
   error_type?: string | null

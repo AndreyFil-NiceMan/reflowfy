@@ -76,7 +76,7 @@ function Retries({ goes }: { goes: Go[] }) {
               <TableHead>Run</TableHead>
               <TableHead>Started</TableHead>
               <TableHead className="text-right">Took</TableHead>
-              <TableHead className="text-right">Jobs run</TableHead>
+              <TableHead className="text-right">Jobs</TableHead>
               <TableHead className="text-right">Completed</TableHead>
               <TableHead className="text-right">Failed</TableHead>
             </TableRow>

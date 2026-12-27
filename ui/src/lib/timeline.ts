@@ -160,7 +160,9 @@ export interface Standing {
 /** How the run stood when its `nth` part ended: the last, or one of which that was not kept, as it is now. */
 export function stoodAt(e: Execution, nth: number): Standing {
   const { state, total_jobs, jobs_completed, jobs_failed } = e.idle_periods[nth] ?? NOT_KEPT
-  if (state === null || total_jobs === null || jobs_completed === null || jobs_failed === null) return { kind: kindOf(e), total: e.total_jobs, done: finished(e), failed: e.jobs.failed }
+  if (state === null || total_jobs === null || jobs_completed === null || jobs_failed === null)
+    // Of a plan that failed, the row counts no jobs.
+    return { kind: kindOf(e), total: Math.max(e.total_jobs, Object.values(e.jobs).reduce((a, b) => a + b, 0)), done: finished(e), failed: e.jobs.failed }
   const jobs = { ...e.jobs, completed: jobs_completed, deduplicated: 0, failed: jobs_failed }
   return { kind: kindOf({ ...e, state, total_jobs, jobs }), total: total_jobs, done: jobs_completed, failed: jobs_failed }
 }
@@ -182,14 +184,14 @@ export interface Go {
  * not keep what a retry ran. */
 export function goesOf(e: Execution, now: number): Go[] {
   const retries = e.idle_periods
-  if (retries.length === 0 || retries.some((r) => r.jobs_requeued === null)) return []
+  if (retries.length === 0 || retries.some((r) => r.state === null)) return []
   return partsOf(e, now).map(([start, end], nth) => {
     const stood = stoodAt(e, nth)
     if (nth === 0) return { start, end, jobs: stood.total, completed: stood.done, failed: stood.failed, stood, asked: null }
     const asked = retries[nth - 1]
     const before = stoodAt(e, nth - 1)
     // The jobs that hold failed records are new ones.
-    const jobs = asked.jobs_requeued! + Math.max(0, stood.total - before.total)
+    const jobs = asked.jobs_requeued! + asked.jobs_running! + Math.max(0, stood.total - before.total)
     // The failed jobs it did not run stay failed.
     const failed = Math.max(0, stood.failed - (before.failed - asked.jobs_requeued!))
     return { start, end, jobs, completed: Math.max(0, stood.done - before.done), failed, stood, asked }

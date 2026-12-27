@@ -33,7 +33,7 @@ import {
 } from '../lib/timeline'
 import { StateBadge, stateLabel } from './bits'
 import { FolderToggle, useClosedFolders } from './folders'
-import { ChartTip, Facts, Ticks, at, bad, goFacts, runFacts, spanText, useWidth } from './chartParts'
+import { ChartTip, Facts, Ticks, at, bad, goFacts, partsFacts, runFacts, spanText, useWidth } from './chartParts'
 import { Tip } from './Tip'
 import type { TimeRange } from './TimeRangeBar'
 import { Button } from '@/components/ui/button'
@@ -597,8 +597,9 @@ function One({ e, item, now, on, style, pointed, onOpen }: { e: Execution; item:
     }
     return `${e.pipeline_name}: ${e.state === 'pending' ? 'Planning' : barLabel(kindOf(e))}, started ${at(startOf(e))}, ${duration(lasted(e, now))}${kindOf(e) === 'empty' ? '' : `, ${jobCount(e)}`}${e.jobs.failed ? `, ${num(e.jobs.failed)} failed` : ''}`
   }, [e, now, nth])
+  const some = nth === null && !item.last && `${e.pipeline_name}: ${barLabel(kind)}, ${at(item.from)} to ${at(item.to)}${failed ? `, ${num(failed)} failed` : ''}`
   return (
-    <button type="button" className={`rt-bar rt-${kind}${on ? ' is-on' : ''}`} style={style} aria-label={label} aria-pressed={on} data-run={e.execution_id} onClick={() => onOpen(e)} {...pointed({ kind: 'runs', item })}>
+    <button type="button" className={`rt-bar rt-${kind}${on ? ' is-on' : ''}`} style={style} aria-label={some || label} aria-pressed={on} data-run={e.execution_id} onClick={() => onOpen(e)} {...pointed({ kind: 'runs', item })}>
       {counts && item.width > 96 && <span className="num">{`${num(done)} / ${num(e.total_jobs)}`}</span>}
       {counts && item.width > 46 && item.width <= 96 && <span className="num">{`${Math.floor((done / e.total_jobs) * 100)}%`}</span>}
       {kind === 'empty' && item.width > 58 && <span>No jobs</span>}
@@ -655,7 +656,7 @@ function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
       </>
     )
   }
-  const { runs, stood, nth, from, to } = over.item
+  const { runs, stood, nth, from, to, last } = over.item
   const [e] = runs
   if (runs.length > 1) {
     const total = runs.reduce((sum, r) => {
@@ -689,7 +690,7 @@ function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
         <b>{e.pipeline_name}</b>
         <StateBadge state={stood[0].kind} />
       </div>
-      <Facts of={nth !== null && goes.length > 0 ? goFacts(e, goes, nth, now) : runFacts(e, now)} />
+      <Facts of={nth !== null && goes.length > 0 ? goFacts(e, goes, nth, now) : nth === null && !last ? partsFacts(over.item) : runFacts(e, now)} />
     </>
   )
 }

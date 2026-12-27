@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { Execution } from '../api/types'
 import { clock, dayClock, duration, num, short, triggerLabel } from '../lib/format'
 import { jobCount, noJobs } from '../lib/noJobs'
-import { DAY, HOUR, MIN, finishAt, lasted, reopenedAt, type Go, startOf, stepFor, ticks, type Window } from '../lib/timeline'
+import { DAY, HOUR, MIN, finishAt, lasted, reopenedAt, type Go, type Item, startOf, stepFor, ticks, type Window } from '../lib/timeline'
 
 export const at = (t: number) => {
   const text = dayClock(new Date(t).toISOString())
@@ -103,6 +103,14 @@ export function goFacts(e: Execution, goes: Go[], nth: number, now: number): (Fa
     e.completed_at !== null && ['Whole run took', duration(lasted(e, now))],
   ]
 }
+
+/** What it says of one bar for several parts of a run, when the run went on after them. */
+export const partsFacts = ({ from, to, stood: [{ total, done, failed }] }: Item): (Fact | false)[] => [
+  ['From', at(from)],
+  ['To', at(to)],
+  ['Jobs', `${num(done + failed)} of ${num(total)}`],
+  failed > 0 && ['Failed jobs', bad(failed)],
+]
 
 /** What the hover and the side panel both say of a run. */
 export function runFacts(e: Execution, now: number): (Fact | false)[] {

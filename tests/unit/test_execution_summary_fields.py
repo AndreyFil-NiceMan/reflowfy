@@ -447,6 +447,27 @@ def test_a_retry_keeps_what_it_ran_and_how_the_jobs_had_ended(db: Session) -> No
     assert manager.retry_failed("r", None, None) == (1, True)
     assert kept()[1:] == [("cancelled", 6, 4, 1, 1, None)]
 
+    # Opened again by a version that kept only the times: no counts are made up for it.
+    times = {"ended_at": "2026-12-01T10:00:00.000", "reopened_at": "2026-12-01T11:00:00.000"}
+    db.query(Execution).filter_by(execution_id="r").update({"idle_periods": [times]})
+    failed_now("r5")
+    assert manager.retry_failed("r", None, None) == (1, False)
+    db.expire_all()
+    assert db.query(Execution).filter_by(execution_id="r").one().idle_periods == [times]
+
+
+def test_a_retry_keeps_how_many_jobs_a_cancel_left_running(db: Session) -> None:
+    ended = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=1)
+    run = {"execution_id": "r", "pipeline_name": PIPE, "completed_at": ended}
+    db.add(Execution(**run, state=ExecutionState.CANCELLED))
+    for n, state in enumerate(["failed", "running", "running", "cancelled"]):
+        db.add(Job(job_id=f"r{n}", execution_id="r", job_payload={}, batch_number=1, state=state))
+    db.commit()
+    assert ReflowManager(db, execution_mode="local").retry_failed("r", None, None) == (1, True)
+    db.expire_all()
+    (kept,) = db.query(Execution).filter_by(execution_id="r").one().idle_periods or []
+    assert (kept["jobs_running"], kept["jobs_requeued"], kept["total_jobs"]) == (2, 1, 4)
+
 
 @pytest.mark.parametrize("how", ["resume", "retry_failed"])
 def test_a_row_from_before_the_column_gets_its_next_move_to_running(db: Session, how: str) -> None:

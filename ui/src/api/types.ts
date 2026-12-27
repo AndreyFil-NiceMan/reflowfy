@@ -111,6 +111,8 @@ export interface IdlePeriod {
   total_jobs: number | null
   jobs_completed: number | null
   jobs_failed: number | null
+  /** Still running after a cancel: they ended during the retry. */
+  jobs_running: number | null
   /** This many of the failed jobs, */
   jobs_requeued: number | null
   /** and this many failed records, in new jobs. */

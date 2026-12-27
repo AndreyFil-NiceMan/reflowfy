@@ -47,6 +47,7 @@ const idlePeriods = (all: A.IdlePeriod[] | undefined) =>
     total_jobs: p.total_jobs ?? null,
     jobs_completed: p.jobs_completed ?? null,
     jobs_failed: p.jobs_failed ?? null,
+    jobs_running: p.jobs_running ?? null,
     jobs_requeued: p.jobs_requeued ?? null,
     records_requeued: p.records_requeued ?? null,
     error_type: p.error_type ?? null,

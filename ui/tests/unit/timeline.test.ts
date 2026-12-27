@@ -42,6 +42,7 @@ const lay = (ended: number, reopened: number, over: Partial<IdlePeriod> = {}): I
   total_jobs: null,
   jobs_completed: null,
   jobs_failed: null,
+  jobs_running: null,
   jobs_requeued: null,
   records_requeued: null,
   error_type: null,
@@ -237,7 +238,7 @@ describe('a run retried a day after it ended', () => {
 
   /** Retried when it had ended so, with this put in the queue. */
   const found = (ended: number, reopened: number, state: IdlePeriod['state'], total_jobs: number, jobs_completed: number, jobs_failed: number, jobs_requeued: number, records_requeued = 0) =>
-    lay(ended, reopened, { state, total_jobs, jobs_completed, jobs_failed, jobs_requeued, records_requeued })
+    lay(ended, reopened, { state, total_jobs, jobs_completed, jobs_failed, jobs_running: 0, jobs_requeued, records_requeued })
 
   it('says what the first run and each retry ran, and how that ended', () => {
     const e = run(first, NOW, {
@@ -252,6 +253,11 @@ describe('a run retried a day after it ended', () => {
     expect(told(e)).toEqual([[200, 188, 12], [5, 3, 2], [7, 3, 4]])
     // Still running: what has ended so far.
     expect(told({ ...e, state: 'running', completed_at: null, jobs: { ...NO_JOBS, completed: 192, failed: 8 } }).at(-1)).toEqual([7, 1, 0])
+    // Cancelled with 5 still running: they end while the 2 failed ones run again.
+    const cancelled = found(first + MIN, again, 'cancelled', 100, 10, 2, 2)
+    expect(told({ ...e, total_jobs: 100, jobs: { ...NO_JOBS, completed: 16, failed: 1, cancelled: 83 }, idle_periods: [{ ...cancelled, jobs_running: 5 }] })).toEqual([[100, 10, 2], [7, 6, 1]])
+    // The row of a plan that failed counts no jobs but the new one.
+    expect(told({ ...e, total_jobs: 1, jobs: { ...NO_JOBS, completed: 8 }, idle_periods: [found(first + MIN, again, 'failed', 7, 7, 0, 0, 1)] }).at(-1)).toEqual([1, 1, 0])
     const well = { ...e, state: 'completed' as const, jobs: { ...NO_JOBS, completed: 206 } }
     expect(stripOf([well], view, 600, NOW).map((s) => s.kind)).toEqual(['completed', 'partial', 'partial'])
   })
