@@ -894,6 +894,102 @@ def test_jobs_with_an_unknown_state_is_422_naming_the_states(client, db):
     assert detail.startswith("Unknown job state 'bogus'") and "dispatched" in detail
 
 
+@pytest.fixture
+def varied_jobs(db):
+    """Seven jobs that differ in all a list of jobs is filtered and sorted by."""
+    _execution(db, "failed")
+    _execution(db, "completed", eid="other")
+    at = datetime(2026, 1, 1)
+
+    def add(job_id, state, minute, read=None, took=None, error=None, **cols):
+        stats = {"records_input": read, "duration_seconds": took, "error_type": error}
+        kept = {k: v for k, v in stats.items() if v is not None}
+        cols.setdefault("created_at", at + timedelta(minutes=minute))
+        _job(db, job_id, state, stats=kept or None, **cols)
+
+    add("aa1", "completed", 1, read=30, took=4.0, batch_number=1)
+    add("aa2", "failed", 2, read=50, took=1.5, error="KeyError", error_message="x")
+    add("bb3", "failed", 3, read=9, took=10.0, error="TimeoutError", error_message="x")
+    # Its worker died: no stats, and 6 s from its dispatch to its end.
+    sent = at + timedelta(minutes=4)
+    add("bb4", "failed", 4, error_message="lost", batch_number=2, attempts=1)
+    add(
+        "bb5", "failed", 5, attempts=1, dispatched_at=sent, completed_at=sent + timedelta(seconds=6)
+    )
+    # It read nothing, and waited until it was cancelled.
+    add("CC6", "cancelled", 6, read=0, completed_at=at + timedelta(days=1), batch_number=2)
+    # In the queue again after an error.
+    add("cc7", "pending", 7, error="KeyError", error_message="x", batch_number=12)
+    _job(db, "aa9", "failed", eid="other", stats={"error_type": "KeyError"}, error_message="x")
+
+
+def _job_ids(client, **params):
+    answer = client.get("/executions/e/jobs", params=params)
+    assert answer.status_code == 200, answer.text
+    return [row["job_id"] for row in answer.json()]
+
+
+@pytest.mark.parametrize(
+    "sort, order, expected",
+    [
+        ("created_at", "desc", ["cc7", "CC6", "bb5", "bb4", "bb3", "aa2", "aa1"]),
+        ("records", "desc", ["aa2", "aa1", "bb3", "CC6", "bb4", "bb5", "cc7"]),
+        ("records", "asc", ["bb3", "aa1", "aa2", "CC6", "bb4", "bb5", "cc7"]),
+        ("duration", "desc", ["bb3", "bb5", "aa1", "aa2", "CC6", "bb4", "cc7"]),
+        ("duration", "asc", ["aa2", "aa1", "bb5", "bb3", "CC6", "bb4", "cc7"]),
+    ],
+)
+def test_jobs_are_sorted_over_every_page(client, varied_jobs, sort, order, expected):
+    """Those without a value to sort by come last both ways, by id."""
+    assert _job_ids(client, sort=sort, order=order) == expected
+    pages = [_job_ids(client, sort=sort, order=order, limit=2, offset=n) for n in (0, 2, 4, 6)]
+    assert sum(pages, []) == expected
+
+
+def test_jobs_are_filtered_by_states_error_types_and_id_or_batch(client, varied_jobs):
+    assert _job_ids(client, state="completed,cancelled") == ["aa1", "CC6"]
+    assert _job_ids(client, error_type="KeyError") == ["aa2", "cc7"]
+    assert _job_ids(client, error_type=["TimeoutError", ""]) == ["bb3", "bb4", "bb5"]
+    assert _job_ids(client, error_type="KeyError", state="failed") == ["aa2"]
+    assert _job_ids(client, job=" cC ") == ["CC6", "cc7"]
+    assert _job_ids(client, job="2") == ["bb4", "CC6"]  # batch 2, not batch 12
+    assert _job_ids(client, job="a%") == [] and _job_ids(client, job="9" * 30) == []
+    assert len(_job_ids(client, job="", state="")) == 7  # blank is no filter
+    for wrong in ({"sort": "error"}, {"order": "up"}):
+        assert client.get("/executions/e/jobs", params=wrong).status_code == 422
+
+
+def test_the_counts_of_jobs_say_what_each_choice_would_show(client, varied_jobs):
+    def counts(**params):
+        answer = client.get("/executions/e/jobs/counts", params=params)
+        assert answer.status_code == 200, answer.text
+        found = answer.json()
+        assert found["total"] == len(_job_ids(client, **params))
+        return found
+
+    states = {"completed": 1, "failed": 4, "cancelled": 1, "pending": 1}
+    assert counts() == {
+        "total": 7,
+        "states": states,
+        "error_types": {"KeyError": 2, "TimeoutError": 1, "": 2},
+    }
+    # Each filter's own counts leave it out.
+    assert counts(state="pending") == {
+        "total": 1,
+        "states": states,
+        "error_types": {"KeyError": 1},
+    }
+    assert counts(error_type="KeyError", state="failed") == {
+        "total": 1,
+        "states": {"failed": 1, "pending": 1},
+        "error_types": {"KeyError": 1, "TimeoutError": 1, "": 2},
+    }
+    assert counts(job="bb")["states"] == {"failed": 3}
+    assert counts(job="zz") == {"total": 0, "states": {}, "error_types": {}}
+    assert client.get("/executions/e/jobs/counts?state=bogus").status_code == 422
+    assert client.get("/executions/nope/jobs/counts").status_code == 404
+
+
 def test_jobs_of_an_unknown_execution_is_404(client):
     assert client.get("/executions/nope/jobs").status_code == 404
 

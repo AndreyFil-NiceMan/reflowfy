@@ -114,6 +114,17 @@ class JobRow(Answer):
     completed_at: Timestamp = None
 
 
+class JobCounts(Answer):
+    """``GET /executions/{id}/jobs/counts``: ``total`` is how many jobs the list holds with the
+    filters asked for; the rest, how many each choice of a filter would show with the others
+    kept."""
+
+    total: int
+    states: Dict[str, int]
+    # "": failed jobs without a type.
+    error_types: Dict[str, int]
+
+
 class ErrorGroup(Answer):
     """Failed jobs of one error type (``job_history.error_groups``), the largest first."""
 

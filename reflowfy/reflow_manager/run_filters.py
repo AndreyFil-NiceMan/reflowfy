@@ -1,4 +1,5 @@
-"""The filters of a list of runs, as the query of every route that lists or counts them."""
+"""The filters of a list of runs, and of a run's jobs, as the query of every route that lists or
+counts them."""
 
 from datetime import datetime
 from typing import List, Optional, Sequence, Tuple
@@ -8,11 +9,12 @@ from fastapi import HTTPException, Query
 from reflowfy.analytics.queries import QueryError, asked
 from reflowfy.contracts.run_list import JOB_FILTERS, RunFilters
 from reflowfy.reflow_manager.job_history import naive_utc
+from reflowfy.reflow_manager.job_list import JobFilters
 from reflowfy.reflow_manager.route_errors import refused
-from reflowfy.store.states import ExecutionState, ExecutionTrigger
+from reflowfy.store.states import ExecutionState, ExecutionTrigger, JobState
 
 
-def _listed(name: str, value: Optional[str], allowed: Sequence[str]) -> Tuple[str, ...]:
+def listed(name: str, value: Optional[str], allowed: Sequence[str]) -> Tuple[str, ...]:
     """A comma-separated filter's values; a 422 naming the first one not in ``allowed``, for
     an empty answer would read as "nothing happened".
 
@@ -53,9 +55,26 @@ def run_filters(
 ) -> RunFilters:
     return RunFilters(
         pipelines=tuple(name for name in pipeline or () if name),
-        states=_listed("state", state, ExecutionState.ALL),
-        triggers=_listed("triggered_by", triggered_by, ExecutionTrigger.ALL),
-        jobs=_listed("jobs", jobs, JOB_FILTERS),
+        states=listed("state", state, ExecutionState.ALL),
+        triggers=listed("triggered_by", triggered_by, ExecutionTrigger.ALL),
+        jobs=listed("jobs", jobs, JOB_FILTERS),
         id_prefix=id_prefix or "",
         active_since=None if active_since is None else _moment(active_since),
+    )
+
+
+def job_filters(
+    state: Optional[str] = Query(None, description="One state, or several comma-separated"),
+    error_type: Optional[List[str]] = Query(
+        None,
+        description="One error type; repeat it for more. Empty: the failed jobs without one",
+    ),
+    job: Optional[str] = Query(
+        None, max_length=255, description="How the job id begins, or its batch number"
+    ),
+) -> JobFilters:
+    return JobFilters(
+        states=listed("job state", state, JobState.ALL),
+        error_types=tuple(error_type or ()),
+        job=(job or "").strip(),
     )
