@@ -11,8 +11,21 @@ from typing import Any, Dict, List, Optional, Tuple
 import typer
 from dotenv import dotenv_values
 from rich.console import Console
+from rich.text import Text
 
-console = Console()
+
+class _MaskingConsole(Console):
+    """Prints no password of a URL, whoever quotes one: an error, a line of the user's code, a
+    skip reason. The values a database quotes stay, unlike in a log: it is the author's own
+    run, and the line of the statement that failed is what they need."""
+
+    def render_str(self, text: str, **options: Any) -> Text:
+        from reflowfy.core.secrets import mask_url_passwords_in_text
+
+        return super().render_str(mask_url_passwords_in_text(text) or "", **options)
+
+
+console: Console = _MaskingConsole()
 
 
 def get_package_path() -> Path:
@@ -205,17 +218,6 @@ def masked(params: Dict[str, Any]) -> Dict[str, Any]:
     from reflowfy.core.secrets import redact_config
 
     return dict(redact_config(params))
-
-
-def error_text(exc: BaseException) -> str:
-    """What ``exc`` says, as the CLI may print it: without the passwords of the URLs it quotes.
-
-    The values a database quotes stay, unlike in a log: it is the author's own run, and the
-    line of the statement that failed is what they need.
-    """
-    from reflowfy.core.secrets import mask_url_passwords_in_text
-
-    return mask_url_passwords_in_text(str(exc)) or ""
 
 
 def masked_value(name: str, value: Any) -> Any:

@@ -7,7 +7,7 @@ FAILS = """
 from typing import Any, List
 
 from reflowfy import AbstractPipeline, RuntimeParams, SkipRecord, console_destination, mock_source
-from reflowfy import destination, transformation
+from reflowfy import SkipJob, destination, transformation
 
 URL = "postgresql://u:SEKRET1@db/x"
 
@@ -43,6 +43,20 @@ class CliPwRoute(CliPwStep):
 
     def define_destination(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
         return cli_pw_route()
+
+
+class CliPwDrop(CliPwStep):
+    name = "cli_pw_drop"
+
+    def define_transformations(self, records: List[Any], runtime_params: RuntimeParams) -> Any:
+        raise SkipJob("nothing at postgresql://u:SEKRET1@db/x")
+
+
+class CliPwParams(CliPwStep):
+    name = "cli_pw_params"
+
+    def define_parameters(self) -> Any:
+        raise ValueError("cannot use postgresql://u:SEKRET1@db/x")
 """
 
 
@@ -57,13 +71,19 @@ def test_a_failed_test_run_prints_no_password(project: Project) -> None:
             ("cli_pw_step", "--json"),
             ("cli_pw_step", "-vv"),
             ("cli_pw_route",),
+            ("cli_pw_params",),
             ("cli_pw_step", "--save-fixture", "pw.json"),
-            ("cli_pw_step", "--fixture", "postgresql://u:SEKRET1@db/none.json"),
             (str(broken),),
         )
     ]
 
+    dropped = project.cli("test", "cli_pw_drop", "--json", "--no-input", env=live_env())
+    assert dropped.code == 0, str(dropped)
+    project.write_pipeline("cli_pw_broken", "raise RuntimeError('postgresql://u:SEKRET1@db/x')\n")
+    runs.append(project.cli("test", "cli_pw_step", "--no-input", env=live_env()))
+
     for run in runs:
         assert run.code != 0, str(run)
+    for run in (*runs, dropped):
         assert "SEKRET1" not in run.text, str(run)
         assert "postgresql://u:***@db" in run.text.replace("\n", ""), str(run)

@@ -29,7 +29,7 @@ from rich.markup import escape
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     from reflowfy.core.abstract_pipeline import AbstractPipeline
     from reflowfy.core.push_pipeline import PushPipeline
-from reflowfy.cli.utils import console, error_text, masked, quiet_loading
+from reflowfy.cli.utils import console, masked, quiet_loading
 from reflowfy.core.authoring_checks import refuse_unplannable
 from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.health import health_reasons, unhealthy_message
@@ -37,6 +37,7 @@ from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.planning import ResolvedPlan, chunk
 from reflowfy.core.delivery import delivering, delivery_scope
 from reflowfy.core.runtime_params import RECORDS_PARAM
+from reflowfy.core.secrets import mask_url_passwords_in
 from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.record_rate import JobPacer, LocalBucket, log_paced, tokens_for
@@ -675,6 +676,11 @@ def register(app: typer.Typer) -> None:
             replay_fixture_file(resolved, fixture, update=update_fixture)
             return
 
+        try:
+            resolved.get_all_parameters()
+        except Exception as exc:  # the author's define_parameters
+            render_failure(exc, opts)
+            raise typer.Exit(1)
         params = collect_params(resolved, parse_param_flags(param), no_input=no_input)
         if save_fixture is not None:
             record_fixture_file(
@@ -733,7 +739,9 @@ def register(app: typer.Typer) -> None:
                 "no_data": no_data,
                 "ok": not failed,
             }
-            typer.echo(json.dumps(payload, default=str, indent=2), file=report_out)
+            # An error or a skip reason quotes URLs; as data first, so that no match spans two.
+            shown = mask_url_passwords_in(json.loads(json.dumps(payload, default=str)))
+            typer.echo(json.dumps(shown, indent=2), file=report_out)
             raise typer.Exit(1 if failed and strict else 0)
 
         if opts.dry_run:
@@ -822,7 +830,7 @@ def record_fixture_file(
             max_body_kb=max_body_kb,
         )
     except (FixtureError, ValueError) as exc:
-        console.print(f"[red]❌ {escape(error_text(exc))}[/red]")
+        console.print(f"[red]❌ {escape(str(exc))}[/red]")
         raise typer.Exit(1)
     recorded.save(path)
 
@@ -871,7 +879,7 @@ def replay_fixture_file(pipeline: "AbstractPipeline[Any]", path: Path, update: b
         else:
             changes = diff_fixture(replay(loaded), loaded)
     except (FixtureError, UnmockedCallError) as exc:
-        console.print(f"[red]❌ {escape(error_text(exc))}[/red]")
+        console.print(f"[red]❌ {escape(str(exc))}[/red]")
         raise typer.Exit(1)
 
     if update:

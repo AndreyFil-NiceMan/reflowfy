@@ -45,6 +45,9 @@ def database_url() -> str:
 def database_address(url: str) -> str:
     """Where ``url`` points (host, port, database), to log. Built from those parts: a
     password can be in the login or among the options after the ``?``."""
+    if url.count("@") > 1:
+        # A raw "@" in the password ends it there: the rest of it would pass for the host.
+        return "(not shown: the URL has more than one @; write one in a password as %40)"
     given = make_url(url)
     place = URL.create("db", host=given.host, port=given.port, database=given.database)
     return place.render_as_string().partition("://")[2]

@@ -305,3 +305,15 @@ def test_startup_log_leaves_out_a_password_among_the_options(harness, monkeypatc
     text = "\n".join(logs)
     assert "database=db.internal:5432/r" in text
     assert _SECRET_DB_PW not in text
+
+
+def test_startup_log_shows_no_part_of_a_password_with_an_at_sign(harness, monkeypatch):
+    # The first "@" ends the password for SQLAlchemy: the rest was logged as the host.
+    monkeypatch.setenv("DATABASE_URL", "postgresql://app:first@second/third@db:5432/r")
+
+    with capture_logs(main_mod.logger.name) as logs:
+        main_mod.main()
+
+    text = "\n".join(logs)
+    assert "more than one @" in text
+    assert "second" not in text and "third" not in text

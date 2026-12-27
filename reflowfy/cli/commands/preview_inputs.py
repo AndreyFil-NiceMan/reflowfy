@@ -15,7 +15,7 @@ if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotation
 from reflowfy.core.literal import literal_params
 from reflowfy.cli.select import UNSET, interactive, label, select
 from reflowfy.cli.project import components_dir, not_in_project
-from reflowfy.cli.utils import console, error_text, masked_value
+from reflowfy.cli.utils import console, masked_value
 from reflowfy.execution.job_runner import preview_runtime_params
 
 
@@ -62,7 +62,7 @@ def load_from_path(path: Path) -> None:
         sys.modules[spec.name] = module  # what the checks of its classes find the file by
         spec.loader.exec_module(module)
     except Exception as exc:
-        console.print(f"[red]❌ Error loading pipeline file: {escape(error_text(exc))}[/red]")
+        console.print(f"[red]❌ Error loading pipeline file: {escape(str(exc))}[/red]")
         raise typer.Exit(1)
 
 

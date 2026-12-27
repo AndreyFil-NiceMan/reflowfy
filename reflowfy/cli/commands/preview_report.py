@@ -15,11 +15,11 @@ from typing import Any, Dict, List, Optional, Tuple
 import reflowfy
 from rich.markup import escape
 
-from reflowfy.cli.utils import console, error_text, masked
+from reflowfy.cli.utils import console, masked
 from reflowfy.core.authoring_checks import HookResultError
 from reflowfy.core.exceptions import DestinationError, PipelineError, SkipRecord
 from reflowfy.destinations.record import RecordDestinationError
-from reflowfy.core.secrets import mask_error_text, mask_url_passwords_in_text
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.core.start_buffer import StartRequest
 from reflowfy.execution.kept_records import KeptRecord
 from reflowfy.execution.transformation_runner import SKIPPED_MODE, AppliedStep
@@ -226,7 +226,7 @@ def describe_error(exc: BaseException) -> Dict[str, Any]:
     """Structured view of a failure, shared by the rich card and ``--json``."""
     info: Dict[str, Any] = {
         "type": type(exc).__name__,
-        "message": error_text(exc),
+        "message": str(exc),
     }
     if isinstance(exc, TransformationError):
         info["transformation"] = exc.transformation_name
@@ -235,7 +235,7 @@ def describe_error(exc: BaseException) -> Dict[str, Any]:
         info["culprit_index"] = exc.culprit_index
         info["culprit_record"] = exc.culprit_record
     if isinstance(exc, PipelineError) and exc.original_error is not None:
-        info["cause"] = f"{type(exc.original_error).__name__}: {error_text(exc.original_error)}"
+        info["cause"] = f"{type(exc.original_error).__name__}: {exc.original_error}"
     return info
 
 
@@ -439,7 +439,7 @@ def render_failure(exc: BaseException, opts: TestOptions, indent: str = "") -> N
         # Its message names the destination, the record's position and the type; the
         # function's own exception follows, as the cause.
         console.print(f"\n{indent}[bold red]❌ Destination route failed[/bold red]")
-        console.print(f"{indent}   [red]{escape(f'{type(exc).__name__}: {error_text(exc)}')}[/red]")
+        console.print(f"{indent}   [red]{escape(f'{type(exc).__name__}: {exc}')}[/red]")
         if cause is not exc:
             console.print(f"{indent}   [dim]caused by[/dim]")
     elif isinstance(exc, PipelineError):
@@ -448,12 +448,12 @@ def render_failure(exc: BaseException, opts: TestOptions, indent: str = "") -> N
         console.print(f"\n{indent}[bold red]❌ Failed[/bold red]")
 
     # escape: a message holding [brackets] (e.g. "return [records]") lost them as markup.
-    console.print(f"{indent}   [red]{escape(f'{type(cause).__name__}: {error_text(cause)}')}[/red]")
+    console.print(f"{indent}   [red]{escape(f'{type(cause).__name__}: {cause}')}[/red]")
 
     if isinstance(exc, TransformationError):
         if isinstance(cause, SkipRecord):
             # The cause is the user's own text; the framework's message says what to do.
-            console.print(f"{indent}   [yellow]{escape(error_text(exc))}[/yellow]")
+            console.print(f"{indent}   [yellow]{escape(str(exc))}[/yellow]")
         if exc.records_in is not None:
             console.print(f"{indent}   [dim]received {exc.records_in} records[/dim]")
 
@@ -488,10 +488,9 @@ def render_failure(exc: BaseException, opts: TestOptions, indent: str = "") -> N
 
     if opts.verbose >= 2:
         console.print(f"\n{indent}   [dim]--- full traceback ---[/dim]")
-        full = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
         # escape: "No mapping found for [nope]" printed as "No mapping found for ".
         console.print(
-            escape(mask_url_passwords_in_text(full) or ""),
+            escape("".join(traceback.format_exception(type(exc), exc, exc.__traceback__))),
             style="dim",
         )
 
@@ -543,7 +542,9 @@ def report_batch(report: BatchReport, opts: TestOptions, indent: str = "") -> No
         return
 
     for reason in report.jobs_dropped:
-        console.print(f"{indent}[yellow]⏭️  Job dropped by pipeline (SkipJob): {reason}[/yellow]")
+        console.print(
+            f"{indent}[yellow]⏭️  Job dropped by pipeline (SkipJob): {escape(reason)}[/yellow]"
+        )
     in_jobs = f" in {report.jobs} jobs" if report.jobs > 1 else ""
     console.print(f"{indent}[green]✓ Fetched {report.fetched} records{in_jobs}[/green]")
     if report.fetched == 0:

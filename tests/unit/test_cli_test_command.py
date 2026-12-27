@@ -1642,6 +1642,51 @@ class TestErrorsQuoteNoPassword:
         assert "[db] postgresql://bob:***@db/x" in result.output
         assert "hunter2" not in result.output
 
+    def test_in_the_line_of_code_that_failed(self, tmp_path):
+        path = tmp_path / "inline.py"
+        path.write_text(textwrap.dedent(f"""
+            from reflowfy import AbstractPipeline
+
+            class Inline(AbstractPipeline):
+                name = "cli_quotes_inline"
+
+                def define_source(self, runtime_params):
+                    raise ValueError("cannot use {self.URL}")
+
+                def define_transformations(self, records, runtime_params):
+                    return []
+
+                def define_destination(self, records, runtime_params):
+                    return None
+            """))
+        result = invoke(str(path), "--no-input")
+
+        assert 'raise ValueError("cannot use postgresql://bob:***@db/x")' in result.output
+        assert "hunter2" not in result.output
+
+    @pytest.mark.parametrize("flags", [(), ("--json",)])
+    def test_in_the_reason_a_job_was_dropped(self, monkeypatch, flags):
+        def drop(*args: Any, **kwargs: Any) -> Any:
+            raise SkipJob(f"nothing at {self.URL}")
+
+        pipe = _pipeline("cli_quotes_drop")
+        monkeypatch.setattr(pipe, "define_transformations", drop)
+        result = invoke("cli_quotes_drop", "--no-input", *flags)
+
+        assert "nothing at postgresql://bob:***@db/x" in result.output
+        assert "hunter2" not in result.output
+
+    def test_of_parameters_that_cannot_be_declared(self, monkeypatch):
+        def refuse() -> Any:
+            raise ValueError(f"no choices from {self.URL}")
+
+        monkeypatch.setattr(_pipeline("cli_quotes_params"), "define_parameters", refuse)
+        result = invoke("cli_quotes_params", "--no-input")
+
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)  # not the author's error, uncaught
+        assert "no choices from postgresql://bob:***@db/x" in result.output
+
     def test_what_the_database_says_of_the_statement_stays(self):
         # Unlike in a log: the line that failed is what the author is looking for.
         said = 'syntax error at or near "FORM"\nLINE 1: SELECT * FORM orders'

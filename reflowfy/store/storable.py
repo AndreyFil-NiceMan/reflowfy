@@ -43,8 +43,8 @@ class ErrorText(StorableText):
     """A column for the text of an error, masked as it is written (``mask_error_text``).
 
     An error quotes passwords and records, whoever raised it, and every reader of the
-    database saw them: the routes mask only what they return. Masked here, a writer cannot
-    forget it.
+    database saw them: the routes mask only what they return. Masked here, no writer
+    has to remember it. A value inside a SQL expression is not masked.
     """
 
     cache_ok = True
