@@ -4,10 +4,11 @@ global:
 scrape_configs:
   - job_name: reflowfy-api
     static_configs:
-      - targets: ['api:8000']
+      - targets: ['host.docker.internal:8000']
   - job_name: reflowfy-manager
     static_configs:
-      - targets: ['reflow-manager:8001']
+      - targets: ['host.docker.internal:8001']
+  # Down in local mode, where the manager runs the jobs and no worker is started.
   - job_name: reflowfy-worker
     static_configs:
-      - targets: ['worker:9100']
+      - targets: ['host.docker.internal:9100']

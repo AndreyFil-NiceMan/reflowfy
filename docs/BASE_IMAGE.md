@@ -56,7 +56,8 @@ for version `1.0.12`), the workflow:
 
 ### Release checklist
 
-1. Bump `__version__` in `reflowfy/__init__.py`.
+1. `python scripts/update_version.py <version>`: sets it in `reflowfy/__init__.py` and the
+   Helm chart, which must match.
 2. Commit and push.
 3. Create a GitHub Release with tag `v<version>` (must match `__version__`) and
    publish it. The workflow does the rest.

@@ -17,7 +17,6 @@ paths:
 ./scripts/run_e2e_tests.sh sources         # sources | destinations | dx | schedule | cli
                                            # (cli = tests/e2e/cli: `reflowfy test` against the
                                            # real services, `build`, `run -d`)
-./scripts/run_e2e_tests.sh --no-docker     # assume services already running
 ./scripts/run_e2e_tests.sh --keep-docker   # leave Docker up after tests
 ./scripts/run_e2e_tests.sh --test-file tests/e2e/test_dlq.py
                                            # prints per-step timings at the end;

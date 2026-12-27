@@ -158,36 +158,10 @@ ensure_deps_image() {
     log_info "Building dependency image $DEPS_IMAGE (uv.lock or Dockerfile.base changed)..."
     local ctx code=0
     ctx=$(mktemp -d "${TMPDIR:-/tmp}/reflowfy-deps-image.XXXXXX")
-    _build_deps_image "$ctx" || code=$?
+    { prepare_base_dockerfile "$ctx" && build_base_image "$ctx" "$DEPS_IMAGE"; } || code=$?
     rm -rf "$ctx"
     [ $code -eq 0 ] && log_success "Dependency image built"
     return $code
-}
-
-_build_deps_image() {
-    local ctx=$1
-    cp "$PROJECT_ROOT/Dockerfile.base" "$ctx/"
-    uv export --project "$PROJECT_ROOT" --frozen --no-dev --extra clickhouse --extra ibmmq --extra rabbitmq --no-emit-project --no-hashes \
-        --no-header --quiet -o "$ctx/e2e-requirements.txt" || {
-        log_error "uv export failed (is uv.lock in sync with pyproject.toml?)"
-        return 1
-    }
-    # boto3 is an optional extra; the S3 tests (moto in the infra stack) need it, as in
-    # the full run's image.
-    echo "boto3>=1.34.0" >> "$ctx/e2e-requirements.txt"
-    # Same edit as the full run's, minus the wheel.
-    sed -i "s|^RUN \(.*\)uv pip install \"reflowfy.*|COPY e2e-requirements.txt /tmp/e2e-requirements.txt\nRUN \1uv pip install -r /tmp/e2e-requirements.txt|" "$ctx/Dockerfile.base"
-    grep -q "uv pip install -r /tmp/e2e-requirements.txt" "$ctx/Dockerfile.base" || {
-        log_error "Could not rewrite Dockerfile.base's install line (did it change shape?)"
-        return 1
-    }
-
-    add_ibm_mq_client "$ctx" || return 1
-
-    local args=()
-    [[ -n "${E2E_PYTHON_IMAGE:-}" ]] && args+=(--build-arg "PYTHON_IMAGE=${E2E_PYTHON_IMAGE}")
-    [[ -n "${E2E_UV_IMAGE:-}" ]] && args+=(--build-arg "UV_IMAGE=${E2E_UV_IMAGE}")
-    docker build ${args[@]+"${args[@]}"} -f "$ctx/Dockerfile.base" -t "$DEPS_IMAGE" "$ctx"
 }
 
 ensure_workspace_scaffolded() {

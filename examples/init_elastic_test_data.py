@@ -7,7 +7,8 @@ This script:
 3. Inserts 1000 test records with realistic data
 
 Run this after starting Elasticsearch:
-    docker compose -f docker-compose.elastic.yml up -d
+    docker run -d -p 9200:9200 -e discovery.type=single-node -e xpack.security.enabled=false \\
+        docker.elastic.co/elasticsearch/elasticsearch:8.11.0
     python examples/init_elastic_test_data.py
 """
 
@@ -175,7 +176,7 @@ def init_elasticsearch_test_data(
     if not es.ping():
         print("❌ Failed to connect to Elasticsearch")
         print("   Make sure Elasticsearch is running:")
-        print("   docker compose -f docker-compose.elastic.yml up -d")
+        print("   see the command at the top of this file")
         return False
     
     print("✓ Connected successfully")
@@ -265,8 +266,7 @@ def init_elasticsearch_test_data(
     
     print()
     print("🎯 Next steps:")
-    print("  1. View data in Kibana: http://localhost:5601")
-    print("  2. Run the test pipeline: reflowfy test elastic_test_pipeline")
+    print("  Run the test pipeline: reflowfy test elastic_test_pipeline")
     print()
     
     return True
