@@ -501,7 +501,8 @@ class TestTheListsOfRuns:
             "one": _run(api, [{"id": 1}]),
             "failed": _run(api, [{"id": n, "fail": n > 4} for n in range(1, 7)]),
             "four": _run(api, [{"id": n} for n in range(1, 9)]),
-            "empty": _start("e2e_analytics_idle", {}),
+            # The shortest once it has started, and the longest since it was asked for.
+            "empty": _start("e2e_analytics_idle", {"wait_seconds": 8}),
         }
         rows = [_ended(api, execution_id) for execution_id in ended.values()]
         longest = max(_utc(r["completed_at"]) - _utc(r["created_at"]) for r in rows)

@@ -15,5 +15,8 @@ unit = [
     "tests/unit/test_analytics_routes.py::TestExecutions::test_runs_reopened_since_their_copy_leave_no_run_out",
 ]
 e2e = ["tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_any_order_lists_each_run_once"]
+[cover.guards]
+"tests/unit/test_manager_app_routes.py::test_an_execution_that_starts_between_two_pages_keeps_its_place" = "the old sort went by the creation, which never moves; the new one goes by the start, which does"
+
 [cover.observability]
 none = "An order of a list; nothing ends or is dropped by it."
