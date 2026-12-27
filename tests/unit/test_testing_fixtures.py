@@ -19,6 +19,7 @@ from reflowfy import (
     SkipJob,
     SkipRecord,
     kafka_destination,
+    start_pipeline,
     transformation,
 )
 from reflowfy.cli.commands import test as test_cmd
@@ -855,3 +856,35 @@ class TestCredentialsStayOutOfTheFile:
         assert config["url"] == "http://h.test/ingest?apikey=***"
         assert config["headers"] == {"Cookie": "***", "X-Trace": "ok"}
         assert diff_fixture(replay(fixture), fixture) == []
+
+
+def test_a_fixture_of_an_earlier_release_still_matches(tmp_path):
+    """It holds secrets that this release hides: the replay differed, and printed them."""
+
+    class Child(AbstractPipeline[RuntimeParams]):
+        name = "fx_child"
+
+        def define_source(self, runtime_params):
+            return MockSource(data=[{"id": 1}])
+
+        def define_transformations(self, records, runtime_params):
+            return []
+
+        def define_destination(self, records, runtime_params):
+            return kafka_destination(topic="t", bootstrap_servers="kafka:9092")
+
+    class Parent(Child):
+        name = "fx_parent"
+
+        def define_destination(self, records, runtime_params):
+            start_pipeline("fx_child", params={"api_keys": ["first-key", "second-key"]})
+            return super().define_destination(records, runtime_params)
+
+    path = record_fixture("fx_parent").save(tmp_path / "f.json")
+    saved = json.loads(path.read_text())
+    [[start]] = saved["expected"]["started_pipelines"]
+    assert start["params"] == {"api_keys": ["***", "***"]}
+    start["params"] = {"api_keys": ["first-key", "***"]}
+    path.write_text(json.dumps(saved))
+
+    assert run_fixture(path).ok

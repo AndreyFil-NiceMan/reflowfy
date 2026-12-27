@@ -4,6 +4,7 @@ from reflowfy import transformation
 import json
 import logging
 import sys
+from pathlib import Path
 import textwrap
 import types
 from datetime import date
@@ -1704,6 +1705,11 @@ class TestErrorsQuoteNoPassword:
 
         monkeypatch.setattr(type(pipe), "define_destination", drop)
         assert invoke("cli_quotes_replay", "--no-input", "--save-fixture", path).exit_code == 0
+        # As an earlier release saved it.
+        saved = Path(path)
+        saved.write_text(saved.read_text().replace("bob:***@", "bob:hunter2@"))
+        assert "Matches" in invoke("cli_quotes_replay", "--fixture", path).output
+
         why = "too late"
         differs = invoke("cli_quotes_replay", "--fixture", path)
         assert "too late postgresql://bob:***@db/x" in differs.output
@@ -1719,6 +1725,18 @@ class TestErrorsQuoteNoPassword:
             assert result.exit_code == 1
             assert isinstance(result.exception, SystemExit)
             assert "cannot use postgresql://bob:***@db/x" in result.output
+
+    def test_of_parameters_that_cannot_be_checked(self, monkeypatch, tmp_path):
+        def refuse(*args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError(f"cannot ask {self.URL}")
+
+        monkeypatch.setattr(_pipeline("cli_quotes_check"), "validate_parameters", refuse)
+        path = str(tmp_path / "f.json")
+        result = invoke("cli_quotes_check", "--no-input", "--save-fixture", path)
+
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert "cannot ask postgresql://bob:***@db/x" in result.output
 
     def test_a_record_is_shown_as_it_is_sent(self):
         _pipeline("cli_url_record", data=[{"link": "https://shop/redeem?code=AAA"}])

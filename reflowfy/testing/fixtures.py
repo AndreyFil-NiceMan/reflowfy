@@ -33,6 +33,7 @@ from reflowfy.core.runtime_params import FRAMEWORK_KEYS
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.core.secrets import (
     is_sensitive_key,
+    mask_url_passwords_in,
     mask_url_passwords_in_text,
     redact_config,
 )
@@ -262,12 +263,31 @@ def replay(
         return execute(fork, flat, lambda: plan, session, hooks=hooks)
 
 
+def _masked_as_now(expected: Dict[str, Any]) -> Dict[str, Any]:
+    """What a fixture expects, masked as :func:`expected_from` masks a run: one saved by an
+    earlier release holds secrets that this one hides, which would differ, and be printed."""
+    shown = dict(expected)
+    if "jobs_dropped" in shown:
+        shown["jobs_dropped"] = mask_url_passwords_in(shown["jobs_dropped"])
+    if "destinations" in shown:
+        shown["destinations"] = [d and redact_config(d) for d in shown["destinations"]]
+    if "started_pipelines" in shown:
+        shown["started_pipelines"] = [
+            [
+                {**start, "params": redact_config(start["params"])} if "params" in start else start
+                for start in job
+            ]
+            for job in shown["started_pipelines"]
+        ]
+    return shown
+
+
 def diff_fixture(result: PipelineResult, fixture: PipelineFixture) -> List[str]:
     """What a run did differently from what the fixture expects; empty when it matches."""
     if result.error is not None:
         failed = f"the pipeline failed: {type(result.error).__name__}: {result.error}"
         return [mask_url_passwords_in_text(failed) or ""]
-    expected: Dict[str, Any] = without_fields(fixture.expected, fixture.ignore)
+    expected: Dict[str, Any] = without_fields(_masked_as_now(fixture.expected), fixture.ignore)
     actual: Dict[str, Any] = without_fields(expected_from(result), fixture.ignore)
     lines: List[str] = []
     sent_before: List[Any] = list(expected.get("sent") or [])

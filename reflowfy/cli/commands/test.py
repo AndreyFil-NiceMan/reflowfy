@@ -686,7 +686,7 @@ def register(app: typer.Typer) -> None:
                 resolved,
                 params,
                 save_fixture,
-                limit=opts.limit,
+                opts,
                 redact=split_fields(redact),
                 ignore=split_fields(ignore),
                 freeze_steps=split_fields(freeze_step),
@@ -804,8 +804,8 @@ def record_fixture_file(
     pipeline: "AbstractPipeline[Any]",
     params: Dict[str, Any],
     path: Path,
+    opts: TestOptions,
     *,
-    limit: int,
     redact: List[str],
     ignore: List[str],
     freeze_steps: List[str],
@@ -815,12 +815,12 @@ def record_fixture_file(
     from reflowfy.testing.cassette import FixtureError
     from reflowfy.testing.fixtures import record_fixture
 
-    console.print(f"\n[cyan]Recording (limit={limit}); nothing is sent...[/cyan]")
+    console.print(f"\n[cyan]Recording (limit={opts.limit}); nothing is sent...[/cyan]")
     try:
         recorded = record_fixture(
             pipeline,
             params,
-            limit=limit,
+            limit=opts.limit,
             redact_fields=redact,
             ignore=ignore,
             freeze_steps=freeze_steps,
@@ -828,6 +828,9 @@ def record_fixture_file(
         )
     except (FixtureError, ValueError) as exc:
         console.print(f"[red]❌ {escape(error_text(exc))}[/red]")
+        raise typer.Exit(1)
+    except Exception as exc:  # the author's validate_parameters: a hook's is a FixtureError
+        render_failure(exc, opts)
         raise typer.Exit(1)
     recorded.save(path)
 
@@ -880,7 +883,7 @@ def replay_fixture_file(
     except (FixtureError, UnmockedCallError) as exc:
         console.print(f"[red]❌ {escape(error_text(exc))}[/red]")
         raise typer.Exit(1)
-    except Exception as exc:  # the author's define_parameters: a hook's is in the replay
+    except Exception as exc:  # define_parameters or validate_parameters: a hook's is in the replay
         render_failure(exc, opts)
         raise typer.Exit(1)
 

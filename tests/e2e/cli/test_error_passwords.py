@@ -65,7 +65,8 @@ class CliPwParams(CliPwStep):
 REPLAYED = """
 from typing import Any
 
-from reflowfy import AbstractPipeline, console_destination, mock_source, transformation
+from reflowfy import AbstractPipeline, console_destination, mock_source
+from reflowfy import start_pipeline, transformation
 
 
 @transformation("cli_pw_replay_step")
@@ -79,6 +80,9 @@ class CliPwReplay(AbstractPipeline):
     def define_parameters(self) -> Any:
         PARAMS
 
+    def validate_parameters(self, params: Any) -> Any:
+        CHECK
+
     def define_source(self, runtime_params: Any) -> Any:
         return mock_source([{"id": 1}])
 
@@ -87,8 +91,13 @@ class CliPwReplay(AbstractPipeline):
 
     def define_destination(self, records: Any, runtime_params: Any) -> Any:
         return console_destination()
+
+
+class CliPwChild(CliPwReplay):
+    name = "cli_pw_child"
 """
-RAISES = "raise ValueError('cannot use postgresql://u:SEKRET1@db/x')"
+STEP = "start_pipeline('cli_pw_child', params={'api_keys': ['a', 'b']}); return records"
+RAISES = "raise RuntimeError('cannot use postgresql://u:SEKRET1@db/x')"
 
 
 def test_a_failed_test_run_prints_no_password(project: Project) -> None:
@@ -122,19 +131,27 @@ def test_a_failed_test_run_prints_no_password(project: Project) -> None:
 
 
 def test_a_replay_that_fails_prints_no_password(project: Project) -> None:
-    def run(*args: str, step: str = "return records", params: str = "return []") -> Any:
-        text = REPLAYED.replace("STEP", step).replace("PARAMS", params)
+    def run(
+        *args: str, step: str = STEP, params: str = "return []", check: str = "return []"
+    ) -> Any:
+        text = REPLAYED.replace("STEP", step).replace("PARAMS", params).replace("CHECK", check)
         project.write_pipeline("cli_pw_replay", text)
         return project.cli("test", "cli_pw_replay", *args, env=live_env())
 
     saved = run("--no-input", "--save-fixture", "ok.json")
     assert saved.code == 0, str(saved)
+    # An earlier release showed the first of two keys.
+    fixture = project.path / "ok.json"
+    fixture.write_text(fixture.read_text().replace('"***"', '"a"', 1))
+    same = run("--fixture", "ok.json")
+    assert same.code == 0, str(same)
 
     for failed in (
         run("--fixture", "ok.json", step=RAISES),
         run("--fixture", "ok.json", params=RAISES),
         run("--fixture", "ok.json", "--update-fixture", step=RAISES),
         run("--no-input", "--json", step=RAISES),
+        run("--no-input", "--save-fixture", "none.json", check=RAISES),
     ):
         assert failed.code == 1, str(failed)
         assert "SEKRET1" not in failed.text, str(failed)
