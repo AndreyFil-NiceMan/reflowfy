@@ -645,11 +645,11 @@ class TestTheListsOfRuns:
         """The copy of the retried run still says failed, and that it was the shorter one: each
         page goes on to the run after it."""
         since = (_now() - timedelta(seconds=1)).isoformat()
-        older = _run(api, [{"id": 1, "seconds": 8}, {"id": 2, "fail": True}])
+        older = _run(api, [{"id": 1, "seconds": 12}, {"id": 2, "fail": True}])
         ended = _ended(api, older)
         lasted = _utc(ended["completed_at"]) - _utc(ended["created_at"])
         # Its job runs for some seconds each time, so that it is running while the list is read.
-        retried = _run(api, [{"id": 1, "seconds": 6}, {"id": 2, "fail": True}])
+        retried = _run(api, [{"id": 1, "seconds": 8}, {"id": 2, "fail": True}])
         began = _utc(_ended(api, retried)["created_at"])
         wait_until_copied([older, retried])
         asked = {"pipeline": PIPELINE, "from": since, "limit": 1}
