@@ -189,8 +189,9 @@ def refuse_no_name() -> NoReturn:
 def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
     """Find the pipeline named (or filed at) ``target``.
 
-    A name is tried first, because every other part of reflowfy — the API, the
-    scheduler, the job payload — keys on the pipeline name. A path still works.
+    What ends in ``.py`` is a path, from this folder or from the one that holds the project's
+    code (``pipelines/orders.py`` in the root is ``src/pipelines/orders.py``). Anything else is
+    a name, also when a folder here is called the same.
     """
     from reflowfy.core.registry import pipeline_registry
 
@@ -201,7 +202,9 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
     )
 
     path = Path(target)
-    if path.suffix == ".py" or path.exists():
+    if path.suffix == ".py":
+        if not path.exists():
+            path = (components_dir() or Path(".")) / path
         if not path.exists():
             console.print(f"[red]❌ File not found: {target}[/red]")
             raise typer.Exit(1)

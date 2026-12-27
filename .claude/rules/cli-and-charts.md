@@ -44,7 +44,9 @@ mark a test `real_tools` to opt out.
   folder is `PIPELINE_MODULE`'s), or at least a `src/`: `cli/project.components_dir()`. Elsewhere
   `new` writes nothing and exits
   1, and `new`, `test` and `validate` print `not_in_project()`: `Run: cd <the project>`, looking one
-  folder down, then up. `reflowfy test` with no name lists the pipelines (exit 2, or 1 when a file
+  folder down, then up. `reflowfy test` takes `*.py` as a path, from the current folder, else from
+  `components_dir()` (`pipelines/x.py` in the root); anything else is a name, whatever folder has it.
+  Map: `docs/features/test-from-the-root.toml`. With no name it lists the pipelines (exit 2, or 1 when a file
   of the project is broken);
   `did_you_mean` is the one "closest name" hint. A new command needs a place in `main._BY_USE` (the
   order of `--help`) and a first docstring line that fits one row. Map:
