@@ -15,6 +15,8 @@ from typing import (
     Tuple,
 )
 
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
 from reflowfy.core.async_utils import run_in_thread
 from reflowfy.destinations.record import RecordDestination, targets_of
 from reflowfy.execution.content_dedup import (
@@ -48,7 +50,7 @@ class RecordClaims:
 
     def __init__(
         self,
-        sessions: Any,
+        sessions: async_sessionmaker[AsyncSession],
         retry: Callable[[Callable[[], Awaitable[Any]], str], Awaitable[Any]],
         job_id: str,
         claim_token: Optional[str],
@@ -143,7 +145,7 @@ class RecordClaims:
         """The records go to ``new``, chosen instead of ``old``."""
         self._by_target[id(new)] = self._by_target.pop(id(old), {})
 
-    async def settle(self, db: Any) -> None:
+    async def settle(self, db: AsyncSession) -> None:
         """In the transaction that writes the job's row: a slice's records are sent for good,
         whatever becomes of the rest of the job."""
         if self.settle_with_row and self.hashes:

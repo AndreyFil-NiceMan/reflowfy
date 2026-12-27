@@ -2,7 +2,6 @@
 `main()` entry point, distributed-mode construction, the content-dedup sweeper
 failing at startup, and two small model/query helpers."""
 
-from datetime import datetime
 from typing import Any, Dict, List
 
 import pytest
@@ -13,7 +12,7 @@ from reflowfy.reflow_manager.dispatcher import KafkaDispatcher
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.reflow_manager.manager import ReflowManager
-from reflowfy.store.models import Execution, Job, RateLimitState
+from reflowfy.store.models import Execution, Job
 from test_manager_startup import (  # type: ignore[import-not-found]  # noqa: F401
     db,
     engine,
@@ -103,23 +102,6 @@ def test_the_request_dependency_builds_a_manager_on_the_request_session(
     manager = app_module.get_reflow_manager(db)
     assert isinstance(manager, ReflowManager)
     assert manager.job_manager.db is db
-
-
-def test_rate_limit_state_serialises() -> None:
-    state = RateLimitState(
-        pipeline_name="p",
-        tokens=2.5,
-        max_tokens=10.0,
-        refill_rate=0.5,
-        last_update=datetime(2026, 1, 2, 3, 4, 5),
-    )
-    assert state.to_dict() == {
-        "pipeline_name": "p",
-        "tokens": 2.5,
-        "max_tokens": 10.0,
-        "refill_rate": 0.5,
-        "last_update": "2026-01-02T03:04:05",
-    }
 
 
 def test_job_counts_include_rows_in_an_unknown_state_in_the_total(

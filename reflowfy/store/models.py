@@ -154,7 +154,6 @@ class Execution(Base):
         }
 
     def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary representation."""
         return {**self.summary_dict(), "runtime_params": self.public_params()}
 
     def summary_dict(self) -> Dict[str, Any]:
@@ -215,16 +214,6 @@ class RateLimitState(Base):
     max_tokens: Mapped[float] = mapped_column(Float, nullable=False)
     refill_rate: Mapped[float] = mapped_column(Float, nullable=False)
     last_update: Mapped[datetime] = mapped_column(DateTime, nullable=False)
-
-    def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary representation."""
-        return {
-            "pipeline_name": self.pipeline_name,
-            "tokens": self.tokens,
-            "max_tokens": self.max_tokens,
-            "refill_rate": self.refill_rate,
-            "last_update": self.last_update.isoformat() if self.last_update else None,
-        }
 
 
 class Job(Base):
@@ -289,7 +278,6 @@ class Job(Base):
     execution: Mapped["Execution"] = relationship("Execution", back_populates="jobs")
 
     def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary representation."""
         return {**self.summary_dict(), "job_payload": self.job_payload}
 
     def summary_dict(self) -> Dict[str, Any]:
@@ -380,7 +368,6 @@ class DLQJob(Base):
     execution_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
     def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary representation."""
         return {
             "id": self.id,
             "job_payload": self.job_payload,
@@ -429,7 +416,6 @@ class DLQJobArchive(Base):
     )
 
     def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary representation."""
         return {
             "id": self.id,
             "job_payload": self.job_payload,
@@ -607,7 +593,7 @@ class PipelineSchedule(Base):
     next_run_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     last_triggered_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     last_execution_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
-    # Stored as string to avoid SQLAlchemy Boolean portability quirks
+    # Text ("true"/"false") for the databases that already hold it so
     enabled: Mapped[str] = mapped_column(String(10), default=ScheduleEnabled.TRUE, nullable=False)
     paused: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     paused_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
@@ -625,7 +611,6 @@ class PipelineSchedule(Base):
     )
 
     def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary representation."""
         return {
             "pipeline_name": self.pipeline_name,
             "schedule_name": self.schedule_name,
@@ -673,7 +658,6 @@ class WorkerProcess(Base):
     job_outcomes: Mapped[Dict[str, int]] = mapped_column(JSON, nullable=False, default=dict)
 
     def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary representation."""
         return {
             "worker_id": self.worker_id,
             "hostname": self.hostname,

@@ -9,9 +9,11 @@ from typing import Any, Mapping, Tuple
 
 
 class JobState:
-    """``pending → dispatched → running → completed | failed | deduplicated``; a pending
-    or dispatched job can be ``cancelled``; ``running → pending`` is a scheduled retry
-    or an expired lease."""
+    """``pending → dispatched → running → completed | failed | deduplicated``; a job
+    not started can be ``cancelled``, and so can a running one that waits for the record
+    rate of a run that has ended. ``running → pending`` is a scheduled retry, an expired
+    lease, or a job parked or handed back (its run is paused); ``failed → pending`` is ``/retry-failed``.
+    """
 
     PENDING = "pending"
     DISPATCHED = "dispatched"

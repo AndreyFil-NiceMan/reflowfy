@@ -214,6 +214,36 @@ class TestExecute:
         assert run.state == ExecutionState.RUNNING
         assert run.confirmed_after_error
 
+    @pytest.mark.parametrize("mode", ["local", None])
+    def test_a_confirmed_run_has_the_mode_the_manager_says(self, mode):
+        """It was thrown away, and the API answered "distributed" for a local run."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                return httpx.Response(200, json={"execution_id": "e1", "mode": mode})
+            raise httpx.ReadTimeout("timed out", request=request)
+
+        ex, _ = _executor(handler)
+        assert ex.start(PIPELINE, {}).mode == mode
+
+    @pytest.mark.parametrize("page", ["<html>a proxy's page</html>", "[1]", '"ok"', "null"])
+    def test_an_answer_that_is_not_the_managers_confirms_nothing(self, page):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                return httpx.Response(200, text=page)
+            raise httpx.ReadTimeout("timed out", request=request)
+
+        ex, _ = _executor(handler)
+        with pytest.raises(ManagerFailed, match="could not be asked"):
+            ex.start(PIPELINE, {})
+
+    def test_the_log_does_not_call_a_local_run_distributed(self, caplog):
+        ex, _ = _executor(lambda r: httpx.Response(200, json={"mode": "local"}))
+        with caplog.at_level("INFO", logger="reflowfy.execution.distributed_executor"):
+            ex.start(PIPELINE, {}, execution_id="e1", mode="local")
+        assert "Sending execution e1 to the manager" in caplog.text
+        assert "distributed execution" not in caplog.text
+
     def test_a_run_the_manager_does_not_have_is_failed(self):
         def handler(request: httpx.Request) -> httpx.Response:
             if request.method == "GET":
@@ -251,11 +281,24 @@ class TestExecute:
         with pytest.raises(ManagerFailed, match="connection refused"):
             ex.start(PIPELINE, {})
 
-    def test_non_json_body_fails_the_execution(self):
-        ex, _ = _executor(lambda r: httpx.Response(200, text="<html>proxy</html>"))
-        with pytest.raises(RunRefused, match="^Failed to run pipeline:") as refused:
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            httpx.Response(200, text="<html>proxy</html>"),
+            httpx.Response(200, json=["not", "the manager"]),
+            httpx.Response(301, headers={"location": "https://login.example"}),
+            httpx.Response(302, json={"mode": "local"}),
+        ],
+        ids=["html", "list", "redirect", "redirect-with-json"],
+    )
+    def test_an_answer_that_is_not_the_managers_is_an_upstream_error(self, answer, caplog):
+        ex, _ = _executor(lambda r: answer)
+        with pytest.raises(ManagerFailed, match="check REFLOW_MANAGER_URL") as failed:
             ex.start(PIPELINE, {}, execution_id="e5")
-        assert refused.value.execution_id == "e5"  # the manager may have taken it
+        assert f"HTTP {answer.status_code}" in str(failed.value)
+        assert failed.value.execution_id == "e5"  # the manager may have taken it
+        (line,) = [r for r in caplog.records if r.levelname == "ERROR"]
+        assert (line.event, line.http_status) == ("execution_submit_error", answer.status_code)
 
     def test_unserialisable_params_fail_instead_of_raising(self):
         ex, requests = _executor(lambda r: httpx.Response(200, json={}))
