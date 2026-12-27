@@ -85,6 +85,7 @@ const seconds = (t: number) => `${clock(t)}:${String(new Date(t).getSeconds()).p
 export function RunTimeline({
   runs,
   counted,
+  counting,
   note,
   pipelines,
   schedules,
@@ -95,6 +96,8 @@ export function RunTimeline({
 }: {
   runs: Execution[]
   counted: Counted | null
+  /** The range is still being counted: `counted` is of the one before. */
+  counting: boolean
   note?: ReactNode
   pipelines: Pipeline[]
   schedules: Schedule[]
@@ -181,7 +184,7 @@ export function RunTimeline({
   }, [])
 
   return (
-    <Card className="rt pb-0" render={<section />} aria-labelledby="h-timeline" data-guide="timeline">
+    <Card className="rt pb-0" render={<section />} aria-labelledby="h-timeline" data-counting={counting ? '' : undefined} data-guide="timeline">
       {/* The legend stays on one line; the note beside it wraps instead. */}
       <CardHeader className="has-data-[slot=card-action]:grid-cols-[minmax(150px,1fr)_minmax(0,max-content)]">
         <CardTitle><h2 id="h-timeline">Timeline</h2></CardTitle>

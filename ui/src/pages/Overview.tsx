@@ -26,7 +26,7 @@ export function Overview() {
   const now = useNow(5000)
   const time = useTimeRange(now, useReach())
   const read = useRuns(time.window, now)
-  const counted = useCounted(time.window, time.following, now)
+  const { counted, counting } = useCounted(time.window, time.following, now)
   const [opened, setOpened] = useState<Execution | null>(null)
   const [look, setLook] = useState<string[] | null>(null)
   useStatsOf(read.runs.filter((e) => isIn(e, time.window, now)))
@@ -53,10 +53,11 @@ export function Overview() {
         <h1>Overview</h1>
         <TimeRangeBar time={time} history={history} />
       </div>
-      <JobsFinished runs={read.runs} since={read.since} counted={counted} time={time} />
+      <JobsFinished runs={read.runs} since={read.since} counted={counted} counting={counting} time={time} />
       <RunTimeline
         runs={read.runs}
         counted={counted}
+        counting={counting}
         note={note}
         pipelines={pipelines}
         schedules={schedules}
