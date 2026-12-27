@@ -97,6 +97,12 @@ def test_validate_lists_every_wrong_declaration(project: Project) -> None:
         assert told in out, f"{told}\n{result}"
     assert "✓ cli_dates_fine" in out
 
+    tested = project.cli("test", "cli_dates_by_hand", "--no-input", env=live_env())
+    assert tested.code == 1, str(tested)
+    assert "Parameter 'b': format=\"date\" is for a str parameter" in " ".join(
+        tested.output.split()
+    )
+
 
 def test_a_wrong_day_stops_the_test_run(project: Project) -> None:
     project.write_pipeline("cli_dates_fine", FINE)

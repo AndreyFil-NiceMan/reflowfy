@@ -299,6 +299,12 @@ def collect_params(
         for name in reserved:
             console.print(f"[red]❌ {escape(reserved_parameter(name))}[/red]")
         raise typer.Exit(1)
+    # A wrong format= too: every run of the pipeline is refused with it.
+    wrong = [problem for p in parameters if (problem := p.problem(f"Parameter '{p.name}'"))]
+    if wrong:
+        for problem in wrong:
+            console.print(f"[red]❌ {escape(problem)}[/red]")
+        raise typer.Exit(1)
 
     if RECORDS_PARAM in supplied and not isinstance(pipeline, PushPipeline):
         # A pipeline pulls its records from its own source: these were dropped and the

@@ -369,14 +369,15 @@ class _DateFormat:
 # [0-9], not \d, which takes the digits of every script. The day itself is checked by
 # date.fromisoformat, which alone would take 20261227 and 2026-W52-7 from Python 3.11 on.
 _DAY = "[0-9]{4}-[0-9]{2}-[0-9]{2}"
-_HOUR_MINUTE = "([01][0-9]|2[0-3]):[0-5][0-9]"
+_TIME = "([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]"
+_OFFSET = "[+-](0[0-9]|1[0-4]):[0-5][0-9]"  # no zone is further from UTC than +14:00
 _DATE_FORMATS = {
     "date": _DateFormat("date", "date YYYY-MM-DD", "a date as YYYY-MM-DD", re.compile(_DAY)),
     "datetime": _DateFormat(
         "date-time",
         "date and time, as 2026-12-27T15:30:00Z",
         "a date and time with a zone, as 2026-12-27T15:30:00Z",
-        re.compile(rf"{_DAY}T{_HOUR_MINUTE}:[0-5][0-9](\.[0-9]{{1,9}})?(Z|[+-]{_HOUR_MINUTE})"),
+        re.compile(rf"{_DAY}T{_TIME}(\.[0-9]{{1,9}})?(Z|{_OFFSET})"),
     ),
 }
 

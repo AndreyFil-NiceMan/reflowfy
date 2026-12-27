@@ -50,8 +50,10 @@ crosses = "nothing"
 source = [
     "reflowfy/core/abstract_pipeline.py",
     "reflowfy/core/pipeline_discovery.py",
+    "reflowfy/cli/commands/preview_inputs.py",
 ]
 unit = [
+    "tests/unit/test_date_params.py::TestInATerminal::test_a_pipeline_whose_runs_are_all_refused_is_not_tested",
     "tests/unit/test_date_params.py::TestADeclaration::test_a_wrong_one_in_a_params_type_is_refused",
     "tests/unit/test_date_params.py::TestADeclaration::test_a_date_annotation_says_what_to_write",
     "tests/unit/test_date_params.py::TestADeclaration::test_a_wrong_hand_written_one_stops_only_its_own_runs",

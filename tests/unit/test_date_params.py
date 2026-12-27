@@ -109,6 +109,7 @@ class TestAValue:
             "2026-12-27T24:00:00Z",
             "2026-02-30T15:30:00Z",
             "2026-12-27T15:30:00+0200",
+            "2026-12-27T15:30:00+15:00",
             "now-1d",
         ],
     )
@@ -253,6 +254,13 @@ class TestInATerminal:
         assert "date YYYY-MM-DD, required" in result.output
         assert "date and time, as 2026-12-27T15:30:00Z" in result.output
         assert f"{A_DAY}'2026-02-30' — try again" in result.output
+
+    def test_a_pipeline_whose_runs_are_all_refused_is_not_tested(self) -> None:
+        # It passed here, and every run of it was then refused.
+        by_hand("dates_cli_wrong", PipelineParameter("d", format="date", default="today"))
+        result = CliRunner().invoke(app, ["test", "dates_cli_wrong", "--no-input", "--dry-run"])
+        assert result.exit_code == 1, result.output
+        assert "Parameter 'd' has a default that fails" in result.output
 
     @pytest.mark.parametrize("value", ["yesterday", ""])
     def test_a_wrong_or_empty_flag_is_refused(self, value: str) -> None:
