@@ -475,7 +475,7 @@ class FailedRecord(Base):
     Written by the worker with the outcome of the job that sent the others. Running it again
     (``/retry-failed-records``) puts it in a new job, ``retry_job_id``; it waits again when that
     job is cancelled before it sent anything (``store.failed_rows``). Once that job completed and
-    the run ended, ``record`` is deleted; when it failed again, ``record`` moved to the row of that.
+    the run ended, ``record`` is deleted.
     """
 
     __tablename__ = "failed_records"
@@ -493,7 +493,6 @@ class FailedRecord(Base):
     record: Mapped[Optional[Any]] = mapped_column(
         JSON(none_as_null=True), nullable=True, deferred=True
     )
-    # Of ``record``; 0 once that is deleted (``store.failed_rows.EMPTIED``).
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now())
     retry_job_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)

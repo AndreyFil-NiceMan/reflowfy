@@ -874,9 +874,6 @@ async def _run_job(
         transformed_records, applied = await apply_transformations_iteratively_async(
             pipeline, checked, runtime_params
         )
-        if len(checked) < len(records) and any(step.kept for step in applied):
-            places = await asyncio.to_thread(places_of, checked, records)
-            applied = [step.fetched_from(places) for step in applied]
         applied = checks + applied
         steps = applied
         _refuse_all_kept(applied, checked)

@@ -119,11 +119,6 @@ class AppliedStep(NamedTuple):
         kept = tuple(replace(record, position=record.position + by) for record in self.kept)
         return self._replace(kept=kept)
 
-    def fetched_from(self, places: List[int]) -> "AppliedStep":
-        """The step of a job whose records were at ``places`` among those it fetched."""
-        kept = tuple(replace(record, fetched_at=places[record.position]) for record in self.kept)
-        return self._replace(kept=kept)
-
     @property
     def records_skipped(self) -> int:
         """Records this step dropped with ``SkipRecord``."""

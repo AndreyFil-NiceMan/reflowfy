@@ -13,7 +13,6 @@ from typing import Any, Dict, List
 
 import pytest
 from fastapi.testclient import TestClient
-from typing_extensions import TypedDict
 
 import reflowfy.reflow_manager.app as app_module
 from reflowfy import SkipJob, SkipRecord, transformation
@@ -423,10 +422,6 @@ class TestTheSteps:
         records, skip_reasons = result
         assert (_ids(records), skip_reasons) == ([0], {})
         assert [kept.position for kept in result.failed_records] == [1]
-
-
-class _HasId(TypedDict):
-    id: int
 
 
 def _failed(db: Any) -> List[Any]:
@@ -840,34 +835,6 @@ class TestRunningThemAgain:
         assert _ids(out.sent) == [1, 1, 1]
         assert len([r for r in _failed(db) if r.retry_job_id is None]) == 3
 
-    async def test_a_record_that_fails_again_is_stored_once(
-        self, db, db_file, monkeypatch, client, resumed
-    ) -> None:
-        """Also while the retry, sent in slices, waits between two: others count its records."""
-        bad[:] = range(10)
-        _use(monkeypatch, _Sent(), [price])
-        db.query(Job).update({"job_payload": _payload()})
-        db.commit()
-        while _job(db).state == "pending":
-            assert await _run(db_file, _payload()) is True
-        db.query(Execution).update({"state": "completed", "total_jobs": 1})
-        db.commit()
-        assert len(_failed(db)) == 10
-        client.post("/executions/e/retry-failed-records")
-        (retry,) = db.query(Job).filter(Job.state == "pending").all()
-        job_id, payload = retry.job_id, retry.job_payload
-        bad[:] = [1, 3]
-        assert await _run(db_file, payload, job_id=job_id) is True
-        assert _job(db, job_id).state == "pending"
-        moved = [(r.job_id, r.position) for r in _failed(db) if r.record is None]
-        assert moved == [("j", 1), ("j", 3)]
-        assert sorted(r.record["id"] for r in _failed(db) if r.record) == list(range(10))
-
-        db.add(Job(job_id="k", execution_id="e", job_payload={}, state="pending"))
-        db.commit()
-        monkeypatch.setenv("FAILED_RECORDS_MAX_MB", repr(11 * 9 / 1024 / 1024))  # one more
-        assert await _run(db_file, _payload(3, rate=None), job_id="k") is True
-
     async def test_the_contents_of_those_a_job_before_had_sent_are_deleted_too(
         self, db, db_file, monkeypatch, client, resumed
     ) -> None:
@@ -899,7 +866,7 @@ class TestRunningThemAgain:
         assert again["source"] == {"type": "StaticSource", "config": {"records": []}}
         assert {**again, "source": None} == {**payload, "source": None}
         (log,) = _events(caplog, "failed_records_deleted")
-        assert log.records == 1  # the other one failed again
+        assert log.records == 2
 
         # The one that failed twice still runs again, with its record.
         assert client.post("/executions/e/retry-failed-records").json()["requeued"] == 1
@@ -1009,59 +976,6 @@ class TestRunningThemAgain:
         out.sent.clear()
         assert await _run(db_file, new.job_payload, job_id=new.job_id) is True
         assert _ids(out.sent) == [1, 3] and out.sent[1]["q"] == "{{ 6*7 }}"
-
-    async def test_a_cancelled_retry_gives_none_back_that_failed_again(
-        self, db, db_file, monkeypatch, client, resumed
-    ) -> None:
-        """A job transformed whole stores them with its plan, before it sends any. The hook
-        makes the contents differ from the time before."""
-
-        def numbered(records: Any, params: Any) -> Any:
-            for line, record in enumerate(records):
-                record["line"] = line
-            return [reverse, price]
-
-        bad[:] = range(4, 12)
-        out = _Sent()
-        _use(monkeypatch, out, numbered)
-        db.query(Job).update({"job_payload": _payload()})
-        db.commit()
-        while _job(db).state == "pending":
-            assert await _run(db_file, _payload()) is True
-        db.query(Execution).update({"state": "completed", "total_jobs": 1})
-        db.commit()
-        client.post("/executions/e/retry-failed-records")
-        (retry,) = db.query(Job).filter(Job.state == "pending").all()
-        job_id, payload = retry.job_id, retry.job_payload
-        bad[:] = [5, 7]
-        out.sent.clear()
-        out.fail_after, out.error = 0, RuntimeError("down")
-        assert await _run(db_file, payload, job_id=job_id) is False
-        db.query(Job).filter_by(job_id=job_id).update({"state": "pending"})  # /retry-failed
-        db.query(Execution).update({"state": "running"})
-        db.commit()
-        assert client.post("/executions/e/cancel").json()["cancelled_jobs"] == 1
-
-        assert _execution(db).records_failed == 8
-        waiting = [r.record["id"] for r in _failed(db) if r.retry_job_id is None]
-        assert (out.sent, sorted(waiting)) == ([], list(range(4, 12)))
-
-    async def test_the_contents_that_move_are_the_records_own(
-        self, db, db_file, monkeypatch, client, resumed
-    ) -> None:
-        """Also when the retry's record_type check leaves one out, and the places shift."""
-        await _ran(db, db_file, monkeypatch, _Sent(), 0, 1, 3)
-        db.query(FailedRecord).filter_by(position=0).update({"record": {"id": "no number"}})
-        db.commit()
-        client.post("/executions/e/retry-failed-records")
-        (retry,) = db.query(Job).filter(Job.state == "pending").all()
-        job_id, payload = retry.job_id, retry.job_payload
-        _use(monkeypatch, _Sent(), [price], record_type=_HasId, on_invalid_record="skip")
-        bad[:] = [3]
-        assert await _run(db_file, payload, job_id=job_id) is True
-        rows = [(r.job_id, r.position, r.size_bytes == 0) for r in _failed(db)]
-        assert sorted(row[1] for row in rows if row[2]) == [3]
-        assert (job_id, 1, False) in rows
 
     @pytest.mark.parametrize("tokens", [0, 5])
     async def test_a_retry_in_hand_as_its_run_ends_gives_them_back_if_it_sent_none(

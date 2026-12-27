@@ -12,7 +12,6 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
-from typing_extensions import TypedDict
 
 from reflowfy import (
     AbstractPipeline,
@@ -176,31 +175,6 @@ class SliceKeeps(SlicePipeline):
         if all(record["id"] >= runtime_params.get("urgent_to", 99) for record in records):
             raise SkipJob("none of these is urgent")
         return Keep({"run": runtime_params["run"]})
-
-
-class SliceKeepsWhole(SliceKeeps):
-    """Transformed whole: what it sets aside is stored with its plan, before it sends any. Its
-    hook makes the contents of a record differ from the time before."""
-
-    name = "e2e_slice_keeps_whole"
-    transform_per_slice = False
-
-    def define_transformations(self, records: Any, runtime_params: Any) -> Any:
-        for line, record in enumerate(records):
-            record["line"] = line
-        return super().define_transformations(records, runtime_params)
-
-
-class _Checked(TypedDict):
-    id: int
-
-
-class SliceKeepsChecked(SliceKeeps):
-    """Leaves out the records without a number."""
-
-    name = "e2e_slice_keeps_checked"
-    record_type = _Checked
-    on_invalid_record = "skip"
 
 
 class _Case:
@@ -583,54 +557,6 @@ async def test_failed_records_wait_again_when_their_retry_is_cancelled(case):
     sent.pop(made.run)
 
 
-async def test_but_not_those_that_failed_again_in_it(case, monkeypatch):
-    """Their new rows wait, with the contents."""
-    made, worker = case("keep", SliceKeepsWhole.name)
-    made.params = {"bad": [2, 6]}
-    await _to_the_end(made, worker)
-    retry = made.retry()
-    payload = {**retry.job_payload, "schema_version": 2}
-    payload["metadata"]["runtime_params"]["bad"] = [2]
-    payload["source"]["config"]["records"] += [{"id": i} for i in range(20, 30)]
-
-    async def down(*_: Any, **__: Any) -> None:
-        raise ConnectionError("down")
-
-    another = WorkerExecutor(database_url=SQL_CONNECTION_URL)
-    with monkeypatch.context() as patched:
-        patched.setattr(Keep, "send", down)
-        assert await another.execute_job(payload) is False
-    await another.close()
-    made.db.query(Job).filter_by(job_id=retry.job_id).update({"state": "pending"})
-    made.db.query(Execution).filter_by(execution_id=made.run).update({"state": "running"})
-    made.db.commit()
-    cancelled = ReflowManager(made.db, execution_mode="local").cancel_execution(made.run)
-    assert cancelled is not None and cancelled.cancelled_jobs == 1
-
-    assert made.waiting == [[0, 6], 2]
-    rows = made.db.query(FailedRecord).filter_by(execution_id=made.run, retry_job_id=None)
-    assert sorted(row.record["id"] for row in rows) == [2, 6]
-    sent.pop(made.run)
-
-
-async def test_nor_when_the_record_type_check_left_one_out_before_them(case):
-    """The row that is emptied is the record's own."""
-    made, worker = case("keep", SliceKeepsChecked.name)
-    made.params = {"bad": [2, 6]}
-    await _to_the_end(made, worker)
-    payload = {**made.retry().job_payload, "schema_version": 2}
-    payload["metadata"]["runtime_params"]["bad"] = [6]
-    records = payload["source"]["config"]["records"]
-    records[0] = {"id": "no number"}
-    records.append({"id": 20})
-    another = WorkerExecutor(database_url=SQL_CONNECTION_URL)
-    assert await another.execute_job(payload) is True
-    await another.close()
-    rows = made.db.query(FailedRecord).filter_by(execution_id=made.run, size_bytes=0)
-    assert [row.position for row in rows] == [6]
-    sent.pop(made.run)
-
-
 @pytest.mark.parametrize("in_hand", ["waits for its rate", "waits for another job"])
 async def test_and_when_a_worker_had_it_in_hand_but_sent_none(case, in_hand):
     made, worker = case("keep", SliceKeeps.name)
@@ -706,26 +632,6 @@ async def test_a_retry_needs_no_room_for_what_it_runs_again(case, monkeypatch):
         assert made.waiting == waiting
     await another.close()
     assert sent.pop(made.run)[-3:] == [20, 2, 20]
-
-
-async def test_a_record_that_fails_again_is_stored_once(case):
-    """Also while the retry, sent in slices, waits between two."""
-    made, worker = case("keep", SliceKeeps.name)
-    made.params = {"bad": [2, 6]}
-    await _to_the_end(made, worker)
-    retry = made.retry()
-    payload = {**retry.job_payload, "schema_version": 2}
-    payload["metadata"]["runtime_params"]["bad"] = [2]
-    payload["source"]["config"]["records"] += [{"id": i} for i in range(20, 30)]
-    another = WorkerExecutor(database_url=SQL_CONNECTION_URL)
-    assert await another.execute_job(payload) is True
-    await another.close()
-    made.db.expire_all()
-    assert made.db.get(Job, retry.job_id).state == "pending"
-    rows = made.db.query(FailedRecord).filter_by(execution_id=made.run).all()
-    assert sorted(row.record["id"] for row in rows if row.record) == [2, 6]
-    assert [(r.job_id, r.position) for r in rows if r.record is None] == [(made.run, 2)]
-    sent.pop(made.run)
 
 
 async def _retried_well(made: _Case, worker: WorkerExecutor) -> str:

@@ -13,8 +13,7 @@ from reflowfy.core.exceptions import failure_type
 from reflowfy.core.record_steps import MAX_KEPT_PER_JOB
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.execution.kept_records import KeptRecord
-from reflowfy.store.failed_rows import EMPTIED, add_waiting
-from reflowfy.store.models import FailedRecord, Job
+from reflowfy.store.models import Execution, FailedRecord, Job
 from reflowfy.store.states import JobState
 
 #: What a job, and all the jobs of a run, may leave in the database to be run again. (The
@@ -56,7 +55,7 @@ class Stored(NamedTuple):
     """Of the job: what the slices it sent before set aside."""
     all_bytes: Optional[int] = None
     """Of every run: those whose contents are still needed. None for a job that runs failed
-    records again: what it stores had its room before (``insert_failed`` moves it)."""
+    records again: it is not held to that limit, or a full one could never be emptied."""
 
 
 async def stored_so_far(db: AsyncSession, execution_id: str, job_id: str) -> Stored:
@@ -72,7 +71,8 @@ async def stored_so_far(db: AsyncSession, execution_id: str, job_id: str) -> Sto
         sent = exists().where(
             Job.job_id == FailedRecord.retry_job_id, Job.state.in_(JobState.WENT_WELL)
         )
-        total = int((await db.execute(select(size).where(~sent))).scalar_one())
+        of_all = select(size).where(FailedRecord.record.is_not(None), ~sent)
+        total = int((await db.execute(of_all)).scalar_one())
     return Stored(int(run[0]), int(run[1]), int(job[0]), int(job[1]), total)
 
 
@@ -115,8 +115,7 @@ async def insert_failed(
     db: AsyncSession, execution_id: str, job_id: str, kept: Sequence[KeptRecord]
 ) -> None:
     """Store ``kept`` and count them on the run, in the caller's transaction. One stored
-    already (the answer to the commit was lost) is left as it is. The contents of a record that
-    failed again move: the row of the time before loses them, so they never count twice."""
+    already (the answer to the commit was lost) is left as it is."""
     rows: List[Dict[str, Any]] = [
         {
             "job_id": job_id,
@@ -137,34 +136,12 @@ async def insert_failed(
         .on_conflict_do_nothing(index_elements=["job_id", "position"])
         .returning(FailedRecord.position)
     )
-    new = set(stored.scalars())
-    await db.execute(add_waiting(execution_id, len(new)))
-    # A retry job has its records in this order (``/retry-failed-records``). One sent in slices
-    # does not know what its record_type check left out, and may empty the row of another record:
-    # its rows never wait again (it sent some), so only how many are emptied counts.
-    before = (
-        select(FailedRecord.position)
-        .where(FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id == job_id)
-        .order_by(FailedRecord.position)
+    new = len(stored.all())
+    await db.execute(
+        update(Execution)
+        .where(Execution.execution_id == execution_id)
+        .values(records_failed=func.coalesce(Execution.records_failed, 0) + new)
     )
-    places = (await db.scalars(before)).all()
-    again = {
-        record.position if record.fetched_at is None else record.fetched_at
-        for record in kept
-        if record.position in new
-    }
-    moved = [position for place, position in enumerate(places) if place in again]
-    if moved:
-        await db.execute(
-            update(FailedRecord)
-            .where(
-                FailedRecord.execution_id == execution_id,
-                FailedRecord.retry_job_id == job_id,
-                FailedRecord.position.in_(moved),
-            )
-            .values(**EMPTIED)
-            .execution_options(synchronize_session=False)
-        )
 
 
 def _encoded(record: KeptRecord) -> str:
