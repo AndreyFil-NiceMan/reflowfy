@@ -54,6 +54,8 @@ from reflowfy.testing.runner import (
 
 FIXTURE_VERSION = 1
 
+_HALF_URL = re.compile(r"://\S*\Z")
+
 # The FRAMEWORK_KEYS that differ from run to run. A fixture keeps the recorded values and a
 # replay runs with them, so a step that stamps `execution_id` into its records
 # produces the same records every time.
@@ -279,28 +281,29 @@ def _masked(key: str, pinned: Any) -> Any:
     return mask_url_passwords_in(pinned)
 
 
-def _as_now(expected: Dict[str, int], actual: Dict[str, int]) -> Dict[str, int]:
-    """``expected`` with the reasons 1.3.0 cut before it masked them as a run gives them now.
-    The start of such a reason is all its fixture knows: it is the run's reason that starts so.
-    A URL at the cut is left out, for half of one has no ``@`` to tell its password by."""
-    now: Dict[str, int] = {}
-    for reason, times in expected.items():
-        if len(reason) >= MAX_SKIP_REASON_LENGTH and reason not in actual:
-            start = mask_url_passwords_in_text(re.sub(r"\S*://\S*$", "", reason)) or ""
-            like = [r for r in actual if start and (r.startswith(start) or start.startswith(r))]
-            reason = like[0] if len(like) == 1 else f"{start}…"
-        now[reason] = now.get(reason, 0) + times
-    return now
-
-
 def _diff_pinned(key: str, expected: Any, actual: Any) -> List[str]:
     """The differences under ``key``, which quote no secret. A fixture of an earlier release
     can hold one that a run now hides: only that is no difference."""
     if not diff_values(expected, actual, key):
         return []
-    if key == "skip_reasons":
-        expected = _as_now(expected or {}, actual)
-    return diff_values(_masked(key, expected), _masked(key, actual), key)
+    before, after = _masked(key, expected), _masked(key, actual)
+    lines = diff_values(before, after, key)
+    if lines and key == "skip_reasons" and expected:
+        # Only what is shown leaves half a URL out: compared so, two URLs would be one.
+        lines = diff_values(_without_half_urls(expected, after), after, key)
+    return lines
+
+
+def _without_half_urls(reasons: Dict[str, int], known: Dict[str, int]) -> Dict[str, int]:
+    """``reasons`` masked, those not in ``known`` without a URL at the end of a full length:
+    1.3.0 cut a reason before it masked it, and half a URL has no ``@`` to tell its password by."""
+    shown: Dict[str, int] = {}
+    for reason, times in reasons.items():
+        masked = mask_url_passwords_in_text(reason) or ""
+        if masked not in known and len(reason) >= MAX_SKIP_REASON_LENGTH:
+            masked = _HALF_URL.sub("://…", masked)
+        shown[masked] = shown.get(masked, 0) + times
+    return shown
 
 
 def diff_fixture(result: PipelineResult, fixture: PipelineFixture) -> List[str]:

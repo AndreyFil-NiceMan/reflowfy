@@ -894,44 +894,17 @@ def test_a_fixture_of_an_earlier_release_still_matches(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "reason",
-    [
-        "lookup failed " + "x" * 148 + " postgresql://bob:SEKRET1@db/x is away",  # cut in the login
-        "404 for 'http://h.test/u?api_key=SEKRET1' "
-        + "y" * 120
-        + " see https://docs.test/404/more",
-        "z" * 150 + " http://bob:p@h.test/x " + "z" * 60,  # longer once it is masked
+    "saved, ran",
+    [  # 1.3.0 cut the first as it was, in the login
+        ("x" * 175 + " postgresql://bob:SEKRET1@db/x", "x" * 175 + " postgresql://bob:***@db/x"),
+        ("x" * 170 + " https://one.test/" + "a" * 20, "x" * 170 + " https://two.test/" + "a" * 20),
+        ("inactive " + "x" * 200, "inactive"),
     ],
 )
-def test_a_reason_that_1_3_0_cut_before_it_masked_it_is_the_same_reason(tmp_path, reason):
-    """Masked after the cut it is another text, and half a URL shows its password."""
-
-    @transformation("fx_cut_skip", per_record=True)
-    def skip(record, runtime_params):
-        if record["data"]["id"] == 2:
-            raise SkipRecord(reason)
-        return record
-
-    class Cut(AbstractPipeline[RuntimeParams]):
-        name = "fx_cut"
-
-        def define_source(self, runtime_params):
-            return MockSource(data=[{"id": 1}, {"id": 2}])
-
-        def define_transformations(self, records, runtime_params):
-            return [skip]
-
-        def define_destination(self, records, runtime_params):
-            return kafka_destination(topic="t", bootstrap_servers="kafka:9092")
-
-    fixture = load_fixture(record_fixture("fx_cut").save(tmp_path / "f.json"))
-    fixture.expected["skip_reasons"] = {reason[:200]: 1}
-    result = replay(fixture)
-    assert diff_fixture(result, fixture) == []
-
-    fixture.expected["skip_reasons"] = {("another " + reason)[:200]: 1}
-    lines = diff_fixture(result, fixture)
-    assert lines and "another" in str(lines) and "SEKRET" not in str(lines)
+def test_another_reason_to_skip_is_reported_without_half_a_url(saved, ran):
+    """Half a URL has no ``@`` to tell its password by, and is never taken for a whole one."""
+    lines = fixtures_mod._diff_pinned("skip_reasons", {saved[:200]: 1}, {ran[:200]: 1})
+    assert len(lines) == 2 and "SEKRET" not in str(lines), lines
 
 
 def test_secrets_of_a_run_and_of_its_fixture_are_masked_alike(tmp_path, monkeypatch):
