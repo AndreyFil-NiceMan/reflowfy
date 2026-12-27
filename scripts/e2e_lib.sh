@@ -464,7 +464,7 @@ configure_workspace() {
     sed -i "s|KAFKA_BOOTSTRAP_SERVERS: 'ignored:9092'|KAFKA_BOOTSTRAP_SERVERS: 'reflofy-e2e-kafka:29092'|g" docker-compose.yml
 
     # Change PIPELINE_MODULE to load E2E test pipelines
-    sed -i 's/PIPELINE_MODULE: pipelines/PIPELINE_MODULE: tests.e2e.test_pipelines/g' docker-compose.yml
+    sed -i 's/PIPELINE_MODULE: .*/PIPELINE_MODULE: tests.e2e.test_pipelines/g' docker-compose.yml
 
     # Modify Dockerfiles to also COPY tests folder for E2E pipeline module
     log_info "Adding tests folder to Dockerfiles..."

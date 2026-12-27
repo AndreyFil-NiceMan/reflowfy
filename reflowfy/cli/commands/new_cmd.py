@@ -2,12 +2,17 @@
 
 import json
 import keyword
-import os
 from pathlib import Path
 
 import typer
 
-from reflowfy.cli.project import DEFAULT_MODULE, components_dir, not_in_project, pipelines_dir
+from reflowfy.cli.project import (
+    DEFAULT_MODULE,
+    components_dir,
+    not_in_project,
+    pipeline_module,
+    pipelines_dir,
+)
 from reflowfy.cli.utils import console
 from reflowfy.core.text_file import write_file
 
@@ -66,7 +71,7 @@ def _pipeline_test(name: str, push: bool = False) -> str:
     else:
         how = "# `records` replaces the pipeline's source, so define_source is not called."
         expected = '[{"data": {"id": 1, "name": "example"}}]'
-    module = os.getenv("PIPELINE_MODULE", DEFAULT_MODULE)
+    module = pipeline_module()
     imports = looks_in = ""
     if module != DEFAULT_MODULE:  # pytest does not read .env, where the command found it
         imports = "import os\n\n"

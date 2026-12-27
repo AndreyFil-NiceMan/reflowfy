@@ -61,9 +61,14 @@ def dockerfile_path(service: str) -> Path:
     return own if own.exists() else template_path(own.name)
 
 
+def pipeline_module() -> str:
+    """The package that the services load pipelines from; a blank setting is none."""
+    return os.getenv("PIPELINE_MODULE") or DEFAULT_MODULE
+
+
 def pipelines_dir(base: Path) -> Path:
-    """The folder under ``base`` that the services load pipelines from."""
-    return base.joinpath(*os.getenv("PIPELINE_MODULE", DEFAULT_MODULE).split("."))
+    """The folder of `pipeline_module` under ``base``."""
+    return base.joinpath(*pipeline_module().split("."))
 
 
 def _has_pipelines(folder: Path) -> bool:

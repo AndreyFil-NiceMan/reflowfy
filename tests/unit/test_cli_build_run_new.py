@@ -350,6 +350,12 @@ class TestNew:
         assert (tmp_path / "src" / "etl" / "flows" / "orders.py").is_file()
         assert (tmp_path / "src" / "sources" / "orders.py").is_file()
 
+    def test_a_blank_pipeline_module_is_none(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("PIPELINE_MODULE", "")
+        assert cli("new", "pipeline", "orders").exit_code == 0
+        assert (tmp_path / "src" / "pipelines" / "orders.py").is_file()
+        assert "PIPELINE_MODULE" not in (tmp_path / "tests" / "test_orders.py").read_text()
+
     @pytest.mark.parametrize("module", ["etl.flows", None])
     def test_the_starter_test_finds_the_pipeline(self, tmp_path, monkeypatch, module):
         """pytest does not read .env: with PIPELINE_MODULE there, it looked in `pipelines`."""

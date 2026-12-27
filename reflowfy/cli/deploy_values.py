@@ -19,6 +19,7 @@ from reflowfy.cli.project import project_file, template_path
 #: The variables the user's pipelines read (``secret("ORDERS_DB_URL")``): the CLI, docker
 #: compose and, as a Secret made from it, the cluster's pods get the same file.
 PIPELINES_ENV = ".env.pipelines"
+_COMPOSE_FILE = "docker-compose.yml"
 
 #: Variable of an option of `deploy` -> the chart value it sets.
 OPTIONS: Dict[str, str] = {
@@ -176,7 +177,7 @@ def _names(path: Path) -> List[str]:
 
 def _compose_text(root: Path) -> str:
     """The project's docker-compose.yml without its comments; "" when it has none."""
-    path = root / "docker-compose.yml"
+    path = root / _COMPOSE_FILE
     text = path.read_text(encoding="utf-8") if path.is_file() else ""
     return "\n".join(x for x in text.splitlines() if not x.lstrip().startswith("#"))
 
@@ -285,6 +286,9 @@ def _changed_settings(root: Path) -> List[str]:
 def compose_env_note(root: Path) -> Optional[str]:
     """The variables that `reflowfy run`'s containers do not get, if any: the user's own, and
     settings that an older project's compose file does not pass on."""
+    # Compose takes the file of the nearest folder above too, and the .env beside it.
+    above = (up for up in root.absolute().parents if (up / _COMPOSE_FILE).is_file())
+    root = root if (root / _COMPOSE_FILE).is_file() else next(above, root)
     compose = _compose_text(root)
     passed = set(re.findall(r"\w+", compose))
     in_env, in_file = own_variables(root)

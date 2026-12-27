@@ -22,14 +22,17 @@ none = "The deploy command prints the settings it sends, as before."
 
 [[cover]]
 what = """reflowfy new and init write UTF-8 whatever the locale, and new pipeline writes where
-PIPELINE_MODULE says the services look, with a test that finds it there"""
+PIPELINE_MODULE says the services look, with a test that finds it there; the
+scaffolded stack takes PIPELINE_MODULE from .env too"""
 crosses = "nothing"
 source = [
     "reflowfy/cli/commands/new_cmd.py",
     "reflowfy/cli/commands/init_cmd.py",
     "reflowfy/cli/project.py",
+    "reflowfy/templates/docker-compose.yml",
 ]
 unit = [
+    "tests/unit/test_cli_deploy_values.py::test_the_stack_loads_the_pipelines_from_the_folder_env_names",
     "tests/unit/test_cli_build_run_new.py::TestNew::test_files_are_utf_8_whatever_the_locale",
     "tests/unit/test_cli_build_run_new.py::TestNew::test_a_new_pipeline_goes_where_the_services_look",
     "tests/unit/test_cli_build_run_new.py::TestNew::test_the_starter_test_finds_the_pipeline",
@@ -72,6 +75,7 @@ source = [
 ]
 unit = [
     "tests/unit/test_cli_gaps.py::test_the_env_file_is_looked_for_from_the_current_folder_up",
+    "tests/unit/test_cli_deploy_values.py::test_run_from_a_folder_below_reads_the_compose_file_that_compose_takes",
     "tests/unit/test_cli_helm_values.py::TestPrecedence::test_a_deploy_from_a_folder_below_uses_the_same_settings",
 ]
 e2e = ["tests/e2e/cli/test_deploy_values.py::test_a_deploy_from_a_folder_below_uses_the_same_settings"]
@@ -81,7 +85,7 @@ none = "It changes which settings file is read at startup; no new outcome."
 [[cover]]
 what = """reflowfy init stops with one error and exit 1 when a file of the package is missing or one of the
 project cannot be written. It warned, said "Project initialized!" and exited 0. The error names the file, and no half of
-it stays: the next init would keep it as the user's own"""
+a new one stays: the next init would keep it as the user's own"""
 crosses = "nothing"
 source = [
     "reflowfy/cli/commands/init_cmd.py",
