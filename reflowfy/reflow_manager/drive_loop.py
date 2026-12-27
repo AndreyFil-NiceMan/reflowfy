@@ -2,7 +2,8 @@
 
 Keeps up to ``MAX_IN_FLIGHT_JOBS`` jobs in flight, one loop per execution by a lease on
 the execution row (``DRIVER_LEASE_SECONDS``), sweeps job leases, and settles the
-execution once no job is left unfinished. See .claude/rules/dispatch.md. Planning is ``pipeline_runner``; resuming after a crash, ``recovery``.
+execution once no job is left unfinished. See .claude/rules/dispatch.md.
+Planning is ``pipeline_runner``; resuming after a crash, ``recovery``.
 """
 
 import asyncio

@@ -220,6 +220,6 @@ unit = [
 e2e_dist = [
     "tests/e2e_distributed/test_large_job_messages.py::test_large_and_small_jobs_of_a_run_arrive_exactly_once",
 ]
-e2e_exempt = { "reflowfy/reflow_manager/job_manager.py:627-645" = "runs only when Kafka refuses even a message without the job's data, which no stack's topic does; unit-tested", "reflowfy/reflow_manager/drive_loop.py:846-849" = "the callback for such a refusal; unit-tested" }
+e2e_exempt = { "reflowfy/reflow_manager/job_manager.py:627-645" = "runs only when Kafka refuses even a message without the job's data, which no stack's topic does; unit-tested", "reflowfy/reflow_manager/drive_loop.py:847-850" = "the callback for such a refusal; unit-tested" }
 [cover.observability]
 none = "job_unsendable is logged as before; the failed count now holds only the jobs that were failed."

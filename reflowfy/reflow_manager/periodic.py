@@ -1,6 +1,7 @@
 """A background thread that runs one task every N seconds until stopped.
 
-The loop of every background task of the manager, whose tasks are kept here too: ``launch`` in order, ``running`` to find one, ``stop_all``.
+The loop of every background task of the manager, whose tasks are kept here too:
+``launch`` in order, ``running`` to find one, ``stop_all``.
 """
 
 import logging
