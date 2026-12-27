@@ -2,8 +2,8 @@ feature = "Scripts, compose files and examples: what the audit of 2026-12-27 fou
 no_plan = "bug fixes and removals: the audited findings, each one picked by the user on 2026-12-27"
 
 [[cover]]
-what = "Repeated imports and an unneeded continue are gone; the usage texts of two examples are right"
-refactor = "no behaviour changes: imports, a last-statement continue and docstrings"
+what = "The usage texts of two examples are right"
+refactor = "no behaviour changes: only docstrings"
 crosses = "nothing"
 source = [
     "pipelines/s3_example_pipeline.py",
