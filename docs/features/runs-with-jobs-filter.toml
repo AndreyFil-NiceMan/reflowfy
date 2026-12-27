@@ -14,6 +14,7 @@ source = [
     "reflowfy/reflow_manager/execution_list.py",
     "reflowfy/reflow_manager/run_filters.py",
     "reflowfy/analytics/queries.py",
+    "reflowfy/api/execution_routes.py",
 ]
 unit = [
     "tests/unit/test_manager_app_routes.py::test_only_the_runs_that_completed_without_jobs_are_left_out",
