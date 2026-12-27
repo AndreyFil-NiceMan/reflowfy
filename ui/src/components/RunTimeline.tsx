@@ -1,7 +1,7 @@
 import { Fragment, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { Link } from 'react-router-dom'
 import { ChevronsDownUp, ChevronsUpDown } from 'lucide-react'
-import type { Counted } from '../api/runs'
+import { useSettled, type Counted } from '../api/runs'
 import type { Execution, Pipeline, Schedule } from '../api/types'
 import { clock, countdown, duration, num, plural, rate } from '../lib/format'
 import { jobCount, noJobs } from '../lib/noJobs'
@@ -112,6 +112,7 @@ export function RunTimeline({
   const { closed, toggle, setAll } = useClosedFolders('overview')
 
   const span = to - from
+  const moving = !useSettled(`${from} ${to}`)
 
   // Oldest first: bars are laid out in the order they started.
   const sorted = useMemo(() => runs.toSorted((a, b) => startOf(a) - startOf(b)), [runs])
@@ -240,7 +241,7 @@ export function RunTimeline({
             )}
             {!isClosed(g.folder) &&
               g.rows.map((r) => (
-                <PipelineRow key={r.name} {...r} dim={Boolean(look && !look.includes(r.name))} view={view} width={width} now={now} selected={r.runs.some((e) => e.execution_id === selected) ? selected : null} zoomTo={zoomTo} onOpen={openRun} />
+                <PipelineRow key={r.name} {...r} dim={Boolean(look && !look.includes(r.name))} view={view} width={width} now={now} moving={moving} selected={r.runs.some((e) => e.execution_id === selected) ? selected : null} zoomTo={zoomTo} onOpen={openRun} />
               ))}
           </Fragment>
         ))}
@@ -415,10 +416,12 @@ const alike = (a: unknown, b: unknown): boolean => {
   const [mine, other] = [Object.entries(a), b as Record<string, unknown>]
   return mine.length === Object.keys(b).length && mine.every(([k, v]) => Object.is(v, other[k]))
 }
-/** The lists of a row are made anew at each render of the page, of the same runs. */
-const sameRow = (a: PipelineRowProps, b: PipelineRowProps) => (Object.keys(a) as (keyof PipelineRowProps)[]).every((k) => alike(a[k], b[k]))
+/** The lists of a row are made anew at each render of the page, of the same runs. `a` is what was
+ * last drawn, so a row left as it was catches up at the first render that does not hold it back. */
+const sameRow = (a: DrawnRowProps, b: DrawnRowProps) =>
+  (b.away && b.moving) || (Object.keys(a) as (keyof DrawnRowProps)[]).every((k) => k === 'away' || k === 'moving' || alike(a[k], b[k]))
 
-interface PipelineRowProps extends Row {
+interface DrawnRowProps extends Row {
   dim: boolean
   view: Window
   width: number
@@ -427,6 +430,11 @@ interface PipelineRowProps extends Row {
   selected: string | null
   zoomTo: (a: number, b: number) => void
   onOpen: (e: Execution) => void
+  row: RefObject<HTMLDivElement | null>
+  /** Far off the screen. */
+  away: boolean
+  /** The range has not stopped yet. */
+  moving: boolean
 }
 
 /** The scheduled runs too close together to be told apart, as one. */
@@ -435,14 +443,20 @@ function firesTogether(fires: Fire[], view: Window, width: number): Fire[][] {
   return groupTimes(fires.map((f) => f.at), view, width).map((g) => fires.slice(taken, (taken += g.length)))
 }
 
+/** A row on the screen is drawn at every step of a zoom or a move. Most rows are far off it: they
+ * are drawn once, where it stops. */
+function PipelineRow(props: Omit<DrawnRowProps, 'row' | 'away'>) {
+  const [row, away] = useAway()
+  return <DrawnRow {...props} row={row} away={away} />
+}
+
 /** One pipeline's runs. An event about another's, every second while anything runs, leaves it as it is. */
-const PipelineRow = memo(function PipelineRow({ name, folder, runs, fires, totals, empty, dim, view, width, now, selected, zoomTo, onOpen }: PipelineRowProps) {
+const DrawnRow = memo(function DrawnRow({ name, folder, runs, fires, totals, empty, dim, view, width, now, selected, zoomTo, onOpen, row }: DrawnRowProps) {
   const [from, to] = view
   const x = (t: number) => ((t - from) / (to - from)) * width
   const { items, lanes } = layOut(runs, view, width, now)
   const place = (left: number, w: number, lane = 0): CSSProperties => ({ left, width: w, top: BAR_TOP + lane * LANE })
   const pointed = usePointed()
-  const row = useAway()
   const height = 14 + lanes * LANE
 
   return (
@@ -504,15 +518,23 @@ function Lines({ view, width }: { view: Window; width: number }) {
   return ticks(view, stepFor(to - from, width / 88)).map((t) => <i key={t} className="rt-line" style={{ left: ((t - from) / (to - from)) * width }} />)
 }
 
-/** Marks a row that is far off the screen: the browser then leaves its bars alone (run-timeline.css). */
+/** Whether a row is far off the screen. It is marked too: the browser then leaves its bars alone (run-timeline.css). */
 function useAway() {
   const row = useRef<HTMLDivElement>(null)
+  const [away, setAway] = useState(false)
   useEffect(() => {
-    const seen = new IntersectionObserver((all) => row.current?.toggleAttribute('data-away', !all.at(-1)!.isIntersecting), { rootMargin: '300px' })
+    const seen = new IntersectionObserver(
+      (all) => {
+        const off = !all.at(-1)!.isIntersecting
+        row.current?.toggleAttribute('data-away', off)
+        setAway(off)
+      },
+      { rootMargin: '300px' },
+    )
     seen.observe(row.current!)
     return () => seen.disconnect()
   }, [])
-  return row
+  return [row, away] as const
 }
 
 /** What a bar does under the pointer. */

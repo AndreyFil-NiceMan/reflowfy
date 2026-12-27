@@ -161,8 +161,8 @@ export function useRuns([from, to]: Window, now: number): RunsRead {
 }
 
 /** Whether `key` has stood still for a moment: zooming with the wheel passes through many
- * windows, and only the one it stops at is asked about. */
-function useSettled(key: string): boolean {
+ * windows, and only the one it stops at is asked about, and drawn off the screen too. */
+export function useSettled(key: string): boolean {
   const [settled, setSettled] = useState(key)
   useEffect(() => {
     if (settled === key) return
