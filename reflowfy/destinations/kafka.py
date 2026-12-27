@@ -108,8 +108,8 @@ class KafkaDestination(ConnectedDestination[AIOKafkaProducer]):
     Kafka destination connector using aiokafka.
 
     Supports:
-    - SASL authentication (SCRAM-SHA-256)
-    - Configurable serialization (JSON by default)
+    - SASL authentication (SCRAM-SHA-256 by default)
+    - JSON values
     - Compression
     - Error handling
     - Consumer lag health check (opt-in)
@@ -223,7 +223,7 @@ class KafkaDestination(ConnectedDestination[AIOKafkaProducer]):
         """Everything AIOKafkaProducer is built with: connection, compression, producer_config."""
         producer_kwargs = {
             **self._build_connection_kwargs(),
-            "compression_type": self.config.get("compression_type", "gzip"),
+            "compression_type": self.config["compression_type"],
         }
         username = self.config.get("sasl_username")
         if username:
@@ -471,8 +471,8 @@ class KafkaDestination(ConnectedDestination[AIOKafkaProducer]):
         if not consumer_group_id:
             return True
 
-        timeout = float(self.config.get("lag_check_timeout", 10.0))
-        threshold = int(self.config.get("lag_threshold", 10000))
+        timeout = float(self.config["lag_check_timeout"])
+        threshold = int(self.config["lag_threshold"])
 
         try:
             lag = await asyncio.wait_for(

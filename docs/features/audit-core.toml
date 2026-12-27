@@ -1,0 +1,177 @@
+feature = "Core and destinations: what the audit of 2026-12-27 found there"
+no_plan = "bug fixes and removals: the audited findings, each one picked by the user on 2026-12-27"
+
+[[cover]]
+what = """A step declared inside define_transformations is freed once it ran, with validate_steps = True
+too: the cache of output types kept every such class, so the worker's memory grew"""
+crosses = "nothing"
+source = ["reflowfy/transformations/output_type.py"]
+unit = [
+    "tests/unit/test_record_validation.py::test_a_step_declared_in_a_hook_is_freed_after_its_type_is_read",
+]
+e2e = [
+    "tests/e2e/test_typed_records.py::TestTypedRecords::test_validate_steps_fails_the_step_that_broke_its_return_type",
+]
+[cover.observability]
+none = "Only what the process keeps in memory changes."
+
+[[cover]]
+what = "Pushed records that are no list give one error, not two for the same mistake"
+crosses = "nothing"
+source = ["reflowfy/core/push_pipeline.py"]
+unit = [
+    "tests/unit/test_push_pipeline_resolve_source.py::test_records_that_are_no_list_are_one_error",
+    "tests/unit/test_job_planning_scale.py::TestPushPipelineOnUnifiedPlanner::test_ids_parameter_is_still_injected_and_validated",
+]
+e2e = [
+    "tests/e2e/test_push_pipeline.py::TestPushPipelineE2E::test_push_pipeline_missing_ids_fails",
+    "tests/e2e/test_push_without_records.py::test_a_push_without_records_is_refused",
+]
+[cover.observability]
+none = "The run is refused as before, with one message instead of two."
+
+[[cover]]
+what = "Core, the factories and the job manager without duplicate checks, dead code and stale comments"
+refactor = "duplicates and dead code removed, comments corrected; no behaviour changes"
+source = [
+    "reflowfy/api/routes.py",
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/core/execution_context.py",
+    "reflowfy/core/execution_summary.py",
+    "reflowfy/core/start_buffer.py",
+    "reflowfy/factories/source_factory.py",
+    "reflowfy/http_auth.py",
+]
+unit = [
+    "tests/unit/test_param_coercion.py::test_json_list_is_parsed",
+    "tests/unit/test_param_coercion.py::test_the_words_of_a_flag",
+    "tests/unit/test_execution_context.py::test_to_dict_has_no_nested_metadata_key",
+    "tests/unit/test_pipeline_starts.py::test_attempt_scope_keeps_a_successful_attempt_and_drops_a_failed_one",
+    "tests/unit/test_http_auth.py::test_unknown_auth_type_is_an_error_not_an_unauthenticated_request",
+    "tests/unit/test_source_factory.py::test_unknown_type_raises",
+]
+e2e = [
+    "tests/e2e/cli/test_flags_and_odd_errors_cli.py::test_a_word_for_a_flag_is_the_flag",
+    "tests/e2e/test_round10_fixes.py::TestChoicesOnTheRunRoute::test_int_and_bool_choices_from_the_query_string_reach_the_run_typed",
+    "tests/e2e/test_typed_params.py::TestTypedParams::test_derived_default_is_applied",
+    "tests/e2e/test_core_fixes.py::TestParamsAndPlanningErrors::test_run_refuses_a_list_parameter_given_as_broken_json",
+    "tests/e2e/test_start_pipeline.py::test_start_pipeline_starts_the_child_with_the_records",
+]
+e2e_exempt = { "reflowfy/factories/source_factory.py:74" = "a service that lacks the module of a source another service planned with: every service of the stack runs the same project; unit-tested" }
+[cover.observability]
+none = "Pure clean-up: no new outcome or decision."
+
+[[cover]]
+what = """A worker's connection pool keeps nothing of a connection it closed: a key's locks go once
+nobody holds them, and health results too old to use are dropped. They stayed until the worker
+stopped"""
+crosses = "nothing"
+source = ["reflowfy/destinations/pool.py"]
+unit = ["tests/unit/test_destination_loop_pool.py::TestHealthCache::test_an_idle_key_leaves_nothing_behind"]
+e2e = ["tests/e2e/test_send_safety.py::test_a_broken_connection_drops_the_cached_healthy_result"]
+[cover.observability]
+none = "Only the pool's own bookkeeping changes; opening and closing are logged as before."
+
+[[cover]]
+what = """A dry run builds the one request of an api_destination as the send does, so a body that is
+not JSON, or `params` for a URL that is not valid, fails it"""
+crosses = "nothing"
+source = ["reflowfy/destinations/api.py"]
+unit = ["tests/unit/test_check_messages.py::TestDestinations::test_a_batch_api_refuses_what_its_send_would"]
+e2e = ["tests/e2e/destinations/test_api_destination.py::TestPipelineExecution::test_pipeline_completes_with_valid_params"]
+[cover.observability]
+none = "The dry run reports the send's own error; nothing is sent or stored."
+
+[[cover]]
+what = """The address shown for an API destination keeps the brackets of an IPv6 host, and a failed
+health probe writes it through the same function"""
+crosses = "nothing"
+source = ["reflowfy/destinations/api.py"]
+unit = ["tests/unit/test_api_destination_errors.py::TestRequestsHttpxRefusesToBuild::test_origin_keeps_the_brackets_of_an_ipv6_address"]
+e2e = ["tests/e2e/test_round5_fixes.py::TestApiHealthProbe::test_a_503_to_head_fails_the_job_and_logs_the_status"]
+[cover.observability]
+none = "The same log lines and errors, with the address written right."
+
+[[cover]]
+what = """A step that raises KeyError with something no dict can hold as a key (a list) fails the job
+with the step's name and its own error, not a bare TypeError"""
+crosses = "nothing"
+source = ["reflowfy/core/record_steps.py", "reflowfy/execution/transformation_runner.py"]
+unit = ["tests/unit/test_transformation_diagnostics.py::test_a_key_error_naming_no_possible_key_still_names_its_step"]
+e2e = [
+    "tests/e2e/test_async_transform.py::TestAsyncTransformations::test_a_500_fails_the_job_naming_the_transformation_and_the_record",
+    "tests/e2e/cli/test_flags_and_odd_errors_cli.py::test_an_error_that_names_a_list_fails_its_step",
+]
+[cover.observability]
+none = "The failed job is logged and stored as any other; its error now names the step."
+
+[[cover]]
+what = "Clean-up of the destinations: one concurrency check, no unused names, second defaults or checks"
+crosses = "nothing"
+refactor = "no outcome changes; the concurrency error of a destination now also quotes the value, as a transformation's did"
+source = [
+    "reflowfy/core/record_steps.py",
+    "reflowfy/transformations/base.py",
+    "reflowfy/destinations/base.py",
+    "reflowfy/destinations/record.py",
+    "reflowfy/destinations/fan_out.py",
+    "reflowfy/destinations/kafka.py",
+    "reflowfy/destinations/rabbitmq.py",
+    "reflowfy/destinations/api.py",
+    "reflowfy/destinations/pool.py",
+]
+unit = [
+    "tests/unit/test_record_destination.py::TestDecorator::test_a_subclass_with_a_bad_concurrency_is_refused_when_defined",
+    "tests/unit/test_record_destination.py::TestDecorator::test_a_bad_concurrency_set_on_the_instance_fails_when_built",
+    "tests/unit/test_fan_out.py::TestPerRecordInside::test_a_class_that_is_not_a_destination_says_so",
+    "tests/unit/test_kafka_destination_send.py::TestHealthCheck::test_consumer_lag_sums_end_minus_committed",
+]
+e2e = [
+    "tests/e2e/destinations/test_record_destination.py::test_each_record_lands_once_on_its_region_topic",
+    "tests/e2e/destinations/test_record_destination.py::test_a_list_with_the_per_record_destination_and_a_pipeline",
+    "tests/e2e/destinations/test_rabbitmq_destination.py::test_a_connection_lost_while_sending_is_retried",
+]
+[cover.observability]
+none = "pure clean-up: no new outcome or decision to observe"
+
+[[cover]]
+what = """The log of a run asked for with rate_limit=0 says 0, not the pipeline's default. The run route
+is registered directly, without a helper"""
+crosses = "nothing"
+source = ["reflowfy/api/routes.py"]
+unit = ["tests/unit/test_api_routes_unit.py::TestRunRouteRequests::test_the_log_says_no_limit_is_not_the_default"]
+e2e = [
+    "tests/e2e/test_api_routes.py::TestNoParmsPipeline::test_local_mode_is_forwarded",
+]
+[cover.observability]
+none = "run_requested is logged as before, with its message corrected."
+
+[[cover]]
+what = """A custom source needs no health_check. It was abstract, though no run calls a source's; now
+it answers True unless a source overrides it, as the built-in ones do"""
+crosses = "nothing"
+source = ["reflowfy/sources/base.py"]
+unit = ["tests/unit/test_custom_sources.py::test_a_source_needs_no_health_check"]
+e2e = [
+    "tests/e2e/test_custom_source.py::test_custom_source_slices_are_rebuilt_and_fetched",
+    "tests/e2e/cli/test_flags_and_odd_errors_cli.py::test_a_source_needs_no_health_check",
+]
+guards = { "tests/e2e/test_custom_source.py::test_custom_source_slices_are_rebuilt_and_fetched" = "a source that writes its own still works" }
+[cover.observability]
+none = "No run calls it."
+
+[[cover]]
+what = """BaseSource.get_runtime_parameters and ParameterResolver.extract_parameters, which nothing
+called, are gone; templates are filled as before"""
+refactor = "removes two methods nothing calls and corrects a docstring; no run changes"
+source = [
+    "reflowfy/sources/base.py",
+    "reflowfy/core/execution_context.py",
+    "reflowfy/core/abstract_pipeline.py",
+]
+unit = [
+    "tests/unit/test_core_gaps.py::TestParameterResolver::test_an_optional_name_can_still_be_tested_or_defaulted",
+]
+e2e = ["tests/e2e/test_round7_fixes.py::TestSqlSource::test_a_templated_batch_size_plans_jobs_of_that_width"]
+[cover.observability]
+none = "Nothing called the methods."

@@ -201,3 +201,8 @@ def test_a_local_run_gives_hooks_every_reserved_key_a_worker_job_has():
     assert (flat["batch_number"], flat["total_batches"]) == (1, 1)
     assert (flat["retry_count"], flat["is_retry"]) == (0, False)
     assert flat["execution_id"] and flat["batch_id"] and flat["created_at"]
+
+
+def test_records_that_are_no_list_are_one_error():
+    errors = _ListSourcePipeline().validate_parameters({"records": "x"})
+    assert errors == ["Parameter 'records' must be array, got str"]

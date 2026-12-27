@@ -71,7 +71,7 @@ class SourceFactory:
         ``cls(**config)``).
         """
         if type_name not in cls._registry:
-            available = ", ".join(sorted(cls._registry)) if cls._registry else "none"
+            available = ", ".join(sorted(cls._registry))
             fix = (
                 "A custom source must be defined in a module pipeline discovery imports "
                 "(the pipelines/ or sources/ directory) on every service."

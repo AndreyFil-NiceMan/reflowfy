@@ -87,8 +87,8 @@ returns a copy with a client of its own when a template changed them (`disconnec
 A `BaseSource` subclass in the user's project runs on workers like a built-in one: every
 concrete subclass registers itself in `SourceFactory` under its class name when the class is
 defined (`BaseSource.__init_subclass__`; abstract ones are skipped), and discovery imports the
-module on every service. A source needs `fetch` and `health_check`, and usually `split`
-(default: one job). `fetch` may return a list, a tuple, `None` (an empty slice) or any
+module on every service. A source needs `fetch`, and usually `split`
+(default: one job); `health_check` is optional and no run calls it. `fetch` may return a list, a tuple, `None` (an empty slice) or any
 iterable — a generator that `yield`s rows works — and `materialize_fetch`
 (`sources/base.py`) consumes it into a list in the worker thread
 (`job_runner.fetch_records`); anything else (a dict, a str, a coroutine) raises

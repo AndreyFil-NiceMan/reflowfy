@@ -74,7 +74,9 @@ in per-record mode) or, in per-record mode, a function of the record."""
 _warned_no_body: Set[str] = set()
 
 
-def _refuse_placeholders(url: str, params: Optional[Dict[str, Any]], headers: Any) -> None:
+def _refuse_placeholders(
+    url: str, params: Optional[Dict[str, Any]], headers: Mapping[str, str]
+) -> None:
     """``ValueError`` for a ``{field}`` nothing will fill: without ``per_record`` there is
     no record to fill it from, and it was sent to the server as written."""
     given = [("url", url)]
@@ -225,8 +227,8 @@ def origin(url: str) -> str:
         return "(invalid URL)"
     if not parsed.host:
         return "(invalid URL)"
-    port = f":{parsed.port}" if parsed.port is not None else ""
-    return f"{parsed.scheme}://{parsed.host}{port}"
+    # netloc: host and port only, an IPv6 address in its brackets.
+    return f"{parsed.scheme}://{parsed.netloc.decode('ascii')}"
 
 
 class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
@@ -439,15 +441,18 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
             return
         if self.config.get("body") is None and records:
             self._warn_no_body(len(records))
+        # In a thread: encoding a large body takes seconds.
+        await self._request(await asyncio.to_thread(self._build_request))
+
+    def _build_request(self) -> _Request:
+        """The one request of a job, without ``per_record``."""
         try:
             given = self.config.get("body")
-            body = None if given is None else await asyncio.to_thread(encode_body, given)
+            body = None if given is None else encode_body(given)
         except (TypeError, ValueError) as e:
             # The type only: the message can hold record values.
             raise PermanentDestinationError("api", f"Invalid request: {type(e).__name__}", e)
-        await self._request(
-            _Request(_full_url(self.config["url"], self.config.get("params")), body, None)
-        )
+        return _Request(_full_url(self.config["url"], self.config.get("params")), body, None)
 
     def _warn_no_body(self, count: int) -> None:
         """Say once that the job's records are not in the request: a forgotten ``body=`` or
@@ -585,10 +590,10 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
         )
 
     def check_messages(self, records: List[Any]) -> None:
-        # A batch request's body is the pipeline's own value: only per-record mode fills
-        # templates from the records.
         if self.config.get("per_record"):
             self._build_requests(records)
+        else:
+            self._build_request()
 
     def _build_requests(self, records: List[Any]) -> List[_Request]:
         body_field = self.config.get("body_field")
@@ -822,7 +827,7 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
         connection does not fail it. A URL whose host holds a ``{field}`` is not probed:
         the host is only known per record.
         """
-        if not self.config.get("health_check_enabled", True):
+        if not self.config["health_check_enabled"]:
             return True
         if self.config.get("per_record") and _host_has_placeholder(self.config["url"]):
             logger.debug(
@@ -858,12 +863,13 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
             # sink with no HEAD/OPTIONS handler); it used to fail every job.
             if response.status_code < 500 or response.status_code == 501:
                 return True
+            probed = origin(str(response.request.url))
             # A 5xx used to fail the job with "destination health check failed" alone.
             logger.warning(
                 "API destination health check failed: %s %s answered HTTP %d "
                 "(a status below 500, or 501, is healthy)",
                 response.request.method,
-                f"{response.request.url.scheme}://{response.request.url.netloc.decode()}",
+                probed,
                 response.status_code,
                 extra={
                     "event": "health_check_failed",
@@ -872,8 +878,7 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
                 },
             )
             note_unhealthy(
-                f"API destination: {response.request.method} "
-                f"{response.request.url.scheme}://{response.request.url.netloc.decode()} "
+                f"API destination: {response.request.method} {probed} "
                 f"answered HTTP {response.status_code}"
             )
             return False
@@ -886,7 +891,7 @@ class ApiDestination(ConnectedDestination[httpx.AsyncClient]):
 
     def health_key(self) -> Optional[str]:
         """One probe per host (and client settings) per job."""
-        return f"{self._connection_key()}|{self.config.get('health_check_enabled', True)}"
+        return f"{self._connection_key()}|{self.config['health_check_enabled']}"
 
 
 def _check_header(name: Any, value: Any, at: RecordAt) -> None:

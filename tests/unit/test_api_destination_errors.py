@@ -421,6 +421,11 @@ class TestRequestsHttpxRefusesToBuild:
         assert origin("not a url") == "(invalid URL)"
         assert origin("http://h.example/a?b=1") == "http://h.example"
 
+    def test_origin_keeps_the_brackets_of_an_ipv6_address(self) -> None:
+        from reflowfy.destinations.api import origin
+
+        assert origin("http://user:pw@[::1]:8080/x?k=v") == "http://[::1]:8080"
+
     def test_the_health_log_withholds_a_header_value(self, caplog) -> None:
         from reflowfy.core.health import log_unhealthy
 

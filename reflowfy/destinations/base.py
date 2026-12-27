@@ -13,7 +13,6 @@ from typing import (
     Optional,
     Sequence,
     Type,
-    TypeVar,
     Union,
     cast,
 )
@@ -25,7 +24,7 @@ from reflowfy.core.record_rate import (
     current_pacer,
     first_attempts,
 )
-from reflowfy.core.record_steps import default_record_concurrency
+from reflowfy.core.record_steps import check_concurrency, default_record_concurrency
 from reflowfy.core.spans import annotate
 from reflowfy.core.retry import RetryConfig, destination_defaults, retry_async
 from reflowfy.core.secrets import redact_config
@@ -45,8 +44,6 @@ __all__ = [
     "RetryConfig",
     "check_concurrency",
 ]
-
-T = TypeVar("T")
 
 # How a destination follows a pipeline's record rate limit (see send_with_retry):
 # "batch" takes a token per record, then sends them all; "slices" sends about a second's
@@ -291,17 +288,6 @@ class BaseDestination(ABC):
         # Shown in logs and tracebacks: credentials (sasl_password, auth_token,
         # Authorization headers, URL passwords) are hidden.
         return f"{self.__class__.__name__}(config={redact_config(self.config)})"
-
-
-def check_concurrency(destination_type: str, concurrency: object) -> int:
-    """Validate a destination's ``concurrency`` (requests/messages in flight per job).
-
-    Takes ``object``: it is a runtime check for what a type checker never saw (a
-    value from config or an env var).
-    """
-    if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
-        raise ValueError(f"{destination_type}: concurrency must be an integer >= 1")
-    return concurrency
 
 
 Destinations = Union[

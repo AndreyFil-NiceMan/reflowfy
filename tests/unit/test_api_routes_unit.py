@@ -315,6 +315,15 @@ class TestRunRouteRequests:
         expected_sent = query.partition("=")[2] or None
         assert manager.start.call_args.kwargs["mode"] == expected_sent
 
+    @pytest.mark.parametrize("query, said", [("?rate_limit=0", "0.0"), ("", "default")])
+    def test_the_log_says_no_limit_is_not_the_default(self, make_pipeline, caplog, query, said):
+        pipeline = make_pipeline("routes_run_no_limit", ScalarParams)
+        with caplog.at_level(logging.INFO, logger="reflowfy.api.routes"):
+            TestClient(_app(pipeline, _executor())).post(
+                f"/pipelines/routes_run_no_limit/run{query}"
+            )
+        assert f"rate_limit={said}," in caplog.text
+
     @pytest.mark.parametrize(
         "sent, forwarded", [(None, None), ("  month-end fix ", "month-end fix"), ("   ", None)]
     )

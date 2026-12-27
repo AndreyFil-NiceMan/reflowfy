@@ -9,6 +9,7 @@ from typing import Any, Iterator, List
 import pytest
 
 from reflowfy import AbstractPipeline, RuntimeParams, api_destination, destination
+from reflowfy.core.exceptions import PermanentDestinationError
 from reflowfy.core.record_templates import TemplateError
 from reflowfy.destinations.console import ConsoleDestination
 from reflowfy.destinations.kafka import kafka_destination
@@ -52,6 +53,18 @@ class TestDestinations:
     def test_a_batch_api_and_others_build_nothing(self) -> None:
         api_destination(url="http://h/x", body={"n": 2}).check_messages(RECORDS)
         ConsoleDestination().check_messages(RECORDS)
+
+    @pytest.mark.parametrize(
+        "given",
+        [{"body": {"at": object()}}, {"body": {}, "url": "http://h:port/x", "params": {"a": 1}}],
+    )
+    async def test_a_batch_api_refuses_what_its_send_would(self, given: Any) -> None:
+        api = api_destination(**{"url": "http://h/x", **given})
+        with pytest.raises(PermanentDestinationError, match="Invalid request") as dry:
+            api.check_messages(RECORDS)
+        with pytest.raises(PermanentDestinationError) as sent:
+            await api.send(RECORDS)
+        assert str(dry.value) == str(sent.value)
 
 
 @destination(per_record=True)
