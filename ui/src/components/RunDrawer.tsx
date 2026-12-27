@@ -141,10 +141,12 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
     show(step)
   }
 
-  // Closing goes to another address: not once the reader is on the way to a page of their own choice.
+  // The reader has left the form also when they are on the way to another page. Closing it would go to
+  // another address than theirs, and what it says of a refusal goes with it.
   const leaving = useLeaving()
   const send = async () => {
     const here = opening.current
+    const left = () => opening.current !== here || leaving()
     setBusy(true)
     try {
       if (later) {
@@ -155,10 +157,12 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
         const id = found ? await runFound(p.name, found, params, { mode, ...options }) : await runPipeline(p.name, params, { mode, ...options })
         toast('ok', <>{p.name} started. <RunLink id={id}>Open the run</RunLink></>)
       }
-      if (opening.current === here && !leaving()) onClose()
+      if (!left()) onClose()
+      // Still up until the next page is there: it takes no second press.
+      else if (opening.current === here) return
     } catch (e) {
       setRefused(failure(e))
-      if (opening.current !== here) toast('fail', `${p.name} was not ${later ? 'queued' : 'started'}: ${failure(e)}`)
+      if (left()) toast('fail', `${p.name} was not ${later ? 'queued' : 'started'}: ${failure(e)}`)
       else if (found && e instanceof ActionError && e.status === 409) setGone(found.pit_id)
     }
     setBusy(false)

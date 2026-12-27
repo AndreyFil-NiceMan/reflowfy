@@ -2,7 +2,7 @@
 // does when a file is no longer there.
 import type { Page } from '@playwright/test'
 import { listedPipeline } from '../../fake/api'
-import { expect, open, test } from '../fixtures'
+import { expect, open, pick, test, toast } from '../fixtures'
 
 /** The console's scripts asked for so far, without their hashes. */
 function scripts(page: Page) {
@@ -94,6 +94,36 @@ test('a range still to be written into the address does not call off the way to 
   expect(await address(page)).toBe('#/settings')
 })
 
+test('a range is written once the reader calls off the way to another page', async ({ page, server }) => {
+  const settings = await held(page, 'Settings')
+  await open(page, '/', server)
+  await expect(page.locator('.rt-bar').first()).toBeVisible()
+  const asked = settings.asked()
+  await page.getByRole('button', { name: 'Zoom in' }).click()
+  await rail(page, 'Settings').click()
+  await asked
+  await page.waitForTimeout(500)
+  const overview = page.getByRole('link', { name: 'Overview', exact: true })
+  await overview.click()
+  await expect(page).toHaveURL(/#\/\?from=\d+&to=\d+$/)
+  await expect(page.locator('.range-button')).not.toHaveText('Last 6 hours')
+  // So the link has a range to leave out.
+  await overview.click()
+  await expect(page.locator('.range-button')).toHaveText('Last 6 hours')
+  settings.send()
+})
+
+test('the tabs of a run follow each click while the page under it is still fetched', async ({ page, server }) => {
+  const list = await held(page, 'Executions')
+  await open(page, '/executions?run=e-done-0002', server)
+  const tab = (name: RegExp) => page.getByRole('dialog').getByRole('tab', { name })
+  await tab(/^Jobs/).click()
+  await tab(/^Errors/).click()
+  list.send()
+  await expect(page.locator('main h1')).toHaveText('Executions')
+  await expect(tab(/^Errors/)).toHaveAttribute('aria-selected', 'true')
+})
+
 test('the rail says where the reader is going while the code of that page is fetched', async ({ page, server }) => {
   const settings = await held(page, 'Settings')
   await open(page, '/', server)
@@ -129,10 +159,37 @@ test('a run that was started closes its form only for a reader who stays', async
   await page.evaluate(() => (location.hash = '#/settings'))
   await asked
   answer()
-  await expect(page.getByRole('region', { name: 'Notifications' })).toContainText('plain started.')
+  await expect(toast(page)).toContainText('plain started.')
+  // Still up until the next page is there, and it takes no second press.
+  await expect(page.getByRole('dialog', { name: 'Run plain' }).locator('button[type=submit]')).toBeDisabled()
   settings.send()
   await expect(heading(page, 'Settings')).toBeVisible()
 })
+
+for (const { what, path, form, press, route, says } of [
+  { what: 'run', path: '/pipelines/plain/run', form: null, press: 'Start plain', route: /\/run$/, says: 'plain was not started' },
+  { what: 'queueing', path: '/dlq', form: 'Queue a run', press: 'Queue run', route: /^\/dlq\/schedule$/, says: 'plain was not queued' },
+])
+  test(`a refused ${what} is told to a reader on the way to another page`, async ({ page, api, server }) => {
+    const settings = await held(page, 'Settings')
+    api.db.pipelines = [listedPipeline({ name: 'plain', parameters: [] })]
+    api.fail('POST', route, 422, { detail: { error: 'not today' } })
+    await open(page, path, server)
+    if (form) {
+      await page.getByRole('button', { name: form }).first().click()
+      await pick(page, page.getByRole('dialog').getByLabel('Pipeline'), /plain$/)
+    }
+    const answer = server.hold('POST', route)
+    await page.getByRole('button', { name: press }).click()
+    const asked = settings.asked()
+    await page.evaluate(() => (location.hash = '#/settings'))
+    await asked
+    answer()
+    await expect(toast(page)).toContainText(says)
+    settings.send()
+    await expect(heading(page, 'Settings')).toBeVisible()
+    await expect(toast(page)).toContainText(says)
+  })
 
 test('a run opened before the code of its panel is there shows a panel that is loading', async ({ page, server }) => {
   const code = await held(page, 'ExecutionPanel')

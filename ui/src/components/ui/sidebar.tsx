@@ -77,7 +77,7 @@ function SidebarMenuButton({ render, ...props }: useRender.ComponentProps<"butto
     props: mergeProps<"button">(
       {
         className:
-          "flex h-8 w-full items-center gap-2 overflow-hidden rounded-md px-2 text-left text-sm font-medium outline-hidden transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring aria-[current=page]:bg-sidebar-accent aria-[current=page]:text-sidebar-accent-foreground [&.pending]:animate-pulse [&.pending]:bg-sidebar-accent [&.pending]:text-sidebar-accent-foreground [&_svg]:size-4 [&_svg]:shrink-0",
+          "flex h-8 w-full items-center gap-2 overflow-hidden rounded-md px-2 text-left text-sm font-medium outline-hidden transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring aria-[current=page]:bg-sidebar-accent aria-[current=page]:text-sidebar-accent-foreground [&.pending>svg]:animate-pulse [&.pending]:bg-sidebar-accent [&.pending]:text-sidebar-accent-foreground [&_svg]:size-4 [&_svg]:shrink-0",
       },
       props
     ),

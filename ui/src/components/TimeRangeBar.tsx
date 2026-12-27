@@ -65,15 +65,19 @@ export function useTimeRange(now: number, reach: number): TimeRange {
   }, [search])
   // Written once the wheel rests: a browser refuses hundreds of address changes in a row.
   useEffect(() => {
-    const t = window.setTimeout(() => {
+    let t = 0
+    const write = () => {
       const next = new URLSearchParams(rangeToSearch(range))
       if (next.toString() === written.current) return
-      written.current = next.toString()
-      change((all) => {
+      const wrote = change((all) => {
         for (const k of OWN) all.delete(k)
         for (const [k, v] of next) all.set(k, v)
       })
-    }, 300)
+      if (wrote) written.current = next.toString()
+      // On the way to another page, which the reader may still call off.
+      else t = window.setTimeout(write, 300)
+    }
+    t = window.setTimeout(write, 300)
     return () => window.clearTimeout(t)
   }, [range, change])
 

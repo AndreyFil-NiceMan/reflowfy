@@ -236,7 +236,7 @@ A 1.5px dashed outline means a scheduled run that has not started.
 - **No `<style>` at run time.** The API serves the console with `style-src 'self'`, and the browser blocks any `<style>` a library adds. `CSPProvider disableStyleElements` in `src/main.tsx` tells Base UI not to. A library that needs one cannot be used, and the policy is not loosened. `tests/e2e/demo/csp.spec.ts` opens the parts under it.
 
 ### App shell
-The sidebar is white with a right hairline: the logo beside "Reflowfy", then links in two groups. The current page has a Main Wash fill with Main text. So has a page on its way while its code is fetched, pulsing. Counts are pills; paused schedules use the warning wash. The foot holds only what needs saying: runs failed in the last 6 h, the mock-data flag, the "Not updating" line. Last, at the bottom left, the environment box: Live or Demo, and the version. In a short window the links scroll and the box stays in view.
+The sidebar is white with a right hairline: the logo beside "Reflowfy", then links in two groups. The current page has a Main Wash fill with Main text. So has a page on its way while its code is fetched, with its icon pulsing. Counts are pills; paused schedules use the warning wash. The foot holds only what needs saying: runs failed in the last 6 h, the mock-data flag, the "Not updating" line. Last, at the bottom left, the environment box: Live or Demo, and the version. In a short window the links scroll and the box stays in view.
 
 ### Buttons
 - **Default** (Main fill): the one main action of a view.
