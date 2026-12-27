@@ -1,0 +1,53 @@
+feature = "Duplicate protection costs a worker far less time per record"
+no_plan = "a speed fix: claiming a job's records compiled SQL for every value, and encoded the destination for every record"
+
+[[cover]]
+what = """The claim's INSERT is one constant statement with the rows beside it, so what SQLAlchemy
+compiles no longer grows with the job (three parameters per record, compiled again for every
+job, were 28% of a worker's busy time). PostgreSQL gets the same SQL: one VALUES list per 1000
+hashes, sorted, so overlapping jobs do not deadlock"""
+crosses = "nothing"
+source = ["reflowfy/execution/content_dedup.py"]
+unit = [
+    "tests/unit/test_dedup_claim_speed.py::test_what_is_compiled_for_a_claim_does_not_grow_with_the_job",
+    "tests/unit/test_dedup_claim_speed.py::test_each_chunk_is_one_insert_in_sorted_order",
+]
+e2e = [
+    "tests/e2e/test_record_dedup.py::TestRecordDedup::test_overlapping_jobs_deliver_each_record_once",
+    "tests/e2e/test_dedup_overlap.py::test_a_run_waits_for_the_one_that_holds_its_records",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_dedup_overlap.py::test_many_runs_at_once_send_each_record_once_though_some_fail",
+]
+guards = { "tests/unit/test_dedup_claim_speed.py::test_each_chunk_is_one_insert_in_sorted_order" = "the order and size of the inserts must stay as they were: another order deadlocks" }
+
+[cover.observability]
+none = "performance only: the same records are claimed, dropped and logged; no new outcome or decision"
+
+[[cover]]
+what = """The destination and the job's params are encoded once per job and destination, not with
+every record. The digests stay the same to the bit, so records sent before still match; a place
+the record itself decides (a RabbitMQ routing function) is still part of its hash"""
+crosses = "nothing"
+source = ["reflowfy/execution/content_dedup.py", "reflowfy/worker/record_claims.py"]
+unit = [
+    "tests/unit/test_dedup_claim_speed.py::test_the_destination_is_encoded_once_for_all_records",
+    "tests/unit/test_dedup_claim_speed.py::test_the_digests_are_those_stored_before",
+    "tests/unit/test_dedup_claim_speed.py::test_a_place_the_record_decides_is_still_in_its_hash",
+    "tests/unit/test_worker_never_stuck.py::TestLargeRecordsLeaveTheLoopFree::test_hashing_runs_in_a_thread",
+]
+e2e = [
+    "tests/e2e/test_record_dedup.py::TestRecordDedup::test_repeating_the_run_delivers_nothing",
+    "tests/e2e/destinations/test_rabbitmq_destination.py::test_dedup_sends_a_record_to_each_place_a_function_names",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_rabbitmq.py::test_dedup_sends_a_record_to_each_place_a_function_names",
+]
+
+[cover.observability]
+none = "performance only: the same hashes, so the same records are dropped and counted as before"
+
+[cover.guards]
+"tests/unit/test_dedup_claim_speed.py::test_the_digests_are_those_stored_before" = "digests taken from the code before the change: stored hashes must keep matching"
+"tests/unit/test_dedup_claim_speed.py::test_a_place_the_record_decides_is_still_in_its_hash" = "the place must stay in the hash now that the rest is encoded once"
+"tests/unit/test_worker_never_stuck.py::TestLargeRecordsLeaveTheLoopFree::test_hashing_runs_in_a_thread" = "the hashing must stay off the event loop; it now watches the call made for every record"
