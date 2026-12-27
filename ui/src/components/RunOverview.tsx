@@ -6,6 +6,7 @@ import { useStore, type useErrorGroups } from '../api/store'
 import { JOB_STATES, type Execution } from '../api/types'
 import { ago, dayClock, duration, num, plural, short, shortId, triggerLabel } from '../lib/format'
 import { noJobs } from '../lib/noJobs'
+import { lasted } from '../lib/timeline'
 import { Capacity, Empty, Flap, JobFlow, NoJobsCallout, ParamTags, Skeleton, stateLabel, useNow } from './bits'
 import type { SetSpot } from './ExecutionPanel'
 import { isOver, type Ask } from './RunActions'
@@ -175,7 +176,7 @@ export function RunOverview({ e, unread, errors, set, ask }: { e: Execution; unr
         <Fact name="Started" value={dayClock(begun)} note={ago(begun, now)} />
         <Fact
           name={e.completed_at ? 'Took' : 'Running for'}
-          value={e.state === 'pending' ? '—' : duration((e.completed_at ? Date.parse(e.completed_at) : now) - Date.parse(begun))}
+          value={e.state === 'pending' ? '—' : duration(lasted(e, now, Date.parse(begun)))}
           note={e.mode ?? ''}
         />
         <Fact name="Records in" value={e.records_known ? short(e.records_in) : '—'} note={`from ${pipeline?.source.type ?? 'the source'}`} />

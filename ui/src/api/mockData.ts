@@ -464,6 +464,7 @@ RUNS.forEach((seed, i) => {
     created_at: iso(created),
     started_at: plan ? iso(created + 1800) : null,
     completed_at: finished ? iso(created + seed.durationMin * MIN + 40_000) : null,
+    idle_periods: [],
     plan_complete: plan && !(seed.error ?? '').includes('planning'),
     total_jobs: seed.totalJobs,
     jobs: counts,

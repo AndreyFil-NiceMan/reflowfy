@@ -113,6 +113,8 @@ export interface Execution {
   created_at: string
   started_at: string | null
   completed_at: string | null
+  /** From each end of the run to the retry that opened it again, oldest first. */
+  idle_periods: { ended_at: string; reopened_at: string }[]
   plan_complete: boolean
   total_jobs: number
   jobs: Record<JobState, number>

@@ -435,6 +435,16 @@ class TestARetriedFailure:
         )
         assert (detail["failures"], detail["jobs_by_outcome"]) == (2, {"failed": 1})
 
+        # ClickHouse has no column for when it lay ended: the list has it from Postgres.
+        def listed() -> Dict[str, Any]:
+            [row] = _get(api, "/analytics/executions", id=execution_id)["executions"]
+            return dict(row)
+
+        copied = _eventually(listed, lambda row: row["source"] == "history")
+        [idle] = copied["idle_periods"]
+        assert _utc(copied["created_at"]) < _utc(idle["ended_at"]) <= _utc(idle["reopened_at"])
+        assert _utc(idle["reopened_at"]) <= _utc(copied["completed_at"])
+
     def test_a_job_that_failed_with_two_types_counts_under_its_last(
         self, api: httpx.Client
     ) -> None:

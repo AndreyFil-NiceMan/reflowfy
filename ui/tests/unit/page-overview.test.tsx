@@ -463,6 +463,20 @@ describe('the bars and numbers of a row', () => {
     expect(end('orders_sync')).toHaveTextContent(/^397%$/)
   })
 
+  it('draw a retried run once for each time it ran', async () => {
+    const api = fakeApi()
+    const idle_periods = [{ ended_at: ago(290), reopened_at: ago(20) }]
+    api.db.executions = [execution({ execution_id: 'again', pipeline_name: 'orders_sync', state: 'running', created_at: ago(300), started_at: ago(300), completed_at: null, idle_periods, total_jobs: 100, jobs_completed: 40 })]
+    await renderAt('/')
+    await onSource('live')
+    await waitFor(() => expect(row('orders_sync').querySelectorAll('[data-run="again"]')).toHaveLength(2))
+    const [before, after] = row('orders_sync').querySelectorAll('[data-run="again"]')
+    // How far it is, is said once: where it is.
+    expect(before).toHaveTextContent('')
+    expect(before).toHaveAccessibleName(/, 30m 0\ds, /)
+    expect(after).toHaveAccessibleName(/, 30m 0\ds, /)
+  })
+
   it('draw a block of runs that were all cancelled as cancelled', async () => {
     const api = fakeApi()
     const block = (pipeline_name: string, states: ('cancelled' | 'completed')[]) =>

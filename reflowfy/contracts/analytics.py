@@ -10,6 +10,7 @@ failed job).
 from typing import Dict, List, Optional
 
 from reflowfy.contracts._base import Answer, Timestamp, one_of
+from reflowfy.contracts.executions import IdlePeriod
 from reflowfy.store.states import ExecutionState
 
 #: Where a row of a merged list came from: Postgres (still running, or ended but not
@@ -195,6 +196,8 @@ class HistoryExecution(Answer):
     created_at: str
     started_at: Timestamp = None
     completed_at: Timestamp = None
+    # Only while Postgres has the run: history does not keep them.
+    idle_periods: List[IdlePeriod] = []
 
 
 class HistoryExecutionPage(Answer):

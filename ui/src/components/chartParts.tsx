@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { Execution } from '../api/types'
 import { clock, dayClock, duration, num, short, triggerLabel } from '../lib/format'
 import { jobCount, noJobs } from '../lib/noJobs'
-import { DAY, HOUR, MIN, endOf, finishAt, startOf, stepFor, ticks, type Window } from '../lib/timeline'
+import { DAY, HOUR, MIN, finishAt, lasted, reopenedAt, startOf, stepFor, ticks, type Window } from '../lib/timeline'
 
 export const at = (t: number) => {
   const text = dayClock(new Date(t).toISOString())
@@ -89,9 +89,11 @@ export function Facts({ of }: { of: (Fact | false)[] }) {
 /** What the hover and the side panel both say of a run. */
 export function runFacts(e: Execution, now: number): (Fact | false)[] {
   const end = finishAt(e, now)
+  const retried = reopenedAt(e)
   return [
     ['Started', `${at(startOf(e))}, ${triggerLabel(e.triggered_by).toLowerCase()}`],
-    [e.completed_at ? 'Took' : 'Running for', duration(endOf(e, now) - startOf(e))],
+    [e.completed_at ? 'Took' : 'Running for', duration(lasted(e, now))],
+    retried !== null && ['Retried', at(retried)],
     ['Jobs', noJobs(e) ? jobCount(e) : `${num(e.jobs.completed + e.jobs.deduplicated + e.jobs.failed)} of ${num(e.total_jobs)}`],
     e.jobs.failed > 0 && ['Failed jobs', bad(e.jobs.failed)],
     e.records_known && ['Records out', short(e.records_out)],

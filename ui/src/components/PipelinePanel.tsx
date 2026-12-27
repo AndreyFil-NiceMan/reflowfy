@@ -21,6 +21,7 @@ import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from './levels'
 import { LoadProblems } from './LoadProblems'
 import { RunLink } from './RunLink'
 import { runAddress } from '../lib/runAddress'
+import { lasted } from '../lib/timeline'
 import { RunPipelineLink } from './RunPipelineLink'
 import { ExecutionPanel } from './ExecutionPanel'
 import { Drawer } from './overlays'
@@ -144,7 +145,7 @@ function Overview({ p, page, last, noRuns, none, showRuns }: { p: Pipeline; page
   const newest = page.rows[0]
   const failed = newest !== undefined && newest.jobs.failed > 0 ? newest : undefined
   const finished = page.rows.filter((r) => r.completed_at)
-  const took = finished.map((r) => Date.parse(r.completed_at!) - Date.parse(r.created_at)).sort((a, b) => a - b)
+  const took = finished.map((r) => lasted(r, 0)).sort((a, b) => a - b)
   const next = nextSchedule(p)
   const from = parts(p.source.summary)
   const to = parts(p.destination.summary)

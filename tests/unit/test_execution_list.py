@@ -29,3 +29,8 @@ def test_a_run_lasts_whole_milliseconds_and_until_now_at_most():
     sql = _sql(sort_value(RunOrder("duration"), datetime(2026, 12, 20)))
     assert sql.count("floor(extract(epoch FROM") == 2
     assert "CASE WHEN (executions.completed_at < " in sql
+
+
+def test_the_time_a_run_lay_ended_before_a_retry_is_not_part_of_its_duration():
+    sql = _sql(sort_value(RunOrder("duration"), datetime(2026, 12, 20)))
+    assert "- coalesce(executions.idle_ms, " in sql

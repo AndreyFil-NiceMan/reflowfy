@@ -13,6 +13,7 @@ from reflowfy.contracts.run_list import RunFilters, RunOrder, RunPosition
 from reflowfy.reflow_manager.execution_list import after, created_in, in_order, passing, sort_value
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.lease import heartbeat_stale, held_on_host
+from reflowfy.store.idle import idle_millis, idle_period
 from reflowfy.store.models import Execution, Job, PipelineStart
 from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
 
@@ -638,6 +639,7 @@ class ExecutionManager:
                     # Its next end decides again whether it had any data.
                     "no_data": False,
                     "updated_at": utc_now(),
+                    **self._idle_until_now(execution_id),
                 },
                 synchronize_session=False,
             )
@@ -646,6 +648,21 @@ class ExecutionManager:
         if not reopened:
             return None
         return self.get_execution(execution_id)  # fresh: the commit expired it
+
+    def _idle_until_now(self, execution_id: str) -> Dict[Any, Any]:
+        """What a reopen adds to ``idle_periods``: the time since the run ended, on the
+        database's clock. Nothing for an open run."""
+        row = self.db.execute(
+            select(Execution.completed_at, Execution.idle_periods, utc_now()).where(
+                Execution.execution_id == execution_id
+            )
+        ).one_or_none()
+        if row is None or row[0] is None:
+            return {}
+        ended, now = row[0], row[2]
+        before: Optional[List[Dict[str, str]]] = row[1]
+        periods: List[Dict[str, str]] = [*(before or []), idle_period(ended, max(ended, now))]
+        return {"idle_periods": periods, "idle_ms": idle_millis(periods)}
 
     def claim_driver(
         self,

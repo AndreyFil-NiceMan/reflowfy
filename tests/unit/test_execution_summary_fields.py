@@ -2,6 +2,7 @@
 and its records, rolled up as each job finishes. A real (SQLite) database on both sides."""
 
 import logging
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -371,6 +372,35 @@ def test_started_at_is_the_first_move_to_running_and_survives_resume_and_reopen(
     row = db.query(Execution).filter(Execution.execution_id == "s").one()
     assert row.created_at <= first <= row.updated_at
     assert public_row(row)["started_at"] == first.isoformat()
+
+
+def test_a_retry_keeps_when_the_run_lay_ended(db: Session) -> None:
+    """completed_at is the last end only: a run of ten minutes, retried a day later, read as
+    a day long."""
+    executions = ExecutionManager(db)
+    executions.create_execution(execution_id="s", pipeline_name=PIPE, runtime_params={})
+    executions.update_execution_state("s", ExecutionState.RUNNING)
+    assert public_row(executions.get_execution("s"))["idle_periods"] == []
+
+    for retries in (1, 2):
+        executions.end_execution("s", ExecutionState.FAILED)
+        ended = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=1)
+        db.query(Execution).filter_by(execution_id="s").update({"completed_at": ended})
+        db.commit()
+        row = executions.reopen_execution("s")
+        assert row is not None
+        db.refresh(row)
+        periods = public_row(row)["idle_periods"]
+        assert len(periods) == retries
+        assert periods[-1]["ended_at"] == ended.isoformat(timespec="milliseconds")
+        assert row.idle_ms == pytest.approx(retries * 86_400_000, abs=30_000)
+
+    # An open run is not opened again, and nothing is added.
+    assert executions.reopen_execution("s") is None
+    assert executions.reopen_execution("nobody") is None
+    db.expire_all()
+    kept = db.query(Execution).filter_by(execution_id="s").one()
+    assert len(kept.idle_periods or []) == 2
 
 
 @pytest.mark.parametrize("how", ["resume", "retry_failed"])

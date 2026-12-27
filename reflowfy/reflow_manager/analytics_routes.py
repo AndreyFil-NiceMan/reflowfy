@@ -100,6 +100,7 @@ from reflowfy.reflow_manager.redaction import public_row, redact_row
 from reflowfy.reflow_manager.route_errors import refused
 from reflowfy.reflow_manager.run_filters import run_filters
 from reflowfy.store.db_clock import database_now
+from reflowfy.store.idle import idle_millis
 from reflowfy.store.models import Execution
 from reflowfy.store.states import JobState
 
@@ -322,6 +323,27 @@ def analytics_skip_reasons(
 # ----- runs -------------------------------------------------------------------------
 
 
+def _idle_periods(stored: Sequence[Mapping[str, str]]) -> List[Dict[str, str]]:
+    """A row's ``idle_periods`` with their times as history writes them."""
+    return [{k: iso(datetime.fromisoformat(at)) for k, at in p.items()} for p in stored]
+
+
+def _with_idle_periods(db: Session, page: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The page, its copied runs with the idle periods Postgres has of them: ClickHouse has no
+    column for those, and takes a run seconds after it ended. After the page is cut: the
+    order and the cursor of a copied run are ClickHouse's."""
+    copied = [row["execution_id"] for row in page if row["source"] == "history"]
+    kept = select(Execution.execution_id, Execution.idle_periods).where(
+        Execution.execution_id.in_(copied), Execution.idle_ms.is_not(None)
+    )
+    known = {run_id: _idle_periods(periods or []) for run_id, periods in db.execute(kept)}
+    db.commit()
+    return [
+        {**row, "idle_periods": known[row["execution_id"]]} if row["execution_id"] in known else row
+        for row in page
+    ]
+
+
 def _as_history(row: Dict[str, Any]) -> Dict[str, Any]:
     """A Postgres run (its redacted ``summary_dict``) in the shape of a history one, its
     times at ClickHouse's precision so the two order alike."""
@@ -333,6 +355,7 @@ def _as_history(row: Dict[str, Any]) -> Dict[str, Any]:
     return {
         **{name: row[name] for name in HistoryExecution.model_fields if name != "source"},
         **{name: ms(row[name]) for name in times},
+        "idle_periods": _idle_periods(row["idle_periods"]),
         "source": "live",
     }
 
@@ -419,7 +442,7 @@ def _position(row: Mapping[str, Any], order: RunOrder, now: datetime) -> RunPosi
             end = to_ms(now)
             if ended:
                 end = min(end, datetime.fromisoformat(ended))
-            value = (end - value) // MILLISECOND
+            value = (end - value) // MILLISECOND - idle_millis(row.get("idle_periods") or [])
     return RunPosition(value, row["execution_id"])
 
 
@@ -492,7 +515,7 @@ def analytics_executions(
     page, rest = found[:limit], found[limit:]
     return {
         "window": window.window(),
-        "executions": page,
+        "executions": _with_idle_periods(db, page),
         "next_cursor": encode_run_cursor(_position(page[-1], by, now), by, now) if rest else None,
     }
 

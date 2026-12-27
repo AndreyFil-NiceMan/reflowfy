@@ -19,6 +19,7 @@ from reflowfy.contracts.run_list import RunFilters, RunGroup, RunOrder
 from reflowfy.reflow_manager import analytics_routes
 from reflowfy.reflow_manager.analytics_routes import get_queries, get_settings, get_telemetry
 from reflowfy.reflow_manager.database import get_db
+from reflowfy.store.idle import idle_millis, idle_period
 from reflowfy.store.models import AnalyticsSyncState, Base, Execution, Job
 
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
@@ -493,6 +494,31 @@ class TestExecutions:
         assert [(r["execution_id"], r["state"], r["source"]) for r in rows] == [
             ("again", "running", "live")
         ]
+
+    def test_a_retried_run_lists_when_it_lay_ended(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        """ClickHouse has no column for it: a copied run's is Postgres's while it has the run.
+        By duration, that time is no part of what a run took."""
+        day_ago, now = ago(days=1).replace(tzinfo=None), ago(minutes=1).replace(tzinfo=None)
+        periods = [idle_period(day_ago, now)]
+        idle: Dict[str, Any] = {"idle_periods": periods, "idle_ms": idle_millis(periods)}
+        begun = ago(days=1, minutes=10)
+        add_execution(db, "live", "completed", begun, ago(), **idle)
+        add_execution(db, "copied", "completed", begun, ago(seconds=40), **idle)
+        add_execution(db, "longer", "completed", ago(hours=2), ago())
+        copied_until(db, ago(seconds=30))
+        queries.history = [history_row(name, begun) for name in ("copied", "purged")]
+        params = {"sort": "duration", "from": ago(days=2).isoformat()}
+        rows = client.get("/analytics/executions", params=params).json()["executions"]
+        found = {r["execution_id"]: r for r in rows}
+        assert [r["execution_id"] for r in rows if r["source"] == "live"][0] == "longer"
+        for name in ("live", "copied"):
+            (period,) = found[name]["idle_periods"]
+            assert set(period) == {"ended_at", "reopened_at"}
+            assert period["ended_at"].endswith("+00:00")
+        assert "idle_periods" not in found["purged"]
+        assert found["longer"]["idle_periods"] == []
 
     def test_a_run_reopened_since_its_copy_is_not_listed_by_its_old_state(
         self, client: TestClient, queries: FakeQueries, db: Session, caplog: Any

@@ -14,6 +14,8 @@ Run with:
 import os
 import time
 import uuid
+from datetime import datetime
+
 import pytest
 import httpx
 from tests.e2e.polling import POLL_INTERVAL
@@ -460,6 +462,27 @@ class TestRetryFailed:
         again_jobs = again["jobs"] if isinstance(again, dict) else again
         assert again_jobs and all(j["state"] == "failed" for j in again_jobs)
         assert all(j["attempts"] >= 1 for j in again_jobs)
+
+    def test_the_time_before_a_retry_is_not_part_of_how_long_a_run_took(self, client):
+        response = client.post("/run", json={"pipeline_name": "error_pipeline_test"})
+        assert response.status_code == 202
+        execution_id = response.json()["execution_id"]
+        _wait_for_state(client, execution_id, "failed", max_wait=60)
+        first = client.get(f"/executions/{execution_id}/stats").json()
+        assert first["idle_periods"] == []
+        time.sleep(3)  # what is measured: the run lies ended
+
+        retry = client.post(f"/executions/{execution_id}/retry-failed", params={"force": "true"})
+        assert retry.status_code == 200 and retry.json()["requeued"] >= 1
+        _wait_for_state(client, execution_id, "failed", max_wait=60)
+
+        params = {"id": execution_id, "sort": "duration"}
+        (listed,) = client.get("/executions/page", params=params).json()["items"]
+        (idle,) = listed["idle_periods"]
+        ended, reopened = (datetime.fromisoformat(idle[key]) for key in ("ended_at", "reopened_at"))
+        assert idle["ended_at"][:23] == first["completed_at"][:23]
+        assert (reopened - ended).total_seconds() >= 3
+        assert reopened <= datetime.fromisoformat(listed["completed_at"])
 
     def test_retry_with_filter_matching_nothing_requeues_nothing(self, client):
         response = client.post("/run", json={"pipeline_name": "error_pipeline_test"})

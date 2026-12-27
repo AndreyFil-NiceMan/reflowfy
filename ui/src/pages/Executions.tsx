@@ -4,7 +4,7 @@ import { ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
 import { serverNow } from '../api/client'
 import type { ExecutionFilters, JobFilter, RunSort } from '../api/executionQuery'
 import { useExecutionList, useExecutionPage, useMaxRangeDays, useRunCounts, useStore } from '../api/store'
-import type { Execution, ExecutionState } from '../api/types'
+import type { ExecutionState } from '../api/types'
 import { Choice, ColumnHeader, type ColumnSort, type Direction } from '../components/ColumnHeader'
 import { Crumbs } from '../components/Crumbs'
 import { RunLink } from '../components/RunLink'
@@ -14,6 +14,7 @@ import { CopyText, Empty, JobsCell, Skeleton, StateBadge } from '../components/b
 import { useAddressParams } from '../lib/addressParams'
 import { TRIGGER_LABEL, clock, dayWord, duration, num, plural, shortId, triggerLabel } from '../lib/format'
 import { OPEN_RUN } from '../lib/states'
+import { lasted } from '../lib/timeline'
 import { Card } from '@/components/ui/card'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Button } from '@/components/ui/button'
@@ -44,7 +45,6 @@ const SELECT_ALL_MAX = 100
  * Keyed by the list as well, for a cursor is one list's. */
 const pageBefore = new Map<string, string | null>()
 
-const took = (e: Execution, now: number) => (e.completed_at ? Date.parse(e.completed_at) : now) - Date.parse(e.created_at)
 const capital = (text: string) => text[0].toUpperCase() + text.slice(1)
 const toggled = <T,>(all: T[], one: T) => (all.includes(one) ? all.filter((x) => x !== one) : [...all, one])
 
@@ -397,7 +397,7 @@ export function Executions() {
                   {e.state === 'pending' || !e.records_known ? <span className="dim">—</span> : num(e.records_out)}
                 </TableCell>
                 <TableCell className="num">
-                  {duration(took(e, now))}
+                  {duration(lasted(e, now))}
                   {!e.completed_at && <span className="sub">so far</span>}
                 </TableCell>
                 <TableCell>
