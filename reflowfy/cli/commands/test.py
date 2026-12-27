@@ -29,7 +29,7 @@ from rich.markup import escape
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     from reflowfy.core.abstract_pipeline import AbstractPipeline
     from reflowfy.core.push_pipeline import PushPipeline
-from reflowfy.cli.utils import console, masked, quiet_loading
+from reflowfy.cli.utils import console, error_text, masked, quiet_loading
 from reflowfy.core.authoring_checks import refuse_unplannable
 from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.health import health_reasons, unhealthy_message
@@ -37,7 +37,6 @@ from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.planning import ResolvedPlan, chunk
 from reflowfy.core.delivery import delivering, delivery_scope
 from reflowfy.core.runtime_params import RECORDS_PARAM
-from reflowfy.core.secrets import mask_url_passwords_in
 from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.record_rate import JobPacer, LocalBucket, log_paced, tokens_for
@@ -317,7 +316,7 @@ def run_batch(
         report.transformed = result.records
         report.applied = result.steps
         report.job_steps = [job.steps for job in result.jobs]
-        report.jobs_dropped = result.jobs_dropped
+        report.jobs_dropped = [error_text(reason) for reason in result.jobs_dropped]
         report.started_pipelines = result.started_pipelines
         report.error = result.error
         report.jobs_not_run = result.jobs_not_run
@@ -673,7 +672,7 @@ def register(app: typer.Typer) -> None:
                 extra={"event": "pipeline_start_follow_skipped"},
             )
         if fixture is not None:
-            replay_fixture_file(resolved, fixture, update=update_fixture)
+            replay_fixture_file(resolved, fixture, opts, update=update_fixture)
             return
 
         try:
@@ -739,9 +738,7 @@ def register(app: typer.Typer) -> None:
                 "no_data": no_data,
                 "ok": not failed,
             }
-            # An error or a skip reason quotes URLs; as data first, so that no match spans two.
-            shown = mask_url_passwords_in(json.loads(json.dumps(payload, default=str)))
-            typer.echo(json.dumps(shown, indent=2), file=report_out)
+            typer.echo(json.dumps(payload, default=str, indent=2), file=report_out)
             raise typer.Exit(1 if failed and strict else 0)
 
         if opts.dry_run:
@@ -830,7 +827,7 @@ def record_fixture_file(
             max_body_kb=max_body_kb,
         )
     except (FixtureError, ValueError) as exc:
-        console.print(f"[red]❌ {escape(str(exc))}[/red]")
+        console.print(f"[red]❌ {escape(error_text(exc))}[/red]")
         raise typer.Exit(1)
     recorded.save(path)
 
@@ -861,7 +858,9 @@ def record_fixture_file(
     )
 
 
-def replay_fixture_file(pipeline: "AbstractPipeline[Any]", path: Path, update: bool) -> None:
+def replay_fixture_file(
+    pipeline: "AbstractPipeline[Any]", path: Path, opts: TestOptions, update: bool
+) -> None:
     """``--fixture``: replay offline and compare; ``--update-fixture`` rewrites the expectation."""
     from reflowfy.testing.cassette import FixtureError, UnmockedCallError
     from reflowfy.testing.diff import summarize
@@ -879,7 +878,10 @@ def replay_fixture_file(pipeline: "AbstractPipeline[Any]", path: Path, update: b
         else:
             changes = diff_fixture(replay(loaded), loaded)
     except (FixtureError, UnmockedCallError) as exc:
-        console.print(f"[red]❌ {escape(str(exc))}[/red]")
+        console.print(f"[red]❌ {escape(error_text(exc))}[/red]")
+        raise typer.Exit(1)
+    except Exception as exc:  # the author's define_parameters: a hook's is in the replay
+        render_failure(exc, opts)
         raise typer.Exit(1)
 
     if update:

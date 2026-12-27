@@ -47,9 +47,9 @@ paths:
 - Tests: `tests/unit/test_secrets.py`, `tests/unit/test_api_auth_and_redaction.py`.
 
 - **A column for an error is `ErrorText`** (`store/storable.py`), which masks as it is written; a
-  text cut to a length is masked before the cut. The CLI's `console`
-  (`cli/utils.py`) masks URL passwords in all it prints (only those: the author needs the line a
-  database quotes); `--json` masks its report.
+  text cut to a length is masked before the cut. The CLI prints an
+  error, and the code that raised it, through `cli/utils.error_text` (URL passwords only: the author
+  needs the line a database quotes); a record it prints as it is.
 - **Errors quote data.** Engines use `hide_parameters=True`, and any text of an error that leaves
   the process (log, route, job row) goes through `mask_error_text`. Request spans hide what the
   access log does (`tracing.hide_query_values`).
