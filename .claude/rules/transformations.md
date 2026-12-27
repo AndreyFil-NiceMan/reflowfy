@@ -240,7 +240,7 @@ reflowfy-docs `docs/operations/failed-records.md`.
 - Not in ClickHouse (that needs a schema version) and not for destinations. The retention sweep
   treats a run with waiting records like one with failed jobs. **Manager and workers must both know
   it**: an old worker refuses `"keep"` when it imports the pipeline.
-- Observability: `record_failed` (warning, per record), `failed_records_requeued`, `failed_records_returned`; `records_failed`
+- Observability: `record_failed` (warning, per record), `failed_records_requeued`, `failed_records_returned`, `failed_records_held`; `records_failed`
   in the job's stats and per step; `reflowfy_records_failed_total{pipeline, transformation}`. Map:
   `docs/features/failed-records.toml`; tests `tests/unit/test_failed_records.py`,
   `test_failed_records_local.py`, E2E and distributed `test_failed_records.py`.
