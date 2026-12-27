@@ -151,9 +151,12 @@ def test_a_replay_that_fails_prints_no_password(project: Project) -> None:
     old = json.loads(fixture.read_text())
     cut = ("y" * 177 + " postgresql://u:SEKRET1@db/x")[:200]
     old["expected"]["skip_reasons"] = {cut: 1}
+    # The pipeline wrote somewhere else then.
+    old["expected"]["destinations"] = [{"url": "https://u:SEKRET1@old.example/x"}]
     (project.path / "old.json").write_text(json.dumps(old))
     differs = run("--fixture", "old.json")
     assert differs.code == 1 and "yyy" in differs.text, str(differs)
+    assert "old.example" in differs.text, str(differs)
     assert "SEKRET" not in differs.text, str(differs)
 
     for failed in (
