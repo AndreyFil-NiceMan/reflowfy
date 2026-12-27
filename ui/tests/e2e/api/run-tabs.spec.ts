@@ -57,7 +57,8 @@ test.describe('Jobs', () => {
     await expect(rows(page)).toHaveCount(5)
     await expect(page).toHaveURL(/view=jobs&jobs=failed$/)
     await expect(shown(page)).toContainText('1–5 of 5')
-    expect(api.sent('GET', JOBS).at(-1)!.query).toMatchObject({ state: 'failed', offset: '0' })
+    // The last page had five rows too, and the count is known before the jobs are asked for.
+    await expect.poll(() => api.sent('GET', JOBS).at(-1)!.query).toMatchObject({ state: 'failed', offset: '0' })
     await jobState(page).getByRole('button', { name: /^All/ }).click()
     await expect(rows(page)).toHaveCount(20)
     await expect(page).toHaveURL(/view=jobs$/)
