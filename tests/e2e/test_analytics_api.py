@@ -224,6 +224,38 @@ class TestAFinishedRun:
         [error] = [e for e in wide["errors"] if e["error_type"] == "KeyError"]
         assert error["over_time"][-1] == error["failures"] >= 1
 
+    def test_a_longer_range_holds_every_error_type_of_a_shorter_one(
+        self, api: httpx.Client
+    ) -> None:
+        """Sixty types that failed often weeks ago do not push out one that failed once
+        yesterday. The rows are written here: no run of a test ends weeks ago."""
+        pipeline = f"e2e_many_error_types_{uuid.uuid4().hex[:8]}"
+        rare = f"Rare{uuid.uuid4().hex[:8]}"
+        query(
+            f"INSERT INTO {DATABASE}.job_outcomes (job_id, execution_id, pipeline_name, outcome, "
+            "state, error_type, created_at, completed_at) "
+            "SELECT concat({pipeline:String}, '-', toString(number)), {pipeline:String}, "
+            "{pipeline:String}, 'failed', 'failed', "
+            "if(number = 0, {rare:String}, concat('Often', toString(number % 60))), at, at "
+            "FROM (SELECT number, now64(3) - toIntervalDay(if(number = 0, 1, 20)) AS at "
+            "FROM numbers(301))",
+            pipeline=pipeline,
+            rare=rare,
+        )
+        for path in ("/analytics/errors", f"/analytics/pipelines/{pipeline}/errors"):
+            week, month = (
+                {
+                    e["error_type"]: e["failures"]
+                    for e in _get(
+                        api, path, **{"from": (_now() - timedelta(days=days)).isoformat()}
+                    )["errors"]
+                }
+                for days in (7, 29)
+            )
+            assert week[rare] == month[rare] == 1
+            assert set(week) <= set(month)
+        assert len(month) == 61
+
     def test_the_runs_active_in_a_range(self, api: httpx.Client, finished: Finished) -> None:
         def listed(active_since: str) -> bool:
             page = _get(
