@@ -21,7 +21,7 @@ from reflowfy.core.pipeline_starts import start_pipeline
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.start_buffer import StartRequest
 from reflowfy.observability import metrics
-from reflowfy.reflow_manager.pipeline_runner import _execution_depth
+from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.core import spans
 from reflowfy.store.models import Base, Execution, Job, PipelineStart
 from reflowfy.transformations.base import BaseTransformation
@@ -488,16 +488,11 @@ def test_child_params() -> None:
 # ----- the planner passes the depth on --------------------------------------------------
 
 
-def test_execution_depth() -> None:
-    manager = SimpleNamespace(get_execution=lambda eid: SimpleNamespace(depth=3))
-    assert _execution_depth(manager, "e") == 3
-    manager = SimpleNamespace(get_execution=lambda eid: None)
-    assert _execution_depth(manager, "e") == 0
-
-    def broken(eid: str) -> Any:
-        raise RuntimeError("db down")
-
-    assert _execution_depth(SimpleNamespace(get_execution=broken), "e") == 0
+def test_execution_depth(db: Session) -> None:
+    db.add(Execution(execution_id="deep", pipeline_name=PIPE, state="running", depth=3))
+    db.commit()
+    assert ExecutionManager(db).get_depth("deep") == 3
+    assert ExecutionManager(db).get_depth("unknown") == 0
 
 
 def test_depth_of_reads_the_job_metadata() -> None:

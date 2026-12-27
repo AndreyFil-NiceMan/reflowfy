@@ -265,12 +265,11 @@ def test_a_poll_error_rolls_back_and_propagates(sessions, monkeypatch, caplog):
 
     monkeypatch.setattr(scheduler, "_trigger_pipeline", half_then_crash)
 
-    with caplog.at_level(logging.ERROR, logger=ps_mod.__name__):
-        with pytest.raises(RuntimeError, match="db went away"):
-            scheduler._poll_and_trigger()
+    with pytest.raises(RuntimeError, match="db went away"):
+        scheduler._poll_and_trigger()
 
     assert _rows(db)["due/default"].next_run_at == before  # nothing half-applied
-    assert any("poll error" in r.getMessage() for r in caplog.records)
+    assert not any(r.levelno == logging.ERROR for r in caplog.records)  # the loop logs it
 
 
 # ----- _trigger_pipeline ----------------------------------------------------------
@@ -310,6 +309,32 @@ def test_trigger_whose_execution_cannot_be_created_advances_and_dispatches_nothi
     assert row.last_execution_id is None
     assert row.next_run_at > _now()
     assert ran == []
+
+
+def test_a_run_is_logged_as_dispatched_only_once_it_is_committed(
+    sessions, sync_threads, monkeypatch, caplog
+):
+    db = sessions()
+    _schedule(db, "due")
+    scheduler = PipelineScheduler(pipeline_runner_factory=lambda: _Runner(sessions, []))
+
+    def dispatched() -> List[Any]:
+        return [r for r in caplog.records if getattr(r, "event", "") == "schedule_dispatched"]
+
+    def lost(self: Session) -> None:
+        raise RuntimeError("commit lost")
+
+    caplog.set_level(logging.INFO, logger="reflowfy")
+    with monkeypatch.context() as patched:
+        patched.setattr(Session, "commit", lost)
+        with pytest.raises(RuntimeError, match="commit lost"):
+            scheduler._poll_and_trigger()
+    assert not dispatched()
+
+    scheduler._poll_and_trigger()
+    (line,) = dispatched()
+    assert (line.pipeline_name, line.schedule_name) == ("due", "default")
+    assert line.execution_id == _rows(db)["due/default"].last_execution_id
 
 
 def test_the_run_starts_only_after_the_poll_commits(sessions, monkeypatch):

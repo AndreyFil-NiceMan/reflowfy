@@ -177,7 +177,8 @@ def _push_payloads_over_the_wire(ids):
 
     runner = PipelineRunner(
         execution_manager=MagicMock(
-            **{"get_rate_limit.return_value": None, "get_record_rate_limit.return_value": None}
+            get_depth=MagicMock(return_value=0),
+            **{"get_rate_limit.return_value": None, "get_record_rate_limit.return_value": None},
         ),
         job_manager=MagicMock(),
         dispatcher=MagicMock(),

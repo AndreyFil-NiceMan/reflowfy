@@ -39,9 +39,12 @@ that cannot be saved (not JSON, or a database error), each logged as
 import asyncio
 import json
 import logging
+import math
 import os
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, Sequence, cast
+
+from sqlalchemy import insert, select, update
 
 from reflowfy.core.start_buffer import StartRequest
 from reflowfy.destinations.record import RecordDestination, all_targets
@@ -67,11 +70,18 @@ RESUME_EARLY_SECONDS = 2.0
 
 
 def park_seconds() -> float:
-    """How long one delivery of a rate-limited job sends before it parks (0: never)."""
+    """How long one delivery of a rate-limited job sends before it parks (0: never).
+    ``ValueError`` for anything but a number of seconds."""
+    raw = os.getenv("RECORD_RATE_PARK_SECONDS", "").strip() or str(DEFAULT_PARK_SECONDS)
     try:
-        return max(0.0, float(os.getenv("RECORD_RATE_PARK_SECONDS", str(DEFAULT_PARK_SECONDS))))
+        seconds = float(raw)
     except ValueError:
-        return DEFAULT_PARK_SECONDS
+        seconds = math.nan
+    if not math.isfinite(seconds):
+        raise ValueError(
+            f"RECORD_RATE_PARK_SECONDS must be a number of seconds (0: never), not {raw!r}"
+        )
+    return max(0.0, seconds)
 
 
 def why_not_parked(destination: Any) -> Optional[str]:
@@ -252,8 +262,6 @@ class JobParking(JobStore):
         """Save ``plan`` on the job (position 0) while this delivery owns it, with the records
         its steps set aside. False, and logged, when it cannot be saved: the job is then sent
         in one delivery."""
-        from sqlalchemy import insert, update
-
         chunked = park_chunks()
         try:
             value = await asyncio.to_thread(lambda: plan.encode(chunked=chunked))
@@ -337,8 +345,6 @@ class JobParking(JobStore):
     async def _read_park_plan(
         self, job_id: str, offset: int, limit: Optional[int]
     ) -> Optional[ParkPlan]:
-        from sqlalchemy import select
-
         async with self._async_session() as db:
             # The whole column, sliced here. Projecting the window in SQL took PostgreSQL
             # about 24 times the plan's size per resume (json_array_elements copies every

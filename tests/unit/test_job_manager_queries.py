@@ -66,41 +66,29 @@ def test_get_jobs_lists_an_executions_jobs_oldest_first(db):
     assert jm.get_jobs("missing") == []
 
 
-def test_update_job_state_to_completed(db):
-    _job(db, "j")
+@pytest.mark.parametrize("state", ["pending", "dispatched"])
+def test_an_unsendable_job_fails_with_the_reason(db, state):
+    _job(db, "j", state)
+    _job(db, "other")
 
-    job = JobManager(db).update_job_state("j", "completed")
+    assert JobManager(db).fail_unsendable("j", "too large") is True
 
-    assert job is not None and job.state == "completed"
+    db.expire_all()
+    job = db.get(Job, "j")
+    assert (job.state, job.error_message) == ("failed", "too large")
     assert job.completed_at is not None
-    assert job.error_message is None
+    assert db.get(Job, "other").state == "pending"
 
 
-def test_update_job_state_to_failed_keeps_the_error(db):
-    _job(db, "j")
+@pytest.mark.parametrize("state", ["running", "completed", "deduplicated", "cancelled"])
+def test_a_job_that_no_longer_waits_is_not_failed_as_unsendable(db, state):
+    _job(db, "j", state)
 
-    job = JobManager(db).update_job_state("j", "failed", error_message="destination 503")
+    assert JobManager(db).fail_unsendable("j", "too large") is False
 
-    assert (job.state, job.error_message) == ("failed", "destination 503")
-    assert job.completed_at is not None
-    assert job.processed_records == 0  # not touched when not given
-
-
-def test_update_job_state_to_deduplicated_sets_the_completion_time(db):
-    _job(db, "j")
-    job = JobManager(db).update_job_state("j", "deduplicated")
-    assert job.completed_at is not None  # finished, like completed and failed
-
-
-def test_update_job_state_to_a_non_terminal_state_sets_no_completion_time(db):
-    _job(db, "j")
-    job = JobManager(db).update_job_state("j", "running")
-    assert (job.state, job.completed_at) == ("running", None)
-
-
-def test_update_job_state_of_an_unknown_job_returns_none(db):
-    assert JobManager(db).update_job_state("ghost", "completed") is None
-    assert db.query(Job).count() == 0
+    db.expire_all()
+    job = db.get(Job, "j")
+    assert (job.state, job.error_message, job.completed_at) == (state, None, None)
 
 
 def test_get_job_counts_includes_every_state_and_the_total(db):

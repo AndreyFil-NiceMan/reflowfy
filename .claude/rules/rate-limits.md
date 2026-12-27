@@ -77,8 +77,8 @@ without a limit). Map: `docs/features/record-rate-in-flight.toml`.
 **A long limited job parks between slices** (`worker/parking.py`, since 2026-12-20): a worker runs
 one message at a time, so 1000 records in one job at 1/min held a worker ~17 h (and a Kafka
 partition behind it, and every rebalance of the group). A job whose records take longer than
-`RECORD_RATE_PARK_SECONDS` (30, worker env; 0 = never; 10 on the e2e and distributed stacks) at the
-run's rate: the first delivery saves the plan (`jobs.parked_records`, deferred: transformed records,
+`RECORD_RATE_PARK_SECONDS` (30, worker env, the manager's for local runs; 0 = never; not a number: the worker and the manager do not
+start; 10 on the e2e and distributed stacks) at the run's rate: the first delivery saves the plan (`jobs.parked_records`, deferred: transformed records,
 the runtime params the steps left, the start requests so far) **before** it sends, sends one slice
 (`slice_size`: that many seconds of tokens, at least one record, a fan-out counts per destination),
 and parks: `pending`, `attempts` 0, `parked_sent` = position, `next_attempt_at` = next token − 2 s

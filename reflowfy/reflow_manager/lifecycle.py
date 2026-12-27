@@ -243,7 +243,7 @@ def fire_execution_hooks(bind: Any, execution_id: str) -> bool:
     with Session(bind=bind) as db:
         manager = ExecutionManager(db)
         execution = manager.get_execution(execution_id)
-        if execution is None or execution.state not in ExecutionManager.TERMINAL_STATES:
+        if execution is None or execution.state not in ExecutionState.TERMINAL:
             return False
         if not manager.claim_hooks(execution_id):
             logger.debug(

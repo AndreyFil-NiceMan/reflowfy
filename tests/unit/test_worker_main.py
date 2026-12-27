@@ -287,6 +287,13 @@ def test_a_job_time_limit_is_said_at_startup_and_a_bad_one_stops_the_worker(harn
     assert len(FakeConsumer.instances) == 1
 
 
+def test_a_bad_park_time_stops_the_worker(harness, monkeypatch):
+    monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", "30s")
+    with pytest.raises(ValueError, match="RECORD_RATE_PARK_SECONDS"):
+        main_mod.main()
+    assert FakeConsumer.instances == []
+
+
 @pytest.mark.parametrize(
     "url",
     [

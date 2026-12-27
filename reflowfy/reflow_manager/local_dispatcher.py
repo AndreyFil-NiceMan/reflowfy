@@ -6,12 +6,7 @@ from typing import TYPE_CHECKING, Dict, Any, List, Optional
 
 
 from reflowfy.destinations.pool import close_loop_pool, open_loop_pool
-from reflowfy.reflow_manager.dispatcher import (
-    TOKEN_WAIT_SECONDS,
-    BaseDispatcher,
-    OnSent,
-    ShouldStop,
-)
+from reflowfy.reflow_manager.dispatcher import BaseDispatcher, OnSent, ShouldStop
 
 if TYPE_CHECKING:
     from reflowfy.worker.executor import WorkerExecutor
@@ -82,21 +77,10 @@ class LocalDispatcher(BaseDispatcher):
             for position, job in enumerate(jobs):
                 if should_stop and should_stop():
                     break
-                # Rate limit: acquire a token before each job (same as KafkaDispatcher)
-                if rate_limit is not None:
-                    acquired = self.rate_limiter.acquire_token(
-                        pipeline_name,
-                        rate_limit,
-                        max_wait=TOKEN_WAIT_SECONDS,
-                        jobs=len(jobs) - position,
-                    )
-                    if not acquired:
-                        logger.debug(
-                            "No rate-limit token yet after %d jobs; returning",
-                            dispatched,
-                            extra={"event": "rate_limit_wait", "jobs_dispatched": dispatched},
-                        )
-                        break
+                if rate_limit is not None and not self._take_token(
+                    pipeline_name, rate_limit, len(jobs) - position, dispatched
+                ):
+                    break
 
                 try:
                     await executor.execute_job(job)

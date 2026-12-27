@@ -1,0 +1,225 @@
+feature = "The manager: what the audit of 2026-12-27 found there"
+no_plan = "bug fixes and removals: the audited findings, each one picked by the user on 2026-12-27"
+
+[[cover]]
+what = "The job manager and the masking without duplicate checks, dead code and stale comments"
+refactor = "duplicates and dead code removed, comments corrected; no behaviour changes"
+source = [
+    "reflowfy/core/secrets.py",
+    "reflowfy/reflow_manager/job_manager.py",
+]
+unit = [
+    "tests/unit/test_param_coercion.py::test_json_list_is_parsed",
+    "tests/unit/test_execution_context.py::test_to_dict_has_no_nested_metadata_key",
+    "tests/unit/test_pipeline_starts.py::test_attempt_scope_keeps_a_successful_attempt_and_drops_a_failed_one",
+    "tests/unit/test_http_auth.py::test_unknown_auth_type_is_an_error_not_an_unauthenticated_request",
+    "tests/unit/test_source_factory.py::test_unknown_type_raises",
+]
+e2e = [
+    "tests/e2e/test_round10_fixes.py::TestChoicesOnTheRunRoute::test_int_and_bool_choices_from_the_query_string_reach_the_run_typed",
+    "tests/e2e/test_typed_params.py::TestTypedParams::test_derived_default_is_applied",
+    "tests/e2e/test_core_fixes.py::TestParamsAndPlanningErrors::test_run_refuses_a_list_parameter_given_as_broken_json",
+    "tests/e2e/test_start_pipeline.py::test_start_pipeline_starts_the_child_with_the_records",
+]
+[cover.observability]
+none = "Pure clean-up: no new outcome or decision."
+
+[[cover]]
+what = "Clean-up of the worker and the per-job core: typed sessions, imports at the top, one resume log"
+crosses = "nothing"
+refactor = "no outcome changes: types, imports, one helper for a log line written twice, checks of impossible states"
+source = [
+    "reflowfy/worker/main.py",
+    "reflowfy/worker/parking.py",
+]
+unit = [
+    "tests/unit/test_record_rate_parking.py::test_a_resumed_delivery_routes_only_what_it_may_send",
+    "tests/unit/test_record_rate_parking.py::test_a_plan_deleted_under_a_resumed_job_fails_it",
+    "tests/unit/test_worker_presence.py::test_run_retries_a_register_that_failed",
+    "tests/unit/test_worker_main.py::test_startup_log_names_the_db_host_but_never_credentials",
+    "tests/unit/test_pipeline_starts_worker.py::test_a_completed_job_saves_its_starts_with_the_job",
+]
+e2e = [
+    "tests/e2e/test_dedup_overlap.py::test_a_parked_job_waits_between_two_slices",
+    "tests/e2e/test_dedup_overlap.py::test_what_a_parked_job_sent_stays_sent_when_its_run_fails",
+    "tests/e2e/test_transform_per_slice.py::test_every_turn_sends_each_record_once",
+]
+e2e_exempt = { "reflowfy/worker/main.py:3-39" = "no worker process in local mode; run by the distributed suite and tests/unit/test_worker_main.py" }
+[cover.observability]
+none = "job_resumed is logged with the same fields; nothing new happens."
+
+[[cover]]
+what = """GET /stats/failures counts each run's failed jobs from the jobs table, as the other lists of
+runs do. It showed the run row's own counter, 0 for a run that raised with jobs not started"""
+crosses = "nothing"
+source = ["reflowfy/reflow_manager/stats_routes.py"]
+unit = ["tests/unit/test_stats_routes.py::test_failures_count_each_runs_failed_jobs_now"]
+e2e = [
+    "tests/e2e/test_stats_routes.py::TestDashboardStats::test_stats_count_a_completed_and_a_failed_run",
+    "tests/e2e/test_stats_routes.py::TestDLQArchive::test_an_unstartable_dlq_job_is_archived_and_reported",
+]
+[cover.observability]
+none = "It corrects a number an answer shows; nothing new happens."
+
+[[cover]]
+what = """A scheduled or DLQ run is logged as dispatched only once its poll has committed. A poll whose
+commit failed logged runs that were rolled back and never started"""
+crosses = "nothing"
+source = [
+    "reflowfy/reflow_manager/pipeline_scheduler.py",
+    "reflowfy/reflow_manager/dlq_scheduler.py",
+]
+unit = [
+    "tests/unit/test_pipeline_scheduler_loop.py::test_a_run_is_logged_as_dispatched_only_once_it_is_committed",
+    "tests/unit/test_dlq_scheduler.py::test_a_run_is_logged_as_dispatched_only_once_it_is_committed",
+]
+e2e = [
+    "tests/e2e/test_schedule.py::TestSchedulerAutoTrigger::test_scheduler_fires_pipeline_automatically",
+    "tests/e2e/test_dlq.py::TestDLQSchedulerBehavior::test_dlq_automatic_processing",
+    "tests/e2e/test_cov_b_manager_routes.py::TestDLQRetryAndArchive::test_a_pipeline_dispatch_runs_the_good_params_and_retries_the_bad",
+]
+[cover.observability]
+logs = ["schedule_dispatched", "dlq_dispatched"]
+
+[[cover]]
+what = "The description of POST /run names a progress route the manager has: /executions/{id}/stats."
+crosses = "nothing"
+source = ["reflowfy/reflow_manager/app.py"]
+unit = ["tests/unit/test_manager_app_routes.py::test_the_run_route_names_a_route_that_exists"]
+[cover.observability]
+none = "Only the text of the API description changes."
+
+[[cover]]
+what = """The manager's routes answer as before with their imports at the top, no pass-through methods
+and one name for the states. Resuming a run that is not paused is refused by the same
+compare-and-set as a pause"""
+refactor = "imports, pass-through methods, second names and comments; the same answers"
+source = [
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/reflow_manager/manager.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/lifecycle.py",
+    "reflowfy/reflow_manager/recovery.py",
+    "reflowfy/reflow_manager/dlq_routes.py",
+    "reflowfy/reflow_manager/database.py",
+]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_resume_from_every_state",
+    "tests/unit/test_manager_app_routes.py::test_resume_and_retry_restart_the_loop_on_a_thread_of_its_own",
+    "tests/unit/test_manager_startup.py::test_resume_fails_an_execution_whose_pipeline_is_gone",
+]
+e2e = [
+    "tests/e2e/test_slow_job_rate.py::test_a_run_waits_past_the_token_wait_and_goes_on_once_its_rate_is_lifted",
+    "tests/e2e/test_execution_lifecycle.py::TestResumeExecution::test_resume_paused_execution",
+    "tests/e2e/test_execution_lifecycle.py::TestResumeExecution::test_resume_non_paused_execution",
+    "tests/e2e/test_execution_lifecycle.py::TestCancelExecution::test_state_override_refuses_states_that_have_an_owner",
+    "tests/e2e/test_cov_b_manager_routes.py::TestStoppingARun::test_pause_resume_then_cancel_through_patch",
+    "tests/e2e/test_dlq.py::TestScheduleDLQJob::test_schedule_dlq_job_with_delay",
+]
+[cover.observability]
+none = "The existing execution_transition_refused line now also covers a refused resume."
+
+[[cover]]
+what = """Planning, the dispatch loop and both dispatchers send the same jobs at the same rate, with one
+helper for the rate-limit token and the log context bound once per run"""
+refactor = "one owner for the token wait, exact types, a counter instead of a list, and docstrings"
+source = [
+    "reflowfy/reflow_manager/drive_loop.py",
+    "reflowfy/reflow_manager/pipeline_runner.py",
+    "reflowfy/reflow_manager/dispatcher.py",
+    "reflowfy/reflow_manager/local_dispatcher.py",
+    "reflowfy/reflow_manager/rate_limiter.py",
+    "reflowfy/reflow_manager/job_manager.py",
+    "reflowfy/reflow_manager/start.py",
+    "reflowfy/reflow_manager/start_poller.py",
+    "reflowfy/reflow_manager/periodic.py",
+    "reflowfy/reflow_manager/content_dedup_scheduler.py",
+]
+unit = [
+    "tests/unit/test_kafka_dispatcher.py::test_each_token_request_says_how_many_jobs_are_left",
+    "tests/unit/test_job_manager_queries.py::test_get_job_counts_includes_every_state_and_the_total",
+]
+e2e = [
+    "tests/e2e/test_slow_job_rate.py::test_a_run_waits_past_the_token_wait_and_goes_on_once_its_rate_is_lifted",
+    "tests/e2e/test_run_lifecycle.py::test_a_run_resumed_while_its_job_runs_sends_each_record_once",
+    "tests/e2e/test_run_lifecycle.py::test_a_database_error_in_the_dispatch_loop_is_waited_out",
+]
+e2e_exempt = { "reflowfy/reflow_manager/dispatcher.py:112-158" = "the Kafka dispatcher: this stack runs local mode; run by the distributed suite and unit tests" }
+[cover.observability]
+none = "The same events with the same fields; rate_limit_wait of a local run now comes from dispatcher.py."
+
+[[cover]]
+what = """A worker or a manager (it parks the jobs of a local run) whose RECORD_RATE_PARK_SECONDS is
+not a number of seconds does not start and names the setting. It became 30 in silence. Unset or empty is still 30, and below 0 still never parks"""
+crosses = "nothing"
+source = ["reflowfy/worker/parking.py", "reflowfy/worker/main.py", "reflowfy/reflow_manager/app.py"]
+unit = [
+    "tests/unit/test_record_rate_parking.py::test_a_park_time_that_is_no_number_is_refused",
+    "tests/unit/test_worker_main.py::test_a_bad_park_time_stops_the_worker",
+    "tests/unit/test_manager_startup.py::test_a_bad_park_time_stops_the_manager_before_it_recovers_runs",
+]
+e2e = [
+    "tests/e2e/test_dedup_overlap.py::test_a_parked_job_waits_between_two_slices",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_service_faults.py::test_a_parked_job_whose_hook_drops_the_last_slice",
+]
+e2e_exempt = { "reflowfy/worker/main.py:50" = "no worker process in local mode; run by the distributed suite and unit tests", "reflowfy/worker/parking.py:78-83" = "a worker with a bad setting does not start, which would take the stack down; unit-tested" }
+[cover.observability]
+none = "The worker ends with the ValueError that names the setting, as for JOB_TIMEOUT_SECONDS."
+
+[[cover]]
+what = """A failed poll of the DLQ or of the schedules is one error line with its traceback, under the
+event it always had (dlq_poll_error, scheduler_poll_error). It was two: the poll and its loop both
+logged it"""
+crosses = "nothing"
+source = [
+    "reflowfy/reflow_manager/dlq_scheduler.py",
+    "reflowfy/reflow_manager/pipeline_scheduler.py",
+]
+unit = ["tests/unit/test_dlq_scheduler.py::test_a_failed_poll_is_one_error_line"]
+e2e = [
+    "tests/e2e/test_dlq.py::TestDLQSchedulerBehavior::test_dlq_automatic_processing",
+    "tests/e2e/test_schedule.py::TestSchedulerAutoTrigger::test_scheduler_fires_pipeline_automatically",
+]
+[cover.observability]
+logs = ["dlq_poll_error", "scheduler_poll_error"]
+
+[[cover]]
+what = """A database error while the planner reads a run's depth ends the plan, as the reads around it
+do. The run was planned as depth 0, so its chain of start_pipeline runs passed the depth limit"""
+crosses = "nothing"
+source = [
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/pipeline_runner.py",
+]
+unit = [
+    "tests/unit/test_pipeline_runner_drive.py::test_a_database_error_reading_the_depth_ends_the_plan",
+    "tests/unit/test_pipeline_starts_worker.py::test_execution_depth",
+]
+e2e = [
+    "tests/e2e/test_start_pipeline.py::test_a_pipeline_that_starts_itself_stops_at_the_depth_limit",
+]
+[cover.observability]
+none = "The run ends failed with the error, logged and stored as for any run that fails to plan."
+
+[[cover]]
+what = """A job too large for Kafka is failed only while it has not started. One cancelled before Kafka
+refused it was overwritten as failed, and counted as failed"""
+crosses = "nothing"
+source = [
+    "reflowfy/reflow_manager/job_manager.py",
+    "reflowfy/reflow_manager/drive_loop.py",
+]
+unit = [
+    "tests/unit/test_dispatch_recovery_fixes.py::test_a_job_cancelled_before_kafka_refused_it_stays_cancelled",
+    "tests/unit/test_job_manager_queries.py::test_an_unsendable_job_fails_with_the_reason",
+    "tests/unit/test_job_manager_queries.py::test_a_job_that_no_longer_waits_is_not_failed_as_unsendable",
+    "tests/unit/test_db_clock.py::TestTheManagersWrites::test_an_unsendable_job_ends_on_the_database_clock",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_large_job_messages.py::test_large_and_small_jobs_of_a_run_arrive_exactly_once",
+]
+e2e_exempt = { "reflowfy/reflow_manager/job_manager.py:627-645" = "runs only when Kafka refuses even a message without the job's data, which no stack's topic does; unit-tested", "reflowfy/reflow_manager/drive_loop.py:846-849" = "the callback for such a refusal; unit-tested" }
+[cover.observability]
+none = "job_unsendable is logged as before; the failed count now holds only the jobs that were failed."

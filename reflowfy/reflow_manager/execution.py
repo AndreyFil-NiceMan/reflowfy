@@ -284,6 +284,13 @@ class ExecutionManager:
         )
         return state
 
+    def get_depth(self, execution_id: str) -> int:
+        """How many pipelines deep a ``start_pipeline`` chain the execution is."""
+        depth: Optional[int] = (
+            self.db.query(Execution.depth).filter(Execution.execution_id == execution_id).scalar()
+        )
+        return depth or 0
+
     def get_execution(self, execution_id: str, for_update: bool = False) -> Optional[Execution]:
         """
         Get execution by ID.
@@ -362,7 +369,7 @@ class ExecutionManager:
         Returns the updated Execution, or None if it does not exist or the transition was
         refused (the execution is in a state ``state`` cannot be entered from).
         """
-        if state in self.TERMINAL_STATES:
+        if state in ExecutionState.TERMINAL:
             raise ValueError(f"{state!r} ends an execution: use end_execution")
         extra: Dict[str, Any] = {}
         if state == ExecutionState.RUNNING:
@@ -401,7 +408,7 @@ class ExecutionManager:
             The execution and how many jobs were cancelled, or None if it does not exist or
             has already ended (or, see above, may not end yet).
         """
-        if state not in self.TERMINAL_STATES:
+        if state not in ExecutionState.TERMINAL:
             raise ValueError(f"{state!r} does not end an execution")
         # no_data on every end, so the flag always describes the latest one (a run
         # reopened by /retry-failed that then fetches records is no longer no_data).
@@ -580,15 +587,9 @@ class ExecutionManager:
 
     def resume_execution(self, execution_id: str) -> Optional[Execution]:
         """Resume a paused execution. None if missing or not paused."""
-        if (execution := self.get_execution(execution_id)) is None:
-            return None
-        if execution.state != ExecutionState.PAUSED:
-            return None
-        return self.update_execution_state(execution_id, ExecutionState.RUNNING)
-
-    # States an execution can be in, and the ones it never leaves on its own.
-    STATES = ExecutionState.ALL
-    TERMINAL_STATES = ExecutionState.TERMINAL
+        return self.update_execution_state(
+            execution_id, ExecutionState.RUNNING, from_states=(ExecutionState.PAUSED,)
+        )
 
     def mark_plan_complete(self, execution_id: str, *, distributed: Optional[bool] = None) -> None:
         """Record that every job of the execution is saved (planning finished).

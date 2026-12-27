@@ -84,11 +84,8 @@ class JobManager:
                 ``job_payload`` and ``batch_number``. ``state`` and the
                 timestamps are filled in here. ``payload_text`` is the payload's
                 JSON when the caller has it already (the planner measures it).
-
-        # ponytail: one INSERT + one commit per call. Inserting jobs one at a
-        # time cost a round trip each, which dominated planning time once an
-        # execution had more jobs than the network could commit per second.
         """
+        # One INSERT and one commit per call: a round trip per job dominates planning time.
         if not rows:
             return
 
@@ -283,11 +280,9 @@ class JobManager:
         again, with a ``next_attempt_at`` after that); such a job stays pending — marked
         dispatched it would wait out the dispatch lease instead of its backoff. A due
         retry being sent now has its ``next_attempt_at`` cleared.
-
-        # ponytail: the drive loop marks the jobs it sent in groups (DISPATCH_MARK_JOBS
-        # or once a second) instead of one commit per job, which was three round trips
-        # per job and most of the manager's statements on a large run.
         """
+        # The drive loop calls this for a group of jobs (DISPATCH_MARK_JOBS or once a
+        # second): a commit per job is most of the manager's statements on a large run.
         now = utc_now()
         self.db.query(Job).filter(Job.job_id.in_(job_ids)).update(
             {"dispatched_at": now}, synchronize_session=False
@@ -629,39 +624,25 @@ class JobManager:
             "requeued_dispatched": requeued_dispatched,
         }
 
-    def update_job_state(
-        self,
-        job_id: str,
-        state: str,
-        error_message: Optional[str] = None,
-    ) -> Optional[Job]:
-        """
-        Update job state.
-
-        Commits immediately to ensure the update is persisted.
-        """
-        update_data: Dict[Any, Any] = {
-            "state": state,
-            "updated_at": utc_now(),
-        }
-
-        if state in JobState.FINISHED:  # deduplicated is finished too
-            update_data["completed_at"] = utc_now()
-        if error_message:
-            update_data["error_message"] = error_message
-
-        updated = (
+    def fail_unsendable(self, job_id: str, reason: str) -> bool:
+        """Fail a job whose message can never be sent. False when it is no longer waiting to
+        start (cancelled meanwhile): it is left as it is."""
+        now = utc_now()
+        failed = (
             self.db.query(Job)
-            .filter(Job.job_id == job_id)
-            .update(update_data, synchronize_session=False)
+            .filter(Job.job_id == job_id, Job.state.in_(JobState.UNSTARTED))
+            .update(
+                {
+                    "state": JobState.FAILED,
+                    "error_message": reason,
+                    "completed_at": now,
+                    "updated_at": now,
+                },
+                synchronize_session=False,
+            )
         )
-
         self.db.commit()
-
-        if updated == 0:
-            return None
-
-        return self.get_job(job_id)
+        return failed > 0
 
     def counts_by_execution(self, execution_ids: List[str]) -> Dict[str, Dict[str, int]]:
         """A count per job state for each execution, in one query (none: ``{}``)."""
@@ -685,13 +666,12 @@ class JobManager:
         """
         Get job counts by state for an execution.
 
-        Note: Expires session cache first to see external updates from workers.
-
         Returns:
             Dictionary with total, pending, dispatched, running, completed, failed,
             deduplicated, cancelled counts
         """
-        # Expire cached objects to see external updates from workers
+        # Not for the counts, which are columns and always read fresh: the drive loop and the
+        # stats go on with rows of this session, which other processes write too.
         self.db.expire_all()
 
         rows = (

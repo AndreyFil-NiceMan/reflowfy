@@ -23,6 +23,7 @@ from reflowfy.core.secrets import mask_error_text
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager.database import SessionLocal
 from reflowfy.reflow_manager.periodic import PeriodicTask
+from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.reflow_manager.start import StagedRun, stage_execution, start_staged
 from reflowfy.store.db_clock import database_now
 from reflowfy.store.models import Execution, PipelineStart
@@ -59,7 +60,7 @@ class PipelineStartPoller(PeriodicTask):
 
     def __init__(
         self,
-        pipeline_runner_factory: Callable[..., Any],
+        pipeline_runner_factory: Callable[[], PipelineRunner],
         interval: Optional[float] = None,
     ):
         super().__init__()

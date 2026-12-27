@@ -7,9 +7,9 @@ Two separate jobs:
   the source, and only the *name* is serialized into the job message
   (``{"$secret": "NAME"}``); the worker reads the same variable from its own
   environment when it rebuilds the source (:func:`decode_secret_refs`).
-* :func:`redact_config` / :func:`redact_job_payload` hide credentials in what the API
-  returns. A job row stores the whole source descriptor, so without them
-  ``GET /executions/{id}/jobs`` handed out database passwords and API tokens.
+* :func:`redact_config` hides credentials in what the API returns. A job row stores
+  the whole source descriptor, so without it ``GET /executions/{id}/jobs`` handed out
+  database passwords and API tokens.
 """
 
 import os
@@ -469,11 +469,9 @@ def literal_secret_fields(config: Mapping[str, Any], secret_fields: Collection[s
     A key counts when redaction would change it: a declared or credential-named field
     with a literal value, or a URL with an inline password. ``secret()`` references
     are already encoded as markers and do not count.
-
-    # ponytail: the comparison redacts and re-encodes the whole field, and planning
-    # calls this for every job — a PushPipeline job's config holds its records, so it
-    # was most of the planner's time. A field nothing in could change skips it.
     """
+    # _redaction_may_change first: the comparison copies the whole field, for every job
+    # planned, and a PushPipeline job's config holds its records.
     return [
         key
         for key, value in config.items()

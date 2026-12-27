@@ -2,8 +2,7 @@
 
 Keeps up to ``MAX_IN_FLIGHT_JOBS`` jobs in flight, one loop per execution by a lease on
 the execution row (``DRIVER_LEASE_SECONDS``), sweeps job leases, and settles the
-execution once no job is left unfinished. See CLAUDE.md "Dispatch loop, leases and
-redelivery". Planning is ``pipeline_runner``; resuming after a crash, ``recovery``.
+execution once no job is left unfinished. See .claude/rules/dispatch.md. Planning is ``pipeline_runner``; resuming after a crash, ``recovery``.
 """
 
 import asyncio
@@ -218,21 +217,12 @@ class DriveLoop:
         job_manager: JobManager,
         dispatcher: BaseDispatcher,
     ):
-        """
-        Initialize pipeline runner.
-
-        Args:
-            execution_manager: ExecutionManager instance
-            job_manager: JobManager instance (includes checkpoint functionality)
-            dispatcher: BaseDispatcher instance
-        """
         self.execution_manager = execution_manager
         self.job_manager = job_manager
         self.dispatcher = dispatcher
         # Batches per execution: fixed once its plan is saved, so read once.
         self._total_batches: Dict[str, int] = {}
 
-    @bind_log_context("execution_id", "pipeline_name")
     def drive_claimed(
         self, execution_id: str, pipeline_name: str, rate: Optional[float], driver_id: str
     ) -> Optional[Tuple[int, int, int]]:
@@ -306,7 +296,6 @@ class DriveLoop:
         if db.in_transaction():
             db.commit()
 
-    @bind_log_context("execution_id")
     async def _wait_for_driver_lease(self, execution_id: str, driver_id: str) -> bool:
         """Claim the dispatch lease, standing by while a live loop holds it.
 
@@ -342,7 +331,6 @@ class DriveLoop:
             if await _wait_unless_stopping(DRIVER_RETRY_SECONDS):
                 return False
 
-    @bind_log_context("execution_id", "pipeline_name")
     async def _drive_async(
         self,
         execution_id: str,
@@ -804,7 +792,7 @@ class DriveLoop:
         jobs: List[Job],
         estimate: Optional[float] = None,
     ) -> int:
-        """Send jobs in order, marking each dispatched right after its send.
+        """Send jobs in order, marking them dispatched in groups (DISPATCH_MARK_JOBS).
 
         Hands control back after DISPATCH_CHUNK_SECONDS, and stops within about a
         second of the execution being paused.
@@ -856,10 +844,9 @@ class DriveLoop:
                 mark_sent()
 
         def on_unsendable(payload: Dict[str, Any], reason: str) -> None:
-            self.job_manager.update_job_state(
-                payload["job_id"], JobState.FAILED, error_message=reason
-            )
-            metrics.count_job(payload.get("pipeline_name", "unknown"), metrics.JobOutcome.FAILED)
+            if self.job_manager.fail_unsendable(payload["job_id"], reason):
+                pipeline = payload.get("pipeline_name", "unknown")
+                metrics.count_job(pipeline, metrics.JobOutcome.FAILED)
 
         total_batches = self._batches_of(execution_id)
         # Snapshot payloads before allocation commits and expires the ORM objects.
@@ -917,7 +904,6 @@ class DriveLoop:
             self._total_batches[execution_id] = self.job_manager.count_batches(execution_id)
         return self._total_batches[execution_id]
 
-    @bind_log_context("execution_id", "pipeline_name")
     def _reclaim_expired_leases(self, execution_id: str, pipeline_name: str) -> None:
         """Requeue jobs whose worker or message was lost; fail ones out of attempts."""
         result = self.job_manager.reclaim_expired_leases(
@@ -1128,9 +1114,6 @@ class DriveLoop:
                 },
             )
         metrics.executions_no_data_total.labels(pipeline=pipeline_name, reason=reason).inc()
-
-    def _set_total_jobs(self, execution_id: str, total: int) -> None:
-        self.execution_manager.set_total_jobs(execution_id, total)
 
     def _sync_counts_from_db(self, execution_id: str) -> Tuple[int, int, int]:
         """Copy the jobs table's counts onto the execution row; returns (dispatched,
