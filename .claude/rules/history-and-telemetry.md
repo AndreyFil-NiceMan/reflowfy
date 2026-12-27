@@ -26,8 +26,8 @@ the last end only, so `executions.idle_periods` (`store/idle.py`, written by `re
 keeps each end and the retry after it; `idle_ms` is their sum, for sorting by duration. How long a
 run took is `created_at` to `completed_at` without them (`lasted` in `ui/src/lib/timeline.ts`), and
 the timeline draws a bar per part. ClickHouse has no column for them (it would be a schema version):
-`/analytics/executions` adds them from Postgres while Postgres has the run, and a purged one is
-whole again. `duration_seconds` of the end-of-run hooks still counts from creation to the last end.
+`/analytics/executions` adds them from Postgres (`_retried`, also to ClickHouse's order by duration)
+while Postgres has the run, and a purged one is whole again. `duration_seconds` of the end-of-run hooks still counts from creation to the last end.
 
 ## Job traces
 

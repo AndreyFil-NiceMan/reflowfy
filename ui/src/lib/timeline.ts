@@ -124,7 +124,7 @@ export function partsOf(e: Execution, now: number): Window[] {
 }
 /** How long the run was at work, from when it was created or `from` later on. The time it lay ended
  * before a retry is not part of it. */
-export const lasted = (e: Execution, now: number, from = startOf(e)) => Math.max(0, partsOf(e, now).reduce((sum, [start, end]) => sum + end - start, 0) - (from - startOf(e)))
+export const lasted = (e: Execution, now: number, from = startOf(e)) => partsOf(e, now).reduce((sum, [start, end]) => sum + Math.max(0, end - Math.max(start, from)), 0)
 /** When a retry last opened it again. */
 export const reopenedAt = (e: Execution) => timesOf(e).idle.at(-1)?.[1] ?? null
 export const isIn = (e: Execution, [from, to]: Window, now: number) => partsOf(e, now).some(([start, end]) => start <= to && end >= from)

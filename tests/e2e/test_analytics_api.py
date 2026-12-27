@@ -631,7 +631,7 @@ class TestTheListsOfRuns:
         ended = _ended(api, older)
         lasted = _utc(ended["completed_at"]) - _utc(ended["created_at"])
         # Its job runs for some seconds each time, so that it is running while the list is read.
-        retried = _run(api, [{"id": 1, "seconds": 5}, {"id": 2, "fail": True}])
+        retried = _run(api, [{"id": 1, "seconds": 6}, {"id": 2, "fail": True}])
         began = _utc(_ended(api, retried)["created_at"])
         wait_until_copied([older, retried])
         asked = {"pipeline": PIPELINE, "from": since, "limit": 1}
@@ -643,9 +643,11 @@ class TestTheListsOfRuns:
 
         assert page(**asked, state="failed")[0] == [retried]
         assert page(**shortest)[0] == [retried]
-        # Open again it lasts until now, which is longer than the other one.
-        _eventually(lambda: _now() - began, lambda so_far: so_far > lasted)
+        # Open again it lasts until now, but for the time it lay ended: longer than the other one.
         assert api.post(f"/executions/{retried}/retry-failed").status_code == 200
+        [idle] = _get(api, f"/executions/{retried}/stats")["idle_periods"]
+        between = _utc(idle["reopened_at"]) - _utc(idle["ended_at"])
+        _eventually(lambda: _now() - began - between, lambda so_far: so_far > lasted)
         failed, first = page(**asked, state="failed"), page(**shortest)
         second = page(**shortest, cursor=first[1])
         assert _get(api, f"/executions/{retried}/stats")["state"] == "running"

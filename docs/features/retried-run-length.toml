@@ -29,12 +29,17 @@ none = "when a run ended and was opened again is stored on its row and shown; no
 
 [[cover]]
 what = """GET /analytics/executions gives a run's idle_periods too: a live row's own, and for a copied
-one what Postgres still has, since ClickHouse has no column for them. The order and the cursor of a
-copied run stay ClickHouse's."""
+one what Postgres still has, since ClickHouse has no column for them. The order by duration leaves
+that time out in both stores."""
 crosses = "nothing"
-source = ["reflowfy/reflow_manager/analytics_routes.py", "reflowfy/contracts/analytics.py"]
+source = [
+    "reflowfy/reflow_manager/analytics_routes.py",
+    "reflowfy/analytics/queries.py",
+    "reflowfy/contracts/analytics.py",
+    "reflowfy/contracts/run_list.py",
+]
 unit = ["tests/unit/test_analytics_routes.py::TestExecutions::test_a_retried_run_lists_when_it_lay_ended"]
-e2e = ["tests/e2e/test_analytics_api.py::TestARetriedFailure::test_it_is_two_failures_and_one_failed_job"]
+e2e = ["tests/e2e/test_analytics_api.py::TestARetriedFailure::test_it_is_two_failures_and_one_failed_job", "tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_a_page_is_full_while_a_run_of_it_is_retried"]
 
 [cover.observability]
 none = "a field of an answer; no new outcome"

@@ -148,9 +148,15 @@ class FakeQueries:
         position: Any,
         limit: int,
         now: datetime,
+        idle: Dict[str, int],
     ) -> List[Dict[str, Any]]:
         self._check("executions", filters, order, position, limit)
-        rows = [((HISTORY_VALUES[order.sort](r), r["execution_id"]), r) for r in self.history]
+
+        def value(r: Dict[str, Any]) -> Any:
+            found = HISTORY_VALUES[order.sort](r)
+            return found - idle.get(r["execution_id"], 0) if order.sort == "duration" else found
+
+        rows = [((value(r), r["execution_id"]), r) for r in self.history]
         rows.sort(key=lambda row: row[0], reverse=order.descending)
         if position is not None:
             rows = [r for r in rows if (r[0] < position) == order.descending and r[0] != position]
@@ -508,15 +514,25 @@ class TestExecutions:
         add_execution(db, "copied", "completed", begun, ago(seconds=40), **idle)
         add_execution(db, "longer", "completed", ago(hours=2), ago())
         copied_until(db, ago(seconds=30))
-        queries.history = [history_row(name, begun) for name in ("copied", "purged")]
-        params = {"sort": "duration", "from": ago(days=2).isoformat()}
-        rows = client.get("/analytics/executions", params=params).json()["executions"]
-        found = {r["execution_id"]: r for r in rows}
-        assert [r["execution_id"] for r in rows if r["source"] == "live"][0] == "longer"
+        queries.history = [
+            {**history_row(name, begun), "completed_at": ago(seconds=40).isoformat()}
+            for name in ("copied", "purged")
+        ]
+        found: Dict[str, Dict[str, Any]] = {}
+        params = {"sort": "duration", "from": ago(days=2).isoformat(), "limit": "1"}
+        while True:
+            answer = client.get("/analytics/executions", params=params).json()
+            found.update({r["execution_id"]: r for r in answer["executions"]})
+            if answer["next_cursor"] is None:
+                break
+            params["cursor"] = answer["next_cursor"]
+        # Eleven minutes, and forty seconds less: under the run of two hours in both stores.
+        assert list(found) == ["purged", "longer", "live", "copied"]
         for name in ("live", "copied"):
             (period,) = found[name]["idle_periods"]
             assert set(period) == {"ended_at", "reopened_at"}
             assert period["ended_at"].endswith("+00:00")
+        # Gone from Postgres: nothing says when it lay ended.
         assert "idle_periods" not in found["purged"]
         assert found["longer"]["idle_periods"] == []
 

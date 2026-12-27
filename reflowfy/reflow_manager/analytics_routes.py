@@ -328,20 +328,27 @@ def _idle_periods(stored: Sequence[Mapping[str, str]]) -> List[Dict[str, str]]:
     return [{k: iso(datetime.fromisoformat(at)) for k, at in p.items()} for p in stored]
 
 
-def _with_idle_periods(db: Session, page: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The page, its copied runs with the idle periods Postgres has of them: ClickHouse has no
-    column for those, and takes a run seconds after it ended. After the page is cut: the
-    order and the cursor of a copied run are ClickHouse's."""
-    copied = [row["execution_id"] for row in page if row["source"] == "history"]
-    kept = select(Execution.execution_id, Execution.idle_periods).where(
-        Execution.execution_id.in_(copied), Execution.idle_ms.is_not(None)
+#: The most retried runs whose idle time one statement names, so that its address stays short.
+MOST_IDLE = 200
+
+
+def _retried(db: Session, window: TimeRange) -> Dict[str, List[Dict[str, str]]]:
+    """The idle periods of the runs created in the range that a retry opened again, as Postgres
+    has them: ClickHouse has no column for these, and takes a run seconds after it ended."""
+    # ponytail: past MOST_IDLE retried runs in a range, those idle for the shortest are listed as
+    # history has them; a column in ClickHouse lifts the limit.
+    kept = (
+        select(Execution.execution_id, Execution.idle_periods)
+        .where(
+            Execution.idle_ms > 0,
+            *created_in(naive_utc(window.start), naive_utc(window.end)),
+        )
+        .order_by(Execution.idle_ms.desc(), Execution.execution_id)
+        .limit(MOST_IDLE)
     )
-    known = {run_id: _idle_periods(periods or []) for run_id, periods in db.execute(kept)}
+    found = {run_id: _idle_periods(periods or []) for run_id, periods in db.execute(kept)}
     db.commit()
-    return [
-        {**row, "idle_periods": known[row["execution_id"]]} if row["execution_id"] in known else row
-        for row in page
-    ]
+    return found
 
 
 def _as_history(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -479,11 +486,21 @@ def analytics_executions(
     )
 
     hidden: Set[str] = set()
+    retried = _retried(db, window)
+    idle = {run_id: idle_millis(periods) for run_id, periods in retried.items()}
 
     def merged(since: Optional[RunPosition], rows: int) -> Iterator[Dict[str, Any]]:
         while True:
             live = _live_executions(db, window, filters, by, since, rows, now)
-            history = _ask(lambda: queries.executions(window, filters, by, since, rows, now))
+            copies = _ask(lambda: queries.executions(window, filters, by, since, rows, now, idle))
+            history: List[Dict[str, Any]] = [
+                (
+                    {**r, "idle_periods": retried[r["execution_id"]]}
+                    if r["execution_id"] in retried
+                    else r
+                )
+                for r in copies
+            ]
             # A run both stores returned is shown as Postgres has it. A run only history returned
             # that Postgres holds newer is not shown: it is elsewhere in this order, or no longer
             # passes the filters. Its copy still says how far history was read.
@@ -515,7 +532,7 @@ def analytics_executions(
     page, rest = found[:limit], found[limit:]
     return {
         "window": window.window(),
-        "executions": _with_idle_periods(db, page),
+        "executions": page,
         "next_cursor": encode_run_cursor(_position(page[-1], by, now), by, now) if rest else None,
     }
 

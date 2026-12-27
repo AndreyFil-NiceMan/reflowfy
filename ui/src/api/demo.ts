@@ -3,6 +3,7 @@
 import { scheduleStanding, schedulesOf } from '../lib/pipelines'
 import { isIdOf } from '../lib/format'
 import { isOver } from '../lib/states'
+import { lasted } from '../lib/timeline'
 import type { ExecutionFilters, JobFilter } from './executionQuery'
 import { ARCHIVE, DLQ, EXECUTIONS, PIPELINES, SCHEDULES, SEARCHABLE, errorsFor, foundIn, jobAt, rng, upcoming } from './mockData'
 import type { FailedRecord, RunCounts } from './schema'
@@ -334,7 +335,6 @@ export const MOCK_SERVICES: HealthComponent[] = [
   { name: 'Postgres', status: 'ok', detail: '31 of 200 conns' },
 ]
 
-const mockTook = (e: Execution, now: number) => (e.completed_at ? Date.parse(e.completed_at) : now) - Date.parse(e.created_at)
 const byJobs = (e: Execution): JobFilter[] => [...(e.jobs.failed > 0 ? ['failed' as const] : []), ...(e.state === 'completed' && e.total_jobs === 0 ? ['none' as const] : [])]
 
 /** The runs that pass every filter but the one named. */
@@ -354,7 +354,7 @@ function mockPassing(all: Execution[], f: ExecutionFilters, now: number, but?: '
 /** The mock answering as the manager does: the same filters and order (ties by id, in the same
  * direction), then the rows after `before`. */
 export function mockExecutionPage(all: Execution[], f: ExecutionFilters, limit: number, now: number): Execution[] {
-  const value = (e: Execution) => ({ created_at: Date.parse(e.created_at), pipeline: e.pipeline_name, jobs: e.total_jobs, records_out: e.records_out, duration: mockTook(e, now) })[f.sort]
+  const value = (e: Execution) => ({ created_at: Date.parse(e.created_at), pipeline: e.pipeline_name, jobs: e.total_jobs, records_out: e.records_out, duration: lasted(e, now) })[f.sort]
   const compare = (a: string | number, b: string | number) => (a < b ? -1 : a > b ? 1 : 0)
   const way = f.order === 'desc' ? -1 : 1
   const inOrder = (a: Execution, b: Execution) => way * (compare(value(a), value(b)) || compare(a.execution_id, b.execution_id))

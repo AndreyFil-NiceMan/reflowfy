@@ -175,6 +175,8 @@ describe('a run retried a day after it ended', () => {
     expect(lasted(retried(NOW), NOW)).toBe(15 * MIN)
     expect(lasted(retried(null), NOW + MIN)).toBe(16 * MIN)
     expect(lasted(retried(NOW), NOW, first + MIN)).toBe(14 * MIN)
+    // Started first at the retry: a run from before that time was kept.
+    expect(lasted(retried(NOW), NOW, again)).toBe(5 * MIN)
     // A clock behind the manager's.
     expect(lasted(retried(null), again - HOUR)).toBe(10 * MIN)
     expect(reopenedAt(retried(NOW))).toBe(again)
