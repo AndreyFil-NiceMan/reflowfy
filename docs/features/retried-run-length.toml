@@ -22,6 +22,7 @@ unit = [
 ]
 e2e = [
     "tests/e2e/test_analytics_api.py::TestARetriedFailure::test_the_time_before_the_retry_is_no_part_of_how_long_it_took",
+    "tests/e2e/test_analytics_api.py::TestARetriedFailure::test_a_retry_while_other_jobs_still_run_lies_ended_for_no_time",
 ]
 
 [cover.observability]

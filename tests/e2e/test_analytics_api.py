@@ -442,6 +442,23 @@ class TestARetriedFailure:
         [kept] = copied[0]["idle_periods"]
         assert _utc(kept["reopened_at"]) == _utc(idle["reopened_at"])
 
+    def test_a_retry_while_other_jobs_still_run_lies_ended_for_no_time(
+        self, api: httpx.Client
+    ) -> None:
+        # Two jobs alike: whichever goes first has failed while the other still runs.
+        job = [{"seconds": 8}, {"fail": True}]
+        execution_id = _run(api, job + job)
+        failed = _eventually(
+            lambda: [j["state"] for j in _postgres_jobs(execution_id)], lambda s: "failed" in s
+        )
+        assert "failed" in failed
+        assert api.get(f"/executions/{execution_id}/stats").json()["state"] == "running"
+        # force: the retry must not wait for the history sync, which is not tested here
+        retried = api.post(f"/executions/{execution_id}/retry-failed", params={"force": "true"})
+        assert (retried.status_code, retried.json()["requeued"]) == (200, 1), retried.text
+        ended = _ended(api, execution_id)
+        assert (ended["state"], ended["idle_periods"]) == ("failed", [])
+
     def test_it_is_two_failures_and_one_failed_job(self, api: httpx.Client) -> None:
         execution_id = _run(api, [{"id": 1, "fail": True}])
         assert _ended(api, execution_id)["state"] == "failed"
