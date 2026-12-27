@@ -3,7 +3,7 @@
 import { test as base, expect, type Locator, type Page } from '@playwright/test'
 import { deployment, type FakeApi } from '../fake/api'
 import { added, COVERAGE, report, type Ran } from './coverage'
-import { serve, type Served } from './server'
+import { serve, takenAway, type Served } from './server'
 
 const API_ROUTE = /^\/(config|pipelines|executions|events|schedules|dlq|archive|stats)\b/
 
@@ -69,6 +69,8 @@ export const test = base.extend<Fixtures, { ran: Ran }>({
         if (missing && new URL(from).pathname === '/analytics/status') return
         // A test of the `api` project decides what the deployment answers, refusals included.
         if (info.project.name === 'api' && missing && !new URL(from).pathname.startsWith('/ui')) return
+        // What the console still had to fetch of itself when the test took the server away.
+        if (missing && takenAway.has(new URL(from).port)) return
         errors.push(`console: ${m.text()} (${from})`)
       })
       await use(errors)

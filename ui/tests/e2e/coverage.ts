@@ -11,8 +11,8 @@ export const COVERAGE = Boolean(process.env.E2E_COVERAGE)
 /** Below these the run fails: the whole console, by the demo and api projects together. */
 const LEAST = { statements: 98, branches: 97, functions: 98, lines: 98 }
 
-/** The console's own code: the libraries are in a file apart. */
-const isConsole = (e: { url: string }) => /\/assets\/index-.*\.js$/.test(e.url)
+/** The console's own code, a file for each part of it: the libraries are in one apart. */
+const isConsole = (e: { url: string }) => /\/assets\/(?!vendor-)[^/]*\.js$/.test(e.url)
 
 type Entries = Awaited<ReturnType<Page['coverage']['stopJSCoverage']>>
 /** What the pages of one worker ran so far. */

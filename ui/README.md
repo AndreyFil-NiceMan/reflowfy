@@ -6,7 +6,7 @@ UI ground work with the ClickHouse analytics design, is in [`PLAN.md`](PLAN.md).
 the Reflowfy API, which serves it at `/ui` (see Shipping) and is its only backend
 (`src/api/live.ts`). When the server has no `/config` (`REFLOWFY_API_URL=none npm run dev`), it runs on demo data instead: every pipeline, number
 and error then comes from `src/api/mockData.ts`, and a 2-second ticker in `src/api/demo.ts`
-advances running executions. The rail says which one you are looking at.
+advances running executions (none of that code is fetched when there is an API). The rail says which one you are looking at.
 
 ```bash
 cd ui

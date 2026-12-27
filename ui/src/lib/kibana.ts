@@ -3,6 +3,9 @@
 /** The data view deploy/observability/kibana creates over `reflowfy-logs-*`. */
 const DATA_VIEW = 'reflowfy-logs'
 
+/** The demo's `KIBANA_URL`; a deployment's is in `GET /config`. */
+export const DEMO_KIBANA_URL = 'https://kibana.prod-eu.internal'
+
 export interface LogFilter {
   job_id?: string
   execution_id?: string

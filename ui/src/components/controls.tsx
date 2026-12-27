@@ -9,7 +9,6 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { FieldDescription, FieldError } from '@/components/ui/field'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 export interface Option {
   value: string
@@ -69,14 +68,7 @@ export function SearchPick({ label, value, options, onChange, className, ...trig
   )
 }
 
-export function Tip({ text, children }: { text: ReactNode; children: ReactElement }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger render={children} delay={300} />
-      <TooltipContent>{text}</TooltipContent>
-    </Tooltip>
-  )
-}
+export { Tip } from './Tip'
 
 export interface Action {
   label: string
