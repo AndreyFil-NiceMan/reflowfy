@@ -70,10 +70,13 @@ changed later** without breaking every pipeline that uses it, so approving the p
 A pipeline with two days checks their order in `validate_parameters`, which refuses the run before it
 exists; the docs page shows it, and `created_at < {{ to_day }}::date + 1` for a whole last day in SQL.
 
-**In the console, a moment**: the same calendar with three columns to its right, hour, minute and second, and the
-buttons Now, Start of day, Clear and Done. Picking a day in an empty field gives 00:00:00. An earlier run's or a default's moment is
+**In the console, a moment**: a press on the field opens the picker, and typing in the field goes on. The calendar is
+at the left; at the right the time is three boxes, hour, minute and second, with the choices of the box in use under
+them (24 hours; minutes and seconds in fives, any other is typed). A pick moves on to the next box, the
+arrow keys step. Under both: Now, 24 hours ago, Start of today, and Done. Escape closes the picker, not the side panel.
+The user refused a first version with three scrolling columns (2026-12-27). Picking a day in an empty field gives 00:00:00. An earlier run's or a default's moment is
 shown on the reader's clock; one that is not touched is sent again as it was, a fraction of a second included.
-An hour that the clocks skip is refused. A picture: project files `date-params/2-date-and-time.png`.
+An hour that the clocks skip is refused. A picture: project files `date-params/3-redesign.png`.
 
 **In the console, a day** (run panel, and the form that queues a run for later): a text field with a calendar button. The
 calendar has a list of months and of years, weeks from Monday, and the buttons Today, Yesterday (the
@@ -159,7 +162,7 @@ queued earlier with `27/12/2026`.
 4. `GET /pipelines` and the OpenAPI document carry `format: date`. (unit)
 5. `reflowfy test` shows the hint, asks again after a wrong day and refuses a wrong or empty `-p`, also for an optional day. (unit)
 6. The console sends the picked and the typed day; Today and Yesterday are the reader's day in any time zone; a wrong day is told under its field; Clear leaves the day out. The parameters come as the API sends them. (browser)
-7. The calendar works with the keyboard alone, the three columns too. (browser)
+7. The calendar works with the keyboard alone, the three boxes too. (browser)
 8. A picked or typed moment is sent in UTC from any time zone, and one from an earlier run is shown on the reader's clock and sent unchanged; an hour the clocks skip is refused. (browser)
 
 ## Questions for the user
