@@ -61,7 +61,7 @@ loop per execution:
   harmless);
 - runs in one event loop, so the Kafka producer is created once per execution;
 - waits between passes by `_drain_wait` while jobs are in flight: half the time the window lasts at
-  the pace jobs finish, from 0.1 s (and never under ten times what the pass took) to
+  the pace jobs finish, at least 0.1 s and ten times what the pass took, at most
   `CHECKPOINT_POLL_INTERVAL` (2 s). A flat 2 s ended a 0.1 s run after 2 s and left a pool of over
   500 jobs/s idle. A run with a record rate, or with nothing in flight (local mode, retries not
   due), keeps the 2 s and its own waits.

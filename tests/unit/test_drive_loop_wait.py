@@ -27,11 +27,13 @@ class _Pool:
         count_cost: float = 0.0,
         record_rate: Optional[float] = None,
         due: bool = True,
+        heartbeat_cost: float = 0.0,
     ) -> None:
         self.now = 1000.0
         self.pending, self.in_flight, self.finished = jobs, 0, 0
         self.rate, self.count_cost = rate, count_cost
         self.record_rate, self.due = record_rate, due
+        self.heartbeat_cost = heartbeat_cost
         self.work = 0.0  # done on a job that has not finished
         self.waits: List[float] = []
         self.drained = 0  # sleeps that ended with idle workers and jobs still to send
@@ -70,6 +72,11 @@ class _Pool:
             record_rate=self.record_rate,
             dispatch_rate=lambda planned: planned,
         )
+
+        def heartbeat(*_a: Any, **_k: Any) -> Any:
+            self.now += self.heartbeat_cost
+            return controls
+
         jobs = SimpleNamespace(
             db=SimpleNamespace(commit=lambda: None),
             get_job_counts=self.counts,
@@ -79,7 +86,7 @@ class _Pool:
             count_parked=lambda _id: 0,
         )
         loop = DriveLoop(
-            SimpleNamespace(heartbeat_snapshot=lambda *_a, **_k: controls),
+            SimpleNamespace(heartbeat_snapshot=heartbeat),
             jobs,
             SimpleNamespace(),
         )
@@ -129,6 +136,17 @@ def test_with_nothing_finishing_it_backs_off_to_the_usual_wait(monkeypatch):
     assert pool.waits == pytest.approx([0.1, 0.2, 0.4, 0.8, 1.6, 2, 2, 2])
 
 
+def test_the_last_jobs_just_sent_are_not_waited_for_at_the_pace_of_the_ones_before(monkeypatch):
+    """One job in the last ten seconds, then the last job is sent: that says nothing about
+    how long it lasts."""
+    pool = _Pool(0, 0)
+    state = LoopState(
+        progress_at=pool.now, warned_at=pool.now, finished=1, waited_at=pool.now - 10
+    )
+    loop = pool.loop(monkeypatch)
+    assert loop._drain_wait(state, pool.now, 1, 0) == pytest.approx(0.1)
+
+
 def test_a_pool_that_empties_the_window_fast_always_has_jobs(monkeypatch):
     """1500 jobs/s against a window of 1000: refilled every 2 s, it stood empty."""
     pool = _Pool(30_000, 1500).run(monkeypatch)
@@ -136,9 +154,10 @@ def test_a_pool_that_empties_the_window_fast_always_has_jobs(monkeypatch):
     assert pool.ended_at is not None and pool.ended_at <= 21
 
 
-def test_a_slow_pass_is_not_repeated_before_ten_times_what_it_took(monkeypatch):
-    """Counting the jobs takes 50 ms (a big plan, or a busy PostgreSQL)."""
-    pool = _Pool(30_000, 5000, count_cost=0.05).run(monkeypatch)
+@pytest.mark.parametrize("slow", ["count_cost", "heartbeat_cost"])
+def test_a_slow_pass_is_not_repeated_before_ten_times_what_it_took(monkeypatch, slow):
+    """One of its queries takes 50 ms (a big plan, or a busy PostgreSQL)."""
+    pool = _Pool(30_000, 5000, **{slow: 0.05}).run(monkeypatch)
     assert min(pool.waits) == pytest.approx(0.5)
 
 

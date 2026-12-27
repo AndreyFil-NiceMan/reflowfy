@@ -44,8 +44,8 @@ CHECKPOINT_POLL_INTERVAL = 2.0  # most seconds between drive-loop polls when not
 
 # While jobs are in flight it polls sooner when their end is near (DriveLoop._drain_wait), so
 # a run ends promptly and a fast pool never empties its window. Never sooner than this, nor
-# than POLL_COST_FACTOR times what the pass took: a run spends under a tenth of its time
-# reading, however many jobs it has to count, and slower passes (many runs open) space out.
+# than POLL_COST_FACTOR times what the pass took, so slow passes (many jobs to count, many
+# runs open) space out.
 DRAIN_POLL_SECONDS = 0.1
 POLL_COST_FACTOR = 10
 
@@ -666,6 +666,7 @@ class DriveLoop:
         loop: LoopState,
     ) -> Optional[Tuple[int, int, int]]:
         """One pass of the drive loop. Returns the final counts when the loop should end."""
+        began = time.time()
         # Only a previous pass that observed a pending job and a free slot sets a
         # future deadline. Check control state on every poll while that token accrues.
         # Keep lease renewals and job scans on separate deadlines.
@@ -774,7 +775,7 @@ class DriveLoop:
             self.job_manager.db.commit()
             sleep_for = CHECKPOINT_POLL_INTERVAL
             if in_flight and not loop.record_rate:
-                sleep_for = self._drain_wait(loop, now, in_flight, counts[JobState.PENDING])
+                sleep_for = self._drain_wait(loop, began, in_flight, counts[JobState.PENDING])
             if (
                 loop.rate_scheduler
                 and counts[JobState.PENDING]
