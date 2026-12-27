@@ -9,8 +9,10 @@ import asyncio
 import collections
 import json
 import logging
+import sys
 import threading
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Counter, Dict, List, Optional, cast
 
 import aiokafka
@@ -295,6 +297,30 @@ async def test_the_first_job_does_not_size_the_client_for_later_ones() -> None:
         await sending
         await dest.close()
     assert opened == 121
+
+
+async def test_sending_a_record_does_not_search_the_disk_for_a_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """httpcore tries ``import sniffio`` several times per request, and a failed import is not
+    remembered: without it every record paid for a search of ``sys.path`` each time."""
+    searched: List[str] = []
+
+    class Spy:
+        @staticmethod
+        def find_spec(name: str, path: Any = None, target: Any = None) -> None:
+            searched.append(name)
+
+    async with Server(ok) as server, loop_pool_scope():
+        dest = api_destination(url=server.url, per_record=True)
+        await dest.send_with_retry([{"id": 0}])  # what is imported once, on first use
+        monkeypatch.setattr(sys, "meta_path", [Spy, *sys.meta_path])
+        await dest.send_with_retry([{"id": n} for n in range(1, 21)])
+    assert len(server.requests) == 21
+    assert searched == []
+    # Installed here because reflowfy asks for it, not by luck of another package.
+    pyproject = (Path(__file__).resolve().parents[2] / "pyproject.toml").read_text()
+    assert '\n    "sniffio' in pyproject.partition("[project.optional-dependencies]")[0]
 
 
 # ---------------------------------------------------------------- 5. retries per request
