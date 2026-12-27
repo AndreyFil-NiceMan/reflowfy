@@ -56,6 +56,9 @@ pyright needs the casts. Behind a TLS-intercepting proxy set `E2E_PYTHON_IMAGE` 
   columns, secrets). Only the user picks another.
 - **A new feature is planned first**: `docs/factory/planning.md`. A plan, three agents that check
   it, then the user approves it. Nothing is built before that.
+- **No big pull request.** Work is cut into steps before it is built, each a pull request of about
+  400 changed lines at most (tests and docs not counted) that leaves `main` fit to release: "Small
+  pull requests" in `docs/feature-workflow.md`.
 - A normal or protected change starts with its coverage map, `docs/features/<feature>.toml`: one
   `[[cover]]` per promise, each with **one new test at the cheapest level that shows it, which
   fails on the code before the change**.
