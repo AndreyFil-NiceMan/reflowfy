@@ -150,12 +150,14 @@ def encode_secret_refs(value: Any) -> Any:
     """
     if isinstance(value, SecretRef):
         return {SECRET_MARKER: value.env_name}
-    if isinstance(value, LiteralStr) or _is_marker(value) or _is_literal(value):
+    if isinstance(value, LiteralStr):
         return {LITERAL_MARKER: value}
     # Plain scalars are taken as they are, without a call each: a job's config can hold
     # its records (a PushPipeline's), so this runs over every field of every record.
     if isinstance(value, dict):
         mapping = cast(Dict[Any, Any], value)
+        if len(mapping) == 1 and (_is_marker(mapping) or _is_literal(mapping)):
+            return {LITERAL_MARKER: mapping}
         return {
             k: v if type(v) in _PLAIN_SCALARS else encode_secret_refs(v) for k, v in mapping.items()
         }
@@ -181,17 +183,21 @@ def _is_literal(value: Any) -> bool:
 
 def decode_secret_refs(value: Any) -> Any:
     """Inverse of :func:`encode_secret_refs`: resolve each reference from the environment."""
-    if _is_literal(value):
-        inner = cast(Dict[str, Any], value)[LITERAL_MARKER]
-        return LiteralStr(inner) if isinstance(inner, str) else literal(inner)
-    if _is_marker(value):
-        return secret(cast(Dict[str, str], value)[SECRET_MARKER])
+    # Plain scalars without a call each, as in encode_secret_refs.
     if isinstance(value, dict):
         mapping = cast(Dict[Any, Any], value)
-        return {k: decode_secret_refs(v) for k, v in mapping.items()}
+        if len(mapping) == 1:
+            if _is_literal(mapping):
+                inner = mapping[LITERAL_MARKER]
+                return LiteralStr(inner) if isinstance(inner, str) else literal(inner)
+            if _is_marker(mapping):
+                return secret(mapping[SECRET_MARKER])
+        return {
+            k: v if type(v) in _PLAIN_SCALARS else decode_secret_refs(v) for k, v in mapping.items()
+        }
     if isinstance(value, list):
         items = cast(List[Any], value)
-        return [decode_secret_refs(v) for v in items]
+        return [v if type(v) in _PLAIN_SCALARS else decode_secret_refs(v) for v in items]
     return value
 
 

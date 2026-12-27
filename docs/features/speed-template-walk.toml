@@ -1,0 +1,70 @@
+feature = "The walks over every field of every record are cheaper, and a payload is serialized once"
+no_plan = "a speed fix: the same checks, marks and rows, for less work per record"
+
+[[cover]]
+what = """Looking for template syntax in a job's records calls nothing for a plain string or number and
+puts only containers on its stack. What it finds is as before: keys, str subclasses, tuples, shared
+and cyclic values."""
+crosses = "nothing"
+source = ["reflowfy/core/literal.py"]
+unit = [
+    "tests/unit/test_literal_values.py::TestLiteral::test_plain_records_cost_no_call_per_field",
+    "tests/unit/test_literal_values.py::TestLiteral::test_template_text_is_found_wherever_it_is",
+    "tests/unit/test_literal_values.py::TestLiteral::test_what_holds_no_template_text_is_left_as_it_is",
+    "tests/unit/test_literal_values.py::TestLiteral::test_a_shared_value_is_walked_once_and_still_found",
+]
+e2e = [
+    "tests/e2e/test_step_fetch.py::TestRecordValuesAreData::test_a_record_shaped_like_a_secret_arrives_as_pushed",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_step_fetch.py::test_every_job_looks_its_records_up_on_its_worker",
+]
+[cover.guards]
+"tests/unit/test_literal_values.py::TestLiteral::test_template_text_is_found_wherever_it_is" = "what the walk finds must stay as it was: a miss lets a record's text run as a template"
+"tests/unit/test_literal_values.py::TestLiteral::test_what_holds_no_template_text_is_left_as_it_is" = "what the walk leaves alone must stay as it was"
+"tests/unit/test_literal_values.py::TestLiteral::test_a_shared_value_is_walked_once_and_still_found" = "a shared or cyclic value must still be walked once"
+[cover.observability]
+none = "The same marks on the same records: no new outcome or decision to observe."
+
+[[cover]]
+what = """Secret references are resolved, and written, with a call per container, not per field, and only
+a dict of one key is looked at as a marker."""
+crosses = "nothing"
+source = ["reflowfy/core/secrets.py"]
+unit = [
+    "tests/unit/test_secrets.py::TestTheWalkOverRecords::test_decoding_calls_itself_for_containers_only",
+    "tests/unit/test_secrets.py::TestTheWalkOverRecords::test_only_a_dict_of_one_key_is_looked_at_as_a_marker",
+    "tests/unit/test_secrets.py::TestTheWalkOverRecords::test_data_that_looks_like_a_marker_comes_back_as_it_was",
+]
+e2e = [
+    "tests/e2e/test_step_fetch.py::TestRecordValuesAreData::test_a_record_shaped_like_a_secret_arrives_as_pushed",
+    "tests/e2e/test_custom_source.py::test_a_secret_of_env_pipelines_reaches_the_services",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_framework_gaps.py::TestCustomSourceOnWorkers::test_a_user_source_is_rebuilt_on_the_workers_with_its_secret",
+]
+[cover.guards]
+"tests/unit/test_secrets.py::TestTheWalkOverRecords::test_data_that_looks_like_a_marker_comes_back_as_it_was" = "data shaped like a reference must still come back as data"
+[cover.observability]
+none = "The same config on both sides: no new outcome or decision to observe."
+
+[[cover]]
+what = """The planner makes a job's payload into JSON once: the text it measures for the byte limit is the
+text the row is saved with."""
+crosses = "nothing"
+source = ["reflowfy/reflow_manager/pipeline_runner.py", "reflowfy/reflow_manager/job_manager.py"]
+unit = [
+    "tests/unit/test_pipeline_runner_drive.py::test_a_payload_is_serialized_once_for_its_size_and_its_row",
+    "tests/unit/test_pipeline_runner_drive.py::test_planning_splits_a_batch_of_large_jobs_into_bounded_inserts",
+    "tests/unit/test_job_planning_scale.py::test_create_jobs_inserts_every_row_with_defaults",
+]
+e2e = [
+    "tests/e2e/test_large_push.py::TestLargePush::test_every_record_arrives_once_and_each_job_knows_the_batch_count",
+    "tests/e2e/test_large_push.py::TestLargePush::test_a_plan_of_large_jobs_is_saved_in_bounded_inserts",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_push_pipelines.py::TestPlanning::test_a_large_push_arrives_once_and_every_job_knows_the_batch_count",
+    "tests/e2e_distributed/test_push_pipelines.py::TestPlanning::test_large_jobs_are_saved_in_bounded_inserts_and_arrive_once",
+]
+[cover.observability]
+none = "The same rows, and the same plan_bytes in the plan_complete log."

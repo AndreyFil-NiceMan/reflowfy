@@ -10,6 +10,7 @@ from typing import Any, Dict, Iterator
 import pytest
 
 from reflowfy.core.record_steps import count_skip_reason
+from reflowfy.core import secrets as secrets_module
 from reflowfy.core.secrets import (
     REDACTED,
     SecretError,
@@ -88,6 +89,53 @@ class TestSecretRef:
         back = decode_secret_refs(wire)
         assert back["auth"] == ["user", "worker-pw"]
         assert isinstance(back["nested"]["k"][0], SecretRef)
+
+
+class TestTheWalkOverRecords:
+    """A job's config can hold its records, so both ways run over every field of them."""
+
+    RECORDS = [{"id": i, "a": "x", "n": None, "tags": ["t", 1.5, True]} for i in range(10)]
+
+    def test_decoding_calls_itself_for_containers_only(self, monkeypatch):
+        calls = []
+        real = secrets_module.decode_secret_refs
+        monkeypatch.setattr(
+            secrets_module, "decode_secret_refs", lambda value: calls.append(value) or real(value)
+        )
+        decoded = secrets_module.decode_secret_refs({"records": self.RECORDS, "size": 5})
+        assert decoded == {"records": self.RECORDS, "size": 5}
+        assert decoded["records"][0] is not self.RECORDS[0]  # a copy, as before
+        assert len(calls) == 2 + 2 * len(self.RECORDS)
+
+    def test_only_a_dict_of_one_key_is_looked_at_as_a_marker(self, monkeypatch):
+        looked = []
+        real = secrets_module._is_marker
+        monkeypatch.setattr(
+            secrets_module, "_is_marker", lambda value: looked.append(value) or real(value)
+        )
+        assert encode_secret_refs({"records": self.RECORDS, "one": {"k": 1}})["one"] == {"k": 1}
+        assert decode_secret_refs({"records": self.RECORDS, "one": {"k": 1}})["one"] == {"k": 1}
+        assert looked == [{"k": 1}, {"k": 1}]
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            {"$secret": "HOME"},
+            {"$secret": 5},
+            {"$secret": "HOME", "other": 1},
+            {"$literal": None},
+            {"$literal": ["{{ x }}", {"$secret": "HOME"}]},
+            {"$literal": 1, "other": {"$literal": 1}},
+            {1: {"$secret": "HOME"}},
+            {},
+            [],
+        ],
+    )
+    def test_data_that_looks_like_a_marker_comes_back_as_it_was(self, value):
+        assert decode_secret_refs(encode_secret_refs([value, {"in": value}])) == [
+            value,
+            {"in": value},
+        ]
 
 
 class TestSourceRoundTrip:

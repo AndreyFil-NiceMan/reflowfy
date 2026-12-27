@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -1094,6 +1094,41 @@ def test_planning_splits_a_batch_of_large_jobs_into_bounded_inserts(db, monkeypa
     assert _exec(db).total_jobs == 7
     (planned,) = [r for r in caplog.records if getattr(r, "event", "") == "plan_complete"]
     assert planned.plan_bytes == sum(len(json.dumps(j.job_payload)) for j in jobs)
+
+
+def test_a_payload_is_serialized_once_for_its_size_and_its_row(db, monkeypatch):
+    """A pushed job's payload holds its records: the database driver made its JSON again."""
+
+    class _OddText(_BatchedPlan):
+        name = "runner_odd_text_plan"
+
+        def define_jobs(self, runtime_params: Any):
+            yield job(
+                [{"text": "\u05d0 ' \" \\ %s :x {{ y }}", "n": [1.5, None, True]}], slice_id=0
+            )
+
+    db.add(Execution(execution_id="e", pipeline_name=_OddText.name, state="pending"))
+    db.commit()
+    runner = _runner(db)
+    monkeypatch.setattr(runner, "_drive_execution", lambda eid, name, rate: (0, 0, 0))
+    made: List[str] = []
+    real_dumps = json.dumps
+
+    def counted(value: Any, *args: Any, **kwargs: Any) -> str:
+        text = real_dumps(value, *args, **kwargs)
+        if isinstance(value, dict) and "schema_version" in value:
+            made.append(text)
+        return text
+
+    monkeypatch.setattr(json, "dumps", counted)
+    runner.run_pipeline_jobs("e", _OddText.name, {})
+
+    assert len(made) == 1
+    db.expire_all()
+    (saved,) = db.query(Job).all()
+    assert saved.job_payload == json.loads(made[0])
+    assert saved.job_payload["source"]["config"]["records"][0]["n"] == [1.5, None, True]
+    assert db.execute(text("SELECT job_payload FROM jobs")).scalar() == made[0]
 
 
 class _CountedPlan(AbstractPipeline[RuntimeParams]):
