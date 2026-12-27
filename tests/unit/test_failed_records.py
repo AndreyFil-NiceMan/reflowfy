@@ -130,6 +130,11 @@ def drop_first(record: Any, params: Any) -> Any:
     return None if record["id"] == 0 else record
 
 
+@transformation("fr_order_lines", per_record=True)
+def order_lines(record: Any, params: Any) -> Any:
+    return [record] * 40 if record["id"] == 11 else record
+
+
 @transformation("fr_ask", per_record=True)
 def ask(record: Any, params: Any) -> Any:
     start_pipeline(_PushChild.name, records=[{"id": record["id"]}])
@@ -771,6 +776,33 @@ async def _ran(db: Any, db_file: str, monkeypatch: Any, out: Any, *ids: int, **m
     db.commit()
 
 
+async def _retry_fails_to_send(db: Any, db_file: str, monkeypatch: Any, client: Any, *steps: Any):
+    """Ten failed records run again under a record rate, and two of them fail again. The
+    destination goes down once it has the first slice; its job, and what arrived."""
+    bad[:] = range(2, 12)
+    out = _Sent()
+    _use(monkeypatch, out, list(steps))
+    db.query(Job).update({"job_payload": _payload()})
+    db.commit()
+    while _job(db).state == "pending":
+        assert await _run(db_file, _payload()) is True
+    db.query(Execution).update({"state": "completed", "total_jobs": 1})
+    db.commit()
+    client.post("/executions/e/retry-failed-records")
+    (retry,) = db.query(Job).filter(Job.state == "pending").all()
+    job_id, payload = retry.job_id, retry.job_payload
+    bad[:] = [5, 7]
+    out.sent.clear()
+    out.fail_after, out.error = (0 if reverse in steps else 4), RuntimeError("down")
+    while _job(db, job_id).state == "pending":
+        await _run(db_file, payload, job_id=job_id)
+    row = _job(db, job_id)
+    assert (row.state, row.parked_sent) == ("failed", 0)
+    db.query(Execution).update({"state": "failed"})
+    db.commit()
+    return job_id, out
+
+
 class TestRunningThemAgain:
     async def test_only_they_run_again_in_the_same_run(
         self, db, db_file, monkeypatch, client, resumed, caplog
@@ -1010,15 +1042,88 @@ class TestRunningThemAgain:
         states = {r["retry_state"] for r in client.get("/executions/e/failed-records").json()}
         assert states == {"cancelled"}
 
+    async def test_a_cancelled_retry_gives_each_back_once(
+        self, db, db_file, monkeypatch, client, resumed
+    ) -> None:
+        """A job transformed whole stores what fails again with its plan, before it sends."""
+        _, out = await _retry_fails_to_send(db, db_file, monkeypatch, client, reverse, price)
+        assert _execution(db).records_failed == 2
+
+        answer = client.post("/executions/e/retry-failed-records")  # that job has them all still
+        assert answer.status_code == 409 and "not sent anything yet" in answer.json()["detail"]
+        assert client.post("/executions/e/retry-failed").json()["requeued"] == 1
+        assert client.post("/executions/e/cancel").json()["cancelled_jobs"] == 1
+        waiting = [r.record["id"] for r in _failed(db) if r.retry_job_id is None]
+        assert (out.sent, sorted(waiting)) == ([], list(range(2, 12)))
+        assert (_execution(db).records_failed, len(_failed(db))) == (10, 10)
+        assert client.post("/executions/e/retry-failed-records").json()["requeued"] == 10
+
+    async def test_also_when_a_worker_had_it_in_hand(
+        self, db, db_file, monkeypatch, client, resumed
+    ) -> None:
+        steps = (reverse, price)
+        job_id, _ = await _retry_fails_to_send(db, db_file, monkeypatch, client, *steps)
+        db.query(Job).filter_by(job_id=job_id).update({"state": "running", "claimed_by": "w"})
+        db.commit()
+        stats = JobStats()
+        stats.claim_token, stats.parked_sent = "w", 0
+        stats.ending = metrics.JobOutcome.RECORD_RATE_STOPPED
+        worker = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_file}")
+        await worker._save_outcome("e", job_id, stats)
+        await worker.close()
+        waiting = [r.record["id"] for r in _failed(db) if r.retry_job_id is None]
+        assert (sorted(waiting), _execution(db).records_failed) == (list(range(2, 12)), 10)
+
+    async def test_once_it_sent_what_failed_again_runs_alone(
+        self, db, db_file, monkeypatch, client, resumed
+    ) -> None:
+        steps = (reverse, price)
+        job_id, out = await _retry_fails_to_send(db, db_file, monkeypatch, client, *steps)
+        out.fail_after = None
+        client.post("/executions/e/retry-failed")
+        while _job(db, job_id).state == "pending":
+            assert await _run(db_file, _job(db, job_id).job_payload, job_id=job_id) is True
+        assert sorted(_ids(out.sent)) == [2, 3, 4, 6, 8, 9, 10, 11]
+        assert client.post("/executions/e/retry-failed-records").json()["requeued"] == 2
+
+    @pytest.mark.parametrize("in_hand", [False, True])
+    async def test_a_retry_that_went_whole_after_its_first_slice_sends_none_twice(
+        self, db, db_file, monkeypatch, client, resumed, in_hand
+    ) -> None:
+        """Its position is 0 again, though a slice was sent."""
+        steps = (price, order_lines)
+        job_id, out = await _retry_fails_to_send(db, db_file, monkeypatch, client, *steps)
+        assert _ids(out.sent) == [2, 3, 4, 6]
+        if in_hand:
+            db.query(Job).filter_by(job_id=job_id).update({"state": "running"})
+            db.commit()
+            stats = JobStats()
+            row = _job(db, job_id)
+            stats.claim_token, stats.parked_sent, stats.previous_stats = (
+                row.claimed_by,
+                0,
+                row.stats,
+            )
+            stats.ending = metrics.JobOutcome.RECORD_RATE_STOPPED
+            worker = WorkerExecutor(database_url=f"sqlite+aiosqlite:///{db_file}")
+            await worker._save_outcome("e", job_id, stats)
+            await worker.close()
+        else:
+            client.post("/executions/e/retry-failed")
+            client.post("/executions/e/cancel")
+        assert _job(db, job_id).state == "cancelled"
+        waiting = [r.record["id"] for r in _failed(db) if r.retry_job_id is None]
+        assert (waiting, _execution(db).records_failed) == ([5, 7], 2)
+
     async def test_a_large_number_goes_in_parts(self, db, db_file, monkeypatch) -> None:
         from reflowfy.reflow_manager import failed_records
 
         monkeypatch.setattr(failed_records, "MAX_RETRIED", 2)
         monkeypatch.setattr(failed_records, "_READ_AT_ONCE", 1)
         await _ran(db, db_file, monkeypatch, _Sent(), 1, 2, 3)
-        assert retry_failed_records(db, "e") == (2, 1, True)
+        assert retry_failed_records(db, "e") == (2, 1, True, 0)
         assert _execution(db).records_failed == 1
-        assert retry_failed_records(db, "e") == (1, 0, False)
+        assert retry_failed_records(db, "e") == (1, 0, False, 0)
 
     async def test_a_record_is_data_and_never_a_template(self, db, db_file, monkeypatch) -> None:
         out = _Sent()

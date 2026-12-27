@@ -23,7 +23,7 @@ from sqlalchemy import (
 )
 from reflowfy.observability.logging import get_logger
 from reflowfy.reflow_manager.job_history import ERROR_TYPE
-from reflowfy.store.failed_rows import add_waiting, wait_again
+from reflowfy.store.failed_rows import add_waiting, drop_stored_by_retry, none_sent, wait_again
 from reflowfy.store.db_clock import database_now, utc_in, utc_now
 from reflowfy.store.job_row import queued
 from reflowfy.store.models import Execution, Job, JobRecordChunk
@@ -477,11 +477,13 @@ class JobManager:
         self, execution_id: str, cancelled_ids: Select[Tuple[str]]
     ) -> None:
         """Those that the cancelled jobs were to run again and sent none of."""
-        unsent = cancelled_ids.where(func.coalesce(Job.parked_sent, 0) == 0)
+        unsent = cancelled_ids.where(func.coalesce(Job.parked_sent, 0) == 0, none_sent())
+        dropped = self.db.execute(drop_stored_by_retry(execution_id, unsent))
         result = self.db.execute(wait_again(execution_id, unsent))
         returned = int(getattr(result, "rowcount", 0))
         if returned:
-            self.db.execute(add_waiting(execution_id, returned))
+            surplus = int(getattr(dropped, "rowcount", 0))
+            self.db.execute(add_waiting(execution_id, returned - surplus))
             logger.info(
                 "%d failed record(s) wait again: the run ended before they were run again",
                 returned,

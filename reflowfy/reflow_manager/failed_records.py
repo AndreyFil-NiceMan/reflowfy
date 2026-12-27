@@ -14,8 +14,10 @@ from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.sources.static import StaticSource
+from reflowfy.store.failed_rows import none_sent, retry_jobs
 from reflowfy.store.job_row import queued
 from reflowfy.store.models import Execution, FailedRecord, Job
+from reflowfy.store.states import JobState
 
 logger = logging.getLogger(__name__)
 
@@ -27,9 +29,12 @@ _READ_AT_ONCE = 100
 class Retried(NamedTuple):
     requeued: int
     left: int
-    """Failed records still waiting."""
+    """Failed records still waiting, but for those ``held``."""
     reopened: bool
     """The run had ended: it needs a new loop."""
+    held: int
+    """Failed again in a retry that has not sent anything yet. That job runs first: cancelled,
+    it gives back all it had, these included."""
 
 
 def failed_records(db: Session, execution_id: str, limit: int, offset: int) -> List[Dict[str, Any]]:
@@ -58,7 +63,21 @@ def retry_failed_records(db: Session, execution_id: str) -> Retried:
     """
     jobs = JobManager(db)
     jobs.lock_execution(execution_id)  # so no two retries take the same records
-    waiting = (FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id.is_(None))
+    all_waiting = (FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id.is_(None))
+    unsent = select(Job.job_id).where(
+        Job.job_id.in_(retry_jobs(execution_id)),
+        Job.state.not_in((*JobState.WENT_WELL, JobState.CANCELLED)),
+        none_sent(),
+    )
+    held = (
+        db.scalar(
+            select(func.count())
+            .select_from(FailedRecord)
+            .where(*all_waiting, FailedRecord.job_id.in_(unsent))
+        )
+        or 0
+    )
+    waiting = (*all_waiting, FailedRecord.job_id.not_in(unsent))
     total = db.scalar(select(func.count()).select_from(FailedRecord).where(*waiting)) or 0
     requeued = new_jobs = 0
     while requeued < min(total, MAX_RETRIED):
@@ -98,7 +117,7 @@ def retry_failed_records(db: Session, execution_id: str) -> Retried:
                 "jobs": new_jobs,
             },
         )
-    return Retried(requeued, total - requeued, reopened)
+    return Retried(requeued, total - requeued, reopened, held)
 
 
 def _new_job(db: Session, job_id: str, failed: List[FailedRecord]) -> None:

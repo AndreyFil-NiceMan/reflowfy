@@ -8,13 +8,41 @@ their retry went well nobody needs their contents: ``forget_sent``.
 
 from typing import Any, Dict, cast
 
-from sqlalchemy import Update, func, null, select, update
+from sqlalchemy import ColumnElement, Delete, Update, delete, func, null, select, update
 from sqlalchemy.orm import Session
 
 from reflowfy.store.models import Execution, FailedRecord, Job
 from reflowfy.store.states import JobState
 
 _JOBS_AT_ONCE = 100
+
+
+def none_sent() -> ColumnElement[bool]:
+    """A job no delivery of which sent a record."""
+    return func.coalesce(Job.processed_records, 0) == 0
+
+
+def retry_jobs(execution_id: str) -> Any:
+    """The ids of the run's jobs that run failed records again."""
+    return select(FailedRecord.retry_job_id).where(
+        FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id.is_not(None)
+    )
+
+
+def drop_stored_by_retry(execution_id: str, cancelled_jobs: Any) -> Delete:
+    """Deletes the records that ``cancelled_jobs`` set aside again, before ``wait_again`` gives
+    back all they had: with both, a record would wait, and be sent, twice. They are there although
+    the job sent nothing when it saved its plan first (``worker/parking.py``)."""
+    return (
+        delete(FailedRecord)
+        .where(
+            FailedRecord.execution_id == execution_id,
+            FailedRecord.job_id.in_(cancelled_jobs),
+            FailedRecord.job_id.in_(retry_jobs(execution_id)),
+            FailedRecord.retry_job_id.is_(None),
+        )
+        .execution_options(synchronize_session=False)
+    )
 
 
 def wait_again(execution_id: str, cancelled_jobs: Any) -> Update:

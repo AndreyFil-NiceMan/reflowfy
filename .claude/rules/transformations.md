@@ -221,13 +221,16 @@ reflowfy-docs `docs/operations/failed-records.md`.
   planning.
 - **A retry job cancelled before it sent anything gives its records back** (`store/failed_rows.py`),
   in the commit that cancels it. Three writers cancel a job, and each does it: `JobManager._cancel_unstarted`,
-  the worker's `_write_job_row` (rate stop) and `_wait_for_other_job`. One that had sent some does not.
+  the worker's `_write_job_row` (rate stop) and `_wait_for_other_job`. One that had sent some does not:
+  `parked_sent` alone does not tell (0 again once a job goes whole after a slice), `records_output` does.
+  What failed again in it goes first (`drop_stored_by_retry`), or it would wait twice. So that no other job
+  takes those meanwhile, `retry_failed_records` leaves them out (`held`, 409) until that job has sent some.
 - **All runs share `FAILED_RECORDS_MAX_MB`** (worker, 1024; 0: none): `size_bytes` of the rows whose
   `record` is still there, but for those a retry sent already. A retry job is not held to it, or a full
   limit could never be emptied. Read before the send without a lock: jobs ending together can pass it.
 - **A record that fails again has two rows with contents** (`forget_sent` deletes the old one's), on purpose.
   Emptying the old one as the new one is stored needs to know which it is, which a `record_type` check,
-  a hook that writes to records, and a job turned whole half way each hide: every try lost or repeated some. What is left of it: issue 293.
+  a hook that writes to records, and a job turned whole half way each hide: every try lost or repeated some.
 - **Contents are deleted as the run ends** (`end_execution` → `failed_rows.forget_sent`) for those whose
   retry job completed or was deduplicated: `record` becomes NULL and that job's payload loses its
   records. Not when the retry failed: `/retry-failed` and a cancel after it still need them. The rows

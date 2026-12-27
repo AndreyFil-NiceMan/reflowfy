@@ -557,6 +557,62 @@ async def test_failed_records_wait_again_when_their_retry_is_cancelled(case):
     sent.pop(made.run)
 
 
+async def _failed_whole(made: Any, worker: WorkerExecutor, monkeypatch: Any, **params: Any) -> Any:
+    """A retry of 2 and 6 with ten more, transformed whole, whose destination is down: 2 fails
+    again, which is saved with the plan, and nothing is sent. The job's payload."""
+    made.params = {"bad": [2, 6]}
+    await _to_the_end(made, worker)
+    retry = made.retry()
+    payload = {**retry.job_payload, "schema_version": 2}
+    payload["metadata"]["runtime_params"].update(bad=[2])
+    payload["source"]["config"]["records"] += [{"id": i} for i in range(20, 30)]
+
+    async def down(*_: Any, **__: Any) -> None:
+        raise ConnectionError("down")
+
+    another = WorkerExecutor(database_url=SQL_CONNECTION_URL)
+    with monkeypatch.context() as patched:
+        patched.setattr(SliceKeeps, "transform_per_slice", False)
+        patched.setattr(Keep, "send", down)
+        assert await another.execute_job(payload) is False
+    await another.close()
+    sent.pop(made.run)
+    made.db.query(Execution).filter_by(execution_id=made.run).update({"state": "failed"})
+    made.db.commit()
+    assert made.waiting == [[0], 1]
+    return payload
+
+
+async def test_a_cancelled_retry_gives_each_back_once(case, monkeypatch, reflow_client):
+    made, worker = case("keep", SliceKeeps.name)
+    payload = await _failed_whole(made, worker, monkeypatch)
+
+    answer = reflow_client.post(f"/executions/{made.run}/retry-failed-records")
+    assert answer.status_code == 409 and "not sent anything yet" in answer.json()["detail"]
+    made.db.query(Job).filter_by(job_id=payload["job_id"]).update({"state": "pending"})
+    made.db.query(Execution).filter_by(execution_id=made.run).update({"state": "running"})
+    made.db.commit()
+    cancelled = ReflowManager(made.db, execution_mode="local").cancel_execution(made.run)
+    assert cancelled is not None and cancelled.cancelled_jobs == 1
+    assert made.waiting == [[2, 6], 2]
+
+
+async def test_also_when_a_worker_had_it_in_hand(case, monkeypatch):
+    """Its bucket goes as the run ends, before the plan's first slice."""
+    made, worker = case("keep", SliceKeeps.name)
+    payload = await _failed_whole(made, worker, monkeypatch)
+    made.db.query(Job).filter_by(job_id=payload["job_id"]).update({"state": "pending"})
+    key = record_bucket_key(made.pipeline, made.run)
+    made.db.query(RateLimitState).filter_by(pipeline_name=key).delete()
+    made.db.commit()
+    another = WorkerExecutor(database_url=SQL_CONNECTION_URL)
+    assert await another.execute_job(payload) is True
+    await another.close()
+    made.db.expire_all()
+    assert made.db.get(Job, payload["job_id"]).state == "cancelled"
+    assert made.waiting == [[2, 6], 2] and made.run not in sent
+
+
 @pytest.mark.parametrize("in_hand", ["waits for its rate", "waits for another job"])
 async def test_and_when_a_worker_had_it_in_hand_but_sent_none(case, in_hand):
     made, worker = case("keep", SliceKeeps.name)
