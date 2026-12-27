@@ -1,12 +1,13 @@
 // Archaeologist: find a push pipeline's records in Elasticsearch instead of pasting them. A side
 // panel of three steps; what the last one approves is loaded into the run form (lib/runForm.ts).
-import { useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { createPortal, flushSync } from 'react-dom'
-import { Check, CircleAlert, CircleCheck, Pencil, Search } from 'lucide-react'
+import { useRef, useState, type FormEvent } from 'react'
+import { createPortal } from 'react-dom'
+import { Check, CircleAlert, CircleCheck, Search } from 'lucide-react'
 import { failure, searchRecords } from '../api/store'
 import type { FoundRecords, SearchableSource } from '../api/schema'
 import type { Pipeline } from '../api/types'
-import { num } from '../lib/format'
+import { num, plural } from '../lib/format'
+import { FormSteps, openStep, type FormStep } from './FormSteps'
 import { Drawer } from './overlays'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -15,8 +16,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Hint, Pick } from './controls'
 
-const STEPS = ['Where to look', 'Which documents', 'Check and load']
-const records = (n: number) => `${num(n)} ${n === 1 ? 'record' : 'records'}`
+const records = (n: number) => plural(n, 'record')
 
 /** The query as typed, or why it is not one. */
 function readQuery(text: string): { query: Record<string, unknown> | null; error: string } {
@@ -62,9 +62,8 @@ export function Archaeologist({ p, sources, open, onClose, loaded, gone, onLoad 
 
   /** Opens a step, at its first field or, when nothing was found, at the way back to the query. */
   const show = (to: number) => {
-    flushSync(() => setOpened(to))
-    const at = list.current
-    ;(at?.querySelector<HTMLElement>('.arch-form :is(input, textarea, button)') ?? at?.querySelector<HTMLElement>('li:nth-child(2) button'))?.focus()
+    const first = openStep(list, () => setOpened(to))
+    ;(first ?? list.current?.querySelector<HTMLElement>('li:nth-child(2) button'))?.focus()
   }
 
   /** Where to look, as it is typed. What the last search said was about another place. */
@@ -110,8 +109,7 @@ export function Archaeologist({ p, sources, open, onClose, loaded, gone, onLoad 
     }
   }
 
-  const said: ReactNode[] = [`${source} · ${index} · ${idField}`, query.replace(/\s+/g, ' ')]
-  const bodies = [
+  const where = (
     <>
       <Field>
         <FieldLabel htmlFor="arch-source">Elasticsearch source</FieldLabel>
@@ -141,7 +139,9 @@ export function Archaeologist({ p, sources, open, onClose, loaded, gone, onLoad 
       <Button type="submit" disabled={!source || !index.trim() || !idField.trim()}>
         Next: write the query
       </Button>
-    </>,
+    </>
+  )
+  const which = (
     <>
       <Field>
         <FieldLabel htmlFor="arch-query">
@@ -168,8 +168,12 @@ export function Archaeologist({ p, sources, open, onClose, loaded, gone, onLoad 
       <Button type="submit" disabled={busy || !query.trim()}>
         <Search /> {busy ? 'Searching…' : 'Find records'}
       </Button>
-    </>,
-    found && <Found found={found} />,
+    </>
+  )
+  const steps: FormStep[] = [
+    { name: 'Where to look', said: `${source} · ${index} · ${idField}`, body: where },
+    { name: 'Which documents', said: query.replace(/\s+/g, ' '), body: which, about: 'arch-count' },
+    { name: 'Check and load', said: '', body: found && <Found found={found} /> },
   ]
 
   return createPortal(
@@ -184,30 +188,7 @@ export function Archaeologist({ p, sources, open, onClose, loaded, gone, onLoad 
         </Alert>
       ) : (
         <form onSubmit={next} noValidate>
-          <ol className="arch-steps" ref={list}>
-            {STEPS.map((name, i) => {
-              const state = i < step ? 'done' : i === step ? 'now' : 'next'
-              return (
-                <li key={name} data-state={state} aria-current={state === 'now' ? 'step' : undefined}>
-                  <span className="arch-dot" aria-hidden="true">
-                    {state === 'done' ? <Check size={14} /> : i + 1}
-                  </span>
-                  <div className="arch-step">
-                    <div className="arch-step-head">
-                      <h3>{name}</h3>
-                      {state === 'done' && (
-                        <Button type="button" variant="outline" size="sm" aria-label={`Change: ${name}`} aria-describedby={i === 1 ? 'arch-count' : undefined} disabled={busy} onClick={() => show(i)}>
-                          <Pencil /> Change
-                        </Button>
-                      )}
-                    </div>
-                    {state === 'done' && <p className="mono arch-said">{said[i]}</p>}
-                    {state === 'now' && <div className="arch-form">{bodies[i]}</div>}
-                  </div>
-                </li>
-              )
-            })}
-          </ol>
+          <FormSteps steps={steps} at={step} busy={busy} list={list} onChange={show} />
         </form>
       )}
     </Drawer>,

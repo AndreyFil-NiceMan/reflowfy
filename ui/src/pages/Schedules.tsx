@@ -82,58 +82,61 @@ export function Schedules() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((s) => (
-                <TableRow key={idOf(s)} className="h-12 cursor-pointer data-open:bg-(--main-soft)" data-open={s === open || undefined} onClick={() => show(s)}>
-                  <TableCell>
-                    <button type="button" className="primary-cell cursor-pointer hover:underline" aria-haspopup="dialog">
-                      {s.pipeline_name}
-                    </button>
-                    <span className="ml-2 text-muted-foreground">{s.schedule_name}</span>
-                  </TableCell>
-                  <TableCell>{cronText(s.cron)}</TableCell>
-                  <TableCell>
-                    {scheduleStanding(s) === 'undeclared' ? (
-                      <span className="dim">Not in the code any more</span>
-                    ) : s.paused ? (
-                      <span className="flex items-center gap-1.5">
-                        <Pause size={13} className="shrink-0 text-warn" aria-hidden="true" />
-                        <span className="text-warn">Paused</span>
-                        {s.paused_reason && (
-                          <span className="max-w-64 truncate text-muted-foreground" title={s.paused_reason}>
-                            {s.paused_reason}
-                          </span>
-                        )}
-                      </span>
-                    ) : (
-                      <span className="num">
-                        in {countdown(s.next_run_at, now)} <span className="ml-1.5 text-muted-foreground">{dayClock(s.next_run_at)}</span>
-                      </span>
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    {s.last_execution_id ? (
-                      <RunLink id={s.last_execution_id} className="inline-flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                        {lastRunState(s, runs) && <StateBadge state={lastRunState(s, runs)!} />}
-                        <span className="dim">{ago(s.last_run_at, now)}</span>
-                      </RunLink>
-                    ) : (
-                      <span className="dim">Not yet</span>
-                    )}
-                  </TableCell>
-                  {/* The pause form is a child of the cell for React, so its clicks come through here too. */}
-                  <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
-                    {scheduleStanding(s) === 'undeclared' ? null : s.paused ? (
-                      <Button variant="outline" size="sm" onClick={() => resume(s)}>
-                        <Play /> Resume
-                      </Button>
-                    ) : (
-                      <PauseSchedule schedule={s} others={activeBeside(s)} button={<Button variant="outline" size="sm" />}>
-                        <Pause /> Pause
-                      </PauseSchedule>
-                    )}
-                  </TableCell>
-                </TableRow>
-              ))}
+              {rows.map((s) => {
+                const last = lastRunState(s, runs)
+                return (
+                  <TableRow key={idOf(s)} className="h-12 cursor-pointer data-open:bg-(--main-soft)" data-open={s === open || undefined} onClick={() => show(s)}>
+                    <TableCell>
+                      <button type="button" className="primary-cell cursor-pointer hover:underline" aria-haspopup="dialog">
+                        {s.pipeline_name}
+                      </button>
+                      <span className="ml-2 text-muted-foreground">{s.schedule_name}</span>
+                    </TableCell>
+                    <TableCell>{cronText(s.cron)}</TableCell>
+                    <TableCell>
+                      {scheduleStanding(s) === 'undeclared' ? (
+                        <span className="dim">Not in the code any more</span>
+                      ) : s.paused ? (
+                        <span className="flex items-center gap-1.5">
+                          <Pause size={13} className="shrink-0 text-warn" aria-hidden="true" />
+                          <span className="text-warn">Paused</span>
+                          {s.paused_reason && (
+                            <span className="max-w-64 truncate text-muted-foreground" title={s.paused_reason}>
+                              {s.paused_reason}
+                            </span>
+                          )}
+                        </span>
+                      ) : (
+                        <span className="num">
+                          in {countdown(s.next_run_at, now)} <span className="ml-1.5 text-muted-foreground">{dayClock(s.next_run_at)}</span>
+                        </span>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      {s.last_execution_id ? (
+                        <RunLink id={s.last_execution_id} className="inline-flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                          {last && <StateBadge state={last} />}
+                          <span className="dim">{ago(s.last_run_at, now)}</span>
+                        </RunLink>
+                      ) : (
+                        <span className="dim">Not yet</span>
+                      )}
+                    </TableCell>
+                    {/* The pause form is a child of the cell for React, so its clicks come through here too. */}
+                    <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
+                      {scheduleStanding(s) === 'undeclared' ? null : s.paused ? (
+                        <Button variant="outline" size="sm" onClick={() => resume(s)}>
+                          <Play /> Resume
+                        </Button>
+                      ) : (
+                        <PauseSchedule schedule={s} others={activeBeside(s)} button={<Button variant="outline" size="sm" />}>
+                          <Pause /> Pause
+                        </PauseSchedule>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
             </TableBody>
           </Table>
         )}

@@ -1,4 +1,5 @@
 import type { Execution, ExecutionState, Pipeline, Schedule } from '../api/types'
+import { isOpen } from './states'
 
 /** A schedule the manager did not find in the project at its last start keeps its row, with the
  * time it would have run next. It never fires, paused or not. */
@@ -34,10 +35,11 @@ export interface PipelineRuns {
 
 export type Standing = 'all' | 'failed' | 'running' | 'paused' | 'never'
 
-const OPEN = new Set<ExecutionState | null>(['pending', 'running', 'paused'])
+/** A last run whose state is not known counts as ended. */
+const lastOpen = (last?: LastRun): boolean => last !== undefined && last.state !== null && isOpen(last.state)
 
 /** Open runs older than the last one, which itself shows only its own state. */
-export const olderOpen = ({ open, last }: PipelineRuns): number => open - (last && OPEN.has(last.state) ? 1 : 0)
+export const olderOpen = ({ open, last }: PipelineRuns): number => open - (lastOpen(last) ? 1 : 0)
 
 /** Whether a pipeline belongs under a choice of the list's state filter. Failing: jobs of its last run
  * failed, also while that run goes on. Running: any run of it is open, not only the last. */
@@ -45,7 +47,7 @@ export function stands(p: Pipeline, runs: PipelineRuns | undefined, as: Standing
   if (as === 'all') return true
   if (as === 'never') return !runs?.last
   if (as === 'paused') return p.schedules.some((s) => s.paused)
-  if (as === 'running') return runs !== undefined && (runs.open > 0 || OPEN.has(runs.last?.state ?? null))
+  if (as === 'running') return runs !== undefined && (runs.open > 0 || lastOpen(runs.last))
   return runs?.last !== undefined && (runs.last.state === 'failed' || runs.last.failed_jobs > 0)
 }
 

@@ -8,8 +8,9 @@ import type { ArchivedDlqJob, Execution, Pipeline } from '../api/types'
 import { useLeaving } from '../lib/addressParams'
 import { dayClock, shortId } from '../lib/format'
 import { useRunForm, type Prefill } from '../lib/runForm'
+import { startedAt } from '../lib/timeline'
 import { Drawer, useToast, useUnsaved } from './overlays'
-import { LimitFields, ParamFields, ReasonField, WhenField } from './RunFields'
+import { ExtraParams, LimitFields, ParamFields, ReasonField, WhenField } from './RunFields'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Button } from '@/components/ui/button'
@@ -154,7 +155,7 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
                 { value: '', label: 'Start from the defaults' },
                 ...recent.map((e) => ({
                   value: e.execution_id,
-                  label: `${name ? '' : `${e.pipeline_name} · `}${shortId(e.execution_id)} · ${dayClock(e.created_at)} · ${e.state}`,
+                  label: `${name ? '' : `${e.pipeline_name} · `}${shortId(e.execution_id)} · ${dayClock(startedAt(e))} · ${e.state}`,
                 })),
               ]}
             />
@@ -175,6 +176,7 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
             </p>
           )}
           <ParamFields p={p} form={form} />
+          <ExtraParams p={p} form={form} />
         </fieldset>
       )}
       <LimitFields p={p} form={form} />

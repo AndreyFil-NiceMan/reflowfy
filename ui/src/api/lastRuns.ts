@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { PipelineRuns } from '../lib/pipelines'
 import { isOpen } from '../lib/states'
+import { startedAt } from '../lib/timeline'
 import * as historyRead from './history'
 import * as live from './live'
 import { newestFirst, useMaxRangeDays, useStore } from './store'
@@ -59,14 +60,14 @@ export function useLastRuns(): LastRuns {
 }
 
 /** `rows`: the runs Postgres holds, of one that is there twice the newer reading first. */
-export function lastRuns(rows: Execution[], history: Map<string, PipelineHistory> | null, schedules: Schedule[]): Map<string, PipelineRuns> {
+function lastRuns(rows: Execution[], history: Map<string, PipelineHistory> | null, schedules: Schedule[]): Map<string, PipelineRuns> {
   const of = new Map<string, PipelineRuns>()
   const ended = new Map<string, number>()
   const seen = new Set<string>()
   for (const e of [...rows].sort(newestFirst)) {
     if (seen.has(e.execution_id)) continue
     seen.add(e.execution_id)
-    const known = of.get(e.pipeline_name) ?? { last: { state: e.state, at: e.created_at, failed_jobs: e.jobs.failed, kept: true }, open: 0 }
+    const known = of.get(e.pipeline_name) ?? { last: { state: e.state, at: startedAt(e), failed_jobs: e.jobs.failed, kept: true }, open: 0 }
     of.set(e.pipeline_name, { ...known, open: known.open + (isOpen(e.state) ? 1 : 0) })
     if (e.completed_at) ended.set(e.pipeline_name, Math.max(ended.get(e.pipeline_name) ?? 0, Date.parse(e.completed_at)))
   }

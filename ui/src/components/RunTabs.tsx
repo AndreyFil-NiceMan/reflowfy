@@ -2,14 +2,17 @@
 import { ArrowRight, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react'
 import * as live from '../api/live'
 import { jobTotal, mockFindJob, useJobs, useStore, type useErrorGroups } from '../api/store'
-import type { Execution, Job, JobState } from '../api/types'
+import { JOB_STATES, type Execution, type Job } from '../api/types'
 import { useHistory } from '../api/useHistory'
 import { useAddressParams } from '../lib/addressParams'
+import { neverRetried } from '../lib/errorTypes'
 import { stringify } from '../lib/exactJson'
 import { ago, duration, fullTime, num, plural, short, shortId } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { noJobs, type NoJobs } from '../lib/noJobs'
 import { endHook } from '../lib/pipelines'
+import { viewOf } from '../lib/runAddress'
+import { isJobOver } from '../lib/states'
 import { Empty, Skeleton, StateBadge, stateLabel, useNow } from './bits'
 import { Segmented } from './controls'
 import type { SetSpot } from './ExecutionPanel'
@@ -35,17 +38,21 @@ const NO_JOBS: Record<NoJobs, { title: string; text: string }> = {
   unplanned: { title: 'Planning did not finish', text: 'The run ended before all its jobs were created, and none was saved.' },
 }
 
-/** The page of jobs the address asks for, or the last one there is by now. */
-function useJobPage(e: Execution) {
+/** The page of jobs the address asks for, or the last one there is by now. Read only while the list
+ * or a job of it is on the screen. */
+export function useJobPage(e: Execution) {
   const [params] = useAddressParams()
-  const filter = (params.get('jobs') ?? 'all') as JobState | 'all'
+  const filter = JOB_STATES.find((s) => s === params.get('jobs')) ?? 'all'
+  const shown = viewOf(params) === 'jobs' || params.has('job')
   const pages = Math.max(1, Math.ceil(jobTotal(e, filter) / JOB_PAGE))
   const page = Math.min(pages, Math.max(1, Math.trunc(Number(params.get('jp'))) || 1))
-  return { filter, page, pages, ...useJobs(e, filter, (page - 1) * JOB_PAGE, JOB_PAGE) }
+  return { filter, page, pages, ...useJobs(shown ? e : undefined, filter, (page - 1) * JOB_PAGE, JOB_PAGE) }
 }
 
-export function JobsTab({ e, unread, set }: { e: Execution; unread: boolean; set: SetSpot }) {
-  const { filter, page, pages, jobs, total, loading, error, again } = useJobPage(e)
+type JobPage = ReturnType<typeof useJobPage>
+
+export function JobsTab({ e, read, unread, set }: { e: Execution; read: JobPage; unread: boolean; set: SetSpot }) {
+  const { filter, page, pages, jobs, total, loading, error, again } = read
   const empty = noJobs(e)
   return (
     <Card className="gap-0 py-0" render={<section />} aria-label="Jobs">
@@ -161,7 +168,7 @@ export function ErrorsTab({ e, errors, ask, set }: { e: Execution; errors: Retur
         <CardTitle className="error-type">
           <i aria-hidden="true" />
           <h3>{g.error_type}</h3>
-          {['PermanentDestinationError', 'RecordValidationError', 'StepOutputError'].includes(g.error_type) && <Badge variant="secondary">never retried by job_retry</Badge>}
+          {neverRetried(g.error_type) && <Badge variant="secondary">never retried by job_retry</Badge>}
         </CardTitle>
         <CardDescription className="num">
           <b className="text-fail">{num(g.count)}</b> {g.count === 1 ? 'job' : 'jobs'} · first {ago(g.first_seen, now)} · last {ago(g.last_seen, now)}
@@ -370,10 +377,9 @@ export function TimelineTab({ e }: { e: Execution }) {
 }
 
 /** One job, over its run's panel. */
-export function JobPanel({ e, set }: { e: Execution; set: SetSpot }) {
+export function JobPanel({ e, page, set }: { e: Execution; page: JobPage; set: SetSpot }) {
   const [params] = useAddressParams()
   const id = params.get('job')
-  const page = useJobPage(e)
   const onPage = page.jobs.find((j) => j.job_id === id)
   // A job of another page or filter (a sample, a link): read on its own, again while it runs.
   const elsewhere = useHistory<Job | null>(
@@ -381,7 +387,7 @@ export function JobPanel({ e, set }: { e: Execution; set: SetSpot }) {
     () => live.read.job(e.execution_id, id ?? ''),
     () => (id ? mockFindJob(e, id) : null),
     id !== null && !page.loading && !onPage,
-    (j) => (j && ['pending', 'dispatched', 'running'].includes(j.state) ? 3000 : null),
+    (j) => (j && !isJobOver(j.state) ? 3000 : null),
   )
   const job = onPage ?? elsewhere.data
   return (
@@ -397,7 +403,7 @@ export function JobPanel({ e, set }: { e: Execution; set: SetSpot }) {
             executionId={job.execution_id}
             jobId={job.job_id}
             from={job.created_at}
-            to={['completed', 'failed', 'deduplicated', 'cancelled'].includes(job.state) ? job.updated_at : null}
+            to={isJobOver(job.state) ? job.updated_at : null}
           />
         )
       }

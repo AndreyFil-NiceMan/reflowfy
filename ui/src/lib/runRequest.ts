@@ -3,7 +3,7 @@ import { url } from '../api/client'
 import { foundBody, runRequest, scheduleBody } from '../api/live'
 import type { ExecutionMode, Pipeline } from '../api/types'
 import { stringify } from './exactJson'
-import { num } from './format'
+import { num, plural } from './format'
 import { noRoute } from './pipelines'
 import type { RunForm } from './runForm'
 
@@ -30,10 +30,10 @@ const BRIEF = 80
 function brief(v: unknown, depth = 0): string {
   const text = stringify(v)
   if (text.length <= BRIEF || typeof v === 'number') return text
-  if (Array.isArray(v)) return `[… ${num(v.length)} ${v.length === 1 ? 'item' : 'items'}]`
+  if (Array.isArray(v)) return `[… ${plural(v.length, 'item')}]`
   if (typeof v !== 'object' || v === null) return `"… ${num(text.length)} characters"`
   const entries = Object.entries(v)
-  if (depth > 1) return `{… ${num(entries.length)} ${entries.length === 1 ? 'key' : 'keys'}}`
+  if (depth > 1) return `{… ${plural(entries.length, 'key')}}`
   const pad = '  '.repeat(depth + 1)
   return `{\n${entries.map(([k, x]) => `${pad}${JSON.stringify(k)}: ${brief(x, depth + 1)}`).join(',\n')}\n${'  '.repeat(depth)}}`
 }

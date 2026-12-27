@@ -317,6 +317,15 @@ describe('the steps of an attempt', () => {
     ])
   })
 
+  it('say no records for a job that kept only the times, and take them from its trace', () => {
+    const row = job({ state: 'completed', stats: { records_input: 5, records_output: 4, records_deduplicated: 1, transformation_times: { stamp: 0.25 } } })
+    const stamp = (spans: Parameters<typeof jobSteps>[1]) => jobSteps(row, spans).rows.find((r) => r.name === 'stamp')
+    expect(stamp(null)).toMatchObject({ records_in: null, records_out: null, ms: 250 })
+    expect(jobSteps(row, null).rows.find((r) => r.name === 'Remove duplicates')).toMatchObject({ records_in: null, records_out: null })
+    const spans = [span('r', null, 'process_job', 0, 100), span('s', 'r', 'transform stamp', 5, 45, { attributes: { records_in: '5', records_out: '4' } })]
+    expect(stamp(spans)).toMatchObject({ records_in: 5, records_out: 4 })
+  })
+
   it('keeps a span whose name it does not know, and what it cannot word', () => {
     const { rows } = jobSteps(null, [span('x', 'gone', 'something new', 0, 1, { attributes: { waiting: 'True' } })])
     expect(rows).toMatchObject([{ name: 'something new', details: [['waiting', 'True']] }])

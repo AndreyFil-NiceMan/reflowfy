@@ -6,6 +6,7 @@ import { EVERY_RUN } from '../api/executionQuery'
 import type { Schedule } from '../api/types'
 import { ago, clock, countdown, cronText, dayClock, dayWord, duration, plural } from '../lib/format'
 import { scheduleStanding } from '../lib/pipelines'
+import { lengthOf, startedAt } from '../lib/timeline'
 import { Empty, ParamTags, Skeleton, StateBadge } from './bits'
 import { RunLink } from './RunLink'
 import { ExecutionPanel } from './ExecutionPanel'
@@ -137,7 +138,7 @@ function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Sch
                   <TableRow key={e.execution_id}>
                     <TableCell>
                       <RunLink id={e.execution_id} className="primary-cell num">
-                        {dayClock(e.created_at)}
+                        {dayClock(startedAt(e))}
                       </RunLink>
                     </TableCell>
                     <TableCell>
@@ -145,7 +146,7 @@ function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Sch
                     </TableCell>
                     <TableCell className="num text-right">{e.records_known ? plural(e.records_out, 'record') : ''}</TableCell>
                     <TableCell className="num text-right text-muted-foreground">
-                      {e.completed_at ? duration(Date.parse(e.completed_at) - Date.parse(e.started_at ?? e.created_at)) : 'Not finished'}
+                      {e.completed_at ? duration(lengthOf(e, now)) : 'Not finished'}
                     </TableCell>
                   </TableRow>
                 ))}

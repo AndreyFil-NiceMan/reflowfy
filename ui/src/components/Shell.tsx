@@ -70,6 +70,8 @@ export function Shell() {
   const dark = useDark()
   const running = useStore((s) => s.executions.filter((e) => e.state === 'running' || e.state === 'pending').length)
   const failing = useStore(failedRecently)
+  // More than those read may be due.
+  const dueMore = useStore((s) => s.dlq_unread > 0)
   const due = useStore((s) => s.dlq.filter((d) => Date.parse(d.scheduled_for) <= Date.now()).length)
   const paused = useStore((s) => s.schedules.filter((x) => scheduleStanding(x) === 'paused').length)
   const source = useStore((s) => s.source)
@@ -108,7 +110,7 @@ export function Shell() {
         <Pause aria-hidden="true" /> {paused}
       </SidebarMenuBadge>
     ),
-    '/dlq': due > 0 && <SidebarMenuBadge aria-label={`${due} due`}>{due}</SidebarMenuBadge>,
+    '/dlq': due > 0 && <SidebarMenuBadge aria-label={`${dueMore ? 'at least ' : ''}${due} due`}>{due}{dueMore && '+'}</SidebarMenuBadge>,
   }
   const link = ({ to, label, icon: Icon }: ConsolePage) => (
     <SidebarMenuItem key={to}>
@@ -178,12 +180,9 @@ export function Shell() {
           )}
           <div className="rail-env grid gap-0.5 rounded-lg border p-2.5 text-muted-foreground">
             {source === 'mock' ? (
-              <>
-                <span>
-                  <strong className="text-foreground">Demo</strong> · no API here
-                </span>
-                <span>reflowfy 1.1.14 (mock)</span>
-              </>
+              <span>
+                <strong className="text-foreground">Demo</strong> · no API here
+              </span>
             ) : source === 'probing' ? (
               <span>
                 <strong className="text-foreground">Connecting</strong>

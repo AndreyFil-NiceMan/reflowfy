@@ -6,7 +6,11 @@ export interface Place {
   search: string
 }
 
-export type RunView = 'overview' | 'jobs' | 'errors' | 'lineage' | 'hooks' | 'params'
+const RUN_VIEWS = ['overview', 'jobs', 'errors', 'lineage', 'hooks', 'params'] as const
+export type RunView = (typeof RUN_VIEWS)[number]
+
+/** The tab an address asks for; the first one when it names none there is. */
+export const viewOf = (params: URLSearchParams): RunView => RUN_VIEWS.find((v) => v === params.get('view')) ?? 'overview'
 
 export interface RunSpot {
   view?: RunView

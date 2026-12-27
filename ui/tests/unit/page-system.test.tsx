@@ -1,7 +1,7 @@
 import { screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { DLQ } from '../../src/api/mockData'
-import { fakeApi, history, historyStatus, noApi, processUsage, systemHealth } from './fakeApi'
+import { dlqRow, fakeApi, history, historyStatus, noApi, processUsage, systemHealth } from './fakeApi'
 import { onSource, renderAt, titled } from './render'
 
 const stat = (k: string) => screen.getByText(k).closest('[data-slot=card]') as HTMLElement
@@ -48,6 +48,17 @@ describe('System on the API', () => {
     expect(region('History sync')).toHaveTextContent('Needs analytics (ClickHouse history)')
     expect(region('Processes')).toHaveTextContent('Needs telemetry (the collector)')
     expect(stat('DLQ depth')).toHaveTextContent('0 due now')
+  })
+})
+
+describe('System counts the DLQ', () => {
+  it('with the runs beyond those it reads', async () => {
+    const api = fakeApi()
+    api.db.dlq = Array.from({ length: 612 }, (_, i) => dlqRow({ id: i + 1, scheduled_at: '2026-12-01T10:00:00' }))
+    await renderAt('/system')
+    await onSource('live')
+    expect(stat('DLQ depth')).toHaveTextContent('612at least 500 due now')
+    expect(screen.getByLabelText('at least 500 due')).toHaveTextContent('500+')
   })
 })
 

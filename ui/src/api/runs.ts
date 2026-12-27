@@ -2,15 +2,15 @@
 // error types in it, from Postgres or, for older days, the ClickHouse history. The store holds the newest runs and
 // keeps them current; what a window needs beyond those is read here, page by page.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { neverRetried } from '../lib/errorTypes'
+import { useSettled } from '../lib/settled'
 import { isOpen } from '../lib/states'
 import type { Bucket, Totals, Window } from '../lib/timeline'
-import { DAY, HOUR, MIN, floorTo, jobsIn, startOf } from '../lib/timeline'
-import { errorsFromManager, type ErrorRow } from './errorRows'
+import { DAY, HOUR, MIN, floorTo, jobsIn } from '../lib/timeline'
+import { errorsFromManager, errorsOf, type ErrorRow } from './errorRows'
 import { call, serverNow } from './client'
 import * as historyRead from './history'
 import * as live from './live'
-import { errorsFor, useMaxRangeDays, useStore } from './store'
+import { useMaxRangeDays, useStore } from './store'
 import type { Execution } from './types'
 import { useHistory } from './useHistory'
 
@@ -21,6 +21,8 @@ const MOST_PAGES = 10
 const LONG = DAY
 
 const nobody = new Set<string>()
+/** What the lists of runs are ordered and cut by, which is not when a run began. */
+const createdAt = (e: Execution) => Date.parse(e.created_at)
 const iso = (t: number) => new Date(t).toISOString()
 
 /** How far back a window may reach: a day of finished runs in Postgres, the history past that. */
@@ -89,7 +91,7 @@ export function useRuns([from, to]: Window, now: number): RunsRead {
   const hi = Math.min(to, now)
   // Every run created since then is in the store, so a window that follows the clock is read once:
   // it has the newest page of those Postgres holds, which keeps a finished run for a day.
-  const newest = Math.max(now - DAY, inStore.length < PAGE ? -Infinity : startOf(inStore[PAGE - 1]))
+  const newest = Math.max(now - DAY, inStore.length < PAGE ? -Infinity : createdAt(inStore[PAGE - 1]))
   // Or for less (EXECUTION_RETENTION_HOURS): a run gone from the store that should still be there
   // was purged, and only a new read has it, as it ended. So does one read while it was still open.
   const [losses, setLosses] = useState(0)
@@ -100,7 +102,7 @@ export function useRuns([from, to]: Window, now: number): RunsRead {
       const copy = read?.runs.get(e.execution_id)
       return copy !== undefined && isOpen(copy.state)
     }
-    if (held.current.some((e) => !here.has(e.execution_id) && (startOf(e) > newest || outdated(e)))) setLosses((n) => n + 1)
+    if (held.current.some((e) => !here.has(e.execution_id) && (createdAt(e) > newest || outdated(e)))) setLosses((n) => n + 1)
     held.current = inStore
     // Compared when the store changes, not as the clock moves on.
   }, [inStore])
@@ -129,7 +131,7 @@ export function useRuns([from, to]: Window, now: number): RunsRead {
       readPages(earliest, hi, serverNow() - reach, history, (rows, more) => {
         if (!alive) return false
         for (const e of rows) runs.set(e.execution_id, e)
-        since = more && rows.length ? startOf(rows[rows.length - 1]) : lo
+        since = more && rows.length ? createdAt(rows[rows.length - 1]) : lo
         // What was on the screen stays until the last page.
         setRead((last) => ({ ...base, runs: new Map([...(last?.runs ?? []), ...runs]), since, done: false }))
         return true
@@ -160,16 +162,17 @@ export function useRuns([from, to]: Window, now: number): RunsRead {
   return { runs, loading: !covered && !read?.error, error: read?.error ?? null, since: Math.min(read?.since ?? Infinity, newest) }
 }
 
-/** Whether `key` has stood still for a moment: zooming with the wheel passes through many
- * windows, and only the one it stops at is asked about, and drawn off the screen too. */
-export function useSettled(key: string): boolean {
-  const [settled, setSettled] = useState(key)
-  useEffect(() => {
-    if (settled === key) return
-    const t = window.setTimeout(() => setSettled(key), 250)
-    return () => window.clearTimeout(t)
-  }, [key, settled])
-  return settled === key
+/** What the server is asked about a window: its start within reach, its end once that is past (null:
+ * it goes on), and the text it is known by. `since`: the start by the clock, as time goes on. */
+function askedOf([from, to]: Window, following: boolean, now: number, reach: number) {
+  const start = Math.max(from, now - reach)
+  const end = !following && to < now ? to : null
+  return {
+    start,
+    end,
+    key: following ? `last ${to - from}` : `${Math.round(from)}-${end === null ? 'now' : Math.round(end)}`,
+    since: (clock: number) => (following ? clock - (now - start) : start),
+  }
 }
 
 // ---- Error types in a window ---------------------------------------------------------------------
@@ -180,34 +183,19 @@ const PARTS = 24
 const managerErrors = (from: number, to: number | null): Promise<ErrorRow[]> =>
   call('GET /stats/errors', {}, { query: { since: iso(from), until: to === null ? null : iso(to), parts: PARTS } }).then((r) => errorsFromManager(r.groups))
 
-/** The demo's: the errors of the runs in the window. */
-function errorsOfRuns(runs: Execution[], window: Window, now: number): ErrorRow[] {
-  const rows = new Map<string, ErrorRow>()
-  for (const e of runs) {
+/** The demo's: the errors of the runs in the window, each with the window's share of its failures. */
+const errorsOfRuns = (runs: Execution[], window: Window, now: number): ErrorRow[] =>
+  errorsOf(runs, (e) => {
     const { failed } = jobsIn(e, window, now)
-    if (failed === 0) continue
+    if (failed === 0) return null
     const [from, end] = [window[0], Math.min(window[1], now)]
     const part = (end - from) / PARTS
-    const each = (count: number) => Array.from({ length: PARTS }, (_, i) => (count * jobsIn(e, [from + i * part, from + (i + 1) * part], now).failed) / failed)
-    for (const g of errorsFor(e)) {
-      const count = Math.round((g.count * failed) / e.jobs.failed)
-      const row = rows.get(g.error_type)
-      const sample = { execution_id: e.execution_id, job_id: g.sample_job_id }
-      if (!row)
-        rows.set(g.error_type, { error_type: g.error_type, message: g.message, failures: count, failed_jobs: count, pipelines: [e.pipeline_name], affected_runs: 1, first_seen: g.first_seen, last_seen: g.last_seen, sample, series: each(count), retried: !neverRetried(g.error_type) })
-      else {
-        row.failed_jobs += count
-        row.failures += count
-        row.series = each(count).map((n, i) => n + row.series[i])
-        row.affected_runs += 1
-        if (!row.pipelines.includes(e.pipeline_name)) row.pipelines.push(e.pipeline_name)
-        if (g.first_seen < row.first_seen) row.first_seen = g.first_seen
-        if (g.last_seen > row.last_seen) row.last_seen = g.last_seen
-      }
+    const shares = Array.from({ length: PARTS }, (_, i) => jobsIn(e, [from + i * part, from + (i + 1) * part], now).failed / failed)
+    return (failures) => {
+      const count = Math.round((failures * failed) / e.jobs.failed)
+      return { count, series: shares.map((share) => count * share) }
     }
-  }
-  return [...rows.values()]
-}
+  })
 
 /** Failed jobs of the window by error type, most first: Postgres for the last day, the history
  * for anything older. */
@@ -215,23 +203,20 @@ export function useErrorsIn(window: Window, following: boolean, runs: Execution[
   const live = useStore((s) => s.source === 'live')
   const history = useStore((s) => s.source === 'live' && s.history !== null)
   const reach = useReach()
-  const [from, to] = window
-  const start = Math.max(from, now - reach)
-  const ended = !following && to < now
+  const { start, end, key, since } = askedOf(window, following, now, reach)
   const old = history && start < now - DAY
-  const key = following ? `last ${to - from}` : `${Math.round(from)}-${ended ? Math.round(to) : 'now'}`
-  const settled = useSettled(key) || !live
+  // Zooming with the wheel passes through many windows: the one it stops at is asked about.
+  const settled = useSettled(key) === key || !live
   const read = useHistory(
     `errors ${key} ${old}`,
     () => {
-      // Asked again as time goes on, so the start is taken from the clock at each call.
-      const since = following ? serverNow() - (now - start) : start
-      return old ? historyRead.errorsBetween(ended ? { from: iso(since), to: iso(to) } : { from: iso(since) }) : managerErrors(since, ended ? to : null)
+      const from = since(serverNow())
+      return old ? historyRead.errorsBetween(end === null ? { from: iso(from) } : { from: iso(from), to: iso(end) }) : managerErrors(from, end)
     },
     () => errorsOfRuns(runs, window, now),
     // A range that has not begun has no errors yet, and the server refuses a start after its now.
-    settled && from < now,
-    () => (ended ? null : old ? 60_000 : 10_000),
+    settled && window[0] < now,
+    () => (end !== null ? null : old ? 60_000 : 10_000),
   )
   const rows = useMemo(() => [...(read.data ?? [])].sort((a, b) => b.failed_jobs - a.failed_jobs), [read.data])
   return { ...read, loading: read.loading || !settled, rows }
@@ -293,22 +278,19 @@ export function useCounted([from, to]: Window, following: boolean, now: number):
   const history = useStore((s) => s.source === 'live' && s.history !== null)
   const reach = useReach()
   const byHistory = history && to - from >= LONG
-  const start = Math.max(from, now - reach)
+  const { start, end, key: window, since } = askedOf([from, to], following, now, reach)
   const wanted = live && from < now && (byHistory || start >= now - DAY)
-  const ended = !following && to < now
-  const key = `counted ${byHistory} ${following ? `last ${to - from}` : `${Math.round(from)}-${ended ? Math.round(to) : 'now'}`}`
-  const settled = useSettled(key)
+  const key = `counted ${byHistory} ${window}`
+  const settled = useSettled(key) === key
   const read = useHistory(
     key,
     () => {
-      // Asked again as time goes on, so a window that follows the clock is taken from it.
       const clock = serverNow()
-      const since = following ? clock - (now - start) : start
-      return byHistory ? countedByHistory(since, ended ? to : clock, clock - reach) : countedByManager(since, ended ? to : null, clock)
+      return byHistory ? countedByHistory(since(clock), end ?? clock, clock - reach) : countedByManager(since(clock), end, clock)
     },
     () => null,
     wanted && settled,
-    () => (ended ? null : byHistory ? 60_000 : 10_000),
+    () => (end !== null ? null : byHistory ? 60_000 : 10_000),
   )
   const counting = wanted && (!settled || read.loading)
   const [last, setLast] = useState<Counted | null>(null)

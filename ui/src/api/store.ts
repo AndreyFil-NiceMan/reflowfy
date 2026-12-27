@@ -34,7 +34,7 @@ export function setLevel(level: DataLevel) {
   commit({ level })
 }
 
-/** The history sync runs every 10 s on the manager; the mock stamps it on the same beat. */
+/** For tests: as if the history had been copied just now. */
 export function markSynced() {
   commit({ synced_at: Date.now() })
 }
@@ -267,7 +267,7 @@ const pollDay = inOrder(async () => {
   }
 })
 
-export const RECENT_HOURS = 6
+const RECENT_HOURS = 6
 const pollFailed = inOrder(async () => {
   const rows = await live.read.failedSince(new Date(serverNow() - RECENT_HOURS * 3600_000).toISOString())
   return () => commit({ failed_recently: rows.map((r) => ({ id: r.execution_id, at: live.iso(r.created_at) ?? '' })) })

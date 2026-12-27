@@ -415,8 +415,10 @@ def _position(row: Mapping[str, Any], order: RunOrder, now: datetime) -> RunPosi
     else:
         value = datetime.fromisoformat(row["created_at"])
         if order.sort == "duration":
-            ended = row["completed_at"]
+            started, ended = row["started_at"], row["completed_at"]
             end = to_ms(now)
+            if started and to_ms(datetime.fromisoformat(started)) <= end:
+                value = datetime.fromisoformat(started)
             if ended:
                 end = min(end, datetime.fromisoformat(ended))
             value = (end - value) // MILLISECOND

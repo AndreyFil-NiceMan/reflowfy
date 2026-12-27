@@ -1,10 +1,11 @@
 // What a person can do to a run: the buttons at the top of its panel, and what each asks first.
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { Ban, CalendarPlus, ChevronDown, ExternalLink, History, OctagonX, Pause, Play, RotateCcw } from 'lucide-react'
-import { kibanaLogsUrl } from '../api/analytics'
+import { kibanaLogsUrl } from '../lib/kibana'
 import { ActionError, cancelExecution, failure, forceFail, historyBehind, pauseExecution, resumeExecution, retryFailed, retryFailedRecords, useStore } from '../api/store'
 import type { ErrorGroup, Execution } from '../api/types'
 import { num, plural } from '../lib/format'
+import { isOver } from '../lib/states'
 import { ActionMenu, Pick, type Action } from './controls'
 import { useKibanaUrl } from './levels'
 import { Dialog, useToast } from './overlays'
@@ -18,8 +19,6 @@ import { Input } from '@/components/ui/input'
 /** `type`: the error type to retry (ErrorGroup.retry_type), or null for every failed job.
  * `behind`: the manager refused it, for the history does not hold those failures yet. */
 export type Ask = { kind: 'cancel' | 'fail' | 'queue' | 'rerun' } | { kind: 'retry'; type: string | null; behind?: boolean }
-
-export const isOver = (e: Execution) => ['completed', 'failed', 'cancelled'].includes(e.state)
 
 export interface RunAct {
   /** The run has an action under way. */
@@ -55,7 +54,7 @@ export function useRunAct(id: string | null): RunAct {
 export function RunActions({ e, act, ask }: { e: Execution; act: RunAct; ask: (what: Ask) => void }) {
   const registered = useStore((s) => s.pipelines.some((p) => p.name === e.pipeline_name))
   const kibana = useKibanaUrl()
-  const over = isOver(e)
+  const over = isOver(e.state)
   const canRetry = e.jobs.failed > 0 && e.state !== 'paused'
   const recordsWait = e.records_failed > 0 && e.state !== 'paused' && e.plan_complete
   const retryRecords = (click: MouseEvent | null) =>

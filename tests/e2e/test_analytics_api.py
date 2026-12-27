@@ -531,7 +531,8 @@ class TestTheListsOfRuns:
 
         def value(row: Dict[str, Any], sort: str) -> Any:
             if sort == "duration":
-                start_at, end = (row[k] and _utc(row[k]) for k in ("created_at", "completed_at"))
+                start_at = _utc(row["started_at"] or row["created_at"])
+                end = row["completed_at"] and _utc(row["completed_at"])
                 return (
                     (end or datetime.max.replace(tzinfo=timezone.utc)) - start_at
                 ).total_seconds()
@@ -575,7 +576,9 @@ class TestTheListsOfRuns:
         }
         # Each filter's counts leave out that filter itself.
         counts = _get(api, counted, state="failed", **asked)
-        assert counts["total"] == 1 and counts["pipelines"] == {PIPELINE: 1}
+        # Tests of other files fail runs of their own pipelines meanwhile.
+        own = {p: n for p, n in counts["pipelines"].items() if p in self.PIPELINES}
+        assert counts["total"] == 1 and own == {PIPELINE: 1}
         assert sum(counts["states"].values()) == len(everything)
         assert counts["states"]["paused"] == 1 and counts["jobs"] == {"failed": 1, "none": 0}
         for wrong in ({"active_since": "1900-01-01T00:00:00"}, {"cursor": "no-cursor"}):

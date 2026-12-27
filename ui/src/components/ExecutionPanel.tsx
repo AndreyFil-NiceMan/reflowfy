@@ -8,7 +8,8 @@ import type { Execution } from '../api/types'
 import { useHistory } from '../api/useHistory'
 import { short, shortId, triggerLabel } from '../lib/format'
 import { noJobs } from '../lib/noJobs'
-import { closeRun, type RunView } from '../lib/runAddress'
+import { closeRun, viewOf, type RunView } from '../lib/runAddress'
+import { startedAt } from '../lib/timeline'
 import { CopyText, Empty, FailedRecordsTag, NoJobsTag, Skeleton, StateBadge } from './bits'
 import { FailedRecords } from './FailedRecords'
 import { KibanaLink } from './levels'
@@ -16,7 +17,7 @@ import { Drawer } from './overlays'
 import { PastRun } from './PastRun'
 import { RunActions, RunDialogs, useRunAct, type Ask, type RunAct } from './RunActions'
 import { RunOverview, Unread } from './RunOverview'
-import { childTotal, ChildrenTab, ConfigurationTab, ErrorsTab, JobPanel, JobsTab, TimelineTab } from './RunTabs'
+import { childTotal, ChildrenTab, ConfigurationTab, ErrorsTab, JobPanel, JobsTab, TimelineTab, useJobPage } from './RunTabs'
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
@@ -76,7 +77,7 @@ export function ExecutionPanel() {
         e ? (
           <RunActions e={e} act={act} ask={ask} />
         ) : (
-          run && <KibanaLink filter={{ execution_id: run.execution_id }} from={run.started_at ?? run.created_at} to={run.completed_at ?? null} />
+          run && <KibanaLink filter={{ execution_id: run.execution_id }} from={startedAt(run)} to={run.completed_at ?? null} />
         )
       }
     >
@@ -100,7 +101,8 @@ export function ExecutionPanel() {
 /** `unread`: the run's /stats could not be read, so only what its row in the list says is known. */
 function Body({ e, unread, set, act, ask, asked }: { e: Execution; unread: boolean; set: SetSpot; act: RunAct; ask: (what: Ask | null) => void; asked: Ask | null }) {
   const [params] = useAddressParams()
-  const view = (params.get('view') ?? 'overview') as RunView
+  const view = viewOf(params)
+  const jobs = useJobPage(e)
   const errors = useErrorGroups(e)
   const runs = e.stats_read ? childTotal(e) + (e.parent_execution_id ? 1 : 0) : 0
   return (
@@ -127,7 +129,7 @@ function Body({ e, unread, set, act, ask, asked }: { e: Execution; unread: boole
           <RunOverview e={e} unread={unread} errors={errors} set={set} ask={ask} />
         </TabsContent>
         <TabsContent value="jobs" className="grid gap-5">
-          <JobsTab e={e} unread={unread} set={set} />
+          <JobsTab e={e} read={jobs} unread={unread} set={set} />
         </TabsContent>
         <TabsContent value="errors" className="grid gap-5" data-guide="run-panel">
           <FailedRecords e={e} set={set} />
@@ -143,7 +145,7 @@ function Body({ e, unread, set, act, ask, asked }: { e: Execution; unread: boole
           <ConfigurationTab e={e} unread={unread} />
         </TabsContent>
       </Tabs>
-      <JobPanel e={e} set={set} />
+      <JobPanel e={e} page={jobs} set={set} />
       <RunDialogs e={e} errors={errors.groups ?? []} act={act} asked={asked} ask={ask} />
     </>
   )

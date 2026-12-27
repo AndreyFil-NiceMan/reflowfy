@@ -443,6 +443,49 @@ describe('The errors of a run', () => {
   })
 })
 
+describe('The error types of a run', () => {
+  it('are said to be never retried by the list the Errors page goes by', async () => {
+    const api = fakeApi()
+    api.db.errors.set('e-done-0002', [errorGroup({ error_type: 'ValueError' })])
+    await renderAt('/executions?run=e-done-0002&view=errors')
+    await onSource('live')
+    expect(await screen.findByRole('region', { name: 'ValueError' })).toHaveTextContent('never retried by job_retry')
+  })
+})
+
+describe('The page of jobs of a run', () => {
+  it('is read once, and only for the list or an open job', async () => {
+    const api = fakeApi()
+    api.db.jobs.set('e-done-0002', [jobRow({ job_id: 'j-ok', execution_id: 'e-done-0002' })])
+    const { user } = await renderAt('/executions?run=e-done-0002')
+    await onSource('live')
+    await waitFor(() => expect(api.sent('GET', /\/e-done-0002\/stats$/)).not.toHaveLength(0))
+    await runOf('orders_sync')
+    expect(api.sent('GET', /\/e-done-0002\/jobs$/)).toHaveLength(0)
+    await user.click(tab(/Jobs/))
+    await waitFor(() => expect(within(panel()).getAllByRole('row')).toHaveLength(2))
+    expect(api.sent('GET', /\/e-done-0002\/jobs$/)).toHaveLength(1)
+  })
+
+  it('is of every job when the address names a state no job has', async () => {
+    fakeApi()
+    await renderAt('/executions?run=e-done-0002&view=jobs&jobs=skipped')
+    await onSource('live')
+    await runOf('orders_sync')
+    expect(panel()).toHaveTextContent(/Page 1 of \d/)
+  })
+})
+
+describe('An address that names no tab there is', () => {
+  it('shows the first one', async () => {
+    fakeApi()
+    await renderAt('/executions?run=e-done-0002&view=bogus')
+    await onSource('live')
+    await runOf('orders_sync')
+    expect(tab('Overview')).toHaveAttribute('aria-selected', 'true')
+  })
+})
+
 describe('An action on a run', () => {
   /** Each POST waits until it is let go. */
   const held = () => {
