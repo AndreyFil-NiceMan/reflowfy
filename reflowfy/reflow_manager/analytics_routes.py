@@ -436,7 +436,7 @@ def analytics_executions(
     filters: RunFilters = Depends(run_filters),
     start: Optional[datetime] = FROM,
     end: Optional[datetime] = TO,
-    sort: RunSort = Query("created_at", description="duration: until its end, or now"),
+    sort: RunSort = Query("created_at", description="duration: from start to end, or to now"),
     order: SortOrder = Query("desc"),
     cursor: Optional[str] = Query(
         None, description="`next_cursor` of the page before, in the same order"

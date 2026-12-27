@@ -643,7 +643,7 @@ def page_of_executions(
     filters: RunFilters = Depends(run_filters),
     since: Optional[datetime] = _SINCE,
     until: Optional[datetime] = _UNTIL,
-    sort: RunSort = Query("created_at", description="duration: until its end, or now"),
+    sort: RunSort = Query("created_at", description="duration: from start to end, or to now"),
     order: SortOrder = Query("desc"),
     limit: int = Query(50, ge=1, le=EXECUTION_PAGE_MAX),
     cursor: Optional[str] = Query(

@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Dict, Iterable, Literal, NamedTuple, Optional, Sequence, Tuple
 
-#: What a list is sorted by. ``duration`` is from its creation to its end (or to now).
+#: What a list is sorted by. ``duration`` is from its start (its creation, when it has not started)
+#: to its end (or to now).
 RunSort = Literal["created_at", "pipeline", "jobs", "records_out", "duration"]
 SortOrder = Literal["desc", "asc"]
 #: Runs picked by their jobs: with one or more failed, or completed without any.

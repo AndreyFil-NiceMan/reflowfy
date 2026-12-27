@@ -7,7 +7,7 @@ Postgres, in the history and on a page where both are merged. The sort counted f
 was asked for, so a run that had waited stood in the wrong place. A run that starts between two
 pages keeps its place"""
 crosses = "nothing"
-source = ["reflowfy/reflow_manager/execution_list.py", "reflowfy/reflow_manager/analytics_routes.py", "reflowfy/analytics/queries.py"]
+source = ["reflowfy/contracts/run_list.py", "reflowfy/reflow_manager/app.py", "reflowfy/reflow_manager/execution_list.py", "reflowfy/reflow_manager/analytics_routes.py", "reflowfy/analytics/queries.py"]
 unit = [
     "tests/unit/test_manager_app_routes.py::test_an_execution_that_starts_between_two_pages_keeps_its_place",
     "tests/unit/test_execution_list.py::test_a_run_lasts_whole_milliseconds_and_until_now_at_most",
