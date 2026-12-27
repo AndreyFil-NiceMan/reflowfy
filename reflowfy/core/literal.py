@@ -20,21 +20,38 @@ def has_template(text: str) -> bool:
     return "{{" in text or "{%" in text
 
 
+# Exact types (not subclasses: a str subclass is looked into) that hold no text.
+_NO_TEXT = frozenset({int, float, bool, type(None)})
+
+
 def _holds_template(value: Any) -> bool:
-    stack: List[Any] = [value]
+    """Whether a string anywhere in ``value``, dict keys too, holds template syntax.
+
+    Every job's records are walked by this several times, so a plain scalar costs no call
+    and no place on the stack: only the containers in ``value`` go there.
+    """
+    stack: List[Any] = [(value,)]
     seen: Set[int] = set()  # a value shared, or holding itself, is looked at once
     while stack:
         item = stack.pop()
-        if isinstance(item, str):
-            if has_template(item):
-                return True
-        elif isinstance(item, (dict, list, tuple)) and id(cast(Any, item)) not in seen:
-            seen.add(id(cast(Any, item)))
-            if isinstance(item, dict):
-                stack.extend(cast(Dict[Any, Any], item))
-                stack.extend(cast(Dict[Any, Any], item).values())
-            else:
-                stack.extend(cast(List[Any], item))
+        if isinstance(item, dict):
+            fields = cast(Dict[Any, Any], item)
+            children: List[Any] = [*fields, *fields.values()]
+        else:
+            children = item
+        for child in children:
+            kind = type(child)
+            if kind is str:
+                if "{" in child and has_template(child):
+                    return True
+            elif kind in _NO_TEXT:
+                continue
+            elif isinstance(child, str):
+                if has_template(child):
+                    return True
+            elif isinstance(child, (dict, list, tuple)) and id(cast(Any, child)) not in seen:
+                seen.add(id(cast(Any, child)))
+                stack.append(child)
     return False
 
 

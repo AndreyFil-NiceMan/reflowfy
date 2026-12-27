@@ -5,9 +5,10 @@ A pushed id ``{{ 6*7 }}`` used to reach Elasticsearch as ``42``, and a fetched
 """
 
 import json
+from collections import OrderedDict
 from contextlib import nullcontext
 from types import SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any, Dict, List, NamedTuple
 
 import pytest
 from pydantic import ConfigDict, TypeAdapter
@@ -22,6 +23,7 @@ from reflowfy import (
     s3_source,
     secret,
 )
+from reflowfy.core import literal as literal_module
 from reflowfy.core.execution_context import parameter_resolver
 from reflowfy.core.literal import LiteralStr, own_records, unmark_records, unmarked
 from reflowfy.core.planning import ResolvedPlan
@@ -40,6 +42,15 @@ from reflowfy.worker.parking import ParkPlan
 
 EVIL = "{{ ''.__class__.__name__ }}"
 VALUES = ["{{ 6*7 }}", EVIL, "{% x", "{{ pipeline_name }}"]
+
+
+class Text(str):
+    """A str subclass of someone else's."""
+
+
+class Pair(NamedTuple):
+    first: str
+    second: str
 
 
 def term(value: Any) -> ElasticSource:
@@ -99,6 +110,68 @@ class TestLiteral:
         cyclic: Any = {"a": "x"}
         cyclic["me"] = cyclic
         assert literal([cyclic])[0] is cyclic
+
+    def test_plain_records_cost_no_call_per_field(self, monkeypatch: pytest.MonkeyPatch):
+        """The walk is 14% of a busy worker: a string without a brace is looked at in place."""
+        looked: List[str] = []
+        real = literal_module.has_template
+        monkeypatch.setattr(
+            literal_module, "has_template", lambda text: looked.append(text) or real(text)
+        )
+        records: List[Any] = [{"id": i, "a": "x", "b": [{"c": "y"}]} for i in range(20)]
+        assert literal(records) is records
+        assert own_records(records) == records
+        unmark_records(records)
+        assert looked == []
+        assert literal([{"a": "{one"}, {"a": "{{ two"}]) and "{{ two" in looked
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "{{ x",
+            "a {% x",
+            {"{{ key }}": 1},
+            {1: {"{% key": None}},
+            {("a", ("{{ in a tuple key",)): 1},
+            [[], {}, (), [{"a": ({"b": ["x", "{{"]},)}]],
+            Text("{{ a str subclass"),
+            {Text("{% a str subclass"): 1},
+            [Text("plain"), Text("{{ x")],
+            OrderedDict(a=OrderedDict(b="{{ x")),
+            Pair("a", "{{ x"),
+            [LiteralStr("{{ marked already")],
+        ],
+    )
+    def test_template_text_is_found_wherever_it_is(self, value: Any):
+        assert literal_module._holds_template(value)
+        assert literal_module._holds_template([1, {"deep": [value]}])
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            None,
+            7,
+            b"{{ bytes",
+            {"{{ a set"},
+            "{ {",
+            {"{": "{"},
+            ["{", "%"],
+            Text("{"),
+            [Text("x"), {1: 1.5, None: True}],
+        ],
+    )
+    def test_what_holds_no_template_text_is_left_as_it_is(self, value: Any):
+        assert not literal_module._holds_template([value])
+        assert literal(value) is value
+
+    def test_a_shared_value_is_walked_once_and_still_found(self):
+        shared: Any = ["x"]
+        for _ in range(60):  # 2 ** 60 lists for a walk that follows every reference
+            shared = [shared, shared]
+        assert literal(shared) is shared
+        cyclic: Any = {"a": "x"}
+        cyclic["me"] = [cyclic, "{{ x"]
+        assert literal_module._holds_template(cyclic)
 
     def test_unmarked_gives_the_driver_plain_strings(self):
         values: List[Any] = unmarked([literal("{{ x }}"), 1])

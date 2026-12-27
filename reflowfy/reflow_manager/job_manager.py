@@ -1,11 +1,13 @@
 """Job management for ReflowManager."""
 
+import json
 from datetime import datetime
 from typing import Dict, Any, List, Optional, Tuple
 from sqlalchemy.orm import Session
 from sqlalchemy import (
     Select,
     Text,
+    bindparam,
     case,
     cast,
     delete,
@@ -80,7 +82,8 @@ class JobManager:
         Args:
             rows: One dict per job with keys ``execution_id``, ``job_id``,
                 ``job_payload`` and ``batch_number``. ``state`` and the
-                timestamps are filled in here.
+                timestamps are filled in here. ``payload_text`` is the payload's
+                JSON when the caller has it already (the planner measures it).
 
         # ponytail: one INSERT + one commit per call. Inserting jobs one at a
         # time cost a round trip each, which dominated planning time once an
@@ -90,10 +93,20 @@ class JobManager:
             return
 
         now = database_now(self.db)
+        # The payload is bound as its text: the JSON column would serialize it once more,
+        # and a pushed job's payload holds its records.
         self.db.execute(
-            insert(Job),
+            insert(Job.__table__).values(job_payload=bindparam("payload_text", type_=Text)),
             [
-                {**row, "state": JobState.PENDING, "created_at": now, "updated_at": now}
+                {
+                    "execution_id": row["execution_id"],
+                    "job_id": row["job_id"],
+                    "payload_text": row.get("payload_text") or json.dumps(row["job_payload"]),
+                    "batch_number": row["batch_number"],
+                    "state": JobState.PENDING,
+                    "created_at": now,
+                    "updated_at": now,
+                }
                 for row in rows
             ],
         )

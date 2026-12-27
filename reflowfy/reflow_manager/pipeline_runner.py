@@ -415,7 +415,9 @@ class PipelineRunner(Recovery):
                 job_params=planned.params,
             )
             job_payload = to_json_safe(job_payload)
-            payload_bytes = len(json.dumps(job_payload))
+            # Serialized once: for its size here, and as the text the row is saved with.
+            payload_text = json.dumps(job_payload)
+            payload_bytes = len(payload_text)
             if job_rows and buffered_bytes + payload_bytes > PLAN_FLUSH_BYTES:
                 self.job_manager.create_jobs(job_rows)
                 job_rows = []
@@ -426,6 +428,7 @@ class PipelineRunner(Recovery):
                     "execution_id": execution_id,
                     "job_id": job_id,
                     "job_payload": job_payload,
+                    "payload_text": payload_text,
                     "batch_number": batch_number,
                 }
             )
