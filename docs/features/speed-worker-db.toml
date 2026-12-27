@@ -1,0 +1,41 @@
+feature = "A job costs its worker less CPU for its database writes"
+no_plan = "a speed fix: the same statements reach PostgreSQL, built and executed with less work"
+
+[[cover]]
+what = """The UPDATEs in job_store.py (the job's claim, heartbeat, hand-back and outcome, and the
+run's totals) pass synchronize_session=False, as the manager's do: the worker's sessions hold no
+objects, so looking for changed ones after each UPDATE was waste. The SQL is the same, but for a
+job_id that SQLAlchemy added to RETURNING for that search"""
+crosses = "nothing"
+source = ["reflowfy/worker/job_store.py"]
+unit = ["tests/unit/test_worker_job_statements.py::test_no_update_looks_for_objects_in_the_session"]
+e2e = [
+    "tests/e2e/test_dedup_overlap.py::test_a_run_waits_for_the_one_that_holds_its_records",
+    "tests/e2e/test_review32_f.py::TestPausedHandBack::test_a_resume_that_lands_while_a_job_is_handed_back_does_not_strand_it",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_dedup_overlap.py::test_the_overlapping_run_sends_what_the_failed_one_did_not",
+    "tests/e2e_distributed/test_review32_f.py::test_a_pause_hands_the_backlog_back_on_the_workers_and_logs_job_paused",
+]
+e2e_exempt = { "reflowfy/worker/job_store.py:443-447" = "a heartbeat: every 30 s in the e2e stack, longer than its jobs; unit-tested (test_state_transitions.py) and every 3 s in the distributed stack" }
+
+[cover.observability]
+none = "performance only: the same writes with the same outcomes; no new state or decision"
+
+[[cover]]
+what = """The claim, the check before the send and the run's totals are built once per process and
+given their values at each execution, instead of being rebuilt in Python for every job; only the
+outcome's UPDATE, whose columns differ by outcome, is still built per job"""
+crosses = "nothing"
+source = ["reflowfy/worker/job_store.py"]
+unit = [
+    "tests/unit/test_worker_job_statements.py::test_a_job_builds_only_the_statement_that_differs_by_outcome",
+]
+e2e = ["tests/e2e/test_dedup_overlap.py::test_a_run_waits_for_the_one_that_holds_its_records"]
+e2e_dist = [
+    "tests/e2e_distributed/test_abstract_pipelines.py::TestDelivery::test_every_record_is_delivered_exactly_once",
+    "tests/e2e_distributed/test_worker_never_stuck.py::test_a_large_parked_job_resumes_and_is_deduplicated",
+]
+
+[cover.observability]
+none = "performance only: the same writes with the same outcomes; no new state or decision"
