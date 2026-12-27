@@ -23,7 +23,7 @@ Fetches a capped sample through the same execution core the worker uses, applies
 
 | Flag | Effect |
 | --- | --- |
-| `--dry-run` | Print records instead of sending them. |
+| `--dry-run` | Print records instead of sending them. Messages and requests are built all the same: one that cannot be built fails the run. |
 | `-l, --limit N` | Cap records fetched (default 100). |
 | `-v`, `-vv` | Each job's steps, step timings and `runtime_params`; `-vv` shows every record and full tracebacks. |
 | `-p, --param k=v` | Set a parameter without a prompt (repeatable). |
