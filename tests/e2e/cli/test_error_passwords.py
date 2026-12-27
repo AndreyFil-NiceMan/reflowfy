@@ -1,5 +1,7 @@
 """What ``reflowfy test`` prints of an error that quotes a connection URL."""
 
+from typing import Any
+
 from tests.cli.conftest import Project
 from tests.e2e.cli.conftest import live_env
 
@@ -59,6 +61,35 @@ class CliPwParams(CliPwStep):
         raise ValueError("cannot use postgresql://u:SEKRET1@db/x")
 """
 
+#: Saves a fixture as it is; then each of the two hooks is made to raise.
+REPLAYED = """
+from typing import Any
+
+from reflowfy import AbstractPipeline, console_destination, mock_source, transformation
+
+
+@transformation("cli_pw_replay_step")
+def step(records: Any, runtime_params: Any) -> Any:
+    STEP
+
+
+class CliPwReplay(AbstractPipeline):
+    name = "cli_pw_replay"
+
+    def define_parameters(self) -> Any:
+        PARAMS
+
+    def define_source(self, runtime_params: Any) -> Any:
+        return mock_source([{"id": 1}])
+
+    def define_transformations(self, records: Any, runtime_params: Any) -> Any:
+        return [step]
+
+    def define_destination(self, records: Any, runtime_params: Any) -> Any:
+        return console_destination()
+"""
+RAISES = "raise ValueError('cannot use postgresql://u:SEKRET1@db/x')"
+
 
 def test_a_failed_test_run_prints_no_password(project: Project) -> None:
     project.write_pipeline("cli_pw", FAILS)
@@ -87,3 +118,22 @@ def test_a_failed_test_run_prints_no_password(project: Project) -> None:
     for run in (*runs, dropped):
         assert "SEKRET1" not in run.text, str(run)
         assert "postgresql://u:***@db" in run.text.replace("\n", ""), str(run)
+
+
+def test_a_replay_that_fails_prints_no_password(project: Project) -> None:
+    def run(*args: str, step: str = "return records", params: str = "return []") -> Any:
+        text = REPLAYED.replace("STEP", step).replace("PARAMS", params)
+        project.write_pipeline("cli_pw_replay", text)
+        return project.cli("test", "cli_pw_replay", *args, env=live_env())
+
+    saved = run("--no-input", "--save-fixture", "ok.json")
+    assert saved.code == 0, str(saved)
+
+    for failed in (
+        run("--fixture", "ok.json", step=RAISES),
+        run("--fixture", "ok.json", params=RAISES),
+        run("--no-input", "--json", step=RAISES),  # the cause of the step's error
+    ):
+        assert failed.code == 1, str(failed)
+        assert "SEKRET1" not in failed.text, str(failed)
+        assert "postgresql://u:***@db" in failed.text.replace("\n", ""), str(failed)
