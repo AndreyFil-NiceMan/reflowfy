@@ -4,8 +4,9 @@ no_plan = "a small addition to failed records (PR 256): one setting and a clean-
 [[cover]]
 what = """The failed records of all runs together take at most FAILED_RECORDS_MAX_MB (1024; 0: no
 limit). A record that fails again is stored once: its contents move to the new row, so a retry needs
-no room, and what a retry sent does not count. A value that is no number stops the worker. A job
-whose failed records find no room fails before it sends them, and says so."""
+no room and gives none back twice when it is cancelled, and what a retry sent does not count. A
+value that is no number stops the worker. A job whose failed records find no room fails before it
+sends them, and says so."""
 crosses = "nothing"
 source = [
     "reflowfy/worker/failed_records.py",
@@ -15,12 +16,15 @@ unit = [
     "tests/unit/test_failed_records.py::TestTheWorker::test_all_runs_together_have_a_limit",
     "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_retry_needs_no_room_for_what_it_runs_again",
     "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_record_that_fails_again_is_stored_once",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_cancelled_retry_gives_none_back_that_failed_again",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_the_contents_that_move_are_the_records_own",
     "tests/unit/test_worker_main.py::test_a_bad_limit_for_failed_records_stops_the_worker",
 ]
 e2e = [
     "tests/e2e/test_transform_per_slice.py::test_the_failed_records_of_all_runs_have_one_limit",
     "tests/e2e/test_transform_per_slice.py::test_a_retry_needs_no_room_for_what_it_runs_again",
     "tests/e2e/test_transform_per_slice.py::test_a_record_that_fails_again_is_stored_once",
+    "tests/e2e/test_transform_per_slice.py::test_but_not_those_that_failed_again_in_it",
     "tests/e2e/test_transform_per_slice.py::test_zero_is_no_limit_and_no_number_is_refused",
 ]
 guards = { "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_retry_needs_no_room_for_what_it_runs_again" = "before there was no limit, so a retry always had room; it must stay so", "tests/e2e/test_transform_per_slice.py::test_a_retry_needs_no_room_for_what_it_runs_again" = "before there was no limit, so a retry always had room; it must stay so" }

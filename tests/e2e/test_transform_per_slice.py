@@ -176,6 +176,13 @@ class SliceKeeps(SlicePipeline):
         return Keep({"run": runtime_params["run"]})
 
 
+class SliceKeepsWhole(SliceKeeps):
+    """Transformed whole: what it sets aside is stored with its plan, before it sends any."""
+
+    name = "e2e_slice_keeps_whole"
+    transform_per_slice = False
+
+
 class _Case:
     """One job of 12 ids at 6000 records a minute, in slices of 5."""
 
@@ -556,6 +563,36 @@ async def test_failed_records_wait_again_when_their_retry_is_cancelled(case):
     sent.pop(made.run)
 
 
+async def test_but_not_those_that_failed_again_in_it(case, monkeypatch):
+    """Their new rows wait, with the contents."""
+    made, worker = case("keep", SliceKeepsWhole.name)
+    made.params = {"bad": [2, 6]}
+    await _to_the_end(made, worker)
+    retry = made.retry()
+    payload = {**retry.job_payload, "schema_version": 2}
+    payload["metadata"]["runtime_params"]["bad"] = [2]
+    payload["source"]["config"]["records"] += [{"id": i} for i in range(20, 30)]
+
+    async def down(*_: Any, **__: Any) -> None:
+        raise ConnectionError("down")
+
+    another = WorkerExecutor(database_url=SQL_CONNECTION_URL)
+    with monkeypatch.context() as patched:
+        patched.setattr(Keep, "send", down)
+        assert await another.execute_job(payload) is False
+    await another.close()
+    made.db.query(Job).filter_by(job_id=retry.job_id).update({"state": "pending"})
+    made.db.query(Execution).filter_by(execution_id=made.run).update({"state": "running"})
+    made.db.commit()
+    cancelled = ReflowManager(made.db, execution_mode="local").cancel_execution(made.run)
+    assert cancelled is not None and cancelled.cancelled_jobs == 1
+
+    assert made.waiting == [[0, 6], 2]
+    rows = made.db.query(FailedRecord).filter_by(execution_id=made.run, retry_job_id=None)
+    assert sorted(row.record["id"] for row in rows) == [2, 6]
+    sent.pop(made.run)
+
+
 @pytest.mark.parametrize("in_hand", ["waits for its rate", "waits for another job"])
 async def test_and_when_a_worker_had_it_in_hand_but_sent_none(case, in_hand):
     made, worker = case("keep", SliceKeeps.name)
@@ -596,7 +633,7 @@ async def test_the_failed_records_of_all_runs_have_one_limit(case, monkeypatch):
     made, worker = case("keep", SliceKeeps.name)
     made.params = {"bad": [2, 6]}
     kept = func.coalesce(func.sum(FailedRecord.size_bytes), 0)
-    taken = made.db.query(kept).filter(FailedRecord.record.isnot(None)).scalar()
+    taken = made.db.query(kept).scalar()
     monkeypatch.setenv("FAILED_RECORDS_MAX_MB", repr((int(taken) + 10) / 1024 / 1024))
     assert await made.deliver(worker) is True
     assert await made.deliver(worker) is False

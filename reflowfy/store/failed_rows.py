@@ -16,15 +16,22 @@ from reflowfy.store.states import JobState
 
 _JOBS_AT_ONCE = 100
 
+#: A row whose contents are deleted, or moved to the row of the next time its record failed.
+#: ``size_bytes`` says so: the ``record`` of one that still has them can be a JSON null.
+EMPTIED = {"record": null(), "size_bytes": 0}
+HAS_CONTENTS = FailedRecord.size_bytes > 0
+
 
 def wait_again(execution_id: str, cancelled_jobs: Any) -> Update:
     """Gives back the records that ``cancelled_jobs`` (ids, or a query of them) were to run
-    again. Only for jobs that sent nothing: of the others, some would be sent twice."""
+    again. Only for jobs that sent nothing: of the others, some would be sent twice. Nor one
+    that failed again in such a job (its plan was saved before the send): the new row waits."""
     return (
         update(FailedRecord)
         .where(
             FailedRecord.execution_id == execution_id,
             FailedRecord.retry_job_id.in_(cancelled_jobs),
+            HAS_CONTENTS,
         )
         .values(retry_job_id=None)
         .execution_options(synchronize_session=False)
@@ -52,7 +59,7 @@ def forget_sent(db: Session, execution_id: str) -> int:
         .join(Job, Job.job_id == FailedRecord.retry_job_id)
         .where(
             FailedRecord.execution_id == execution_id,
-            FailedRecord.record.is_not(None),
+            HAS_CONTENTS,
             Job.state.in_(JobState.WENT_WELL),
         )
         .distinct()
@@ -78,9 +85,9 @@ def forget_sent(db: Session, execution_id: str) -> int:
             .where(
                 FailedRecord.execution_id == execution_id,
                 FailedRecord.retry_job_id.in_(job_ids),
-                FailedRecord.record.is_not(None),
+                HAS_CONTENTS,
             )
-            .values(record=null())
+            .values(**EMPTIED)
             .execution_options(synchronize_session=False)
         )
         db.commit()

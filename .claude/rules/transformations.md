@@ -224,8 +224,9 @@ reflowfy-docs `docs/operations/failed-records.md`.
   the worker's `_write_job_row` (rate stop) and `_wait_for_other_job`. One that had sent some does not.
 - **All runs share `FAILED_RECORDS_MAX_MB`** (worker, 1024; 0: none): `size_bytes` of the rows whose
   `record` is still there, but for those a retry sent already. A record that fails again moves
-  (`insert_failed`: the row of the time before loses its `record`, in the same commit), so each counts
-  once, also between the slices of a retry, and a retry job is not held to this limit. Read before the
+  (`insert_failed`: the row of the time before is `EMPTIED`, in the same commit), so each counts
+  once, also between the slices of a retry, and a retry job is not held to this limit. An emptied row
+  (`size_bytes` 0) never waits again: a cancelled retry can have moved records without sending any. Read before the
   send without a lock: jobs ending together can pass it.
 - **Contents are deleted as the run ends** (`end_execution` → `failed_rows.forget_sent`) for those whose
   retry job completed or was deduplicated: `record` becomes NULL and that job's payload loses its

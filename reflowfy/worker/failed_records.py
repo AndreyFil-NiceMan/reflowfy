@@ -5,7 +5,7 @@ import math
 import os
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence
 
-from sqlalchemy import exists, func, null, select, update
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,7 +13,8 @@ from reflowfy.core.exceptions import failure_type
 from reflowfy.core.record_steps import MAX_KEPT_PER_JOB
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.execution.kept_records import KeptRecord
-from reflowfy.store.models import Execution, FailedRecord, Job
+from reflowfy.store.failed_rows import EMPTIED, HAS_CONTENTS, add_waiting
+from reflowfy.store.models import FailedRecord, Job
 from reflowfy.store.states import JobState
 
 #: What a job, and all the jobs of a run, may leave in the database to be run again. (The
@@ -64,22 +65,15 @@ async def stored_so_far(db: AsyncSession, execution_id: str, job_id: str) -> Sto
     run = (await db.execute(select(func.count(), size).where(*of_run))).one()
     job = (await db.execute(select(func.count(), size).where(FailedRecord.job_id == job_id))).one()
     total: Optional[int] = None
-    if not await _runs_again(db, execution_id, job_id):
+    retry = (FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id == job_id)
+    if not (await db.execute(select(exists().where(*retry)))).scalar_one():
         # Reads the table: 0.5 s for a full 1 GiB of 1 KB records, in a job that has failed ones.
         # Not what a retry sent already: that is deleted as its run ends.
         sent = exists().where(
             Job.job_id == FailedRecord.retry_job_id, Job.state.in_(JobState.WENT_WELL)
         )
-        of_all = select(size).where(FailedRecord.record.is_not(None), ~sent)
-        total = int((await db.execute(of_all)).scalar_one())
+        total = int((await db.execute(select(size).where(~sent))).scalar_one())
     return Stored(int(run[0]), int(run[1]), int(job[0]), int(job[1]), total)
-
-
-async def _runs_again(db: AsyncSession, execution_id: str, job_id: str) -> Sequence[int]:
-    """The positions of the failed records ``job_id`` runs again, in the order it has them."""
-    of_job = (FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id == job_id)
-    ordered = select(FailedRecord.position).where(*of_job).order_by(FailedRecord.position)
-    return (await db.scalars(ordered)).all()
 
 
 def check_room(kept: Sequence[KeptRecord], stored: Stored, job_records: Optional[int]) -> None:
@@ -143,15 +137,21 @@ async def insert_failed(
         .on_conflict_do_nothing(index_elements=["job_id", "position"])
         .returning(FailedRecord.position)
     )
-    new = len(stored.all())
-    await db.execute(
-        update(Execution)
-        .where(Execution.execution_id == execution_id)
-        .values(records_failed=func.coalesce(Execution.records_failed, 0) + new)
+    new = set(stored.scalars())
+    await db.execute(add_waiting(execution_id, len(new)))
+    again = [_encoded(record) for record in kept if record.position in new]
+    # By what they hold: a record_type check can shift the places of a retry's records.
+    before = select(FailedRecord.position, FailedRecord.record).where(
+        FailedRecord.execution_id == execution_id,
+        FailedRecord.retry_job_id == job_id,
+        HAS_CONTENTS,
     )
-    again = {record.position for record in kept}
-    before = await _runs_again(db, execution_id, job_id)
-    if moved := [position for i, position in enumerate(before) if i in again]:
+    moved: List[int] = []
+    for position, record in (await db.execute(before)).all():
+        if (text := json.dumps(record)) in again:
+            again.remove(text)
+            moved.append(position)
+    if moved:
         await db.execute(
             update(FailedRecord)
             .where(
@@ -159,7 +159,7 @@ async def insert_failed(
                 FailedRecord.retry_job_id == job_id,
                 FailedRecord.position.in_(moved),
             )
-            .values(record=null())
+            .values(**EMPTIED)
             .execution_options(synchronize_session=False)
         )
 
