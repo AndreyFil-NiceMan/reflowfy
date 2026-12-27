@@ -88,6 +88,7 @@ unit = [
     "tests/unit/test_check_messages.py::TestDestinations::test_a_batch_api_refuses_what_its_send_would",
     "tests/unit/test_check_messages.py::test_an_optional_destination_that_refuses_fails_alone",
     "tests/unit/test_cli_test_command_send.py::test_a_dry_run_counts_an_optional_destination_that_refuses",
+    "tests/unit/test_cli_test_command_send.py::test_a_dry_run_counts_an_optional_pipeline_that_refuses_its_records",
 ]
 e2e = [
     "tests/e2e/cli/test_flags_and_odd_errors_cli.py::test_a_dry_run_builds_the_request_of_a_batch_api",
