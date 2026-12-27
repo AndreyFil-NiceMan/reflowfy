@@ -32,6 +32,7 @@ e2e_dist = [
     "tests/e2e_distributed/test_push_pipelines.py::TestPlanning::test_a_large_push_arrives_once_and_every_job_knows_the_batch_count",
     "tests/e2e_distributed/test_push_pipelines.py::TestPlanning::test_ten_thousand_ids_in_batches_of_a_hundred",
 ]
+guards = { "tests/unit/test_drive_loop_wait.py::test_a_steady_run_is_polled_no_more_often_than_before" = "the cost to PostgreSQL that must stay as it was", "tests/unit/test_drive_loop_wait.py::test_a_run_with_a_record_rate_or_nothing_in_flight_waits_as_before" = "the waits of record-limited and local runs, which must stay as they were" }
 e2e_exempt = { "reflowfy/reflow_manager/drive_loop.py:648-657" = "local mode, which this gate runs, has no job in flight between two passes (the loop runs them itself), so it never gets here; unit-tested, and every distributed run goes through it", "reflowfy/reflow_manager/drive_loop.py:777" = "as above: only with jobs in flight on workers" }
 
 [cover.observability]
