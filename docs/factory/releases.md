@@ -15,3 +15,4 @@ means are over. Bugs are the GitHub issues labelled `bug` opened since the last 
 
 | Release | Pull requests | Bugs found after merging | Review rounds per PR | Gate minutes per PR | Main red |
 |---|---|---|---|---|---|
+| 1.3.1 | 29 (15) | 3 | 2.3 | 49.7 | 3 of 25 |
