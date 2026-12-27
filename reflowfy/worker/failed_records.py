@@ -1,6 +1,8 @@
 """Storing the records a job's steps set aside (``on_error="keep"``)."""
 
 import json
+import math
+import os
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence
 
 from sqlalchemy import func, select, update
@@ -18,6 +20,21 @@ from reflowfy.store.models import Execution, FailedRecord
 MAX_JOB_BYTES = 1024 * 1024
 MAX_RUN_RECORDS = 10_000
 MAX_RUN_BYTES = 100 * 1024 * 1024
+#: What all runs together may keep, in MiB, without ``FAILED_RECORDS_MAX_MB``.
+DEFAULT_MAX_MB = 1024
+
+
+def max_bytes() -> float:
+    """What the failed records of all runs may take (``FAILED_RECORDS_MAX_MB``; 0: no limit).
+
+    Jobs that end at the same moment each see the room before the others take it, so the
+    table can pass it by what those few store.
+    """
+    try:
+        limit = float(os.getenv("FAILED_RECORDS_MAX_MB", str(DEFAULT_MAX_MB)))
+    except ValueError:
+        limit = DEFAULT_MAX_MB
+    return limit * 1024 * 1024 if limit > 0 else math.inf
 
 
 class Stored(NamedTuple):
@@ -29,6 +46,8 @@ class Stored(NamedTuple):
     job: int = 0
     job_bytes: int = 0
     """Of the job: what the slices it sent before set aside."""
+    all_bytes: int = 0
+    """Of every run: those whose contents are still there, also while they run again."""
 
 
 async def stored_so_far(db: AsyncSession, execution_id: str, job_id: str) -> Stored:
@@ -36,7 +55,9 @@ async def stored_so_far(db: AsyncSession, execution_id: str, job_id: str) -> Sto
     of_run = (FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id.is_(None))
     run = (await db.execute(select(func.count(), size).where(*of_run))).one()
     job = (await db.execute(select(func.count(), size).where(FailedRecord.job_id == job_id))).one()
-    return Stored(int(run[0]), int(run[1]), int(job[0]), int(job[1]))
+    # Without an index: 0.3 s for a full 1 GiB of 1 KB records, asked by a job that has failed ones.
+    total = (await db.execute(select(size).where(FailedRecord.record.is_not(None)))).scalar_one()
+    return Stored(int(run[0]), int(run[1]), int(job[0]), int(job[1]), int(total))
 
 
 def check_room(kept: Sequence[KeptRecord], stored: Stored, job_records: Optional[int]) -> None:
@@ -63,6 +84,11 @@ def check_room(kept: Sequence[KeptRecord], stored: Stored, job_records: Optional
         why = (
             f"the run's failed records already take {stored.run_bytes:,} bytes "
             f"(at most {MAX_RUN_BYTES:,})"
+        )
+    elif stored.all_bytes + size > max_bytes():
+        why = (
+            f"the failed records of all runs already take {stored.all_bytes:,} bytes "
+            f"(at most {max_bytes():,.0f}: FAILED_RECORDS_MAX_MB)"
         )
     else:
         return

@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, func, text
 from sqlalchemy.orm import Session
 
 from reflowfy import (
@@ -30,6 +30,7 @@ from reflowfy.execution.content_dedup import (
     compute_record_hash,
     destination_identity,
 )
+from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.failed_records import retry_failed_records
 from reflowfy.reflow_manager.manager import ReflowManager
 from reflowfy.reflow_manager.rate_limiter import RateLimiter
@@ -588,3 +589,69 @@ async def test_and_when_a_worker_had_it_in_hand_but_sent_none(case, in_hand):
     assert made.db.get(Job, payload["job_id"]).state == "cancelled"
     assert made.waiting == [[2, 6], 2]
     assert sent.pop(made.run) == [0, 1, 3, 4, 5, 7, 8, 9, 10, 11]
+
+
+async def test_the_failed_records_of_all_runs_have_one_limit(case, monkeypatch):
+    """The first slice's failed record takes what was left, the second slice's finds no room."""
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6]}
+    kept = func.coalesce(func.sum(FailedRecord.size_bytes), 0)
+    taken = made.db.query(kept).filter(FailedRecord.record.isnot(None)).scalar()
+    monkeypatch.setenv("FAILED_RECORDS_MAX_MB", repr((int(taken) + 10) / 1024 / 1024))
+    assert await made.deliver(worker) is True
+    assert await made.deliver(worker) is False
+    job = made.job
+    assert job.state == "failed" and "FAILED_RECORDS_MAX_MB" in job.error_message
+    assert sent.pop(made.run) == [0, 1, 3, 4]
+
+
+@pytest.mark.parametrize("limit", ["0", "a lot"])
+async def test_and_a_limit_that_is_none_or_no_number_does_not_stop_a_job(case, monkeypatch, limit):
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6]}
+    monkeypatch.setenv("FAILED_RECORDS_MAX_MB", limit)
+    assert (await _to_the_end(made, worker)).state == "completed"
+    assert made.waiting == [[2, 6], 2]
+    sent.pop(made.run)
+
+
+async def _retried_well(made: _Case, worker: WorkerExecutor) -> str:
+    """The run set two records aside and sent them on a second try; the retry's job."""
+    await _to_the_end(made, worker)
+    retry = made.retry()
+    payload = {**retry.job_payload, "schema_version": 2}
+    payload["metadata"]["runtime_params"]["bad"] = []  # what made them fail is fixed
+    another = WorkerExecutor(database_url=SQL_CONNECTION_URL)
+    assert await another.execute_job(payload) is True
+    await another.close()
+    made.db.expire_all()
+    return str(payload["job_id"])
+
+
+async def test_the_contents_of_records_that_ran_again_are_deleted_as_the_run_ends(case):
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6]}
+    retry = await _retried_well(made, worker)
+    assert ExecutionManager(made.db).end_execution(made.run, "completed") is not None
+
+    contents = made.db.query(FailedRecord.record).filter_by(execution_id=made.run)
+    assert [record for (record,) in contents] == [None, None]
+    made.db.expire_all()
+    assert made.db.get(Job, retry).job_payload["source"]["config"] == {"records": []}
+    assert sent.pop(made.run) == [0, 1, 3, 4, 5, 7, 8, 9, 10, 11, 2, 6]
+
+
+async def test_a_run_ends_also_when_those_contents_cannot_be_deleted(case):
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6]}
+    retry = await _retried_well(made, worker)
+    with Session(made.db.get_bind()) as other:
+        other.query(Job).filter_by(job_id=retry).with_for_update().one()  # held by another
+        made.db.execute(text("SET lock_timeout = '200ms'"))
+        made.db.commit()
+        assert ExecutionManager(made.db).end_execution(made.run, "completed") is not None
+    made.db.execute(text("SET lock_timeout = 0"))
+    contents = made.db.query(FailedRecord.record).filter_by(execution_id=made.run)
+    assert sorted(record["id"] for (record,) in contents) == [2, 6]
+    assert made.db.get(Execution, made.run).state == "completed"
+    sent.pop(made.run)

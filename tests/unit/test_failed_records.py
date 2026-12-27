@@ -30,6 +30,7 @@ from reflowfy.execution.job_runner import run_job_records
 from reflowfy.execution.transformation_runner import AppliedStep
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager.content_dedup_scheduler import purge_expired_executions
+from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.failed_records import retry_failed_records
 from reflowfy.reflow_manager.lifecycle import build_summary
 from reflowfy.reflow_manager.manager import ReflowManager
@@ -662,6 +663,35 @@ class TestTheWorker:
         assert (len(_failed(db)), _execution(db).records_failed) == (1, 1)
 
     @pytest.mark.parametrize(
+        "limit, fits",
+        [
+            ("0.00002", False),  # 20 bytes: the other run has 15 of them
+            ("0.00003", True),
+            ("0", True),  # no limit
+            ("a lot", True),  # 1024
+        ],
+    )
+    async def test_all_runs_together_have_a_limit(
+        self, db, db_file, monkeypatch, limit, fits
+    ) -> None:
+        failed = {"transformation": "t", "error_type": "E", "error_message": "m"}
+        other = {"execution_id": "other", "job_id": "o", **failed}
+        db.add(FailedRecord(position=0, record={"id": 9}, size_bytes=15, **other))
+        # Ran again and went well: it takes nothing any more.
+        db.add(FailedRecord(position=1, record=None, size_bytes=900, retry_job_id="r", **other))
+        db.commit()
+        monkeypatch.setenv("FAILED_RECORDS_MAX_MB", limit)
+        bad[:] = [1]
+        out = _Sent()
+        _use(monkeypatch, out, [price])
+        assert await _run(db_file, _payload(3, rate=None)) is fits
+        assert _ids(out.sent) == ([0, 2] if fits else [])
+        if not fits:
+            why = "the failed records of all runs already take 15 bytes"
+            assert f"{why} (at most 21: FAILED_RECORDS_MAX_MB)" in _job(db).error_message
+            assert _execution(db).records_failed in (None, 0)
+
+    @pytest.mark.parametrize(
         "limit, value, why",
         [
             ("MAX_JOB_BYTES", 5, "the job's failed records take 9 bytes, more than 5"),
@@ -778,6 +808,62 @@ class TestRunningThemAgain:
         db.commit()
         again = client.post("/executions/e/retry-failed-records").json()
         assert (again["requeued"], resumed, _execution(db).state) == (0, ["e"], "completed")
+
+    async def test_the_contents_of_those_that_went_well_are_deleted_as_the_run_ends(
+        self, db, db_file, monkeypatch, client, resumed, caplog
+    ) -> None:
+        caplog.set_level("INFO")
+        await _ran(db, db_file, monkeypatch, _Sent(), 1, 3)
+        client.post("/executions/e/retry-failed-records")
+        (new,) = db.query(Job).filter(Job.job_id != "j").all()
+        new_id, payload = new.job_id, new.job_payload
+        bad[:] = [3]
+        assert await _run(db_file, payload, job_id=new_id) is True
+        db.expire_all()
+        assert ExecutionManager(db).end_execution("e", "completed") is not None
+
+        contents = {(r.job_id, r.position): r.record for r in _failed(db)}
+        assert contents == {("j", 1): None, ("j", 3): None, (new_id, 1): {"id": 3}}
+        db.expire_all()
+        again = db.get(Job, new_id).job_payload
+        assert again["source"] == {"type": "StaticSource", "config": {"records": []}}
+        assert {**again, "source": None} == {**payload, "source": None}
+        (log,) = _events(caplog, "failed_records_deleted")
+        assert log.records == 2
+
+        # The one that failed twice still runs again, with its record.
+        assert client.post("/executions/e/retry-failed-records").json()["requeued"] == 1
+        (last,) = db.query(Job).filter(Job.state == "pending").all()
+        assert last.job_payload["source"]["config"]["records"] == [{"id": 3}]
+        assert last.job_payload["job_params"] == {"region": "eu"}
+
+    @pytest.mark.parametrize("state", ["failed", "cancelled", "running"])
+    async def test_but_not_of_those_whose_retry_did_not_complete(
+        self, db, db_file, monkeypatch, client, resumed, state
+    ) -> None:
+        await _ran(db, db_file, monkeypatch, _Sent(), 1)
+        client.post("/executions/e/retry-failed-records")
+        db.query(Job).filter(Job.job_id != "j").update({"state": state})
+        db.commit()
+        ExecutionManager(db).end_execution("e", "failed")
+        assert [r.record for r in _failed(db)] == [{"id": 1}]
+
+    async def test_a_run_ends_also_when_they_cannot_be_deleted(
+        self, db, monkeypatch, caplog
+    ) -> None:
+        def broken(*_: Any) -> int:
+            raise RuntimeError("the database is away")
+
+        told: List[str] = []
+        monkeypatch.setattr("reflowfy.reflow_manager.execution.forget_sent", broken)
+        monkeypatch.setattr(
+            ExecutionManager, "_notify_terminal", lambda self, run, state: told.append(state)
+        )
+        db.query(Execution).update({"state": "running"})
+        db.commit()
+        assert ExecutionManager(db).end_execution("e", "completed") is not None
+        assert (_execution(db).state, told) == ("completed", ["completed"])
+        assert len(_events(caplog, "failed_records_not_deleted")) == 1
 
     async def test_one_that_fails_again_is_set_aside_again(
         self, db, db_file, monkeypatch, client, resumed

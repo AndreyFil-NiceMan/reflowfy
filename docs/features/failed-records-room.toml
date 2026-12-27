@@ -1,0 +1,42 @@
+feature = "What failed records take in PostgreSQL has one limit, and what ran again is deleted"
+no_plan = "a small addition to failed records (PR 256): one setting and a clean-up, approved by the user on 2026-12-27"
+
+[[cover]]
+what = """The failed records of all runs together take at most FAILED_RECORDS_MAX_MB (1024; 0: no
+limit). A job whose failed records find no room fails before it sends them, and says so."""
+crosses = "nothing"
+source = [
+    "reflowfy/worker/failed_records.py",
+]
+unit = [
+    "tests/unit/test_failed_records.py::TestTheWorker::test_all_runs_together_have_a_limit",
+]
+e2e = [
+    "tests/e2e/test_transform_per_slice.py::test_the_failed_records_of_all_runs_have_one_limit",
+    "tests/e2e/test_transform_per_slice.py::test_and_a_limit_that_is_none_or_no_number_does_not_stop_a_job",
+]
+
+[cover.observability]
+none = "the job fails, and its error in the log and the job's row says that this limit was the reason"
+
+[[cover]]
+what = """When a run ends, the contents of its failed records whose retry completed are deleted, in
+their rows and in the retry's job. Those whose retry did not complete stay. The run ends also when
+that fails."""
+crosses = "nothing"
+source = [
+    "reflowfy/store/failed_rows.py",
+    "reflowfy/reflow_manager/execution.py",
+]
+unit = [
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_the_contents_of_those_that_went_well_are_deleted_as_the_run_ends",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_but_not_of_those_whose_retry_did_not_complete",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_run_ends_also_when_they_cannot_be_deleted",
+]
+e2e = [
+    "tests/e2e/test_transform_per_slice.py::test_the_contents_of_records_that_ran_again_are_deleted_as_the_run_ends",
+    "tests/e2e/test_transform_per_slice.py::test_a_run_ends_also_when_those_contents_cannot_be_deleted",
+]
+
+[cover.observability]
+logs = ["failed_records_deleted", "failed_records_not_deleted"]

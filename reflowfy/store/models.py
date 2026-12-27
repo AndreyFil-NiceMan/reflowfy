@@ -474,7 +474,8 @@ class FailedRecord(Base):
 
     Written by the worker with the outcome of the job that sent the others. Running it again
     (``/retry-failed-records``) puts it in a new job, ``retry_job_id``; it waits again when that
-    job is cancelled before it sent anything (``store.failed_rows``).
+    job is cancelled before it sent anything (``store.failed_rows``). Once that job completed and
+    the run ended, ``record`` is deleted.
     """
 
     __tablename__ = "failed_records"

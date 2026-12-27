@@ -23,6 +23,7 @@ deleting data, editing the gates.
 
 | Date | Ruling |
 |---|---|
+| 2026-12-27 | Failed records of all runs together have one limit in PostgreSQL that the user can change (1 GB); past it a job with failed records fails whole. Their contents are deleted once their retry went well. |
 | 2026-12-26 | Failed records: PostgreSQL stores only the failed ones, with a limit per job; past it the whole job fails. The console has a button that runs only those again. `record_key` on a pipeline names a record in errors and logs. |
 | 2026-12-26 | On the Executions page a column's name opens its filter and its arrow sorts; several pipelines are picked in the Pipeline column. Filters and order are of every run, not of the page shown. No "A to Z" wording. |
 | 2026-12-25 | Archaeologist lists only sources of the project's `sources/` folder marked `-> BaseSource`, never pipelines, and says nothing in the panel about the ones left out. It pushes plain values, `[2838, …]`. |
