@@ -79,23 +79,14 @@ mock servers) beside the project's own services. The top of the script lists its
 
 ## Running Individual Tests
 
-With a stack up:
+With a stack up. The script resets the state, seeds the test data and points the tests at the stack:
 
 ```bash
-# Elasticsearch source tests
-pytest tests/e2e/sources/test_elastic_source.py -v
-
-# SQL source tests
-pytest tests/e2e/sources/test_sql_source.py -v
-
-# API source tests
-pytest tests/e2e/sources/test_api_source.py -v
-
-# HTTP destination tests
-pytest tests/e2e/destinations/test_http_destination.py -v
-
-# Kafka destination tests
-pytest tests/e2e/destinations/test_kafka_destination.py -v
+./scripts/e2e_dev.sh test tests/e2e/sources/test_elastic_source.py -v              # Elasticsearch source
+./scripts/e2e_dev.sh test tests/e2e/sources/test_sql_source.py -v                  # SQL source
+./scripts/e2e_dev.sh test tests/e2e/sources/test_api_source.py -v                  # API source
+./scripts/e2e_dev.sh test tests/e2e/destinations/test_api_destination.py -v        # HTTP destination
+./scripts/e2e_dev.sh test tests/e2e/destinations/test_kafka_destination.py -v      # Kafka destination
 ```
 
 ## Troubleshooting
