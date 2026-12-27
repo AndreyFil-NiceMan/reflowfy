@@ -1,6 +1,6 @@
 # Plan: date and time parameters, picked in a calendar
 
-Status: draft
+Status: approved by the user on 2026-12-27
 
 ## The request
 
@@ -58,8 +58,8 @@ class SinceParams(RuntimeParams, total=False):
 # in define_source: {"range": {"updated_at": {"gte": "{{ since }}"}}}
 ```
 
-It must say its time zone, `Z` or `+02:00`; three digits of a second may follow (`15:30:00.000Z`, as
-Kibana copies it). Without a zone, Elasticsearch would read it as UTC and a database as its own zone, so it is refused.
+It must say its time zone, `Z` or `+02:00`; a fraction of a second may follow (`15:30:00.000Z`, as
+Kibana copies it, or the six digits of Python's `.isoformat()`). Without a zone, Elasticsearch would read it as UTC and a database as its own zone, so it is refused.
 In the console the reader picks and types on their own clock, `2026-12-27 17:30:00`, and the field says
 what is sent: `Sent as 2026-12-27T15:30:00Z`. Kibana does the same. The hooks get the text that was sent.
 
@@ -70,13 +70,12 @@ changed later** without breaking every pipeline that uses it, so approving the p
 A pipeline with two days checks their order in `validate_parameters`, which refuses the run before it
 exists; the docs page shows it, and `created_at < {{ to_day }}::date + 1` for a whole last day in SQL.
 
-**In the console, a moment**: a press on the field opens the picker, and typing in the field goes on. The calendar is
-at the left; at the right the time is three boxes, hour, minute and second, with the choices of the box in use under
-them (24 hours; minutes and seconds in fives, any other is typed). A pick moves on to the next box, the
-arrow keys step. Under both: Now, 24 hours ago, Start of today, and Done. Escape closes the picker, not the side panel.
-The user refused a first version with three scrolling columns (2026-12-27). Picking a day in an empty field gives 00:00:00. An earlier run's or a default's moment is
+**In the console, a moment**: the picker is like Kibana's. A press on the field opens it, and typing in the field goes on. The
+calendar is at the left, a list of half hours at the right, and under them a time field for the exact `HH:MM:SS`, where the arrow keys
+step the part the caret is in, the reader's zone, and Now. Escape closes the picker, not the side panel. The
+user chose it on 2026-12-27, after refusing three scrolling columns and three boxes with a grid. Picking a day in an empty field gives 00:00:00. An earlier run's or a default's moment is
 shown on the reader's clock; one that is not touched is sent again as it was, a fraction of a second included.
-An hour that the clocks skip is refused. A picture: project files `date-params/3-redesign.png`.
+An hour that the clocks skip is refused. A picture: project files `date-params/4-three-directions.png`, number 1.
 
 **In the console, a day** (run panel, and the form that queues a run for later): a text field with a calendar button. The
 calendar has a list of months and of years, weeks from Monday, and the buttons Today, Yesterday (the
@@ -94,7 +93,7 @@ day; at the end of piped input it stops, as today. `-p from_day=2026-12-27` work
 |---|---|
 | `from_day=27/12/2026`, `2026-02-30`, `20261227`, `2026-1-5`, `2026-W52-7`, `2026-12-27T10:00` or `""` | `Parameter 'from_day' must be a date as YYYY-MM-DD, got '2026-02-30'` (422 from the API; under the field in the console) |
 | `since=2026-12-27`, `2026-12-27 15:30:00`, `2026-12-27T15:30:00` (no zone), `…T24:00:00Z`, `now-1d` or `""` | `Parameter 'since' must be a date and time with a zone, as 2026-12-27T15:30:00Z, got '2026-12-27'`; in the console, `Enter a date and time, e.g. 2026-12-27 17:30:00.` |
-| A `date` object, `start_pipeline(…, params={"from_day": date.today()})` | `Parameter 'from_day' must be a date as YYYY-MM-DD text, got a date object: use .isoformat()`, where it is not already made text on the way |
+| A `date` object, `start_pipeline(…, params={"from_day": date.today()})` | `Parameter 'from_day' must be a date as YYYY-MM-DD, got a date object: use .isoformat()`, where it is not already made text on the way |
 | `from_day: date` | Today's message, which now ends `For a day: Annotated[str, Param(format="date")]` |
 | `Param(format="date")` on an `int`, a list, a `Literal` or a union | `BackfillParams.from_day: format="date" is for a str parameter` |
 | `Param(format="day")` | `BackfillParams.from_day: format= is "datetime", "date" or left out, got 'day'` |
@@ -162,15 +161,13 @@ queued earlier with `27/12/2026`.
 4. `GET /pipelines` and the OpenAPI document carry `format: date`. (unit)
 5. `reflowfy test` shows the hint, asks again after a wrong day and refuses a wrong or empty `-p`, also for an optional day. (unit)
 6. The console sends the picked and the typed day; Today and Yesterday are the reader's day in any time zone; a wrong day is told under its field; Clear leaves the day out. The parameters come as the API sends them. (browser)
-7. The calendar works with the keyboard alone, the three boxes too. (browser)
+7. The calendar works with the keyboard alone, the list and the time field too. (browser)
 8. A picked or typed moment is sent in UTC from any time zone, and one from an earlier run is shown on the reader's clock and sent unchanged; an hour the clocks skip is refused. (browser)
 
 ## Questions for the user
 
-Answered on 2026-12-27: a time too, to the second, in Elasticsearch's format.
-
-1. **Whose clock does the console show?** (a) The reader's own, sent in UTC (recommended: as Kibana does, and as the console
-   shows every other time). (b) UTC, picked and sent: no conversion, but the reader does it in their head.
+None open. Answered on 2026-12-27: a time too, to the second, in Elasticsearch's format; the picker like Kibana's, on the
+reader's own clock, sent in UTC.
 
 ## What the readers found
 

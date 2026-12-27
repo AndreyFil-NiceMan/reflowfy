@@ -787,6 +787,7 @@ export interface ParameterInfo {
   type: string
   default?: unknown
   choices?: unknown[] | null
+  format?: string | null
   [key: string]: unknown
 }
 

@@ -1,0 +1,86 @@
+feature = "A parameter that is a day or a moment: Param(format=)"
+plan = "docs/plans/date-params.md"
+
+[[cover]]
+what = """Param(format="date") and "datetime" (PipelineParameter too) refuse any text that is not
+a day, or a date and time with a zone, in every way a run is started."""
+crosses = "nothing"
+source = [
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/core/runtime_params.py",
+    "reflowfy/cli/commands/preview_inputs.py",
+]
+unit = [
+    "tests/unit/test_date_params.py::TestAValue::test_a_day_is_taken",
+    "tests/unit/test_date_params.py::TestAValue::test_a_moment_is_taken",
+    "tests/unit/test_date_params.py::TestAValue::test_anything_else_is_no_day",
+    "tests/unit/test_date_params.py::TestAValue::test_anything_else_is_no_moment",
+    "tests/unit/test_date_params.py::TestAValue::test_a_date_object_is_told_what_to_do",
+    "tests/unit/test_date_params.py::TestAValue::test_left_out_is_as_for_every_parameter",
+    "tests/unit/test_date_params.py::TestAValue::test_a_credentials_value_is_not_quoted",
+    "tests/unit/test_date_params.py::TestInATerminal::test_it_shows_the_format_and_asks_again",
+    "tests/unit/test_date_params.py::TestInATerminal::test_a_wrong_or_empty_flag_is_refused",
+]
+e2e = [
+    "tests/e2e/cli/test_date_params.py::test_a_wrong_day_stops_the_test_run",
+]
+
+[cover.observability]
+none = "a refused run is the 422 and the log line there already are; nothing new can happen to a job"
+
+[[cover]]
+what = "A wrong day or moment is a 422 that starts no run and queues none; a right one reaches the hooks as text"
+crosses = "services"
+source = [
+    "reflowfy/core/abstract_pipeline.py",
+]
+e2e = [
+    "tests/e2e/test_date_params.py::test_a_right_day_and_moment_reach_the_hooks_as_they_were_sent",
+    "tests/e2e/test_date_params.py::test_a_wrong_day_is_refused_and_starts_no_run",
+    "tests/e2e/test_date_params.py::test_a_wrong_moment_is_not_queued_for_later",
+]
+
+[cover.observability]
+none = "a refused run is the 422 and the log line there already are; nothing new can happen to a job"
+
+[[cover]]
+what = """A wrong declaration says what to write. In a params type its pipeline does not register;
+a hand-written one is listed by `reflowfy validate` and only its own runs are refused."""
+crosses = "nothing"
+source = [
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/core/pipeline_discovery.py",
+]
+unit = [
+    "tests/unit/test_date_params.py::TestADeclaration::test_a_wrong_one_in_a_params_type_is_refused",
+    "tests/unit/test_date_params.py::TestADeclaration::test_a_date_annotation_says_what_to_write",
+    "tests/unit/test_date_params.py::TestADeclaration::test_a_wrong_hand_written_one_stops_only_its_own_runs",
+    "tests/unit/test_date_params.py::TestADeclaration::test_a_hand_written_default_is_checked_too",
+    "tests/unit/test_date_params.py::TestADeclaration::test_without_a_format_nothing_is_said",
+]
+e2e = [
+    "tests/e2e/cli/test_date_params.py::test_validate_lists_every_wrong_declaration",
+]
+
+[cover.guards]
+"tests/unit/test_date_params.py::TestADeclaration::test_without_a_format_nothing_is_said" = "a hand-written parameter without a format is treated as before"
+
+[cover.observability]
+none = "a declaration is checked while the project loads; its failure is the registration log line there is"
+
+[[cover]]
+what = "GET /pipelines and the OpenAPI document say date or date-time"
+crosses = "nothing"
+source = [
+    "reflowfy/api/routes.py",
+    "reflowfy/contracts/pipelines.py",
+]
+unit = [
+    "tests/unit/test_date_params.py::test_the_api_says_the_format",
+]
+e2e = [
+    "tests/e2e/test_date_params.py::test_the_api_says_which_parameters_are_dates",
+]
+
+[cover.observability]
+none = "a description for the caller to read; it decides nothing about a run"

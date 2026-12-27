@@ -367,7 +367,7 @@ def collect_params(
             )
             continue
 
-        hints = [param.type_name]
+        hints = [param.date_format.hint if param.date_format else param.type_name]
         if param.choices:
             hints.append("choices: " + ", ".join(label(c) for c in param.choices))
         if param.param_type is list:
@@ -529,9 +529,9 @@ def _choice_by_number(param: Any, raw: str) -> Any:
 def _type_problem(param: Any, raw: Any, value: Any) -> Optional[str]:
     """Why ``value`` (``raw`` as typed, coerced) cannot be this parameter, or None:
     its type, or a value outside ``choices`` — what ``/run`` would refuse. An optional
-    parameter left empty stays as it was.
+    parameter left empty stays as it was, but for a date: "" is none.
     """
-    if raw == "" and not param.required:
+    if raw == "" and not param.required and not param.date_format:
         return None
     if param.param_type is list and isinstance(raw, str) and isinstance(value, str):
         # The list did not parse, and coercion kept the text: "must be array, got str"
