@@ -140,9 +140,7 @@ def test_the_last_jobs_just_sent_are_not_waited_for_at_the_pace_of_the_ones_befo
     """One job in the last ten seconds, then the last job is sent: that says nothing about
     how long it lasts."""
     pool = _Pool(0, 0)
-    state = LoopState(
-        progress_at=pool.now, warned_at=pool.now, finished=1, waited_at=pool.now - 10
-    )
+    state = LoopState(progress_at=pool.now, warned_at=pool.now, finished=1, waited_at=pool.now - 10)
     loop = pool.loop(monkeypatch)
     assert loop._drain_wait(state, pool.now, 1, 0) == pytest.approx(0.1)
 
