@@ -1,8 +1,9 @@
 """job_history.py against a real SQLite database: jobs finished per minute and per hour,
 failed jobs grouped by error type, and a job payload with its long lists cut short."""
 
+import json
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, List
 
 import pytest
 from sqlalchemy import create_engine
@@ -43,6 +44,8 @@ def _job(db: Session, eid: str, state: str, at: Any, **cols: Any) -> str:
     global _n
     _n += 1
     job_id = cols.pop("job_id", f"j{_n:04d}")
+    # The worker writes both in one statement (JobStore._write_job_row).
+    cols.setdefault("processed_records", (cols.get("stats") or {}).get("records_output", 0))
     db.add(
         Job(
             job_id=job_id,
@@ -273,6 +276,52 @@ def test_timeline_counts_a_range_by_step_by_pipeline_and_the_one_before(db):
             {"pipeline": "beta", **counts(0, 1, 0, 0)},
         ],
     }
+
+
+@pytest.fixture
+def stats_read(db: Session) -> List[str]:
+    """The path of every value a query reads out of a job's stats JSON, once per row."""
+    paths: List[str] = []
+
+    def json_extract(document: Any, path: str) -> Any:
+        paths.append(path)
+        return json.loads(document).get(path.split('"')[1]) if document else None
+
+    db.connection().connection.create_function("JSON_EXTRACT", 2, json_extract)
+    return paths
+
+
+def _an_hour_of_jobs(db: Session) -> None:
+    """Three that sent 5 records of 6, one that failed with 2 sent, and one retried after such
+    a failure (its stats cleared, not its count) whose worker was then lost."""
+    _execution(db, "e", "alpha")
+    at = datetime(2026, 6, 1, 12, 10)
+    sent, failed = ({"records_input": 6, "records_output": n} for n in (5, 2))
+    for state in ("completed", "completed", "deduplicated"):
+        _job(db, "e", state, at, stats=sent)
+    _job(db, "e", "failed", at, stats=failed)
+    _job(db, "e", "failed", at, processed_records=9)
+    db.flush()
+
+
+def test_a_timeline_parses_no_stats_but_a_failed_jobs(db, stats_read):
+    _an_hour_of_jobs(db)
+
+    total = timeline(db, NOW - timedelta(hours=1), NOW, 600)["total"]
+
+    assert total == {"completed": 2, "failed": 2, "deduplicated": 1, "records_out": 17}
+    assert set(stats_read) == {'$."records_output"'}
+    assert len(stats_read) == 2  # the two failed jobs
+
+
+def test_hourly_parses_a_jobs_stats_for_what_it_fetched_only(db, stats_read):
+    _an_hour_of_jobs(db)
+
+    [hour] = hourly(db, datetime(2026, 6, 1, 12, 0), now=NOW)
+
+    assert (hour["records_in"], hour["records_out"]) == (24, 17)
+    assert stats_read.count('$."records_output"') == 2  # the two failed jobs
+    assert stats_read.count('$."records_input"') == 5
 
 
 def test_payload_preview_cuts_long_lists_and_names_them():
