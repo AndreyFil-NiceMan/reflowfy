@@ -21,7 +21,7 @@ unit = [
     "tests/unit/test_db_hardening.py::test_a_missing_console_column_is_added_alone_with_a_lock_timeout",
 ]
 e2e = [
-    "tests/e2e/test_execution_lifecycle.py::TestRetryFailed::test_the_time_before_a_retry_is_not_part_of_how_long_a_run_took",
+    "tests/e2e/test_analytics_api.py::TestARetriedFailure::test_the_time_before_the_retry_is_no_part_of_how_long_it_took",
 ]
 
 [cover.observability]
@@ -30,7 +30,7 @@ none = "when a run ended and was opened again is stored on its row and shown; no
 [[cover]]
 what = """GET /analytics/executions gives a run's idle_periods too: a live row's own, and for a copied
 one what Postgres still has, since ClickHouse has no column for them. The order by duration leaves
-that time out in both stores."""
+that time out in both stores (in ClickHouse for the 200 runs that lay ended for longest)."""
 crosses = "nothing"
 source = [
     "reflowfy/reflow_manager/analytics_routes.py",
@@ -39,7 +39,7 @@ source = [
     "reflowfy/contracts/run_list.py",
 ]
 unit = ["tests/unit/test_analytics_routes.py::TestExecutions::test_a_retried_run_lists_when_it_lay_ended"]
-e2e = ["tests/e2e/test_analytics_api.py::TestARetriedFailure::test_it_is_two_failures_and_one_failed_job", "tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_a_page_is_full_while_a_run_of_it_is_retried"]
+e2e = ["tests/e2e/test_analytics_api.py::TestARetriedFailure::test_the_time_before_the_retry_is_no_part_of_how_long_it_took", "tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_a_page_is_full_while_a_run_of_it_is_retried"]
 
 [cover.observability]
 none = "a field of an answer; no new outcome"

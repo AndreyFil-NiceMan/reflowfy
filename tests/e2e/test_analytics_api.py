@@ -414,6 +414,34 @@ class TestTheList:
 
 
 class TestARetriedFailure:
+    def test_the_time_before_the_retry_is_no_part_of_how_long_it_took(
+        self, api: httpx.Client
+    ) -> None:
+        since = (_now() - timedelta(seconds=1)).isoformat()
+        execution_id = _run(api, [{"id": 1, "fail": True}])
+        first = _ended(api, execution_id)
+        assert first["idle_periods"] == []
+        _copied(execution_id)
+        longer = _run(api, [{"id": 1, "seconds": 4}])
+        other = _ended(api, longer)
+        # The first has lain ended for as long as the other ran, and more.
+        assert api.post(f"/executions/{execution_id}/retry-failed").status_code == 200
+        last = _ended(api, execution_id)
+        [idle] = last["idle_periods"]
+        assert idle["ended_at"][:23] == first["completed_at"][:23]
+        assert other["completed_at"] < idle["reopened_at"] <= last["completed_at"]
+        wait_until_copied([execution_id, longer])
+
+        asked = {"pipeline": PIPELINE, "sort": "duration", "order": "asc"}
+        shown = _get(api, "/executions/page", since=since, **asked)["items"]
+        assert [r["execution_id"] for r in shown] == [execution_id, longer]
+        copied = _get(api, "/analytics/executions", **{"from": since}, **asked)["executions"]
+        assert [r["execution_id"] for r in copied] == [execution_id, longer]
+        # ClickHouse has no column for it: the list has it from Postgres.
+        assert [r["source"] for r in copied] == ["history", "history"]
+        [kept] = copied[0]["idle_periods"]
+        assert _utc(kept["reopened_at"]) == _utc(idle["reopened_at"])
+
     def test_it_is_two_failures_and_one_failed_job(self, api: httpx.Client) -> None:
         execution_id = _run(api, [{"id": 1, "fail": True}])
         assert _ended(api, execution_id)["state"] == "failed"
@@ -434,16 +462,6 @@ class TestARetriedFailure:
             lambda answer: answer["failures"] == 2,
         )
         assert (detail["failures"], detail["jobs_by_outcome"]) == (2, {"failed": 1})
-
-        # ClickHouse has no column for when it lay ended: the list has it from Postgres.
-        def listed() -> Dict[str, Any]:
-            [row] = _get(api, "/analytics/executions", id=execution_id)["executions"]
-            return dict(row)
-
-        copied = _eventually(listed, lambda row: row["source"] == "history")
-        [idle] = copied["idle_periods"]
-        assert _utc(copied["created_at"]) < _utc(idle["ended_at"]) <= _utc(idle["reopened_at"])
-        assert _utc(idle["reopened_at"]) <= _utc(copied["completed_at"])
 
     def test_a_job_that_failed_with_two_types_counts_under_its_last(
         self, api: httpx.Client

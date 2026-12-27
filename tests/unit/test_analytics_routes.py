@@ -536,6 +536,32 @@ class TestExecutions:
         assert "idle_periods" not in found["purged"]
         assert found["longer"]["idle_periods"] == []
 
+    @pytest.mark.parametrize("sort", ["created_at", "duration"])
+    def test_every_retried_run_has_its_idle_periods_whatever_their_number(
+        self, client: TestClient, queries: FakeQueries, db: Session, monkeypatch: Any, sort: str
+    ) -> None:
+        monkeypatch.setattr(analytics_routes, "MOST_IDLE", 2)
+        begun = ago(minutes=50)
+        for n in range(5):
+            ended = (begun + timedelta(minutes=1)).replace(tzinfo=None)
+            periods = [idle_period(ended, ended + timedelta(minutes=10 + n))]
+            idle: Dict[str, Any] = {"idle_periods": periods, "idle_ms": idle_millis(periods)}
+            add_execution(db, f"r{n}", "completed", begun, ago(minutes=30), **idle)
+            queries.history.append(
+                {**history_row(f"r{n}", begun), "completed_at": ago(minutes=30).isoformat()}
+            )
+        copied_until(db, ago(minutes=20))
+        rows: List[Dict[str, Any]] = []
+        params = {"sort": sort, "limit": "2"}
+        while True:
+            answer = client.get("/analytics/executions", params=params).json()
+            rows += answer["executions"]
+            if answer["next_cursor"] is None:
+                break
+            params["cursor"] = answer["next_cursor"]
+        assert sorted(r["execution_id"] for r in rows) == [f"r{n}" for n in range(5)]
+        assert all(len(r["idle_periods"]) == 1 for r in rows)
+
     def test_a_run_reopened_since_its_copy_is_not_listed_by_its_old_state(
         self, client: TestClient, queries: FakeQueries, db: Session, caplog: Any
     ) -> None:
