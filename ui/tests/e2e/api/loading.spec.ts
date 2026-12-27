@@ -1,6 +1,7 @@
 // What the console fetches of itself and when: the first page's code, then the rest, and what it
 // does when a file is no longer there.
 import type { Page } from '@playwright/test'
+import { listedPipeline } from '../../fake/api'
 import { expect, open, test } from '../fixtures'
 
 /** The console's scripts asked for so far, without their hashes. */
@@ -63,6 +64,117 @@ test('the page before stays until the next one is there', async ({ page, server 
   await expect(heading(page, 'Settings')).toBeVisible()
   const seen = await page.evaluate(() => (window as unknown as { seen: string[] }).seen)
   expect(seen.filter((title) => title !== 'Overview')).toEqual(['Settings'])
+})
+
+/** Hold the file of `name` until the function this gives is called; `asked`: once it was asked for. */
+async function held(page: Page, name: string) {
+  let send = () => {}
+  const wait = new Promise<void>((done) => (send = done))
+  await page.route(`**/assets/${name}-*.js`, async (route) => {
+    await wait
+    await route.continue()
+  })
+  return { send: () => send(), asked: () => page.waitForRequest(`**/assets/${name}-*.js`) }
+}
+const address = (page: Page) => page.evaluate(() => location.hash)
+
+test('a range still to be written into the address does not call off the way to the next page', async ({ page, server }) => {
+  const settings = await held(page, 'Settings')
+  await open(page, '/', server)
+  await expect(page.locator('.rt-bar').first()).toBeVisible()
+  const asked = settings.asked()
+  // At once after each other: the range is written 300 ms later.
+  await page.getByRole('button', { name: 'Zoom in' }).click()
+  await rail(page, 'Settings').click()
+  await asked
+  await page.waitForTimeout(500)
+  expect(await address(page)).toBe('#/')
+  settings.send()
+  await expect(heading(page, 'Settings')).toBeVisible()
+  expect(await address(page)).toBe('#/settings')
+})
+
+test('the rail says where the reader is going while the code of that page is fetched', async ({ page, server }) => {
+  const settings = await held(page, 'Settings')
+  await open(page, '/', server)
+  await expect(heading(page, 'Overview')).toBeVisible()
+  await rail(page, 'Settings').click()
+  await page.mouse.move(700, 5)
+  const current = await page.getByRole('link', { name: 'Overview', exact: true }).evaluate((a) => getComputedStyle(a).backgroundColor)
+  await expect(rail(page, 'Settings')).toHaveCSS('background-color', current)
+  await expect(rail(page, 'Settings')).not.toHaveAttribute('aria-current')
+  settings.send()
+  await expect(rail(page, 'Settings')).toHaveAttribute('aria-current', 'page')
+})
+
+test('a filter picked on the page being left does not call it off either', async ({ page, server }) => {
+  const settings = await held(page, 'Settings')
+  await open(page, '/executions', server)
+  await expect(page.getByRole('table').getByRole('row').nth(1)).toBeVisible()
+  const asked = settings.asked()
+  await rail(page, 'Settings').click()
+  await asked
+  await page.getByRole('button', { name: /^Sort by/ }).first().click()
+  settings.send()
+  await expect(heading(page, 'Settings')).toBeVisible()
+})
+
+test('a run that was started closes its form only for a reader who stays', async ({ page, api, server }) => {
+  const settings = await held(page, 'Settings')
+  api.db.pipelines.push(listedPipeline({ name: 'plain', parameters: [] }))
+  await open(page, '/pipelines/plain/run', server)
+  const answer = server.hold('POST', /\/run$/)
+  await page.getByRole('button', { name: 'Start plain' }).click()
+  const asked = settings.asked()
+  await page.evaluate(() => (location.hash = '#/settings'))
+  await asked
+  answer()
+  await expect(page.getByRole('region', { name: 'Notifications' })).toContainText('plain started.')
+  settings.send()
+  await expect(heading(page, 'Settings')).toBeVisible()
+})
+
+test('a run opened before the code of its panel is there shows a panel that is loading', async ({ page, server }) => {
+  const code = await held(page, 'ExecutionPanel')
+  await open(page, '/executions', server)
+  const link = page.getByRole('table').getByRole('row').nth(1).getByRole('link').first()
+  await link.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog', { name: 'Execution' }).locator('[data-slot=skeleton]').first()).toBeVisible()
+  code.send()
+  await expect(page.getByRole('dialog').getByRole('tablist', { name: 'Execution details' })).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(1)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(link).toBeFocused()
+})
+
+test('after an upgrade, the page is not loaded again under a reader who has gone elsewhere', async ({ page, server, errors }) => {
+  await gone(page, 'Settings')
+  let loads = 0
+  page.on('request', (r) => void (r.isNavigationRequest() && loads++))
+  await open(page, '/pipelines', server)
+  await expect(heading(page, 'Pipelines')).toBeVisible()
+  let answer = () => {}
+  const wait = new Promise<void>((done) => (answer = done))
+  await page.route(server.url, async (route) => {
+    if (route.request().isNavigationRequest()) return route.continue()
+    await wait
+    await route.fulfill({ contentType: 'text/html', body: 'another' })
+  })
+  const asked = page.waitForRequest((r) => r.url() === server.url)
+  const answered = page.waitForResponse((r) => r.url() === server.url)
+  await rail(page, 'Settings').click()
+  await asked
+  await page.goBack()
+  const search = page.getByRole('main').getByRole('searchbox').or(page.getByRole('main').getByRole('textbox')).first()
+  await search.fill('orders')
+  answer()
+  await (await answered).finished()
+  await page.waitForTimeout(500)
+  await expect(search).toHaveValue('orders')
+  expect(loads).toBe(1)
+  expected(errors)
 })
 
 test('after an upgrade, a page whose file is gone opens in the new version, loaded once', async ({ page, server, errors }) => {

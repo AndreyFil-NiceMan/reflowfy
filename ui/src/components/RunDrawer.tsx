@@ -6,6 +6,7 @@ import { Link } from 'react-router-dom'
 import { CalendarClock, Check, ChevronDown, CircleAlert, CircleCheck, Pencil, Play } from 'lucide-react'
 import { ActionError, failure, runFound, runPipeline, scheduleDlq, useStore, useWatchExecution } from '../api/store'
 import type { Execution, ExecutionMode, Pipeline } from '../api/types'
+import { useLeaving } from '../lib/addressParams'
 import { stringify } from '../lib/exactJson'
 import { num, shortId } from '../lib/format'
 import { limitText } from '../lib/limits'
@@ -140,6 +141,8 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
     show(step)
   }
 
+  // Closing goes to another address: not once the reader is on the way to a page of their own choice.
+  const leaving = useLeaving()
   const send = async () => {
     const here = opening.current
     setBusy(true)
@@ -152,7 +155,7 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
         const id = found ? await runFound(p.name, found, params, { mode, ...options }) : await runPipeline(p.name, params, { mode, ...options })
         toast('ok', <>{p.name} started. <RunLink id={id}>Open the run</RunLink></>)
       }
-      if (opening.current === here) onClose()
+      if (opening.current === here && !leaving()) onClose()
     } catch (e) {
       setRefused(failure(e))
       if (opening.current !== here) toast('fail', `${p.name} was not ${later ? 'queued' : 'started'}: ${failure(e)}`)

@@ -6,7 +6,7 @@ import type { RouteObject } from 'react-router-dom'
 import { expect, vi } from 'vitest'
 
 /** The routes with every page's code there, as after a page's first moments: a click then shows the
- * page it leads to at once. How the code is fetched is tested in later.test.tsx and in the browser. */
+ * page it leads to at once. How the code is fetched is tested in parts.test.ts and in the browser (loading.spec.ts). */
 const fetched = (routes: RouteObject[]): Promise<RouteObject[]> =>
   Promise.all(
     routes.map(async ({ lazy, children, ...route }) => {

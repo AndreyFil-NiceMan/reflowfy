@@ -48,18 +48,12 @@ function Connecting({ error }: { error: string | null }) {
 function OpenRun() {
   const [params, change] = useAddressParams()
   const open = params.get('run') !== null
-  return (
-    <Later
-      of={runPanel}
-      with={{}}
-      wanted={open}
-      frame={(message) => (
-        <Drawer open title="Execution" onClose={() => change(closeRun)}>
-          {message}
-        </Drawer>
-      )}
-    />
+  const frame = (inside: ReactNode) => (
+    <Drawer open title="Execution" onClose={() => change(closeRun)}>
+      {inside}
+    </Drawer>
   )
+  return <Later of={runPanel} with={{}} wanted={open} waiting={frame(<Skeleton rows={6} />)} frame={frame} />
 }
 
 export function Shell() {

@@ -1,7 +1,7 @@
 // Parts of the console whose code is fetched apart from the first page's. Each is asked for when it
 // is shown, or before (`load`), when the browser has nothing else to do. Not React's `lazy`: that
 // shows what waits for at least 300 ms, also when the code is there at once.
-import { useCallback, useEffect, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
 import { Empty } from './bits'
 import { takeNewVersion } from '../lib/newVersion'
 import { Button } from '@/components/ui/button'
@@ -45,17 +45,24 @@ interface LaterProps<P> {
 export function Later<P extends object>({ of, with: props, wanted = true, waiting = null, frame = (message) => message }: LaterProps<P>) {
   const Code = useSyncExternalStore(of.watch, of.code)
   const [failed, setFailed] = useState(false)
+  // This showing of the part. The router gives the next page the same `Later`, for another part.
+  const showing = useRef<object | null>(null)
   const get = useCallback(
     (asked: boolean) => {
+      const mine = showing.current
+      const here = () => showing.current === mine
       setFailed(false)
       of.load().catch(async () => {
-        if (!(await takeNewVersion(asked))) setFailed(true)
+        if (!(await takeNewVersion(asked, here)) && here()) setFailed(true)
       })
     },
     [of],
   )
   useEffect(() => {
-    if (wanted) get(false)
+    if (!wanted) return
+    showing.current = {}
+    get(false)
+    return () => void (showing.current = null)
   }, [wanted, get])
   if (Code) return <Code {...props} />
   if (!wanted) return null

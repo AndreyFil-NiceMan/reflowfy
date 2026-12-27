@@ -8,6 +8,7 @@ import { Empty, Skeleton } from './components/bits'
 import { pages } from './components/parts'
 import { Later, type Part } from './components/Later'
 import { ToastProvider } from './components/overlays'
+import { Router } from './lib/addressParams'
 import { movedRun } from './lib/runAddress'
 import { buttonVariants } from '@/components/ui/button'
 
@@ -81,5 +82,9 @@ export const routes: RouteObject[] = [
 export function App({ router }: { router?: ReturnType<typeof createHashRouter> }) {
   useEffect(() => start(), [])
   const hashRouter = useMemo(() => router ?? createHashRouter(routes), [router])
-  return <RouterProvider router={hashRouter} />
+  return (
+    <Router value={hashRouter}>
+      <RouterProvider router={hashRouter} />
+    </Router>
+  )
 }
