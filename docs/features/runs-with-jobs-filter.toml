@@ -5,8 +5,9 @@ no_plan = "a small addition to a filter that exists: the user asked on 2026-12-2
 what = """GET /executions, /executions/page and /analytics/executions take jobs=some: every run
 but those that completed without any job, so a run still planning, or that failed before its plan
 was whole, stays in the list. Their /counts say how many runs that is. The console's Jobs filter
-offers it as "With jobs" beside "No jobs", in place of "With failed jobs", which the State filter
-says already; an old link with jobs=failed still works."""
+is one checkbox for it, "Only runs with jobs" (the user, 2026-12-27: it is true or false), in place
+of "With failed jobs", which the State filter says already, and "No jobs"; old links with
+jobs=failed or jobs=none still work."""
 crosses = "services"
 source = [
     "reflowfy/contracts/run_list.py",
