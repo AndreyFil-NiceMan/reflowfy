@@ -1,11 +1,12 @@
-# Plan: a date parameter, picked in a calendar
+# Plan: date and time parameters, picked in a calendar
 
 Status: draft
 
 ## The request
 
 "I want to create date param in the exisiting object Param that will show the user to pick a date
-with calander and all" (2026-12-27). And the same day, of all work: "not make one big pr split it to steps and small PRs".
+with calander and all" (2026-12-27). And the same day, of all work: "not make one big pr split it to steps and small PRs". After the plan for a day only: "No I want it to be able to select hour minutes and
+seconds like elastic format" (2026-12-27).
 
 ## The user story
 
@@ -45,17 +46,36 @@ class ReturnsBackfill(AbstractPipeline[BackfillParams]):
 
 | Option | Type, default | Meaning |
 |---|---|---|
-| `Param(format=)` | `"date"` or `None`, default `None` | The text is a day, `YYYY-MM-DD`. For a `str` parameter (`Optional[str]` too). |
+| `Param(format=)` | `"datetime"`, `"date"` or `None`, default `None` | `"datetime"`: a moment to the second, `2026-12-27T15:30:00Z`. `"date"`: a day, `YYYY-MM-DD`. For a `str` parameter (`Optional[str]` too). |
 | `PipelineParameter(format=)` | the same | The same for a hand-written `define_parameters()`. |
 
-The hooks get the text, `"2026-12-27"`: it goes as it is into a SQL or Elasticsearch template, and
+**A moment** (`format="datetime"`) is written as Elasticsearch and Kibana write one:
+
+```python
+class SinceParams(RuntimeParams, total=False):
+    since: Required[Annotated[str, Param("Updated from here", format="datetime")]]
+
+# in define_source: {"range": {"updated_at": {"gte": "{{ since }}"}}}
+```
+
+It must say its time zone, `Z` or `+02:00`; three digits of a second may follow (`15:30:00.000Z`, as
+Kibana copies it). Without a zone, Elasticsearch would read it as UTC and a database as its own zone, so it is refused.
+In the console the reader picks and types on their own clock, `2026-12-27 17:30:00`, and the field says
+what is sent: `Sent as 2026-12-27T15:30:00Z`. Kibana does the same. The hooks get the text that was sent.
+
+**A day** (`format="date"`): the hooks get the text, `"2026-12-27"`: it goes as it is into a SQL or Elasticsearch template, and
 `date.fromisoformat(...)` makes a `date` of it. It has no time and no time zone. **This cannot be
 changed later** without breaking every pipeline that uses it, so approving the plan approves text.
 
 A pipeline with two days checks their order in `validate_parameters`, which refuses the run before it
 exists; the docs page shows it, and `created_at < {{ to_day }}::date + 1` for a whole last day in SQL.
 
-**In the console** (run panel, and the form that queues a run for later): a text field with a calendar button. The
+**In the console, a moment**: the same calendar with three columns to its right, hour, minute and second, and the
+buttons Now, Start of day, Clear and Done. Picking a day in an empty field gives 00:00:00. An earlier run's or a default's moment is
+shown on the reader's clock; one that is not touched is sent again as it was, a fraction of a second included.
+An hour that the clocks skip is refused. A picture: project files `date-params/2-date-and-time.png`.
+
+**In the console, a day** (run panel, and the form that queues a run for later): a text field with a calendar button. The
 calendar has a list of months and of years, weeks from Monday, and the buttons Today, Yesterday (the
 reader's own day) and Clear. Typing the day works too; a wrong one is told under the field on Next. A
 picture: project files `date-params/1-calendar.png`. The browser's own date field (which the form
@@ -70,10 +90,11 @@ day; at the end of piped input it stops, as today. `-p from_day=2026-12-27` work
 | Mistake | What they are told |
 |---|---|
 | `from_day=27/12/2026`, `2026-02-30`, `20261227`, `2026-1-5`, `2026-W52-7`, `2026-12-27T10:00` or `""` | `Parameter 'from_day' must be a date as YYYY-MM-DD, got '2026-02-30'` (422 from the API; under the field in the console) |
+| `since=2026-12-27`, `2026-12-27 15:30:00`, `2026-12-27T15:30:00` (no zone), `…T24:00:00Z`, `now-1d` or `""` | `Parameter 'since' must be a date and time with a zone, as 2026-12-27T15:30:00Z, got '2026-12-27'`; in the console, `Enter a date and time, e.g. 2026-12-27 17:30:00.` |
 | A `date` object, `start_pipeline(…, params={"from_day": date.today()})` | `Parameter 'from_day' must be a date as YYYY-MM-DD text, got a date object: use .isoformat()`, where it is not already made text on the way |
 | `from_day: date` | Today's message, which now ends `For a day: Annotated[str, Param(format="date")]` |
 | `Param(format="date")` on an `int`, a list, a `Literal` or a union | `BackfillParams.from_day: format="date" is for a str parameter` |
-| `Param(format="day")` | `BackfillParams.from_day: format= is "date" or left out, got 'day'` |
+| `Param(format="day")` | `BackfillParams.from_day: format= is "datetime", "date" or left out, got 'day'` |
 | `Param(internal=True, format="date")` | `BackfillParams.x: format= is for a parameter a caller gives, not for an internal key` |
 | `Param(format="date", default="today")` | `BackfillParams.from_day has a default that fails: Parameter 'from_day' must be a date as YYYY-MM-DD, got 'today'` |
 
@@ -99,26 +120,27 @@ and every run of that pipeline is refused with it. The other pipelines are not t
 | Secrets | works | The message quotes the value, but `***` when the parameter's name reads as a credential. |
 | `reflowfy test` and the testing toolkit | works | The same check, in the prompt, `-p` and `reflowfy.testing`. An empty `-p to_day=`, let through for text today, is refused for a day. |
 | Local and distributed mode | works | Text in the job message, as before. |
-| HTTP API | works | `GET /pipelines` gives `"type": "string", "format": "date"`; the run route's schema has `format: date`. The manager does the check, one place for every way in. |
-| Web console | works | `DateField`, from the calendar of the Overview. `toPipeline` reads `string` with `format: date` as a day, and the form checks and trims it. An older API sends no `format`, and the field stays text. |
+| HTTP API | works | `GET /pipelines` gives `"type": "string"` and `"format": "date"` or `"date-time"`, OpenAPI's names, as the run route's schema does. A `+` in a query string must be sent as `%2B`; the docs say to use `Z`. The manager does the check, one place for every way in. |
+| Web console | works | `DateField` and `DateTimeField`, from the calendar of the Overview. `toPipeline` reads `string` with `format: date` as a day, and the form checks and trims it. An older API sends no `format`, and the field stays text. |
 | Logs, metrics and history | not affected | No new outcome: a refused run is the 422 there is. |
 | Deploy and upgrade | works | No database change, no new dependency. An older console shows a text field. |
 | The docs site | works | `pipeline-parameters.md` (it says "There is no date type") and the recipes that ask for `YYYY-MM-DD`. |
 
 In the code: `Param` and `PipelineParameter` get `format` as their last field, since both can be called by
-position; `PipelineParameter.validate` checks the value (the pattern `[0-9]{4}-[0-9]{2}-[0-9]{2}` and `date.fromisoformat`), so
+position; `PipelineParameter.validate` checks the value (the pattern `[0-9]{4}-[0-9]{2}-[0-9]{2}` and `date.fromisoformat`; for a moment `T`, seconds and a zone, `Z` read as `+00:00` because Python 3.10 does not know it), so
 every way in has the check. One `problem()` on it says what is wrong with a declaration that has a `format`, for both forms, and
 `validate_parameters` adds it, also when the day is left out. `to_dict`, `ParameterInfo` and the run
 route pass `format` on only when it is right: a wrong one would break the pipeline list. No job reads it.
 
 In small pull requests, each whole by itself: 1. the framework (this plan, `format`, the check, API, terminal,
-`docs/reference/`), with a small one in reflowfy-docs; 2. the console's calendar, with a sentence in reflowfy-docs. A
+`docs/reference/`), with a small one in reflowfy-docs; 2. the calendar for a day in the console; 3. the hour, minute and second beside it, each with a sentence in reflowfy-docs. A
 release between them does no harm: the field is still text, and the check works. The docs merge
 after the release that has it: their examples run against the published reflowfy.
 
 ## What is left out
 
-- A time of day, and a range in one field: two parameters make a range.
+- Elasticsearch's date math (`now-1d/d`): a run that waits, or is started again, would mean another moment, and SQL does not know it.
+- Picking a fraction of a second, and a range in one field: two parameters make a range.
 - An annotation `day: date`: parameters travel as JSON, so the hook would get text while the type says `date`.
 - A default that moves (`"today"`): when a run is queued or retried, which day is it, and in whose time zone? The author decides in `define_source`.
 - Limits (`min`, `max`) and the order of two days: the author checks them in `validate_parameters`.
@@ -137,12 +159,15 @@ queued earlier with `27/12/2026`.
 4. `GET /pipelines` and the OpenAPI document carry `format: date`. (unit)
 5. `reflowfy test` shows the hint, asks again after a wrong day and refuses a wrong or empty `-p`, also for an optional day. (unit)
 6. The console sends the picked and the typed day; Today and Yesterday are the reader's day in any time zone; a wrong day is told under its field; Clear leaves the day out. The parameters come as the API sends them. (browser)
-7. The calendar works with the keyboard alone. (browser)
+7. The calendar works with the keyboard alone, the three columns too. (browser)
+8. A picked or typed moment is sent in UTC from any time zone, and one from an earlier run is shown on the reader's clock and sent unchanged; an hour the clocks skip is refused. (browser)
 
 ## Questions for the user
 
-1. **Only a day, or a time too?** (a) Only a day (recommended: small, and no time zone to get wrong). (b) Also
-   `format="datetime"`, a day and an hour in the same calendar: a third pull request, and it must say whose time zone it is.
+Answered on 2026-12-27: a time too, to the second, in Elasticsearch's format.
+
+1. **Whose clock does the console show?** (a) The reader's own, sent in UTC (recommended: as Kibana does, and as the console
+   shows every other time). (b) UTC, picked and sent: no conversion, but the reader does it in their head.
 
 ## What the readers found
 
@@ -154,6 +179,9 @@ the console's mapping and check, and how the pull requests are cut. The skeptic 
 Airflow: it has the same `Param(format="date")` with a calendar.
 
 Round 2: the expert passed it, with four corrections of how it is built, all taken.
+
+After both rounds the user asked for hours, minutes and seconds. No reader has read that part; the pattern was
+tried on Python 3.10 and 3.13 and the picker in a browser, and the review of the code checks it.
 
 - user: pass
 - expert: pass
