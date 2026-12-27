@@ -275,6 +275,14 @@ def test_build_version_is_logged(harness, monkeypatch):
     assert any("build abc123" in m for m in logs)
 
 
+@pytest.mark.parametrize("limit", ["5GB", "1,024", "-1", "nan"])
+def test_a_bad_limit_for_failed_records_stops_the_worker(harness, monkeypatch, limit):
+    monkeypatch.setenv("FAILED_RECORDS_MAX_MB", limit)
+    with pytest.raises(ValueError, match=f"FAILED_RECORDS_MAX_MB must be .*not '{limit}'"):
+        main_mod.main()
+    assert not FakeConsumer.instances
+
+
 def test_a_job_time_limit_is_said_at_startup_and_a_bad_one_stops_the_worker(harness, monkeypatch):
     monkeypatch.setenv("JOB_TIMEOUT_SECONDS", "90")
     with capture_logs("reflowfy.worker.main") as logs:

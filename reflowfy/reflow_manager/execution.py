@@ -423,8 +423,8 @@ class ExecutionManager:
             # Nothing will send the jobs no worker has started: left pending, neither
             # /retry-failed nor /cancel reached them.
             cancelled = JobManager(self.db).cancel_unstarted_jobs(execution_id, only_if_ended=True)
-        self._forget_sent_records(execution_id)
         self._notify_terminal(execution_id, state)
+        self._forget_sent_records(execution_id)
         return EndedExecution(execution, cancelled)
 
     def _forget_sent_records(self, execution_id: str) -> None:

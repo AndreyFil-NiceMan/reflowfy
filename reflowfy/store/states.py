@@ -37,6 +37,8 @@ class JobState:
     IN_FLIGHT: Tuple[str, ...] = (DISPATCHED, RUNNING)
     # A worker reported an outcome.
     FINISHED: Tuple[str, ...] = (COMPLETED, FAILED, DEDUPLICATED)
+    # Its records arrived, now or in an earlier job.
+    WENT_WELL: Tuple[str, ...] = (COMPLETED, DEDUPLICATED)
     # It has its final outcome (``completed_at`` is set).
     ENDED: Tuple[str, ...] = (*FINISHED, CANCELLED)
 

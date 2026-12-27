@@ -668,7 +668,7 @@ class TestTheWorker:
             ("0.00002", False),  # 20 bytes: the other run has 15 of them
             ("0.00003", True),
             ("0", True),  # no limit
-            ("a lot", True),  # 1024
+            (" ", True),  # 1024
         ],
     )
     async def test_all_runs_together_have_a_limit(
@@ -808,6 +808,31 @@ class TestRunningThemAgain:
         db.commit()
         again = client.post("/executions/e/retry-failed-records").json()
         assert (again["requeued"], resumed, _execution(db).state) == (0, ["e"], "completed")
+
+    async def test_a_retry_needs_no_room_for_what_it_runs_again(
+        self, db, db_file, monkeypatch, client, resumed
+    ) -> None:
+        """The limit is reached, and running them again is how to make room."""
+        out = _Sent()
+        await _ran(db, db_file, monkeypatch, out, 1, 3)
+        monkeypatch.setenv("FAILED_RECORDS_MAX_MB", repr(18 / 1024 / 1024))  # just these two
+        client.post("/executions/e/retry-failed-records")
+        (new,) = db.query(Job).filter(Job.job_id != "j").all()
+        bad[:] = [3]
+        out.sent.clear()
+        assert await _run(db_file, new.job_payload, job_id=new.job_id) is True
+        assert (_ids(out.sent), _execution(db).records_failed) == ([1], 1)
+
+    async def test_the_contents_of_those_a_job_before_had_sent_are_deleted_too(
+        self, db, db_file, monkeypatch, client, resumed
+    ) -> None:
+        monkeypatch.setattr("reflowfy.store.failed_rows._JOBS_AT_ONCE", 1)
+        await _ran(db, db_file, monkeypatch, _Sent(), 1, 3)
+        client.post("/executions/e/retry-failed-records")
+        db.query(Job).filter(Job.job_id != "j").update({"state": "deduplicated"})
+        db.commit()
+        assert ExecutionManager(db).end_execution("e", "completed") is not None
+        assert [r.record for r in _failed(db)] == [None, None]
 
     async def test_the_contents_of_those_that_went_well_are_deleted_as_the_run_ends(
         self, db, db_file, monkeypatch, client, resumed, caplog

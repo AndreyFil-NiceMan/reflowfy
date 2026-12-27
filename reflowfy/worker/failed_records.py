@@ -5,7 +5,7 @@ import math
 import os
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,16 +25,22 @@ DEFAULT_MAX_MB = 1024
 
 
 def max_bytes() -> float:
-    """What the failed records of all runs may take (``FAILED_RECORDS_MAX_MB``; 0: no limit).
+    """What the contents of the failed records of all runs may take together
+    (``FAILED_RECORDS_MAX_MB``; 0: no limit). ``ValueError`` for anything but a number of MiB.
 
     Jobs that end at the same moment each see the room before the others take it, so the
     table can pass it by what those few store.
     """
+    raw = os.getenv("FAILED_RECORDS_MAX_MB", "").strip() or str(DEFAULT_MAX_MB)
     try:
-        limit = float(os.getenv("FAILED_RECORDS_MAX_MB", str(DEFAULT_MAX_MB)))
+        limit = float(raw)
     except ValueError:
-        limit = DEFAULT_MAX_MB
-    return limit * 1024 * 1024 if limit > 0 else math.inf
+        limit = -1.0
+    if not (math.isfinite(limit) and limit >= 0):
+        raise ValueError(
+            f"FAILED_RECORDS_MAX_MB must be a number of MiB (0: no limit), not {raw!r}"
+        )
+    return limit * 1024 * 1024 or math.inf
 
 
 class Stored(NamedTuple):
@@ -47,7 +53,7 @@ class Stored(NamedTuple):
     job_bytes: int = 0
     """Of the job: what the slices it sent before set aside."""
     all_bytes: int = 0
-    """Of every run: those whose contents are still there, also while they run again."""
+    """Of every run: those whose contents are still there, but for what this job runs again."""
 
 
 async def stored_so_far(db: AsyncSession, execution_id: str, job_id: str) -> Stored:
@@ -56,7 +62,10 @@ async def stored_so_far(db: AsyncSession, execution_id: str, job_id: str) -> Sto
     run = (await db.execute(select(func.count(), size).where(*of_run))).one()
     job = (await db.execute(select(func.count(), size).where(FailedRecord.job_id == job_id))).one()
     # Without an index: 0.3 s for a full 1 GiB of 1 KB records, asked by a job that has failed ones.
-    total = (await db.execute(select(size).where(FailedRecord.record.is_not(None)))).scalar_one()
+    # What this job runs again is there already: one that fails again needs no more room.
+    others = or_(FailedRecord.retry_job_id.is_(None), FailedRecord.retry_job_id != job_id)
+    of_all = select(size).where(FailedRecord.record.is_not(None), others)
+    total = (await db.execute(of_all)).scalar_one()
     return Stored(int(run[0]), int(run[1]), int(job[0]), int(job[1]), int(total))
 
 

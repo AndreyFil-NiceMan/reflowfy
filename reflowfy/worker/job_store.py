@@ -66,9 +66,8 @@ PAUSED_EXECUTION = "execution_paused"
 # The longest wait between two looks at another job's records (_wait_for_other_job).
 DEDUP_WAIT_MAX_SECONDS = 30.0
 
-_FINISHED = (JobState.COMPLETED, JobState.DEDUPLICATED)
 # Job states that end a parked job's plan (failed and pending ones send on from it).
-_PLAN_DONE = (*_FINISHED, JobState.CANCELLED)
+_PLAN_DONE = (*JobState.WENT_WELL, JobState.CANCELLED)
 
 
 T = TypeVar("T")
@@ -635,7 +634,7 @@ class JobStore:
             try:
                 state = stats.stored_state
                 parked = stats.ending is JobOutcome.PARKED
-                if not parked and state not in _FINISHED:
+                if not parked and state not in JobState.WENT_WELL:
                     stats.forget_kept()  # the job runs again, with them
                 now = utc_now()
 
@@ -742,7 +741,7 @@ class JobStore:
                 if plan_done:
                     await db.execute(drop_chunks(job_id))
 
-                if retry_in is None and state in _FINISHED:
+                if retry_in is None and state in JobState.WENT_WELL:
                     await self._add_record_counts(db, execution_id, stats_dict)
 
                 if state == JobState.CANCELLED and not (stats.parked_sent or stats.records_output):

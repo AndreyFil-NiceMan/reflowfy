@@ -3,35 +3,44 @@ no_plan = "a small addition to failed records (PR 256): one setting and a clean-
 
 [[cover]]
 what = """The failed records of all runs together take at most FAILED_RECORDS_MAX_MB (1024; 0: no
-limit). A job whose failed records find no room fails before it sends them, and says so."""
+limit), counted without what the job itself runs again. A value that is no number stops the worker.
+A job whose failed records find no room fails before it sends them, and says so."""
 crosses = "nothing"
 source = [
     "reflowfy/worker/failed_records.py",
+    "reflowfy/worker/main.py",
 ]
 unit = [
     "tests/unit/test_failed_records.py::TestTheWorker::test_all_runs_together_have_a_limit",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_retry_needs_no_room_for_what_it_runs_again",
+    "tests/unit/test_worker_main.py::test_a_bad_limit_for_failed_records_stops_the_worker",
 ]
 e2e = [
     "tests/e2e/test_transform_per_slice.py::test_the_failed_records_of_all_runs_have_one_limit",
-    "tests/e2e/test_transform_per_slice.py::test_and_a_limit_that_is_none_or_no_number_does_not_stop_a_job",
+    "tests/e2e/test_transform_per_slice.py::test_a_retry_needs_no_room_for_what_it_runs_again",
+    "tests/e2e/test_transform_per_slice.py::test_zero_is_no_limit_and_no_number_is_refused",
 ]
 
 [cover.observability]
 none = "the job fails, and its error in the log and the job's row says that this limit was the reason"
 
 [[cover]]
-what = """When a run ends, the contents of its failed records whose retry completed are deleted, in
+what = """When a run ends, the contents of its failed records whose retry completed (or found
+them sent before) are deleted, in
 their rows and in the retry's job. Those whose retry did not complete stay. The run ends also when
 that fails."""
 crosses = "nothing"
 source = [
     "reflowfy/store/failed_rows.py",
     "reflowfy/store/models.py",
+    "reflowfy/store/states.py",
+    "reflowfy/worker/job_store.py",
     "reflowfy/reflow_manager/execution.py",
 ]
 unit = [
     "tests/unit/test_failed_records.py::TestRunningThemAgain::test_the_contents_of_those_that_went_well_are_deleted_as_the_run_ends",
     "tests/unit/test_failed_records.py::TestRunningThemAgain::test_but_not_of_those_whose_retry_did_not_complete",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_the_contents_of_those_a_job_before_had_sent_are_deleted_too",
     "tests/unit/test_failed_records.py::TestRunningThemAgain::test_a_run_ends_also_when_they_cannot_be_deleted",
 ]
 e2e = [

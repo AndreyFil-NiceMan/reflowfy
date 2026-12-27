@@ -2,8 +2,8 @@
 
 ``/retry-failed-records`` puts them in a job of their own. When the run ends before that job
 sent anything, nothing would ever run them: they wait again, as they did before the retry. The
-manager (a cancel) and the worker (a job in hand as its run ended) write it with these. Once their retry went well nobody needs their
-contents: ``forget_sent``.
+manager (a cancel) and the worker (a job in hand as its run ended) write it with these. Once
+their retry went well nobody needs their contents: ``forget_sent``.
 """
 
 from typing import Any, Dict, cast
@@ -13,6 +13,8 @@ from sqlalchemy.orm import Session
 
 from reflowfy.store.models import Execution, FailedRecord, Job
 from reflowfy.store.states import JobState
+
+_JOBS_AT_ONCE = 100
 
 
 def wait_again(execution_id: str, cancelled_jobs: Any) -> Update:
@@ -40,39 +42,42 @@ def add_waiting(execution_id: str, records: int) -> Update:
 
 
 def forget_sent(db: Session, execution_id: str) -> int:
-    """Delete the contents of the run's failed records whose retry job completed, there and in
+    """Delete the contents of the run's failed records whose retry job went well, there and in
     that job; how many. The rows stay: they say which records failed, and why.
 
-    One job and one commit at a time: a job's records are at most 1 MiB, a run's are not.
+    One payload in memory at a time (up to 1 MiB of records), ``_JOBS_AT_ONCE`` in a commit.
     """
-    completed = (
+    went_well = (
         select(FailedRecord.retry_job_id)
         .join(Job, Job.job_id == FailedRecord.retry_job_id)
         .where(
             FailedRecord.execution_id == execution_id,
             FailedRecord.record.is_not(None),
-            Job.state == JobState.COMPLETED,
+            Job.state.in_(JobState.WENT_WELL),
         )
         .distinct()
+        .limit(_JOBS_AT_ONCE)
     )
     forgotten = 0
-    for job_id in db.scalars(completed).all():
-        payload = cast(
-            Dict[str, Any], db.scalar(select(Job.job_payload).where(Job.job_id == job_id))
-        )
-        emptied: Dict[str, Any] = {
-            **payload,
-            "source": {**payload["source"], "config": {"records": []}},
-        }
-        db.execute(
-            update(Job)
-            .where(Job.job_id == job_id)
-            .values(job_payload=emptied)
-            .execution_options(synchronize_session=False)
-        )
+    while job_ids := db.scalars(went_well).all():
+        for job_id in job_ids:
+            this_job = Job.job_id == job_id
+            payload = cast(Dict[str, Any], db.scalar(select(Job.job_payload).where(this_job)))
+            emptied: Dict[str, Any] = {
+                **payload,
+                "source": {**payload["source"], "config": {"records": []}},
+            }
+            db.execute(
+                update(Job)
+                .where(this_job)
+                .values(job_payload=emptied)
+                .execution_options(synchronize_session=False)
+            )
         result = db.execute(
             update(FailedRecord)
-            .where(FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id == job_id)
+            .where(
+                FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id.in_(job_ids)
+            )
             .values(record=null())
             .execution_options(synchronize_session=False)
         )

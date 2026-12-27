@@ -605,14 +605,31 @@ async def test_the_failed_records_of_all_runs_have_one_limit(case, monkeypatch):
     assert sent.pop(made.run) == [0, 1, 3, 4]
 
 
-@pytest.mark.parametrize("limit", ["0", "a lot"])
-async def test_and_a_limit_that_is_none_or_no_number_does_not_stop_a_job(case, monkeypatch, limit):
+async def test_zero_is_no_limit_and_no_number_is_refused(case, monkeypatch):
     made, worker = case("keep", SliceKeeps.name)
     made.params = {"bad": [2, 6]}
-    monkeypatch.setenv("FAILED_RECORDS_MAX_MB", limit)
-    assert (await _to_the_end(made, worker)).state == "completed"
-    assert made.waiting == [[2, 6], 2]
-    sent.pop(made.run)
+    monkeypatch.setenv("FAILED_RECORDS_MAX_MB", "0")
+    assert await made.deliver(worker) is True
+    monkeypatch.setenv("FAILED_RECORDS_MAX_MB", "5GB")
+    assert await made.deliver(worker) is False
+    assert "FAILED_RECORDS_MAX_MB must be a number of MiB" in made.job.error_message
+    assert sent.pop(made.run) == [0, 1, 3, 4]
+
+
+async def test_a_retry_needs_no_room_for_what_it_runs_again(case, monkeypatch):
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6]}
+    await _to_the_end(made, worker)
+    kept = func.coalesce(func.sum(FailedRecord.size_bytes), 0)
+    taken = made.db.query(kept).filter(FailedRecord.record.isnot(None)).scalar()
+    monkeypatch.setenv("FAILED_RECORDS_MAX_MB", repr(int(taken) / 1024 / 1024))  # all of it
+    payload = {**made.retry().job_payload, "schema_version": 2}
+    payload["metadata"]["runtime_params"]["bad"] = [6]
+    another = WorkerExecutor(database_url=SQL_CONNECTION_URL)
+    assert await another.execute_job(payload) is True
+    await another.close()
+    assert made.waiting == [[1], 1]
+    assert sent.pop(made.run)[-1] == 2
 
 
 async def _retried_well(made: _Case, worker: WorkerExecutor) -> str:
