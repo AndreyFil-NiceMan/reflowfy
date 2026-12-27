@@ -94,10 +94,21 @@ function subscribe(l: () => void) {
   return () => listeners.delete(l)
 }
 
-/** Subscribes to the whole state object (a stable snapshot) and derives in render, so a selector
- * that builds a new array cannot loop, and one that closes over props is never stale. */
+/** Reads each state once, so React finds the same value however often it asks. */
+function reader<T>(select: (s: State) => T): () => T {
+  let read: { from: State; value: T } | null = null
+  return () => {
+    if (read?.from !== current) read = { from: current, value: select(current) }
+    return read.value
+  }
+}
+
+/** What `select` takes from the state. The component is drawn again when a commit changes that, not
+ * at every commit (an event a second while runs are open), so what shows the time needs `useNow`.
+ * `select` may close over props: each render reads with its own. One that builds a new array or
+ * object has a new value at every commit, and is drawn at each; it cannot loop (`reader`). */
 export function useStore<T>(select: (s: State) => T): T {
-  return select(useSyncExternalStore(subscribe, state))
+  return useSyncExternalStore(subscribe, reader(select))
 }
 
 export class ActionError extends Error {

@@ -10,7 +10,7 @@ import { ago, duration, fullTime, num, plural, short, shortId } from '../lib/for
 import { limitText } from '../lib/limits'
 import { noJobs, type NoJobs } from '../lib/noJobs'
 import { endHook } from '../lib/pipelines'
-import { Empty, Skeleton, StateBadge, stateLabel } from './bits'
+import { Empty, Skeleton, StateBadge, stateLabel, useNow } from './bits'
 import { Segmented } from './controls'
 import type { SetSpot } from './ExecutionPanel'
 import { JobDetail } from './JobDetail'
@@ -141,6 +141,7 @@ export function JobsTab({ e, unread, set }: { e: Execution; unread: boolean; set
 }
 
 export function ErrorsTab({ e, errors, ask, set }: { e: Execution; errors: ReturnType<typeof useErrorGroups>; ask: (what: Ask) => void; set: SetSpot }) {
+  const now = useNow(1000)
   if (errors.failed) {
     return (
       <Empty title="The errors could not be read">
@@ -163,7 +164,7 @@ export function ErrorsTab({ e, errors, ask, set }: { e: Execution; errors: Retur
           {['PermanentDestinationError', 'RecordValidationError', 'StepOutputError'].includes(g.error_type) && <Badge variant="secondary">never retried by job_retry</Badge>}
         </CardTitle>
         <CardDescription className="num">
-          <b className="text-fail">{num(g.count)}</b> {g.count === 1 ? 'job' : 'jobs'} · first {ago(g.first_seen)} · last {ago(g.last_seen)}
+          <b className="text-fail">{num(g.count)}</b> {g.count === 1 ? 'job' : 'jobs'} · first {ago(g.first_seen, now)} · last {ago(g.last_seen, now)}
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-3">
