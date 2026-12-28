@@ -1,5 +1,5 @@
 feature = "Live updates: a stream that takes the place of another goes on where that one was"
-no_plan = "a performance fix: the console was sent its 200 newest runs again, 170 KB, for each run opened or closed"
+no_plan = "a performance fix: the console was sent its 200 newest runs again, 170 KB, for each run opened or closed. It adds the small option `?after=<id>` of GET /events, and the `resumed` event that answers it"
 
 [[cover]]
 what = """Each executions event of GET /events has an id. A stream opened with after=<that id> is sent
