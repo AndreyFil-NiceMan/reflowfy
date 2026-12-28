@@ -40,6 +40,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 /** Its recent runs: the rates are over all of them. */
 const RUNS_READ = 50
 
+const TABS = ['overview', 'runs', 'performance', 'schedules', 'configuration']
+
 /** `lastRuns`: as the list shows them, so the two agree. */
 export function PipelinePanel({ name, lastRuns, onClose }: { name: string | undefined; lastRuns: LastRuns; onClose: () => void }) {
   const { pathname, search } = useLocation()
@@ -84,13 +86,13 @@ export function PipelinePanel({ name, lastRuns, onClose }: { name: string | unde
 function Body({ p, lastRuns }: { p: Pipeline; lastRuns: LastRuns }) {
   const [params, change] = useAddressParams()
   const page = useExecutionPage({ ...EVERY_RUN, pipelines: [p.name] }, RUNS_READ)
-  const tab = params.get('tab') ?? 'overview'
+  const tab = TABS.find((t) => t === params.get('tab')) ?? 'overview'
   const show = (to: string) => change((q) => (to === 'overview' ? q.delete('tab') : q.set('tab', to)))
   const paused = p.schedules.filter((s) => s.paused).length
   const last = lastRuns.of.get(p.name)?.last
   const none = lastRuns.known ? lastRuns.none : 'Not known'
   // When the last run was is known for longer than the run is kept.
-  const noRuns = !last ? `${none}. Use Run to start one.` : last.kept ? 'Reading the runs' : `No run is kept any more: the last was ${ago(last.at)}.`
+  const noRuns = !last ? `${none}. Use Run to start one.` : last.kept ? 'Reading the runs' : `No run is kept any more: the last was ${ago(last.at, serverNow())}.`
   return (
     <Tabs value={tab} onValueChange={(v) => show(String(v))} className="gap-5">
       <TabsList variant="line" aria-label="Pipeline details" className="pipeline-tabs w-full justify-start px-0">
@@ -146,7 +148,9 @@ function Overview({ p, page, last, noRuns, none, showRuns }: { p: Pipeline; page
   const pipelines = useStore((s) => s.pipelines)
   const past = useHistory(`pipelines ${range}`, () => historyRead.pipelines(range, maxDays), () => pipelineSummaries(pipelines, range), history, () => 30_000)
   const of: Rates | undefined = past.data?.get(p.name)
-  const newest = page.rows[0]
+  // Postgres keeps a failed run longer than the others: the newest it holds may not be the last.
+  const gone = last && !last.kept && page.rows[0] && Date.parse(last.at) > Date.parse(startedAt(page.rows[0]))
+  const newest = gone ? undefined : page.rows[0]
   const failed = newest !== undefined && newest.jobs.failed > 0 ? newest : undefined
   const now = serverNow()
   const took = page.rows.filter((r) => r.completed_at).map((r) => lengthOf(r, now)).sort((a, b) => a - b)
@@ -177,7 +181,7 @@ function Overview({ p, page, last, noRuns, none, showRuns }: { p: Pipeline; page
       <dl className="pipeline-facts">
         <Fact
           name="Last run"
-          value={newest ? ago(startedAt(newest)) : last ? ago(last.at) : page.loading || page.error ? '—' : none}
+          value={newest ? ago(startedAt(newest), now) : last ? ago(last.at, now) : page.loading || page.error ? '—' : none}
           note={newest ? triggerLabel(newest.triggered_by) : last ? (last.kept ? 'Reading' : 'No longer kept') : page.error ? 'Could not be read' : page.loading ? 'Reading' : 'Use Run to start it'}
         />
         {history && (
@@ -190,11 +194,11 @@ function Overview({ p, page, last, noRuns, none, showRuns }: { p: Pipeline; page
         <Fact
           name="A run takes"
           value={took.length > 0 ? duration(took[Math.floor(took.length / 2)]) : '—'}
-          note={took.length > 0 ? took.length === 1 ? 'the last run' : `typical of the last ${num(took.length)}` : 'No finished run'}
+          note={took.length > 0 ? took.length === 1 ? gone ? 'the last run kept' : 'the last run' : `typical of the last ${num(took.length)}` : 'No finished run'}
         />
         <Fact
           name="Next run"
-          value={next ? `in ${countdown(next.next_run_at)}` : p.schedules.length > 0 ? 'Paused' : 'On demand'}
+          value={next ? `in ${countdown(next.next_run_at, now)}` : p.schedules.length > 0 ? 'Paused' : 'On demand'}
           note={next ? cronText(next.cron) : p.schedules.length > 0 ? 'Resume it in Schedules' : 'No schedule'}
         />
       </dl>
@@ -290,6 +294,7 @@ function Runs({ p, page, noRuns }: { p: Pipeline; page: RunsPage; noRuns: string
 function Schedules({ p }: { p: Pipeline }) {
   const resume = useResume()
   const runs = useStore((s) => s.executions)
+  const now = serverNow()
   const active = p.schedules.filter((s) => !s.paused).length
   return (
     <Card className="pb-0" render={<section />} aria-labelledby="h-sched">
@@ -310,12 +315,12 @@ function Schedules({ p }: { p: Pipeline }) {
                   {s.paused && <Badge variant="outline" className="ml-2 border-warn/30 bg-warn-soft text-warn">Paused</Badge>}
                   <p>
                     {cronText(s.cron)} <span className="mono dim">{s.cron}</span>
-                    {!s.paused && <span> · next {dayClock(s.next_run_at)}, in {countdown(s.next_run_at)}</span>}
+                    {!s.paused && <span> · next {dayClock(s.next_run_at)}, in {countdown(s.next_run_at, now)}</span>}
                   </p>
-                  <span className="sub">{s.paused ? `${s.paused_reason ?? 'No reason given'} · ${ago(s.paused_at)}` : s.description}</span>
+                  <span className="sub">{s.paused ? `${s.paused_reason ?? 'No reason given'} · ${ago(s.paused_at, now)}` : s.description}</span>
                   {s.last_execution_id && last && (
                     <RunLink id={s.last_execution_id} className="mt-2 inline-flex items-center gap-2 no-underline">
-                      <StateBadge state={last} /> <span className="dim">{ago(s.last_run_at)}</span>
+                      <StateBadge state={last} /> <span className="dim">{ago(s.last_run_at, now)}</span>
                     </RunLink>
                   )}
                 </div>

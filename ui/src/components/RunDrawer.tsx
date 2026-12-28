@@ -286,9 +286,9 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
               )}
             </CollapsibleContent>
           </Collapsible>
-          <Button type="submit" disabled={busy || waiting}>
+          <Button type="submit" className="max-w-full" disabled={busy || waiting}>
             {later ? <CalendarClock /> : <Play />}
-            {busy ? 'Sending…' : waiting ? (reading === 'failed' ? 'That run could not be read' : 'Reading that run’s parameters…') : later ? 'Queue run' : `Start ${p.name}`}
+            {busy ? 'Sending…' : waiting ? (reading === 'failed' ? 'That run could not be read' : 'Reading that run’s parameters…') : later ? 'Queue run' : <span className="truncate">Start {p.name}</span>}
           </Button>
         </>
       ),

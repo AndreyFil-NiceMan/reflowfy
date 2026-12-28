@@ -238,7 +238,7 @@ export function Drawer({
           <div className="flex items-start gap-2 border-b px-6 py-4">
             <div className="mr-auto min-w-0">
               <div className="flex items-center gap-1.5">
-                <SheetTitle className="text-lg font-semibold">{title}</SheetTitle>
+                <SheetTitle className="text-lg font-semibold wrap-anywhere">{title}</SheetTitle>
                 {copy && (
                   <CopyText text={copy}>
                     <></>

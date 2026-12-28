@@ -95,6 +95,41 @@ test.describe('The overview', () => {
   })
 })
 
+test('does not take an old failed run for the last one, once Postgres has purged that', async ({ page, api, server }) => {
+  // Without history: only the schedule still knows of the run that went well after it.
+  api.db.executions = [execution({ execution_id: 'e-old', state: 'failed', jobs_failed: 1, created_at: ago(60 * 24 * 5), completed_at: ago(60 * 24 * 5 - 1) })]
+  Object.assign(api.db.schedules[0], { last_execution_id: 'sched-gone', last_triggered_at: ago(60 * 25) })
+  await open(page, '/pipelines/orders_sync', server)
+  await expect(section(page, 'Recent runs')).toContainText('Failed')
+  await expect(fact(page, 'Last run')).toHaveText(['1 d ago', 'No longer kept'])
+  await expect(fact(page, 'A run takes')).toHaveText(['1m 00s', 'the last run kept'])
+  await expect(page.locator('[data-slot=alert]')).toHaveCount(0)
+})
+
+test('an address with a tab there is not opens the overview', async ({ page, server }) => {
+  await open(page, '/pipelines/orders_sync?tab=nope', server)
+  await expect(tab(page, /^Overview/)).toHaveAttribute('aria-selected', 'true')
+  await expect(section(page, 'What a job does')).toBeVisible()
+})
+
+test('a long name stays clear of the buttons, in the panel and in the form that runs it', async ({ page, api, server }) => {
+  const name = 'warehouse_orders_eu_west_to_salesforce_accounts_nightly_full_refresh_v2_production'
+  api.db.pipelines = [listedPipeline({ name })]
+  await open(page, `/pipelines/${name}`, server)
+  const panel = page.getByRole('dialog')
+  const run = panel.getByRole('link', { name: 'Run', exact: true })
+  // Measured at one moment: the panel slides in.
+  const titleOverRun = await panel.getByRole('heading', { name }).evaluate((title, button) => {
+    const words = document.createRange()
+    words.selectNodeContents(title)
+    return words.getBoundingClientRect().right - button!.getBoundingClientRect().left
+  }, await run.elementHandle())
+  expect(titleOverRun).toBeLessThanOrEqual(0)
+  await run.click()
+  const overPanel = await page.getByRole('button', { name: `Start ${name}` }).evaluate((start) => start.getBoundingClientRect().right - start.closest('[role=dialog]')!.getBoundingClientRect().right)
+  expect(overPanel).toBeLessThanOrEqual(0)
+})
+
 test.describe('Its runs', () => {
   test('are its own, however many newer ones other pipelines have', async ({ page, api, server }) => {
     api.db.executions = [...busy(230), execution({ execution_id: 'e-daily', pipeline_name: 'enrich_users', state: 'failed', created_at: ago(600), completed_at: ago(598) })]

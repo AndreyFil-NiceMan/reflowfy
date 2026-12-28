@@ -22,6 +22,7 @@
 /* Under the folder's name, past its arrow. */
 .pipeline-id {
   padding-left: 24px;
+  overflow-wrap: anywhere;
 }
 
 .pipeline-id .sub {
