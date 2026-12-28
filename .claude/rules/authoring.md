@@ -41,6 +41,7 @@ file's pipeline ran under the name). Discovery keeps files that failed to import
 (`pipeline_discovery.load_failures()`); `project_problems()` joins them, with the mistakes below.
 `reflowfy test` exits 1 on an import failure or a conflict (a construct failure is a warning),
 `reflowfy validate` lists them all, and the API's `GET /pipelines` returns them as `problems`.
+Not yet when a `define_parameters` raises: that still breaks the API (issue 319).
 
 **An author's mistakes are refused, never accepted** (`core/authoring_checks.py`; map:
 `docs/features/authoring-mistakes.toml`). Types come first: the scaffolded `pyproject.toml` has

@@ -11,7 +11,10 @@ unit = [
     "tests/unit/test_declaration_checks.py::test_a_pipeline_whose_parameters_cannot_be_read_does_not_hide_the_others",
     "tests/unit/test_declaration_checks.py::test_a_schedule_of_a_pipeline_whose_check_returns_nothing_is_still_checked",
 ]
-e2e = ["tests/e2e/cli/test_agrees_with_production.py::test_validate_and_test_refuse_it"]
+e2e = [
+    "tests/e2e/cli/test_agrees_with_production.py::test_validate_and_test_refuse_it",
+    "tests/e2e/cli/test_round6_validate.py::test_validate_reports_a_reserved_parameter_and_refused_schedule_params",
+]
 [cover.observability]
 none = "The problem is the line that validate prints."
 
@@ -35,7 +38,10 @@ source = [
     "reflowfy/destinations/record.py",
 ]
 unit = ["tests/unit/test_cli_record_rate.py::test_a_dry_run_refuses_a_destination_that_cannot_follow_the_limit"]
-e2e = ["tests/e2e/cli/test_agrees_with_production.py::test_validate_and_test_refuse_it"]
+e2e = [
+    "tests/e2e/cli/test_agrees_with_production.py::test_validate_and_test_refuse_it",
+    "tests/e2e/test_record_rate_limit.py::TestOtherDestinations::test_a_batch_api_destination_is_refused",
+]
 [cover.observability]
 none = "The same error as in production, printed by the command; no new outcome of a job."
 
