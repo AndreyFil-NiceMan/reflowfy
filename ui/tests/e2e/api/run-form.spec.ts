@@ -65,14 +65,14 @@ test.describe('Parameters', () => {
     await field(page, 'tags').fill('hot, "7", 8, ')
     await field(page, 'filters').fill('{"vip": true}')
     await next(page)
-    await expect(said(page, 'Parameters')).toHaveText('word=hi there · count=-12 · share=0.25 · day=2026-02-03 · dry_run=true · strict=false · level=high · tags=["hot","\\"7\\"","8"] · filters={"vip":true}')
+    await expect(said(page, 'Parameters')).toHaveText('word=hi there · count=-12 · share=0.25 · day=2026-02-03 · dry_run=true · strict=false · level=high · tags=["hot","7",8] · filters={"vip":true}')
     await check(page)
     await press(page, 'Start plain')
     await expect(toast(page)).toContainText('plain started.')
     expect(runs(api)).toHaveLength(1)
     const [sent] = runs(api)
     expect(sent.query).toEqual({ word: 'hi there', count: '-12', share: '0.25', day: '2026-02-03', dry_run: 'true', strict: 'false', level: 'high' })
-    expect(sent.body).toEqual({ tags: ['hot', '"7"', '8'], filters: { vip: true } })
+    expect(sent.body).toEqual({ tags: ['hot', '7', 8], filters: { vip: true } })
   })
 
   test('what is optional and was not given is not sent', async ({ page, api, server }) => {

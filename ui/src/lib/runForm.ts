@@ -6,7 +6,7 @@ import { useMemo, useState } from 'react'
 import type { FoundRecords } from '../api/schema'
 import type { Pipeline, PipelineParameter, RunOptions } from '../api/types'
 import { dayOf, fieldText, isSent, momentOf, sentText } from './day'
-import { parse, stringify } from './exactJson'
+import { parseTyped, stringify, TypedNumber } from './exactJson'
 import { num, plural } from './format'
 
 export type Values = Record<string, string | boolean>
@@ -103,13 +103,13 @@ function initialRecords(records: unknown): { text: string; note: string | null }
 
 function parseJson(s: string): unknown {
   try {
-    return parse(s)
+    return parseTyped(s)
   } catch {
     return undefined
   }
 }
 
-const isObject = (v: unknown) => typeof v === 'object' && v !== null && !Array.isArray(v)
+const isObject = (v: unknown) => typeof v === 'object' && v !== null && !Array.isArray(v) && !(v instanceof TypedNumber)
 
 function parameterError(x: PipelineParameter, v: string | boolean | undefined): string | null {
   if (isFlag(x)) return null
@@ -121,23 +121,28 @@ function parameterError(x: PipelineParameter, v: string | boolean | undefined): 
   if (x.type === 'date' && !dayOf(s)) return 'Enter a day that exists as YYYY-MM-DD, e.g. 2026-12-27.'
   if (x.type === 'datetime' && !momentOf(s)) return 'Enter a date and time that exist, e.g. 2026-12-27 17:30:00.'
   if (x.type === 'dict' && !isObject(parseJson(s))) return 'Enter a JSON object, e.g. {"region": "eu"}.'
-  if (x.type === 'list' && /^["[{]/.test(s) && !readItems(s)) return 'Not a valid JSON list, e.g. ["a", "b"].'
+  if (x.type === 'list' && !readList(s)) return 'Not a valid JSON list, e.g. ["a", "b"].'
   return null
 }
 
-/** The items of a list field that is written as JSON, brackets or not; null for words. */
-function readItems(s: string): unknown[] | null {
-  const list = parseJson(s)
-  if (Array.isArray(list)) return list
-  const items = parseJson(`[${s.replace(/,\s*$/, '')}]`)
-  if (!Array.isArray(items)) return null
-  return items.every((x) => ['number', 'bigint', 'string', 'object'].includes(typeof x) && x !== null) ? items : null
+/** One item between commas; undefined when it begins as JSON and is not. */
+function readItem(item: string): unknown {
+  const v = parseJson(item)
+  if (/^["[{]/.test(item)) return v
+  return v === undefined || v === null || typeof v === 'boolean' ? item : v
 }
 
 /** What a list field holds: a JSON list, or its items with commas between them. Numbers are
- * numbers and quoted text is text, as in JSON; anything else is words. */
-function readList(s: string): unknown[] {
-  return readItems(s) ?? s.split(',').map((w) => w.trim()).filter(Boolean)
+ * numbers and quoted text is text, as in JSON; anything else is words. Undefined when an item that
+ * begins as JSON is not. */
+function readList(s: string): unknown[] | undefined {
+  const list = parseJson(s)
+  if (Array.isArray(list)) return list
+  const json = parseJson(`[${s.replace(/,\s*$/, '')}]`)
+  if (Array.isArray(json) && json.every((x) => x !== null && typeof x !== 'boolean')) return json
+  // A comma inside quotes is part of its item.
+  const items = (s.match(/\s*"(?:[^"\\]|\\.)*"[^,]*|[^,]+/g) ?? []).map((w) => w.trim()).filter(Boolean).map(readItem)
+  return items.includes(undefined) ? undefined : items
 }
 
 /** JSON whose strings are in curly quotes, as phones and word processors type them, with straight
@@ -151,7 +156,7 @@ function readRecords(text: string): { records: unknown[] | null; error: string |
   if (!text.trim()) return no('Paste the records to push: a JSON list of objects or strings.')
   let j: unknown
   try {
-    j = parse(text)
+    j = parseTyped(text)
   } catch (e) {
     j = parseJson(straightQuotes(text))
     if (j === undefined) return no(`Not valid JSON: ${(e as Error).message}`)
@@ -165,7 +170,7 @@ function readRecords(text: string): { records: unknown[] | null; error: string |
 export function describeRecords(records: unknown[]): string {
   const counts = new Map<string, number>()
   for (const r of records) {
-    const kind = r === null ? 'null' : Array.isArray(r) ? 'list' : typeof r === 'bigint' ? 'number' : typeof r
+    const kind = r === null ? 'null' : Array.isArray(r) ? 'list' : typeof r === 'bigint' || r instanceof TypedNumber ? 'number' : typeof r
     counts.set(kind, (counts.get(kind) ?? 0) + 1)
   }
   const parts = [...counts].map(([k, n]) => `${num(n)} ${k}${n === 1 ? '' : 's'}`)
