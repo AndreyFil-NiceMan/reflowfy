@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test'
 import type { ParameterInfo } from '../../../src/api/schema'
+import { parseTyped, TypedNumber } from '../../../src/lib/exactJson'
 import { ago, archivedRow, execution, listedPipeline, stats, systemHealth, type FakeApi } from '../../fake/api'
 import { expect, open, pick, test, titled, toast } from '../fixtures'
 
@@ -846,6 +847,30 @@ test.describe('Filled in from an earlier run', () => {
     await press(page, 'Queue run')
     await expect(toast(page)).toContainText('plain queued in the DLQ')
     expect(queued(api)[0].body).toMatchObject({ job_payload: { region: 'eu' } })
+  })
+
+  test('numbers are given again as they were written: 10.0 is not 10', async ({ page, api, server }) => {
+    plain(api, [param('rates', 'object'), param('steps', 'array', { default: [new TypedNumber('1.0')] }), param('share', 'number'), param('size', 'number', { default: new TypedNumber('2.0'), choices: [1.5, new TypedNumber('2.0')] })])
+    ranWith(api, { rates: { eu: new TypedNumber('2.0') }, share: new TypedNumber('3.0') })
+    await open(page, '/pipelines/plain/run?from=e-run-0001', server)
+    await expect(field(page, 'rates')).toHaveValue('{"eu":2.0}')
+    await expect(field(page, 'steps')).toHaveValue('[1.0]')
+    await next(page)
+    await check(page)
+    await press(page, 'Start plain')
+    await expect(toast(page)).toContainText('plain started.')
+    expect(runs(api)[0].text).toBe('{"rates":{"eu":2.0},"steps":[1.0]}')
+    expect(runs(api)[0].query).toEqual({ share: '3.0', size: '2.0' })
+
+    const stored = '{"records":[{"price":10.0,"id":1}],"ratio":2.0}'
+    api.db.archive = [archivedRow({ pipeline_name: 'enrich_users', job_payload: parseTyped(stored) as Record<string, unknown> })]
+    await open(page, '/dlq?tab=archive', server)
+    await press(page, 'Queue again…')
+    await expect(records(page)).toHaveValue('[\n  {\n    "price": 10.0,\n    "id": 1\n  }\n]')
+    await press(page, 'Queue run')
+    await expect(toast(page)).toContainText('enrich_users queued for')
+    expect(queued(api)[0].text).toContain('"records":[{"price":10.0,"id":1}]')
+    expect(queued(api)[0].text).toContain('"ratio":2.0')
   })
 
   test('a run queued before fills in its params, limits and reason', async ({ page, api, server }) => {

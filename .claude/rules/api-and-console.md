@@ -138,7 +138,8 @@ through `FORWARDED`, which reads a whole answer first).
   the Errors page says the day could not be read (`DayNotRead.tsx`). JSON goes through
   `ui/src/lib/exactJson.ts` (`parse`/`stringify`), never `JSON.parse`/`JSON.stringify`, wherever a
   user's value passes: a whole number past 2^53 is a `BigInt` there, and used to be sent changed.
-  What the reader types is read with `parseTyped`, which also keeps 10.0 and 1e2 (`TypedNumber`).
+  What a run is given also keeps 10.0 and 1e2 (`TypedNumber`): typed values (`parseTyped`), and in
+  answers the values under the keys in `GIVEN` there. A new key with such values must be added to it.
   Files under `/ui/assets/` are cached for good and everything else is `no-cache` (`api/ui.py`), or
   a browser runs the old console after an upgrade: a file that is not named by its content's hash
   must not go in `assets/`.

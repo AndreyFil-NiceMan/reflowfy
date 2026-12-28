@@ -4,7 +4,7 @@
 // build. Fields the backend does not keep yet stay null or zero here, never invented;
 // BACKEND_GAPS.md lists them.
 import { ApiError, api, call, serverNow, type Query } from './client'
-import { stringify } from '../lib/exactJson'
+import { stringify, TypedNumber } from '../lib/exactJson'
 import { noRoute, schedulesOf } from '../lib/pipelines'
 import { isOpen } from '../lib/states'
 import type * as A from './schema'
@@ -351,7 +351,7 @@ function sliceOf(payload: Row): { type: string; slice: string } {
   const source = obj(payload.source)
   const config = obj(source.config)
   const bits = Object.entries(config)
-    .filter(([, v]) => v === null || ['string', 'number', 'boolean'].includes(typeof v))
+    .filter(([, v]) => v === null || v instanceof TypedNumber || ['string', 'number', 'boolean'].includes(typeof v))
     .slice(0, 3)
     .map(([k, v]) => `${k}=${String(v)}`)
   return { type: str(source.type), slice: bits.join(' ') }

@@ -6,7 +6,7 @@ import { useMemo, useState } from 'react'
 import type { FoundRecords } from '../api/schema'
 import type { Pipeline, PipelineParameter, RunOptions } from '../api/types'
 import { dayOf, fieldText, isSent, momentOf, sentText } from './day'
-import { parseTyped, stringify, TypedNumber } from './exactJson'
+import { parseTyped, plain, stringify, TypedNumber } from './exactJson'
 import { num, plural } from './format'
 
 export type Values = Record<string, string | boolean>
@@ -38,10 +38,10 @@ export function masked(v: unknown): boolean {
 }
 
 /** As the API reads one: a run queued over it may say "false". */
-const asBool = (v: unknown) => (typeof v === 'string' ? !['false', 'f', 'no', 'n', 'off', '0', ''].includes(v.trim().toLowerCase()) : Boolean(v))
+const asBool = (v: unknown) => (typeof v === 'string' ? !['false', 'f', 'no', 'n', 'off', '0', ''].includes(v.trim().toLowerCase()) : Boolean(plain(v)))
 
 /** Whether an earlier run's value can stand in this field (the parameter may have changed since). */
-const fits = (x: PipelineParameter, v: unknown) => v !== undefined && v !== null && (typeof v !== 'object' || x.type === 'list' || x.type === 'dict')
+const fits = (x: PipelineParameter, v: unknown) => v !== undefined && v !== null && (typeof v !== 'object' || v instanceof TypedNumber || x.type === 'list' || x.type === 'dict')
 
 /** A parameter that is true or false. A bool with other choices is a list like any other. */
 export const isFlag = (x: PipelineParameter) => x.type === 'bool' && (!x.choices || (x.choices.length === 2 && x.choices.every((c) => typeof c === 'boolean')))
@@ -53,16 +53,18 @@ export const unsetBool = (x: PipelineParameter) => isFlag(x) && !x.required && x
 /** What a list of choices holds for one: its JSON, so that 1 and "1" stay apart. */
 export const choiceKey = (c: unknown) => stringify(c)
 
-/** A value as its field shows it: a moment on the reader's clock, the rest as `asText`. */
-export const shownText = (x: PipelineParameter, v: unknown) => (x.type === 'datetime' && isSent(String(v)) ? fieldText(new Date(String(v))) : asText(v))
+/** A value as its field shows it: a moment on the reader's clock, 10.0 as the 10 it is to an int,
+ * the rest as `asText`. */
+export const shownText = (x: PipelineParameter, v: unknown) =>
+  x.type === 'datetime' && isSent(String(v)) ? fieldText(new Date(String(v))) : asText(x.type === 'int' ? plain(v) : v)
 
 /** A choice as it reads: as JSON where its text alone is blank or could be another choice. */
 export const choiceLabel = (x: PipelineParameter, c: unknown) =>
   String(c).trim() === '' || x.choices!.filter((o) => String(o) === String(c)).length > 1 ? stringify(c) : String(c)
 
 /** The choice a value is, or names in text; one that is not offered (any more) stays its text. */
-function choiceValue(x: PipelineParameter, v: unknown): string {
-  const same = x.choices!.find((c) => stringify(c) === stringify(v)) ?? x.choices!.find((c) => String(c) === String(v))
+export function choiceValue(x: PipelineParameter, v: unknown): string {
+  const same = x.choices!.find((c) => stringify(c) === stringify(v)) ?? x.choices!.find((c) => String(plain(c)) === String(plain(v)))
   return same === undefined ? asText(v) : choiceKey(same)
 }
 
@@ -184,7 +186,8 @@ function coerce(x: PipelineParameter, v: string | boolean): unknown {
     const n = Number(v)
     return Number.isSafeInteger(n) ? n : /^\s*-?\d+\s*$/.test(String(v)) ? BigInt(String(v)) : n
   }
-  if (x.type === 'float') return Number(v)
+  // As it was typed; .5 and 007 are no JSON.
+  if (x.type === 'float') return parseJson(String(v)) ?? Number(v)
   if (x.type === 'list') return readList(String(v).trim())
   if (x.type === 'dict') return parseJson(String(v))
   if (x.type === 'date') return String(v).trim()

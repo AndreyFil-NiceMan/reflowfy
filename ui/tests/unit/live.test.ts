@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EVERY_JOB, jobsQuery } from '../../src/api/jobQuery'
 import * as live from '../../src/api/live'
+import { parse, stringify, TypedNumber } from '../../src/lib/exactJson'
 import type { Execution, Pipeline } from '../../src/api/types'
 import { jobCount, noJobs } from '../../src/lib/noJobs'
 import { PIPELINE, PUSH_PIPELINE, SCHEDULE, archivedRow, dlqRow, errorGroup, execution, fakeApi, jobRow, listedPipeline, stats, systemHealth } from './fakeApi'
@@ -434,6 +435,11 @@ describe('the manager\'s numbers on an execution', () => {
     expect(watched).toMatchObject({ max_in_flight: 50, rate_history: [1, 2, 3], stats_read: true })
     const polled = live.toExecution(execution(), watched, none, none)
     expect(polled).toMatchObject({ max_in_flight: 50, rate_history: [1, 2, 3] })
+  })
+
+  it('names a decimal number in the slice as the job has it', () => {
+    const [row] = parse(stringify([jobRow({ job_payload: { source: { type: 'ApiSource', config: { wait: new TypedNumber('30.0') } } } })])) as Parameters<typeof live.toJob>
+    expect(live.toJob(row).source!.slice).toBe('wait=30.0')
   })
 
   it('says which lists of a job it was sent cut short', () => {

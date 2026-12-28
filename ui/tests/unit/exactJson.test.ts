@@ -29,4 +29,19 @@ describe('exactJson', () => {
     expect(() => parseTyped('[1.0,1e999]')).toThrow('1e999 is too large')
     expect(() => parseTyped('[1.0,')).toThrow(SyntaxError)
   })
+
+  it('keeps the numbers of what a run is given as an answer writes them, and no others', () => {
+    const given = '{"records":[{"price":10.0,"deep":{"n":1e-07}}],"default":[-0.0],"share":2.0}'
+    const answer = `[{"rate":120.0,"job_payload":${given},"after":3.0},{"runtime_params":${given}},{"default":2.0,"rate":4.0,"choices":[1.0]},5.0]`
+    const plain = JSON.parse(given) as unknown
+    expect(parse(answer)).toEqual([
+      { rate: 120, job_payload: parseTyped(given), after: 3 },
+      { runtime_params: parseTyped(given) },
+      { default: new TypedNumber('2.0'), rate: 4, choices: [new TypedNumber('1.0')] },
+      5,
+    ])
+    expect(parseTyped(given)).not.toEqual(plain)
+    // Text that only looks like such a key, or such a number, is left alone.
+    for (const text of ['{"note":"\\"default\\": [1.0]","n":[1.0]}', '{"default":"10.0","n":1}', '{"defaults":1.0}']) expect(parse(text)).toEqual(JSON.parse(text))
+  })
 })

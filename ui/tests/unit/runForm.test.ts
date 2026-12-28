@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { PIPELINES } from '../../src/api/mockData'
-import { parseTyped, stringify } from '../../src/lib/exactJson'
+import { parseTyped, stringify, TypedNumber } from '../../src/lib/exactJson'
 import { describeRecords, useRunForm } from '../../src/lib/runForm'
 import { curlOf, requestOf } from '../../src/lib/runRequest'
 
@@ -87,6 +87,36 @@ describe('useRunForm', () => {
     // A number alone is no object.
     act(() => result.current.setValue('dict', '2.0'))
     expect(result.current.errors.map((e) => e.id)).toEqual(['p-dict'])
+  })
+
+  it('sends a decimal parameter as it was typed', () => {
+    const p = { ...PIPELINES[0], kind: 'pull' as const, parameters: [{ name: 'share', type: 'float' as const, required: false, description: '' }] }
+    const { result } = renderHook(() => useRunForm(p, undefined, true))
+    const sent = (text: string) => {
+      act(() => result.current.setValue('share', text))
+      return stringify(result.current.params)
+    }
+    expect(['2.0', '2', ' 0.25 ', '.5', '007'].map(sent)).toEqual(['{"share":2.0}', '{"share":2}', '{"share":0.25}', '{"share":0.5}', '{"share":7}'])
+  })
+
+  it('fills every kind of field from a number an earlier run or a default wrote as 2.0', () => {
+    const two = new TypedNumber('2.0')
+    const field = (type: 'float' | 'int' | 'bool' | 'list', over: object, from?: unknown) => {
+      const p = { ...PIPELINES[0], kind: 'pull' as const, parameters: [{ name: 'x', type, required: false, description: '', ...over }] }
+      const { result } = renderHook(() => useRunForm(p, from === undefined ? undefined : { params: { x: from }, rate_limit: null, record_rate_limit: null, reason: null }, true))
+      return result.current.errors[0]?.text ?? stringify(result.current.params)
+    }
+    expect(field('float', {}, two)).toBe('{"x":2.0}')
+    expect(field('float', { default: two })).toBe('{"x":2.0}')
+    expect(field('list', { default: [two, { r: two }] })).toBe('{"x":[2.0,{"r":2.0}]}')
+    // To Python these are the int 2, and no.
+    expect(field('int', {}, two)).toBe('{"x":2}')
+    expect(field('bool', { default: true }, new TypedNumber('0.0'))).toBe('{"x":false}')
+    // A choice goes as it was declared, however the run wrote it.
+    const choices = [new TypedNumber('1.0'), two]
+    expect(field('float', { choices }, two)).toBe('{"x":2.0}')
+    expect(field('float', { choices, default: 2 })).toBe('{"x":2.0}')
+    expect(field('float', { choices }, 3)).toBe('Pick one of 1.0, 2.0.')
   })
 
   it('shows a long number whole in the short body', () => {
