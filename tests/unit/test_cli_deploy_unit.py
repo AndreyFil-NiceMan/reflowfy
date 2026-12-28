@@ -286,6 +286,8 @@ class TestHelmCommand:
         [
             ("myrepo/postgres:14", "myrepo/postgres", "14"),
             ("myrepo/postgres", "myrepo/postgres", "latest"),
+            ("registry.lab:5000/postgres", "registry.lab:5000/postgres", "latest"),
+            ("registry.lab:5000/postgres:14", "registry.lab:5000/postgres", "14"),
         ],
     )
     def test_custom_postgres_image(self, calls, image, repo, tag):
@@ -296,10 +298,46 @@ class TestHelmCommand:
         assert values["postgresql.image.tag"] == tag
         assert values["postgresql.image.registry"] == ""
         assert values["global.security.allowInsecureImages"] == "true"
+        assert values["postgresql.image.digest"] == ""
         # copy-certs init container (only with TLS) reuses the same image: air-gap
         assert values["postgresql.volumePermissions.image.repository"] == repo
         assert values["postgresql.volumePermissions.image.tag"] == tag
         assert values["postgresql.volumePermissions.image.registry"] == ""
+
+    @pytest.mark.parametrize(
+        "image, repo, tag",
+        [
+            ("postgres@sha256:abc", "postgres", "latest"),
+            ("registry.lab:5000/postgres:14@sha256:abc", "registry.lab:5000/postgres", "14"),
+        ],
+    )
+    def test_a_postgres_image_with_a_digest(self, calls, image, repo, tag):
+        result = deploy(*BASE, "--postgres-image", image)
+        assert result.exit_code == 0, result.output
+        values = set_map(calls[0]["cmd"])
+        for key in ("postgresql.image", "postgresql.volumePermissions.image"):
+            shown = [values[f"{key}.{part}"] for part in ("repository", "tag", "digest")]
+            assert shown == [repo, tag, "sha256:abc"]
+
+    @pytest.mark.parametrize("stronger", ["file", "--set", "--set of another repository"])
+    def test_a_digest_goes_only_with_the_image_it_pins(self, calls, monkeypatch, stronger):
+        """The chart prefers a digest to the tag: .env's digest undid the tag that beats .env."""
+        monkeypatch.setenv("POSTGRES_IMAGE", "mirror.lab:5000/postgres:15@sha256:abc")
+        extra = []
+        if stronger == "file":
+            Path("deploy").mkdir()
+            Path("deploy/values.yaml").write_text("postgresql: {image: {tag: 17}}")
+        elif stronger == "--set":
+            extra = ["--set", "postgresql.image.tag=17"]
+        else:
+            extra = ["--set", "postgresql.image.repository=other/postgres"]
+
+        result = deploy(*BASE, *extra)
+
+        assert result.exit_code == 0, result.output
+        values = set_map(calls[0]["cmd"])
+        assert values["postgresql.image.digest"] == ""
+        assert values["postgresql.volumePermissions.image.digest"] == "sha256:abc"
 
     def test_postgres_password_and_route(self, calls):
         result = deploy(*BASE, "--postgres-password", "pgpw", "--pg-route")

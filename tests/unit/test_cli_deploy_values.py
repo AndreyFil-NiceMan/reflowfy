@@ -267,6 +267,30 @@ def test_variables_of_the_values_file_are_not_called_missing(
     assert "come from the Secret mine and the ConfigMap c;" in result.output
 
 
+def test_run_from_a_folder_below_reads_the_compose_file_that_compose_takes(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It found no compose file there, and said that the containers get none of the variables."""
+    (project / ".env").write_text(TEMPLATE.read_text())
+    (project / ".env.pipelines").write_text("ORDERS_DB_URL=x\n")
+    monkeypatch.chdir(project / "src")
+    assert compose_env_note(Path(".")) is None
+
+    (project / ".env").write_text("SHOP_URL=x\n")
+    assert "The containers do not get SHOP_URL:" in str(compose_env_note(Path(".")))
+
+
+def test_the_stack_loads_the_pipelines_from_the_folder_env_names() -> None:
+    """`new pipeline` writes there; the compose file held `pipelines` whatever .env said."""
+    services = yaml.safe_load((ROOT / "templates/docker-compose.yml").read_text())["services"]
+    held = {
+        name: (s.get("environment") or {}).get("PIPELINE_MODULE") for name, s in services.items()
+    }
+    assert {k: v for k, v in held.items() if v} == dict.fromkeys(
+        ["reflow-manager", "api"], "${PIPELINE_MODULE:-pipelines}"
+    )
+
+
 def test_a_misspelt_setting_is_named(calls: List[Dict[str, Any]], project: Path) -> None:
     """Any REFLOWFY_, ANALYTICS_, ... name used to be taken for one that is sent."""
     (project / ".env").write_text("REFLOWFY_TRACE_STEP=false\n")

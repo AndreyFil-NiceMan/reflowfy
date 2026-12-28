@@ -40,6 +40,11 @@ mark a test `real_tools` to opt out.
   and Elasticsearch lines keep them). `reflowfy run --build` uses Docker's cache; `run -d` prints
   the addresses `docker compose port` reports. The scaffolded `pyproject.toml` has `reflowfy[test]`
   in its `dev` group (the images sync `--no-dev`). Map: `docs/features/everyday-loop.toml`.
+  The CLI and the manager look for `.env` from the current folder up (`find_dotenv(usecwd=True)`);
+  a bare `load_dotenv()` starts at the installed package, in whatever project's `.venv` that is.
+  `.env.pipelines` and `deploy/values.yaml` go with that `.env`: `project_file()`. Files for the user's
+  project are written by `core/text_file.write_file`, which leaves no half behind.
+  `init` exits 1 on the first file it cannot write; only `uv lock` failing is a warning.
   A project's root holds `src/pipelines/` (or `pipelines/` itself, for a project without `src/`; the
   folder is `PIPELINE_MODULE`'s), or at least a `src/`: `cli/project.components_dir()`. Elsewhere
   `new` writes nothing and exits

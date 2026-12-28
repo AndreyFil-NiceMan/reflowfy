@@ -55,6 +55,24 @@ class TestPrecedence:
         )
         assert "kafka.topic = " not in flat(result)  # only deploy's own default was replaced
 
+    @pytest.mark.parametrize("own", [False, True])
+    def test_a_deploy_from_a_folder_below_uses_the_same_settings(self, calls, monkeypatch, own):
+        """It took the .env above and left out, without a word, the chart settings beside it."""
+        above = Path(write("worker: {replicaCount: 3}\n")).absolute()
+        Path(".env").write_text("REGISTRY=reg.local\nORDERS_URL=x\n")
+        Path(".env.pipelines").write_text("SHOP_URL=y\n")
+        Path("src").mkdir()
+        monkeypatch.chdir("src")
+        if own:
+            write("worker: {replicaCount: 4}\n")
+
+        result = deploy(*NO_SASL)
+
+        assert result.exit_code == 0, result.output
+        cmd = calls[0]["cmd"]
+        assert cmd[cmd.index("-f") + 1] == ("deploy/values.yaml" if own else above.as_posix())
+        assert "Not sent to the cluster: SHOP_URL, ORDERS_URL." in flat(result)
+
     def test_a_typed_option_beats_the_file(self, calls):
         write("worker: {replicaCount: 3}\n")
         result = deploy(*NO_SASL, "--workers", "5")
@@ -649,7 +667,7 @@ class TestInit:
         harness.runner.invoke(harness.app, init)
         assert path.read_text() == "worker: {}\n"
 
-    def test_a_file_in_the_way_is_a_warning(self, calls):
+    def test_a_file_in_the_way_is_an_error(self, calls):
         Path("deploy").write_text("")
         result = harness.runner.invoke(harness.app, ["init", ".", "--no-lock", "--agent", "none"])
-        assert result.exit_code == 0 and "Could not create deploy/values.yaml" in result.output
+        assert result.exit_code == 1 and "Could not make the project" in result.output

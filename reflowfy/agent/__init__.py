@@ -22,6 +22,7 @@ import os
 from urllib.parse import urlsplit, urlunsplit
 from typing import Any, Dict, List, Optional, Tuple, cast
 
+from reflowfy.core.text_file import write_file
 from reflowfy.observability.logging import get_logger
 
 __all__ = [
@@ -131,7 +132,7 @@ def _write(target: Path, relative: str, text: str, result: InstallResult, overwr
     else:
         result.created.append(relative)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    write_file(path, text)
 
 
 def _remove_stale(target: Path, folder: str, keep: List[str], result: InstallResult) -> None:
