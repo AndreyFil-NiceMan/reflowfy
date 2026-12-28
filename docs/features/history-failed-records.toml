@@ -1,0 +1,19 @@
+feature = "A run listed from the run history still says its failed records and its reason"
+no_plan = "a bug fix: with the history on, both left the list of runs once a run was copied"
+
+[[cover]]
+what = """GET /analytics/executions gives records_failed (the records set aside and still waiting) and
+the run's reason: a live row's own, and for a copied run those Postgres has of it, read in the one
+query that adds its idle periods. ClickHouse has no column for them, so a run Postgres no longer has
+comes without."""
+crosses = "nothing"
+source = ["reflowfy/reflow_manager/analytics_routes.py", "reflowfy/contracts/analytics.py"]
+unit = [
+    "tests/unit/test_analytics_routes.py::TestExecutions::test_a_run_keeps_its_failed_records_and_reason_once_copied",
+]
+e2e = [
+    "tests/e2e/test_analytics_api.py::TestTheList::test_a_copied_run_still_says_its_failed_records_and_its_reason",
+]
+
+[cover.observability]
+none = "two stored values an answer left out: no new outcome or decision"

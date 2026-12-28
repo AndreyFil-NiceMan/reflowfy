@@ -444,6 +444,26 @@ class TestTheList:
         # the run that ended before this test is not in its range
         assert finished.execution_id not in [e["execution_id"] for e in whole]
 
+    def test_a_copied_run_still_says_its_failed_records_and_its_reason(
+        self, api: httpx.Client
+    ) -> None:
+        """What ClickHouse has no column for is Postgres's, as before the run was copied."""
+        pipeline = "e2e_failed_records"
+        since = _now().isoformat()  # not before: the last test's runs are that near
+        marker = f"copied-{uuid.uuid4().hex[:10]}"
+        execution_id = _start(pipeline, {"marker": marker, "bad": [2, 6]}, reason="Month end")
+        assert _ended(api, execution_id)["records_failed"] == 2
+        wait_until_copied([execution_id])
+
+        def row() -> Dict[str, Any]:
+            page = _get(api, "/analytics/executions", pipeline=pipeline, **{"from": since})
+            [only] = [e for e in page["executions"] if e["execution_id"] == execution_id]
+            return dict(only)
+
+        listed = _eventually(row, lambda found: found["source"] == "history")
+        assert listed["source"] == "history"
+        assert (listed["records_failed"], listed["reason"]) == (2, "Month end")
+
 
 class TestARetriedFailure:
     def test_the_time_before_the_retry_is_no_part_of_how_long_it_took(

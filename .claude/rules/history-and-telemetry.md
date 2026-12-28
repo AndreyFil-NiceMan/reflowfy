@@ -28,8 +28,8 @@ run took is `started_at` (else `created_at`) to `completed_at` without them (`le
 the timeline draws a bar per part. Each entry also has the run's state and job counts as the retry
 found them, and what it requeued (`Retry`); how a retry went is the difference to the next entry, or to
 the run now (`goesOf`). What is requeued while a retry runs is added to its entry, but for the jobs it
-had run already (`failed_since`). ClickHouse has no column for them (it would be a schema version):
-`/analytics/executions` adds them from Postgres (and tells ClickHouse the 200 longest, `MOST_IDLE`, when it orders by duration)
+had run already (`failed_since`). ClickHouse has no column for them, nor for `records_failed` and `reason` (it would be a schema version):
+`/analytics/executions` adds all three from Postgres (`_with_postgres_facts`; and tells ClickHouse the 200 longest, `MOST_IDLE`, when it orders by duration)
 while Postgres has the run, and a purged one is whole again. A reopen fills an empty `started_at` with `created_at`, so no idle period is before the start. `duration_seconds` of the end-of-run hooks still counts from creation to the last end.
 
 ## Job traces

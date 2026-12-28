@@ -540,6 +540,32 @@ class TestExecutions:
         assert "idle_periods" not in found["purged"]
         assert found["longer"]["idle_periods"] == []
 
+    def test_a_run_keeps_its_failed_records_and_reason_once_copied(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        """ClickHouse has no column for them: 200 newer runs later, a run with two failed
+        records looked clean."""
+        begun = ago(minutes=50)
+        facts: Dict[str, Any] = {"records_failed": 2, "reason": "Month end"}
+        add_execution(db, "live", "completed", begun, ago(), **facts)
+        add_execution(db, "copied", "completed", begun, ago(minutes=40), **facts)
+        add_execution(db, "plain", "completed", begun, ago(minutes=40))
+        copied_until(db, ago(minutes=30))
+        queries.history = [history_row(name, begun) for name in ("copied", "plain", "purged")]
+        rows = client.get("/analytics/executions").json()["executions"]
+        found = {r["execution_id"]: r for r in rows}
+        assert {name: r["source"] for name, r in found.items()} == {
+            "live": "live",
+            "copied": "history",
+            "plain": "history",
+            "purged": "history",
+        }
+        for name in ("live", "copied"):
+            assert facts.items() <= found[name].items(), name
+        assert (found["plain"]["records_failed"], found["plain"]["reason"]) == (0, None)
+        # Gone from Postgres: nothing says whether it had any.
+        assert not {"records_failed", "reason"} & set(found["purged"])
+
     @pytest.mark.parametrize("sort", ["created_at", "duration"])
     def test_every_retried_run_has_its_idle_periods_whatever_their_number(
         self, client: TestClient, queries: FakeQueries, db: Session, monkeypatch: Any, sort: str
