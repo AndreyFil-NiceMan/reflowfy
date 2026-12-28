@@ -11,7 +11,7 @@ import type * as A from './schema'
 import { demo, loadDemo, stopDemo, type Demo } from './standIn'
 import { isOpen } from '../lib/states'
 import { ActionError, commit, state, useStore, type Actions, type DataLevel, type State } from './state'
-import { JOB_STATES, type ErrorGroup, type Execution, type HealthComponent, type SystemHealth } from './types'
+import { JOB_STATES, type ArchivedDlqJob, type ErrorGroup, type Execution, type HealthComponent, type SystemHealth } from './types'
 
 export { ActionError, useStore, type DataLevel, type State } from './state'
 
@@ -582,6 +582,9 @@ export const resumeSchedules: Actions['resumeSchedules'] = (...args) => actions(
 export const cancelDlq: Actions['cancelDlq'] = (...args) => actions().cancelDlq(...args)
 export const dispatchDlq: Actions['dispatchDlq'] = (...args) => actions().dispatchDlq(...args)
 export const scheduleDlq: Actions['scheduleDlq'] = (...args) => actions().scheduleDlq(...args)
+
+/** What an archived run was queued with, whole. */
+export const queuedParams = (j: ArchivedDlqJob) => call(() => live.read.queued(j)).then((r) => r.job_payload)
 
 // ---- Reads that are routes of their own when live ----------------------------------------------
 

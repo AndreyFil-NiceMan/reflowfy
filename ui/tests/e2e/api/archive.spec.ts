@@ -144,3 +144,34 @@ test('pushed records are queued again whole, but never the mask of a credential'
   ])
   expect(sent.map((c) => c.text).join()).not.toContain('***')
 })
+
+test('the pushed records of a run are read when it is queued again, and it says when they cannot be', async ({ page, api, server }) => {
+  api.db.archive = [archivedRow({ id: 5, pipeline_name: 'enrich_users', archived_at: at(-20), reason: 'gave up', job_payload: { ratio: 0.25, records: ['a', 'b', 'c'] } })]
+  const undo = api.fail('GET', /^\/archive\/jobs\/5$/, 502, { detail: 'The manager is unavailable' })
+  await open(page, '/dlq?tab=archive', server)
+  await expect(entry(page, 'gave up')).toContainText('records=3 pushed')
+  await again(page, 'gave up').click()
+  await expect(form(page)).toContainText('The 3 records of that run could not be read: The manager is unavailable (502). Close this and try again.')
+  await expect(form(page).getByRole('button', { name: 'Queue run' })).toBeDisabled()
+  await form(page).getByRole('button', { name: 'Cancel' }).click()
+
+  // Closed before the answer came, whichever it is: the form that is open by then reads its own.
+  for (const answers of [() => undefined, undo]) {
+    const release = server.hold('GET', /^\/archive\/jobs\/5$/)
+    await again(page, 'gave up').click()
+    await expect(form(page).getByRole('status')).toHaveText('Reading that run’s parameters…')
+    await expect(form(page).getByRole('button', { name: 'Queue run' })).toBeDisabled()
+    await form(page).getByRole('button', { name: 'Cancel' }).click()
+    await expect(form(page)).toBeHidden()
+    answers()
+    release()
+  }
+
+  await again(page, 'gave up').click()
+  await expect(form(page)).toContainText('Pushes 3 strings.')
+  await form(page).getByRole('button', { name: 'Queue run' }).click()
+  await expect(toast(page)).toContainText('enrich_users queued for')
+  expect(api.sent('POST', /^\/dlq\/schedule$/).map((c) => c.body)).toEqual([
+    { pipeline_name: 'enrich_users', job_payload: { ratio: 0.25, records: ['a', 'b', 'c'] }, delay_minutes: 60, reason: 'gave up' },
+  ])
+})

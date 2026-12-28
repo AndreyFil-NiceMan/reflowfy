@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from reflowfy.core.registry import PipelineNotFoundError
 from reflowfy.core.secrets import mask_error_text
-from reflowfy.reflow_manager.redaction import public_row
+from reflowfy.reflow_manager.redaction import COMPACT_ROWS, compact_row, public_row
 from reflowfy.reflow_manager.database import DBRoute, get_db
 from reflowfy.reflow_manager.route_errors import failed, refused
 from reflowfy.store.db_clock import database_now
@@ -127,6 +127,7 @@ def list_dlq_jobs(
     status_filter: Optional[str] = None,
     limit: int = Query(100, ge=1),
     offset: int = Query(0, ge=0),
+    compact: bool = Query(False, description=COMPACT_ROWS),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """List DLQ jobs with optional filters."""
@@ -141,7 +142,7 @@ def list_dlq_jobs(
     jobs = query.order_by(DLQJob.created_at.desc()).offset(offset).limit(limit).all()
 
     return {
-        "jobs": [public_row(job) for job in jobs],
+        "jobs": [compact_row(job) if compact else public_row(job) for job in jobs],
         "total": total,
     }
 

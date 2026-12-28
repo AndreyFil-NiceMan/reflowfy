@@ -290,6 +290,12 @@ export function archivedRow(over: Partial<A.ArchivedRun> = {}): A.ArchivedRun {
   }
 }
 
+/** A row of either list: with `compact=true` its pushed records are their number. */
+function listed<T extends { job_payload: Record<string, unknown> }>(row: T, c: Call): T {
+  const { records } = row.job_payload
+  return c.query.compact === 'true' && Array.isArray(records) ? { ...row, job_payload: { ...row.job_payload, records: { count: records.length } } } : row
+}
+
 /** One error group (`/executions/{id}/errors?group=error_type`, `/stats/errors`). */
 export function errorGroup(over: Partial<A.ErrorGroup> = {}): A.ErrorGroup {
   return {
@@ -1041,11 +1047,18 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
     }
     if (c.method === 'GET' && c.path === '/dlq/jobs') {
       const rows = db.dlq.filter((x) => !c.query.status_filter || x.status === c.query.status_filter).sort((a, b) => b.created_at.localeCompare(a.created_at))
-      return ok('GET /dlq/jobs', { jobs: rows.slice(0, Number(c.query.limit ?? 100)), total: rows.length })
+      return ok('GET /dlq/jobs', { jobs: rows.slice(0, Number(c.query.limit ?? 100)).map((x) => listed(x, c)), total: rows.length })
     }
     if (c.method === 'GET' && c.path === '/archive/jobs') {
       const limit = Number(c.query.limit ?? 100)
-      return ok('GET /archive/jobs', { jobs: db.archive.slice(0, limit), total: db.archive.length, limit, offset: 0 })
+      return ok('GET /archive/jobs', { jobs: db.archive.slice(0, limit).map((x) => listed(x, c)), total: db.archive.length, limit, offset: 0 })
+    }
+    if (c.method === 'GET' && (hit = m(/^\/(dlq|archive)\/jobs\/([^/]+)$/))) {
+      const id = hit[2]
+      const archived = db.archive.find((x) => String(x.id) === id)
+      const queued = db.dlq.find((x) => String(x.id) === id)
+      if (hit[1] === 'archive') return archived ? ok('GET /archive/jobs/{job_id}', archived) : json(404, { detail: `Archived job ${id} not found` })
+      return queued ? ok('GET /dlq/jobs/{job_id}', queued) : json(404, { detail: `DLQ job ${id} not found` })
     }
     if (c.method === 'DELETE' && (hit = m(/^\/dlq\/jobs\/([^/]+)$/))) {
       const j = db.dlq.find((x) => String(x.id) === decodeURIComponent(hit![1]))

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from reflowfy.contracts import ArchiveList, ScheduleChange, ScheduleList
 from reflowfy.contracts.requests import PauseScheduleRequest
 from reflowfy.contracts.schedules import ArchivedRun
-from reflowfy.reflow_manager.redaction import public_row
+from reflowfy.reflow_manager.redaction import COMPACT_ROWS, compact_row, public_row
 from reflowfy.reflow_manager.database import DBRoute, get_db
 from reflowfy.reflow_manager.execution import live_job_counts
 from reflowfy.reflow_manager.pipeline_scheduler import next_run_after
@@ -288,6 +288,7 @@ def list_archived_jobs(
     pipeline_name: Optional[str] = None,
     limit: int = Query(100, ge=1),
     offset: int = Query(0, ge=0),
+    compact: bool = Query(False, description=COMPACT_ROWS),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """List permanently failed DLQ jobs from the archive (exceeded max_retries)."""
@@ -298,7 +299,7 @@ def list_archived_jobs(
     total = query.count()
     jobs = query.order_by(DLQJobArchive.archived_at.desc()).offset(offset).limit(limit).all()
     return {
-        "jobs": [public_row(j) for j in jobs],
+        "jobs": [compact_row(j) if compact else public_row(j) for j in jobs],
         "total": total,
         "limit": limit,
         "offset": offset,

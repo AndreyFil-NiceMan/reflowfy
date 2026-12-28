@@ -89,6 +89,13 @@ function initialValues(p: Pipeline, from: Record<string, unknown> | undefined): 
   return v
 }
 
+/** How many records a run pushed, by the records themselves or by the number kept of them. */
+export function recordCount(records: unknown): number | undefined {
+  if (Array.isArray(records)) return records.length
+  const count = isObject(records) ? (records as { count?: unknown }).count : undefined
+  return typeof count === 'number' ? count : undefined
+}
+
 /** The records of an earlier run, or why there are none to copy. A run keeps only their count; a
  * queued one keeps them. */
 function initialRecords(records: unknown): { text: string; note: string | null } {
@@ -96,8 +103,8 @@ function initialRecords(records: unknown): { text: string; note: string | null }
     if (masked(records)) return { text: '', note: 'These records held credentials, which are masked here. Paste them again.' }
     return { text: stringify(records, 2), note: null }
   }
-  const count = isObject(records) ? (records as { count?: unknown }).count : undefined
-  if (typeof count !== 'number') return { text: '', note: null }
+  const count = recordCount(records)
+  if (count === undefined) return { text: '', note: null }
   return { text: '', note: `That run pushed ${plural(count, 'record')}. Only their number is kept, so paste the records again.` }
 }
 
