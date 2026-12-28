@@ -28,7 +28,11 @@ async function jobsOf(page: Page, pipeline: string, run: string, state: string) 
   await page.getByRole('table').getByRole('row').filter({ has: page.getByRole('cell') }).first().getByRole('cell').first().click()
   const drawer = page.getByRole('dialog', { name: pipeline, exact: true })
   await drawer.getByRole('tab', { name: /^Jobs/ }).click()
-  await drawer.getByRole('tabpanel', { name: /^Jobs/ }).getByRole('button', { name: new RegExp(`^${state}`) }).click()
+  await drawer.getByRole('button', { name: 'Filter by state' }).click()
+  const menu = page.getByRole('dialog', { name: 'Filter by state' })
+  await menu.getByRole('checkbox', { name: new RegExp(state) }).click()
+  await page.keyboard.press('Escape')
+  await expect(menu).toBeHidden()
   await expect(jobs(page).first()).toContainText(state)
 }
 

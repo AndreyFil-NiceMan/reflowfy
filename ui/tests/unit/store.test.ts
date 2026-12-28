@@ -1,5 +1,6 @@
 // The store: the mock stand-in for the manager (no API behind the page), and the live store that
 // polls the API and calls the real routes. Each test loads the store fresh.
+import { EVERY_JOB, type JobFilters } from '../../src/api/jobQuery'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { url } from '../../src/api/client'
@@ -58,6 +59,8 @@ afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
+
+const FAILED_JOBS: JobFilters = { ...EVERY_JOB, states: ['failed'] }
 
 describe('choosing the data', () => {
   it('uses the mock when /config is not the API', async () => {
@@ -568,31 +571,77 @@ describe('the live store', () => {
     const { store, state } = await liveStore(api)
     const e = state().executions[0]
 
-    const hook = renderHook(({ filter }) => store.useJobs(e, filter, 0, 25), { initialProps: { filter: 'all' as 'all' | 'failed' } })
+    const hook = renderHook(({ filter }) => store.useJobs(e, filter, 0, 25), { initialProps: { filter: EVERY_JOB } })
     expect(hook.result.current.loading).toBe(true)
     await waitFor(() => expect(hook.result.current.jobs.map((j) => j.job_id)).toEqual(['j1', 'j2']))
     expect(hook.result.current).toMatchObject({ total: 10, loading: false })
 
-    hook.rerender({ filter: 'failed' })
+    hook.rerender({ filter: FAILED_JOBS })
     await waitFor(() => expect(hook.result.current.jobs.map((j) => j.job_id)).toEqual(['j2']))
     expect(api.sent('GET', /\/jobs$/).at(-1)?.query.state).toBe('failed')
 
     api.fail('GET', /\/jobs$/, 502)
-    hook.rerender({ filter: 'all' })
+    hook.rerender({ filter: EVERY_JOB })
     await waitFor(() => expect(hook.result.current).toMatchObject({ jobs: [], loading: false }))
   })
 
   it('derives the jobs on the mock', async () => {
     const { store, mock } = await mockStore()
     const e = byState(mock, 'failed', 'customer_sync')
-    const all = renderHook(() => store.useJobs(e, 'all', 10, 5)).result.current
+    const all = renderHook(() => store.useJobs(e, EVERY_JOB, 10, 5)).result.current
     expect(all).toMatchObject({ total: e.total_jobs, loading: false })
     expect(all.jobs).toHaveLength(5)
-    const failed = renderHook(() => store.useJobs(e, 'failed', 0, 3)).result.current
+    const failed = renderHook(() => store.useJobs(e, FAILED_JOBS, 0, 3)).result.current
     expect(failed.jobs.every((j) => j.state === 'failed')).toBe(true)
     const empty = { ...e, total_jobs: 0 }
-    expect(renderHook(() => store.useJobs(empty, 'all', 0, 5)).result.current.jobs).toEqual([])
-    expect(renderHook(() => store.useJobs(undefined, 'all', 0, 5)).result.current).toMatchObject({ jobs: [], total: 0 })
+    expect(renderHook(() => store.useJobs(empty, EVERY_JOB, 0, 5)).result.current.jobs).toEqual([])
+    expect(renderHook(() => store.useJobs(undefined, EVERY_JOB, 0, 5)).result.current).toMatchObject({ jobs: [], total: 0 })
+  })
+
+  it('filters, sorts and counts the jobs of the mock as the manager does', async () => {
+    const { store, mock } = await mockStore()
+    const e = byState(mock, 'failed', 'customer_sync')
+    const ask = (f: Partial<JobFilters>, limit = 5000) => renderHook(() => store.useJobs(e, { ...EVERY_JOB, ...f }, 0, limit)).result.current
+    const types = ask({}).errorTypes!
+    const [type] = Object.keys(types)
+    expect(Object.values(types).reduce((a, b) => a + b, 0)).toBe(e.jobs.failed)
+    const failed = ask({ errors: [type] })
+    expect(failed.total).toBe(types[type])
+    expect(failed.jobs).toHaveLength(types[type])
+    expect(failed.states).toEqual({ failed: types[type] })
+    const [first] = failed.jobs
+    expect(ask({ job: first.job_id.slice(0, 8).toUpperCase() }).jobs.map((j) => j.job_id)).toEqual([first.job_id])
+    expect(new Set(ask({ job: '2' }).jobs.filter((j) => !j.job_id.startsWith('2')).map((j) => j.batch_number))).toEqual(new Set([2]))
+    const took = ask({ sort: 'duration', order: 'desc' }).jobs.map((j) => j.duration_ms ?? 0)
+    expect(took).toEqual([...took].sort((a, b) => b - a))
+    const read = ask({ sort: 'records' }).jobs.map((j) => j.stats.records_fetched || Infinity)
+    expect(read).toEqual([...read].sort((a, b) => a - b))
+    expect(ask({ order: 'desc' }).jobs.map((j) => j.job_id)).toEqual(ask({}).jobs.map((j) => j.job_id).reverse())
+  })
+
+  it('reads a list that looks at every job again at most each 5 s while the run goes on', async () => {
+    const api = fakeApi()
+    api.db.jobs.set('e-run-0001', [jobRow({ job_id: 'j1', stats: { duration_seconds: 2 } }), jobRow({ job_id: 'j2', stats: { duration_seconds: 9 } })])
+    const { store, state } = await liveStore(api)
+    const e = state().executions[0]
+    const slowest: JobFilters = { ...EVERY_JOB, sort: 'duration', order: 'desc' }
+    const hook = renderHook(({ done }) => store.useJobs({ ...e, jobs: { ...e.jobs, completed: done } }, slowest, 0, 25), { initialProps: { done: 1 } })
+    await waitFor(() => expect(hook.result.current.jobs.map((j) => j.job_id)).toEqual(['j2', 'j1']))
+    const reads = () => api.sent('GET', /\/jobs$/).length
+    const before = reads()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      hook.rerender({ done: 2 })
+      hook.rerender({ done: 3 })
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(reads()).toBe(before)
+      await vi.advanceTimersByTimeAsync(2500)
+      expect(reads()).toBe(before + 1)
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(reads()).toBe(before + 1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('watches an open execution: /stats every 2 s, one older than the list too, and 404s', async () => {

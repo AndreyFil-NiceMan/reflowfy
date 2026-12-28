@@ -12,7 +12,12 @@ const panel = (page: Page, name = 'orders_sync') => page.getByRole('dialog', { n
 /** The tab on the screen: the one it takes the place of fades out, inert. */
 const shown = (page: Page) => panel(page).locator('[role=tabpanel]:not([inert])')
 const rows = (page: Page) => shown(page).getByRole('row').filter({ has: page.getByRole('cell') })
-const jobState = (page: Page) => shown(page).getByRole('group', { name: 'Job state' })
+/** Opens a column's filter: its menu. */
+async function filterBy(page: Page, column: string) {
+  await shown(page).getByRole('button', { name: new RegExp(`^Filter by ${column}`) }).click()
+  return page.getByRole('dialog', { name: `Filter by ${column}` })
+}
+const ids = (page: Page) => rows(page).getByRole('button')
 const jobPanel = (page: Page) => page.getByRole('dialog', { name: /^Job / })
 
 function run(api: FakeApi, over: Partial<Run> = {}, more: Partial<Stats> = {}, at = 0) {
@@ -44,6 +49,8 @@ test.describe('Jobs', () => {
     await shown(page).getByRole('button', { name: 'Next page' }).click()
     await expect(shown(page)).toContainText('41–45 of 45 · oldest first')
     await expect(shown(page).getByRole('button', { name: 'Next page' })).toBeDisabled()
+    // The count is known, so the line above is there before the page is asked for.
+    await expect(rows(page).first()).toContainText('j-40')
     expect(api.sent('GET', JOBS).at(-1)!.query).toEqual({ offset: '40', limit: '20', compact: 'true' })
     await shown(page).getByRole('button', { name: 'Previous page' }).click()
     await expect(rows(page).first()).toContainText('j-20')
@@ -52,26 +59,166 @@ test.describe('Jobs', () => {
   test('are narrowed to one state, from the first page again', async ({ page, api, server }) => {
     manyJobs(api)
     await open(page, `/executions?run=${RUN}&view=jobs&jp=3`, server)
-    await expect(jobState(page).getByRole('button')).toHaveText(['All45', 'Completed40', 'Failed5'])
-    await jobState(page).getByRole('button', { name: /^Failed/ }).click()
+    const menu = await filterBy(page, 'state')
+    await expect(menu.locator('label')).toHaveText(['Completed40', 'Failed5'])
+    await menu.getByRole('checkbox', { name: /Failed/ }).click()
     await expect(rows(page)).toHaveCount(5)
-    await expect(page).toHaveURL(/view=jobs&jobs=failed$/)
+    await expect(page).toHaveURL(/view=jobs&jstate=failed$/)
     await expect(shown(page)).toContainText('1–5 of 5')
     // The last page had five rows too, and the count is known before the jobs are asked for.
     await expect.poll(() => api.sent('GET', JOBS).at(-1)!.query).toMatchObject({ state: 'failed', offset: '0' })
-    await jobState(page).getByRole('button', { name: /^All/ }).click()
+    await menu.getByRole('checkbox', { name: /Completed/ }).click()
+    await expect.poll(() => api.sent('GET', JOBS).at(-1)!.query.state).toBe('completed,failed')
+    await expect(shown(page)).toContainText('State: Completed, Failed')
+    await menu.getByRole('button', { name: 'Clear this filter' }).click()
     await expect(rows(page)).toHaveCount(20)
     await expect(page).toHaveURL(/view=jobs$/)
   })
 
   test('a page past the end is the last one there is', async ({ page, api, server }) => {
     manyJobs(api)
-    await open(page, `/executions?run=${RUN}&view=jobs&jobs=failed&jp=14`, server)
+    await open(page, `/executions?run=${RUN}&view=jobs&jstate=failed&jp=14`, server)
     await expect(rows(page)).toHaveCount(5)
     await expect(shown(page)).toContainText('Page 1 of 1')
     // And one that is no number is the first.
     await open(page, `/executions?run=${RUN}&view=jobs&jp=two`, server)
     await expect(shown(page)).toContainText('Page 1 of 3')
+  })
+
+  /** Six jobs that differ in all a list is filtered and sorted by. */
+  function variedJobs(api: FakeApi) {
+    run(api, { state: 'failed', total_jobs: 6, jobs_dispatched: 6, jobs_completed: 2, jobs_failed: 3, completed_at: ago(1) }, { jobs_cancelled: 1, jobs_pending: 0, jobs_running: 0 })
+    const failed = (job_id: string, type: string | null, secs: number, read: number) =>
+      jobRow({ job_id, state: 'failed', batch_number: 2, error_message: 'it broke', stats: { records_input: read, duration_seconds: secs, ...(type && { error_type: type }) } })
+    api.db.jobs.set(RUN, [
+      jobRow({ job_id: 'aa1', stats: { records_input: 30, duration_seconds: 4 } }),
+      failed('aa2', 'KeyError', 1, 50),
+      failed('bb3', 'TimeoutError', 9, 10),
+      failed('bb4', null, 2, 20),
+      jobRow({ job_id: 'cc5', batch_number: 2, stats: { records_input: 40, duration_seconds: 7 } }),
+      jobRow({ job_id: 'cc6', state: 'cancelled', attempts: 0, stats: undefined }),
+    ])
+  }
+
+  test('are filtered by error type, and by ID or batch, over all of them', async ({ page, api, server }) => {
+    variedJobs(api)
+    await open(page, `/executions?run=${RUN}&view=jobs`, server)
+    const errors = await filterBy(page, 'error')
+    await expect(errors.locator('label')).toHaveText(['KeyError1', 'TimeoutError1', 'Stored without a type1'])
+    await errors.getByRole('checkbox', { name: /TimeoutError/ }).click()
+    await errors.getByRole('checkbox', { name: /Stored without/ }).click()
+    await expect(ids(page)).toHaveText(['bb3', 'bb4'])
+    expect(api.sent('GET', JOBS).at(-1)!.errorTypes).toEqual(['TimeoutError', ''])
+    await expect(page).toHaveURL(/jerr=TimeoutError%2C-$/)
+    await expect(shown(page).getByRole('group', { name: 'Filters' })).toContainText('2 jobs')
+    await page.keyboard.press('Escape')
+    // The states count the jobs with these errors.
+    await expect((await filterBy(page, 'state')).locator('label')).toHaveText(['Completed0', 'Failed2', 'Cancelled0'])
+    await page.keyboard.press('Escape')
+    const job = await filterBy(page, 'job')
+    await job.getByRole('textbox', { name: 'Job ID or batch number' }).fill('aa')
+    await expect(shown(page)).toContainText('No jobs match these filters')
+    await page.keyboard.press('Escape')
+    await shown(page).getByRole('button', { name: 'Clear Error' }).click()
+    await expect(ids(page)).toHaveText(['aa1', 'aa2'])
+    await (await filterBy(page, 'job')).getByRole('textbox').fill('2')
+    await expect(ids(page)).toHaveText(['aa2', 'bb3', 'bb4', 'cc5'])
+    await page.keyboard.press('Escape')
+    await page.reload()
+    await expect(ids(page)).toHaveCount(4)
+    await (await filterBy(page, 'job')).getByRole('button', { name: 'Clear this filter' }).click()
+    await expect(ids(page)).toHaveCount(6)
+    await page.keyboard.press('Escape')
+    const again = await filterBy(page, 'error')
+    await again.getByRole('checkbox', { name: /KeyError/ }).click()
+    await expect(ids(page)).toHaveText(['aa2'])
+    await again.getByRole('button', { name: 'Clear this filter' }).click()
+    await expect(ids(page)).toHaveCount(6)
+    await open(page, `/executions?run=${RUN}&view=jobs&jid=zz`, server)
+    await shown(page).getByRole('button', { name: 'Clear all filters' }).click()
+    await expect(ids(page)).toHaveCount(6)
+  })
+
+  test('are sorted from the arrows of the columns, those without the value last', async ({ page, api, server }) => {
+    variedJobs(api)
+    await open(page, `/executions?run=${RUN}&view=jobs`, server)
+    const arrow = (name: string) => shown(page).getByRole('button', { name, exact: true })
+    await arrow('Sort by time taken, slowest first').click()
+    await expect(ids(page)).toHaveText(['bb3', 'cc5', 'aa1', 'bb4', 'aa2', 'cc6'])
+    await expect(shown(page)).toContainText('1–6 of 6 · slowest first')
+    await expect(shown(page).getByRole('columnheader', { name: 'Took' })).toHaveAttribute('aria-sort', 'descending')
+    await expect(page).toHaveURL(/jsort=duration&jorder=desc$/)
+    await arrow('Sort by time taken, fastest first').click()
+    await expect(ids(page)).toHaveText(['aa2', 'bb4', 'aa1', 'cc5', 'bb3', 'cc6'])
+    await arrow('Sort by records read, most records first').click()
+    await expect(ids(page)).toHaveText(['aa2', 'cc5', 'aa1', 'bb4', 'bb3', 'cc6'])
+    await arrow('Sort by creation, newest first').click()
+    await expect(ids(page)).toHaveText(['cc6', 'cc5', 'bb4', 'bb3', 'aa2', 'aa1'])
+    await arrow('Sort by creation, oldest first').click()
+    await expect(page).toHaveURL(/view=jobs$/)
+    // Closing the run leaves none of it in the address.
+    await arrow('Sort by time taken, slowest first').click()
+    await expect(page).toHaveURL(/jsort/)
+    await panel(page).getByRole('button', { name: 'Close' }).click()
+    await expect(page).toHaveURL(/\/executions$/)
+  })
+
+  test('that could not be counted are not shown as if they were', async ({ page, api, server }) => {
+    variedJobs(api)
+    const mend = api.fail('GET', /\/jobs\/counts$/, 502, { error: 'The manager is unavailable' })
+    await open(page, `/executions?run=${RUN}&view=jobs&jerr=KeyError`, server)
+    await expect(shown(page)).toContainText('The jobs could not be read')
+    mend()
+    await shown(page).getByRole('button', { name: 'Try again' }).click()
+    await expect(ids(page)).toHaveText(['aa2'])
+  })
+
+  test('without an error have none to filter by', async ({ page, api, server }) => {
+    run(api, { state: 'completed', total_jobs: 1, jobs_dispatched: 1, jobs_completed: 1, completed_at: ago(1) })
+    api.db.jobs.set(RUN, [jobRow({ job_id: 'aa1' })])
+    await open(page, `/executions?run=${RUN}&view=jobs`, server)
+    await expect(await filterBy(page, 'error')).toContainText('No job here has an error.')
+  })
+
+  test('of a cancelled run are filtered by the error of a retry that was cancelled', async ({ page, api, server }) => {
+    run(api, { state: 'cancelled', total_jobs: 2, jobs_dispatched: 2, jobs_completed: 1, completed_at: ago(1) })
+    api.db.jobs.set(RUN, [jobRow({ job_id: 'aa1' }), jobRow({ job_id: 'aa2', state: 'cancelled', error_message: 'KeyError: x', stats: { error_type: 'KeyError' } })])
+    await open(page, `/executions?run=${RUN}&view=jobs`, server)
+    await (await filterBy(page, 'error')).getByRole('checkbox', { name: /KeyError/ }).click()
+    await expect(ids(page)).toHaveText(['aa2'])
+  })
+
+  test('do not say there is no error while that is not known', async ({ page, api, server }) => {
+    variedJobs(api)
+    const mend = api.fail('GET', /\/jobs\/counts$/, 502, { error: 'The manager is unavailable' })
+    const release = server.hold('GET', /\/jobs\/counts$/)
+    await open(page, `/executions?run=${RUN}&view=jobs`, server)
+    const menu = await filterBy(page, 'error')
+    await expect(menu).toHaveText('Reading…')
+    release()
+    await expect(menu).toContainText('The errors could not be read.')
+    await expect(ids(page)).toHaveCount(6)
+    mend()
+    await menu.getByRole('button', { name: 'Try again' }).click()
+    await expect(menu.locator('label')).toHaveCount(3)
+  })
+
+  test('an address with a state there is not lists every job, and one named twice counts once', async ({ page, api, server }) => {
+    manyJobs(api)
+    await open(page, `/executions?run=${RUN}&view=jobs&jstate=failed.`, server)
+    await expect(shown(page)).toContainText('1–20 of 45')
+    await open(page, `/executions?run=${RUN}&view=jobs&jstate=failed,failed`, server)
+    await expect(shown(page)).toContainText('1–5 of 5')
+  })
+
+  test('their states leave the filters of the page under the run as they were', async ({ page, api, server }) => {
+    manyJobs(api)
+    await open(page, '/executions?jobs=failed', server)
+    await page.getByRole('row').filter({ hasText: 'orders_sync' }).first().getByRole('cell').first().click()
+    await shown(page).getByRole('button', { name: /See jobs/ }).click()
+    const menu = await filterBy(page, 'state')
+    await menu.getByRole('checkbox', { name: /Completed/ }).click()
+    await expect(page).toHaveURL(/\?jobs=failed&run=e-run-0001&view=jobs&jstate=completed$/)
   })
 
   test('each says what it moved, how long it took and what went wrong', async ({ page, api, server }) => {
@@ -167,14 +314,12 @@ test.describe('Jobs', () => {
       run(api, { total_jobs: 0, jobs_dispatched: 0, jobs_completed: 0, ...over })
       await open(page, `/executions?run=${RUN}&view=jobs`, server)
       await expect(shown(page)).toContainText(said)
-      await expect(shown(page)).toContainText('Page 1 of 1')
     })
   }
 
   test('are none in a state no job is in', async ({ page, server }) => {
-    await open(page, `/executions?run=${RUN}&view=jobs&jobs=failed`, server)
-    await expect(shown(page)).toContainText('No failed jobs')
-    await expect(shown(page)).toContainText('Pick another state above.')
+    await open(page, `/executions?run=${RUN}&view=jobs&jstate=failed`, server)
+    await expect(shown(page)).toContainText('No jobs match these filters')
   })
 
   test('are read again when their number changes', async ({ page, api, server }) => {
@@ -200,7 +345,7 @@ test.describe('Errors', () => {
       errorGroup({ count: 2, error_type: null, sample_error_message: 'OSError: disk full', sample_job_id: '' }),
       errorGroup({ count: 3, error_type: 'Strange', sample_error_message: null }),
     ])
-    api.db.jobs.set(FAILED, [jobRow({ job_id: 'j-f2', execution_id: FAILED, state: 'failed', error_message: 'DestinationError: HTTP 503' })])
+    api.db.jobs.set(FAILED, [jobRow({ job_id: 'j-f2', execution_id: FAILED, state: 'failed', error_message: 'DestinationError: HTTP 503', stats: { error_type: 'DestinationError' } })])
     await open(page, `/executions?run=${FAILED}&view=errors`, server)
     const group = (name: string) => shown(page).getByRole('region', { name })
     await expect(group('PermanentDestinationError')).toContainText('never retried by job_retry')
@@ -218,8 +363,8 @@ test.describe('Errors', () => {
     await expect(page.getByRole('dialog', { name: 'Job j-f2' })).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(jobPanel(page)).toBeHidden()
-    await many.getByRole('button', { name: 'List failed jobs' }).click()
-    await expect(page).toHaveURL(/view=jobs&jobs=failed$/)
+    await many.getByRole('button', { name: 'List these jobs' }).click()
+    await expect(page).toHaveURL(/view=jobs&jstate=failed&jerr=DestinationError$/)
     await expect(rows(page)).toHaveCount(1)
   })
 
@@ -227,7 +372,7 @@ test.describe('Errors', () => {
     run(api, { state: 'paused', jobs_failed: 2 })
     api.db.errors.set(RUN, [errorGroup({ count: 2 })])
     await open(page, `/executions?run=${RUN}&view=errors`, server)
-    await expect(shown(page).getByRole('button', { name: 'List failed jobs' })).toBeVisible()
+    await expect(shown(page).getByRole('button', { name: 'List these jobs' })).toBeVisible()
     await expect(shown(page).getByRole('button', { name: /^Retry/ })).toHaveCount(0)
   })
 

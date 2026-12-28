@@ -78,7 +78,9 @@ test('its jobs are paged, narrowed to a state, and opened', async ({ page }) => 
   await tab(page).getByRole('button', { name: 'Next page' }).click()
   await expect(tab(page)).toContainText('21–40 of 1,180')
   await expect(tab(page).getByRole('row').nth(1)).not.toHaveText(first!)
-  await tab(page).getByRole('group', { name: 'Job state' }).getByRole('button', { name: /^Failed/ }).click()
+  await tab(page).getByRole('button', { name: 'Filter by state' }).click()
+  await page.getByRole('dialog', { name: 'Filter by state' }).getByRole('checkbox', { name: /Failed/ }).click()
+  await page.keyboard.press('Escape')
   await expect(tab(page)).toContainText('1–20 of 402')
   await expect(tab(page).getByRole('cell', { name: 'Failed', exact: true })).toHaveCount(20)
   await tab(page).getByRole('button', { name: 'Next page' }).click()
@@ -87,6 +89,42 @@ test('its jobs are paged, narrowed to a state, and opened', async ({ page }) => 
   // The sample is not on the page of jobs that was listed.
   await tab(page).getByRole('button', { name: 'Open a sample job' }).first().click()
   await expect(page.getByRole('dialog', { name: /^Job / })).toContainText('PermanentDestinationError')
+})
+
+test('its jobs are filtered by error, ID and batch, and sorted, over all of them', async ({ page }) => {
+  const run = await newest(page, 'customer_sync', 'failed')
+  await run.getByRole('tab', { name: /^Jobs/ }).click()
+  await expect(tab(page)).toContainText('1–20 of 1,180')
+  const read = async () => (await rows(page).locator('td:nth-child(3)').allTextContents()).map((t) => Number(t.split(' ')[0].replace(/\D/g, '')))
+  const byRecords = async (way: 'most' | 'fewest') => {
+    await tab(page).getByRole('button', { name: `Sort by records read, ${way} records first` }).click()
+    await expect(tab(page)).toContainText(`${way} records first`)
+    const page1 = await read()
+    expect(page1).toEqual([...page1].sort((a, b) => (way === 'most' ? b - a : a - b)))
+    return page1[0]
+  }
+  expect(await byRecords('most')).toBeGreaterThan(await byRecords('fewest'))
+  await tab(page).getByRole('button', { name: 'Sort by creation, newest first' }).click()
+  await expect(tab(page)).toContainText('newest first')
+  await tab(page).getByRole('button', { name: 'Sort by time taken, slowest first' }).click()
+  await expect(tab(page)).toContainText('slowest first')
+
+  await tab(page).getByRole('button', { name: 'Filter by error' }).click()
+  const errors = page.getByRole('dialog', { name: 'Filter by error' })
+  const type = errors.locator('label').first()
+  const count = Number((await type.textContent())!.match(/[\d,]+$/)![0].replace(',', ''))
+  await type.click()
+  await expect(tab(page).getByRole('group', { name: 'Filters' })).toContainText(`${count} jobs`)
+  await expect(rows(page).getByText('PermanentDestinationError')).toHaveCount(20)
+  await errors.getByRole('button', { name: 'Clear this filter' }).click()
+  await page.keyboard.press('Escape')
+
+  await tab(page).getByRole('button', { name: 'Filter by job' }).click()
+  const job = page.getByRole('dialog', { name: 'Filter by job' }).getByRole('textbox')
+  await job.fill('3')
+  await expect(rows(page).first()).toContainText('batch')
+  await job.fill('no-such-job')
+  await expect(tab(page)).toContainText('No jobs match these filters')
 })
 
 test('a job or a run that is not there is said to be missing', async ({ page }) => {

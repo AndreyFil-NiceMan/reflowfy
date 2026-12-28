@@ -7,6 +7,7 @@ import { JOB_STATES, type Execution, type IdlePeriod } from '../api/types'
 import { ago, dayClock, duration, num, plural, short, shortId, triggerLabel } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { noJobs } from '../lib/noJobs'
+import { onlyJobs } from '../lib/runAddress'
 import { isOver } from '../lib/states'
 import { goesOf, lengthOf, startedAt, type Go } from '../lib/timeline'
 import { Capacity, Empty, Flap, JobFlow, NoJobsCallout, ParamTags, Skeleton, stateLabel, useNow } from './bits'
@@ -189,7 +190,7 @@ export function RunOverview({ e, unread, errors, set, ask }: { e: Execution; unr
           <ul className="run-states" aria-label="Jobs by state">
             {jobStates(e).map((s) => (
               <li key={s}>
-                <button type="button" onClick={() => set({ view: 'jobs', jobs: s, jp: null })}>
+                <button type="button" onClick={() => set(onlyJobs(s))}>
                   <i className={`seg-${s}`} aria-hidden="true" />
                   {stateLabel(s)} <b className={s === 'failed' ? 'num text-fail' : 'num'}>{num(e.jobs[s])}</b>
                 </button>

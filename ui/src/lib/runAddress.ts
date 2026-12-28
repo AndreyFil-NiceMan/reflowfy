@@ -14,14 +14,21 @@ export const viewOf = (params: URLSearchParams): RunView => RUN_VIEWS.find((v) =
 
 export interface RunSpot {
   view?: RunView
-  /** Only the jobs in this state. */
-  jobs?: string
+  /** Only the jobs in this state. Not `jobs`: that is a filter of the Executions page under it. */
+  jstate?: string
   /** The job whose own panel is open. */
   job?: string
 }
 
 /** What the panel keeps in the address. `view` is its tab: a pipeline's panel under it has `tab`. */
-const OWN = ['run', 'view', 'jobs', 'jp', 'job']
+const OWN = ['run', 'view', 'jstate', 'jerr', 'jid', 'jsort', 'jorder', 'jp', 'job']
+
+/** What leads to the Jobs tab with only the jobs in `state`, and with only one error type: any
+ * filter the tab was left with would hide some of them. */
+export const onlyJobs = (state: string, error: string | null = null) => ({ view: 'jobs' as const, jstate: state, jerr: error === null ? null : error || NO_TYPE, jid: null, jp: null })
+
+/** In the address: the failed jobs stored without an error type. */
+export const NO_TYPE = '-'
 
 export function closeRun(params: URLSearchParams) {
   for (const k of OWN) params.delete(k)
@@ -45,7 +52,7 @@ export const hasPanel = ({ pathname, search }: Place) =>
 /** Where an address of the run page the console used to have leads now. */
 export function movedRun(id: string, search: string): string {
   const was = new URLSearchParams(search)
-  const jobs = was.get('jobs') ?? undefined
-  const view = (was.get('tab') ?? (jobs ? 'jobs' : undefined)) as RunView | undefined
-  return runAddress({ pathname: '/executions', search: '' }, id, { view, jobs, job: was.get('job') ?? undefined })
+  const jstate = was.get('jobs') ?? undefined
+  const view = (was.get('tab') ?? (jstate ? 'jobs' : undefined)) as RunView | undefined
+  return runAddress({ pathname: '/executions', search: '' }, id, { view, jstate, job: was.get('job') ?? undefined })
 }

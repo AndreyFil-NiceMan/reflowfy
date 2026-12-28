@@ -1,16 +1,17 @@
 // The console's one store. Against a deployment (`GET /config` answers) it follows the API's
 // live updates (GET /events), polls it for the rest and whenever they are not to be had, and
 // every action calls the real route; without one the demo (demo.ts) takes its place.
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, TOKEN_KEY, UNKNOWN_OUTCOME, api, dropToken, isConfig, isSignedOut, serverNow, type ApiConfig } from './client'
 import { followEvents, type LiveEvent } from './events'
 import { countsQuery, executionQuery, historyCountsQuery, historyExecutionQuery, type ExecutionFilters } from './executionQuery'
+import { byStateOnly, jobCountsQuery, jobsQuery, type JobFilters } from './jobQuery'
 import * as live from './live'
 import type * as A from './schema'
 import { demo, loadDemo, stopDemo, type Demo } from './standIn'
 import { isOpen } from '../lib/states'
 import { ActionError, commit, state, useStore, type Actions, type DataLevel, type State } from './state'
-import type { ErrorGroup, Execution, HealthComponent, Job, JobState, SystemHealth } from './types'
+import type { ErrorGroup, Execution, HealthComponent, SystemHealth } from './types'
 
 export { ActionError, useStore, type DataLevel, type State } from './state'
 
@@ -781,38 +782,102 @@ export function useRunCounts(f: ExecutionFilters): { total: number | null; count
   return { counts, total: mock?.total ?? (fetched?.key === key ? fetched.counts.total : null) }
 }
 
-/** How many jobs of a run the filter holds. */
-export const jobTotal = (e: Execution, filter: JobState | 'all') => (filter === 'all' ? e.total_jobs : e.jobs[filter])
+// ---- The jobs of a run -----------------------------------------------------------------------
 
-/** A page of an execution's jobs: derived in the mock, `GET …/jobs` when live. */
-export function useJobs(e: Execution | undefined, filter: JobState | 'all', offset: number, limit: number) {
-  const liveMode = useStore((s) => s.source === 'live')
-  const total = e ? jobTotal(e, filter) : 0
-  const mock = useMemo(() => (!liveMode && e ? demo().mockJobs(e, filter, offset, limit) : null), [liveMode, e, filter, offset, limit])
-  const [fetched, setFetched] = useState<{ key: string; jobs: Job[]; error: string | null } | null>(null)
-  const id = e?.execution_id
+/** How often a list that takes the manager a look at every job of the run is read again while the
+ * run goes on: one of 200,000 jobs takes it half a second. */
+const EVERY_JOB_MS = 5000
+
+/** What `ask` answers for `key` (null: nothing is asked), read again when `signal` changes: one
+ * request at a time, `gap` ms apart. */
+function useRunRead<T>(key: string | null, signal: string, gap: number, ask: () => Promise<T>) {
+  const [read, setRead] = useState<{ key: string; data: T | null; error: string | null } | null>(null)
   const [asked, setAsked] = useState(0)
-  const again = () => {
-    setFetched(null)
-    setAsked((n) => n + 1)
-  }
-  // Refetch when the counts move, not on every poll.
-  const signal = e ? JSON.stringify(e.jobs) : ''
-  const key = `${id}|${filter}|${offset}|${limit}`
+  const latest = useRef({ ask, signal })
+  const moved = useRef(() => {})
   useEffect(() => {
-    if (!liveMode || !id) return
+    latest.current = { ask, signal }
+    moved.current()
+  })
+  useEffect(() => {
+    if (key === null) return
     let alive = true
-    live.read.jobs(id, filter, offset, limit).then(
-      (rows) => alive && setFetched({ key, jobs: rows.map(live.toJob), error: null }),
-      (err: unknown) => alive && setFetched({ key, jobs: [], error: message(err) }),
-    )
+    let timer: number | undefined
+    let at = 0
+    let busy = false
+    let sent = 0
+    let seen = ''
+    const go = async () => {
+      timer = undefined
+      const mine = ++sent
+      busy = true
+      at = Date.now()
+      seen = latest.current.signal
+      const answer = await latest.current.ask().then(
+        (data) => ({ key, data, error: null }),
+        (err: unknown) => ({ key, data: null, error: message(err) }),
+      )
+      // A later request was sent, for this one was taken for lost.
+      if (!alive || sent !== mine) return
+      busy = false
+      setRead(answer)
+      next()
+    }
+    const next = () => {
+      if (timer !== undefined || seen === latest.current.signal || (busy && Date.now() - at < LOST_MS)) return
+      timer = window.setTimeout(() => void go(), Math.max(0, at + gap - Date.now()))
+    }
+    void go()
+    moved.current = next
     return () => {
       alive = false
+      window.clearTimeout(timer)
+      moved.current = () => {}
     }
-  }, [liveMode, id, filter, offset, limit, key, signal, asked])
-  if (mock) return { jobs: mock.jobs, total: mock.total, loading: false, error: null, again }
-  const read = fetched?.key === key ? fetched : null
-  return { jobs: read?.jobs ?? [], total, loading: !read, error: read?.error ?? null, again }
+  }, [key, gap, asked])
+  const now = read !== null && read.key === key ? read : null
+  const again = () => {
+    setRead(null)
+    setAsked((n) => n + 1)
+  }
+  return { now, last: read?.data ?? null, again }
+}
+
+/** A page of a run's jobs with these filters, how many there are, and how many each other choice of a
+ * filter would show: derived in the mock, `GET …/jobs` and `…/jobs/counts` when live. */
+export function useJobs(e: Execution | undefined, f: JobFilters, offset: number, limit: number, enabled = true) {
+  const liveMode = useStore((s) => s.source === 'live')
+  const own = byStateOnly(f)
+  const id = liveMode && enabled ? e?.execution_id : undefined
+  // Read again when the counts move, not on every poll.
+  const signal = e ? JSON.stringify(e.jobs) : ''
+  const query = jobsQuery(f, offset, limit)
+  const page = useRunRead(id ? JSON.stringify([id, query]) : null, signal, own && f.sort === 'created_at' ? 0 : EVERY_JOB_MS, () => live.read.jobs(id!, query).then((rows) => rows.map(live.toJob)))
+  const counted = jobCountsQuery(f)
+  // Also with no filter: jobs in any state may have an error (a retry that was cancelled), and the
+  // run itself counts only the states.
+  const count = useRunRead(id ? JSON.stringify([id, counted]) : null, signal, EVERY_JOB_MS, () => live.read.jobCounts(id!, counted))
+  const key = JSON.stringify(f)
+  const mock = useMemo(() => (!liveMode && enabled && e ? demo().mockJobs(e, JSON.parse(key) as JobFilters, offset, limit) : null), [liveMode, enabled, e, key, offset, limit])
+
+  const counts = mock?.counts ?? count.now?.data ?? count.last
+  const ofRun = !e ? 0 : f.states.length === 0 ? e.total_jobs : f.states.reduce((n, s) => n + e.jobs[s], 0)
+  const total = own ? ofRun : (mock?.counts.total ?? count.now?.data?.total ?? null)
+  const again = () => {
+    page.again()
+    count.again()
+  }
+  const errorTypes = counts?.error_types ?? null
+  const shown = { total, states: own ? (e?.jobs ?? null) : (counts?.states ?? null), errorTypes, /** The counts could not be read. */ uncounted: !mock && Boolean(count.now?.error), again }
+  if (mock) return { ...shown, jobs: mock.jobs, old: [], loading: false, error: null }
+  return {
+    ...shown,
+    jobs: page.now?.data ?? [],
+    /** While loading: the jobs of the page shown before. */
+    old: page.now ? [] : (page.last ?? []),
+    loading: id !== undefined && (!page.now || (!own && !count.now)),
+    error: page.now?.error ?? (own ? null : (count.now?.error ?? null)),
+  }
 }
 
 /** Keep an open execution current: its stats pushed, or `/stats` every 2 s while they are not.

@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, ArrowUpDown, ListFilter } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, ListFilter, X } from 'lucide-react'
 import { num } from '../lib/format'
+import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { TableHead } from '@/components/ui/table'
@@ -76,5 +77,40 @@ export function Choice({ on, onChange, count, children }: { on: boolean; onChang
       <span className="flex min-w-0 grow items-center gap-2 truncate">{children}</span>
       {count !== null && <span className="text-xs text-muted-foreground tabular-nums">{num(count)}</span>}
     </label>
+  )
+}
+
+/** The choices of a filter after one more click on `one`. */
+export const toggled = <T,>(all: T[], one: T) => (all.includes(one) ? all.filter((x) => x !== one) : [...all, one])
+
+export interface FilterChip {
+  name: string
+  /** The address parameter that holds it. */
+  param: string
+  /** What is picked. */
+  text: string
+}
+
+/** What a list is filtered by, above it, with how many rows pass (null: not known). */
+export function FilterChips({ chips, count, onClear, onClearAll }: { chips: FilterChip[]; count: string | null; onClear: (param: string) => void; onClearAll: () => void }) {
+  if (chips.length === 0) return null
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5 text-sm" role="group" aria-label="Filters">
+      {count !== null && <b className="mr-1 font-medium tabular-nums">{count}</b>}
+      {chips.map((c) => (
+        <span key={c.name} className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-full border bg-muted/50 pr-1 pl-3">
+          <span className="shrink-0 text-muted-foreground">{c.name}:</span>{' '}
+          <span className="max-w-[60ch] truncate" title={c.text}>
+            {c.text}
+          </span>
+          <button type="button" aria-label={`Clear ${c.name}`} className="grid size-5 shrink-0 cursor-pointer place-items-center rounded-full hover:bg-accent" onClick={() => onClear(c.param)}>
+            <X size={13} />
+          </button>
+        </span>
+      ))}
+      <Button variant="ghost" size="sm" onClick={onClearAll}>
+        Clear all
+      </Button>
+    </div>
   )
 }

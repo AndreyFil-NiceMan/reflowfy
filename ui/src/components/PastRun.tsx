@@ -35,7 +35,7 @@ export function PastRun({ run, set }: { run: Run; set: SetSpot }) {
   const [params] = useAddressParams()
   const e = run.execution
   const view = params.get('view') === 'jobs' ? 'jobs' : 'overview'
-  const outcome = params.get('jobs') ?? 'all'
+  const outcome = params.get('jstate') ?? 'all'
   return (
     <>
       <Tabs value={view} onValueChange={(v: 'overview' | 'jobs') => set({ view: v })} className="gap-5">
@@ -93,7 +93,7 @@ function Overview({ run, set }: { run: Run; set: SetSpot }) {
           <ul className="run-states" aria-label="Jobs by outcome">
             {Object.entries(byOutcome).map(([o, n]) => (
               <li key={o}>
-                <button type="button" onClick={() => set({ view: 'jobs', jobs: o })}>
+                <button type="button" onClick={() => set({ view: 'jobs', jstate: o })}>
                   <i className={o === 'skipped' ? 'seg-pending' : `seg-${o}`} aria-hidden="true" />
                   <span className="capitalize">{o}</span> <b className={o === 'failed' ? 'num text-fail' : 'num'}>{num(n)}</b>
                 </button>
@@ -172,7 +172,7 @@ function Jobs({ id, outcome, set }: { id: string; outcome: string; set: SetSpot 
           <Pick
             label="Outcome"
             value={outcome}
-            onChange={(v) => set({ jobs: v === 'all' ? null : v })}
+            onChange={(v) => set({ jstate: v === 'all' ? null : v })}
             options={OUTCOMES.map((o) => ({ value: o, label: o === 'all' ? 'Every outcome' : o }))}
           />
         </CardAction>

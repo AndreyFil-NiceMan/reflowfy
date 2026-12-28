@@ -622,8 +622,8 @@ export const read = {
   /** The runs created since then that failed. */
   failedSince: (since: string) => call('GET /executions', none, { query: { state: 'failed', since, limit: 500 } }),
   stats: (id: string) => call('GET /executions/{execution_id}/stats', { execution_id: id }),
-  jobs: (id: string, state: JobState | 'all', offset: number, limit: number) =>
-    call('GET /executions/{execution_id}/jobs', { execution_id: id }, { query: { state: state === 'all' ? null : state, offset, limit, compact: 'true' } }),
+  jobs: (id: string, query: Query) => call('GET /executions/{execution_id}/jobs', { execution_id: id }, { query }),
+  jobCounts: (id: string, query: Query) => call('GET /executions/{execution_id}/jobs/counts', { execution_id: id }, { query }),
   /** One job, wherever it is in the list. */
   job: (id: string, jobId: string) =>
     call('GET /executions/{execution_id}/jobs/{job_id}', { execution_id: id, job_id: jobId }).then(toJob),

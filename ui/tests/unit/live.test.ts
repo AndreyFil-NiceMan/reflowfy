@@ -1,6 +1,7 @@
 // The live mappers: what the API answers, read into the console's types. Fields the backend
 // does not keep stay null or zero, never invented.
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { EVERY_JOB, jobsQuery } from '../../src/api/jobQuery'
 import * as live from '../../src/api/live'
 import type { Execution, Pipeline } from '../../src/api/types'
 import { jobCount, noJobs } from '../../src/lib/noJobs'
@@ -491,9 +492,9 @@ describe('read', () => {
     expect((await live.read.executions()).map((e) => e.execution_id)).toEqual(['e-run-0001', 'e-done-0002', 'e-old-0003'])
     expect(api.sent('GET', /^\/executions$/)[0].query).toEqual({ limit: '200' })
     expect((await live.read.stats('e-run-0001')).jobs_running).toBe(2)
-    await live.read.jobs('e-run-0001', 'failed', 50, 25)
+    await live.read.jobs('e-run-0001', jobsQuery({ ...EVERY_JOB, states: ['failed'] }, 50, 25))
     expect(api.sent('GET', /\/jobs$/)[0].query).toEqual({ state: 'failed', offset: '50', limit: '25', compact: 'true' })
-    await live.read.jobs('e-run-0001', 'all', 0, 25)
+    await live.read.jobs('e-run-0001', jobsQuery(EVERY_JOB, 0, 25))
     expect(api.sent('GET', /\/jobs$/)[1].query).toEqual({ offset: '0', limit: '25', compact: 'true' })
     expect(await live.read.errors('e-done-0002')).toHaveLength(1)
     expect(api.sent('GET', /\/errors$/)[0].query).toEqual({ group: 'error_type' })

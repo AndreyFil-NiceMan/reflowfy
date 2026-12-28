@@ -100,7 +100,7 @@ test.describe('a run that is', () => {
     await expect(about(page)).toContainText('region=eu')
     // A state's count leads to its jobs.
     await byState(page).getByRole('button', { name: /Dispatched/ }).click()
-    await expect(page).toHaveURL(/view=jobs&jobs=dispatched$/)
+    await expect(page).toHaveURL(/view=jobs&jstate=dispatched$/)
   })
 
   test('running with many checkpoints draws the first thirty', async ({ page, api, server }) => {
