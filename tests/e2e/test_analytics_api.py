@@ -449,7 +449,7 @@ class TestARetriedFailure:
     def test_the_time_before_the_retry_is_no_part_of_how_long_it_took(
         self, api: httpx.Client
     ) -> None:
-        since = (_now() - timedelta(seconds=1)).isoformat()
+        since = _now().isoformat()  # not before: the last test's runs are that near
         # A job that completes and one that fails.
         execution_id = _run(api, [{"id": 1}, {"id": 2}, {"id": 3, "fail": True}])
         first = _ended(api, execution_id)
@@ -594,7 +594,7 @@ class TestTheListsOfRuns:
 
     @pytest.fixture(scope="class")
     def runs(self, api: httpx.Client) -> Iterator[Dict[str, Any]]:
-        since = (_now() - timedelta(seconds=1)).isoformat()
+        since = _now().isoformat()  # not before: the last test's runs are that near
         ended = {
             "one": _run(api, [{"id": 1}]),
             "failed": _run(api, [{"id": n, "fail": n > 4} for n in range(1, 7)]),
@@ -703,7 +703,7 @@ class TestTheListsOfRuns:
 
     def test_a_reopened_run_is_counted_once(self, api: httpx.Client) -> None:
         """``/retry-failed`` takes back a run that the history already has."""
-        since = (_now() - timedelta(seconds=1)).isoformat()
+        since = _now().isoformat()  # not before: the last test's runs are that near
         execution_id = _run(api, [{"id": 1}, {"id": 2, "fail": True}])
         assert _ended(api, execution_id)["state"] == "failed"
         _copied(execution_id)
@@ -720,7 +720,7 @@ class TestTheListsOfRuns:
     def test_a_page_is_full_while_a_run_of_it_is_retried(self, api: httpx.Client) -> None:
         """The copy of the retried run still says failed, and that it was the shorter one: each
         page goes on to the run after it."""
-        since = (_now() - timedelta(seconds=1)).isoformat()
+        since = _now().isoformat()  # not before: the last test's runs are that near
         older = _run(api, [{"id": 1, "seconds": 12}, {"id": 2, "fail": True}])
         ended = _ended(api, older)
         lasted = _utc(ended["completed_at"]) - _utc(ended["created_at"])
