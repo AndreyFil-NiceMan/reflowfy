@@ -2,8 +2,9 @@
 
 The claim (``pending|dispatched → running`` with a fresh token in ``claimed_by``) fences
 every later write: the heartbeat, the outcome and a ``job_retry`` reschedule all match
-``state = 'running' AND claimed_by = <token>`` (see CLAUDE.md "The claim fences the
-worker's writes"). ``WorkerExecutor`` (``executor``) runs the job on top of this.
+``state = 'running' AND claimed_by = <token>`` (see .claude/rules/dispatch.md
+"The claim fences the worker's writes"). ``WorkerExecutor`` (``executor``) runs the job on
+top of this.
 """
 
 import asyncio
@@ -27,6 +28,7 @@ from typing import (
 )
 
 from sqlalchemy import BindParameter, ColumnElement, Update, bindparam, exists, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
@@ -818,8 +820,6 @@ class JobStore:
         Each row's key is the child's execution id, derived from this job and the request,
         so a job that runs again and asks again inserts nothing.
         """
-        from sqlalchemy.dialects.postgresql import insert as pg_insert
-
         # The job's span: the child run's plan links back to it.
         context: Dict[str, Any] = {}
         inject_trace_context(context)

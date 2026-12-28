@@ -435,6 +435,22 @@ class TestDrain:
         assert len(consumer.queue) == 1  # j2 stays in Kafka for another worker
         worker.executor.close.assert_awaited_once()  # type: ignore[attr-defined]
 
+    async def test_a_stop_just_after_start_looked_for_one_is_kept(self, monkeypatch):
+        look = KafkaJobConsumer.stop_requested.fget
+
+        def look_then_stop(worker):
+            asked = look(worker)
+            if FakeKafkaConsumer.instances[-1].events == ["start"]:  # connected
+                worker.request_stop()  # the signal lands right after the look
+            return asked
+
+        monkeypatch.setattr(KafkaJobConsumer, "stop_requested", property(look_then_stop))
+        monkeypatch.setattr(FakeKafkaConsumer, "getmany", AsyncMock(side_effect=AssertionError))
+
+        await _worker().start()  # polled for more jobs before
+
+        assert FakeKafkaConsumer.instances[-1].events == ["start", "stop"]
+
     async def test_request_stop_asks_for_a_drain(self):
         worker = _worker()
         worker._running = True

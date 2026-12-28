@@ -133,8 +133,6 @@ class WorkerPresence:
                         "Worker heartbeat written again",
                         extra={"event": "worker_heartbeat_restored", "worker_id": self.worker_id},
                     )
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:
                 if not self._failing:
                     self._failing = True

@@ -6,7 +6,7 @@
 :class:`HistoryClient` is what the sync, the schema and the CLI use; :func:`connect`
 builds the real one over ``clickhouse-connect`` (the ``clickhouse`` extra), imported here
 and only when a client is made, so an install without the extra never loads it. Unit
-tests pass a fake with the same three methods.
+tests pass a fake with the same methods.
 """
 
 from typing import TYPE_CHECKING, Any, Dict, List, Protocol, Sequence, Tuple

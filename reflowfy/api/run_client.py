@@ -10,7 +10,7 @@ import logging
 import threading
 import uuid
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 import httpx
 
@@ -127,7 +127,7 @@ class RunClient:
         named = {"execution_id": execution_id, "pipeline_name": pipeline_name}
 
         logger.info(
-            "Starting distributed execution %s (pipeline=%s, manager=%s)",
+            "Sending execution %s to the manager (pipeline=%s, manager=%s)",
             execution_id,
             pipeline_name,
             self.manager_url,
@@ -147,8 +147,8 @@ class RunClient:
                         **named,
                     },
                 )
-                answer.raise_for_status()
-            answered_mode = answer.json().get("mode")
+                if _is_the_managers(answer):
+                    answer.raise_for_status()
         except httpx.HTTPError as e:
             return self._after_error(e, execution_id, pipeline_name)
         except Exception as e:
@@ -159,12 +159,31 @@ class RunClient:
             )
             raise RunRefused(f"Failed to run pipeline: {e}", execution_id) from e
 
+        if not _is_the_managers(answer):  # a proxy or another server: not the caller's input
+            message = (
+                f"The manager's address gave an answer (HTTP {answer.status_code}) that is not "
+                "the manager's: check REFLOW_MANAGER_URL on the API and what stands in between"
+            )
+            logger.error(
+                "Execution %s: %s",
+                execution_id,
+                message,
+                extra={
+                    "event": "execution_submit_error",
+                    "http_status": answer.status_code,
+                    **named,
+                },
+            )
+            # A page with a 200 may stand before a manager that took the run.
+            raise ManagerFailed(message, execution_id if answer.is_success else None)
+
         logger.info(
             "The manager accepted execution %s",
             execution_id,
             extra={"event": "execution_submitted", **named},
         )
-        return AcceptedRun(execution_id, pipeline_name, self.manager_url, mode=answered_mode)
+        mode = (_json_object(answer) or {}).get("mode")
+        return AcceptedRun(execution_id, pipeline_name, self.manager_url, mode=mode)
 
     def _after_error(
         self, error: httpx.HTTPError, execution_id: str, pipeline_name: str
@@ -188,7 +207,9 @@ class RunClient:
             or (code is not None and code >= 500)
         )
         never_sent = auth_refused or isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout))
-        accepted = self._was_accepted(execution_id) if upstream and not never_sent else False
+        accepted, mode = (
+            self._was_accepted(execution_id) if upstream and not never_sent else (False, None)
+        )
         if accepted:
             logger.warning(
                 "Execution %s: /run answered %s, but the manager has the execution; "
@@ -205,6 +226,7 @@ class RunClient:
                 execution_id,
                 pipeline_name,
                 self.manager_url,
+                mode=mode,
                 confirmed_after_error=type(error).__name__,
             )
 
@@ -237,17 +259,17 @@ class RunClient:
         # Never sent, or the manager says it has none: the id names nothing.
         raise ManagerFailed(message, execution_id if accepted is None else None) from error
 
-    def _was_accepted(self, execution_id: str) -> Optional[bool]:
-        """Whether the manager has this execution: True, False, or None (could not ask)."""
+    def _was_accepted(self, execution_id: str) -> Tuple[Optional[bool], Optional[str]]:
+        """Whether the manager has this execution (True, False, or None: could not ask),
+        and the mode it runs in, once it is planned."""
         try:
             response = self._get_client().get(f"{self.manager_url}/executions/{execution_id}/stats")
         except httpx.HTTPError:
-            return None
-        if response.status_code == 200:
-            return True
-        if response.status_code == 404:
-            return False
-        return None
+            return None, None
+        if response.status_code != 200:
+            return (False if response.status_code == 404 else None), None
+        stats = _json_object(response)  # None: another server answered at the address
+        return (None, None) if stats is None else (True, stats.get("mode"))
 
     def close(self) -> None:
         if self._client:
@@ -260,15 +282,30 @@ def _rejection(error: Exception) -> Optional[str]:
     return _detail(error.response) if isinstance(error, httpx.HTTPStatusError) else None
 
 
-def _detail(response: httpx.Response) -> Optional[str]:
-    """The ``detail`` of an error answer, or None. A validation error's items are given without
-    the ``input`` they quote: it is what the caller sent (params, the reason), and this is logged.
-    """
+def _is_the_managers(answer: httpx.Response) -> bool:
+    """Whether an answer of ``/run`` can be the manager's. It takes a run with a JSON object
+    and refuses one with a ``detail``; a 401, a 403 and a 5xx have their own handling, whoever
+    sent them."""
+    status = answer.status_code
+    if status < 400:
+        return answer.is_success and _json_object(answer) is not None
+    return status in (401, 403) or status >= 500 or _detail(answer) is not None
+
+
+def _json_object(response: httpx.Response) -> Optional[Dict[str, Any]]:
+    """The answer's JSON object, or None when it holds none."""
     try:
         body: object = response.json()
     except ValueError:
         return None
-    detail = cast(Dict[str, object], body).get("detail") if isinstance(body, dict) else None
+    return cast(Dict[str, Any], body) if isinstance(body, dict) else None
+
+
+def _detail(response: httpx.Response) -> Optional[str]:
+    """The ``detail`` of an error answer, or None. A validation error's items are given without
+    the ``input`` they quote: it is what the caller sent (params, the reason), and this is logged.
+    """
+    detail: object = (_json_object(response) or {}).get("detail")
     if isinstance(detail, str):
         return detail
     if isinstance(detail, list):
