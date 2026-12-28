@@ -9,21 +9,19 @@ This pipeline:
 
 Usage:
     # Start Elasticsearch:
-    docker compose -f docker-compose.elastic.yml up -d
+    docker run -d -p 9200:9200 -e discovery.type=single-node -e xpack.security.enabled=false \\
+        docker.elastic.co/elasticsearch/elasticsearch:8.11.0
 
     # Initialize test data:
     python examples/init_elastic_test_data.py
 
-    # Test locally (synchronous, limited data):
-    POST http://localhost:8000/pipelines/elastic_test_pipeline/test
-    Query params:
-      - start_time: 2024-01-01T00:00:00
-      - end_time: 2024-12-31T23:59:59
-      - filter_status: active  (optional, defaults to 'active')
+    # Test it here, without the services (the test data is of 2025):
+    reflowfy test elastic_test_pipeline \\
+        --param start_time=2025-01-01T00:00:00 --param end_time=2025-12-31T23:59:59
 
-    # Run distributed (async via Kafka):
+    # Run it on the services:
     POST http://localhost:8000/pipelines/elastic_test_pipeline/run
-    Same query params as above
+    Query params: start_time, end_time and filter_status (optional, defaults to 'active')
 """
 
 import os
@@ -71,7 +69,7 @@ class FilterByStatus(BaseTransformation):
     """Filter records by status field.
 
     A class, not a @transformation function, because it needs constructor
-    state (``allowed_status``) — see EnrichWithProcessingInfo/FormatEventData
+    state (``allowed_status``) — see enrich_processing_info/format_event_data
     below for the preferred style when no state is needed.
     """
 

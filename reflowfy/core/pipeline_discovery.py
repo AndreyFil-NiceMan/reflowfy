@@ -238,7 +238,7 @@ def project_problems() -> List[str]:
     problems += name_problems()
     problems += misspelling_problems()
     problems += unnamed_problems()
-    problems += _reserved_param_problems()
+    problems += _param_problems()
     problems += _schedule_problems()
     return problems
 
@@ -268,9 +268,10 @@ def _schedule_problems() -> List[str]:
     return problems
 
 
-def _reserved_param_problems() -> List[str]:
+def _param_problems() -> List[str]:
     """Pipelines with a parameter named like the run route's own: the API built no
-    route for them, and only its log said so (``validate`` passed them).
+    route for them, and only its log said so (``validate`` passed them). And a hand-written
+    one with a wrong ``format``, whose runs are all refused.
     """
     from reflowfy.core.abstract_pipeline import (
         RESERVED_ROUTE_PARAMS,
@@ -286,7 +287,8 @@ def _reserved_param_problems() -> List[str]:
         p for p in pipeline_registry.list_all() if isinstance(cast(object, p), AbstractPipeline)
     ]
     for pipeline in sorted(pipelines, key=lambda p: p.name):
-        declared = {p.name for p in pipeline.get_all_parameters()}
+        parameters = pipeline.get_all_parameters()
+        declared = {p.name for p in parameters}
         for name in sorted(FRAMEWORK_KEYS & declared):
             problems.append(f"pipeline '{pipeline.name}': {reserved_parameter(name)}")
         clash = sorted(RESERVED_ROUTE_PARAMS & declared)
@@ -296,4 +298,6 @@ def _reserved_param_problems() -> List[str]:
                 f"route ({', '.join(sorted(RESERVED_ROUTE_PARAMS))}): it gets no API route; "
                 "rename them"
             )
+        wrong = (p.problem(f"pipeline '{pipeline.name}' parameter '{p.name}'") for p in parameters)
+        problems += [problem for problem in wrong if problem]
     return problems

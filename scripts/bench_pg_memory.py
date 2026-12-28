@@ -19,6 +19,7 @@ import random
 import threading
 import time
 import uuid
+from types import SimpleNamespace
 from typing import Any, Dict, List, cast
 
 from sqlalchemy import create_engine, event, text
@@ -123,7 +124,8 @@ def main() -> None:
         ExecutionManager(db).create_execution(
             execution_id, BenchPgMemory.name, runtime_params=params
         )
-        runner = PipelineRunner(ExecutionManager(db), JobManager(db), cast(Any, None))
+        dispatcher = cast(Any, SimpleNamespace(mode="distributed"))  # planning reads its mode only
+        runner = PipelineRunner(ExecutionManager(db), JobManager(db), dispatcher)
         runner._drive_execution = lambda *_a, **_k: (0, 0, 0)
         pid = db.execute(text("SELECT pg_backend_pid()")).scalar_one()
         with Peak(pid) as plan:

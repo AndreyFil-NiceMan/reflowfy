@@ -4,8 +4,8 @@ import type { Query } from './client'
 import type { ExecutionState } from './types'
 
 export type RunSort = 'created_at' | 'pipeline' | 'jobs' | 'records_out' | 'duration'
-/** Runs by their jobs: with failed ones, or completed without any. */
-export type JobFilter = 'failed' | 'none'
+/** Runs by their jobs: with failed ones, completed without any (`none`), or all but those (`some`). */
+export type JobFilter = 'failed' | 'none' | 'some'
 
 /** Of several values of one filter, one is enough; an empty one lets every run pass. */
 export interface ExecutionFilters {
