@@ -12,7 +12,7 @@ import { runAddress } from '../lib/runAddress'
 import { useLevel } from '../components/levels'
 import { CopyText, Empty, JobsCell, Skeleton, StateBadge, stateLabel } from '../components/bits'
 import { useAddressParams } from '../lib/addressParams'
-import { scheduleOf, TRIGGER_LABEL, clock, dayWord, duration, num, plural, shortId, triggerLabel } from '../lib/format'
+import { TRIGGER_LABEL, clock, dayWord, duration, num, plural, shortId, triggerLabel } from '../lib/format'
 import { useSettled } from '../lib/settled'
 import { OPEN_RUN } from '../lib/states'
 import { lengthOf } from '../lib/timeline'
@@ -59,8 +59,6 @@ function picked(params: URLSearchParams) {
     jobs: listed('jobs') as JobFilter[],
   }
 }
-
-const shownParams = (p: Record<string, unknown>) => Object.entries(p).filter(([, v]) => typeof v !== 'object' && v !== '***').map(([k, v]) => `${k}=${v}`).join(', ')
 
 /** The pipelines to pick from: those deployed, and any other that has runs or is picked. */
 function PipelineMenu({ chosen, counts, onChange }: { chosen: string[]; counts: Record<string, number> | null; onChange: (next: (names: string[]) => string[]) => void }) {
@@ -358,18 +356,13 @@ export function Executions() {
                   <span className="sub">
                     {[e.mode, e.parent_execution_id && `depth ${e.depth}`].filter(Boolean).join(' · ')}
                   </span>
-                  {shownParams(e.runtime_params) && (
-                    <span className="t8 mono sub max-w-[34ch] truncate" style={{ color: 'var(--ink)' }} title={shownParams(e.runtime_params)}>
-                      {shownParams(e.runtime_params)}
-                    </span>
-                  )}
                   {e.reason && (
                     <span className="sub max-w-[24ch] truncate" title={e.reason}>
                       {e.reason}
                     </span>
                   )}
                 </TableCell>
-                <TableCell className="whitespace-nowrap text-muted-foreground">{triggerLabel(e.triggered_by)}{scheduleOf(e.execution_id) && <span className="sub t7">{scheduleOf(e.execution_id)}</span>}</TableCell>
+                <TableCell className="whitespace-nowrap text-muted-foreground">{triggerLabel(e.triggered_by)}</TableCell>
                 <TableCell>
                   <CopyText text={e.execution_id}>
                     <span className="mono">{shortId(e.execution_id)}</span>

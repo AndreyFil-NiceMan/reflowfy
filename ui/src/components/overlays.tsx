@@ -23,7 +23,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const [manager] = useState(createToastManager)
   const say = useCallback<Say>(
     (kind, text) => {
-      manager.add({ type: kind === 'ok' ? 'success' : 'error', title: text, timeout: typeof text !== 'string' ? 0 : kind === 'ok' ? 5000 : 8000 })
+      manager.add({ type: kind === 'ok' ? 'success' : 'error', title: text, timeout: kind === 'ok' ? 5000 : 8000 })
     },
     [manager],
   )
@@ -286,7 +286,6 @@ export function Drawer({
 // ---- Command palette -------------------------------------------------------------------------
 
 interface Item {
-  about?: string
   group: string
   label: string
   sub?: string
@@ -344,9 +343,7 @@ function PaletteSearch({ open, onClose, onGuide, input }: PaletteProps & { input
     ]
     const runs: Item[] = pipelines.filter((p) => p.run_path !== null).map((p) => ({ group: 'Run', label: `Run ${p.name}`, sub: p.folder, to: `/pipelines/${p.name}/run` }))
     const pipes: Item[] = pipelines.map((p) => ({ group: 'Pipelines', label: p.name, sub: `${p.folder}/`, to: `/pipelines/${p.name}` }))
-    const about = (e: (typeof executions)[number]) => [...Object.entries(e.runtime_params).filter(([, v]) => typeof v !== 'object' && v !== '***').map(([k, v]) => `${k}: ${v}`), e.reason].filter(Boolean).join(' · ')
     const execs: Item[] = executions.slice(0, 40).map((e) => ({
-      about: about(e),
       group: 'Executions',
       label: `${e.pipeline_name} · ${shortId(e.execution_id)}`,
       sub: e.state,
@@ -364,7 +361,7 @@ function PaletteSearch({ open, onClose, onGuide, input }: PaletteProps & { input
     }))
     // The list holds the newest runs only; the panel says so when there is no run with this ID.
     if (EXECUTION_ID.test(id) && byId.length === 0) return [{ group: 'Executions', label: `Open execution ${id}`, to: runAddress(at, id) }]
-    const named = all.filter((i) => `${i.label} ${i.sub ?? ''} ${i.about ?? ''}`.toLowerCase().includes(t))
+    const named = all.filter((i) => `${i.label} ${i.sub ?? ''}`.toLowerCase().includes(t))
     return [...byId, ...named.filter((i) => !byId.some((x) => same(x, i)))].slice(0, 30)
   }, [q, executions, pipelines, at, onGuide])
 
@@ -398,7 +395,7 @@ function PaletteSearch({ open, onClose, onGuide, input }: PaletteProps & { input
           <InputGroupInput
             ref={input}
             value={q}
-            placeholder="Pipeline, execution ID, parameter, reason or page"
+            placeholder="Pipeline, execution ID or page"
             aria-label="Search pipelines, executions and pages"
             aria-controls="palette-list"
             aria-activedescendant={now >= 0 ? `opt-${now}` : undefined}
@@ -448,7 +445,7 @@ function PaletteSearch({ open, onClose, onGuide, input }: PaletteProps & { input
               onMouseMove={() => setSel(i)}
               onClick={() => go(i)}
             >
-              <span className="min-w-0">{i.label}{i.about && <span className="block max-w-[52ch] truncate text-xs text-muted-foreground">{i.about}</span>}</span>
+              <span>{i.label}</span>
               {i.sub && <span className="ml-auto text-xs text-muted-foreground">{i.sub}</span>}
             </li>,
           ]

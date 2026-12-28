@@ -162,6 +162,3 @@ export function stepModeLabel(mode: string): string {
       return mode
   }
 }
-
-/** The schedule that started a run, from the id the manager gave it; null for any other run. */
-export const scheduleOf = (id: string): string | null => /^sched-(.*)-[0-9a-f]{8}$/.exec(id)?.[1] ?? null

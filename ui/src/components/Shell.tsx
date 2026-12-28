@@ -8,7 +8,7 @@ import {
   Search,
   Sun,
 } from 'lucide-react'
-import { failedRecently, failingNow, signOut, useStore } from '../api/store'
+import { failedRecently, signOut, useStore } from '../api/store'
 import { CommandPalette, Drawer } from './overlays'
 import { Later } from './Later'
 import { fetchTheRest, runPanel } from './parts'
@@ -70,7 +70,6 @@ export function Shell() {
   const dark = useDark()
   const running = useStore((s) => s.executions.filter((e) => e.state === 'running' || e.state === 'pending').length)
   const failing = useStore(failedRecently)
-  const open = useStore(failingNow)
   // More than those read may be due.
   const dueMore = useStore((s) => s.dlq_unread > 0)
   const due = useStore((s) => s.dlq.filter((d) => Date.parse(d.scheduled_for) <= Date.now()).length)
@@ -160,16 +159,11 @@ export function Shell() {
           </SidebarGroup>
         </SidebarContent>
         <SidebarFooter className="gap-3 p-4 text-xs">
-          {(failing > 0 || open > 0 || source === 'mock' || stale) && (
+          {(failing > 0 || source === 'mock' || stale) && (
             <div className="rail-foot grid gap-3 border-t pt-4">
               {failing > 0 && (
                 <Link to="/executions?state=failed&range=6h" className="flex items-center gap-2 hover:text-foreground">
                   <SidebarMenuBadge className="ml-0 bg-fail-soft text-fail">{failing}</SidebarMenuBadge> failed in the last 6 h
-                </Link>
-              )}
-              {open > 0 && (
-                <Link to="/executions?jobs=failed&state=active" className="flex items-center gap-2 hover:text-foreground">
-                  <SidebarMenuBadge className="ml-0 bg-fail-soft text-fail">{open}</SidebarMenuBadge> running with failures
                 </Link>
               )}
               {source === 'mock' && (

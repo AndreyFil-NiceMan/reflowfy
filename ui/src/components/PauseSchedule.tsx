@@ -9,8 +9,6 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Field, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@/components/ui/popover'
-import { Pause, Play } from 'lucide-react'
-import { scheduleStanding } from '../lib/pipelines'
 import { useToast } from './overlays'
 
 const many = (n: number) => plural(n, 'schedule')
@@ -102,54 +100,4 @@ export function useResume() {
       (n) => toast('ok', all ? `${many(n)} of ${s.pipeline_name} resumed.` : `${s.pipeline_name} / ${s.schedule_name} resumed. It runs at its next cron time, not at once.`),
       (err: unknown) => toast('fail', failure(err)),
     )
-}
-
-/** Pauses or resumes every schedule the list shows, with one reason. */
-export function ManySchedules({ rows, some }: { rows: Schedule[]; some: boolean }) {
-  const toast = useToast()
-  const [open, setOpen] = useState(false)
-  const [reason, setReason] = useState('')
-  const active = rows.filter((s) => scheduleStanding(s) === 'active')
-  const paused = rows.filter((s) => scheduleStanding(s) === 'paused')
-  const which = some ? 'these' : 'all'
-  const pause = async (e: FormEvent) => {
-    e.preventDefault()
-    for (const s of active) await pauseSchedules(s.pipeline_name, s.schedule_name, reason.trim())
-    setOpen(false)
-    toast('ok', `${many(active.length)} paused. Manual runs still work.`)
-  }
-  const resume = async () => {
-    for (const s of paused) await resumeSchedules(s.pipeline_name, s.schedule_name)
-    toast('ok', `${many(paused.length)} resumed. Each runs at its next cron time.`)
-  }
-  return (
-    <div className="ml-auto flex gap-2">
-      {active.length > 1 && (
-        <Popover open={open} onOpenChange={(o) => { setOpen(o); if (o) setReason('') }}>
-          <PopoverTrigger render={<Button variant="outline" size="sm" />}>
-            <Pause /> Pause {which} {num(active.length)}
-          </PopoverTrigger>
-          <PopoverContent align="end" className="w-96 p-4">
-            <form className="grid gap-4" onSubmit={(e) => void pause(e)}>
-              <PopoverTitle>Pause {many(active.length)}</PopoverTitle>
-              <p className="text-xs text-muted-foreground">{active.map((s) => `${s.pipeline_name} / ${s.schedule_name}`).join(', ')}</p>
-              <Field>
-                <FieldLabel htmlFor="many-reason">Reason <span className="font-normal text-muted-foreground">optional</span></FieldLabel>
-                <Input id="many-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Kafka outage, INC-3001" />
-              </Field>
-              <div className="flex justify-end gap-2">
-                <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)}>Cancel</Button>
-                <Button type="submit" size="sm">Pause {num(active.length)}</Button>
-              </div>
-            </form>
-          </PopoverContent>
-        </Popover>
-      )}
-      {paused.length > 1 && (
-        <Button variant="outline" size="sm" onClick={() => void resume()}>
-          <Play /> Resume {which} {num(paused.length)}
-        </Button>
-      )}
-    </div>
-  )
 }
