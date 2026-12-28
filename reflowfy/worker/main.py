@@ -16,6 +16,7 @@ from reflowfy.core.pipeline_discovery import discover_and_load_pipelines
 from reflowfy.observability import metrics, process
 from reflowfy.observability.tracing import shutdown_tracing
 from reflowfy.worker.consumer import KafkaJobConsumer
+from reflowfy.worker.failed_records import max_bytes as max_failed_bytes
 from reflowfy.worker.job_timeout import job_timeout_seconds
 from reflowfy.worker.parking import park_seconds
 
@@ -48,6 +49,7 @@ def main() -> None:
     if job_timeout := job_timeout_seconds():  # a bad value stops the worker here
         logger.info("Jobs time out after %gs", job_timeout, extra={"event": "service_config"})
     park_seconds()  # likewise
+    max_failed_bytes()  # and so does this one
     database_url = env_database_url()
 
     logger.info(
