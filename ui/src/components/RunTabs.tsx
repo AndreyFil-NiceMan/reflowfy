@@ -341,13 +341,17 @@ export function ChildrenTab({ e, unread }: { e: Execution; unread: boolean }) {
   const gone = e.children.filter((c) => c.status === 'started' && !c.state).length
   const kept = useStore((s) => s.source === 'live' && s.history !== null)
   const past = useHistory(
-    `children ${e.execution_id}`,
+    `children ${e.execution_id} ${gone}`,
     () => call('GET /analytics/executions/{execution_id}/lineage', { execution_id: e.execution_id }),
     () => null,
     kept && gone > 0,
-    undefined,
-    String(gone),
+    (answer) => (answer ? null : 5000),
   )
+  // Without history, or with its answer, nothing else has the run. Until then that is not known.
+  const off = useStore((s) => s.source !== 'live' || (s.history_asked && !s.history && !s.history_unread))
+  const historyUnread = useStore((s) => s.history_unread)
+  const lost = off || past.data !== null
+  const missing = lost ? 'No longer kept' : past.error || historyUnread ? 'Could not be read' : 'Reading…'
   const pastStates = new Map(past.data?.children.map((c) => [c.execution_id, c.state as ExecutionState | null]))
   if (!e.parent_execution_id && !e.stats_read) return <Unread failed={unread} />
   if (!e.parent_execution_id && total === 0) {
@@ -383,12 +387,11 @@ export function ChildrenTab({ e, unread }: { e: Execution; unread: boolean }) {
         </div>
         {e.children.map((c) => {
           const state = c.state ?? pastStates.get(c.execution_id) ?? null
-          const lost = c.status === 'started' && !state && !past.loading
           return (
             <div key={c.execution_id} className="lineage-node" style={{ paddingLeft: e.parent_execution_id ? 64 : 40 }}>
               <span className="rail-line" aria-hidden="true" />
               <div>
-                {state ? (
+                {state || (c.status === 'started' && !lost) ? (
                   <RunLink id={c.execution_id} className="primary-cell font-semibold">
                     {c.pipeline_name}
                   </RunLink>
@@ -399,13 +402,13 @@ export function ChildrenTab({ e, unread }: { e: Execution; unread: boolean }) {
                   {c.records === null ? 'parameters only' : `${plural(c.records, 'record')} pushed`} · depth {c.depth} · <span className="mono">{shortId(c.execution_id)}</span>
                   {c.status === 'pending' && ' · waiting for the start poller'}
                   {c.status === 'failed' && ` · could not start: ${c.error ?? 'no reason was kept'}`}
-                  {lost && ' · started, and deleted since to save space'}
+                  {c.status === 'started' && !state && lost && ' · started, and deleted since to save space'}
                 </div>
               </div>
               {state ? (
                 <StateBadge state={state} />
               ) : (
-                <Badge variant={c.status === 'failed' ? 'destructive' : 'outline'}>{c.status === 'failed' ? 'Start failed' : c.status === 'pending' ? 'Not started' : lost ? 'No longer kept' : 'Reading…'}</Badge>
+                <Badge variant={c.status === 'failed' ? 'destructive' : 'outline'}>{c.status === 'failed' ? 'Start failed' : c.status === 'pending' ? 'Not started' : missing}</Badge>
               )}
             </div>
           )
@@ -481,7 +484,8 @@ export function TimelineTab({ e }: { e: Execution }) {
   const called = endHook(e.state)
   const none = defined === null ? false : defined.length === 0 || (e.completed_at !== null && !defined.includes(called))
   const hooks = none ? null : e.hooks
-  // The run counts the jobs of its retries too: its first end has how many the plan made. Null: not kept.
+  // The run counts the new jobs of its retries too, so this is its count at its first end (null: not kept).
+  // Those of failed records retried before that end are in it: nothing stores them apart.
   const planned = e.idle_periods.length > 0 ? e.idle_periods[0].total_jobs : e.total_jobs
   const jobs = planned === null ? '' : planned === 0 ? ': no jobs' : `: ${plural(planned, 'job')}${e.stats_read ? ` in ${plural(e.checkpoints_total, 'checkpoint')}` : ''}`
   const ended = (at: string, state: Execution['state'] | null) => ({ at, text: `Execution ${state ?? 'ended'}`, tone: state === 'failed' ? ('fail' as const) : undefined })
@@ -490,7 +494,7 @@ export function TimelineTab({ e }: { e: Execution }) {
     { at: e.started_at, text: 'Planning started: source split into jobs' },
     // When is not stored.
     ...(e.plan_complete ? [{ at: null, text: `Plan complete${jobs}` }] : []),
-    ...e.idle_periods.flatMap((p) => [ended(p.ended_at, p.state), { at: p.reopened_at, text: p.state === null ? 'Retried' : `Retried: ${askedFor(p)}` }]),
+    ...e.idle_periods.flatMap((p) => [ended(p.ended_at, p.state), { at: p.reopened_at, text: ['Retried', p.state && askedFor(p)].filter(Boolean).join(': ') }]),
     ...(e.state === 'paused' ? [{ at: null, text: 'Paused by operator', tone: 'warn' as const }] : []),
     ...(e.completed_at ? [ended(e.completed_at, e.state)] : []),
     ...(hooks?.fired_at ? [{ at: hooks.fired_at, text: `${called} fired` }] : []),

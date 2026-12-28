@@ -502,6 +502,40 @@ test.describe('Child runs', () => {
     expect(api.sent('GET', /\/lineage$/)).toHaveLength(1)
   })
 
+  test('that Postgres has deleted are not said to be gone while the history cannot be read, and it is asked again', async ({ page, api, server }) => {
+    const node = { execution_id: 'c-1', parent_execution_id: RUN, parent_job_id: 'j-1', pipeline: 'enrich_users', status: 'started', state: 'completed', records: 20, depth: 2, error: null }
+    api.db.history = history({ lineage: { [RUN]: [node] } })
+    run(api, {}, { child_pipelines: { counts: { started: 1 }, runs: [child(1, { state: null })] } })
+    const mend = api.fail('GET', /\/lineage$/, 503)
+    await page.clock.install()
+    await open(page, `/executions?run=${RUN}&view=lineage`, server)
+    const node1 = shown(page).locator('.lineage-node').nth(1)
+    await expect(node1).toContainText('c-1Could not be read')
+    await expect(node1.getByRole('link', { name: 'enrich_users' })).toBeVisible()
+    mend()
+    await page.clock.runFor(5_100)
+    await expect(node1).toContainText('c-1Completed')
+  })
+
+  test('that Postgres has deleted wait for the history to say whether it is on', async ({ page, api, server }) => {
+    api.db.history = history()
+    run(api, {}, { child_pipelines: { counts: { started: 1 }, runs: [child(1, { state: null })] } })
+    const mend = api.fail('GET', /\/analytics\/status$/, 502)
+    const release = server.hold('GET', /\/analytics\/status$/)
+    await page.clock.install()
+    await open(page, `/executions?run=${RUN}&view=lineage`, server)
+    const node1 = shown(page).locator('.lineage-node').nth(1)
+    await expect(node1).toContainText('c-1Reading…')
+    await expect(node1.getByRole('link')).toBeVisible()
+    release()
+    await expect(node1).toContainText('c-1Could not be read')
+    mend()
+    await page.clock.runFor(61_000)
+    // It is on, and does not have the run either.
+    await expect(node1).toContainText('No longer kept')
+    await expect(node1.getByRole('link')).toHaveCount(0)
+  })
+
   test('list the first of many', async ({ page, api, server }) => {
     run(api, {}, { child_pipelines: { counts: { started: 1431 }, runs: Array.from({ length: 100 }, (_, i) => child(i)) } })
     await open(page, `/executions?run=${RUN}&view=lineage`, server)
@@ -624,9 +658,9 @@ test.describe('Timeline', () => {
   })
 
   test('of a run retried before its counts were kept: it makes up none', async ({ page, api, server }) => {
-    run(api, { state: 'completed', total_jobs: 8, jobs_dispatched: 8, jobs_completed: 8, completed_at: ago(1), idle_periods: [{ ended_at: ago(3), reopened_at: ago(2) }] })
+    run(api, { state: 'completed', total_jobs: 8, jobs_dispatched: 8, jobs_completed: 8, completed_at: ago(1), idle_periods: [{ ended_at: ago(5), reopened_at: ago(4) }, { ended_at: ago(3), reopened_at: ago(2), state: 'failed', total_jobs: 8, jobs_completed: 7, jobs_failed: 1, jobs_running: 0, jobs_requeued: 0, records_requeued: 0, error_type: null }] })
     await open(page, `/executions?run=${RUN}&view=hooks`, server)
-    await expect.poll(async () => (await said(page)).slice(2)).toEqual(['Plan complete', 'Execution ended', 'Retried', 'Execution completed'])
+    await expect.poll(async () => (await said(page)).slice(2)).toEqual(['Plan complete', 'Execution ended', 'Retried', 'Execution failed', 'Retried', 'Execution completed'])
   })
 
   test('of a run whose hook failed: the tab says so', async ({ page, api, server }) => {
