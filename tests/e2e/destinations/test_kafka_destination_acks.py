@@ -56,7 +56,8 @@ async def test_a_write_waits_for_every_replica_unless_acks_says_otherwise() -> N
 
 async def test_a_message_the_producer_does_not_take_is_named_and_the_next_send_is_well() -> None:
     destination = _destination(f"e2e-kafka-closed-{uuid.uuid4().hex[:8]}")
-    # As when another job that shares the producer met an error and closed it.
+    await destination.send_with_retry([{"id": 0}])
+    # The simplest way to have a message refused before the broker sees it.
     await (await destination._connection()).stop()
     with pytest.raises(DestinationError, match="record 1 of 2: ProducerClosed"):
         await destination.send_with_retry([{"id": 1}, {"id": 2}])
