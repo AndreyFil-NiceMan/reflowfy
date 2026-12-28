@@ -10,7 +10,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Iterator
+from typing import Any, Iterator, Set
 
 import httpx
 from sqlalchemy import create_engine, text
@@ -122,6 +122,46 @@ def test_the_run_on_the_screen_comes_with_its_stats() -> None:
     assert (stats["execution_id"], stats["jobs_completed"]) == (execution, 2)
     asked = httpx.get(f"{API_URL}/executions/{execution}/stats", timeout=60).json()
     assert set(stats) == set(asked)
+
+
+def test_a_stream_in_place_of_another_is_sent_only_what_changed() -> None:
+    """The console opens another stream for every run it opens or closes: it names the last
+    rows it was sent, and the 200 runs it has do not come again."""
+    from sqlalchemy.orm import Session
+
+    from reflowfy.store.models import Execution
+
+    still = f"live-still-{uuid.uuid4().hex[:10]}"  # nothing writes to this one again
+    engine = create_engine(DATABASE_URL)
+    with Session(engine) as db:
+        db.add(Execution(execution_id=still, pipeline_name=PIPELINE, state="completed"))
+        db.commit()
+    try:
+        with stream() as answer:  # open all the time, so the feed goes on
+            lines = answer.iter_lines()
+            told_to = next(line for line in lines if line.startswith("id: ")).removeprefix("id: ")
+            assert still in next(lines)
+
+            with stream(after=told_to, execution=still) as second:
+                told = events(second)
+                assert next(told) == ("resumed", {})
+                started = _run()
+                named: Set[str] = set()
+                while started not in named:
+                    name, data = next(told)
+                    if name == "executions":
+                        named |= {row["execution_id"] for row in data}
+                assert still not in named
+
+            with stream(after=f"{'0' * 32}.1") as other:  # what another manager had told
+                name, rows = next(events(other))
+                assert name == "executions"
+                assert still in {row["execution_id"] for row in rows}
+    finally:
+        with Session(engine) as db:
+            db.query(Execution).filter(Execution.execution_id == still).delete()
+            db.commit()
+        engine.dispose()
 
 
 def test_the_managers_metrics_count_the_streams() -> None:

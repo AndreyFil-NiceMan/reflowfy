@@ -554,11 +554,13 @@ export function history(over: Partial<History> = {}): History {
 /** One open `GET /events`, as the test drives it. */
 export interface Stream {
   execution: string | null
+  /** The id of the last rows of the stream before it, when it is to go on from there. */
+  after: string | null
   /** Whether the console still reads it. */
   open: boolean
   /** Raw bytes, cut wherever the test likes. */
   raw(text: string): void
-  send(name: string, data: unknown): void
+  send(name: string, data: unknown, id?: string): void
   end(): void
 }
 
@@ -807,9 +809,10 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
       start(to) {
         const one: Stream = {
           execution: c.query.execution ?? null,
+          after: c.query.after ?? null,
           open: true,
           raw: (text) => to.enqueue(bytes.encode(text)),
-          send: (name, data) => one.raw(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`),
+          send: (name, data, id) => one.raw(`event: ${name}\n${id ? `id: ${id}\n` : ''}data: ${JSON.stringify(data)}\n\n`),
           end: () => {
             one.open = false
             to.close()
