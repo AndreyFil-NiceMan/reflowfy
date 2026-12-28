@@ -862,13 +862,15 @@ export function useJobs(e: Execution | undefined, f: JobFilters, offset: number,
 
   const counts = mock?.counts ?? count.now?.data ?? count.last
   const ofRun = !e ? 0 : f.states.length === 0 ? e.total_jobs : f.states.reduce((n, s) => n + e.jobs[s], 0)
-  const total = own ? ofRun : (mock?.counts.total ?? count.now?.data?.total ?? null)
+  // Before its /stats is read a run does not know how many of its jobs are in each state.
+  const known = own && (f.states.length === 0 || e?.stats_read)
+  const total = known ? ofRun : (mock?.counts.total ?? count.now?.data?.total ?? null)
   const again = () => {
     page.again()
     count.again()
   }
   const errorTypes = counts?.error_types ?? null
-  const shown = { total, states: own ? (e?.jobs ?? null) : (counts?.states ?? null), errorTypes, /** The counts could not be read. */ uncounted: !mock && Boolean(count.now?.error), again }
+  const shown = { total, states: own && e?.stats_read ? e.jobs : (counts?.states ?? null), errorTypes, /** The counts could not be read. */ uncounted: !mock && Boolean(count.now?.error), again }
   if (mock) return { ...shown, jobs: mock.jobs, old: [], loading: false, error: null }
   return {
     ...shown,

@@ -14,13 +14,15 @@ export interface HistoryRead<T> {
 /** `load()` when live (again whenever `key` changes), `mock()` otherwise. `enabled` false reads
  * nothing: the screen is showing something else (history off, a range it cannot ask for).
  * `again` says how many ms after an answer (null: a read that failed) to read once more; what
- * is on the screen stays until the next answer, and beside the error of a read that failed. */
+ * is on the screen stays until the next answer, and beside the error of a read that failed.
+ * It does as well while `signal` moves, which reads once more at once. */
 export function useHistory<T>(
   key: string,
   load: () => Promise<T>,
   mock: () => T,
   enabled = true,
   again: (data: T | null) => number | null = never,
+  signal = '',
 ): HistoryRead<T> {
   const liveMode = useStore((s) => s.source === 'live')
   const [read, setRead] = useState<{ key: string; data: T | null; error: string | null } | null>(null)
@@ -49,7 +51,7 @@ export function useHistory<T>(
       alive = false
       window.clearTimeout(timer)
     }
-  }, [liveMode, enabled, key])
+  }, [liveMode, enabled, key, signal])
   if (!enabled) return { data: null, loading: false, error: null }
   if (!liveMode) return { data: mock(), loading: false, error: null }
   const answered = read?.key === key ? read : null

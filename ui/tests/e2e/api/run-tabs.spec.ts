@@ -173,6 +173,16 @@ test.describe('Jobs', () => {
     await expect(ids(page)).toHaveText(['aa2'])
   })
 
+  test('in one state are counted by the manager while the run has not said how many it has', async ({ page, api, server }) => {
+    run(api, { state: 'running', total_jobs: 2, jobs_dispatched: 2, jobs_completed: 1, completed_at: null })
+    api.db.jobs.set(RUN, [jobRow({ job_id: 'aa1' }), jobRow({ job_id: 'aa2', state: 'running', completed_at: null })])
+    api.fail('GET', /\/stats$/, 502, { error: 'The manager is unavailable' })
+    await open(page, `/executions?run=${RUN}&view=jobs&jstate=running`, server)
+    await expect(ids(page)).toHaveText(['aa2'])
+    await expect(shown(page)).toContainText('1–1 of 1')
+    await expect(shown(page).getByRole('group', { name: 'Filters' })).toContainText('1 job')
+  })
+
   test('without an error have none to filter by', async ({ page, api, server }) => {
     run(api, { state: 'completed', total_jobs: 1, jobs_dispatched: 1, jobs_completed: 1, completed_at: ago(1) })
     api.db.jobs.set(RUN, [jobRow({ job_id: 'aa1' })])
@@ -366,6 +376,24 @@ test.describe('Errors', () => {
     await many.getByRole('button', { name: 'List these jobs' }).click()
     await expect(page).toHaveURL(/view=jobs&jstate=failed&jerr=DestinationError$/)
     await expect(rows(page)).toHaveCount(1)
+  })
+
+  test('a sample job that is retried meanwhile is followed to its end', async ({ page, api, server }) => {
+    const e = run(api, { state: 'failed', total_jobs: 1, jobs_dispatched: 1, jobs_completed: 0, jobs_failed: 1, completed_at: ago(1) })
+    const job = jobRow({ job_id: 'aa1', state: 'failed', error_message: 'KeyError: x', stats: { error_type: 'KeyError' } })
+    api.db.jobs.set(RUN, [job])
+    api.db.errors.set(RUN, [errorGroup({ error_type: 'KeyError', sample_job_id: 'aa1' })])
+    await open(page, `/executions?run=${RUN}&view=errors`, server)
+    await shown(page).getByRole('button', { name: 'Open a sample job' }).click()
+    await expect(jobPanel(page).locator('[data-state=failed]').first()).toBeVisible()
+    await expect.poll(() => api.streams!.some((s) => s.open && s.execution === RUN)).toBe(true)
+    // Someone else retries it: it runs again and ends well.
+    Object.assign(job, { state: 'completed', error_message: null, stats: { records_input: 5 } })
+    Object.assign(e, { state: 'completed', jobs_completed: 1, jobs_failed: 0, completed_at: ago(0) })
+    api.db.stats.set(RUN, stats(e))
+    api.streams!.find((s) => s.open && s.execution === RUN)!.send('execution', stats(e))
+    await expect(jobPanel(page).locator('[data-state=completed]').first()).toBeVisible()
+    await expect(jobPanel(page).locator('[data-state=failed]')).toHaveCount(0)
   })
 
   test('of a paused run are not retried from here', async ({ page, api, server }) => {

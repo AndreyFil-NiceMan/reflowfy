@@ -518,13 +518,15 @@ export function JobPanel({ e, page, set }: { e: Execution; page: JobPage; set: S
   const [params] = useAddressParams()
   const id = params.get('job')
   const onPage = page.jobs.find((j) => j.job_id === id)
-  // A job of another page or filter (a sample, a link): read on its own, again while it runs.
+  // A job of another tab, page or filter (a sample, a link): read on its own, again while it runs,
+  // and when the run's counts move, for a retry starts a job that was over once more.
   const elsewhere = useHistory<Job | null>(
     `job ${e.execution_id} ${id}`,
     () => live.read.job(e.execution_id, id ?? ''),
     () => (id ? mockFindJob(e, id) : null),
     id !== null && !page.loading && !onPage,
     (j) => (j && !isJobOver(j.state) ? 3000 : null),
+    JSON.stringify(e.jobs),
   )
   const job = onPage ?? elsewhere.data
   return (
