@@ -1,5 +1,5 @@
 import { Fragment, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { ChevronsDownUp, ChevronsUpDown } from 'lucide-react'
 import type { Counted } from '../api/runs'
 import { useSettled } from '../lib/settled'
@@ -16,6 +16,7 @@ import {
   firesIn,
   goesOf,
   groupTimes,
+  isClosest,
   isIn,
   jobsIn,
   kindOf,
@@ -176,14 +177,20 @@ export function RunTimeline({
   const allClosed = folders.every((f) => closed.has(f))
 
   // The same functions at every render, for the rows are drawn again only when what they show changes.
-  const latest = useRef({ time, onOpen })
+  const navigate = useNavigate()
+  const latest = useRef({ time, onOpen, navigate })
   useEffect(() => {
-    latest.current = { time, onOpen }
+    latest.current = { time, onOpen, navigate }
   })
   const openRun = useCallback((e: Execution) => latest.current.onOpen(e), [])
   const zoomTo = useCallback((a: number, b: number) => {
     const margin = Math.max((b - a) * 0.08, MIN / 2)
     latest.current.time.show([a - margin, b + margin])
+  }, [])
+  // The list is cut by when a run was created, which is not when it began.
+  const listRuns = useCallback((of: Execution[]) => {
+    const created = of.map((e) => Date.parse(e.created_at))
+    latest.current.navigate(`/executions?${new URLSearchParams({ pipeline: of[0].pipeline_name, range: `${Math.min(...created)}-${Math.max(...created) + 1}` })}`)
   }, [])
 
   return (
@@ -247,7 +254,7 @@ export function RunTimeline({
             )}
             {!isClosed(g.folder) &&
               g.rows.map((r) => (
-                <PipelineRow key={r.name} {...r} dim={Boolean(look && !look.includes(r.name))} view={view} width={width} now={now} moving={moving} selected={r.runs.some((e) => e.execution_id === selected) ? selected : null} zoomTo={zoomTo} onOpen={openRun} />
+                <PipelineRow key={r.name} {...r} dim={Boolean(look && !look.includes(r.name))} view={view} width={width} now={now} moving={moving} selected={r.runs.some((e) => e.execution_id === selected) ? selected : null} zoomTo={zoomTo} listRuns={listRuns} onOpen={openRun} />
               ))}
           </Fragment>
         ))}
@@ -290,6 +297,24 @@ function Plot({ time, axis, width, children }: { time: TimeRange; axis: RefObjec
   const [pointer, setPointer] = useState<{ x: number; clientX: number; clientY: number } | null>(null)
   const [drag, setDrag] = useState<{ x: number; at: number; on: boolean } | null>(null)
   const dragged = useRef(false)
+  /** The bar the first of several quick clicks was on. */
+  const clicked = useRef<Element | null>(null)
+  const focused = useRef<Element | null>(null)
+
+  // The bar that had the focus may be gone at another zoom. The keys go on from the plot.
+  useLayoutEffect(() => {
+    if (!focused.current || focused.current.isConnected) return
+    focused.current = null
+    if (document.activeElement === document.body) plot.current!.focus({ preventScroll: true })
+  })
+  // Until it is a drag the plot does not hold the pointer, which may be let go anywhere.
+  const pressed = drag !== null
+  useEffect(() => {
+    if (!pressed) return
+    const end = () => setDrag(null)
+    window.addEventListener('pointerup', end)
+    return () => window.removeEventListener('pointerup', end)
+  }, [pressed])
 
   const spot = (clientX: number) => {
     const box = axis.current!.getBoundingClientRect()
@@ -374,16 +399,21 @@ function Plot({ time, axis, width, children }: { time: TimeRange; axis: RefObjec
         onPointerCancel={() => setDrag(null)}
         onPointerLeave={() => !drag?.on && setPointer(null)}
         onClickCapture={(e) => {
-          // The click that ends a drag is not a click on the bar under it.
-          if (!dragged.current) return
+          const bar = dragged.current ? null : (e.target as Element).closest('.rt-bar')
+          if (e.detail < 2) clicked.current = bar
+          // The click that ends a drag is not a click on the bar under it, nor is the second of a
+          // double click on a bar that the first one took away.
+          if (!dragged.current && (clicked.current === null || clicked.current === bar)) return
           dragged.current = false
           e.stopPropagation()
         }}
         onDoubleClick={(e) => {
           const p = spot(e.clientX)
-          if (p.inside && !(e.target as Element).closest('button, input, a')) time.zoom(2, p.at)
+          if (p.inside && !clicked.current && !(e.target as Element).closest('button, input, a')) time.zoom(2, p.at)
         }}
         onKeyDown={keys}
+        onFocus={(e) => (focused.current = e.target)}
+        onBlur={() => (focused.current = null)}
       >
         {children}
         <div className="rt-over" aria-hidden="true">
@@ -435,6 +465,7 @@ interface DrawnRowProps extends Row {
   /** The run whose panel is open, when it is one of this row's. */
   selected: string | null
   zoomTo: (a: number, b: number) => void
+  listRuns: (of: Execution[]) => void
   onOpen: (e: Execution) => void
   row: RefObject<HTMLDivElement | null>
   /** Far off the screen. */
@@ -457,7 +488,7 @@ function PipelineRow(props: Omit<DrawnRowProps, 'row' | 'away'>) {
 }
 
 /** One pipeline's runs. An event about another's, every second while anything runs, leaves it as it is. */
-const DrawnRow = memo(function DrawnRow({ name, folder, runs, fires, totals, empty, dim, view, width, now, selected, zoomTo, onOpen, row }: DrawnRowProps) {
+const DrawnRow = memo(function DrawnRow({ name, folder, runs, fires, totals, empty, dim, view, width, now, selected, zoomTo, listRuns, onOpen, row }: DrawnRowProps) {
   const [from, to] = view
   const x = (t: number) => ((t - from) / (to - from)) * width
   const { items, lanes } = layOut(runs, view, width, now)
@@ -490,7 +521,7 @@ const DrawnRow = memo(function DrawnRow({ name, folder, runs, fires, totals, emp
           })}
         {items.map((i) =>
           i.runs.length > 1 ? (
-            <Many key={`${i.runs[0].execution_id} ${i.from}`} item={i} style={place(i.left, i.width, i.lane)} pointed={pointed} zoomTo={zoomTo} />
+            <Many key={`${i.runs[0].execution_id} ${i.from}`} item={i} style={place(i.left, i.width, i.lane)} pointed={pointed} onClick={() => (isClosest(view) ? listRuns(i.runs) : zoomTo(i.from, i.to))} does={blockDoes(view)} />
           ) : (
             <One key={`${i.runs[0].execution_id} ${i.from}`} e={i.runs[0]} item={i} now={now} on={selected === i.runs[0].execution_id} style={place(i.left, i.width, i.lane)} pointed={pointed} onOpen={onOpen} />
           ),
@@ -543,10 +574,19 @@ function useAway() {
   return [row, away] as const
 }
 
-/** What a bar does under the pointer. */
+/** What the bars of a row do under the pointer. A bar that is taken away hears no leave: its card goes with it. */
 function usePointed(): Pointed {
   const tell = useContext(TellOver)
-  return (o) => ({ onPointerEnter: () => tell(o), onPointerLeave: () => tell(null) })
+  const bar = useRef<Element | null>(null)
+  const point = (el: Element | null, o: Over | null) => {
+    bar.current = el
+    tell(o)
+  }
+  useLayoutEffect(() => {
+    if (bar.current && !bar.current.isConnected) point(null, null)
+  })
+  useLayoutEffect(() => () => void (bar.current && tell(null)), [tell])
+  return (o) => ({ onPointerEnter: (e) => point(e.currentTarget, o), onPointerLeave: () => point(null, null) })
 }
 
 /** A folder of pipelines: closed, it says when any of them ran and whether one failed. */
@@ -582,7 +622,7 @@ function endsOf({ stood }: Item) {
   return { failed: of('failed'), partly: of('partial'), cancelled: of('cancelled'), empty: of('empty') }
 }
 
-type Pointed = (o: Over) => { onPointerEnter: () => void; onPointerLeave: () => void }
+type Pointed = (o: Over) => { onPointerEnter: (e: PointerEvent) => void; onPointerLeave: () => void }
 
 function One({ e, item, now, on, style, pointed, onOpen }: { e: Execution; item: Item; now: number; on: boolean; style: CSSProperties; pointed: Pointed; onOpen: (e: Execution) => void }) {
   const { nth } = item
@@ -611,7 +651,10 @@ function One({ e, item, now, on, style, pointed, onOpen }: { e: Execution; item:
   )
 }
 
-function Many({ item, style, pointed, zoomTo }: { item: Item; style: CSSProperties; pointed: Pointed; zoomTo: (a: number, b: number) => void }) {
+/** What a click on several runs does. As close as the zoom gets, they are still one bar. */
+const blockDoes = (view: Window) => (isClosest(view) ? 'list them' : 'zoom in on them')
+
+function Many({ item, style, pointed, does, onClick }: { item: Item; style: CSSProperties; pointed: Pointed; does: string; onClick: () => void }) {
   const { failed, partly, cancelled, empty } = endsOf(item)
   const kind = empty === item.runs.length ? 'empty' : failed + cancelled < item.runs.length ? 'completed' : failed > 0 ? 'failed' : 'cancelled'
   const first = item.runs[0]
@@ -620,8 +663,8 @@ function Many({ item, style, pointed, zoomTo }: { item: Item; style: CSSProperti
       type="button"
       className={`rt-bar rt-${kind} is-many num`}
       style={style}
-      aria-label={`${first.pipeline_name}: ${item.runs.length} runs from ${at(item.from)}, ${failed} failed${partly ? `, ${partly} partly failed` : ''}${cancelled ? `, ${cancelled} cancelled` : ''}${empty ? `, ${empty} without jobs` : ''}. Zoom in on them`}
-      onClick={() => zoomTo(item.from, item.to)}
+      aria-label={`${first.pipeline_name}: ${item.runs.length} runs from ${at(item.from)}, ${failed} failed${partly ? `, ${partly} partly failed` : ''}${cancelled ? `, ${cancelled} cancelled` : ''}${empty ? `, ${empty} without jobs` : ''}. ${does[0].toUpperCase()}${does.slice(1)}`}
+      onClick={onClick}
       {...pointed({ kind: 'runs', item })}
     >
       {item.width > 18 && num(item.runs.length)}
@@ -681,7 +724,7 @@ function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
             ['To', at(to)],
           ]}
         />
-        <p className="dim">Click to zoom in on them</p>
+        <p className="dim">Click to {blockDoes(view)}</p>
       </>
     )
   }

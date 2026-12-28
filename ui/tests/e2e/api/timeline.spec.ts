@@ -375,6 +375,79 @@ test.describe('many short runs', () => {
   })
 })
 
+test.describe('a click on many runs', () => {
+  /** `n` runs of a second, `every` seconds apart, from two hours ago. */
+  const burst = (n: number, every: number) => Array.from({ length: n }, (_, i) => run(`b-${i}`, 120 - (i * every) / 60, 120 - (i * every + 1) / 60))
+
+  test('takes their card away with them, and leaves the keys to the timeline', async ({ page, api, server }) => {
+    await show(page, api, server, burst(20, 12))
+    const block = row(page, 'orders_sync').getByRole('button')
+    await block.click()
+    await expect(row(page, 'orders_sync').getByRole('button')).toHaveCount(20)
+    const axis = await axisOf(page)
+    await page.mouse.move(axis.left + 30, axis.y + 10, { steps: 3 })
+    await expect(page.locator('.rt-cross')).toBeVisible()
+    await expect(tip(page)).toHaveCount(0)
+
+    await expect(plot(page)).toBeFocused()
+    await page.keyboard.press('0')
+    await expect(range(page)).toHaveText('Last 6 hours')
+    // With the keys alone too.
+    await block.focus()
+    await page.keyboard.press('Enter')
+    await expect(row(page, 'orders_sync').getByRole('button')).toHaveCount(20)
+    await expect(plot(page)).toBeFocused()
+  })
+
+  test('takes their card away also when the whole row goes', async ({ page, api, server }) => {
+    await show(page, api, server, [...burst(20, 12), run('other', 60, 30, { pipeline_name: 'billing', state: 'failed' })])
+    await row(page, 'orders_sync').getByRole('button').hover()
+    await expect(tip(page)).toBeVisible()
+    await legend(page, 'Completed').evaluate((el: HTMLElement) => el.click())
+    await expect(row(page, 'orders_sync')).toHaveCount(0)
+    await expect(tip(page)).toHaveCount(0)
+  })
+
+  test('twice zooms in on them once, and not out again from the empty place that is left', async ({ page, api, server }) => {
+    // The middle of the block is empty, once it is zoomed in on.
+    await show(page, api, server, [...burst(10, 5), ...burst(10, 5).map((_, i) => run(`c-${i}`, 107 - i / 12, 107 - i / 12 - 1 / 60))])
+    await page.locator('.rt-bar.is-many').dblclick()
+    await expect(timeline(page)).toContainText(/1[56](\.\d)? minutes in view/)
+  })
+
+  test('twice opens nothing that comes to lie there', async ({ page, api, server }) => {
+    // Another run is where the block was, once it is zoomed in on.
+    await show(page, api, server, [...burst(20, 12), run('long', 119.9, 115)])
+    const block = page.locator('.rt-bar.is-many')
+    await block.dblclick()
+    await expect(range(page)).toHaveText(/^Today (09:59|10:00) to 10:0[45]$/)
+    await expect(page.getByRole('button', { name: 'Back to the previous range' })).toBeEnabled()
+    await page.getByRole('button', { name: 'Back to the previous range' }).click()
+    await expect(range(page)).toHaveText('Last 6 hours')
+    await expect(page.getByRole('complementary', { name: /^Run of/ })).toHaveCount(0)
+  })
+
+  test('leads to the list of them where the zoom cannot tell them apart', async ({ page, api, server }) => {
+    api.db.history = null
+    await show(page, api, server, [...burst(16, 0.5), run('before', 121, 120.5), run('after', 119, 118), run('theirs', 120, 119, { pipeline_name: 'billing' })], `/?from=${NOW - 122 * MIN}&to=${NOW - 117 * MIN}`)
+    const block = page.locator('.rt-bar.is-many')
+    await expect(block).toHaveAccessibleName('orders_sync: 16 runs from 10:00, 0 failed. Zoom in on them')
+    await block.click()
+    await expect(timeline(page)).toContainText('2 minutes in view')
+    await expect(block).toHaveAccessibleName('orders_sync: 16 runs from 10:00, 0 failed. List them')
+    await block.hover()
+    await expect(tip(page)).toContainText('Click to list them')
+    // Back leads to this zoom once the address holds it.
+    await expect(page).toHaveURL(new RegExp(`from=(?!${NOW - 122 * MIN}&)`))
+    await block.click()
+    await expect(page.getByRole('heading', { name: 'Executions', level: 1 })).toBeVisible()
+    await expect(page.getByText('1–15 of 16 runs')).toBeVisible()
+    await expect(page.getByText('Today 10:00:00 to Today 10:00:07')).toBeVisible()
+    await page.goBack()
+    await expect(timeline(page)).toContainText('2 minutes in view')
+  })
+})
+
 test.describe('the rows', () => {
   const project = (api: FakeApi) => {
     api.db.pipelines = [
@@ -665,6 +738,18 @@ test.describe('the pointer', () => {
     await expect(page.locator('.rt-brush')).toHaveCount(0)
     await page.mouse.up()
     await expect(range(page)).toHaveText('Last 6 hours')
+  })
+
+  test('let go outside the plot before it is a drag, draws no range when it comes back', async ({ page, api, server }) => {
+    await show(page, api, server, [run('a', 300, 100)])
+    const axis = await axisOf(page)
+    await page.mouse.move(axis.left + 150, axis.y + 10)
+    await page.mouse.down()
+    await page.mouse.move(axis.left + 150, axis.y - 30, { steps: 4 })
+    await page.mouse.up()
+    await page.mouse.move(axis.left + 350, axis.y + 15, { steps: 5 })
+    await expect(page.locator('.rt-cross')).toBeVisible()
+    await expect(page.locator('.rt-brush')).toHaveCount(0)
   })
 
   test('twice on an empty place zooms out around it, on a bar does not', async ({ page, api, server }) => {
