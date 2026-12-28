@@ -8,11 +8,16 @@ not one send for the whole batch merged together.
 
 from unittest.mock import AsyncMock
 
+import pytest
+
+from reflowfy import PushPipeline, api_destination, fan_out, pipeline_destination
 from reflowfy.cli.commands.preview_report import TestOptions
 from reflowfy.cli.commands.test import run_single
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.delivery import current_delivery
+from reflowfy.destinations.console import ConsoleDestination
 from reflowfy.sources.mock import MockSource
+from testing_support import isolated_registry
 
 
 class _SplittingPipeline(AbstractPipeline):
@@ -119,3 +124,47 @@ def test_a_synchronous_close_is_called():
     destination = _SyncClose()
     report = run_single(_SplittingPipeline(destination), {}, TestOptions(limit=100, dry_run=False))
     assert report.ok and _SyncClose.closed == 3
+
+
+@pytest.mark.parametrize("bad", [1, 2, 3])
+def test_a_dry_run_counts_an_optional_destination_that_refuses(bad: int):
+    """Job by job: the three jobs share one fan_out, and one of them is refused."""
+    records = [{"id": n} if n == bad else {"id": n, "tenant": "a"} for n in (1, 2, 3)]
+    picky = api_destination(url="http://h/{data.tenant}", per_record=True)
+
+    class Tenants(_SplittingPipeline):
+        name = "test_cli_dry_run_optional_pipeline"
+
+        def define_source(self, runtime_params):
+            return MockSource(data=records, batch_size=1)
+
+    pipeline = Tenants(fan_out(ConsoleDestination(), picky, optional=[picky]))
+    report = run_single(pipeline, {}, TestOptions(limit=100, dry_run=True))
+
+    assert report.ok
+    assert report.failed_optional == ["ApiDestination"]
+
+
+def test_a_dry_run_counts_an_optional_pipeline_that_refuses_its_records():
+    """It is asked after the other destinations' messages were built."""
+    with isolated_registry():
+
+        class Child(PushPipeline):
+            name = "test_cli_dry_run_child"
+
+            def validate_parameters(self, runtime_params):
+                pushed = runtime_params["records"]
+                return ["no 2"] if any(r["data"]["id"] == 2 for r in pushed) else []
+
+            def define_transformations(self, records, runtime_params):
+                return []
+
+            def define_destination(self, records, runtime_params):
+                return ConsoleDestination()
+
+        child = pipeline_destination(Child.name)
+        pipeline = _SplittingPipeline(fan_out(ConsoleDestination(), child, optional=[child]))
+        report = run_single(pipeline, {}, TestOptions(limit=100, dry_run=True))
+
+    assert report.ok
+    assert report.failed_optional == ["PipelineDestination"]

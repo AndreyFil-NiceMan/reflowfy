@@ -77,6 +77,14 @@ class AbstractFamily(BaseSource):
     def family(self) -> str: ...
 
 
+def test_a_source_needs_no_health_check() -> None:
+    class FetchOnlySource(BaseSource):
+        def fetch(self, runtime_params: Dict[str, Any], limit: Optional[int] = None) -> List[Any]:
+            return [1]
+
+    assert FetchOnlySource({}).health_check() is True
+
+
 def test_concrete_subclasses_register_themselves() -> None:
     assert SourceFactory._registry["PagesSource"] is PagesSource
     assert "ConfigDictSource" in SourceFactory._registry

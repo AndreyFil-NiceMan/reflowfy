@@ -198,9 +198,9 @@ class TestPushPipelineOnUnifiedPlanner:
         assert pipeline.validate_parameters({"records": []}) == [
             "Parameter 'records' must not be empty"
         ]
-        assert "Parameter 'records' must be a list" in pipeline.validate_parameters(
-            {"records": "1,2"}
-        )
+        assert pipeline.validate_parameters({"records": "1,2"}) == [
+            "Parameter 'records' must be array, got str"
+        ]
         assert pipeline.validate_parameters({}) == ["Missing required parameter: records"]
 
 

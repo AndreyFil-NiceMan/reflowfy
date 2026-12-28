@@ -328,6 +328,7 @@ def execute(
     limit: Optional[int] = None,
     hooks: Optional[StepHooks] = None,
     sender: Optional[Callable[[Any, List[Any], Dict[str, Any]], None]] = None,
+    checked: Optional[Callable[[Any], None]] = None,
     job_logger: Any = None,
     depth: int = 0,
 ) -> PipelineResult:
@@ -339,6 +340,9 @@ def execute(
 
     ``sender(destination, records, job_params)`` replaces how a job's records are
     sent (``reflowfy test`` prints and health-checks); it raises to fail the job.
+    ``checked(destination)`` is called for each job that ``send=False`` did not send, once
+    its messages were built and its pipeline destinations asked. Before the next job, which
+    may use the same instance.
     ``job_logger`` is where the skip/drop lines go (default ``reflowfy.testing``).
     ``depth`` is the run's place in a chain of started pipelines (0: started by a user).
     """
@@ -411,6 +415,8 @@ def execute(
                         if isinstance(job.destination, BaseDestination):
                             job.destination.check_messages(job.records)
                         run_coroutine_sync(_would_start(job.destination, job.records))
+                        if checked is not None:
+                            checked(job.destination)
                     if not job.skip_reason:
                         job.started_pipelines = starts.grouped()
             except Exception as exc:  # noqa: BLE001 - reported on the result

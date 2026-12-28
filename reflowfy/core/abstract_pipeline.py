@@ -296,7 +296,6 @@ def parse_object_list(value: str) -> Optional[List[Any]]:
             at its commas would hand the pipeline fragments of it as records.
     """
     import ast
-    import json
 
     text = value.strip()
     if not text.startswith(("{", "[")):
@@ -340,6 +339,11 @@ def split_plain_list(value: str) -> List[str]:
         if item:
             items.append(item)
     return items
+
+
+#: The words read as a flag, in a parameter's text and in a query string.
+TRUE_TEXT = ("true", "1", "yes", "on")
+FALSE_TEXT = ("false", "0", "no", "off")
 
 
 def names_choice(text: str, choice: Any) -> bool:
@@ -547,9 +551,9 @@ class PipelineParameter:
         try:
             if self.param_type is bool:
                 if isinstance(value, str):
-                    if value.lower() in ("true", "1", "yes", "on"):
+                    if value.lower() in TRUE_TEXT:
                         return True
-                    if value.lower() in ("false", "0", "no", "off"):
+                    if value.lower() in FALSE_TEXT:
                         return False
                     # Not a boolean word: left as is, for validate() to refuse.
                     return value
@@ -565,14 +569,6 @@ class PipelineParameter:
                 return str(value)
 
             if self.param_type is list and isinstance(value, str):
-                import json
-
-                try:
-                    parsed: Any = json.loads(value)
-                except (json.JSONDecodeError, ValueError):
-                    parsed = None
-                if isinstance(parsed, list):
-                    return cast(List[Any], parsed)
                 objects = parse_object_list(value)
                 if objects is not None:
                     return objects
@@ -583,8 +579,6 @@ class PipelineParameter:
                 return split_plain_list(value)
 
             if self.param_type is dict and isinstance(value, str):
-                import json
-
                 return json.loads(value)
 
         except (ValueError, TypeError):
@@ -606,12 +600,11 @@ class PipelineParameter:
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize parameter info for API documentation."""
-        type_name = self._TYPE_NAMES.get(self.param_type, self.param_type.__name__)
         result: Dict[str, Any] = {
             "name": self.name,
             "description": self.description,
             "required": self.required,
-            "type": type_name,
+            "type": self.type_name,
         }
         if self.default is not None:
             result["default"] = self.shown_default()
@@ -622,11 +615,11 @@ class PipelineParameter:
         return result
 
 
+# `X | Y` has origin types.UnionType before 3.14; Union[X, Y] has typing.Union.
+_UNION_ORIGINS = (Union, types.UnionType)
 # Required[...]/NotRequired[...] say nothing __required_keys__ doesn't already
 # say, so they are stripped and ignored. Both spellings, since a TypedDict may
 # use either module's and typing's only exist on 3.11+.
-# `X | Y` has origin types.UnionType before 3.14; Union[X, Y] has typing.Union.
-_UNION_ORIGINS = (Union, types.UnionType)
 _REQUIREDNESS_MARKERS = frozenset(
     marker
     for marker in (
@@ -1533,11 +1526,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         return {"type": ", ".join(names)} if names else None
 
     def get_runtime_parameters(self) -> List[str]:
-        """
-        Return list of runtime parameter names.
-
-        Used by sources that have Jinja templates (e.g., Elasticsearch queries).
-        """
+        """The names of the pipeline's parameters."""
         return [p.name for p in self.get_all_parameters()]
 
     # Params the execution receives but no single job does (see ResolvedPlan).

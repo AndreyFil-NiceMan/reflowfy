@@ -32,10 +32,10 @@ Subclass `BaseSource` (or `AsyncSource` for `async def fetch_async`). The subcla
 | Member | Role |
 | --- | --- |
 | `fetch(runtime_params, limit=None)` | Required. Return a list, tuple, `None`, or any iterable (a generator works). Anything else raises `SourceContractError`. |
-| `health_check()` | Required. |
+| `health_check()` | Optional, true by default. A run never calls it; your own code can. |
 | `split(runtime_params)` | Optional. Yield narrowed sources, one per job. Default is one job. |
 | `from_config(config)` | Rebuilds the source on the worker. Default `cls(**config)`, or `cls(config)` for the old signature. |
-| `resolve_parameters`, `get_runtime_parameters` | Template resolution hooks. |
+| `resolve_parameters(runtime_params)` | The config with its templates filled. |
 | `secret_fields` | Names credential keys so they are redacted. |
 | `with_retry(RetryConfig)` or a `retry` class attribute | In-job retry of fetch. |
 

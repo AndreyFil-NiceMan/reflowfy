@@ -239,14 +239,23 @@ def _send_job(
     report.sent_count += 1
     report.records_sent += len(records)
     console.print(f"{indent}[green]✓ Sent {len(records)} records[/green]")
+    _report_failed_optional(destination, report, indent, "their records were not written there")
+
+
+def _report_failed_optional(
+    destination: Any, report: BatchReport, indent: str, meaning: str
+) -> None:
+    """Count and print the optional destinations that failed one job, sent or dry.
+
+    The job completes, as on a worker, but a run that wrote nothing to one of its
+    destinations used to end "sent successfully" with only a log line.
+    """
     failed = list(destination.failed_optional) if isinstance(destination, RecordDestination) else []
     if failed:
-        # The job completes, as on a worker, but a run that wrote nothing to one of
-        # its destinations used to end "sent successfully" with only a log line.
         report.failed_optional.extend(failed)
         console.print(
             f"{indent}[yellow]⚠️  {len(failed)} optional destination(s) failed "
-            f"({escape(', '.join(failed))}): their records were not written there[/yellow]"
+            f"({escape(', '.join(failed))}): {meaning}[/yellow]"
         )
 
 
@@ -293,6 +302,9 @@ def run_batch(
     def send(destination: Any, records: List[Any], job_params: Dict[str, Any]) -> None:
         _send_job(destination, records, job_params, opts, report, indent, rates, job_pipeline)
 
+    def checked(destination: Any) -> None:
+        _report_failed_optional(destination, report, indent, "a send would fail there")
+
     # Use the same instance for routing and observing the write.
     job_pipeline = private_copy(pipeline)
 
@@ -305,6 +317,7 @@ def run_batch(
             send=not opts.dry_run,
             limit=opts.limit,
             sender=send,
+            checked=checked,
             job_logger=logger,
             depth=depth,
         )
@@ -740,7 +753,8 @@ def register(app: typer.Typer) -> None:
         sent = any(r.sent for r in reports)
         failed_optional = sum(len(r.failed_optional) for r in reports)
         if failed_optional:
-            outcome = f"records sent, but {failed_optional} optional destination(s) failed"
+            done = "sent" if sent else "processed"
+            outcome = f"records {done}, but {failed_optional} optional destination(s) failed"
         else:
             outcome = "records sent successfully" if sent else "records processed"
         if total_skipped:
