@@ -28,9 +28,10 @@ import { Kbd } from '@/components/ui/kbd'
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert'
 
 /** Is the page ready to show? Every list has been read, or the page says for itself what is loading:
- * settings always, the runs (shown while the catalog is slow) once it is known where they are read. */
+ * settings always; once an API or the demo is found, the runs (shown while the catalog is slow) and
+ * the system, which is where a reader looks while the manager is down. */
 const showsItself = (path: string, source: string) =>
-  /^\/settings(\/|$)/.test(path) || (source !== 'probing' && /^\/executions(\/|$)/.test(path))
+  /^\/settings(\/|$)/.test(path) || (source !== 'probing' && /^\/(executions|system)(\/|$)/.test(path))
 
 /** In place of a page until its lists have been read: an empty one would say there is nothing here. */
 function Connecting({ error }: { error: string | null }) {
