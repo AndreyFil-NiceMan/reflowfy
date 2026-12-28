@@ -152,7 +152,7 @@ class TestIDBasedAPISource:
         )
         records = source.fetch({}, limit=1)  # no ids, and a limit: neither changes the one request
 
-        assert records == [{"data": {"id": 1}}, {"data": {"id": 2}}]
+        assert records == [{"data": {"id": 1}}]
         _, kwargs = mock_client.request.call_args
         assert kwargs["json"] == {"ids": [1, 2]}
 

@@ -4,6 +4,8 @@ Every built-in one is imported here, which registers it: a worker rebuilds a job
 by its class name (``SourceFactory``).
 """
 
+from typing import TYPE_CHECKING, NoReturn
+
 from reflowfy.sources.base import BaseSource, SourceJob
 from reflowfy.core.exceptions import SourceError
 
@@ -16,16 +18,6 @@ from reflowfy.sources.elastic import ElasticSource, elastic_source
 from reflowfy.sources.mock import MockSource, mock_source
 from reflowfy.sources.sql import SqlSource, sql_source
 from reflowfy.sources.static import StaticSource
-
-# Optional S3 source (requires boto3)
-try:
-    from reflowfy.sources.s3 import S3Source, s3_source
-
-    _s3_available = True
-except ImportError:
-    S3Source = None  # type: ignore[assignment,misc]
-    s3_source = None  # type: ignore[assignment]
-    _s3_available = False
 
 __all__ = [
     "BaseSource",
@@ -42,5 +34,15 @@ __all__ = [
     "StaticSource",
 ]
 
-if _s3_available:
-    __all__.extend(["S3Source", "s3_source"])
+# Optional S3 source (requires boto3)
+try:
+    from reflowfy.sources.s3 import S3Source, s3_source
+
+    __all__ += ["S3Source", "s3_source"]
+except ImportError:
+    if not TYPE_CHECKING:  # or a type checker takes any name for one of this module's
+
+        def __getattr__(name: str) -> NoReturn:
+            if name in ("S3Source", "s3_source"):
+                raise ImportError(f"reflowfy.sources.{name} needs boto3: pip install boto3")
+            raise AttributeError(f"module 'reflowfy.sources' has no attribute {name!r}")

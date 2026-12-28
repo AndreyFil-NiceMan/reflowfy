@@ -554,6 +554,21 @@ class TestAssertions:
         with pytest.raises(AssertionError, match="sent: 1 item\\(s\\) → 2"):
             assert_sent(result, [first])
 
+    def test_unordered_records_match_whatever_the_order_of_their_keys(self):
+        """They were paired by their repr, so the order of the keys decided the pairs."""
+        result = run_pipeline(
+            Orders,
+            records=[
+                {"amount": 20.0, "id": 1, 3: 0, "n": [1]},
+                {"amount": 10.0, "id": 2, "n": [2]},
+            ],
+        )
+        want = [
+            record({"id": 1, "amount": 20, "n": [1.0], 3: 0}, tax=4),
+            record({"id": 2, "amount": 10, "n": [2.0]}, tax=2.0),
+        ]
+        assert_sent(result, want, ordered=False)
+
     def test_assert_sent_fails_on_a_failed_run(self):
         with pytest.raises(AssertionError, match="failed"):
             assert_sent(run_pipeline(Orders, records=[{"id": 1}]), [])

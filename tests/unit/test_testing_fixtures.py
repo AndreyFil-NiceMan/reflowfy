@@ -235,6 +235,53 @@ class TestRecordAndReplay:
         with pytest.raises(FixtureError, match="no such page.*page_token are named like"):
             record_fixture("fx_limited", {"max_tokens": 9, "page_token": "abcdef"})
 
+    def test_a_parameter_the_pipeline_does_not_declare_is_refused(self):
+        """It was saved in the fixture, and the run recorded was of the default."""
+
+        class LimitParams(RuntimeParams, total=False):
+            limit: int
+
+        class Declares(AbstractPipeline[LimitParams]):
+            name = "fx_declares"
+
+            def define_source(self, runtime_params):
+                return MockSource(data=[{"id": 1}])
+
+            def define_transformations(self, records, runtime_params):
+                return []
+
+            def define_destination(self, records, runtime_params):
+                return kafka_destination(topic="users", bootstrap_servers="kafka:9092")
+
+        with pytest.raises(ValueError, match="'limt'.*did you mean 'limit'"):
+            record_fixture("fx_declares", {"limt": 5})
+
+    def test_a_count_that_changes_names_no_field_to_ignore(self):
+        """The message suggested --ignore "2 record(s) sent → 1"."""
+        runs: List[int] = []
+
+        @transformation("fx_varying")
+        def varying(records: List[Any], params: Dict[str, Any]) -> List[Any]:
+            runs.append(1)
+            return records[: len(runs)]
+
+        class Varying(AbstractPipeline[RuntimeParams]):
+            name = "fx_varying_pipeline"
+
+            def define_source(self, runtime_params):
+                return MockSource(data=[{"id": n} for n in range(5)], batch_size=5)
+
+            def define_transformations(self, records, runtime_params):
+                return [varying()]
+
+            def define_destination(self, records, runtime_params):
+                return kafka_destination(topic="t", bootstrap_servers="kafka:9092")
+
+        with pytest.raises(FixtureError, match="2 record\\(s\\) sent → 3") as excinfo:
+            record_fixture("fx_varying_pipeline")
+        assert "--ignore" not in str(excinfo.value)
+        assert "Freeze the step that produces it (--freeze-step)" in str(excinfo.value)
+
     def test_a_changed_pipeline_is_reported_field_by_field(self, server, tmp_path, monkeypatch):
         define_users(server)
         path = record_fixture("fx_users").save(tmp_path / "users.json")

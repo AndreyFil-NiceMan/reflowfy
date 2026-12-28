@@ -11,7 +11,9 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
+from reflowfy.core.exceptions import TransformationError
 from reflowfy.core.planning import PlannedJob
+from reflowfy.core.start_buffer import StartRequest
 from reflowfy.cli.commands import test as test_cmd
 from reflowfy.cli.commands import preview_report as report_mod
 from reflowfy.cli.commands import preview_inputs as inputs_mod
@@ -581,3 +583,24 @@ def test_fail_fast_stops_at_the_first_batch_whose_chain_fails(cli_env: None) -> 
     assert "stopping — --fail-fast is set" in result.output
     assert "Batch 3/3" not in result.output
     assert sys.path.count(str(Path.cwd())) == 1
+
+
+def test_brackets_in_a_users_text_are_printed_as_they_are() -> None:
+    """Rich reads [region] as markup: it vanished, and a [/data] stopped the command."""
+    text = "bad [/data/x] in [region]"
+    steps = [
+        _step(f"clean {text}", 3, 2, skip_reasons={f"reason {text}": 1}),
+        _step(f"tag {text}", 2, 2, mode="skipped"),
+    ]
+    request = StartRequest("child", params={"path": f"param {text}"}, records=[1])
+    broken = TransformationError(f"broken {text}", "boom", ValueError("boom"))
+    report = BatchReport(applied=steps, error=broken, fetched=3, jobs_dropped=[f"drop {text}"])
+
+    batch = _render(report_mod.report_batch, report, Opts())
+    starts = _render(report_mod.render_starts, BatchReport(started_pipelines=[request]))
+    params = _render(report_mod.render_params, {text: 1}, Opts(verbose=1))
+
+    for said in ("clean", "reason", "tag", "drop"):
+        assert f"{said} {text}" in batch
+    assert batch.count(f"broken {text}") == 2  # its step line and the failure card
+    assert f"param {text}" in starts and text in params
