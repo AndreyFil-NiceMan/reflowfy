@@ -224,6 +224,16 @@ class TestProducer:
         assert "ssl_context" not in dest.config
         assert dest._build_connection_kwargs()["ssl_context"] is ctx
 
+    async def test_every_replica_has_a_message_unless_acks_says_otherwise(self, fake_producer):
+        given = [{}, {"acks": 1}, {"acks": 0}, {"acks": -1}, {"enable_idempotence": True}]
+        for config in given:
+            await _dest(**config).send([{"a": 1}])
+        assert [p.kwargs["acks"] for p in fake_producer.instances] == ["all", 1, 0, -1, "all"]
+
+    def test_the_default_acks_leaves_the_dedup_identity_as_it_was(self):
+        # Another identity would send again what was sent before the upgrade.
+        assert "acks" not in _dest().config
+
     async def test_extra_producer_config_reaches_the_producer(self, fake_producer):
         await _dest(acks="all", linger_ms=5).send([{"a": 1}])
         kwargs = fake_producer.instances[0].kwargs

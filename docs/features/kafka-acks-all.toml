@@ -1,0 +1,16 @@
+feature = "kafka_destination waits for every in-sync replica by default"
+no_plan = "a safer default of a setting that exists: the user picked it on 2026-12-28 from the product review"
+
+[[cover]]
+what = """a message counts as sent only when every in-sync replica has it (acks="all"); acks given by
+the author still wins, and the dedup identity of a destination stays what it was"""
+crosses = "nothing"
+source = ["reflowfy/destinations/kafka.py"]
+unit = [
+    "tests/unit/test_kafka_destination_send.py::TestProducer::test_every_replica_has_a_message_unless_acks_says_otherwise",
+    "tests/unit/test_kafka_destination_send.py::TestProducer::test_the_default_acks_leaves_the_dedup_identity_as_it_was",
+]
+e2e = ["tests/e2e/destinations/test_kafka_destination_acks.py::test_a_write_waits_for_every_replica_unless_acks_says_otherwise"]
+guards = { "tests/unit/test_kafka_destination_send.py::TestProducer::test_the_default_acks_leaves_the_dedup_identity_as_it_was" = "the identity must stay as it was, or an upgrade sends records again" }
+[cover.observability]
+none = "A refused write is the job's failure, as before, with the broker's reason."

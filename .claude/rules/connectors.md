@@ -99,6 +99,10 @@ matching field on record N of M"`. Both destinations build every record's templa
 the first send**, so a bad record writes nothing (the API used to fill each request lazily and
 had sent the records before it).
 
+**Kafka `acks`** is `"all"` unless given, set in `_producer_kwargs`, not in `config`: in the config it would
+change the dedup identity and send again what an earlier release had sent. The manager's job producer
+(`dispatcher.py`) keeps aiokafka's 1: a job it loses is sent again after the dispatch lease.
+
 **Kafka value, key, headers.** `value_field="data"` sends `record["data"]` as the message
 value. `key=` sets the
 message key per record: a template (`"{customer_id}"`) or a function `record -> str | bytes |

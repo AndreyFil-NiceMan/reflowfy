@@ -169,7 +169,8 @@ class KafkaDestination(ConnectedDestination[AIOKafkaProducer]):
                 no headers). Headers with the same name as a metadata header
                 replace it. A record missing a placeholder field, or a function
                 that raises, fails the job before anything is sent.
-            **producer_config: Additional producer configuration
+            **producer_config: Additional producer configuration. ``acks`` is "all" unless
+                given: every in-sync replica has a message before it counts as sent
         """
         _check_topic(topic)
         _check_compression(compression_type)
@@ -224,6 +225,10 @@ class KafkaDestination(ConnectedDestination[AIOKafkaProducer]):
         producer_kwargs = {
             **self._build_connection_kwargs(),
             "compression_type": self.config["compression_type"],
+            # aiokafka's own default is 1, the leader's alone: records it acknowledged are lost
+            # when it dies before a replica has them. Not in the config: it would change the
+            # destination's dedup identity, and records sent before an upgrade would go again.
+            "acks": "all",
         }
         username = self.config.get("sasl_username")
         if username:
