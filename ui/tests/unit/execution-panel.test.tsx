@@ -184,7 +184,7 @@ describe('An execution on the mock', () => {
 
     await user.click(tab('Timeline'))
     expect(panel()).toHaveTextContent('This pipeline defines no on_execution_* hook.')
-    expect(panel()).toHaveTextContent('Execution created (POST /run)')
+    expect(panel()).toHaveTextContent('Execution created (Manual / API)')
   })
 
   it('links a child run to its parent', async () => {

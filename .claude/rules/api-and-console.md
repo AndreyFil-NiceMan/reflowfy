@@ -133,6 +133,9 @@ through `FORWARDED`, which reads a whole answer first).
   (`openStream`): **one stream per tab** (a browser opens six connections per host), closed while
   the tab is hidden; `state.pushed` is what stops the polling. An answer asked for before an event
   never overwrites it (`pushedSince`).
+- In a run's `child_pipelines`, `started` with `state` null is a child Postgres has deleted (completed
+  runs go before a failed parent does), not one that never ran; `/analytics/executions/{id}/lineage`
+  has its state. When a plan was complete is not stored.
 - One execution that cannot be read (`live_feed_execution_failed`) ends only the streams open on it.
 - **The console never makes up a number.** While the manager is down it shows its last answer, and
   the Errors page says the day could not be read (`DayNotRead.tsx`). JSON goes through
