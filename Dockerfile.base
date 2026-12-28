@@ -47,7 +47,7 @@ RUN --mount=type=cache,target=/root/.cache/uv uv pip install "reflowfy[clickhous
 
 # Non-root runtime user. GID 0 + group-writable /app is the OpenShift convention:
 # OpenShift runs the container as an arbitrary UID that is always in group 0, and
-# plain Kubernetes with runAsNonRoot (the charts' default) needs a numeric non-root
+# plain Kubernetes with runAsNonRoot needs a numeric non-root
 # USER. The image stays root here so service builds can `uv sync`; the service
 # Dockerfiles switch to this user last.
 RUN useradd --uid 10001 --gid 0 --no-create-home --home-dir /app --shell /usr/sbin/nologin reflowfy \

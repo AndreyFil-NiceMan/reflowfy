@@ -107,6 +107,12 @@ def test_new_writes_a_plan_and_never_over_another(tmp_path, monkeypatch):
     assert (tmp_path / path).is_file()
 
 
+def test_a_plan_that_does_not_exist_is_said_in_one_line(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(feature_plan, "ROOT", tmp_path)
+    assert feature_plan.main(["check", "docs/plans/none.md"]) == 1
+    assert "no such file" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("command", ["new", "check"])
 def test_a_plan_elsewhere_is_refused(command, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(feature_plan, "ROOT", tmp_path)

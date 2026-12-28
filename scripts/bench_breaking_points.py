@@ -30,6 +30,7 @@ MANAGER = "http://localhost:8002"
 SINK = "http://localhost:8090"
 CONTAINER = "reflofy-e2e-reflow-manager"
 POSTGRES = "reflofy-e2e-postgres"
+TERMINAL = ("completed", "failed", "cancelled")
 
 
 def show(check: str, **numbers: Any) -> None:
@@ -144,14 +145,20 @@ async def restart(http: httpx.AsyncClient, runs: List[str]) -> None:
     show("restart", interrupted=len(runs), with_a_dispatch_loop_after_40s=_owned(runs))
 
 
+async def ended(http: httpx.AsyncClient, execution_id: str, seconds: float) -> str:
+    """The run's state once it has ended, or the last one seen after ``seconds``."""
+    deadline = time.monotonic() + seconds
+    state = ""
+    while time.monotonic() < deadline and state not in TERMINAL:
+        await asyncio.sleep(1)
+        state = (await http.get(f"/executions/{execution_id}/stats")).json().get("state", "")
+    return state
+
+
 async def large_jobs(http: httpx.AsyncClient) -> None:
     records = [{"id": n, "text": "x" * 20_000} for n in range(500)]
     execution_id = await start(http, records)
-    deadline = time.monotonic() + 60
-    state = ""
-    while time.monotonic() < deadline and state not in ("completed", "failed"):
-        await asyncio.sleep(1)
-        state = (await http.get(f"/executions/{execution_id}/stats")).json().get("state", "")
+    state = await ended(http, execution_id, 60)
     async with httpx.AsyncClient(base_url=SINK, timeout=30) as sink:
         delivered = (await sink.get(f"/ids/{execution_id}")).json()["ids"]
     show("large_jobs", records=500, job_mb=2.0, state=state, delivered=len(delivered))
@@ -168,10 +175,12 @@ async def main() -> None:
             await large_jobs(http)
         if args.only in (None, "burst"):
             done = await start(http, [{"id": n} for n in range(20_000)])  # 200 jobs
-            while (await http.get(f"/executions/{done}/stats")).json().get("state") != "completed":
-                await asyncio.sleep(1)
-            for count in (10, 15):
-                await burst(http, done, count, rounds=30)
+            state = await ended(http, done, 300)
+            if state == "completed":
+                for count in (10, 15):
+                    await burst(http, done, count, rounds=30)
+            else:
+                show("burst", problem="its run did not complete", state=state)
         if args.only in (None, "runs"):
             runs = await open_runs(args.runs)
             try:

@@ -211,6 +211,9 @@ def main(argv: list[str]) -> int:
             print(f"a plan is a file in {PLANS}, not {argv[1]}")
             return 1
         if argv[0] == "check":
+            if not path.is_file():
+                print(f"no such file: {path}")
+                return 1
             found = plan_problems(path.read_text())
             print("\n".join(found) or "the plan is complete: show it to the user")
             return 1 if found else 0
