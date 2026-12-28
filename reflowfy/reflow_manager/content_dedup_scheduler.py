@@ -1,7 +1,6 @@
 """Background sweeper that purges expired dedup claims (processed_records), ended
 executions with their jobs, and what started them (pipeline_starts, DLQ jobs).
 
-Mirrors pipeline_scheduler.py: a daemon thread polling at an interval.
 Retention defaults to 24h; the same window bounds the rare case of a
 worker that crashed between claiming a hash and finishing the send.
 """

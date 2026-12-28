@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from manager_fakes import FakeDispatcher
 import reflowfy.reflow_manager.drive_loop as loop_mod
 from reflowfy.core.kafka_settings import KafkaSettings
+from reflowfy.observability import metrics
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Base, Execution, Job
@@ -877,6 +878,25 @@ def test_an_unsendable_job_fails_the_job_and_the_run_ends(db):
     db.expire_all()
     assert db.query(Execution).one().state == "failed"
     assert "too large" in db.query(Job).filter(Job.job_id == "j1").one().error_message
+
+
+def test_a_job_cancelled_before_kafka_refused_it_stays_cancelled(db):
+    """It was overwritten: a cancelled job was shown, and counted, as failed."""
+    _add_jobs(db, 1)
+    failed = metrics.jobs_processed_total.labels(pipeline="unknown", status="failed")
+    before = failed._value.get()
+
+    class _Dispatcher(_FakeDispatcher):
+        async def dispatch_jobs_batch(self, jobs, pipeline_name, on_unsendable=None, **_):
+            ExecutionManager(self.db).end_execution("e", "cancelled")
+            JobManager(self.db).cancel_unstarted_jobs("e")
+            on_unsendable(jobs[0], "The job message is too large for Kafka")
+            return 0
+
+    _runner(db, _Dispatcher(db))._drive_execution("e", "p", None)
+
+    assert _states(db) == {"j0": "cancelled"}
+    assert failed._value.get() == before
 
 
 # ----- a stopping manager (start.stop_runs sets drive_loop.STOPPING) -----------------

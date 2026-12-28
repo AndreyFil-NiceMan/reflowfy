@@ -144,7 +144,7 @@ class RateLimiter:
 
     def consume_tokens(
         self,
-        pipeline_name: str,
+        key: str,
         count: int = 1,
         rate_limit: Optional[float] = None,
         spare: int = 0,
@@ -156,7 +156,7 @@ class RateLimiter:
         RM pods try to consume tokens concurrently.
 
         Args:
-            pipeline_name: Pipeline name
+            key: The run's bucket (``execution_bucket_key``)
             count: Number of tokens to consume
             rate_limit: Rate limit (jobs per minute); None = unlimited
             spare: Take up to this many more in the same transaction, if the bucket
@@ -170,7 +170,7 @@ class RateLimiter:
             return True  # unlimited
 
         asked_at = time.monotonic()
-        state, clock = self._locked_state(pipeline_name, rate_limit)
+        state, clock = self._locked_state(key, rate_limit)
         if state.refill_rate <= 0:  # lifted mid-run
             self.db.rollback()
             return True
@@ -183,7 +183,7 @@ class RateLimiter:
             state.last_update = now
             self.db.commit()
             if ahead:
-                self._held = _Held(pipeline_name, rate_limit, ahead, asked_at)
+                self._held = _Held(key, rate_limit, ahead, asked_at)
             return True
 
         if stepped_back:
@@ -196,7 +196,7 @@ class RateLimiter:
 
     def acquire_token(
         self,
-        pipeline_name: str,
+        key: str,
         rate_limit: Optional[float] = None,
         max_wait: float = 300.0,
         jobs: int = 1,
@@ -214,7 +214,7 @@ class RateLimiter:
         earlier than the bucket allows.
 
         Args:
-            pipeline_name: Pipeline name
+            key: The run's bucket (``execution_bucket_key``)
             rate_limit: Rate limit (jobs per minute); None = unlimited
             max_wait: Maximum time to wait for a token (seconds). Default 300s,
                 which covers the slowest useful rate of 1 job/minute.
@@ -226,13 +226,13 @@ class RateLimiter:
         start_time = time.time()
         if rate_limit is None:
             return True  # unlimited
-        if self._use_held(pipeline_name, rate_limit):
+        if self._use_held(key, rate_limit):
             return True
 
         wait_per_token = 1.0 / self._tokens_per_second(rate_limit)
 
         while True:
-            if self.consume_tokens(pipeline_name, 1, rate_limit, jobs - 1):
+            if self.consume_tokens(key, 1, rate_limit, jobs - 1):
                 return True
 
             elapsed = time.time() - start_time

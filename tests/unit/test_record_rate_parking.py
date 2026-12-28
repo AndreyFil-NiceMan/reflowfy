@@ -111,7 +111,7 @@ def db(db_file) -> Session:
 
 
 @pytest.mark.parametrize(
-    "value, expected", [(None, 30.0), ("0", 0.0), ("-3", 0.0), ("12.5", 12.5), ("soon", 30.0)]
+    "value, expected", [(None, 30.0), ("", 30.0), ("0", 0.0), ("-3", 0.0), ("12.5", 12.5)]
 )
 def test_park_seconds(monkeypatch, value, expected) -> None:
     if value is None:
@@ -119,6 +119,13 @@ def test_park_seconds(monkeypatch, value, expected) -> None:
     else:
         monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", value)
     assert parking.park_seconds() == expected
+
+
+@pytest.mark.parametrize("value", ["soon", "30s", "nan", "inf"])
+def test_a_park_time_that_is_no_number_is_refused(monkeypatch, value) -> None:
+    monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", value)
+    with pytest.raises(ValueError, match="RECORD_RATE_PARK_SECONDS must be a number of seconds"):
+        parking.park_seconds()
 
 
 # ``_Sent(error=WORKER_DIES)``: the send never returns and _dies() kills the worker in it.

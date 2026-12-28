@@ -3,7 +3,7 @@ ReflowManager - Central coordinator for pipeline execution.
 
 This is a slim coordinator that composes the following modules:
 - ExecutionManager: Execution records management
-- JobManager: Job payload and checkpoint tracking (unified)
+- JobManager: Job payload and checkpoint tracking
 - RateLimiter: Token bucket rate limiting
 - BaseDispatcher: job dispatch (Kafka or local)
 - PipelineRunner: Pipeline execution
@@ -11,13 +11,14 @@ This is a slim coordinator that composes the following modules:
 
 import logging
 from typing import Any, Dict, List, Optional, Tuple, Union
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from reflowfy.core.kafka_settings import KafkaSettings
-from reflowfy.store.models import Execution
+from reflowfy.store.models import Execution, Job, PipelineStart
 from reflowfy.reflow_manager.execution import EndedExecution, ExecutionManager, ExecutionNotFound
 from reflowfy.reflow_manager.job_manager import JobManager
-from reflowfy.reflow_manager.rate_limiter import RateLimiter, change_rate_limits
+from reflowfy.reflow_manager.rate_limiter import RateLimiter
 from reflowfy.reflow_manager.dispatcher import KafkaDispatcher
 from reflowfy.reflow_manager.local_dispatcher import LocalDispatcher
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
@@ -78,7 +79,7 @@ class ReflowManager:
             self.dispatcher,
         )
 
-    # ===== Execution Management (delegated) =====
+    # ===== Executions =====
 
     def create_execution(
         self,
@@ -112,14 +113,6 @@ class ReflowManager:
             raise ExecutionNotFound(execution_id)
         return execution
 
-    def pause_execution(self, execution_id: str) -> Optional[Execution]:
-        return self.execution_manager.pause_execution(execution_id)
-
-    def resume_execution(self, execution_id: str) -> Optional[Execution]:
-        return self.execution_manager.resume_execution(execution_id)
-
-    # ===== Job/Checkpoint Management (delegated to unified JobManager) =====
-
     def cancel_execution(self, execution_id: str) -> Optional[EndedExecution]:
         """Cancel an execution: stop dispatching and planning, cancel every job no worker
         has started. Jobs already running finish. None if it is unknown or already finished."""
@@ -149,14 +142,6 @@ class ReflowManager:
         return self.execution_manager.end_execution(
             execution_id, ExecutionState.FAILED, error_message
         )
-
-    # ===== Pipeline Execution (delegated) =====
-
-    def change_rate_limits(
-        self, execution_id: str, changes: Dict[str, Optional[float]]
-    ) -> Dict[str, Any]:
-        """Change a running execution's rates (see :func:`rate_limiter.change_rate_limits`)."""
-        return change_rate_limits(self.db, execution_id, changes)
 
     def run_pipeline_jobs(
         self,
@@ -236,10 +221,6 @@ class ReflowManager:
         """The runs this execution's jobs started: counts by status, and the first
         ``limit`` requests (``pipeline_starts`` rows, records as a count) with the
         child execution's state once it exists."""
-        from sqlalchemy import func
-
-        from reflowfy.store.models import PipelineStart
-
         counts: Dict[str, int] = {}
         for status, count in (
             self.db.query(PipelineStart.status, func.count())
@@ -264,10 +245,7 @@ class ReflowManager:
         return {"counts": counts, "runs": runs}
 
     def _get_batch_checkpoint_stats(self, execution_id: str) -> List[Dict[str, Any]]:
-        """Get stats grouped by batch_number using unified Job table."""
-        from reflowfy.store.models import Job
-        from sqlalchemy import func, case
-
+        """The execution's jobs counted by state, per ``batch_number``."""
         results = (
             self.db.query(
                 Job.batch_number,

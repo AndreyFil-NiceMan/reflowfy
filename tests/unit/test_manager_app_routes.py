@@ -7,6 +7,7 @@ connects to Postgres or Kafka.
 """
 
 import logging
+import re
 import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional
@@ -1664,6 +1665,12 @@ def test_an_execution_id_too_long_for_its_rate_bucket_is_422(client):
     assert f"at most {longest} fit" in refused.text
     assert client.post("/run", json={**body, "execution_id": "x" * longest}).status_code == 202
     assert client.post("/run", json={**body, "execution_id": "a\x00b"}).status_code == 422
+
+
+def test_the_run_route_names_a_route_that_exists():
+    paths = app_module.app.openapi()["paths"]
+    named = re.findall(r"GET (/\S+)", paths["/run"]["post"]["description"])
+    assert named and all("get" in paths.get(path, {}) for path in named), named
 
 
 def test_a_run_the_database_cannot_hold_is_422(client, monkeypatch):

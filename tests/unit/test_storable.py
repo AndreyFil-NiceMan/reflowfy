@@ -82,10 +82,10 @@ def test_the_managers_writes_are_storable(tmp_path: Any) -> None:
     Base.metadata.create_all(engine)
     with Session(engine) as db:
         db.add(Execution(execution_id="e1", pipeline_name="p", state="running"))
-        db.add(Job(job_id="j1", execution_id="e1", state="running", job_payload={}))
+        db.add(Job(job_id="j1", execution_id="e1", state="pending", job_payload={}))
         db.commit()
 
-        JobManager(db).update_job_state("j1", JobState.FAILED, error_message=ODD)
+        JobManager(db).fail_unsendable("j1", ODD)
         ExecutionManager(db).end_execution("e1", ExecutionState.FAILED, error_message=ODD)
         db.expire_all()
 
