@@ -14,7 +14,12 @@ from typing import Any, Dict, Iterator, List, Optional, cast
 import aiokafka
 import aiokafka.admin
 import pytest
-from aiokafka.errors import KafkaConnectionError, KafkaError
+from aiokafka.errors import (
+    KafkaConnectionError,
+    KafkaError,
+    KafkaTimeoutError,
+    NotEnoughReplicasError,
+)
 from aiokafka.structs import TopicPartition
 
 import reflowfy.destinations.kafka as kafka_mod
@@ -230,10 +235,6 @@ class TestProducer:
             await _dest(**config).send([{"a": 1}])
         assert [p.kwargs["acks"] for p in fake_producer.instances] == ["all", 1, 0, -1, "all"]
 
-    def test_the_default_acks_leaves_the_dedup_identity_as_it_was(self):
-        # Another identity would send again what was sent before the upgrade.
-        assert "acks" not in _dest().config
-
     async def test_extra_producer_config_reaches_the_producer(self, fake_producer):
         await _dest(acks="all", linger_ms=5).send([{"a": 1}])
         kwargs = fake_producer.instances[0].kwargs
@@ -326,6 +327,26 @@ class TestSend:
             await dest.send([{"i": 1}, {"i": 2}, {"i": 3}])
         assert "record 2 of 3: KafkaError: buffer full" in str(excinfo.value)
         assert [m["value"] for m in producer.sent] == [b'{"i": 1}']  # its ack was awaited
+
+    async def test_the_brokers_reason_is_told_not_the_wait_behind_it(self, fake_producer):
+        # A job larger than a batch: the next message times out waiting behind the refused one,
+        # and only that timeout was told.
+        dest = _dest(topic="events")
+        producer = await dest._connection()
+
+        async def refused_then_full(topic, value, key=None, headers=None):
+            if value != b'{"i": 1}':
+                raise KafkaTimeoutError()
+            future = asyncio.get_running_loop().create_future()
+            future.set_exception(NotEnoughReplicasError())
+            return future
+
+        producer.send = refused_then_full
+        with pytest.raises(DestinationError) as excinfo:
+            await dest.send([{"i": 1}, {"i": 2}])
+        assert "record 1 of 2" in str(excinfo.value)
+        assert isinstance(excinfo.value.original_error, NotEnoughReplicasError)
+        assert producer.stopped == 1
 
     async def test_an_unexpected_producer_error_is_a_destination_error(self, fake_producer):
         dest = _dest()

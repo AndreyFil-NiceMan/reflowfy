@@ -45,8 +45,10 @@ async def test_a_write_waits_for_every_replica_unless_acks_says_otherwise() -> N
             [NewTopic(topic, 1, 1, topic_configs={"min.insync.replicas": "2"})]
         )
         await _destination(topic, acks=1).send_with_retry([{"id": 1}])
-        with pytest.raises(DestinationError):
-            await _destination(topic).send_with_retry([{"id": 2}])
+        # More than one batch of the producer: its later messages only time out waiting.
+        job = [{"id": n, "text": "x" * 1000} for n in range(100)]
+        with pytest.raises(DestinationError, match="NotEnoughReplicas"):
+            await _destination(topic, compression_type=None).send_with_retry(job)
     finally:
         await admin.delete_topics([topic])
         await admin.close()
