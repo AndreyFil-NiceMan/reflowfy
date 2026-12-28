@@ -115,6 +115,26 @@ def test_a_small_answer_goes_out_as_it_is(client, manager):
     assert answer.headers["vary"] == "Accept-Encoding"
 
 
+@pytest.mark.parametrize("size, encoding", [(4095, None), (4096, "gzip")])
+def test_it_begins_at_4_kb(client, manager, size, encoding):
+    body = json.dumps("x" * (size - 2)).encode()
+    assert len(body) == size
+    manager(**_json(body))
+
+    answer = client.get("/executions/page", headers=GZIP)
+
+    assert answer.content == body
+    assert answer.headers.get("content-encoding") == encoding
+    assert answer.headers["vary"] == "Accept-Encoding"
+
+
+def test_the_openapi_document_is_left_alone(client):
+    answer = client.get("/openapi.json", headers=GZIP)
+
+    assert answer.status_code == 200 and len(answer.content) > 4096
+    assert "content-encoding" not in answer.headers
+
+
 def test_what_is_not_json_is_left_alone(client, manager):
     manager(content=LARGE, headers={"Content-Type": "application/octet-stream"})
 

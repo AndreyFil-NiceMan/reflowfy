@@ -8,7 +8,7 @@ from typing import Any, AsyncGenerator, Dict, Set, cast
 from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, FastAPI, Response
+from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from reflowfy import __version__
@@ -76,6 +76,8 @@ def create_app() -> FastAPI:
         version=__version__,
         lifespan=lifespan,
     )
+    # For the routes made on the app itself, the pipelines' run routes too. A router has its own.
+    app.router.route_class = GzippedRoute
 
     # Optional bearer token (REFLOWFY_API_TOKEN); CORS stays outermost.
     install_api_auth(app, service="api")
@@ -114,14 +116,10 @@ def create_app() -> FastAPI:
     async def health_check() -> Dict[str, Any]:
         return {"status": "healthy", "service": "reflowfy-api", "version": __version__}
 
-    pipelines_router = APIRouter(route_class=GzippedRoute)
-
     # List all pipelines: where to run each, and what it is (``to_dict``, credentials redacted)
     # A plain def: to_dict calls the pipelines' own hooks (once each), which may block, so
     # FastAPI runs this in its threadpool instead of on the event loop.
-    @pipelines_router.get(
-        "/pipelines", response_model=PipelineList, response_model_exclude_unset=True
-    )
+    @app.get("/pipelines", response_model=PipelineList, response_model_exclude_unset=True)
     def list_pipelines() -> Dict[str, Any]:
         pipelines = pipeline_registry.list_all()
         no_route: Set[str] = getattr(app.state, "pipelines_without_route", set())
@@ -139,8 +137,6 @@ def create_app() -> FastAPI:
             # A pipeline that failed to load or register used to just be missing here.
             "problems": [mask_error_text(line) for line in project_problems()],
         }
-
-    app.include_router(pipelines_router)
 
     @app.get("/config", response_model=ApiConfig, response_model_exclude_unset=True)
     async def ui_config() -> Dict[str, Any]:

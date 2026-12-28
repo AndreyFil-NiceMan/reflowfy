@@ -1,8 +1,8 @@
 """Which answers of the API go out gzipped: those of the routes made with :class:`GzippedRoute`.
 
 A page of executions is 165 KB of JSON and a seventh of that gzipped, and a cluster often has no
-proxy in front that would compress it. Each router asks for it by name. Never a middleware on the
-whole app: that would hold back ``/events``, whose answer has no end.
+proxy in front that would compress it. The app and each router ask for it by name, but for that of
+``/events``, whose answer has no end: a middleware on the whole app would hold it back.
 
 Beside text others choose, a compressed answer's length can tell a secret in it (BREACH). These
 answers hold none of the caller's: the API token is only ever a header, which no other site can
