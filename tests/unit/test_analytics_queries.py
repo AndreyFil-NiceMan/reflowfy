@@ -363,9 +363,7 @@ class TestErrors:
             "runs": 2,
             "first_seen": T0 - timedelta(hours=5),
             "last_seen": T0,
-            "sample_message": "https://u:pw@h down",
-            "sample_job_id": "j1",
-            "sample_execution_id": "e1",
+            "sample": ("https://u:pw@h down", "j1", "e1"),
             "pipelines": ["orders", "refunds"],
         }
         queries, client = asking(
@@ -380,7 +378,7 @@ class TestErrors:
         assert (untyped["error_type"], untyped["over_time"]) == ("unknown", [0, 1, 0, 0])
         [(sql, parameters)] = client.asked  # one read, so the parts add up to the failures
         assert sql.endswith("ORDER BY failures DESC, error_type")  # every type, not the first few
-        assert "HAVING argMax(outcome, completed_at) = {failed:String}" in sql
+        assert parameters["pipeline"] == ""
         assert parameters["parts"] == 4
         assert parameters["span_ms"] == (WINDOW.end - WINDOW.start).total_seconds() * 1000
 
@@ -394,9 +392,8 @@ class TestOnePipeline:
             "runs": 1,
             "first_seen": T0 - timedelta(hours=5),
             "last_seen": T0,
-            "sample_message": "postgresql://u:pw@h/db down",
-            "sample_job_id": "j1",
-            "sample_execution_id": "e1",
+            "sample": ("postgresql://u:pw@h/db down", "j1", "e1"),
+            "pipelines": ["orders"],
             "by_part": ([3, 1], [2, 1]),
         }
         queries, client = asking([row])
@@ -406,26 +403,19 @@ class TestOnePipeline:
         assert error["over_time"] == [0, 1, 0, 2]
         [(sql, parameters)] = client.asked
         assert (parameters["failed"], parameters["parts"]) == ("failed", 4)
-        # A job counts under the type it failed with last, not under each it ever had.
-        assert (
-            "(job_id, failure.1) IN (" in sql
-            and "argMaxIf(error_type, completed_at, outcome" in sql
-        )
+        assert (error["sample_job_id"], error["sample_execution_id"]) == ("j1", "e1")
+        assert parameters["pipeline"] == "orders" and "pipelines" not in error
         assert sql.endswith("ORDER BY failures DESC, error_type")  # every type, not the first few
 
     def test_the_attempts_job_retry_ran_again_are_failures_of_their_own_type(self) -> None:
-        """What a row keeps of them: the last five failures of its job, the one it ended
-        with among them. Both lists of error types count alike."""
+        """Both lists of error types count them with the same statement; what it counts is seen
+        on a ClickHouse (``test_what_a_row_keeps_of_its_failures_is_counted_once``)."""
         queries, client = asking([], [])
         queries.errors("orders", WINDOW, 4)
         queries.errors_across(WINDOW, 4)
-        for sql, _ in client.asked:
-            assert "arraySlice(\n            error_history, 1," in sql
-            assert "least(retry_count, 5 - (outcome = {failed:String}))" in sql
-            assert "(outcome = {failed:String} OR retry_count > 0)" in sql
         one, every = (sql for sql, _ in client.asked)
-        assert one.count("pipeline_name = {pipeline:String}") == 3
-        assert "{pipeline:String}" not in every
+        assert one == every and "error_history" in one
+        assert "(outcome = {failed:String} OR retry_count > 0)" in one
 
     def test_no_job_to_open_when_none_is_still_failed(self) -> None:
         """Each job that failed with the type worked later: "a failing job" opened one."""
@@ -436,15 +426,15 @@ class TestOnePipeline:
             "runs": 1,
             "first_seen": T0,
             "last_seen": T0,
-            "sample_message": "slow",
-            "sample_job_id": "",
-            "sample_execution_id": "",
+            "sample": ("slow", "j9", "e9"),
+            "pipelines": ["orders"],
             "by_part": ([0], [2]),
         }
         queries, client = asking([row])
         (error,) = queries.errors("orders", WINDOW, 4)["errors"]
         assert (error["sample_job_id"], error["sample_execution_id"]) == (None, None)
-        assert "argMaxIf(job_id, failed_at, still_failed)" in client.asked[0][0]
+        assert error["sample_message"] == "slow"
+        assert "(still_failed, failure.1)) AS sample" in client.asked[0][0]
 
     def test_steps_slowest_first_with_a_skip_rate(self) -> None:
         queries, _ = asking(

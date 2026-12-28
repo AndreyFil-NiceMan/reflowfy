@@ -611,41 +611,50 @@ class TestAJobRetriedByItsPipeline:
 
     def test_what_a_row_keeps_of_its_failures_is_counted_once(self, api: httpx.Client) -> None:
         """Rows no short run ends in, written here, each with the type and the minute of the
-        failures its history has."""
+        failures its history has (0: no time, as older releases wrote them)."""
         run = f"kept-{uuid.uuid4().hex[:12]}"
         began = _now().replace(microsecond=0) - timedelta(hours=5)
 
-        def stamp(minutes: int) -> str:
-            return (began + timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S.000")
+        def stamp(minutes: int, millis: int = 0) -> str:
+            at = began + timedelta(minutes=minutes)
+            return f"'{at:%Y-%m-%d %H:%M:%S}.{millis:03}'"
 
         def ended(
-            job: str, outcome: str, minutes: int, error: str, retries: int, kept: Dict[int, str]
+            job: str, outcome: str, minutes: int, error: str, retries: int, *kept: Tuple[int, str]
         ) -> None:
-            history = ",".join(f"('{kind}','','{stamp(at)}')" for at, kind in kept.items())
+            """The row is written a moment after the failure it ended with was noted."""
+            history = ",".join(
+                f"('{kind}','{kind} of {job} at {at}',{stamp(at) if at else 'NULL'})"
+                for at, kind in kept
+            )
             query(
                 f"INSERT INTO {DATABASE}.job_outcomes (job_id, execution_id, pipeline_name, "
                 "outcome, state, error_type, error_message, retry_count, error_history, "
                 f"created_at, completed_at) SELECT '{run}-{job}', '{run}', '{run}', '{outcome}', "
-                f"'{outcome}', '{error}', '{error}', {retries}, [{history}], '{stamp(0)}', "
-                f"'{stamp(minutes)}'"
+                f"'{outcome}', '{error}', '{error} of {job} at {minutes}', {retries}, "
+                f"[{history}], {stamp(0)}, {stamp(minutes, 40)}"
             )
 
         query(
             f"INSERT INTO {DATABASE}.executions (execution_id, pipeline_name, state, total_jobs, "
-            f"created_at, completed_at) SELECT '{run}', '{run}', 'failed', 5, '{stamp(0)}', "
-            f"'{stamp(200)}'"
+            f"created_at, completed_at) SELECT '{run}', '{run}', 'failed', 8, {stamp(0)}, "
+            f"{stamp(200)}"
         )
         # Failed with B after an A: the B is in its history and its row.
-        ended("two", "failed", 20, "B", 1, {10: "A", 20: "B"})
+        ended("two", "failed", 20, "B", 1, (10, "A"), (20, "B"))
         # Failed eight times: its history has the last five, of which the row's own is one.
-        ended("many", "failed", 80, "B", 7, {40: "A", 50: "A", 60: "A", 70: "A", 80: "B"})
+        ended("many", "failed", 80, "B", 7, (40, "A"), (50, "A"), (60, "A"), (70, "A"), (80, "B"))
         # Its worker was lost on the second try: that failure is in the row alone.
-        ended("lost", "failed", 20, "A", 1, {10: "A"})
+        ended("lost", "failed", 20, "A", 1, (10, "A"))
         # Cancelled while it waited for its third try.
-        ended("cancelled", "cancelled", 30, "A", 2, {10: "A", 20: "A"})
-        # A parked job, retried by hand: the second row has the attempts of the first again.
-        ended("parked", "failed", 30, "B", 2, {10: "A", 20: "A", 30: "B"})
-        ended("parked", "completed", 40, "", 2, {10: "A", 20: "A", 30: "B"})
+        ended("cancelled", "cancelled", 30, "", 2, (10, "A"), (20, "A"))
+        # A parked job, retried by hand, keeps its history, and then failed once more.
+        ended("parked", "failed", 20, "B", 1, (10, "A"), (20, "B"))
+        ended("parked", "completed", 40, "", 2, (10, "A"), (20, "B"), (30, "A"))
+        # Worked at last, after the others failed: the newest A, and the only C.
+        ended("worked", "completed", 110, "", 2, (90, "A"), (100, "C"))
+        # Rows from before the times were kept.
+        ended("old", "completed", 40, "", 2, (0, "A"), (0, "B"))
 
         def counted(**window: str) -> Dict[str, Any]:
             asked = {"from": began.isoformat(), **window}
@@ -657,17 +666,26 @@ class TestAJobRetriedByItsPipeline:
                 assert same["failures"] >= error["failures"] and run in same["pipelines"]
             return {e["error_type"]: e for e in errors}
 
+        def sample(error: Dict[str, Any]) -> Tuple[Any, ...]:
+            return tuple(error[f"sample_{it}"] for it in ("message", "job_id", "execution_id"))
+
         found = counted()
         counts = {kind: (e["failures"], e["failed_jobs"]) for kind, e in found.items()}
-        #  two + many + lost + cancelled + parked
-        assert counts == {"A": (1 + 4 + 2 + 2 + 2, 1), "B": (1 + 1 + 0 + 0 + 1, 2)}
-        assert found["A"]["sample_job_id"] == f"{run}-lost"
-        assert found["B"]["sample_job_id"] == f"{run}-many"
-        # Each at its own time: by minute 15 all but one job had failed once.
+        #  two + many + lost + cancelled + parked + worked + old
+        assert counts == {
+            "A": (1 + 4 + 2 + 2 + 2 + 1 + 1, 1),
+            "B": (1 + 1 + 0 + 0 + 1 + 0 + 1, 2),
+            "C": (1, 0),
+        }
+        # One failure, of a job that is still failed: not the newer one of a job that worked.
+        assert sample(found["A"]) == ("A of lost at 20", f"{run}-lost", run)
+        assert sample(found["B"]) == ("B of many at 80", f"{run}-many", run)
+        assert sample(found["C"]) == ("C of worked at 100", None, None)
+        # Each at its own time. By minute 15 four jobs had failed; two of them still are.
         early = counted(to=(began + timedelta(minutes=15)).isoformat())
-        assert {k: (e["failures"], e["failed_jobs"]) for k, e in early.items()} == {"A": (4, 0)}
-        # The run knows the number of them all: 2 + 8 + 2 + 2 + 3.
-        assert _get(api, f"/analytics/executions/{run}")["failures"] == 17
+        assert {k: (e["failures"], e["failed_jobs"]) for k, e in early.items()} == {"A": (4, 2)}
+        # The run has the number of them all: 2 + 8 + 2 + 2 + 3 + 2 + 2.
+        assert _get(api, f"/analytics/executions/{run}")["failures"] == 21
 
 
 def _pages(api: httpx.Client, path: str, **params: Any) -> List[Dict[str, Any]]:

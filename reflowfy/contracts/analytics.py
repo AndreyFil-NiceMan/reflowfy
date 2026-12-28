@@ -112,6 +112,7 @@ class ErrorTypeHistory(Answer):
     runs: int
     first_seen: str
     last_seen: str
+    #: Of the sample job; when there is none, of the newest failure.
     sample_message: Optional[str]
     #: The newest of the ``failed_jobs`` and its run; None when there is none.
     sample_job_id: Optional[str]

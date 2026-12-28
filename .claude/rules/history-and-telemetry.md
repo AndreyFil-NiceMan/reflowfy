@@ -153,7 +153,7 @@ and `connect_reader`'s client (`readonly=2`, `max_execution_time` =
 SELECT-only user (Helm `clickhouse.users.reader`; unset, the writer reads). `executions` and
 `pipeline_starts` are read `FINAL`; the job tables as stored, one row each time a
 job ended (not per attempt: those `job_retry` ran again are in the row's `error_history`, the last 5, and
-`retry_count`). By error type (`_errors_by_type`) and of one run, "failures" counts every attempt;
+`retry_count`). By error type (`_ERRORS_BY_TYPE`, a job's rows together: a parked job retried by hand keeps its history, so an attempt can be on two) and of one run, "failures" counts every attempt;
 beside a number of jobs (overview, pipelines, time series: `pipeline_hourly` has no retries) those that
 ended failed. "Failed jobs" are the jobs whose latest outcome failed. An interval of an
 hour or more reads `pipeline_hourly`. A run's row (list and detail, live or history) carries

@@ -66,6 +66,16 @@ describe('error types', () => {
     expect(second).toMatchObject({ failures: 6, failed_jobs: 0, sample: null })
   })
 
+  it('are in the order of the jobs that failed, of one pipeline as of all', async () => {
+    const api = fakeApi()
+    const met = (error_type: string, failures: number, failed_jobs: number) => errorHistory({ error_type, failures, failed_jobs })
+    // As the route answers: most failures first, retried attempts among them.
+    api.db.history = history({ errors: { orders_sync: [met('TimeoutError', 90, 0), met('SourceError', 11, 1), met('OSError', 12, 1), met('KeyError', 9, 9)] } })
+    const order = ['KeyError', 'OSError', 'SourceError', 'TimeoutError']
+    for (const pipeline of ['orders_sync', '']) expect((await historyRead.errors('7d', 30, pipeline)).map((r) => r.error_type)).toEqual(order)
+    expect((await historyRead.pipelineErrors('orders_sync', '7d', 30)).map((r) => r.error_type)).toEqual(order.slice(0, 3))
+  })
+
   it('are a type once across pipelines, with when it failed and a count for each day', async () => {
     const api = fakeApi()
     const base = history()
