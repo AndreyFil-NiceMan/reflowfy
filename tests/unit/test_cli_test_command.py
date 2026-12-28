@@ -341,6 +341,23 @@ class TestResolvePipeline:
         assert result.exit_code == 2
         assert "Found: cli_outside_one, cli_outside_two" in result.output
 
+    def test_by_path_as_typed_inside_src(self, tmp_path, monkeypatch):
+        pipelines = tmp_path / "src" / "pipelines"
+        pipelines.mkdir(parents=True)
+        _two_pipelines_file(pipelines / "pair.py", "cli_src_one", "cli_src_two")
+        monkeypatch.chdir(tmp_path)
+        result = invoke("pipelines/pair.py", "--no-input")
+        assert result.exit_code == 2, result.output
+        assert "Found: cli_src_one, cli_src_two" in result.output
+
+    def test_a_name_wins_over_a_folder_called_the_same(self, tmp_path, monkeypatch):
+        _pipeline("cli_same_name")
+        (tmp_path / "cli_same_name").mkdir()
+        monkeypatch.chdir(tmp_path)
+        result = invoke("cli_same_name", "--no-input", "--dry-run")
+        assert result.exit_code == 0, result.output
+        assert "Testing cli_same_name" in result.output
+
     def test_missing_file(self):
         result = invoke("nowhere/missing.py", "--no-input")
         assert result.exit_code == 1
