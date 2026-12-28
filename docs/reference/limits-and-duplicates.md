@@ -8,7 +8,7 @@
 
 **Parked jobs.** A job whose records would take longer than `RECORD_RATE_PARK_SECONDS` (30; 0 turns it off; a value that is not a number stops the worker and the manager at startup) does not hold its worker: it sends a part, saves the rest, goes back to `pending`, and any worker sends the next part when its tokens are due. A worker lost in the middle sends that part again. A job with values JSON cannot hold (dates, decimals), or one that sends to another pipeline, is not parked and waits in its worker.
 
-`PATCH /executions/{id}/rate-limit` changes either rate while the run goes on.
+`PATCH /executions/{id}/rate-limit` changes either rate while the run goes on. In the console: **Change limits** on a running or paused run (its Overview and Configuration tabs).
 
 ## Content deduplication
 

@@ -35,7 +35,6 @@ Left for the owner to decide (kept as it was):
 - On/off variables accept different spellings: `ELASTIC_LOG_VERIFY_CERTS=1` leaves certificates
   unchecked.
 - `/run` ignores framework keys and `_` names in the params; the CLI and the schedules refuse them.
-- The three standalone Helm charts, which nothing uses.
 - The public run route lets a negative or infinite rate through.
 
 Bigger, not started: the worker's `execute_job` as a row of steps, and the console's side panels

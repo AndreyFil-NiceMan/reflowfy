@@ -30,7 +30,7 @@ untyped behavior, which is why every existing pipeline still works.
 """
 
 from dataclasses import dataclass
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Literal, Optional
 
 from typing_extensions import TypedDict, TypeVar
 
@@ -125,8 +125,15 @@ class Param:
     and therefore out of the API schema, validation and CLI prompts::
 
         step1_count: Annotated[int, Param(internal=True)]
+
+    ``format`` says that a ``str`` is a day (``"date"``: ``2026-12-27``) or a moment
+    (``"datetime"``: ``2026-12-27T15:30:00Z``, its time zone always given). Any other text is
+    refused before the run starts, and the hooks get the text as it was sent::
+
+        from_day: Required[Annotated[str, Param("First day to send", format="date")]]
     """
 
     description: str = ""
     default: Any = None
     internal: bool = False
+    format: Optional[Literal["date", "datetime"]] = None

@@ -181,7 +181,11 @@ def _query_parameter(p: Any) -> Parameter:
             default=default,
             annotation=annotated[annotation, validator, Query(description=description)],
         )
-    query = Query(... if p.required else shown, description=description)
+    query = Query(
+        ... if p.required else shown,
+        description=description,
+        json_schema_extra={"format": p.date_format.json_name} if p.date_format else None,
+    )
     return Parameter(p.name, Parameter.KEYWORD_ONLY, default=query, annotation=annotation)
 
 

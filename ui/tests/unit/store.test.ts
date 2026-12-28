@@ -222,6 +222,14 @@ describe('the mock stand-in', () => {
     await expect(store.resumeExecution(done.execution_id)).rejects.toThrow('Cannot resume a completed execution')
   })
 
+  it('changes the limits of a run that is going on, and only those given', async () => {
+    const { store, mock, state } = await mockStore()
+    const run = byState(mock, 'running')
+    await act(async () => store.changeLimits(run.execution_id, { rate_limit: 42 }))
+    expect(state().executions.find((x) => x.execution_id === run.execution_id)).toMatchObject({ rate_limit: 42, record_rate_limit: run.record_rate_limit })
+    await expect(store.changeLimits(byState(mock, 'completed').execution_id, { rate_limit: 1 })).rejects.toThrow('already completed (409)')
+  })
+
   it('retries failed jobs, all or those of one error type', async () => {
     const { store, mock, state } = await mockStore()
     const failed = byState(mock, 'failed', 'customer_sync')
@@ -696,12 +704,13 @@ describe('the Executions list query', () => {
     expect(ids({ sort: 'duration' })).toEqual(['b', 's', 'a'])
     expect(ids({ sort: 'pipeline', order: 'asc' })).toEqual(['a', 's', 'b'])
     expect(ids({ id: 'C0FF' })).toEqual(['s'])
+    expect(ids({ jobs: ['some'] })).toEqual(['s', 'a'])
     expect(mockRunCounts(runs, { ...EVERY_RUN, jobs: ['failed', 'none'], pipelines: ['x'] }, NOW)).toEqual({
       total: 1,
       pipelines: { x: 1, y: 1 },
       states: { failed: 1 },
       triggers: {},
-      jobs: { failed: 1, none: 0 },
+      jobs: { failed: 1, none: 0, some: 2 },
     })
   })
 

@@ -1,27 +1,4 @@
 {{/*
-Expand the name of the chart.
-*/}}
-{{- define "reflowfy.name" -}}
-{{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
-{{- end }}
-
-{{/*
-Create a default fully qualified app name.
-*/}}
-{{- define "reflowfy.fullname" -}}
-{{- if .Values.fullnameOverride }}
-{{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" }}
-{{- else }}
-{{- $name := default .Chart.Name .Values.nameOverride }}
-{{- if contains $name .Release.Name }}
-{{- .Release.Name | trunc 63 | trimSuffix "-" }}
-{{- else }}
-{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" }}
-{{- end }}
-{{- end }}
-{{- end }}
-
-{{/*
 Create chart name and version as used by the chart label.
 */}}
 {{- define "reflowfy.chart" -}}
@@ -216,7 +193,6 @@ Map the app SASL mechanism to the value KEDA's Kafka scaler expects
 {{- $m := .Values.kafka.sasl.mechanism | upper -}}
 {{- if eq $m "SCRAM-SHA-256" -}}scram_sha256
 {{- else if eq $m "SCRAM-SHA-512" -}}scram_sha512
-{{- else if eq $m "PLAIN" -}}plaintext
 {{- else -}}plaintext
 {{- end -}}
 {{- end }}
@@ -667,12 +643,14 @@ echo "Kafka is ready!"
 {{- end -}}
 
 {{/*
-Where a service's pods run, as whom, and the volumes they get.
+Where a service's pods run, as whom, and the volumes they get. Reflowfy's services never call the
+cluster's API, so they get no token for it unless asked.
 */}}
 {{- define "reflowfy.placement" -}}
 {{- with .serviceAccountName }}
 serviceAccountName: {{ . | quote }}
 {{- end }}
+automountServiceAccountToken: {{ .automountServiceAccountToken | default false }}
 {{- with .nodeSelector }}
 nodeSelector:
   {{- toYaml . | nindent 2 }}

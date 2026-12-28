@@ -111,6 +111,12 @@ keys. Every hook then receives `MyParams` instead of `Dict[str, Any]`, and `defi
 defaults, CLI prompts and the generated OpenAPI routes all follow from the same declaration. A
 hand-written `define_parameters()` override still wins.
 
+`format="date" | "datetime"` (last field of `Param` and `PipelineParameter`) is checked in
+`PipelineParameter.validate`, so every way in has it. A wrong declaration raises only in a params
+type. A hand-written one is first read after registration, where raising would stop the pipeline
+list for all: `problem()` returns the text, `project_problems()` lists it, `validate_parameters`
+refuses the runs. Read the format through `date_format`, which is None for a wrong one.
+
 **Declaring one is the recommended style, not a requirement.** A pipeline with no parameters of its
 own uses `AbstractPipeline[RuntimeParams]`, so nobody needs an empty TypedDict. Every pipeline under
 `pipelines/` and `tests/e2e/test_pipelines/` declares one; an unsubscripted `AbstractPipeline` (many

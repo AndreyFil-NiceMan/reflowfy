@@ -621,7 +621,7 @@ const RUN_FACETS = {
   triggers: { asked: (c: Call) => several(c.query.triggered_by), of: (e: A.ExecutionRow) => (e.triggered_by ? [String(e.triggered_by)] : []) },
   jobs: {
     asked: (c: Call) => several(c.query.jobs),
-    of: (e: A.ExecutionRow) => [...(Number(e.jobs_failed) > 0 ? ['failed'] : []), ...(e.state === 'completed' && e.total_jobs === 0 ? ['none'] : [])],
+    of: (e: A.ExecutionRow) => [...(Number(e.jobs_failed) > 0 ? ['failed'] : []), e.state === 'completed' && e.total_jobs === 0 ? 'none' : 'some'],
   },
 }
 type Facet = keyof typeof RUN_FACETS
@@ -955,6 +955,17 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
       e.jobs_failed = 0
       Object.assign(e, { completed_at: null, error_message: null, hooks_fired_at: null, hooks_finished_at: null, hook_error: null })
       return ok('POST /executions/{execution_id}/retry-failed', { execution_id: e.execution_id, requeued })
+    }
+    if (c.method === 'PATCH' && (hit = m(/^\/executions\/([^/]+)\/rate-limit$/))) {
+      const e = db.executions.find((x) => x.execution_id === decodeURIComponent(hit![1]))
+      if (!e) return json(404, { detail: 'Execution not found' })
+      if (['completed', 'failed', 'cancelled'].includes(String(e.state))) return json(409, { detail: `Execution '${e.execution_id}' is already finished` })
+      const b = c.body as A.ChangeRateLimits
+      const changed = (['rate_limit', 'record_rate_limit'] as const).filter((k) => k in b)
+      if (changed.length === 0) return json(422, { detail: 'Give rate_limit, record_rate_limit or both' })
+      // As the manager does: a lifted limit is kept as 0.
+      for (const k of changed) e[k] = b[k] ?? 0
+      return ok('PATCH /executions/{execution_id}/rate-limit', { execution_id: e.execution_id, changed })
     }
     if (c.method === 'PATCH' && (hit = m(/^\/executions\/([^/]+)\/state$/))) {
       const e = db.executions.find((x) => x.execution_id === decodeURIComponent(hit![1]))

@@ -153,6 +153,10 @@ the column (`DriveLoop._rate_now`, every pass and once a second inside a send ch
 ends), and planning's `set_rate_limit`/`set_record_rate_limit` no longer write over it (per column:
 a rate the PATCH left out, still NULL, planning fills).
 
+**In the console** (`ui/src/components/ChangeLimits.tsx`): a running or paused run, not a pending one
+(its own limits are not worked out yet, so the form would show "none"). It sends only the fields the
+reader changed, and warns when a record limit is set on an `ApiDestination`, whose batch jobs would fail.
+
 **A bucket is created with `INSERT … ON CONFLICT DO NOTHING`, then read**
 (`store/insert_missing.py`, `RateLimiter._create_state`): the PATCH and the drive loop both create a
 missing one, and a read first (`FOR UPDATE` locks no row that does not exist) let both insert it —
