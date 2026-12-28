@@ -32,6 +32,17 @@ class Platform(str, Enum):
     kubernetes = "kubernetes"  # Rancher (RKE2, K3s) or any other cluster: an Ingress
 
 
+def split_image(image: str) -> Tuple[str, str, str]:
+    """Repository, tag and digest of an image name; "" for one it does not have.
+
+    A colon before the last slash belongs to the registry's port.
+    """
+    name, _, digest = image.partition("@")
+    path, slash, last = name.rpartition("/")
+    last, _, tag = last.partition(":")
+    return f"{path}{slash}{last}", tag, digest
+
+
 def existing_database_disk(namespace: str) -> Optional[Tuple[str, str]]:
     """The disk size and storage class the release's PostgreSQL was created with; None when it
     has none yet.
@@ -333,7 +344,7 @@ def register(app: typer.Typer) -> None:
         busybox_image: str = typer.Option(
             "busybox:1.36", envvar="BUSYBOX_IMAGE", help="Busybox image for init containers"
         ),
-        namespace: str = typer.Option(
+        namespace: Optional[str] = typer.Option(
             None, envvar="NAMESPACE", help="Kubernetes namespace (or set NAMESPACE in .env)"
         ),
         image_pull_secret: Optional[str] = typer.Option(
@@ -491,15 +502,11 @@ def register(app: typer.Typer) -> None:
         try:
             chart_path = get_helm_chart_path()
         except FileNotFoundError as e:
-            console.print(f"❌ {e}", style="red")
-            raise typer.Exit(code=1)
+            fail(str(e))
         values = HelmValues(ctx, values_files, set_options, chart_path)
 
         if not values.get("kafka.external.bootstrapServers"):
-            console.print(
-                "❌ Kafka is required. Set --kafka or KAFKA_BOOTSTRAP_SERVERS in .env", style="red"
-            )
-            raise typer.Exit(code=1)
+            fail("Kafka is required. Set --kafka or KAFKA_BOOTSTRAP_SERVERS in .env")
 
         # Kafka SASL: when enabled and not using an existing secret, the chart needs a password
         kafka_sasl = values.is_on("kafka.sasl.enabled")
@@ -508,44 +515,36 @@ def register(app: typer.Typer) -> None:
             and not values.get("kafka.sasl.existingSecret")
             and not values.get("kafka.sasl.password")
         ):
-            console.print(
-                "❌ Kafka SASL is enabled but no password was provided. "
+            fail(
+                "Kafka SASL is enabled but no password was provided. "
                 "Set --kafka-password / KAFKA_SASL_PASSWORD, supply --kafka-existing-secret, "
                 "or disable SASL with --no-kafka-sasl.",
-                style="red",
             )
-            raise typer.Exit(code=1)
 
         deploy_postgres = values.is_on("postgresql.enabled")
         pg_route = values.is_on("postgresql.route.enabled")
         if platform is Platform.kubernetes and deploy_postgres and pg_route:
-            console.print(
-                "❌ --pg-route creates an OpenShift Route, which this platform does not have. Use "
+            fail(
+                "--pg-route creates an OpenShift Route, which this platform does not have. Use "
                 f"kubectl port-forward -n {namespace} svc/reflowfy-postgresql 5432:5432 instead, "
                 "and leave out --pg-route / POSTGRES_ROUTE_ENABLED / postgresql.route.enabled.",
-                style="red",
             )
-            raise typer.Exit(code=1)
         asks_for_ingress = any((api_host, manager_host, ingress_class, ingress_tls_secret))
         if platform is Platform.openshift and asks_for_ingress:
-            console.print(
-                "❌ --api-host, --manager-host, --ingress-class and --ingress-tls-secret configure "
+            fail(
+                "--api-host, --manager-host, --ingress-class and --ingress-tls-secret configure "
                 "an Ingress: add --platform kubernetes (or DEPLOY_PLATFORM=kubernetes in .env). On "
                 "OpenShift the Routes get their hosts from the cluster.",
-                style="red",
             )
-            raise typer.Exit(code=1)
         api_host = values.get("ingress.apiHost")
         manager_host = values.get("ingress.managerHost")
         tls_secret = values.get("ingress.tlsSecret")
         if asks_for_ingress and not (api_host or manager_host):
-            console.print(
-                "❌ An Ingress needs a host: add --api-host and/or --manager-host "
+            fail(
+                "An Ingress needs a host: add --api-host and/or --manager-host "
                 "(or INGRESS_API_HOST / INGRESS_MANAGER_HOST in .env).",
-                style="red",
             )
-            raise typer.Exit(code=1)
-        image_tag = tag or getattr(reflowfy, "__version__", "latest")
+        image_tag = tag or reflowfy.__version__
         services = {"api": "api", "reflow-manager": "reflowManager", "worker": "worker"}
         tags = [values.get(f"{key}.image.tag", image_tag, "tag") for key in services.values()]
         shown_tag = ", ".join(dict.fromkeys(map(str, tags)))
@@ -591,15 +590,21 @@ def register(app: typer.Typer) -> None:
 
         if deploy_postgres:
             if postgres_image:
-                repo, _, pg_tag = postgres_image.partition(":")
-                if ":" in postgres_image:
-                    repo, pg_tag = postgres_image.rsplit(":", 1)
+                repo, pg_tag, digest = split_image(postgres_image)
                 # Air-gapped: the TLS copy-certs init container defaults to
                 # bitnami/os-shell on Docker Hub. It only needs sh/cp/chmod, which the
                 # postgres image has, so reuse that image instead of pulling another.
+                ours = {"repository": repo, "tag": pg_tag or "latest"}
                 for image in ("postgresql.image", "postgresql.volumePermissions.image"):
-                    values.put(f"{image}.repository", repo, "postgres_image")
-                    values.put(f"{image}.tag", pg_tag or "latest", "postgres_image")
+                    for field, wanted in ours.items():
+                        values.put(f"{image}.{field}", wanted, "postgres_image")
+                    # The chart prefers a digest to the tag, so ours goes only with the image
+                    # it pins; blank, it replaces one of a values file.
+                    pinned = all(
+                        str(values.get(f"{image}.{field}", wanted, "postgres_image")) == wanted
+                        for field, wanted in ours.items()
+                    )
+                    values.put(f"{image}.digest", digest if pinned else "", "postgres_image")
                     # Else the chart puts its own registry in front of the custom repository
                     values.put(f"{image}.registry", "", "postgres_image")
                 # Enable insecure images to bypass Bitnami's check for unrecognized images
@@ -624,13 +629,11 @@ def register(app: typer.Typer) -> None:
             # password - it would publish the DB on the public apps domain.
             if pg_route:
                 if not (password or values.sets(f"{auth}.existingSecret")):
-                    console.print(
-                        "❌ --pg-route requires --postgres-password (or POSTGRES_PASSWORD in .env): "
+                    fail(
+                        "--pg-route requires --postgres-password (or POSTGRES_PASSWORD in .env): "
                         "the Route publishes PostgreSQL on the cluster's public apps domain, and the "
                         "chart default password is committed to the repo.",
-                        style="red",
                     )
-                    raise typer.Exit(code=1)
                 console.print("🐘 Exposing PostgreSQL via a passthrough Route", style="blue")
                 values.put("postgresql.route.enabled", "true", "pg_route")
                 # The passthrough Route needs a TLS-speaking server. TLS is off by
@@ -642,10 +645,7 @@ def register(app: typer.Typer) -> None:
         else:
             db_url = os.getenv("DATABASE_URL")
             if not db_url and not values.get("postgresql.external.host"):
-                console.print(
-                    "❌ DATABASE_URL is required when DEPLOY_POSTGRES is false.", style="red"
-                )
-                raise typer.Exit(code=1)
+                fail("DATABASE_URL is required when DEPLOY_POSTGRES is false.")
 
             try:
                 url = urlparse(db_url or "")

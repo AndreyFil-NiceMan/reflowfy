@@ -947,10 +947,12 @@ def gate_second_review(notes: str | None) -> tuple[bool, str]:
     stop = too_many_rounds("second-review")
     if stop:
         return False, stop
-    ok, detail = review_from_notes(notes, "second reader", "second-review")
-    if ok and REVIEW_NOTES.is_file() and REVIEW_NOTES.read_text() == (ROOT / notes).read_text():
+    # Before it is recorded: as a round that passed, it set the count of failed ones back.
+    given = ROOT / notes
+    first = REVIEW_NOTES.read_text() if REVIEW_NOTES.is_file() else None
+    if given.is_file() and given.read_text() == first:
         return False, f"{notes} is the first review again"
-    return ok, detail
+    return review_from_notes(notes, "second reader", "second-review")
 
 
 def gate_ponytail(files: list[str], notes: str | None) -> tuple[bool, str]:

@@ -27,6 +27,17 @@ def test_by_path_inside_the_project(proj, target):
     assert "Testing plain" in result.out
 
 
+def test_from_the_root_as_from_inside_src(proj):
+    """What works inside src/ works in the root: the short path, and a name that a folder of
+    the root has too."""
+    (proj.path / "plain").mkdir()
+    for target in ("pipelines/plain.py", "plain"):
+        for cwd in (proj.path, proj.path / "src"):
+            result = proj.cli("test", target, "--no-input", "--dry-run", cwd=cwd)
+            assert result.code == 0, str(result)
+            assert "Testing plain" in result.out
+
+
 def test_by_path_from_a_subfolder(proj):
     """Run from src/pipelines: discovery still finds the project (and its transformations)."""
     result = proj.cli(

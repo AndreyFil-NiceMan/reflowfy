@@ -75,7 +75,8 @@ async def benchmark(engine, rate):
                     SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]),
                 ),
                 patch.object(drive_loop.asyncio, "sleep", sleep),
-                patch.object(drive_loop, "utc_now", lambda: now),
+                patch.object(drive_loop, "bucket_now", lambda db: now),
+                patch.object(drive_loop, "database_now", lambda db: now),
                 patch.dict(os.environ, REFLOWFY_RATE_SCHEDULER="1"),
             ):
                 state = drive_loop.LoopState(progress_at=0, warned_at=0)

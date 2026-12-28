@@ -30,6 +30,16 @@ def test_single_non_numeric_value_becomes_a_one_element_list():
     assert list_param().coerce("abc") == ["abc"]
 
 
+def test_the_words_of_a_flag():
+    flag = PipelineParameter(name="dry_run", param_type=bool)
+    assert [flag.coerce(word) for word in ("Yes", "1", "off", "maybe")] == [
+        True,
+        True,
+        False,
+        "maybe",
+    ]
+
+
 def test_json_scalar_true_is_not_mistaken_for_a_list():
     assert list_param().coerce("true") == ["true"]
 

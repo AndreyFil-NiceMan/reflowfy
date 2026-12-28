@@ -77,8 +77,8 @@ without a limit). Map: `docs/features/record-rate-in-flight.toml`.
 **A long limited job parks between slices** (`worker/parking.py`, since 2026-12-20): a worker runs
 one message at a time, so 1000 records in one job at 1/min held a worker ~17 h (and a Kafka
 partition behind it, and every rebalance of the group). A job whose records take longer than
-`RECORD_RATE_PARK_SECONDS` (30, worker env; 0 = never; 10 on the e2e and distributed stacks) at the
-run's rate: the first delivery saves the plan (`jobs.parked_records`, deferred: transformed records,
+`RECORD_RATE_PARK_SECONDS` (30, worker env, the manager's for local runs; 0 = never; not a number: the worker and the manager do not
+start; 10 on the e2e and distributed stacks) at the run's rate: the first delivery saves the plan (`jobs.parked_records`, deferred: transformed records,
 the runtime params the steps left, the start requests so far) **before** it sends, sends one slice
 (`slice_size`: that many seconds of tokens, at least one record, a fan-out counts per destination),
 and parks: `pending`, `attempts` 0, `parked_sent` = position, `next_attempt_at` = next token − 2 s
@@ -152,6 +152,10 @@ lifted one as `0`, so a resume does not fall back to the pipeline's) and
 the column (`DriveLoop._rate_now`, every pass and once a second inside a send chunk, which a change
 ends), and planning's `set_rate_limit`/`set_record_rate_limit` no longer write over it (per column:
 a rate the PATCH left out, still NULL, planning fills).
+
+**In the console** (`ui/src/components/ChangeLimits.tsx`): a running or paused run, not a pending one
+(its own limits are not worked out yet, so the form would show "none"). It sends only the fields the
+reader changed, and warns when a record limit is set on an `ApiDestination`, whose batch jobs would fail.
 
 **A bucket is created with `INSERT … ON CONFLICT DO NOTHING`, then read**
 (`store/insert_missing.py`, `RateLimiter._create_state`): the PATCH and the drive loop both create a

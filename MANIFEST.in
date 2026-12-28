@@ -10,11 +10,6 @@ recursive-include reflowfy/templates *
 recursive-include reflowfy/agent/content *.md
 include reflowfy/templates/.env.template
 
-# Include Dockerfiles
-include Dockerfile.*
-include docker-compose.yml
-include docker-compose.*.yml
-
 # The built web console (scripts/build_ui.sh), served by the API at /ui
 recursive-include reflowfy/ui_dist *
 

@@ -171,6 +171,16 @@ async def test_startup_fails_loudly_when_the_database_never_comes_up(startup_spi
     assert "recover" not in startup_spies["order"]
 
 
+async def test_a_bad_park_time_stops_the_manager_before_it_recovers_runs(
+    startup_spies, monkeypatch
+):
+    """A run in local mode parks its jobs in the manager."""
+    monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", "30s")
+    with pytest.raises(ValueError, match="RECORD_RATE_PARK_SECONDS"):
+        await app_module._startup()
+    assert "recover" not in startup_spies["order"]
+
+
 def test_pipeline_runner_factory_builds_on_a_fresh_session(factory):
     runner = app_module._pipeline_runner_factory()
     assert isinstance(runner, PipelineRunner)

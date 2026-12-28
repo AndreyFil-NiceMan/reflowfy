@@ -1,9 +1,8 @@
 """Starting an execution, the same way from every entry point.
 
 ``POST /run``, ``run_pipeline`` (chaining from a hook), the cron scheduler and the DLQ
-all start executions. Each used to check the pipeline and its params in its own way
-(the scheduler not at all) and to carry its own fallback for marking a crashed run
-``failed``; these two functions are now the only copies.
+all start executions. The check that a pipeline and its params can run, the thread a run
+goes on, and how a run that crashed ends ``failed`` are here once, for all of them.
 """
 
 import logging

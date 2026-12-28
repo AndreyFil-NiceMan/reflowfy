@@ -65,7 +65,7 @@ paths:
   `utc_in(seconds)` for leases and `next_attempt_at` (a worker running ahead delayed every retry). A
   requeued job gets `next_attempt_at = now`, never NULL, or the mark of its old send takes it for
   sent. Every `completed_at` (jobs: the worker's outcome, cancel, the lease sweep,
-  `update_job_state`; executions: any terminal transition, and `started_at`) and
+  `fail_unsendable`; executions: any terminal transition, and `started_at`) and
   `pipeline_starts.updated_at` (default/onupdate, index `idx_pipeline_starts_updated_at`) and
   `error_history[].at` (from the job's claim, `JobStats.earlier`; none for a job that was not
   claimed) are written as `store/db_clock.utc_now()` — the database's `timezone('UTC',
@@ -120,7 +120,8 @@ its size, `KafkaDispatcher._send` sends it again as `schema_version` 3: everythi
 `job_params` and `metadata.runtime_params`, so what is added at send time (`total_batches`,
 `record_budget`) still travels. The consumer reads the rest from `jobs.job_payload`
 (`JobStore.load_payload`, which waits out a database outage like the claim) and goes on as with any
-message. Only a refused reference fails the job (`job_unsendable`).
+message. Only a refused reference fails the job (`job_unsendable`), and only while no worker has started it
+and it is not cancelled (`fail_unsendable`).
 
 **Upgrade the workers before the manager**: a worker from before logs `message_bad_schema` and skips
 a version 3 message without claiming its job, which is sent again after `JOB_DISPATCH_LEASE_SECONDS`

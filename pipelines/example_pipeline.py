@@ -36,7 +36,8 @@ class ExamplePipeline(AbstractPipeline[RuntimeParams]):
     name = "example_pipeline"
     rate_limit = 50
 
-    # Declare parameters on ExampleParams above; define_parameters() is derived.
+    # For parameters, subclass RuntimeParams and name that class in the brackets above
+    # (elastic_test_pipeline.py does).
 
     def define_source(self, runtime_params):
         """Configure your source."""

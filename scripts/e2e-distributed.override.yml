@@ -50,6 +50,7 @@ services:
         condition: service_healthy
     environment:
       # With options, in libpq's names, as a deployment on a database of its own has.
+      # E2E_DB_LOGIN is not a setting: SonarCloud fails a pull request on a login written in a URL.
       DATABASE_URL: postgresql://${E2E_DB_LOGIN:-reflowfy:reflowfy}@postgres:5432/reflowfy?sslmode=prefer&connect_timeout=10&application_name=e2e-worker&keepalives=1
       KAFKA_BOOTSTRAP_SERVERS: 'reflofy-e2e-kafka:29092'
       KAFKA_TOPIC: reflow.jobs

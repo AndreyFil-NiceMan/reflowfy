@@ -193,11 +193,8 @@ class PushPipeline(_Base[P]):
         """The shared parameter rules, plus: ``records`` is a non-empty list."""
         errors = super().validate_parameters(runtime_params)
         records: Any = runtime_params.get(RECORDS_PARAM)
-        if records is not None:
-            if not isinstance(records, list):
-                errors.append(f"Parameter '{RECORDS_PARAM}' must be a list")
-            elif len(cast(List[Any], records)) == 0:
-                errors.append(f"Parameter '{RECORDS_PARAM}' must not be empty")
+        if isinstance(records, list) and not records:
+            errors.append(f"Parameter '{RECORDS_PARAM}' must not be empty")
         return errors
 
     def validate_params_alone(self, runtime_params: Dict[str, Any]) -> List[str]:

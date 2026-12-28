@@ -5,8 +5,10 @@ subprocess.run are replaced and the argv they would have received is asserted.
 """
 
 import importlib.util
+import os
 import stat
 import subprocess
+import sys
 import warnings
 from pathlib import Path
 from typing import Any, Dict, Iterator, List
@@ -25,7 +27,6 @@ from reflowfy.cli.commands import check as check_mod
 from reflowfy.cli.commands import run as run_mod
 from reflowfy.cli.main import app
 from reflowfy.cli.utils import console
-import reflowfy.cli.project as project_mod
 
 runner = CliRunner()
 
@@ -58,7 +59,9 @@ def cli(*args: str, **kwargs: Any) -> Any:
 def docker(monkeypatch, tmp_path) -> MagicMock:
     client = MagicMock()
     monkeypatch.setattr(build_mod, "docker", client)
-    monkeypatch.setattr(build_mod, "get_dockerfiles_path", lambda: Path("/dockerfiles"))
+    monkeypatch.setattr(
+        build_mod, "dockerfile_path", lambda service: Path(f"/dockerfiles/Dockerfile.{service}")
+    )
     return client
 
 
@@ -337,6 +340,65 @@ class TestNew:
     def _project(self, tmp_path) -> None:
         (tmp_path / "src" / "pipelines").mkdir(parents=True)
 
+    def test_a_new_pipeline_goes_where_the_services_look(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("PIPELINE_MODULE", "etl.flows")
+        (tmp_path / "src" / "etl" / "flows").mkdir(parents=True)
+
+        assert cli("new", "pipeline", "orders").exit_code == 0
+        assert cli("new", "source", "orders").exit_code == 0
+
+        assert (tmp_path / "src" / "etl" / "flows" / "orders.py").is_file()
+        assert (tmp_path / "src" / "sources" / "orders.py").is_file()
+
+    def test_a_blank_pipeline_module_is_none(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("PIPELINE_MODULE", "")
+        assert cli("new", "pipeline", "orders").exit_code == 0
+        assert (tmp_path / "src" / "pipelines" / "orders.py").is_file()
+        assert "PIPELINE_MODULE" not in (tmp_path / "tests" / "test_orders.py").read_text()
+
+    @pytest.mark.parametrize("module", ["etl.flows", None])
+    def test_the_starter_test_finds_the_pipeline(self, tmp_path, monkeypatch, module):
+        """pytest does not read .env: with PIPELINE_MODULE there, it looked in `pipelines`."""
+        folder = tmp_path.joinpath("src", *(module or "pipelines").split("."))
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "__init__.py").touch()  # as `init` makes it
+        monkeypatch.delenv("PIPELINE_MODULE", raising=False)
+        with monkeypatch.context() as read_from_env:
+            if module:
+                read_from_env.setenv("PIPELINE_MODULE", module)
+            assert cli("new", "pipeline", "orders").exit_code == 0
+        assert (folder / "orders.py").is_file()
+
+        # The project before this repository, which has a pipelines/ too.
+        path = os.pathsep.join([str(tmp_path / "src"), str(utils.get_package_path().parent)])
+        done = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],
+            cwd=tmp_path,
+            env={**os.environ, "PYTHONPATH": path},
+            capture_output=True,
+            text=True,
+        )
+
+        assert "1 xfailed" in done.stdout, done.stdout + done.stderr
+
+    @pytest.mark.parametrize("command", [["new", "pipeline", "orders"], ["init", "--no-lock"]])
+    def test_files_are_utf_8_whatever_the_locale(self, tmp_path, command):
+        """As on Windows, whose own encoding is not UTF-8: there the text was written in it."""
+        env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+        env["PYTHONIOENCODING"] = "utf-8"  # what the terminal shows is not the question
+        done = subprocess.run(
+            [sys.executable, "-m", "reflowfy.cli.main", *command],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+
+        assert done.returncode == 0 and "Could not" not in done.stdout, done.stdout + done.stderr
+        texts = [p.read_text(encoding="utf-8") for p in tmp_path.rglob("*") if p.is_file()]
+        assert any("—" in text for text in texts)
+
     def test_new_pipeline_writes_a_typed_registering_pipeline(self, tmp_path, isolated_registry):
         result = cli("new", "pipeline", "order_sync")
         assert result.exit_code == 0, result.output
@@ -585,22 +647,6 @@ class TestInit:
         assert (tests / "conftest.py").read_text() == "# my conftest\n"
         assert (tests / "test_my_pipeline.py").read_text() == "# my test\n"
 
-    def test_falls_back_when_templates_are_missing(self, tmp_path, monkeypatch):
-        empty = tmp_path / "no_package"
-        empty.mkdir()
-        monkeypatch.setattr(project_mod, "get_package_path", lambda: empty)
-
-        result = cli("init", "proj", "--name", "fallback_pipe")
-
-        assert result.exit_code == 0, result.output
-        assert "Could not load pipeline template" in result.output
-        text = (tmp_path / "proj" / "src" / "pipelines" / "fallback_pipe.py").read_text()
-        assert "class FallbackPipe(AbstractPipeline):" in text
-        assert 'name = "fallback_pipe"' in text
-        compile(text, "fallback_pipe.py", "exec")
-        assert not (tmp_path / "proj" / ".env").exists()
-        assert "Could not create tests" in result.output
-
     FOLDERS = ("pipelines", "sources", "destinations", "transformations", "queries")
 
     def test_a_folder_already_there_says_exists(self, tmp_path):
@@ -701,13 +747,21 @@ class TestUtils:
         with pytest.raises(FileNotFoundError, match="Helm chart not found"):
             utils.get_helm_chart_path()
 
-    @pytest.mark.parametrize("dockerfile", ["Dockerfile.api", "Dockerfile.reflow-manager"])
-    def test_dockerfiles_from_project(self, tmp_path, dockerfile):
-        (tmp_path / dockerfile).write_text("FROM x\n")
-        assert utils.get_dockerfiles_path() == Path(".")
+    @pytest.mark.parametrize("own", ["api", "reflow-manager", "worker"])
+    def test_each_image_is_built_from_the_projects_dockerfile_or_the_packages(
+        self, tmp_path, monkeypatch, own
+    ):
+        (tmp_path / f"Dockerfile.{own}").write_text("FROM x\n")
+        client = MagicMock()
+        monkeypatch.setattr(build_mod, "docker", client)
 
-    def test_dockerfiles_from_package_templates(self):
-        assert utils.get_dockerfiles_path() == utils.get_package_path() / "templates"
+        assert cli("build", "--registry", "reg.local", "--no-push").exit_code == 0
+
+        templates = utils.get_package_path() / "templates"
+        files = [call.kwargs["file"] for call in client.build.call_args_list]
+        assert files == [
+            name if name == f"Dockerfile.{own}" else str(templates / name) for name in DOCKERFILES
+        ]
 
 
 class TestBaseImage:

@@ -8,7 +8,19 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from itertools import islice
 from math import ceil
-from typing import Any, Callable, Dict, Generator, Iterator, List, NamedTuple, Optional, Tuple, cast
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Generator,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Set,
+    Tuple,
+    cast,
+)
 
 from elasticsearch import Elasticsearch
 from elasticsearch.exceptions import ApiError
@@ -46,6 +58,9 @@ DEFAULT_PIT_KEEP_ALIVE = "30m"
 # paging of one job (seconds to minutes), and is refreshed by every page.
 RANGE_JOB_PIT_KEEP_ALIVE = "5m"
 
+# Most jobs docs_per_job plans.
+DEFAULT_MAX_SLICES = 1024
+
 WINDOW_SNAPSHOT = "snapshot"
 WINDOW_RANGE = "range"
 
@@ -65,7 +80,8 @@ INTEGER_FIELD_TYPES = frozenset({"long", "integer", "short", "byte", "date"})
 HISTOGRAM_BUCKETS = 50_000
 
 # Rounds of splitting the buckets that alone hold more than a window (skewed data,
-# e.g. most documents in the last day of a year). One request per round.
+# e.g. most documents in the last day of a year). Usually one request per round, more when
+# there are too many such buckets for one.
 HISTOGRAM_REFINE_ROUNDS = 3
 
 # Documents per request of ElasticSource.find_ids: half the default max_result_window.
@@ -87,6 +103,9 @@ CLIENT_SETTINGS = frozenset(inspect.signature(Elasticsearch.__init__).parameters
 }
 
 logger = get_logger(__name__)
+
+# The indexes whose reads were said to ignore the ``size`` of a query, in this process.
+_sized: Set[str] = set()
 
 
 def _body(response: Any) -> Dict[str, Any]:
@@ -165,7 +184,7 @@ def _client_settings(config: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _pit_keep_alive(config: Dict[str, Any]) -> str:
-    """Read the PIT keep_alive, tolerating job payloads serialized before it existed."""
+    """The PIT keep_alive; None or empty is the default."""
     return str(config.get("pit_keep_alive") or DEFAULT_PIT_KEEP_ALIVE)
 
 
@@ -717,7 +736,21 @@ class ElasticSource(ConnectedSource[Elasticsearch]):
         checked = with_positive_ints("elastic_source", config, *given)
         if config.get("num_slices") is not None:  # 0 is one job
             checked["num_slices"] = int(config["num_slices"])
+        base_query = config.get("base_query")
+        if isinstance(base_query, dict) and "size" in base_query:
+            # The page size is the source's ``size``; the client refuses a second one.
+            checked["base_query"] = {
+                k: v for k, v in cast(Dict[str, Any], base_query).items() if k != "size"
+            }
         return checked
+
+    def _warn_of_a_size(self) -> None:
+        _sized.add(str(self.config["index"]))
+        logger.warning(
+            "elastic source: size in base_query is ignored: every matching document is read. "
+            "size= of the source is the page size; fetch(params, limit=1) reads one document",
+            extra={"event": "source_option_ignored"},
+        )
 
     def connection_settings(self, config: Dict[str, Any]) -> Dict[str, Any]:
         """The arguments of the ``Elasticsearch`` client."""
@@ -859,6 +892,11 @@ class ElasticSource(ConnectedSource[Elasticsearch]):
         path = _composite_path(resolved["base_query"])
         if path:
             return self._fetch_composite(client, resolved, path, limit)
+        # Planning says it for a pipeline's own source, but a lookup in a step is not planned.
+        # Not kept on the source: a step's fetch is remembered by what the source holds, and a
+        # per-record step builds a source for each record.
+        if "size" in (self.config["base_query"] or {}) and str(self.config["index"]) not in _sized:
+            self._warn_of_a_size()
         pit_id, window = resolved.get("pit_id"), resolved.get("window")
         if "search_after" in resolved["base_query"] and not pit_id:
             return self._fetch_search_after(client, resolved, limit)
@@ -930,8 +968,7 @@ class ElasticSource(ConnectedSource[Elasticsearch]):
         ponytail: no PIT, so the caller's ``sort`` must end in a unique
         tiebreaker (e.g. ``_doc`` or an id) or ties can repeat/skip across pages.
         """
-        # The client refuses a size in the query beside the page's.
-        body = {k: v for k, v in resolved["base_query"].items() if k != "size"}
+        body = resolved["base_query"]
         if not body.get("sort"):
             raise SourceError(
                 "elasticsearch",
@@ -1091,10 +1128,6 @@ class ElasticSource(ConnectedSource[Elasticsearch]):
             extra={"event": "source_planned", "source_type": "elastic", "jobs_planned": pages},
         )
 
-    def _count_documents(self, client: Any, resolved: Dict[str, Any]) -> int:
-        """Return how many documents the base query matches (metadata only)."""
-        return self._count(client, resolved, _matching(resolved.get("base_query") or {}))
-
     @staticmethod
     def _count(client: Any, resolved: Dict[str, Any], matching: Dict[str, Any]) -> int:
         """How many documents match ``matching`` (:func:`_matching`)."""
@@ -1155,7 +1188,7 @@ class ElasticSource(ConnectedSource[Elasticsearch]):
         key = _first_sort_key(resolved["base_query"])
         field, order = key.field, key.order
         docs_per_job: int = resolved["docs_per_job"]
-        max_slices: int = resolved.get("max_slices", 1024)
+        max_slices: int = resolved.get("max_slices") or DEFAULT_MAX_SLICES
         if _is_one_job(count, docs_per_job, max_slices):
             yield self  # one job, no range: it reads every document
             return
@@ -1358,10 +1391,9 @@ class ElasticSource(ConnectedSource[Elasticsearch]):
 
         One request finds the field's min/max, one buckets the range into
         ``HISTOGRAM_BUCKETS`` equal-width buckets; then up to ``HISTOGRAM_REFINE_ROUNDS``
-        requests split, all at once, every bucket that alone holds more than a window.
-        Walking the buckets in value order, an edge goes after the bucket that brings
-        the running count to ``window_size``. Edges sit on bucket edges, so the windows
-        are exact partitions of the axis whatever the bucket counts.
+        rounds split every bucket that alone holds more than a window, as many per request
+        as fit under the bucket cap. :func:`_cut_buckets` places the edges, inside a bucket
+        where a window needs only part of it.
         """
         index, field = resolved["index"], key.field
         try:
@@ -1434,9 +1466,9 @@ class ElasticSource(ConnectedSource[Elasticsearch]):
           ``docs_per_job=1`` gives exactly one doc per job, no empty jobs). The
           windows are cut by one ``search_after`` pre-scan of the sort keys, so
           this scales past ``index.max_result_window`` unlike ``from``/``size``.
-        - ``docs_per_job`` unset → legacy **sliced scroll** with ``num_slices``
-          (config, default 1). Elastic hash-partitions docs across slices, so
-          slice sizes are uneven — fine for parallelism, not for exact sizing.
+        - ``docs_per_job`` unset → ``num_slices`` (config, default 1) **slices of one
+          PIT**. Elastic hash-partitions docs across slices, so slice sizes are uneven —
+          fine for parallelism, not for exact sizing.
 
         No documents are fetched here — the query is counted first, so a query
         matching no documents yields no jobs. A single job yields ``self``.
@@ -1463,8 +1495,10 @@ class ElasticSource(ConnectedSource[Elasticsearch]):
             else:
                 yield self  # one job pages the whole aggregation into memory
             return
+        if "size" in (self.config["base_query"] or {}):
+            self._warn_of_a_size()
         client = source._get_client()
-        count = self._count_documents(client, resolved)
+        count = self._count(client, resolved, _matching(resolved["base_query"] or {}))
         if count == 0:
             return
 
@@ -1472,7 +1506,7 @@ class ElasticSource(ConnectedSource[Elasticsearch]):
             yield from self._split_range_windows(client, resolved, count)
             return
         if docs_per_job:
-            max_slices: int = resolved.get("max_slices", 1024)
+            max_slices: int = resolved.get("max_slices") or DEFAULT_MAX_SLICES
             if _is_one_job(count, docs_per_job, max_slices):
                 yield self
                 return
@@ -1483,7 +1517,7 @@ class ElasticSource(ConnectedSource[Elasticsearch]):
             )
             return
 
-        num_slices: int = resolved.get("num_slices", 1)
+        num_slices: int = resolved.get("num_slices") or 1
         if num_slices <= 1:
             yield self
             return
@@ -1585,7 +1619,7 @@ def elastic_source(
     auth: Optional[Tuple[str, str]] = None,
     verify_certs: bool = True,
     docs_per_job: Optional[int] = None,
-    max_slices: int = 1024,
+    max_slices: int = DEFAULT_MAX_SLICES,
     pit_keep_alive: str = DEFAULT_PIT_KEEP_ALIVE,
     window_mode: str = WINDOW_SNAPSHOT,
     retry: Optional[RetryConfig] = None,

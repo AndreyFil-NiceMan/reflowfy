@@ -73,6 +73,11 @@ query cannot split: arrays in the sort field (`_check_one_value_each`), a `searc
 integer types an edge does not fit. A count takes the query's `min_score` and `runtime_mappings` too
 (`_matching`, `_count`).
 
+A `size` inside `base_query` is dropped in `_checked_config` (the client refuses it beside the
+page's) and `source_option_ignored` warns: at planning, and once per process and index for a lookup
+in a step. Every match is read, as the count says. A source holds no state of a fetch: a step's
+fetches are remembered by `vars(source)`.
+
 ## Custom sources
 
 **A built-in source that holds a client** subclasses `ConnectedSource`; a new key of a slice goes in
@@ -87,8 +92,8 @@ returns a copy with a client of its own when a template changed them (`disconnec
 A `BaseSource` subclass in the user's project runs on workers like a built-in one: every
 concrete subclass registers itself in `SourceFactory` under its class name when the class is
 defined (`BaseSource.__init_subclass__`; abstract ones are skipped), and discovery imports the
-module on every service. A source needs `fetch` and `health_check`, and usually `split`
-(default: one job). `fetch` may return a list, a tuple, `None` (an empty slice) or any
+module on every service. A source needs `fetch`, and usually `split`
+(default: one job); `health_check` is optional and no run calls it. `fetch` may return a list, a tuple, `None` (an empty slice) or any
 iterable — a generator that `yield`s rows works — and `materialize_fetch`
 (`sources/base.py`) consumes it into a list in the worker thread
 (`job_runner.fetch_records`); anything else (a dict, a str, a coroutine) raises
@@ -190,4 +195,6 @@ before any wrapping (and the wrappers put `)` on a new line, so a trailing `--` 
 harmless); `fetch(limit=n)` is `fetchmany(n)`. Unless `connect_args` or the URL sets them,
 PostgreSQL drivers get `connect_timeout` 10 s and TCP keepalives, MySQL ones the connect timeout
 (`_connect_args`). `split()` disposes its engine when planning ends (not a database in memory).
+Without `id_column` planning asks for one row (`_first_row_probe`): with a `LIMIT 1` around the
+query, but on SQL Server and Oracle, which have none, by the query as written.
 `id_column` values are floored and text ids refused. Tests: `tests/unit/sources/test_sql_binds.py`.

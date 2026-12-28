@@ -9,7 +9,6 @@ import logging
 from typing import Any, Dict
 
 from reflowfy.observability.context import bind_log_context
-from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.store.db_clock import database_now
 from reflowfy.store.db_errors import PERMANENT_DB_ERRORS, TRANSIENT_DB_ERRORS, next_backoff
 from reflowfy.store.states import JobState, ExecutionState
@@ -66,7 +65,7 @@ class Recovery(DriveLoop):
                 "Execution not found, skipping resume", extra={"event": "resume_skipped"}
             )
             return
-        if execution.state in ExecutionManager.TERMINAL_STATES:
+        if execution.state in ExecutionState.TERMINAL:
             # Settled while this resume was queued (e.g. /cancel after /resume):
             # driving it would finalize it again and overwrite "cancelled".
             logger.info(

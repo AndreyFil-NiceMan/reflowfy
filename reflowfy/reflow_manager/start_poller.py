@@ -19,9 +19,11 @@ from typing import Any, Callable, Dict, List, Optional
 from sqlalchemy.orm import Session
 
 from reflowfy.core.runtime_params import RECORDS_PARAM
+from reflowfy.core.secrets import mask_error_text
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager.database import SessionLocal
 from reflowfy.reflow_manager.periodic import PeriodicTask
+from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.reflow_manager.start import StagedRun, stage_execution, start_staged
 from reflowfy.store.db_clock import database_now
 from reflowfy.store.models import Execution, PipelineStart
@@ -58,7 +60,7 @@ class PipelineStartPoller(PeriodicTask):
 
     def __init__(
         self,
-        pipeline_runner_factory: Callable[..., Any],
+        pipeline_runner_factory: Callable[[], PipelineRunner],
         interval: Optional[float] = None,
     ):
         super().__init__()
@@ -127,7 +129,8 @@ class PipelineStartPoller(PeriodicTask):
             )
         except Exception as exc:
             row.status = PipelineStartStatus.FAILED
-            row.error = str(exc)[:2000]
+            # Masked before the cut, which can part a password from the "@" it is known by.
+            row.error = (mask_error_text(str(exc)) or "")[:2000]
             row.started_at = now
             logger.warning(
                 "Child pipeline %s not started: %s",

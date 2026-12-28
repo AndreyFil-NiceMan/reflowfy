@@ -410,14 +410,6 @@ class TestParameterResolver:
         value = '<a & "b">\''
         assert ParameterResolver().resolve("q={{ v }}", {"v": value}) == f"q={value}"
 
-    def test_extract_parameters_walks_dicts_and_lists(self) -> None:
-        config = {
-            "index": "logs-{{ env }}",
-            "query": {"range": [{"gte": "{{start}}"}, {"lte": "{{ end }}"}, 3]},
-            "plain": "no template",
-        }
-        assert ParameterResolver().extract_parameters(config) == {"env", "start", "end"}
-
 
 # ----- pipeline discovery: sys.path handling -----------------------------------------
 

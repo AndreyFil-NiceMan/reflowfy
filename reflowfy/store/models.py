@@ -16,7 +16,7 @@ from sqlalchemy import (
 )
 from reflowfy.core.runtime_params import RECORDS_PARAM
 from reflowfy.store.db_clock import host_now, utc_now
-from reflowfy.store.storable import StorableText
+from reflowfy.store.storable import ErrorText, StorableText
 from reflowfy.store.states import DLQStatus, JobState, PipelineStartStatus, ScheduleEnabled
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -60,7 +60,7 @@ class Execution(Base):
     # column stays None until its next move to running (a resume or /retry-failed), which
     # it then reports.
     started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    error_message: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(ErrorText, nullable=True)
     # Deferred: loaded only when read. A PushPipeline's runtime_params hold every pushed
     # record (40 MB for 200k), and the manager reads the row about once a second to check
     # its state; loading this with it made Postgres serve (and the manager decode) the
@@ -99,7 +99,7 @@ class Execution(Base):
     # Lifecycle hooks: when they were fired (exactly once per terminal state, claimed by
     # setting this), and what went wrong in them. Never changes `state`.
     hooks_fired_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    hook_error: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
+    hook_error: Mapped[Optional[str]] = mapped_column(ErrorText, nullable=True)
     hooks_finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     # The execution that started this one (run_pipeline from a hook, or start_pipeline /
     # pipeline_destination from one of its jobs), if any.
@@ -269,8 +269,8 @@ class Job(Base):
 
     # Worker results
     processed_records: Mapped[int] = mapped_column(Integer, default=0)
-    error_message: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
-    error_traceback: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(ErrorText, nullable=True)
+    error_traceback: Mapped[Optional[str]] = mapped_column(ErrorText, nullable=True)
     stats: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
@@ -364,7 +364,7 @@ class DLQJob(Base):
     rate_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     record_rate_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     reason: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
-    error_message: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(ErrorText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
         default=host_now,
@@ -420,7 +420,7 @@ class DLQJobArchive(Base):
     rate_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     record_rate_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     reason: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
-    error_message: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(ErrorText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     archived_at: Mapped[datetime] = mapped_column(
         DateTime,
@@ -488,7 +488,7 @@ class FailedRecord(Base):
     record_key: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     transformation: Mapped[str] = mapped_column(StorableText, nullable=False)
     error_type: Mapped[str] = mapped_column(StorableText, nullable=False)
-    error_message: Mapped[str] = mapped_column(StorableText, nullable=False)
+    error_message: Mapped[str] = mapped_column(ErrorText, nullable=False)
     # As the source gave it. Deferred: no list of failed records shows it.
     record: Mapped[Optional[Any]] = mapped_column(
         JSON(none_as_null=True), nullable=True, deferred=True
@@ -537,7 +537,7 @@ class PipelineStart(Base):
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default=PipelineStartStatus.PENDING, index=True
     )
-    error: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(ErrorText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
         default=host_now,

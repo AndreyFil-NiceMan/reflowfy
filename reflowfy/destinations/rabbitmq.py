@@ -24,7 +24,6 @@ import aio_pika
 from aio_pika.abc import AbstractConnection, AbstractExchange
 from aio_pika.exceptions import (
     AMQPException,
-    ChannelClosed,
     ChannelNotFoundEntity,
     ChannelPreconditionFailed,
     DeliveryError,
@@ -369,7 +368,7 @@ class RabbitMQDestination(ConnectedDestination[AbstractConnection]):
                 )
         # The channel's own error says more than "channel closed" or a cancelled wait.
         cause = next(
-            (e for e in failed.values() if isinstance(e, (AMQPException, OSError, ChannelClosed))),
+            (e for e in failed.values() if isinstance(e, (AMQPException, OSError))),
             next(iter(failed.values())),
         )
         return DestinationError(

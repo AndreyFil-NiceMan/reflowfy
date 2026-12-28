@@ -16,6 +16,7 @@ import yaml
 
 from reflowfy.cli import SHELL_ENV
 from reflowfy.cli.deploy_values import OPTIONS
+from reflowfy.cli.project import project_file
 from reflowfy.cli.utils import console
 from reflowfy.core.secrets import mask_url_passwords_in_text
 
@@ -156,7 +157,8 @@ class HelmValues:
     def __init__(
         self, ctx: typer.Context, files: List[Path], set_options: List[str], chart: Path
     ) -> None:
-        self.files = [VALUES_FILE, *files] if VALUES_FILE.is_file() else list(files)
+        own = project_file(Path("."), VALUES_FILE.as_posix())
+        self.files = [own, *files] if own.is_file() else list(files)
         self._ctx = ctx
         self._env = {p.name: str(getattr(p, "envvar", None)) for p in ctx.command.params}
         #: Chart key -> its option's value, None when not given, and the option.

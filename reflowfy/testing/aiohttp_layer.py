@@ -14,6 +14,7 @@ what pipeline code uses: ``status``, ``reason``, ``ok``, ``headers``, ``url``,
 """
 
 import json as _json
+import re
 from typing import (
     Any,
     AsyncIterator,
@@ -22,6 +23,7 @@ from typing import (
     Dict,
     List,
     Optional,
+    Union,
     cast,
 )
 from urllib.parse import urlencode
@@ -31,6 +33,9 @@ from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
 
 from reflowfy.testing.cassette import Patch, RawResponse, Session, current_session
+
+# What aiohttp takes for JSON when asked for ``application/json``: ``+json`` types too.
+_JSON_TYPE = re.compile(r"application/(?:[\w.+-]+?\+)?json")
 
 _original_request = aiohttp.ClientSession._request  # pyright: ignore[reportPrivateUsage]
 
@@ -117,16 +122,21 @@ class ReplayedResponse:
         loads: Callable[[str], Any] = _json.loads,
         content_type: Optional[str] = "application/json",
     ) -> Any:
-        if not self._body.strip():
-            return None
-        if content_type is not None and content_type not in self.content_type:
+        sent = self.headers.get("content-type", "").lower()
+        if content_type == "application/json":
+            expected = _JSON_TYPE.match(sent) is not None
+        else:
+            expected = not content_type or content_type in sent
+        if not expected:
             raise aiohttp.ContentTypeError(
                 self._request_info(),
                 (),
                 status=self.status,
-                message=f"Attempt to decode JSON with unexpected mimetype: {self.content_type}",
+                message=f"Attempt to decode JSON with unexpected mimetype: {sent}",
                 headers=self.headers,
             )
+        if not self._body.strip():
+            return None
         return loads(await self.text(encoding))
 
     def raise_for_status(self) -> None:
@@ -210,16 +220,22 @@ async def _request(self: aiohttp.ClientSession, method: str, str_or_url: Any, **
         response = ReplayedResponse(verb, url, found)
         await _raise_if_asked(self, kwargs, response)
         return response
-    real = await _original_request(self, method, str_or_url, **kwargs)
-    if session.records_http():
-        data = await real.read()  # kept on the response: the caller can still read it
-        headers = {k: v for k, v in real.headers.items()}
-        session.http_record(verb, url, body, RawResponse(real.status, headers, data))
+    if not session.records_http():
+        return await _original_request(self, method, str_or_url, **kwargs)
+    # Checked once it is recorded: aiohttp would raise before.
+    unchecked: Dict[str, Any] = {**kwargs, "raise_for_status": False}
+    real = await _original_request(self, method, str_or_url, **unchecked)
+    data = await real.read()  # kept on the response: the caller can still read it
+    headers = {k: v for k, v in real.headers.items()}
+    session.http_record(verb, url, body, RawResponse(real.status, headers, data))
+    await _raise_if_asked(self, kwargs, real)
     return real
 
 
 async def _raise_if_asked(
-    client: aiohttp.ClientSession, kwargs: Dict[str, Any], response: ReplayedResponse
+    client: aiohttp.ClientSession,
+    kwargs: Dict[str, Any],
+    response: Union[ReplayedResponse, aiohttp.ClientResponse],
 ) -> None:
     check = kwargs.get("raise_for_status")
     if check is None:

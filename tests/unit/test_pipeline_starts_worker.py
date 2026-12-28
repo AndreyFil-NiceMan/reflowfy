@@ -21,7 +21,7 @@ from reflowfy.core.pipeline_starts import start_pipeline
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.start_buffer import StartRequest
 from reflowfy.observability import metrics
-from reflowfy.reflow_manager.pipeline_runner import _execution_depth
+from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.core import spans
 from reflowfy.store.models import Base, Execution, Job, PipelineStart
 from reflowfy.transformations.base import BaseTransformation
@@ -399,6 +399,24 @@ def test_the_poller_starts_each_pending_child_once(db: Session, poller: Any, cap
     assert len(poller.started) == 2
 
 
+def test_a_password_cut_in_two_is_not_stored(
+    db: Session, poller: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Cut to 2,000 characters first, the text ended before the "@" a password is known by.
+    said = "x" * 1970 + " postgresql://app:hunter2" + "-long" * 20 + "@db/x"
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError(said)
+
+    monkeypatch.setattr("reflowfy.reflow_manager.start_poller.stage_execution", refuse)
+    _add_start(db, "child-long", PLAIN)
+
+    assert poller.poll() == []
+
+    error = _starts(db)[0].error or ""
+    assert error.endswith("postgresql://app:***@db/x")
+
+
 def test_a_child_that_cannot_start_is_marked_failed(db: Session, poller: Any, caplog: Any) -> None:
     _add_start(db, "child-bad", PLAIN, params={})  # region is required
     _add_start(db, "child-gone", "starts_no_such_pipeline")
@@ -470,16 +488,11 @@ def test_child_params() -> None:
 # ----- the planner passes the depth on --------------------------------------------------
 
 
-def test_execution_depth() -> None:
-    manager = SimpleNamespace(get_execution=lambda eid: SimpleNamespace(depth=3))
-    assert _execution_depth(manager, "e") == 3
-    manager = SimpleNamespace(get_execution=lambda eid: None)
-    assert _execution_depth(manager, "e") == 0
-
-    def broken(eid: str) -> Any:
-        raise RuntimeError("db down")
-
-    assert _execution_depth(SimpleNamespace(get_execution=broken), "e") == 0
+def test_execution_depth(db: Session) -> None:
+    db.add(Execution(execution_id="deep", pipeline_name=PIPE, state="running", depth=3))
+    db.commit()
+    assert ExecutionManager(db).get_depth("deep") == 3
+    assert ExecutionManager(db).get_depth("unknown") == 0
 
 
 def test_depth_of_reads_the_job_metadata() -> None:

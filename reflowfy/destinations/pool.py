@@ -99,6 +99,12 @@ class _Entry:
         self.retired = False
 
 
+def _locks_in_use() -> "weakref.WeakValueDictionary[str, asyncio.Lock]":
+    """One lock per key, gone once nobody holds or waits for it: a worker meets new keys
+    for as long as it runs."""
+    return weakref.WeakValueDictionary()
+
+
 class ConnectionPool:
     """Connections keyed by a destination's ``_connection_key()``, shared by destinations."""
 
@@ -111,9 +117,9 @@ class ConnectionPool:
         self.name = name
         self._entries: Dict[str, _Entry] = {}
         self._held: Dict[int, List[_Entry]] = {}
-        self._locks: Dict[str, asyncio.Lock] = {}
+        self._locks = _locks_in_use()
         self._health: Dict[str, float] = {}
-        self._health_locks: Dict[str, asyncio.Lock] = {}
+        self._health_locks = _locks_in_use()
         # Evicted while held: closed on their last release, or with the pool.
         self._retired: Set[_Entry] = set()
         # The loop's pool this (job) pool takes its connections from, once it asked.
@@ -217,9 +223,13 @@ class ConnectionPool:
         (self._delegate() or self)._health.pop(key or "", None)
 
     def _take_idle(self) -> List[_Entry]:
-        """Unregister the connections unused for ``idle_seconds``; returns them, to close."""
+        """Unregister the connections unused for ``idle_seconds``; returns them, to close.
+
+        Health results too old to go by are dropped as well.
+        """
         if self.idle_seconds is None:
             return []
+        self._health = {key: at for key, at in self._health.items() if self._fresh(key)}
         now = time.monotonic()
         cutoff = now - self.idle_seconds
         idle = [e for e in self._entries.values() if not e.holders and e.last_used <= cutoff]
@@ -264,7 +274,8 @@ class ConnectionPool:
             return await parent.cached_health(key, probe)
         if self._fresh(key):
             return True
-        async with self._health_locks.setdefault(key, asyncio.Lock()):
+        lock = self._health_locks.setdefault(key, asyncio.Lock())
+        async with lock:
             if self._fresh(key):
                 return True
             healthy = await probe()
@@ -360,12 +371,10 @@ async def close_loop_pool() -> None:
 
 
 @contextlib.asynccontextmanager
-async def loop_pool_scope(
-    idle_seconds: Optional[float] = None,
-) -> AsyncGenerator[ConnectionPool, None]:
+async def loop_pool_scope() -> AsyncGenerator[ConnectionPool, None]:
     """Destinations sent inside share the loop's pool; closed at exit if this opened it."""
     owned = loop_pool() is None
-    pool = open_loop_pool(idle_seconds)
+    pool = open_loop_pool()
     try:
         yield pool
     finally:

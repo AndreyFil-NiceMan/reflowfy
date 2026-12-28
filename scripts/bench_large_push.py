@@ -22,8 +22,8 @@ built as the route does — ``stats_response_mb`` is its size):
         uv run python scripts/bench_large_push.py --records 200000
 
 Every run drops and re-creates the tables in that database, so it has its own variable
-(default: the ``bench`` database on localhost), never the services' ``DATABASE_URL``. Needs a superuser-free
-Postgres with track_counts on (the default).
+(default: the ``bench`` database on localhost), never the services' ``DATABASE_URL``. The role
+must be a superuser (for pg_stat_reset), and track_counts on (the default).
 """
 
 import argparse
@@ -116,6 +116,8 @@ def main() -> None:
 
     class FakeWorkers(BaseDispatcher):
         """Each job 'runs' for job_ms, then is completed on its row, as a worker does."""
+
+        mode = "distributed"
 
         def __init__(self) -> None:
             super().__init__(rate_limiter=None)

@@ -68,3 +68,16 @@ def test_an_s3_source_that_is_not_registered_names_the_extra(monkeypatch):
     monkeypatch.delitem(SourceFactory._registry, "S3Source")
     with pytest.raises(ValueError, match=r"needs boto3 on every service: pip install"):
         SourceFactory.create("S3Source", {"bucket": "b"})
+
+
+def test_the_s3_source_without_boto3_names_the_package():
+    """It was None, so a call said that 'NoneType' is not callable."""
+    script = (
+        "import sys; sys.modules['boto3'] = None\n"
+        "import reflowfy.sources\n"
+        "print(hasattr(reflowfy.sources, 'nope'), 's3_source' in reflowfy.sources.__all__)\n"
+        "from reflowfy.sources import s3_source\n"
+    )
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert done.stdout.split() == ["False", "False"]
+    assert "ImportError: reflowfy.sources.s3_source needs boto3: pip install boto3" in done.stderr

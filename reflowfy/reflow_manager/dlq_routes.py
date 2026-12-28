@@ -7,6 +7,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from reflowfy.core.registry import PipelineNotFoundError
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.reflow_manager.database import DBRoute, get_db
@@ -22,6 +23,7 @@ from reflowfy.reflow_manager.dlq_scheduler import (
     DLQ_MAX_RETRIES,
 )
 from reflowfy.reflow_manager.periodic import running
+from reflowfy.reflow_manager.start import InvalidParametersError, check_runnable
 
 logger = logging.getLogger(__name__)
 
@@ -38,9 +40,6 @@ def schedule_dlq_job(
 
     The job will be processed after the specified delay (or default delay).
     """
-    from reflowfy.core.registry import PipelineNotFoundError
-    from reflowfy.reflow_manager.start import InvalidParametersError, check_runnable
-
     # Reject now, as /run does, rather than failing every retry when the job comes due:
     # an unknown pipeline (404) and params it would refuse (422; they were accepted here
     # and failed only at dispatch, retried until archived).
@@ -98,7 +97,7 @@ def schedule_dlq_job(
             "dlq_job_id": dlq_job.id,
             "pipeline_name": request.pipeline_name,
             "delay_minutes": delay_minutes,
-            "param_count": len(request.job_payload or {}),
+            "param_count": len(request.job_payload),
             "rate_limit": request.rate_limit,
             "record_rate_limit": request.record_rate_limit,
             "has_reason": request.reason is not None,
@@ -106,7 +105,7 @@ def schedule_dlq_job(
     )
     answer = public_row(dlq_job)
     # The run comes later, so a typo it would ignore is said now or never (/run warns too).
-    undeclared = pipeline.undeclared_params(request.job_payload or {})
+    undeclared = pipeline.undeclared_params(request.job_payload)
     if undeclared:
         logger.warning(
             "DLQ job %s: job_payload parameter(s) %s; the run will ignore them",
@@ -261,7 +260,7 @@ def dispatch_dlq_job(
     return {
         "dispatched_count": 1,
         "execution_id": execution_id,
-        "execution_ids": [execution_id],  # the pipeline route's shape (it answered [])
+        "execution_ids": [execution_id],  # the pipeline route's shape
         "message": f"DLQ job {job_id} dispatched successfully",
     }
 

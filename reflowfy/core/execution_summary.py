@@ -34,7 +34,7 @@ class ExecutionSummary:
         finished_at: ISO time it ended.
         error_message: The execution's own error (why it failed or was cancelled), if any.
         first_errors: Up to five failed jobs' error messages, shortened.
-        parent_execution_id: The execution whose hook started this one, if any.
+        parent_execution_id: The execution whose hook or job started this one, if any.
         no_data: Completed with nothing from the source: no jobs were planned, or every
             job fetched 0 records.
     """

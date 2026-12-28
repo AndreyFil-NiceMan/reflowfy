@@ -52,40 +52,18 @@ tests/e2e/
     └── kafka_dest_test_pipeline.py
 ```
 
-## Prerequisites
+## A stack that stays up
 
-The E2E tests run in an isolated workspace using the Reflowfy CLI. To run them manually without the script (for debugging):
+To debug, or to run the same tests again and again:
 
 ```bash
-# 1. Build and install package
-python3 -m build
-pip install dist/*.whl
-
-# 2. Create workspace
-mkdir -p e2e_workspace && cd e2e_workspace
-
-# 3. Initialize project (unpin reflowfy — the version under test may not be on PyPI — then lock)
-reflowfy init . --name e2e_pipeline --no-lock
-sed -i 's|"reflowfy>=[^"]*"|"reflowfy"|' pyproject.toml && uv lock
-
-# 4. Build a local base image from the wheel (the service images build FROM it)
-cp ../dist/*.whl ../Dockerfile.base .
-WHEEL=$(basename ../dist/*.whl)
-sed -i "s|^RUN \(.*\)uv pip install \"reflowfy.*|COPY $WHEEL /tmp/$WHEEL\nRUN \1uv pip install /tmp/$WHEEL|" Dockerfile.base
-docker build -f Dockerfile.base -t reflowfy-base:local .
-export REFLOWFY_BASE_IMAGE=reflowfy-base:local
-
-# 5. Copy E2E config and pipelines
-cp ../docker-compose.e2e.yml docker-compose.yml
-cp -r ../tests .
-cp -r ../tests/e2e/test_pipelines/* pipelines/
-
-# 6. Run services
-reflowfy run --build
-
-# 7. Run tests (from project root)
-cd .. && pytest tests/e2e
+./scripts/e2e_dev.sh up                    # start the stack, or bring it up to date
+./scripts/e2e_dev.sh test sources          # reset the state, then run a suite or pytest arguments
+./scripts/e2e_dev.sh down                  # remove the containers and volumes
 ```
+
+`up` prepares `e2e_workspace` and starts `docker-compose.e2e-infra.yml` (Elasticsearch, Kafka, the
+mock servers) beside the project's own services. The top of the script lists its other commands.
 
 ## Service Ports
 
@@ -93,29 +71,22 @@ cd .. && pytest tests/e2e
 | ------------------- | ---- | -------------------------- |
 | PostgreSQL (E2E)    | 5433 | Test database              |
 | Elasticsearch (E2E) | 9201 | Elasticsearch cluster      |
-| Kafka (E2E)         | 9094 | Kafka broker               |
+| Kafka (E2E)         | 9095 | Kafka broker (SASL)        |
 | ReflowManager (E2E) | 8002 | Pipeline manager           |
-| Kafka UI (debug)    | 8081 | Kafka monitoring           |
+| API (E2E)           | 8003 | Pipeline API               |
 | Mock API Server     | 8092 | For API source tests       |
 | Mock HTTP Server    | 8091 | For HTTP destination tests |
 
 ## Running Individual Tests
 
+With a stack up. The script resets the state, seeds the test data and points the tests at the stack:
+
 ```bash
-# Elasticsearch source tests
-pytest tests/e2e/sources/test_elastic_source.py -v
-
-# SQL source tests
-pytest tests/e2e/sources/test_sql_source.py -v
-
-# API source tests
-pytest tests/e2e/sources/test_api_source.py -v
-
-# HTTP destination tests
-pytest tests/e2e/destinations/test_http_destination.py -v
-
-# Kafka destination tests
-pytest tests/e2e/destinations/test_kafka_destination.py -v
+./scripts/e2e_dev.sh test tests/e2e/sources/test_elastic_source.py -v              # Elasticsearch source
+./scripts/e2e_dev.sh test tests/e2e/sources/test_sql_source.py -v                  # SQL source
+./scripts/e2e_dev.sh test tests/e2e/sources/test_api_source.py -v                  # API source
+./scripts/e2e_dev.sh test tests/e2e/destinations/test_api_destination.py -v        # HTTP destination
+./scripts/e2e_dev.sh test tests/e2e/destinations/test_kafka_destination.py -v      # Kafka destination
 ```
 
 ## Troubleshooting

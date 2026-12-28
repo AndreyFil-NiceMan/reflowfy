@@ -218,8 +218,8 @@ class RecordDestination(BaseDestination):
 
         if self.concurrency is None:
             return default_record_concurrency()
-        # A subclass's class attribute is never seen by the decorator's check, and 0
-        # made the job's request budget a semaphore no request could ever acquire.
+        # A value set on the instance is never seen by __init_subclass__, and 0 made the
+        # job's request budget a semaphore no request could ever acquire.
         return check_concurrency(f"{type(self).__name__}.concurrency", self.concurrency)
 
     def reported_concurrency(self) -> Optional[int]:
@@ -510,10 +510,16 @@ class RecordDestination(BaseDestination):
     # ------------------------------------------------------------------ destination API
 
     def check_messages(self, records: List[Any]) -> None:
-        """Each group's messages for the records routed to it (routed by the job runner)."""
+        """Each group's messages for the records routed to it (routed by the job runner). An
+        optional one that refuses fails alone, as in the send."""
         routed = [r for r in records if id(r) in self._groups_of_record]
         for index, batch in self._buckets(routed):
-            self._groups[index].check_messages(batch)
+            destination = self._groups[index]
+            try:
+                destination.check_messages(batch)
+            except Exception as exc:
+                if not self.failed_alone(destination, exc, len(batch)):
+                    raise
 
     def check_records(self, records: List[Any]) -> None:
         """Each required group's; an optional one that refuses fails alone, in its send."""
@@ -763,7 +769,6 @@ def make_record_destination(
             "concurrency": concurrency,
             "timeout": timeout,
             "destination_for_record": method,
-            "_destination_fn": staticmethod(func),
             "_bind_options": staticmethod(option_binder(func, f"destination {name!r}")),
             "__doc__": func.__doc__ or f"Record destination: {name}",
             "__module__": func.__module__,
