@@ -5,7 +5,7 @@ import type { Schedule } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, StateBadge, useNow } from '../components/bits'
 import { Segmented } from '../components/controls'
-import { PauseSchedule, useResume } from '../components/PauseSchedule'
+import { ManySchedules, PauseSchedule, useResume } from '../components/PauseSchedule'
 import { RunLink } from '../components/RunLink'
 import { SchedulePanel } from '../components/SchedulePanel'
 import { useAddressParams } from '../lib/addressParams'
@@ -36,7 +36,7 @@ export function Schedules() {
   // What runs next is first; those that do not run are last.
   const rows = schedules
     .filter((s) => filter === 'all' || scheduleStanding(s) === filter)
-    .filter((s) => `${idOf(s)} ${s.description}`.toLowerCase().includes(text))
+    .filter((s) => `${idOf(s)} ${s.description} ${s.paused_reason ?? ''}`.toLowerCase().includes(text))
     .sort((a, b) => ORDER[scheduleStanding(a)] - ORDER[scheduleStanding(b)] || Date.parse(a.next_run_at) - Date.parse(b.next_run_at))
   const activeBeside = (s: Schedule) => schedules.filter((x) => x.pipeline_name === s.pipeline_name && x !== s && scheduleStanding(x) === 'active').length
 
@@ -50,7 +50,7 @@ export function Schedules() {
       <Card render={<section />} aria-label="Schedules" className="[&>[data-slot=table-container]]:border-t-0!" data-guide="schedules">
         <div className="filters" role="search">
           <InputGroup className="w-72">
-            <InputGroupInput placeholder="Pipeline or schedule" aria-label="Filter schedules" value={q} onChange={(e) => setQ(e.target.value)} />
+            <InputGroupInput placeholder="Pipeline, schedule or pause reason" aria-label="Filter schedules" value={q} onChange={(e) => setQ(e.target.value)} />
             <InputGroupAddon>
               <Search aria-hidden="true" />
             </InputGroupAddon>
@@ -65,6 +65,7 @@ export function Schedules() {
               { value: 'paused', label: 'Paused', count: count('paused') },
             ]}
           />
+          <ManySchedules rows={rows} some={rows.length < schedules.length} />
         </div>
         {rows.length === 0 ? (
           <Empty title={schedules.length === 0 ? 'No pipeline has a schedule' : filter === 'paused' && !text ? 'No schedule is paused' : 'No schedule matches'} />

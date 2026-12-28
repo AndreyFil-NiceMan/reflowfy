@@ -15,7 +15,7 @@ import type { Execution, Pipeline } from '../api/types'
 import { useHistory } from '../api/useHistory'
 import { useAddressParams } from '../lib/addressParams'
 import { stringify } from '../lib/exactJson'
-import { ago, countdown, cronText, dayClock, duration, num, plural, rate, stepModeLabel, triggerLabel } from '../lib/format'
+import { scheduleOf, ago, countdown, cronText, dayClock, duration, num, plural, rate, stepModeLabel, triggerLabel } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { lastRunState, nextSchedule, noRoute, type LastRun } from '../lib/pipelines'
 import { lengthOf, startedAt } from '../lib/timeline'
@@ -244,6 +244,7 @@ function RunsTable({ page, show, none }: { page: RunsPage; show: number; none: s
           <TableHead scope="col">Started</TableHead>
           <TableHead scope="col">Jobs</TableHead>
           <TableHead scope="col" className="text-right">Records out</TableHead>
+          <TableHead scope="col" className="text-right">Took</TableHead>
           <TableHead scope="col">State</TableHead>
         </TableRow>
       </TableHeader>
@@ -254,12 +255,16 @@ function RunsTable({ page, show, none }: { page: RunsPage; show: number; none: s
               <RunLink id={r.execution_id} className="primary-cell" onClick={(ev) => ev.stopPropagation()}>
                 {dayClock(startedAt(r))}
               </RunLink>
-              <span className="sub">{triggerLabel(r.triggered_by)}</span>
+              <span className="sub">{triggerLabel(r.triggered_by)}{scheduleOf(r.execution_id) && <span className="t7"> · {scheduleOf(r.execution_id)}</span>}</span>
             </TableCell>
             <TableCell style={{ minWidth: 160 }}>
               <JobsCell e={r} />
             </TableCell>
             <TableCell className="text-right num">{r.records_known ? num(r.records_out) : <span className="dim">—</span>}</TableCell>
+            <TableCell className="text-right num">
+              {r.state === 'pending' ? <span className="dim">—</span> : duration(lengthOf(r, serverNow()))}
+              {!r.completed_at && r.state !== 'pending' && <span className="sub">so far</span>}
+            </TableCell>
             <TableCell>
               <StateBadge state={r.state} />
             </TableCell>
@@ -479,6 +484,13 @@ function PipelineHistory({ p }: { p: Pipeline }) {
   const { days, steps, errors } = read.data
   const totalJobs = days.reduce((a, d) => a + d.jobs, 0)
   const totalFailed = days.reduce((a, d) => a + d.failed, 0)
+  // Trial only: made-up answers of GET /analytics/pipelines/{name}/skip-reasons, adding up to the steps' own counts.
+  const skips = steps.filter((x) => x.skipped).flatMap((x) => {
+    const n = x.skipped ?? 0
+    const parts: [string, number][] = [['invalid data.phone: string_pattern_mismatch', Math.round(n * 0.71)], ['test tenant', Math.round(n * 0.21)]]
+    parts.push(['missing data.email', n - parts[0][1] - parts[1][1]])
+    return parts.map(([reason, count], i) => ({ step: x.step, reason, count, last: new Date(serverNow() - (i + 1) * 260_000).toISOString() }))
+  })
   const maxP95 = Math.max(1, ...steps.map((s) => s.p95_ms))
   return (
     <>
@@ -528,6 +540,22 @@ function PipelineHistory({ p }: { p: Pipeline }) {
               ))}
             </TableBody>
           </Table>
+        </Card>
+        <Card className="gap-1 pb-1" render={<section />} aria-labelledby="h-skips">
+          <CardHeader>
+            <CardTitle><h3 id="h-skips">Why records were skipped</h3></CardTitle>
+            <CardDescription className="num">{plural(skips.reduce((a, x) => a + x.count, 0), 'record')}</CardDescription>
+          </CardHeader>
+          {skips.length === 0 && <p className="empty">No step skipped a record in this range.</p>}
+          <ul className="err-list">
+            {skips.map((x) => (
+              <li key={x.reason}>
+                <span className="mono">{x.reason}</span>
+                <span className="num">{plural(x.count, 'record')}</span>
+                <span className="sub">{x.step} · last {ago(x.last)}</span>
+              </li>
+            ))}
+          </ul>
         </Card>
         <div className="grid gap-5">
           <Card render={<section />} aria-labelledby="h-trend">

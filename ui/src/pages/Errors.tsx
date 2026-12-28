@@ -155,7 +155,7 @@ export function Errors() {
                     </TableCell>
                     <TableCell className="num">
                       <span>last {ago(r.last_seen)}</span>
-                      <span className="sub">first {ago(r.first_seen)} · {plural(r.affected_runs, 'run')}</span>
+                      <span className="sub">first {ago(r.first_seen)} · <Link className="font-medium text-link hover:underline" to={`/executions?${new URLSearchParams([...r.pipelines.map((p) => ['pipeline', p]), ['jobs', 'failed'], ['range', effective]])}`}>{plural(r.affected_runs, 'run')}</Link></span>
                     </TableCell>
                     <TableCell className="text-right">
                       {r.sample && (

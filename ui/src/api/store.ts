@@ -285,6 +285,9 @@ export function failedRecently(s: State): number {
   return ids.size
 }
 
+/** How many open runs already have failed jobs. */
+export const failingNow = (s: State): number => s.executions.filter((e) => e.jobs.failed > 0 && !e.completed_at && ['pending', 'running', 'paused'].includes(e.state)).length
+
 /** Load the manager's last 24 hours now: the pages that show it call this when they open, so
  * they never show what the catalog poll last read (up to 15 s old) after a run just ended. */
 export function useDayOnOpen(pipeline = '') {
