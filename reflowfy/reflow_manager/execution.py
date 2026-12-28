@@ -14,6 +14,7 @@ from reflowfy.reflow_manager.execution_list import after, created_in, in_order, 
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.lease import heartbeat_stale, held_on_host
 from reflowfy.store.models import Execution, Job, PipelineStart
+from reflowfy.store.failed_rows import forget_sent
 from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
 
 logger = logging.getLogger(__name__)
@@ -430,7 +431,32 @@ class ExecutionManager:
             # /retry-failed nor /cancel reached them.
             cancelled = JobManager(self.db).cancel_unstarted_jobs(execution_id, only_if_ended=True)
         self._notify_terminal(execution_id, state)
+        self._forget_sent_records(execution_id)
         return EndedExecution(execution, cancelled)
+
+    def _forget_sent_records(self, execution_id: str) -> None:
+        """Delete the contents of failed records that were run again and went well. The run
+        has ended whatever happens here: what is left goes with the run's rows."""
+        try:
+            forgotten = forget_sent(self.db, execution_id)
+        except Exception:
+            self.db.rollback()
+            logger.warning(
+                "Contents of failed records that ran again not deleted; they go with the run",
+                exc_info=True,
+                extra={"event": "failed_records_not_deleted", "execution_id": execution_id},
+            )
+            return
+        if forgotten:
+            logger.info(
+                "%d failed record(s) ran again and went well: their contents are deleted",
+                forgotten,
+                extra={
+                    "event": "failed_records_deleted",
+                    "execution_id": execution_id,
+                    "records": forgotten,
+                },
+            )
 
     def _move(
         self,

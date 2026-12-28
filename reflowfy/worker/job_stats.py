@@ -197,6 +197,10 @@ class JobStats:
         self.earlier = Earlier(
             cast(Dict[str, Any], saved) if isinstance(saved, dict) else None, database_time
         )
+        if parked_sent is not None:
+            # From the claim on: a delivery that fails before it has read the plan keeps what
+            # the ones before it sent.
+            self.previous_stats = self.earlier.stats
 
     def forget_kept(self) -> None:
         """The records set aside and not stored yet run again with the rest of the job."""

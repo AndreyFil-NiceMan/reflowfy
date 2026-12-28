@@ -21,7 +21,7 @@
 | Resume | `POST /executions/{id}/resume` | Starts a new dispatch loop. |
 | Cancel | `POST /executions/{id}/cancel` | Marks unstarted jobs `cancelled`; running jobs finish. A finished run answers 409. |
 | Retry failed | `POST /executions/{id}/retry-failed?error_contains=` | Requeues failed jobs, reopens the run, restarts its loop. |
-| Retry failed records | `POST /executions/{id}/retry-failed-records` | Runs only the records set aside again, in new jobs of the same run, 1000 a call. 409 while paused or planned. When the run ends before a retry sent any, its records wait again. |
+| Retry failed records | `POST /executions/{id}/retry-failed-records` | Runs only the records set aside again, in new jobs of the same run, 1000 a call. 409 while paused or planned, or when all that wait failed again in a retry that has not sent anything yet (a run that ended before that retry did opens again, so that it can finish). When the run ends before a retry sent any, its records wait again. The contents of those that went well are deleted as the run ends. |
 | Force state | `PATCH /executions/{id}/state` | Only `failed` or `cancelled`, from a non-terminal state. Everything else answers 422. |
 
 ## What keeps a run alive
@@ -36,7 +36,7 @@
 
 ## Records set aside
 
-With `@transformation(per_record=True, on_error="keep")` a job sends its good records, completes, and stores the ones the step failed on as they were fetched. The run counts them (`records_failed`) and lists them at `GET /executions/{id}/failed-records`, without their contents. Running them again runs every step. The job fails instead when all its records failed, more than 100 did, they take over 1 MiB, the run holds 10,000 or 100 MiB of them, one is not JSON, `define_transformations` did not list the step from the start, or an earlier batch step made new records, or changed them or `runtime_params`.
+With `@transformation(per_record=True, on_error="keep")` a job sends its good records, completes, and stores the ones the step failed on as they were fetched. The run counts them (`records_failed`) and lists them at `GET /executions/{id}/failed-records`, without their contents. Running them again runs every step. The job fails instead when all its records failed, more than 100 did, they take over 1 MiB, the run holds 10,000 or 100 MiB of them, those of all runs take `FAILED_RECORDS_MAX_MB` (1024), one is not JSON, `define_transformations` did not list the step from the start, or an earlier batch step made new records, or changed them or `runtime_params`.
 
 ## Job states
 

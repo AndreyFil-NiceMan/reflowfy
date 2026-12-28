@@ -472,7 +472,6 @@ class WorkerExecutor(JobParking):
         # Keep the original source count even when a transform changed the size.
         if plan.records_input is not None:
             stats.records_input = plan.records_input
-        stats.previous_stats = stats.earlier.stats if stats.earlier is not None else None
         parks: Any = (stats.previous_stats or {}).get("record_rate_parks")
         stats.record_rate_parks = parks if isinstance(parks, int) else 0
         return plan

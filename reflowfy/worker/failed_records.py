@@ -1,9 +1,11 @@
 """Storing the records a job's steps set aside (``on_error="keep"``)."""
 
 import json
+import math
+import os
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence
 
-from sqlalchemy import func, select, update
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,13 +13,35 @@ from reflowfy.core.exceptions import failure_type
 from reflowfy.core.record_steps import MAX_KEPT_PER_JOB
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.execution.kept_records import KeptRecord
-from reflowfy.store.models import Execution, FailedRecord
+from reflowfy.store.models import Execution, FailedRecord, Job
+from reflowfy.store.states import JobState
 
 #: What a job, and all the jobs of a run, may leave in the database to be run again. (The
 #: number of records per job is ``core.record_steps.MAX_KEPT_PER_JOB``.)
 MAX_JOB_BYTES = 1024 * 1024
 MAX_RUN_RECORDS = 10_000
 MAX_RUN_BYTES = 100 * 1024 * 1024
+#: What all runs together may keep, in MiB, without ``FAILED_RECORDS_MAX_MB``.
+DEFAULT_MAX_MB = 1024
+
+
+def max_bytes() -> float:
+    """What the contents of the failed records of all runs may take together
+    (``FAILED_RECORDS_MAX_MB``; 0: no limit). ``ValueError`` for anything but a number of MiB.
+
+    Jobs that end at the same moment each see the room before the others take it, so the
+    table can pass it by what those few store.
+    """
+    raw = os.getenv("FAILED_RECORDS_MAX_MB", "").strip() or str(DEFAULT_MAX_MB)
+    try:
+        limit = float(raw)
+    except ValueError:
+        limit = -1.0
+    if not (math.isfinite(limit) and limit >= 0):
+        raise ValueError(
+            f"FAILED_RECORDS_MAX_MB must be a number of MiB (0: no limit), not {raw!r}"
+        )
+    return limit * 1024 * 1024 or math.inf
 
 
 class Stored(NamedTuple):
@@ -29,6 +53,9 @@ class Stored(NamedTuple):
     job: int = 0
     job_bytes: int = 0
     """Of the job: what the slices it sent before set aside."""
+    all_bytes: Optional[int] = None
+    """Of every run: those whose contents are still needed. None for a job that runs failed
+    records again: it is not held to that limit, or a full one could never be emptied."""
 
 
 async def stored_so_far(db: AsyncSession, execution_id: str, job_id: str) -> Stored:
@@ -36,7 +63,17 @@ async def stored_so_far(db: AsyncSession, execution_id: str, job_id: str) -> Sto
     of_run = (FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id.is_(None))
     run = (await db.execute(select(func.count(), size).where(*of_run))).one()
     job = (await db.execute(select(func.count(), size).where(FailedRecord.job_id == job_id))).one()
-    return Stored(int(run[0]), int(run[1]), int(job[0]), int(job[1]))
+    total: Optional[int] = None
+    retry = (FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id == job_id)
+    if not (await db.execute(select(exists().where(*retry)))).scalar_one():
+        # Reads the table: 0.5 s for a full 1 GiB of 1 KB records, in a job that has failed ones.
+        # Not what a retry sent already: that is deleted as its run ends.
+        sent = exists().where(
+            Job.job_id == FailedRecord.retry_job_id, Job.state.in_(JobState.WENT_WELL)
+        )
+        of_all = select(size).where(FailedRecord.record.is_not(None), ~sent)
+        total = int((await db.execute(of_all)).scalar_one())
+    return Stored(int(run[0]), int(run[1]), int(job[0]), int(job[1]), total)
 
 
 def check_room(kept: Sequence[KeptRecord], stored: Stored, job_records: Optional[int]) -> None:
@@ -63,6 +100,11 @@ def check_room(kept: Sequence[KeptRecord], stored: Stored, job_records: Optional
         why = (
             f"the run's failed records already take {stored.run_bytes:,} bytes "
             f"(at most {MAX_RUN_BYTES:,})"
+        )
+    elif stored.all_bytes is not None and stored.all_bytes + size > max_bytes():
+        why = (
+            f"the failed records of all runs already take {stored.all_bytes:,} bytes "
+            f"(at most {max_bytes():,.0f}: FAILED_RECORDS_MAX_MB)"
         )
     else:
         return

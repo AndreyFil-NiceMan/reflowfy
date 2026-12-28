@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from reflowfy import (
@@ -30,6 +30,7 @@ from reflowfy.execution.content_dedup import (
     compute_record_hash,
     destination_identity,
 )
+from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.failed_records import retry_failed_records
 from reflowfy.reflow_manager.manager import ReflowManager
 from reflowfy.reflow_manager.rate_limiter import RateLimiter
@@ -43,6 +44,7 @@ from reflowfy.store.models import (
 )
 from reflowfy.store.token_bucket import record_bucket_key
 from reflowfy.worker.executor import WorkerExecutor
+from reflowfy.worker.failed_records import stored_so_far
 from tests.e2e.conftest import SQL_CONNECTION_URL
 
 pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
@@ -254,7 +256,7 @@ async def case(check_postgres, monkeypatch):
         await worker.close()
         for made in cases:
             db.query(PipelineStart).filter_by(parent_job_id=made.run).delete()
-            db.query(FailedRecord).filter_by(job_id=made.run).delete()
+            db.query(FailedRecord).filter_by(execution_id=made.run).delete()
             db.query(Job).filter_by(execution_id=made.run).delete()
             key = record_bucket_key(made.pipeline, made.run)
             db.query(RateLimitState).filter_by(pipeline_name=key).delete()
@@ -555,6 +557,110 @@ async def test_failed_records_wait_again_when_their_retry_is_cancelled(case):
     sent.pop(made.run)
 
 
+async def _failed_whole(made: Any, worker: WorkerExecutor, monkeypatch: Any, **params: Any) -> Any:
+    """A retry of 2 and 6 with ten more, transformed whole, whose destination is down: 2 fails
+    again, which is saved with the plan, and nothing is sent. The job's payload."""
+    made.params = {"bad": [2, 6]}
+    await _to_the_end(made, worker)
+    retry = made.retry()
+    payload = {**retry.job_payload, "schema_version": 2}
+    payload["metadata"]["runtime_params"].update(bad=[2])
+    payload["source"]["config"]["records"] += [{"id": i} for i in range(20, 30)]
+
+    async def down(*_: Any, **__: Any) -> None:
+        raise ConnectionError("down")
+
+    another = WorkerExecutor(database_url=SQL_CONNECTION_URL)
+    with monkeypatch.context() as patched:
+        patched.setattr(SliceKeeps, "transform_per_slice", False)
+        patched.setattr(Keep, "send", down)
+        assert await another.execute_job(payload) is False
+    await another.close()
+    sent.pop(made.run)
+    made.db.query(Execution).filter_by(execution_id=made.run).update({"state": "failed"})
+    made.db.commit()
+    assert made.waiting == [[0], 1]
+    return payload
+
+
+async def test_a_cancelled_retry_gives_each_back_once(case, monkeypatch, reflow_client):
+    made, worker = case("keep", SliceKeeps.name)
+    payload = await _failed_whole(made, worker, monkeypatch)
+
+    answer = reflow_client.post(f"/executions/{made.run}/retry-failed-records")
+    assert answer.status_code == 409 and "not sent anything yet" in answer.json()["detail"]
+    made.db.query(Job).filter_by(job_id=payload["job_id"]).update({"state": "pending"})
+    made.db.query(Execution).filter_by(execution_id=made.run).update({"state": "running"})
+    made.db.commit()
+    cancelled = ReflowManager(made.db, execution_mode="local").cancel_execution(made.run)
+    assert cancelled is not None and cancelled.cancelled_jobs == 1
+    assert made.waiting == [[2, 6], 2]
+
+
+async def test_also_when_a_worker_had_it_in_hand(case, monkeypatch):
+    """Its bucket goes as the run ends, before the plan's first slice."""
+    made, worker = case("keep", SliceKeeps.name)
+    payload = await _failed_whole(made, worker, monkeypatch)
+    made.db.query(Job).filter_by(job_id=payload["job_id"]).update({"state": "pending"})
+    key = record_bucket_key(made.pipeline, made.run)
+    made.db.query(RateLimitState).filter_by(pipeline_name=key).delete()
+    made.db.commit()
+    another = WorkerExecutor(database_url=SQL_CONNECTION_URL)
+    assert await another.execute_job(payload) is True
+    await another.close()
+    made.db.expire_all()
+    assert made.db.get(Job, payload["job_id"]).state == "cancelled"
+    assert made.waiting == [[2, 6], 2] and made.run not in sent
+
+
+async def test_a_plan_that_could_not_be_read_forgets_no_slice_it_sent(case, monkeypatch):
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6]}
+    await _to_the_end(made, worker)
+    retry = made.retry()
+    payload = {**retry.job_payload, "schema_version": 2}
+    payload["metadata"]["runtime_params"]["bad"] = []
+    payload["source"]["config"]["records"] += [{"id": i} for i in range(20, 30)]
+    sent.pop(made.run)
+    assert await worker.execute_job(payload) is True
+
+    async def unread(*_: Any) -> None:
+        raise RuntimeError("statement timeout")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(WorkerExecutor, "_load_park_plan", unread)
+        assert await worker.execute_job(payload) is False
+    made.db.query(Job).filter_by(job_id=payload["job_id"]).update({"state": "pending"})
+    made.db.query(Execution).filter_by(execution_id=made.run).update({"state": "running"})
+    made.db.commit()
+    ReflowManager(made.db, execution_mode="local").cancel_execution(made.run)
+    assert made.waiting == [[], 0] and sent.pop(made.run) == [2, 6, 20, 21, 22]
+
+
+async def test_a_slice_another_job_had_sent_is_not_one_it_sent(case):
+    """The retry's position moves on over it. Cancelled then, it gives all it had back."""
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6]}
+    await _to_the_end(made, worker)
+    retry = made.retry()
+    payload = {**retry.job_payload, "schema_version": 2, "dedup_check": True}
+    payload["metadata"]["runtime_params"]["bad"] = []
+    payload["source"]["config"]["records"] += [{"id": i} for i in range(20, 30)]
+    where = destination_identity(Keep({"run": made.run}))
+    hashes = [compute_record_hash(made.pipeline, {"id": i}, where) for i in (2, 6, 20, 21, 22)]
+    await claim_record_hashes(worker._async_session, hashes, made.run)  # as the first job's
+    sent.pop(made.run)
+
+    assert await worker.execute_job(payload) is True
+    made.db.expire_all()
+    job = made.db.get(Job, payload["job_id"])
+    assert (job.state, job.parked_sent, made.run in sent) == ("pending", 5, False)
+    made.db.query(Execution).filter_by(execution_id=made.run).update({"state": "running"})
+    made.db.commit()
+    ReflowManager(made.db, execution_mode="local").cancel_execution(made.run)
+    assert made.waiting == [[2, 6], 2]
+
+
 @pytest.mark.parametrize("in_hand", ["waits for its rate", "waits for another job"])
 async def test_and_when_a_worker_had_it_in_hand_but_sent_none(case, in_hand):
     made, worker = case("keep", SliceKeeps.name)
@@ -588,3 +694,87 @@ async def test_and_when_a_worker_had_it_in_hand_but_sent_none(case, in_hand):
     assert made.db.get(Job, payload["job_id"]).state == "cancelled"
     assert made.waiting == [[2, 6], 2]
     assert sent.pop(made.run) == [0, 1, 3, 4, 5, 7, 8, 9, 10, 11]
+
+
+async def test_the_failed_records_of_all_runs_have_one_limit(case, monkeypatch):
+    """The first slice's failed record takes what was left, the second slice's finds no room."""
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6]}
+    async with worker.sessions() as db:
+        taken = (await stored_so_far(db, made.run, made.run)).all_bytes
+    assert taken is not None
+    monkeypatch.setenv("FAILED_RECORDS_MAX_MB", repr((int(taken) + 10) / 1024 / 1024))
+    assert await made.deliver(worker) is True
+    assert await made.deliver(worker) is False
+    job = made.job
+    assert job.state == "failed" and "FAILED_RECORDS_MAX_MB" in job.error_message
+    assert sent.pop(made.run) == [0, 1, 3, 4]
+
+
+async def test_zero_is_no_limit_and_no_number_is_refused(case, monkeypatch):
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6]}
+    monkeypatch.setenv("FAILED_RECORDS_MAX_MB", "0")
+    assert await made.deliver(worker) is True
+    monkeypatch.setenv("FAILED_RECORDS_MAX_MB", "5GB")
+    assert await made.deliver(worker) is False
+    assert "FAILED_RECORDS_MAX_MB must be a number of MiB" in made.job.error_message
+    assert sent.pop(made.run) == [0, 1, 3, 4]
+
+
+async def test_a_retry_needs_no_room_for_what_it_runs_again(case, monkeypatch):
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6]}
+    await _to_the_end(made, worker)
+    monkeypatch.setenv("FAILED_RECORDS_MAX_MB", "0.000001")  # lowered since: 1 byte
+    another = WorkerExecutor(database_url=SQL_CONNECTION_URL)
+    for bad, waiting in (([2, 6], [[0, 1], 2]), ([6], [[1], 1])):
+        payload = {**made.retry().job_payload, "schema_version": 2}
+        payload["metadata"]["runtime_params"]["bad"] = bad
+        payload["source"]["config"]["records"].append({"id": 20})  # one that goes well
+        assert await another.execute_job(payload) is True
+        assert made.waiting == waiting
+    await another.close()
+    assert sent.pop(made.run)[-3:] == [20, 2, 20]
+
+
+async def _retried_well(made: _Case, worker: WorkerExecutor) -> str:
+    """The run set two records aside and sent them on a second try; the retry's job."""
+    await _to_the_end(made, worker)
+    retry = made.retry()
+    payload = {**retry.job_payload, "schema_version": 2}
+    payload["metadata"]["runtime_params"]["bad"] = []  # what made them fail is fixed
+    another = WorkerExecutor(database_url=SQL_CONNECTION_URL)
+    assert await another.execute_job(payload) is True
+    await another.close()
+    made.db.expire_all()
+    return str(payload["job_id"])
+
+
+async def test_the_contents_of_records_that_ran_again_are_deleted_as_the_run_ends(case):
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6]}
+    retry = await _retried_well(made, worker)
+    assert ExecutionManager(made.db).end_execution(made.run, "completed") is not None
+
+    contents = made.db.query(FailedRecord.record).filter_by(execution_id=made.run)
+    assert [record for (record,) in contents] == [None, None]
+    made.db.expire_all()
+    assert made.db.get(Job, retry).job_payload["source"]["config"] == {"records": []}
+    assert sent.pop(made.run) == [0, 1, 3, 4, 5, 7, 8, 9, 10, 11, 2, 6]
+
+
+async def test_a_run_ends_also_when_those_contents_cannot_be_deleted(case):
+    made, worker = case("keep", SliceKeeps.name)
+    made.params = {"bad": [2, 6]}
+    retry = await _retried_well(made, worker)
+    with Session(made.db.get_bind()) as other:
+        other.query(Job).filter_by(job_id=retry).with_for_update().one()  # held by another
+        made.db.execute(text("SET lock_timeout = '200ms'"))
+        made.db.commit()
+        assert ExecutionManager(made.db).end_execution(made.run, "completed") is not None
+    made.db.execute(text("SET lock_timeout = 0"))
+    contents = made.db.query(FailedRecord.record).filter_by(execution_id=made.run)
+    assert sorted(record["id"] for (record,) in contents) == [2, 6]
+    assert made.db.get(Execution, made.run).state == "completed"
+    sent.pop(made.run)
