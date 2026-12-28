@@ -249,6 +249,8 @@ A `Field` holds the label, the control and a hint; an error takes the hint's pla
 
 A day is a text field with a calendar button at its right end (`DateField`), never the browser's own date field, which shows the day in the order of the browser's language. The calendar has lists of months and years, weeks from Monday, and Today, Yesterday and Clear under it. Picking closes it.
 
+A moment is a text field too (`DateTimeField`), on the reader's clock, and says under it what is sent, in UTC. A press on it opens a picker like Kibana's while typing goes on: the calendar, a list of half hours beside it, and under both a field for the exact time, the reader's zone and Now. Picking leaves it open.
+
 ### Time range
 On the Overview's title row: back, the range and forward; zoom out, zoom in and undo; then Live with a dot, and "Back to live" when the page does not follow the clock. The range opens a popover with quick ranges on the left and a calendar on the right (shadcn's, two months where history is kept), with the time of day of both ends under it. Days picked are whole days until a time is typed. A range past what the deployment keeps stays visible, disabled, with a title that says why. The range is in the page's address, so Back from a run returns to it.
 
