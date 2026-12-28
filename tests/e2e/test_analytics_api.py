@@ -889,3 +889,59 @@ def test_clickhouse_not_answering_is_a_503_and_the_status_says_why(
     finally:
         query(f"RENAME TABLE {DATABASE}.job_steps_away TO {DATABASE}.job_steps")
     assert api.get(f"/analytics/pipelines/{PIPELINE}/steps").status_code == 200
+
+
+class TestTheJobsOfARun:
+    """The Jobs tab of a run in the console: filters, order and counts are of all its jobs."""
+
+    def test_filters_order_and_counts_are_of_every_job(self, api: httpx.Client) -> None:
+        execution_id = _run(api, [{"id": n, "fail": n == 7} for n in range(1, 8)])
+        assert _ended(api, execution_id)["state"] == "failed"
+        path = f"/executions/{execution_id}/jobs"
+
+        def rows_of(**params: Any) -> List[Dict[str, Any]]:
+            answer = api.get(path, params=params)
+            assert answer.status_code == 200, answer.text
+            return list(answer.json())
+
+        every = rows_of()
+        [failed] = [j for j in every if j["state"] == "failed"]
+        kind = failed["stats"]["error_type"]
+        ids = [j["job_id"] for j in every]
+        assert len(ids) > 2
+
+        def listed(**params: Any) -> List[str]:
+            rows: List[Dict[str, Any]] = []
+            while page := rows_of(limit=2, offset=len(rows), **params):
+                rows += page
+            assert _get(api, f"{path}/counts", **params)["total"] == len(rows)
+            return [j["job_id"] for j in rows]
+
+        value = {
+            "records": lambda j: j["stats"]["records_input"],
+            "duration": lambda j: j["stats"]["duration_seconds"],
+        }
+        for sort, of in value.items():
+            for order in ("asc", "desc"):
+                # The same value goes by id whichever way the list is sorted; the failed job
+                # read nothing, and comes last by records both ways.
+                rows = sorted(every, key=lambda j: j["job_id"])
+                rows.sort(key=of, reverse=order == "desc")
+                rows.sort(key=lambda j: not of(j))
+                assert listed(sort=sort, order=order) == [j["job_id"] for j in rows]
+        assert listed(order="desc") == ids[::-1]
+        assert listed(error_type=[kind, ""]) == [failed["job_id"]]
+        assert listed(state="completed,failed") == ids
+        assert listed(job=failed["job_id"].upper()) == [failed["job_id"]]
+        batch = str(every[0]["batch_number"])
+        assert every[0]["job_id"] in listed(job=batch)
+
+        counts = _get(api, f"{path}/counts", state="completed")
+        assert counts == {
+            "total": len(ids) - 1,
+            "states": {"completed": len(ids) - 1, "failed": 1},
+            "error_types": {},
+        }
+        assert _get(api, f"{path}/counts", error_type=kind)["states"] == {"failed": 1}
+        assert _get(api, f"{path}/counts", job="zz")["total"] == 0  # none of a run that is there
+        assert api.get(f"/executions/{uuid.uuid4()}/jobs/counts").status_code == 404

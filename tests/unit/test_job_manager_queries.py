@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from reflowfy.reflow_manager.job_list import JobFilters
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store.models import Base, Execution, Job
 
@@ -61,8 +62,8 @@ def test_get_jobs_lists_an_executions_jobs_oldest_first(db):
     jm = JobManager(db)
 
     assert [j.job_id for j in jm.get_jobs("e")] == ["a", "b", "c"]
-    assert [j.job_id for j in jm.get_jobs("e", state="completed")] == ["b", "c"]
-    assert jm.get_jobs("e", state="running") == []
+    assert [j.job_id for j in jm.get_jobs("e", JobFilters(states=("completed",)))] == ["b", "c"]
+    assert jm.get_jobs("e", JobFilters(states=("running",))) == []
     assert jm.get_jobs("missing") == []
 
 
