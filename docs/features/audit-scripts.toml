@@ -1,0 +1,41 @@
+feature = "Scripts, compose files and examples: what the audit of 2026-12-27 found there"
+no_plan = "bug fixes and removals: the audited findings, each one picked by the user on 2026-12-27"
+
+[[cover]]
+what = "The usage texts of two examples are right"
+refactor = "no behaviour changes: only docstrings"
+crosses = "nothing"
+source = [
+    "pipelines/s3_example_pipeline.py",
+    "pipelines/api_example_pipeline.py",
+]
+unit = ["tests/unit/test_cli_test_command.py::TestResolvePipeline::test_file_that_fails_to_import"]
+e2e = ["tests/e2e/cli/test_round10_cli.py::test_typed_answers_a_broken_list_enter_and_the_end_of_input"]
+[cover.observability]
+none = "pure refactor: no new outcome or decision to observe"
+
+[[cover]]
+what = """The repository's compose files build from Dockerfiles that exist: the one in the root is gone.
+Prometheus and Grafana start from deploy/observability and read the local stack's published ports"""
+crosses = "nothing"
+source = ["deploy/observability/docker-compose.yml", "deploy/observability/prometheus.yml"]
+unit = [
+    "tests/unit/test_observability_stack.py::test_every_compose_file_builds_from_dockerfiles_that_exist",
+    "tests/unit/test_observability_stack.py::test_what_the_stack_mounts_is_in_its_folder",
+    "tests/unit/test_observability_stack.py::test_prometheus_scrapes_the_ports_the_local_stack_publishes",
+]
+[cover.observability]
+none = "It starts the tools that read the metrics; the services change nothing."
+
+[[cover]]
+what = "The comments of the sample pipelines name commands and classes that exist"
+refactor = "only docstrings and comments change"
+source = [
+    "pipelines/elastic_test_pipeline.py",
+    "pipelines/example_pipeline.py",
+    "pipelines/my_pipeline.py",
+]
+unit = ["tests/unit/test_cli_test_command.py::TestParams::test_malformed_param_flag"]
+e2e = ["tests/e2e/sources/test_elastic_source.py::TestElasticSourcePipeline::test_pipeline_completes"]
+[cover.observability]
+none = "Comments only: no new outcome or decision."

@@ -22,7 +22,7 @@ from reflowfy import __version__
 from reflowfy.core.registry import PipelineNotFoundError
 from reflowfy.core.request_checks import install_request_checks
 from reflowfy.analytics.times import aware
-from reflowfy.contracts import ExecutionListPage, RunCounts
+from reflowfy.contracts import ExecutionListPage, JobCounts, RunCounts
 from reflowfy.contracts.requests import ChangeRateLimits
 from reflowfy.analytics.queries import QueryError, decode_run_cursor, encode_run_cursor
 from reflowfy.contracts.run_list import (
@@ -51,7 +51,8 @@ from reflowfy.reflow_manager.execution import (
 )
 from reflowfy.reflow_manager.job_history import naive_utc
 from reflowfy.reflow_manager.execution_list import created_in, run_groups
-from reflowfy.reflow_manager.run_filters import run_filters
+from reflowfy.reflow_manager.job_list import JobFilters, JobSort, count_jobs
+from reflowfy.reflow_manager.run_filters import job_filters, run_filters
 from reflowfy.reflow_manager.route_errors import failed, install_execution_errors, refused
 from reflowfy.reflow_manager import (
     analytics_sync,
@@ -767,7 +768,12 @@ def _job_page(
 )
 def get_jobs(
     execution_id: str,
-    state: Optional[str] = None,
+    filters: JobFilters = Depends(job_filters),
+    sort: JobSort = Query(
+        "created_at",
+        description="created_at, records (read from the source) or duration (of the last try)",
+    ),
+    order: SortOrder = "asc",
     limit: Optional[int] = Query(None, ge=1),
     offset: int = Query(0, ge=0),
     compact: bool = Query(
@@ -779,11 +785,16 @@ def get_jobs(
 ) -> List[Dict[str, Any]]:
     """Get jobs for an execution, oldest first; ``limit``/``offset`` page through them.
 
+    ``sort`` and ``order`` ask for another order: a job without a value to sort by (one that has
+    not run, or read nothing) comes last both ways.
+
     Without ``limit`` every job is returned, as before: for a run of millions of jobs,
-    page instead. ``/executions/{id}/stats`` has the count of each state, for the pages.
+    page instead. ``/executions/{id}/stats`` has the count of each state, for the pages,
+    and ``/executions/{id}/jobs/counts`` the count of any filter.
     """
-    _validate_job_state(state)
-    jobs = manager.job_manager.get_jobs(execution_id, state, limit=limit, offset=offset)
+    jobs = manager.job_manager.get_jobs(
+        execution_id, filters, sort, order == "desc", limit=limit, offset=offset
+    )
     if not jobs:
         manager.require_execution(execution_id)
     return [_compact_row(job) if compact else public_row(job) for job in jobs]
@@ -811,7 +822,21 @@ def get_jobs_page(
     return _job_page(manager, execution_id, state, limit, cursor)
 
 
-# After /jobs/page: the first route that matches answers.
+@app.get("/executions/{execution_id}/jobs/counts", response_model=JobCounts)
+def get_job_counts(
+    execution_id: str,
+    filters: JobFilters = Depends(job_filters),
+    manager: ReflowManager = Depends(get_reflow_manager),
+) -> Dict[str, Any]:
+    """How many jobs of an execution pass the filters, and how many each choice of a filter
+    would show with the others kept."""
+    counts = count_jobs(manager.job_manager.db, execution_id, filters)
+    if not counts["total"]:
+        manager.require_execution(execution_id)
+    return counts
+
+
+# After /jobs/page and /jobs/counts: the first route that matches answers.
 @app.get(
     "/executions/{execution_id}/jobs/{job_id}",
     response_model=JobRow,

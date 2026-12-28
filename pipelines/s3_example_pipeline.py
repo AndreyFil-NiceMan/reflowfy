@@ -29,12 +29,7 @@ class S3JsonPipeline(AbstractPipeline[S3JsonParams]):
     Example pipeline that reads JSON files from S3.
 
     Usage:
-        POST /pipelines/s3_json_pipeline/run
-        {
-            "bucket": "my-data-bucket",
-            "prefix": "logs/2024-01-15/",
-            "file_pattern": "*.json"
-        }
+        POST /pipelines/s3_json_pipeline/run?bucket=my-data-bucket&prefix=logs/2024-01-15/
     """
 
     name = "s3_json_pipeline"

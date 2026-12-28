@@ -94,6 +94,13 @@ def test_telemetry_is_off_by_default_and_wired_when_on() -> None:
         assert f"{{{{- if .Values.clickhouse.{user}Password }}}}\n  {user}-password:" in secret
 
 
+def test_the_collector_pod_takes_the_settings_of_every_pod() -> None:
+    """Private registries' pull secrets were left out of its own copy of them."""
+    collector = (CHART / "templates/otel-collector.yaml").read_text()
+    assert '{{- include "reflowfy.podCommon" . | nindent 6 }}' in collector
+    assert '{{- include "reflowfy.containerSecurity" . | nindent 10 }}' in collector
+
+
 def test_every_collector_configuration_is_closed_and_makes_no_tables() -> None:
     """The scaffold's and the chart's: the token is asked for, and the schema is ours."""
     for path in ("templates/otel-collector.yaml", "helm/reflowfy/templates/otel-collector.yaml"):

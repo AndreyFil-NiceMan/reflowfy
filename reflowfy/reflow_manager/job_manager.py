@@ -23,6 +23,7 @@ from sqlalchemy import (
 )
 from reflowfy.observability.logging import get_logger
 from reflowfy.reflow_manager.job_history import ERROR_TYPE
+from reflowfy.reflow_manager.job_list import JobFilters, JobSort, in_order, passing
 from reflowfy.store.failed_rows import add_waiting, wait_again
 from reflowfy.store.db_clock import database_now, utc_in, utc_now
 from reflowfy.store.job_row import queued
@@ -208,7 +209,9 @@ class JobManager:
     def get_jobs(
         self,
         execution_id: str,
-        state: Optional[str] = None,
+        filters: JobFilters = JobFilters(),
+        sort: JobSort = "created_at",
+        descending: bool = False,
         limit: Optional[int] = None,
         offset: int = 0,
     ) -> List[Job]:
@@ -217,20 +220,17 @@ class JobManager:
 
         Args:
             execution_id: Execution identifier
-            state: Optional state filter
+            filters: Which of its jobs
+            sort: What they are sorted by (``job_list.in_order``)
+            descending: The largest value first
             limit: At most this many jobs (None: all of them)
             offset: Jobs to skip first, in the same order
 
         Returns:
-            List of Job objects, oldest first (job_id breaks ties, so pages are stable:
-            a plan saves its jobs in bulk, with equal created_at)
+            List of Job objects, oldest first unless asked otherwise
         """
-        query = self.db.query(Job).filter(Job.execution_id == execution_id)
-
-        if state:
-            query = query.filter(Job.state == state)
-
-        query = query.order_by(Job.created_at, Job.job_id).offset(offset)
+        query = self.db.query(Job).filter(*passing(execution_id, filters))
+        query = query.order_by(*in_order(sort, descending)).offset(offset)
         if limit is not None:
             query = query.limit(limit)
         return query.all()

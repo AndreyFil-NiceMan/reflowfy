@@ -11,7 +11,6 @@
 #   ./scripts/run_e2e_tests.sh dx           # Run only Developer Experience tests
 #   ./scripts/run_e2e_tests.sh cli          # Run only the real-CLI suite (tests/e2e/cli)
 #   ./scripts/run_e2e_tests.sh schedule     # Run only pipeline schedule tests
-#   ./scripts/run_e2e_tests.sh --no-docker  # Skip services start (assume running)
 #   ./scripts/run_e2e_tests.sh --keep-docker # Keep Docker running after tests finish
 #   ./scripts/run_e2e_tests.sh --test-file tests/e2e/test_runtime_params_flow.py  # Run specific file(s); repeat --test-file for more, one stack for all
 #
@@ -37,45 +36,27 @@ source "$PROJECT_ROOT/scripts/e2e_lib.sh"
 # Parse arguments
 TEST_SUITE="all"
 TEST_FILES=()  # --test-file, once per file: all of them in one stack
-SKIP_DOCKER=false
 KEEP_DOCKER=false
 
-prev_arg=""
-for arg in "$@"; do
-    case $arg in
-        sources)
-            TEST_SUITE="sources"
-            ;;
-        destinations)
-            TEST_SUITE="destinations"
-            ;;
-        dx)
-            TEST_SUITE="dx"
-            ;;
-        schedule)
-            TEST_SUITE="schedule"
-            ;;
-        cli)
-            TEST_SUITE="cli"
-            ;;
-        all)
-             TEST_SUITE="all"
-             ;;
-        --no-docker)
-            SKIP_DOCKER=true
+while [ $# -gt 0 ]; do
+    case $1 in
+        sources|destinations|dx|schedule|cli|all)
+            TEST_SUITE=$1
             ;;
         --keep-docker)
             KEEP_DOCKER=true
             ;;
         --test-file)
+            [ $# -ge 2 ] || { log_error "--test-file needs a path"; exit 2; }
+            TEST_FILES+=("$2")
+            shift
             ;;
         *)
-            if [ "$prev_arg" = "--test-file" ]; then
-                TEST_FILES+=("$arg")
-            fi
+            log_error "Unknown argument: $1"
+            exit 2
             ;;
     esac
-    prev_arg="$arg"
+    shift
 done
 
 cleanup() {
@@ -93,12 +74,10 @@ cleanup() {
         return
     fi
 
-    if [ "$SKIP_DOCKER" = false ]; then
-        if [ -d "$WORKSPACE" ]; then
-            log_info "Stopping Docker Compose services..."
-            (cd "$WORKSPACE" && docker compose down --remove-orphans 2>/dev/null || true)
-            (cd "$WORKSPACE" && docker compose -f docker-compose.e2e-infra.yml down --remove-orphans 2>/dev/null || true)
-        fi
+    if [ -d "$WORKSPACE" ]; then
+        log_info "Stopping Docker Compose services..."
+        (cd "$WORKSPACE" && docker compose down --remove-orphans 2>/dev/null || true)
+        (cd "$WORKSPACE" && docker compose -f docker-compose.e2e-infra.yml down --remove-orphans 2>/dev/null || true)
     fi
 
     log_info "Removing workspace and dist folders..."
@@ -107,18 +86,6 @@ cleanup() {
 
     log_success "Cleanup complete"
     timer_report "run_e2e_tests"
-}
-
-ensure_workspace() {
-    # Re-resolve CWD to the CURRENT inode of $WORKSPACE before any docker /
-    # reflowfy call. If the dir was deleted+recreated (e.g. by an overlapping
-    # run or an interrupted run's EXIT trap), the shell keeps pointing at the
-    # old unlinked inode and docker fails os.Getwd() -> "getwd: no such file or
-    # directory". Re-cd grabs the live inode; hard-fail if it is truly gone.
-    cd "$WORKSPACE" 2>/dev/null || {
-        log_error "Workspace $WORKSPACE is missing (concurrent/interrupted E2E run?). Aborting."
-        exit 1
-    }
 }
 
 # Prevent overlapping runs: a second invocation's startup `rm -rf $WORKSPACE`
@@ -159,7 +126,7 @@ fi
 # Fail fast on a Docker daemon that cannot start containers. Without this the
 # run builds a wheel and scaffolds a whole workspace before dying inside the
 # first `docker build`, several minutes from the actual cause.
-if [ "$SKIP_DOCKER" = false ] && command -v docker &> /dev/null; then
+if command -v docker &> /dev/null; then
     docker_preflight || exit 1
 fi
 
@@ -205,11 +172,6 @@ uv pip install --force-reinstall "$WHEEL_FILE" || {
     log_error "Failed to install package"
     exit 1
 }
-log_info "Installing test dependencies..."
-uv pip install "pytest-asyncio>=0.21.0" "pytest-xdist>=3.5.0" || {
-    log_error "Failed to install pytest-asyncio / pytest-xdist"
-    exit 1
-}
 log_success "Reflowfy installed successfully"
 
 # Step 1: Initialize Workspace
@@ -233,28 +195,7 @@ cp "$WHEEL_FILE" .
 # service images (api/reflow-manager/worker) build FROM this local base.
 export REFLOWFY_BASE_IMAGE=reflowfy-base:local
 log_info "Preparing local reflowfy base image (Dockerfile.base + local wheel)..."
-cp "$PROJECT_ROOT/Dockerfile.base" .
-# Swap the PyPI install for the local wheel (matches the templated RUN line).
-#
-# reflowfy's dependencies go in a layer of their own, from the repo's uv.lock, BEFORE
-# the wheel is copied in. The wheel is new on every run, so with one combined layer
-# every run reinstalled and byte-compiled every dependency; now that layer is cached
-# until uv.lock changes and only the wheel itself is installed per run. The wheel is
-# installed with its dependencies resolved (not --no-deps), so a requirement the lock
-# does not satisfy is still installed rather than silently missing.
-uv export --project "$PROJECT_ROOT" --frozen --no-dev --extra clickhouse --extra ibmmq --extra rabbitmq --no-emit-project --no-hashes \
-    --no-header --quiet -o e2e-requirements.txt || {
-    log_error "uv export failed (is uv.lock in sync with pyproject.toml?)"
-    exit 1
-}
-# s3_source's optional dependency: the S3 tests read from the e2e-s3 server.
-echo "boto3>=1.34.0" >> e2e-requirements.txt
-sed -i "s|^RUN \(.*\)uv pip install \"reflowfy.*|COPY e2e-requirements.txt /tmp/e2e-requirements.txt\nRUN \1uv pip install -r /tmp/e2e-requirements.txt\nCOPY $WHEEL_FILENAME /tmp/$WHEEL_FILENAME\nRUN \1uv pip install /tmp/$WHEEL_FILENAME|" Dockerfile.base
-grep -q "uv pip install /tmp/$WHEEL_FILENAME" Dockerfile.base || {
-    log_error "Could not point Dockerfile.base at the local wheel (install line changed?)"
-    exit 1
-}
-add_ibm_mq_client . || exit 1
+prepare_base_dockerfile . "$WHEEL_FILENAME" || exit 1
 log_success "  Dockerfile.base prepared for local wheel"
 
 # E2E coverage (opt in: E2E_COVERAGE_DIR=<absolute host dir>, used by
@@ -316,108 +257,89 @@ fi
 log_success "Workspace configured for E2E (full run)"
 
 # Step 3: Run Services
-if [ "$SKIP_DOCKER" = false ]; then
-    log_info "Step 3: Starting Services..."
-    ensure_workspace
+log_info "Step 3: Starting Services..."
 
-    # Clean up any leftover containers/networks from previous runs. -v drops the
-    # app's Postgres volume too: it is named (e2e_workspace_postgres_data), so it
-    # outlived each run, and the manager resumed the previous run's unfinished
-    # executions at startup — their records landed in this run's mock sinks.
-    timer_start "remove previous stack"
-    log_info "Cleaning up previous E2E state..."
-    docker compose down --remove-orphans -v 2>/dev/null || true
-    docker compose -f docker-compose.e2e-infra.yml down --remove-orphans 2>/dev/null || true
-    docker network rm e2e_workspace_reflowfy-network 2>/dev/null || true
+# Clean up any leftover containers/networks from previous runs. -v drops the
+# app's Postgres volume too: it is named (e2e_workspace_postgres_data), so it
+# outlived each run, and the manager resumed the previous run's unfinished
+# executions at startup — their records landed in this run's mock sinks.
+timer_start "remove previous stack"
+log_info "Cleaning up previous E2E state..."
+docker compose down --remove-orphans -v 2>/dev/null || true
+docker compose -f docker-compose.e2e-infra.yml down --remove-orphans 2>/dev/null || true
+docker network rm e2e_workspace_reflowfy-network 2>/dev/null || true
 
-    # Build the local base image FIRST — every service builds FROM it, and the mock
-    # servers run it as is.
-    timer_start "build base image"
-    log_info "Building local reflowfy base image (${REFLOWFY_BASE_IMAGE})..."
-    ensure_workspace
-    # E2E_PYTHON_IMAGE / E2E_UV_IMAGE swap the base's FROM images, e.g. for a runner
-    # behind a TLS-intercepting proxy (a python image that trusts its CA) or with no
-    # access to ghcr.io / Docker Hub. Unset: Dockerfile.base's defaults.
-    BASE_BUILD_ARGS=()
-    [[ -n "${E2E_PYTHON_IMAGE:-}" ]] && BASE_BUILD_ARGS+=(--build-arg "PYTHON_IMAGE=${E2E_PYTHON_IMAGE}")
-    [[ -n "${E2E_UV_IMAGE:-}" ]] && BASE_BUILD_ARGS+=(--build-arg "UV_IMAGE=${E2E_UV_IMAGE}")
-    docker build ${BASE_BUILD_ARGS[@]+"${BASE_BUILD_ARGS[@]}"} -f Dockerfile.base -t "${REFLOWFY_BASE_IMAGE}" . || {
-        log_error "Base image build failed"
-        exit 1
-    }
-    log_success "Base image built"
+# Build the local base image FIRST — every service builds FROM it, and the mock
+# servers run it as is.
+timer_start "build base image"
+log_info "Building local reflowfy base image (${REFLOWFY_BASE_IMAGE})..."
+build_base_image . "$REFLOWFY_BASE_IMAGE" || {
+    log_error "Base image build failed"
+    exit 1
+}
+log_success "Base image built"
 
-    # Start E2E infrastructure FIRST (creates the shared network, starts Kafka, ES,
-    # mocks). Nothing waits for it here: Kafka and Elasticsearch take the better part
-    # of a minute to boot, and the app images build and start in that time.
-    timer_start "start infrastructure (no wait)"
-    log_info "Starting E2E test infrastructure..."
-    ensure_workspace
-    docker compose -f docker-compose.e2e-infra.yml up -d || {
-        log_error "E2E infrastructure startup failed"
-        exit 1
-    }
+# Start E2E infrastructure FIRST (creates the shared network, starts Kafka, ES,
+# mocks). Nothing waits for it here: Kafka and Elasticsearch take the better part
+# of a minute to boot, and the app images build and start in that time.
+timer_start "start infrastructure (no wait)"
+log_info "Starting E2E test infrastructure..."
+docker compose -f docker-compose.e2e-infra.yml up -d || {
+    log_error "E2E infrastructure startup failed"
+    exit 1
+}
 
-    timer_start "ClickHouse tables"
-    init_clickhouse --fresh || exit 1
+timer_start "ClickHouse tables"
+init_clickhouse --fresh || exit 1
 
-    # Build the app images once, with the layer cache. Every image layer that matters
-    # is keyed on its content (the new base image, src/, tests/), so a cached build
-    # cannot ship stale code. `reflowfy run --build` would rebuild everything with
-    # --no-cache, and this step used to also rebuild reflow-manager with --no-cache
-    # before it: three builds per run where one does.
-    timer_start "build service images"
-    log_info "Building Reflowfy service images..."
-    ensure_workspace
-    docker compose build || {
-        log_error "Service image build failed"
-        exit 1
-    }
+# Build the app images once, with the layer cache. Every image layer that matters
+# is keyed on its content (the new base image, src/, tests/), so a cached build
+# cannot ship stale code. `reflowfy run --build` would rebuild everything with
+# --no-cache, and this step used to also rebuild reflow-manager with --no-cache
+# before it: three builds per run where one does.
+timer_start "build service images"
+log_info "Building Reflowfy service images..."
+docker compose build || {
+    log_error "Service image build failed"
+    exit 1
+}
 
-    # Start the app (Postgres, manager, API) in the background: `compose up -d` waits
-    # for the healthchecks it depends on, which overlaps the Kafka wait below. In
-    # local mode the services do not need Kafka to start.
-    timer_start "start app + wait for Kafka"
-    log_info "Starting main Reflowfy services..."
-    ensure_workspace
-    uv run --no-sync python -m reflowfy.cli.main run --detach &
-    RUN_PID=$!
+# Start the app (Postgres, manager, API) in the background: `compose up -d` waits
+# for the healthchecks it depends on, which overlaps the Kafka wait below. In
+# local mode the services do not need Kafka to start.
+timer_start "start app + wait for Kafka"
+log_info "Starting main Reflowfy services..."
+uv run --no-sync python -m reflowfy.cli.main run --detach &
+RUN_PID=$!
 
-    # Kafka must be up before the topics can be created (the tests need them, the
-    # services do not).
-    wait_for_kafka 120 || exit 1
+# Kafka must be up before the topics can be created (the tests need them, the
+# services do not).
+wait_for_kafka 120 || exit 1
 
-    timer_start "create Kafka topics"
-    create_kafka_topics || exit 1
+timer_start "create Kafka topics"
+create_kafka_topics || exit 1
 
-    timer_start "wait for app + services"
-    wait "$RUN_PID" || {
-        log_error "reflowfy run failed"
-        exit 1
-    }
+timer_start "wait for app + services"
+wait "$RUN_PID" || {
+    log_error "reflowfy run failed"
+    exit 1
+}
 
-    # Wait for services
-    log_info "Waiting for services to be healthy..."
+# Wait for services
+log_info "Waiting for services to be healthy..."
 
-    wait_for_postgres || exit 1
-    wait_for_stack || exit 1
+wait_for_postgres || exit 1
+wait_for_stack || exit 1
 
-    timer_start "seed test data"
-    seed_test_data
-    export_test_env
-
-else
-    log_warning "Skipping Docker Start (--no-docker)"
-fi
+timer_start "seed test data"
+seed_test_data
+export_test_env
 
 # Step 4: Run Tests
 timer_start "tests"
 log_info "Step 4: Running E2E Tests..."
 
-# We need to run tests from the Workspace or Project Root?
-# The tests usually import 'reflowfy'. Since we installed it, it works anywhere.
-# But existing tests might rely on relative paths for data files.
-# Let's run from PROJECT_ROOT but pointing to the running services (configured via default ports)
+# The tests are in the repo, not in the workspace.
 cd "$PROJECT_ROOT"
 
 if [ -n "${E2E_COVERAGE_DIR:-}" ]; then
