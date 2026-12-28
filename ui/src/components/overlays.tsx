@@ -87,16 +87,24 @@ interface DrawerSize {
 /** The width of the panel this one was opened from; null: opened from the page. */
 const Under = createContext<number | null>(null)
 
-/** What a form tells the panel it is in: whether it holds anything the reader put in. */
-const Unsaved = createContext<(typed: boolean) => void>(() => {})
+/** What a form tells the panel it is in, while it holds anything the reader put in: whether that was
+ * sent. Null: it holds nothing. */
+type Typed = RefObject<boolean> | null
+const Unsaved = createContext<(typed: Typed) => void>(() => {})
 
-/** For a form in a `Drawer`: while `typed`, the panel asks before it is closed or its page is left. */
-export function useUnsaved(typed: boolean) {
+/** For a form in a `Drawer`: while `typed`, the panel asks before it is closed or its page is left.
+ * Returns what the form calls once it was sent: from then on nothing is asked, also when the form
+ * closes before React has drawn that. */
+export function useUnsaved(typed: boolean): () => void {
   const tell = useContext(Unsaved)
+  const sent = useRef(false)
   useEffect(() => {
-    tell(typed)
-    return () => tell(false)
+    tell(typed ? sent : null)
+    return () => tell(null)
   }, [tell, typed])
+  return useCallback(() => {
+    sent.current = true
+  }, [])
 }
 
 type Stopped = Extract<Blocker, { state: 'blocked' }>
@@ -104,17 +112,17 @@ type Stopped = Extract<Blocker, { state: 'blocked' }>
 const runOf = (at: { search: string }) => new URLSearchParams(at.search).get('run')
 
 /** In a panel whose form holds something typed: stops the way to where that form is not, unless
- * `discarded`, and hands `onStop` how to go on with it, or null when there is nothing to go on with
+ * it is `over`, and hands `onStop` how to go on with it, or null when there is nothing to go on with
  * any more. `ofRun`: the form is one of the open run's, and goes with it. Rendered only then: the
  * router asks one blocker, the last that was added. */
-function StopLeaving({ ofRun, discarded, onStop }: { ofRun: boolean; discarded: RefObject<boolean>; onStop: (stopped: Stopped | null) => void }) {
+function StopLeaving({ ofRun, over, onStop }: { ofRun: boolean; over: () => boolean; onStop: (stopped: Stopped | null) => void }) {
   const drawn = useLocation()
   const leaves = (from: Location, to: Location) => to.pathname !== from.pathname || (ofRun && runOf(to) !== runOf(from))
   const blocker = useBlocker(
     ({ currentLocation: at, nextLocation: to }) =>
       // Signing out, or being signed out, is not held up. The router is at the next address before
       // React has drawn it: the form is left by then.
-      !discarded.current && to.pathname !== '/sign-in' && leaves(at, to) && !leaves(drawn, at),
+      !over() && to.pathname !== '/sign-in' && leaves(at, to) && !leaves(drawn, at),
   )
   useEffect(() => {
     if (blocker.state !== 'blocked') return
@@ -122,7 +130,7 @@ function StopLeaving({ ofRun, discarded, onStop }: { ofRun: boolean; discarded: 
     return () => onStop(null)
   }, [blocker, onStop])
   // Asked already: a page whose code the server no longer has loads the console again.
-  useBeforeUnload((e) => blocker.state !== 'proceeding' && e.preventDefault())
+  useBeforeUnload((e) => blocker.state !== 'proceeding' && !over() && e.preventDefault())
   return null
 }
 
@@ -176,11 +184,13 @@ export function Drawer({
   const usual: DrawerSize = { width: under === null ? DRAWER_WIDTH : null, expanded: false }
   const [size, setSize] = useState<DrawerSize>(() => (under === null ? savedSize() : null) ?? usual)
 
-  const [unsaved, setUnsaved] = useState(false)
+  const [unsaved, setUnsaved] = useState<Typed>(null)
   /** What the reader is asked about: closing the panel, or the way to another page. */
   const [asking, setAsking] = useState<'close' | Stopped | null>(null)
   const discarded = useRef(false)
-  const leave = () => (unsaved ? setAsking('close') : onClose())
+  /** Nothing is lost any more: the reader said so, or it was sent. */
+  const over = () => discarded.current || unsaved?.current !== false
+  const leave = () => (!over() ? setAsking('close') : onClose())
   const keep = () => (asking === 'close' ? setAsking(null) : asking?.reset())
   const discard = () => {
     if (asking !== 'close') return asking?.proceed()
@@ -300,7 +310,7 @@ export function Drawer({
           </div>
         </Held>
         {/* A form over another panel is always one of a run's. */}
-        {open && unsaved && <StopLeaving ofRun={under !== null} discarded={discarded} onStop={setAsking} />}
+        {open && unsaved && <StopLeaving ofRun={under !== null} over={over} onStop={setAsking} />}
         <Dialog
           open={open && asking !== null}
           onClose={keep}

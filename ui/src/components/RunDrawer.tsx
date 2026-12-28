@@ -122,7 +122,7 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
     form.setFound(v)
   }
   const search = useRecordSearch(p, { ...form, setFound }, gone)
-  useUnsaved((form.typed || search.typed) && !busy)
+  const sent = useUnsaved((form.typed || search.typed) && !busy)
 
   /** Opens a step, at the field that is wrong or else its first one. */
   const show = (step: Step['id'], field?: string) => {
@@ -147,9 +147,11 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
       if (later) {
         const at = new Date(form.when)
         const warnings = await scheduleDlq(p.name, params, at.toISOString(), options)
+        sent()
         toast(warnings.length > 0 ? 'fail' : 'ok', <>{p.name} queued in the DLQ for {at.toLocaleString('en-GB')}. {warnings.join(' ')} <Link to="/dlq">Open DLQ</Link></>)
       } else {
         const id = found ? await runFound(p.name, found, params, { mode, ...options }) : await runPipeline(p.name, params, { mode, ...options })
+        sent()
         toast('ok', <>{p.name} started. <RunLink id={id}>Open the run</RunLink></>)
       }
       if (!left()) onClose()

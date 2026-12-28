@@ -78,7 +78,7 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
   const waiting = source !== undefined && !source.stats_read && (copyId === '' || copyRead !== 'missing')
   const prefill: Prefill | undefined = from.kind === 'queued' ? { ...from.job, params: from.job.job_payload } : source && fromExecution(source, p)
   const form = useRunForm(p, prefill, true)
-  useUnsaved(form.typed && !busy)
+  const sent = useUnsaved(form.typed && !busy)
 
   if (name && !p) {
     return (
@@ -102,6 +102,7 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
     const at = new Date(form.when)
     try {
       const warnings = await scheduleDlq(p.name, form.params, at.toISOString(), form.options)
+      sent()
       toast(
         warnings.length > 0 ? 'fail' : 'ok',
         <>

@@ -96,6 +96,22 @@ test('a link in a message asks first', async ({ page, server }) => {
   await expect(page).toHaveURL(/#\/executions\?run=/)
 })
 
+// The demo answers at once: before the page has drawn that the form is being sent.
+for (const [answers, behind] of [['later', 'the API'], ['at once', 'the demo']] as const)
+  test(`a run that was queued leaves nothing to ask about, when ${behind} answers ${answers}`, async ({ page, api, server }) => {
+    const [pipeline, choice, choose] = behind === 'the API' ? ['orders_sync', '#p-region', 'eu'] : ['catalog_snapshot', '#p-market', 'fr']
+    if (behind === 'the demo') api.fail('GET', /^\/config$/, 404)
+    await open(page, `/pipelines/${pipeline}/run`, server)
+    await pick(page, form(page, pipeline).locator(choice), choose)
+    for (const name of ['Next: when and how', 'Later', 'Next: check and start', 'Queue run']) await form(page, pipeline).getByRole('button', { name }).click()
+    await expect(toast(page)).toContainText('queued in the DLQ')
+    await expect(form(page, pipeline)).toBeHidden()
+    await expect(ask(page)).toBeHidden()
+    await expect(page).toHaveURL(/#\/pipelines$/)
+    await toast(page).getByRole('link', { name: 'Open DLQ' }).click()
+    await titled(page, 'DLQ')
+  })
+
 test('a form over a run is asked about when that run is left, not one that stays under it', async ({ page, api, server }) => {
   const done = { state: 'completed', created_at: ago(20), completed_at: ago(10) } as const
   api.db.executions = [execution({ execution_id: 'aaaa1111-run', ...done }), execution({ execution_id: 'bbbb2222-run', ...done })]
