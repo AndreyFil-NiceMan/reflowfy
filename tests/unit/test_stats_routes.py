@@ -316,6 +316,17 @@ def test_failures_filtered_by_pipeline_and_limited(client, mixed):
     assert none["total_failed_executions"] == 0 and none["total_failed_jobs"] == 0
 
 
+def test_failures_count_each_runs_failed_jobs_now(client, db):
+    """The row's own counter stays at 0 when jobs fail after the run ended."""
+    _execution(db, "late", "p", "failed", 0, jobs_failed=0)
+    _jobs(db, "late", failed=3, completed=1)
+    db.commit()
+
+    body = client.get("/stats/failures").json()
+
+    assert body["failed_executions"][0]["jobs_failed"] == body["total_failed_jobs"] == 3
+
+
 # ----- /stats/dlq -------------------------------------------------------------------
 
 

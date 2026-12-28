@@ -33,9 +33,7 @@ class DLQJobResponse(Answer):
     # that the deferred run would ignore), as /run answers them.
     warnings: Optional[List[str]] = None
 
-    model_config = ConfigDict(
-        extra="allow", from_attributes=True, json_schema_serialization_defaults_required=True
-    )
+    model_config = ConfigDict(extra="allow", json_schema_serialization_defaults_required=True)
 
 
 class DLQJobListResponse(Answer):

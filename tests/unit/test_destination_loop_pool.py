@@ -411,6 +411,18 @@ class TestEviction:
 
 
 class TestHealthCache:
+    async def test_an_idle_key_leaves_nothing_behind(self, clock):
+        # Its lock and its health result stayed until the worker stopped, for every key.
+        async def healthy() -> bool:
+            return True
+
+        pool = ConnectionPool(idle_seconds=60, name="loop")
+        await pool.get("a", lambda: _make("A"), _closer([]))
+        assert await pool.cached_health("a|probed", healthy)
+        clock[0] += 61
+        assert await pool.close_idle() == 1
+        assert not pool._locks and not pool._health and not pool._health_locks
+
     async def test_concurrent_checks_share_one_probe(self):
         pool = ConnectionPool()
         probes: List[int] = []

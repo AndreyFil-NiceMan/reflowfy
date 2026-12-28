@@ -570,8 +570,6 @@
   background: var(--surface);
 }
 
-/* The page gives way instead of being covered. */
-
 .run-panel header {
   display: flex;
   align-items: center;

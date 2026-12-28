@@ -1,0 +1,22 @@
+feature = "The console: what the audit of 2026-12-27 found there"
+no_plan = "bug fixes and removals: the audited findings, each one picked by the user on 2026-12-27"
+
+[[cover]]
+what = """Runs sorted by "Took" go by the time since they started, as the console shows it, in
+Postgres, in the history and on a page where both are merged. The sort counted from when the run
+was asked for, so a run that had waited stood in the wrong place. A run that starts between two
+pages keeps its place"""
+crosses = "nothing"
+source = ["reflowfy/contracts/run_list.py", "reflowfy/reflow_manager/app.py", "reflowfy/reflow_manager/execution_list.py", "reflowfy/reflow_manager/analytics_routes.py", "reflowfy/analytics/queries.py"]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_an_execution_that_starts_between_two_pages_keeps_its_place",
+    "tests/unit/test_execution_list.py::test_a_run_lasts_whole_milliseconds_and_until_now_at_most",
+    "tests/unit/test_analytics_queries.py::TestRuns::test_a_run_lasts_until_the_list_was_first_read_at_most",
+    "tests/unit/test_analytics_routes.py::TestExecutions::test_runs_reopened_since_their_copy_leave_no_run_out",
+]
+e2e = ["tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_any_order_lists_each_run_once"]
+[cover.guards]
+"tests/unit/test_manager_app_routes.py::test_an_execution_that_starts_between_two_pages_keeps_its_place" = "the old sort went by the creation, which never moves; the new one goes by the start, which does"
+
+[cover.observability]
+none = "An order of a list; nothing ends or is dropped by it."

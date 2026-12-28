@@ -48,9 +48,9 @@ class KafkaJobConsumer:
         self.executor = WorkerExecutor(database_url=database_url)
         self.presence = WorkerPresence(self.executor.sessions, __version__)
         self.executor.on_outcome = self.presence.count
-        self._running = False
+        # Until request_stop(), also while start() still connects.
+        self._running = True
         self._stopping = asyncio.Event()
-        self._stop_requested = False
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._stuck = False
 
@@ -116,7 +116,6 @@ class KafkaJobConsumer:
         if self.stop_requested:
             await self.consumer.stop()
             return
-        self._running = True
         # One pool of destination connections for the worker's life: every job,
         # execution and pipeline writing to the same cluster or host reuses them.
         open_loop_pool()
@@ -319,14 +318,13 @@ class KafkaJobConsumer:
 
     def request_stop(self) -> None:
         """Ask the loop to exit after the current job (safe from a signal handler)."""
-        self._stop_requested = True
+        self._running = False
         if self._loop is not None:
             # A plain set() from a signal handler does not wake a loop that waits.
             self._loop.call_soon_threadsafe(self._stopping.set)
-        self._running = False
         self.executor.stopping = True
 
     @property
     def stop_requested(self) -> bool:
         """True once :meth:`request_stop` was called (a second signal then forces exit)."""
-        return self._stop_requested
+        return not self._running

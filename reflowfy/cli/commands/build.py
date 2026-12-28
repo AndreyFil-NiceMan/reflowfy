@@ -6,15 +6,21 @@ from typing import Optional
 from python_on_whales import DockerClient
 from python_on_whales.exceptions import DockerException
 
+import reflowfy
 from reflowfy.cli.utils import (
     base_image as reflowfy_base_image,
     check_uv_project,
     console,
-    get_dockerfiles_path,
     require_tool,
     warn_if_base_image_missing,
 )
-from reflowfy.cli.project import DEFAULT_PROJECT, IMAGES, image_repository, require_registry
+from reflowfy.cli.project import (
+    DEFAULT_PROJECT,
+    IMAGES,
+    dockerfile_path,
+    image_repository,
+    require_registry,
+)
 
 docker = DockerClient()
 
@@ -51,20 +57,9 @@ def _build_images(
         if custom_tag:
             tags = [f"{base_image}:{custom_tag}"]
         else:
-            tags = [f"{base_image}:latest"]
-            try:
-                import reflowfy
+            tags = [f"{base_image}:latest", f"{base_image}:{reflowfy.__version__}"]
 
-                version = reflowfy.__version__
-                tags.append(f"{base_image}:{version}")
-            except ImportError:
-                console.print(
-                    "⚠️  Could not import reflowfy to get version for tagging.", style="yellow"
-                )
-
-        dockerfile = f"Dockerfile.{dockerfile_name}"
-        dockerfiles_path = get_dockerfiles_path()
-        dockerfile_full = dockerfiles_path / dockerfile
+        dockerfile_full = dockerfile_path(dockerfile_name)
 
         console.print(
             f"📦 Building [bold]{image_name}[/bold] (Dockerfile: {dockerfile_full}, Base: {reflowfy_base})...",

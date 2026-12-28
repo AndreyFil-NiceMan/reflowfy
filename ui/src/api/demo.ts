@@ -3,12 +3,12 @@
 import { scheduleStanding, schedulesOf } from '../lib/pipelines'
 import { isIdOf } from '../lib/format'
 import { isOver } from '../lib/states'
-import { lasted } from '../lib/timeline'
+import { lengthOf } from '../lib/timeline'
 import type { ExecutionFilters, JobFilter } from './executionQuery'
-import { ARCHIVE, DLQ, EXECUTIONS, PIPELINES, SCHEDULES, SEARCHABLE, errorsFor, foundIn, jobAt, rng, upcoming } from './mockData'
+import { ARCHIVE, DLQ, EXECUTIONS, PIPELINES, SCHEDULES, SEARCHABLE, errorsFor, foundIn, jobAt, rng, upcoming, uuid } from './mockData'
 import type { FailedRecord, RunCounts } from './schema'
 import { ActionError, commit, state, type Actions } from './state'
-import type { ArchivedDlqJob, DlqJob, Execution, ExecutionMode, HealthComponent, IdlePeriod, Job, JobState, RunOptions, Schedule } from './types'
+import type { ArchivedDlqJob, DlqJob, Execution, ExecutionMode, HealthComponent, IdlePeriod, Job, JobState, LimitChange, RunOptions, Schedule } from './types'
 
 function patchExecution(id: string, fn: (e: Execution) => Execution) {
   commit({ executions: state().executions.map((e) => (e.execution_id === id ? fn(e) : e)) })
@@ -53,6 +53,12 @@ async function resumeExecution(id: string) {
   const e = find(id)
   if (e.state !== 'paused') throw new ActionError(`Cannot resume a ${e.state} execution`)
   patchExecution(id, (x) => ({ ...x, state: 'running' }))
+}
+
+async function changeLimits(id: string, change: LimitChange) {
+  const e = find(id)
+  if (isOver(e.state)) throw new ActionError(`Execution is already ${e.state} (409)`)
+  patchExecution(id, (x) => ({ ...x, ...change }))
 }
 
 /** The run's, once a retry requeued these: one more, or, while a retry still runs, more in that one. */
@@ -120,7 +126,7 @@ function newRun(
   if (!p) throw new ActionError(`Pipeline '${name}' not found (404)`)
   // A counter beside the clock: two runs started in the same millisecond got the same id.
   const r = rng(Date.now() + ++runSeq * 7919)
-  const id = `${(r() * 1e8).toString(16).slice(0, 8)}-${(r() * 1e4).toString(16).slice(0, 4)}-4${(r() * 1e3).toString(16).slice(0, 3)}-a${(r() * 1e3).toString(16).slice(0, 3)}-${(r() * 1e15).toString(16).slice(0, 12)}`.replace(/\./g, '0')
+  const id = uuid(r)
   const records = Array.isArray(params.records) ? params.records.length : null
   const total =
     p.kind === 'push' ? Math.ceil((records ?? 1) / (p.records_per_job ?? 100)) : 120 + Math.floor(r() * 400)
@@ -283,6 +289,7 @@ export const demoActions: Actions = {
   cancelExecution,
   pauseExecution,
   resumeExecution,
+  changeLimits,
   retryFailed,
   retryFailedRecords,
   forceFail,
@@ -344,7 +351,7 @@ export const MOCK_SERVICES: HealthComponent[] = [
   { name: 'Postgres', status: 'ok', detail: '31 of 200 conns' },
 ]
 
-const byJobs = (e: Execution): JobFilter[] => [...(e.jobs.failed > 0 ? ['failed' as const] : []), ...(e.state === 'completed' && e.total_jobs === 0 ? ['none' as const] : [])]
+const byJobs = (e: Execution): JobFilter[] => [...(e.jobs.failed > 0 ? ['failed' as const] : []), e.state === 'completed' && e.total_jobs === 0 ? 'none' : 'some']
 
 /** The runs that pass every filter but the one named. */
 function mockPassing(all: Execution[], f: ExecutionFilters, now: number, but?: 'pipelines' | 'states' | 'triggers' | 'jobs'): Execution[] {
@@ -363,7 +370,7 @@ function mockPassing(all: Execution[], f: ExecutionFilters, now: number, but?: '
 /** The mock answering as the manager does: the same filters and order (ties by id, in the same
  * direction), then the rows after `before`. */
 export function mockExecutionPage(all: Execution[], f: ExecutionFilters, limit: number, now: number): Execution[] {
-  const value = (e: Execution) => ({ created_at: Date.parse(e.created_at), pipeline: e.pipeline_name, jobs: e.total_jobs, records_out: e.records_out, duration: lasted(e, now) })[f.sort]
+  const value = (e: Execution) => ({ created_at: Date.parse(e.created_at), pipeline: e.pipeline_name, jobs: e.total_jobs, records_out: e.records_out, duration: lengthOf(e, now) })[f.sort]
   const compare = (a: string | number, b: string | number) => (a < b ? -1 : a > b ? 1 : 0)
   const way = f.order === 'desc' ? -1 : 1
   const inOrder = (a: Execution, b: Execution) => way * (compare(value(a), value(b)) || compare(a.execution_id, b.execution_id))
@@ -387,7 +394,7 @@ export function mockRunCounts(all: Execution[], f: ExecutionFilters, now: number
     pipelines: count('pipelines', (e) => [e.pipeline_name]),
     states: count('states', (e) => [e.state]),
     triggers: count('triggers', (e) => [e.triggered_by]),
-    jobs: { failed: 0, none: 0, ...count('jobs', byJobs) },
+    jobs: { failed: 0, none: 0, some: 0, ...count('jobs', byJobs) },
   }
 }
 

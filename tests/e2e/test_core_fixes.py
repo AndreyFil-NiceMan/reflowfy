@@ -17,7 +17,7 @@ reads the shared ``/webhook``.
   subclasses down, a ``bytea`` job param, an unhealthy destination of the user's own under
   record dedup, child runs from a job (``start_pipeline`` with params only,
   ``run_pipeline``), record-rate pacing and its stop on cancel, the API's client for the
-  manager's ``/run`` on a 422 and an unreachable manager, the cached OpenAPI document,
+  manager's ``/run`` on a 422, an unreachable manager and another server, the cached OpenAPI document,
   and the class-definition checks a pipeline author meets in the test process.
 """
 
@@ -33,6 +33,7 @@ from tests.e2e.polling import POLL_INTERVAL
 REFLOW_MANAGER_URL = os.getenv("E2E_REFLOW_MANAGER_URL", "http://localhost:8002")
 API_URL = os.getenv("E2E_API_URL", "http://localhost:8003")
 MOCK_URL = os.getenv("E2E_MOCK_HTTP_URL", "http://localhost:8091")
+ELASTICSEARCH_URL = os.getenv("ELASTICSEARCH_URL", "http://localhost:9201")
 MAX_WAIT = 90
 TERMINAL = ("completed", "failed", "cancelled")
 
@@ -410,6 +411,19 @@ class TestApiToManagerErrors:
         finally:
             client.close()
 
+        assert failed.value.execution_id is None  # none was created
+
+    def test_another_server_at_the_managers_address_is_an_upstream_error(self):
+        from reflowfy.api.run_client import ManagerFailed, RunClient
+
+        client = RunClient(ELASTICSEARCH_URL)  # refuses POST /run with a 4xx of its own
+        try:
+            with pytest.raises(ManagerFailed, match="check REFLOW_MANAGER_URL") as failed:
+                client.start(self._PIPELINE, {"run": "never"})
+        finally:
+            client.close()
+
+        assert "HTTP 4" in str(failed.value)
         assert failed.value.execution_id is None  # none was created
 
 

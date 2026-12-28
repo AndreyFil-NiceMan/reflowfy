@@ -10,11 +10,12 @@ the job rows in Postgres.
 import time
 from typing import Any, Dict, Iterable
 
-from typing_extensions import Required
+from typing_extensions import Annotated, NotRequired, Required
 
 from reflowfy import (
     AbstractPipeline,
     Destinations,
+    Param,
     PushPipeline,
     Records,
     RuntimeParams,
@@ -119,13 +120,19 @@ class E2EAnalyticsTwoErrors(AbstractPipeline[TwoErrorsParams]):
         )
 
 
-class E2EAnalyticsIdle(AbstractPipeline[RuntimeParams]):
+class IdleParams(RuntimeParams, total=False):
+    wait_seconds: Annotated[NotRequired[float], Param(default=0.0)]
+
+
+class E2EAnalyticsIdle(AbstractPipeline[IdleParams]):
     """Runs that plan no job (``no_data``): in the history its pipeline has runs and no job
-    durations, so its percentiles are null."""
+    durations, so its percentiles are null. A run starts once ``define_jobs`` has answered, so
+    with ``wait_seconds`` it waits that long and then ends at once."""
 
     name = "e2e_analytics_idle"
 
-    def define_jobs(self, runtime_params: RuntimeParams) -> Iterable[Any]:
+    def define_jobs(self, runtime_params: IdleParams) -> Iterable[Any]:
+        time.sleep(runtime_params.get("wait_seconds", 0.0))
         return ()
 
     def define_transformations(self, records: Any, runtime_params: Any) -> Transformations:

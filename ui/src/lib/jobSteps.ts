@@ -5,7 +5,7 @@
 import type { SpanEvent, TraceRef, TraceSpan } from '../api/schema'
 import type { Job, Pipeline, StepStat } from '../api/types'
 import { bareName, systemNamed } from './connectors'
-import { num } from './format'
+import { num, plural } from './format'
 
 export interface Attempt {
   key: string
@@ -315,16 +315,16 @@ function toRow(f: Found, index: number, job: Job | null, spans: TraceSpan[], lef
   if (kind === 'fetch') add('Reads', job?.source?.slice)
   if (declined) add('Why', 'should_apply_transformation said no')
   else add('Runs', modeText(mode, stat?.concurrency ?? count(span, 'concurrency')))
-  if (kind === 'route') add('Chose', chosen === null ? null : `${num(chosen)} ${chosen === 1 ? 'destination' : 'destinations'}`)
+  if (kind === 'route') add('Chose', chosen === null ? null : plural(chosen, 'destination'))
   if (sends.length === 1) add('To', targetOf(sends[0]))
   else if (sends.length === 0 && span) add('To', targetOf(span))
-  if (kind === 'send' && sends.length === 0 && s?.destinations) add('To', `${num(s.destinations)} ${s.destinations === 1 ? 'destination' : 'destinations'}`)
+  if (kind === 'send' && sends.length === 0 && s?.destinations) add('To', plural(s.destinations, 'destination'))
   add('Failed', lost && `${lost}: optional, so the job went on without`)
   if (failed) add('Error', span?.attributes['exception.type'] ?? job?.error_type)
   if (dropped > 0) add(`Dropped ${num(dropped)}`, 'already sent by another job')
   for (const [reason, n] of reasons) add(`Skipped ${num(n)}`, reason)
   for (const [label, text] of events) add(label, text)
-  if (retries > 0 && !events.some(([k]) => k === 'Retried')) add('Retried', `${num(retries)} ${retries === 1 ? 'time' : 'times'}; the reasons are in the logs`)
+  if (retries > 0 && !events.some(([k]) => k === 'Retried')) add('Retried', `${plural(retries, 'time')}; the reasons are in the logs`)
   for (const [k, v] of Object.entries(span?.attributes ?? {})) if (!SAID.has(k)) add(k, v)
 
   const tags = [
@@ -332,7 +332,7 @@ function toRow(f: Found, index: number, job: Job | null, spans: TraceSpan[], lef
     declined && 'Not applied',
     skipped > 0 && `${num(skipped)} skipped`,
     dropped > 0 && `${num(dropped)} already sent`,
-    retries > 0 && `${num(retries)} ${retries === 1 ? 'retry' : 'retries'}`,
+    retries > 0 && plural(retries, 'retry', 'retries'),
     lost,
   ].filter((t) => t !== false && t !== null)
   return {
@@ -392,7 +392,8 @@ export function jobSteps(own: Job | null, spans: TraceSpan[] | null, pipeline?: 
     else found.push({ kind, name, span })
   }
   found.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind))
-  const left = job ? (job.stats.steps.at(-1)?.records_out ?? job.stats.records_fetched) : null
+  const last = job?.stats.steps.at(-1)
+  const left = last ? last.records_out : (job?.stats.records_fetched ?? null)
   const rows = found.map((f, i) => toRow(f, i, job, all, left))
 
   // Which steps never ran is known only once it is known which one failed.

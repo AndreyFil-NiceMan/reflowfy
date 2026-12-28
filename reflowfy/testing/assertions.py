@@ -1,6 +1,7 @@
 """Assertions about a :class:`PipelineResult` whose failures say what happened."""
 
-from typing import Any, List, Optional, Sequence
+import json
+from typing import Any, Dict, List, Optional, Sequence, cast
 
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.serialization import to_json_safe
@@ -28,7 +29,17 @@ def _failed_note(result: PipelineResult) -> str:
 
 
 def _sort_key(record: Any) -> str:
-    return repr(to_json_safe(record))
+    """The same for equal records: key order does not count, and 2.0 is 2 as in
+    :func:`diff_values`."""
+    return json.dumps(_whole_numbers(record), sort_keys=True)
+
+
+def _whole_numbers(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(k): _whole_numbers(v) for k, v in cast(Dict[Any, Any], value).items()}
+    if isinstance(value, list):
+        return [_whole_numbers(item) for item in cast(List[Any], value)]
+    return int(value) if isinstance(value, float) and value.is_integer() else value
 
 
 def assert_sent(

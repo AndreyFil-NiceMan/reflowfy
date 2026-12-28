@@ -199,21 +199,21 @@ def _built(produced: Any) -> Any:
         if issubclass(produced, RecordDestination):
             built: RecordDestination = produced()
             return built
-        target = _push_pipeline_target(produced)
+        target = _push_pipeline_target(cast(type[Any], produced))
         if target is not None:
             return target
         raise TypeError(f"{produced!r} is a class, not a destination: call it with its arguments")
     return produced
 
 
-def _push_pipeline_target(produced: Any) -> Optional[BaseDestination]:
+def _push_pipeline_target(produced: type[Any]) -> Optional[BaseDestination]:
     """``pipeline_destination(cls.name)`` for a PushPipeline class; None for anything else."""
     from reflowfy.core.push_pipeline import PushPipeline
     from reflowfy.destinations.pipeline import pipeline_destination
 
-    if not (isinstance(produced, type) and issubclass(produced, PushPipeline)):
+    if not issubclass(produced, PushPipeline):
         return None
-    target: type[Any] = cast(type[Any], produced)
+    target = cast(type[Any], produced)
     name: Any = getattr(target, "name", None)
     if not isinstance(name, str) or not name:
         raise TypeError(

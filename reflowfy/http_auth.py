@@ -33,9 +33,8 @@ def build_auth_headers(
     result = dict(headers)
     if auth_type is None:
         return result
+    check_auth_type(auth_type)
     kind = auth_type.lower()
-    if kind not in AUTH_TYPES:
-        raise ValueError(unknown_auth_type(auth_type))
     if not auth_token:
         raise ValueError(
             f"auth_type {auth_type!r} is set but auth_token is empty: the requests "
@@ -60,11 +59,6 @@ def build_auth_headers(
 AUTH_TYPES = ("bearer", "apikey", "basic")
 
 
-def unknown_auth_type(auth_type: object) -> str:
-    """The message for an ``auth_type`` that is not one of :data:`AUTH_TYPES`."""
-    return f"unknown auth_type {auth_type!r}: use 'bearer', 'apikey' or 'basic'"
-
-
 def check_auth_type(auth_type: Optional[str]) -> None:
     """Raise ``ValueError`` for an ``auth_type`` :func:`build_auth_headers` would refuse.
 
@@ -73,7 +67,7 @@ def check_auth_type(auth_type: Optional[str]) -> None:
     yet, never — sending without auth).
     """
     if auth_type is not None and auth_type.lower() not in AUTH_TYPES:
-        raise ValueError(unknown_auth_type(auth_type))
+        raise ValueError(f"unknown auth_type {auth_type!r}: use 'bearer', 'apikey' or 'basic'")
 
 
 def with_query(url: str, params: Optional[Mapping[str, Any]]) -> str:

@@ -11,6 +11,7 @@ deleting data, editing the gates.
 
 | Date | Ruling |
 |---|---|
+| 2026-12-27 | No big pull request: work is split into steps, each a small pull request of its own. |
 | 2026-12-26 | A new feature gets a plan that planning agents check first; the user sees the end plan (user story, how it fits what the framework has) before it is built. Anything else starts without approval, as ruled on 2026-12-20. |
 | 2026-12-26 | Gates by lane, a new test must fail on the old code, a reader that looks for bugs, rules kept in their area's file. Only a change that crosses services needs new Docker or distributed tests. |
 | 2026-12-26 | Lauren Tan's practices are the model for how agents work here: a check before a sentence, a run before an argument, more agents last. |
@@ -23,6 +24,8 @@ deleting data, editing the gates.
 
 | Date | Ruling |
 |---|---|
+| 2026-12-27 | A date parameter is `Param(format="date")` or `"datetime"`, to the second, and its value is text in Elasticsearch's format. The console's picker is like Kibana's: a calendar, a list of half hours, a field for the exact time. |
+| 2026-12-27 | Failed records of all runs together have one limit in PostgreSQL that the user can change (1 GB); past it a job with failed records fails whole. Their contents are deleted once their retry went well. |
 | 2026-12-26 | Failed records: PostgreSQL stores only the failed ones, with a limit per job; past it the whole job fails. The console has a button that runs only those again. `record_key` on a pipeline names a record in errors and logs. |
 | 2026-12-26 | On the Executions page a column's name opens its filter and its arrow sorts; several pipelines are picked in the Pipeline column. Filters and order are of every run, not of the page shown. No "A to Z" wording. |
 | 2026-12-25 | Archaeologist lists only sources of the project's `sources/` folder marked `-> BaseSource`, never pipelines, and says nothing in the panel about the ones left out. It pushes plain values, `[2838, …]`. |

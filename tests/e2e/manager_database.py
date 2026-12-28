@@ -17,6 +17,7 @@ def bucket_writes(engine: Engine) -> int:
 def queries_to_list(database_url: str, pipeline: str, limit: int) -> List[str]:
     """The statements ``GET /executions`` runs for ``limit`` executions of ``pipeline``: the
     route's own code, in this process, on the stack's database."""
+    from reflowfy.contracts.run_list import RunFilters
     from reflowfy.reflow_manager import app as manager_app
     from reflowfy.reflow_manager.factory import make_manager
 
@@ -30,12 +31,9 @@ def queries_to_list(database_url: str, pipeline: str, limit: int) -> List[str]:
             manager = make_manager(db)
             statements.clear()
             rows = manager_app.list_executions(
-                pipeline=pipeline,
-                state=None,
-                triggered_by=None,
+                filters=RunFilters(pipelines=(pipeline,)),
                 since=None,
                 until=None,
-                active_since=None,
                 limit=limit,
                 offset=0,
                 before=None,

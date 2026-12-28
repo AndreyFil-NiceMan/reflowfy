@@ -7,13 +7,14 @@ connects to Postgres or Kafka.
 """
 
 import logging
+import re
 import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session, sessionmaker
 from typing_extensions import Annotated, NotRequired, Required
@@ -894,6 +895,102 @@ def test_jobs_with_an_unknown_state_is_422_naming_the_states(client, db):
     assert detail.startswith("Unknown job state 'bogus'") and "dispatched" in detail
 
 
+@pytest.fixture
+def varied_jobs(db):
+    """Seven jobs that differ in all a list of jobs is filtered and sorted by."""
+    _execution(db, "failed")
+    _execution(db, "completed", eid="other")
+    at = datetime(2026, 1, 1)
+
+    def add(job_id, state, minute, read=None, took=None, error=None, **cols):
+        stats = {"records_input": read, "duration_seconds": took, "error_type": error}
+        kept = {k: v for k, v in stats.items() if v is not None}
+        cols.setdefault("created_at", at + timedelta(minutes=minute))
+        _job(db, job_id, state, stats=kept or None, **cols)
+
+    add("aa1", "completed", 1, read=30, took=4.0, batch_number=1)
+    add("aa2", "failed", 2, read=50, took=1.5, error="KeyError", error_message="x")
+    add("bb3", "failed", 3, read=9, took=10.0, error="TimeoutError", error_message="x")
+    # Its worker died: no stats, and 6 s from its dispatch to its end.
+    sent = at + timedelta(minutes=4)
+    add("bb4", "failed", 4, error_message="lost", batch_number=2, attempts=1)
+    add(
+        "bb5", "failed", 5, attempts=1, dispatched_at=sent, completed_at=sent + timedelta(seconds=6)
+    )
+    # It read nothing, and waited until it was cancelled.
+    add("CC6", "cancelled", 6, read=0, completed_at=at + timedelta(days=1), batch_number=2)
+    # In the queue again after an error.
+    add("cc7", "pending", 7, error="KeyError", error_message="x", batch_number=12)
+    _job(db, "aa9", "failed", eid="other", stats={"error_type": "KeyError"}, error_message="x")
+
+
+def _job_ids(client, **params):
+    answer = client.get("/executions/e/jobs", params=params)
+    assert answer.status_code == 200, answer.text
+    return [row["job_id"] for row in answer.json()]
+
+
+@pytest.mark.parametrize(
+    "sort, order, expected",
+    [
+        ("created_at", "desc", ["cc7", "CC6", "bb5", "bb4", "bb3", "aa2", "aa1"]),
+        ("records", "desc", ["aa2", "aa1", "bb3", "CC6", "bb4", "bb5", "cc7"]),
+        ("records", "asc", ["bb3", "aa1", "aa2", "CC6", "bb4", "bb5", "cc7"]),
+        ("duration", "desc", ["bb3", "bb5", "aa1", "aa2", "CC6", "bb4", "cc7"]),
+        ("duration", "asc", ["aa2", "aa1", "bb5", "bb3", "CC6", "bb4", "cc7"]),
+    ],
+)
+def test_jobs_are_sorted_over_every_page(client, varied_jobs, sort, order, expected):
+    """Those without a value to sort by come last both ways, by id."""
+    assert _job_ids(client, sort=sort, order=order) == expected
+    pages = [_job_ids(client, sort=sort, order=order, limit=2, offset=n) for n in (0, 2, 4, 6)]
+    assert sum(pages, []) == expected
+
+
+def test_jobs_are_filtered_by_states_error_types_and_id_or_batch(client, varied_jobs):
+    assert _job_ids(client, state="completed,cancelled") == ["aa1", "CC6"]
+    assert _job_ids(client, error_type="KeyError") == ["aa2", "cc7"]
+    assert _job_ids(client, error_type=["TimeoutError", ""]) == ["bb3", "bb4", "bb5"]
+    assert _job_ids(client, error_type="KeyError", state="failed") == ["aa2"]
+    assert _job_ids(client, job=" cC ") == ["CC6", "cc7"]
+    assert _job_ids(client, job="2") == ["bb4", "CC6"]  # batch 2, not batch 12
+    assert _job_ids(client, job="a%") == [] and _job_ids(client, job="9" * 30) == []
+    assert len(_job_ids(client, job="", state="")) == 7  # blank is no filter
+    for wrong in ({"sort": "error"}, {"order": "up"}):
+        assert client.get("/executions/e/jobs", params=wrong).status_code == 422
+
+
+def test_the_counts_of_jobs_say_what_each_choice_would_show(client, varied_jobs):
+    def counts(**params):
+        answer = client.get("/executions/e/jobs/counts", params=params)
+        assert answer.status_code == 200, answer.text
+        found = answer.json()
+        assert found["total"] == len(_job_ids(client, **params))
+        return found
+
+    states = {"completed": 1, "failed": 4, "cancelled": 1, "pending": 1}
+    assert counts() == {
+        "total": 7,
+        "states": states,
+        "error_types": {"KeyError": 2, "TimeoutError": 1, "": 2},
+    }
+    # Each filter's own counts leave it out.
+    assert counts(state="pending") == {
+        "total": 1,
+        "states": states,
+        "error_types": {"KeyError": 1},
+    }
+    assert counts(error_type="KeyError", state="failed") == {
+        "total": 1,
+        "states": {"failed": 1, "pending": 1},
+        "error_types": {"KeyError": 1, "TimeoutError": 1, "": 2},
+    }
+    assert counts(job="bb")["states"] == {"failed": 3}
+    assert counts(job="zz") == {"total": 0, "states": {}, "error_types": {}}
+    assert client.get("/executions/e/jobs/counts?state=bogus").status_code == 422
+    assert client.get("/executions/nope/jobs/counts").status_code == 404
+
+
 def test_jobs_of_an_unknown_execution_is_404(client):
     assert client.get("/executions/nope/jobs").status_code == 404
 
@@ -1170,6 +1267,17 @@ def test_executions_are_listed_newest_first_and_redacted(client, db):
     assert "hunter2" not in str(answer)
 
 
+def test_an_error_an_older_release_stored_is_masked_when_it_is_shown(client, db):
+    _execution(db, "failed", "old", created_at=_at(1))
+    raw = "connect to postgresql://app:hunter2@db:5432/x failed"  # no column type in between
+    db.execute(text("UPDATE executions SET error_message = :raw"), {"raw": raw})
+    db.commit()
+
+    answer = client.get("/executions").json()
+
+    assert answer[0]["error_message"] == "connect to postgresql://app:***@db:5432/x failed"
+
+
 def test_executions_are_filtered_by_state_pipeline_and_time(client, db):
     _execution(db, "completed", "a", created_at=_at(50))
     _execution(db, "failed", "b", created_at=_at(20))
@@ -1385,6 +1493,25 @@ def test_an_open_execution_keeps_its_place_as_time_goes_on(client, various, monk
     assert _sorted(client, cursor=first["next_cursor"], **params) == ["near"]
 
 
+@pytest.mark.parametrize("order", ["desc", "asc"])
+def test_an_execution_that_starts_between_two_pages_keeps_its_place(
+    client, various, monkeypatch, order
+):
+    """Its time counted from its start at once: it was on two pages, or on none."""
+    now = _at(5) + timedelta(seconds=100)
+    monkeypatch.setattr(app_module, "database_now", lambda db: now)
+    _execution(various, "pending", "waits", created_at=_at(5))
+    params = {"sort": "duration", "order": order}
+    whole = _sorted(client, **params)
+    first = _page(client, limit=1, **params)
+    various.query(Execution).filter_by(execution_id="waits").update(
+        {"state": "running", "started_at": now + timedelta(seconds=2)}
+    )
+    various.commit()
+    rest = _sorted(client, cursor=first["next_cursor"], **params)
+    assert [r["execution_id"] for r in first["items"]] + rest == whole
+
+
 def test_a_cursor_of_another_order_is_refused(client, various):
     cursor = _page(client, sort="jobs", limit=1)["next_cursor"]
     for params in ({"sort": "duration", "cursor": cursor}, {"cursor": "zz"}):
@@ -1397,9 +1524,20 @@ def test_executions_filter_by_several_pipelines_jobs_and_id(client, various):
     assert _ids(client, jobs="failed") == ["bb1"]
     assert _ids(client, jobs="none") == ["aa2"]
     assert _ids(client, jobs="failed,none", id="AA") == ["aa2"]
+    assert _ids(client, jobs="none,some") == ["bb2", "bb1", "aa2", "aa1"]
     assert _ids(client, id="a%") == [] and _ids(client, id="_a") == []
-    assert client.get("/executions?jobs=some").status_code == 422
+    assert client.get("/executions?jobs=most").status_code == 422
     assert len(_ids(client, pipeline="")) == 4  # blank is no filter, as in the others
+
+
+def test_only_the_runs_that_completed_without_jobs_are_left_out(client, various):
+    """A run that is planning, or broke before its plan was whole, counts 0 jobs as well: who
+    hides the runs that had nothing to do still wants to see those."""
+    for eid, state in (("plans", "pending"), ("broke", "failed")):
+        _execution(various, state, eid, created_at=_at(1), total_jobs=0)
+    assert set(_ids(client, jobs="some")) == {"plans", "broke", "bb2", "bb1", "aa1"}
+    counts = client.get("/executions/counts?jobs=some").json()
+    assert (counts["total"], counts["jobs"]["some"], counts["jobs"]["none"]) == (5, 5, 1)
 
 
 def test_an_execution_is_found_by_the_part_of_its_id_that_is_shown(client, db):
@@ -1429,13 +1567,13 @@ def test_the_counts_say_what_each_choice_would_show(client, various):
         "pipelines": {"Beta": 1, "alpha": 2, "gamma": 1},
         "states": {"completed": 3, "failed": 1},
         "triggers": {"api": 3, "schedule": 1},
-        "jobs": {"failed": 1, "none": 1},
+        "jobs": {"failed": 1, "none": 1, "some": 3},
     }
     # One filter leaves out itself and keeps the others.
     chosen = client.get("/executions/counts?pipeline=alpha&state=completed&jobs=none").json()
     assert chosen["total"] == 1
     assert chosen["pipelines"] == {"alpha": 1} and chosen["states"] == {"completed": 1}
-    assert chosen["jobs"] == {"failed": 0, "none": 1}
+    assert chosen["jobs"] == {"failed": 0, "none": 1, "some": 0}
     since = client.get("/executions/counts", params={"since": _at(8).isoformat(), "id": "b"})
     assert since.json()["total"] == 2
     # A run from before its trigger was kept is in the total, under no choice.
@@ -1546,6 +1684,12 @@ def test_an_execution_id_too_long_for_its_rate_bucket_is_422(client):
     assert f"at most {longest} fit" in refused.text
     assert client.post("/run", json={**body, "execution_id": "x" * longest}).status_code == 202
     assert client.post("/run", json={**body, "execution_id": "a\x00b"}).status_code == 422
+
+
+def test_the_run_route_names_a_route_that_exists():
+    paths = app_module.app.openapi()["paths"]
+    named = re.findall(r"GET (/\S+)", paths["/run"]["post"]["description"])
+    assert named and all("get" in paths.get(path, {}) for path in named), named
 
 
 def test_a_run_the_database_cannot_hold_is_422(client, monkeypatch):

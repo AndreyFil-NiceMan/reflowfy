@@ -1,8 +1,3 @@
-* {
-  scrollbar-width: thin;
-  scrollbar-color: var(--line-strong) transparent;
-}
-
 .mono {
   font-family: var(--mono);
   font-size: max(0.92em, 12px);
@@ -55,7 +50,6 @@ a.primary-cell:hover {
 }
 
 .page-head h1 {
-  font-family: var(--font-cond);
   line-height: 1.1;
   font-size: var(--t-23);
   font-weight: 600;
@@ -104,15 +98,6 @@ a.primary-cell:hover {
   display: flex;
   gap: var(--s-2);
   align-items: center;
-}
-
-/* ---------- Panels ---------- */
-
-.grid-2 {
-  display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
-  gap: var(--s-5);
-  align-items: start;
 }
 
 /* Values update in place: no flip, the drawing is redrawn. */
@@ -212,23 +197,6 @@ a.primary-cell:hover {
   color: var(--ink-3);
 }
 
-/* ---------- State badge ---------- */
-
-.tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 20px;
-  padding: 0 6px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface-2);
-  font-size: var(--t-12);
-  font-weight: 500;
-  color: var(--ink-2);
-  white-space: nowrap;
-}
-
 /* ---------- Data tables (light) ---------- */
 
 .table-foot {
@@ -292,56 +260,6 @@ a.primary-cell:hover {
   fill: none;
   stroke: currentColor;
   stroke-width: 1.5;
-}
-
-/* ---------- Tabs ---------- */
-
-.tab {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 40px;
-  padding: 0 var(--s-3);
-  border: 0;
-  background: transparent;
-  font-size: var(--t-14);
-  font-weight: 600;
-  color: var(--ink-3);
-  cursor: pointer;
-  white-space: nowrap;
-  text-decoration: none;
-}
-
-.tab:hover {
-  color: var(--ink);
-}
-
-.tab[aria-selected='true'] {
-  color: var(--ink);
-}
-
-.tab[aria-selected='true']::after {
-  content: '';
-  position: absolute;
-  left: var(--s-3);
-  right: var(--s-3);
-  bottom: -1px;
-  height: 2px; background: var(--main-text);
-}
-
-.tab .count {
-  font-size: var(--t-12);
-  font-weight: 600;
-  padding: 0 6px;
-  border-radius: var(--radius);
-  background: var(--idle-soft);
-  color: var(--ink-2);
-}
-
-.tab .count.alert {
-  background: var(--fail-soft);
-  color: var(--fail);
 }
 
 /* ---------- Key/value ---------- */
@@ -537,7 +455,7 @@ a.primary-cell:hover {
   align-items: start;
 }
 
-/* ---------- Responsive ---------- */
+/* ---------- Less motion ---------- */
 
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -596,36 +514,6 @@ button.param-tag:hover {
 
 p {
   text-wrap: pretty;
-}
-
-/* ---------- 24 h totals inside the throughput panel ---------- */
-
-.totals {
-  margin: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s-2) var(--s-5);
-  padding: var(--s-3) var(--s-4) 0;
-}
-
-.totals div {
-  display: grid;
-  gap: 0;
-}
-
-.totals dt {
-  font-size: var(--t-12);
-  color: var(--ink-3);
-}
-
-.totals dd {
-  margin: 0;
-  font-weight: 700;
-  font-size: var(--t-16);
-}
-
-.totals dd.fail {
-  color: var(--fail);
 }
 
 /* A destructive row action stands apart from the safe one. */
@@ -691,7 +579,7 @@ kbd {
   background: var(--ground);
 }
 
-/* ---------- Job trace waterfall ---------- */
+/* ---------- Bars ---------- */
 
 .section-bar {
   display: flex;
@@ -1085,15 +973,13 @@ kbd {
   font-weight: 600;
 }
 
-.js-name svg,
-.fold summary svg {
+.js-name svg {
   flex: none;
   color: var(--ink-3);
   transition: transform 150ms var(--ease);
 }
 
-.js-row[aria-expanded='true'] svg,
-.fold[open] summary svg {
+.js-row[aria-expanded='true'] svg {
   transform: rotate(90deg);
 }
 
@@ -1215,32 +1101,6 @@ kbd {
 
 .folds {
   border-top: 1px solid var(--line);
-}
-
-.fold {
-  border-bottom: 1px solid var(--line);
-}
-
-.fold summary {
-  display: flex;
-  align-items: center;
-  gap: var(--s-2);
-  min-height: 44px;
-  font-size: var(--t-13);
-  cursor: pointer;
-  list-style: none;
-}
-
-.fold summary::-webkit-details-marker {
-  display: none;
-}
-
-.fold summary strong {
-  white-space: nowrap;
-}
-
-.fold[open] {
-  padding-bottom: var(--s-3);
 }
 
 /* A list that scrolls without showing a bar (shadcn's parts name it) */

@@ -17,12 +17,14 @@ import {
   jobsIn,
   kindOf,
   jobsOverTime,
-  lasted,
   layOut,
+  lengthOf,
   reopenedAt,
   stoodAt,
   rangeFromSearch,
   rangeToSearch,
+  startOf,
+  startedAt,
   stepFor,
   stripOf,
   successRate,
@@ -188,13 +190,12 @@ describe('a run retried a day after it ended', () => {
   const view: [number, number] = [NOW - 2 * DAY, NOW]
 
   it('took the time it was at work, not the day between', () => {
-    expect(lasted(retried(NOW), NOW)).toBe(15 * MIN)
-    expect(lasted(retried(null), NOW + MIN)).toBe(16 * MIN)
-    expect(lasted(retried(NOW), NOW, first + MIN)).toBe(14 * MIN)
-    // Started first at the retry: a run from before that time was kept.
-    expect(lasted(retried(NOW), NOW, again)).toBe(5 * MIN)
+    expect(lengthOf(retried(NOW), NOW)).toBe(15 * MIN)
+    expect(lengthOf(retried(null), NOW + MIN)).toBe(16 * MIN)
+    // It waited a minute before it began.
+    expect(lengthOf(retried(NOW, { started_at: iso(first + MIN) }), NOW)).toBe(14 * MIN)
     // A clock behind the manager's.
-    expect(lasted(retried(null), again - HOUR)).toBe(10 * MIN)
+    expect(lengthOf(retried(null), again - HOUR)).toBe(10 * MIN)
     expect(reopenedAt(retried(NOW))).toBe(again)
     expect(reopenedAt(run(first, NOW))).toBeNull()
   })
@@ -424,5 +425,16 @@ describe('firesIn', () => {
     expect(groups.flat()).toEqual(times)
     expect(groups.length).toBeLessThan(5)
     expect(groupTimes(times, [NOW, NOW + 2 * HOUR], 900)).toHaveLength(24)
+  })
+})
+
+describe('the times of a run', () => {
+  it('count from its first move to running, or from its creation while there is none', () => {
+    const e = run(NOW - 20 * MIN, NOW - 9 * MIN, { started_at: iso(NOW - 10 * MIN) })
+    expect([startedAt(e), startOf(e), lengthOf(e, NOW)]).toEqual([iso(NOW - 10 * MIN), NOW - 10 * MIN, MIN])
+    const waiting = run(NOW - 20 * MIN, null, { state: 'pending', started_at: null })
+    expect([startedAt(waiting), lengthOf(waiting, NOW)]).toEqual([iso(NOW - 20 * MIN), 20 * MIN])
+    // By a clock that is behind the manager's.
+    expect(lengthOf(run(NOW + MIN, null), NOW)).toBe(0)
   })
 })

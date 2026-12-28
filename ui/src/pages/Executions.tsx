@@ -10,11 +10,12 @@ import { Crumbs } from '../components/Crumbs'
 import { RunLink } from '../components/RunLink'
 import { runAddress } from '../lib/runAddress'
 import { useLevel } from '../components/levels'
-import { CopyText, Empty, JobsCell, Skeleton, StateBadge } from '../components/bits'
+import { CopyText, Empty, JobsCell, Skeleton, StateBadge, stateLabel } from '../components/bits'
 import { useAddressParams } from '../lib/addressParams'
 import { TRIGGER_LABEL, clock, dayWord, duration, num, plural, shortId, triggerLabel } from '../lib/format'
+import { useSettled } from '../lib/settled'
 import { OPEN_RUN } from '../lib/states'
-import { lasted } from '../lib/timeline'
+import { lengthOf } from '../lib/timeline'
 import { Card } from '@/components/ui/card'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Button } from '@/components/ui/button'
@@ -27,7 +28,9 @@ const RANGES: Record<string, { hours: number; label: string }> = {
   '7d': { hours: 24 * 7, label: 'Last 7 days' },
   '30d': { hours: 24 * 30, label: 'Last 30 days' },
 }
-const JOBS: Record<JobFilter, string> = { failed: 'With failed jobs', none: 'No jobs' }
+/** What a link may hold. The menu is one checkbox, for `some`: failed runs are found by their state. */
+const JOBS: Record<JobFilter, string> = { some: 'With jobs', none: 'No jobs', failed: 'With failed jobs' }
+const onlyWithJobs = (jobs: JobFilter[]) => jobs.join() === 'some'
 /** For each order: what the foot calls it, and the words for descending and ascending. */
 const SORTS: Record<RunSort, { name: string; desc: string; asc: string }> = {
   created_at: { name: 'start', desc: 'newest first', asc: 'oldest first' },
@@ -45,7 +48,6 @@ const SELECT_ALL_MAX = 100
  * Keyed by the list as well, for a cursor is one list's. */
 const pageBefore = new Map<string, string | null>()
 
-const capital = (text: string) => text[0].toUpperCase() + text.slice(1)
 const toggled = <T,>(all: T[], one: T) => (all.includes(one) ? all.filter((x) => x !== one) : [...all, one])
 
 /** The choices the address holds of each filter that takes several. */
@@ -58,16 +60,6 @@ function picked(params: URLSearchParams) {
     trigger: listed('trigger'),
     jobs: listed('jobs') as JobFilter[],
   }
-}
-
-/** `value` once it has stood still for a moment, so the manager is not asked for every letter. */
-function useSettled(value: string, ms = 300) {
-  const [settled, setSettled] = useState(value)
-  useEffect(() => {
-    const t = window.setTimeout(() => setSettled(value), ms)
-    return () => window.clearTimeout(t)
-  }, [value, ms])
-  return value === '' ? '' : settled
 }
 
 /** The pipelines to pick from: those deployed, and any other that has runs or is picked. */
@@ -139,7 +131,10 @@ export function Executions() {
   const at = useLocation()
   const navigate = useNavigate()
 
-  const chosen: ExecutionFilters = { states, pipelines, triggers, jobs, id: useSettled(id.trim()), hours: RANGES[range]?.hours ?? null, sort, order, before: null }
+  // Not asked for at every letter; cleared, it is gone at once.
+  const typed = id.trim()
+  const settledId = useSettled(typed, 300)
+  const chosen: ExecutionFilters = { states, pipelines, triggers, jobs, id: typed && settledId, hours: RANGES[range]?.hours ?? null, sort, order, before: null }
   // A cursor is one list's (it says how far each store was read): when the history
   // turns on or off under a later page, the cursor is dropped and the newest page read.
   const [cursorList, setCursorList] = useState<string | null>(null)
@@ -161,10 +156,16 @@ export function Executions() {
       if (name !== 'after') p.delete('after')
     }, name === 'id')
   /** Ticks a choice, or takes the tick away: of the choices as the last click left them. */
-  const toggle = (name: 'state' | 'trigger' | 'jobs', one: string) =>
+  const toggle = (name: 'state' | 'trigger', one: string) =>
     change((p) => {
       p.set(name, toggled<string>(picked(p)[name], one).join(','))
       if (!p.get(name)) p.delete(name)
+      p.delete('after')
+    })
+  const toggleWithJobs = () =>
+    change((p) => {
+      if (onlyWithJobs(picked(p).jobs)) p.delete('jobs')
+      else p.set('jobs', 'some')
       p.delete('after')
     })
   const pickPipelines = (next: (names: string[]) => string[]) =>
@@ -208,7 +209,7 @@ export function Executions() {
     { name: 'Started by', param: 'trigger', text: triggers.map((t) => TRIGGER_LABEL[t as keyof typeof TRIGGER_LABEL] ?? t).join(', ') },
     { name: 'Execution', param: 'id', text: id },
     { name: 'Jobs', param: 'jobs', text: jobs.map((j) => JOBS[j] ?? j).join(', ') },
-    { name: 'State', param: 'state', text: states.map(capital).join(', ') },
+    { name: 'State', param: 'state', text: states.map((s) => stateLabel(s) ?? s).join(', ') },
   ].filter((c) => c.text)
 
   const sortBy = (key: RunSort): ColumnSort => {
@@ -335,11 +336,11 @@ export function Executions() {
                 filter={{
                   on: jobs.length > 0,
                   onClear: () => set('jobs'),
-                  menu: (Object.keys(JOBS) as JobFilter[]).map((j) => (
-                    <Choice key={j} on={jobs.includes(j)} onChange={() => toggle('jobs', j)} count={counts && (counts.jobs[j] ?? 0)}>
-                      {JOBS[j]}
+                  menu: (
+                    <Choice on={onlyWithJobs(jobs)} onChange={toggleWithJobs} count={counts && (counts.jobs.some ?? 0)}>
+                      Only runs with jobs
                     </Choice>
-                  )),
+                  ),
                 }}
               />
               <ColumnHeader label="Records out" right sort={sortBy('records_out')} />
@@ -364,6 +365,7 @@ export function Executions() {
             {rows.map((e) => (
               <TableRow key={e.execution_id} className="run-row cursor-pointer" data-open={e.execution_id === run ? '' : undefined} onClick={() => navigate(runAddress(at, e.execution_id))}>
                 <TableCell className="num">
+                  {/* created_at, as the column sorts and cuts by it. */}
                   {clock(e.created_at)}
                   {dayWord(e.created_at) && <span className="sub">{dayWord(e.created_at)}</span>}
                 </TableCell>
@@ -386,7 +388,7 @@ export function Executions() {
                     <span className="mono">{shortId(e.execution_id)}</span>
                   </CopyText>
                 </TableCell>
-                <TableCell className="jobs-cell">
+                <TableCell>
                   <JobsCell e={e}>
                     {e.jobs.failed > 0 && (
                       <span style={{ color: 'var(--fail)', fontWeight: 600 }}> · {num(e.jobs.failed)} failed</span>
@@ -397,7 +399,7 @@ export function Executions() {
                   {e.state === 'pending' || !e.records_known ? <span className="dim">—</span> : num(e.records_out)}
                 </TableCell>
                 <TableCell className="num">
-                  {duration(lasted(e, now))}
+                  {duration(lengthOf(e, now))}
                   {!e.completed_at && <span className="sub">so far</span>}
                 </TableCell>
                 <TableCell>

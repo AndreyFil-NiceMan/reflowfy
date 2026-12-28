@@ -8,7 +8,7 @@ import { useHistory } from '../api/useHistory'
 import { useDayOnOpen, useMaxRangeDays, useStore } from '../api/store'
 import { RunLink } from '../components/RunLink'
 import { Crumbs } from '../components/Crumbs'
-import { Empty, Skeleton, Spark, useLoaded } from '../components/bits'
+import { Empty, Skeleton, Spark } from '../components/bits'
 import { DayNotRead } from '../components/DayNotRead'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel, useLevelKnown } from '../components/levels'
 import { useAddressParams } from '../lib/addressParams'
@@ -34,8 +34,7 @@ export function Errors() {
   useDayOnOpen(pipeline)
   // Live: the manager's grouping of the last 24 hours, once it answered about this pipeline.
   const live = useStore((s) => s.source === 'live')
-  const dayRead = useStore((s) => s.day_of === pipeline)
-  const day = useStore((s) => (s.source === 'live' && s.day_of === pipeline ? s.day : null))
+  const day = useStore((s) => (s.day_of === pipeline ? s.day : null))
   const dayError = useStore((s) => s.day_error)
   const set = (name: string, value: string) =>
     change((p) => {
@@ -44,9 +43,7 @@ export function Errors() {
     })
   const maxDays = useMaxRangeDays()
   const effective: RangeKey = rangeAllowed(range, history, maxDays) ? range : '24h'
-  const settled = useLoaded(`${effective}${pipeline}`, 300)
-  // With history on, the API's error types for the range; otherwise the manager's last 24
-  // hours (live) or the mock's.
+  // With history on, the API's error types for the range (the demo makes its own).
   const read = useHistory(
     `errors ${effective} ${pipeline}`,
     () => historyRead.errors(effective, maxDays, pipeline),
@@ -55,16 +52,17 @@ export function Errors() {
     // While the page is open it goes on: a day as often as the rest of the console, more rarely.
     () => (effective === '24h' ? 15_000 : 60_000),
   )
-  const fromManager = useMemo(
-    () => (day ? errorsFromManager(day.errors) : errorsExplorer(executions, '24h')).filter((r) => !pipeline || r.pipelines.includes(pipeline)),
-    [day, executions, pipeline],
-  )
+  // Without it, the last 24 hours: null until the manager has answered.
+  const lastDay = useMemo(() => {
+    const all = live ? day && errorsFromManager(day.errors) : errorsExplorer(executions, '24h')
+    return all && all.filter((r) => !pipeline || r.pipelines.includes(pipeline))
+  }, [live, day, executions, pipeline])
   // null: there is no answer to show. The runs in hand are not those hours, so their sums must
   // not stand in for it.
-  const answered = !known ? null : history ? read.data : !live || dayRead ? fromManager : null
+  const answered = !known ? null : history ? read.data : lastDay
   const error = !known ? null : history ? read.error : live ? dayError : null
   const rows = answered ?? []
-  const loaded = settled && (answered !== null || error !== null)
+  const loaded = answered !== null || error !== null
   const trend = rows.some((r) => r.series.length > 0)
   const totalJobs = rows.reduce((a, r) => a + r.failed_jobs, 0)
 
@@ -157,7 +155,7 @@ export function Errors() {
                     </TableCell>
                     <TableCell className="num">
                       <span>last {ago(r.last_seen)}</span>
-                      <span className="sub">first {ago(r.first_seen)} · {num(r.affected_runs)} {r.affected_runs === 1 ? 'run' : 'runs'}</span>
+                      <span className="sub">first {ago(r.first_seen)} · {plural(r.affected_runs, 'run')}</span>
                     </TableCell>
                     <TableCell className="text-right">
                       {r.sample && (

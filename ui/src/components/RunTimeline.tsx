@@ -1,7 +1,8 @@
 import { Fragment, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { Link } from 'react-router-dom'
 import { ChevronsDownUp, ChevronsUpDown } from 'lucide-react'
-import { useSettled, type Counted } from '../api/runs'
+import type { Counted } from '../api/runs'
+import { useSettled } from '../lib/settled'
 import type { Execution, Pipeline, Schedule } from '../api/types'
 import { clock, countdown, duration, num, plural, rate } from '../lib/format'
 import { jobCount, noJobs } from '../lib/noJobs'
@@ -17,9 +18,9 @@ import {
   groupTimes,
   isIn,
   jobsIn,
-  lasted,
   kindOf,
   layOut,
+  lengthOf,
   startOf,
   stripOf,
   stepFor,
@@ -116,7 +117,8 @@ export function RunTimeline({
   const { closed, toggle, setAll } = useClosedFolders('overview')
 
   const span = to - from
-  const moving = !useSettled(`${from} ${to}`)
+  const window = `${from} ${to}`
+  const moving = useSettled(window) !== window
 
   // Oldest first: bars are laid out in the order they started.
   const sorted = useMemo(() => runs.toSorted((a, b) => startOf(a) - startOf(b)), [runs])
@@ -325,7 +327,7 @@ function Plot({ time, axis, width, children }: { time: TimeRange; axis: RefObjec
   const moved = (e: PointerEvent) => {
     const p = spot(e.clientX)
     if (drag && !drag.on && Math.abs(p.x - drag.x) > 5) {
-      plot.current?.setPointerCapture?.(e.pointerId)
+      plot.current?.setPointerCapture(e.pointerId)
       setDrag({ ...drag, on: true })
       setOver(null)
     }
@@ -595,7 +597,7 @@ function One({ e, item, now, on, style, pointed, onOpen }: { e: Execution; item:
       const which = nth === 0 ? 'First run' : `Retry ${nth} of ${goes.length - 1}`
       return `${e.pipeline_name}: ${which}, ${barLabel(stood.kind)}, started ${at(start)}, ${duration(end - start)}, ${plural(jobs, 'job')}${bad ? `, ${num(bad)} failed` : ''}`
     }
-    return `${e.pipeline_name}: ${e.state === 'pending' ? 'Planning' : barLabel(kindOf(e))}, started ${at(startOf(e))}, ${duration(lasted(e, now))}${kindOf(e) === 'empty' ? '' : `, ${jobCount(e)}`}${e.jobs.failed ? `, ${num(e.jobs.failed)} failed` : ''}`
+    return `${e.pipeline_name}: ${e.state === 'pending' ? 'Planning' : barLabel(kindOf(e))}, started ${at(startOf(e))}, ${duration(lengthOf(e, now))}${kindOf(e) === 'empty' ? '' : `, ${jobCount(e)}`}${e.jobs.failed ? `, ${num(e.jobs.failed)} failed` : ''}`
   }, [e, now, nth])
   const some = nth === null && !item.last && `${e.pipeline_name}: ${barLabel(kind)}, ${at(item.from)} to ${at(item.to)}${failed ? `, ${num(failed)} failed` : ''}`
   return (
@@ -694,6 +696,3 @@ function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
     </>
   )
 }
-
-// RunPanel still imports them from here.
-export { Facts, runFacts }

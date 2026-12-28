@@ -3,6 +3,8 @@
 import { neverRetried } from '../lib/errorTypes'
 import * as live from './live'
 import type * as A from './schema'
+import { errorsFor } from './store'
+import type { Execution } from './types'
 
 export interface ErrorRow {
   error_type: string
@@ -59,4 +61,42 @@ export function toErrorRow(pipeline: string, e: A.ErrorTypeHistory): ErrorRow {
     series: e.over_time,
     retried: !neverRetried(e.error_type),
   }
+}
+
+/** The error types of these runs, as the demo groups them. `counted`: how many of a run's failures
+ * of one type count, and their series; null for a run that has none to count. */
+export function errorsOf(runs: Execution[], counted: (e: Execution) => ((failures: number) => { count: number; series: number[] }) | null): ErrorRow[] {
+  const rows = new Map<string, ErrorRow>()
+  for (const e of runs) {
+    const share = counted(e)
+    if (!share) continue
+    for (const g of errorsFor(e)) {
+      const { count, series } = share(g.count)
+      const row = rows.get(g.error_type)
+      if (!row) {
+        rows.set(g.error_type, {
+          error_type: g.error_type,
+          message: g.message,
+          failures: count,
+          failed_jobs: count,
+          pipelines: [e.pipeline_name],
+          affected_runs: 1,
+          first_seen: g.first_seen,
+          last_seen: g.last_seen,
+          sample: { execution_id: e.execution_id, job_id: g.sample_job_id },
+          series,
+          retried: !neverRetried(g.error_type),
+        })
+        continue
+      }
+      row.failed_jobs += count
+      row.failures += count
+      row.series = series.map((n, i) => n + row.series[i])
+      row.affected_runs += 1
+      if (!row.pipelines.includes(e.pipeline_name)) row.pipelines.push(e.pipeline_name)
+      if (g.first_seen < row.first_seen) row.first_seen = g.first_seen
+      if (g.last_seen > row.last_seen) row.last_seen = g.last_seen
+    }
+  }
+  return [...rows.values()]
 }

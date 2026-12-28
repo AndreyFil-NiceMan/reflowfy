@@ -103,10 +103,8 @@ class IDBasedAPISource(ConnectedSource[httpx.Client]):
         """
         Initialize ID-based API source.
 
-        Note: there is intentionally **no** ``**kwargs`` — unknown keyword
-        arguments (including the removed ``batch_id_key`` / ``request_body`` /
-        ``query_params`` / ``data_key`` / ``ids_source`` / ``ids_field``) raise
-        ``TypeError`` so typos and stale call sites fail loudly.
+        Note: there is intentionally **no** ``**kwargs``: an unknown keyword argument
+        raises ``TypeError``, so a typo fails loudly.
 
         Args:
             base_url: Base API URL (e.g. ``"https://api.example.com"``).
@@ -151,8 +149,8 @@ class IDBasedAPISource(ConnectedSource[httpx.Client]):
 
     @staticmethod
     def _is_per_id_mode(config: Dict[str, Any]) -> bool:
-        """True when the endpoint template contains ``{id}`` (not Jinja's ``{{id}}``)."""
-        return "{id}" in config["endpoint_template"].replace("{{id}}", "")
+        """True when :func:`_with_id` has something to fill (not Jinja's ``{{id}}``)."""
+        return _ID.search(config["endpoint_template"].replace("{{id}}", "")) is not None
 
     def _checked_config(self, config: Dict[str, Any]) -> Dict[str, Any]:
         return with_positive_ints("id_based_api", config, "batch_size")
@@ -190,9 +188,10 @@ class IDBasedAPISource(ConnectedSource[httpx.Client]):
     def _extract_records(data: Any, response_key: Optional[str]) -> List[Any]:
         """Extract records list from a response using ``response_key``.
 
-        A JSON object with no ``response_key``, or one that does not hold the key, raises
-        :class:`SourceContractError` naming the keys it has (never a value): both used to
-        give 0 records and a job that completed with nothing.
+        With no ``response_key``, anything but a list (or null) raises
+        :class:`SourceContractError`, and so does an object that does not hold the key. The
+        error names the type or the keys, never a value: these used to give 0 records and a
+        job that completed with nothing.
         """
         if not response_key:
             if isinstance(data, dict):
@@ -201,7 +200,13 @@ class IDBasedAPISource(ConnectedSource[httpx.Client]):
                     "response_key to the key that holds the records "
                     f"(keys: {key_names(cast(Dict[str, Any], data))})"
                 )
-            return cast(List[Any], data) if isinstance(data, list) else []
+            if data is None:
+                return []
+            if not isinstance(data, list):
+                raise SourceContractError(
+                    f"id_based_api: the response is a JSON {type(data).__name__}, not a list"
+                )
+            return cast(List[Any], data)
         result: Any = data
         for depth, key in enumerate(response_key.split(".")):
             where = ".".join(response_key.split(".")[:depth]) or "the response"
@@ -250,8 +255,10 @@ class IDBasedAPISource(ConnectedSource[httpx.Client]):
             return _NOT_FOUND
         return _answer(response, where)
 
-    def _fetch_batch(self, client: httpx.Client, config: Dict[str, Any]) -> Records:
-        """Send the batch request and return the extracted records.
+    def _fetch_batch(
+        self, client: httpx.Client, config: Dict[str, Any], limit: Optional[int] = None
+    ) -> Records:
+        """Send the batch request and return the extracted records, at most ``limit``.
 
         The request body is ``config["body"]`` verbatim — the caller is
         expected to have placed any IDs into it.
@@ -259,13 +266,13 @@ class IDBasedAPISource(ConnectedSource[httpx.Client]):
         endpoint = with_query(config["endpoint_template"], config["params"])
         response = _send(client, config["method"], endpoint, config.get("body"))
         found = self._extract_records(_answer(response), config.get("response_key"))
-        return [wrap_as_record(item) for item in found]
+        return [wrap_as_record(item) for item in found[: limit or None]]
 
     def fetch(self, runtime_params: Any, limit: Optional[int] = None) -> Records:
         """Fetch this job's resources, by ID or in one batch request."""
         client, resolved = self._opened(runtime_params)
         if not self._is_per_id_mode(resolved):
-            return self._fetch_batch(client, resolved)
+            return self._fetch_batch(client, resolved, limit)
 
         ids = self._get_all_ids(resolved, runtime_params)
         if limit:

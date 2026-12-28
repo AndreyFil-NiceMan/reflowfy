@@ -4,9 +4,8 @@ import { ChevronDown, Database, ExternalLink, History } from 'lucide-react'
 import type { DataLevel } from '../api/store'
 import { useMaxRangeDays, useStore } from '../api/store'
 import { useLevel } from '../api/level'
-import { plural } from '../lib/format'
 import { DEMO_KIBANA_URL, kibanaLogsUrl, logQuery, type LogFilter } from '../lib/kibana'
-import { RANGE_HOURS, rangeAllowed, type RangeKey } from '../lib/range'
+import { RANGE_HOURS, rangeAllowed, tooFarBack, type RangeKey } from '../lib/range'
 import { useNow } from './bits'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -70,7 +69,7 @@ export function RangePicker({ value, onChange, label = 'Time range' }: { value: 
           value: k,
           label: k === '24h' ? '24 h' : k === '7d' ? '7 days' : '30 days',
           disabled: !ok,
-          title: ok ? undefined : history ? `This deployment keeps ${plural(maxDays, 'day')} of history` : 'Older than Postgres keeps finished runs: needs ClickHouse history',
+          title: ok ? undefined : tooFarBack(history, maxDays),
         }
       })}
     />

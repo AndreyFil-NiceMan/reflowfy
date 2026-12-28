@@ -6,7 +6,7 @@ import logging
 import json
 import asyncio
 from abc import ABC, abstractmethod
-from typing import Callable, Dict, Any, List, Optional
+from typing import Callable, Dict, Any, List, Optional, Protocol
 from aiokafka import AIOKafkaProducer
 from aiokafka.errors import KafkaError, MessageSizeTooLargeError
 
@@ -18,11 +18,16 @@ logger = logging.getLogger(__name__)
 
 # Called with each job payload right after its message is sent.
 OnSent = Callable[[Dict[str, Any]], None]
-# Polled before each job; True ends the batch early (execution paused, chunk time up).
-ShouldStop = Callable[..., bool]  # should_stop(chunk=False) ignores the chunk time limit
 # Called with a job payload and the reason when that job can never be sent (so retrying it
 # would loop forever); the caller fails the job, the dispatcher moves on to the next.
 OnUnsendable = Callable[[Dict[str, Any], str], None]
+
+
+class ShouldStop(Protocol):
+    """Polled before each job; True ends the batch early (execution paused, chunk time up).
+    ``chunk=False`` ignores the chunk time limit."""
+
+    def __call__(self, chunk: bool = True) -> bool: ...
 
 
 class DispatchUnavailable(Exception):
@@ -60,10 +65,24 @@ class BaseDispatcher(ABC):
     ) -> int:
         """Dispatch jobs in order; return how many were sent.
 
+        ``pipeline_name`` is the key of the run's rate bucket (``execution_bucket_key``).
+
         Stops at a transient failure (broker down) or when ``should_stop`` returns True;
         a job that can never be sent is reported through ``on_unsendable`` and skipped.
         """
         pass
+
+    def _take_token(self, key: str, rate_limit: Optional[float], jobs: int, sent: int) -> bool:
+        """A rate-limit token for the next of ``jobs`` still to send. False when none came
+        in time: normal below ~2 jobs/min, the drive loop calls again."""
+        if self.rate_limiter.acquire_token(key, rate_limit, max_wait=TOKEN_WAIT_SECONDS, jobs=jobs):
+            return True
+        logger.debug(
+            "No rate-limit token yet after %d jobs; returning",
+            sent,
+            extra={"event": "rate_limit_wait", "jobs_dispatched": sent},
+        )
+        return False
 
     @abstractmethod
     async def close(self) -> None:
@@ -90,12 +109,7 @@ class KafkaDispatcher(BaseDispatcher):
         """Get or create Kafka producer."""
         loop = asyncio.get_running_loop()
 
-        # Check if existing producer is bound to a different or closed loop
-        if self._producer and (
-            self._producer_loop is None
-            or self._producer_loop != loop
-            or self._producer_loop.is_closed()
-        ):
+        if self._producer and self._producer_loop is not loop:
             logger.info(
                 "Detected event loop change, resetting Kafka producer",
                 extra={"event": "producer_reset"},
@@ -141,19 +155,7 @@ class KafkaDispatcher(BaseDispatcher):
         for position, job in enumerate(jobs):
             if should_stop and should_stop():
                 break
-            # Atomic token acquisition with rate limiting
-            if not self.rate_limiter.acquire_token(
-                pipeline_name,
-                rate_limit,
-                max_wait=TOKEN_WAIT_SECONDS,
-                jobs=len(jobs) - position,
-            ):
-                # Normal below ~2 jobs/min: the drive loop calls again.
-                logger.debug(
-                    "No rate-limit token yet after %d jobs; returning",
-                    dispatched,
-                    extra={"event": "rate_limit_wait", "jobs_dispatched": dispatched},
-                )
+            if not self._take_token(pipeline_name, rate_limit, len(jobs) - position, dispatched):
                 break
             # Re-check: a pause may have landed during a long token wait. The chunk
             # limit is ignored here: at rates below ~2 jobs/min the token only arrives

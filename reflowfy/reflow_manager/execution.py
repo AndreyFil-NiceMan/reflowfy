@@ -15,6 +15,7 @@ from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.lease import heartbeat_stale, held_on_host
 from reflowfy.store.idle import Retry, idle_millis, idle_period
 from reflowfy.store.models import Execution, Job, PipelineStart
+from reflowfy.store.failed_rows import forget_sent
 from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
 
 logger = logging.getLogger(__name__)
@@ -285,6 +286,13 @@ class ExecutionManager:
         )
         return state
 
+    def get_depth(self, execution_id: str) -> int:
+        """How many pipelines deep a ``start_pipeline`` chain the execution is."""
+        depth: Optional[int] = (
+            self.db.query(Execution.depth).filter(Execution.execution_id == execution_id).scalar()
+        )
+        return depth or 0
+
     def get_execution(self, execution_id: str, for_update: bool = False) -> Optional[Execution]:
         """
         Get execution by ID.
@@ -363,7 +371,7 @@ class ExecutionManager:
         Returns the updated Execution, or None if it does not exist or the transition was
         refused (the execution is in a state ``state`` cannot be entered from).
         """
-        if state in self.TERMINAL_STATES:
+        if state in ExecutionState.TERMINAL:
             raise ValueError(f"{state!r} ends an execution: use end_execution")
         extra: Dict[str, Any] = {}
         if state == ExecutionState.RUNNING:
@@ -402,7 +410,7 @@ class ExecutionManager:
             The execution and how many jobs were cancelled, or None if it does not exist or
             has already ended (or, see above, may not end yet).
         """
-        if state not in self.TERMINAL_STATES:
+        if state not in ExecutionState.TERMINAL:
             raise ValueError(f"{state!r} does not end an execution")
         # no_data on every end, so the flag always describes the latest one (a run
         # reopened by /retry-failed that then fetches records is no longer no_data).
@@ -424,7 +432,32 @@ class ExecutionManager:
             # /retry-failed nor /cancel reached them.
             cancelled = JobManager(self.db).cancel_unstarted_jobs(execution_id, only_if_ended=True)
         self._notify_terminal(execution_id, state)
+        self._forget_sent_records(execution_id)
         return EndedExecution(execution, cancelled)
+
+    def _forget_sent_records(self, execution_id: str) -> None:
+        """Delete the contents of failed records that were run again and went well. The run
+        has ended whatever happens here: what is left goes with the run's rows."""
+        try:
+            forgotten = forget_sent(self.db, execution_id)
+        except Exception:
+            self.db.rollback()
+            logger.warning(
+                "Contents of failed records that ran again not deleted; they go with the run",
+                exc_info=True,
+                extra={"event": "failed_records_not_deleted", "execution_id": execution_id},
+            )
+            return
+        if forgotten:
+            logger.info(
+                "%d failed record(s) ran again and went well: their contents are deleted",
+                forgotten,
+                extra={
+                    "event": "failed_records_deleted",
+                    "execution_id": execution_id,
+                    "records": forgotten,
+                },
+            )
 
     def _move(
         self,
@@ -581,15 +614,9 @@ class ExecutionManager:
 
     def resume_execution(self, execution_id: str) -> Optional[Execution]:
         """Resume a paused execution. None if missing or not paused."""
-        if (execution := self.get_execution(execution_id)) is None:
-            return None
-        if execution.state != ExecutionState.PAUSED:
-            return None
-        return self.update_execution_state(execution_id, ExecutionState.RUNNING)
-
-    # States an execution can be in, and the ones it never leaves on its own.
-    STATES = ExecutionState.ALL
-    TERMINAL_STATES = ExecutionState.TERMINAL
+        return self.update_execution_state(
+            execution_id, ExecutionState.RUNNING, from_states=(ExecutionState.PAUSED,)
+        )
 
     def mark_plan_complete(self, execution_id: str, *, distributed: Optional[bool] = None) -> None:
         """Record that every job of the execution is saved (planning finished).
@@ -626,9 +653,10 @@ class ExecutionManager:
             .update(
                 {
                     "state": ExecutionState.RUNNING,
-                    # Kept: the retry is the same run. Filled only on a row from before
-                    # the column, like update_execution_state.
-                    "started_at": func.coalesce(Execution.started_at, utc_now()),
+                    # Kept: the retry is the same run. A run that ended with none (a row from
+                    # before the column) counts from its creation, as lists count it, never
+                    # from now: that is after the end that idle_periods begins with.
+                    "started_at": func.coalesce(Execution.started_at, Execution.created_at),
                     "completed_at": None,
                     "error_message": None,
                     # Its next end fires the hooks again (they reported the run before

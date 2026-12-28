@@ -4,8 +4,8 @@ import { useErrors } from '../api/store'
 import type { Execution, Pipeline } from '../api/types'
 import { MIN, endOf, kindOf, startOf, type Window } from '../lib/timeline'
 import { JobFlow, StateBadge } from './bits'
+import { Facts, runFacts } from './chartParts'
 import { RunLink } from './RunLink'
-import { Facts, runFacts } from './RunTimeline'
 import { Button, buttonVariants } from '@/components/ui/button'
 
 /** One run beside the page, which stays in use: Escape or the button closes it. */
@@ -40,7 +40,7 @@ export function RunPanel({ e, pipeline, now, onClose, onZoom }: { e: Execution; 
           of={[
             ...runFacts(e, now),
             pipeline !== undefined && ['Reads and writes', `${pipeline.source.type} → ${pipeline.destination.type}`],
-            Boolean(pipeline?.folder) && ['Folder', `${pipeline!.folder}/`],
+            pipeline !== undefined && ['Folder', `${pipeline.folder}/`],
             Boolean(e.reason) && ['Reason', e.reason],
           ]}
         />

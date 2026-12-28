@@ -106,7 +106,7 @@ def create_app() -> FastAPI:
     app.include_router(manager_router)
     # The executions as they change, streamed from the manager
     app.include_router(event_router)
-    # The web UI's built files at /ui, when REFLOWFY_UI_DIR names them
+    # The web UI's built files at /ui (mount_ui says which, and when)
     mount_ui(app)
 
     @app.get("/health")
@@ -147,12 +147,7 @@ def create_app() -> FastAPI:
 
     @app.get("/executions/{execution_id}/status")
     async def get_execution_status(execution_id: str) -> Any:
-        """The execution's live state, read from the manager (which owns it).
-
-        It used to come from an in-memory record of the 202 response that nothing
-        updated: an execution read ``pending`` forever, and was unknown to any other
-        API replica or after a restart. The response keeps that shape.
-        """
+        """The execution's live state, read from the manager (which owns it)."""
         try:
             async with httpx.AsyncClient(
                 timeout=SHORT_FORWARD_TIMEOUT_SECONDS, headers=auth_headers()

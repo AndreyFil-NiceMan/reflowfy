@@ -7,11 +7,13 @@ output against it with :mod:`reflowfy.core.record_validation`.
 
 import collections.abc
 import types
-from typing import Any, Dict, List, Optional, Sequence, Union, get_args, get_origin, get_type_hints
+import weakref
+from typing import Any, List, Optional, Union, get_args, get_origin, get_type_hints
 
 from reflowfy.transformations.base import BaseTransformation, RecordTransformation
 
-_output_types: Dict[type, Any] = {}
+# Weak keys: a step declared inside define_transformations is a new class at every call.
+_output_types: "weakref.WeakKeyDictionary[type, Any]" = weakref.WeakKeyDictionary()
 _UNCHECKED = object()
 
 
@@ -22,7 +24,7 @@ def _is_checkable(record_type: Any) -> bool:
     return (get_origin(record_type) or record_type) is not dict
 
 
-_LIST_ORIGINS = (list, List, Sequence, collections.abc.Sequence)
+_LIST_ORIGINS = (list, collections.abc.Sequence)
 
 
 def _per_record_type(annotation: Any) -> Any:

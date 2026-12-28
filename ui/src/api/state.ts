@@ -4,7 +4,7 @@ import { useSyncExternalStore } from 'react'
 import type { ApiConfig } from './client'
 import type { Day, RecordSearch } from './live'
 import type * as A from './schema'
-import type { ArchivedDlqJob, DlqJob, Execution, ExecutionMode, Pipeline, RunOptions, Schedule, SystemHealth } from './types'
+import type { ArchivedDlqJob, DlqJob, Execution, ExecutionMode, LimitChange, Pipeline, RunOptions, Schedule, SystemHealth } from './types'
 
 export interface State {
   executions: Execution[]
@@ -28,8 +28,7 @@ export interface State {
   loaded: boolean
   /** The executions are being pushed (GET /events); false: they are polled. */
   pushed: boolean
-  /** The manager's last 24 hours (/stats/overview?since=, /stats/errors?since=); null in the
-   * mock, before the first poll, or from a manager without those routes. */
+  /** The manager's last 24 hours (/stats/errors?since=); null in the mock and before the first answer. */
   day: Day | null
   /** The pipeline `day` is about (empty: every one); null: not read yet. */
   day_of: string | null
@@ -126,6 +125,7 @@ export interface Actions {
   cancelExecution(id: string): Promise<{ jobs_cancelled: number }>
   pauseExecution(id: string): Promise<void>
   resumeExecution(id: string): Promise<void>
+  changeLimits(id: string, change: LimitChange): Promise<void>
   /** `force`: also the failures the history does not hold yet, which it then never will. */
   retryFailed(id: string, errorType?: string | null, force?: boolean): Promise<{ requeued: number }>
   /** Run the records its jobs set aside again; `left`: those that still wait. */

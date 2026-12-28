@@ -6,6 +6,7 @@ installing them for real.
 """
 
 import re
+import sys
 from typing import Any, Dict, List
 
 import pytest
@@ -254,6 +255,13 @@ class TestInstrumentFastapi:
         monkeypatch.setattr(otel_fastapi.FastAPIInstrumentor, "instrument_app", staticmethod(boom))
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://apm:4318")
         tracing.instrument_fastapi(FastAPI())  # must not raise
+
+    def test_an_instrumentation_that_does_not_import_is_logged(self, monkeypatch, caplog):
+        """It was passed over in silence, and no request was traced."""
+        monkeypatch.setitem(sys.modules, "opentelemetry.instrumentation.fastapi", None)
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://apm:4318")
+        tracing.instrument_fastapi(FastAPI())
+        assert [getattr(line, "event", None) for line in caplog.records] == ["tracing_error"]
 
 
 def test_flush_sends_the_buffered_spans_and_does_nothing_when_tracing_is_off(monkeypatch) -> None:

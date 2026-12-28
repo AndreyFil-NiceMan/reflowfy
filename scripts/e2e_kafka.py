@@ -24,10 +24,7 @@ import time
 from typing import Any, Dict, List, Set
 
 from aiokafka.admin import AIOKafkaAdminClient, NewPartitions, NewTopic
-from aiokafka.errors import (
-    KafkaError,
-    TopicAlreadyExistsError,
-)
+from aiokafka.errors import KafkaError
 
 BOOTSTRAP = os.getenv("E2E_KAFKA_SERVERS", "localhost:9095")
 
@@ -62,6 +59,7 @@ async def _create(admin: Any, specs: List[str]) -> None:
     topics = _parse(specs)
     deadline = time.monotonic() + 30
     left = set(topics)
+    last: Exception | None = None
     while time.monotonic() < deadline:
         left = set(topics) - set(await admin.list_topics())
         if not left:
@@ -74,10 +72,10 @@ async def _create(admin: Any, specs: List[str]) -> None:
                     for t in sorted(left)
                 ]
             )
-        except (TopicAlreadyExistsError, KafkaError):
-            pass
+        except KafkaError as exc:
+            last = exc
         await asyncio.sleep(0.3)
-    raise RuntimeError(f"topics not created: {sorted(left)}")
+    raise RuntimeError(f"topics not created: {sorted(left)}: {last!r}")
 
 
 async def _grow(admin: Any, topics: Dict[str, int]) -> None:

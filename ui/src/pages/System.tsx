@@ -18,6 +18,7 @@ import { Stat } from '../components/controls'
 export function System() {
   const executions = useStore((s) => s.executions)
   const dlq = useStore((s) => s.dlq)
+  const unreadDlq = useStore((s) => s.dlq_unread)
   const syncedAt = useStore((s) => s.synced_at)
   const { level, history, telemetry } = useLevel()
   const known = useLevelKnown()
@@ -83,7 +84,7 @@ export function System() {
               : mock
                 ? `${Math.min(6, busy)} busy · 6 partitions`
                 : 'the manager has not said'} />
-        <Stat name="DLQ depth" value={dlq.filter((d) => d.status === 'pending').length} note={<>{due} due now</>} />
+        <Stat name="DLQ depth" value={num(dlq.length + unreadDlq)} note={`${unreadDlq > 0 ? 'at least ' : ''}${num(due)} due now`} />
         <Stat name="Log lines dropped · 24 h" value={dropped === null ? '—' : num(dropped)} bad={Boolean(dropped)} note={!known ? 'reading' : !telemetry
               ? 'needs telemetry'
               : day24.error

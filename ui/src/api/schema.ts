@@ -245,7 +245,7 @@ export interface ErrorTypeHistory {
   [key: string]: unknown
 }
 
-/** `GET /analytics/errors`: failures of every pipeline by error type, the 50 types with the most failures first. */
+/** `GET /analytics/errors`: failures of every pipeline by error type, most failures first. */
 export interface ErrorsHistory {
   window: TimeWindow
   errors: ErrorTypeAcross[]
@@ -647,6 +647,14 @@ export interface IdlePeriod {
   [key: string]: unknown
 }
 
+/** `GET /executions/{id}/jobs/counts`: `total` is how many jobs the list holds with the filters asked for; the rest, how many each choice of a filter would show with the others kept. */
+export interface JobCounts {
+  total: number
+  states: Record<string, number>
+  error_types: Record<string, number>
+  [key: string]: unknown
+}
+
 /** The pipeline's `job_retry` (exception classes by import path). */
 export interface JobRetryInfo {
   max_retries: number
@@ -806,6 +814,7 @@ export interface ParameterInfo {
   type: string
   default?: unknown
   choices?: unknown[] | null
+  format?: string | null
   [key: string]: unknown
 }
 
@@ -1261,6 +1270,7 @@ export interface Answers {
   'GET /executions/{execution_id}/errors/page': FailedJobPage
   'GET /executions/{execution_id}/failed-records': FailedRecord[]
   'GET /executions/{execution_id}/jobs': JobRow[]
+  'GET /executions/{execution_id}/jobs/counts': JobCounts
   'GET /executions/{execution_id}/jobs/{job_id}': JobRow
   'POST /executions/{execution_id}/pause': ExecutionAction
   'PATCH /executions/{execution_id}/rate-limit': unknown

@@ -83,16 +83,16 @@ Every log line is one ECS-shaped JSON object (`LOG_JSON=false` gives text with t
 - `reflow_manager/dlq_routes.py`: `dlq_cancel_rejected`, `dlq_cancelled`, `dlq_dispatch_empty`, `dlq_dispatch_error`, `dlq_dispatch_rejected`, `dlq_dispatch_requested`, `dlq_schedule_rejected`, `dlq_scheduled`, `dlq_undeclared_params`
 - `reflow_manager/dlq_scheduler.py`: `dlq_archived`, `dlq_dispatch_error`, `dlq_dispatched`, `dlq_due`, `dlq_job_due`, `dlq_poll_error`, `dlq_process`, `dlq_rescheduled`
 - `reflow_manager/drive_loop.py`: `dispatch_db_error`, `dispatch_handed_over`, `dispatch_queue_unavailable`, `dispatch_skipped`, `dispatch_stalled`, `dispatch_stopped`, `dispatcher_close_error`, `driver_claim_db_error`, `driver_release_error`, `driver_replaced`, `driver_standby`, `empty_plan_settle_deferred`, `execution_drive_end`, `execution_finished`, `execution_no_data`, `execution_no_records`, `jobs_missing`, `lease_expired`, `mark_sent_error`, `no_data_check_error`, `orphaned_jobs_requeued`, `rate_bucket_cleanup_error`, `record_rate_in_flight_capped`, `record_rate_in_flight_uncapped`, `rollback_error`, `sent_jobs_unmarked`
-- `reflow_manager/execution.py`: `execution_created`, `execution_transition_refused`, `terminal_listener_error`
-- `reflow_manager/failed_records.py`: `failed_records_requeued`
+- `reflow_manager/execution.py`: `execution_created`, `execution_transition_refused`, `failed_records_deleted`, `failed_records_not_deleted`, `terminal_listener_error`
+- `reflow_manager/failed_records.py`: `failed_records_held`, `failed_records_requeued`
 - `reflow_manager/job_manager.py`: `failed_records_returned`, `unstarted_jobs_cancelled`
 - `reflow_manager/lease_keeper.py`: `driver_heartbeat_error`
 - `reflow_manager/lifecycle.py`: `execution_chained`, `hook_failed`, `hook_fired`, `hook_lost`, `hook_recovered`, `hook_sweep_error`, `hooks_already_fired`, `rate_bucket_cleanup_error`, `record_rate_summary`, `record_rate_summary_error`
 - `reflow_manager/live_feed.py`: `live_feed_execution_failed`, `live_feed_failed`, `live_feed_started`, `live_feed_stopped`
-- `reflow_manager/local_dispatcher.py`: `local_dispatch_error`, `rate_limit_wait`
+- `reflow_manager/local_dispatcher.py`: `local_dispatch_error`
 - `reflow_manager/manager.py`: `manager_init`
 - `reflow_manager/periodic.py`: `scheduler_already_running`, `scheduler_error`, `scheduler_start`, `scheduler_stopped`, `scheduler_stopping`
-- `reflow_manager/pipeline_runner.py`: `depth_unread`, `execution_mode`, `plan_aborted`, `plan_complete`, `plan_heartbeat_error`, `plan_lease_error`, `plan_paused`, `plan_save`, `plan_split`, `plan_start`
+- `reflow_manager/pipeline_runner.py`: `execution_mode`, `plan_aborted`, `plan_complete`, `plan_heartbeat_error`, `plan_lease_error`, `plan_paused`, `plan_save`, `plan_split`, `plan_start`
 - `reflow_manager/pipeline_scheduler.py`: `schedule_disabled`, `schedule_dispatched`, `schedule_due`, `schedule_reenabled`, `schedule_refused`, `schedule_registered`, `schedule_still_paused`, `schedule_sync_failed`, `schedule_trigger`, `schedule_trigger_error`, `schedule_updated`, `scheduler_poll_error`
 - `reflow_manager/rate_limiter.py`: `rate_limit_changed`
 - `reflow_manager/recovery.py`: `execution_resume`, `plan_abandoned`, `plan_waiting`, `resume_db_error`, `resume_nothing_to_do`, `resume_pipeline_missing`, `resume_skipped`

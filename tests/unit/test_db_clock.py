@@ -1,7 +1,7 @@
 """One clock for ``completed_at``: the database's, never the writer's.
 
 Every writer of ``jobs.completed_at`` (the worker's outcome, the manager's cancel, its
-lease sweep, ``update_job_state``) and of ``executions.completed_at`` (any transition
+lease sweep, ``fail_unsendable``) and of ``executions.completed_at`` (any transition
 to a terminal state) used its own ``datetime.now()``. Each test here runs the writer
 with its process clock set to 1999, as a worker whose clock runs behind would be, and
 the row must still carry the database's time.
@@ -123,19 +123,18 @@ class TestTheManagersWrites:
         assert started is not None
         _on_the_database_clock(started.started_at, before)
 
-    def test_a_reopened_row_from_before_the_column_starts_on_the_database_clock(
-        self, db, monkeypatch
-    ):
-        """/retry-failed on a row with no started_at fills it, from the same clock."""
+    def test_a_reopened_row_from_before_the_column_starts_at_its_creation(self, db, monkeypatch):
+        """/retry-failed on a row with no started_at fills it. Not with now: the run would
+        begin after its first end, and last less than nothing without its idle_periods."""
         _execution(db, state="failed")
         monkeypatch.setattr(execution_mod, "datetime", _BehindClock)
-        before = _utc()
 
         reopened = ExecutionManager(db).reopen_execution("e", Retry(1))
 
         assert reopened is not None
         db.expire_all()
-        _on_the_database_clock(db.query(Execution).one().started_at, before)
+        row = db.query(Execution).one()
+        assert row.started_at is not None and row.started_at == row.created_at
 
     def test_a_cancelled_job_ends_on_the_database_clock(self, db, monkeypatch):
         _execution(db)
@@ -162,13 +161,13 @@ class TestTheManagersWrites:
         assert row.state == "failed"
         _on_the_database_clock(row.completed_at, before)
 
-    def test_update_job_state_ends_a_job_on_the_database_clock(self, db, monkeypatch):
+    def test_an_unsendable_job_ends_on_the_database_clock(self, db, monkeypatch):
         _execution(db)
-        _job(db, "running")
+        _job(db, "pending")
         monkeypatch.setattr(job_manager_mod, "datetime", _BehindClock)
         before = _utc()
 
-        assert JobManager(db).update_job_state("j", "completed") is not None
+        assert JobManager(db).fail_unsendable("j", "too large")
 
         _on_the_database_clock(_job_row(db).completed_at, before)
 

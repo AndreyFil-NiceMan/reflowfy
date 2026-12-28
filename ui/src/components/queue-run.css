@@ -1,6 +1,4 @@
-/* The run form's reason box, and the DLQ's side panel. */
-
-/* One line in a list; the whole text is its title and in the run's panel. */
+/* The DLQ: the Reason column of its lists, and its side panel. */
 
 .reason-cell {
   max-width: 280px;

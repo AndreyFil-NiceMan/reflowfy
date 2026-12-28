@@ -34,7 +34,7 @@ export function setLevel(level: DataLevel) {
   commit({ level })
 }
 
-/** The history sync runs every 10 s on the manager; the mock stamps it on the same beat. */
+/** For tests: as if the history had been copied just now. */
 export function markSynced() {
   commit({ synced_at: Date.now() })
 }
@@ -267,7 +267,7 @@ const pollDay = inOrder(async () => {
   }
 })
 
-export const RECENT_HOURS = 6
+const RECENT_HOURS = 6
 const pollFailed = inOrder(async () => {
   const rows = await live.read.failedSince(new Date(serverNow() - RECENT_HOURS * 3600_000).toISOString())
   return () => commit({ failed_recently: rows.map((r) => ({ id: r.execution_id, at: live.iso(r.created_at) ?? '' })) })
@@ -480,6 +480,11 @@ const liveActions: Actions = {
     await refresh()
   },
 
+  async changeLimits(id, change) {
+    await call(() => live.write.changeLimits(id, change))
+    await refresh()
+  },
+
   async retryFailed(id, errorType = null, force = false) {
     const r = await call(() => live.write.retryFailed(id, errorType, force))
     if (r.requeued === 0) throw new ActionError('No failed jobs match')
@@ -563,6 +568,7 @@ const actions = () => (isLive() ? liveActions : demo().demoActions)
 export const cancelExecution: Actions['cancelExecution'] = (...args) => actions().cancelExecution(...args)
 export const pauseExecution: Actions['pauseExecution'] = (...args) => actions().pauseExecution(...args)
 export const resumeExecution: Actions['resumeExecution'] = (...args) => actions().resumeExecution(...args)
+export const changeLimits: Actions['changeLimits'] = (...args) => actions().changeLimits(...args)
 export const retryFailed: Actions['retryFailed'] = (...args) => actions().retryFailed(...args)
 export const retryFailedRecords: Actions['retryFailedRecords'] = (...args) => actions().retryFailedRecords(...args)
 export const forceFail: Actions['forceFail'] = (...args) => actions().forceFail(...args)

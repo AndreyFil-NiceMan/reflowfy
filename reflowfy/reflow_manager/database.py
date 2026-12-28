@@ -10,7 +10,8 @@ from typing import Any, Callable, Generator
 
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
-from sqlalchemy import create_engine
+from sqlalchemy import bindparam, create_engine, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.pool import QueuePool
 from reflowfy.store.db_settings import database_url, sync_connect_args
@@ -74,7 +75,7 @@ def _drop_old_schedules() -> None:
     Its key was the pipeline alone; now it is (pipeline, schedule). Every schedule query
     failed on it. Its rows come from the pipelines' code, which the scheduler's start reads.
     """
-    from sqlalchemy import inspect, text
+    from sqlalchemy import inspect
 
     inspector = inspect(engine)
     if not inspector.has_table("pipeline_schedules"):
@@ -106,13 +107,12 @@ def _apply_column_migrations() -> None:
     already exists is skipped without touching the table, and every statement that does
     run gives up after ``MIGRATION_LOCK_TIMEOUT`` instead of waiting.
     """
-    from sqlalchemy import inspect, text
-    from sqlalchemy.exc import OperationalError
+    from sqlalchemy import inspect
 
     migrations = [
-        # P1.1 — store full worker traceback alongside the error summary
+        # Store the full worker traceback alongside the error summary
         "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error_traceback TEXT",
-        # P1.4 — track how many jobs were skipped by content-hash deduplication
+        # How many jobs were skipped by content-hash deduplication
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS deduplicated_jobs INTEGER DEFAULT 0",
         # Persist the /run rate_limit override so resume_execution can reuse it
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS rate_limit DOUBLE PRECISION",
@@ -323,8 +323,6 @@ def _create_missing_indexes() -> None:
     again. A build that fails is logged and left for a later start: an index only speeds
     reads up.
     """
-    from sqlalchemy import bindparam, text
-
     try:
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as lock:
             while not lock.execute(
@@ -355,8 +353,6 @@ def _create_missing_indexes() -> None:
 
 
 def _build_index(name: str, definition: str, invalid: bool) -> None:
-    from sqlalchemy import text
-
     started = time.monotonic()
     try:
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:

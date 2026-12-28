@@ -50,7 +50,7 @@ class ExecutionSummary(Answer):
     updated_at: Timestamp
     completed_at: Timestamp
     started_at: Timestamp = None
-    # Oldest first. How long the run took is created_at to completed_at without these.
+    # Oldest first. How long the run took is started_at to completed_at without these.
     idle_periods: List[IdlePeriod] = []
     error_message: Optional[str] = None
     rate_limit: Optional[float] = None
@@ -91,7 +91,8 @@ class RunCounts(Answer):
     pipelines: Dict[str, int]
     states: Dict[str, int]
     triggers: Dict[str, int]
-    # ``failed``: with one or more failed jobs; ``none``: completed without any.
+    # ``failed``: with one or more failed jobs; ``none``: completed without any;
+    # ``some``: every other run.
     jobs: Dict[str, int]
 
 

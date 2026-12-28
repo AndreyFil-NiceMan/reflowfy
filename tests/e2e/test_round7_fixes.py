@@ -288,7 +288,8 @@ class TestJobsStateFilter:
         # It answered 200 with [], as if the execution had no such jobs.
         assert response.status_code == 422, response.text
         detail = response.json()["detail"]
-        assert detail.startswith("Unknown job state 'complete': one of "), detail
+        said = "Unknown job state 'complete': job state is one or more of "
+        assert detail.startswith(said), detail
         for state in ("pending", "dispatched", "running", "completed", "failed"):
             assert state in detail, detail
         listed = manager.get(f"/executions/{execution_id}/jobs", params={"state": "completed"})

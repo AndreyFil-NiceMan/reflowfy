@@ -1,5 +1,6 @@
 """Worker entrypoint."""
 
+import asyncio
 import logging
 import os
 import signal
@@ -7,14 +8,17 @@ import sys
 from types import FrameType
 from typing import Optional
 
-from reflowfy.store.db_settings import database_url as env_database_url
+import reflowfy
+from reflowfy.store.db_settings import database_address, database_url as env_database_url
 from reflowfy.core.exceptions import ForcedExit
 from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.core.pipeline_discovery import discover_and_load_pipelines
 from reflowfy.observability import metrics, process
 from reflowfy.observability.tracing import shutdown_tracing
 from reflowfy.worker.consumer import KafkaJobConsumer
+from reflowfy.worker.failed_records import max_bytes as max_failed_bytes
 from reflowfy.worker.job_timeout import job_timeout_seconds
+from reflowfy.worker.parking import park_seconds
 
 from prometheus_client import start_http_server
 from reflowfy.store.leases import JobLeases
@@ -25,11 +29,6 @@ logger = logging.getLogger("reflowfy.worker.main")
 
 def main() -> None:
     """Worker main entry point."""
-    import asyncio
-
-    import reflowfy as reflowfy_pkg
-    from reflowfy import __version__
-
     build_version = os.getenv("REFLOWFY_BUILD_VERSION") or os.getenv("GIT_SHA")
 
     process.start("worker")
@@ -37,9 +36,9 @@ def main() -> None:
 
     logger.info(
         "Starting Reflowfy worker (version %s, build %s, package %s)",
-        __version__,
+        reflowfy.__version__,
         build_version or "unknown",
-        reflowfy_pkg.__file__,
+        reflowfy.__file__,
         extra={"event": "service_start", "build_version": build_version or "unknown"},
     )
 
@@ -49,16 +48,16 @@ def main() -> None:
     JobLeases.from_env().warn_if_inconsistent(logger)
     if job_timeout := job_timeout_seconds():  # a bad value stops the worker here
         logger.info("Jobs time out after %gs", job_timeout, extra={"event": "service_config"})
+    park_seconds()  # likewise
+    max_failed_bytes()  # and so does this one
     database_url = env_database_url()
 
-    # Database host only — never log credentials.
-    db_target = database_url.split("@")[-1] if "@" in database_url else database_url
     logger.info(
         "Kafka brokers=%s topic=%s consumer_group=%s database=%s",
         kafka.bootstrap_servers,
         kafka.topic,
         kafka.group_id,
-        db_target,
+        database_address(database_url),
         extra={
             "event": "service_config",
             "kafka_topic": kafka.topic,

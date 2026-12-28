@@ -9,14 +9,16 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Dict, Iterable, Literal, NamedTuple, Optional, Sequence, Tuple
 
-#: What a list is sorted by. ``duration`` is from its creation to its end (or to now),
-#: without the time it lay ended before a retry.
+#: What a list is sorted by. ``duration`` is from its start (its creation, when it has not started)
+#: to its end (or to now), without the time it lay ended before a retry.
 RunSort = Literal["created_at", "pipeline", "jobs", "records_out", "duration"]
 SortOrder = Literal["desc", "asc"]
-#: Runs picked by their jobs: with one or more failed, or completed without any.
+#: Runs picked by their jobs: with one or more failed, completed without any, or all but the
+#: last (so also a run still planning, and one that failed before its plan was whole).
 WITH_FAILED_JOBS = "failed"
 WITHOUT_JOBS = "none"
-JOB_FILTERS = (WITH_FAILED_JOBS, WITHOUT_JOBS)
+WITH_JOBS = "some"
+JOB_FILTERS = (WITH_FAILED_JOBS, WITHOUT_JOBS, WITH_JOBS)
 
 
 @dataclass(frozen=True)
@@ -84,7 +86,8 @@ def count_runs(groups: Iterable[RunGroup], filters: RunFilters) -> Dict[str, Any
         "pipelines": lambda g: [g.pipeline],
         "states": lambda g: [g.state],
         "triggers": lambda g: [g.triggered_by],
-        "jobs": lambda g: [WITH_FAILED_JOBS] * g.failed_jobs + [WITHOUT_JOBS] * g.no_jobs,
+        "jobs": lambda g: [WITHOUT_JOBS if g.no_jobs else WITH_JOBS]
+        + [WITH_FAILED_JOBS] * g.failed_jobs,
     }
     for group in groups:
         has = {name: read(group) for name, read in values.items()}

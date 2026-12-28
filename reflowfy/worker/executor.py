@@ -67,6 +67,7 @@ from reflowfy.execution.job_runner import (
     resume_whole_job_async,
     run_job_records_async,
 )
+from reflowfy.execution.transformation_runner import AppliedStep
 from reflowfy.factories.source_factory import SourceFactory
 from reflowfy.observability import metrics
 from reflowfy.observability.context import log_context
@@ -326,14 +327,14 @@ class WorkerExecutor(JobParking):
         await super().close()
 
     async def _record_rate_now(
-        self, key: str, metadata: Any, *, fresh: bool = False, stats: Optional[JobStats] = None
+        self, key: str, metadata: Any, *, stats: JobStats, fresh: bool = False
     ) -> Optional[float]:
         """The run's record rate limit now (records/min; None: no limit now).
 
         The run's bucket decides (read at most once a second per run per worker); with
         none, the limit the job was planned with (its pacer then finds the run ended).
         """
-        if stats is not None and stats.budget is not None:
+        if stats.budget is not None:
             return stats.budget.rate or None
         planned = _record_rate_of(metadata)
         try:
@@ -392,7 +393,7 @@ class WorkerExecutor(JobParking):
 
         pacer = JobPacer(
             key,
-            stats.record_rate_limit or 0.0,
+            per_minute,
             uncounted_take,
             wanted,
             held=None if stats.budget is not None else self._held_tokens,
@@ -471,14 +472,30 @@ class WorkerExecutor(JobParking):
         # Keep the original source count even when a transform changed the size.
         if plan.records_input is not None:
             stats.records_input = plan.records_input
-        stats.previous_stats = stats.earlier.stats if stats.earlier is not None else None
         parks: Any = (stats.previous_stats or {}).get("record_rate_parks")
         stats.record_rate_parks = parks if isinstance(parks, int) else 0
         return plan
 
+    @staticmethod
+    def _log_resumed(plan: ParkPlan, stats: JobStats, **extra: bool) -> None:
+        sent = stats.parked_sent or 0
+        logger.info(
+            "Resuming a job parked by its record rate limit: %d of %d records sent, %d left",
+            sent,
+            plan.total,
+            plan.total - sent,
+            extra={
+                "event": "job_resumed",
+                "records_sent": sent,
+                "records_left": plan.total - sent,
+                "record_rate_parks": stats.record_rate_parks,
+                **extra,
+            },
+        )
+
     async def _resume(
         self, job_id: str, plan: ParkPlan, stats: JobStats, pipeline: Any, window: int
-    ) -> "tuple[List[Any], List[Any], List[Any], Any]":
+    ) -> "tuple[List[Any], List[Any], List[AppliedStep], Any]":
         """The next records of a parked job, and their destination.
 
         No fetch and no transformations: the plan holds the records as the first
@@ -490,18 +507,7 @@ class WorkerExecutor(JobParking):
         sent = stats.parked_sent or 0
         start = sent - plan.offset
         upcoming = plan.records[start : start + window]
-        logger.info(
-            "Resuming a job parked by its record rate limit: %d of %d records sent, %d left",
-            sent,
-            plan.total,
-            plan.total - sent,
-            extra={
-                "event": "job_resumed",
-                "records_sent": sent,
-                "records_left": plan.total - sent,
-                "record_rate_parks": stats.record_rate_parks,
-            },
-        )
+        self._log_resumed(plan, stats)
         # Data, not templates: the saved plan is JSON, which does not keep the marks.
         upcoming = await asyncio.to_thread(literal, upcoming)
         plan.runtime_params.update(literal_params(pipeline, plan.runtime_params))
@@ -590,7 +596,7 @@ class WorkerExecutor(JobParking):
         pipeline: Any,
         runtime_params: Dict[str, Any],
         resume: "_Resume",
-    ) -> "tuple[List[Any], List[Any], List[Any], Any, JobSlices]":
+    ) -> "tuple[List[Any], List[Any], List[AppliedStep], Any, JobSlices]":
         """The next slice of a job transformed per slice, and its destination."""
         sent = stats.parked_sent or 0
         slices = self._slices(resume.rate or 0.0, resume.seconds)
@@ -608,19 +614,7 @@ class WorkerExecutor(JobParking):
         slices.active, slices.read, slices.size = True, read, resume.window
         slices.total, slices.taken, slices.params = plan.total, sent, plan.runtime_params
         slices.steps = plan.steps
-        logger.info(
-            "Resuming a job parked by its record rate limit: %d of %d records sent, %d left",
-            sent,
-            plan.total,
-            plan.total - sent,
-            extra={
-                "event": "job_resumed",
-                "records_sent": sent,
-                "records_left": plan.total - sent,
-                "record_rate_parks": stats.record_rate_parks,
-                "transformed_per_slice": True,
-            },
-        )
+        self._log_resumed(plan, stats, transformed_per_slice=True)
         starts = current_buffer()
         if starts is not None:
             # What the earlier slices asked for. Settled: define_destination called again
@@ -1359,7 +1353,6 @@ class WorkerExecutor(JobParking):
         stats.skip_reason = runtime_params.get("skip_reason")
         if stats.skip_reason is not None:
             stats.ending = metrics.JobOutcome.SKIPPED
-        if stats.skip_reason:
             log_job_dropped(logger, stats.skip_reason, runtime_params.get("skip_extra"))
         else:
             logger.info("No records to process", extra={"event": "job_empty"})

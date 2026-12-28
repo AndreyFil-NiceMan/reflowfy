@@ -232,7 +232,7 @@ New databases get the indexes when the manager creates the jobs table.
 ### Docker Deployment
 
 ```bash
-# Start with docker-compose
+# In a project made by `reflowfy init`
 docker-compose up -d
 
 # Check logs
@@ -401,10 +401,10 @@ SELECT * FROM rate_limit_state;
    curl http://localhost:8001/statistics
    ```
 
-2. Check Kafka connection:
+2. In `distributed` mode, check that the manager reaches your Kafka (the local stack has none):
 
    ```bash
-   docker-compose logs kafka
+   docker-compose logs reflow-manager
    ```
 
 3. Check the execution's rate limit. There is no global limit: a run is limited

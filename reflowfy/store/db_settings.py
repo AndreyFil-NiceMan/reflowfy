@@ -14,7 +14,7 @@ from functools import lru_cache
 from typing import Dict, Tuple
 from urllib.parse import quote
 
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL, make_url
 
 from reflowfy.observability.logging import get_logger
 
@@ -42,6 +42,19 @@ def database_url() -> str:
     return url
 
 
+def database_address(url: str) -> str:
+    """Where ``url`` points (host, port, database), to log. Built from those parts: a
+    password can be in the login or among the options after the ``?``."""
+    login = url.partition("://")[2].rpartition("@")[0]
+    if any(mark in login for mark in "@/?#"):
+        # Not percent-encoded, one of these ends the password, or the host, too early: a part
+        # of the password would pass for the host.
+        return "(not shown: what comes before the last @ needs its @ / ? # percent-encoded)"
+    given = make_url(url)
+    place = URL.create("db", host=given.host, port=given.port, database=given.database)
+    return place.render_as_string().partition("://")[2]
+
+
 def _seconds(name: str, default: int) -> int:
     return int(os.getenv(name, str(default)))
 
@@ -54,14 +67,24 @@ def _enabled(url: str) -> bool:
     return os.getenv("DB_SESSION_KEEPALIVES", "true").strip().lower() not in ("0", "false", "no")
 
 
+def _keepalives() -> Tuple[int, int, int]:
+    """Idle seconds, interval seconds and probe count (30s, 10s x 3 ≈ 60s)."""
+    return (
+        _seconds("DB_KEEPALIVE_IDLE_SECONDS", 30),
+        _seconds("DB_KEEPALIVE_INTERVAL_SECONDS", 10),
+        _seconds("DB_KEEPALIVE_COUNT", 3),
+    )
+
+
 def keepalive_settings(url: str) -> Dict[str, str]:
-    """``tcp_keepalives_*`` server settings, as strings (idle 30s, 10s x 3 probes ≈ 60s)."""
+    """``tcp_keepalives_*`` server settings, as strings."""
     if not _enabled(url):
         return {}
+    idle, interval, count = _keepalives()
     return {
-        "tcp_keepalives_idle": str(_seconds("DB_KEEPALIVE_IDLE_SECONDS", 30)),
-        "tcp_keepalives_interval": str(_seconds("DB_KEEPALIVE_INTERVAL_SECONDS", 10)),
-        "tcp_keepalives_count": str(_seconds("DB_KEEPALIVE_COUNT", 3)),
+        "tcp_keepalives_idle": str(idle),
+        "tcp_keepalives_interval": str(interval),
+        "tcp_keepalives_count": str(count),
     }
 
 
@@ -77,13 +100,14 @@ def sync_connect_args(url: str) -> Dict[str, object]:
             *(f"-c {key}={value}" for key, value in keepalive_settings(url).items()),
         ]
     ).strip()
+    idle, interval, count = _keepalives()
     return {
         "options": options,
         # client-side probes too, so this process also notices a vanished server
         "keepalives": 1,
-        "keepalives_idle": _seconds("DB_KEEPALIVE_IDLE_SECONDS", 30),
-        "keepalives_interval": _seconds("DB_KEEPALIVE_INTERVAL_SECONDS", 10),
-        "keepalives_count": _seconds("DB_KEEPALIVE_COUNT", 3),
+        "keepalives_idle": idle,
+        "keepalives_interval": interval,
+        "keepalives_count": count,
     }
 
 

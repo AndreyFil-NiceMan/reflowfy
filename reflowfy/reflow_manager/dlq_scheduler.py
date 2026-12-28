@@ -8,7 +8,7 @@ import logging
 import os
 import uuid
 from datetime import timedelta
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 from collections import defaultdict
 
 from sqlalchemy.orm import Session
@@ -20,6 +20,7 @@ from reflowfy.store.models import DLQJob, DLQJobArchive
 from reflowfy.store.states import DLQStatus, ExecutionTrigger
 from reflowfy.reflow_manager.database import SessionLocal
 from reflowfy.reflow_manager.periodic import PeriodicTask
+from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.reflow_manager.start import StagedRun, stage_execution, start_staged
 
 logger = logging.getLogger(__name__)
@@ -39,19 +40,13 @@ class DLQScheduler(PeriodicTask):
     """
 
     label = "DLQ Scheduler"
+    error_event = "dlq_poll_error"
 
     def __init__(
         self,
-        pipeline_runner_factory: Callable[..., Any],
+        pipeline_runner_factory: Callable[[], PipelineRunner],
         poll_interval: int = DLQ_POLL_INTERVAL_SECONDS,
     ):
-        """
-        Initialize DLQ scheduler.
-
-        Args:
-            pipeline_runner_factory: Callable that returns a PipelineRunner instance
-            poll_interval: Seconds between polling cycles
-        """
         super().__init__()
         self.poll_interval = poll_interval
         self.pipeline_runner_factory = pipeline_runner_factory
@@ -124,10 +119,10 @@ class DLQScheduler(PeriodicTask):
             # start after it (see start.stage_execution).
             db.commit()
             start_staged(self.pipeline_runner_factory, staged, logger)
+            _log_dispatched(staged, "scheduler")
 
         except Exception:
             db.rollback()
-            logger.error("DLQ poll error", exc_info=True, extra={"event": "dlq_poll_error"})
             raise
         finally:
             db.close()
@@ -146,11 +141,6 @@ class DLQScheduler(PeriodicTask):
         staged: List[StagedRun] = []
         last_error: Optional[Exception] = None
         for group in _group_by_run(jobs):
-            log_ctx = {
-                "pipeline_name": pipeline_name,
-                "jobs_due": len(group),
-                "trigger": trigger,
-            }
             try:
                 run = self._stage_run(db, pipeline_name, group)
             except Exception as e:
@@ -160,7 +150,12 @@ class DLQScheduler(PeriodicTask):
                     pipeline_name,
                     e,
                     exc_info=True,
-                    extra={"event": "dlq_dispatch_error", **log_ctx},
+                    extra={
+                        "event": "dlq_dispatch_error",
+                        "pipeline_name": pipeline_name,
+                        "jobs_due": len(group),
+                        "trigger": trigger,
+                    },
                 )
                 for job in group:
                     self._handle_job_failure(db, job, str(e))
@@ -168,11 +163,6 @@ class DLQScheduler(PeriodicTask):
 
             staged.append(run)
             _mark_completed(db, group, run.execution_id)
-            logger.info(
-                "DLQ jobs dispatched to execution: %s",
-                run.execution_id,
-                extra={"event": "dlq_dispatched", "execution_id": run.execution_id, **log_ctx},
-            )
         return staged, last_error
 
     def _stage_run(self, db: Session, pipeline_name: str, jobs: List[DLQJob]) -> StagedRun:
@@ -226,7 +216,6 @@ class DLQScheduler(PeriodicTask):
         else:
             backoff_minutes = self._calculate_backoff(job.retry_count)
             job.scheduled_at = database_now(db) + timedelta(minutes=backoff_minutes)
-            job.status = DLQStatus.PENDING
             logger.info(
                 "DLQ job %s rescheduled (retry %d/%d)",
                 job.id,
@@ -357,6 +346,7 @@ class DLQScheduler(PeriodicTask):
         staged, last_error = self._stage_groups(db, pipeline_name, jobs, "manual")
         db.commit()
         start_staged(self.pipeline_runner_factory, staged, logger)
+        _log_dispatched(staged, "manual")
         if last_error is not None and not staged:
             raise last_error
         dispatched = sum(1 for job in jobs if job.status == DLQStatus.COMPLETED)
@@ -371,6 +361,22 @@ def _group_by_run(jobs: List[DLQJob]) -> List[List[DLQJob]]:
         key = json.dumps(run, sort_keys=True, default=str)
         groups.setdefault(key, []).append(job)
     return list(groups.values())
+
+
+def _log_dispatched(runs: List[StagedRun], trigger: str) -> None:
+    """Said once the runs are committed and started: a poll that fails starts none."""
+    for run in runs:
+        logger.info(
+            "DLQ jobs dispatched to execution: %s",
+            run.execution_id,
+            extra={
+                "event": "dlq_dispatched",
+                "execution_id": run.execution_id,
+                "pipeline_name": run.pipeline_name,
+                "jobs_due": len(run.runtime_params["_dlq_job_ids"]),
+                "trigger": trigger,
+            },
+        )
 
 
 def _mark_completed(db: Session, jobs: List[DLQJob], execution_id: str) -> None:

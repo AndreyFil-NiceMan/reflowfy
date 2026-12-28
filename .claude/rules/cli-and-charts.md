@@ -40,11 +40,18 @@ mark a test `real_tools` to opt out.
   and Elasticsearch lines keep them). `reflowfy run --build` uses Docker's cache; `run -d` prints
   the addresses `docker compose port` reports. The scaffolded `pyproject.toml` has `reflowfy[test]`
   in its `dev` group (the images sync `--no-dev`). Map: `docs/features/everyday-loop.toml`.
+  The CLI and the manager look for `.env` from the current folder up (`find_dotenv(usecwd=True)`);
+  a bare `load_dotenv()` starts at the installed package, in whatever project's `.venv` that is.
+  `.env.pipelines` and `deploy/values.yaml` go with that `.env`: `project_file()`. Files for the user's
+  project are written by `core/text_file.write_file`, which leaves no half behind.
+  `init` exits 1 on the first file it cannot write; only `uv lock` failing is a warning.
   A project's root holds `src/pipelines/` (or `pipelines/` itself, for a project without `src/`; the
   folder is `PIPELINE_MODULE`'s), or at least a `src/`: `cli/project.components_dir()`. Elsewhere
   `new` writes nothing and exits
   1, and `new`, `test` and `validate` print `not_in_project()`: `Run: cd <the project>`, looking one
-  folder down, then up. `reflowfy test` with no name lists the pipelines (exit 2, or 1 when a file
+  folder down, then up. `reflowfy test` takes `*.py` as a path, from the current folder, else from
+  `components_dir()` (`pipelines/x.py` in the root); anything else is a name, whatever folder has it.
+  Map: `docs/features/test-from-the-root.toml`. With no name it lists the pipelines (exit 2, or 1 when a file
   of the project is broken);
   `did_you_mean` is the one "closest name" hint. A new command needs a place in `main._BY_USE` (the
   order of `--help`) and a first docstring line that fits one row. Map:
@@ -103,8 +110,10 @@ mark a test `real_tools` to opt out.
 **Never change a default under `volumeClaimTemplates` or another immutable field without that.**
 Map: `helm-control.toml`. An API server without pods is enough to try upgrades: `k3s server --disable-agent`.
 
-- **`reflowfy/helm/`** — packaged Helm charts (api / reflow-manager / worker) used by `reflowfy
-  deploy` for OpenShift/Kubernetes (KEDA-autoscaled workers).
+- **`reflowfy/helm/reflowfy/`** — the one packaged Helm chart (api, reflow-manager, worker), used by
+  `reflowfy deploy` for OpenShift/Kubernetes (KEDA-autoscaled workers). A service's pods get no
+  Kubernetes token (`<service>.automountServiceAccountToken`, off); the collector's does, it lists
+  the pods to scrape. The API waits for the manager only: it must start while Kafka is down.
 
 ## Agent context (skill, AGENTS.md, the reflowfy-docs MCP server)
 

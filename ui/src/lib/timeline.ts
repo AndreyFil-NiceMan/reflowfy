@@ -20,14 +20,14 @@ export const QUICK: { label: string; last: number }[] = [
   { label: 'Last 7 days', last: 7 * DAY },
   { label: 'Last 30 days', last: 30 * DAY },
 ]
-export const DEFAULT_RANGE: Range = { last: 6 * HOUR }
+export const DEFAULT_RANGE = { last: 6 * HOUR } satisfies Range
 
 /** How much of a range that follows the clock lies ahead of it, for the scheduled runs. */
 const AHEAD = 1 / 6
 /** The closest zoom. */
 export const SHORTEST = 2 * MIN
 /** The furthest ahead a window may reach. */
-export const FURTHEST_AHEAD = 5 * DAY
+const FURTHEST_AHEAD = 5 * DAY
 
 export const windowOf = (r: Range, now: number): Window => ('last' in r ? [now - r.last, now + r.last * AHEAD] : [r.from, r.to])
 
@@ -58,7 +58,7 @@ export function rangeFromSearch(q: URLSearchParams): Range {
 }
 
 export function rangeToSearch(r: Range): Record<string, string> {
-  if ('last' in r) return 'last' in DEFAULT_RANGE && r.last === DEFAULT_RANGE.last ? {} : { last: String(r.last) }
+  if ('last' in r) return r.last === DEFAULT_RANGE.last ? {} : { last: String(r.last) }
   return { from: String(Math.round(r.from)), to: String(Math.round(r.to)) }
 }
 
@@ -90,41 +90,47 @@ export function ticks([from, to]: Window, step: number): number[] {
 
 // ---- Runs in a window ----------------------------------------------------------------------------
 
-type IdlePeriods = Execution['idle_periods']
+/** The times of a run, whether Postgres or the history holds it. */
+type Times = Pick<Execution, 'created_at'> & Partial<Pick<Execution, 'started_at' | 'completed_at' | 'idle_periods'>>
+
+/** When a run began: its first move to running. One that has not begun, or whose row is from before
+ * that was kept, counts from its creation. */
+export const startedAt = (e: Times) => e.started_at ?? e.created_at
 
 /** The times of each run, read from their text once: a move of the range asks for them many times over. */
-const read = new WeakMap<Execution, { created: string; start: number; completed: string | null; end: number; periods: IdlePeriods; idle: Window[] }>()
-function timesOf(e: Execution) {
+const read = new WeakMap<Times, { began: string; start: number; completed: string | null | undefined; end: number; periods: Times['idle_periods']; idle: Window[] }>()
+function timesOf(e: Times) {
   let t = read.get(e)
-  if (t?.created !== e.created_at || t.completed !== e.completed_at || t.periods !== e.idle_periods) {
+  const began = startedAt(e)
+  if (t?.began !== began || t.completed !== e.completed_at || t.periods !== e.idle_periods) {
     t = {
-      created: e.created_at,
-      start: Date.parse(e.created_at),
+      began,
+      start: Date.parse(began),
       completed: e.completed_at,
       end: e.completed_at ? Date.parse(e.completed_at) : NaN,
       periods: e.idle_periods,
-      idle: e.idle_periods.map((p) => [Date.parse(p.ended_at), Date.parse(p.reopened_at)]),
+      idle: (e.idle_periods ?? []).map((p) => [Date.parse(p.ended_at), Date.parse(p.reopened_at)]),
     }
     read.set(e, t)
   }
   return t
 }
-export const startOf = (e: Execution) => timesOf(e).start
-export const endOf = (e: Execution, now: number) => {
+export const startOf = (e: Times) => timesOf(e).start
+/** An open run lasts until now. This computer's clock may be behind the manager's: never before it began. */
+export const endOf = (e: Times, now: number) => {
   const { start, completed, end } = timesOf(e)
   return completed ? end : Math.max(now, start)
 }
 /** The times the run was at work: one, and one more for each retry that opened it again after it ended. */
-export function partsOf(e: Execution, now: number): Window[] {
+export function partsOf(e: Times, now: number): Window[] {
   const { idle } = timesOf(e)
   const starts = [startOf(e), ...idle.map(([, reopened]) => reopened)]
   const ends = [...idle.map(([ended]) => ended), endOf(e, now)]
   // This computer's clock may be behind the manager's.
   return starts.map((start, i) => [start, Math.max(start, ends[i])])
 }
-/** How long the run was at work, from when it was created or `from` later on. The time it lay ended
- * before a retry is not part of it. */
-export const lasted = (e: Execution, now: number, from = startOf(e)) => partsOf(e, now).reduce((sum, [start, end]) => sum + Math.max(0, end - Math.max(start, from)), 0)
+/** How long the run was at work, from its start. The time it lay ended before a retry is not part of it. */
+export const lengthOf = (e: Times, now: number) => partsOf(e, now).reduce((sum, [start, end]) => sum + end - start, 0)
 /** When a retry last opened it again. */
 export const reopenedAt = (e: Execution) => timesOf(e).idle.at(-1)?.[1] ?? null
 export const isIn = (e: Execution, [from, to]: Window, now: number) => partsOf(e, now).some(([start, end]) => start <= to && end >= from)
@@ -212,7 +218,7 @@ export const successRate = (t: Totals): number | null => (t.done + t.failed > 0 
  * that is partly in the window counts for the part of its time that is. */
 export function jobsIn(e: Execution, [from, to]: Window, now: number): Totals {
   const inside = partsOf(e, now).reduce((sum, [start, end]) => sum + Math.max(0, Math.min(end, to) - Math.max(start, from)), 0)
-  const share = inside / Math.max(lasted(e, now), 1)
+  const share = inside / Math.max(lengthOf(e, now), 1)
   const whole = startOf(e) >= from && endOf(e, now) <= to
   const part = (n: number) => (whole ? n : Math.round(n * share))
   return { done: part(finished(e)), failed: part(e.jobs.failed), records: part(e.records_out) }
@@ -236,8 +242,8 @@ export function jobsOverTime(runs: Execution[], [from, to]: Window, step: number
   const buckets: Bucket[] = []
   for (let t = first; t < to; t = nextStep(t, step)) buckets.push({ at: t, done: 0, failed: 0 })
   for (const { e, start, end, last } of partsOfAll(runs, now)) {
-    const length = Math.max(lasted(e, now), 1)
-    const instant = last && lasted(e, now) === 0
+    const length = Math.max(lengthOf(e, now), 1)
+    const instant = last && lengthOf(e, now) === 0
     // One before too: a longer day leaves the count of steps one ahead.
     for (let i = Math.max(0, Math.floor((start - first) / step) - 1); i < buckets.length && buckets[i].at < end + 1; i++) {
       const until = buckets[i + 1]?.at ?? nextStep(buckets[i].at, step)
@@ -269,7 +275,7 @@ function recentRate(perMinute: number[], running: number): number {
 export function finishAt(e: Execution, now: number): number | null {
   const done = finished(e) + e.jobs.failed
   if (e.state !== 'running' || !e.plan_complete || done === 0) return null
-  const running = Math.max(lasted(e, now, Date.parse(e.started_at ?? e.created_at)) / MIN, 1 / 60)
+  const running = Math.max(lengthOf(e, now) / MIN, 1 / 60)
   const perMinute = e.stats_read ? recentRate(e.rate_history, running) : 0
   // Nothing finished in the half hour the counts go back: it was paused, or has just been retried.
   if (e.stats_read && perMinute === 0 && running > 30) return null
@@ -297,7 +303,7 @@ export interface Item {
   lane: number
 }
 
-export const MOST_LANES = 4
+const MOST_LANES = 4
 const NARROW = 9
 /** The least width of a run, and of a block with the number of its runs in it. */
 const LEAST = 7

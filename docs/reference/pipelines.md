@@ -63,7 +63,8 @@ class MyPipeline(AbstractPipeline[MyParams]):
 ```
 
 - Supported parameter types: `str`, `int`, `float`, `bool`, `list`, `dict`. A `Literal[...]` becomes `choices`. Lists and objects can be given as JSON or loose text.
-- `PipelineParameter(name, description, required, param_type, default, choices)` is the hand-written form, with `validate`, `coerce` and `to_dict`.
+- `Param(format="date")` on a `str` is a day (`2026-12-27`), `format="datetime"` a moment with its time zone (`2026-12-27T15:30:00Z`). Any other text is refused before the run starts (422; `reflowfy test` asks again), and the hooks get the text as it was sent. `GET /pipelines` and the OpenAPI document say `date` or `date-time`.
+- `PipelineParameter(name, description, required, param_type, default, choices, format=)` is the hand-written form, with `validate`, `coerce` and `to_dict`.
 - A pipeline with no params of its own uses `AbstractPipeline[RuntimeParams]`. An unsubscripted `AbstractPipeline` still works and hooks get `Any`.
 - TypedDicts are closed: declare any extra key your own code writes into `runtime_params`.
 - Reserved keys always available through `.get()`: `execution_id`, `batch_id`, `pipeline_name`, `created_at`, `batch_number`, `total_batches`, `retry_count`, `is_retry`, `pushed_records`, `skip_reason`, `skip_extra`. `records` exists only during planning of a `PushPipeline`.

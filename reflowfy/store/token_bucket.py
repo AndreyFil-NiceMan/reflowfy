@@ -2,11 +2,11 @@
 
 The manager's :class:`~reflowfy.reflow_manager.rate_limiter.RateLimiter` (jobs per minute)
 and the worker's record limiter (records per minute,
-:mod:`reflowfy.execution.record_rate`) share one formula, :func:`refill`. Workers only
-ever take from a bucket: the manager creates it before the first job is dispatched and
-deletes it when the execution ends, so a missing row means the execution is over. A row
-whose ``refill_rate`` is 0 is a run whose record limit was lifted mid-run
-(``PATCH /executions/{id}/rate-limit``): it grants whatever is asked.
+:mod:`reflowfy.execution.record_rate`) share one formula, :func:`refill`. Workers
+take from a bucket and give back what they did not use. The manager creates it before the
+first job is dispatched and deletes it when the execution ends, so a missing row means the
+execution is over. A row whose ``refill_rate`` is 0 is a run whose record limit was
+lifted mid-run (``PATCH /executions/{id}/rate-limit``): it grants whatever is asked.
 """
 
 import math

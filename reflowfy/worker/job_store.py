@@ -2,8 +2,9 @@
 
 The claim (``pending|dispatched → running`` with a fresh token in ``claimed_by``) fences
 every later write: the heartbeat, the outcome and a ``job_retry`` reschedule all match
-``state = 'running' AND claimed_by = <token>`` (see CLAUDE.md "The claim fences the
-worker's writes"). ``WorkerExecutor`` (``executor``) runs the job on top of this.
+``state = 'running' AND claimed_by = <token>`` (see .claude/rules/dispatch.md
+"The claim fences the worker's writes"). ``WorkerExecutor`` (``executor``) runs the job on
+top of this.
 """
 
 import asyncio
@@ -27,6 +28,7 @@ from typing import (
 )
 
 from sqlalchemy import BindParameter, ColumnElement, Update, bindparam, exists, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
@@ -43,7 +45,7 @@ from reflowfy.store.db_clock import utc_now
 from reflowfy.store.db_errors import is_deadlock, is_unreachable
 from reflowfy.store.db_settings import async_engine_settings
 from reflowfy.store.db_settings import database_url as env_database_url
-from reflowfy.store.failed_rows import add_waiting, wait_again
+from reflowfy.store.failed_rows import add_waiting, drop_stored_by_retry, wait_again
 from reflowfy.store.job_row import drop_chunks, queued, without_plan
 from reflowfy.store.pool_settings import pool_settings
 from reflowfy.store.rate_budget import version
@@ -66,9 +68,8 @@ PAUSED_EXECUTION = "execution_paused"
 # The longest wait between two looks at another job's records (_wait_for_other_job).
 DEDUP_WAIT_MAX_SECONDS = 30.0
 
-_FINISHED = (JobState.COMPLETED, JobState.DEDUPLICATED)
 # Job states that end a parked job's plan (failed and pending ones send on from it).
-_PLAN_DONE = (*_FINISHED, JobState.CANCELLED)
+_PLAN_DONE = (*JobState.WENT_WELL, JobState.CANCELLED)
 
 
 T = TypeVar("T")
@@ -635,7 +636,7 @@ class JobStore:
             try:
                 state = stats.stored_state
                 parked = stats.ending is JobOutcome.PARKED
-                if not parked and state not in _FINISHED:
+                if not parked and state not in JobState.WENT_WELL:
                     stats.forget_kept()  # the job runs again, with them
                 now = utc_now()
 
@@ -742,10 +743,10 @@ class JobStore:
                 if plan_done:
                     await db.execute(drop_chunks(job_id))
 
-                if retry_in is None and state in _FINISHED:
+                if retry_in is None and state in JobState.WENT_WELL:
                     await self._add_record_counts(db, execution_id, stats_dict)
 
-                if state == JobState.CANCELLED and not (stats.parked_sent or stats.records_output):
+                if state == JobState.CANCELLED and not update_data["processed_records"]:
                     await self._failed_records_wait_again(db, execution_id, job_id)
 
                 if stats.kept:
@@ -770,10 +771,12 @@ class JobStore:
     @staticmethod
     async def _failed_records_wait_again(db: AsyncSession, execution_id: str, job_id: str) -> None:
         """Those that this job, cancelled before it sent any, was to run again."""
+        dropped = await db.execute(drop_stored_by_retry(execution_id, [job_id]))
         result = await db.execute(wait_again(execution_id, [job_id]))
         returned = int(getattr(result, "rowcount", 0))
         if returned:
-            await db.execute(add_waiting(execution_id, returned))
+            surplus = int(getattr(dropped, "rowcount", 0))
+            await db.execute(add_waiting(execution_id, returned - surplus))
             logger.info(
                 "%d failed record(s) wait again: the run ended before they were run again",
                 returned,
@@ -817,8 +820,6 @@ class JobStore:
         Each row's key is the child's execution id, derived from this job and the request,
         so a job that runs again and asks again inserts nothing.
         """
-        from sqlalchemy.dialects.postgresql import insert as pg_insert
-
         # The job's span: the child run's plan links back to it.
         context: Dict[str, Any] = {}
         inject_trace_context(context)
@@ -1021,7 +1022,7 @@ class JobStore:
                     _update(Job).where(*self._owned(job_id, stats.claim_token)).values(**values)
                 )
                 written = bool(getattr(result, "rowcount", 0))
-                if written and ended and not stats.parked_sent:
+                if written and ended and not saved.get("records_output"):
                     await self._failed_records_wait_again(db, row[2], job_id)
                 await db.commit()
                 return values["state"] if written else None

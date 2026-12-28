@@ -9,7 +9,7 @@ import os
 import re
 import uuid
 from datetime import datetime
-from typing import Any, Callable, List, Optional, Set, Tuple
+from typing import Callable, List, Optional, Set, Tuple
 
 from croniter import croniter
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError, StatementError
@@ -24,6 +24,7 @@ from reflowfy.store.states import ExecutionTrigger, ScheduleEnabled
 from reflowfy.reflow_manager.database import SessionLocal
 from reflowfy.reflow_manager.start import StagedRun, stage_execution, start_staged
 from reflowfy.reflow_manager.periodic import PeriodicTask
+from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 
 logger = logging.getLogger(__name__)
 
@@ -46,10 +47,11 @@ class PipelineScheduler(PeriodicTask):
     """
 
     label = "Pipeline Scheduler"
+    error_event = "scheduler_poll_error"
 
     def __init__(
         self,
-        pipeline_runner_factory: Callable[..., Any],
+        pipeline_runner_factory: Callable[[], PipelineRunner],
         poll_interval: int = PIPELINE_SCHEDULER_POLL_INTERVAL,
     ):
         super().__init__()
@@ -121,25 +123,31 @@ class PipelineScheduler(PeriodicTask):
                 extra={"event": "schedule_due", "schedules_due": len(due)},
             )
 
-            staged: List[StagedRun] = []
+            staged: List[Tuple[str, StagedRun]] = []
             for schedule in due:
                 run = self._trigger_pipeline(db, schedule, now)
                 if run is not None:
-                    staged.append(run)
+                    staged.append((schedule.schedule_name, run))
 
             # The executions and the advanced timers are one commit; the runs start
             # after it, so a crash or failed commit in between cannot leave a run going
             # while its schedule still looks due (a second run on the next poll).
             db.commit()
-            start_staged(self.pipeline_runner_factory, staged, logger)
+            start_staged(self.pipeline_runner_factory, [run for _, run in staged], logger)
+            for schedule_name, run in staged:
+                logger.info(
+                    "Scheduled execution created and dispatched: %s",
+                    run.execution_id,
+                    extra={
+                        "event": "schedule_dispatched",
+                        "execution_id": run.execution_id,
+                        "pipeline_name": run.pipeline_name,
+                        "schedule_name": schedule_name,
+                    },
+                )
 
         except Exception:
             db.rollback()
-            logger.error(
-                "Pipeline Scheduler poll error",
-                exc_info=True,
-                extra={"event": "scheduler_poll_error"},
-            )
             raise
         finally:
             db.close()
@@ -187,11 +195,6 @@ class PipelineScheduler(PeriodicTask):
             )
 
             schedule.last_execution_id = execution_id
-            logger.info(
-                "Scheduled execution created and dispatched: %s",
-                execution_id,
-                extra={**log_ctx, "event": "schedule_dispatched"},
-            )
 
         except Exception:
             logger.error(
@@ -217,8 +220,9 @@ class PipelineScheduler(PeriodicTask):
         """
         Upsert pipeline_schedules rows from the current pipeline registry.
 
-        Called once on startup after pipelines are loaded. Ensures the DB
-        reflects the current set of named schedules across all pipelines:
+        Called at startup, once the pipelines are loaded, and by each tick after a sync that
+        failed. Ensures the DB reflects the current set of named schedules across all
+        pipelines:
         - New (pipeline, schedule name) → INSERT with next_run_at from now
         - Changed cron expression → UPDATE expression, recalculate next_run_at
         - Changed params (cron unchanged) → UPDATE params, leave next_run_at

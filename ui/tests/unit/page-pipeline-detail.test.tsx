@@ -1,6 +1,7 @@
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import type { UserEvent } from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
+import { clock } from '../../src/lib/format'
 import { ago, execution, fakeApi, history, noApi } from './fakeApi'
 import { onSource, renderAt, titled, toastSays } from './render'
 
@@ -285,5 +286,28 @@ describe('A pipeline with history on', () => {
     await onSource('live')
     await screen.findByText('The history could not be read')
     expect(screen.getByText('ClickHouse did not answer')).toBeInTheDocument()
+  })
+})
+
+describe('A run that waited before it began', () => {
+  it('is as long in every place, and in the list stands where it was created', async () => {
+    const api = fakeApi()
+    const [created, began] = [ago(20), ago(10)]
+    api.db.executions = [execution({ execution_id: 'e-waited', state: 'completed', created_at: created, started_at: began, completed_at: ago(9) })]
+    await renderAt('/pipelines/orders_sync')
+    await onSource('live')
+    await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent('A run takes1m 00s'))
+    expect(screen.getByRole('dialog')).toHaveTextContent('Last run10 min ago')
+    // The list of pipelines, behind the panel.
+    expect(document.querySelector('main')).toHaveTextContent('10 min ago')
+
+    cleanup()
+    await renderAt('/executions?run=e-waited')
+    await onSource('live')
+    await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent('Took1m 00s'))
+    const row = document.querySelector('main .run-row')!
+    expect(row).toHaveTextContent('1m 00s')
+    // The time its order and its range filter go by.
+    expect(row).toHaveTextContent(clock(`${created}Z`))
   })
 })

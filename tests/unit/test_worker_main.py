@@ -275,6 +275,14 @@ def test_build_version_is_logged(harness, monkeypatch):
     assert any("build abc123" in m for m in logs)
 
 
+@pytest.mark.parametrize("limit", ["5GB", "1,024", "-1", "nan"])
+def test_a_bad_limit_for_failed_records_stops_the_worker(harness, monkeypatch, limit):
+    monkeypatch.setenv("FAILED_RECORDS_MAX_MB", limit)
+    with pytest.raises(ValueError, match=f"FAILED_RECORDS_MAX_MB must be .*not '{limit}'"):
+        main_mod.main()
+    assert not FakeConsumer.instances
+
+
 def test_a_job_time_limit_is_said_at_startup_and_a_bad_one_stops_the_worker(harness, monkeypatch):
     monkeypatch.setenv("JOB_TIMEOUT_SECONDS", "90")
     with capture_logs("reflowfy.worker.main") as logs:
@@ -285,3 +293,50 @@ def test_a_job_time_limit_is_said_at_startup_and_a_bad_one_stops_the_worker(harn
     with pytest.raises(ValueError, match="JOB_TIMEOUT_SECONDS"):
         main_mod.main()
     assert len(FakeConsumer.instances) == 1
+
+
+def test_a_bad_park_time_stops_the_worker(harness, monkeypatch):
+    monkeypatch.setenv("RECORD_RATE_PARK_SECONDS", "30s")
+    with pytest.raises(ValueError, match="RECORD_RATE_PARK_SECONDS"):
+        main_mod.main()
+    assert FakeConsumer.instances == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"postgresql://app@db.internal:5432/r?password={_SECRET_DB_PW}",
+        f"postgresql://db.internal:5432/r?user=app&password={_SECRET_DB_PW}&sslmode=require",
+    ],
+)
+def test_startup_log_leaves_out_a_password_among_the_options(harness, monkeypatch, url):
+    # The URL was cut at its "@": the options stayed, and without a scheme the log's own
+    # masking no longer saw a URL.
+    monkeypatch.setenv("DATABASE_URL", url)
+
+    with capture_logs(main_mod.logger.name) as logs:
+        main_mod.main()
+
+    text = "\n".join(logs)
+    assert "database=db.internal:5432/r" in text
+    assert _SECRET_DB_PW not in text
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql://app:first@second@db:5432/r",
+        "postgresql://app:first@second/third@db:5432/r",
+        "postgresql://db:5432/r?user=app&password=first@second",
+    ],
+)
+def test_startup_log_shows_no_part_of_a_password_with_an_at_sign(harness, monkeypatch, url):
+    # The first "@" ends the password for SQLAlchemy: the rest was logged as the host.
+    monkeypatch.setenv("DATABASE_URL", url)
+
+    with capture_logs(main_mod.logger.name) as logs:
+        main_mod.main()
+
+    text = "\n".join(logs)
+    assert "percent-encoded" in text
+    assert "second" not in text and "third" not in text

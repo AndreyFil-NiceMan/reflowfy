@@ -295,11 +295,11 @@ test.describe('the panel of a schedule', () => {
     await expect(nightly).toContainText('orders_sync · daily at 02:00 UTC')
     await expect(nightly).toContainText('Runs in 2 h 00Today 14:00')
     await expect(nightly.locator('dl')).toHaveText('Cron0 2 * * * UTCParametersregion=euNext runs14:00, Tomorrow 02:00, 19 Dec 02:00, 20 Dec 02:00, 21 Dec 02:00')
-    await expect(nightly.getByRole('table').getByRole('row')).toHaveText(['Today 11:00Running1 recordNot finished', 'Today 02:00Completed1,200 records30m 00s', 'Yesterday 02:00Failed1h 00m'])
+    await expect(nightly.getByRole('table').getByRole('row')).toHaveText(['Today 11:00Running1 recordNot finished', 'Today 02:30Completed1,200 records30m 00s', 'Yesterday 02:00Failed1h 00m'])
     expect(api.sent('GET', /^\/executions\/page$/).find((c) => c.query.triggered_by)!.query).toEqual({ pipeline: 'orders_sync', triggered_by: 'schedule', sort: 'created_at', order: 'desc', limit: '5' })
 
     // A run opens on top of the panel, and Back leaves the panel.
-    await nightly.getByRole('link', { name: 'Today 02:00' }).click()
+    await nightly.getByRole('link', { name: 'Today 02:30' }).click()
     await expect(panel(page, 'orders_sync')).toBeVisible()
     await page.goBack()
     await expect(panel(page, 'orders_sync')).toBeHidden()

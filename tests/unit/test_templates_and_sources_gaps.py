@@ -13,7 +13,6 @@ from reflowfy.core.registry import pipeline_registry
 from reflowfy.destinations.kafka import KafkaDestination
 from reflowfy.factories.source_factory import SourceFactory
 from reflowfy.sources.elastic import ElasticSource
-from reflowfy.sources.static import StaticSource
 from reflowfy.testing import apply_transformation
 from reflowfy.transformations.registry import transformation_registry
 
@@ -115,12 +114,6 @@ class TestPipelineTemplate:
 
 
 # ----- sources -----------------------------------------------------------------------
-
-
-def test_a_source_lists_the_parameters_its_templates_use() -> None:
-    src = StaticSource([])
-    src.config = {"index": "logs-{{ env }}", "query": {"gte": "{{ since }}"}}
-    assert sorted(src.get_runtime_parameters()) == ["env", "since"]
 
 
 def test_source_factory_lists_the_builtin_types() -> None:

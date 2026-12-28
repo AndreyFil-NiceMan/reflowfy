@@ -34,6 +34,8 @@ import threading
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
 from reflowfy.core.exceptions import PipelineError
 from reflowfy.core.exceptions import RecordRateStopped
 from reflowfy.core.kafka_settings import max_poll_interval_ms
@@ -100,7 +102,7 @@ class LocalBucket:
             return token_bucket.Grant(granted, self.rate_per_second, self._tokens)
 
 
-def database_take(session_factory: Callable[[], Any]) -> Take:
+def database_take(session_factory: async_sessionmaker[AsyncSession]) -> Take:
     """A :data:`Take` that uses a session from ``session_factory`` per call."""
 
     async def take(key: str, want: int) -> Optional[token_bucket.Grant]:
@@ -110,7 +112,7 @@ def database_take(session_factory: Callable[[], Any]) -> Take:
     return take
 
 
-def database_rate_of(session_factory: Callable[[], Any]) -> RateOf:
+def database_rate_of(session_factory: async_sessionmaker[AsyncSession]) -> RateOf:
     """A :data:`RateOf` that uses a session from ``session_factory`` per call."""
 
     async def rate_of(key: str) -> Optional[float]:
@@ -120,7 +122,7 @@ def database_rate_of(session_factory: Callable[[], Any]) -> RateOf:
     return rate_of
 
 
-def database_give_back(session_factory: Callable[[], Any]) -> GiveBack:
+def database_give_back(session_factory: async_sessionmaker[AsyncSession]) -> GiveBack:
     """A :data:`GiveBack` that uses a session from ``session_factory`` per call."""
 
     async def give_back(key: str, n: int) -> None:
@@ -164,11 +166,13 @@ def cached_rate_of(
 class _Held:
     """One run's unused tokens on this worker: how many, since when, and their expiry."""
 
-    def __init__(self, count: int, since: float, expiry: asyncio.TimerHandle) -> None:
+    def __init__(
+        self, count: int, since: float, expiry: asyncio.TimerHandle, rate: Optional[float]
+    ) -> None:
         self.count = count
         self.since = since
         self.expiry = expiry
-        self.rate: Optional[float] = None
+        self.rate = rate
 
 
 class HeldTokens:
@@ -217,8 +221,7 @@ class HeldTokens:
             return  # older ones are there: they set the expiry
         loop = asyncio.get_running_loop()
         delay = max(0.0, since + self._hold_seconds - loop.time())
-        self._held[key] = _Held(n, since, loop.call_later(delay, self._expire, key))
-        self._held[key].rate = rate
+        self._held[key] = _Held(n, since, loop.call_later(delay, self._expire, key), rate)
 
     def _expire(self, key: str) -> None:
         held = self._held.pop(key)

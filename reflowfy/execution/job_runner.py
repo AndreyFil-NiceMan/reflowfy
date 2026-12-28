@@ -59,10 +59,11 @@ from reflowfy.core.literal import literal, literal_params, own_records, unmark_r
 from reflowfy.core.pipeline_starts import PipelineStartError
 from reflowfy.core.planning import PlannedJob
 from reflowfy.core.runtime_params import FRAMEWORK_KEYS, PUSHED_RECORDS
+from reflowfy.core.push_pipeline import PushPipeline
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import retry_async
 from reflowfy.core.spans import open_step
-from reflowfy.core.secrets import mask_error_text
+from reflowfy.core.secrets import mask_error_text, mask_url_passwords_in_text
 from reflowfy.core.start_buffer import (
     ORIGIN_DEFINE_DESTINATION,
     attempt_scope,
@@ -81,6 +82,8 @@ from reflowfy.execution.transformation_runner import (
     per_record_steps,
 )
 from reflowfy.observability.logging import get_logger
+from reflowfy.sources.base import AsyncSource, BaseSource, materialize_fetch
+from reflowfy.sources.static import StaticSource
 from reflowfy.sources.step_fetch import job_fetches, main_source
 from reflowfy.core.record_steps import (
     StepMode,
@@ -235,9 +238,6 @@ def plan_slices(jobs: Any, runtime_params: Dict[str, Any]) -> Iterator[PlannedJo
       ``define_jobs`` that ``yield``\ s plans an unbounded number of jobs in constant
       memory; the caller writes each job out as it arrives.
     """
-    from reflowfy.sources.base import BaseSource
-    from reflowfy.sources.static import StaticSource
-
     if isinstance(jobs, PlannedJob):
         _check_job_params(jobs, runtime_params)
         source: Any = jobs.source
@@ -310,8 +310,6 @@ def _set_pushed_records(pipeline: Any, records: List[Any], runtime_params: Dict[
     change the records. A ``define_source`` pipeline already has it; one that
     overrides ``define_jobs`` gets only what its own ``job(...)`` calls attach.
     """
-    from reflowfy.core.push_pipeline import PushPipeline
-
     if (
         isinstance(pipeline, PushPipeline)
         # A define_jobs override plans its own jobs: their records are what it built,
@@ -339,8 +337,6 @@ async def fetch_records(source: Any, runtime_params: Dict[str, Any]) -> List[Any
     it returned included, since a generator fails while it is read — called again
     when it raises a retryable error.
     """
-    from reflowfy.sources.base import AsyncSource, materialize_fetch
-
     retry = getattr(source, "retry", None)
     step = f"source:{type(source).__name__}"
     if isinstance(source, AsyncSource):
@@ -670,8 +666,9 @@ async def _run_slice(
 
 def note_job_dropped(pipeline: Any, exc: SkipJob, runtime_params: Dict[str, Any]) -> None:
     """Keep why a job was dropped on ``runtime_params`` (a per-job dict), where the caller
-    finds it for the job's stats and metrics."""
-    reason = str(exc) or "no reason given"
+    finds it for the job's stats and metrics. Without the passwords of URLs, as a skipped
+    record's reason: it is stored, printed and saved in fixtures."""
+    reason = mask_url_passwords_in_text(str(exc)) or "no reason given"
     runtime_params["skip_reason"] = reason
     if exc.extra:
         runtime_params["skip_extra"] = exc.extra

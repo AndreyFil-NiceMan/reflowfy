@@ -28,7 +28,8 @@ describe('the shell on the mock', () => {
     const due = DLQ.filter((d) => Date.parse(d.scheduled_for) <= Date.now()).length
     if (due > 0) expect(within(rail()).getByLabelText(`${due} due`)).toBeInTheDocument()
     expect(rail()).toHaveTextContent('Mock data.')
-    expect(rail()).toHaveTextContent('reflowfy 1.1.14 (mock)')
+    // No deployment, so no version to name.
+    expect(rail()).not.toHaveTextContent(/\d+\.\d+\.\d+/)
     expect(within(rail()).queryByLabelText(/^Local time/)).not.toBeInTheDocument()
     const failing = EXECUTIONS.filter((e) => e.state === 'failed' && Date.parse(e.created_at) > Date.now() - 6 * 3600_000).length
     if (failing > 0) expect(within(rail()).getByRole('link', { name: /failed in the last 6 h/ })).toHaveAttribute('href', '/executions?state=failed&range=6h')

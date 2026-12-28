@@ -174,17 +174,6 @@ class _PlanLease(LeaseKeeper):
             )
 
 
-def _execution_depth(execution_manager: Any, execution_id: str) -> int:
-    """The execution's ``depth`` (0 when unknown)."""
-    try:
-        row = execution_manager.get_execution(execution_id)
-    except Exception:  # a depth is advisory: planning must not fail over it
-        logger.debug("Execution depth not read", exc_info=True, extra={"event": "depth_unread"})
-        return 0
-    depth: Any = getattr(row, "depth", 0)
-    return depth if isinstance(depth, int) and depth > 0 else 0
-
-
 def _asking_job_span(db: Session, execution_id: str) -> Optional[SpanContext]:
     """The span of the job that asked for this child run, kept on its start request."""
     traceparent = (
@@ -200,7 +189,7 @@ class PipelineRunner(Recovery):
 
     Coordinates between:
     - ExecutionManager for execution records
-    - JobManager for job payload and checkpoint tracking (unified)
+    - JobManager for job payload and checkpoint tracking
     - BaseDispatcher (Kafka or local) for dispatch
     """
 
@@ -352,7 +341,7 @@ class PipelineRunner(Recovery):
         job_retry_dict = job_retry.to_dict() if job_retry is not None else None
         # A run started by start_pipeline is that many pipelines deep: its jobs carry it,
         # so a start_pipeline call can refuse to go past PIPELINE_START_MAX_DEPTH.
-        pipeline_depth = _execution_depth(self.execution_manager, execution_id)
+        pipeline_depth = self.execution_manager.get_depth(execution_id)
         if pipeline_depth and plan_span.span.is_recording():
             plan_span.follows(_asking_job_span(self.execution_manager.db, execution_id))
 
@@ -370,7 +359,7 @@ class PipelineRunner(Recovery):
         logger.debug("Phase 1: saving jobs to database", extra={"event": "plan_save"})
         batch_number = 1
         job_count = 0
-        current_job_ids: List[str] = []
+        jobs_in_batch = 0
         job_rows: List[Dict[str, Any]] = []
         buffered_bytes = 0
         plan_bytes = 0
@@ -434,16 +423,16 @@ class PipelineRunner(Recovery):
             )
             buffered_bytes += payload_bytes
             plan_bytes += payload_bytes
-            current_job_ids.append(job_id)
+            jobs_in_batch += 1
             job_count += 1
-            if len(current_job_ids) >= CHECKPOINT_BATCH_SIZE:
+            if jobs_in_batch >= CHECKPOINT_BATCH_SIZE:
                 # Flush per checkpoint batch so planning stays streaming: the
                 # buffer never holds more than one batch of job payloads.
                 self.job_manager.create_jobs(job_rows)
                 job_rows = []
                 buffered_bytes = 0
                 batch_number += 1
-                current_job_ids = []
+                jobs_in_batch = 0
 
         # The last batch counts only if it holds jobs: after a flush at exactly
         # CHECKPOINT_BATCH_SIZE (or with no jobs at all) batch_number is one ahead.
@@ -453,7 +442,7 @@ class PipelineRunner(Recovery):
         if self._stopped_while_planning(execution_id, plan_span):
             return
 
-        self._set_total_jobs(execution_id, job_count)
+        self.execution_manager.set_total_jobs(execution_id, job_count)
         # The plan is whole: from here on a restarted manager may safely dispatch it.
         self.execution_manager.mark_plan_complete(execution_id, distributed=mode == "distributed")
         plan_lease.stop()

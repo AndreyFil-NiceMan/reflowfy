@@ -77,6 +77,17 @@ def check_timeout(owner: str, timeout: Optional[float]) -> None:
         raise ValueError(f"{owner}: timeout must be > 0")
 
 
+def check_concurrency(owner: str, concurrency: object) -> int:
+    """Raise ``ValueError`` unless ``concurrency`` is an integer >= 1.
+
+    Takes ``object``: a subclass's class attribute is never seen by the decorator's
+    check, and 0 started no worker, so every record was dropped and the job completed.
+    """
+    if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
+        raise ValueError(f"{owner}: concurrency must be an integer >= 1, got {concurrency!r}")
+    return concurrency
+
+
 DEFAULT_RECORD_CONCURRENCY = 16
 
 
@@ -92,6 +103,16 @@ def default_record_concurrency() -> int:
     return value
 
 
+def can_be_key(value: object) -> bool:
+    """Whether ``value`` can be a dict's key: a step may raise ``KeyError([...])``, and looking
+    that up in a record raises an error of its own."""
+    try:
+        hash(value)
+    except TypeError:
+        return False
+    return True
+
+
 def wrapped_key_hint(error: BaseException, record: Any) -> str:
     """``" ('amount' is under record['data'])"`` for a ``KeyError`` on a source's record.
 
@@ -101,6 +122,8 @@ def wrapped_key_hint(error: BaseException, record: Any) -> str:
     if not isinstance(error, KeyError) or len(error.args) != 1 or not isinstance(record, dict):
         return ""
     key = error.args[0]
+    if not can_be_key(key):
+        return ""
     fetched: Any = cast(Dict[str, Any], record).get("data")
     if key in record or not isinstance(fetched, dict) or key not in fetched:
         return ""

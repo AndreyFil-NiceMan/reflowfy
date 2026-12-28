@@ -186,7 +186,7 @@ def test_an_unknown_job_state_is_422_naming_the_states(
     # It answered 200 with [], as if the execution had no such jobs.
     assert response.status_code == 422, response.text
     detail = response.json()["detail"]
-    assert detail.startswith("Unknown job state 'complete': one of "), detail
+    assert detail.startswith("Unknown job state 'complete': job state is one or more of "), detail
     assert "dispatched" in detail and "completed" in detail, detail
     listed = manager.http.get(f"/executions/{execution}/jobs", params={"state": "completed"})
     assert listed.status_code == 200, listed.text

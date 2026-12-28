@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { Execution } from '../api/types'
 import { clock, dayClock, duration, num, short, triggerLabel } from '../lib/format'
 import { jobCount, noJobs } from '../lib/noJobs'
-import { DAY, HOUR, MIN, finishAt, lasted, reopenedAt, type Go, type Item, startOf, stepFor, ticks, type Window } from '../lib/timeline'
+import { DAY, HOUR, MIN, finishAt, lengthOf, reopenedAt, type Go, type Item, startOf, stepFor, ticks, type Window } from '../lib/timeline'
 
 export const at = (t: number) => {
   const text = dayClock(new Date(t).toISOString())
@@ -100,7 +100,7 @@ export function goFacts(e: Execution, goes: Go[], nth: number, now: number): (Fa
     go.failed > 0 && [first ? 'Failed' : 'Failed again', bad(go.failed)],
     // The rest of the run, which this retry did not run: why its bar may be red.
     go.stood.failed > go.failed && ['Not retried', bad(go.stood.failed - go.failed)],
-    e.completed_at !== null && ['Whole run took', duration(lasted(e, now))],
+    e.completed_at !== null && ['Whole run took', duration(lengthOf(e, now))],
   ]
 }
 
@@ -118,7 +118,7 @@ export function runFacts(e: Execution, now: number): (Fact | false)[] {
   const retried = reopenedAt(e)
   return [
     ['Started', `${at(startOf(e))}, ${triggerLabel(e.triggered_by).toLowerCase()}`],
-    [e.completed_at ? 'Took' : 'Running for', duration(lasted(e, now))],
+    [e.completed_at ? 'Took' : 'Running for', duration(lengthOf(e, now))],
     retried !== null && ['Retried', at(retried)],
     ['Jobs', noJobs(e) ? jobCount(e) : `${num(e.jobs.completed + e.jobs.deduplicated + e.jobs.failed)} of ${num(e.total_jobs)}`],
     e.jobs.failed > 0 && ['Failed jobs', bad(e.jobs.failed)],

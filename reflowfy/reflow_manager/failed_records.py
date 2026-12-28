@@ -14,9 +14,11 @@ from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.sources.static import StaticSource
+from reflowfy.store.failed_rows import none_sent, retry_jobs
 from reflowfy.store.idle import Retry
 from reflowfy.store.job_row import queued
 from reflowfy.store.models import Execution, FailedRecord, Job
+from reflowfy.store.states import JobState
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +33,9 @@ class Retried(NamedTuple):
     """Failed records still waiting."""
     reopened: bool
     """The run had ended: it needs a new loop."""
+    held: int
+    """Of those left, the ones that failed again in a retry that has not sent anything yet. That
+    job runs first: cancelled, it gives back all it had, these included."""
 
 
 def failed_records(db: Session, execution_id: str, limit: int, offset: int) -> List[Dict[str, Any]]:
@@ -59,7 +64,18 @@ def retry_failed_records(db: Session, execution_id: str) -> Retried:
     """
     jobs = JobManager(db)
     jobs.lock_execution(execution_id)  # so no two retries take the same records
-    waiting = (FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id.is_(None))
+    all_waiting = (FailedRecord.execution_id == execution_id, FailedRecord.retry_job_id.is_(None))
+    unsent = select(Job.job_id).where(
+        Job.job_id.in_(retry_jobs(execution_id)),
+        Job.state.not_in((*JobState.WENT_WELL, JobState.CANCELLED)),
+        none_sent(),
+    )
+    held = db.scalars(
+        select(Job.state)
+        .join(FailedRecord, FailedRecord.job_id == Job.job_id)
+        .where(*all_waiting, Job.job_id.in_(unsent))
+    ).all()
+    waiting = (*all_waiting, FailedRecord.job_id.not_in(unsent))
     total = db.scalar(select(func.count()).select_from(FailedRecord).where(*waiting)) or 0
     requeued = new_jobs = 0
     while requeued < min(total, MAX_RETRIED):
@@ -85,10 +101,12 @@ def retry_failed_records(db: Session, execution_id: str) -> Retried:
                 records_failed=Execution.records_failed - requeued,
             )
         )
+    # A held job no worker finishes any more (it died) runs again only in an open run.
+    unfinished = any(state != JobState.FAILED for state in held)
     retry = Retry(records=requeued, new_jobs=new_jobs)
-    reopened = (
-        requeued > 0 and ExecutionManager(db).reopen_execution(execution_id, retry) is not None
-    )
+    reopened = (requeued > 0 or unfinished) and ExecutionManager(db).reopen_execution(
+        execution_id, retry
+    ) is not None
     db.commit()
     if requeued:
         logger.info(
@@ -102,7 +120,19 @@ def retry_failed_records(db: Session, execution_id: str) -> Retried:
                 "jobs": new_jobs,
             },
         )
-    return Retried(requeued, total - requeued, reopened)
+    if held:
+        logger.info(
+            "%d failed record(s) not run again: the retry they failed in has not sent anything yet%s",
+            len(held),
+            "; the run is open again so that it can finish" if reopened and not requeued else "",
+            extra={
+                "event": "failed_records_held",
+                "execution_id": execution_id,
+                "records": len(held),
+                "reopened": reopened,
+            },
+        )
+    return Retried(requeued, total - requeued + len(held), reopened, len(held))
 
 
 def _new_job(db: Session, job_id: str, failed: List[FailedRecord]) -> None:

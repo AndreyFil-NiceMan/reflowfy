@@ -65,7 +65,7 @@ MISTAKES = {
         "from reflowfy import transformation\n\n\n"
         "@transformation(per_record=True, on_error='drop')\n"
         "def keep(record, runtime_params):\n    return record\n",
-        "transformation: on_error must be 'fail' or 'skip', got 'drop'",
+        "transformation: on_error must be 'fail', 'skip' or 'keep', got 'drop'",
     ),
     "timeout": (
         "from reflowfy import transformation\n\n\n"
