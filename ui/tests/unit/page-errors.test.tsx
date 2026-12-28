@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { errorGroup, fakeApi, history, historyStatus, noApi } from './fakeApi'
 import { onSource, pick, renderAt, titled } from './render'
@@ -24,6 +24,18 @@ describe('Errors on the mock', () => {
     await user.click(within(permanent).getByRole('link', { name: /Open a failing job/ }))
     expect(router.state.location.pathname).toBe('/errors')
     expect(router.state.location.search).toMatch(/^\?run=[0-9a-f-]+&view=errors&job=/)
+  })
+
+  it('counts every attempt only at a level with history', async () => {
+    noApi()
+    const { store } = await renderAt('/errors')
+    await onSource('mock')
+    await waitFor(() => expect(rows().length).toBeGreaterThan(1))
+    expect(screen.getByRole('columnheader', { name: 'Failures' })).toBeInTheDocument()
+    act(() => store.setLevel('live'))
+    await waitFor(() => expect(screen.queryByRole('columnheader', { name: 'Failures' })).toBeNull())
+    expect(rows().length).toBeGreaterThan(1)
+    expect(section()).not.toHaveTextContent('every attempt')
   })
 
   it('widens the range and filters by pipeline', async () => {

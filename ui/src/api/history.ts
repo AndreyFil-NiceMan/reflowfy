@@ -40,8 +40,8 @@ export async function errorsBetween(query: Between, pipeline = '', parts: number
   if (pipeline) return errorsOf(pipeline, query, parts)
   const answer = await call('GET /analytics/errors', none, { query: { ...query, parts } })
   return answer.errors
-    .map((e) => ({ ...toErrorRow('', e), pipelines: e.pipelines }))
     .sort((a, b) => b.failed_jobs - a.failed_jobs || b.failures - a.failures)
+    .map((e) => ({ ...toErrorRow('', e), pipelines: e.pipelines }))
 }
 
 export interface StepRow {

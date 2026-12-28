@@ -17,8 +17,34 @@ import { rangeAllowed, RANGE_HOURS, type RangeKey } from '../lib/range'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Badge, badgeVariants } from '@/components/ui/badge'
-import { buttonVariants } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@/components/ui/popover'
 import { SearchPick } from '../components/controls'
+
+const pipelineBadge = (name: string) => (
+  <Link key={name} to={`/pipelines/${name}`} className={badgeVariants({ variant: 'secondary' })} style={{ marginRight: 4, textDecoration: 'none' }}>
+    {name}
+  </Link>
+)
+
+/** The pipelines an error type hit: up to three, or two and a button that opens the rest, as one
+ * type can hit every pipeline there is. */
+function PipelinesHit({ names }: { names: string[] }) {
+  if (names.length <= 3) return names.map(pipelineBadge)
+  const rest = names.slice(2)
+  return (
+    <>
+      {names.slice(0, 2).map(pipelineBadge)}
+      <Popover>
+        <PopoverTrigger render={<Button variant="ghost" size="xs" />}>and {rest.length} more</PopoverTrigger>
+        <PopoverContent align="start">
+          <PopoverTitle>{rest.length} more pipelines</PopoverTitle>
+          <div className="flex max-h-72 flex-col items-start gap-1.5 overflow-y-auto p-1">{rest.map(pipelineBadge)}</div>
+        </PopoverContent>
+      </Popover>
+    </>
+  )
+}
 
 /** Error types across every pipeline, or of one: GET /analytics/errors (or the pipeline's own),
  * without history GET /stats/errors. */
@@ -54,7 +80,7 @@ export function Errors() {
   )
   // Without it, the last 24 hours: null until the manager has answered.
   const lastDay = useMemo(() => {
-    const all = live ? day && errorsFromManager(day.errors) : errorsExplorer(executions, '24h')
+    const all = live ? day && errorsFromManager(day.errors) : errorsExplorer(executions, '24h').map((r) => ({ ...r, failures: null }))
     return all && all.filter((r) => !pipeline || r.pipelines.includes(pipeline))
   }, [live, day, executions, pipeline])
   // null: there is no answer to show. The runs in hand are not those hours, so their sums must
@@ -64,6 +90,8 @@ export function Errors() {
   const rows = answered ?? []
   const loaded = answered !== null || error !== null
   const trend = rows.some((r) => r.series.length > 0)
+  // Without history nothing counts every attempt.
+  const counted = rows.some((r) => r.failures !== null)
   const totalJobs = rows.reduce((a, r) => a + r.failed_jobs, 0)
 
   return (
@@ -95,7 +123,7 @@ export function Errors() {
             {answered === null ? (error === null ? 'reading' : 'not known') : `${plural(rows.length, 'type')} · ${plural(totalJobs, 'failed job')}`}
           </CardDescription>
           <CardAction>
-            <span className="text-xs text-muted-foreground">Failed jobs = latest attempt per job · failures = every attempt</span>
+            <span className="text-xs text-muted-foreground">Failed jobs = latest attempt per job{counted && ' · failures = every attempt'}</span>
           </CardAction>
         </CardHeader>
         {(answered !== null || !history) && <DayNotRead what={history ? 'The history' : 'The last 24 hours'} error={error} again={answered !== null} />}
@@ -115,9 +143,11 @@ export function Errors() {
                   <TableHead scope="col" className="text-right">
                     Failed jobs
                   </TableHead>
-                  <TableHead scope="col" className="text-right">
-                    Failures
-                  </TableHead>
+                  {counted && (
+                    <TableHead scope="col" className="text-right">
+                      Failures
+                    </TableHead>
+                  )}
                   {trend && <TableHead scope="col">Per {effective === '24h' ? 'hour' : 'day'}</TableHead>}
                   <TableHead scope="col">Pipelines</TableHead>
                   <TableHead scope="col">Seen</TableHead>
@@ -140,18 +170,14 @@ export function Errors() {
                     <TableCell className="num text-right" style={{ fontWeight: 600 }}>
                       {num(r.failed_jobs)}
                     </TableCell>
-                    <TableCell className="num text-right">{num(r.failures)}</TableCell>
+                    {r.failures !== null && <TableCell className="num text-right">{num(r.failures)}</TableCell>}
                     {trend && (
                       <TableCell>
                         <Spark values={r.series} width={96} height={22} color="var(--fail)" />
                       </TableCell>
                     )}
                     <TableCell>
-                      {r.pipelines.map((p) => (
-                        <Link key={p} to={`/pipelines/${p}`} className={badgeVariants({ variant: 'secondary' })} style={{ marginRight: 4, textDecoration: 'none' }}>
-                          {p}
-                        </Link>
-                      ))}
+                      <PipelinesHit names={r.pipelines} />
                     </TableCell>
                     <TableCell className="num">
                       <span>last {ago(r.last_seen)}</span>
