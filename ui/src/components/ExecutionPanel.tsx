@@ -104,6 +104,7 @@ function Body({ e, unread, set, act, ask, asked }: { e: Execution; unread: boole
   const view = viewOf(params)
   const errors = useErrorGroups(e)
   const list = useJobPage(e, view === 'jobs')
+  const failedJobs = <ErrorsTab e={e} errors={errors} ask={ask} set={set} />
   const runs = e.stats_read ? childTotal(e) + (e.parent_execution_id ? 1 : 0) : 0
   return (
     <>
@@ -132,8 +133,8 @@ function Body({ e, unread, set, act, ask, asked }: { e: Execution; unread: boole
           <JobsTab e={e} list={list} unread={unread} set={set} />
         </TabsContent>
         <TabsContent value="errors" className="grid gap-5" data-guide="run-panel">
-          <FailedRecords e={e} set={set} />
-          {(e.records_failed === 0 || e.jobs.failed > 0) && <ErrorsTab e={e} errors={errors} ask={ask} set={set} />}
+          <FailedRecords e={e} set={set} none={e.jobs.failed === 0 && failedJobs} />
+          {e.jobs.failed > 0 && failedJobs}
         </TabsContent>
         <TabsContent value="lineage" className="grid gap-5">
           <ChildrenTab e={e} unread={unread} />
