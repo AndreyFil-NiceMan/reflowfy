@@ -6,7 +6,7 @@ Status: draft — proposal only; no runtime code or approvals
 
 > Ok please make a plan not how to make framework , let’s try to make good code factory in reflowfy , I want to make good factory and ui for me to execute missions and track agents
 
-The follow-up "Continue" asks to prepare an implementation-ready specification. This plan deliberately targets Reflowfy, not a general-purpose agent framework. Reuse the existing factory practices in docs/factory, CLAUDE.md and .claude/rules; keep production execution independent.
+The follow-up "Continue" asks to prepare an implementation-ready specification. The maintainer also requested an Engineering Intelligence workflow that collects recurring findings and successful lessons across all engineering activity, not only bugs. This plan deliberately targets Reflowfy, not a general-purpose agent framework. Reuse the existing factory practices in docs/factory, CLAUDE.md and .claude/rules; keep production execution independent.
 
 ## The user story
 
@@ -28,6 +28,7 @@ Proposed local, desktop-oriented development application under `factory/`, with 
 - Agents: live sessions with parent, task, provider/model if reported, workspace name, state, latest observed action, heartbeat, elapsed time, usage/cost if reported and logs. Show "waiting for provider" rather than inventing private reasoning. No nested-agent visibility guarantee unless the provider exposes events.
 - Approvals: exact plan or patch hash, rationale, evidence and approve/reject action. Decisions are immutable audit events; any changed plan/diff invalidates the associated approval. A rejected plan creates a new revision only on user instruction.
 - History: completed/failed/cancelled missions, test artifacts, PR link when explicitly created and its last checked status. No PR or merge is implied by an agent's own success message.
+- Engineering Intelligence: searchable review inbox of observations from all missions, evidence links, duplicate groups, recurring patterns, successful approaches, cost and quality trends, and prevention/improvement proposals. Filter by category, component, mission, agent/provider, evidence status and date. Review, link, duplicate, reject or approve an observation or proposed follow-up. Show actual denominators, unknown metrics and last measured dates; no invented scores.
 - Invalid input receives field errors. Duplicate submissions use an idempotency key. Insufficient permissions, unconfigured provider, missing executable, dirty base, forbidden path, exhausted budget and missing required gate are explicit failures/blocked states, never a silent success.
 
 ### Backend layout
@@ -44,6 +45,7 @@ factory/
     adapters/            # fake deterministic adapter, then one real provider
     workflows/           # explicit engineering stage definitions
     evaluation.py        # existing gates from trusted controller
+    intelligence/       # observations, evidence, patterns and proposals
   frontend/              # React, TypeScript, shadcn/ui
   tests/
   README.md
@@ -67,6 +69,9 @@ Minimum records:
 | approvals | mission/stage, subject hash, decision, time, actor; immutable |
 | evaluations | base/candidate SHA, command/gate identity, exit/result, duration, artifact hashes |
 | workspaces | pinned base, candidate branch/commit, owner mission, state |
+| observations | typed engineering lesson, mission/stage/attempt, component, observed outcome, source commit, evidence links, validation state |
+| patterns | versioned category/group definition, linked independent observations, recurrence/success counts and matching rationale |
+| proposals | suggested ICM, test, workflow, skill or architecture improvement, evidence links, owner, approval, follow-up mission and verification outcome |
 
 Store only normalized activity and bounded redacted output. Cap event payload/chunks and per-mission log/artifact bytes; on truncation emit an explicit event. Never store credentials or raw prompts/tool output that may contain production records by default. No automatic deletion of retained user artifacts without an approved retention policy; refuse additional data at configured limits.
 
@@ -88,6 +93,11 @@ All mutation requests authenticate, validate, return a stable resource ID and us
 | GET /api/artifacts/{id} | authorized bounded read with content type |
 | POST /api/approvals/{id}/decision | approve/reject exact subject hash |
 | GET /api/health | controller health, configured adapter capability and queue state |
+| POST /api/missions/{id}/observations | append a structured, redacted observation with evidence references |
+| GET /api/intelligence/observations | search/filter observations and validation state |
+| GET /api/intelligence/patterns | grouped findings and independent occurrence counts |
+| GET /api/intelligence/proposals | improvement proposals and their review/verification status |
+| POST /api/intelligence/proposals/{id}/decision | approve or reject exact proposal revision using existing approval semantics |
 
 SSE reconnect uses Last-Event-ID and persisted event sequence; deduplicate by event ID and reconcile with a cursor-consistent snapshot. A disconnected UI doesn't cancel or restart a mission. A later stale response cannot replace a higher-version snapshot.
 
@@ -101,6 +111,40 @@ SSE reconnect uses Last-Event-ID and persisted event sequence; deduplicate by ev
 6. For new feature missions, follow docs/factory/planning.md: three independent readers, mending, separate user approval of the exact plan, small ordered PRs and a coverage map for each applicable step. Feature gate verification must run against final diff. The existing gate lane remains authoritative for Reflowfy changes. For factory dev files, determine existing gate classification and seek separate user approval if adding/changing a mandatory gate is necessary. Never change scripts/feature_gate.py, .claude/settings*.json or .github/workflows/ in phase 1.
 7. For bug/review/investigate tasks, use the least complex workflow that proves the outcome; reproduce before fixing. Optimization requires reproducible baseline and correctness constraints, but multiple competing candidates are a later phase.
 8. Human-only merge, release, destructive cleanup, production access and edits to gate policies. Initial patch review is local; PR publishing is a separately approved explicit action once current gate requirements are satisfied. No hidden background PR publishing.
+
+### Engineering Intelligence: continuous improvement across all engineering work
+
+The purpose is to learn from successful and unsuccessful work, including how the engineering process itself performs. Findings are not limited to bugs or incidents. Every mission and stage may report a typed observation, including:
+
+| Category | Example evidence | Potential improvement |
+|---|---|---|
+| Defects and reliability | reproducible failure, root cause, regression test, crash recovery result | invariant, fault test, prevention rule |
+| Review and quality | recurring review comments, failed gate, missing requirement, effective review checklist | earlier check, review skill, stronger proof |
+| Architecture and design | accepted/rejected designs, coupling, duplication, migration trade-off | architecture decision record, shared abstraction or refactoring mission |
+| Performance and cost | baseline/candidate metrics, uncertainty, workload, elapsed time, reported tokens/cost | reproducible benchmark, optimization hypothesis, cheaper workflow |
+| Planning and product | misunderstood requirements, omitted dependency, user clarification, accepted plan | planning checklist, reference-doc update or ruling with maintainer consent |
+| Testing | flaky test, discovered edge case, effective fixture, coverage gap | deterministic test, reusable fixture or testing procedure |
+| Agent execution | wasted retries, redundant tool calls, successful decomposition, missing context, failed delegation | routing experiment, improved skill or context selection |
+| Successful engineering patterns | verified solution, reusable procedure, successful simplification, robust implementation | reusable skill or reference example |
+| Operational/security observations | validated incident evidence, configuration risk, access boundary issue | reliability/security control, investigation mission |
+
+Observation fields: stable ID, category and outcome (positive/negative/neutral), title, component, description, suspected or verified root cause, suggested lesson, source mission/stage/attempt and base/candidate commit, evidence artifact IDs, reproduction steps if relevant, baseline/comparator and units if measured, provider/model/workflow version if known, timestamps, confidence/validation state (reported, corroborated, verified, rejected, superseded). Do not persist unrestricted agent transcripts, secrets, production records, or unverified claims as facts. Record unknowns explicitly.
+
+Capture automatically where the evidence is deterministic (gate result, benchmark, exit code, elapsed time), and allow agents to submit structured explanations and hypotheses at any stage, including aborted or failed missions. A summary is required for each completed stage or an explicit "no observation" if none is supported. Human-authored observations are supported. Agent reports are untrusted until checked. Evidence refers to immutable artifacts and source commits.
+
+Start with deterministic grouping by normalized category, component, root-cause signature and evidence identity; maintain human-confirmed merge/split decisions. Count independent occurrences across missions/commits, not multiple reviewers describing one defect. Distinguish a recurring unresolved problem from a previously fixed issue that truly reappears. Do not infer causality or improvement solely from correlation. Similar success patterns can suggest reuse, not unconditional rules. A configurable repeat threshold (proposed default: 2 independent occurrences) creates a review suggestion, not an automatic policy. A critical single observation or high-value successful technique may also be proposed. Preserve distinct cases and disagreement.
+
+The learning cycle:
+1. Capture observations with evidence throughout missions.
+2. Verify, deduplicate and group related items; measure incidence and success by task class and comparable workload.
+3. Generate a concrete improvement proposal with evidence, expected benefit, risk, and validation plan. Prefer executable checks over prose when feasible.
+4. User reviews and approves the exact proposal revision; rejected ideas remain historical and are not injected into active instructions.
+5. Create a normal, separately approved engineering mission to implement the approved change. Existing ICM approval/gate rules still apply; gate definitions, policies and user rulings require explicit maintainer authorization.
+6. Re-evaluate on held-out or later comparable missions; record recurrence, outcome, cost and regressions; mark ineffective or stale lessons for review.
+
+The existing ICM stays authoritative: approved durable knowledge belongs in the appropriate existing artifact (area rules, skills, rulings.md, known-mistakes.md, reference docs, tests or benchmarks), not an unreviewed competing instruction store. The intelligence database preserves the raw evidence and lineage, and retrieval supplies only relevant verified observations, scoped to the project and instruction revision. Pin the ICM commit and selected context for each mission; approved updates influence new missions, while an active mission changes context only after explicit revision/reapproval. Never let a learning agent silently alter gates, approvals or instructions. No model fine-tuning in this release.
+
+Metrics: findings per mission, independently recurring issues per 10 comparable missions, first-pass gate success, successful outcomes per task/strategy, human intervention rate, reported cost per validated outcome, elapsed time, review findings, applied proposal verification and regression rate. Compare within comparable task type/budget; report denominators and missing usage. A falling finding count alone is not evidence of improving quality.
 
 ## How it fits what is there
 
@@ -129,7 +173,7 @@ The factory is a maintainer-only tool, not a pipeline feature. It uses repositor
 
 ## What is left out
 
-A reusable framework for other repositories, distributed agents, cloud hosting/multi-user access, scheduled nightly work, full automated targeting, evolutionary search, knowledge graph/embedding infrastructure, DPO/LoRA, ClickHouse and LLM training. No automatic merge/release or production incident action. Phase 2 may add competing candidates and experiment lineage once phase 1 reliably executes missions.
+A reusable framework for other repositories, distributed agents, cloud hosting/multi-user access, scheduled nightly work, full automated targeting, evolutionary search, automatic semantic clustering, knowledge graph/embedding infrastructure, DPO/LoRA, ClickHouse and LLM training. No automatic merge/release or production incident action. Phase 2 may add competing candidates and experiment lineage once phase 1 reliably executes missions.
 
 ## What changes for existing users
 
@@ -151,6 +195,9 @@ Each numbered promise below needs a test in the same PR as its code. For applica
 - P10: At least one supported real agent completes a low-risk Reflowfy investigation using the isolated executor; missing provider/capability/permission produces an honest disabled/blocked state. Opt-in live acceptance, no proprietary secrets in fixtures.
 - P11: A completed mission includes a reviewable patch, test/gate evidence and cost if available; failure preserves evidence and never appears completed. End-to-end deterministic mission plus real read-only smoke.
 - P12: User can inspect current and previous agent sessions, including children only if observable, with latest action and heartbeat. UI tests from actual event fixtures.
+- P13: Observations of every supported category can be persisted, searched, and linked to immutable evidence, including failed missions; missing evidence stays unverified and duplicates cannot inflate occurrence counts. Unit and API tests including positive lessons and redaction.
+- P14: Intelligence displays independent patterns and comparable metrics, supports human merge/split/reject, and creates evidence-linked improvement proposals without mutating ICM. Deterministic grouping, metric denominator and browser tests.
+- P15: Approving a proposal binds to its revision and creates at most one follow-up mission; no gate, policy or rule changes happen automatically. New missions can retrieve approved contextual lessons while active ones remain pinned. Approval/idempotency, versioning and policy-boundary tests.
 
 ## The steps
 
@@ -163,7 +210,10 @@ Each numbered promise below needs a test in the same PR as its code. For applica
 7. UI agent detail/logs/artifacts and approval inbox with immutable subject hashes (P7, P8, P9, P12).
 8. Existing Reflowfy workflow/gate integration, evaluation artifact handling and guardrails (P9, P11). Keep publish disabled until all required gates and approval.
 9. Provider capability spike and one restricted real adapter, opt-in test and read-only investigation mission (P10, P11).
-10. Acceptance run with fake and opted-in real provider; document setup, limitations and recovery. Add explicit validated PR creation only after separate user approval; no merge or release (P1–P12).
+10. Engineering Intelligence observation store, evidence references and collection from each stage (P13). Begin capture as soon as the initial runtime is usable; use fixtures for both positive and negative findings.
+11. Intelligence inbox and pattern groups, duplicate handling and comparable trend metrics (P14). Split API and frontend into smaller PRs if necessary.
+12. Improvement proposals, immutable approval and follow-up missions, approved-context retrieval and post-change verification (P15). No direct policy or gate edits.
+13. Acceptance run with fake and opted-in real provider; document setup, limitations and recovery. Demonstrate a positive and negative lesson across separate missions and a reviewed improvement proposal. Add explicit validated PR creation only after separate user approval; no merge or release (P1–P15).
 
 Each step is intended as a small PR of about 400 changed non-test/non-doc lines or less, split further if necessary. Tests ship with each change, main remains releasable, and unfinished surfaces stay disabled. Actual line counts and lane classification must be checked when implementing; no gate changes without user approval.
 
