@@ -396,9 +396,9 @@ test.describe('the server’s clock', () => {
       api.ahead = ahead
       const began = Date.now()
       await open(page, '/dlq', server)
-      const since = () => api.calls.find((c) => c.path === '/executions' && c.query.state === 'failed')?.query.since
+      const since = () => api.calls.find((c) => c.path === '/stats/errors')?.query.since
       await expect.poll(since).toBeTruthy()
-      const off = Date.parse(since()!) + 6 * 3_600_000 - began
+      const off = Date.parse(since()!) + 24 * 3_600_000 - began
       // Its Date header names a second, not an instant.
       expect(off).toBeGreaterThan(ahead - 2000)
       expect(off).toBeLessThan(ahead + 20_000)
@@ -414,9 +414,9 @@ test.describe('the server’s clock', () => {
     })
     const began = Date.now()
     await open(page, '/dlq', server)
-    const since = () => api.calls.find((c) => c.path === '/executions' && c.query.state === 'failed')?.query.since
+    const since = () => api.calls.find((c) => c.path === '/stats/errors')?.query.since
     await expect.poll(since).toBeTruthy()
-    expect(Date.parse(since()!) + 6 * 3_600_000 - began).toBeLessThan(60_000)
+    expect(Date.parse(since()!) + 24 * 3_600_000 - began).toBeLessThan(60_000)
     // A poll in hand would find the server gone.
     await page.unrouteAll({ behavior: 'ignoreErrors' })
   })
