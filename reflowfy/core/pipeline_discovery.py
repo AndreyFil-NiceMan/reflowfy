@@ -17,13 +17,16 @@ import os
 import sys
 from os.path import exists
 from pathlib import Path
-from typing import Dict, List, Optional, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, cast
 
 from reflowfy.core.authoring_checks import (
     failure_reason,
     misspelling_problems,
     unnamed_pipelines,
 )
+
+if TYPE_CHECKING:
+    from reflowfy.core.abstract_pipeline import AbstractPipeline
 
 logger = logging.getLogger(__name__)
 
@@ -238,47 +241,17 @@ def project_problems() -> List[str]:
     problems += name_problems()
     problems += misspelling_problems()
     problems += unnamed_problems()
-    problems += _param_problems()
-    problems += _schedule_problems()
+    problems += _declaration_problems()
     return problems
 
 
-def _schedule_problems() -> List[str]:
-    """Schedules whose params the pipeline refuses: each fire failed with only a log line
-    (``schedule_trigger_error``), and ``validate`` passed them. An undeclared key (a typo of
-    a declared one) is named too: the run would go ahead without the value.
+def _declaration_problems() -> List[str]:
+    """What is wrong with the parameters and the schedules each pipeline declares.
+
+    Reading them runs the author's code (``define_parameters``, ``validate_parameters``). One
+    that raises is a problem of its pipeline, not the end of the list for all the others.
     """
     from reflowfy.core.abstract_pipeline import AbstractPipeline
-    from reflowfy.core.registry import pipeline_registry
-
-    problems: List[str] = []
-    for pipeline in sorted(pipeline_registry.list_all(), key=lambda p: p.name):
-        if not isinstance(cast(object, pipeline), AbstractPipeline) or not pipeline.schedules:
-            continue
-        for run in pipeline.schedules:
-            errors = pipeline.validate_parameters(pipeline.apply_defaults(dict(run.params)))
-            unknown = sorted(pipeline.undeclared_names(run.params, exact=True))
-            if unknown:
-                errors.append(f"undeclared parameter(s) {unknown}")
-            if errors:
-                problems.append(
-                    f"pipeline '{pipeline.name}' schedule '{run.name}' cannot run: "
-                    + "; ".join(errors)
-                )
-    return problems
-
-
-def _param_problems() -> List[str]:
-    """Pipelines with a parameter named like the run route's own: the API built no
-    route for them, and only its log said so (``validate`` passed them). And a hand-written
-    one with a wrong ``format``, whose runs are all refused.
-    """
-    from reflowfy.core.abstract_pipeline import (
-        RESERVED_ROUTE_PARAMS,
-        AbstractPipeline,
-        reserved_parameter,
-    )
-    from reflowfy.core.runtime_params import FRAMEWORK_KEYS
     from reflowfy.core.registry import pipeline_registry
 
     problems: List[str] = []
@@ -287,17 +260,54 @@ def _param_problems() -> List[str]:
         p for p in pipeline_registry.list_all() if isinstance(cast(object, p), AbstractPipeline)
     ]
     for pipeline in sorted(pipelines, key=lambda p: p.name):
-        parameters = pipeline.get_all_parameters()
-        declared = {p.name for p in parameters}
-        for name in sorted(FRAMEWORK_KEYS & declared):
-            problems.append(f"pipeline '{pipeline.name}': {reserved_parameter(name)}")
-        clash = sorted(RESERVED_ROUTE_PARAMS & declared)
-        if clash:
-            problems.append(
-                f"pipeline '{pipeline.name}' declares parameter(s) {clash}, reserved by its run "
-                f"route ({', '.join(sorted(RESERVED_ROUTE_PARAMS))}): it gets no API route; "
-                "rename them"
-            )
-        wrong = (p.problem(f"pipeline '{pipeline.name}' parameter '{p.name}'") for p in parameters)
-        problems += [problem for problem in wrong if problem]
+        step = "parameters cannot be read"
+        try:
+            problems += _param_problems(pipeline)
+            step = "schedules cannot be checked"
+            problems += _schedule_problems(pipeline)
+        except Exception as exc:
+            problems.append(f"pipeline '{pipeline.name}': its {step}: {failure_reason(exc)}")
     return problems
+
+
+def _schedule_problems(pipeline: "AbstractPipeline[Any]") -> List[str]:
+    """Schedules whose params the pipeline refuses: each fire failed with only a log line
+    (``schedule_trigger_error``), and ``validate`` passed them. An undeclared key (a typo of
+    a declared one) is named too: the run would go ahead without the value.
+    """
+    problems: List[str] = []
+    for run in pipeline.schedules:
+        errors = pipeline.validate_parameters(pipeline.apply_defaults(dict(run.params)))
+        unknown = sorted(pipeline.undeclared_names(run.params, exact=True))
+        if unknown:
+            errors.append(f"undeclared parameter(s) {unknown}")
+        if errors:
+            problems.append(
+                f"pipeline '{pipeline.name}' schedule '{run.name}' cannot run: " + "; ".join(errors)
+            )
+    return problems
+
+
+def _param_problems(pipeline: "AbstractPipeline[Any]") -> List[str]:
+    """A parameter named like the run route's own: the API built no route for the
+    pipeline, and only its log said so (``validate`` passed it). And a hand-written
+    one with a wrong ``format``, whose runs are all refused.
+    """
+    from reflowfy.core.abstract_pipeline import RESERVED_ROUTE_PARAMS, reserved_parameter
+    from reflowfy.core.runtime_params import FRAMEWORK_KEYS
+
+    parameters = pipeline.get_all_parameters()
+    declared = {p.name for p in parameters}
+    problems = [
+        f"pipeline '{pipeline.name}': {reserved_parameter(name)}"
+        for name in sorted(FRAMEWORK_KEYS & declared)
+    ]
+    clash = sorted(RESERVED_ROUTE_PARAMS & declared)
+    if clash:
+        problems.append(
+            f"pipeline '{pipeline.name}' declares parameter(s) {clash}, reserved by its run "
+            f"route ({', '.join(sorted(RESERVED_ROUTE_PARAMS))}): it gets no API route; "
+            "rename them"
+        )
+    wrong = (p.problem(f"pipeline '{pipeline.name}' parameter '{p.name}'") for p in parameters)
+    return problems + [problem for problem in wrong if problem]

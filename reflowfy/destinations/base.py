@@ -150,6 +150,16 @@ class BaseDestination(ABC):
         """
         return None
 
+    def check_record_rate(self) -> None:
+        """Raise ``RecordRateNotSupported`` if this destination cannot follow a record rate
+        limit. ``send_with_retry`` asks, and ``reflowfy test --dry-run``, which sends nothing."""
+        if self.record_pacing == "refuse":
+            raise RecordRateNotSupported(
+                f"{type(self).__name__} sends a job's records in one request, so it cannot "
+                "follow a record rate limit (record_rate_limit): use "
+                "api_destination(per_record=True), or rate_limit (jobs per minute)"
+            )
+
     def check_records(self, records: List[Any]) -> None:
         """Refuse ``records`` this destination can never take, before any is sent.
 
@@ -228,12 +238,7 @@ class BaseDestination(ABC):
         if pacer is None or self.record_pacing == "none" or not records:
             await self._send_retrying(records, metadata)
             return
-        if self.record_pacing == "refuse":
-            raise RecordRateNotSupported(
-                f"{type(self).__name__} sends a job's records in one request, so it cannot "
-                "follow a record rate limit (record_rate_limit): use "
-                "api_destination(per_record=True), or rate_limit (jobs per minute)"
-            )
+        self.check_record_rate()
         # Only a record's first attempt costs a token: retries below take none.
         if self.record_pacing == "per_request":
             with first_attempts():

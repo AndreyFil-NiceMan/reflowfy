@@ -138,7 +138,8 @@ pipeline tried locally sent everything at once): `cli/commands/test.py` `RunRate
 pipeline gets its own) into in-process `execution/record_rate.LocalBucket`s (the `rate_limit_state`
 row's semantics), and `_send_job` takes from them through the worker's `JobPacer` +
 `record_rate_scope` (`tokens_for` moved there from the worker, shared). `--record-rate-limit N` is
-the `/run` override (0 = none); `--dry-run` waits for nothing. Logs `record_rate_paced` /
+the `/run` override (0 = none); `--dry-run` waits for nothing, but asks
+`check_record_rate()`, which `send_with_retry` asks too, so an unsupported limit fails there. Logs `record_rate_paced` /
 `rate_limit_paced`, `--json` `record_rate` / `rate_limit` per batch. Tests:
 `tests/unit/test_cli_record_rate.py`, E2E `tests/e2e/test_record_rate_limit.py::TestReflowfyTest`.
 Bench: `scripts/bench_record_rate.py` (distributed dev stack, `docs/perf/record-rate.md`).
