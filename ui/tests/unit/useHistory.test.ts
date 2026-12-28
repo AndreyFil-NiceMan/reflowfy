@@ -55,6 +55,34 @@ it('keeps what it read beside the error of a read that fails, but not for anothe
   stop()
 })
 
+it('rests in a hidden tab, and asks at once when it is shown if it is due', async () => {
+  const { useHistory, stop } = await live()
+  let hidden = false
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+  const hide = (value: boolean) => {
+    hidden = value
+    act(() => void document.dispatchEvent(new Event('visibilitychange')))
+  }
+  const load = vi.fn(async () => 1)
+  const { unmount } = renderHook(() => useHistory('k', load, () => 0, true, () => 10_000))
+  await pass(0)
+  hide(true)
+  await pass(60_000)
+  expect(load).toHaveBeenCalledTimes(1)
+  hide(false)
+  expect(load).toHaveBeenCalledTimes(2)
+  await pass(0)
+  // Not due yet: it waits for its time.
+  hide(true)
+  hide(false)
+  expect(load).toHaveBeenCalledTimes(2)
+  await pass(10_000)
+  expect(load).toHaveBeenCalledTimes(3)
+  unmount()
+  stop()
+  Reflect.deleteProperty(document, 'hidden')
+})
+
 it('stops with the screen', async () => {
   const { useHistory, stop } = await live()
   const load = vi.fn(async () => 1)

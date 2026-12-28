@@ -272,6 +272,8 @@ test('a new pipeline is listed without a reload', async ({ page, api, server }) 
   await open(page, '/pipelines', server)
   await expect(row(page, 'orders_sync')).toBeVisible()
   api.db.pipelines.push(listedPipeline({ name: 'just_deployed' }))
+  // The API started again with it; no live updates here, whose return tells sooner.
+  await page.clock.fastForward(5 * 60_000)
   await page.clock.runFor(16_000)
   await expect(row(page, 'just_deployed')).toContainText('Never run')
 })

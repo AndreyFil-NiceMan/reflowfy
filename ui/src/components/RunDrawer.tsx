@@ -35,7 +35,7 @@ export function RunDrawer({ name, from, onClose }: Props) {
   const p = useStore((s) => s.pipelines.find((x) => x.name === name))
   const prior = useStore((s) => s.executions.find((e) => e.execution_id === from))
   // Live, a listed run has no params until its /stats is read.
-  const read = useWatchExecution(from ?? '')
+  const read = useWatchExecution(name === undefined ? '' : (from ?? ''))
   const reading: Reading = !from || prior?.stats_read ? 'read' : read === 'missing' ? 'missing' : read === 'unread' ? 'failed' : 'loading'
   // Which opening of the panel this is. An answer that comes after it was closed must not close
   // whatever the reader has open by then.

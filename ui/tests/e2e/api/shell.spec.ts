@@ -488,12 +488,17 @@ test('what of the project did not load is listed where its pipelines are', async
   const alert = page.getByRole('main').getByRole('alert')
   await expect(alert).toContainText('One problem in the project’s files.')
   await expect(alert.getByRole('listitem')).toHaveText(api.db.problems)
+  // Another start of the API finds others: asked for every five minutes.
+  const later = async () => {
+    await page.clock.fastForward(5 * 60_000)
+    await page.clock.runFor(15_000)
+  }
   api.db.problems.push('orders_sync: two classes have this name')
-  await page.clock.runFor(15_000)
+  await later()
   await expect(alert).toContainText('2 problems in the project’s files.')
   await expect(alert.getByRole('listitem')).toHaveCount(2)
   api.db.problems = []
-  await page.clock.runFor(15_000)
+  await later()
   await expect(alert).toBeHidden()
 })
 

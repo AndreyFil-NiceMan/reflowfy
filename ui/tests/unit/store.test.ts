@@ -171,15 +171,30 @@ describe('choosing the data', () => {
   it('polls the catalog every 15 s and stops when the page goes', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const { api, stop } = await liveStore()
-    const pipelines = () => api.sent('GET', /^\/pipelines$/).length
-    const first = pipelines()
+    const schedules = () => api.sent('GET', /^\/schedules$/).length
+    const first = schedules()
 
     await act(async () => vi.advanceTimersByTimeAsync(15_100))
-    expect(pipelines()).toBe(first + 1)
+    expect(schedules()).toBe(first + 1)
 
     stop()
     await act(async () => vi.advanceTimersByTimeAsync(30_000))
-    expect(pipelines()).toBe(first + 1)
+    expect(schedules()).toBe(first + 1)
+  })
+
+  it('reads what the code of the API is only every five minutes, and notices an upgrade then', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { api, state } = await liveStore()
+    const read = () => [api.sent('GET', /^\/pipelines$/).length, api.sent('GET', /^\/config$/).length]
+    api.db.config = { ...api.db.config!, version: '10.0.0' }
+    api.db.problems = ['pipelines/broken.py: SyntaxError']
+
+    await act(async () => vi.advanceTimersByTimeAsync(4 * 60_000))
+    expect(read()).toEqual([1, 1])
+    await act(async () => vi.advanceTimersByTimeAsync(80_000))
+    expect(read()).toEqual([2, 2])
+    expect(state().problems).toEqual(['pipelines/broken.py: SyntaxError'])
+    expect(state().config?.version).toBe('10.0.0')
   })
 
   it('does not poll a hidden tab', async () => {
@@ -441,17 +456,36 @@ describe('the live store', () => {
     const api = fakeApi()
     api.db.day = { groups: [errorGroup({ count: 3 })] }
     const { store, state } = await liveStore(api)
+    const first = renderHook(() => store.useDay('', true))
     await waitFor(() => expect(state().day).not.toBeNull())
+    first.unmount()
     const back = api.fail('GET', /^\/stats\//, 502, {})
-    const { unmount } = renderHook(() => store.useDayOnOpen())
+    const { unmount } = renderHook(() => store.useDay('', true))
     await waitFor(() => expect(state().day_error).toBe('The manager is unavailable'))
     expect(state().day?.errors).toMatchObject([{ count: 3 }])
     // The rest of the console was read, so it is not said to be down.
     expect(state().poll_error).toBeNull()
     back()
     unmount()
-    renderHook(() => store.useDayOnOpen())
+    renderHook(() => store.useDay('', true))
     await waitFor(() => expect(state().day_error).toBeNull())
+  })
+
+  it('reads the last 24 hours only while a page shows them', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { store, api } = await liveStore()
+    const asked = () => api.sent('GET', /^\/stats\/errors$/).length
+    await act(async () => vi.advanceTimersByTimeAsync(16_000))
+    expect(asked()).toBe(0)
+    const page = renderHook(({ shown }) => store.useDay('', shown), { initialProps: { shown: true } })
+    expect(asked()).toBe(1)
+    await act(async () => vi.advanceTimersByTimeAsync(15_100))
+    expect(asked()).toBe(2)
+    // With the history on the same page shows that.
+    page.rerender({ shown: false })
+    await act(async () => vi.advanceTimersByTimeAsync(16_000))
+    expect(asked()).toBe(2)
+    page.unmount()
   })
 
   it('counts the failed runs of the last hours, however many runs are newer', async () => {

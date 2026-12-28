@@ -5,7 +5,7 @@ import { errorsFromManager } from '../api/errorRows'
 import { errorsExplorer } from '../api/errorsOfRuns'
 import * as historyRead from '../api/history'
 import { useHistory } from '../api/useHistory'
-import { useDayOnOpen, useMaxRangeDays, useStore } from '../api/store'
+import { useDay, useMaxRangeDays, useStore } from '../api/store'
 import { RunLink } from '../components/RunLink'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Skeleton, Spark } from '../components/bits'
@@ -31,7 +31,7 @@ export function Errors() {
   const [params, change] = useAddressParams()
   const range = (Object.keys(RANGE_HOURS) as RangeKey[]).find((r) => r === params.get('range')) ?? '24h'
   const pipeline = params.get('pipeline') ?? ''
-  useDayOnOpen(pipeline)
+  useDay(pipeline, known && !history)
   // Live: the manager's grouping of the last 24 hours, once it answered about this pipeline.
   const live = useStore((s) => s.source === 'live')
   const day = useStore((s) => (s.day_of === pipeline ? s.day : null))

@@ -73,7 +73,7 @@ it('draws only the row that a new read of the list changed', async () => {
   const { api } = await pipelines()
   const asked = api.sent('GET', /^\/pipelines$/).length
   api.db.pipelines = api.db.pipelines.map((p) => (p.name === 'billing' ? { ...p, description: 'Bills, by month' } : p))
-  await act(() => vi.advanceTimersByTimeAsync(16_000))
+  await act(() => vi.advanceTimersByTimeAsync(5 * 60_000 + 16_000))
   expect(api.sent('GET', /^\/pipelines$/).length).toBeGreaterThan(asked)
   await waitFor(() => expect(row('billing')).toHaveTextContent('Bills, by month'))
   expect(new Set(drawn)).toEqual(new Set(['billing']))

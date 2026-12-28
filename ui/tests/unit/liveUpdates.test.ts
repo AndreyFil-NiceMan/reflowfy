@@ -122,6 +122,22 @@ describe('the stream', () => {
     expect(asked()).toBe(2)
   })
 
+  it('has the pipelines read again when it comes back after it broke off, not after a hidden tab', async () => {
+    const { api, streams } = await following()
+    const asked = () => api.sent('GET', /^\/pipelines$/).length
+    await send(streams[0], 'executions', [row({})])
+    await hide(true)
+    await hide(false)
+    await send(last(streams), 'executions', [row({})])
+    expect(asked()).toBe(1)
+
+    act(() => last(streams).end())
+    await pass(1_100)
+    await send(last(streams), 'executions', [row({})])
+    expect(streams).toHaveLength(3)
+    expect(asked()).toBe(2)
+  })
+
   it('is taken for dead when it goes quiet', async () => {
     const { state, streams } = await following()
     await send(streams[0], 'executions', [row({})])
@@ -172,6 +188,27 @@ describe('the stream', () => {
 })
 
 describe('the list, still read now and then', () => {
+  /** Until just before it is read again beside a stream that goes on. */
+  async function rarely(streams: Stream[], quarters = 19) {
+    for (let i = 0; i < quarters; i++) {
+      last(streams).raw(': keep-alive\n\n')
+      await pass(15_000)
+    }
+  }
+
+  it('is read every five minutes while runs are pushed, and drops what was purged', async () => {
+    const { api, state, streams } = await following()
+    await send(streams[0], 'executions', [row({})])
+    const before = lists(api)
+    api.db.executions.pop()
+    await rarely(streams)
+    expect(lists(api)).toBe(before)
+    expect(state().executions).toHaveLength(3)
+    await rarely(streams, 2)
+    expect(lists(api)).toBe(before + 1)
+    expect(state().executions).toHaveLength(2)
+  })
+
   /** The next answers of the list wait until the function it returns is called. */
   function holdTheList() {
     let answer = () => {}
@@ -191,9 +228,10 @@ describe('the list, still read now and then', () => {
   it('does not undo what was pushed after it was asked for', async () => {
     const { api, state, streams } = await following()
     await send(streams[0], 'executions', [row({})])
-    const answer = holdTheList()
     const before = lists(api)
-    await pass(15_000)
+    await rarely(streams)
+    const answer = holdTheList()
+    await rarely(streams, 1)
     expect(lists(api)).toBe(before + 1) // asked, not answered
 
     // One that has already ended, so nothing but its event says it is there.
@@ -211,13 +249,13 @@ describe('the list, still read now and then', () => {
     const ancient = { execution_id: 'e-ancient-01', created_at: ago(60 * 24 * 9) }
     await send(streams[0], 'executions', [row({ ...ancient, state: 'paused' })])
     const before = lists(api)
-    await pass(16_000)
+    await rarely(streams, 21)
     expect(lists(api)).toBeGreaterThan(before)
     expect(has()).toBe(true)
 
     await send(streams[0], 'executions', [row({ ...ancient, state: 'cancelled' })])
     expect(has()).toBe(true)
-    await pass(16_000)
+    await rarely(streams, 21)
     expect(has()).toBe(false)
   })
 
@@ -246,7 +284,7 @@ describe('the list, still read now and then', () => {
     await send(last(streams), 'execution', { ...stats(old), jobs_running: 5 })
     await send(last(streams), 'execution', { ...stats(old), jobs_running: 6 })
     const before = lists(api)
-    await pass(16_000)
+    await rarely(streams, 21)
     expect(lists(api)).toBeGreaterThan(before)
     expect(state().executions.find((e) => e.execution_id === 'e-ancient-01')?.jobs.running).toBe(6)
     page.unmount()
@@ -339,6 +377,24 @@ describe('the run on the screen', () => {
     expect(streams.filter((s) => s.open)).toHaveLength(1)
   })
 
+  it('goes on being sent its stats when a form over it, on the same run, closes', async () => {
+    const { store, streams } = await following()
+    const panel = renderHook(() => store.useWatchExecution('e-run-0001'))
+    await waitFor(() => expect(last(streams).execution).toBe('e-run-0001'))
+    const form = renderHook(() => store.useWatchExecution('e-run-0001'))
+    form.unmount()
+    await pass(100)
+    expect(last(streams)).toMatchObject({ execution: 'e-run-0001', open: true })
+    // The same stream all along: no reopening either.
+    expect(streams.filter((s) => s.execution === 'e-run-0001')).toHaveLength(1)
+
+    const other = renderHook(() => store.useWatchExecution('e-done-0002'))
+    await waitFor(() => expect(last(streams).execution).toBe('e-done-0002'))
+    other.unmount()
+    await waitFor(() => expect(last(streams).execution).toBe('e-run-0001'))
+    panel.unmount()
+  })
+
   it('keeps what was pushed over an answer asked for before it', async () => {
     const { store, state, streams } = await following()
     let answer = () => {}
@@ -387,6 +443,7 @@ describe('polling', () => {
     const store = await import('../../src/api/store')
     const hook = renderHook(() => store.useStore((s) => s))
     stop = store.start()
+    renderHook(() => store.useDay('', true)) // the Errors page is open
     await waitFor(() => expect(hook.result.current.loaded).toBe(true))
     await pass(20_000)
     expect(waiting).toHaveLength(1)

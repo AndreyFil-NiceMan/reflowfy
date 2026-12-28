@@ -133,6 +133,11 @@ through `FORWARDED`, which reads a whole answer first).
   (`openStream`): **one stream per tab** (a browser opens six connections per host), closed while
   the tab is hidden; `state.pushed` is what stops the polling. An answer asked for before an event
   never overwrites it (`pushedSince`).
+- What the 15 s poll leaves out (`store.ts`): `/pipelines` and `/config` change only when the API
+  starts, so they are read when the stream comes back after it broke off, else every 5 minutes
+  (`RARELY_MS`), as is the list of runs while they are pushed; the day's errors only while the
+  Errors page shows them (`useDay`). An action answers before the lists are read again: what must
+  not be pressed until they show it waits for `listsRead()`.
 - One execution that cannot be read (`live_feed_execution_failed`) ends only the streams open on it.
 - **The console never makes up a number.** While the manager is down it shows its last answer, and
   the Errors page says the day could not be read (`DayNotRead.tsx`). JSON goes through
