@@ -409,10 +409,10 @@ describe('the live store', () => {
     const { store, api, state } = await liveStore()
 
     await act(async () => store.pauseExecution('e-run-0001'))
-    expect(state().executions[0].state).toBe('paused')
+    await waitFor(() => expect(state().executions[0].state).toBe('paused'))
     await act(async () => store.resumeExecution('e-run-0001'))
     await act(async () => expect(await store.cancelExecution('e-run-0001')).toEqual({ jobs_cancelled: 3 }))
-    expect(state().executions[0].state).toBe('cancelled')
+    await waitFor(() => expect(state().executions[0].state).toBe('cancelled'))
     await act(async () => expect(await store.retryFailed('e-done-0002', 'DestinationError')).toEqual({ execution_id: 'e-done-0002', requeued: 2 }))
     await act(async () => store.forceFail('e-old-0003', 'stuck'))
 
@@ -483,7 +483,7 @@ describe('the live store', () => {
       id = await store.runPipeline('orders_sync', { region: 'eu' }, { mode: 'local', ...NO_OPTIONS })
     })
     expect(id).toMatch(/^e-new-/)
-    expect(state().executions[0].execution_id).toBe(id)
+    await waitFor(() => expect(state().executions[0].execution_id).toBe(id))
     expect(api.sent('POST', /\/run$/)[0].query).toEqual({ mode: 'local', region: 'eu' })
     await expect(store.runPipeline('nope', {}, { mode: 'local', ...NO_OPTIONS })).rejects.toThrow("Pipeline 'nope' not found (404)")
   })
@@ -492,21 +492,30 @@ describe('the live store', () => {
     const { store, api, state } = await liveStore()
 
     await act(async () => expect(await store.pauseSchedules('orders_sync', null, 'freeze')).toBe(1))
-    expect(state().schedules[0]).toMatchObject({ paused: true, paused_reason: 'freeze' })
+    await waitFor(() => expect(state().schedules[0]).toMatchObject({ paused: true, paused_reason: 'freeze' }))
     await act(async () => expect(await store.resumeSchedules('orders_sync', 'nightly')).toBe(1))
 
     await act(async () => expect(await store.dispatchDlq('7')).toBe('e-dlq-0009'))
+    await waitFor(() => expect(state().executions.find((e) => e.execution_id === 'e-dlq-0009')?.triggered_by).toBe('dlq'))
     expect(state().dlq).toEqual([])
     expect(state().archive[0]).toMatchObject({ job_id: '7', outcome: 'completed', execution_id: 'e-dlq-0009' })
-    expect(state().executions.find((e) => e.execution_id === 'e-dlq-0009')?.triggered_by).toBe('dlq')
 
     api.db.dlq.push(dlqRow({ id: 8, scheduled_at: '2026-12-01T10:00:00', created_at: '2026-12-01T09:00:00' }))
     await act(async () => store.cancelDlq('8'))
-    expect(state().archive.find((a) => a.job_id === '8')?.outcome).toBe('cancelled')
+    await waitFor(() => expect(state().archive.find((a) => a.job_id === '8')?.outcome).toBe('cancelled'))
 
     await act(async () => store.scheduleDlq('orders_sync', { region: 'us' }, new Date(Date.now() + 60_000).toISOString(), { rate_limit: null, record_rate_limit: 90, reason: 'late' }))
     expect(api.sent('POST', /\/dlq\/schedule$/)[0].body).toMatchObject({ pipeline_name: 'orders_sync', job_payload: { region: 'us' }, record_rate_limit: 90, reason: 'late' })
-    expect(state().dlq[0]).toMatchObject({ rate_limit: null, record_rate_limit: 90, reason: 'late' })
+    await waitFor(() => expect(state().dlq[0]).toMatchObject({ rate_limit: null, record_rate_limit: 90, reason: 'late' }))
+  })
+
+  it('has done an action when the API says so, however long the lists take after it', async () => {
+    const { store } = await liveStore()
+    const real = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation((url, init) => ((init?.method ?? 'GET') === 'GET' ? new Promise(() => {}) : real(url, init)))
+    expect(await store.runPipeline('orders_sync', { region: 'eu' }, { mode: 'local', ...NO_OPTIONS })).toMatch(/^e-new-/)
+    expect(await store.pauseSchedules('orders_sync', null, 'freeze')).toBe(1)
+    expect(await store.dispatchDlq('7')).toBe('e-dlq-0009')
   })
 
   it('says so when a dispatched DLQ job started no run', async () => {

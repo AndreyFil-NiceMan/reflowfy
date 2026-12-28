@@ -106,6 +106,22 @@ describe('the stream', () => {
     expect(lists(api)).toBeGreaterThan(before)
   })
 
+  it('has the version of the API read again when it comes back', async () => {
+    const { api, state, streams } = await following()
+    const asked = () => api.sent('GET', /^\/config$/).length
+    await send(streams[0], 'executions', [row({})])
+    expect(asked()).toBe(1) // read when the page started
+
+    api.db.config = { ...api.db.config!, version: '10.0.0' }
+    act(() => streams[0].end())
+    await waitFor(() => expect(state().pushed).toBe(false))
+    await pass(1_100)
+    await send(last(streams), 'executions', [row({})])
+    await waitFor(() => expect(state().config?.version).toBe('10.0.0'))
+    await send(last(streams), 'executions', [row({ jobs_completed: 5 })])
+    expect(asked()).toBe(2)
+  })
+
   it('is taken for dead when it goes quiet', async () => {
     const { state, streams } = await following()
     await send(streams[0], 'executions', [row({})])
@@ -386,7 +402,7 @@ describe('polling', () => {
     expect(waiting).toHaveLength(1)
     off()
     await act(async () => void (await store.pauseSchedules('orders_sync', 'nightly', '')))
-    expect(state().schedules[0].paused).toBe(true)
+    await waitFor(() => expect(state().schedules[0].paused).toBe(true))
     await answer(waiting[0])
     expect(state().schedules[0].paused).toBe(true)
   })
@@ -405,7 +421,7 @@ describe('polling', () => {
     expect(waiting).toHaveLength(1)
     off()
     await act(async () => void (await store.cancelExecution('e-run-0001')))
-    expect(run()).toBe('cancelled')
+    await waitFor(() => expect(run()).toBe('cancelled'))
     await answer(waiting[0])
     expect(run()).toBe('cancelled')
   })

@@ -165,6 +165,8 @@ let onScreen: string | null = null
 let stream: AbortController | null = null
 let reopen: number | undefined
 let failures = 0
+/** The stream has told something since this page opened. */
+let toldBefore = false
 /** The API has no `/events` (a 404: an older one) or wants a sign-in: asked again only after one. */
 let refused = false
 
@@ -183,7 +185,12 @@ function openStream() {
   const told = (event: LiveEvent) => {
     if (stream !== mine) return
     failures = 0
-    if (!state().pushed) commit({ pushed: true })
+    if (!state().pushed) {
+      commit({ pushed: true })
+      // While there was no stream the API may have been upgraded.
+      if (toldBefore) void readConfig()
+      toldBefore = true
+    }
     onEvent(event)
   }
   const ended = (err?: unknown) => {
@@ -452,10 +459,12 @@ export function refusal(err: unknown): string {
   return message(err)
 }
 
+const readConfig = () => api<unknown>('/config').then((cfg) => isConfig(cfg) && commit({ config: cfg }), () => undefined)
+
 /** So the first screen after signing in does not wait a poll. */
 export function reloadLive() {
   if (isLive()) {
-    void api<unknown>('/config').then((cfg) => isConfig(cfg) && commit({ config: cfg }), () => undefined)
+    void readConfig()
     void refresh('all')
     refused = false
     openStream()
@@ -464,52 +473,65 @@ export function reloadLive() {
 
 // ---- Actions ----------------------------------------------------------------------------------
 
+let reread: Promise<void> = Promise.resolve()
+/** Read the lists again after an action, which is done without them: they may be slow to come. */
+const readAgain = (what?: 'all') => void (reread = refresh(what))
+/** The lists have been read since the last action: for what must not be pressed before they show it. */
+export const listsRead = () => reread
+
+/** It may have been started or cancelled elsewhere, or moved to a later time: the list says whether it
+ * still waits before the refusal does, and with it whether it can be tried again. */
+async function refusedDlq(err: unknown): Promise<never> {
+  await refresh('all')
+  throw err
+}
+
 const liveActions: Actions = {
   async cancelExecution(id) {
     const r = await call(() => live.write.cancel(id))
-    await refresh()
+    readAgain()
     return { jobs_cancelled: typeof r.cancelled_jobs === 'number' ? r.cancelled_jobs : 0 }
   },
 
   async pauseExecution(id) {
     await call(() => live.write.pause(id))
-    await refresh()
+    readAgain()
   },
 
   async resumeExecution(id) {
     await call(() => live.write.resume(id))
-    await refresh()
+    readAgain()
   },
 
   async changeLimits(id, change) {
     await call(() => live.write.changeLimits(id, change))
-    await refresh()
+    readAgain()
   },
 
   async retryFailed(id, errorType = null, force = false) {
     const r = await call(() => live.write.retryFailed(id, errorType, force))
     if (r.requeued === 0) throw new ActionError('No failed jobs match')
-    await refresh()
+    readAgain()
     return r
   },
 
   async retryFailedRecords(id) {
     const r = await call(() => live.write.retryFailedRecords(id))
     if (r.requeued === 0) throw new ActionError('No failed records are waiting')
-    await refresh()
+    readAgain()
     return r
   },
 
   async forceFail(id, msg) {
     await call(() => live.write.forceFail(id, msg))
-    await refresh()
+    readAgain()
   },
 
   async runPipeline(name, params, opts) {
     const p = state().pipelines.find((x) => x.name === name)
     if (!p) throw new ActionError(`Pipeline '${name}' not found (404)`)
     const r = await call(() => live.write.run(p, params, opts.mode, opts))
-    await refresh()
+    readAgain()
     return r.execution_id
   },
 
@@ -530,37 +552,38 @@ const liveActions: Actions = {
   async runFound(name, found, params, opts) {
     const { mode, ...options } = opts
     const r = await call(() => live.write.runFound(live.foundBody(name, found, params, mode, options)))
-    await refresh()
+    readAgain()
     return r.execution_id
   },
 
   async pauseSchedules(pipeline, schedule, reason) {
     const r = await call(() => live.write.pauseSchedules(pipeline, schedule, reason))
-    await refresh('all')
+    readAgain('all')
     return r.changed.length
   },
 
   async resumeSchedules(pipeline, schedule) {
     const r = await call(() => live.write.resumeSchedules(pipeline, schedule))
-    await refresh('all')
+    readAgain('all')
     return r.changed.length
   },
 
   async cancelDlq(jobId) {
-    await call(() => live.write.cancelDlq(jobId)).finally(() => refresh('all'))
+    await call(() => live.write.cancelDlq(jobId)).catch(refusedDlq)
+    readAgain('all')
   },
 
   async dispatchDlq(jobId) {
-    // Refused, too: it may have been started or cancelled elsewhere, or moved to a later time.
-    const r = await call(() => live.write.dispatchDlq(jobId)).finally(() => refresh('all'))
+    const r = await call(() => live.write.dispatchDlq(jobId)).catch(refusedDlq)
     const id = r.execution_id ?? r.execution_ids[0]
-    if (!id) throw new ActionError('The DLQ job started no run')
+    if (!id) return refusedDlq(new ActionError('The DLQ job started no run'))
+    readAgain('all')
     return id
   },
 
   async scheduleDlq(pipeline, payload, at, options) {
     const r = await call(() => live.write.scheduleDlq(pipeline, payload, at, options))
-    await refresh('all')
+    readAgain('all')
     return r.warnings ?? []
   },
 }
