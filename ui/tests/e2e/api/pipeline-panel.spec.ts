@@ -441,7 +441,7 @@ test.describe('Its performance', () => {
     await range(page, '30 days').click()
     await expect(section(page, 'Job attempts per day')).toBeVisible()
     await section(page, 'Top errors').getByRole('link', { name: 'All errors' }).click()
-    await expect(page).toHaveURL(/#\/errors$/)
+    await expect(page).toHaveURL(/#\/errors\?pipeline=orders_sync&range=30d$/)
   })
 
   test('shows at most four errors, and says when there is nothing to show', async ({ page, api, server }) => {

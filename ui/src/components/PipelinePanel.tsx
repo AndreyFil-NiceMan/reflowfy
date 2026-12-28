@@ -550,7 +550,7 @@ function PipelineHistory({ p }: { p: Pipeline }) {
             <CardHeader>
               <CardTitle><h3 id="h-perr">Top errors</h3></CardTitle>
               <CardAction>
-                <Link to="/errors" className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+                <Link to={`/errors?${new URLSearchParams({ pipeline: name, range })}`} className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
                   All errors <ArrowRight />
                 </Link>
               </CardAction>
