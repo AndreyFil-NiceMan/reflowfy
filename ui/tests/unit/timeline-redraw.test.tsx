@@ -106,3 +106,20 @@ it('lays out the rows off the screen once, where a zoom stops, not at each step 
   expect(left('billing')).toBe(left('orders_sync'))
   vi.unstubAllGlobals()
 })
+
+it('is not laid out again by a clock that moves the bars less than a pixel, nor by a read that says the same', async () => {
+  const api = await overview()
+  await act(() => new Promise((done) => setTimeout(done, 400)))
+  const lists = () => api.sent('GET', /^\/(executions|pipelines|schedules)$/).length
+  const asked = lists()
+  const left = () => document.querySelector<HTMLElement>('[data-run="e-billing"]')!.style.left
+  const before = left()
+  laidOut.length = 0
+  // The lists are read again every 15 s, and a pixel of the last 6 hours is 25 s.
+  for (let s = 0; s < 20; s++) await act(() => vi.advanceTimersByTimeAsync(1000))
+  expect(lists()).toBeGreaterThan(asked)
+  expect(laidOut).toEqual([])
+  for (let s = 0; s < 40; s++) await act(() => vi.advanceTimersByTimeAsync(1000))
+  expect(left()).not.toBe(before)
+  expect(laidOut.length).toBeLessThanOrEqual(3 * RUNS.length)
+})

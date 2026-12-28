@@ -246,13 +246,17 @@ export function useLoaded(key: unknown, ms = 350): boolean {
   return loaded
 }
 
-/** The time now, by the server's clock: what it is compared with was written by that one. */
-export function useNow(intervalMs = 1000): number {
+/** The time now, by the server's clock: what it is compared with was written by that one. It stays as
+ * it is until it is `least` ms off, for a page where less shows nowhere. */
+export function useNow(intervalMs = 1000, least = 0): number {
   const [now, setNow] = useState(() => serverNow())
   useEffect(() => {
-    const t = window.setInterval(() => setNow(serverNow()), intervalMs)
+    const t = window.setInterval(() => {
+      const next = serverNow()
+      setNow((now) => (Math.abs(next - now) < least ? now : next))
+    }, intervalMs)
     return () => window.clearInterval(t)
-  }, [intervalMs])
+  }, [intervalMs, least])
   return now
 }
 
