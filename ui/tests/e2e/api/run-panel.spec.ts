@@ -316,7 +316,7 @@ test.describe('a run that is not there', () => {
     await expect(panel(page, 'Execution').getByLabel('Loading')).toBeVisible()
     release()
     await expect(panel(page, 'Execution').getByRole('heading', { name: 'No execution nope-000' })).toBeVisible()
-    await expect(panel(page, 'Execution')).toContainText('It may belong to another environment, or the ID is mistyped.')
+    await expect(panel(page, 'Execution')).toContainText('It may have been deleted: a finished run is kept for a limited time only.')
     await panel(page, 'Execution').getByRole('button', { name: 'Close' }).click()
     await expect(page).toHaveURL(/#\/executions\?state=failed$/)
   })
@@ -328,7 +328,7 @@ test.describe('a run that is not there', () => {
     await expect.poll(() => api.sent('GET', /^\/analytics\/executions\/nope-0000-1$/).length).toBe(1)
     await expect(panel(page, 'Execution').getByLabel('Loading')).toBeVisible()
     release()
-    await expect(panel(page, 'Execution')).toContainText('No execution nope-0000-1 in the history')
+    await expect(panel(page, 'Execution')).toContainText('Neither Postgres nor the history holds it.')
   })
 })
 

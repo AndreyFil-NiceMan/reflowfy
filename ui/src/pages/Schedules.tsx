@@ -22,6 +22,7 @@ const idOf = (s: Schedule) => `${s.pipeline_name}/${s.schedule_name}`
 export function Schedules() {
   const schedules = useStore((s) => s.schedules)
   const runs = useStore((s) => s.executions)
+  const history = useStore((s) => s.history !== null)
   const now = useNow(1000)
   const resume = useResume()
   const [address, changeAddress] = useAddressParams()
@@ -113,13 +114,16 @@ export function Schedules() {
                       )}
                     </TableCell>
                     <TableCell>
-                      {s.last_execution_id ? (
+                      {!s.last_execution_id ? (
+                        <span className="dim">Not yet</span>
+                      ) : last || history ? (
                         <RunLink id={s.last_execution_id} className="inline-flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
                           {last && <StateBadge state={last} />}
                           <span className="dim">{ago(s.last_run_at, now)}</span>
                         </RunLink>
                       ) : (
-                        <span className="dim">Not yet</span>
+                        // Without a state Postgres has deleted the run, and no other store has it.
+                        <span className="dim">{ago(s.last_run_at, now)}, no longer kept</span>
                       )}
                     </TableCell>
                     {/* The pause form is a child of the cell for React, so its clicks come through here too. */}
