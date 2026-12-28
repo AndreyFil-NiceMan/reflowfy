@@ -26,7 +26,8 @@ interface Box {
   height: number
 }
 
-const NOWHERE = { box: null, late: false, covered: false, leaving: false, panel: null }
+/** Before the first look: something may still be on its way out. */
+const NOWHERE = { box: null, late: false, covered: false, leaving: true, panel: null }
 
 /** Follows the element while the page scrolls, loads and resizes. No `name`: there is none to point
  * at, but a panel may still be open, and close. */
@@ -135,11 +136,16 @@ export function GuideLesson({ lesson, onClose, onDone }: { lesson: Lesson; onClo
   }, [n, panel])
 
   const { covered: hidden, leaving } = spot
-  // Back from behind a dialog, such as the closing menu it was picked in, or after the panel of the
-  // step before is gone: it takes the focus unless something has it.
+  // The menu a lesson is picked in and the panel of the step before give the focus back to what
+  // opened them, but only once they are gone, so each step asks for it again then. Later (back from
+  // behind a dialog) it takes the focus only if nothing has it.
+  const settled = useRef(-1)
   useEffect(() => {
-    if (!hidden && !leaving && document.activeElement === document.body) heading.current?.focus({ preventScroll: true })
-  }, [hidden, leaving])
+    if (hidden || leaving) return
+    const at = document.activeElement
+    if (at === document.body || (settled.current !== n && !card.current?.contains(at))) heading.current?.focus({ preventScroll: true })
+    if (here || nowhere) settled.current = n
+  }, [n, here, nowhere, hidden, leaving])
 
   useEffect(() => {
     const el = card.current

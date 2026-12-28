@@ -125,6 +125,16 @@ test.describe('cancel', () => {
     expect(api.sent('POST', /./)).toEqual([])
   })
 
+  test('from the keyboard leaves the focus in the panel, whose Cancel button is gone', async ({ page, server }) => {
+    await open(page, `/executions?run=${RUN}`, server)
+    await button(page, 'Cancel').press('Enter')
+    await dialog(page, 'Cancel this execution?').getByRole('button', { name: 'Cancel execution' }).press('Enter')
+    await expect(state(page, 'cancelled')).toBeVisible()
+    await expect(panel(page)).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(panel(page).locator(':focus')).toBeVisible()
+  })
+
   test('counts nothing it has not read', async ({ page, api, server }) => {
     api.fail('GET', /\/stats$/, 502)
     await open(page, `/executions?run=${RUN}`, server)

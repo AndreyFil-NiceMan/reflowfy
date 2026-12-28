@@ -66,6 +66,7 @@ export function Shell() {
     setGuide('menu')
   }
   const closeGuide = useCallback(() => setGuide(null), [])
+  const closeMenu = () => setGuide((g) => (g === 'menu' ? null : g))
   const location = useLocation()
   usePageScroll()
   const dark = useDark()
@@ -238,8 +239,8 @@ export function Shell() {
       </div>
       {/* Over any page. A page whose own panel is open shows it inside that one. */}
       {read && !hasPanel(location) && <OpenRun />}
-      <CommandPalette open={palette} onClose={() => setPalette(false)} onGuide={openGuide} />
-      <GuideMenu open={guide === 'menu'} done={marks} onClose={() => setGuide((g) => (g === 'menu' ? null : g))} onPick={setGuide} />
+      <CommandPalette open={palette} onClose={() => setPalette(false)} onGuide={openGuide} onLeave={closeMenu} />
+      <GuideMenu open={guide === 'menu'} done={marks} onClose={closeMenu} onPick={setGuide} />
       {guide !== null && guide !== 'menu' && (
         <GuideLesson
           key={guide.id}

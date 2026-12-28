@@ -49,7 +49,13 @@ export function Dialog({ open, onClose, title, children, footer }: { open: boole
   // What the choice in it opened may have taken the focus already (a guide's step): it stays there.
   const leaveFocus = () => {
     const at = document.activeElement
-    return at === null || at === document.body || popup.current?.contains(at) === true
+    if (at !== null && at !== document.body && !popup.current?.contains(at)) return false
+    // It goes back to the button that opened this, which the action may have disabled or taken away
+    // (Cancel, of a run now cancelled). Then the panel it was in takes it: Tab would start behind it.
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) [...document.querySelectorAll<HTMLElement>('[data-slot=sheet-content][data-open]')].at(-1)?.focus()
+    })
+    return true
   }
   return (
     <DialogRoot open={open} onOpenChange={(o) => !o && onClose()}>
@@ -303,6 +309,8 @@ interface PaletteProps {
   open: boolean
   onClose: () => void
   onGuide: () => void
+  /** It is about to open a page. */
+  onLeave: () => void
 }
 
 export function CommandPalette(props: PaletteProps) {
@@ -319,7 +327,7 @@ export function CommandPalette(props: PaletteProps) {
 
 /** What the palette holds. The dialog has it in the page only while it is open, so a closed one
  * neither follows the runs nor searches them. */
-function PaletteSearch({ open, onClose, onGuide, input }: PaletteProps & { input: RefObject<HTMLInputElement | null> }) {
+function PaletteSearch({ open, onClose, onGuide, onLeave, input }: PaletteProps & { input: RefObject<HTMLInputElement | null> }) {
   const navigate = useNavigate()
   const at = useLocation()
   const executions = useStore((s) => s.executions)
@@ -379,8 +387,9 @@ function PaletteSearch({ open, onClose, onGuide, input }: PaletteProps & { input
   const go = (i: Item | undefined) => {
     if (!i) return
     onClose()
-    if (i.run) i.run()
-    else navigate(i.to)
+    if (i.run) return i.run()
+    onLeave()
+    navigate(i.to)
   }
 
   let lastGroup = ''
