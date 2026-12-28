@@ -125,8 +125,8 @@ class ErrorTypeAcross(ErrorTypeHistory):
 
 
 class ErrorsHistory(Answer):
-    """``GET /analytics/errors``: failures of every pipeline by error type, the 50
-    types with the most failures first."""
+    """``GET /analytics/errors``: failures of every pipeline by error type, most
+    failures first."""
 
     window: TimeWindow
     errors: List[ErrorTypeAcross]

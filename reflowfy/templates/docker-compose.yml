@@ -87,7 +87,7 @@ services:
       # Kafka settings are ignored in local mode
       KAFKA_BOOTSTRAP_SERVERS: 'ignored:9092'
       KAFKA_TOPIC: reflow.jobs
-      PIPELINE_MODULE: pipelines
+      PIPELINE_MODULE: ${PIPELINE_MODULE:-pipelines}
       HOST: 0.0.0.0
       PORT: 8001
       EXECUTION_MODE: local
@@ -220,7 +220,7 @@ services:
       API_HOST: 0.0.0.0
       API_PORT: 8000
       REFLOW_MANAGER_URL: http://reflow-manager:8001
-      PIPELINE_MODULE: pipelines
+      PIPELINE_MODULE: ${PIPELINE_MODULE:-pipelines}
       # The console's "View logs in Kibana" links; empty = no links
       KIBANA_URL: ${KIBANA_URL:-}
       # Same token as reflow-manager (sent to it on every run); empty = no auth

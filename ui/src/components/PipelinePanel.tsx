@@ -2,10 +2,13 @@
 import { useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ArrowRight, CircleAlert, List, Pause, Play } from 'lucide-react'
-import { pipelineSummaries, dailyRuns, errorsExplorer, rangeAllowed, slowestSteps, type RangeKey } from '../api/analytics'
+import { pipelineSummaries, dailyRuns, slowestSteps } from '../api/analytics'
+import { errorsExplorer } from '../api/errorsOfRuns'
+import { rangeAllowed, type RangeKey } from '../lib/range'
 import * as historyRead from '../api/history'
 import type { LastRuns } from '../api/lastRuns'
 import type { PipelineHistory as Rates } from '../api/schema'
+import { serverNow } from '../api/client'
 import { useErrors, useExecutionPage, useMaxRangeDays, useStore } from '../api/store'
 import { EVERY_RUN } from '../api/executionQuery'
 import type { Execution, Pipeline } from '../api/types'
@@ -15,15 +18,16 @@ import { stringify } from '../lib/exactJson'
 import { ago, countdown, cronText, dayClock, duration, num, plural, rate, stepModeLabel, triggerLabel } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { lastRunState, nextSchedule, noRoute, type LastRun } from '../lib/pipelines'
+import { lengthOf, startedAt } from '../lib/timeline'
 import { CopyText, Empty, JobBars, JobsCell, Skeleton, StateBadge } from './bits'
 import { ConnectorIcon, StepIcon } from './ConnectorIcon'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from './levels'
 import { LoadProblems } from './LoadProblems'
 import { RunLink } from './RunLink'
 import { runAddress } from '../lib/runAddress'
-import { lasted } from '../lib/timeline'
 import { RunPipelineLink } from './RunPipelineLink'
 import { ExecutionPanel } from './ExecutionPanel'
+import { Fact } from './RunOverview'
 import { Drawer } from './overlays'
 import { PauseSchedule, useResume } from './PauseSchedule'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -51,7 +55,7 @@ export function PipelinePanel({ name, lastRuns, onClose }: { name: string | unde
         p && (
           <span className="mt-1 flex items-center gap-2">
             {last?.state && <StateBadge state={last.state} />}
-            <span>{p.folder ? `${p.folder}/` : 'No folder'}</span>
+            <span>{p.folder}/</span>
             <span aria-hidden="true">·</span>
             <span>{p.kind === 'push' ? 'Records are pushed to it' : 'Pulls from its source'}</span>
           </span>
@@ -106,7 +110,7 @@ function Body({ p, lastRuns }: { p: Pipeline; lastRuns: LastRuns }) {
         <Runs p={p} page={page} noRuns={noRuns} />
       </TabsContent>
       <TabsContent value="performance" className="grid gap-5">
-        <PipelineHistory name={p.name} />
+        <PipelineHistory p={p} />
       </TabsContent>
       <TabsContent value="schedules" className="grid gap-5">
         <Schedules p={p} />
@@ -144,8 +148,8 @@ function Overview({ p, page, last, noRuns, none, showRuns }: { p: Pipeline; page
   const of: Rates | undefined = past.data?.get(p.name)
   const newest = page.rows[0]
   const failed = newest !== undefined && newest.jobs.failed > 0 ? newest : undefined
-  const finished = page.rows.filter((r) => r.completed_at)
-  const took = finished.map((r) => lasted(r, 0)).sort((a, b) => a - b)
+  const now = serverNow()
+  const took = page.rows.filter((r) => r.completed_at).map((r) => lengthOf(r, now)).sort((a, b) => a - b)
   const next = nextSchedule(p)
   const from = parts(p.source.summary)
   const to = parts(p.destination.summary)
@@ -171,28 +175,28 @@ function Overview({ p, page, last, noRuns, none, showRuns }: { p: Pipeline; page
       {failed && <Failure e={failed} />}
 
       <dl className="pipeline-facts">
-        <div>
-          <dt>Last run</dt>
-          <dd>{newest ? ago(newest.created_at) : last ? ago(last.at) : page.loading || page.error ? '—' : none}</dd>
-          <dd>{newest ? triggerLabel(newest.triggered_by) : last ? (last.kept ? 'Reading' : 'No longer kept') : page.error ? 'Could not be read' : page.loading ? 'Reading' : 'Use Run to start it'}</dd>
-        </div>
+        <Fact
+          name="Last run"
+          value={newest ? ago(startedAt(newest)) : last ? ago(last.at) : page.loading || page.error ? '—' : none}
+          note={newest ? triggerLabel(newest.triggered_by) : last ? (last.kept ? 'Reading' : 'No longer kept') : page.error ? 'Could not be read' : page.loading ? 'Reading' : 'Use Run to start it'}
+        />
         {history && (
-          <div>
-            <dt>Succeeded, {range === '7d' ? '7 days' : '24 h'}</dt>
-            <dd>{of && of.runs > 0 ? rate(of.success_rate) : '—'}</dd>
-            <dd>{past.error && !past.data ? 'Could not be read' : of ? plural(of.runs, 'run') : past.loading ? 'Reading' : 'No finished run'}</dd>
-          </div>
+          <Fact
+            name={`Succeeded, ${range === '7d' ? '7 days' : '24 h'}`}
+            value={of && of.runs > 0 ? rate(of.success_rate) : '—'}
+            note={past.error && !past.data ? 'Could not be read' : of ? plural(of.runs, 'run') : past.loading ? 'Reading' : 'No finished run'}
+          />
         )}
-        <div>
-          <dt>A run takes</dt>
-          <dd>{took.length > 0 ? duration(took[Math.floor(took.length / 2)]) : '—'}</dd>
-          <dd>{took.length > 0 ? took.length === 1 ? 'the last run' : `typical of the last ${num(took.length)}` : 'No finished run'}</dd>
-        </div>
-        <div>
-          <dt>Next run</dt>
-          <dd>{next ? `in ${countdown(next.next_run_at)}` : p.schedules.length > 0 ? 'Paused' : 'On demand'}</dd>
-          <dd>{next ? cronText(next.cron) : p.schedules.length > 0 ? 'Resume it in Schedules' : 'No schedule'}</dd>
-        </div>
+        <Fact
+          name="A run takes"
+          value={took.length > 0 ? duration(took[Math.floor(took.length / 2)]) : '—'}
+          note={took.length > 0 ? took.length === 1 ? 'the last run' : `typical of the last ${num(took.length)}` : 'No finished run'}
+        />
+        <Fact
+          name="Next run"
+          value={next ? `in ${countdown(next.next_run_at)}` : p.schedules.length > 0 ? 'Paused' : 'On demand'}
+          note={next ? cronText(next.cron) : p.schedules.length > 0 ? 'Resume it in Schedules' : 'No schedule'}
+        />
       </dl>
 
       <Card className="pb-0" render={<section />} aria-labelledby="h-recent">
@@ -248,7 +252,7 @@ function RunsTable({ page, show, none }: { page: RunsPage; show: number; none: s
           <TableRow key={r.execution_id} className="run-row cursor-pointer" data-open={r.execution_id === open || undefined} onClick={() => navigate(runAddress(at, r.execution_id))}>
             <TableCell>
               <RunLink id={r.execution_id} className="primary-cell" onClick={(ev) => ev.stopPropagation()}>
-                {dayClock(r.created_at)}
+                {dayClock(startedAt(r))}
               </RunLink>
               <span className="sub">{triggerLabel(r.triggered_by)}</span>
             </TableCell>
@@ -297,33 +301,36 @@ function Schedules({ p }: { p: Pipeline }) {
         <p className="empty">Runs only on demand. Declare a schedule on the pipeline class to run it on cron.</p>
       ) : (
         <ul className="err-list">
-          {p.schedules.map((s) => (
-            <li key={s.schedule_name} className="items-center">
-              <div>
-                <span className="primary-cell">{s.schedule_name}</span>
-                {s.paused && <Badge variant="outline" className="ml-2 border-warn/30 bg-warn-soft text-warn">Paused</Badge>}
-                <p>
-                  {cronText(s.cron)} <span className="mono dim">{s.cron}</span>
-                  {!s.paused && <span> · next {dayClock(s.next_run_at)}, in {countdown(s.next_run_at)}</span>}
-                </p>
-                <span className="sub">{s.paused ? `${s.paused_reason ?? 'No reason given'} · ${ago(s.paused_at)}` : s.description}</span>
-                {s.last_execution_id && lastRunState(s, runs) && (
-                  <RunLink id={s.last_execution_id} className="mt-2 inline-flex items-center gap-2 no-underline">
-                    <StateBadge state={lastRunState(s, runs)!} /> <span className="dim">{ago(s.last_run_at)}</span>
-                  </RunLink>
+          {p.schedules.map((s) => {
+            const last = lastRunState(s, runs)
+            return (
+              <li key={s.schedule_name} className="items-center">
+                <div>
+                  <span className="primary-cell">{s.schedule_name}</span>
+                  {s.paused && <Badge variant="outline" className="ml-2 border-warn/30 bg-warn-soft text-warn">Paused</Badge>}
+                  <p>
+                    {cronText(s.cron)} <span className="mono dim">{s.cron}</span>
+                    {!s.paused && <span> · next {dayClock(s.next_run_at)}, in {countdown(s.next_run_at)}</span>}
+                  </p>
+                  <span className="sub">{s.paused ? `${s.paused_reason ?? 'No reason given'} · ${ago(s.paused_at)}` : s.description}</span>
+                  {s.last_execution_id && last && (
+                    <RunLink id={s.last_execution_id} className="mt-2 inline-flex items-center gap-2 no-underline">
+                      <StateBadge state={last} /> <span className="dim">{ago(s.last_run_at)}</span>
+                    </RunLink>
+                  )}
+                </div>
+                {s.paused ? (
+                  <Button variant="outline" size="sm" onClick={() => resume(s)}>
+                    <Play /> Resume
+                  </Button>
+                ) : (
+                  <PauseSchedule schedule={s} others={active - 1} button={<Button variant="outline" size="sm" />}>
+                    <Pause /> Pause
+                  </PauseSchedule>
                 )}
-              </div>
-              {s.paused ? (
-                <Button variant="outline" size="sm" onClick={() => resume(s)}>
-                  <Play /> Resume
-                </Button>
-              ) : (
-                <PauseSchedule schedule={s} others={active - 1} button={<Button variant="outline" size="sm" />}>
-                  <Pause /> Pause
-                </PauseSchedule>
-              )}
-            </li>
-          ))}
+              </li>
+            )
+          })}
         </ul>
       )}
     </Card>
@@ -410,8 +417,8 @@ function Configuration({ p }: { p: Pipeline }) {
 }
 
 /** GET /analytics/pipelines/{name}/timeseries, /steps and /errors: ClickHouse history. */
-export function PipelineHistory({ name }: { name: string }) {
-  const p = useStore((s) => s.pipelines.find((x) => x.name === name))!
+function PipelineHistory({ p }: { p: Pipeline }) {
+  const { name } = p
   const executions = useStore((s) => s.executions)
   const { history } = useLevel()
   const maxDays = useMaxRangeDays()

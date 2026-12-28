@@ -28,6 +28,7 @@ def test_runs_with_one_value_go_by_the_bytes_of_their_id(sort, descending):
 def test_a_run_lasts_whole_milliseconds_and_until_now_at_most():
     sql = _sql(sort_value(RunOrder("duration"), datetime(2026, 12, 20)))
     assert sql.count("floor(extract(epoch FROM") == 2
+    assert "CASE WHEN (executions.started_at <= " in sql
     assert "CASE WHEN (executions.completed_at < " in sql
 
 

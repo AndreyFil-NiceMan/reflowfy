@@ -1,11 +1,6 @@
 // The demo's answers of the /analytics/* routes (mockAnalytics.ts), without its code: that is there
-// once the demo is shown. And what the side panels still import from here, until they name the
-// modules themselves.
+// once the demo is shown.
 import { demo, type Demo } from './standIn'
-
-export { rangeAllowed, type RangeKey } from '../lib/range'
-export { kibanaLogsUrl } from '../lib/kibana'
-export { errorsExplorer } from './errorsOfRuns'
 
 export const dailyRuns: Demo['dailyRuns'] = (...args) => demo().dailyRuns(...args)
 export const jobTrace: Demo['jobTrace'] = (...args) => demo().jobTrace(...args)

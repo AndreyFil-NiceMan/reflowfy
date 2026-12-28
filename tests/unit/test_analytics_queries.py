@@ -379,7 +379,7 @@ class TestErrors:
         assert "pw" not in key["sample_message"]
         assert (untyped["error_type"], untyped["over_time"]) == ("unknown", [0, 1, 0, 0])
         [(sql, parameters)] = client.asked  # one read, so the parts add up to the failures
-        assert "ORDER BY failures DESC, error_type\nLIMIT 50" in sql
+        assert sql.endswith("ORDER BY failures DESC, error_type")  # every type, not the first few
         assert "HAVING argMax(outcome, completed_at) = {failed:String}" in sql
         assert parameters["parts"] == 4
         assert parameters["span_ms"] == (WINDOW.end - WINDOW.start).total_seconds() * 1000
@@ -411,6 +411,7 @@ class TestOnePipeline:
             "(job_id, error_type) IN (" in sql
             and "argMaxIf(error_type, completed_at, outcome" in sql
         )
+        assert sql.endswith("ORDER BY failures DESC, error_type")  # every type, not the first few
 
     def test_steps_slowest_first_with_a_skip_rate(self) -> None:
         queries, _ = asking(
@@ -481,6 +482,15 @@ class TestRuns:
         assert row["parent_execution_id"] is None and "pw" not in row["error_message"]
         assert row["started_at"] is None
 
+    def test_the_runs_with_jobs_are_all_but_those_without(self) -> None:
+        queries, client = asking([])
+        queries.executions(WINDOW, RunFilters(jobs=("some",)), RunOrder(), None, limit=5, now=T0)
+        sql, parameters = client.asked[0]
+        without = "(state = {completed:String} AND total_jobs = 0)"
+        assert f"{{without_jobs:String}}) AND {without})" in sql
+        assert f"{{with_jobs:String}}) AND NOT {without})" in sql
+        assert (parameters["jobs"], parameters["with_jobs"]) == (["some"], "some")
+
     def test_a_list_in_another_order_goes_on_after_the_last_value(self) -> None:
         queries, client = asking([])
         order = RunOrder("jobs", descending=False)
@@ -497,6 +507,7 @@ class TestRuns:
             WINDOW, RunFilters(), RunOrder("duration"), None, limit=5, now=T0, idle={}
         )
         sql, parameters = client.asked[0]
+        assert "if(started_at <= {now:DateTime64(3, 'UTC')}, started_at, NULL)" in sql
         assert "least(completed_at, {now:" in sql and parameters["now"] == "2026-12-20 08:00:00.000"
 
     def test_the_time_a_run_lay_ended_is_taken_off_what_it_lasted(self) -> None:

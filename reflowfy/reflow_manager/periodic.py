@@ -1,8 +1,7 @@
 """A background thread that runs one task every N seconds until stopped.
 
-The DLQ scheduler, the cron scheduler and the retention sweeper each carried the
-same ``start`` / ``stop`` / ``_run_loop`` body; this is that body once. The manager's
-own tasks are kept here too: ``launch`` in order, ``running`` to find one, ``stop_all``.
+The loop of every background task of the manager, whose tasks are kept here too:
+``launch`` in order, ``running`` to find one, ``stop_all``.
 """
 
 import logging

@@ -353,7 +353,7 @@ describe('toJob', () => {
       destinations: 2,
       destination_type: 'ApiDestination, KafkaDestination',
     })
-    expect(j.stats.steps).toEqual([{ name: 'add_tax', mode: 'batch', records_in: 0, records_out: 0, duration_ms: 500, concurrency: null, skip_reasons: {} }])
+    expect(j.stats.steps).toEqual([{ name: 'add_tax', mode: 'batch', records_in: null, records_out: null, duration_ms: 500, concurrency: null, skip_reasons: {} }])
     expect(
       live.toJob(jobRow({
         job_id: 'j2',
@@ -493,9 +493,9 @@ describe('read', () => {
     expect(api.sent('GET', /\/jobs$/)[1].query).toEqual({ offset: '0', limit: '25', compact: 'true' })
     expect(await live.read.errors('e-done-0002')).toHaveLength(1)
     expect(api.sent('GET', /\/errors$/)[0].query).toEqual({ group: 'error_type' })
-    // The last 24 hours: null from a manager without the route.
-    expect(await live.read.day()).toBeNull()
-    // Only a 404 is a manager without the route: any other failure must not read as one.
+    // A failure of any kind, a 404 too, must not read as a day.
+    api.db.day = null
+    await expect(live.read.day()).rejects.toThrow('Not Found')
     const again = api.fail('GET', /^\/stats\/errors$/, 502, {})
     await expect(live.read.day()).rejects.toThrow('The manager is unavailable')
     again()

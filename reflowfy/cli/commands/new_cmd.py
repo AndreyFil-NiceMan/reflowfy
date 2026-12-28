@@ -1,11 +1,20 @@
 """Scaffold new Reflowfy components."""
 
+import json
 import keyword
 from pathlib import Path
 
 import typer
 
-from reflowfy.cli.project import components_dir, not_in_project
+from reflowfy.cli.project import (
+    DEFAULT_MODULE,
+    components_dir,
+    not_in_project,
+    pipeline_module,
+    pipelines_dir,
+)
+from reflowfy.cli.utils import console
+from reflowfy.core.text_file import write_file
 
 
 def _folder(kind: str) -> Path:
@@ -13,11 +22,9 @@ def _folder(kind: str) -> Path:
     nothing written: a second src/ made there is one the services never load."""
     base = components_dir()
     if base is None:
-        from reflowfy.cli.utils import console
-
         console.print(f"❌ {not_in_project()}", style="red", markup=False, soft_wrap=True)
         raise typer.Exit(1)
-    return base / kind
+    return pipelines_dir(base) if kind == "pipeline" else base / f"{kind}s"
 
 
 def check_name(name: str, what: str) -> None:
@@ -27,8 +34,6 @@ def check_name(name: str, what: str) -> None:
     (``core.registry`` refuses ``café``). Exits 2 (a usage error) with nothing written."""
     if name.isascii() and name.isidentifier() and not keyword.iskeyword(name):
         return
-    from reflowfy.cli.utils import console
-
     console.print(
         f"❌ {name!r} is not a valid {what} name: use English letters, digits and underscores, "
         "not starting with a digit, and not a Python keyword (e.g. my_pipeline).",
@@ -40,18 +45,14 @@ def check_name(name: str, what: str) -> None:
 def _write_component(kind: str, name: str, content: str) -> None:
     """Write a new ``kind`` (pipeline, source…) called ``name``. Exits when the name cannot be
     used, this is no project or the file is there already."""
-    from rich.console import Console
-
-    console = Console()
-
     check_name(name, kind)
-    target = _folder(f"{kind}s") / f"{name}.py"
+    target = _folder(kind) / f"{name}.py"
     if target.exists():
         console.print(f"⚠️  File already exists: {target}", style="yellow")
         raise typer.Exit(1)
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content)
+    write_file(target, content)
     console.print(f"✅ Created {kind}: {target}", style="green")
 
 
@@ -70,6 +71,11 @@ def _pipeline_test(name: str, push: bool = False) -> str:
     else:
         how = "# `records` replaces the pipeline's source, so define_source is not called."
         expected = '[{"data": {"id": 1, "name": "example"}}]'
+    module = pipeline_module()
+    imports = looks_in = ""
+    if module != DEFAULT_MODULE:  # pytest does not read .env, where the command found it
+        imports = "import os\n\n"
+        looks_in = f'\nos.environ.setdefault("PIPELINE_MODULE", {json.dumps(module)})\n'
     return f'''"""
 Tests for the {name} pipeline. Run them with:  uv run pytest
 (needs reflowfy[test] in the dev dependencies; if it is not there yet:
@@ -80,10 +86,10 @@ records you give it, and keeps what it would have sent in memory: no Docker,
 Kafka or database.
 """
 
-import pytest
+{imports}import pytest
 
 from reflowfy.testing import assert_ok, run_pipeline
-
+{looks_in}
 
 def test_{name}_on_sample_records():
     {how}
@@ -286,10 +292,6 @@ def register(app: typer.Typer) -> None:
         ),
     ) -> None:
         """Create a new pipeline file."""
-        from rich.console import Console
-
-        console = Console()
-
         class_name = "".join(word.capitalize() for word in name.split("_"))
         if not class_name.endswith("Pipeline"):
             class_name += "Pipeline"
@@ -306,7 +308,7 @@ def register(app: typer.Typer) -> None:
         test_file = Path("tests") / f"test_{name}.py"
         if not test_file.exists():
             test_file.parent.mkdir(parents=True, exist_ok=True)
-            test_file.write_text(_pipeline_test(name, push))
+            write_file(test_file, _pipeline_test(name, push))
             console.print(f"✅ Created test: {test_file}  (run: uv run pytest)", style="green")
 
     @new_app.command(name="source")

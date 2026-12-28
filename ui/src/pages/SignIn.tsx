@@ -1,12 +1,12 @@
 import { useState, type FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Eye, EyeOff, KeyRound } from 'lucide-react'
+import { KeyRound } from 'lucide-react'
 import { TOKEN_KEY } from '../api/client'
 import { refusal, signIn, useStore } from '../api/store'
 import { Logo } from '../components/bits'
+import { TokenInput } from '../components/TokenInput'
 import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
 import { Card } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 
 /**
@@ -22,7 +22,6 @@ export function SignIn() {
   const asked = search.get('to') ?? '/'
   const to = /^\/(?!\/|sign-in)/.test(asked) ? asked : '/'
   const [token, setToken] = useState('')
-  const [show, setShow] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const source = useStore((s) => s.source)
@@ -63,25 +62,17 @@ export function SignIn() {
         </div>
         <Field>
           <FieldLabel htmlFor="token">API token</FieldLabel>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <Input
-              id="token"
-              className="mono"
-              type={show ? 'text' : 'password'}
-              autoComplete="off"
-              autoFocus
-              value={token}
-              aria-invalid={Boolean(error)}
-              aria-describedby="token-hint"
-              onChange={(e) => {
-                setToken(e.target.value)
-                setError('')
-              }}
-            />
-            <Button type="button" variant="outline" size="icon" aria-label={show ? 'Hide token' : 'Show token'} onClick={() => setShow((s) => !s)}>
-              {show ? <EyeOff /> : <Eye />}
-            </Button>
-          </div>
+          <TokenInput
+            id="token"
+            autoFocus
+            value={token}
+            aria-invalid={Boolean(error)}
+            aria-describedby="token-hint"
+            onChange={(e) => {
+              setToken(e.target.value)
+              setError('')
+            }}
+          />
           {error ? (
             <FieldError id="token-hint">
               {error}

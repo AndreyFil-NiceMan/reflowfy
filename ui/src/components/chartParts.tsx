@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { Execution } from '../api/types'
 import { clock, dayClock, duration, num, short, triggerLabel } from '../lib/format'
 import { jobCount, noJobs } from '../lib/noJobs'
-import { DAY, HOUR, MIN, finishAt, lasted, reopenedAt, startOf, stepFor, ticks, type Window } from '../lib/timeline'
+import { DAY, HOUR, MIN, finishAt, lengthOf, reopenedAt, startOf, stepFor, ticks, type Window } from '../lib/timeline'
 
 export const at = (t: number) => {
   const text = dayClock(new Date(t).toISOString())
@@ -92,7 +92,7 @@ export function runFacts(e: Execution, now: number): (Fact | false)[] {
   const retried = reopenedAt(e)
   return [
     ['Started', `${at(startOf(e))}, ${triggerLabel(e.triggered_by).toLowerCase()}`],
-    [e.completed_at ? 'Took' : 'Running for', duration(lasted(e, now))],
+    [e.completed_at ? 'Took' : 'Running for', duration(lengthOf(e, now))],
     retried !== null && ['Retried', at(retried)],
     ['Jobs', noJobs(e) ? jobCount(e) : `${num(e.jobs.completed + e.jobs.deduplicated + e.jobs.failed)} of ${num(e.total_jobs)}`],
     e.jobs.failed > 0 && ['Failed jobs', bad(e.jobs.failed)],

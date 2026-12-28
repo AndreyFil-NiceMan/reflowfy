@@ -9,7 +9,7 @@ from sqlalchemy import func, case, desc
 
 from reflowfy.contracts import ErrorReport, JobsTimeline, Overview
 from reflowfy.reflow_manager.database import DBRoute, get_db
-from reflowfy.reflow_manager.execution import live_rows
+from reflowfy.reflow_manager.execution import live_job_counts, live_rows
 from reflowfy.store.models import Execution, Job, DLQJob, DLQJobArchive
 from reflowfy.store.states import DLQStatus, ExecutionState, JobState
 from reflowfy.core.secrets import mask_error_text
@@ -262,16 +262,19 @@ def get_pipeline_detail(
         pipeline_name: Name of the pipeline
         limit: Number of recent executions to return (default 10)
     """
-    # Check pipeline exists in execution history
-    exec_count = (
-        db.query(func.count(Execution.execution_id))
+    exec_rows = (
+        db.query(
+            Execution.state,
+            func.count(Execution.execution_id),
+        )
         .filter(
             Execution.pipeline_name == pipeline_name,
         )
-        .scalar()
+        .group_by(Execution.state)
+        .all()
     )
 
-    if exec_count == 0:
+    if not exec_rows:
         # No executions yet — try the pipeline registry for static metadata
         from reflowfy.core.registry import pipeline_registry
 
@@ -294,18 +297,6 @@ def get_pipeline_detail(
             **{k: v for k, v in pipeline_meta.items() if k != "name"},
         }
 
-    exec_rows = (
-        db.query(
-            Execution.state,
-            func.count(Execution.execution_id),
-        )
-        .filter(
-            Execution.pipeline_name == pipeline_name,
-        )
-        .group_by(Execution.state)
-        .all()
-    )
-
     executions_by_state: Dict[str, Any] = {}
     total_executions = 0
     for state, count in exec_rows:
@@ -325,12 +316,12 @@ def get_pipeline_detail(
         .filter(
             Execution.pipeline_name == pipeline_name,
         )
-        .first()
+        .one()
     )
 
-    total_jobs = job_row.total_jobs if job_row else 0
-    jobs_completed = int(job_row.jobs_completed or 0) if job_row else 0
-    jobs_failed = int(job_row.jobs_failed or 0) if job_row else 0
+    total_jobs = job_row.total_jobs
+    jobs_completed = int(job_row.jobs_completed or 0)
+    jobs_failed = int(job_row.jobs_failed or 0)
 
     recent = (
         db.query(Execution)
@@ -390,6 +381,9 @@ def get_failure_stats(
 
     failed_execs = query.order_by(desc(Execution.completed_at)).limit(limit).all()
 
+    # From the jobs, as in every other list of runs: the row's own counter stays behind.
+    live = live_job_counts(db, [ex.execution_id for ex in failed_execs])
+
     failed_executions: List[Dict[str, Any]] = []
     for ex in failed_execs:
         failed_executions.append(
@@ -398,7 +392,7 @@ def get_failure_stats(
                 "pipeline_name": ex.pipeline_name,
                 "error_message": mask_error_text(ex.error_message),
                 "total_jobs": ex.total_jobs,
-                "jobs_failed": ex.jobs_failed,
+                "jobs_failed": live[ex.execution_id]["jobs_failed"],
                 "created_at": ex.created_at.isoformat() if ex.created_at else None,
                 "completed_at": ex.completed_at.isoformat() if ex.completed_at else None,
             }
@@ -469,6 +463,17 @@ def get_error_groups(
 # ===== 5. DLQ Statistics =====
 
 
+def _dlq_entry(pipeline_name: str) -> Dict[str, Any]:
+    """A pipeline's part of ``GET /stats/dlq`` before anything is counted."""
+    return {
+        "pipeline_name": pipeline_name,
+        **{dlq_status: 0 for dlq_status in DLQStatus.ALL},
+        "archived": 0,
+        "avg_retry_count": 0.0,
+        "oldest_pending_at": None,
+    }
+
+
 @router.get("/dlq")
 def get_dlq_stats(
     pipeline_name: Optional[str] = None,
@@ -523,22 +528,13 @@ def get_dlq_stats(
     # the pipeline's figure covers all of its jobs, not whichever status came last.
     retry_totals: Dict[str, List[float]] = {}  # pipeline -> [sum of retries, job count]
     for pname, dlq_status, count, avg_retry, oldest in pipeline_rows:
-        if pname not in pipeline_map:
-            pipeline_map[pname] = {
-                "pipeline_name": pname,
-                **{dlq_status: 0 for dlq_status in DLQStatus.ALL},
-                "archived": 0,
-                "avg_retry_count": 0.0,
-                "oldest_pending_at": None,
-            }
-        p = pipeline_map[pname]
-        if dlq_status in p:
-            p[dlq_status] = count
+        p = pipeline_map.setdefault(pname, _dlq_entry(pname))
+        p[dlq_status] = count
         if avg_retry is not None:
             totals = retry_totals.setdefault(pname, [0.0, 0])
             totals[0] += float(avg_retry) * count
             totals[1] += count
-            p["avg_retry_count"] = round(totals[0] / totals[1], 1) if totals[1] else 0.0
+            p["avg_retry_count"] = round(totals[0] / totals[1], 1)
         if dlq_status == DLQStatus.PENDING and oldest:
             p["oldest_pending_at"] = oldest.isoformat()
 
@@ -555,16 +551,7 @@ def get_dlq_stats(
     ).all()
 
     for pname, count in archived_by_pipeline:
-        if pname in pipeline_map:
-            pipeline_map[pname]["archived"] = count
-        else:
-            pipeline_map[pname] = {
-                "pipeline_name": pname,
-                **{dlq_status: 0 for dlq_status in DLQStatus.ALL},
-                "archived": count,
-                "avg_retry_count": 0.0,
-                "oldest_pending_at": None,
-            }
+        pipeline_map.setdefault(pname, _dlq_entry(pname))["archived"] = count
 
     return {
         "total_dlq_jobs": total_dlq_jobs,

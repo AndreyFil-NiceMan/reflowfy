@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -983,6 +983,31 @@ def test_a_database_error_while_settling_is_retried_by_the_loop(
 
 
 # ----- run_pipeline_jobs ------------------------------------------
+
+
+def test_a_database_error_reading_the_depth_ends_the_plan(db, engine, monkeypatch):
+    """The run was planned as depth 0, so its chain of runs passed the depth limit."""
+    pipeline_registry.register(_CountedPlan())
+    _execution(db, state="pending", plan_complete=False, depth=3)
+    runner = _runner(db)
+    saved_rate = runner.execution_manager.set_record_rate_limit
+
+    def fail_once(_conn, _cursor, statement, *_):
+        if "executions.depth" in statement:
+            event.remove(engine, "before_cursor_execute", fail_once)
+            raise _db_error()
+
+    def then_fail(execution_id, rate):  # the depth is the next thing the planner reads
+        saved_rate(execution_id, rate)
+        event.listen(engine, "before_cursor_execute", fail_once)
+
+    monkeypatch.setattr(runner.execution_manager, "set_record_rate_limit", then_fail)
+
+    with pytest.raises(OperationalError):
+        runner.run_pipeline_jobs("e", _CountedPlan.name, {"n": 1})
+
+    db.rollback()
+    assert db.query(Job).count() == 0
 
 
 def test_run_pipeline_jobs_for_an_unregistered_pipeline_raises_and_releases_the_lease(

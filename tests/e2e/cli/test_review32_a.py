@@ -763,6 +763,15 @@ def test_the_starter_test_xfails_only_on_the_stubs_own_error(project: Project) -
     stub = project.pytest(starter)
     assert stub.code == 0 and "1 xfailed" in stub.out, str(stub)
 
+    # The services' folder is another one: only .env says so, and pytest does not read it.
+    (project.path / "src/etl/flows").mkdir(parents=True)
+    with (project.path / ".env").open("a") as env_file:
+        env_file.write("\nPIPELINE_MODULE=etl.flows\n")
+    moved = project.cli("new", "pipeline", "cli_r32a_flow", "--push")
+    assert moved.code == 0 and "src/etl/flows/cli_r32a_flow.py" in moved.out, str(moved)
+    found = project.pytest("tests/test_cli_r32a_flow.py")
+    assert found.code == 0 and "1 xfailed" in found.out, str(found)
+
     # Another failure of the pipeline is a failure of its test, not an expected one.
     path = project.path / "src/pipelines/cli_r32a_new.py"
     stub_error = 'raise PipelineError("define_destination is not implemented for cli_r32a_new")'

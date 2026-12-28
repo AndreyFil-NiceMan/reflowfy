@@ -176,7 +176,7 @@ The same roles on a blue-black ground: cards are a step lighter than the ground,
 
 ## Typography
 
-**UI Font:** Geist Variable (fallback system-ui, sans-serif), the font of shadcn/ui; `--font-cond` is an alias of it. Both fonts are in the bundle (`@fontsource-variable`), so the console needs no internet.
+**UI Font:** Geist Variable (fallback system-ui, sans-serif), the font of shadcn/ui. Both fonts are in the bundle (`@fontsource-variable`), so the console needs no internet.
 **Mono Font:** JetBrains Mono Variable (fallback ui-monospace, SFMono-Regular, monospace), with ligatures and contextual alternates off so `>=` stays two characters.
 
 Tabular figures are on for the whole document (`font-feature-settings: 'tnum' 1` on `html`).

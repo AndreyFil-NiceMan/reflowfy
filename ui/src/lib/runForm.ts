@@ -72,7 +72,7 @@ function givenEmpty(x: PipelineParameter, v: unknown, nullable: boolean): string
 
 const boolField = (x: PipelineParameter, v: unknown): string | boolean => (unsetBool(x) ? (v === undefined ? '' : String(asBool(v))) : asBool(v))
 
-export function initialValues(p: Pipeline, from: Record<string, unknown> | undefined): Values {
+function initialValues(p: Pipeline, from: Record<string, unknown> | undefined): Values {
   const v: Values = {}
   for (const x of p.parameters) {
     const prior = from?.[x.name]
@@ -184,7 +184,7 @@ const LIMIT_MIN = 0.001
 const LIMIT_MAX = 1_000_000_000
 
 /** A limit as typed: null when empty (the pipeline's own), or why it is not one. */
-function readLimit(text: string, unit: 'jobs' | 'records'): { value: number | null; error: string | null } {
+export function readLimit(text: string, unit: 'jobs' | 'records'): { value: number | null; error: string | null } {
   const s = text.trim()
   if (!s) return { value: null, error: null }
   const n = Number(s)

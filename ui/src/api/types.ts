@@ -106,7 +106,7 @@ export interface Execution {
   execution_id: string
   pipeline_name: string
   state: ExecutionState
-  /** null: the manager does not record it yet (BACKEND_GAPS P1). */
+  /** null: not planned yet, or a run from before the manager recorded it. */
   mode: ExecutionMode | null
   /** null: not known (a live run with no parent, schedule or DLQ entry pointing at it). */
   triggered_by: Trigger | null
@@ -145,7 +145,7 @@ export interface Execution {
   error_message: string | null
   runtime_params: Record<string, unknown>
   /** Jobs finished per minute, oldest first: `/stats` jobs_per_minute when live (the last 30
-   * minutes); until /stats answers, what the list polls saw. */
+   * minutes); empty until /stats answers. */
   rate_history: number[]
   /** What the record rate limit did to its jobs so far; null without one, or until /stats. */
   record_rate: { jobs_waited: number; wait_seconds: number } | null
@@ -161,8 +161,9 @@ export interface StepStat {
   name: string
   /** The worker's StepMode (sync, async, per_record, …); 'batch' is the demo data's. */
   mode: 'batch' | 'sync' | 'per_record' | 'async' | 'skipped' | 'route' | 'validate'
-  records_in: number
-  records_out: number
+  /** null: an older worker did not count them. */
+  records_in: number | null
+  records_out: number | null
   duration_ms: number
   concurrency: number | null
   skip_reasons: Record<string, number>
@@ -264,6 +265,9 @@ export interface RunOptions {
   reason: string | null
 }
 
+/** The limits to change on a run that is going on; one left out keeps its rate, 0 lifts it. */
+export type LimitChange = Partial<Record<'rate_limit' | 'record_rate_limit', number>>
+
 export interface DlqJob extends RunOptions {
   job_id: string
   pipeline_name: string
@@ -305,7 +309,6 @@ export interface WorkerProcess {
   heartbeat_at: string | null
   partitions: number[]
   current_job_id: string | null
-  current_execution_id: string | null
   /** Deliveries by outcome (completed, failed, redelivered, superseded, ...). */
   job_outcomes: Record<string, number>
 }

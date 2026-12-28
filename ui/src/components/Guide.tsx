@@ -42,7 +42,7 @@ function useSpot(name: string | null, key: string) {
       const el = name === null ? null : document.querySelector<HTMLElement>(`[data-guide="${name}"]`)
       if (el && !scrolled) {
         scrolled = true
-        el.scrollIntoView?.({ block: el.offsetHeight > window.innerHeight * 0.6 ? 'start' : 'center' })
+        el.scrollIntoView({ block: el.offsetHeight > window.innerHeight * 0.6 ? 'start' : 'center' })
       }
       const r = el?.getBoundingClientRect()
       const box = r ? { top: r.top, left: r.left, width: r.width, height: r.height } : null

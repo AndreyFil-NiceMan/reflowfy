@@ -9,6 +9,7 @@ import { useHistory } from '../api/useHistory'
 import { stringify } from '../lib/exactJson'
 import { duration, fullTime, num, plural } from '../lib/format'
 import { attemptsOf, jobSteps, optionalFailed, recordsOf, type StepRow } from '../lib/jobSteps'
+import { isJobOver } from '../lib/states'
 import { CopyText, StateBadge } from './bits'
 import { useLevel } from './levels'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -20,8 +21,6 @@ const notArrived = (t: JobTrace | null) => (t && !t.available && t.trace_id ? 5_
 
 /** A step may take microseconds; "0 ms" would read as nothing happened. */
 const took = (ms: number) => (ms < 1 ? '<1 ms' : duration(ms))
-
-const FINISHED = new Set(['completed', 'failed', 'deduplicated', 'cancelled'])
 
 /** What one job did, attempt by attempt. `runs`: the job as it is now, or, for a run read from
  * the history, each finished attempt it holds, newest first (no batch, source slice or message:
@@ -139,7 +138,7 @@ export function JobDetail({ runs, pipelineName }: { runs: Job[]; pipelineName?: 
               <Fragment key={name}>
                 <dt>{name}</dt>
                 <dd className="num">
-                  {num(v.runs)} {v.runs === 1 ? 'run' : 'runs'}
+                  {plural(v.runs, 'run')}
                   {v.records !== null && ` · ${plural(v.records, 'record')}`}
                 </dd>
               </Fragment>
@@ -207,7 +206,7 @@ export function JobDetail({ runs, pipelineName }: { runs: Job[]; pipelineName?: 
 }
 
 function noSteps(own: Job | null, last: boolean, telemetry: boolean, trace: { loading: boolean; error: string | null } | null): string {
-  if (own && last && !FINISHED.has(own.state)) return own.state === 'running' ? 'Running now. Its steps are saved when it ends.' : 'This job has not run yet.'
+  if (own && last && !isJobOver(own.state)) return own.state === 'running' ? 'Running now. Its steps are saved when it ends.' : 'This job has not run yet.'
   if (own?.state === 'cancelled' && own.attempts === 0) return 'Cancelled before it ran.'
   if (own) return 'No step was saved for this attempt.'
   if (!telemetry) return 'The steps of an earlier attempt come from its trace, and tracing is off on this deployment.'

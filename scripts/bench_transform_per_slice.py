@@ -96,7 +96,8 @@ async def _run(url: str, records: int, per_slice: Optional[bool]) -> None:
         db.flush()
         db.add(Job(job_id=run, execution_id=run, state="pending", job_payload={}))
         db.commit()
-        RateLimiter(db).set_bucket_rate(record_bucket_key(BenchSlices.name, run), 5)
+        bucket = record_bucket_key(BenchSlices.name, run)
+        RateLimiter(db).set_bucket_rate(bucket, 5)
         watch = _Watch(engine)
         watch.start()
         worker = WorkerExecutor(database_url=url)
@@ -118,7 +119,7 @@ async def _run(url: str, records: int, per_slice: Optional[bool]) -> None:
             peaks.append(round(watch.peak))
             # Due now, its token there: the resume is measured, not the wait for it.
             db.query(Job).filter_by(job_id=run).update({"next_attempt_at": None})
-            db.query(RateLimitState).update({"tokens": 1})
+            db.query(RateLimitState).filter_by(pipeline_name=bucket).update({"tokens": 1})
             db.commit()
         sent = db.query(Job.parked_sent).filter_by(job_id=run).scalar()
         assert sent == 2, f"both deliveries send one record, not {sent}"
@@ -130,6 +131,7 @@ async def _run(url: str, records: int, per_slice: Optional[bool]) -> None:
             {"id": run},
         ).scalar()
         db.query(Job).filter_by(job_id=run).delete()
+        db.query(RateLimitState).filter_by(pipeline_name=bucket).delete()
         db.query(Execution).filter_by(execution_id=run).delete()
         db.commit()
     engine.dispose()

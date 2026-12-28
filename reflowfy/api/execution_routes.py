@@ -75,7 +75,9 @@ async def list_executions(
     pipeline: Optional[List[str]] = Query(None, description="One pipeline; repeat it for more"),
     state: Optional[str] = None,
     triggered_by: Optional[str] = None,
-    jobs: Optional[str] = Query(None, description="failed, none (completed without jobs), or both"),
+    jobs: Optional[str] = Query(
+        None, description="failed, none (completed without jobs), some (all but those), or several"
+    ),
     id_prefix: Optional[str] = Query(None, alias="id", max_length=255),
     since: Optional[datetime] = None,
     until: Optional[datetime] = None,

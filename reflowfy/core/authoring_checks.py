@@ -18,6 +18,8 @@ from pathlib import Path
 from traceback import FrameSummary, extract_tb
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set
 
+from reflowfy.core.secrets import mask_url_passwords_in_text
+
 #: How alike a name must be to a framework one to be its misspelling: ``ratelimit`` and
 #: ``rate_limt`` are, ``max_rate_limit`` and ``my_rate_limit`` are names of their own.
 _ALIKE = 0.9
@@ -329,9 +331,9 @@ def failure_reason(exc: BaseException, path: str = "") -> str:
 
     The line is the last one of the project's own code, named with its file unless that is
     ``path``: the traceback around it is importlib's or reflowfy's. A ``SyntaxError``
-    already names its line.
+    already names its line. The password of a URL the message quotes is masked.
     """
-    text = f"{type(exc).__name__}: {exc}"
+    text = mask_url_passwords_in_text(f"{type(exc).__name__}: {exc}") or ""
     if isinstance(exc, SyntaxError):
         return text
     own = [

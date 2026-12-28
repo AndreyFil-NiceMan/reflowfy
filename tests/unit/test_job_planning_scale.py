@@ -72,7 +72,8 @@ def _plan(ids, pipeline_name=_TinyIdPipeline.name, **params):
     """Run Phase 1 of the planner; return the rows it would insert."""
     runner = PipelineRunner(
         execution_manager=MagicMock(
-            **{"get_rate_limit.return_value": None, "get_record_rate_limit.return_value": None}
+            get_depth=MagicMock(return_value=0),
+            **{"get_rate_limit.return_value": None, "get_record_rate_limit.return_value": None},
         ),
         job_manager=MagicMock(),
         dispatcher=MagicMock(),
@@ -198,9 +199,9 @@ class TestPushPipelineOnUnifiedPlanner:
         assert pipeline.validate_parameters({"records": []}) == [
             "Parameter 'records' must not be empty"
         ]
-        assert "Parameter 'records' must be a list" in pipeline.validate_parameters(
-            {"records": "1,2"}
-        )
+        assert pipeline.validate_parameters({"records": "1,2"}) == [
+            "Parameter 'records' must be array, got str"
+        ]
         assert pipeline.validate_parameters({}) == ["Missing required parameter: records"]
 
 

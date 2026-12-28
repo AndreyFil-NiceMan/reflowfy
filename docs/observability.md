@@ -47,9 +47,11 @@ deploy by setting `ENVIRONMENT=staging` in `.env`: `reflowfy deploy` sends it, a
 ## Metrics → Prometheus / Grafana
 
 `GET /metrics` on api (`:8000`) and reflow-manager (`:8001`); the worker runs a
-standalone exporter on `METRICS_PORT` (`:9100`). `docker compose up` starts
+standalone exporter on `METRICS_PORT` (`:9100`). In this repository,
+`docker compose -f deploy/observability/docker-compose.yml up -d` starts
 Prometheus (`:9090`) and Grafana (`:3000`, anonymous admin) with the
-**Reflowfy Overview** dashboard auto-provisioned.
+**Reflowfy Overview** dashboard auto-provisioned; they read the services that
+`reflowfy run` started on the same machine.
 
 ## Traces → Elastic APM
 
@@ -108,7 +110,7 @@ in its `stats` (`GET /executions/{id}/jobs`); with `job_retry`, each `error_hist
 `trace_id` of the run that failed. A process sends the spans it still holds when it
 stops.
 
-`docker compose` includes an `apm-server` service wired to the existing Elasticsearch.
+The APM Server is yours to run: no compose file here starts one.
 
 ## High volume (≈500k jobs/hr ≈ 139 jobs/sec)
 

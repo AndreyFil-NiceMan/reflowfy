@@ -12,13 +12,14 @@ assert spec and spec.loader
 feature_plan = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(feature_plan)
 
-MAP = {"plan": "docs/plans/sql.md"}
+MAP = {"plan": "docs/plans/sql.md", "step": 1}
 
 
 def finished() -> str:
     text = feature_plan.template()
     text = re.sub(r"\| <works.*?> \| <what happens> \|", "| works | As with any other. |", text)
     text = re.sub(r"<pass, or open.*?>", "pass", text)
+    text = re.sub(r"^<1\. .*>$", "1. All of it.", text, flags=re.M)
     return re.sub(r"^<.*>$", "Written.", text, flags=re.M)
 
 
@@ -51,6 +52,8 @@ def test_a_finished_plan_lacks_nothing():
         ("| DLQ | works | As with any other. |", "| DLQ | works | |", "'DLQ': say what"),
         ("- skeptic: pass", "- skeptic: fail", "reader 'skeptic'"),
         ("## The user story\n\nWritten.", "```\n## The user story\nx\n```", "The user story"),
+        ("1. All of it.", "All of it at once.", "'## The steps': a line"),
+        ("1. All of it.", "1. The table.\n3. The rest.", "'## The steps': a line"),
     ],
 )
 def test_what_is_missing_is_named(old, new, said):
@@ -68,6 +71,14 @@ def test_a_map_needs_a_plan_the_user_approved(plan):
     draft = plan.read_text()
     plan.write_text(draft.replace("draft", "approved by the user on 2026-12-27"))
     assert feature_plan.problems_of_map(MAP) == []
+
+
+@pytest.mark.parametrize("step", [None, 0, 3, "1"])
+def test_a_map_says_which_step_of_the_plan_it_is(plan, step):
+    text = plan.read_text().replace("draft", "approved by the user on 2026-12-27")
+    plan.write_text(text.replace("1. All of it.", "1. The table.\n2. The rest."))
+    assert "which of its steps" in feature_plan.problems_of_map({**MAP, "step": step})[0]
+    assert feature_plan.problems_of_map({**MAP, "step": 2}) == []
 
 
 def test_a_map_without_a_plan_says_why(plan):
@@ -94,6 +105,12 @@ def test_new_writes_a_plan_and_never_over_another(tmp_path, monkeypatch):
     assert feature_plan.main(["new", path]) == 1
     assert feature_plan.main(["check", path]) == 1
     assert (tmp_path / path).is_file()
+
+
+def test_a_plan_that_does_not_exist_is_said_in_one_line(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(feature_plan, "ROOT", tmp_path)
+    assert feature_plan.main(["check", "docs/plans/none.md"]) == 1
+    assert "no such file" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("command", ["new", "check"])

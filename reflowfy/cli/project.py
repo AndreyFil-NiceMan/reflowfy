@@ -1,7 +1,5 @@
-"""What `build`, `deploy`, `check` and `init` agree on about a Reflowfy project.
-
-The image names, the Helm release, the registry requirement and where a bundled
-template is found used to be written into each command separately.
+"""What `build`, `deploy`, `check` and `init` agree on about a Reflowfy project:
+the image names, the Helm release, the registry requirement and where a template is found.
 """
 
 import os
@@ -16,6 +14,9 @@ from reflowfy.cli.utils import console, get_package_path
 #: The Helm release every command installs or inspects.
 RELEASE = "reflowfy"
 DEFAULT_PROJECT = "reflowfy"
+
+#: The package of a project's pipelines, unless PIPELINE_MODULE names another.
+DEFAULT_MODULE = "pipelines"
 
 #: Image name per service, and the Dockerfile.<service> it is built from.
 IMAGES: Dict[str, str] = {
@@ -35,23 +36,45 @@ def require_registry(registry: Optional[str]) -> str:
     if registry:
         return registry
     console.print("❌ Registry is required. Set --registry or REGISTRY in .env", style="red")
-    if not Path(".env").exists():
-        console.print("⚠️  No .env file found in current directory.", style="yellow")
+    if not project_file(Path("."), ".env").exists():
+        console.print("⚠️  No .env file found in this folder or one above it.", style="yellow")
     raise typer.Exit(code=1)
 
 
+def project_file(root: Path, name: str) -> Path:
+    """The settings file ``name`` of the project at or above ``root``: ``root``'s own, else the
+    one beside the nearest ``.env`` above it, which is the one in use. May not exist."""
+    own = root / name
+    folder = root.absolute()
+    above = (up / name for up in folder.parents if (up / ".env").is_file())
+    return own if own.exists() or (root / ".env").is_file() else next(above, own)
+
+
 def template_path(name: str) -> Path:
-    """A file under ``reflowfy/templates``: the installed package's, else the source
-    tree's (running from a checkout). May not exist; callers check."""
-    bundled = get_package_path() / "templates" / name
-    return bundled if bundled.exists() else Path("reflowfy/templates") / name
+    """A file under ``reflowfy/templates``: may not exist; callers check."""
+    return get_package_path() / "templates" / name
+
+
+def dockerfile_path(service: str) -> Path:
+    """The Dockerfile one service is built from: the project's own, else the package's."""
+    own = Path(f"Dockerfile.{service}")
+    return own if own.exists() else template_path(own.name)
+
+
+def pipeline_module() -> str:
+    """The package that the services load pipelines from; a blank setting is none."""
+    return os.getenv("PIPELINE_MODULE") or DEFAULT_MODULE
+
+
+def pipelines_dir(base: Path) -> Path:
+    """The folder of `pipeline_module` under ``base``."""
+    return base.joinpath(*pipeline_module().split("."))
 
 
 def _has_pipelines(folder: Path) -> bool:
     """Whether the services would find a project's pipelines in ``folder``."""
-    module = os.getenv("PIPELINE_MODULE", "pipelines")
     try:
-        return folder.joinpath(*module.split(".")).is_dir()
+        return pipelines_dir(folder).is_dir()
     except OSError:  # a folder of somebody else's
         return False
 

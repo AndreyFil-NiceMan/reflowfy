@@ -49,7 +49,6 @@ E2E_IBM_MQ_REST_URL="https://localhost:9444"
 E2E_MANAGER_URL="http://localhost:8002"
 E2E_API_URL="http://localhost:8003"
 
-# One partition each: the concurrency test checks that concurrency=1 keeps order;
 # e2e-rd-*: one @destination(per_record=True) job writes to all three
 # (tests/e2e/destinations/test_record_destination.py).
 # NAME or NAME:PARTITIONS. reflow.jobs has 6, one per worker of the distributed stack, so
@@ -213,6 +212,48 @@ add_ibm_mq_client() {
     }
 }
 
+# prepare_base_dockerfile <build context> [wheel in it]
+#
+# Copies the repo's Dockerfile.base to the context and swaps its PyPI install (the
+# templated RUN line) for reflowfy's dependencies from the repo's uv.lock, then the wheel
+# if there is one. The dependencies are a layer of their own, before the wheel, which is
+# new on every run: they are installed again only when uv.lock changes. The wheel is
+# installed with its dependencies resolved (not --no-deps), so a requirement the lock
+# does not satisfy is still installed rather than silently missing.
+prepare_base_dockerfile() {
+    local context=$1 wheel=${2:-} requirements=e2e-requirements.txt install
+    cp "$PROJECT_ROOT/Dockerfile.base" "$context/" || return 1
+    uv export --project "$PROJECT_ROOT" --frozen --no-dev --extra clickhouse --extra ibmmq --extra rabbitmq --no-emit-project --no-hashes \
+        --no-header --quiet -o "$context/$requirements" || {
+        log_error "uv export failed (is uv.lock in sync with pyproject.toml?)"
+        return 1
+    }
+    # s3_source's optional dependency: the S3 tests read from the e2e-s3 server.
+    echo "boto3>=1.34.0" >> "$context/$requirements"
+    install="COPY $requirements /tmp/$requirements\nRUN \1uv pip install -r /tmp/$requirements"
+    if [ -n "$wheel" ]; then
+        install+="\nCOPY $wheel /tmp/$wheel\nRUN \1uv pip install /tmp/$wheel"
+    fi
+    sed -i "s|^RUN \(.*\)uv pip install \"reflowfy.*|$install|" "$context/Dockerfile.base"
+    grep -q "uv pip install -r /tmp/$requirements" "$context/Dockerfile.base" || {
+        log_error "Could not rewrite Dockerfile.base's install line (did it change shape?)"
+        return 1
+    }
+    add_ibm_mq_client "$context"
+}
+
+# build_base_image <build context> <tag>
+#
+# E2E_PYTHON_IMAGE / E2E_UV_IMAGE swap the base's FROM images, e.g. for a runner behind a
+# TLS-intercepting proxy (a python image that trusts its CA) or with no access to ghcr.io /
+# Docker Hub. Unset: Dockerfile.base's defaults.
+build_base_image() {
+    local context=$1 tag=$2 args=()
+    [[ -n "${E2E_PYTHON_IMAGE:-}" ]] && args+=(--build-arg "PYTHON_IMAGE=${E2E_PYTHON_IMAGE}")
+    [[ -n "${E2E_UV_IMAGE:-}" ]] && args+=(--build-arg "UV_IMAGE=${E2E_UV_IMAGE}")
+    docker build ${args[@]+"${args[@]}"} -f "$context/Dockerfile.base" -t "$tag" "$context"
+}
+
 # ------------------------------------------------------------------------------
 # Waits
 # ------------------------------------------------------------------------------
@@ -340,7 +381,7 @@ init_clickhouse() {
 # Kafka topics
 # ------------------------------------------------------------------------------
 
-# Create the E2E topics (1 partition each) if missing, and wait until they exist.
+# Create the E2E topics if missing, and wait until they exist.
 create_kafka_topics() {
     log_info "Creating Kafka topics..."
     e2e_kafka create "${E2E_TOPICS[@]}" || {
@@ -464,7 +505,7 @@ configure_workspace() {
     sed -i "s|KAFKA_BOOTSTRAP_SERVERS: 'ignored:9092'|KAFKA_BOOTSTRAP_SERVERS: 'reflofy-e2e-kafka:29092'|g" docker-compose.yml
 
     # Change PIPELINE_MODULE to load E2E test pipelines
-    sed -i 's/PIPELINE_MODULE: pipelines/PIPELINE_MODULE: tests.e2e.test_pipelines/g' docker-compose.yml
+    sed -i 's/PIPELINE_MODULE: .*/PIPELINE_MODULE: tests.e2e.test_pipelines/g' docker-compose.yml
 
     # Modify Dockerfiles to also COPY tests folder for E2E pipeline module
     log_info "Adding tests folder to Dockerfiles..."

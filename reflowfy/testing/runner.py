@@ -54,9 +54,8 @@ from reflowfy.testing.cassette import (
     FixtureError,
     Session,
     UnmockedCallError,
-    activate,
-    current_session,
     patch_sources,
+    session_in_use,
 )
 from reflowfy.testing.destinations import CaptureDestination
 from reflowfy.testing.result import JobResult, PipelineResult
@@ -116,10 +115,13 @@ def make_params(pipeline: PipelineRef, **overrides: Any) -> Dict[str, Any]:
 
     For calling a hook or a transformation directly in a test.
     """
-    resolved = resolve_pipeline(pipeline)
-    return preview_runtime_params(
-        resolved.name, literal_params(resolved, dict(resolved.apply_defaults(dict(overrides))))
-    )
+    return starting_params(resolve_pipeline(pipeline), overrides)
+
+
+def starting_params(pipeline: "AbstractPipeline[Any]", params: Dict[str, Any]) -> Dict[str, Any]:
+    """The runtime_params a run given ``params`` starts from. Does not validate them."""
+    given = dict(pipeline.apply_defaults(dict(params)))
+    return preview_runtime_params(pipeline.name, literal_params(pipeline, given))
 
 
 # ---------------------------------------------------------------------------
@@ -326,6 +328,7 @@ def execute(
     limit: Optional[int] = None,
     hooks: Optional[StepHooks] = None,
     sender: Optional[Callable[[Any, List[Any], Dict[str, Any]], None]] = None,
+    checked: Optional[Callable[[Any], None]] = None,
     job_logger: Any = None,
     depth: int = 0,
 ) -> PipelineResult:
@@ -337,6 +340,9 @@ def execute(
 
     ``sender(destination, records, job_params)`` replaces how a job's records are
     sent (``reflowfy test`` prints and health-checks); it raises to fail the job.
+    ``checked(destination)`` is called for each job that ``send=False`` did not send, once
+    its messages were built and its pipeline destinations asked. Before the next job, which
+    may use the same instance.
     ``job_logger`` is where the skip/drop lines go (default ``reflowfy.testing``).
     ``depth`` is the run's place in a chain of started pipelines (0: started by a user).
     """
@@ -409,6 +415,8 @@ def execute(
                         if isinstance(job.destination, BaseDestination):
                             job.destination.check_messages(job.records)
                         run_coroutine_sync(_would_start(job.destination, job.records))
+                        if checked is not None:
+                            checked(job.destination)
                     if not job.skip_reason:
                         job.started_pipelines = starts.grouped()
             except Exception as exc:  # noqa: BLE001 - reported on the result
@@ -444,7 +452,7 @@ def _more_planned(planned_jobs: Iterator[Any]) -> bool:
         return True
 
 
-def _refuse_undeclared(pipeline: AbstractPipeline[Any], params: Dict[str, Any]) -> None:
+def refuse_undeclared(pipeline: AbstractPipeline[Any], params: Dict[str, Any]) -> None:
     """``ValueError`` for a parameter the pipeline does not declare, as ``reflowfy test``
     and the run route refuse it: ``limt=5`` was dropped and the test ran on the default.
     """
@@ -548,7 +556,7 @@ def run_pipeline(
         params = {**(params or {}), RECORDS_PARAM: list(records)}
         records = None
         given = [name for name in given if name != "records"]
-    _refuse_undeclared(fork, params or {})
+    refuse_undeclared(fork, params or {})
     user_params = dict(fork.apply_defaults(dict(params or {})))
     if given and isinstance(fork, PushPipeline) and RECORDS_PARAM not in user_params:
         # The test supplies the jobs, so there are no pushed records to plan them from.
@@ -580,8 +588,5 @@ def run_pipeline(
             session.sources(source_type, stubbed)
         return execute(fork, flat, plan, session, destination=destination, send=send, limit=limit)
 
-    active = current_session()
-    if active is not None:
-        return go(active)
-    with activate(Session("passthrough" if allow_network else "replay")) as session:
+    with session_in_use("passthrough" if allow_network else "replay") as session:
         return go(session)

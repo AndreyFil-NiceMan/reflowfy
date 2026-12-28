@@ -170,7 +170,7 @@ stateDiagram-v2
     running --> pending: local-mode drive loop, on winning the lease (orphans)
     pending --> cancelled: cancel_unstarted_jobs
     dispatched --> cancelled: cancel_unstarted_jobs
-    pending --> failed: on_unsendable (refused even without the job's data)
+    pending --> failed: fail_unsendable (refused even without the job's data)
     pending --> failed: the run raised (fail_unstarted_jobs)
     dispatched --> failed: the run raised (fail_unstarted_jobs)
     failed --> pending: /retry-failed (requeue_failed)
@@ -187,7 +187,7 @@ stateDiagram-v2
 | `dispatched\|running → pending` | `DriveLoop._requeue_orphans`, local mode | the driver lease is held: the loop that ran them is gone |
 | `pending\|dispatched → failed` | `JobManager.fail_unstarted_jobs`, when a planned run raises (`start.fail_run`) | CAS, and the execution is `ACTIVE`; `/retry-failed` runs them again |
 | `pending\|dispatched → cancelled` | `JobManager.cancel_unstarted_jobs` | CAS |
-| `pending → failed` | `on_unsendable` → `JobManager.update_job_state` (`job_manager.py:246`) | **none** (generic setter) |
+| `pending\|dispatched → failed` | `on_unsendable` → `JobManager.fail_unsendable` | CAS: `state IN UNSTARTED` |
 | `failed → pending` | `JobManager.requeue_failed` | CAS |
 | heartbeat (`updated_at`) | `WorkerExecutor._heartbeat_job` | `state = running AND claimed_by = <token>` |
 
@@ -475,9 +475,6 @@ answer → 502 with `outcome_unknown` and a pointer to `/executions/{id}/status`
 consumer's comment names `job_retry` / `/retry-failed`. The duplicated `break` was
 already gone. As found:
 
-- `JobManager.update_job_state` is a generic, unguarded setter; its only caller is
-  `on_unsendable` (`pending → failed`). It sets `completed_at` for `completed`/`failed`
-  but not `deduplicated`.
 - `release_drivers_on_host` frees only dispatch leases (1b); a planner or recovery lease
   left by the previous process on the same host still waits out `DRIVER_LEASE_SECONDS`.
 - The transformation cursor's append-only rule (11) is documented, not enforced.

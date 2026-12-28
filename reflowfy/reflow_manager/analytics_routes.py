@@ -463,8 +463,10 @@ def _position(
     else:
         value = datetime.fromisoformat(row["created_at"])
         if order.sort == "duration":
-            ended = row["completed_at"]
+            started, ended = row["started_at"], row["completed_at"]
             end = to_ms(now)
+            if started and to_ms(datetime.fromisoformat(started)) <= end:
+                value = datetime.fromisoformat(started)
             if ended:
                 end = min(end, datetime.fromisoformat(ended))
             value = (end - value) // MILLISECOND
@@ -486,7 +488,7 @@ def analytics_executions(
     filters: RunFilters = Depends(run_filters),
     start: Optional[datetime] = FROM,
     end: Optional[datetime] = TO,
-    sort: RunSort = Query("created_at", description="duration: until its end, or now"),
+    sort: RunSort = Query("created_at", description="duration: from start to end, or to now"),
     order: SortOrder = Query("desc"),
     cursor: Optional[str] = Query(
         None, description="`next_cursor` of the page before, in the same order"

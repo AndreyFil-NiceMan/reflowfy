@@ -176,16 +176,16 @@ def bars(
     return _lens(title, "lnsXY", columns, vis, query)
 
 
-def metric(title: str, query: str, y: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    columns = {"m": y or _col_count()}
+def metric(title: str, query: str) -> Dict[str, Any]:
+    columns = {"m": _col_count()}
     vis = {"layerId": LAYER, "layerType": "data", "metricAccessor": "m"}
     return _lens(title, "lnsMetric", columns, vis, query)
 
 
-def table(title: str, query: str, groups: List[str], y: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def table(title: str, query: str, groups: List[str]) -> Dict[str, Any]:
     columns: Dict[str, Dict[str, Any]] = {f"g{i}": _col_terms(f, 20, "count") for i, f in enumerate(groups)}
     # terms are ordered by the metric column, which must be called "count"
-    columns["count"] = y or _col_count()
+    columns["count"] = _col_count()
     vis = {
         "layerId": LAYER,
         "layerType": "data",
@@ -199,7 +199,7 @@ JOB_OUTCOMES = (
     "or job_redelivered or job_cancelled or job_empty)"
 )
 
-# (id, saved-object, grid x, y, w, h)
+# id, place on the grid (x, y, w, h) and the saved object
 PANELS: List[Dict[str, Any]] = [
     # --- headline numbers
     {"id": "m-done", "x": 0, "y": 0, "w": 8, "h": 6, "obj": metric("Jobs completed", "event.action: job_completed")},

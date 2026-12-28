@@ -39,6 +39,7 @@ from reflowfy.core.exceptions import SkipJob, SkipRecord
 from reflowfy.core.record_steps import (
     MAX_KEPT_PER_JOB,
     StepMode,
+    can_be_key,
     count_skip_reason,
     record_name,
     wrapped_key_hint,
@@ -217,7 +218,7 @@ def find_culprit_record(
 
     Returns ``(index, record)``, or ``(None, None)`` if no record is implicated.
     """
-    if not isinstance(exc, KeyError) or not exc.args:
+    if not isinstance(exc, KeyError) or not exc.args or not can_be_key(exc.args[0]):
         return None, None
     missing = exc.args[0]
     without: Optional[int] = None

@@ -16,7 +16,7 @@ from sqlalchemy import (
 )
 from reflowfy.core.runtime_params import RECORDS_PARAM
 from reflowfy.store.db_clock import host_now, utc_now
-from reflowfy.store.storable import StorableText
+from reflowfy.store.storable import ErrorText, StorableText
 from reflowfy.store.states import DLQStatus, JobState, PipelineStartStatus, ScheduleEnabled
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -57,16 +57,16 @@ class Execution(Base):
     # When it first entered running: the planner's pending -> running (or the /resume of a
     # run paused before planning). Kept by later resumes and /retry-failed, so created_at ->
     # started_at is the wait before planning. None until then; a row from before the
-    # column stays None until its next move to running (a resume or /retry-failed), which
-    # it then reports.
+    # column stays None until a resume, which it then reports, or a /retry-failed, which
+    # fills in its creation.
     started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     # From each end of the run to the retry that opened it again (reopen_execution), oldest
-    # first: completed_at is the last end only, so created_at -> completed_at of a run retried
+    # first: completed_at is the last end only, so started_at -> completed_at of a run retried
     # a day later is a day. idle_ms is how long they are together (what a list sorts by).
     # None: never opened again, or only by a version from before the columns.
     idle_periods: Mapped[Optional[List[Dict[str, str]]]] = mapped_column(JSON, nullable=True)
     idle_ms: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
-    error_message: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(ErrorText, nullable=True)
     # Deferred: loaded only when read. A PushPipeline's runtime_params hold every pushed
     # record (40 MB for 200k), and the manager reads the row about once a second to check
     # its state; loading this with it made Postgres serve (and the manager decode) the
@@ -105,7 +105,7 @@ class Execution(Base):
     # Lifecycle hooks: when they were fired (exactly once per terminal state, claimed by
     # setting this), and what went wrong in them. Never changes `state`.
     hooks_fired_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    hook_error: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
+    hook_error: Mapped[Optional[str]] = mapped_column(ErrorText, nullable=True)
     hooks_finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     # The execution that started this one (run_pipeline from a hook, or start_pipeline /
     # pipeline_destination from one of its jobs), if any.
@@ -160,7 +160,6 @@ class Execution(Base):
         }
 
     def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary representation."""
         return {**self.summary_dict(), "runtime_params": self.public_params()}
 
     def summary_dict(self) -> Dict[str, Any]:
@@ -223,16 +222,6 @@ class RateLimitState(Base):
     refill_rate: Mapped[float] = mapped_column(Float, nullable=False)
     last_update: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
-    def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary representation."""
-        return {
-            "pipeline_name": self.pipeline_name,
-            "tokens": self.tokens,
-            "max_tokens": self.max_tokens,
-            "refill_rate": self.refill_rate,
-            "last_update": self.last_update.isoformat() if self.last_update else None,
-        }
-
 
 class Job(Base):
     """
@@ -276,8 +265,8 @@ class Job(Base):
 
     # Worker results
     processed_records: Mapped[int] = mapped_column(Integer, default=0)
-    error_message: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
-    error_traceback: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(ErrorText, nullable=True)
+    error_traceback: Mapped[Optional[str]] = mapped_column(ErrorText, nullable=True)
     stats: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
@@ -296,7 +285,6 @@ class Job(Base):
     execution: Mapped["Execution"] = relationship("Execution", back_populates="jobs")
 
     def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary representation."""
         return {**self.summary_dict(), "job_payload": self.job_payload}
 
     def summary_dict(self) -> Dict[str, Any]:
@@ -371,7 +359,7 @@ class DLQJob(Base):
     rate_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     record_rate_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     reason: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
-    error_message: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(ErrorText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
         default=host_now,
@@ -387,7 +375,6 @@ class DLQJob(Base):
     execution_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
     def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary representation."""
         return {
             "id": self.id,
             "job_payload": self.job_payload,
@@ -427,7 +414,7 @@ class DLQJobArchive(Base):
     rate_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     record_rate_limit: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     reason: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
-    error_message: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(ErrorText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     archived_at: Mapped[datetime] = mapped_column(
         DateTime,
@@ -436,7 +423,6 @@ class DLQJobArchive(Base):
     )
 
     def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary representation."""
         return {
             "id": self.id,
             "job_payload": self.job_payload,
@@ -481,7 +467,8 @@ class FailedRecord(Base):
 
     Written by the worker with the outcome of the job that sent the others. Running it again
     (``/retry-failed-records``) puts it in a new job, ``retry_job_id``; it waits again when that
-    job is cancelled before it sent anything (``store.failed_rows``).
+    job is cancelled before it sent anything (``store.failed_rows``). Once that job completed and
+    the run ended, ``record`` is deleted.
     """
 
     __tablename__ = "failed_records"
@@ -494,7 +481,7 @@ class FailedRecord(Base):
     record_key: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
     transformation: Mapped[str] = mapped_column(StorableText, nullable=False)
     error_type: Mapped[str] = mapped_column(StorableText, nullable=False)
-    error_message: Mapped[str] = mapped_column(StorableText, nullable=False)
+    error_message: Mapped[str] = mapped_column(ErrorText, nullable=False)
     # As the source gave it. Deferred: no list of failed records shows it.
     record: Mapped[Optional[Any]] = mapped_column(
         JSON(none_as_null=True), nullable=True, deferred=True
@@ -543,7 +530,7 @@ class PipelineStart(Base):
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default=PipelineStartStatus.PENDING, index=True
     )
-    error: Mapped[Optional[str]] = mapped_column(StorableText, nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(ErrorText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
         default=host_now,
@@ -614,7 +601,7 @@ class PipelineSchedule(Base):
     next_run_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     last_triggered_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     last_execution_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
-    # Stored as string to avoid SQLAlchemy Boolean portability quirks
+    # Text ("true"/"false") for the databases that already hold it so
     enabled: Mapped[str] = mapped_column(String(10), default=ScheduleEnabled.TRUE, nullable=False)
     paused: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     paused_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
@@ -632,7 +619,6 @@ class PipelineSchedule(Base):
     )
 
     def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary representation."""
         return {
             "pipeline_name": self.pipeline_name,
             "schedule_name": self.schedule_name,
@@ -680,7 +666,6 @@ class WorkerProcess(Base):
     job_outcomes: Mapped[Dict[str, int]] = mapped_column(JSON, nullable=False, default=dict)
 
     def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary representation."""
         return {
             "worker_id": self.worker_id,
             "hostname": self.hostname,

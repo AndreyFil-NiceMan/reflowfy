@@ -224,6 +224,38 @@ class TestAFinishedRun:
         [error] = [e for e in wide["errors"] if e["error_type"] == "KeyError"]
         assert error["over_time"][-1] == error["failures"] >= 1
 
+    def test_a_longer_range_holds_every_error_type_of_a_shorter_one(
+        self, api: httpx.Client
+    ) -> None:
+        """Sixty types that failed often weeks ago do not push out one that failed once
+        yesterday. The rows are written here: no run of a test ends weeks ago."""
+        pipeline = f"e2e_many_error_types_{uuid.uuid4().hex[:8]}"
+        rare = f"Rare{uuid.uuid4().hex[:8]}"
+        query(
+            f"INSERT INTO {DATABASE}.job_outcomes (job_id, execution_id, pipeline_name, outcome, "
+            "state, error_type, created_at, completed_at) "
+            "SELECT concat({pipeline:String}, '-', toString(number)), {pipeline:String}, "
+            "{pipeline:String}, 'failed', 'failed', "
+            "if(number = 0, {rare:String}, concat('Often', toString(number % 60))), at, at "
+            "FROM (SELECT number, now64(3) - toIntervalDay(if(number = 0, 1, 20)) AS at "
+            "FROM numbers(301))",
+            pipeline=pipeline,
+            rare=rare,
+        )
+        for path in ("/analytics/errors", f"/analytics/pipelines/{pipeline}/errors"):
+            week, month = (
+                {
+                    e["error_type"]: e["failures"]
+                    for e in _get(
+                        api, path, **{"from": (_now() - timedelta(days=days)).isoformat()}
+                    )["errors"]
+                }
+                for days in (7, 29)
+            )
+            assert week[rare] == month[rare] == 1
+            assert set(week) <= set(month)
+        assert len(month) == 61
+
     def test_the_runs_active_in_a_range(self, api: httpx.Client, finished: Finished) -> None:
         def listed(active_since: str) -> bool:
             page = _get(
@@ -546,7 +578,8 @@ class TestTheListsOfRuns:
             "one": _run(api, [{"id": 1}]),
             "failed": _run(api, [{"id": n, "fail": n > 4} for n in range(1, 7)]),
             "four": _run(api, [{"id": n} for n in range(1, 9)]),
-            "empty": _start("e2e_analytics_idle", {}),
+            # The shortest once it has started, and the longest since it was asked for.
+            "empty": _start("e2e_analytics_idle", {"wait_seconds": 8}),
         }
         rows = [_ended(api, execution_id) for execution_id in ended.values()]
         longest = max(_utc(r["completed_at"]) - _utc(r["created_at"]) for r in rows)
@@ -576,7 +609,8 @@ class TestTheListsOfRuns:
 
         def value(row: Dict[str, Any], sort: str) -> Any:
             if sort == "duration":
-                start_at, end = (row[k] and _utc(row[k]) for k in ("created_at", "completed_at"))
+                start_at = _utc(row["started_at"] or row["created_at"])
+                end = row["completed_at"] and _utc(row["completed_at"])
                 return (
                     (end or datetime.max.replace(tzinfo=timezone.utc)) - start_at
                 ).total_seconds()
@@ -612,6 +646,7 @@ class TestTheListsOfRuns:
         assert ids(jobs="failed") == [runs["failed"]]
         assert ids(jobs="none") == [runs["empty"]]
         assert set(ids(jobs="failed,none")) == {runs["failed"], runs["empty"]}
+        assert set(ids(jobs="some")) == set(everything) - {runs["empty"]}
         assert ids(id=runs["one"][:8].upper()) == [runs["one"]]
         assert ids(id="%") == []
         assert set(ids(pipeline=["e2e_analytics_idle", "e2e_traces"])) == {
@@ -620,9 +655,12 @@ class TestTheListsOfRuns:
         }
         # Each filter's counts leave out that filter itself.
         counts = _get(api, counted, state="failed", **asked)
-        assert counts["total"] == 1 and counts["pipelines"] == {PIPELINE: 1}
+        # Tests of other files fail runs of their own pipelines meanwhile.
+        own = {p: n for p, n in counts["pipelines"].items() if p in self.PIPELINES}
+        assert counts["total"] == 1 and own == {PIPELINE: 1}
         assert sum(counts["states"].values()) == len(everything)
-        assert counts["states"]["paused"] == 1 and counts["jobs"] == {"failed": 1, "none": 0}
+        assert counts["states"]["paused"] == 1
+        assert counts["jobs"] == {"failed": 1, "none": 0, "some": 1}
         for wrong in ({"active_since": "1900-01-01T00:00:00"}, {"cursor": "no-cursor"}):
             assert api.get(path, params=wrong).status_code == 422, wrong
         for run_id, value in (("e1", 7), ("e\0", "2026-01-01")):
@@ -902,3 +940,59 @@ def test_clickhouse_not_answering_is_a_503_and_the_status_says_why(
     finally:
         query(f"RENAME TABLE {DATABASE}.job_steps_away TO {DATABASE}.job_steps")
     assert api.get(f"/analytics/pipelines/{PIPELINE}/steps").status_code == 200
+
+
+class TestTheJobsOfARun:
+    """The Jobs tab of a run in the console: filters, order and counts are of all its jobs."""
+
+    def test_filters_order_and_counts_are_of_every_job(self, api: httpx.Client) -> None:
+        execution_id = _run(api, [{"id": n, "fail": n == 7} for n in range(1, 8)])
+        assert _ended(api, execution_id)["state"] == "failed"
+        path = f"/executions/{execution_id}/jobs"
+
+        def rows_of(**params: Any) -> List[Dict[str, Any]]:
+            answer = api.get(path, params=params)
+            assert answer.status_code == 200, answer.text
+            return list(answer.json())
+
+        every = rows_of()
+        [failed] = [j for j in every if j["state"] == "failed"]
+        kind = failed["stats"]["error_type"]
+        ids = [j["job_id"] for j in every]
+        assert len(ids) > 2
+
+        def listed(**params: Any) -> List[str]:
+            rows: List[Dict[str, Any]] = []
+            while page := rows_of(limit=2, offset=len(rows), **params):
+                rows += page
+            assert _get(api, f"{path}/counts", **params)["total"] == len(rows)
+            return [j["job_id"] for j in rows]
+
+        value = {
+            "records": lambda j: j["stats"]["records_input"],
+            "duration": lambda j: j["stats"]["duration_seconds"],
+        }
+        for sort, of in value.items():
+            for order in ("asc", "desc"):
+                # The same value goes by id whichever way the list is sorted; the failed job
+                # read nothing, and comes last by records both ways.
+                rows = sorted(every, key=lambda j: j["job_id"])
+                rows.sort(key=of, reverse=order == "desc")
+                rows.sort(key=lambda j: not of(j))
+                assert listed(sort=sort, order=order) == [j["job_id"] for j in rows]
+        assert listed(order="desc") == ids[::-1]
+        assert listed(error_type=[kind, ""]) == [failed["job_id"]]
+        assert listed(state="completed,failed") == ids
+        assert listed(job=failed["job_id"].upper()) == [failed["job_id"]]
+        batch = str(every[0]["batch_number"])
+        assert every[0]["job_id"] in listed(job=batch)
+
+        counts = _get(api, f"{path}/counts", state="completed")
+        assert counts == {
+            "total": len(ids) - 1,
+            "states": {"completed": len(ids) - 1, "failed": 1},
+            "error_types": {},
+        }
+        assert _get(api, f"{path}/counts", error_type=kind)["states"] == {"failed": 1}
+        assert _get(api, f"{path}/counts", job="zz")["total"] == 0  # none of a run that is there
+        assert api.get(f"/executions/{uuid.uuid4()}/jobs/counts").status_code == 404

@@ -20,6 +20,7 @@ answers and the expectation always agree with each other.
 
 import copy
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,12 +29,17 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union, cast
 import reflowfy
 from reflowfy.core.authoring_checks import refuse_unplannable
 from reflowfy.core.exceptions import failure_type
-from reflowfy.core.literal import literal_params
+from reflowfy.core.record_steps import MAX_SKIP_REASON_LENGTH
 from reflowfy.core.runtime_params import FRAMEWORK_KEYS
 from reflowfy.core.serialization import to_json_safe
-from reflowfy.core.secrets import is_sensitive_key, redact_config
+from reflowfy.core.secrets import (
+    is_sensitive_key,
+    mask_url_passwords_in,
+    mask_url_passwords_in_text,
+    redact_config,
+)
 from reflowfy.execution.content_dedup import destination_identity
-from reflowfy.execution.job_runner import job, preview_runtime_params
+from reflowfy.execution.job_runner import job
 from reflowfy.testing.cassette import FixtureError, Session, UnmockedCallError, activate
 from reflowfy.testing.diff import REDACTED, diff_values, redact, summarize, without_fields
 from reflowfy.testing.result import JobResult, PipelineResult
@@ -42,10 +48,14 @@ from reflowfy.testing.runner import (
     StepHooks,
     execute,
     private_copy,
+    refuse_undeclared,
     resolve_pipeline,
+    starting_params,
 )
 
 FIXTURE_VERSION = 1
+
+_HALF_URL = re.compile(r"://\S*\Z")
 
 # The FRAMEWORK_KEYS that differ from run to run. A fixture keeps the recorded values and a
 # replay runs with them, so a step that stamps `execution_id` into its records
@@ -212,8 +222,7 @@ def expected_from(result: PipelineResult) -> Dict[str, Any]:
 def _prepare(pipeline: PipelineRef, params: Dict[str, Any]) -> Tuple[Any, Dict[str, Any]]:
     """A private copy of the pipeline and the flat params a run of it starts from."""
     fork = private_copy(resolve_pipeline(pipeline))
-    user_params = dict(fork.apply_defaults(dict(params)))
-    return fork, preview_runtime_params(fork.name, literal_params(fork, user_params))
+    return fork, starting_params(fork, params)
 
 
 def replay(
@@ -258,10 +267,50 @@ def replay(
         return execute(fork, flat, lambda: plan, session, hooks=hooks)
 
 
+def _masked(key: str, pinned: Any) -> Any:
+    """What a fixture pins down under ``key``, as JSON and without secrets."""
+    pinned = json.loads(json.dumps(pinned, default=str))
+    if key == "destinations":
+        configs: List[Any] = pinned or []
+        return [config and redact_config(config) for config in configs]
+    if key == "started_pipelines":
+        return [
+            [{**start, "params": redact_config(start.get("params") or {})} for start in job]
+            for job in pinned
+        ]
+    return mask_url_passwords_in(pinned)
+
+
+def _diff_pinned(key: str, expected: Any, actual: Any) -> List[str]:
+    """The differences under ``key``, which quote no secret. A fixture of an earlier release
+    can hold one that a run now hides: only that is no difference."""
+    if not diff_values(expected, actual, key):
+        return []
+    before, after = _masked(key, expected), _masked(key, actual)
+    lines = diff_values(before, after, key)
+    if lines and key == "skip_reasons" and expected:
+        # Only what is shown leaves half a URL out: compared so, two URLs would be one.
+        lines = diff_values(_without_half_urls(expected, after), after, key)
+    return lines
+
+
+def _without_half_urls(reasons: Dict[str, int], known: Dict[str, int]) -> Dict[str, int]:
+    """``reasons`` masked, those not in ``known`` without a URL at the end of a full length:
+    1.3.0 cut a reason before it masked it, and half a URL has no ``@`` to tell its password by."""
+    shown: Dict[str, int] = {}
+    for reason, times in reasons.items():
+        masked = mask_url_passwords_in_text(reason) or ""
+        if masked not in known and len(reason) >= MAX_SKIP_REASON_LENGTH:
+            masked = _HALF_URL.sub("://…", masked)
+        shown[masked] = shown.get(masked, 0) + times
+    return shown
+
+
 def diff_fixture(result: PipelineResult, fixture: PipelineFixture) -> List[str]:
     """What a run did differently from what the fixture expects; empty when it matches."""
     if result.error is not None:
-        return [f"the pipeline failed: {type(result.error).__name__}: {result.error}"]
+        failed = f"the pipeline failed: {type(result.error).__name__}: {result.error}"
+        return [mask_url_passwords_in_text(failed) or ""]
     expected: Dict[str, Any] = without_fields(fixture.expected, fixture.ignore)
     actual: Dict[str, Any] = without_fields(expected_from(result), fixture.ignore)
     lines: List[str] = []
@@ -277,12 +326,12 @@ def diff_fixture(result: PipelineResult, fixture: PipelineFixture) -> List[str]:
                 f"job {index}, record {position}: {line}" for line in diff_values(old, new)
             )
     for key in ("records_skipped", "skip_reasons", "jobs_dropped", "destinations"):
-        lines.extend(diff_values(expected.get(key), actual[key], key))
+        lines.extend(_diff_pinned(key, expected.get(key), actual[key]))
     # Fixtures saved before started_pipelines existed do not hold it: not compared.
     if "started_pipelines" in expected:
         lines.extend(
-            diff_values(
-                expected["started_pipelines"], actual["started_pipelines"], "started_pipelines"
+            _diff_pinned(
+                "started_pipelines", expected["started_pipelines"], actual["started_pipelines"]
             )
         )
     # Only in the fixtures of runs that set records aside (on_error="keep").
@@ -427,15 +476,16 @@ def record_fixture(
             the expected output.
         ignore: Fields left out when a replay is compared, e.g. a timestamp.
         freeze_steps: Steps whose output is saved and replayed instead of run, for
-            a step whose calls cannot be recorded (aiohttp, a database driver).
+            a step whose calls cannot be recorded (a raw socket, a database driver).
         max_body_kb: Largest HTTP response body stored.
 
     Raises:
-        ValueError: Invalid parameters.
+        ValueError: Invalid parameters, or one the pipeline does not declare.
         FixtureError: The pipeline failed, fetched nothing, or the fixture does not
             replay (a step's request depends on a redacted field).
     """
-    fork, flat = _prepare(pipeline, dict(params or {}))
+    fork, flat = _prepare(pipeline, params or {})
+    refuse_undeclared(fork, params or {})
     user_params = {k: v for k, v in flat.items() if k not in FRAMEWORK_KEYS}
     errors = fork.validate_parameters(user_params)
     if errors:
@@ -546,14 +596,25 @@ def record_fixture(
     fixture.expected = expected_from(replayed)
 
     # A second replay must give the same output, or the fixture can never pass.
-    unstable = diff_fixture(replay(fixture), fixture)
+    again = replay(fixture)
+    unstable = diff_fixture(again, fixture)
     if unstable:
-        fields = sorted({_field_of(line) for line in unstable})
+        outputs = [fixture.expected, expected_from(again)]
+        # A count of records or jobs that changes has no field to ignore.
+        fields = [
+            name
+            for name in sorted({_field_of(line) for line in unstable})
+            if without_fields(outputs, [name]) != outputs
+        ]
+        ignoring = (
+            f"Leave what changes out of the comparison (--ignore {','.join(fields)}), or freeze"
+            if fields
+            else "Freeze"
+        )
         raise FixtureError(
             "the pipeline's output changes from one run to the next, so this fixture "
             f"would fail every time:\n{summarize(unstable, limit=5)}\n"
-            f"Leave what changes out of the comparison (--ignore {','.join(fields)}), "
-            "or freeze the step that produces it (--freeze-step)."
+            f"{ignoring} the step that produces it (--freeze-step)."
         )
     other = _unlike_the_recording(kept, replayed, fixture)
     if other:

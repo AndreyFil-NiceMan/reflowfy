@@ -29,6 +29,7 @@ from reflowfy.core.record_steps import (
     StepOnError,
     await_within,
     call_each_record,
+    check_concurrency,
     check_on_error,
     count_skip_reason,
     default_record_concurrency,
@@ -259,17 +260,6 @@ class RecordFailure(Exception):
         return f"record {self.index + 1}{named}: {type(self.error).__name__}: {self.error}"
 
 
-def check_record_concurrency(owner: str, concurrency: object) -> int:
-    """Raise ``ValueError`` unless ``concurrency`` is an integer >= 1.
-
-    Takes ``object``: a subclass's class attribute is never seen by the decorator's
-    check, and 0 started no worker, so every record was dropped and the job completed.
-    """
-    if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
-        raise ValueError(f"{owner}: concurrency must be an integer >= 1, got {concurrency!r}")
-    return concurrency
-
-
 class RecordContractError(TypeError):
     """A per-record step returned something that is not a record, a list of records or ``None``."""
 
@@ -363,7 +353,7 @@ class RecordTransformation(AsyncTransformation):
         super().__init_subclass__(**kwargs)
         check_on_error(f"{cls.__name__}.on_error", cls.on_error, can_keep=True)
         if isinstance(cls.concurrency, (int, float)):
-            check_record_concurrency(f"{cls.__name__}.concurrency", cls.concurrency)
+            check_concurrency(f"{cls.__name__}.concurrency", cls.concurrency)
 
     @abstractmethod
     async def apply_record(self, record: Any, runtime_params: Dict[str, Any]) -> Any:
@@ -380,7 +370,7 @@ class RecordTransformation(AsyncTransformation):
         """The cap this step runs with."""
         if self.concurrency is None:
             return default_record_concurrency()
-        return check_record_concurrency(f"{type(self).__name__}.concurrency", self.concurrency)
+        return check_concurrency(f"{type(self).__name__}.concurrency", self.concurrency)
 
     def reported_concurrency(self) -> Optional[int]:
         """Records in flight at once, as the step's report says it; None: one at a time."""

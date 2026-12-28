@@ -2,7 +2,7 @@
 import { useState, type FormEvent, type ReactElement, type ReactNode } from 'react'
 import { failure, pauseSchedules, resumeSchedules } from '../api/store'
 import type { Schedule } from '../api/types'
-import { num } from '../lib/format'
+import { num, plural } from '../lib/format'
 import { REASON_MAX } from '../lib/runForm'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -11,7 +11,7 @@ import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@/components/ui/popover'
 import { useToast } from './overlays'
 
-const many = (n: number) => `${n} ${n === 1 ? 'schedule' : 'schedules'}`
+const many = (n: number) => plural(n, 'schedule')
 
 /** `others`: how many more schedules of its pipeline are active, which the same click can pause. */
 export function PauseSchedule({ schedule: s, others, button, children }: { schedule: Schedule; others: number; button: ReactElement; children: ReactNode }) {

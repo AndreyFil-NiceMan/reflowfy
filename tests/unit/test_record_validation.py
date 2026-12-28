@@ -4,6 +4,8 @@ The same TypedDict a pipeline annotates its hooks with is checked against the
 real records with pydantic (strict, validate-only). See core/record_validation.py.
 """
 
+import gc
+import weakref
 from typing import Annotated, Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import pytest
@@ -214,6 +216,29 @@ class Undeclared(BaseTransformation):
 
     def apply(self, records: List[Any], runtime_params: Dict[str, Any]) -> List[Any]:
         return records
+
+
+def test_a_step_declared_in_a_hook_is_freed_after_its_type_is_read():
+    """``define_transformations`` runs before every step: a class kept from each call filled
+    the worker's memory."""
+
+    def declare() -> Any:
+        @transformation("rv_declared_in_a_hook")
+        def step(records: Any, runtime_params: Any) -> List[Order]:
+            return records
+
+        return step
+
+    declared = []
+    for _ in range(5):
+        step = declare()
+        assert step_output_type(step()) == Order
+        declared.append(weakref.ref(step))
+    del step
+    gc.collect()
+
+    # The registry keeps the newest one.
+    assert sum(ref() is not None for ref in declared) == 1
 
 
 @pytest.mark.parametrize(

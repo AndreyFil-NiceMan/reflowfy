@@ -117,6 +117,11 @@ def test_init_options(tmp_path, cli_command, base_env):
     assert without.code == 0, str(without)
     assert "uv not found" in flat(without), str(without)
 
+    docs = ["--docs-url", "https://docs.example.com"]
+    pointed = run([*cli_command, "init", "p5", "--no-lock", *docs], tmp_path, base_env)
+    assert pointed.code == 0, str(pointed)
+    assert "the docs over MCP from https://docs.example.com/mcp" in flat(pointed), str(pointed)
+
 
 # ------------------------------------------------------------------ docs / skill
 

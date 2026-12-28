@@ -117,6 +117,14 @@ class TestReplayedResponse:
         with pytest.raises(aiohttp.ContentTypeError):
             await self.make(b'{"a": 1}', "text/plain").json()
 
+    async def test_json_checks_the_type_as_aiohttp_does(self):
+        """+json types were refused, and an empty body of any type was None."""
+        assert await self.make(b"[1]", "Application/vnd.api+json; v=1").json() == [1]
+        assert await self.make(b"[1]", "text/plain").json(content_type="text/") == [1]
+        for content_type in ("text/plain", ""):
+            with pytest.raises(aiohttp.ContentTypeError):
+                await self.make(b"", content_type).json()
+
     async def test_raise_for_status_passes_when_ok(self):
         self.make(b"x").raise_for_status()
 
@@ -154,14 +162,20 @@ class TestRecorded:
                 texts = await asyncio.gather(
                     *(client.get(f"{server.url}/text?i={i}") for i in range(4))
                 )
-                return [payload, json.loads(again), await second.json(), [await t.text() for t in texts]]
+                return [
+                    payload,
+                    json.loads(again),
+                    await second.json(),
+                    [await t.text() for t in texts],
+                ]
 
         recorded = recording()
         with activate(recorded):
             first = asyncio.run(call())
         exchanges = recorded.recorded_http
         assert [e["request"]["url"] for e in exchanges][:2] == [
-            f"{server.url}/json/a?q=1", f"{server.url}/json/b",
+            f"{server.url}/json/a?q=1",
+            f"{server.url}/json/b",
         ]
         assert exchanges[1]["request"]["body_sha256"] is not None
         assert "set-cookie" not in exchanges[0]["response"]["headers"]
@@ -171,6 +185,24 @@ class TestRecorded:
             second = asyncio.run(call())
         assert first == second
         assert first[0]["path"] == "/json/a" and first[3] == ["plain words"] * 4
+
+    @pytest.mark.parametrize("on_session", [True, False])
+    def test_an_answer_that_raises_for_its_status_is_recorded(self, server, on_session):
+        """aiohttp raised before the recorder saw the answer, and the replay had none."""
+
+        async def call() -> int:
+            on_call = {} if on_session else {"raise_for_status": True}
+            async with aiohttp.ClientSession(raise_for_status=on_session) as client:
+                with pytest.raises(aiohttp.ClientResponseError) as excinfo:
+                    await client.get(f"{server.url}/missing", **on_call)
+            return excinfo.value.status
+
+        recorded = recording()
+        with activate(recorded):
+            assert asyncio.run(call()) == 404
+        assert [e["response"]["status"] for e in recorded.recorded_http] == [404]
+        with activate(Session("replay", http=recorded.recorded_http)):
+            assert asyncio.run(call()) == 404
 
     def test_outside_a_job_nothing_is_recorded_and_passthrough_works(self, server):
         async def call() -> int:

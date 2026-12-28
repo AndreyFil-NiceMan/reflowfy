@@ -30,7 +30,10 @@ paths:
   it names none) is forwarded by the API's `execution_routes.py`, not the proxy. What a list of runs
   is filtered and sorted by is `contracts/run_list.py`, read by `reflow_manager/run_filters.py` for
   every such route; a new filter goes in `RunFilters`, both stores' statements and `count_runs`
-  (`/executions/counts`: each filter's counts leave out that filter itself). Failed jobs are looked
+  (`/executions/counts`: each filter's counts leave out that filter itself). A run's jobs have
+  their own in `reflow_manager/job_list.py` (`/executions/{id}/jobs`, `/jobs/counts`): records, time and
+  error type are read from `stats`, half a second for a run of 200,000 jobs, so never
+  ask for such a list on every live update. Failed jobs are looked
   up in `jobs`, as a row's counts are: the run's own count stays behind when jobs in hand fail after
   a cancel. An execution row
   carries `triggered_by` (`store.states.ExecutionTrigger`: `api` for `/run`, `schedule`, `dlq`,
@@ -38,7 +41,9 @@ paths:
   it — logged `execution_created`, filter `GET /executions?triggered_by=`; NULL on older rows),
   `mode` (`local`/`distributed`, set by the planner, log `execution_mode`), `started_at` (the first
   move to `running`, in `update_execution_state`'s CAS as `coalesce(started_at, now)`, so a resume
-  or `/retry-failed` keeps it; NULL while pending) and `records_in/out/skipped/deduplicated`, which
+  or `/retry-failed` keeps it; NULL while pending; the console shows a run's start and length only
+  through `startedAt`, `startOf`, `endOf` and `lengthOf` of `ui/src/lib/timeline.ts`, while lists are
+  cut and paged by `created_at`, which the Started column of Executions shows) and `records_in/out/skipped/deduplicated`, which
   `JobStore._add_record_counts` adds in the commit that finishes each completed or deduplicated job
   (not a failed one: a retry would count it twice). They are NULL on rows from before the columns.
   The console's history reads come from `reflow_manager/job_history.py` (one grouped query each,
