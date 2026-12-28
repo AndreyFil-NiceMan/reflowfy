@@ -25,8 +25,7 @@ import reflowfy
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_DIR = REPO_ROOT / "reflowfy"
 HELM_DIR = PACKAGE_DIR / "helm"
-CHART_DIRS = sorted(p for p in HELM_DIR.iterdir() if (p / "Chart.yaml").exists())
-EXPECTED_CHARTS = {"reflowfy", "reflowfy-api", "reflowfy-reflow-manager", "reflowfy-worker"}
+CHART = HELM_DIR / "reflowfy"
 CLI_COMMANDS = ["init", "new", "run", "build", "check", "deploy", "test", "version"]
 
 
@@ -55,6 +54,12 @@ def test_py_typed_is_in_package_data():
     assert "py.typed" in package_data["reflowfy"]
 
 
+def test_the_wheel_holds_nothing_beside_the_package():
+    """Dockerfile.base and docker-compose.yml landed right in site-packages."""
+    package_data = _pyproject()["tool"]["setuptools"]["package-data"]
+    assert not [glob for globs in package_data.values() for glob in globs if ".." in glob]
+
+
 def test_py_typed_is_in_manifest():
     assert "include reflowfy/py.typed" in _manifest_lines()
 
@@ -67,18 +72,17 @@ def test_installed_package_resolves_to_the_marker():
 # --- Helm charts -----------------------------------------------------------------
 
 
-def test_every_expected_chart_is_present():
-    assert {p.name for p in CHART_DIRS} == EXPECTED_CHARTS
+def test_the_only_chart_is_the_one_deploy_installs():
+    assert [p.parent for p in HELM_DIR.glob("*/Chart.yaml")] == [CHART]
 
 
-@pytest.mark.parametrize("chart", CHART_DIRS, ids=lambda p: p.name)
-def test_chart_has_metadata_values_and_templates(chart: Path):
-    meta = yaml.safe_load((chart / "Chart.yaml").read_text())
-    assert meta["name"] == chart.name
+def test_chart_has_metadata_values_and_templates():
+    meta = yaml.safe_load((CHART / "Chart.yaml").read_text())
+    assert meta["name"] == CHART.name
     assert meta["apiVersion"] == "v2"
     assert meta.get("version")
-    assert isinstance(yaml.safe_load((chart / "values.yaml").read_text()), dict)
-    assert any((chart / "templates").glob("*.yaml"))
+    assert isinstance(yaml.safe_load((CHART / "values.yaml").read_text()), dict)
+    assert any((CHART / "templates").glob("*.yaml"))
 
 
 def test_umbrella_chart_version_tracks_the_package_version():
@@ -507,6 +511,25 @@ def _check_history_and_the_users_own_volumes(tmp_path: Path) -> None:
     assert _pod(objects, "otel-collector")["spec"]["tolerations"] == [{"key": "etl"}]
 
 
+def _check_the_collector_pulls_from_a_private_registry(tmp_path: Path) -> None:
+    """It has the settings of every pod, as the services do."""
+    objects = _render_file(
+        tmp_path,
+        "analytics: {enabled: true}\ntelemetry: {enabled: true}\n"
+        "clickhouse: {endpoint: 'https://ch:8443'}\n"
+        "global: {imagePullSecrets: [{name: reg}]}\n"
+        "podSecurityContext: {runAsNonRoot: true}\n"
+        "securityContext: {allowPrivilegeEscalation: false}\n"
+        "hostAliases: [{ip: 10.0.0.5, hostnames: [ch]}]\n",
+    )
+    for name in ("otel-collector", "api"):
+        pod = _pod(objects, name)["spec"]
+        assert pod["imagePullSecrets"] == [{"name": "reg"}], name
+        assert pod["securityContext"] == {"runAsNonRoot": True}
+        assert pod["hostAliases"] == [{"ip": "10.0.0.5", "hostnames": ["ch"]}]
+        assert pod["containers"][0]["securityContext"] == {"allowPrivilegeEscalation": False}
+
+
 def _check_a_fixed_port_only_where_kubernetes_takes_one(tmp_path: Path) -> None:
     for service_type, port in (("NodePort", 30123), ("ClusterIP", None)):
         settings = f"{{service: {{type: {service_type}, nodePort: 30123}}}}"
@@ -581,6 +604,38 @@ def _check_a_switch_for_a_kafka_there_is_not_does_nothing(tmp_path: Path) -> Non
         assert _variables(objects, service)["KAFKA_BOOTSTRAP_SERVERS"] == "k:1", service
 
 
+def _check_a_service_gets_a_cluster_token_only_when_asked(tmp_path: Path) -> None:
+    """Kubernetes mounts one in every pod that does not refuse it. The collector lists pods."""
+    objects = _render_file(
+        tmp_path,
+        "analytics: {enabled: true}\ntelemetry: {enabled: true}\n"
+        "clickhouse: {endpoint: 'https://ch:8443'}\n"
+        "reflowManager: {automountServiceAccountToken: true}\n",
+    )
+    names = ("api", "reflow-manager", "worker", "otel-collector")
+    mounted = {n: _pod(objects, n)["spec"].get("automountServiceAccountToken") for n in names}
+    assert mounted == {
+        "api": False,
+        "reflow-manager": True,
+        "worker": False,
+        "otel-collector": True,
+    }
+
+
+def _check_the_api_starts_while_kafka_is_down(tmp_path: Path) -> None:
+    """The API never talks to Kafka; waiting for it kept the console closed in an outage."""
+    objects = _render_file(tmp_path, "")
+    scripts = {
+        name: _pod(objects, name)["spec"]["initContainers"][0]["command"][-1]
+        for name in ("api", "reflow-manager", "worker")
+    }
+    assert "Waiting for ReflowManager" in scripts["api"]
+    assert [name for name, script in scripts.items() if "Kafka" in script] == [
+        "reflow-manager",
+        "worker",
+    ]
+
+
 def _check_a_misspelled_setting_is_refused() -> None:
     assert _helm is not None
     _objects("kafka.sasl.username=123")  # --set makes a number of it
@@ -588,6 +643,7 @@ def _check_a_misspelled_setting_is_refused() -> None:
         ("worker.replicaCout=3", "replicaCout"),
         ("worker.keda.lagTreshold=3", "lagTreshold"),
         ("workers.replicaCount=3", "workers"),
+        ("fullnameOverride=mine", "fullnameOverride"),  # accepted before, and did nothing
         ("worker.keda.enabled=yes", "worker"),
         ("analytics.maxHoldHours=1.5", "maxHoldHours"),  # the manager reads whole numbers
         ("analytics.retentionDays=0", "retentionDays"),  # and refuses to start with this one
@@ -628,8 +684,7 @@ def test_the_schema_knows_every_setting_of_the_chart():
 
     documented = keys(yaml.safe_load((chart / "values.yaml").read_text()))
     assert documented <= known, documented - known
-    # Asked for by the templates only: Helm's usual pair. And a switch that older files may have.
-    assert known - documented == {"nameOverride", "fullnameOverride", "kafka.enabled"}
+    assert known - documented == {"kafka.enabled"}  # a switch that older files may have
 
     text = "".join(p.read_text() for p in (chart / "templates").iterdir())
     used = {key[len(".Values.") :] for key in re.findall(r"\.Values(?:\.\w+)+", text)}
@@ -637,46 +692,45 @@ def test_the_schema_knows_every_setting_of_the_chart():
 
 
 @pytest.mark.skipif(_helm is None, reason="helm is not on PATH")
-@pytest.mark.parametrize("chart", CHART_DIRS, ids=lambda p: p.name)
 @pytest.mark.parametrize("jobs, env", TRACE_SETTINGS, ids=["zeros", "blank-ratio"])
 def test_helm_lint_and_template(
-    chart: Path,
     jobs: Dict[str, str],
     env: Dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ):
     assert _helm is not None
-    lint = subprocess.run([_helm, "lint", str(chart)], capture_output=True, text=True, timeout=120)
+    lint = subprocess.run([_helm, "lint", str(CHART)], capture_output=True, text=True, timeout=120)
     assert lint.returncode == 0, lint.stdout + lint.stderr
-    # The umbrella chart refuses to render with SASL on (its default) and no password,
-    # by design; give it one. Subcharts ignore the value.
+    # The chart refuses to render with SASL on (its default) and no password, by design.
     values = [*HELM_VALUES, *(f"observability.otel.jobs.{k}={v}" for k, v in jobs.items())]
-    rendered = _render(chart, *values)
+    rendered = _render(CHART, *values)
     assert rendered.returncode == 0, rendered.stdout + rendered.stderr
     assert re.search(r"^kind: ", rendered.stdout, re.MULTILINE)
     found = re.findall(r"- name: REFLOWFY_TRACE_(\w+)\n\s+value: \"(.*)\"", rendered.stdout)
-    if chart.name == "reflowfy":
-        _check_the_ingress_renders_only_for_the_hosts_given()
-        assert dict(found) == env and len(set(found)) == len(env)
-        # The console's log links: only the API, and only when set.
-        assert "KIBANA_URL" not in rendered.stdout
-        linked = _render(chart, *values, "observability.kibanaUrl=https://kibana.example")
-        assert linked.stdout.count("- name: KIBANA_URL") == 1
-        assert re.search(r"KIBANA_URL\n\s+value: \"?https://kibana.example", linked.stdout)
-        _check_telemetry(chart)
-        _check_redirects_keep_https_behind_a_tls_proxy(monkeypatch)
-        _check_a_stopping_service_pod_waits_for_the_ingress_to_let_go()
-        _check_the_users_variables_reach_every_service()
-        _check_the_notes_give_the_addresses_and_warn_about_a_missing_secret(tmp_path)
-        _check_a_projects_variables_reach_its_services(tmp_path)
-        _check_pods_go_where_the_values_say(tmp_path)
-        _check_history_and_the_users_own_volumes(tmp_path)
-        _check_a_fixed_port_only_where_kubernetes_takes_one(tmp_path)
-        _check_keda_takes_every_setting(tmp_path)
-        _check_postgres_takes_an_existing_secret(tmp_path)
-        _check_a_switch_for_a_kafka_there_is_not_does_nothing(tmp_path)
-        _check_a_misspelled_setting_is_refused()
+    _check_the_ingress_renders_only_for_the_hosts_given()
+    assert dict(found) == env and len(set(found)) == len(env)
+    # The console's log links: only the API, and only when set.
+    assert "KIBANA_URL" not in rendered.stdout
+    linked = _render(CHART, *values, "observability.kibanaUrl=https://kibana.example")
+    assert linked.stdout.count("- name: KIBANA_URL") == 1
+    assert re.search(r"KIBANA_URL\n\s+value: \"?https://kibana.example", linked.stdout)
+    _check_telemetry(CHART)
+    _check_redirects_keep_https_behind_a_tls_proxy(monkeypatch)
+    _check_a_stopping_service_pod_waits_for_the_ingress_to_let_go()
+    _check_the_users_variables_reach_every_service()
+    _check_the_notes_give_the_addresses_and_warn_about_a_missing_secret(tmp_path)
+    _check_a_projects_variables_reach_its_services(tmp_path)
+    _check_pods_go_where_the_values_say(tmp_path)
+    _check_history_and_the_users_own_volumes(tmp_path)
+    _check_the_collector_pulls_from_a_private_registry(tmp_path)
+    _check_a_fixed_port_only_where_kubernetes_takes_one(tmp_path)
+    _check_keda_takes_every_setting(tmp_path)
+    _check_postgres_takes_an_existing_secret(tmp_path)
+    _check_a_switch_for_a_kafka_there_is_not_does_nothing(tmp_path)
+    _check_a_service_gets_a_cluster_token_only_when_asked(tmp_path)
+    _check_the_api_starts_while_kafka_is_down(tmp_path)
+    _check_a_misspelled_setting_is_refused()
 
 
 # --- CLI -------------------------------------------------------------------------

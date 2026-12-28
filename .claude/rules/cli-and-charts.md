@@ -103,8 +103,10 @@ mark a test `real_tools` to opt out.
 **Never change a default under `volumeClaimTemplates` or another immutable field without that.**
 Map: `helm-control.toml`. An API server without pods is enough to try upgrades: `k3s server --disable-agent`.
 
-- **`reflowfy/helm/`** — packaged Helm charts (api / reflow-manager / worker) used by `reflowfy
-  deploy` for OpenShift/Kubernetes (KEDA-autoscaled workers).
+- **`reflowfy/helm/reflowfy/`** — the one packaged Helm chart (api, reflow-manager, worker), used by
+  `reflowfy deploy` for OpenShift/Kubernetes (KEDA-autoscaled workers). A service's pods get no
+  Kubernetes token (`<service>.automountServiceAccountToken`, off); the collector's does, it lists
+  the pods to scrape. The API waits for the manager only: it must start while Kafka is down.
 
 ## Agent context (skill, AGENTS.md, the reflowfy-docs MCP server)
 
