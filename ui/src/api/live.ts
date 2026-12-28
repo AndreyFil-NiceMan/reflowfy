@@ -107,7 +107,8 @@ export function toPipeline(r: A.ListedPipeline, schedules: Schedule[]): Pipeline
       .filter((p) => !(push && p.name === 'records'))
       .map((p) => ({
         name: p.name,
-        type: PARAM_TYPES[p.type] ?? (p.type as ParamType),
+        // A day is text with a format; an older API sends none, and the field stays text.
+        type: p.format === 'date' ? 'date' : (PARAM_TYPES[p.type] ?? (p.type as ParamType)),
         required: p.required,
         description: p.description ?? '',
         default: p.default ?? undefined,

@@ -5,6 +5,7 @@
 import { useMemo, useState } from 'react'
 import type { FoundRecords } from '../api/schema'
 import type { Pipeline, PipelineParameter, RunOptions } from '../api/types'
+import { dayOf } from './day'
 import { parse, stringify } from './exactJson'
 import { num, plural } from './format'
 
@@ -114,6 +115,7 @@ function parameterError(x: PipelineParameter, v: string | boolean | undefined): 
   if (x.choices) return x.choices.some((c) => choiceKey(c) === s) ? null : `Pick one of ${x.choices.map((c) => choiceLabel(x, c)).join(', ')}.`
   if (x.type === 'int' && !/^-?\d+$/.test(s)) return 'Enter a whole number, e.g. 5000.'
   if (x.type === 'float' && !Number.isFinite(Number(s))) return 'Enter a number, e.g. 2.5.'
+  if (x.type === 'date' && !dayOf(s)) return 'Enter a day that exists as YYYY-MM-DD, e.g. 2026-12-27.'
   if (x.type === 'dict' && !isObject(parseJson(s))) return 'Enter a JSON object, e.g. {"region": "eu"}.'
   if (x.type === 'list' && /^["[{]/.test(s) && !readItems(s)) return 'Not a valid JSON list, e.g. ["a", "b"].'
   return null
@@ -176,6 +178,7 @@ function coerce(x: PipelineParameter, v: string | boolean): unknown {
   if (x.type === 'float') return Number(v)
   if (x.type === 'list') return readList(String(v).trim())
   if (x.type === 'dict') return parseJson(String(v))
+  if (x.type === 'date') return String(v).trim()
   return v
 }
 

@@ -37,7 +37,7 @@ test.describe('Parameters', () => {
       param('word', 'string', { required: true, description: 'Any text' }),
       param('count', 'integer', { description: 'How many' }),
       param('share', 'number', { description: 'How much' }),
-      param('day', 'date'),
+      param('day', 'string', { format: 'date' }),
       param('dry_run', 'boolean', { default: false, description: 'Send nothing' }),
       param('strict', 'boolean'),
       param('level', 'string', { choices: ['low', 'high'] }),

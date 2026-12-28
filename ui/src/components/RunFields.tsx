@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldError, FieldLabel, FieldTitle } from '@/components/ui/field'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
+import { DateField } from './DateField'
 import { Hint, Pick } from './controls'
 
 const EXAMPLE_RECORDS = JSON.stringify(
@@ -230,6 +231,7 @@ function ParamField({
       </Field>
     )
   }
+  const placeholder = empty ?? (hasDefault ? `Default: ${asText(x.default)}` : undefined)
   const common = {
     id,
     'aria-invalid': Boolean(error),
@@ -256,13 +258,14 @@ function ParamField({
                 ]
           }
         />
+      ) : x.type === 'date' ? (
+        <DateField {...common} name={x.name} value={String(value)} placeholder={placeholder ?? 'YYYY-MM-DD'} onChange={onChange} />
       ) : (
         <Input
           {...common}
-          type={x.type === 'date' ? 'date' : 'text'}
           inputMode={x.type === 'int' ? 'numeric' : x.type === 'float' ? 'decimal' : undefined}
           value={String(value)}
-          placeholder={empty ?? (hasDefault ? `Default: ${asText(x.default)}` : undefined)}
+          placeholder={placeholder}
           onChange={(e) => onChange(e.target.value)}
         />
       )}
