@@ -138,6 +138,20 @@ test('the last run is linked without its state when the history may still have i
   await expect(panel(page, 'orders_sync')).toContainText('Shown from history.')
 })
 
+for (const [when, late] of [['has not been said', true], ['could not be read', false]] as const) {
+  test(`the last run stays linked while it ${when} whether there is a history`, async ({ page, api, server }) => {
+    api.db.history = history({ runs: { 'e-hist-1': purgedRun() } })
+    api.db.schedules = [schedule({ last_execution_id: 'e-hist-1', last_execution_state: null, last_triggered_at: at(-72) })]
+    if (late) server.hold('GET', /^\/analytics\/status$/)
+    else api.fail('GET', /^\/analytics\/status$/, 502, {})
+    const answered = late ? null : page.waitForResponse(/\/analytics\/status/)
+    await open(page, '/schedules', server)
+    await answered
+    await expect(rows(page).getByRole('link', { name: /ago/ })).toBeVisible()
+    await expect(rows(page)).not.toContainText('no longer kept')
+  })
+}
+
 test('a run that a schedule starts shows at once, with the next time it will run', async ({ page, api, server }) => {
   await noon(page, api)
   api.db.schedules = [schedule()]

@@ -44,6 +44,7 @@ export function ExecutionPanel() {
   const read = useHistory(`run ${id}`, () => fromHistory(id ?? ''), () => null, purged, (answer) => (answer === null ? AGAIN : null))
   const past = read.data === 'none' ? null : read.data
   const historyKnown = useLevelKnown()
+  const historyUnread = useStore((s) => s.history_unread)
   const [asked, setAsked] = useState<{ of: string; what: Ask } | null>(null)
   // A question the reader left with the browser's Back is not asked again when the run is.
   const [askedAt, setAskedAt] = useState(id)
@@ -100,8 +101,8 @@ export function ExecutionPanel() {
         <Skeleton rows={6} />
       ) : watch === 'unread' ? (
         <Unread failed />
-      ) : read.error ? (
-        <Empty title="The history could not be read">Postgres does not hold this run. The console keeps asking the history: {read.error}</Empty>
+      ) : read.error || historyUnread ? (
+        <Empty title="The history could not be read">Postgres does not hold this run. The console keeps asking the history{read.error && `: ${read.error}`}</Empty>
       ) : (
         <Empty title={`No execution ${shortId(id ?? '')}`}>
           {kept ? 'Neither Postgres nor the history holds it. It may be older than what the history keeps' : 'It may have been deleted: a finished run is kept for a limited time only'}. Or the ID is mistyped, or belongs to another

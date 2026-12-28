@@ -317,6 +317,17 @@ test('until it is known whether there is a history, a run is not said to be gone
   await expect(run(page)).toContainText('Shown from history.')
 })
 
+test('a run is not said to be gone while the API cannot say whether there is a history', async ({ page, api, server }) => {
+  await page.clock.install()
+  purge(api)
+  const heal = api.fail('GET', /^\/analytics\/status$/, 502, {})
+  await open(page, `/executions?run=${RUN}`, server)
+  await expect(run(page)).toContainText('The history could not be read')
+  await expect(run(page)).not.toContainText('No execution')
+  heal()
+  await expect.poll(async () => (await page.clock.runFor(3_000), run(page).textContent())).toContain('Shown from history.')
+})
+
 test('a link to the errors of a run lands on its failed jobs, and any other outcome can be picked', async ({ page, api, server }) => {
   purge(api)
   await show(page, server, '&view=errors')

@@ -314,10 +314,12 @@ test.describe('failed records', () => {
     await push(api, { records_failed: 4 })
     await expect(records(page)).toContainText('4 waiting to run again')
     await expect.poll(() => api.sent('GET', LIST).length).toBeGreaterThan(asked)
+    await expect(records(page).getByRole('alert')).toHaveText('The list below is an earlier one. It could not be read again: The manager is unavailable')
     await expect(records(page).getByRole('row')).toHaveCount(4)
     heal()
     await page.clock.runFor(5_000)
     await expect(records(page).getByRole('row')).toHaveCount(5)
+    await expect(records(page).getByRole('alert')).toBeHidden()
   })
 
   test('stay listed when all of them run again, until each is said to have run', async ({ page, api, server }) => {
@@ -337,6 +339,21 @@ test.describe('failed records', () => {
     for (const r of api.db.failedRecords[DONE]) r.retry_state = 'completed'
     await push(api, { jobs_completed: api.db.executions[2].jobs_completed + 1 })
     await expect(records(page).getByText('ran it again')).toHaveCount(3)
+  })
+
+  test('that failed again are read once more when a failed job is run again, not whenever one ends', async ({ page, api, server }) => {
+    setAside(api, { state: 'running', jobs_failed: 1, records_failed: 0 })
+    api.db.failedRecords[DONE] = [failedRecord(1, { retry_job_id: 'j-again', retry_state: 'failed' })]
+    await open(page, `/executions?run=${DONE}&view=errors`, server)
+    await expect(records(page)).toContainText('failed again')
+    const asked = api.sent('GET', LIST).length
+    const done = api.db.executions[2].jobs_completed
+    await push(api, { jobs_completed: done + 1, total_jobs: 1234 })
+    await expect(panel(page).getByRole('tab', { name: 'Jobs 1,234' })).toBeVisible()
+    expect(api.sent('GET', LIST)).toHaveLength(asked)
+    api.db.failedRecords[DONE][0].retry_state = 'pending'
+    await push(api, { jobs_failed: 0 })
+    await expect(records(page)).toContainText('runs it again')
   })
 
   test('are looked for before a run is said to have no failed jobs', async ({ page, api, server }) => {

@@ -21,8 +21,9 @@ const idOf = (s: Schedule) => `${s.pipeline_name}/${s.schedule_name}`
 
 export function Schedules() {
   const schedules = useStore((s) => s.schedules)
+  // Not before the API has said so: a question it has not answered is no "off".
+  const historyOff = useStore((s) => s.history_asked && !s.history_unread && s.history === null)
   const runs = useStore((s) => s.executions)
-  const history = useStore((s) => s.history !== null)
   const now = useNow(1000)
   const resume = useResume()
   const [address, changeAddress] = useAddressParams()
@@ -116,7 +117,7 @@ export function Schedules() {
                     <TableCell>
                       {!s.last_execution_id ? (
                         <span className="dim">Not yet</span>
-                      ) : last || history ? (
+                      ) : last || !historyOff ? (
                         <RunLink id={s.last_execution_id} className="inline-flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
                           {last && <StateBadge state={last} />}
                           <span className="dim">{ago(s.last_run_at, now)}</span>

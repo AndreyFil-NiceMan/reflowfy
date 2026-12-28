@@ -17,23 +17,22 @@ function reason({ error_message, error_type }: FailedRecord): string {
   return rest.length > 0 ? rest.join(`: ${error_type}: `) : said
 }
 
-const wentWell = ({ retry_state }: FailedRecord) => retry_state === 'completed' || retry_state === 'deduplicated'
+const RUNS = 'runs it again'
 
 /** What became of the record: the job that was to run it again may wait, or not have sent it. */
-function retried(record: FailedRecord): string {
-  const { retry_job_id, retry_state } = record
+function retried({ retry_job_id, retry_state }: FailedRecord): string {
   if (!retry_job_id) return 'waiting'
   if (retry_state === 'failed') return 'failed again'
   if (retry_state === 'cancelled') return 'cancelled'
-  return wentWell(record) ? 'ran it again' : 'runs it again'
+  return retry_state === 'completed' || retry_state === 'deduplicated' ? 'ran it again' : RUNS
 }
 
 const AGAIN = 5_000
 
 /** `none`: what is shown in place of the list when the run has none, but not before that is known. */
 export function FailedRecords({ e, set, none }: { e: Execution; set: SetSpot; none: ReactNode }) {
-  // Whether a listed record's new job has not gone well (yet). Only then do the counts of jobs say
-  // something of the list: on a busy run they move all the time.
+  // Whether a listed record's new job has not ended yet. Only then do the jobs that ended say
+  // something of the list: on a busy run their count moves all the time.
   const [following, setFollowing] = useState(false)
   const { completed, deduplicated, failed, cancelled } = e.jobs
   const { data, loading, error } = useHistory(
@@ -42,9 +41,9 @@ export function FailedRecords({ e, set, none }: { e: Execution; set: SetSpot; no
     () => failedRecordsOf(e),
     true,
     (rows) => (rows === null ? AGAIN : null),
-    [e.records_failed, e.state, ...(following ? [completed, deduplicated, failed, cancelled] : [])].join(' '),
+    [e.records_failed, e.state, failed, ...(following ? [completed, deduplicated, cancelled] : [])].join(' '),
   )
-  const follow = data?.some((r) => r.retry_job_id && !wentWell(r)) ?? false
+  const follow = data?.some((r) => retried(r) === RUNS) ?? false
   if (follow !== following) setFollowing(follow)
   // Those put in a new job are listed too, so a run may have a list and none waiting.
   if (e.records_failed === 0 && !data?.length) return loading && none ? <Skeleton rows={3} /> : none
@@ -57,6 +56,7 @@ export function FailedRecords({ e, set, none }: { e: Execution; set: SetSpot; no
         <CardDescription className="num">
           {e.records_failed > 0 ? `${num(e.records_failed)} waiting to run again · ${e.records_failed === 1 ? 'its job went on without it' : 'their jobs went on without them'}` : 'none waiting to run again'}
         </CardDescription>
+        {data && error && <p className="fail-text" role="alert">The list below is an earlier one. It could not be read again: {error}</p>}
       </CardHeader>
       {data ? (
         <Table>
