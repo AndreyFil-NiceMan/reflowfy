@@ -48,9 +48,10 @@ export function Schedules() {
   const tick = (some: Schedule[], on: boolean) =>
     setPicked((all) => (on ? [...new Set([...all, ...some.map(idOf)])] : all.filter((id) => !some.some((s) => idOf(s) === id))))
   const every = useRef<HTMLElement>(null)
+  const search = useRef<HTMLInputElement>(null)
   const untick = (some: Schedule[]) => {
-    // The buttons go with the last tick: the keyboard goes on from the box above the list.
-    if (ticked.every((s) => some.some((x) => idOf(x) === idOf(s)))) every.current?.focus()
+    // The button that was pressed is gone: the keyboard goes on from the box above the list, or the filter when that is empty.
+    ;(every.current ?? search.current)?.focus()
     tick(some, false)
   }
   const activeBeside = (s: Schedule) => schedules.filter((x) => x.pipeline_name === s.pipeline_name && x !== s && scheduleStanding(x) === 'active').length
@@ -65,7 +66,7 @@ export function Schedules() {
       <Card render={<section />} aria-label="Schedules" className="[&>[data-slot=table-container]]:border-t-0!" data-guide="schedules">
         <div className="filters" role="search">
           <InputGroup className="w-80">
-            <InputGroupInput placeholder="Pipeline, schedule or pause reason" aria-label="Filter schedules" value={q} onChange={(e) => setQ(e.target.value)} />
+            <InputGroupInput ref={search} placeholder="Pipeline, schedule or pause reason" aria-label="Filter schedules" value={q} onChange={(e) => setQ(e.target.value)} />
             <InputGroupAddon>
               <Search aria-hidden="true" />
             </InputGroupAddon>

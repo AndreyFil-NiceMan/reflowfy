@@ -316,7 +316,8 @@ test.describe('ticked schedules', () => {
     await bar(page).getByRole('button', { name: 'Resume 2' }).click()
     await expect(toast(page)).toContainText('2 schedules resumed.')
     await expect(bar(page)).toBeHidden()
-    await expect(box(page, every)).toBeFocused()
+    // None has that reason any more.
+    await expect(page.getByLabel('Filter schedules')).toBeFocused()
     expect(sent(api, 'resume')).toEqual(['/schedules/orders_sync/one/resume', '/schedules/orders_sync/two/resume'])
     await page.getByLabel('Filter schedules').fill('')
     await expect(row(page, /held/)).toContainText('INC-1')
@@ -329,6 +330,7 @@ test.describe('ticked schedules', () => {
     await bar(page).getByRole('button', { name: 'Resume 1' }).click()
     await expect(toast(page)).toContainText('1 schedule resumed.')
     await expect(bar(page)).toContainText('1 selected')
+    await expect(box(page, every)).toBeFocused()
     await expect(box(page, 'Select orders_sync/one')).toBeChecked()
   })
 
