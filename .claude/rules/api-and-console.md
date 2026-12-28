@@ -150,6 +150,8 @@ through `FORWARDED`, which reads a whole answer first).
   While that code comes, the page being left is still mounted: a write to its address would call
   the way off, so change the address through `useAddressParams`, never `useSearchParams`, and ask
   `useLeaving()` before a `navigate` that follows an answer.
+  A form tells `useUnsaved` (`overlays.tsx`) that it holds something. The router asks only one
+  blocker, the last added, so never call `useBlocker` anywhere else.
 - **The console's parts are shadcn/ui** (`ui/src/components/ui`, on Base UI and Tailwind 4), for a
   PC screen only: read `ui/DESIGN.md` before changing a page. A library that adds a `<style>` at run
   time is blocked by the API's `style-src 'self'`; never loosen it.

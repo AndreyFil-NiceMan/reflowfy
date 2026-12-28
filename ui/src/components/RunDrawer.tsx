@@ -114,7 +114,6 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
   // Its parameters only: the limits and the reason are chosen for each run.
   const form = useRunForm(p, prior && { params: prior.runtime_params, rate_limit: null, record_rate_limit: null, reason: null }, later)
   const { params, options, found } = form
-  useUnsaved(form.typed && !busy)
   // The search a run was refused for.
   const [gone, setGone] = useState<string | null>(null)
   // Other records: what the last try was refused for is over.
@@ -123,6 +122,7 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
     form.setFound(v)
   }
   const search = useRecordSearch(p, { ...form, setFound }, gone)
+  useUnsaved((form.typed || search.typed) && !busy)
 
   /** Opens a step, at the field that is wrong or else its first one. */
   const show = (step: Step['id'], field?: string) => {

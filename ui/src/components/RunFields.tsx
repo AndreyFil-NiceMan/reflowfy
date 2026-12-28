@@ -31,11 +31,12 @@ const EXAMPLE_STRINGS = JSON.stringify(['ORD-2026-48211', 'ORD-2026-48212', 'ORD
 /** The way to records nobody has to paste, and what it loaded: `box` stands above the records,
  * `panel` is Archaeologist. The whole form holds them, not its first step, so a look at another
  * step loses nothing of a search. Nothing is shown until the deployment says it has this.
- * `gone`: the search a run was refused for. */
-export function useRecordSearch(p: Pipeline, form: RunForm, gone: string | null): { box: ReactNode; panel: ReactNode } {
+ * `gone`: the search a run was refused for. `typed`: whether Archaeologist holds anything written. */
+export function useRecordSearch(p: Pipeline, form: RunForm, gone: string | null): { box: ReactNode; panel: ReactNode; typed: boolean } {
   const [asked, setAsked] = useState(1)
   const [answer, setAnswer] = useState<{ to: number; sources: SearchableSource[] | null; unread: string }>({ to: 0, sources: null, unread: '' })
   const [open, setOpen] = useState(false)
+  const [typed, setTyped] = useState(false)
   const from = useStore((s) => s.source)
   const push = p.kind === 'push'
   useEffect(() => {
@@ -48,7 +49,7 @@ export function useRecordSearch(p: Pipeline, form: RunForm, gone: string | null)
     }
   }, [from, push, asked])
   const { sources, unread } = answer
-  if (!sources && !unread) return { box: null, panel: null }
+  if (!sources && !unread) return { box: null, panel: null, typed }
   const found = form.found
   return {
     box: (
@@ -93,7 +94,8 @@ export function useRecordSearch(p: Pipeline, form: RunForm, gone: string | null)
         )}
       </div>
     ),
-    panel: sources && <Archaeologist p={p} sources={sources} open={open} onClose={() => setOpen(false)} loaded={found} gone={gone} onLoad={form.setFound} />,
+    panel: sources && <Archaeologist p={p} sources={sources} open={open} onClose={() => setOpen(false)} loaded={found} gone={gone} onLoad={form.setFound} onTyped={setTyped} />,
+    typed,
   }
 }
 
