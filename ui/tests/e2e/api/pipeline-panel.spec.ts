@@ -106,6 +106,29 @@ test('does not take an old failed run for the last one, once Postgres has purged
   await expect(page.locator('[data-slot=alert]')).toHaveCount(0)
 })
 
+test('takes a run that only the history still lists for the last one, by when it ended', async ({ page, api, server }) => {
+  const day = 60 * 24
+  api.db.executions = []
+  // The newest one was over before the long one that began earlier: the history names the last to end.
+  api.db.purged = [
+    execution({ execution_id: 'e-new', state: 'failed', jobs_failed: 2, triggered_by: 'schedule', created_at: ago(10 * day), completed_at: ago(10 * day - 3) }),
+    execution({ execution_id: 'e-long', state: 'completed', created_at: ago(10 * day + 60), completed_at: ago(10 * day - 60) }),
+  ]
+  const known = (of: (typeof api.db.purged)[number]) => history({ pipelines: [pipelineHistory('orders_sync', { last_run_at: of.completed_at, last_state: of.state })] })
+  for (const last of api.db.purged) {
+    api.db.history = known(last)
+    await open(page, '/pipelines/orders_sync', server)
+    await page.reload()
+    await expect(fact(page, 'Last run')).toHaveText(['10 d ago', /schedule/i])
+    await expect(page.locator('[data-slot=alert]')).toContainText('2 jobs failed in the last run')
+  }
+  // Alone, it is also the one that says how long a run takes.
+  api.db.purged = api.db.purged.slice(0, 1)
+  api.db.history = known(api.db.purged[0])
+  await page.reload()
+  await expect(fact(page, 'A run takes')).toHaveText(['3m 00s', 'the last run'])
+})
+
 test('an address with a tab there is not opens the overview', async ({ page, server }) => {
   await open(page, '/pipelines/orders_sync?tab=nope', server)
   await expect(tab(page, /^Overview/)).toHaveAttribute('aria-selected', 'true')

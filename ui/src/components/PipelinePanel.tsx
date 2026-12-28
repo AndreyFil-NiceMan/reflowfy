@@ -18,7 +18,7 @@ import { stringify } from '../lib/exactJson'
 import { ago, countdown, cronText, dayClock, duration, num, plural, rate, stepModeLabel, triggerLabel } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { lastRunState, nextSchedule, noRoute, type LastRun } from '../lib/pipelines'
-import { lengthOf, startedAt } from '../lib/timeline'
+import { endOf, lengthOf, startOf, startedAt } from '../lib/timeline'
 import { CopyText, Empty, JobBars, JobsCell, Skeleton, StateBadge } from './bits'
 import { ConnectorIcon, StepIcon } from './ConnectorIcon'
 import { NeedsLevel, RangePicker, SyncedAgo, useLevel } from './levels'
@@ -148,11 +148,12 @@ function Overview({ p, page, last, noRuns, none, showRuns }: { p: Pipeline; page
   const pipelines = useStore((s) => s.pipelines)
   const past = useHistory(`pipelines ${range}`, () => historyRead.pipelines(range, maxDays), () => pipelineSummaries(pipelines, range), history, () => 30_000)
   const of: Rates | undefined = past.data?.get(p.name)
-  // Postgres keeps a failed run longer than the others: the newest it holds may not be the last.
-  const gone = last && !last.kept && page.rows[0] && Date.parse(last.at) > Date.parse(startedAt(page.rows[0]))
+  const now = serverNow()
+  // Postgres keeps a failed run longer than the others: the newest it holds may not be the last. A run
+  // it has purged may still be a row here, from the history.
+  const gone = last && !last.kept && page.rows.every((r) => Date.parse(last.at) > (last.ended ? endOf(r, now) : startOf(r)))
   const newest = gone ? undefined : page.rows[0]
   const failed = newest !== undefined && newest.jobs.failed > 0 ? newest : undefined
-  const now = serverNow()
   const took = page.rows.filter((r) => r.completed_at).map((r) => lengthOf(r, now)).sort((a, b) => a - b)
   const next = nextSchedule(p)
   const from = parts(p.source.summary)
