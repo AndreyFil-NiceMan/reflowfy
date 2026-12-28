@@ -13,6 +13,8 @@ When in doubt whether something is a feature: does a user write or see something
 2. **Write the plan.** `python3 scripts/feature_plan.py new docs/plans/<feature>.md` makes it, with
    its sections. Copy the user's own words into "The request": the readers start with an empty
    context, so what was only said in the chat is lost to them. The user story and what the user writes come first; the rest follows from them.
+   "The steps" cuts the
+   work into small pull requests (`docs/feature-workflow.md`, "Small pull requests").
    The table asks what happens with every feature Reflowfy has: find out in the code, do not
    guess. Run the example: a pipeline that does not register is no example. Do not ask the user yet, unless the request can mean two different features.
 3. **Three readers**, each a fresh agent that gets only what
@@ -31,8 +33,9 @@ When in doubt whether something is a feature: does a user write or see something
    missing: as a document they can comment on, with the questions first in the message. Only the
    user approves. Then write `Status: approved by the user on <date>` in it, and their answers in
    the plan; an answer that later changes would run into also goes in `rulings.md`.
-6. **Build it.** Each promise becomes a `[[cover]]` entry, and the map names the plan:
-   `plan = "docs/plans/<feature>.md"`. The review reads the code against the plan. If building
+6. **Build it.** Each promise becomes a `[[cover]]` entry, and the map names the plan and
+   the step: `plan = "docs/plans/<feature>.md"`, `step = 1`. One step is one pull request, with a map
+   of its own (`docs/features/<feature>-<step>.toml`). The review reads the code against that step of the plan. If building
    shows that something the user approved cannot be, stop and ask; do not change it quietly.
 
 `FEATURES` in `scripts/feature_plan.py` is the list of the table. A feature that adds something

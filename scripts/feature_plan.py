@@ -27,6 +27,9 @@ SECTIONS = {
     "What is left out": "What someone may expect and will not get, and why.",
     "What changes for existing users": "Behaviour, settings, the database, an upgrade under way.",
     "How we know it is done": "One promise a line. Each becomes a [[cover]] entry with its test.",
+    "The steps": "1. What the first pull request adds, and which promises it keeps. One numbered "
+    "line per pull request, in the order they merge, each about 400 changed lines at most without "
+    "tests and docs, and each leaving main fit to release.",
     "Questions for the user": "2 to 4 choices, what each costs, the one recommended. Or: none.",
     "What the readers found": "",
 }
@@ -80,7 +83,9 @@ Where it is cheap, try it: a small script in a temporary folder, never in the re
 3. What will hurt in a year: a default that cannot be changed later, a new dependency, a way to
    lose or repeat records, a cost for people who do not use it, an install without internet?
 4. What do similar tools do here, and why? Say when you did not look it up.
-5. Does it go against docs/factory/rulings.md, or decide something that is the user's to decide?""",
+5. "The steps": which one is too big to read in one sitting, or could be two? After which one
+   could main not be released, or would a user meet half a feature?
+6. Does it go against docs/factory/rulings.md, or decide something that is the user's to decide?""",
 }
 
 PROMPT = """You read the plan of a feature of Reflowfy before anything is built. You did not write it.
@@ -141,12 +146,22 @@ def sections_of(text: str) -> dict[str, str]:
     return {name: "\n".join(lines).strip() for name, lines in found.items()}
 
 
+def steps_of(text: str) -> list[int]:
+    """The numbers of the plan's steps, a pull request each."""
+    lines = sections_of(text).get("The steps", "")
+    return [int(number) for number in re.findall(r"^(\d+)\. [^\s<]", lines, re.M)]
+
+
 def plan_problems(text: str) -> list[str]:
     """What the plan still lacks before it can be shown to the user."""
     sections = sections_of(text)
     hints = {f"<{hint}>" for hint in SECTIONS.values()}
     found = [f"no '## {title}', or nothing in it" for title in SECTIONS
              if not sections.get(title) or sections[title] in hints]
+    steps = steps_of(text)
+    written = sections.get("The steps") and sections["The steps"] not in hints
+    if written and (not steps or steps != list(range(1, len(steps) + 1))):
+        found.append("'## The steps': a line `1. <what this pull request adds>` for each, in order")
     rows = {}
     for line in sections.get("How it fits what is there", "").splitlines():
         cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
@@ -181,6 +196,8 @@ def problems_of_map(data: dict[str, object]) -> list[str]:
         return [f"plan {plan}: no such file in {PLANS}"]
     text = path.read_text()
     found = [f"plan {plan}: {problem}" for problem in plan_problems(text)]
+    if data.get("step") not in steps_of(text):
+        found.append(f"plan {plan}: say which of its steps this pull request is, `step = 1`")
     if not approved(text):
         found.append(f"plan {plan}: the user has not approved it. Show it to them; when they do, "
                      "write `Status: approved by the user on <date>`")
