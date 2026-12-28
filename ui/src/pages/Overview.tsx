@@ -13,7 +13,7 @@ import { JobsFinished } from '../components/JobsFinished'
 import { RunPanel } from '../components/RunPanel'
 import { RunTimeline } from '../components/RunTimeline'
 import { TimeRangeBar, rangeText, useTimeRange } from '../components/TimeRangeBar'
-import { dayClock, num } from '../lib/format'
+import { dayClock, fewNames, num } from '../lib/format'
 import { isIn, type Window } from '../lib/timeline'
 import { Card, CardAction, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { buttonVariants } from '@/components/ui/button'
@@ -117,7 +117,7 @@ function Errors({ window: view, following, label, runs, now, onLook }: { window:
                   <TableCell className="error-latest">
                     {r.sample ? <RunLink id={r.sample.execution_id} spot={{ view: 'errors' }}>{r.message || 'Open the run'}</RunLink> : r.message}
                   </TableCell>
-                  <TableCell>{r.pipelines.join(', ')}</TableCell>
+                  <TableCell>{fewNames(r.pipelines)}</TableCell>
                   <TableCell>
                     <When row={r} />
                   </TableCell>

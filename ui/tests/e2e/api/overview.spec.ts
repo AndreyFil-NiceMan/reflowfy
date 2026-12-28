@@ -267,7 +267,7 @@ test.describe('jobs finished', () => {
 test.describe('the errors of the range', () => {
   const groups = [
     errorGroup({ error_type: 'KeyError', count: 3, pipelines: ['orders_sync'], sample_error_message: "KeyError: 'id'", sample_job_id: 'j1', sample_execution_id: 'a', last_failed_at: at(30), over_time: [0, 4, 1] }),
-    errorGroup({ error_type: 'SourceError', count: 1200, pipelines: ['billing', 'crm'], sample_error_message: '', sample_job_id: 'j2', sample_execution_id: 'b', last_failed_at: at(60 * 20), over_time: [] }),
+    errorGroup({ error_type: 'SourceError', count: 1200, pipelines: ['billing', 'crm', 'eu', 'us'], sample_error_message: '', sample_job_id: 'j2', sample_execution_id: 'b', last_failed_at: at(60 * 20), over_time: [] }),
     errorGroup({ error_type: 'ValueError', count: 1, pipelines: ['crm'], sample_error_message: 'ValueError: no', sample_job_id: undefined, sample_execution_id: undefined, last_failed_at: at(5), over_time: [1] }),
   ]
 
@@ -277,7 +277,7 @@ test.describe('the errors of the range', () => {
     await open(page, '/', server)
     const rows = errors(page).getByRole('row')
     await expect(rows).toHaveCount(4)
-    await expect(rows.nth(1)).toHaveText('SourceErrorNo messagebilling, crmlast Yesterday 16:001,200')
+    await expect(rows.nth(1)).toHaveText('SourceErrorNo messagebilling, crm and 2 morelast Yesterday 16:001,200')
     await expect(rows.nth(2)).toHaveText("KeyError'id'orders_synclast 11:303")
     await expect(rows.nth(3)).toHaveText('ValueErrornocrmlast 11:551')
     // Without a sample there is nothing to open.
