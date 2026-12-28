@@ -7,7 +7,7 @@ import type { ExecutionFilters, JobFilter } from './executionQuery'
 import { ARCHIVE, DLQ, EXECUTIONS, PIPELINES, SCHEDULES, SEARCHABLE, errorsFor, foundIn, jobAt, rng, upcoming } from './mockData'
 import type { FailedRecord, RunCounts } from './schema'
 import { ActionError, commit, state, type Actions } from './state'
-import type { ArchivedDlqJob, DlqJob, Execution, ExecutionMode, HealthComponent, Job, JobState, RunOptions, Schedule } from './types'
+import type { ArchivedDlqJob, DlqJob, Execution, ExecutionMode, HealthComponent, Job, JobState, LimitChange, RunOptions, Schedule } from './types'
 
 function patchExecution(id: string, fn: (e: Execution) => Execution) {
   commit({ executions: state().executions.map((e) => (e.execution_id === id ? fn(e) : e)) })
@@ -52,6 +52,12 @@ async function resumeExecution(id: string) {
   const e = find(id)
   if (e.state !== 'paused') throw new ActionError(`Cannot resume a ${e.state} execution`)
   patchExecution(id, (x) => ({ ...x, state: 'running' }))
+}
+
+async function changeLimits(id: string, change: LimitChange) {
+  const e = find(id)
+  if (isOver(e.state)) throw new ActionError(`Execution is already ${e.state} (409)`)
+  patchExecution(id, (x) => ({ ...x, ...change }))
 }
 
 async function retryFailed(id: string, errorType: string | null = null): Promise<{ requeued: number }> {
@@ -270,6 +276,7 @@ export const demoActions: Actions = {
   cancelExecution,
   pauseExecution,
   resumeExecution,
+  changeLimits,
   retryFailed,
   retryFailedRecords,
   forceFail,
