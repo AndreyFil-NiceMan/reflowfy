@@ -13,7 +13,7 @@ from reflowfy.contracts.run_list import RunFilters, RunOrder, RunPosition
 from reflowfy.reflow_manager.execution_list import after, created_in, in_order, passing, sort_value
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.lease import heartbeat_stale, held_on_host
-from reflowfy.store.idle import idle_millis, idle_period
+from reflowfy.store.idle import Retry, idle_millis, idle_period
 from reflowfy.store.models import Execution, Job, PipelineStart
 from reflowfy.store.failed_rows import forget_sent
 from reflowfy.store.states import ExecutionState, JobState, jobs_dispatched
@@ -632,7 +632,7 @@ class ExecutionManager:
         ).update({"records": null()}, synchronize_session=False)
         self.db.commit()
 
-    def reopen_execution(self, execution_id: str) -> Optional[Execution]:
+    def reopen_execution(self, execution_id: str, retry: Retry) -> Optional[Execution]:
         """Move a settled (terminal) execution back to running so a dispatch loop can
         resume it. None if it does not exist or is not terminal — a pending or running
         execution already has a planner or a loop that will pick its requeued jobs up.
@@ -642,7 +642,7 @@ class ExecutionManager:
         the loop settled it (the caller then starts a loop) — never ``running`` with
         no loop. The caller has requeued the jobs in this transaction, under
         :meth:`JobManager.lock_execution`: committed on their own, a run just ended
-        cancelled them.
+        cancelled them. ``retry`` is what it requeued: the run keeps it.
         """
         reopened = (
             self.db.query(Execution)
@@ -667,29 +667,85 @@ class ExecutionManager:
                     # Its next end decides again whether it had any data.
                     "no_data": False,
                     "updated_at": utc_now(),
-                    **self._idle_until_now(execution_id),
+                    **self._idle_until_now(execution_id, retry),
                 },
                 synchronize_session=False,
             )
         )
+        if not reopened:
+            self._add_to_last_retry(execution_id, retry)
         self.db.commit()
         if not reopened:
             return None
         return self.get_execution(execution_id)  # fresh: the commit expired it
 
-    def _idle_until_now(self, execution_id: str) -> Dict[Any, Any]:
-        """What a reopen adds to ``idle_periods``: the time since the run ended, on the
-        database's clock. Nothing for an open run."""
-        row = self.db.execute(
-            select(Execution.completed_at, Execution.idle_periods, utc_now()).where(
-                Execution.execution_id == execution_id
+    def retrying_since(self, execution_id: str) -> Optional[datetime]:
+        """When the retry that a run is still busy with opened it again. None for one that has
+        ended, or was never retried."""
+        periods = self._idle_periods_of_open(execution_id)
+        return datetime.fromisoformat(periods[-1]["reopened_at"]) if periods else None
+
+    def _idle_periods_of_open(self, execution_id: str) -> List[Dict[str, Any]]:
+        periods = self.db.scalar(
+            select(Execution.idle_periods).where(
+                Execution.execution_id == execution_id,
+                Execution.state.notin_(ExecutionState.TERMINAL),
             )
+        )
+        return periods or []
+
+    def _add_to_last_retry(self, execution_id: str, retry: Retry) -> None:
+        """Failed jobs and records retried while a retry runs are part of that one: the run did
+        not end between them."""
+        periods = self._idle_periods_of_open(execution_id)
+        # Without a state: opened again by a version that did not keep what ran
+        if not periods or periods[-1].get("state") is None:
+            return
+        *before, last = periods
+        jobs = last["jobs_requeued"]
+        same = not retry.failed_jobs or last["error_type"] == retry.error_type
+        changed = {
+            **last,
+            "jobs_requeued": jobs + retry.failed_jobs,
+            "records_requeued": last["records_requeued"] + retry.records,
+            "error_type": last["error_type"] if same else None if jobs else retry.error_type,
+        }
+        self.db.execute(
+            update(Execution)
+            .where(Execution.execution_id == execution_id)
+            .values(idle_periods=[*before, changed])
+        )
+
+    def _idle_until_now(self, execution_id: str, retry: Retry) -> Dict[Any, Any]:
+        """What a reopen adds to ``idle_periods``: the time since the run ended, on the
+        database's clock, how its jobs had ended then, and what ``retry`` runs. Nothing for an
+        open run."""
+        row = self.db.execute(
+            select(
+                Execution.completed_at, Execution.idle_periods, utc_now(), Execution.state
+            ).where(Execution.execution_id == execution_id)
         ).one_or_none()
         if row is None or row[0] is None:
             return {}
         ended, now = row[0], row[2]
-        before: Optional[List[Dict[str, str]]] = row[1]
-        periods: List[Dict[str, str]] = [*(before or []), idle_period(ended, max(ended, now))]
+        before: Optional[List[Dict[str, Any]]] = row[1]
+        self.db.flush()  # the retry's new jobs: counted, and taken off, whoever added them
+        by_state = JobManager(self.db).counts_by_execution([execution_id]).get(execution_id, {})
+        counts = count_columns(by_state)
+        period = {
+            **idle_period(ended, max(ended, now)),
+            "state": row[3],
+            "total_jobs": sum(by_state.values()) - retry.new_jobs,
+            "jobs_completed": counts["jobs_completed"],
+            # They are in the queue already
+            "jobs_failed": counts["jobs_failed"] + retry.failed_jobs,
+            # A cancel leaves them to finish
+            "jobs_running": by_state.get(JobState.RUNNING, 0),
+            "jobs_requeued": retry.failed_jobs,
+            "records_requeued": retry.records,
+            "error_type": retry.error_type,
+        }
+        periods: List[Dict[str, Any]] = [*(before or []), period]
         return {"idle_periods": periods, "idle_ms": idle_millis(periods)}
 
     def claim_driver(

@@ -97,6 +97,62 @@ test.describe('a run as a bar', () => {
     await expect(tip(page)).toContainText('Retried11:40')
   })
 
+  test('that was retried says what each bar ran, and so does its panel', async ({ page, api, server }) => {
+    const entry = (ended: number, reopened: number, total_jobs: number, jobs_completed: number, jobs_failed: number, jobs_requeued: number, over = {}) => ({ ended_at: at(ended), reopened_at: at(reopened), state: 'failed', total_jobs, jobs_completed, jobs_failed, jobs_running: 0, jobs_requeued, records_requeued: 0, error_type: null, ...over })
+    const retried = run('again', 300, 5, {
+      total_jobs: 202,
+      jobs_completed: 202,
+      idle_periods: [
+        entry(280, 200, 200, 188, 12, 12),
+        entry(180, 100, 200, 197, 3, 2),
+        entry(90, 60, 200, 199, 1, 1, { error_type: 'KeyError' }),
+        entry(50, 20, 200, 200, 0, 0, { state: 'cancelled', records_requeued: 7 }),
+      ],
+    })
+    api.db.stats.set('again', stats(retried))
+    await show(page, api, server, [retried])
+    const bars = bar(page, 'again')
+    await expect(bars).toHaveCount(5)
+    await expect(bars.nth(0)).toHaveAccessibleName('orders_sync: First run, Partly failed, started 07:00, 20m 00s, 200 jobs, 12 failed')
+    await expect(bars.nth(4)).toHaveAccessibleName('orders_sync: Retry 4 of 4, Completed, started 11:40, 15m 00s, 2 jobs')
+    await expect(bars.nth(0).locator('u')).toBeVisible()
+    await expect(bars.nth(4).locator('u')).toHaveCount(0)
+
+    await bars.nth(1).hover()
+    await expect(tip(page)).toHaveText('orders_syncPartly failedRetried08:40Retry1 of 4Took20m 00sJobs run again12Completed9Failed again3Whole run took1h 15m')
+    await bars.nth(2).hover()
+    await expect(tip(page)).toContainText('Jobs run again2Completed2Not retried1Whole')
+    await bars.nth(3).hover()
+    await expect(tip(page)).toContainText('Cancelled')
+    await bars.nth(0).hover()
+    await expect(tip(page)).toContainText('First run07:00Took20m 00sJobs200Completed188Failed12')
+
+    await bars.nth(1).click()
+    await page.getByRole('link', { name: 'Open run' }).click()
+    const rows = page.getByRole('region', { name: 'Retries' }).getByRole('row')
+    await expect(rows).toHaveCount(6)
+    await expect(rows.nth(1)).toHaveText(/^First run.*20m 00s20018812$/)
+    await expect(rows.nth(2)).toHaveText(/^Retry 1all failed jobs.*20m 00s1293$/)
+    await expect(rows.nth(3)).toHaveText(/^Retry 22 of 3 failed jobs.*10m 00s220$/)
+    await expect(rows.nth(4)).toHaveText(/^Retry 3only KeyError, cancelled.*10m 00s110$/)
+    await expect(rows.nth(5)).toHaveText(/^Retry 47 failed records.*15m 00s220$/)
+  })
+
+  test('that was retried often, and again a day later, says of one bar only what it stands for', async ({ page, api, server }) => {
+    const found = { state: 'failed', total_jobs: 10, jobs_completed: 6, jobs_failed: 4, jobs_running: 0, jobs_requeued: 4, records_requeued: 0, error_type: null }
+    const often = [4300, 4298, 4296, 4294, 4292, 4290, 4288].map((m) => ({ ended_at: at(m), reopened_at: at(m - 1), ...found }))
+    const idle_periods = [...often, { ended_at: at(4280), reopened_at: at(20), ...found }]
+    api.db.history = history()
+    await show(page, api, server, [run('often', 4310, 10, { idle_periods })], '/?last=2592000000')
+    const bars = bar(page, 'often')
+    await expect(bars).toHaveCount(2)
+    await expect(bars.nth(0)).toHaveAccessibleName(/^orders_sync: Partly failed, .* to .*, 4 failed$/)
+    await bars.nth(0).hover()
+    await expect(tip(page)).toHaveText(/^orders_syncPartly failedFrom.*To.*Jobs10 of 10Failed jobs4$/)
+    await bars.nth(1).hover()
+    await expect(tip(page)).toContainText('Retry8 of 8')
+  })
+
   test('is red only as far as its jobs failed, when the others went well', async ({ page, api, server }) => {
     const partly = (id: string, jobs_failed: number, began = 300, ended = 100) => run(id, began, ended, { pipeline_name: id, state: 'failed', total_jobs: 1000, jobs_completed: 1000 - jobs_failed, jobs_failed })
     await show(page, api, server, [partly('few', 4), partly('half', 500), partly('brief', 4, 60, 50), partly('tiny', 4, 60, 57), run('cut', 300, 100, { pipeline_name: 'cut', state: 'failed', total_jobs: 1000, jobs_completed: 500, jobs_failed: 4 })])

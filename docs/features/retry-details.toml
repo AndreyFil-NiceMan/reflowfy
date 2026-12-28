@@ -1,0 +1,33 @@
+feature = "A retried run says what each retry ran and how it went"
+no_plan = "a small addition to idle_periods, which every retry already writes; the user approved a mock of it on 2026-12-27"
+
+[[cover]]
+what = """Every reopen (/retry-failed, /retry-failed-records) keeps, with the time the run lay ended, the
+state, the jobs in all, completed and failed it found, and what it requeued: failed jobs, failed
+records, the error type. A retry made while one still runs adds to that one, each job once. Lists, stats and /analytics/executions show them; the console works out of
+them what each retry ran, completed and failed again."""
+crosses = "services"
+source = [
+    "reflowfy/store/idle.py",
+    "reflowfy/store/models.py",
+    "reflowfy/contracts/executions.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/manager.py",
+    "reflowfy/reflow_manager/job_manager.py",
+    "reflowfy/reflow_manager/failed_records.py",
+    "reflowfy/reflow_manager/analytics_routes.py",
+]
+unit = [
+    "tests/unit/test_execution_summary_fields.py::test_a_retry_keeps_what_it_ran_and_how_the_jobs_had_ended",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_only_they_run_again_in_the_same_run",
+    "tests/unit/test_failed_records.py::TestRunningThemAgain::test_more_than_one_call_takes_are_one_retry",
+    "tests/unit/test_analytics_routes.py::TestExecutions::test_a_retried_run_lists_when_it_lay_ended",
+]
+e2e = [
+    "tests/e2e/test_analytics_api.py::TestARetriedFailure::test_the_time_before_the_retry_is_no_part_of_how_long_it_took",
+    "tests/e2e/test_analytics_api.py::TestARetriedFailure::test_a_retry_while_other_jobs_still_run_lies_ended_for_no_time",
+    "tests/e2e/test_failed_records.py::test_only_the_records_that_timed_out_run_again",
+]
+
+[cover.observability]
+none = "how each retry went is kept on the run's row and shown; no new outcome"

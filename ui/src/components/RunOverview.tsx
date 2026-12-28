@@ -3,18 +3,19 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { ChevronRight, CircleAlert, Pause } from 'lucide-react'
 import { useStore, type useErrorGroups } from '../api/store'
-import { JOB_STATES, type Execution } from '../api/types'
+import { JOB_STATES, type Execution, type IdlePeriod } from '../api/types'
 import { ago, dayClock, duration, num, plural, short, shortId, triggerLabel } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { noJobs } from '../lib/noJobs'
 import { isOver } from '../lib/states'
-import { lengthOf, startedAt } from '../lib/timeline'
+import { goesOf, lengthOf, startedAt, type Go } from '../lib/timeline'
 import { Capacity, Empty, Flap, JobFlow, NoJobsCallout, ParamTags, Skeleton, stateLabel, useNow } from './bits'
 import { canChangeLimits, ChangeLimits } from './ChangeLimits'
 import type { SetSpot } from './ExecutionPanel'
 import type { Ask } from './RunActions'
 import { RunLink } from './RunLink'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 
@@ -56,6 +57,54 @@ export function Unread({ failed }: { failed: boolean }) {
 /** The same for one value in a line. */
 export const UnreadValue = ({ failed }: { failed: boolean }) => <span className="dim">{failed ? 'Could not be read' : 'Reading…'}</span>
 
+/** What a retry ran again. */
+function askedFor({ jobs_requeued, jobs_failed, records_requeued, error_type }: IdlePeriod): string {
+  const some = jobs_requeued! < jobs_failed! ? `${num(jobs_requeued!)} of ${num(jobs_failed!)} failed jobs` : 'all failed jobs'
+  const jobs = error_type === null ? some : error_type === '' ? 'only jobs without an error type' : `only ${error_type}`
+  return [jobs_requeued! > 0 && jobs, records_requeued! > 0 && plural(records_requeued!, 'failed record')].filter(Boolean).join(' and ')
+}
+
+/** The first run and each retry, with what it ran and how that ended. */
+function Retries({ goes }: { goes: Go[] }) {
+  return (
+    <Card className="gap-1 pb-1" render={<section />} aria-labelledby="h-retries">
+      <CardHeader>
+        <CardTitle><h3 id="h-retries">Retries</h3></CardTitle>
+        <CardDescription className="num">{goes.length === 2 ? 'retried once' : `retried ${goes.length - 1} times`}</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Run</TableHead>
+              <TableHead>Started</TableHead>
+              <TableHead className="text-right">Took</TableHead>
+              <TableHead className="text-right">Jobs</TableHead>
+              <TableHead className="text-right">Completed</TableHead>
+              <TableHead className="text-right">Failed</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {goes.map((g, nth) => (
+              <TableRow key={g.start}>
+                <TableCell>
+                  {nth === 0 ? 'First run' : `Retry ${nth}`}
+                  <span className="dim block text-xs whitespace-normal wrap-anywhere">{[g.asked && askedFor(g.asked), g.stood.kind === 'cancelled' && 'cancelled'].filter(Boolean).join(', ')}</span>
+                </TableCell>
+                <TableCell className="num">{dayClock(new Date(g.start).toISOString())}</TableCell>
+                <TableCell className="num text-right">{duration(g.end - g.start)}</TableCell>
+                <TableCell className="num text-right">{num(g.jobs)}</TableCell>
+                <TableCell className="num text-right">{num(g.completed)}</TableCell>
+                <TableCell className={g.failed > 0 ? 'num text-right text-fail' : 'num text-right'}>{num(g.failed)}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+  )
+}
+
 /** The states its jobs are in. Until /stats is read, only those of the jobs that have ended are known. */
 export const jobStates = (e: Execution) => JOB_STATES.filter((s) => e.jobs[s] > 0 && (e.stats_read || isOver(e.state) || ['completed', 'failed', 'deduplicated'].includes(s)))
 
@@ -68,6 +117,7 @@ export function RunOverview({ e, unread, errors, set, ask }: { e: Execution; unr
   const now = Math.max(clock, Date.parse(begun))
   const done = e.jobs.completed + e.jobs.failed + e.jobs.deduplicated
   const over = isOver(e.state)
+  const goes = goesOf(e, now)
   const empty = noJobs(e)
   const unplanned = e.state === 'failed' && !e.plan_complete
   const waited = e.record_rate?.jobs_waited ?? 0
@@ -193,6 +243,8 @@ export function RunOverview({ e, unread, errors, set, ask }: { e: Execution; unr
         <Fact name="Records in" value={e.records_known ? short(e.records_in) : '—'} note={`from ${pipeline?.source.type ?? 'the source'}`} />
         <Fact name="Records out" value={e.records_known ? short(e.records_out) : '—'} note={`to ${pipeline?.destination.type ?? 'the destination'}`} />
       </dl>
+
+      {goes.length > 0 && <Retries goes={goes} />}
 
       {e.jobs.failed > 0 && errors.groups?.length !== 0 && (
         <Card className="gap-1 pb-1" render={<section />} aria-labelledby="h-errors">

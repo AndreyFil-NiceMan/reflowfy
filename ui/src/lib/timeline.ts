@@ -91,7 +91,7 @@ export function ticks([from, to]: Window, step: number): number[] {
 // ---- Runs in a window ----------------------------------------------------------------------------
 
 /** The times of a run, whether Postgres or the history holds it. */
-type Times = Pick<Execution, 'created_at'> & Partial<Pick<Execution, 'started_at' | 'completed_at' | 'idle_periods'>>
+type Times = Pick<Execution, 'created_at'> & Partial<Pick<Execution, 'started_at' | 'completed_at'>> & { idle_periods?: Pick<Execution['idle_periods'][number], 'ended_at' | 'reopened_at'>[] }
 
 /** When a run began: its first move to running. One that has not begun, or whose row is from before
  * that was kept, counts from its creation. */
@@ -140,8 +140,10 @@ interface Part {
   start: number
   end: number
   last: boolean
+  /** Which of its parts: 0 is the first run, then each retry. */
+  nth: number
 }
-const partsOfAll = (runs: Execution[], now: number): Part[] => runs.flatMap((e) => partsOf(e, now).map(([start, end], i, all) => ({ e, start, end, last: i === all.length - 1 })))
+const partsOfAll = (runs: Execution[], now: number): Part[] => runs.flatMap((e) => partsOf(e, now).map(([start, end], nth, all) => ({ e, start, end, last: nth === all.length - 1, nth })))
 
 /** The state a run is drawn as: one that is planning is under way, and one that got through all its
  * jobs with only some of them failed is partly failed. One that completed with no jobs is empty. */
@@ -152,6 +154,54 @@ export function kindOf(e: Execution): Kind {
   if (e.state === 'completed' && noJobs(e) === 'none') return 'empty'
   const partly = e.state === 'failed' && e.jobs.failed > 0 && finished(e) > 0 && finished(e) + e.jobs.failed >= e.total_jobs
   return partly ? 'partial' : e.state
+}
+
+export interface Standing {
+  kind: Kind
+  /** Of the whole run. */
+  total: number
+  done: number
+  failed: number
+}
+/** How the run stood when its `nth` part ended: the last, or one of which that was not kept, as it is now. */
+export function stoodAt(e: Execution, nth: number): Standing {
+  const { state, total_jobs, jobs_completed, jobs_failed } = e.idle_periods[nth] ?? NOT_KEPT
+  if (state === null || total_jobs === null || jobs_completed === null || jobs_failed === null)
+    // Of a plan that failed, the row counts no jobs.
+    return { kind: kindOf(e), total: Math.max(e.total_jobs, Object.values(e.jobs).reduce((a, b) => a + b, 0)), done: finished(e), failed: e.jobs.failed }
+  const jobs = { ...e.jobs, completed: jobs_completed, deduplicated: 0, failed: jobs_failed }
+  return { kind: kindOf({ ...e, state, total_jobs, jobs }), total: total_jobs, done: jobs_completed, failed: jobs_failed }
+}
+const NOT_KEPT = { state: null, total_jobs: null, jobs_completed: null, jobs_failed: null }
+
+/** The first run, or a retry: when it ran, the jobs it ran, and how those ended. */
+export interface Go {
+  start: number
+  end: number
+  jobs: number
+  completed: number
+  failed: number
+  /** How the whole run stood after it. */
+  stood: Standing
+  /** What was retried; null: the first run. */
+  asked: Execution['idle_periods'][number] | null
+}
+/** The first run and each retry of a run that was retried after it ended. None where the server did
+ * not keep what a retry ran. */
+export function goesOf(e: Execution, now: number): Go[] {
+  const retries = e.idle_periods
+  if (retries.length === 0 || retries.some((r) => r.state === null)) return []
+  return partsOf(e, now).map(([start, end], nth) => {
+    const stood = stoodAt(e, nth)
+    if (nth === 0) return { start, end, jobs: stood.total, completed: stood.done, failed: stood.failed, stood, asked: null }
+    const asked = retries[nth - 1]
+    const before = stoodAt(e, nth - 1)
+    // The jobs that hold failed records are new ones.
+    const jobs = asked.jobs_requeued! + asked.jobs_running! + Math.max(0, stood.total - before.total)
+    // The failed jobs it did not run stay failed.
+    const failed = Math.max(0, stood.failed - (before.failed - asked.jobs_requeued!))
+    return { start, end, jobs, completed: Math.max(0, stood.done - before.done), failed, stood, asked }
+  })
 }
 
 export interface Totals {
@@ -244,6 +294,10 @@ export interface Item {
   to: number
   /** It ends where its run does, or is at now: not a part from before a retry. */
   last: boolean
+  /** For each of `runs`, how it stood at the end of the time the bar stands for. */
+  stood: Standing[]
+  /** Which part of its only run it is: 0 is the first run, then each retry. Null: several of them. */
+  nth: number | null
   left: number
   width: number
   lane: number
@@ -284,7 +338,10 @@ export function layOut(runs: Execution[], [from, to]: Window, width: number, now
 
   const lanes: { until: number; bars: (Omit<Item, 'width' | 'lane'> & { right: number; least: number })[] }[] = []
   for (const pieces of drawn) {
-    const together = [...new Set(pieces.map((p) => p.e))]
+    // Of a run with several parts here, the last one.
+    const latest = new Map(pieces.map((p) => [p.e, p.nth]))
+    const together = [...latest.keys()]
+    const stood = [...latest].map(([e, nth]) => stoodAt(e, nth))
     const { start } = pieces[0]
     const until = Math.max(...pieces.map((p) => p.end))
     let lane = lanes.find((l) => l.until <= start)
@@ -293,7 +350,7 @@ export function layOut(runs: Execution[], [from, to]: Window, width: number, now
     const least = together.length > 1 ? LEAST_BLOCK : LEAST
     const before = lane.bars.at(-1)
     const left = Math.max(x(start), before ? before.right + GAP : 0)
-    lane.bars.push({ runs: together, from: start, to: until, last: pieces.some((p) => p.last), left, right: Math.max(x(until), left + least), least })
+    lane.bars.push({ runs: together, from: start, to: until, last: pieces.some((p) => p.last), stood, nth: pieces.length === 1 ? pieces[0].nth : null, left, right: Math.max(x(until), left + least), least })
   }
   // Nothing that has begun may reach past now: what does goes back, and moves those before it.
   for (const { bars } of lanes) {
@@ -315,7 +372,7 @@ export function stripOf(runs: Execution[], [from, to]: Window, width: number, no
   const x = (t: number) => ((Math.min(Math.max(t, from), to) - from) / (to - from)) * width
   return STRIP.flatMap((kind) => {
     const parts: { kind: Kind; left: number; width: number }[] = []
-    const inView = partsOfAll(runs.filter((r) => kindOf(r) === kind), now).filter((p) => p.start <= to && p.end >= from)
+    const inView = partsOfAll(runs, now).filter((p) => stoodAt(p.e, p.nth).kind === kind && p.start <= to && p.end >= from)
     for (const p of inView.toSorted((a, b) => a.start - b.start)) {
       const left = x(p.start)
       const right = Math.max(x(p.end), left + 4)

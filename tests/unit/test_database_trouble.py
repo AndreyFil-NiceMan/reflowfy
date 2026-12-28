@@ -40,6 +40,7 @@ from reflowfy.reflow_manager.rate_limiter import RateLimiter
 from reflowfy.sources.static import StaticSource
 from reflowfy.store import token_bucket
 from reflowfy.store.db_errors import next_backoff
+from reflowfy.store.idle import Retry
 from reflowfy.store.models import (
     Base,
     DLQJob,
@@ -374,7 +375,7 @@ def test_the_jobs_of_a_failed_run_can_be_retried(db, registry, caplog) -> None:
     db.query(Job).filter(Job.job_id == "j3").update({"state": "completed"})
     db.commit()
     assert JobManager(db).requeue_failed("e") == 2
-    assert ExecutionManager(db).reopen_execution("e") is not None
+    assert ExecutionManager(db).reopen_execution("e", Retry(1)) is not None
     _runner(db).resume_execution("e")
     assert (_row(db).state, set(_states(db))) == ("completed", {"completed"})
 

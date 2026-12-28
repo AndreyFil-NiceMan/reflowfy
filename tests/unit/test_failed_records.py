@@ -31,11 +31,13 @@ from reflowfy.execution.job_runner import run_job_records
 from reflowfy.execution.transformation_runner import AppliedStep
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager.content_dedup_scheduler import purge_expired_executions
+from reflowfy.reflow_manager import failed_records as manager_records
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.failed_records import retry_failed_records
 from reflowfy.reflow_manager.lifecycle import build_summary
 from reflowfy.reflow_manager.manager import ReflowManager
 from reflowfy.sources.static import StaticSource
+from reflowfy.store.db_clock import utc_now
 from reflowfy.store.models import Execution, FailedRecord, Job, PipelineStart, ProcessedRecord
 from reflowfy.testing import apply_transformation
 from reflowfy.worker import failed_records as storage
@@ -773,7 +775,7 @@ async def _ran(db: Any, db_file: str, monkeypatch: Any, out: Any, *ids: int, **m
     db.query(Job).update({"job_payload": payload})
     db.commit()
     assert await _run(db_file, payload) is True
-    db.query(Execution).update({"state": "completed", "total_jobs": 1})
+    db.query(Execution).update({"state": "completed", "total_jobs": 1, "completed_at": utc_now()})
     db.commit()
 
 
@@ -822,6 +824,10 @@ class TestRunningThemAgain:
         assert resumed == ["e"]
         run = _execution(db)
         assert (run.state, run.total_jobs, run.records_failed) == ("running", 2, 0)
+        (kept,) = client.get("/executions/e/stats").json()["idle_periods"]
+        assert (kept["state"], kept["total_jobs"]) == ("completed", 1)
+        assert (kept["jobs_completed"], kept["jobs_failed"]) == (1, 0)
+        assert (kept["jobs_requeued"], kept["records_requeued"]) == (0, 2)
         (new,) = db.query(Job).filter(Job.job_id != "j").all()
         assert (new.state, new.batch_number, new.attempts) == ("pending", 1, 0)
         assert new.job_payload["job_id"] == new.job_id
@@ -965,6 +971,20 @@ class TestRunningThemAgain:
         assert client.post("/executions/e/retry-failed-records").json()["requeued"] == 1
         assert resumed == []
         assert db.query(Job).filter(Job.state == "pending").count() == 1
+
+    async def test_more_than_one_call_takes_are_one_retry(
+        self, db, db_file, monkeypatch, client, resumed
+    ) -> None:
+        """The answer's ``left`` asks to call again: the run is open by then."""
+        for limit in ("MAX_RETRIED", "_READ_AT_ONCE"):
+            monkeypatch.setattr(manager_records, limit, 1)
+        await _ran(db, db_file, monkeypatch, _Sent(), 1, 3)
+        for left in (1, 0):
+            answer = client.post("/executions/e/retry-failed-records").json()
+            assert (answer["requeued"], answer["left"]) == (1, left)
+        (kept,) = client.get("/executions/e/stats").json()["idle_periods"]
+        assert (kept["total_jobs"], kept["records_requeued"]) == (1, 2)
+        assert _execution(db).total_jobs == 3
 
     @pytest.mark.parametrize(
         "state, planned, why", [("paused", True, "paused"), ("running", False, "planning")]

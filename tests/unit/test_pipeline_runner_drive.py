@@ -41,6 +41,7 @@ from reflowfy.observability import metrics
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.store import token_bucket
+from reflowfy.store.idle import Retry
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner, _PlanLease
 
@@ -1328,7 +1329,7 @@ def test_no_data_describes_the_latest_end_of_a_reopened_run(db):
     assert _exec(db).no_data is True
 
     # /retry-failed reopens it: the flag is cleared until its next end decides again.
-    assert manager.reopen_execution("e") is not None
+    assert manager.reopen_execution("e", Retry(1)) is not None
     assert (_exec(db).state, _exec(db).no_data) == ("running", False)
 
     # Every end writes the flag, so a stale True cannot outlive an end with data.

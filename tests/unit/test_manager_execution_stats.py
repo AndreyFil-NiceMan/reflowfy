@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.manager import ReflowManager
+from reflowfy.store.idle import Retry
 from reflowfy.store.models import Base, Execution, Job
 
 
@@ -274,12 +275,12 @@ def test_reopen_execution_clears_the_outcome(db):
     em = ExecutionManager(db)
     em.end_execution("e", "failed", error_message="boom")
 
-    reopened = em.reopen_execution("e")
+    reopened = em.reopen_execution("e", Retry(1))
 
     assert reopened is not None
     assert reopened.state == "running"
     assert reopened.completed_at is None and reopened.error_message is None
-    assert em.reopen_execution("nope") is None
+    assert em.reopen_execution("nope", Retry(1)) is None
 
 
 def test_create_execution_starts_pending_and_unplanned(db):

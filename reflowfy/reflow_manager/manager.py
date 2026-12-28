@@ -15,6 +15,7 @@ from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from reflowfy.core.kafka_settings import KafkaSettings
+from reflowfy.store.idle import Retry
 from reflowfy.store.models import Execution, Job, PipelineStart
 from reflowfy.reflow_manager.execution import EndedExecution, ExecutionManager, ExecutionNotFound
 from reflowfy.reflow_manager.job_manager import JobManager
@@ -127,8 +128,12 @@ class ReflowManager:
         jobs, and whether the run had ended (so it needs a new loop; an open one's loop
         cannot settle while a job is pending)."""
         self.job_manager.lock_execution(execution_id)
+        since = self.execution_manager.retrying_since(execution_id)
+        again = self.job_manager.failed_since(since, execution_id, error_contains, error_type)
         requeued = self.job_manager.requeue_failed(execution_id, error_contains, error_type)
-        reopened = requeued > 0 and self.execution_manager.reopen_execution(execution_id)
+        reopened = requeued > 0 and self.execution_manager.reopen_execution(
+            execution_id, Retry(requeued - again, error_type)
+        )
         self.db.commit()
         return requeued, bool(reopened)
 

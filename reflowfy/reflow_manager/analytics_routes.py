@@ -323,9 +323,10 @@ def analytics_skip_reasons(
 # ----- runs -------------------------------------------------------------------------
 
 
-def _idle_periods(stored: Sequence[Mapping[str, str]]) -> List[Dict[str, str]]:
+def _idle_periods(stored: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
     """A row's ``idle_periods`` with their times as history writes them."""
-    return [{k: iso(datetime.fromisoformat(at)) for k, at in p.items()} for p in stored]
+    times = ("ended_at", "reopened_at")
+    return [{**p, **{k: iso(datetime.fromisoformat(p[k])) for k in times}} for p in stored]
 
 
 def _with_idle_periods(db: Session, page: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

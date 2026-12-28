@@ -27,6 +27,7 @@ import type {
   StepStat,
   SystemHealth,
   WorkerProcess,
+  IdlePeriod,
 } from './types'
 
 type Row = Record<string, unknown>
@@ -39,7 +40,19 @@ export const iso = (v: unknown): string | null => {
   return /(?:[zZ]|[+-]\d\d:?\d\d)$/.test(v) ? v : `${v}Z`
 }
 /** None from a manager that does not record them, or from history. */
-const idlePeriods = (all: A.IdlePeriod[] | undefined) => (all ?? []).map((p) => ({ ended_at: iso(p.ended_at)!, reopened_at: iso(p.reopened_at)! }))
+const idlePeriods = (all: A.IdlePeriod[] | undefined) =>
+  (all ?? []).map((p) => ({
+    ended_at: iso(p.ended_at)!,
+    reopened_at: iso(p.reopened_at)!,
+    state: (p.state ?? null) as IdlePeriod['state'],
+    total_jobs: p.total_jobs ?? null,
+    jobs_completed: p.jobs_completed ?? null,
+    jobs_failed: p.jobs_failed ?? null,
+    jobs_running: p.jobs_running ?? null,
+    jobs_requeued: p.jobs_requeued ?? null,
+    records_requeued: p.records_requeued ?? null,
+    error_type: p.error_type ?? null,
+  }))
 
 // ---- Pipelines -----------------------------------------------------------------------------
 

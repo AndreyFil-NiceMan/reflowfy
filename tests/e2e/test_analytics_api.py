@@ -449,8 +449,9 @@ class TestARetriedFailure:
     def test_the_time_before_the_retry_is_no_part_of_how_long_it_took(
         self, api: httpx.Client
     ) -> None:
-        since = (_now() - timedelta(seconds=1)).isoformat()
-        execution_id = _run(api, [{"id": 1, "fail": True}])
+        since = _now().isoformat()  # not before: the last test's runs are that near
+        # A job that completes and one that fails.
+        execution_id = _run(api, [{"id": 1}, {"id": 2}, {"id": 3, "fail": True}])
         first = _ended(api, execution_id)
         assert first["idle_periods"] == []
         _copied(execution_id)
@@ -462,6 +463,14 @@ class TestARetriedFailure:
         [idle] = last["idle_periods"]
         assert idle["ended_at"][:23] == first["completed_at"][:23]
         assert other["completed_at"] < idle["reopened_at"] <= last["completed_at"]
+        ran = {
+            "state": "failed",
+            "total_jobs": 2,
+            "jobs_completed": 1,
+            "jobs_failed": 1,
+            "jobs_requeued": 1,
+        }
+        assert ran.items() <= idle.items(), idle
         wait_until_copied([execution_id, longer])
 
         asked = {"pipeline": PIPELINE, "sort": "duration", "order": "asc"}
@@ -473,6 +482,7 @@ class TestARetriedFailure:
         assert [r["source"] for r in copied] == ["history", "history"]
         [kept] = copied[0]["idle_periods"]
         assert _utc(kept["reopened_at"]) == _utc(idle["reopened_at"])
+        assert ran.items() <= kept.items(), kept
 
     def test_a_retry_while_other_jobs_still_run_lies_ended_for_no_time(
         self, api: httpx.Client
@@ -490,6 +500,17 @@ class TestARetriedFailure:
         assert (retried.status_code, retried.json()["requeued"]) == (200, 1), retried.text
         ended = _ended(api, execution_id)
         assert (ended["state"], ended["idle_periods"]) == ("failed", [])
+        # Of a retry that still runs: part of that one, and each job counted once.
+        for requeued in (2, 1):
+            retried = api.post(f"/executions/{execution_id}/retry-failed", params={"force": "true"})
+            assert (retried.status_code, retried.json()["requeued"]) == (200, requeued)
+            if requeued == 2:
+                _eventually(
+                    lambda: [j["state"] for j in _postgres_jobs(execution_id)],
+                    lambda s: "failed" in s,
+                )
+        [retry] = _ended(api, execution_id)["idle_periods"]
+        assert (retry["jobs_failed"], retry["jobs_requeued"]) == (2, 2), retry
 
     def test_it_is_two_failures_and_one_failed_job(self, api: httpx.Client) -> None:
         execution_id = _run(api, [{"id": 1, "fail": True}])
@@ -573,7 +594,7 @@ class TestTheListsOfRuns:
 
     @pytest.fixture(scope="class")
     def runs(self, api: httpx.Client) -> Iterator[Dict[str, Any]]:
-        since = (_now() - timedelta(seconds=1)).isoformat()
+        since = _now().isoformat()  # not before: the last test's runs are that near
         ended = {
             "one": _run(api, [{"id": 1}]),
             "failed": _run(api, [{"id": n, "fail": n > 4} for n in range(1, 7)]),
@@ -682,7 +703,7 @@ class TestTheListsOfRuns:
 
     def test_a_reopened_run_is_counted_once(self, api: httpx.Client) -> None:
         """``/retry-failed`` takes back a run that the history already has."""
-        since = (_now() - timedelta(seconds=1)).isoformat()
+        since = _now().isoformat()  # not before: the last test's runs are that near
         execution_id = _run(api, [{"id": 1}, {"id": 2, "fail": True}])
         assert _ended(api, execution_id)["state"] == "failed"
         _copied(execution_id)
@@ -699,7 +720,7 @@ class TestTheListsOfRuns:
     def test_a_page_is_full_while_a_run_of_it_is_retried(self, api: httpx.Client) -> None:
         """The copy of the retried run still says failed, and that it was the shorter one: each
         page goes on to the run after it."""
-        since = (_now() - timedelta(seconds=1)).isoformat()
+        since = _now().isoformat()  # not before: the last test's runs are that near
         older = _run(api, [{"id": 1, "seconds": 12}, {"id": 2, "fail": True}])
         ended = _ended(api, older)
         lasted = _utc(ended["completed_at"]) - _utc(ended["created_at"])

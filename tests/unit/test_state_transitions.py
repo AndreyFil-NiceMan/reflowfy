@@ -22,6 +22,7 @@ from reflowfy.observability.metrics import JobOutcome
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
+from reflowfy.store.idle import Retry
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.store.states import ExecutionState, JobState
 from reflowfy.worker.executor import WorkerExecutor, _Park
@@ -226,13 +227,13 @@ def test_finalize_keeps_driving_when_jobs_were_requeued_meanwhile(db):
 @pytest.mark.parametrize("state", ["pending", "running", "paused"])
 def test_reopen_leaves_an_open_execution_alone(db, state):
     _execution(db, state)
-    assert ExecutionManager(db).reopen_execution("e") is None
+    assert ExecutionManager(db).reopen_execution("e", Retry(1)) is None
     assert _state(db) == state
 
 
 def test_reopen_moves_a_settled_execution_back_to_running(db):
     _execution(db, "completed")
-    assert ExecutionManager(db).reopen_execution("e") is not None
+    assert ExecutionManager(db).reopen_execution("e", Retry(1)) is not None
     assert _state(db) == "running"
 
 

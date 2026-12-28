@@ -20,6 +20,7 @@ from reflowfy.core.runtime_params import Param, RuntimeParams
 from reflowfy.reflow_manager import lifecycle
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.manager import ReflowManager
+from reflowfy.store.idle import Retry
 from reflowfy.store.models import Base, Execution, Job, RateLimitState
 from reflowfy.sources.static import StaticSource
 
@@ -307,7 +308,7 @@ def test_a_run_reopened_right_after_the_claim_fires_nothing(db, engine, monkeypa
 
     def claim_then_reopen(self, execution_id):
         claimed = claim(self, execution_id)
-        assert self.reopen_execution(execution_id)
+        assert self.reopen_execution(execution_id, Retry(1))
         return claimed
 
     monkeypatch.setattr(ExecutionManager, "claim_hooks", claim_then_reopen)
@@ -379,7 +380,7 @@ def test_retry_failed_reopens_the_hooks(db, engine) -> None:
     _execution(db, "failed")
     lifecycle.fire_execution_hooks(engine, "e")
     ExecutionManager(db).finish_hooks("e", "x")
-    ExecutionManager(db).reopen_execution("e")
+    ExecutionManager(db).reopen_execution("e", Retry(1))
     row = _row(db)
     assert row.hooks_fired_at is None and row.hook_error is None
     assert row.hooks_finished_at is None

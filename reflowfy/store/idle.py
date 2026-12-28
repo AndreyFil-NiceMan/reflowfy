@@ -1,9 +1,22 @@
 """The times a run lay ended before a retry opened it again (``executions.idle_periods``)."""
 
 from datetime import datetime, timedelta
-from typing import Dict, Iterable, Mapping
+from typing import Any, Dict, Iterable, Mapping, NamedTuple, Optional
 
 _MILLISECOND = timedelta(milliseconds=1)
+
+
+class Retry(NamedTuple):
+    """What a retry put in the queue."""
+
+    failed_jobs: int = 0
+    """Failed jobs, leaving out those that the retry still running had run before."""
+    error_type: Optional[str] = None
+    """The one error type those jobs were limited to."""
+    records: int = 0
+    """Failed records..."""
+    new_jobs: int = 0
+    """...and the new jobs that hold them."""
 
 
 def idle_period(ended: datetime, reopened: datetime) -> Dict[str, str]:
@@ -15,7 +28,7 @@ def idle_period(ended: datetime, reopened: datetime) -> Dict[str, str]:
     }
 
 
-def idle_millis(periods: Iterable[Mapping[str, str]]) -> int:
+def idle_millis(periods: Iterable[Mapping[str, Any]]) -> int:
     """How long they are together."""
     return sum(
         (datetime.fromisoformat(p["reopened_at"]) - datetime.fromisoformat(p["ended_at"]))

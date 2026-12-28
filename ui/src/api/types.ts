@@ -102,6 +102,25 @@ export interface ChildRun {
   error: string | null
 }
 
+/** A time a run lay ended, until a retry opened it again: the run as the retry found it, and what ran
+ * again. Null: a retry from before that was kept. */
+export interface IdlePeriod {
+  ended_at: string
+  reopened_at: string
+  state: ExecutionState | null
+  total_jobs: number | null
+  jobs_completed: number | null
+  jobs_failed: number | null
+  /** Still running after a cancel: they ended during the retry. */
+  jobs_running: number | null
+  /** This many of the failed jobs, */
+  jobs_requeued: number | null
+  /** and this many failed records, in new jobs. */
+  records_requeued: number | null
+  /** The one error type those jobs were limited to; '': the jobs without one. */
+  error_type: string | null
+}
+
 export interface Execution {
   execution_id: string
   pipeline_name: string
@@ -114,7 +133,7 @@ export interface Execution {
   started_at: string | null
   completed_at: string | null
   /** From each end of the run to the retry that opened it again, oldest first. */
-  idle_periods: { ended_at: string; reopened_at: string }[]
+  idle_periods: IdlePeriod[]
   plan_complete: boolean
   total_jobs: number
   jobs: Record<JobState, number>

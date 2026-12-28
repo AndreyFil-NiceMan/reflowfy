@@ -509,7 +509,8 @@ class TestExecutions:
         """ClickHouse has no column for it: a copied run's is Postgres's while it has the run.
         By duration, that time is no part of what a run took."""
         day_ago, now = ago(days=1).replace(tzinfo=None), ago(minutes=1).replace(tzinfo=None)
-        periods = [idle_period(day_ago, now)]
+        ran = {"jobs_failed": 12, "jobs_requeued": 5, "error_type": "KeyError"}
+        periods = [{**idle_period(day_ago, now), **ran}]
         idle: Dict[str, Any] = {"idle_periods": periods, "idle_ms": idle_millis(periods)}
         begun = ago(days=1, minutes=10)
         add_execution(db, "live", "completed", begun, ago(), **idle)
@@ -532,7 +533,8 @@ class TestExecutions:
         assert list(found) == ["purged", "longer", "live", "copied"]
         for name in ("live", "copied"):
             (period,) = found[name]["idle_periods"]
-            assert set(period) == {"ended_at", "reopened_at"}
+            assert set(period) == {"ended_at", "reopened_at", *ran}
+            assert {name: period[name] for name in ran} == ran
             assert period["ended_at"].endswith("+00:00")
         # Gone from Postgres: nothing says when it lay ended.
         assert "idle_periods" not in found["purged"]

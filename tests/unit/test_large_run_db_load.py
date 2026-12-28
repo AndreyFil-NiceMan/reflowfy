@@ -35,6 +35,7 @@ from reflowfy.reflow_manager.manager import ReflowManager
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.sources.static import StaticSource
+from reflowfy.store.idle import Retry
 from reflowfy.store.models import Base, Execution, Job
 
 RECORDS = [{"id": i, "name": f"n{i}"} for i in range(50)]
@@ -123,10 +124,10 @@ def test_a_reopened_execution_is_read_fresh(db):
     manager = ExecutionManager(db)
     assert manager.end_execution("e", "completed") is not None
 
-    reopened = manager.reopen_execution("e")
+    reopened = manager.reopen_execution("e", Retry(1))
 
     assert reopened is not None and reopened.state == "running"
-    assert manager.reopen_execution("e") is None  # not terminal any more
+    assert manager.reopen_execution("e", Retry(1)) is None  # not terminal any more
 
 
 def test_the_drive_loops_state_check_is_one_column(db, statements):

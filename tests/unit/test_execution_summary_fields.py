@@ -20,6 +20,7 @@ from reflowfy.reflow_manager.manager import ReflowManager
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.sources.static import StaticSource
+from reflowfy.store.idle import Retry
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.store.states import ExecutionState
 from reflowfy.transformations.base import BaseTransformation
@@ -366,7 +367,7 @@ def test_started_at_is_the_first_move_to_running_and_survives_resume_and_reopen(
     executions.update_execution_state("s", ExecutionState.RUNNING)  # /resume
     assert started() == first
     executions.end_execution("s", ExecutionState.FAILED)
-    executions.reopen_execution("s")  # /retry-failed
+    executions.reopen_execution("s", Retry(1))  # /retry-failed
     assert started() == first
 
     row = db.query(Execution).filter(Execution.execution_id == "s").one()
@@ -387,7 +388,7 @@ def test_a_retry_keeps_when_the_run_lay_ended(db: Session) -> None:
         ended = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=1)
         db.query(Execution).filter_by(execution_id="s").update({"completed_at": ended})
         db.commit()
-        row = executions.reopen_execution("s")
+        row = executions.reopen_execution("s", Retry(1))
         assert row is not None
         db.refresh(row)
         periods = public_row(row)["idle_periods"]
@@ -396,11 +397,76 @@ def test_a_retry_keeps_when_the_run_lay_ended(db: Session) -> None:
         assert row.idle_ms == pytest.approx(retries * 86_400_000, abs=30_000)
 
     # An open run is not opened again, and nothing is added.
-    assert executions.reopen_execution("s") is None
-    assert executions.reopen_execution("nobody") is None
+    assert executions.reopen_execution("s", Retry(1)) is None
+    assert executions.reopen_execution("nobody", Retry(1)) is None
     db.expire_all()
     kept = db.query(Execution).filter_by(execution_id="s").one()
     assert len(kept.idle_periods or []) == 2
+
+
+def test_a_retry_keeps_what_it_ran_and_how_the_jobs_had_ended(db: Session) -> None:
+    """Afterwards nothing said how many jobs a retry had run: it clears their failures."""
+    states = ["completed", "deduplicated", "cancelled", "failed", "failed", "failed"]
+    types = [None, None, None, "KeyError", "KeyError", "ValueError"]
+    db.add(Execution(execution_id="r", pipeline_name=PIPE, state=ExecutionState.FAILED))
+    for n, (state, error_type) in enumerate(zip(states, types)):
+        stats = {"error_type": error_type} if error_type else None
+        job = {"job_id": f"r{n}", "execution_id": "r", "job_payload": {}, "batch_number": 1}
+        db.add(Job(**job, state=state, stats=stats))
+    ended = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=1)
+    db.query(Execution).update({"completed_at": ended})
+    db.query(Job).update({"completed_at": ended})
+    db.commit()
+    manager = ReflowManager(db, execution_mode="local")
+
+    names = ("state", "total_jobs", "jobs_completed", "jobs_failed", "jobs_requeued", "error_type")
+
+    def kept() -> List[Any]:
+        db.expire_all()
+        row = public_row(db.query(Execution).filter_by(execution_id="r").one())
+        return [tuple(period[name] for name in names) for period in row["idle_periods"]]
+
+    def failed_now(*jobs: str) -> None:
+        ended = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=5)
+        failed = {"state": "failed", "completed_at": ended}
+        db.query(Job).filter(Job.job_id.in_(jobs)).update(failed)
+        db.commit()
+
+    assert manager.retry_failed("r", None, "KeyError") == (2, True)
+    assert kept() == [("failed", 6, 2, 3, 2, "KeyError")]
+    # Retried while that retry runs: part of it. One of the two had failed again, and is not a
+    # third job.
+    failed_now("r3")
+    assert manager.retry_failed("r", None, None) == (2, False)
+    assert kept() == [("failed", 6, 2, 3, 3, None)]
+    assert manager.retry_failed("r", None, None) == (0, False)
+
+    failed_now("r5")
+    db.query(Job).filter(Job.job_id.in_(["r3", "r4"])).update({"state": "completed"})
+    manager.execution_manager.end_execution("r", ExecutionState.CANCELLED)
+    assert manager.retry_failed("r", None, None) == (1, True)
+    assert kept()[1:] == [("cancelled", 6, 4, 1, 1, None)]
+
+    # Opened again by a version that kept only the times: no counts are made up for it.
+    times = {"ended_at": "2026-12-01T10:00:00.000", "reopened_at": "2026-12-01T11:00:00.000"}
+    db.query(Execution).filter_by(execution_id="r").update({"idle_periods": [times]})
+    failed_now("r5")
+    assert manager.retry_failed("r", None, None) == (1, False)
+    db.expire_all()
+    assert db.query(Execution).filter_by(execution_id="r").one().idle_periods == [times]
+
+
+def test_a_retry_keeps_how_many_jobs_a_cancel_left_running(db: Session) -> None:
+    ended = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=1)
+    run = {"execution_id": "r", "pipeline_name": PIPE, "completed_at": ended}
+    db.add(Execution(**run, state=ExecutionState.CANCELLED))
+    for n, state in enumerate(["failed", "running", "running", "cancelled"]):
+        db.add(Job(job_id=f"r{n}", execution_id="r", job_payload={}, batch_number=1, state=state))
+    db.commit()
+    assert ReflowManager(db, execution_mode="local").retry_failed("r", None, None) == (1, True)
+    db.expire_all()
+    (kept,) = db.query(Execution).filter_by(execution_id="r").one().idle_periods or []
+    assert (kept["jobs_running"], kept["jobs_requeued"], kept["total_jobs"]) == (2, 1, 4)
 
 
 @pytest.mark.parametrize("how", ["resume", "retry_failed"])
@@ -413,7 +479,7 @@ def test_a_row_from_before_the_column_gets_its_next_move_to_running(db: Session,
     if how == "resume":
         executions.update_execution_state("old", ExecutionState.RUNNING)
     else:
-        executions.reopen_execution("old")
+        executions.reopen_execution("old", Retry(1))
 
     db.expire_all()
     assert db.query(Execution).filter(Execution.execution_id == "old").one().started_at

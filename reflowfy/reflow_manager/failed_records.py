@@ -15,6 +15,7 @@ from reflowfy.reflow_manager.job_manager import JobManager
 from reflowfy.reflow_manager.redaction import public_row
 from reflowfy.sources.static import StaticSource
 from reflowfy.store.failed_rows import none_sent, retry_jobs
+from reflowfy.store.idle import Retry
 from reflowfy.store.job_row import queued
 from reflowfy.store.models import Execution, FailedRecord, Job
 from reflowfy.store.states import JobState
@@ -102,8 +103,9 @@ def retry_failed_records(db: Session, execution_id: str) -> Retried:
         )
     # A held job no worker finishes any more (it died) runs again only in an open run.
     unfinished = any(state != JobState.FAILED for state in held)
+    retry = Retry(records=requeued, new_jobs=new_jobs)
     reopened = (requeued > 0 or unfinished) and ExecutionManager(db).reopen_execution(
-        execution_id
+        execution_id, retry
     ) is not None
     db.commit()
     if requeued:

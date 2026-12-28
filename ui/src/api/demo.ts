@@ -8,7 +8,7 @@ import type { ExecutionFilters, JobFilter } from './executionQuery'
 import { ARCHIVE, DLQ, EXECUTIONS, PIPELINES, SCHEDULES, SEARCHABLE, errorsFor, foundIn, jobAt, rng, upcoming, uuid } from './mockData'
 import type { FailedRecord, RunCounts } from './schema'
 import { ActionError, commit, state, type Actions } from './state'
-import type { ArchivedDlqJob, DlqJob, Execution, ExecutionMode, HealthComponent, Job, JobState, LimitChange, RunOptions, Schedule } from './types'
+import type { ArchivedDlqJob, DlqJob, Execution, ExecutionMode, HealthComponent, IdlePeriod, Job, JobState, LimitChange, RunOptions, Schedule } from './types'
 
 function patchExecution(id: string, fn: (e: Execution) => Execution) {
   commit({ executions: state().executions.map((e) => (e.execution_id === id ? fn(e) : e)) })
@@ -61,6 +61,15 @@ async function changeLimits(id: string, change: LimitChange) {
   patchExecution(id, (x) => ({ ...x, ...change }))
 }
 
+/** The run's, once a retry requeued these: one more, or, while a retry still runs, more in that one. */
+function lainEnded(e: Execution, jobs_requeued: number, records_requeued: number, error_type: string | null): IdlePeriod[] {
+  const jobs_completed = e.jobs.completed + e.jobs.deduplicated
+  if (e.completed_at) return [...e.idle_periods, { ended_at: e.completed_at, reopened_at: nowIso(), state: e.state, total_jobs: e.total_jobs, jobs_completed, jobs_failed: e.jobs.failed, jobs_running: e.jobs.running, jobs_requeued, records_requeued, error_type }]
+  return e.idle_periods.map((p, i, all) =>
+    i < all.length - 1 ? p : { ...p, jobs_requeued: p.jobs_requeued! + jobs_requeued, records_requeued: p.records_requeued! + records_requeued, error_type: jobs_requeued === 0 || p.error_type === error_type ? p.error_type : p.jobs_requeued === 0 ? error_type : null },
+  )
+}
+
 async function retryFailed(id: string, errorType: string | null = null): Promise<{ requeued: number }> {
   const e = find(id)
   if (e.state === 'paused') throw new ActionError('Execution is paused: resume it first (409)')
@@ -72,7 +81,7 @@ async function retryFailed(id: string, errorType: string | null = null): Promise
     ...x,
     state: 'running',
     completed_at: null,
-    idle_periods: [...x.idle_periods, { ended_at: x.completed_at ?? nowIso(), reopened_at: nowIso() }],
+    idle_periods: lainEnded(x, n, 0, errorType),
     error_message: null,
     hooks: null,
     jobs: { ...x.jobs, failed: x.jobs.failed - n, pending: x.jobs.pending + n },
@@ -89,7 +98,7 @@ async function retryFailedRecords(id: string): Promise<{ requeued: number; left:
     ...x,
     state: 'running',
     completed_at: null,
-    idle_periods: [...x.idle_periods, { ended_at: x.completed_at ?? nowIso(), reopened_at: nowIso() }],
+    idle_periods: lainEnded(x, 0, x.records_failed, null),
     hooks: null,
     total_jobs: x.total_jobs + jobs,
     records_failed: 0,

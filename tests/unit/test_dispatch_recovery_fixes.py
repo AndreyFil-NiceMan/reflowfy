@@ -33,6 +33,7 @@ from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.observability import metrics
 from reflowfy.reflow_manager.execution import ExecutionManager
 from reflowfy.reflow_manager.job_manager import JobManager
+from reflowfy.store.idle import Retry
 from reflowfy.store.models import Base, Execution, Job
 from reflowfy.reflow_manager.pipeline_runner import PipelineRunner
 from reflowfy.worker.executor import WorkerExecutor
@@ -754,7 +755,7 @@ def test_retry_failed_then_drive_loop_finishes_the_execution(db):
     _add_jobs(db, 3, state="failed", attempts=1, error_message="boom")
     ExecutionManager(db).end_execution("e", "failed", error_message="1 failed")
     assert JobManager(db).requeue_failed("e") == 3
-    execution = ExecutionManager(db).reopen_execution("e")
+    execution = ExecutionManager(db).reopen_execution("e", Retry(1))
     assert execution is not None and execution.state == "running"
     assert execution.completed_at is None and execution.error_message is None
 

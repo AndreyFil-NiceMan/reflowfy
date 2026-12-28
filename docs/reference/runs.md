@@ -20,7 +20,7 @@
 | Pause | `POST /executions/{id}/pause` | Stops sending; in-flight jobs finish. |
 | Resume | `POST /executions/{id}/resume` | Starts a new dispatch loop. |
 | Cancel | `POST /executions/{id}/cancel` | Marks unstarted jobs `cancelled`; running jobs finish. A finished run answers 409. |
-| Retry failed | `POST /executions/{id}/retry-failed?error_contains=` | Requeues failed jobs, reopens the run, restarts its loop. `idle_periods` of the run says when it lay ended before each retry; that time is no part of its duration in lists and the console. |
+| Retry failed | `POST /executions/{id}/retry-failed?error_contains=` | Requeues failed jobs, reopens the run, restarts its loop. `idle_periods` of the run says when it lay ended before each retry, how it had ended (state, jobs completed and failed), and what ran again (failed jobs, failed records, error type; more retried while the retry runs is added to it); that time is no part of its duration in lists and the console. |
 | Retry failed records | `POST /executions/{id}/retry-failed-records` | Runs only the records set aside again, in new jobs of the same run, 1000 a call. 409 while paused or planned, or when all that wait failed again in a retry that has not sent anything yet (a run that ended before that retry did opens again, so that it can finish). When the run ends before a retry sent any, its records wait again. The contents of those that went well are deleted as the run ends. |
 | Force state | `PATCH /executions/{id}/state` | Only `failed` or `cancelled`, from a non-terminal state. Everything else answers 422. |
 
