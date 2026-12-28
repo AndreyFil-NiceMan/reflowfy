@@ -1,0 +1,56 @@
+feature = "validate and test refuse what production refuses (issues 275, 289, 311)"
+no_plan = "bug fixes, no new feature: the user picked them on 2026-12-28 from the product review"
+
+[[cover]]
+what = """validate names a pipeline whose
+define_parameters or validate_parameters raises, with its line and without a URL's password, and
+still checks the others. It ended in a traceback that quoted the password"""
+crosses = "nothing"
+source = ["reflowfy/core/pipeline_discovery.py"]
+unit = [
+    "tests/unit/test_declaration_checks.py::test_a_pipeline_whose_parameters_cannot_be_read_does_not_hide_the_others",
+    "tests/unit/test_declaration_checks.py::test_a_schedule_of_a_pipeline_whose_check_returns_nothing_is_still_checked",
+]
+e2e = [
+    "tests/e2e/cli/test_agrees_with_production.py::test_validate_and_test_refuse_it",
+    "tests/e2e/cli/test_round6_validate.py::test_validate_reports_a_reserved_parameter_and_refused_schedule_params",
+]
+[cover.observability]
+none = "The problem is the line that validate prints."
+
+[[cover]]
+what = """reflowfy test asks the pipeline's validate_parameters, as /run does: a refusal is printed
+and exits with 2, and nothing is read or sent"""
+crosses = "nothing"
+source = ["reflowfy/cli/commands/test.py"]
+unit = ["tests/unit/test_cli_test_command.py::TestRun::test_a_run_the_pipeline_refuses_is_not_made"]
+e2e = ["tests/e2e/cli/test_agrees_with_production.py::test_validate_and_test_refuse_it"]
+[cover.observability]
+none = "A command on the author's machine; what it refuses is printed there."
+
+[[cover]]
+what = """a dry run fails when a record rate limit is set and a destination that records go to
+cannot follow it, as every job of the real run does"""
+crosses = "nothing"
+source = [
+    "reflowfy/cli/commands/test.py",
+    "reflowfy/destinations/base.py",
+    "reflowfy/destinations/record.py",
+]
+unit = ["tests/unit/test_cli_record_rate.py::test_a_dry_run_refuses_a_destination_that_cannot_follow_the_limit"]
+e2e = [
+    "tests/e2e/cli/test_agrees_with_production.py::test_validate_and_test_refuse_it",
+    "tests/e2e/test_record_rate_limit.py::TestOtherDestinations::test_a_batch_api_destination_is_refused",
+]
+[cover.observability]
+none = "The same error as in production, printed by the command; no new outcome of a job."
+
+[[cover]]
+what = """an error that no line of the user's raised, such as a broker that is down, no longer shows
+asyncio's lines under Where; the command says that -vv prints the full traceback"""
+crosses = "nothing"
+source = ["reflowfy/cli/commands/preview_report.py"]
+unit = ["tests/unit/test_cli_test_command.py::TestHelpers::test_an_error_no_line_of_the_user_raised_has_no_where"]
+e2e = ["tests/e2e/cli/test_agrees_with_production.py::test_validate_and_test_refuse_it"]
+[cover.observability]
+none = "Only how the command prints an error."

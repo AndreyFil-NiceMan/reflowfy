@@ -861,6 +861,37 @@ class TestRun:
         dest.send_with_retry.assert_not_called()
         dest.health_check.assert_not_called()
 
+    def test_a_run_the_pipeline_refuses_is_not_made(self, monkeypatch):
+        # /run answers it with a 422; here it was sent.
+        dest = _destination()
+        pipe = _pipeline("cli_refused", destination=dest)
+        asked = []
+
+        def refuse(params):
+            asked.append(params)
+            return ["to_day is before from_day", "no such shop: https://u:pa55@shop/[eu]"]
+
+        monkeypatch.setattr(pipe, "validate_parameters", refuse)
+        result = invoke("cli_refused", "--no-input")
+        assert result.exit_code == 2, result.output
+        assert "❌ to_day is before from_day" in result.output
+        assert "https://u:***@shop/[eu]" in result.output
+        assert len(asked) == 1
+        dest.send_with_retry.assert_not_called()
+
+        # A method that ends without `return errors` refuses nothing, as in a run.
+        monkeypatch.setattr(pipe, "validate_parameters", lambda params: None)
+        assert invoke("cli_refused", "--no-input", "--dry-run").exit_code == 0
+
+        def fail(params):
+            raise ConnectionError("no answer from the calendar")
+
+        monkeypatch.setattr(pipe, "validate_parameters", fail)
+        result = invoke("cli_refused", "--no-input")
+        assert result.exit_code == 1, result.output
+        assert "ConnectionError: no answer from the calendar" in result.output
+        dest.send_with_retry.assert_not_called()
+
     def test_real_run_sends_each_job(self):
         dest = _destination()
         _pipeline("cli_send", destination=dest, batch_size=2)
@@ -1178,6 +1209,21 @@ class TestHelpers:
 
     def test_user_frames_without_traceback_is_empty(self):
         assert report_mod.user_frames(ValueError("no tb")) == []
+
+    def test_an_error_no_line_of_the_user_raised_has_no_where(self):
+        # Every frame is hidden, as when a broker is down: asyncio's lines were shown as the place.
+        try:
+            json.loads("{")
+        except ValueError as exc:
+            error = exc.with_traceback(exc.__traceback__.tb_next)
+        assert report_mod.user_frames(error) == []
+        with report_mod.console.capture() as capture:
+            report_mod.render_failure(error, report_mod.TestOptions())
+        assert "Where" not in capture.get()
+        assert "(-vv for the full traceback)" in capture.get()
+        with report_mod.console.capture() as capture:
+            report_mod.render_failure(error, report_mod.TestOptions(verbose=2))
+        assert "decoder.py" in capture.get() and "-vv" not in capture.get()
 
     def test_user_frames_leave_out_the_standard_library(self):
         import copy

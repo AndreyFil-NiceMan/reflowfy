@@ -261,9 +261,8 @@ def user_frames(exc: BaseException) -> List[traceback.FrameSummary]:
     """Traceback frames belonging to the user's code, framework and stdlib frames dropped.
 
     The framework sits between the CLI and the user's ``apply``, so an
-    unfiltered traceback is mostly reflowfy internals. If filtering leaves
-    nothing (the failure really was inside the framework), return everything
-    rather than an empty trace.
+    unfiltered traceback is mostly reflowfy internals. Empty when no line of the
+    user's raised it (a destination that is down): asyncio's lines are no place to look.
     """
     cause = root_cause(exc)
     if isinstance(cause, HookResultError) and cause.frame is not None:
@@ -272,8 +271,7 @@ def user_frames(exc: BaseException) -> List[traceback.FrameSummary]:
     if tb is None:
         return []
     frames = traceback.extract_tb(tb)
-    user = [f for f in frames if not _is_hidden(f.filename)]
-    return user or list(frames)
+    return [f for f in frames if not _is_hidden(f.filename)]
 
 
 def summarize(value: Any, verbose: int) -> str:
@@ -489,6 +487,8 @@ def render_failure(exc: BaseException, opts: TestOptions, indent: str = "") -> N
                 console.print(f"{indent}       [dim]{escape(error_text(frame.line.strip()))}[/dim]")
         if opts.verbose == 0 and len(frames) > len(shown):
             console.print(f"{indent}     [dim](-v for the full traceback)[/dim]")
+    elif opts.verbose < 2:
+        console.print(f"{indent}   [dim](-vv for the full traceback)[/dim]")
 
     if opts.verbose >= 2:
         console.print(f"\n{indent}   [dim]--- full traceback ---[/dim]")

@@ -36,6 +36,7 @@ from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.planning import ResolvedPlan, chunk
 from reflowfy.core.delivery import delivering, delivery_scope
 from reflowfy.core.runtime_params import RECORDS_PARAM
+from reflowfy.destinations.base import BaseDestination
 from reflowfy.destinations.pool import loop_pool_scope
 from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.record_rate import JobPacer, LocalBucket, log_paced, tokens_for
@@ -303,6 +304,8 @@ def run_batch(
         _send_job(destination, records, job_params, opts, report, indent, rates, job_pipeline)
 
     def checked(destination: Any) -> None:
+        if rates.record_rate_limit and isinstance(destination, BaseDestination):
+            destination.check_record_rate()
         _report_failed_optional(destination, report, indent, "a send would fail there")
 
     # Use the same instance for routing and observing the write.
@@ -687,6 +690,17 @@ def register(app: typer.Typer) -> None:
             render_failure(exc, opts)
             raise typer.Exit(1)
         params = collect_params(resolved, parse_param_flags(param), no_input=no_input)
+        # What every other way to run it asks: /run answers these with a 422.
+        try:
+            # One that returns nothing refuses nothing, as in a run.
+            refused = resolved.validate_parameters(resolved.apply_defaults(dict(params))) or []
+        except Exception as exc:  # the author's validate_parameters
+            render_failure(exc, opts)
+            raise typer.Exit(1)
+        for problem in refused:
+            console.print(f"[red]❌ {escape(error_text(problem))}[/red]")
+        if refused:
+            raise typer.Exit(2)
         if save_fixture is not None:
             record_fixture_file(
                 resolved,

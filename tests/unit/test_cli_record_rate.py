@@ -13,6 +13,7 @@ from reflowfy.cli.commands.test import RunRates, run_batch, run_pipeline_test
 from reflowfy.cli.main import app
 from reflowfy.core.record_rate import RecordRateNotSupported
 from reflowfy.destinations.base import BaseDestination
+from reflowfy.destinations.decorators import destination
 from reflowfy.destinations.fan_out import fan_out
 from reflowfy.execution.record_rate import LocalBucket, tokens_for
 from reflowfy.store.token_bucket import Grant
@@ -362,6 +363,35 @@ def test_a_dry_run_checks_the_limit_and_waits_for_nothing() -> None:
     assert "must be positive" in str(bad.error)
     assert limited.ok and limited.record_rate_limit == 6000
     assert (limited.record_rate_tokens, SENT) == (0, [])
+
+
+@destination(per_record=True)
+def cli_rr_by_region(record: Any, runtime_params: Any) -> Any:
+    return _Refused("eu") if record["n"] % runtime_params["regions"] else _Clocked("us")
+
+
+class _ByRegion(_Limited):
+    name = "cli_rr_by_region"
+
+    def define_destination(self, records: Any, params: Any) -> Any:
+        return cli_rr_by_region
+
+
+def test_a_dry_run_refuses_a_destination_that_cannot_follow_the_limit() -> None:
+    """It printed the records and ended well; every job of the real run then failed."""
+    pipeline = _ByRegion()
+    refused, taken = [
+        run_batch(
+            pipeline,
+            pipeline.define_jobs({"regions": regions}),
+            {"regions": regions},
+            TestOptions(dry_run=True),
+        )
+        for regions in (2, 1)
+    ]
+
+    assert isinstance(refused.error, RecordRateNotSupported)
+    assert taken.ok  # no record goes to the one that cannot
 
 
 def test_what_a_failed_send_waited_is_still_reported() -> None:

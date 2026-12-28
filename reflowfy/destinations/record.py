@@ -521,6 +521,12 @@ class RecordDestination(BaseDestination):
                 if not self.failed_alone(destination, exc, len(batch)):
                     raise
 
+    def check_record_rate(self) -> None:
+        """Each group's that records were routed to, optional or not: it is about the run's
+        limit, not that destination (as in ``_send_groups``)."""
+        for index in sorted({i for groups in self._groups_of_record.values() for i in groups}):
+            self._groups[index].check_record_rate()
+
     def check_records(self, records: List[Any]) -> None:
         """Each required group's; an optional one that refuses fails alone, in its send."""
         for index, batch in self._buckets(records):

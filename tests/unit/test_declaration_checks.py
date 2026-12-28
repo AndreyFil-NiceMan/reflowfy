@@ -26,6 +26,7 @@ from reflowfy import (
 )
 from reflowfy.cli.commands.preview_inputs import collect_params
 from reflowfy.core import pipeline_discovery
+from reflowfy.core.abstract_pipeline import ScheduledRun
 from reflowfy.core.authoring_checks import HookResultError, takes
 from reflowfy.core.exceptions import PipelineError, TransformationError
 from reflowfy.core.job_retry import JobRetryConfig
@@ -179,6 +180,40 @@ def test_a_framework_key_in_define_parameters_is_refused() -> None:
     (problem,) = project_problems()
     assert problem.startswith("pipeline 'ac_p': Parameter 'batch_id' is a key reflowfy sets")
     assert "'batch_id' is a key reflowfy sets" in pipeline().validate_parameters({})[0]
+
+
+def test_a_schedule_of_a_pipeline_whose_check_returns_nothing_is_still_checked() -> None:
+    typo = ScheduledRun("night", "0 3 * * *", params={"regoin": "eu"})
+    make(
+        define_parameters=lambda self: [PipelineParameter(name="region")],
+        validate_parameters=lambda self, runtime_params: None,
+        schedules=[typo],
+    )
+
+    (problem,) = project_problems()
+
+    assert problem.endswith("schedule 'night' cannot run: undeclared parameter(s) ['regoin']")
+
+
+def test_a_pipeline_whose_parameters_cannot_be_read_does_not_hide_the_others() -> None:
+    def raises(*args: Any) -> Any:
+        raise ConnectionError("no answer from postgresql://u:pa55@db/shop")
+
+    make(name="a_params", define_parameters=raises)
+    make(
+        name="b_schedule",
+        validate_parameters=raises,
+        schedules=[ScheduledRun("night", "0 3 * * *")],
+    )
+    make(name="c_key", define_parameters=lambda self: [PipelineParameter(name="batch_id")])
+
+    params, schedule, key = project_problems()
+
+    said = "ConnectionError: no answer from postgresql://u:***@db/shop"
+    assert params.startswith(f"pipeline 'a_params': its parameters cannot be read: {said}")
+    assert schedule.startswith(f"pipeline 'b_schedule': its schedules cannot be checked: {said}")
+    assert "test_declaration_checks.py" in params and "Traceback" not in params + schedule
+    assert key.startswith("pipeline 'c_key': Parameter 'batch_id'")
 
 
 def test_reflowfy_test_refuses_a_framework_key_as_a_parameter(
