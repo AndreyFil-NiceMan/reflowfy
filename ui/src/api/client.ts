@@ -12,9 +12,14 @@ let wanted = false
 /** Then nothing is asked until this tab holds one. */
 export const isSignedOut = () => wanted && !sessionStorage.getItem(TOKEN_KEY)
 
+const dropped: (() => void)[] = []
+/** What else this tab forgets with the token. */
+export const onDropToken = (forget: () => void) => void dropped.push(forget)
+
 export function dropToken() {
   sessionStorage.removeItem(TOKEN_KEY)
   wanted = true
+  dropped.forEach((forget) => forget())
 }
 
 /** How far the server's clock is ahead of this computer's, in ms, as its answers say. */

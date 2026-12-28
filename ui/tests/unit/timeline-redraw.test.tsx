@@ -123,3 +123,22 @@ it('is not laid out again by a clock that moves the bars less than a pixel, nor 
   expect(left()).not.toBe(before)
   expect(laidOut.length).toBeLessThanOrEqual(3 * RUNS.length)
 })
+
+it('draws a range of many pages at the first and at the end, not at each page', async () => {
+  const api = fakeApi()
+  api.streams = []
+  api.db.executions = Array.from({ length: 1500 }, (_, i) => execution({ execution_id: `r${String(i).padStart(4, '0')}`, state: 'completed', created_at: ago(10 + i / 5), completed_at: ago(9.9 + i / 5), jobs_completed: 1, total_jobs: 1 }))
+  // Each answer comes by itself, as over a network.
+  api.fetch.mockImplementation(async (...args: Parameters<typeof api.answer>) => {
+    await new Promise((done) => setTimeout(done, 20))
+    return api.answer(...args)
+  })
+  await renderAt('/')
+  await onSource('live')
+  const runs = () => screen.getByRole('region', { name: 'Timeline' })
+  await waitFor(() => expect(runs()).toHaveTextContent('200 runs'))
+  laidOut.length = 0
+  await waitFor(() => expect(runs()).toHaveTextContent('1,500 runs'), { timeout: 5000 })
+  expect(api.sent('GET', /^\/executions$/).filter((c) => c.query.before).length).toBeGreaterThanOrEqual(7)
+  expect(laidOut.length).toBeLessThanOrEqual(3)
+})
