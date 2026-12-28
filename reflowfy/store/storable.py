@@ -12,6 +12,8 @@ from sqlalchemy import Text
 from sqlalchemy.engine import Dialect
 from sqlalchemy.types import TypeDecorator
 
+from reflowfy.core.secrets import mask_error_text
+
 _SURROGATE = re.compile("[\ud800-\udfff]")
 
 
@@ -35,3 +37,22 @@ class StorableText(TypeDecorator[str]):
 
     def process_bind_param(self, value: Optional[str], dialect: Dialect) -> Optional[str]:
         return cast(Optional[str], storable(value))
+
+
+class ErrorText(StorableText):
+    """A column for the text of an error, masked as it is written (``mask_error_text``).
+
+    An error quotes passwords and records, whoever raised it, and every reader of the
+    database saw them: the routes mask only what they return. Masked here, no writer
+    has to remember it. A value inside a SQL expression is not masked.
+    """
+
+    cache_ok = True
+
+    def process_bind_param(self, value: Optional[str], dialect: Dialect) -> Optional[str]:
+        return super().process_bind_param(mask_error_text(value), dialect)
+
+    def coerce_compared_value(self, op: Any, value: Any) -> StorableText:
+        # A text to look for is taken as it is: masking can leave nothing of it but the
+        # wildcards around it, which match every row.
+        return StorableText()

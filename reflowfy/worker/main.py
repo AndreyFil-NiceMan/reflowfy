@@ -7,7 +7,7 @@ import sys
 from types import FrameType
 from typing import Optional
 
-from reflowfy.store.db_settings import database_url as env_database_url
+from reflowfy.store.db_settings import database_address, database_url as env_database_url
 from reflowfy.core.exceptions import ForcedExit
 from reflowfy.core.kafka_settings import KafkaSettings
 from reflowfy.core.pipeline_discovery import discover_and_load_pipelines
@@ -51,14 +51,12 @@ def main() -> None:
         logger.info("Jobs time out after %gs", job_timeout, extra={"event": "service_config"})
     database_url = env_database_url()
 
-    # Database host only — never log credentials.
-    db_target = database_url.split("@")[-1] if "@" in database_url else database_url
     logger.info(
         "Kafka brokers=%s topic=%s consumer_group=%s database=%s",
         kafka.bootstrap_servers,
         kafka.topic,
         kafka.group_id,
-        db_target,
+        database_address(database_url),
         extra={
             "event": "service_config",
             "kafka_topic": kafka.topic,

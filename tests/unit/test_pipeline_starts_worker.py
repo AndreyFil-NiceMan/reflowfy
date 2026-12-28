@@ -399,6 +399,24 @@ def test_the_poller_starts_each_pending_child_once(db: Session, poller: Any, cap
     assert len(poller.started) == 2
 
 
+def test_a_password_cut_in_two_is_not_stored(
+    db: Session, poller: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Cut to 2,000 characters first, the text ended before the "@" a password is known by.
+    said = "x" * 1970 + " postgresql://app:hunter2" + "-long" * 20 + "@db/x"
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError(said)
+
+    monkeypatch.setattr("reflowfy.reflow_manager.start_poller.stage_execution", refuse)
+    _add_start(db, "child-long", PLAIN)
+
+    assert poller.poll() == []
+
+    error = _starts(db)[0].error or ""
+    assert error.endswith("postgresql://app:***@db/x")
+
+
 def test_a_child_that_cannot_start_is_marked_failed(db: Session, poller: Any, caplog: Any) -> None:
     _add_start(db, "child-bad", PLAIN, params={})  # region is required
     _add_start(db, "child-gone", "starts_no_such_pipeline")

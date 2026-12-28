@@ -207,6 +207,18 @@ def masked(params: Dict[str, Any]) -> Dict[str, Any]:
     return dict(redact_config(params))
 
 
+def error_text(said: object) -> str:
+    """An error, or the line of code that raised it, as the CLI may print it: without the
+    passwords of the URLs it quotes.
+
+    The values a database quotes stay, unlike in a log: it is the author's own run, and the
+    line of the statement that failed is what they need.
+    """
+    from reflowfy.core.secrets import mask_url_passwords_in_text
+
+    return mask_url_passwords_in_text(str(said)) or ""
+
+
 def masked_value(name: str, value: Any) -> Any:
     """One parameter's value as the CLI may print it (see :func:`masked`)."""
     return masked({name: value})[name]

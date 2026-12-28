@@ -62,7 +62,7 @@ from reflowfy.core.runtime_params import FRAMEWORK_KEYS, PUSHED_RECORDS
 from reflowfy.core.record_validation import describe_invalid, find_invalid_records
 from reflowfy.core.retry import retry_async
 from reflowfy.core.spans import open_step
-from reflowfy.core.secrets import mask_error_text
+from reflowfy.core.secrets import mask_error_text, mask_url_passwords_in_text
 from reflowfy.core.start_buffer import (
     ORIGIN_DEFINE_DESTINATION,
     attempt_scope,
@@ -670,8 +670,9 @@ async def _run_slice(
 
 def note_job_dropped(pipeline: Any, exc: SkipJob, runtime_params: Dict[str, Any]) -> None:
     """Keep why a job was dropped on ``runtime_params`` (a per-job dict), where the caller
-    finds it for the job's stats and metrics."""
-    reason = str(exc) or "no reason given"
+    finds it for the job's stats and metrics. Without the passwords of URLs, as a skipped
+    record's reason: it is stored, printed and saved in fixtures."""
+    reason = mask_url_passwords_in_text(str(exc)) or "no reason given"
     runtime_params["skip_reason"] = reason
     if exc.extra:
         runtime_params["skip_extra"] = exc.extra

@@ -35,7 +35,9 @@ paths:
   every
   manager route returning job, execution, schedule or DLQ rows: declared fields, any
   credential-named key at any depth (`password`, `token`, `api_key`, `Authorization`,
-  `secret`…) and the password of any `scheme://user:pass@host`. The stored rows are unchanged.
+  `secret`…) and the password of any `scheme://user:pass@host`. Two values under a
+  key are a login (username shown) only for `auth`, `basic_auth` and `http_auth`. The stored params
+  and payloads are unchanged.
 - **`REFLOWFY_API_TOKEN`** (`core/api_auth.py`): set (non-blank) on the API and the manager,
   every route but `/health` and `/metrics` needs `Authorization: Bearer <token>` (CORS
   preflight passes; the token is read per request). The API's `RunClient` sends it
@@ -44,6 +46,10 @@ paths:
   `${REFLOWFY_API_TOKEN:-}`. `/docs` is guarded too.
 - Tests: `tests/unit/test_secrets.py`, `tests/unit/test_api_auth_and_redaction.py`.
 
+- **A column for an error is `ErrorText`** (`store/storable.py`), which masks as it is written; a
+  text cut to a length is masked before the cut. The CLI prints an
+  error, and the code that raised it, through `cli/utils.error_text` (URL passwords only: the author
+  needs the line a database quotes); a record it prints as it is.
 - **Errors quote data.** Engines use `hide_parameters=True`, and any text of an error that leaves
   the process (log, route, job row) goes through `mask_error_text`. Request spans hide what the
   access log does (`tracing.hide_query_values`).

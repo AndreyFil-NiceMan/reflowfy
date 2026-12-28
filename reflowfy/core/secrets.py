@@ -44,7 +44,8 @@ _AUTH_WORD = re.compile(r"[Aa]uth(?!or(?!i[sz]))|AUTH(?!OR(?!I[SZ]))")
 _SENSITIVE_KEY = re.compile(
     _CREDENTIAL_WORDS + r"|passwd|pwd|authorization|cookie|private[-_]?key", re.IGNORECASE
 )
-# Exact names that are too short to match as a substring safely.
+# Exact names that are too short to match as a substring safely. They take a login, so a
+# pair under one is (username, password).
 _SENSITIVE_EXACT = frozenset({"auth", "basic_auth", "http_auth"})
 
 # ``scheme://user:password@host`` — only the password is hidden. It ends at the ``@``,
@@ -351,8 +352,15 @@ def _is_public_header(key: Any) -> bool:
     return isinstance(key, str) and key.lower().replace("_", "-") in _PUBLIC_HEADERS
 
 
-def _redact_secret_value(value: Any) -> Any:
-    """Redact a value that is known to hold a credential."""
+def _takes_login(key: Any) -> bool:
+    return isinstance(key, str) and key.lower() in _SENSITIVE_EXACT
+
+
+def _redact_secret_value(value: Any, key: Any = None) -> Any:
+    """Redact a value that is known to hold a credential, found under ``key``.
+
+    Only a login's pair keeps its username: two ``api_keys`` are two secrets.
+    """
     if value is None or value == "" or _is_marker(value):
         return value
     if isinstance(value, SecretRef):
@@ -367,12 +375,12 @@ def _redact_secret_value(value: Any) -> Any:
         # Only credential-named keys used to be hidden, so a literal X-Key was shown.
         mapping = cast(Dict[Any, Any], value)
         return {
-            k: _redact(v, ()) if _is_public_header(k) else _redact_secret_value(v)
+            k: _redact(v, ()) if _is_public_header(k) else _redact_secret_value(v, k)
             for k, v in mapping.items()
         }
     if isinstance(value, (list, tuple)):
         items: List[Any] = list(cast(Any, value))
-        if len(items) == 2 and isinstance(items[0], str):  # (username, password)
+        if len(items) == 2 and isinstance(items[0], str) and _takes_login(key):
             return [items[0], _redact_secret_value(items[1])]
         return [_redact_secret_value(v) for v in items]
     return REDACTED
@@ -387,7 +395,7 @@ def _redact(value: Any, secret_fields: Collection[str]) -> Any:
         mapping = cast(Dict[Any, Any], value)
         return {
             k: (
-                _redact_secret_value(v)
+                _redact_secret_value(v, k)
                 if k in secret_fields or is_sensitive_key(k)
                 else _redact(v, ())
             )

@@ -4,6 +4,7 @@ and the `reflowfy test --save-fixture / --fixture / --update-fixture` flags."""
 import json
 import random
 import sys
+from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List
 
 import httpx
@@ -19,12 +20,15 @@ from reflowfy import (
     SkipJob,
     SkipRecord,
     kafka_destination,
+    start_pipeline,
     transformation,
 )
 from reflowfy.cli.commands import test as test_cmd
 from reflowfy.cli.commands import preview_inputs as inputs_mod
 from reflowfy.cli.main import app
 from reflowfy.cli.utils import console
+from reflowfy.core.secrets import secret
+from reflowfy.destinations.base import BaseDestination
 from reflowfy.sources.mock import MockSource
 from reflowfy.testing import (
     FixtureError,
@@ -855,3 +859,110 @@ class TestCredentialsStayOutOfTheFile:
         assert config["url"] == "http://h.test/ingest?apikey=***"
         assert config["headers"] == {"Cookie": "***", "X-Trace": "ok"}
         assert diff_fixture(replay(fixture), fixture) == []
+
+
+def test_a_fixture_of_an_earlier_release_still_matches(tmp_path):
+    """It holds secrets that this release hides: the replay differed, and printed them."""
+
+    class Child(AbstractPipeline[RuntimeParams]):
+        name = "fx_child"
+
+        def define_source(self, runtime_params):
+            return MockSource(data=[{"id": 1}])
+
+        def define_transformations(self, records, runtime_params):
+            return []
+
+        def define_destination(self, records, runtime_params):
+            return kafka_destination(topic="t", bootstrap_servers="kafka:9092")
+
+    class Parent(Child):
+        name = "fx_parent"
+
+        def define_destination(self, records, runtime_params):
+            start_pipeline("fx_child", params={"api_keys": ["first-key", "second-key"]})
+            return super().define_destination(records, runtime_params)
+
+    path = record_fixture("fx_parent").save(tmp_path / "f.json")
+    saved = json.loads(path.read_text())
+    [[start]] = saved["expected"]["started_pipelines"]
+    assert start["params"] == {"api_keys": ["***", "***"]}
+    start["params"] = {"api_keys": ["first-key", "***"]}
+    path.write_text(json.dumps(saved))
+
+    assert run_fixture(path).ok
+
+
+@pytest.mark.parametrize(
+    "saved, ran",
+    [  # 1.3.0 cut the first as it was, in the login
+        ("x" * 175 + " postgresql://bob:SEKRET1@db/x", "x" * 175 + " postgresql://bob:***@db/x"),
+        ("x" * 170 + " https://one.test/" + "a" * 20, "x" * 170 + " https://two.test/" + "a" * 20),
+        ("inactive " + "x" * 200, "inactive"),
+    ],
+)
+def test_another_reason_to_skip_is_reported_without_half_a_url(saved, ran):
+    """Half a URL has no ``@`` to tell its password by, and is never taken for a whole one."""
+    before = {saved[:200]: 1, "no email": 2}
+    lines = fixtures_mod._diff_pinned("skip_reasons", before, {ran[:200]: 1, "no email": 2})
+    assert len(lines) == 2 and "SEKRET" not in str(lines), lines
+
+
+def test_secrets_of_a_run_and_of_its_fixture_are_masked_alike(tmp_path, monkeypatch):
+    """An object is opened only on its way to JSON, and masking a text twice can hide more."""
+    monkeypatch.setenv("FX_PW", "hunter2")
+
+    @dataclass
+    class Account:
+        password: str = "hunter2"
+
+    class Custom(BaseDestination):
+        def __init__(self) -> None:
+            super().__init__({"account": Account(), "other": Account(secret("FX_PW"))})
+
+        async def send(self, records, metadata=None):
+            return True
+
+        async def health_check(self):
+            return True
+
+    class Child(AbstractPipeline[RuntimeParams]):
+        name = "fx_masked_child"
+
+        def define_source(self, runtime_params):
+            return MockSource(data=[{"id": 1}, {"id": 2}])
+
+        def define_transformations(self, records, runtime_params):
+            return []
+
+        def define_destination(self, records, runtime_params):
+            return Custom()
+
+    @transformation("fx_masked_skip", per_record=True)
+    def skip(record, runtime_params):
+        if record["data"]["id"] == 2:
+            raise SkipRecord("not in postgresql://bob:hunter2@db/x")
+        return record
+
+    class Parent(Child):
+        name = "fx_masked"
+
+        def define_transformations(self, records, runtime_params):
+            return [skip]
+
+        def define_destination(self, records, runtime_params):
+            dsn = "postgresql://u:p@h/db?options=-c search_path=x"
+            start_pipeline("fx_masked_child", params={"secret_dsn": dsn})
+            return Custom()
+
+    path = record_fixture("fx_masked").save(tmp_path / "f.json")
+    assert run_fixture(path).ok
+    saved = json.loads(path.read_text())
+    saved["expected"]["skip_reasons"] = {"not in postgresql://bob:hunter2@db/x": 1}  # 1.3.0
+    path.write_text(json.dumps(saved))
+    fixture = load_fixture(path)
+    assert run_fixture(path).ok
+
+    fixture.expected["destinations"][0]["config"]["account"]["more"] = 1
+    [line] = diff_fixture(replay(fixture), fixture)
+    assert "more" in line and "hunter2" not in line

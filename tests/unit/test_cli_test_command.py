@@ -4,6 +4,7 @@ from reflowfy import transformation
 import json
 import logging
 import sys
+from pathlib import Path
 import textwrap
 import types
 from datetime import date
@@ -29,6 +30,8 @@ from reflowfy.cli.commands.preview_inputs import collect_params
 from reflowfy.cli.commands import preview_report as report_mod
 from reflowfy.cli.main import app
 from reflowfy.cli.utils import console
+from reflowfy.destinations.console import console_destination
+from reflowfy.core.authoring_checks import failure_reason
 from reflowfy.destinations.decorators import destination
 from reflowfy.sources.base import BaseSource
 from reflowfy.sources.mock import MockSource
@@ -1605,3 +1608,142 @@ class TestOptionalDestinationFailures:
 
         payload = json.loads(invoke("cli_optional_fail", "--no-input", "--json").stdout)
         assert payload["batches"][0]["destinations_failed_optional"] == 1
+
+
+class TestErrorsQuoteNoPassword:
+    URL = "postgresql://bob:hunter2@db/x"
+
+    @pytest.fixture(autouse=True)
+    def failing(self, monkeypatch):
+        def refuse(*args: Any, **kwargs: Any) -> Any:
+            raise ValueError(f"cannot use {self.URL}")
+
+        for name in ("cli_quotes_json", "cli_quotes_screen"):
+            _pipeline(name)
+            monkeypatch.setattr(pipeline_registry.get(name), "define_source", refuse)
+        yield
+        sys.modules.pop("test_pipeline_module", None)  # a file loaded by its path
+
+    def test_in_the_json_report(self):
+        result = invoke("cli_quotes_json", "--no-input", "--json")
+
+        assert result.exit_code == 1
+        assert "cannot use postgresql://bob:***@db/x" in result.stdout
+        assert "hunter2" not in result.output
+
+    def test_on_the_screen_with_the_full_traceback(self):
+        result = invoke("cli_quotes_screen", "--no-input", "-vv")
+
+        assert result.exit_code == 1
+        assert "full traceback" in result.output
+        assert "cannot use postgresql://bob:***@db/x" in result.output
+        assert "hunter2" not in result.output
+
+    def test_of_a_file_that_fails_to_import(self, tmp_path):
+        path = tmp_path / "broken.py"
+        path.write_text(f"raise RuntimeError('[db] {self.URL}')\n")
+        result = invoke(str(path), "--no-input")
+
+        assert "[db] postgresql://bob:***@db/x" in result.output
+        assert "hunter2" not in result.output
+
+    def test_in_the_line_of_code_that_failed(self, tmp_path):
+        path = tmp_path / "inline.py"
+        path.write_text(textwrap.dedent(f"""
+            from reflowfy import AbstractPipeline
+
+            class Inline(AbstractPipeline):
+                name = "cli_quotes_inline"
+
+                def define_source(self, runtime_params):
+                    raise ValueError("cannot use {self.URL}")
+
+                def define_transformations(self, records, runtime_params):
+                    return []
+
+                def define_destination(self, records, runtime_params):
+                    return None
+            """))
+        result = invoke(str(path), "--no-input")
+
+        assert 'raise ValueError("cannot use postgresql://bob:***@db/x")' in result.output
+        assert "hunter2" not in result.output
+
+    def test_in_a_project_file_that_fails(self):
+        assert failure_reason(ValueError(self.URL)) == "ValueError: postgresql://bob:***@db/x"
+
+    @pytest.mark.parametrize("flags", [(), ("--json",)])
+    def test_in_the_reason_a_job_was_dropped(self, monkeypatch, flags):
+        def drop(*args: Any, **kwargs: Any) -> Any:
+            raise SkipJob(f"nothing at {self.URL}")
+
+        pipe = _pipeline("cli_quotes_drop")
+        monkeypatch.setattr(pipe, "define_transformations", drop)
+        result = invoke("cli_quotes_drop", "--no-input", *flags)
+
+        assert "nothing at postgresql://bob:***@db/x" in result.output
+        assert "hunter2" not in result.output
+
+    def test_of_parameters_that_cannot_be_declared(self, monkeypatch):
+        def refuse() -> Any:
+            raise ValueError(f"no choices from {self.URL}")
+
+        monkeypatch.setattr(_pipeline("cli_quotes_params"), "define_parameters", refuse)
+        result = invoke("cli_quotes_params", "--no-input")
+
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)  # not the author's error, uncaught
+        assert "no choices from postgresql://bob:***@db/x" in result.output
+
+    def test_in_a_replay_that_fails(self, monkeypatch, tmp_path):
+        path = str(tmp_path / "f.json")
+        pipe = _pipeline("cli_quotes_replay", destination=console_destination())
+        why = "late"
+
+        def drop(*args: Any, **kwargs: Any) -> Any:
+            raise SkipJob(f"{why} {self.URL}")
+
+        monkeypatch.setattr(type(pipe), "define_destination", drop)
+        assert invoke("cli_quotes_replay", "--no-input", "--save-fixture", path).exit_code == 0
+        # As an earlier release saved it.
+        saved = Path(path)
+        saved.write_text(saved.read_text().replace("bob:***@", "bob:hunter2@"))
+        assert "Matches" in invoke("cli_quotes_replay", "--fixture", path).output
+
+        why = "too late"
+        differs = invoke("cli_quotes_replay", "--fixture", path)
+        assert "too late postgresql://bob:***@db/x" in differs.output
+        assert "hunter2" not in differs.output
+
+        def refuse(*args: Any, **kwargs: Any) -> Any:
+            raise ValueError(f"cannot use {self.URL}")
+
+        for hook in ("define_transformations", "define_parameters"):
+            monkeypatch.setattr(type(pipe), hook, refuse)
+            result = invoke("cli_quotes_replay", "--fixture", path)
+
+            assert result.exit_code == 1
+            assert isinstance(result.exception, SystemExit)
+            assert "cannot use postgresql://bob:***@db/x" in result.output
+
+    def test_of_parameters_that_cannot_be_checked(self, monkeypatch, tmp_path):
+        def refuse(*args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError(f"cannot ask {self.URL}")
+
+        monkeypatch.setattr(_pipeline("cli_quotes_check"), "validate_parameters", refuse)
+        path = str(tmp_path / "f.json")
+        result = invoke("cli_quotes_check", "--no-input", "--save-fixture", path)
+
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert "cannot ask postgresql://bob:***@db/x" in result.output
+
+    def test_a_record_is_shown_as_it_is_sent(self):
+        _pipeline("cli_url_record", data=[{"link": "https://shop/redeem?code=AAA"}])
+
+        assert "redeem?code=AAA" in invoke("cli_url_record", "--no-input").output
+
+    def test_what_the_database_says_of_the_statement_stays(self):
+        # Unlike in a log: the line that failed is what the author is looking for.
+        said = 'syntax error at or near "FORM"\nLINE 1: SELECT * FORM orders'
+        assert report_mod.describe_error(ValueError(said))["message"] == said
