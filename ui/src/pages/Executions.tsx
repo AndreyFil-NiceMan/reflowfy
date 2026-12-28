@@ -1,11 +1,11 @@
 import { useEffect, useEffectEvent, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Search } from 'lucide-react'
 import { serverNow } from '../api/client'
 import type { ExecutionFilters, JobFilter, RunSort } from '../api/executionQuery'
 import { useExecutionList, useExecutionPage, useMaxRangeDays, useRunCounts, useStore } from '../api/store'
 import type { ExecutionState } from '../api/types'
-import { Choice, ColumnHeader, type ColumnSort, type Direction } from '../components/ColumnHeader'
+import { Choice, ColumnHeader, FilterChips, toggled, type ColumnSort, type Direction } from '../components/ColumnHeader'
 import { Crumbs } from '../components/Crumbs'
 import { RunLink } from '../components/RunLink'
 import { runAddress } from '../lib/runAddress'
@@ -47,8 +47,6 @@ const SELECT_ALL_MAX = 100
  * Previous goes back exactly, also after the browser's Back and from another page of the console.
  * Keyed by the list as well, for a cursor is one list's. */
 const pageBefore = new Map<string, string | null>()
-
-const toggled = <T,>(all: T[], one: T) => (all.includes(one) ? all.filter((x) => x !== one) : [...all, one])
 
 /** The choices the address holds of each filter that takes several. */
 function picked(params: URLSearchParams) {
@@ -245,25 +243,7 @@ export function Executions() {
       </div>
 
       <Card render={<section />} className="gap-0 py-0">
-        {chips.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5 text-sm" role="group" aria-label="Filters">
-            {total !== null && read && <b className="mr-1 font-medium tabular-nums">{plural(total, 'run')}</b>}
-            {chips.map((c) => (
-              <span key={c.name} className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-full border bg-muted/50 pr-1 pl-3">
-                <span className="shrink-0 text-muted-foreground">{c.name}:</span>{' '}
-                <span className="max-w-[60ch] truncate" title={c.text}>
-                  {c.text}
-                </span>
-                <button type="button" aria-label={`Clear ${c.name}`} className="grid size-5 shrink-0 cursor-pointer place-items-center rounded-full hover:bg-accent" onClick={() => set(c.param)}>
-                  <X size={13} />
-                </button>
-              </span>
-            ))}
-            <Button variant="ghost" size="sm" onClick={clear}>
-              Clear all
-            </Button>
-          </div>
-        )}
+        <FilterChips chips={chips} count={total !== null && read ? plural(total, 'run') : null} onClear={set} onClearAll={clear} />
         {page.note && !page.error && (
           <p role="status" className="px-4 py-2.5 text-sm text-warn">
             {page.note}

@@ -90,14 +90,14 @@ test('the jobs are read a page at a time, and the outcome filter begins at the f
   await pick(page, outcome, 'failed')
   await expect(rows(page)).toHaveCount(2)
   await expect(newer).toBeDisabled()
-  await expect(page).toHaveURL(/jobs=failed/)
+  await expect(page).toHaveURL(/jstate=failed/)
   expect(api.sent('GET', /\/jobs$/).at(-1)?.query).toEqual({ outcome: 'failed', limit: '25' })
 
   await pick(page, outcome, 'cancelled')
   await expect(jobs(page)).toContainText('No cancelled job in the history of this run.')
   await pick(page, outcome, 'Every outcome')
   await expect(rows(page)).toHaveCount(26)
-  await expect(page).not.toHaveURL(/jobs=/)
+  await expect(page).not.toHaveURL(/jstate=/)
 })
 
 test('a run whose jobs are not in the history says so', async ({ page, api, server }) => {

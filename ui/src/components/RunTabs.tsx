@@ -1,21 +1,24 @@
 // The other tabs of a run's panel, and the panel of one of its jobs.
-import { ArrowRight, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react'
+import { useState } from 'react'
+import { ArrowRight, ChevronLeft, ChevronRight, RotateCcw, Search } from 'lucide-react'
+import type { JobFilters, JobSort } from '../api/jobQuery'
 import * as live from '../api/live'
-import { jobTotal, mockFindJob, useJobs, useStore, type useErrorGroups } from '../api/store'
+import { countsOf, mockFindJob, useJobs, useStore, type useErrorGroups } from '../api/store'
 import { JOB_STATES, type Execution, type Job } from '../api/types'
 import { useHistory } from '../api/useHistory'
 import { useAddressParams } from '../lib/addressParams'
 import { neverRetried } from '../lib/errorTypes'
 import { stringify } from '../lib/exactJson'
-import { ago, duration, fullTime, num, plural, short, shortId } from '../lib/format'
+import { ago, duration, fullTime, num, plural, shortId } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { noJobs, type NoJobs } from '../lib/noJobs'
 import { endHook } from '../lib/pipelines'
-import { viewOf } from '../lib/runAddress'
+import { NO_TYPE, onlyJobs } from '../lib/runAddress'
+import { useSettled } from '../lib/settled'
 import { isJobOver } from '../lib/states'
 import { Empty, Skeleton, StateBadge, stateLabel, useNow } from './bits'
-import { Segmented } from './controls'
 import { canChangeLimits, ChangeLimits } from './ChangeLimits'
+import { Choice, ColumnHeader, FilterChips, toggled, type ColumnSort, type Direction } from './ColumnHeader'
 import type { SetSpot } from './ExecutionPanel'
 import { JobDetail } from './JobDetail'
 import { JobLogs } from './levels'
@@ -26,7 +29,8 @@ import { jobStates, Unread, UnreadValue } from './RunOverview'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
+import { Table, TableBody, TableCell, TableHeader, TableRow } from '@/components/ui/table'
 
 const JOB_PAGE = 20
 
@@ -39,107 +43,234 @@ const NO_JOBS: Record<NoJobs, { title: string; text: string }> = {
   unplanned: { title: 'Planning did not finish', text: 'The run ended before all its jobs were created, and none was saved.' },
 }
 
-/** The page of jobs the address asks for, or the last one there is by now. Read only while the list
- * or a job of it is on the screen. */
-export function useJobPage(e: Execution) {
-  const [params] = useAddressParams()
-  const filter = JOB_STATES.find((s) => s === params.get('jobs')) ?? 'all'
-  const shown = viewOf(params) === 'jobs' || params.has('job')
-  const pages = Math.max(1, Math.ceil(jobTotal(e, filter) / JOB_PAGE))
-  const page = Math.min(pages, Math.max(1, Math.trunc(Number(params.get('jp'))) || 1))
-  return { filter, page, pages, ...useJobs(shown ? e : undefined, filter, (page - 1) * JOB_PAGE, JOB_PAGE) }
+/** What the foot calls each order, descending and ascending. */
+const SORTS: Record<JobSort, { name: string; desc: string; asc: string }> = {
+  created_at: { name: 'creation', desc: 'newest first', asc: 'oldest first' },
+  records: { name: 'records read', desc: 'most records first', asc: 'fewest records first' },
+  duration: { name: 'time taken', desc: 'slowest first', asc: 'fastest first' },
+}
+const JOB_FILTERS = ['jid', 'jstate', 'jerr']
+
+/** The states and the error types the address holds. */
+function picked(params: URLSearchParams) {
+  const listed = (name: string) => (params.get(name) ?? '').split(',').filter(Boolean)
+  const states = listed('jstate')
+  return { jstate: JOB_STATES.filter((s) => states.includes(s)), jerr: [...new Set(listed('jerr'))] }
 }
 
-type JobPage = ReturnType<typeof useJobPage>
+/** The page of jobs the address asks for, or the last one there is by now. */
+export function useJobPage(e: Execution, enabled: boolean) {
+  const [params] = useAddressParams()
+  const { jstate: states, jerr } = picked(params)
+  const typed = params.get('jid') ?? ''
+  const settled = useSettled(typed.trim(), 300)
+  const sort = (Object.keys(SORTS) as JobSort[]).find((s) => s === params.get('jsort')) ?? 'created_at'
+  const order: Direction = params.get('jorder') === 'desc' ? 'desc' : 'asc'
+  const filters: JobFilters = { states, errors: jerr.map((t) => (t === NO_TYPE ? '' : t)), job: typed.trim() && settled, sort, order }
+  const asked = Math.max(1, Math.trunc(Number(params.get('jp'))) || 1)
+  const [known, setKnown] = useState<number | null>(null)
+  const page = known === null ? asked : Math.min(asked, Math.max(1, Math.ceil(known / JOB_PAGE)))
+  const list = useJobs(e, filters, (page - 1) * JOB_PAGE, JOB_PAGE, enabled)
+  // How many jobs the filters leave says which page is the last one.
+  if (list.total !== known) setKnown(list.total)
+  return { ...list, filters, typed, page, pages: list.total === null ? null : Math.max(1, Math.ceil(list.total / JOB_PAGE)) }
+}
 
-export function JobsTab({ e, read, unread, set }: { e: Execution; read: JobPage; unread: boolean; set: SetSpot }) {
-  const { filter, page, pages, jobs, total, loading, error, again } = read
+export type JobPage = ReturnType<typeof useJobPage>
+
+const typeName = (type: string) => (type === '' ? 'Stored without a type' : type)
+
+export function JobsTab({ e, list, unread, set }: { e: Execution; list: JobPage; unread: boolean; set: SetSpot }) {
+  const { filters, typed, page, pages, total, loading, error, again } = list
+  const [, change] = useAddressParams()
   const empty = noJobs(e)
+  const pick = (name: string, value = '') =>
+    change((p) => {
+      if (value) p.set(name, value)
+      else p.delete(name)
+      p.delete('jp')
+    }, name === 'jid')
+  /** Ticks a choice, or takes the tick away: of the choices as the last click left them. */
+  const toggle = (name: 'jstate' | 'jerr', one: string) =>
+    change((p) => {
+      p.set(name, toggled<string>(picked(p)[name], one).join(','))
+      if (!p.get(name)) p.delete(name)
+      p.delete('jp')
+    })
+  const clear = () => change((p) => [...JOB_FILTERS, 'jp'].forEach((name) => p.delete(name)))
+  const sortBy = (key: JobSort): ColumnSort => {
+    const now = key === filters.sort ? filters.order : null
+    const next: Direction = now === 'desc' ? 'asc' : 'desc'
+    return {
+      now,
+      says: `Sort by ${SORTS[key].name}, ${SORTS[key][next]}`,
+      onPress: () =>
+        change((p) => {
+          for (const name of ['jsort', 'jorder', 'jp']) p.delete(name)
+          if (key !== 'created_at') p.set('jsort', key)
+          if (next === 'desc') p.set('jorder', next)
+        }),
+    }
+  }
+  if (e.total_jobs === 0) {
+    return (
+      <Card className="gap-0 py-0" render={<section />} aria-label="Jobs">
+        {empty && (e.stats_read || empty === 'none') ? <Empty title={NO_JOBS[empty].title}>{NO_JOBS[empty].text}</Empty> : <Unread failed={unread} />}
+      </Card>
+    )
+  }
+
+  const chips = [
+    { name: 'Job', param: 'jid', text: typed.trim() },
+    { name: 'State', param: 'jstate', text: filters.states.map(stateLabel).join(', ') },
+    { name: 'Error', param: 'jerr', text: filters.errors.map(typeName).join(', ') },
+  ].filter((c) => c.text)
+  // Until the next answer is here the last one stays, dimmed, so the table does not jump.
+  const jobs = error ? [] : loading ? list.old : list.jobs
+  const states = JOB_STATES.filter((s) => filters.states.includes(s) || jobStates(e).includes(s))
+  const types = [...new Set([...filters.errors, ...Object.entries(list.errorTypes ?? {}).sort(([, a], [, b]) => b - a).map(([type]) => type)])]
   return (
     <Card className="gap-0 py-0" render={<section />} aria-label="Jobs">
-      <div className="filters">
-        <Segmented
-          aria-label="Job state"
-          value={filter}
-          onChange={(v) => set({ jobs: v === 'all' ? null : v, jp: null })}
-          choices={[
-            { value: 'all', label: 'All', count: e.stats_read || e.plan_complete ? short(e.total_jobs) : undefined },
-            ...jobStates(e).map((s) => ({ value: s, label: stateLabel(s), count: short(e.jobs[s]) })),
-          ]}
-        />
-      </div>
-      {total === 0 && !e.stats_read && empty !== 'none' ? (
-        <Unread failed={unread} />
-      ) : total === 0 ? (
-        <Empty title={empty ? NO_JOBS[empty].title : `No ${filter} jobs`}>{empty ? NO_JOBS[empty].text : 'Pick another state above.'}</Empty>
-      ) : loading ? (
-        <Skeleton rows={6} />
-      ) : error ? (
+      <FilterChips chips={chips} count={total === null || loading ? null : plural(total, 'job')} onClear={pick} onClearAll={clear} />
+      <Table>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent has-aria-expanded:bg-transparent">
+            <ColumnHeader
+              label="Job"
+              sort={sortBy('created_at')}
+              filter={{
+                on: typed !== '',
+                onClear: () => pick('jid'),
+                width: 'w-72',
+                menu: (
+                  <InputGroup className="h-8">
+                    <InputGroupInput placeholder="Job ID or batch number" aria-label="Job ID or batch number" value={typed} onChange={(ev) => pick('jid', ev.target.value)} />
+                    <InputGroupAddon>
+                      <Search aria-hidden="true" />
+                    </InputGroupAddon>
+                  </InputGroup>
+                ),
+              }}
+            />
+            <ColumnHeader
+              label="State"
+              filter={{
+                on: filters.states.length > 0,
+                onClear: () => pick('jstate'),
+                width: 'w-52',
+                menu: states.map((s) => (
+                  <Choice key={s} on={filters.states.includes(s)} onChange={() => toggle('jstate', s)} count={list.states && (list.states[s] ?? 0)}>
+                    <StateBadge state={s} />
+                  </Choice>
+                )),
+              }}
+            />
+            <ColumnHeader label="Records" right sort={sortBy('records')} />
+            <ColumnHeader label="Took" right sort={sortBy('duration')} />
+            <ColumnHeader
+              label="Error"
+              filter={{
+                on: filters.errors.length > 0,
+                onClear: () => pick('jerr'),
+                width: 'w-72',
+                menu:
+                  types.length > 0 ? (
+                    <div className="max-h-64 overflow-y-auto">
+                      {types.map((type) => (
+                        <Choice key={type} on={filters.errors.includes(type)} onChange={() => toggle('jerr', type || NO_TYPE)} count={list.errorTypes && (list.errorTypes[type] ?? 0)}>
+                          <span className="truncate" title={typeName(type)}>
+                            {typeName(type)}
+                          </span>
+                        </Choice>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="px-2 py-1.5 text-sm text-muted-foreground">
+                      {list.errorTypes ? (
+                        'No job here has an error.'
+                      ) : list.uncounted ? (
+                        <>
+                          The errors could not be read.{' '}
+                          <Button variant="outline" size="sm" onClick={again}>
+                            Try again
+                          </Button>
+                        </>
+                      ) : (
+                        'Reading…'
+                      )}
+                    </p>
+                  ),
+              }}
+            />
+          </TableRow>
+        </TableHeader>
+        <TableBody aria-busy={loading} className="aria-busy:opacity-60">
+          {jobs.map((j) => (
+            <TableRow key={j.job_id} className="cursor-pointer" onClick={() => set({ job: j.job_id })}>
+              <TableCell>
+                <button
+                  className="copy primary-cell mono"
+                  onClick={(ev) => {
+                    ev.stopPropagation()
+                    set({ job: j.job_id })
+                  }}
+                >
+                  {shortId(j.job_id)}
+                </button>
+                <span className="sub num">batch {j.batch_number}</span>
+              </TableCell>
+              <TableCell>
+                <StateBadge state={j.state} />
+              </TableCell>
+              <TableCell className="num text-right">{j.stats.records_fetched ? `${num(j.stats.records_fetched)} → ${num(j.stats.records_sent)}` : '—'}</TableCell>
+              <TableCell className="num text-right">{j.duration_ms ? duration(j.duration_ms) : j.state === 'running' ? 'running' : '—'}</TableCell>
+              <TableCell>
+                {j.error_type ? (
+                  <span className="font-semibold text-fail">{j.error_type}</span>
+                ) : (j.stats.records_failed ?? 0) > 0 ? (
+                  <span className="num text-fail">{plural(j.stats.records_failed ?? 0, 'record')} failed</span>
+                ) : j.stats.records_skipped > 0 ? (
+                  <span className="dim num">{num(j.stats.records_skipped)} skipped</span>
+                ) : null}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      {error ? (
         <Empty title="The jobs could not be read">
           {error}{' '}
           <Button variant="outline" size="sm" onClick={again}>
             Try again
           </Button>
         </Empty>
-      ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead scope="col">Job</TableHead>
-              <TableHead scope="col">State</TableHead>
-              <TableHead scope="col" className="text-right">
-                Records
-              </TableHead>
-              <TableHead scope="col" className="text-right">
-                Took
-              </TableHead>
-              <TableHead scope="col">Error</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {jobs.map((j) => (
-              <TableRow key={j.job_id} className="cursor-pointer" onClick={() => set({ job: j.job_id })}>
-                <TableCell>
-                  <button
-                    className="copy primary-cell mono"
-                    onClick={(ev) => {
-                      ev.stopPropagation()
-                      set({ job: j.job_id })
-                    }}
-                  >
-                    {shortId(j.job_id)}
-                  </button>
-                  <span className="sub num">batch {j.batch_number}</span>
-                </TableCell>
-                <TableCell>
-                  <StateBadge state={j.state} />
-                </TableCell>
-                <TableCell className="num text-right">{j.stats.records_fetched ? `${num(j.stats.records_fetched)} → ${num(j.stats.records_sent)}` : '—'}</TableCell>
-                <TableCell className="num text-right">{j.duration_ms ? duration(j.duration_ms) : j.state === 'running' ? 'running' : '—'}</TableCell>
-                <TableCell>
-                  {j.error_type ? (
-                    <span className="font-semibold text-fail">{j.error_type}</span>
-                  ) : (j.stats.records_failed ?? 0) > 0 ? (
-                    <span className="num text-fail">{plural(j.stats.records_failed ?? 0, 'record')} failed</span>
-                  ) : j.stats.records_skipped > 0 ? (
-                    <span className="dim num">{num(j.stats.records_skipped)} skipped</span>
-                  ) : null}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      )}
+      ) : jobs.length > 0 ? null : loading ? (
+        <Skeleton rows={6} />
+      ) : chips.length > 0 ? (
+        <Empty
+          title="No jobs match these filters"
+          action={
+            <Button variant="outline" onClick={clear}>
+              Clear all filters
+            </Button>
+          }
+        >
+          Clear one of the filters above, or all of them.
+        </Empty>
+      ) : null}
       <div className="table-foot">
-        <span className="num">{total === 0 ? '' : `${num((page - 1) * JOB_PAGE + 1)}–${num(Math.min(page * JOB_PAGE, total))} of ${num(total)} · oldest first`}</span>
+        <span className="num">
+          {total && !error ? `${num((page - 1) * JOB_PAGE + 1)}–${num(Math.min(page * JOB_PAGE, total))} of ${num(total)} · ${SORTS[filters.sort][filters.order]}` : ''}
+        </span>
         <div className="right">
           <Button variant="outline" size="icon-sm" aria-label="Previous page" disabled={page <= 1} onClick={() => set({ jp: String(page - 1) })}>
             <ChevronLeft />
           </Button>
           <span className="num">
-            Page {num(page)} of {num(pages)}
+            Page {num(page)}
+            {pages !== null && ` of ${num(pages)}`}
           </span>
-          <Button variant="outline" size="icon-sm" aria-label="Next page" disabled={page >= pages} onClick={() => set({ jp: String(page + 1) })}>
+          <Button variant="outline" size="icon-sm" aria-label="Next page" disabled={pages === null || page >= pages} onClick={() => set({ jp: String(page + 1) })}>
             <ChevronRight />
           </Button>
         </div>
@@ -188,8 +319,8 @@ export function ErrorsTab({ e, errors, ask, set }: { e: Execution; errors: Retur
               Open a sample job <ArrowRight />
             </Button>
           )}
-          <Button variant="ghost" size="sm" onClick={() => set({ view: 'jobs', jobs: 'failed', jp: null })}>
-            List failed jobs
+          <Button variant="ghost" size="sm" onClick={() => set(onlyJobs('failed', g.retry_type))}>
+            List these jobs
           </Button>
         </div>
       </CardContent>
@@ -387,13 +518,15 @@ export function JobPanel({ e, page, set }: { e: Execution; page: JobPage; set: S
   const [params] = useAddressParams()
   const id = params.get('job')
   const onPage = page.jobs.find((j) => j.job_id === id)
-  // A job of another page or filter (a sample, a link): read on its own, again while it runs.
+  // A job of another tab, page or filter (a sample, a link): read on its own, again while it runs,
+  // and when the run's counts move, for a retry starts a job that was over once more.
   const elsewhere = useHistory<Job | null>(
     `job ${e.execution_id} ${id}`,
     () => live.read.job(e.execution_id, id ?? ''),
     () => (id ? mockFindJob(e, id) : null),
     id !== null && !page.loading && !onPage,
     (j) => (j && !isJobOver(j.state) ? 3000 : null),
+    countsOf(e),
   )
   const job = onPage ?? elsewhere.data
   return (

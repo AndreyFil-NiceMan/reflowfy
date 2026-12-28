@@ -13,8 +13,10 @@ export interface Call {
   method: string
   path: string
   query: Record<string, string>
-  /** `pipeline` is the one parameter that may be repeated: every value of it. */
+  /** `pipeline` may be repeated: every value of it. */
   pipelines: string[]
+  /** And `error_type`, of a run's jobs. */
+  errorTypes: string[]
   body: unknown
   /** The body as it was sent: a number too large for JavaScript is changed in `body`. */
   text: string | null
@@ -671,6 +673,44 @@ function countRuns(runs: A.ExecutionRow[], c: Call): A.RunCounts {
   return { total: passingRuns(runs, c).length, pipelines: count('pipelines'), states: count('states'), triggers: count('triggers'), jobs: { failed: 0, none: 0, ...count('jobs') } }
 }
 
+/** The type of a job's error; '' for a failed one stored without. */
+const errorTypeOf = (j: A.JobRow) => j.stats?.error_type ?? (j.state === 'failed' ? '' : null)
+
+/** The jobs that pass every filter of the request but one, as the manager reads them. */
+function passingJobs(jobs: A.JobRow[], c: Call, but?: 'state' | 'error'): A.JobRow[] {
+  const states = several(c.query.state)
+  const text = (c.query.job ?? '').toLowerCase()
+  return jobs.filter((j) => {
+    const type = errorTypeOf(j)
+    return (
+      (but === 'state' || states.length === 0 || states.includes(j.state)) &&
+      (but === 'error' || c.errorTypes.length === 0 || (type !== null && c.errorTypes.includes(type))) &&
+      (!text || j.job_id.toLowerCase().startsWith(text) || String(j.batch_number) === text)
+    )
+  })
+}
+
+/** In the order asked for, as they were made when none is; jobs without the value come last. */
+function listJobs(jobs: A.JobRow[], c: Call): A.JobRow[] {
+  const rows = passingJobs(jobs, c)
+  const way = c.query.order === 'desc' ? -1 : 1
+  if ((c.query.sort ?? 'created_at') === 'created_at') return way === 1 ? rows : rows.reverse()
+  const value = (j: A.JobRow) => (c.query.sort === 'records' ? j.stats?.records_input : j.stats?.duration_seconds) || null
+  return rows.sort((a, b) => {
+    const [x, y] = [value(a), value(b)]
+    return x === null || y === null ? Number(x === null) - Number(y === null) : way * (x - y)
+  })
+}
+
+function countJobs(jobs: A.JobRow[], c: Call): A.JobCounts {
+  const count = (rows: A.JobRow[], of: (j: A.JobRow) => string | null) => {
+    const found: Record<string, number> = {}
+    for (const value of rows.map(of)) if (value !== null) found[value] = (found[value] ?? 0) + 1
+    return found
+  }
+  return { total: passingJobs(jobs, c).length, states: count(passingJobs(jobs, c, 'state'), (j) => j.state), error_types: count(passingJobs(jobs, c, 'error'), errorTypeOf) }
+}
+
 export function deployment(opts: { token?: string | null; seed?: boolean } = {}): FakeApi {
   const seed = opts.seed ?? true
   const failures: { method: string; route: RegExp; status: number; body: unknown }[] = []
@@ -825,6 +865,8 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
       if (!e) return json(404, { detail: 'Execution not found' })
       return ok('GET /executions/{execution_id}/stats', db.stats.get(e.execution_id) ?? stats(e))
     }
+    if (c.method === 'GET' && (hit = m(/^\/executions\/([^/]+)\/jobs\/counts$/)))
+      return ok('GET /executions/{execution_id}/jobs/counts', countJobs(db.jobs.get(decodeURIComponent(hit[1])) ?? [], c))
     if (c.method === 'GET' && (hit = m(/^\/executions\/([^/]+)\/jobs\/([^/]+)$/))) {
       const row = (db.jobs.get(decodeURIComponent(hit[1])) ?? []).find((j) => j.job_id === decodeURIComponent(hit![2]))
       return row
@@ -834,7 +876,7 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
     if (c.method === 'GET' && (hit = m(/^\/executions\/([^/]+)\/jobs$/))) {
       const id = decodeURIComponent(hit[1])
       const all = db.jobs.get(id) ?? []
-      const rows = c.query.state ? all.filter((j) => j.state === c.query.state) : all
+      const rows = listJobs(all, c)
       const offset = Number(c.query.offset ?? 0)
       return ok('GET /executions/{execution_id}/jobs', rows.slice(offset, offset + Number(c.query.limit ?? 50)))
     }
@@ -1051,6 +1093,7 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
       path: u.pathname,
       query: Object.fromEntries(u.searchParams),
       pipelines: u.searchParams.getAll('pipeline'),
+      errorTypes: u.searchParams.getAll('error_type'),
       body: typeof init?.body === 'string' ? JSON.parse(init.body) : null,
       text: typeof init?.body === 'string' ? init.body : null,
       auth: headers.get('Authorization'),

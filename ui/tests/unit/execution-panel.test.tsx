@@ -131,8 +131,8 @@ describe('An execution on the mock', () => {
     await user.click(screen.getByRole('button', { name: 'Close' }))
     expect(router.state.location.search).not.toMatch(/job=/)
 
-    await user.click(within(panel()).getAllByRole('button', { name: 'List failed jobs' })[0])
-    expect(router.state.location.search).toContain('jobs=failed')
+    await user.click(within(panel()).getAllByRole('button', { name: 'List these jobs' })[0])
+    expect(router.state.location.search).toMatch(/jstate=failed&jerr=\w+/)
     expect(tab(/Jobs/)).toHaveAttribute('aria-selected', 'true')
   })
 
@@ -146,12 +146,14 @@ describe('An execution on the mock', () => {
     expect(router.state.location.search).toContain('jp=2')
     await user.click(within(panel()).getByRole('button', { name: 'Previous page' }))
 
-    await user.click(within(screen.getByRole('group', { name: 'Job state' })).getByRole('button', { name: /Failed/ }))
-    expect(router.state.location.search).toContain('jobs=failed')
+    await user.click(within(panel()).getByRole('button', { name: 'Filter by state' }))
+    await user.click(within(await screen.findByRole('dialog', { name: 'Filter by state' })).getByRole('checkbox', { name: /Failed/ }))
+    expect(router.state.location.search).toContain('jstate=failed')
     await user.click(tab('Overview'))
     await user.click(within(screen.getByRole('list', { name: 'Jobs by state' })).getByRole('button', { name: /Completed/ }))
-    expect(router.state.location.search).toContain('jobs=completed')
-    await user.click(within(screen.getByRole('group', { name: 'Job state' })).getByRole('button', { name: /All/ }))
+    expect(router.state.location.search).toContain('jstate=completed')
+    await user.click(within(panel()).getByRole('button', { name: 'Clear all' }))
+    expect(router.state.location.search).not.toContain('jstate=')
 
     await waitFor(() => expect(within(panel()).getAllByRole('row').length).toBeGreaterThan(1))
     await user.click(within(panel()).getAllByRole('row')[1])
@@ -163,9 +165,9 @@ describe('An execution on the mock', () => {
 
   it('shows an empty state for a job state with no jobs', async () => {
     noApi()
-    await renderAt(`${at(5)}&view=jobs&jobs=failed`)
+    await renderAt(`${at(5)}&view=jobs&jstate=failed`)
     await onSource('mock')
-    await waitFor(() => expect(panel()).toHaveTextContent(/No jobs planned yet|No failed jobs/))
+    await waitFor(() => expect(panel()).toHaveTextContent(/No jobs planned yet|No jobs match these filters/))
   })
 
   it('shows the children, the parent, the parameters and the hooks', async () => {
@@ -269,7 +271,7 @@ describe('Where a run opens', () => {
   it.each([
     ['', ''],
     ['?tab=errors&job=j-1', '&view=errors&job=j-1'],
-    ['?jobs=failed', '&view=jobs&jobs=failed'],
+    ['?jobs=failed', '&view=jobs&jstate=failed'],
   ])('is the panel for a saved link to the page it had: %s', async (was, now) => {
     noApi()
     const { router } = await renderAt(`/executions/${failed.execution_id}${was}`)
@@ -342,7 +344,7 @@ describe('A run whose jobs are counted before its plan is whole', () => {
     await waitFor(() => expect(screen.getByRole('region', { name: 'Jobs' })).toHaveTextContent('0 of 3 finished · planning…'))
     await user.click(tab(/Jobs/))
     await waitFor(() => expect(within(panel()).getAllByRole('row')).toHaveLength(4))
-    expect(screen.getByRole('button', { name: /^All ?3$/ })).toBeInTheDocument()
+    expect(panel()).toHaveTextContent('1–3 of 3')
   })
 
   it('shows those a failed plan had saved', async () => {
@@ -603,7 +605,7 @@ describe('An execution on the API', () => {
   it('shows the last page there is when the filtered state shrinks', async () => {
     const api = fakeApi()
     api.db.jobs.set('e-run-0001', [jobRow({ job_id: 'j-left', state: 'pending' })])
-    await renderAt('/executions?run=e-run-0001&view=jobs&jobs=pending&jp=14')
+    await renderAt('/executions?run=e-run-0001&view=jobs&jstate=pending&jp=14')
     await onSource('live')
     await waitFor(() => expect(within(panel()).getAllByRole('row')).toHaveLength(2))
     expect(panel()).toHaveTextContent('Page 1 of 1')

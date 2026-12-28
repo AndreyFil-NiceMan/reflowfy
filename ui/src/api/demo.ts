@@ -6,9 +6,10 @@ import { isOver } from '../lib/states'
 import { lengthOf } from '../lib/timeline'
 import type { ExecutionFilters, JobFilter } from './executionQuery'
 import { ARCHIVE, DLQ, EXECUTIONS, PIPELINES, SCHEDULES, SEARCHABLE, errorsFor, foundIn, jobAt, rng, upcoming, uuid } from './mockData'
-import type { FailedRecord, RunCounts } from './schema'
+import type { FailedRecord, JobCounts, RunCounts } from './schema'
+import type { JobFilters } from './jobQuery'
 import { ActionError, commit, state, type Actions } from './state'
-import type { ArchivedDlqJob, DlqJob, Execution, ExecutionMode, HealthComponent, IdlePeriod, Job, JobState, LimitChange, RunOptions, Schedule } from './types'
+import type { ArchivedDlqJob, DlqJob, Execution, ExecutionMode, HealthComponent, IdlePeriod, Job, LimitChange, RunOptions, Schedule } from './types'
 
 function patchExecution(id: string, fn: (e: Execution) => Execution) {
   commit({ executions: state().executions.map((e) => (e.execution_id === id ? fn(e) : e)) })
@@ -304,25 +305,41 @@ export const demoActions: Actions = {
   scheduleDlq,
 }
 
+/** More jobs than any run of the demo has. */
+const MOCK_JOBS = 20_000
+
 // ---- Reads -------------------------------------------------------------------------------------
 
-export function mockJobs(e: Execution, filter: JobState | 'all', offset: number, limit: number): { jobs: Job[]; total: number } {
-  // The real route pages oldest first; here every position is derived on demand.
-  const out: Job[] = []
-  const total = filter === 'all' ? e.total_jobs : e.jobs[filter]
-  if (e.total_jobs === 0) return { jobs: [], total: 0 }
-  let seen = 0
-  for (let i = 0; i < e.total_jobs && out.length < limit; i++) {
-    const j = jobAt(e, i)
-    if (filter !== 'all' && j.state !== filter) continue
-    if (seen++ < offset) continue
-    out.push(j)
+/** One page of the run's jobs and the counts beside it, as the manager answers them. */
+export function mockJobs(e: Execution, f: JobFilters, offset: number, limit: number): { jobs: Job[]; counts: JobCounts } {
+  const every = Array.from({ length: Math.min(e.total_jobs, MOCK_JOBS) }, (_, i) => jobAt(e, i))
+  const text = f.job.toLowerCase()
+  const found = every.filter((j) => !text || j.job_id.startsWith(text) || String(j.batch_number) === text)
+  const inState = (j: Job) => f.states.length === 0 || f.states.includes(j.state)
+  const withError = (j: Job) => f.errors.length === 0 || (j.error_type !== null && f.errors.includes(j.error_type))
+  const count = (jobs: Job[], of: (j: Job) => string | null) => {
+    const counts: Record<string, number> = {}
+    for (const j of jobs) {
+      const value = of(j)
+      if (value !== null) counts[value] = (counts[value] ?? 0) + 1
+    }
+    return counts
   }
-  return { jobs: out, total }
+  const jobs = found.filter((j) => inState(j) && withError(j))
+  const counts = { total: jobs.length, states: count(found.filter(withError), (j) => j.state), error_types: count(found.filter(inState), (j) => j.error_type) }
+  // Made oldest first. Jobs with nothing to sort by come last both ways.
+  if (f.sort === 'created_at') return { jobs: (f.order === 'asc' ? jobs : jobs.reverse()).slice(offset, offset + limit), counts }
+  const value = (j: Job) => (f.sort === 'records' ? j.stats.records_fetched : j.duration_ms) || null
+  const way = f.order === 'asc' ? 1 : -1
+  const sorted = jobs.sort((a, b) => {
+    const [x, y] = [value(a), value(b)]
+    return x === null || y === null ? Number(x === null) - Number(y === null) : way * (x - y)
+  })
+  return { jobs: sorted.slice(offset, offset + limit), counts }
 }
 
 export function mockFindJob(e: Execution, jobId: string): Job | null {
-  for (let i = 0; i < Math.min(e.total_jobs, 20000); i++) {
+  for (let i = 0; i < Math.min(e.total_jobs, MOCK_JOBS); i++) {
     const j = jobAt(e, i)
     if (j.job_id === jobId) return j
   }

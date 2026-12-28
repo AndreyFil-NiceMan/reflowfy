@@ -22,7 +22,7 @@ import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 /** Changes what the panel shows: null leaves a part out of the address. */
-export type SetSpot = (patch: { view?: RunView | null; jobs?: string | null; jp?: string | null; job?: string | null }) => void
+export type SetSpot = (patch: { view?: RunView | null; jstate?: string | null; jerr?: string | null; jid?: string | null; jp?: string | null; job?: string | null }) => void
 
 export function ExecutionPanel() {
   const [params, change] = useAddressParams()
@@ -102,8 +102,8 @@ export function ExecutionPanel() {
 function Body({ e, unread, set, act, ask, asked }: { e: Execution; unread: boolean; set: SetSpot; act: RunAct; ask: (what: Ask | null) => void; asked: Ask | null }) {
   const [params] = useAddressParams()
   const view = viewOf(params)
-  const jobs = useJobPage(e)
   const errors = useErrorGroups(e)
+  const list = useJobPage(e, view === 'jobs')
   const runs = e.stats_read ? childTotal(e) + (e.parent_execution_id ? 1 : 0) : 0
   return (
     <>
@@ -129,7 +129,7 @@ function Body({ e, unread, set, act, ask, asked }: { e: Execution; unread: boole
           <RunOverview e={e} unread={unread} errors={errors} set={set} ask={ask} />
         </TabsContent>
         <TabsContent value="jobs" className="grid gap-5">
-          <JobsTab e={e} read={jobs} unread={unread} set={set} />
+          <JobsTab e={e} list={list} unread={unread} set={set} />
         </TabsContent>
         <TabsContent value="errors" className="grid gap-5" data-guide="run-panel">
           <FailedRecords e={e} set={set} />
@@ -145,7 +145,7 @@ function Body({ e, unread, set, act, ask, asked }: { e: Execution; unread: boole
           <ConfigurationTab e={e} unread={unread} />
         </TabsContent>
       </Tabs>
-      <JobPanel e={e} page={jobs} set={set} />
+      <JobPanel e={e} page={list} set={set} />
       <RunDialogs e={e} errors={errors.groups ?? []} act={act} asked={asked} ask={ask} />
     </>
   )

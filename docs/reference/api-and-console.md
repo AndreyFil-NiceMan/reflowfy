@@ -22,7 +22,7 @@ At `/ui` of the API, for a PC screen. It shows what the API knows and does what 
 | --- | --- |
 | Overview | A timeline of runs per pipeline over any time range, success, expected finish, errors. |
 | Pipelines | Pipelines by folder; a side panel with parameters, settings and runs; starting a run. |
-| Executions | Every run; a column's name filters, its arrow sorts, over all pages; a side panel with jobs, the steps of each, errors, pause, resume, cancel, retry failed. |
+| Executions | Every run; a column's name filters, its arrow sorts, over all pages; a side panel with jobs (filtered and sorted from their columns the same way), the steps of each, errors, pause, resume, cancel, retry failed. |
 | Schedules | Every cron schedule, the next first; pause and resume with a reason. |
 | DLQ | Runs queued for later, their parameters, dispatch now, the archive. |
 | Errors | Failures grouped by message, over time. |

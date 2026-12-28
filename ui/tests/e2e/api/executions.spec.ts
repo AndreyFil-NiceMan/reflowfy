@@ -723,7 +723,7 @@ test.describe('an address the console used to have', () => {
   for (const [was, now] of [
     ['', ''],
     ['?tab=errors&job=j-1', '&view=errors&job=j-1'],
-    ['?jobs=failed', '&view=jobs&jobs=failed'],
+    ['?jobs=failed', '&view=jobs&jstate=failed'],
   ]) {
     test(`leads to the run's panel: /executions/<id>${was}`, async ({ page, api, server }) => {
       api.db.jobs.set('e-done-0002', [])
