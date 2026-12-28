@@ -8,7 +8,7 @@ import { num, plural } from '../lib/format'
 import { isOver } from '../lib/states'
 import { ActionMenu, Pick, type Action } from './controls'
 import { useKibanaUrl } from './levels'
-import { Dialog, useToast } from './overlays'
+import { Dialog, keepInPanel, useToast } from './overlays'
 import { QueueRun } from './QueueRun'
 import { RunDrawer } from './RunDrawer'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -46,6 +46,7 @@ export function useRunAct(id: string | null): RunAct {
     } finally {
       sending.delete(id)
       render((n) => n + 1)
+      keepInPanel()
     }
   }
   return { busy: id !== null && sending.has(id), send }

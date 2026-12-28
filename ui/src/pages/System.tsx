@@ -137,7 +137,7 @@ export function System() {
             </TableBody>
           </Table>
         ) : (
-          <NeedsLevel need="history">Runs older than about a day are purged from Postgres and not kept anywhere.</NeedsLevel>
+          <NeedsLevel need="history">{!levelUnread && 'Runs older than about a day are purged from Postgres and not kept anywhere.'}</NeedsLevel>
         )}
       </Card>
 

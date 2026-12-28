@@ -23,6 +23,8 @@ export function PauseSchedule({ schedule: s, others, button }: { schedule: Sched
   const [reason, setReason] = useState('')
   const [all, setAll] = useState(false)
   const [busy, setBusy] = useState(false)
+  // Paused, here or by someone else: there is nothing left to ask.
+  if (open && s.paused) setOpen(false)
   const length = [...reason.trim()].length
   const tooLong = length > REASON_MAX
   const pause = (e: FormEvent) => {

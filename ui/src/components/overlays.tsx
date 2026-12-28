@@ -42,6 +42,20 @@ const Held = memo(
   (_, next) => !next.open,
 )
 
+/** After an action, which may have disabled or taken away the button that had the focus (Cancel, of a
+ * run now cancelled): nothing has it then, or Base UI gives it to what had it before, such as the
+ * run's row in the list behind. The panel on top takes it, unless a dialog is over that. */
+export function keepInPanel() {
+  // Once the page is drawn, and a dialog on its way out has given the focus back.
+  requestAnimationFrame(() => {
+    const top = [...document.querySelectorAll<HTMLElement>('[data-slot=dialog-content][data-open], [data-slot=sheet-content][data-open]')].at(-1)
+    const at = document.activeElement
+    if (!top?.matches('[data-slot=sheet-content]') || top.contains(at)) return
+    // A menu or list opened from the panel comes after it in the page.
+    if (at === document.body || at!.compareDocumentPosition(top) & Node.DOCUMENT_POSITION_FOLLOWING) top.focus()
+  })
+}
+
 // ---- Dialog ----------------------------------------------------------------------------------
 
 export function Dialog({ open, onClose, title, children, footer }: { open: boolean; onClose: () => void; title: ReactNode; children: ReactNode; footer?: ReactNode }) {
@@ -50,11 +64,7 @@ export function Dialog({ open, onClose, title, children, footer }: { open: boole
   const leaveFocus = () => {
     const at = document.activeElement
     if (at !== null && at !== document.body && !popup.current?.contains(at)) return false
-    // It goes back to the button that opened this, which the action may have disabled or taken away
-    // (Cancel, of a run now cancelled). Then the panel it was in takes it: Tab would start behind it.
-    requestAnimationFrame(() => {
-      if (document.activeElement === document.body) [...document.querySelectorAll<HTMLElement>('[data-slot=sheet-content][data-open]')].at(-1)?.focus()
-    })
+    keepInPanel()
     return true
   }
   return (

@@ -184,6 +184,17 @@ test.describe('pausing and resuming', () => {
       await expect(form(page)).toBeHidden()
     })
 
+  test('the form goes away when someone else pauses the schedule', async ({ page, api, server }) => {
+    await page.clock.install()
+    await open(page, '/schedules', server)
+    await row(page, /nightly/).getByRole('button', { name: 'Pause' }).click()
+    await expect(form(page)).toBeVisible()
+    api.db.schedules[0].paused = true
+    await page.clock.runFor(16_000)
+    await expect(row(page, /nightly/).getByRole('button', { name: 'Resume' })).toBeVisible()
+    await expect(form(page)).toBeHidden()
+  })
+
   test('without a reason none is sent, and one click sends one request', async ({ page, api, server }) => {
     await open(page, '/schedules', server)
     await row(page, /nightly/).getByRole('button', { name: 'Pause' }).click()
