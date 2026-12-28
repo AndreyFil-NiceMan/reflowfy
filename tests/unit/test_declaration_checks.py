@@ -182,6 +182,19 @@ def test_a_framework_key_in_define_parameters_is_refused() -> None:
     assert "'batch_id' is a key reflowfy sets" in pipeline().validate_parameters({})[0]
 
 
+def test_a_schedule_of_a_pipeline_whose_check_returns_nothing_is_still_checked() -> None:
+    typo = ScheduledRun("night", "0 3 * * *", params={"regoin": "eu"})
+    make(
+        define_parameters=lambda self: [PipelineParameter(name="region")],
+        validate_parameters=lambda self, runtime_params: None,
+        schedules=[typo],
+    )
+
+    (problem,) = project_problems()
+
+    assert problem.endswith("schedule 'night' cannot run: undeclared parameter(s) ['regoin']")
+
+
 def test_a_pipeline_whose_parameters_cannot_be_read_does_not_hide_the_others() -> None:
     def raises(*args: Any) -> Any:
         raise ConnectionError("no answer from postgresql://u:pa55@db/shop")

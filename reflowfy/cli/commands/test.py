@@ -692,7 +692,8 @@ def register(app: typer.Typer) -> None:
         params = collect_params(resolved, parse_param_flags(param), no_input=no_input)
         # What every other way to run it asks: /run answers these with a 422.
         try:
-            refused = resolved.validate_parameters(resolved.apply_defaults(dict(params)))
+            # One that returns nothing refuses nothing, as in a run.
+            refused = resolved.validate_parameters(resolved.apply_defaults(dict(params))) or []
         except Exception as exc:  # the author's validate_parameters
             render_failure(exc, opts)
             raise typer.Exit(1)

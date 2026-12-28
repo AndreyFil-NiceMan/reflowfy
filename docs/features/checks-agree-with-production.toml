@@ -2,15 +2,18 @@ feature = "validate and test refuse what production refuses (issues 275, 289, 31
 no_plan = "bug fixes, no new feature: the user picked them on 2026-12-28 from the product review"
 
 [[cover]]
-what = """validate (and GET /pipelines, which shows the same list) names a pipeline whose
+what = """validate names a pipeline whose
 define_parameters or validate_parameters raises, with its line and without a URL's password, and
 still checks the others. It ended in a traceback that quoted the password"""
 crosses = "nothing"
 source = ["reflowfy/core/pipeline_discovery.py"]
-unit = ["tests/unit/test_declaration_checks.py::test_a_pipeline_whose_parameters_cannot_be_read_does_not_hide_the_others"]
+unit = [
+    "tests/unit/test_declaration_checks.py::test_a_pipeline_whose_parameters_cannot_be_read_does_not_hide_the_others",
+    "tests/unit/test_declaration_checks.py::test_a_schedule_of_a_pipeline_whose_check_returns_nothing_is_still_checked",
+]
 e2e = ["tests/e2e/cli/test_agrees_with_production.py::test_validate_and_test_refuse_it"]
 [cover.observability]
-none = "The problem is the line that validate prints and GET /pipelines returns."
+none = "The problem is the line that validate prints."
 
 [[cover]]
 what = """reflowfy test asks the pipeline's validate_parameters, as /run does: a refusal is printed

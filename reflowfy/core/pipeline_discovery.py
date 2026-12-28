@@ -277,7 +277,7 @@ def _schedule_problems(pipeline: "AbstractPipeline[Any]") -> List[str]:
     """
     problems: List[str] = []
     for run in pipeline.schedules:
-        errors = pipeline.validate_parameters(pipeline.apply_defaults(dict(run.params)))
+        errors = list(pipeline.validate_parameters(pipeline.apply_defaults(dict(run.params))) or [])
         unknown = sorted(pipeline.undeclared_names(run.params, exact=True))
         if unknown:
             errors.append(f"undeclared parameter(s) {unknown}")

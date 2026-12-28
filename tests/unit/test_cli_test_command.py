@@ -879,6 +879,10 @@ class TestRun:
         assert len(asked) == 1
         dest.send_with_retry.assert_not_called()
 
+        # A method that ends without `return errors` refuses nothing, as in a run.
+        monkeypatch.setattr(pipe, "validate_parameters", lambda params: None)
+        assert invoke("cli_refused", "--no-input", "--dry-run").exit_code == 0
+
         def fail(params):
             raise ConnectionError("no answer from the calendar")
 
