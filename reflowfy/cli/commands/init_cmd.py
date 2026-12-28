@@ -22,27 +22,18 @@ from reflowfy.cli.helm_values import VALUES_FILE
 from reflowfy.cli.project import cd
 from reflowfy.cli.project import template_path as project_template
 from reflowfy.cli.utils import console
+from reflowfy.core.text_file import write_file
 
 #: The starter pipeline's name in templates/pipeline_template.py; init writes --name.
 _TEMPLATE_PIPELINE_NAME = "simple_test_pipeline"
 
-#: The examples beside the starter pipeline: (template, file, its label, its name in an error).
+#: The examples beside the starter pipeline: (template, file, its label).
 _EXAMPLES = [
-    ("source_template.py", "sources/example_source.py", "source", "example source"),
-    (
-        "destination_template.py",
-        "destinations/example_destination.py",
-        "destination",
-        "example destination",
-    ),
-    (
-        "transformation_template.py",
-        "transformations/example_transform.py",
-        "transformation",
-        "example transformation",
-    ),
-    ("query_template.sql", "queries/example_query.sql", "query", "example_query.sql"),
-    ("query_template.json", "queries/example_query.json", "query", "example_query.json"),
+    ("source_template.py", "sources/example_source.py", "source"),
+    ("destination_template.py", "destinations/example_destination.py", "destination"),
+    ("transformation_template.py", "transformations/example_transform.py", "transformation"),
+    ("query_template.sql", "queries/example_query.sql", "query"),
+    ("query_template.json", "queries/example_query.json", "query"),
 ]
 
 
@@ -53,7 +44,7 @@ def _write_new(path: Path, content: str, label: str) -> bool:
     if path.exists():
         console.print(f"  ⏭️  Kept existing {label}: {rel}", style="dim")
         return False
-    path.write_text(content)
+    write_file(path, content)
     console.print(f"  ✅ Created {label}: {rel}", style="green")
     return True
 
@@ -62,13 +53,12 @@ def _write_config(
     path: Path, template: str, replacements: Optional[Dict[str, str]] = None, note: str = ""
 ) -> bool:
     """Write a project's own copy of a template, unless it has one already. True if written."""
-    source = project_template(template)
-    if path.exists() or not source.exists():
+    if path.exists():
         return False
-    content = source.read_text()
+    content = project_template(template).read_text(encoding="utf-8")
     for old, new in (replacements or {}).items():
         content = content.replace(old, new)
-    path.write_text(content)
+    write_file(path, content)
     console.print(f"  ✅ Created {path.name}{note}", style="green")
     return True
 
@@ -127,6 +117,86 @@ def _lock(target_dir: Path) -> None:
         )
 
 
+def _write_files(target_dir: Path, name: str) -> None:
+    """Write every file of the project that is not there yet. A file that cannot be read from
+    the package or written raises: a project with a part missing is not made."""
+    for folder in ["pipelines", "sources", "destinations", "transformations", "queries"]:
+        folder_dir = target_dir / "src" / folder
+        existed = folder_dir.is_dir()
+        folder_dir.mkdir(parents=True, exist_ok=True)
+        init_file = folder_dir / "__init__.py"
+        if not init_file.exists():
+            write_file(init_file, "")
+        if existed:
+            console.print(f"  ✔ Exists src/{folder}/")
+        else:
+            console.print(f"  ✅ Created src/{folder}/", style="green")
+
+    # The pipeline is called what --name says, as the next steps tell the user to run it
+    # (`reflowfy test <name>`).
+    sample_pipeline = target_dir / "src" / "pipelines" / f"{name}.py"
+    content = project_template("pipeline_template.py").read_text(encoding="utf-8")
+    _write_new(sample_pipeline, content.replace(_TEMPLATE_PIPELINE_NAME, name), "pipeline")
+
+    # Tests for the sample pipeline (reflowfy.testing), and where recorded fixtures go.
+    tests_dir = target_dir / "tests"
+    (tests_dir / "fixtures").mkdir(parents=True, exist_ok=True)
+    conftest = tests_dir / "conftest.py"
+    if not conftest.exists():
+        starter = project_template("conftest_template.py.tmpl")
+        write_file(conftest, starter.read_text(encoding="utf-8"))
+    test_file = tests_dir / f"test_{name}.py"
+    # Only for the real template: its test imports its classes.
+    is_template = b"def filter_active_users" in sample_pipeline.read_bytes()
+    if is_template and not test_file.exists():
+        write_file(
+            test_file,
+            project_template("pipeline_test_template.py.tmpl")
+            .read_text(encoding="utf-8")
+            .replace("__PIPELINE_MODULE__", name)
+            .replace(_TEMPLATE_PIPELINE_NAME, name),
+        )
+        console.print(f"  ✅ Created tests: tests/test_{name}.py", style="green")
+
+    for template, file, label in _EXAMPLES:
+        content = project_template(template).read_text(encoding="utf-8")
+        _write_new(target_dir / "src" / file, content, label)
+
+    for dockerfile in [
+        "Dockerfile.api",
+        "Dockerfile.reflow-manager",
+        "Dockerfile.worker",
+        "docker-compose.yml",
+        "otel-collector.yaml",
+    ]:
+        dest_file = target_dir / dockerfile
+        if not dest_file.exists():
+            # The package's own, not this folder's: that may be another project.
+            write_file(dest_file, project_template(dockerfile).read_text(encoding="utf-8"))
+            console.print(f"  ✅ Copied {dockerfile}", style="green")
+
+    # uv project: the images install exactly what uv.lock pins.
+    _write_uv_project(target_dir)
+
+    env_dest = target_dir / ".env"
+    # Fill POSTGRES_PASSWORD per project. A literal in the committed template
+    # would be public knowledge - the same thing the chart's default-password
+    # guard rejects.
+    password = {"POSTGRES_PASSWORD=": f"POSTGRES_PASSWORD={secrets.token_urlsafe(18)}"}
+    if _write_config(env_dest, ".env.template", password, " (configure your settings here)"):
+        env_dest.chmod(0o600)
+    else:
+        console.print("  ⚠️ .env already exists, skipping", style="yellow")
+
+    # Chart settings for `reflowfy deploy`, all commented out: the chart's defaults.
+    chart_values = target_dir / VALUES_FILE
+    if not chart_values.exists():
+        content = project_template("deploy_values.yaml.template").read_text(encoding="utf-8")
+        chart_values.parent.mkdir(parents=True, exist_ok=True)
+        write_file(chart_values, content)
+        console.print(f"  ✅ Created {VALUES_FILE.as_posix()}", style="green")
+
+
 def register(app: typer.Typer) -> None:
     """Register the init command."""
 
@@ -162,152 +232,39 @@ def register(app: typer.Typer) -> None:
         if agent != "none":
             check_docs_url(docs_url)
         target_dir = Path(path)
-        target_dir.mkdir(parents=True, exist_ok=True)
-
-        console.print(Panel(f"📦 Initializing Reflowfy project in: {target_dir.absolute()}"))
-
-        for folder in ["pipelines", "sources", "destinations", "transformations", "queries"]:
-            folder_dir = target_dir / "src" / folder
-            existed = folder_dir.is_dir()
-            folder_dir.mkdir(parents=True, exist_ok=True)
-            init_file = folder_dir / "__init__.py"
-            if not init_file.exists():
-                init_file.write_text("")
-            if existed:
-                console.print(f"  ✔ Exists src/{folder}/")
-            else:
-                console.print(f"  ✅ Created src/{folder}/", style="green")
-
-        sample_pipeline = target_dir / "src" / "pipelines" / f"{name}.py"
         try:
-            template_path = project_template("pipeline_template.py")
-
-            # The pipeline is called what --name says, as the next steps below tell the
-            # user to run it (`reflowfy test <name>`).
-            content = template_path.read_text().replace(_TEMPLATE_PIPELINE_NAME, name)
-            _write_new(sample_pipeline, content, "pipeline")
-
-        except Exception as e:
-            console.print(f"⚠️  Could not load pipeline template: {e}", style="yellow")
-            class_name = "".join(word.capitalize() for word in name.split("_"))
-            _write_new(
-                sample_pipeline,
-                f'''"""
-A simple Reflowfy pipeline.
-
-Auto-registered — no need to call pipeline_registry.register().
-"""
-from reflowfy import AbstractPipeline
-
-class {class_name}(AbstractPipeline):
-    name = "{name}"
-    def define_source(self, runtime_params): return []
-    def define_destination(self, records, runtime_params): return []
-    def define_transformations(self, records, runtime_params): return []
-''',
-                "pipeline",
+            target_dir.mkdir(parents=True, exist_ok=True)
+            console.print(Panel(f"📦 Initializing Reflowfy project in: {target_dir.absolute()}"))
+            _write_files(target_dir, name)
+            if lock:
+                _lock(target_dir)
+            installed = (
+                None if agent == "none" else report_install(target_dir, agent, False, docs_url)
             )
-
-        # Tests for the sample pipeline (reflowfy.testing), and where recorded
-        # fixtures go. Only for the real template: its test imports its classes.
-        tests_dir = target_dir / "tests"
-        try:
-            test_template = project_template("pipeline_test_template.py.tmpl")
-            conftest_template = project_template("conftest_template.py.tmpl")
-            (tests_dir / "fixtures").mkdir(parents=True, exist_ok=True)
-            conftest = tests_dir / "conftest.py"
-            if not conftest.exists():
-                conftest.write_text(conftest_template.read_text())
-            test_file = tests_dir / f"test_{name}.py"
-            if "def filter_active_users" in sample_pipeline.read_text() and not test_file.exists():
-                test_file.write_text(
-                    test_template.read_text()
-                    .replace("__PIPELINE_MODULE__", name)
-                    .replace(_TEMPLATE_PIPELINE_NAME, name)
-                )
-                console.print(f"  ✅ Created tests: tests/test_{name}.py", style="green")
-        except Exception as e:
-            console.print(f"  ⚠️ Could not create tests: {e}", style="yellow")
-
-        for template, file, label, called in _EXAMPLES:
-            try:
-                template_path = project_template(template)
-                if template_path.exists():
-                    _write_new(target_dir / "src" / file, template_path.read_text(), label)
-            except Exception as e:
-                console.print(f"  ⚠️ Could not create {called}: {e}", style="yellow")
-
-        try:
-            for dockerfile in [
-                "Dockerfile.api",
-                "Dockerfile.reflow-manager",
-                "Dockerfile.worker",
-                "docker-compose.yml",
-                "otel-collector.yaml",
-            ]:
-                # The package's own, not this folder's: that may be another project.
-                src_file = project_template(dockerfile)
-                dest_file = target_dir / dockerfile
-                if src_file.exists() and not dest_file.exists():
-                    shutil.copy(src_file, dest_file)
-                    console.print(f"  ✅ Copied {dockerfile}", style="green")
-        except Exception as e:
-            console.print(f"  ⚠️ Could not copy Dockerfiles: {e}", style="yellow")
-
-        # uv project: the images install exactly what uv.lock pins.
-        try:
-            _write_uv_project(target_dir)
-        except Exception as e:
-            console.print(f"  ⚠️ Could not create pyproject.toml: {e}", style="yellow")
-        if lock:
-            _lock(target_dir)
-
-        try:
-            env_dest = target_dir / ".env"
-            # Fill POSTGRES_PASSWORD per project. A literal in the committed template
-            # would be public knowledge - the same thing the chart's default-password
-            # guard rejects.
-            password = {"POSTGRES_PASSWORD=": f"POSTGRES_PASSWORD={secrets.token_urlsafe(18)}"}
-            if _write_config(
-                env_dest, ".env.template", password, " (configure your settings here)"
-            ):
-                env_dest.chmod(0o600)
-            elif env_dest.exists():
-                console.print("  ⚠️ .env already exists, skipping", style="yellow")
-        except Exception as e:
-            console.print(f"  ⚠️ Could not create .env: {e}", style="yellow")
-
-        # Chart settings for `reflowfy deploy`, all commented out: the chart's defaults.
-        try:
-            chart_values = target_dir / VALUES_FILE
-            if not chart_values.exists():
-                content = project_template("deploy_values.yaml.template").read_text()
-                chart_values.parent.mkdir(parents=True, exist_ok=True)
-                chart_values.write_text(content)
-                console.print(f"  ✅ Created {VALUES_FILE.as_posix()}", style="green")
-        except Exception as e:
-            console.print(f"  ⚠️ Could not create {VALUES_FILE.as_posix()}: {e}", style="yellow")
+        except OSError as exc:  # it names the file
+            console.print(
+                f"❌ Could not make the project: {exc}", style="red", markup=False, soft_wrap=True
+            )
+            raise typer.Exit(code=1) from None
 
         # Say what was really written: with --agent none nothing, and without a docs
-        # address no MCP entry (the panel used to claim both regardless).
-        if agent == "none":
+        # address no MCP entry.
+        if installed is None:
             agents_note = "Coding agents: none set up (reflowfy skill install adds them)."
+        elif installed.docs_mcp:
+            agents_note = (
+                "Coding agents: AGENTS.md and the reflowfy skill were written; they read\n"
+                f"the docs over MCP from {shown_mcp_url(installed.docs_url)}."
+            )
         else:
-            installed = report_install(target_dir, agent, False, docs_url)
-            if installed.docs_mcp:
-                agents_note = (
-                    "Coding agents: AGENTS.md and the reflowfy skill were written; they read\n"
-                    f"the docs over MCP from {shown_mcp_url(installed.docs_url)}."
-                )
-            else:
-                agents_note = (
-                    "Coding agents: AGENTS.md and the reflowfy skill were written, but no docs\n"
-                    "server is configured: reflowfy skill install --docs-url <address>."
-                )
+            agents_note = (
+                "Coding agents: AGENTS.md and the reflowfy skill were written, but no docs\n"
+                "server is configured: reflowfy skill install --docs-url <address>."
+            )
 
         # A project from before the dev group was scaffolded keeps its own pyproject.toml.
         pyproject = target_dir / "pyproject.toml"
-        has_tools = pyproject.exists() and "reflowfy[test]" in pyproject.read_text()
+        has_tools = pyproject.exists() and "reflowfy[test]" in pyproject.read_text(encoding="utf-8")
         add_tools = "" if has_tools else ' (needs: uv add --dev "reflowfy\\[test]")'
         # Nothing to change to when the project was made in this folder.
         steps = [] if target_dir.resolve() == Path.cwd() else [escape(cd(path))]

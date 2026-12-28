@@ -505,6 +505,21 @@ def _connect_args(url: URL, given: Dict[str, Any]) -> Dict[str, Any]:
     return {**{k: v for k, v in defaults.items() if k not in url.query}, **given}
 
 
+# No LIMIT there, and SQL Server takes no ORDER BY or WITH inside a subquery.
+_PROBED_AS_WRITTEN = frozenset({"mssql", "oracle"})
+
+
+def _first_row_probe(engine: Engine, query: str) -> str:
+    """The statement whose first row says whether ``query`` returns any.
+
+    Not the query itself everywhere: the PostgreSQL and MySQL drivers read a whole result
+    into memory before they give its first row. Those of SQL Server and Oracle do not.
+    """
+    if engine.url.get_backend_name() in _PROBED_AS_WRITTEN:
+        return query
+    return f"SELECT 1 FROM ({query}\n) AS sub LIMIT 1"
+
+
 def _in_memory(url: URL) -> bool:
     """A database that lives in its engine: another engine's, or a disposed one's, is empty."""
     return url.database in (None, "", ":memory:") and url.get_backend_name() in (
@@ -756,7 +771,7 @@ class SqlSource(ConnectedSource[Engine]):
         base_query: str = resolved["query"]
         binds: Dict[str, Any] = resolved["params"]
         if not id_column:
-            probe = f"SELECT 1 FROM ({base_query}\n) AS sub LIMIT 1"
+            probe = _first_row_probe(engine, base_query)
             with engine.connect() as conn:
                 row = conn.execute(_statement(probe, binds), binds).fetchone()
             if row is not None:

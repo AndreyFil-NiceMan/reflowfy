@@ -11,7 +11,7 @@ would be on no page.
 from datetime import datetime, timedelta
 from typing import Any, List, Optional, Sequence, Tuple
 
-from sqlalchemy import ColumnElement, and_, case, exists, func, literal, or_, select
+from sqlalchemy import ColumnElement, and_, case, exists, func, literal, not_, or_, select
 from sqlalchemy import DateTime as SqlDateTime
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
@@ -20,6 +20,7 @@ from sqlalchemy.types import BigInteger, String
 
 from reflowfy.contracts.run_list import (
     WITH_FAILED_JOBS,
+    WITH_JOBS,
     WITHOUT_JOBS,
     RunFilters,
     RunGroup,
@@ -123,7 +124,11 @@ def passing(filters: RunFilters) -> List[ColumnElement[bool]]:
     if filters.triggers:
         where.append(Execution.triggered_by.in_(filters.triggers))
     if filters.jobs:
-        by_jobs = {WITH_FAILED_JOBS: _with_failed_jobs(), WITHOUT_JOBS: _without_jobs()}
+        by_jobs = {
+            WITH_FAILED_JOBS: _with_failed_jobs(),
+            WITHOUT_JOBS: _without_jobs(),
+            WITH_JOBS: not_(_without_jobs()),
+        }
         where.append(or_(*(by_jobs[one] for one in filters.jobs)))
     return where
 

@@ -4,7 +4,7 @@
 
 | Command | What it does |
 | --- | --- |
-| `reflowfy init [path] --name --lock/--no-lock` | Scaffold a project: `src/pipelines`, `sources`, `destinations`, `transformations`, `queries`, `pyproject.toml`, `uv.lock`, three Dockerfiles, `.env`, `docker-compose.yml`, starter tests. |
+| `reflowfy init [path] --name --lock/--no-lock` | Scaffold a project: `src/pipelines`, `sources`, `destinations`, `transformations`, `queries`, `pyproject.toml`, `uv.lock`, three Dockerfiles, `.env`, `docker-compose.yml`, starter tests. A file that cannot be written stops it with an error (exit 1); only a failed `uv lock` is a warning. |
 | `reflowfy new pipeline <name> [--push]` | Scaffold a pipeline and its test. `--push` makes a `PushPipeline`. |
 | `reflowfy new source \| destination \| transformation <name>` | Scaffold a reusable component. |
 | `reflowfy test <pipeline or file>` | Run a pipeline locally, no Docker (see below). |
@@ -17,13 +17,16 @@
 | `reflowfy skill install [--docs-url URL]` | Give a project's coding agents `AGENTS.md`, the Reflowfy skill and the docs server. |
 | `reflowfy version` or `-v` | Print the version. |
 
+Every command reads the `.env` of the current folder, or of the nearest folder above it that has one,
+and the `.env.pipelines` and `deploy/values.yaml` beside it when the current folder has none of its own.
+
 ## `reflowfy test`
 
 Fetches a capped sample through the same execution core the worker uses, applies the steps, and reports what each did (`5 -> 2 records (-3)`). A failing step names itself, the failing record index and the line. Exit code is non-zero on failure, so it works as a CI gate. The exception: when only some jobs of a `PushPipeline` fail, the exit code is 0 (`"ok": false` in `--json`); pass `--fail-fast` in CI.
 
 | Flag | Effect |
 | --- | --- |
-| `--dry-run` | Print records instead of sending them. |
+| `--dry-run` | Print records instead of sending them. Messages and requests are built all the same: one that cannot be built fails the run (an optional destination only warns and is counted). |
 | `-l, --limit N` | Cap records fetched (default 100). |
 | `-v`, `-vv` | Each job's steps, step timings and `runtime_params`; `-vv` shows every record and full tracebacks. |
 | `-p, --param k=v` | Set a parameter without a prompt (repeatable). |

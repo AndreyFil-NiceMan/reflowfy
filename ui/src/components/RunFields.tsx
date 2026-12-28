@@ -316,7 +316,8 @@ export function LimitFields({ p, form }: { p: Pipeline | undefined; form: RunFor
   )
 }
 
-function LimitField({
+/** One limit. `empty`: what leaving it empty means. */
+export function LimitField({
   id,
   label,
   unit,
@@ -324,6 +325,7 @@ function LimitField({
   placeholder,
   value,
   error,
+  empty = 'Empty: the pipeline’s own. 0: no limit.',
   onChange,
 }: {
   id: string
@@ -333,6 +335,7 @@ function LimitField({
   placeholder: string
   value: string
   error?: string
+  empty?: string
   onChange: (v: string) => void
 }) {
   return (
@@ -350,7 +353,7 @@ function LimitField({
         onChange={(e) => onChange(e.target.value)}
       />
       <Hint id={`${id}-hint`} error={Boolean(error)}>
-        {error ?? `${hint} Empty: the pipeline’s own. 0: no limit.`}
+        {error ?? `${hint} ${empty}`}
       </Hint>
     </Field>
   )

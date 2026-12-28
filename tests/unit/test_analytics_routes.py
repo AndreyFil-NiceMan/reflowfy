@@ -782,7 +782,7 @@ class TestExecutions:
             "pipelines": {"refunds": 1, "orders": 3},
             "states": {"running": 2, "failed": 1, "completed": 1},
             "triggers": {"api": 4},
-            "jobs": {"failed": 1, "none": 1},
+            "jobs": {"failed": 1, "none": 1, "some": 3},
         }
         only = client.get("/analytics/executions/counts", params={"state": "failed"}).json()
         assert (only["total"], only["pipelines"]) == (1, {"orders": 1})

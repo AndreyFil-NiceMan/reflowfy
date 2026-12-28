@@ -30,7 +30,10 @@ paths:
   it names none) is forwarded by the API's `execution_routes.py`, not the proxy. What a list of runs
   is filtered and sorted by is `contracts/run_list.py`, read by `reflow_manager/run_filters.py` for
   every such route; a new filter goes in `RunFilters`, both stores' statements and `count_runs`
-  (`/executions/counts`: each filter's counts leave out that filter itself). Failed jobs are looked
+  (`/executions/counts`: each filter's counts leave out that filter itself). A run's jobs have
+  their own in `reflow_manager/job_list.py` (`/executions/{id}/jobs`, `/jobs/counts`): records, time and
+  error type are read from `stats`, half a second for a run of 200,000 jobs, so never
+  ask for such a list on every live update. Failed jobs are looked
   up in `jobs`, as a row's counts are: the run's own count stays behind when jobs in hand fail after
   a cancel. An execution row
   carries `triggered_by` (`store.states.ExecutionTrigger`: `api` for `/run`, `schedule`, `dlq`,

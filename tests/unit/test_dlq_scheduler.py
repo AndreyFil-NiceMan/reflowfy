@@ -20,6 +20,7 @@ from sqlalchemy.pool import StaticPool
 
 from manager_fakes import with_real_savepoints
 import reflowfy.reflow_manager.dlq_scheduler as dlq_mod
+import reflowfy.reflow_manager.pipeline_scheduler as ps_mod
 import reflowfy.reflow_manager.start as start_mod
 from reflowfy.reflow_manager import periodic
 from reflowfy.observability import metrics
@@ -298,13 +299,41 @@ def test_a_poll_error_rolls_back_and_propagates(db, monkeypatch, caplog):
 
     monkeypatch.setattr(scheduler, "_stage_groups", crash)
 
-    with caplog.at_level(logging.ERROR, logger=dlq_mod.__name__):
-        with pytest.raises(RuntimeError, match="db went away"):
-            scheduler._poll_and_process()
+    with pytest.raises(RuntimeError, match="db went away"):
+        scheduler._poll_and_process()
 
     assert _job(db, job_id).status == "pending"  # rolled back
     assert _FAKE.started == []
-    assert any("DLQ poll error" in r.getMessage() for r in caplog.records)
+    assert not any(r.levelno == logging.ERROR for r in caplog.records)  # the loop logs it
+
+
+@pytest.mark.parametrize(
+    "module, kind, event",
+    [
+        (dlq_mod, DLQScheduler, "dlq_poll_error"),
+        (ps_mod, ps_mod.PipelineScheduler, "scheduler_poll_error"),
+    ],
+)
+def test_a_failed_poll_is_one_error_line(monkeypatch, caplog, module, kind, event):
+    scheduler = kind(lambda: None, poll_interval=0)
+
+    class _Down:
+        def query(self, *_: Any) -> Any:
+            scheduler._running = False  # one poll
+            raise RuntimeError("db went away")
+
+        def rollback(self) -> None: ...
+
+        def close(self) -> None: ...
+
+    monkeypatch.setattr(module, "SessionLocal", _Down)
+    monkeypatch.setattr(module, "database_now", lambda db: None)
+    scheduler._running = True
+
+    scheduler._run_loop()
+
+    (line,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert line.event == event and line.exc_info
 
 
 # ----- process_job_immediately ----------------------------------------------------
@@ -548,6 +577,29 @@ def test_a_failed_commit_starts_nothing(db, monkeypatch):
 
     assert _FAKE.started == []  # the next poll still finds the job due, and nothing ran
     assert _job(db, job_id).status == "pending"
+
+
+def test_a_run_is_logged_as_dispatched_only_once_it_is_committed(db, monkeypatch, caplog):
+    _dlq(db)
+    _dlq(db)
+
+    def dispatched() -> List[Any]:
+        return [r for r in caplog.records if getattr(r, "event", "") == "dlq_dispatched"]
+
+    def lost(self: Session) -> None:
+        raise RuntimeError("commit lost")
+
+    caplog.set_level(logging.INFO, logger="reflowfy")
+    with monkeypatch.context() as patched:
+        patched.setattr(Session, "commit", lost)
+        with pytest.raises(RuntimeError, match="commit lost"):
+            _scheduler([])._poll_and_process()
+    assert not dispatched()
+
+    _scheduler([])._poll_and_process()
+    (line,) = dispatched()
+    assert (line.jobs_due, line.trigger, line.pipeline_name) == (2, "scheduler", "p")
+    assert [line.execution_id] == _FAKE.started
 
 
 def test_process_job_immediately_starts_after_commit(db, sessions):

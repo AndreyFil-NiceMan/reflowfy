@@ -10,6 +10,7 @@ from typing import Any, Dict, Iterator, List
 
 import pytest
 from sqlalchemy import create_engine as real_create_engine
+from sqlalchemy import event, make_url
 
 import reflowfy.sources.sql as sql_module
 
@@ -125,6 +126,23 @@ def test_split_empty_table_plans_no_jobs(empty_db_url: str) -> None:
     no_id = sql_source(empty_db_url, "SELECT * FROM events")
     assert list(by_id.split({})) == []
     assert list(no_id.split({})) == []  # probes for a row instead of a no-op job
+
+
+@pytest.mark.parametrize("database", ["mssql", "oracle"])
+@pytest.mark.parametrize("rows", [0, 3])
+def test_split_without_id_column_sends_no_limit_where_there_is_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, database: str, rows: int
+) -> None:
+    """SQL Server and Oracle refused the probe's LIMIT, so every such run failed at planning."""
+    query = "SELECT * FROM events ORDER BY id"
+    src = sql_source(_make_db(tmp_path / "events.db", list(range(rows))), query)
+    engine = src._get_client()
+    monkeypatch.setattr(engine, "url", make_url(f"{database}://host/db"))
+    sent: List[str] = []
+    event.listen(engine, "before_cursor_execute", lambda *args: sent.append(args[2]))
+
+    assert list(src.split({})) == ([src] if rows else [])
+    assert sent == [query]
 
 
 def test_split_without_id_column_is_one_job(db_url: str) -> None:

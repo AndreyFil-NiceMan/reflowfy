@@ -31,7 +31,7 @@ from reflowfy import (
 from reflowfy.core.exceptions import PipelineError, SourceError
 from reflowfy.core.retry import count_retries
 from reflowfy.execution.job_runner import run_job_records_async
-from reflowfy.sources import step_fetch
+from reflowfy.sources import elastic, step_fetch
 from reflowfy.sources.mock import mock_source
 from reflowfy.sources.sql import SqlSource
 from reflowfy.sources.static import StaticSource
@@ -639,3 +639,21 @@ def test_a_fetch_that_raises_stop_iteration_fails_instead_of_hanging(nested: boo
     with pytest.raises(Exception, match="StopIteration") as caught:
         asyncio.run(read())
     assert not isinstance(caught.value, (StopIteration, asyncio.TimeoutError))
+
+
+async def test_saying_that_a_size_is_ignored_changes_no_fetch(backend, caplog, monkeypatch):
+    """The source kept that it had said so, and what a step's fetch is remembered by is what the
+    source holds: the hook's next read was another request, and could see another answer."""
+    monkeypatch.setattr(elastic, "_sized", set())
+    query = {"query": {"match_all": {}}, "size": 1}
+    rules = elastic_source(url=backend.url, index="rules", base_query=query)
+
+    @transformation("ut_sf_reads_rules", per_record=True)
+    def reads(record: Any, params: Any) -> Any:
+        source = elastic_source(url=backend.url, index="rules", base_query=query)
+        return {**record, "rules": len(source.fetch(params))}
+
+    await run(Pipeline(reads, noop("ut_sf_rules"), hook=rules.fetch), records=5)
+    searches = [p for p in backend.paths if "/rules/_search" in p]
+    assert len(searches) == 1 + 5  # the hook's one, however often it is asked; one per record
+    assert len(events(caplog, "source_option_ignored")) == 1

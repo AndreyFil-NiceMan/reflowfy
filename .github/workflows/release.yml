@@ -12,13 +12,13 @@ on:
   release:
     types: [published]
   # Allow re-running a release manually from the Actions UI. Provide the tag of
-  # an existing GitHub Release (e.g. v1.0.14); the job checks out that tag and
-  # (re)publishes it. PyPI publishing is idempotent (skip-existing) so a re-run
+  # a GitHub Release (e.g. v1.0.14); the job checks out that tag, or the
+  # dispatched branch when the tag does not exist yet, and (re)publishes it. PyPI publishing is idempotent (skip-existing) so a re-run
   # of an already-published version only refreshes the attached base image.
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to (re)publish, e.g. v1.0.14"
+        description: "Release tag to (re)publish, e.g. v1.0.14"
         required: true
         type: string
 
@@ -35,10 +35,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # Release event: check out the tagged commit. Manual dispatch: check out
-          # the dispatched branch HEAD — the tag may not exist yet (we create it below).
+          # Release event: the tagged commit. Manual dispatch: the next step moves to the tag.
           ref: ${{ github.event_name == 'release' && github.ref_name || github.sha }}
           fetch-depth: 0
+
+      # What an existing tag names is what gets published, not newer commits of the same
+      # version. A new tag is made below, at the dispatched commit.
+      - name: Check out the tag, if it exists
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          if git rev-parse --quiet --verify "refs/tags/${RELEASE_TAG}" > /dev/null; then
+            git checkout --detach "refs/tags/${RELEASE_TAG}"
+          fi
 
       - uses: actions/setup-python@v5
         with:

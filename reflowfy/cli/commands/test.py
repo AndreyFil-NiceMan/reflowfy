@@ -2,8 +2,7 @@
 
 One execution path serves both plain pipelines and PushPipelines: each "batch" (a
 single run, or one job of a PushPipeline) goes through :func:`run_batch`, and everything
-else is presentation. That matters because the reporting below is the whole
-point of the command, and it used to be written twice.
+else is presentation: the reporting below is the whole point of the command.
 
 Planning, fetching, transforming and sending go through the same loop
 ``reflowfy.testing`` uses (``reflowfy.testing.runner.execute``), which drives the
@@ -29,9 +28,9 @@ from rich.markup import escape
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     from reflowfy.core.abstract_pipeline import AbstractPipeline
     from reflowfy.core.push_pipeline import PushPipeline
-from reflowfy.cli.utils import console, masked, quiet_loading
+from reflowfy.cli.utils import console, error_text, masked, quiet_loading
 from reflowfy.core.authoring_checks import refuse_unplannable
-from reflowfy.core.exceptions import PipelineError
+from reflowfy.core.exceptions import PipelineError, TransformationError
 from reflowfy.core.health import health_reasons, unhealthy_message
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.planning import ResolvedPlan, chunk
@@ -42,7 +41,6 @@ from reflowfy.destinations.record import RecordDestination
 from reflowfy.execution.record_rate import JobPacer, LocalBucket, log_paced, tokens_for
 from reflowfy.sources.static import StaticSource
 from reflowfy.observability.logging import TextFormatter, get_logger, setup_logging
-from reflowfy.core.exceptions import TransformationError
 from reflowfy.core.record_steps import top_skip_reasons
 from reflowfy.core.start_buffer import (
     ORIGIN_DESTINATION,
@@ -187,9 +185,9 @@ def _send_job(
     job_params: Dict[str, Any],
     opts: TestOptions,
     report: BatchReport,
-    indent: str = "",
-    rates: Optional[RunRates] = None,
-    pipeline: Any = None,
+    indent: str,
+    rates: RunRates,
+    pipeline: "AbstractPipeline[Any]",
 ) -> None:
     """Send one job's records to its own resolved destination.
 
@@ -199,7 +197,6 @@ def _send_job(
     job and stops the batch.
     """
     console.print(f"{indent}[bold]📤 Destination:[/bold] {summarize(destination, opts.verbose)}")
-    rates = rates if rates is not None else RunRates()
     pacer = rates.record_pacer(destination, records)
     paced: Dict[str, float] = {}  # the job's rate wait, when its send started
 
@@ -242,14 +239,23 @@ def _send_job(
     report.sent_count += 1
     report.records_sent += len(records)
     console.print(f"{indent}[green]✓ Sent {len(records)} records[/green]")
+    _report_failed_optional(destination, report, indent, "their records were not written there")
+
+
+def _report_failed_optional(
+    destination: Any, report: BatchReport, indent: str, meaning: str
+) -> None:
+    """Count and print the optional destinations that failed one job, sent or dry.
+
+    The job completes, as on a worker, but a run that wrote nothing to one of its
+    destinations used to end "sent successfully" with only a log line.
+    """
     failed = list(destination.failed_optional) if isinstance(destination, RecordDestination) else []
     if failed:
-        # The job completes, as on a worker, but a run that wrote nothing to one of
-        # its destinations used to end "sent successfully" with only a log line.
         report.failed_optional.extend(failed)
         console.print(
             f"{indent}[yellow]⚠️  {len(failed)} optional destination(s) failed "
-            f"({escape(', '.join(failed))}): their records were not written there[/yellow]"
+            f"({escape(', '.join(failed))}): {meaning}[/yellow]"
         )
 
 
@@ -277,7 +283,7 @@ def run_batch(
     Never raises: the failure is captured on the report so the caller decides
     whether to stop or carry on to the next batch.
     """
-    from reflowfy.testing.cassette import Session, activate, current_session
+    from reflowfy.testing.cassette import Session, session_in_use
     from reflowfy.testing.runner import execute, private_copy
 
     report = BatchReport(label=label)
@@ -296,6 +302,9 @@ def run_batch(
     def send(destination: Any, records: List[Any], job_params: Dict[str, Any]) -> None:
         _send_job(destination, records, job_params, opts, report, indent, rates, job_pipeline)
 
+    def checked(destination: Any) -> None:
+        _report_failed_optional(destination, report, indent, "a send would fail there")
+
     # Use the same instance for routing and observing the write.
     job_pipeline = private_copy(pipeline)
 
@@ -308,6 +317,7 @@ def run_batch(
             send=not opts.dry_run,
             limit=opts.limit,
             sender=send,
+            checked=checked,
             job_logger=logger,
             depth=depth,
         )
@@ -326,12 +336,8 @@ def run_batch(
     # Nothing is mocked here: a preview talks to the real systems.
     token = _batch.set((report, indent))  # where a pipeline started at a call reports
     try:
-        active = current_session()
-        if active is not None:
-            go(active)
-        else:
-            with activate(Session("passthrough")) as session:
-                go(session)
+        with session_in_use("passthrough") as session:
+            go(session)
     finally:
         _batch.reset(token)
 
@@ -672,16 +678,21 @@ def register(app: typer.Typer) -> None:
                 extra={"event": "pipeline_start_follow_skipped"},
             )
         if fixture is not None:
-            replay_fixture_file(resolved, fixture, update=update_fixture)
+            replay_fixture_file(resolved, fixture, opts, update=update_fixture)
             return
 
+        try:
+            resolved.get_all_parameters()
+        except Exception as exc:  # the author's define_parameters
+            render_failure(exc, opts)
+            raise typer.Exit(1)
         params = collect_params(resolved, parse_param_flags(param), no_input=no_input)
         if save_fixture is not None:
             record_fixture_file(
                 resolved,
                 params,
                 save_fixture,
-                limit=opts.limit,
+                opts,
                 redact=split_fields(redact),
                 ignore=split_fields(ignore),
                 freeze_steps=split_fields(freeze_step),
@@ -742,7 +753,8 @@ def register(app: typer.Typer) -> None:
         sent = any(r.sent for r in reports)
         failed_optional = sum(len(r.failed_optional) for r in reports)
         if failed_optional:
-            outcome = f"records sent, but {failed_optional} optional destination(s) failed"
+            done = "sent" if sent else "processed"
+            outcome = f"records {done}, but {failed_optional} optional destination(s) failed"
         else:
             outcome = "records sent successfully" if sent else "records processed"
         if total_skipped:
@@ -755,7 +767,7 @@ def register(app: typer.Typer) -> None:
                         by_step[step.name] = by_step.get(step.name, 0) + step.records_skipped
             outcome += (
                 f", {total_skipped} skipped ("
-                + ", ".join(f"{name}: {n}" for name, n in by_step.items())
+                + ", ".join(f"{escape(name)}: {n}" for name, n in by_step.items())
                 + ")"
             )
         if records_failed:
@@ -799,8 +811,8 @@ def record_fixture_file(
     pipeline: "AbstractPipeline[Any]",
     params: Dict[str, Any],
     path: Path,
+    opts: TestOptions,
     *,
-    limit: int,
     redact: List[str],
     ignore: List[str],
     freeze_steps: List[str],
@@ -810,19 +822,22 @@ def record_fixture_file(
     from reflowfy.testing.cassette import FixtureError
     from reflowfy.testing.fixtures import record_fixture
 
-    console.print(f"\n[cyan]Recording (limit={limit}); nothing is sent...[/cyan]")
+    console.print(f"\n[cyan]Recording (limit={opts.limit}); nothing is sent...[/cyan]")
     try:
         recorded = record_fixture(
             pipeline,
             params,
-            limit=limit,
+            limit=opts.limit,
             redact_fields=redact,
             ignore=ignore,
             freeze_steps=freeze_steps,
             max_body_kb=max_body_kb,
         )
     except (FixtureError, ValueError) as exc:
-        console.print(f"[red]❌ {escape(str(exc))}[/red]")
+        console.print(f"[red]❌ {escape(error_text(exc))}[/red]")
+        raise typer.Exit(1)
+    except Exception as exc:  # the author's validate_parameters: a hook's is a FixtureError
+        render_failure(exc, opts)
         raise typer.Exit(1)
     recorded.save(path)
 
@@ -835,11 +850,13 @@ def record_fixture_file(
     if recorded.source_calls:
         console.print(f"[green]✓ Recorded {len(recorded.source_calls)} source call(s)[/green]")
     if recorded.frozen_steps:
-        console.print(f"[green]✓ Frozen step(s): {', '.join(recorded.frozen_steps)}[/green]")
+        console.print(
+            f"[green]✓ Frozen step(s): {escape(', '.join(recorded.frozen_steps))}[/green]"
+        )
     skipped = expected["records_skipped"]
     outcome = f"{would_send} would be sent"
     if skipped:
-        outcome += f", {skipped} skipped ({top_skip_reasons(expected['skip_reasons'])})"
+        outcome += f", {skipped} skipped ({escape(top_skip_reasons(expected['skip_reasons']))})"
     console.print(f"[green]✓ {outcome}[/green]")
     console.print(f"[bold green]✅ Fixture written: {path}[/bold green]")
     for note in recorded.notes:
@@ -853,7 +870,9 @@ def record_fixture_file(
     )
 
 
-def replay_fixture_file(pipeline: "AbstractPipeline[Any]", path: Path, update: bool) -> None:
+def replay_fixture_file(
+    pipeline: "AbstractPipeline[Any]", path: Path, opts: TestOptions, update: bool
+) -> None:
     """``--fixture``: replay offline and compare; ``--update-fixture`` rewrites the expectation."""
     from reflowfy.testing.cassette import FixtureError, UnmockedCallError
     from reflowfy.testing.diff import summarize
@@ -871,7 +890,10 @@ def replay_fixture_file(pipeline: "AbstractPipeline[Any]", path: Path, update: b
         else:
             changes = diff_fixture(replay(loaded), loaded)
     except (FixtureError, UnmockedCallError) as exc:
-        console.print(f"[red]❌ {escape(str(exc))}[/red]")
+        console.print(f"[red]❌ {escape(error_text(exc))}[/red]")
+        raise typer.Exit(1)
+    except Exception as exc:  # define_parameters or validate_parameters: a hook's is in the replay
+        render_failure(exc, opts)
         raise typer.Exit(1)
 
     if update:

@@ -8,7 +8,7 @@ Perfect for testing the Reflowfy framework locally:
 - Uses mock data source
 - Prints to console
 
-Just run the API and call the /test endpoint!
+Just run `reflowfy test simple_test_pipeline`.
 """
 
 from typing import Any, Dict

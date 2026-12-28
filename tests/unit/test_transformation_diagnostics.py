@@ -9,7 +9,7 @@ import pytest
 from reflowfy.execution.transformation_runner import (
     find_culprit_record,
 )
-from reflowfy.transformations.base import BaseTransformation
+from reflowfy.transformations.base import BaseTransformation, RecordTransformation
 from reflowfy.core.exceptions import TransformationError
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.execution.transformation_runner import apply_transformations_iteratively_async
@@ -208,3 +208,25 @@ def test_a_batch_step_that_returns_no_list_is_named(step, said):
     assert str(info.value).endswith(said)
     assert info.value.step_index == 1 and info.value.records_in == 1
     assert isinstance(info.value.original_error, TypeError)  # never retried
+
+
+class BadKeyError(BaseTransformation):
+    name = "diag_bad_key_error"
+
+    def apply(self, records, runtime_params):
+        raise KeyError(["a", "b"])
+
+
+class BadKeyErrorPerRecord(RecordTransformation):
+    name = "diag_bad_key_error_per_record"
+
+    async def apply_record(self, record, runtime_params):
+        raise KeyError(["a", "b"])
+
+
+@pytest.mark.parametrize("step", [BadKeyError, BadKeyErrorPerRecord])
+def test_a_key_error_naming_no_possible_key_still_names_its_step(step):
+    # A list cannot be a key: looking it up in the records raised a bare TypeError instead.
+    with pytest.raises(TransformationError, match=r"KeyError: \['a', 'b'\]") as caught:
+        apply_transformations_iteratively(FakePipeline([step()]), [{"id": 1, "data": {}}], {})
+    assert caught.value.transformation_name == step.name

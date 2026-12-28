@@ -14,8 +14,10 @@ installed **once** (in the base), instead of three times across the service buil
   checks your dependencies against reflowfy's own requirements.
 - The dependency layer is built before `COPY src/`, so editing a pipeline does not
   reinstall anything; a BuildKit cache mount keeps uv's download cache across builds.
-- Images run as the non-root user `10001` (group `0`, the OpenShift convention), so the
-  charts' `runAsNonRoot: true` works on plain Kubernetes as well as OpenShift.
+- Images run as the non-root user `10001` (group `0`, the OpenShift convention). On
+  plain Kubernetes the chart's `podSecurityContext` needs `runAsUser: 10001` beside
+  `runAsNonRoot: true`, for the `busybox` init container, which runs as root otherwise.
+  OpenShift picks the UID itself: leave `runAsUser` out there.
 - uv comes from `ghcr.io/astral-sh/uv` (build arg `UV_IMAGE`, pinned to the same
   version as CI).
 - The base image is **published by the maintainer** on each release and
@@ -56,7 +58,8 @@ for version `1.0.12`), the workflow:
 
 ### Release checklist
 
-1. Bump `__version__` in `reflowfy/__init__.py`.
+1. `python scripts/update_version.py <version>`: sets it in `reflowfy/__init__.py` and the
+   Helm chart, which must match.
 2. Commit and push.
 3. Create a GitHub Release with tag `v<version>` (must match `__version__`) and
    publish it. The workflow does the rest.

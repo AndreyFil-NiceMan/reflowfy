@@ -1,0 +1,27 @@
+# Prometheus and Grafana for a Reflowfy that runs on this machine (`reflowfy run`).
+#   docker compose -f deploy/observability/docker-compose.yml up -d
+services:
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: reflowfy-prometheus
+    # The app runs in a compose project of its own, so it is reached by its published ports.
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - '9090:9090'
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: reflowfy-grafana
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: 'true'
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - '3000:3000'
+    depends_on:
+      - prometheus

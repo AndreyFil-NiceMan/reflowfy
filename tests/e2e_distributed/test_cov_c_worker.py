@@ -137,7 +137,7 @@ class TestStartPipelineChecks:
 
     @pytest.mark.parametrize(
         "records, message",
-        [("not a list", "must be a list"), ([], "must not be empty")],
+        [("not a list", "must be array"), ([], "must not be empty")],
     )
     def test_run_refuses_push_records_that_are_not_a_list_of_some(
         self, manager: Manager, channel: str, records: Any, message: str

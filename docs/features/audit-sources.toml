@@ -1,0 +1,164 @@
+feature = "Sources, the testing kit and reflowfy test: what the audit of 2026-12-27 found there"
+no_plan = "bug fixes and removals: the audited findings, each one picked by the user on 2026-12-27"
+
+[[cover]]
+what = """A size inside base_query is ignored by every Elasticsearch read, with a warning.
+It failed each job with the client's ValueError after planning had succeeded. num_slices=None and
+max_slices=None are their defaults; they crashed planning"""
+crosses = "nothing"
+source = ["reflowfy/sources/elastic.py"]
+unit = [
+    "tests/unit/test_elastic_edge_cases.py::test_a_size_in_the_query_is_ignored_and_said_so",
+    "tests/unit/test_elastic_edge_cases.py::test_a_size_in_the_query_of_a_lookup_is_said_once",
+    "tests/unit/test_step_fetch.py::test_saying_that_a_size_is_ignored_changes_no_fetch",
+    "tests/unit/test_elastic_edge_cases.py::test_a_slice_setting_of_none_is_its_default",
+]
+e2e = [
+    "tests/e2e/cli/test_odd_answers_cli.py::test_a_size_in_the_query_is_said_to_be_ignored",
+    "tests/e2e/sources/test_elastic_source.py::TestElasticSourcePipeline::test_docs_per_job_splits_into_multiple_jobs",
+    "tests/e2e/sources/test_elastic_source.py::TestElasticRangeWindows::test_range_windows_deliver_every_doc_exactly_once",
+]
+[cover.observability]
+logs = ["source_option_ignored"]
+
+[[cover]]
+what = """id_based_api_source: {id:05d} alone is per-ID mode, fetch(limit=) holds in batch mode, and a
+JSON text or number in place of the list is an error. The ids were ignored, the limit too, and the
+job completed with 0 records"""
+crosses = "nothing"
+source = ["reflowfy/sources/api.py"]
+unit = [
+    "tests/unit/sources/test_api_source_paging.py::test_a_format_spec_alone_is_per_id_mode",
+    "tests/unit/sources/test_api_source_paging.py::test_batch_mode_honours_limit",
+    "tests/unit/sources/test_api_source_paging.py::test_an_answer_that_is_no_list_is_refused_without_its_value",
+    "tests/unit/sources/test_api_source_paging.py::test_a_null_answer_is_no_records",
+]
+e2e = [
+    "tests/e2e/cli/test_odd_answers_cli.py::test_a_list_and_nothing_are_answers_and_a_text_is_not",
+    "tests/e2e/sources/test_api_source.py::TestIDBasedAPISourceE2E::test_api_id_source_pipeline_completes",
+    "tests/e2e/test_push_pipeline.py::TestPushAPIBatchPipelineE2E::test_api_batch_pipeline_completes",
+]
+guards = { "tests/unit/sources/test_api_source_paging.py::test_a_null_answer_is_no_records" = "null was no records before, and still is" }
+[cover.observability]
+none = "The refused answer fails its job with SourceContractError, already logged, stored and counted."
+
+[[cover]]
+what = """Without boto3, reflowfy.sources.s3_source says which package to install. It was None, so a
+call failed with 'NoneType' object is not callable"""
+crosses = "nothing"
+source = ["reflowfy/sources/__init__.py"]
+unit = ["tests/unit/test_source_factory.py::test_the_s3_source_without_boto3_names_the_package"]
+e2e = ["tests/e2e/test_sources_lossless.py::test_an_s3_object_cut_short_is_read_again"]
+e2e_exempt = { "reflowfy/sources/__init__.py:42-48" = "the base image installs boto3; unit-tested without it" }
+[cover.observability]
+none = "An import error in the author's file, which discovery already logs."
+
+[[cover]]
+what = """assert_sent(ordered=False) matches equal records whatever the order of their keys, and
+2.0 with 2. They were paired by their repr, so equal lists could fail"""
+crosses = "nothing"
+source = ["reflowfy/testing/assertions.py"]
+unit = ["tests/unit/test_testing_toolkit.py::TestAssertions::test_unordered_records_match_whatever_the_order_of_their_keys"]
+e2e_exempt = { "reflowfy/testing/assertions.py:31-42" = "a helper for users' own tests that no service or command calls; unit-tested" }
+[cover.observability]
+none = "A test helper: nothing runs in production."
+
+[[cover]]
+what = """A replayed aiohttp answer checks its content type as aiohttp does (+json types pass, an empty
+body of another type does not), and an answer refused by raise_for_status is recorded"""
+crosses = "nothing"
+source = ["reflowfy/testing/aiohttp_layer.py"]
+unit = [
+    "tests/unit/test_testing_aiohttp.py::TestReplayedResponse::test_json_checks_the_type_as_aiohttp_does",
+    "tests/unit/test_testing_aiohttp.py::TestRecorded::test_an_answer_that_raises_for_its_status_is_recorded",
+]
+e2e = [
+    "tests/e2e/cli/test_cov_a_cli_fixtures.py::test_record_replay_update",
+    "tests/e2e/cli/test_odd_answers_cli.py::test_a_lookup_is_recorded_and_replayed_as_the_real_client_answers",
+]
+[cover.observability]
+none = "A test helper: nothing runs in production."
+
+[[cover]]
+what = """record_fixture refuses a parameter the pipeline does not declare, as run_pipeline does, and
+suggests --ignore only for a field, not for a changed number of records"""
+crosses = "nothing"
+source = ["reflowfy/testing/fixtures.py", "reflowfy/testing/runner.py"]
+unit = [
+    "tests/unit/test_testing_fixtures.py::TestRecordAndReplay::test_a_parameter_the_pipeline_does_not_declare_is_refused",
+    "tests/unit/test_testing_fixtures.py::TestRecordAndReplay::test_a_count_that_changes_names_no_field_to_ignore",
+]
+e2e = [
+    "tests/e2e/cli/test_cov_a_cli_fixtures.py::test_record_replay_update",
+    "tests/e2e/cli/test_cov_a_cli_fixtures.py::test_fixture_errors",
+]
+[cover.observability]
+none = "It changes what recording a fixture refuses and says; nothing runs in production."
+
+[[cover]]
+what = "Clean-ups of the testing kit: one choice of session for three callers, a helper that did nothing removed"
+refactor = "no change of behaviour: the same session is chosen, and fetch callbacks already return lists"
+source = [
+    "reflowfy/testing/cassette.py",
+    "reflowfy/testing/transforms.py",
+    "reflowfy/testing/runner.py",
+    "reflowfy/testing/fixtures.py",
+    "reflowfy/cli/commands/test.py",
+]
+unit = [
+    "tests/unit/test_testing_toolkit.py::TestAssertions::test_assert_sent",
+    "tests/unit/test_testing_aiohttp.py::TestRecorded::test_a_pipeline_using_aiohttp_records_and_replays",
+]
+e2e = [
+    "tests/e2e/cli/test_cov_a_cli_fixtures.py::test_record_replay_update",
+    "tests/e2e/cli/test_odd_answers_cli.py::test_a_lookup_is_recorded_and_replayed_as_the_real_client_answers",
+]
+[cover.observability]
+none = "pure refactor: no new outcome or decision to observe"
+
+[[cover]]
+what = """reflowfy test prints a user's own text as it is: skip and SkipJob reasons, step names and the
+params of a started pipeline. Rich read [region] as markup and dropped it, and [/data] crashed the command"""
+crosses = "nothing"
+source = ["reflowfy/cli/commands/preview_report.py", "reflowfy/cli/commands/test.py"]
+unit = [
+    "tests/unit/test_cli_gaps.py::test_brackets_in_a_users_text_are_printed_as_they_are",
+    "tests/unit/test_cli_test_command.py::TestRun::test_brackets_in_a_skip_reason_and_a_step_name_are_printed",
+]
+e2e = [
+    "tests/e2e/cli/test_odd_answers_cli.py::test_a_reason_to_skip_is_shown",
+    "tests/e2e/cli/test_cli_against_services.py::test_a_started_pipeline_runs_at_the_call_and_sends_for_real",
+    "tests/e2e/cli/test_round10_cli.py::test_a_failing_record_is_shown",
+]
+[cover.observability]
+none = "It changes what the command prints on the screen; nothing new happens."
+
+[[cover]]
+what = "Repeated imports and an unneeded continue are gone; the usage texts of two examples are right"
+refactor = "no behaviour changes: imports, a last-statement continue and docstrings"
+crosses = "nothing"
+source = [
+    "reflowfy/cli/commands/preview_inputs.py",
+]
+unit = ["tests/unit/test_cli_test_command.py::TestResolvePipeline::test_file_that_fails_to_import"]
+e2e = ["tests/e2e/cli/test_round10_cli.py::test_typed_answers_a_broken_list_enter_and_the_end_of_input"]
+[cover.observability]
+none = "pure refactor: no new outcome or decision to observe"
+
+[[cover]]
+what = """A SQL source without an id_column is planned on SQL Server and Oracle. Planning asked for a
+first row with LIMIT 1, which neither has, so every such run failed; there the query itself is asked
+for its first row. Other databases are asked as before"""
+crosses = "nothing"
+source = ["reflowfy/sources/sql.py"]
+unit = [
+    "tests/unit/sources/test_sql_source_unit.py::test_split_without_id_column_sends_no_limit_where_there_is_none",
+    "tests/unit/sources/test_sql_source_unit.py::test_split_empty_table_plans_no_jobs",
+]
+e2e = [
+    "tests/e2e/test_core_fixes.py::TestSqlTrailingComment::test_a_comment_after_the_semicolon_plans_and_runs",
+]
+guards = { "tests/unit/sources/test_sql_source_unit.py::test_split_empty_table_plans_no_jobs" = "other databases are still asked with LIMIT 1", "tests/e2e/test_core_fixes.py::TestSqlTrailingComment::test_a_comment_after_the_semicolon_plans_and_runs" = "PostgreSQL is still asked with LIMIT 1, around a query ending in a comment" }
+e2e_exempt = { "reflowfy/sources/sql.py:519" = "needs a SQL Server or an Oracle, which the stack has none of; unit-tested over their dialects" }
+[cover.observability]
+none = "It corrects a statement planning sends; a failure is reported as before."

@@ -137,11 +137,6 @@ def from_stored(value: Any) -> Any:
     return {key: from_stored(item) for key, item in mapping.items()}
 
 
-def _read(records: Any) -> Any:
-    """A generator's records, read once: the step and the fixture both need them."""
-    return list(cast(Iterator[Any], records)) if isinstance(records, Iterator) else records
-
-
 class RawResponse(NamedTuple):
     """An HTTP response reduced to what both client libraries can be rebuilt from."""
 
@@ -628,7 +623,7 @@ class Session:
         # Its HTTP is part of this call: storing both would only double the file.
         token = _in_source_call.set(True)
         try:
-            records = _read(fetch())
+            records = fetch()
         finally:
             _in_source_call.reset(token)
         return self._keep_source_records(source, records)
@@ -642,7 +637,7 @@ class Session:
             return await fetch()
         token = _in_source_call.set(True)
         try:
-            records = _read(await fetch())
+            records = await fetch()
         finally:
             _in_source_call.reset(token)
         return self._keep_source_records(source, records)
@@ -946,6 +941,17 @@ def activate(session: Session) -> Generator[Session, None, None]:
             for (cls, attr), original in _patched.items():
                 setattr(cls, attr, original)
             _patched.clear()
+
+
+@contextmanager
+def session_in_use(mode: str) -> Generator[Session, None, None]:
+    """The active session, or one of ``mode`` that ends with the block."""
+    active = current_session()
+    if active is not None:
+        yield active
+        return
+    with activate(Session(mode)) as session:
+        yield session
 
 
 @contextmanager

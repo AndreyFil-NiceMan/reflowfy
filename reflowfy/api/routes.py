@@ -13,7 +13,12 @@ from fastapi.concurrency import run_in_threadpool
 
 from reflowfy.api.run_client import ManagerFailed, RunClient, RunNotStarted
 from reflowfy.contracts import PipelineRunResponse
-from reflowfy.core.abstract_pipeline import RESERVED_ROUTE_PARAMS, names_choice
+from reflowfy.core.abstract_pipeline import (
+    FALSE_TEXT,
+    RESERVED_ROUTE_PARAMS,
+    TRUE_TEXT,
+    names_choice,
+)
 from reflowfy.core.run_reason import RUN_REASON_PARAM, RunReason
 from reflowfy.core.secrets import mask_error_text
 
@@ -35,7 +40,7 @@ def _run_body(
     pipeline: Any,
     client: RunClient,
     runtime_params_dict: Dict[str, Any],
-    mode: Optional[str],
+    mode: Optional[Literal["local", "distributed"]],
     rate_limit: float | None,
     record_rate_limit: float | None = None,
     reason: Optional[str] = None,
@@ -46,18 +51,17 @@ def _run_body(
     stack (no workers) used to default to `distributed` and fail on Kafka.
     """
     pipeline_name = pipeline.name
-    mode_label = mode if mode in ("local", "distributed") else None
 
     logger.info(
         "Running pipeline %s (mode=%s, rate_limit=%s, %d params)",
         pipeline_name,
-        mode_label,
-        rate_limit if rate_limit else "default",
+        mode,
+        rate_limit if rate_limit is not None else "default",
         len(runtime_params_dict),
         extra={
             "event": "run_requested",
             "pipeline_name": pipeline_name,
-            "mode": mode_label,
+            "mode": mode,
             "rate_limit": rate_limit,
             "record_rate_limit": record_rate_limit,
             "has_reason": reason is not None,
@@ -72,7 +76,7 @@ def _run_body(
             rate_limit=rate_limit,
             record_rate_limit=record_rate_limit,
             reason=reason,
-            mode=mode_label,
+            mode=mode,
         )
     except RunNotStarted as e:
         raise _http_error(e) from e
@@ -99,7 +103,7 @@ def _run_body(
     return PipelineRunResponse(
         execution_id=run.execution_id,
         pipeline_name=pipeline_name,
-        mode=run.mode or mode_label or "distributed",
+        mode=run.mode or mode or "distributed",
         rate_limit=rate_limit,
         record_rate_limit=record_rate_limit,
         status=run.to_dict(),
@@ -127,22 +131,6 @@ def pipeline_route_base(pipeline: Any) -> str:
     """URL prefix of a pipeline's routes: ``/pipelines[/<folder>]/<name>``."""
     folder = pipeline_folder(pipeline)
     return f"/pipelines/{folder}/{pipeline.name}" if folder else f"/pipelines/{pipeline.name}"
-
-
-def _pipeline_tags(pipeline: Any) -> List[str]:
-    """Swagger section: ``pipelines`` at the top level, the folder (``bob1_pipeline``) in one."""
-    folder = pipeline_folder(pipeline)
-    return [folder or "pipelines"]
-
-
-def _register(
-    app: FastAPI, method: str, pipeline: Any, suffix: str, endpoint: Any, **kwargs: Any
-) -> None:
-    """Register ``endpoint`` under the pipeline's folder-aware path."""
-    route = getattr(app, method)
-    route(f"{pipeline_route_base(pipeline)}/{suffix}", tags=_pipeline_tags(pipeline), **kwargs)(
-        endpoint
-    )
 
 
 def _param_annotation(p: Any) -> Any:
@@ -181,12 +169,12 @@ def _query_parameter(p: Any) -> Parameter:
             default=default,
             annotation=annotated[annotation, validator, Query(description=description)],
         )
-    query = Query(... if p.required else shown, description=description)
+    query = Query(
+        ... if p.required else shown,
+        description=description,
+        json_schema_extra={"format": p.date_format.json_name} if p.date_format else None,
+    )
     return Parameter(p.name, Parameter.KEYWORD_ONLY, default=query, annotation=annotation)
-
-
-_TRUE_TEXT = ("true", "1", "yes", "on")
-_FALSE_TEXT = ("false", "0", "no", "off")
 
 
 def _choice_from_text(choices: List[Any]) -> Callable[[Any], Any]:
@@ -197,7 +185,7 @@ def _choice_from_text(choices: List[Any]) -> Callable[[Any], Any]:
             return value
         for choice in choices:
             if isinstance(choice, bool):
-                if value.lower() in (_TRUE_TEXT if choice else _FALSE_TEXT):
+                if value.lower() in (TRUE_TEXT if choice else FALSE_TEXT):
                     return choice
             elif names_choice(value, choice):
                 return choice
@@ -310,7 +298,7 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: RunClient, params: An
 
     async def run_pipeline(
         request: Request,
-        mode: Optional[str] = None,
+        mode: Optional[Literal["local", "distributed"]] = None,
         rate_limit: Optional[float] = None,
         record_rate_limit: Optional[float] = None,
         run_reason: Optional[str] = None,
@@ -339,19 +327,17 @@ def _create_run_route(app: FastAPI, pipeline: Any, client: RunClient, params: An
 
     setattr(run_pipeline, "__signature__", Signature(parameters=sig_params))
 
-    _register(
-        app,
-        "post",
-        pipeline,
-        "run",
-        run_pipeline,
+    app.post(
+        f"{pipeline_route_base(pipeline)}/run",
+        # The Swagger section: its folder, or "pipelines" at the top level.
+        tags=[pipeline_folder(pipeline) or "pipelines"],
         response_model=PipelineRunResponse,
         summary=f"Run {pipeline_name}",
         description=(
             (f"{pipeline.description}\n\n" if pipeline.description else "")
             + f"Execute {pipeline_name}. Use mode='local' for testing, 'distributed' for production."
         ),
-    )
+    )(run_pipeline)
 
     body_str = ("body: " + ", ".join(p.name for p in body_params)) if body_params else "no body"
     query_str = "&".join(p.name + "=..." for p in query_params)
@@ -441,7 +427,7 @@ def create_pipeline_routes(app: FastAPI, pipeline: Any, client: RunClient) -> No
 
     ``folder`` is the pipeline file's directory relative to the pipeline module
     (``pipelines/bob1_pipeline/p1.py`` → ``bob1_pipeline``), and Swagger groups the
-    route under a ``{folder}`` tag (e.g. ``bob1_pipeline``). Top-level pipelines are unchanged.
+    route under a ``{folder}`` tag (e.g. ``bob1_pipeline``).
     """
     # get_all_parameters() is the declared params plus any the pipeline injects
     # (PushPipeline adds the built-in 'records').

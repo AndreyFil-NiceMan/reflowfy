@@ -302,9 +302,6 @@ def attempt_scope() -> Generator[None, None, None]:
     token = _current.set(child)
     try:
         yield
-    except BaseException:
-        raise
-    else:
         parent.extend(child.requests)
     finally:
         _current.reset(token)

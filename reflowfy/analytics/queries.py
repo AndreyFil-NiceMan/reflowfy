@@ -30,6 +30,7 @@ from reflowfy.analytics.facts import SKIPPED
 from reflowfy.analytics.times import at, aware, iso, maybe_iso, to_ms
 from reflowfy.contracts.run_list import (
     WITH_FAILED_JOBS,
+    WITH_JOBS,
     WITHOUT_JOBS,
     RunFilters,
     RunGroup,
@@ -179,6 +180,7 @@ def _run_params(filters: RunFilters) -> Dict[str, Any]:
         "jobs": list(filters.jobs),
         "with_failed": WITH_FAILED_JOBS,
         "without_jobs": WITHOUT_JOBS,
+        "with_jobs": WITH_JOBS,
         "completed": ExecutionState.COMPLETED,
     }
 
@@ -464,8 +466,9 @@ GROUP BY pipeline_name""",
         }
 
     def errors_across(self, window: TimeRange, parts: int) -> Dict[str, Any]:
-        """Every pipeline's failures by error type (the 50 most frequent types), with how
-        many fell in each of ``parts`` equal parts of the range."""
+        """Every pipeline's failures by error type, with how many fell in each of
+        ``parts`` equal parts of the range. Every type, however many: cut to the most
+        frequent, a type of this week is missing from the month that holds it."""
         rows = self.rows(
             "errors",
             """SELECT """ + _error_columns(_FAILED_IN_RANGE) + """,
@@ -474,8 +477,7 @@ FROM {db}.job_outcomes
 WHERE completed_at >= {start:DateTime64(3, 'UTC')} AND completed_at < {end:DateTime64(3, 'UTC')}
   AND outcome = {failed:String}
 GROUP BY error_type
-ORDER BY failures DESC, error_type
-LIMIT 50""",
+ORDER BY failures DESC, error_type""",
             {**window.params(), **_parts_params(window, parts), "failed": JobState.FAILED},
         )
 
@@ -542,8 +544,7 @@ WHERE pipeline_name = {pipeline:String}
   AND completed_at >= {start:DateTime64(3, 'UTC')} AND completed_at < {end:DateTime64(3, 'UTC')}
   AND outcome = {failed:String}
 GROUP BY error_type
-ORDER BY failures DESC, error_type
-LIMIT 50""",
+ORDER BY failures DESC, error_type""",
             {
                 **window.params(),
                 **_parts_params(window, parts),
@@ -663,7 +664,8 @@ WHERE {_IN_RANGE}
   AND (empty({{triggers:Array(String)}}) OR has({{triggers:Array(String)}}, triggered_by))
   AND (empty({{jobs:Array(String)}})
        OR (has({{jobs:Array(String)}}, {{with_failed:String}}) AND {_WITH_FAILED})
-       OR (has({{jobs:Array(String)}}, {{without_jobs:String}}) AND {_WITHOUT_JOBS})){after}
+       OR (has({{jobs:Array(String)}}, {{without_jobs:String}}) AND {_WITHOUT_JOBS})
+       OR (has({{jobs:Array(String)}}, {{with_jobs:String}}) AND NOT {_WITHOUT_JOBS})){after}
 ORDER BY {value} {way}, execution_id {way}
 LIMIT {{limit:UInt32}}""",
             params,

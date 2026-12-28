@@ -60,7 +60,7 @@ from typing import (
 )
 
 import typing_extensions
-from datetime import datetime
+from datetime import date, datetime
 
 from croniter import croniter
 
@@ -81,7 +81,7 @@ from reflowfy.core.record_steps import StepMode
 from reflowfy.core.runtime_params import FRAMEWORK_KEYS, P, Param, RuntimeParams
 from reflowfy.core.registry import pipeline_registry
 from reflowfy.core.run_reason import RUN_REASON_PARAM
-from reflowfy.core.secrets import REDACTED, redact_config
+from reflowfy.core.secrets import REDACTED, is_sensitive_key, redact_config
 from reflowfy.core.serialization import to_json_safe
 
 #: mypy takes this name for True (its documented switch); everything else sees False.
@@ -296,7 +296,6 @@ def parse_object_list(value: str) -> Optional[List[Any]]:
             at its commas would hand the pipeline fragments of it as records.
     """
     import ast
-    import json
 
     text = value.strip()
     if not text.startswith(("{", "[")):
@@ -342,6 +341,11 @@ def split_plain_list(value: str) -> List[str]:
     return items
 
 
+#: The words read as a flag, in a parameter's text and in a query string.
+TRUE_TEXT = ("true", "1", "yes", "on")
+FALSE_TEXT = ("false", "0", "no", "off")
+
+
 def names_choice(text: str, choice: Any) -> bool:
     """Whether text (a query string, a form) names this choice, which is no text itself.
     A number by its value: JSON has one name for 1 and 1.0, and a form that read the
@@ -356,6 +360,40 @@ def names_choice(text: str, choice: Any) -> bool:
     return str(choice) == text
 
 
+@dataclass(frozen=True)
+class _DateFormat:
+    """A ``format`` of a text parameter."""
+
+    json_name: str  # what OpenAPI and JSON Schema call it
+    hint: str  # beside the prompt of `reflowfy test`
+    wanted: str  # "must be ..." of a refusal
+    pattern: "re.Pattern[str]"
+
+
+# [0-9], not \d, which takes the digits of every script. The day itself is checked by
+# date.fromisoformat, which alone would take 20261227 and 2026-W52-7 from Python 3.11 on.
+_DAY = "[0-9]{4}-[0-9]{2}-[0-9]{2}"
+_TIME = "([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]"
+_OFFSET = "[+-](0[0-9]|1[0-4]):[0-5][0-9]"  # no zone is further from UTC than +14:00
+_DATE_FORMATS = {
+    "date": _DateFormat("date", "date YYYY-MM-DD", "a date as YYYY-MM-DD", re.compile(_DAY)),
+    "datetime": _DateFormat(
+        "date-time",
+        "date and time, as 2026-12-27T15:30:00Z",
+        "a date and time with a zone, as 2026-12-27T15:30:00Z",
+        re.compile(rf"{_DAY}T{_TIME}(\.[0-9]{{1,9}})?(Z|{_OFFSET})"),
+    ),
+}
+
+
+def _is_day(text: str) -> bool:
+    try:
+        date.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
+
+
 @dataclass
 class PipelineParameter:
     """
@@ -368,6 +406,7 @@ class PipelineParameter:
         param_type: Expected Python type (str, int, bool, float, list, dict)
         default: Default value if not provided
         choices: Optional list of valid values
+        format: "date" (2026-12-27) or "datetime" (2026-12-27T15:30:00Z), for a str
 
     Example:
         >>> PipelineParameter(name="count", param_type=int, required=True)
@@ -383,6 +422,7 @@ class PipelineParameter:
     choices: Optional[List[Any]] = None
     also_accepts: Tuple[type, ...] = ()
     """Other types a value may have, beside text: ``int | str`` is a ``str`` that takes 5."""
+    format: Optional[Literal["date", "datetime"]] = None
 
     # Type name mapping for serialization
     _TYPE_NAMES = {
@@ -398,6 +438,29 @@ class PipelineParameter:
     def type_name(self) -> str:
         """Human-readable name of this parameter's type ("string", "integer", ...)."""
         return self._TYPE_NAMES.get(self.param_type, self.param_type.__name__)
+
+    @property
+    def date_format(self) -> Optional[_DateFormat]:
+        """What ``format`` asks of a value; None without one, or with one that is wrong
+        (:meth:`problem` says how), so that it breaks neither the pipeline list nor the API's
+        document for every other pipeline."""
+        if self.param_type is not str or self.choices or self.also_accepts:
+            return None
+        # Compared, not looked up: a wrong format may be anything, a list too.
+        return next((f for name, f in _DATE_FORMATS.items() if name == self.format), None)
+
+    def problem(self, where: str) -> Optional[str]:
+        """What is wrong with this declaration's ``format``, or None. ``where`` names the
+        parameter. It never raises: a hand-written ``define_parameters()`` is first read after
+        registration, where raising would stop the other pipelines too."""
+        if self.format is None:
+            return None
+        if self.date_format is None:
+            if self.format not in list(_DATE_FORMATS):
+                return f'{where}: format= is "datetime", "date" or left out, got {self.format!r}'
+            return f'{where}: format="{self.format}" is for a str parameter'
+        wrong = None if self.default is None else self.validate(self.default)
+        return f"{where} has a default that fails: {wrong}" if wrong else None
 
     def validate(self, value: Any) -> Optional[str]:
         """
@@ -421,6 +484,9 @@ class PipelineParameter:
         ):
             return None
 
+        if self.date_format is not None:
+            return self._date_problem(value, self.date_format)
+
         if not self._check_type(value):
             return f"Parameter '{self.name}' must be {self.type_name}, got {type(value).__name__}"
 
@@ -428,6 +494,16 @@ class PipelineParameter:
             return f"Invalid value for {self.name}: '{value}'. Must be one of: {self.choices}"
 
         return None
+
+    def _date_problem(self, value: Any, expected: _DateFormat) -> Optional[str]:
+        must = f"Parameter '{self.name}' must be {expected.wanted}"
+        if isinstance(value, date):  # a datetime is one too
+            return f"{must}, got a {type(value).__name__} object: use .isoformat()"
+        if not isinstance(value, str):
+            return f"{must}, got {type(value).__name__}"
+        if expected.pattern.fullmatch(value) and _is_day(value[:10]):
+            return None
+        return f"{must}, got {REDACTED if is_sensitive_key(self.name) else value!r}"
 
     def _check_type(self, value: Any) -> bool:
         """Check if value matches the expected type."""
@@ -475,9 +551,9 @@ class PipelineParameter:
         try:
             if self.param_type is bool:
                 if isinstance(value, str):
-                    if value.lower() in ("true", "1", "yes", "on"):
+                    if value.lower() in TRUE_TEXT:
                         return True
-                    if value.lower() in ("false", "0", "no", "off"):
+                    if value.lower() in FALSE_TEXT:
                         return False
                     # Not a boolean word: left as is, for validate() to refuse.
                     return value
@@ -493,14 +569,6 @@ class PipelineParameter:
                 return str(value)
 
             if self.param_type is list and isinstance(value, str):
-                import json
-
-                try:
-                    parsed: Any = json.loads(value)
-                except (json.JSONDecodeError, ValueError):
-                    parsed = None
-                if isinstance(parsed, list):
-                    return cast(List[Any], parsed)
                 objects = parse_object_list(value)
                 if objects is not None:
                     return objects
@@ -511,8 +579,6 @@ class PipelineParameter:
                 return split_plain_list(value)
 
             if self.param_type is dict and isinstance(value, str):
-                import json
-
                 return json.loads(value)
 
         except (ValueError, TypeError):
@@ -534,25 +600,26 @@ class PipelineParameter:
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize parameter info for API documentation."""
-        type_name = self._TYPE_NAMES.get(self.param_type, self.param_type.__name__)
         result: Dict[str, Any] = {
             "name": self.name,
             "description": self.description,
             "required": self.required,
-            "type": type_name,
+            "type": self.type_name,
         }
         if self.default is not None:
             result["default"] = self.shown_default()
         if self.choices:
             result["choices"] = self.choices
+        if self.date_format is not None:
+            result["format"] = self.date_format.json_name
         return result
 
 
+# `X | Y` has origin types.UnionType before 3.14; Union[X, Y] has typing.Union.
+_UNION_ORIGINS = (Union, types.UnionType)
 # Required[...]/NotRequired[...] say nothing __required_keys__ doesn't already
 # say, so they are stripped and ignored. Both spellings, since a TypedDict may
 # use either module's and typing's only exist on 3.11+.
-# `X | Y` has origin types.UnionType before 3.14; Union[X, Y] has typing.Union.
-_UNION_ORIGINS = (Union, types.UnionType)
 _REQUIREDNESS_MARKERS = frozenset(
     marker
     for marker in (
@@ -567,6 +634,12 @@ _REQUIREDNESS_MARKERS = frozenset(
 
 # What a parameter can be: a JSON value of one of these kinds.
 _PARAM_TYPES = frozenset({str, int, float, bool, list, dict})
+
+# What to write instead of an annotation JSON has no value for.
+_FORMAT_FOR: Dict[Any, str] = {
+    date: ' For a day: Annotated[str, Param(format="date")]',
+    datetime: ' For a date and time: Annotated[str, Param(format="datetime")]',
+}
 
 # Names the generated run route takes for itself (``?mode=``, ``?rate_limit=``, the
 # body): a parameter named like one leaves the pipeline with no route.
@@ -617,6 +690,11 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
 
         # Enrichment keys type the dict but are not caller-supplied parameters.
         if marker.internal:
+            if marker.format is not None:
+                raise ValueError(
+                    f"{params_type.__name__}.{key}: format= is for a parameter a caller gives, "
+                    "not for an internal key"
+                )
             continue
 
         # Optional[X] / X | None means "not required", and the parameter is an X.
@@ -645,6 +723,7 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
                     f"{params_type.__name__}.{key} is annotated {_hint_name(hint)}: a "
                     "parameter's type must be str, int, float, bool, list or dict (or a "
                     "Literal of values, for choices). Take a str and parse it in the pipeline."
+                    + _FORMAT_FOR.get(param_type, "")
                 )
 
         param = PipelineParameter(
@@ -657,7 +736,11 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
             default=marker.default,
             choices=choices,
             also_accepts=also_accepts,
+            format=marker.format,
         )
+        wrong_format = param.problem(f"{params_type.__name__}.{key}")
+        if wrong_format:
+            raise ValueError(wrong_format)
         # The manager checks the defaults it applies, so a wrong one refused every run
         # that did not override it, while `reflowfy test` ran with it.
         problem = None if marker.default is None else param.validate(marker.default)
@@ -1316,7 +1399,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
                 errors.append(reserved_parameter(param.name))
                 continue
             value = runtime_params.get(param.name)
-            error = param.validate(value)
+            error = param.problem(f"Parameter '{param.name}'") or param.validate(value)
             if error:
                 errors.append(error)
 
@@ -1443,11 +1526,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         return {"type": ", ".join(names)} if names else None
 
     def get_runtime_parameters(self) -> List[str]:
-        """
-        Return list of runtime parameter names.
-
-        Used by sources that have Jinja templates (e.g., Elasticsearch queries).
-        """
+        """The names of the pipeline's parameters."""
         return [p.name for p in self.get_all_parameters()]
 
     # Params the execution receives but no single job does (see ResolvedPlan).

@@ -355,6 +355,7 @@ def test_the_second_review_is_not_the_first_one_again(clone):
     again = clone.gate("run", "second-review", "--notes", "again.md")
     assert again.returncode == 1
     assert "is the first review again" in again.stdout
+    assert not list((clone.root / ".feature-gates").glob("second-review-rounds-*"))  # no round
     (clone.root / "again.md").write_text(
         f"Another reader. {report}\nran: the retry\nverdict: pass\n"
     )

@@ -15,6 +15,7 @@ import { viewOf } from '../lib/runAddress'
 import { isJobOver } from '../lib/states'
 import { Empty, Skeleton, StateBadge, stateLabel, useNow } from './bits'
 import { Segmented } from './controls'
+import { canChangeLimits, ChangeLimits } from './ChangeLimits'
 import type { SetSpot } from './ExecutionPanel'
 import { JobDetail } from './JobDetail'
 import { JobLogs } from './levels'
@@ -24,7 +25,7 @@ import { RunLink } from './RunLink'
 import { jobStates, Unread, UnreadValue } from './RunOverview'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 const JOB_PAGE = 20
@@ -288,6 +289,11 @@ export function ConfigurationTab({ e, unread }: { e: Execution; unread: boolean 
       <Card render={<section />} aria-labelledby="h-plan">
         <CardHeader>
           <CardTitle><h3 id="h-plan">Plan and limits</h3></CardTitle>
+          {canChangeLimits(e) && (
+            <CardAction>
+              <ChangeLimits e={e} />
+            </CardAction>
+          )}
         </CardHeader>
         <CardContent>
           <dl className="kv">

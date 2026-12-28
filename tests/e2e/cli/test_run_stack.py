@@ -74,6 +74,10 @@ def check_run_build_and_addresses(project: Any) -> None:
         said = " ".join(up.text.split())
         assert "The containers do not get ORDERS_TOKEN: put them in .env.pipelines and" in said
         assert "s3cret" not in said
+        below = project.path / "src"  # Compose finds the file above, and so does the note
+        assert "do not get ORDERS_TOKEN" in " ".join(
+            project.cli("run", "-d", cwd=below, env=env).text.split()
+        )
         api = _docker("compose", "-p", name, "port", "api", "8000", cwd=project.path)
         manager = _docker("compose", "-p", name, "port", "reflow-manager", "8001", cwd=project.path)
         api_port, manager_port = (a.rpartition(":")[2] for a in (api, manager))

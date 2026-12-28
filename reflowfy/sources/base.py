@@ -200,15 +200,6 @@ class BaseSource(ABC):
     def disconnect(self) -> None:
         """Forget the client this object holds (:meth:`filled` made a copy of a source)."""
 
-    def get_runtime_parameters(self) -> List[str]:
-        """
-        Extract runtime parameter names from configuration.
-
-        Returns:
-            List of parameter names used in templates
-        """
-        return list(parameter_resolver.extract_parameters(self.config))
-
     def split(self, runtime_params: Dict[str, Any]) -> "Iterator[BaseSource]":
         """Manager-side planning. Yield one narrowed source per job.
 
@@ -250,15 +241,10 @@ class BaseSource(ABC):
             lambda: literal(materialize_fetch(self.fetch(runtime_params, limit), self))
         )
 
-    @abstractmethod
     def health_check(self) -> bool:
-        """
-        Check if source is accessible and healthy.
-
-        Returns:
-            True if healthy, False otherwise
-        """
-        pass
+        """Whether the source can be reached, for your own code to ask: a run never calls it
+        (a failing ``fetch`` fails the job). True unless a source overrides it."""
+        return True
 
     def describe(self) -> Dict[str, Any]:
         """What the console shows of this source: its type and its settings, credentials
@@ -325,9 +311,6 @@ class AsyncSource(BaseSource):
         ...     async def fetch_async(self, runtime_params, limit=None):
         ...         async with httpx.AsyncClient() as client:
         ...             return (await client.get(self.config["url"])).json()
-        ...
-        ...     def health_check(self):
-        ...         return True
 
     Open clients inside ``fetch_async`` rather than at module level: ``reflowfy test``
     and local mode run each job on a new event loop.

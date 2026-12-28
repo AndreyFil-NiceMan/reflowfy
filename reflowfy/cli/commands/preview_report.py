@@ -15,15 +15,19 @@ from typing import Any, Dict, List, Optional, Tuple
 import reflowfy
 from rich.markup import escape
 
-from reflowfy.cli.utils import console, masked
+from reflowfy.cli.utils import console, error_text, masked
 from reflowfy.core.authoring_checks import HookResultError
-from reflowfy.core.exceptions import DestinationError, PipelineError, SkipRecord
+from reflowfy.core.exceptions import (
+    DestinationError,
+    PipelineError,
+    SkipRecord,
+    TransformationError,
+)
 from reflowfy.destinations.record import RecordDestinationError
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.core.start_buffer import StartRequest
 from reflowfy.execution.kept_records import KeptRecord
 from reflowfy.execution.transformation_runner import SKIPPED_MODE, AppliedStep
-from reflowfy.core.exceptions import TransformationError
 
 # Repr length beyond which a source/destination is truncated at verbosity 0.
 # A mock source's repr embeds every record it holds; dumping that before the
@@ -226,7 +230,7 @@ def describe_error(exc: BaseException) -> Dict[str, Any]:
     """Structured view of a failure, shared by the rich card and ``--json``."""
     info: Dict[str, Any] = {
         "type": type(exc).__name__,
-        "message": str(exc),
+        "message": error_text(exc),
     }
     if isinstance(exc, TransformationError):
         info["transformation"] = exc.transformation_name
@@ -235,7 +239,7 @@ def describe_error(exc: BaseException) -> Dict[str, Any]:
         info["culprit_index"] = exc.culprit_index
         info["culprit_record"] = exc.culprit_record
     if isinstance(exc, PipelineError) and exc.original_error is not None:
-        info["cause"] = f"{type(exc.original_error).__name__}: {exc.original_error}"
+        info["cause"] = f"{type(exc.original_error).__name__}: {error_text(exc.original_error)}"
     return info
 
 
@@ -358,7 +362,7 @@ def render_steps(report: BatchReport, opts: TestOptions, indent: str = "") -> No
     if isinstance(error, TransformationError):
         received = f"{error.records_in} records in" if error.records_in is not None else ""
         console.print(
-            f"{indent}  [red]✗[/red] [bold red]{error.transformation_name}[/bold red]  "
+            f"{indent}  [red]✗[/red] [bold red]{escape(error.transformation_name)}[/bold red]  "
             f"[red]{received} → failed[/red]"
         )
 
@@ -375,7 +379,7 @@ def _render_step_lines(totals: List[StepTotal], jobs: int, opts: TestOptions, in
         if step.mode == SKIPPED_MODE:
             # Shown whatever the verbosity: "why didn't my step run?" is the question.
             console.print(
-                f"{indent}  [dim]– {step.name}  not applied{some} "
+                f"{indent}  [dim]– {escape(step.name)}  not applied{some} "
                 f"(should_apply_transformation declined it)[/dim]"
             )
             continue
@@ -393,12 +397,12 @@ def _render_step_lines(totals: List[StepTotal], jobs: int, opts: TestOptions, in
             timing = f"  [dim]{step.duration * 1000:.1f}ms, {mode}[/dim]"
         marker = "[green]✓[/green]"
         line = (
-            f"{indent}  {marker} [bold]{step.name}[/bold]  "
+            f"{indent}  {marker} [bold]{escape(step.name)}[/bold]  "
             f"{step.records_in} → {step.records_out} records  ({change}){some}{timing}"
         )
         console.print(line)
         for reason, times in sorted((step.skip_reasons or {}).items(), key=lambda kv: -kv[1]):
-            console.print(f"{indent}    [dim]skipped {times}: {reason}[/dim]")
+            console.print(f"{indent}    [dim]skipped {times}: {escape(reason)}[/dim]")
         if step.kept:
             console.print(
                 f"{indent}    [yellow]set {len(step.kept)} failed record(s) aside "
@@ -433,13 +437,13 @@ def render_failure(exc: BaseException, opts: TestOptions, indent: str = "") -> N
         position = f"#{exc.step_index + 1} " if exc.step_index is not None else ""
         console.print(
             f"\n{indent}[bold red]❌ Transformation {position}failed:[/bold red] "
-            f"[bold]{exc.transformation_name}[/bold]"
+            f"[bold]{escape(exc.transformation_name)}[/bold]"
         )
     elif isinstance(exc, RecordDestinationError):
         # Its message names the destination, the record's position and the type; the
         # function's own exception follows, as the cause.
         console.print(f"\n{indent}[bold red]❌ Destination route failed[/bold red]")
-        console.print(f"{indent}   [red]{escape(f'{type(exc).__name__}: {exc}')}[/red]")
+        console.print(f"{indent}   [red]{escape(error_text(f'{type(exc).__name__}: {exc}'))}[/red]")
         if cause is not exc:
             console.print(f"{indent}   [dim]caused by[/dim]")
     elif isinstance(exc, PipelineError):
@@ -448,12 +452,12 @@ def render_failure(exc: BaseException, opts: TestOptions, indent: str = "") -> N
         console.print(f"\n{indent}[bold red]❌ Failed[/bold red]")
 
     # escape: a message holding [brackets] (e.g. "return [records]") lost them as markup.
-    console.print(f"{indent}   [red]{escape(f'{type(cause).__name__}: {cause}')}[/red]")
+    console.print(f"{indent}   [red]{escape(error_text(f'{type(cause).__name__}: {cause}'))}[/red]")
 
     if isinstance(exc, TransformationError):
         if isinstance(cause, SkipRecord):
             # The cause is the user's own text; the framework's message says what to do.
-            console.print(f"{indent}   [yellow]{escape(str(exc))}[/yellow]")
+            console.print(f"{indent}   [yellow]{escape(error_text(exc))}[/yellow]")
         if exc.records_in is not None:
             console.print(f"{indent}   [dim]received {exc.records_in} records[/dim]")
 
@@ -482,7 +486,7 @@ def render_failure(exc: BaseException, opts: TestOptions, indent: str = "") -> N
                 f"{indent}     [cyan]{escape(frame.filename)}:{frame.lineno}[/cyan] in {escape(frame.name)}"
             )
             if frame.line:
-                console.print(f"{indent}       [dim]{escape(frame.line.strip())}[/dim]")
+                console.print(f"{indent}       [dim]{escape(error_text(frame.line.strip()))}[/dim]")
         if opts.verbose == 0 and len(frames) > len(shown):
             console.print(f"{indent}     [dim](-v for the full traceback)[/dim]")
 
@@ -490,7 +494,9 @@ def render_failure(exc: BaseException, opts: TestOptions, indent: str = "") -> N
         console.print(f"\n{indent}   [dim]--- full traceback ---[/dim]")
         # escape: "No mapping found for [nope]" printed as "No mapping found for ".
         console.print(
-            escape("".join(traceback.format_exception(type(exc), exc, exc.__traceback__))),
+            escape(
+                error_text("".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+            ),
             style="dim",
         )
 
@@ -520,7 +526,7 @@ def render_params(params: Dict[str, Any], opts: TestOptions, indent: str = "") -
     console.print(f"\n{indent}[bold]🔧 runtime_params:[/bold]")
     shown = masked(params)
     for key in sorted(shown):
-        console.print(f"{indent}  [dim]{key}[/dim] = {escape(repr(shown[key]))}")
+        console.print(f"{indent}  [dim]{escape(key)}[/dim] = {escape(repr(shown[key]))}")
 
 
 def _render_failure_of(
@@ -542,7 +548,9 @@ def report_batch(report: BatchReport, opts: TestOptions, indent: str = "") -> No
         return
 
     for reason in report.jobs_dropped:
-        console.print(f"{indent}[yellow]⏭️  Job dropped by pipeline (SkipJob): {reason}[/yellow]")
+        console.print(
+            f"{indent}[yellow]⏭️  Job dropped by pipeline (SkipJob): {escape(reason)}[/yellow]"
+        )
     in_jobs = f" in {report.jobs} jobs" if report.jobs > 1 else ""
     console.print(f"{indent}[green]✓ Fetched {report.fetched} records{in_jobs}[/green]")
     if report.fetched == 0:
@@ -576,7 +584,7 @@ def render_starts(report: BatchReport, indent: str = "") -> None:
     verb = "production would start" if report.children else "would start"
     for request in report.started_pipelines:
         what = f"{request.record_count} records" if request.records is not None else "no records"
-        params = f", params {masked(request.params)}" if request.params else ""
+        params = f", params {escape(str(masked(request.params)))}" if request.params else ""
         console.print(f"{indent}[cyan]→ {verb} {request.pipeline} ({what}{params})[/cyan]")
 
 

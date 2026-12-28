@@ -300,6 +300,18 @@ class TestRedaction:
         # a reference is only a variable name, wherever it sits
         assert redact_config({"opts": {"$secret": "E"}}, ()) == {"opts": {"$secret": "E"}}
 
+    @pytest.mark.parametrize("key", ["api_keys", "tokens", "auth_tokens", "Password"])
+    def test_two_secrets_are_not_a_login(self, key: str) -> None:
+        # Any pair was read as (username, password): two api_keys showed the first one.
+        assert redact_config({key: ["live-1", "live-2"]}) == {key: [REDACTED, REDACTED]}
+        assert redact_config({"cred": {key: ("live-1", "live-2")}}, ("cred",)) == {
+            "cred": {key: [REDACTED, REDACTED]}
+        }
+
+    @pytest.mark.parametrize("key", ["auth", "basic_auth", "HTTP_AUTH"])
+    def test_a_login_keeps_its_username(self, key: str) -> None:
+        assert redact_config({"es": {key: ("bob", "pw")}}) == {"es": {key: ["bob", REDACTED]}}
+
     def test_a_declared_mapping_hides_every_value_but_a_public_headers(self) -> None:
         # Only credential-named keys used to be hidden: a literal X-Key header of an
         # id_based_api_source was shown by every route returning the job.

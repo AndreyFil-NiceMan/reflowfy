@@ -28,7 +28,9 @@ const RANGES: Record<string, { hours: number; label: string }> = {
   '7d': { hours: 24 * 7, label: 'Last 7 days' },
   '30d': { hours: 24 * 30, label: 'Last 30 days' },
 }
-const JOBS: Record<JobFilter, string> = { failed: 'With failed jobs', none: 'No jobs' }
+/** What a link may hold. The menu is one checkbox, for `some`: failed runs are found by their state. */
+const JOBS: Record<JobFilter, string> = { some: 'With jobs', none: 'No jobs', failed: 'With failed jobs' }
+const onlyWithJobs = (jobs: JobFilter[]) => jobs.join() === 'some'
 /** For each order: what the foot calls it, and the words for descending and ascending. */
 const SORTS: Record<RunSort, { name: string; desc: string; asc: string }> = {
   created_at: { name: 'start', desc: 'newest first', asc: 'oldest first' },
@@ -154,10 +156,16 @@ export function Executions() {
       if (name !== 'after') p.delete('after')
     }, name === 'id')
   /** Ticks a choice, or takes the tick away: of the choices as the last click left them. */
-  const toggle = (name: 'state' | 'trigger' | 'jobs', one: string) =>
+  const toggle = (name: 'state' | 'trigger', one: string) =>
     change((p) => {
       p.set(name, toggled<string>(picked(p)[name], one).join(','))
       if (!p.get(name)) p.delete(name)
+      p.delete('after')
+    })
+  const toggleWithJobs = () =>
+    change((p) => {
+      if (onlyWithJobs(picked(p).jobs)) p.delete('jobs')
+      else p.set('jobs', 'some')
       p.delete('after')
     })
   const pickPipelines = (next: (names: string[]) => string[]) =>
@@ -328,11 +336,11 @@ export function Executions() {
                 filter={{
                   on: jobs.length > 0,
                   onClear: () => set('jobs'),
-                  menu: (Object.keys(JOBS) as JobFilter[]).map((j) => (
-                    <Choice key={j} on={jobs.includes(j)} onChange={() => toggle('jobs', j)} count={counts && (counts.jobs[j] ?? 0)}>
-                      {JOBS[j]}
+                  menu: (
+                    <Choice on={onlyWithJobs(jobs)} onChange={toggleWithJobs} count={counts && (counts.jobs.some ?? 0)}>
+                      Only runs with jobs
                     </Choice>
-                  )),
+                  ),
                 }}
               />
               <ColumnHeader label="Records out" right sort={sortBy('records_out')} />

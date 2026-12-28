@@ -3,7 +3,7 @@
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Set, cast
+from typing import Any, Dict, List, Optional, cast
 
 from jinja2 import (
     BaseLoader,
@@ -15,7 +15,7 @@ from jinja2 import (
 from jinja2.exceptions import SecurityError
 from jinja2.sandbox import SandboxedEnvironment
 
-from reflowfy.core.literal import LiteralStr, literal
+from reflowfy.core.literal import LiteralStr, has_template, literal
 from reflowfy.core.secrets import SecretRef
 
 
@@ -32,19 +32,16 @@ class ExecutionContext:
     Contains:
     - Execution tracking IDs
     - Runtime parameters provided by user
-    - Metadata (timestamps, batch info, etc.)
+    - Timestamps, batch and retry numbers
 
-    Used by:
-    - API to track executions
-    - Workers to execute jobs
-    - Sources to resolve runtime parameters
+    Built by the planner for each job and by ``preview_runtime_params`` for a local test;
+    a worker gets it flattened (:func:`build_flat_runtime_params_from_metadata`).
     """
 
     execution_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     batch_id: Optional[str] = None
     pipeline_name: str = ""
     runtime_params: Dict[str, Any] = field(default_factory=_empty_params)
-    metadata: Dict[str, Any] = field(default_factory=_empty_params)
     created_at: datetime = field(
         default_factory=lambda: datetime.now(timezone.utc).replace(tzinfo=None)
     )
@@ -156,7 +153,7 @@ class ParameterResolver:
             return obj
 
         elif isinstance(obj, str):
-            if "{{" in obj or "{%" in obj:
+            if has_template(obj):
                 try:
                     template = self.env.from_string(obj)
                     # Marked, so a slice that carries the rendered config to a worker is
@@ -170,37 +167,6 @@ class ParameterResolver:
                     raise ValueError(f"Missing required parameter: {e}") from None
 
         return obj
-
-    def extract_parameters(self, obj: Any) -> set[str]:
-        """
-        Extract all parameter names from Jinja2 templates.
-
-        Args:
-            obj: Object to scan for parameters
-
-        Returns:
-            Set of parameter names used in templates
-        """
-        params: Set[str] = set()
-
-        if isinstance(obj, dict):
-            mapping = cast(Dict[Any, Any], obj)
-            for v in mapping.values():
-                params.update(self.extract_parameters(v))
-
-        elif isinstance(obj, list):
-            items = cast(List[Any], obj)
-            for item in items:
-                params.update(self.extract_parameters(item))
-
-        elif isinstance(obj, str):
-            if "{{" in obj:
-                import re
-
-                matches = re.findall(r"\{\{\s*(\w+)\s*\}\}", obj)
-                params.update(matches)
-
-        return params
 
 
 parameter_resolver = ParameterResolver()

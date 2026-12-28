@@ -6,7 +6,7 @@ Shared utilities live in `utils.py`.
 
 import typer
 from pathlib import Path
-from dotenv import load_dotenv
+from dotenv import find_dotenv, load_dotenv
 from typing import Any, List, Optional
 
 from typer.core import TyperGroup
@@ -81,11 +81,8 @@ def version_cmd() -> None:
     typer.echo(f"reflowfy {__version__}")
 
 
-env_path = Path(".") / ".env"
-if env_path.exists():
-    load_dotenv(dotenv_path=env_path)
-else:
-    load_dotenv()
+# usecwd: without it the search starts at this package, which may be in another project's .venv.
+load_dotenv(find_dotenv(usecwd=True))
 load_pipelines_env(Path("."))
 
 build.register(app)

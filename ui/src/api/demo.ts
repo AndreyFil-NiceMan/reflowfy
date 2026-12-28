@@ -8,7 +8,7 @@ import type { ExecutionFilters, JobFilter } from './executionQuery'
 import { ARCHIVE, DLQ, EXECUTIONS, PIPELINES, SCHEDULES, SEARCHABLE, errorsFor, foundIn, jobAt, rng, upcoming, uuid } from './mockData'
 import type { FailedRecord, RunCounts } from './schema'
 import { ActionError, commit, state, type Actions } from './state'
-import type { ArchivedDlqJob, DlqJob, Execution, ExecutionMode, HealthComponent, Job, JobState, RunOptions, Schedule } from './types'
+import type { ArchivedDlqJob, DlqJob, Execution, ExecutionMode, HealthComponent, Job, JobState, LimitChange, RunOptions, Schedule } from './types'
 
 function patchExecution(id: string, fn: (e: Execution) => Execution) {
   commit({ executions: state().executions.map((e) => (e.execution_id === id ? fn(e) : e)) })
@@ -53,6 +53,12 @@ async function resumeExecution(id: string) {
   const e = find(id)
   if (e.state !== 'paused') throw new ActionError(`Cannot resume a ${e.state} execution`)
   patchExecution(id, (x) => ({ ...x, state: 'running' }))
+}
+
+async function changeLimits(id: string, change: LimitChange) {
+  const e = find(id)
+  if (isOver(e.state)) throw new ActionError(`Execution is already ${e.state} (409)`)
+  patchExecution(id, (x) => ({ ...x, ...change }))
 }
 
 async function retryFailed(id: string, errorType: string | null = null): Promise<{ requeued: number }> {
@@ -271,6 +277,7 @@ export const demoActions: Actions = {
   cancelExecution,
   pauseExecution,
   resumeExecution,
+  changeLimits,
   retryFailed,
   retryFailedRecords,
   forceFail,
@@ -332,7 +339,7 @@ export const MOCK_SERVICES: HealthComponent[] = [
   { name: 'Postgres', status: 'ok', detail: '31 of 200 conns' },
 ]
 
-const byJobs = (e: Execution): JobFilter[] => [...(e.jobs.failed > 0 ? ['failed' as const] : []), ...(e.state === 'completed' && e.total_jobs === 0 ? ['none' as const] : [])]
+const byJobs = (e: Execution): JobFilter[] => [...(e.jobs.failed > 0 ? ['failed' as const] : []), e.state === 'completed' && e.total_jobs === 0 ? 'none' : 'some']
 
 /** The runs that pass every filter but the one named. */
 function mockPassing(all: Execution[], f: ExecutionFilters, now: number, but?: 'pipelines' | 'states' | 'triggers' | 'jobs'): Execution[] {
@@ -375,7 +382,7 @@ export function mockRunCounts(all: Execution[], f: ExecutionFilters, now: number
     pipelines: count('pipelines', (e) => [e.pipeline_name]),
     states: count('states', (e) => [e.state]),
     triggers: count('triggers', (e) => [e.triggered_by]),
-    jobs: { failed: 0, none: 0, ...count('jobs', byJobs) },
+    jobs: { failed: 0, none: 0, some: 0, ...count('jobs', byJobs) },
   }
 }
 
