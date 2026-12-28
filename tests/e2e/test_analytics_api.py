@@ -599,6 +599,7 @@ class TestTheListsOfRuns:
         assert ids(jobs="failed") == [runs["failed"]]
         assert ids(jobs="none") == [runs["empty"]]
         assert set(ids(jobs="failed,none")) == {runs["failed"], runs["empty"]}
+        assert set(ids(jobs="some")) == set(everything) - {runs["empty"]}
         assert ids(id=runs["one"][:8].upper()) == [runs["one"]]
         assert ids(id="%") == []
         assert set(ids(pipeline=["e2e_analytics_idle", "e2e_traces"])) == {
@@ -609,7 +610,8 @@ class TestTheListsOfRuns:
         counts = _get(api, counted, state="failed", **asked)
         assert counts["total"] == 1 and counts["pipelines"] == {PIPELINE: 1}
         assert sum(counts["states"].values()) == len(everything)
-        assert counts["states"]["paused"] == 1 and counts["jobs"] == {"failed": 1, "none": 0}
+        assert counts["states"]["paused"] == 1
+        assert counts["jobs"] == {"failed": 1, "none": 0, "some": 1}
         for wrong in ({"active_since": "1900-01-01T00:00:00"}, {"cursor": "no-cursor"}):
             assert api.get(path, params=wrong).status_code == 422, wrong
         for run_id, value in (("e1", 7), ("e\0", "2026-01-01")):

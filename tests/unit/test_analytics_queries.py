@@ -482,6 +482,15 @@ class TestRuns:
         assert row["parent_execution_id"] is None and "pw" not in row["error_message"]
         assert row["started_at"] is None
 
+    def test_the_runs_with_jobs_are_all_but_those_without(self) -> None:
+        queries, client = asking([])
+        queries.executions(WINDOW, RunFilters(jobs=("some",)), RunOrder(), None, limit=5, now=T0)
+        sql, parameters = client.asked[0]
+        without = "(state = {completed:String} AND total_jobs = 0)"
+        assert f"{{without_jobs:String}}) AND {without})" in sql
+        assert f"{{with_jobs:String}}) AND NOT {without})" in sql
+        assert (parameters["jobs"], parameters["with_jobs"]) == (["some"], "some")
+
     def test_a_list_in_another_order_goes_on_after_the_last_value(self) -> None:
         queries, client = asking([])
         order = RunOrder("jobs", descending=False)

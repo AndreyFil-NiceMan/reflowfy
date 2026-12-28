@@ -69,7 +69,8 @@ class RunCounts(Answer):
     pipelines: Dict[str, int]
     states: Dict[str, int]
     triggers: Dict[str, int]
-    # ``failed``: with one or more failed jobs; ``none``: completed without any.
+    # ``failed``: with one or more failed jobs; ``none``: completed without any;
+    # ``some``: every other run.
     jobs: Dict[str, int]
 
 

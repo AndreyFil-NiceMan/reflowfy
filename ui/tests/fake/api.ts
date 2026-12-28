@@ -621,7 +621,7 @@ const RUN_FACETS = {
   triggers: { asked: (c: Call) => several(c.query.triggered_by), of: (e: A.ExecutionRow) => (e.triggered_by ? [String(e.triggered_by)] : []) },
   jobs: {
     asked: (c: Call) => several(c.query.jobs),
-    of: (e: A.ExecutionRow) => [...(Number(e.jobs_failed) > 0 ? ['failed'] : []), ...(e.state === 'completed' && e.total_jobs === 0 ? ['none'] : [])],
+    of: (e: A.ExecutionRow) => [...(Number(e.jobs_failed) > 0 ? ['failed'] : []), e.state === 'completed' && e.total_jobs === 0 ? 'none' : 'some'],
   },
 }
 type Facet = keyof typeof RUN_FACETS

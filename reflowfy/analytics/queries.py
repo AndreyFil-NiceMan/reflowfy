@@ -30,6 +30,7 @@ from reflowfy.analytics.facts import SKIPPED
 from reflowfy.analytics.times import at, aware, iso, maybe_iso, to_ms
 from reflowfy.contracts.run_list import (
     WITH_FAILED_JOBS,
+    WITH_JOBS,
     WITHOUT_JOBS,
     RunFilters,
     RunGroup,
@@ -178,6 +179,7 @@ def _run_params(filters: RunFilters) -> Dict[str, Any]:
         "jobs": list(filters.jobs),
         "with_failed": WITH_FAILED_JOBS,
         "without_jobs": WITHOUT_JOBS,
+        "with_jobs": WITH_JOBS,
         "completed": ExecutionState.COMPLETED,
     }
 
@@ -661,7 +663,8 @@ WHERE {_IN_RANGE}
   AND (empty({{triggers:Array(String)}}) OR has({{triggers:Array(String)}}, triggered_by))
   AND (empty({{jobs:Array(String)}})
        OR (has({{jobs:Array(String)}}, {{with_failed:String}}) AND {_WITH_FAILED})
-       OR (has({{jobs:Array(String)}}, {{without_jobs:String}}) AND {_WITHOUT_JOBS})){after}
+       OR (has({{jobs:Array(String)}}, {{without_jobs:String}}) AND {_WITHOUT_JOBS})
+       OR (has({{jobs:Array(String)}}, {{with_jobs:String}}) AND NOT {_WITHOUT_JOBS})){after}
 ORDER BY {value} {way}, execution_id {way}
 LIMIT {{limit:UInt32}}""",
             params,
