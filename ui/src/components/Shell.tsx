@@ -8,7 +8,7 @@ import {
   Search,
   Sun,
 } from 'lucide-react'
-import { failedRecently, signOut, useStore } from '../api/store'
+import { signOut, useStore } from '../api/store'
 import { CommandPalette, Drawer } from './overlays'
 import { Later } from './Later'
 import { fetchTheRest, runPanel } from './parts'
@@ -69,7 +69,6 @@ export function Shell() {
   usePageScroll()
   const dark = useDark()
   const running = useStore((s) => s.executions.filter((e) => e.state === 'running' || e.state === 'pending').length)
-  const failing = useStore(failedRecently)
   // More than those read may be due.
   const dueMore = useStore((s) => s.dlq_unread > 0)
   const due = useStore((s) => s.dlq.filter((d) => Date.parse(d.scheduled_for) <= Date.now()).length)
@@ -159,13 +158,8 @@ export function Shell() {
           </SidebarGroup>
         </SidebarContent>
         <SidebarFooter className="gap-3 p-4 text-xs">
-          {(failing > 0 || source === 'mock' || stale) && (
+          {(source === 'mock' || stale) && (
             <div className="rail-foot grid gap-3 border-t pt-4">
-              {failing > 0 && (
-                <Link to="/executions?state=failed&range=6h" className="flex items-center gap-2 hover:text-foreground">
-                  <SidebarMenuBadge className="ml-0 bg-fail-soft text-fail">{failing}</SidebarMenuBadge> failed in the last 6 h
-                </Link>
-              )}
               {source === 'mock' && (
                 <p className="text-muted-foreground">
                   <b>Mock data.</b> There is no API behind this page, so every pipeline, number and error here is synthetic.

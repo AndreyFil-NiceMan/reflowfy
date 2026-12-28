@@ -2,7 +2,7 @@
 import { useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ArrowRight, CircleAlert, List, Pause, Play } from 'lucide-react'
-import { pipelineSummaries, dailyRuns, slowestSteps } from '../api/analytics'
+import { pipelineSummaries, dailyRuns, skipReasons, slowestSteps } from '../api/analytics'
 import { errorsExplorer } from '../api/errorsOfRuns'
 import { rangeAllowed, type RangeKey } from '../lib/range'
 import * as historyRead from '../api/history'
@@ -15,7 +15,7 @@ import type { Execution, Pipeline } from '../api/types'
 import { useHistory } from '../api/useHistory'
 import { useAddressParams } from '../lib/addressParams'
 import { stringify } from '../lib/exactJson'
-import { ago, countdown, cronText, dayClock, duration, num, plural, rate, stepModeLabel, triggerLabel } from '../lib/format'
+import { ago, countdown, cronText, dayClock, duration, num, plural, rate, scheduleOf, stepModeLabel, triggerLabel } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { lastRunState, nextSchedule, noRoute, type LastRun } from '../lib/pipelines'
 import { lengthOf, startedAt } from '../lib/timeline'
@@ -39,6 +39,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 /** Its recent runs: the rates are over all of them. */
 const RUNS_READ = 50
+const SKIPS_SHOWN = 8
 
 /** `lastRuns`: as the list shows them, so the two agree. */
 export function PipelinePanel({ name, lastRuns, onClose }: { name: string | undefined; lastRuns: LastRuns; onClose: () => void }) {
@@ -244,6 +245,7 @@ function RunsTable({ page, show, none }: { page: RunsPage; show: number; none: s
           <TableHead scope="col">Started</TableHead>
           <TableHead scope="col">Jobs</TableHead>
           <TableHead scope="col" className="text-right">Records out</TableHead>
+          <TableHead scope="col" className="text-right">Took</TableHead>
           <TableHead scope="col">State</TableHead>
         </TableRow>
       </TableHeader>
@@ -254,12 +256,16 @@ function RunsTable({ page, show, none }: { page: RunsPage; show: number; none: s
               <RunLink id={r.execution_id} className="primary-cell" onClick={(ev) => ev.stopPropagation()}>
                 {dayClock(startedAt(r))}
               </RunLink>
-              <span className="sub">{triggerLabel(r.triggered_by)}</span>
+              <span className="sub">{[triggerLabel(r.triggered_by), scheduleOf(r.execution_id)].filter(Boolean).join(' · ')}</span>
             </TableCell>
             <TableCell style={{ minWidth: 160 }}>
               <JobsCell e={r} />
             </TableCell>
             <TableCell className="text-right num">{r.records_known ? num(r.records_out) : <span className="dim">—</span>}</TableCell>
+            <TableCell className="text-right num">
+              {r.state === 'pending' ? <span className="dim">—</span> : duration(lengthOf(r, serverNow()))}
+              {!r.completed_at && r.state !== 'pending' && <span className="sub">so far</span>}
+            </TableCell>
             <TableCell>
               <StateBadge state={r.state} />
             </TableCell>
@@ -427,16 +433,18 @@ function PipelineHistory({ p }: { p: Pipeline }) {
   const read = useHistory(
     `pipeline ${name} ${range}`,
     async () => {
-      const [days, steps, errors] = await Promise.all([
+      const [days, steps, skips, errors] = await Promise.all([
         historyRead.daily(name, range, maxDays),
         historyRead.steps(name, range, maxDays),
+        historyRead.skipReasons(name, range, maxDays),
         historyRead.pipelineErrors(name, range, maxDays),
       ])
-      return { days, steps, errors: errors.slice(0, 4) }
+      return { days, steps, skips, errors: errors.slice(0, 4) }
     },
     () => ({
       days: dailyRuns(p, range),
       steps: slowestSteps(p, range),
+      skips: skipReasons(p, range),
       errors: errorsExplorer(executions, range).filter((r) => r.pipelines.includes(name)).slice(0, 4),
     }),
     history,
@@ -476,7 +484,7 @@ function PipelineHistory({ p }: { p: Pipeline }) {
       </>
     )
   }
-  const { days, steps, errors } = read.data
+  const { days, steps, skips, errors } = read.data
   const totalJobs = days.reduce((a, d) => a + d.jobs, 0)
   const totalFailed = days.reduce((a, d) => a + d.failed, 0)
   const maxP95 = Math.max(1, ...steps.map((s) => s.p95_ms))
@@ -529,6 +537,24 @@ function PipelineHistory({ p }: { p: Pipeline }) {
             </TableBody>
           </Table>
         </Card>
+        {skips.length > 0 && (
+          <Card className="gap-1 pb-1" render={<section />} aria-labelledby="h-skips">
+            <CardHeader>
+              <CardTitle><h3 id="h-skips">Why records were skipped</h3></CardTitle>
+              <CardDescription>Most frequent first</CardDescription>
+            </CardHeader>
+            <ul className="err-list">
+              {skips.slice(0, SKIPS_SHOWN).map((s) => (
+                <li key={`${s.step}:${s.reason}`}>
+                  <span className="wrap-anywhere">{s.reason || 'No reason given'}</span>
+                  <span className="num">{plural(s.count, s.step === null ? 'whole job' : 'record')}</span>
+                  <span className="sub">{s.step ?? 'SkipJob'} · last {ago(s.last_seen)}</span>
+                </li>
+              ))}
+            </ul>
+            {skips.length > SKIPS_SHOWN && <p className="empty">{plural(skips.length - SKIPS_SHOWN, 'more reason')}</p>}
+          </Card>
+        )}
         <div className="grid gap-5">
           <Card render={<section />} aria-labelledby="h-trend">
             <CardHeader>

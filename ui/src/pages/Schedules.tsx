@@ -5,13 +5,14 @@ import type { Schedule } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, StateBadge, useNow } from '../components/bits'
 import { Segmented } from '../components/controls'
-import { PauseSchedule, useResume } from '../components/PauseSchedule'
+import { PauseSchedule, TickedSchedules, useResume } from '../components/PauseSchedule'
 import { RunLink } from '../components/RunLink'
 import { SchedulePanel } from '../components/SchedulePanel'
 import { useAddressParams } from '../lib/addressParams'
 import { ago, countdown, cronText, dayClock } from '../lib/format'
 import { lastRunState, scheduleStanding } from '../lib/pipelines'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Card } from '@/components/ui/card'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -36,8 +37,16 @@ export function Schedules() {
   // What runs next is first; those that do not run are last.
   const rows = schedules
     .filter((s) => filter === 'all' || scheduleStanding(s) === filter)
-    .filter((s) => `${idOf(s)} ${s.description}`.toLowerCase().includes(text))
+    .filter((s) => `${idOf(s)} ${s.description} ${s.paused_reason ?? ''}`.toLowerCase().includes(text))
     .sort((a, b) => ORDER[scheduleStanding(a)] - ORDER[scheduleStanding(b)] || Date.parse(a.next_run_at) - Date.parse(b.next_run_at))
+  // Kept while the list is narrowed, so that several searches can add to it.
+  const [picked, setPicked] = useState<string[]>([])
+  const canTick = (s: Schedule) => scheduleStanding(s) !== 'undeclared'
+  const ticked = schedules.filter((s) => canTick(s) && picked.includes(idOf(s)))
+  const shown = rows.filter(canTick)
+  const shownTicked = shown.filter((s) => ticked.includes(s)).length
+  const tick = (some: Schedule[], on: boolean) =>
+    setPicked((all) => (on ? [...new Set([...all, ...some.map(idOf)])] : all.filter((id) => !some.some((s) => idOf(s) === id))))
   const activeBeside = (s: Schedule) => schedules.filter((x) => x.pipeline_name === s.pipeline_name && x !== s && scheduleStanding(x) === 'active').length
 
   return (
@@ -49,8 +58,8 @@ export function Schedules() {
 
       <Card render={<section />} aria-label="Schedules" className="[&>[data-slot=table-container]]:border-t-0!" data-guide="schedules">
         <div className="filters" role="search">
-          <InputGroup className="w-72">
-            <InputGroupInput placeholder="Pipeline or schedule" aria-label="Filter schedules" value={q} onChange={(e) => setQ(e.target.value)} />
+          <InputGroup className="w-80">
+            <InputGroupInput placeholder="Pipeline, schedule or pause reason" aria-label="Filter schedules" value={q} onChange={(e) => setQ(e.target.value)} />
             <InputGroupAddon>
               <Search aria-hidden="true" />
             </InputGroupAddon>
@@ -65,6 +74,7 @@ export function Schedules() {
               { value: 'paused', label: 'Paused', count: count('paused') },
             ]}
           />
+          {ticked.length > 0 && <TickedSchedules ticked={ticked} hidden={ticked.length - shownTicked} onLeft={(left) => setPicked(left.map(idOf))} />}
         </div>
         {rows.length === 0 ? (
           <Empty title={schedules.length === 0 ? 'No pipeline has a schedule' : filter === 'paused' && !text ? 'No schedule is paused' : 'No schedule matches'} />
@@ -72,7 +82,19 @@ export function Schedules() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead scope="col">Schedule</TableHead>
+                <TableHead scope="col">
+                  <span className="flex items-center gap-3">
+                    {shown.length > 0 && (
+                      <Checkbox
+                        aria-label="Select every schedule shown"
+                        checked={shownTicked === shown.length}
+                        indeterminate={shownTicked > 0 && shownTicked < shown.length}
+                        onCheckedChange={(on) => tick(shown, on)}
+                      />
+                    )}
+                    Schedule
+                  </span>
+                </TableHead>
                 <TableHead scope="col">Repeats</TableHead>
                 <TableHead scope="col">Next run</TableHead>
                 <TableHead scope="col">Last run</TableHead>
@@ -87,10 +109,16 @@ export function Schedules() {
                 return (
                   <TableRow key={idOf(s)} className="h-12 cursor-pointer data-open:bg-(--main-soft)" data-open={s === open || undefined} onClick={() => show(s)}>
                     <TableCell>
-                      <button type="button" className="primary-cell cursor-pointer hover:underline" aria-haspopup="dialog">
-                        {s.pipeline_name}
-                      </button>
-                      <span className="ml-2 text-muted-foreground">{s.schedule_name}</span>
+                      <span className="flex items-center">
+                        {/* A click beside the box must not open the schedule. */}
+                        <span className="-my-3 -ml-3 flex w-10 py-3 pl-3" onClick={(e) => e.stopPropagation()}>
+                          {canTick(s) && <Checkbox aria-label={`Select ${idOf(s)}`} checked={ticked.includes(s)} onCheckedChange={(on) => tick([s], on)} />}
+                        </span>
+                        <button type="button" className="primary-cell cursor-pointer hover:underline" aria-haspopup="dialog">
+                          {s.pipeline_name}
+                        </button>
+                        <span className="ml-2 text-muted-foreground">{s.schedule_name}</span>
+                      </span>
                     </TableCell>
                     <TableCell>{cronText(s.cron)}</TableCell>
                     <TableCell>

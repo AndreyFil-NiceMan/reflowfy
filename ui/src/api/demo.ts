@@ -208,6 +208,12 @@ async function resumeSchedules(pipeline: string, schedule: string | null): Promi
   return changed
 }
 
+async function changeSchedules(picked: Schedule[], reason: string | null) {
+  let changed = 0
+  for (const s of picked) changed += await (reason === null ? resumeSchedules(s.pipeline_name, s.schedule_name) : pauseSchedules(s.pipeline_name, s.schedule_name, reason))
+  return { changed, refused: [] }
+}
+
 function syncPipelineSchedules() {
   commit({
     pipelines: state().pipelines.map((p) => ({
@@ -300,6 +306,7 @@ export const demoActions: Actions = {
   runFound: async (name, found, params, opts) => newRun(name, { ...params, records: Array(found.records).fill({}) }, opts),
   pauseSchedules,
   resumeSchedules,
+  changeSchedules,
   cancelDlq,
   dispatchDlq,
   scheduleDlq,

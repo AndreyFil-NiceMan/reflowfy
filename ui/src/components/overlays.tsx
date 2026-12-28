@@ -23,7 +23,14 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const [manager] = useState(createToastManager)
   const say = useCallback<Say>(
     (kind, text) => {
-      manager.add({ type: kind === 'ok' ? 'success' : 'error', title: text, timeout: kind === 'ok' ? 5000 : 8000 })
+      // One with a link stays until it is closed or its link is followed: for a run that was just started
+      // it is the only way there.
+      const lasting = typeof text !== 'string'
+      const id = manager.add({
+        type: kind === 'ok' ? 'success' : 'error',
+        title: lasting ? <span onClick={(e) => (e.target as Element).closest('a') && manager.close(id)}>{text}</span> : text,
+        timeout: lasting ? 0 : kind === 'ok' ? 5000 : 8000,
+      })
     },
     [manager],
   )

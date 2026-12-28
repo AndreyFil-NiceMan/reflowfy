@@ -37,6 +37,22 @@ export function slowestSteps(p: Pipeline, range: RangeKey): StepRow[] {
   return rows.sort((a, b) => b.p95_ms - a.p95_ms)
 }
 
+/** GET /analytics/pipelines/{name}/skip-reasons: adds up to what `slowestSteps` says was skipped. */
+export function skipReasons(p: Pipeline, range: RangeKey): A.SkipReason[] {
+  return slowestSteps(p, range)
+    .filter((s) => s.skipped > 0)
+    .flatMap((s) => {
+      const most = Math.ceil(s.skipped * 0.8)
+      return [
+        { step: s.step, reason: 'test tenant', count: most },
+        { step: s.step, reason: 'invalid data.phone: string_pattern_mismatch', count: s.skipped - most },
+      ]
+    })
+    .filter((s) => s.count > 0)
+    .map((s, i) => ({ ...s, last_seen: new Date(NOW - (i + 1) * 260_000).toISOString() }))
+    .sort((a, b) => b.count - a.count)
+}
+
 /** GET /analytics/pipelines/{name}/timeseries?metric=jobs|failures&interval=1d */
 export function dailyRuns(p: Pipeline, range: RangeKey): DailyRow[] {
   const r = rng(hash(p.name + 'daily' + range))

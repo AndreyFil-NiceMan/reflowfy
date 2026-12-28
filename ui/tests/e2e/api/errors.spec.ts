@@ -50,7 +50,7 @@ test.describe('the last 24 hours of the manager', () => {
     await expect(cells(page, 'KeyError').nth(5)).toHaveText('last 20 min agofirst 5 h ago · 3 runs')
     await expect(rowOf(page, 'DestinationError')).toContainText('1 run')
     await expect(rowOf(page, 'DestinationError')).not.toContainText('never retried')
-    await expect(rowOf(page, 'DestinationError').getByRole('link')).toHaveText(['orders_sync'])
+    await expect(rowOf(page, 'DestinationError').getByRole('link')).toHaveText(['orders_sync', '1 run'])
     await expect(rowOf(page, 'KeyError').getByRole('link', { name: 'enrich_users' })).toHaveAttribute('href', '#/pipelines/enrich_users')
     expect(asked(api).at(-1)!.query).toEqual({ since: new Date(NOW - 24 * HOUR).toISOString(), parts: '24' })
 
@@ -175,6 +175,8 @@ test.describe('with history', () => {
     await expect(rowOf(page, 'DestinationError')).toContainText('last 5 min agofirst 5 d ago · 3 runs')
     await expect(rowOf(page, 'DestinationError').getByRole('link', { name: 'Open a failing job' })).toHaveAttribute('href', '#/errors?run=e-2&view=errors&job=j-2')
     await expect(rowOf(page, 'KeyError').getByRole('link', { name: 'Open a failing job' })).toHaveCount(0)
+    const runs = rowOf(page, 'DestinationError').getByRole('link', { name: '3 runs' })
+    await expect(runs).toHaveAttribute('href', /^#\/executions\?pipeline=orders_sync.*&jobs=failed&range=24h$/)
     await expect(section(page).getByRole('columnheader', { name: 'Per hour' })).toBeVisible()
     expect(read(api)[0].query).toEqual({ from: new Date(NOW - 24 * HOUR).toISOString(), parts: '24' })
 

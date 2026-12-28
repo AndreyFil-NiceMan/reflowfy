@@ -1,6 +1,6 @@
 import type { Locator, Page } from '@playwright/test'
 import { ago, errorGroup, execution, history, purgedRun, stats, type FakeApi } from '../../fake/api'
-import { expect, open, test, titled } from '../fixtures'
+import { expect, open, stopClocks, test, titled } from '../fixtures'
 import { painted } from '../bars'
 
 type Run = ReturnType<typeof execution>
@@ -93,7 +93,7 @@ test.describe('a run that is', () => {
     await expect(jobs(page)).toContainText('1 retry scheduled by job_retry')
     await expect(fact(page, 'Started')).toContainText('4 min ago')
     await expect(fact(page, 'Running for')).toContainText(/4m \d\ds/)
-    await expect(fact(page, 'Running for')).toContainText('distributed')
+    await expect(fact(page, 'Running for')).toContainText('done at about')
     await expect(fact(page, 'Records in')).toContainText('43.2k')
     await expect(fact(page, 'Records in')).toContainText('from SqlSource')
     await expect(fact(page, 'Records out')).toContainText('to KafkaDestination')
@@ -180,13 +180,33 @@ test.describe('a run that is', () => {
     await expect(errors).toContainText('1,234 failed jobs')
     // The first three; the rest is a tab away.
     await expect(errors.getByRole('listitem')).toHaveCount(3)
-    await expect(errors.getByRole('listitem').nth(1)).toContainText('KeyError1 jobmessage 1')
+    await expect(errors.getByRole('listitem').nth(1)).toContainText('KeyError1 job message 1')
     await expect(fact(page, 'Took')).toContainText('10m 00s')
     await expect(fact(page, 'Took')).toContainText('local')
+    await errors.getByRole('button', { name: /^KeyError/ }).click()
+    await expect(page).toHaveURL(/view=jobs&jstate=failed&jerr=KeyError$/)
+    await expect(shown(page).getByRole('table')).toBeVisible()
+    await panel(page).getByRole('tab', { name: 'Overview' }).click()
     await errors.getByRole('button', { name: 'All errors' }).click()
     await expect(page).toHaveURL(/view=errors$/)
     await expect(shown(page).getByRole('heading', { level: 3 })).toHaveText(['DestinationError', 'KeyError', 'TimeoutError', 'ValueError'])
   })
+
+  for (const [hours, says] of [
+    // 10 of 40 jobs in that time, so three times as long again.
+    [1, /done at about 15:00$/],
+    [6, /done at about Tomorrow 06:00$/],
+    [20, /done at about 20 Dec 00:00, in 3 d$/],
+  ] as const) {
+    test(`after ${hours} h, says when it should end, with the day when that is not today`, async ({ page, api, server }) => {
+      await stopClocks(page, api, Date.parse('2026-12-17T12:00:00Z'))
+      const begun = new Date(Date.parse('2026-12-17T12:00:00Z') - hours * 3_600_000).toISOString().replace('Z', '')
+      const pace = Array<number>(30).fill(10 / (hours * 60))
+      run(api, { state: 'running', created_at: begun, started_at: begun, total_jobs: 40, jobs_dispatched: 20, jobs_completed: 10, jobs_failed: 0, deduplicated_jobs: 0 }, { jobs_per_minute: pace })
+      await open(page, `/executions?run=${RUN}`, server)
+      await expect(fact(page, 'Running for')).toContainText(says)
+    })
+  }
 
   test('failed while it was planned can only be started again', async ({ page, api, server }) => {
     run(api, { ...EMPTY, state: 'failed', plan_complete: false, completed_at: ago(1), error_message: 'The manager stopped while planning this execution; run it again' }, { jobs_cancelled: 3 })

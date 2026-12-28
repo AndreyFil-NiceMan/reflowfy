@@ -119,6 +119,25 @@ test.describe('Its runs', () => {
     await expect(section(page, 'Runs')).toBeVisible()
   })
 
+  test('say how long each took and which schedule started it', async ({ page, api, server }) => {
+    api.db.executions = [
+      execution({ execution_id: 'sched-nightly-0a1b2c3d', triggered_by: 'schedule', state: 'completed', created_at: ago(20), started_at: ago(20), completed_at: ago(5) }),
+      execution({ execution_id: 'e-goes', state: 'running', created_at: ago(30), started_at: ago(30), completed_at: null }),
+      execution({ execution_id: 'e-waits', state: 'pending', created_at: ago(40), started_at: null, completed_at: null }),
+    ]
+    await open(page, '/pipelines/orders_sync?tab=runs', server)
+    const rows = section(page, 'Runs').getByRole('row')
+    await expect(rows.nth(0)).toContainText('Took')
+    await expect(rows.nth(1)).toContainText('Schedule · nightly')
+    await expect(rows.nth(1).getByRole('cell').nth(3)).toHaveText('15m 00s')
+    await expect(rows.nth(2).getByRole('cell').nth(3)).toHaveText(/^30m \d\dsso far$/)
+    await expect(rows.nth(3).getByRole('cell').nth(3)).toHaveText('—')
+
+    await open(page, '/executions?run=sched-nightly-0a1b2c3d', server)
+    await expect(page.getByRole('dialog', { name: 'orders_sync' })).toContainText('Schedule · nightly')
+    await expect(page.getByRole('row', { name: /0a1b2c3d/, includeHidden: true })).toContainText('Schedulenightly')
+  })
+
   test('open over the panel, and close back to it', async ({ page, server }) => {
     await open(page, '/pipelines/orders_sync?tab=runs', server)
     const rows = section(page, 'Runs').getByRole('row')

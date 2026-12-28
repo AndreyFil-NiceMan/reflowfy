@@ -6,7 +6,7 @@ import { call } from '../api/client'
 import { useErrorGroups, useStore, useWatchExecution } from '../api/store'
 import type { Execution } from '../api/types'
 import { useHistory } from '../api/useHistory'
-import { short, shortId, triggerLabel } from '../lib/format'
+import { short, scheduleOf, shortId, triggerLabel } from '../lib/format'
 import { noJobs } from '../lib/noJobs'
 import { closeRun, viewOf, type RunView } from '../lib/runAddress'
 import { startedAt } from '../lib/timeline'
@@ -65,7 +65,7 @@ export function ExecutionPanel() {
             <StateBadge state={run.state} />
             {(e ? noJobs(e) === 'none' : run.state === 'completed' && !run.total_jobs) && <NoJobsTag />}
             {e && e.records_failed > 0 && <FailedRecordsTag count={e.records_failed} />}
-            <span>{triggerLabel(run.triggered_by ?? null)}</span>
+            <span>{[triggerLabel(run.triggered_by ?? null), scheduleOf(run.execution_id)].filter(Boolean).join(' · ')}</span>
             {(run.depth ?? 0) > 0 && <Badge variant="secondary">depth {run.depth}</Badge>}
             <CopyText text={run.execution_id}>
               <span className="mono">{shortId(run.execution_id)}</span>

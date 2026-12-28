@@ -141,6 +141,26 @@ test.describe('the performance of a pipeline', () => {
   const trend = (page: Page) => page.getByRole('region', { name: /^Job attempts per/ })
   const bars = (page: Page) => trend(page).getByRole('img').locator('span')
 
+  test('says why records were skipped, whole jobs too, and nothing when none were', async ({ page, api, server }) => {
+    const reason = (step: string | null, reason: string, count: number): A.SkipReason => ({ step, reason, count, last_seen: at(-5 * 60_000) })
+    api.db.history = history({
+      skips: { orders_sync: { records: [reason('stamp', 'test tenant', 1200), ...Array.from({ length: 8 }, (_, i) => reason('stamp', `r${i}`, 8 - i))], jobs: [reason(null, '', 30)] } },
+    })
+    await now(page, api)
+    await open(page, PERFORMANCE, server)
+    const skips = page.getByRole('region', { name: 'Why records were skipped' })
+    await expect(skips.getByRole('listitem')).toHaveCount(8)
+    await expect(skips.getByRole('listitem').nth(0)).toHaveText('test tenant1,200 recordsstamp · last 5 min ago')
+    await expect(skips.getByRole('listitem').nth(1)).toHaveText('No reason given30 whole jobsSkipJob · last 5 min ago')
+    await expect(skips).toContainText('2 more reasons')
+    expect(api.sent('GET', /\/skip-reasons$/)[0].query).toHaveProperty('from')
+
+    api.db.history.skips = {}
+    await page.getByRole('group', { name: 'Time range' }).getByRole('button', { name: '24 h' }).click()
+    await expect(skips).toBeHidden()
+    await expect(steps(page)).toBeVisible()
+  })
+
   test('says how each step ran and how long it took', async ({ page, api, server }) => {
     const step = (name: string, mode: string, p95_ms: number, over: Partial<A.StepHistory> = {}): A.StepHistory => ({ step: name, mode, runs: 12, p50_ms: 20, p95_ms, p99_ms: 65_000, records_in: 400, records_out: 400, records_skipped: 0, skip_rate: 0, ...over })
     api.db.history = history({

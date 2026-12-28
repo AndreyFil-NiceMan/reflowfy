@@ -1,6 +1,7 @@
 // Pausing and resuming a schedule, from its row or its panel: a small form under the button, not a dialog over the page.
 import { useState, type FormEvent, type ReactElement, type ReactNode } from 'react'
-import { failure, pauseSchedules, resumeSchedules } from '../api/store'
+import { Pause, Play } from 'lucide-react'
+import { changeSchedules, failure, pauseSchedules, resumeSchedules } from '../api/store'
 import type { Schedule } from '../api/types'
 import { num, plural } from '../lib/format'
 import { REASON_MAX } from '../lib/runForm'
@@ -13,28 +14,21 @@ import { useToast } from './overlays'
 
 const many = (n: number) => plural(n, 'schedule')
 
-/** `others`: how many more schedules of its pipeline are active, which the same click can pause. */
-export function PauseSchedule({ schedule: s, others, button, children }: { schedule: Schedule; others: number; button: ReactElement; children: ReactNode }) {
+/** The form under a pause button. `pause` throws when it was refused: the form then stays, with what
+ * was typed, for another try. */
+function PauseForm({ title, about, extra, button, children, onOpen, pause }: { title: string; about?: ReactNode; extra?: ReactNode; button: ReactElement; children: ReactNode; onOpen?: () => void; pause: (reason: string) => Promise<void> }) {
   const toast = useToast()
   const [open, setOpen] = useState(false)
   const [reason, setReason] = useState('')
-  const [all, setAll] = useState(false)
   const [busy, setBusy] = useState(false)
   const length = [...reason.trim()].length
   const tooLong = length > REASON_MAX
-  const pause = (e: FormEvent) => {
+  const submit = (e: FormEvent) => {
     e.preventDefault()
     if (busy || tooLong) return
     setBusy(true)
-    pauseSchedules(s.pipeline_name, all ? null : s.schedule_name, reason.trim())
-      .then(
-        (n) => {
-          setOpen(false)
-          toast('ok', `${many(n)} paused. Manual runs still work.`)
-        },
-        // The form stays, with what was typed, for another try.
-        (err: unknown) => toast('fail', failure(err)),
-      )
+    pause(reason.trim())
+      .then(() => setOpen(false), (err: unknown) => toast('fail', failure(err)))
       .finally(() => setBusy(false))
   }
   return (
@@ -44,16 +38,15 @@ export function PauseSchedule({ schedule: s, others, button, children }: { sched
         setOpen(o)
         if (o) {
           setReason('')
-          setAll(false)
+          onOpen?.()
         }
       }}
     >
       <PopoverTrigger render={button}>{children}</PopoverTrigger>
       <PopoverContent align="end" className="w-80 p-4">
-        <form className="grid gap-4" onSubmit={pause}>
-          <PopoverTitle>
-            Pause {s.pipeline_name} / {s.schedule_name}
-          </PopoverTitle>
+        <form className="grid gap-4" onSubmit={submit}>
+          <PopoverTitle>{title}</PopoverTitle>
+          {about}
           <Field>
             <FieldLabel htmlFor="pause-reason">
               Reason <span className="font-normal text-muted-foreground">optional</span>
@@ -72,12 +65,7 @@ export function PauseSchedule({ schedule: s, others, button, children }: { sched
               </FieldError>
             )}
           </Field>
-          {others > 0 && (
-            <label className="flex items-center gap-2">
-              <Checkbox checked={all} onCheckedChange={setAll} />
-              {others === 1 ? 'Also its other schedule' : `Also its ${others} other schedules`}
-            </label>
-          )}
+          {extra}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)}>
               Cancel
@@ -89,6 +77,90 @@ export function PauseSchedule({ schedule: s, others, button, children }: { sched
         </form>
       </PopoverContent>
     </Popover>
+  )
+}
+
+/** `others`: how many more schedules of its pipeline are active, which the same click can pause. */
+export function PauseSchedule({ schedule: s, others, button, children }: { schedule: Schedule; others: number; button: ReactElement; children: ReactNode }) {
+  const toast = useToast()
+  const [all, setAll] = useState(false)
+  return (
+    <PauseForm
+      title={`Pause ${s.pipeline_name} / ${s.schedule_name}`}
+      button={button}
+      onOpen={() => setAll(false)}
+      extra={
+        others > 0 && (
+          <label className="flex items-center gap-2">
+            <Checkbox checked={all} onCheckedChange={setAll} />
+            {others === 1 ? 'Also its other schedule' : `Also its ${others} other schedules`}
+          </label>
+        )
+      }
+      pause={async (reason) => {
+        const n = await pauseSchedules(s.pipeline_name, all ? null : s.schedule_name, reason)
+        toast('ok', `${many(n)} paused. Manual runs still work.`)
+      }}
+    >
+      {children}
+    </PauseForm>
+  )
+}
+
+const nameOf = (s: Schedule) => `${s.pipeline_name} / ${s.schedule_name}`
+
+/** What can be done with the ticked schedules. `hidden`: how many of them the list does not show now.
+ * `onLeft`: those that are to stay ticked. */
+export function TickedSchedules({ ticked, hidden, onLeft }: { ticked: Schedule[]; hidden: number; onLeft: (left: Schedule[]) => void }) {
+  const toast = useToast()
+  const [busy, setBusy] = useState(false)
+  const active = ticked.filter((s) => !s.paused)
+  const paused = ticked.filter((s) => s.paused)
+  /** Those refused stay ticked, for another try. */
+  const change = async (picked: Schedule[], reason: string | null) => {
+    const { changed, refused } = await changeSchedules(picked, reason)
+    if (changed > 0) toast('ok', reason === null ? `${many(changed)} resumed. Each runs at its next cron time, not at once.` : `${many(changed)} paused. Manual runs still work.`)
+    if (refused.length > 0) toast('fail', `${many(refused.length)} not ${reason === null ? 'resumed' : 'paused'}: ${refused.map((r) => `${nameOf(r.schedule)} (${r.why})`).join(', ')}`)
+    onLeft(refused.map((r) => r.schedule))
+  }
+  return (
+    <div className="ml-auto flex items-center gap-2" role="group" aria-label="Ticked schedules">
+      <span className="num text-sm text-muted-foreground">
+        {num(ticked.length)} selected{hidden > 0 && `, ${num(hidden)} not shown`}
+      </span>
+      {active.length > 0 && (
+        <PauseForm
+          title={`Pause ${many(active.length)}`}
+          about={
+            <ul className="max-h-40 overflow-y-auto text-xs text-muted-foreground">
+              {active.map((s) => (
+                <li key={nameOf(s)}>{nameOf(s)}</li>
+              ))}
+            </ul>
+          }
+          button={<Button size="sm" />}
+          pause={(reason) => change(active, reason)}
+        >
+          <Pause /> Pause {num(active.length)}
+        </PauseForm>
+      )}
+      {paused.length > 0 && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true)
+            void change(paused, null).finally(() => setBusy(false))
+          }}
+        >
+          <Play /> Resume {num(paused.length)}
+        </Button>
+      )}
+      <Button variant="ghost" size="sm" onClick={() => onLeft([])}>
+        Clear
+      </Button>
+    </div>
   )
 }
 

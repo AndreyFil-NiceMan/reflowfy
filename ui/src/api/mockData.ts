@@ -391,7 +391,7 @@ const RUNS: RunSeed[] = [
   { pipeline: 'fx_rates_ingest', state: 'failed', agoMin: 3 * 60 + 5, durationMin: 2, totalJobs: 12, failed: 12, trigger: 'schedule', error: '12 jobs failed: DestinationError' },
   { pipeline: 'audit_log_archive', state: 'completed', agoMin: 186, durationMin: 13, totalJobs: 372, trigger: 'schedule' },
   { pipeline: 'catalog_snapshot', state: 'completed', agoMin: 241, durationMin: 7, totalJobs: 208, trigger: 'dlq', reason: 'Swiss market snapshot for the 04:00 import', params: { market: 'ch' } },
-  { pipeline: 'customer_sync', state: 'completed', agoMin: 5 * 60 + 5, durationMin: 17, totalJobs: 1090, trigger: 'schedule', params: { tenant: 'apac' } },
+  { pipeline: 'customer_sync', state: 'completed', agoMin: 5 * 60 + 5, durationMin: 17, totalJobs: 1090, trigger: 'schedule', params: { tenant: 'us-east' } },
   { pipeline: 'returns_backfill', state: 'failed', agoMin: 26 * 60, durationMin: 64, totalJobs: 4820, failed: 4820 - 3100, error: 'The manager stopped while planning this execution; run it again', params: { from_day: '2026-07-01', to_day: '2026-09-30' } },
   { pipeline: 'invoice_export', state: 'completed', agoMin: 36 * 60 + 50, durationMin: 8, totalJobs: 81, trigger: 'schedule', params: { date: '2026-12-14' } },
   { pipeline: 'orders_to_kafka', state: 'completed', agoMin: 37 * 60 + 40, durationMin: 39, totalJobs: 2380, trigger: 'schedule', params: { since: '2026-12-14', filter_status: 'active' } },
@@ -442,7 +442,10 @@ function rateHistory(seed: RunSeed, rand: () => number): number[] {
 export const EXECUTIONS: Execution[] = []
 
 RUNS.forEach((seed, i) => {
-  const id = uuid(r)
+  const plain = uuid(r)
+  const pipelineSchedules = PIPELINE_SEEDS.find((p) => p.name === seed.pipeline)!.scheduleSeeds
+  const firedBy = pipelineSchedules.find((s) => Object.entries(s.params ?? {}).some(([k, v]) => seed.params?.[k] === v)) ?? pipelineSchedules[0]
+  const id = seed.trigger === 'schedule' && firedBy ? `sched-${firedBy.name}-${plain.slice(0, 8)}` : plain
   const created = NOW - seed.agoMin * MIN - 20_000
   const counts = jobCounts(seed)
   const finished = isOver(seed.state)

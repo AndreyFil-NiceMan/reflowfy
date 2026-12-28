@@ -15,7 +15,7 @@ const chosen = (page: Page) => page.getByRole('option', { selected: true })
 const address = (page: Page) => page.evaluate(() => decodeURIComponent(location.hash.slice(1)))
 
 test.describe('the sidebar', () => {
-  test('counts what needs a look, and leads to the runs that failed', async ({ page, api, server }) => {
+  test('counts what needs a look, but not the runs that failed', async ({ page, api, server }) => {
     api.db.dlq.push(dlqRow({ id: 8, scheduled_at: ago(5) }), dlqRow({ id: 9, scheduled_at: ago(1) }))
     api.db.schedules.push({ ...SCHEDULE, schedule_name: 'weekly', paused: true, paused_at: ago(60) })
     api.db.executions.push(execution({ execution_id: 'e-waits', state: 'pending', created_at: ago(1) }), execution({ execution_id: 'e-yesterday', state: 'failed', created_at: ago(60 * 24) }))
@@ -23,10 +23,7 @@ test.describe('the sidebar', () => {
     await expect(rail(page).getByLabel('2 active')).toBeVisible()
     await expect(rail(page).getByLabel('1 paused')).toBeVisible()
     await expect(rail(page).getByLabel('2 due')).toBeVisible()
-    const failed = rail(page).getByRole('link', { name: '1 failed in the last 6 h' })
-    await failed.click()
-    await expect.poll(() => address(page)).toBe('/executions?state=failed&range=6h')
-    await expect(page.getByRole('table').getByRole('row')).toHaveCount(2)
+    await expect(rail(page)).not.toContainText('failed')
   })
 
   test('says nothing more than where it is on a deployment at rest', async ({ page, api, server }) => {
@@ -36,20 +33,6 @@ test.describe('the sidebar', () => {
     await titled(page, 'Schedules')
     await expect(rail(page)).toContainText('Live · this deployment')
     await expect(rail(page).getByLabel(/ (active|paused|due)$/)).toHaveCount(0)
-    await expect(rail(page)).not.toContainText('failed in the last')
-  })
-
-  test('counts a failed run older than the list, until it is retried', async ({ page, api, server }) => {
-    // The list holds the newest 200.
-    api.db.executions = Array.from({ length: 200 }, (_, i) => execution({ execution_id: `e-${i}`, state: 'completed', created_at: ago(1), completed_at: ago(0) }))
-    api.db.executions.push(execution({ execution_id: 'e-older', state: 'failed', created_at: ago(60), completed_at: ago(50) }))
-    await open(page, '/settings', server)
-    await expect(rail(page).getByRole('link', { name: '1 failed in the last 6 h' })).toBeVisible()
-    await expect.poll(() => api.streams!.length).toBe(1)
-    const { runtime_params: _, ...again } = execution({ execution_id: 'e-older', state: 'running', created_at: ago(60) })
-    api.streams![0].send('executions', [again])
-    await expect(rail(page).getByLabel('1 active')).toBeVisible()
-    await expect(rail(page).getByText('failed in the last 6 h')).toBeHidden()
   })
 
   test('a link to the page a run used to have opens its panel', async ({ page, server }) => {
@@ -151,7 +134,7 @@ test.describe('the search', () => {
     await page.keyboard.press('Escape')
     await expect(search(page)).toBeHidden()
     await press('e')
-    const field = page.getByPlaceholder('Pipeline or schedule')
+    const field = page.getByLabel('Filter schedules')
     await field.click()
     await page.keyboard.type('a/b')
     await expect(field).toHaveValue('a/b')
@@ -274,6 +257,31 @@ test.describe('the messages', () => {
     await page.clock.runFor(6000)
     await expect(done).toBeHidden()
   })
+})
+
+test('a message with a link stays until it is closed, or its link is followed', async ({ page, server }) => {
+  await page.clock.install()
+  await open(page, '/pipelines/orders_sync/run', server)
+  const form = page.getByRole('dialog', { name: 'Run orders_sync' })
+  const start = async () => {
+    await pick(page, form.getByLabel(/^region/), 'eu')
+    await form.getByRole('button', { name: 'Next: when and how' }).click()
+    await form.getByRole('button', { name: 'Next: check and start' }).click()
+    await form.getByRole('button', { name: 'Start orders_sync' }).click()
+    await expect(toast(page)).toContainText('orders_sync started.')
+    await expect(form).toBeHidden()
+    await page.clock.runFor(60_000)
+    await expect(toast(page)).toContainText('orders_sync started.')
+  }
+  await start()
+  await toast(page).getByLabel('Dismiss').click()
+  await expect(toast(page)).not.toContainText('orders_sync started.')
+
+  await page.getByRole('link', { name: 'Run orders_sync' }).click()
+  await start()
+  await toast(page).getByRole('link', { name: 'Open the run' }).click()
+  await expect(page.getByRole('dialog', { name: 'orders_sync', exact: true })).toBeVisible()
+  await expect(toast(page)).not.toContainText('orders_sync started.')
 })
 
 test.describe('the side panel', () => {

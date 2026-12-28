@@ -620,8 +620,6 @@ export const read = {
   runCounts: (query: Query) => call('GET /executions/counts', none, { query }),
   /** The newest run of each pipeline, however many runs are newer. */
   lastRuns: () => call('GET /executions', none, { query: { latest: 'true', limit: 500 } }),
-  /** The runs created since then that failed. */
-  failedSince: (since: string) => call('GET /executions', none, { query: { state: 'failed', since, limit: 500 } }),
   stats: (id: string) => call('GET /executions/{execution_id}/stats', { execution_id: id }),
   jobs: (id: string, query: Query) => call('GET /executions/{execution_id}/jobs', { execution_id: id }, { query }),
   jobCounts: (id: string, query: Query) => call('GET /executions/{execution_id}/jobs/counts', { execution_id: id }, { query }),

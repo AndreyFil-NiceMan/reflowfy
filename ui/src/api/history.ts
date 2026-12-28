@@ -72,6 +72,13 @@ export async function steps(pipeline: string, range: RangeKey, maxDays: number):
   }))
 }
 
+/** Why its steps skipped records and dropped whole jobs (`step` null), most frequent first:
+ * `GET /analytics/pipelines/{name}/skip-reasons`. */
+export async function skipReasons(pipeline: string, range: RangeKey, maxDays: number): Promise<A.SkipReason[]> {
+  const { records, jobs } = await call('GET /analytics/pipelines/{pipeline_name}/skip-reasons', { pipeline_name: pipeline }, { query: fromRange(range, maxDays) })
+  return [...records, ...jobs].sort((a, b) => b.count - a.count)
+}
+
 export interface DailyRow {
   at: string
   jobs: number

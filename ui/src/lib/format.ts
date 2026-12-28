@@ -93,6 +93,10 @@ export function shortId(id: string): string {
   return (/^sched-.*-([0-9a-f]{8})$/.exec(id) ?? /^dlq-([0-9a-f]{8})/.exec(id))?.[1] ?? id.slice(0, 8)
 }
 
+/** The schedule that started a run, as the run's id names it (its odd characters are dashes there);
+ * null for any other run. */
+export const scheduleOf = (id: string): string | null => /^sched-(.+)-[0-9a-f]{8}$/.exec(id)?.[1] ?? null
+
 /** Does `text` (lower case) begin the id, whole or as `shortId` shows it? */
 export const isIdOf = (id: string, text: string) => id.toLowerCase().startsWith(text) || shortId(id).toLowerCase().startsWith(text)
 

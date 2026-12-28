@@ -9,9 +9,10 @@ import { limitText } from '../lib/limits'
 import { noJobs } from '../lib/noJobs'
 import { onlyJobs } from '../lib/runAddress'
 import { isOver } from '../lib/states'
-import { goesOf, lengthOf, startedAt, type Go } from '../lib/timeline'
+import { finishAt, goesOf, lengthOf, startedAt, type Go } from '../lib/timeline'
 import { Capacity, Empty, Flap, JobFlow, NoJobsCallout, ParamTags, Skeleton, stateLabel, useNow } from './bits'
 import { canChangeLimits, ChangeLimits } from './ChangeLimits'
+import { at } from './chartParts'
 import type { SetSpot } from './ExecutionPanel'
 import type { Ask } from './RunActions'
 import { RunLink } from './RunLink'
@@ -21,6 +22,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 
 const ERRORS_SHOWN = 3
+const DAY = 24 * 3_600_000
 const records = (n: number) => (n === 1 ? 'record' : 'records')
 /** One square each: more than this fit no line. */
 const CHECKPOINTS_SHOWN = 30
@@ -120,6 +122,7 @@ export function RunOverview({ e, unread, errors, set, ask }: { e: Execution; unr
   const over = isOver(e.state)
   const goes = goesOf(e, now)
   const empty = noJobs(e)
+  const end = finishAt(e, now)
   const unplanned = e.state === 'failed' && !e.plan_complete
   const waited = e.record_rate?.jobs_waited ?? 0
   const again = (label: string) =>
@@ -239,7 +242,7 @@ export function RunOverview({ e, unread, errors, set, ask }: { e: Execution; unr
         <Fact
           name={e.completed_at ? 'Took' : 'Running for'}
           value={e.state === 'pending' ? '—' : duration(lengthOf(e, now))}
-          note={e.mode ?? ''}
+          note={end === null ? (e.mode ?? '') : `done at about ${at(end)}${end - now > DAY ? `, ${ago(new Date(end).toISOString(), now)}` : ''}`}
         />
         <Fact name="Records in" value={e.records_known ? short(e.records_in) : '—'} note={`from ${pipeline?.source.type ?? 'the source'}`} />
         <Fact name="Records out" value={e.records_known ? short(e.records_out) : '—'} note={`to ${pipeline?.destination.type ?? 'the destination'}`} />
@@ -265,13 +268,17 @@ export function RunOverview({ e, unread, errors, set, ask }: { e: Execution; unr
           )}
           <ul className="err-list">
             {errors.groups?.slice(0, ERRORS_SHOWN).map((r) => (
-              <li key={`${r.error_type}:${r.message}`}>
-                <span className="error-type">
-                  <i aria-hidden="true" />
-                  {r.error_type}
-                </span>
-                <span className="num">{plural(r.count, 'job')}</span>
-                <span className="sub mono">{r.message}</span>
+              <li key={`${r.error_type}:${r.message}`} className="p-0!">
+                <button type="button" onClick={() => set(onlyJobs('failed', r.retry_type))}>
+                  <span className="error-type">
+                    <i aria-hidden="true" />
+                    {r.error_type}
+                  </span>
+                  <span className="num flex items-center gap-1 text-link">
+                    {plural(r.count, 'job')} <ChevronRight size={14} aria-hidden="true" />
+                  </span>
+                  <span className="sub mono">{r.message}</span>
+                </button>
               </li>
             ))}
           </ul>
