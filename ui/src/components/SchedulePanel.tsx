@@ -87,7 +87,7 @@ function Details({ s, onOpen }: { s: Schedule; onOpen: (s: Schedule) => void }) 
           <CalendarClock size={16} className="shrink-0" aria-hidden="true" />
           <div className="mr-auto">
             <AlertTitle className="num">Runs in <TimeText of={s.next_run_at} as={countdown} /></AlertTitle>
-            <AlertDescription className="num">{dayClock(s.next_run_at)}</AlertDescription>
+            <AlertDescription className="num"><TimeText of={s.next_run_at} as={dayClock} /></AlertDescription>
           </div>
           <PauseSchedule schedule={s} others={beside('active')} button={<Button variant="outline" size="sm" />}>
             <Pause /> Pause
@@ -113,7 +113,7 @@ function Details({ s, onOpen }: { s: Schedule; onOpen: (s: Schedule) => void }) 
         {scheduleStanding(s) === 'active' && (
           <>
             <dt>Next runs</dt>
-            <dd className="num whitespace-normal">{next.map((at) => `${dayWord(at)} ${clock(at)}`.trim()).join(', ')}</dd>
+            <dd className="num whitespace-normal"><TimeText of={next.join(' ')} as={(all) => all.split(' ').map((at) => `${dayWord(at)} ${clock(at)}`.trim()).join(', ')} /></dd>
           </>
         )}
       </dl>
@@ -138,7 +138,7 @@ function Details({ s, onOpen }: { s: Schedule; onOpen: (s: Schedule) => void }) 
                   <TableRow key={e.execution_id}>
                     <TableCell>
                       <RunLink id={e.execution_id} className="primary-cell num">
-                        {dayClock(startedAt(e))}
+                        <TimeText of={startedAt(e)} as={dayClock} />
                       </RunLink>
                     </TableCell>
                     <TableCell>

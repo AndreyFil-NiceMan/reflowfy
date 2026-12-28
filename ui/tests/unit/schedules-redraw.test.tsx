@@ -39,3 +39,21 @@ it.each([
   expect(shown().textContent).not.toBe(before)
   expect(drawn).toEqual([])
 })
+
+it.each([
+  ['', () => screen.getByRole('row', { name: /nightly/ })],
+  ['?schedule=orders_sync/nightly', () => screen.getByRole('dialog', { name: 'nightly' })],
+])('names the day anew at midnight, though nothing else changed: /schedules%s', async (address, shown) => {
+  const day = new Date()
+  const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1, 2, 29).toISOString()
+  vi.setSystemTime(new Date(day.getFullYear(), day.getMonth(), day.getDate(), 23, 58, 30))
+  const api = fakeApi()
+  api.streams = []
+  api.db.schedules = [{ ...api.db.schedules[0], next_run_at: next.replace('Z', ''), upcoming_runs: [] }]
+  await renderAt(`/schedules${address}`)
+  await onSource('live')
+  await waitFor(() => expect(shown()).toHaveTextContent('Tomorrow 02:29'))
+  await act(() => vi.advanceTimersByTimeAsync(95_000))
+  expect(shown()).toHaveTextContent('Today 02:29')
+  expect(shown()).not.toHaveTextContent('Tomorrow')
+})

@@ -32,7 +32,7 @@ import {
   type Totals,
   type Window,
 } from '../lib/timeline'
-import { StateBadge, stateLabel } from './bits'
+import { StateBadge, stateLabel, useNow, useTicking } from './bits'
 import { FolderToggle, useClosedFolders } from './folders'
 import { ChartTip, Facts, Ticks, at, bad, goFacts, partsFacts, runFacts, spanText, useWidth } from './chartParts'
 import { Tip } from './Tip'
@@ -408,7 +408,7 @@ function Plot({ time, axis, width, children }: { time: TimeRange; axis: RefObjec
       </div>
       {over && pointer && !drag?.on && (
         <ChartTip x={pointer.clientX} y={pointer.clientY}>
-          <Told over={over} now={now} view={view} />
+          <Told over={over} view={view} />
         </ChartTip>
       )}
     </TellOver>
@@ -477,16 +477,8 @@ const DrawnRow = memo(function DrawnRow({ name, folder, runs, fires, totals, emp
         {now > from &&
           now < to &&
           items.map((i) => {
-            const end = i.runs.length === 1 && i.last ? finishAt(i.runs[0], now) : null
-            if (end === null || end - now < 20_000) return null
-            const left = x(now)
-            const cut = x(end) > width
-            const w = Math.min(x(end), width) - left
-            return (
-              <span key={i.runs[0].execution_id} className={`rt-eta num${cut ? ' is-cut' : ''}`} style={place(left, w, i.lane)} aria-hidden="true">
-                {w > 66 && `${cut ? 'until' : 'done'} ${at(end)}`}
-              </span>
-            )
+            const [e] = i.runs
+            return i.runs.length === 1 && i.last && e.state === 'running' && <Eta key={e.execution_id} e={e} left={x(now)} x={x} width={width} place={(left, w) => place(left, w, i.lane)} />
           })}
         {items.map((i) =>
           i.runs.length > 1 ? (
@@ -584,21 +576,43 @@ function endsOf({ stood }: Item) {
 
 type Pointed = (o: Over) => { onPointerEnter: () => void; onPointerLeave: () => void }
 
+/** The pale end of a running bar: where the run finishes if it goes on as it does now. */
+function Eta({ e, left, x, width, place }: { e: Execution; left: number; x: (t: number) => number; width: number; place: (left: number, w: number) => CSSProperties }) {
+  // By the time as it is: a few seconds are a good part of a run that has just begun.
+  const right = useTicking((now) => {
+    const end = finishAt(e, now)
+    return end === null || end - now < 20_000 ? null : Math.round(x(end))
+  })
+  const until = useTicking((now) => at(finishAt(e, now) ?? now))
+  if (right === null) return null
+  const cut = right > width
+  const w = Math.min(right, width) - left
+  return (
+    <span className={`rt-eta num${cut ? ' is-cut' : ''}`} style={place(left, w)} aria-hidden="true">
+      {w > 66 && `${cut ? 'until' : 'done'} ${until}`}
+    </span>
+  )
+}
+
+/** The accessible name of a run's bar, or of its `nth` part when a retry opened it again. */
+function nameOf(e: Execution, nth: number | null, now: number): string {
+  const goes = goesOf(e, now)
+  if (nth !== null && goes.length > 0) {
+    const { start, end, jobs, failed: bad, stood } = goes[nth]
+    const which = nth === 0 ? 'First run' : `Retry ${nth} of ${goes.length - 1}`
+    return `${e.pipeline_name}: ${which}, ${barLabel(stood.kind)}, started ${at(start)}, ${duration(end - start)}, ${plural(jobs, 'job')}${bad ? `, ${num(bad)} failed` : ''}`
+  }
+  return `${e.pipeline_name}: ${e.state === 'pending' ? 'Planning' : barLabel(kindOf(e))}, started ${at(startOf(e))}, ${duration(lengthOf(e, now))}${kindOf(e) === 'empty' ? '' : `, ${jobCount(e)}`}${e.jobs.failed ? `, ${num(e.jobs.failed)} failed` : ''}`
+}
+
 function One({ e, item, now, on, style, pointed, onOpen }: { e: Execution; item: Item; now: number; on: boolean; style: CSSProperties; pointed: Pointed; onOpen: (e: Execution) => void }) {
   const { nth } = item
   const [{ kind, failed, done: completed }] = item.stood
   const done = completed + failed
   const counts = item.last && !e.completed_at && !noJobs(e) && e.total_jobs > 0
   // Words, not places: they stay while the range moves.
-  const label = useMemo(() => {
-    const goes = goesOf(e, now)
-    if (nth !== null && goes.length > 0) {
-      const { start, end, jobs, failed: bad, stood } = goes[nth]
-      const which = nth === 0 ? 'First run' : `Retry ${nth} of ${goes.length - 1}`
-      return `${e.pipeline_name}: ${which}, ${barLabel(stood.kind)}, started ${at(start)}, ${duration(end - start)}, ${plural(jobs, 'job')}${bad ? `, ${num(bad)} failed` : ''}`
-    }
-    return `${e.pipeline_name}: ${e.state === 'pending' ? 'Planning' : barLabel(kindOf(e))}, started ${at(startOf(e))}, ${duration(lengthOf(e, now))}${kindOf(e) === 'empty' ? '' : `, ${jobCount(e)}`}${e.jobs.failed ? `, ${num(e.jobs.failed)} failed` : ''}`
-  }, [e, now, nth])
+  const ended = useMemo(() => (e.completed_at ? nameOf(e, nth, now) : null), [e, now, nth])
+  const label = useTicking((time) => ended ?? nameOf(e, nth, time), ended === null)
   const some = nth === null && !item.last && `${e.pipeline_name}: ${barLabel(kind)}, ${at(item.from)} to ${at(item.to)}${failed ? `, ${num(failed)} failed` : ''}`
   return (
     <button type="button" className={`rt-bar rt-${kind}${on ? ' is-on' : ''}`} style={style} aria-label={some || label} aria-pressed={on} data-run={e.execution_id} onClick={() => onOpen(e)} {...pointed({ kind: 'runs', item })}>
@@ -645,7 +659,8 @@ function Flag({ at: px, width, children }: { at: number; width: number; children
   )
 }
 
-function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
+function Told({ over, view }: { over: Over; view: Window }) {
+  const now = useNow(1000)
   if (over.kind === 'fires') {
     const { fires } = over
     const first = fires[0].at

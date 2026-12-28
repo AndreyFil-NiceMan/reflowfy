@@ -20,6 +20,11 @@ const plot = () => screen.getByRole('group', { name: /^Run timeline/ })
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString().replace('Z', '')
 const RUNS = ['orders_sync', 'billing'].map((pipeline_name) => execution({ execution_id: `e-${pipeline_name}`, pipeline_name, created_at: ago(60) }))
 
+/** jsdom has no layout: the axis starts at 200. */
+const placeAxis = () => {
+  document.querySelector('.rt-axis .rt-track')!.getBoundingClientRect = () => ({ left: 200, right: 1100, width: 900, top: 0, bottom: 32, height: 32, x: 200, y: 0, toJSON: () => null })
+}
+
 /** The Overview with both runs drawn, and time for what follows between two ticks of its clock (5 s). */
 async function overview() {
   const api = fakeApi()
@@ -28,7 +33,7 @@ async function overview() {
   await renderAt('/')
   await onSource('live')
   await waitFor(() => expect(document.querySelectorAll('.rt-bar[data-run]')).toHaveLength(2))
-  document.querySelector('.rt-axis .rt-track')!.getBoundingClientRect = () => ({ left: 200, right: 1100, width: 900, top: 0, bottom: 32, height: 32, x: 200, y: 0, toJSON: () => null })
+  placeAxis()
   return api
 }
 
@@ -141,4 +146,27 @@ it('draws a range of many pages at the first and at the end, not at each page', 
   await waitFor(() => expect(runs()).toHaveTextContent('1,500 runs'), { timeout: 5000 })
   expect(api.sent('GET', /^\/executions$/).filter((c) => c.query.before).length).toBeGreaterThanOrEqual(7)
   expect(laidOut.length).toBeLessThanOrEqual(3)
+})
+
+it('words a run that has just begun by the time as it is, though its bar is not laid out again', async () => {
+  const api = fakeApi()
+  api.streams = []
+  api.db.executions = [execution({ execution_id: 'young', created_at: ago(0), total_jobs: 6000, jobs_dispatched: 42, jobs_completed: 40 })]
+  await renderAt('/')
+  await onSource('live')
+  const bar = await waitFor(() => document.querySelector<HTMLElement>('[data-run="young"]')!)
+  await act(() => new Promise((done) => setTimeout(done, 400)))
+  placeAxis()
+  fireEvent.pointerMove(plot(), { clientX: 600, clientY: 50 })
+  fireEvent.pointerEnter(bar)
+  laidOut.length = 0
+  for (let s = 0; s < 20; s++) await act(() => vi.advanceTimersByTimeAsync(1000))
+  expect(laidOut).toEqual([])
+  expect(document.querySelector('.rt-tip')).toHaveTextContent(/Running for(19|2\d)s/)
+  expect(bar).toHaveAccessibleName(/, (19|2\d)s, 6,000 jobs/)
+  // 40 jobs in 20 s: the rest takes 50 minutes. By the time it was laid out, two.
+  const [, hours, minutes] = /done .*?(\d\d):(\d\d)$/.exec(document.querySelector('.rt-eta')!.textContent!)!
+  const left = (Number(hours) * 60 + Number(minutes) - new Date().getHours() * 60 - new Date().getMinutes() + 24 * 60) % (24 * 60)
+  expect(left).toBeGreaterThan(40)
+  expect(left).toBeLessThan(65)
 })

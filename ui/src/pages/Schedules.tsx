@@ -107,7 +107,7 @@ export function Schedules() {
                         </span>
                       ) : (
                         <span className="num">
-                          in <TimeText of={s.next_run_at} as={countdown} /> <span className="ml-1.5 text-muted-foreground">{dayClock(s.next_run_at)}</span>
+                          in <TimeText of={s.next_run_at} as={countdown} /> <span className="ml-1.5 text-muted-foreground"><TimeText of={s.next_run_at} as={dayClock} /></span>
                         </span>
                       )}
                     </TableCell>

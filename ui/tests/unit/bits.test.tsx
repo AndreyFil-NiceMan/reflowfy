@@ -182,3 +182,35 @@ describe('Crumbs', () => {
     expect(document.title).toBe('Alone · Reflowfy')
   })
 })
+
+describe('a clock for what is drawn to scale', () => {
+  afterEach(() => void vi.useRealTimers())
+  const clockAt = (time: Date, least: number) => {
+    vi.useFakeTimers({ now: time })
+    const view = renderHook((ms: number) => useNow(5000, ms), { initialProps: least })
+    return { ...view, start: time.getTime(), pass: (ms: number) => act(() => vi.advanceTimersByTime(ms)) }
+  }
+
+  it('goes on once it is a pixel off, also while the range is being zoomed', () => {
+    const { result, rerender, start, pass } = clockAt(new Date(2026, 5, 10, 12), 30_000)
+    pass(20_000)
+    expect(result.current).toBe(start)
+    // A pixel is a second now: the 20 are seen at once.
+    rerender(1000)
+    expect(result.current).toBe(start + 20_000)
+    for (let i = 1; i <= 4; i++) {
+      pass(2000)
+      rerender(20_000 - i)
+    }
+    pass(17_000)
+    expect(result.current).toBe(start + 40_000)
+  })
+
+  it('goes on at midnight, for the days that are named', () => {
+    const { result, pass, start } = clockAt(new Date(2026, 5, 10, 23, 59, 50), 30_000)
+    pass(5000)
+    expect(result.current).toBe(start)
+    pass(5000)
+    expect(result.current).toBe(start + 10_000)
+  })
+})
