@@ -87,10 +87,10 @@ class Bench:
         raise TimeoutError(f"{execution_id} still {stats.get('state')} after {timeout}s")
 
     def jobs(self, execution_id: str) -> List[Dict[str, Any]]:
-        body = self.http.get(
-            f"{MANAGER}/executions/{execution_id}/jobs", params={"limit": 100000}
-        ).json()
-        return list(body["jobs"] if isinstance(body, dict) else body)
+        params = {"limit": 100000}
+        return list(
+            self.http.get(f"{MANAGER}/executions/{execution_id}/jobs", params=params).json()
+        )
 
     def arrivals(self, channel: str) -> List[Tuple[float, int, Any]]:
         body = self.http.get(f"{SINK}/ids/{channel}").json()
@@ -406,9 +406,8 @@ def run_scenario(
     if scenario.shape == "kafka":
         arrivals = bench.kafka_arrivals(f"rr-bench-{run}", scenario.total)
     else:
-        arrivals = [a for channel in channels for a in bench.arrivals(channel)]
-    if scenario.shape == "fan_out":
-        expected = expected * 2  # each record twice: once per channel
+        by_channel = [bench.arrivals(channel) for channel in channels]
+        arrivals = [a for channel_arrivals in by_channel for a in channel_arrivals]
     rate = scenario.rate
     if scenario.expect_rate is not None and during.get("changed_at"):
         # Judge what arrived after the change against the new rate.
@@ -427,18 +426,17 @@ def run_scenario(
         result["missing"] = len(set(range(1, scenario.total + 1)) - set(received))
         result["duplicates"] = len(received) - len(set(received))
     else:
+        result = report(scenario, arrivals, stats, expected, rate, min_fraction)
         if scenario.shape == "fan_out":
-            received = [i for _, _, ids in arrivals for i in ids]
-            result = report(scenario, arrivals, stats, list(set(expected)), rate, min_fraction)
-            result["duplicates"] = len(received) - 2 * len(set(received))
-            result["missing"] = 2 * scenario.total - len(received)
-            if result["duplicates"] or result["missing"]:
-                result["ok"] = False
-            else:
-                result["problems"] = [p for p in result["problems"] if "duplicates" not in p]
-                result["ok"] = not result["problems"]
-        else:
-            result = report(scenario, arrivals, stats, expected, rate, min_fraction)
+            # Each destination gets every record once; report() counts them as one.
+            received = [[i for _, _, ids in a for i in ids] for a in by_channel]
+            counts = {
+                "missing": sum(len(set(expected) - set(ids)) for ids in received),
+                "duplicates": sum(len(ids) - len(set(ids)) for ids in received),
+            }
+            result["problems"] = [p for p in result["problems"] if not p.endswith(tuple(counts))]
+            result["problems"] += [f"{count} {what}" for what, count in counts.items() if count]
+            result.update(counts, ok=not result["problems"])
     jobs = bench.jobs(execution_id)
     result["jobs"] = len(jobs)
     if scheduler:

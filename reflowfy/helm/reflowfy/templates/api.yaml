@@ -44,7 +44,7 @@ spec:
       {{- /* Kubernetes' default 30 s plus the wait of reflowfy.drain.lifecycle. */}}
       terminationGracePeriodSeconds: 35
       {{- include "reflowfy.podCommon" . | nindent 6 }}
-      {{- include "reflowfy.waitFor" (dict "root" . "for" (list "manager" "kafka")) | nindent 6 }}
+      {{- include "reflowfy.waitFor" (dict "root" . "for" (list "manager")) | nindent 6 }}
       containers:
         - name: api
           image: "{{ .Values.api.image.repository }}:{{ include "reflowfy.text" .Values.api.image.tag }}"

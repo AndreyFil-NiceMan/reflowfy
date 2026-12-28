@@ -1,0 +1,33 @@
+feature = "One Helm chart, and what the package holds: what the audit of 2026-12-27 found there"
+no_plan = "bug fixes and removals: the audited findings, each one picked by the user on 2026-12-27"
+
+[[cover]]
+what = """The package ships one Helm chart, the one reflowfy deploy installs. The three standalone
+charts (API, manager, worker), which nothing installed, are gone"""
+crosses = "nothing"
+source = ["reflowfy/helm/reflowfy/Chart.yaml"]
+unit = ["tests/unit/test_packaging.py::test_the_only_chart_is_the_one_deploy_installs"]
+[cover.observability]
+none = "unused chart files removed; no service code changes"
+
+[[cover]]
+what = """A service's pods get no Kubernetes API token unless <service>.automountServiceAccountToken
+is on; the telemetry collector keeps its own. The API's pod waits for the manager and not for Kafka.
+nameOverride and fullnameOverride, which changed nothing, are refused"""
+crosses = "nothing"
+source = [
+    "reflowfy/helm/reflowfy/values.yaml",
+    "reflowfy/helm/reflowfy/values.schema.json",
+    "reflowfy/helm/reflowfy/templates/_helpers.tpl",
+    "reflowfy/helm/reflowfy/templates/api.yaml",
+    "reflowfy/helm/reflowfy/templates/otel-collector.yaml",
+]
+unit = [
+    "tests/unit/test_packaging.py::test_helm_lint_and_template",
+    "tests/unit/test_packaging.py::test_the_schema_knows_every_setting_of_the_chart",
+]
+e2e_dist = [
+    "tests/e2e_distributed/test_cli_deploy.py::test_the_services_variables_reach_a_deploy_of_the_running_version",
+]
+[cover.observability]
+none = "chart templates only: no service code changes"

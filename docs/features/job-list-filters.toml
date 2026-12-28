@@ -1,0 +1,57 @@
+feature = "The jobs of a run, filtered, sorted and counted by the server"
+no_plan = "a small addition to a route that exists, which docs/factory/planning.md leaves out; asked for by the user on 2026-12-27 for the console's Jobs tab, built the way they approved for the Executions page on 2026-12-26"
+
+[[cover]]
+what = """GET /executions/{id}/jobs lists a run's jobs by creation, by the records read or by the time
+the last try took, both ways, page by page. Jobs without the value (not run yet, or that read
+nothing) come last both ways, and the same value goes by id. Without `sort` and `order` the answer is
+what it was: oldest first."""
+crosses = "services"
+source = [
+    "reflowfy/reflow_manager/job_list.py",
+    "reflowfy/reflow_manager/job_manager.py",
+    "reflowfy/reflow_manager/app.py",
+]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_jobs_are_sorted_over_every_page",
+    "tests/unit/test_job_manager_queries.py::test_get_jobs_lists_an_executions_jobs_oldest_first",
+]
+e2e = ["tests/e2e/test_analytics_api.py::TestTheJobsOfARun::test_filters_order_and_counts_are_of_every_job"]
+
+[cover.observability]
+none = "a read-only listing route: no new outcome, state or decision to observe"
+
+[[cover]]
+what = """The same route takes several states (comma-separated, a wrong one is a 422 that names the right
+ones), several error types (the parameter repeated; empty: the failed jobs stored without one) and a
+job by how its ID begins or by its batch number."""
+crosses = "services"
+source = [
+    "reflowfy/reflow_manager/job_list.py",
+    "reflowfy/reflow_manager/run_filters.py",
+]
+unit = ["tests/unit/test_manager_app_routes.py::test_jobs_are_filtered_by_states_error_types_and_id_or_batch"]
+e2e = ["tests/e2e/test_analytics_api.py::TestTheJobsOfARun::test_filters_order_and_counts_are_of_every_job"]
+
+[cover.observability]
+none = "a read-only listing route: no new outcome, state or decision to observe"
+
+[[cover]]
+what = """GET /executions/{id}/jobs/counts, forwarded by the API: how many jobs the list has with these
+filters, and for each state and error type how many it has with the other filters as they are."""
+crosses = "services"
+source = [
+    "reflowfy/reflow_manager/job_list.py",
+    "reflowfy/reflow_manager/app.py",
+    "reflowfy/contracts/jobs.py",
+    "reflowfy/contracts/__init__.py",
+    "reflowfy/api/manager_proxy.py",
+]
+unit = [
+    "tests/unit/test_manager_app_routes.py::test_the_counts_of_jobs_say_what_each_choice_would_show",
+    "tests/unit/test_api_manager_proxy.py::test_the_counts_of_a_runs_jobs_are_forwarded_with_every_error_type",
+]
+e2e = ["tests/e2e/test_analytics_api.py::TestTheJobsOfARun::test_filters_order_and_counts_are_of_every_job"]
+
+[cover.observability]
+none = "a read-only counting route: no new outcome, state or decision to observe"

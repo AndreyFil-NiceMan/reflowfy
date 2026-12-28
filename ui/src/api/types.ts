@@ -262,6 +262,9 @@ export interface RunOptions {
   reason: string | null
 }
 
+/** The limits to change on a run that is going on; one left out keeps its rate, 0 lifts it. */
+export type LimitChange = Partial<Record<'rate_limit' | 'record_rate_limit', number>>
+
 export interface DlqJob extends RunOptions {
   job_id: string
   pipeline_name: string

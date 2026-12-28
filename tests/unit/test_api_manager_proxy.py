@@ -75,6 +75,27 @@ def test_a_read_is_forwarded_with_its_query_and_the_token(client, monkeypatch, s
     assert request.headers["authorization"] == "Bearer tok"
 
 
+def test_the_counts_of_a_runs_jobs_are_forwarded_with_every_error_type(client, monkeypatch, sent):
+    _manager(monkeypatch, sent, lambda r: httpx.Response(200, json={"total": 0}))
+
+    response = client.get(
+        "/executions/e-1/jobs/counts?error_type=KeyError&error_type=&state=failed"
+    )
+
+    assert response.json() == {"total": 0}
+    (request,) = sent
+    assert request.url.path == "/executions/e-1/jobs/counts"
+    assert request.url.params.multi_items() == [
+        ("error_type", "KeyError"),
+        ("error_type", ""),
+        ("state", "failed"),
+    ]
+    # A route of its own, with its own answer: not the job whose ID is "counts".
+    route = client.app.openapi()["paths"]["/executions/{execution_id}/jobs/counts"]["get"]
+    answer = route["responses"]["200"]["content"]["application/json"]["schema"]
+    assert answer["$ref"].endswith("/JobCounts")
+
+
 def test_a_write_is_forwarded_with_its_body(client, monkeypatch, sent):
     _manager(monkeypatch, sent, lambda r: httpx.Response(200, json={"state": "failed"}))
 

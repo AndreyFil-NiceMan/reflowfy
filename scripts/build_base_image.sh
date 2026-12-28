@@ -24,24 +24,31 @@ set -e
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$PROJECT_ROOT"
 
-# Load .env if present (for REFLOWFY_BASE_IMAGE / REGISTRY / PROJECT etc.)
-if [ -f .env ]; then
-    set -a
-    # shellcheck disable=SC1091
-    . ./.env
-    set +a
-fi
-
 PUSH=true
 for arg in "$@"; do
     case $arg in
         --no-push) PUSH=false ;;
+        *)
+            echo "[ERROR] Unknown argument: $arg (only --no-push is known)" >&2
+            exit 2
+            ;;
     esac
 done
 
+# .env fills in only what the caller did not set.
+if [ -f .env ]; then
+    CALLER_ENV="$(export -p | grep -E '^declare -x (REFLOWFY_BASE_IMAGE|REFLOWFY_VERSION|PYTHON_IMAGE)=' || true)"
+    set -a
+    # shellcheck disable=SC1091
+    . ./.env
+    set +a
+    eval "$CALLER_ENV"
+fi
+
 # Image repository (strip any accidental :tag from REFLOWFY_BASE_IMAGE)
 BASE_REPO="${REFLOWFY_BASE_IMAGE:-reflowfy-base}"
-BASE_REPO="${BASE_REPO%%:*}"
+IMAGE_NAME="${BASE_REPO##*/}"  # a colon before the last slash is a registry's port
+BASE_REPO="${BASE_REPO%"$IMAGE_NAME"}${IMAGE_NAME%%:*}"
 
 PYTHON_IMAGE="${PYTHON_IMAGE:-python:3.12-slim}"
 

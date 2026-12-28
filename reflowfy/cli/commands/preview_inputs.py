@@ -189,8 +189,9 @@ def refuse_no_name() -> NoReturn:
 def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
     """Find the pipeline named (or filed at) ``target``.
 
-    A name is tried first, because every other part of reflowfy — the API, the
-    scheduler, the job payload — keys on the pipeline name. A path still works.
+    What ends in ``.py`` is a path, from this folder or from the one that holds the project's
+    code (``pipelines/orders.py`` in the root is ``src/pipelines/orders.py``). Anything else is
+    a name, also when a folder here is called the same.
     """
     from reflowfy.core.registry import pipeline_registry
 
@@ -201,7 +202,9 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
     )
 
     path = Path(target)
-    if path.suffix == ".py" or path.exists():
+    if path.suffix == ".py":
+        if not path.exists():
+            path = (components_dir() or Path(".")) / path
         if not path.exists():
             console.print(f"[red]❌ File not found: {target}[/red]")
             raise typer.Exit(1)
@@ -299,6 +302,12 @@ def collect_params(
         for name in reserved:
             console.print(f"[red]❌ {escape(reserved_parameter(name))}[/red]")
         raise typer.Exit(1)
+    # A wrong format= too: every run of the pipeline is refused with it.
+    wrong = [problem for p in parameters if (problem := p.problem(f"Parameter '{p.name}'"))]
+    if wrong:
+        for problem in wrong:
+            console.print(f"[red]❌ {escape(problem)}[/red]")
+        raise typer.Exit(1)
 
     if RECORDS_PARAM in supplied and not isinstance(pipeline, PushPipeline):
         # A pipeline pulls its records from its own source: these were dropped and the
@@ -367,7 +376,7 @@ def collect_params(
             )
             continue
 
-        hints = [param.type_name]
+        hints = [param.date_format.hint if param.date_format else param.type_name]
         if param.choices:
             hints.append("choices: " + ", ".join(label(c) for c in param.choices))
         if param.param_type is list:
@@ -529,9 +538,9 @@ def _choice_by_number(param: Any, raw: str) -> Any:
 def _type_problem(param: Any, raw: Any, value: Any) -> Optional[str]:
     """Why ``value`` (``raw`` as typed, coerced) cannot be this parameter, or None:
     its type, or a value outside ``choices`` — what ``/run`` would refuse. An optional
-    parameter left empty stays as it was.
+    parameter left empty stays as it was, but for a date: "" is none.
     """
-    if raw == "" and not param.required:
+    if raw == "" and not param.required and not param.date_format:
         return None
     if param.param_type is list and isinstance(raw, str) and isinstance(value, str):
         # The list did not parse, and coercion kept the text: "must be array, got str"

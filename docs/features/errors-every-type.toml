@@ -1,0 +1,22 @@
+feature = "The errors of a range hold every error type"
+no_plan = "a bug fix: a longer range lost error types that a shorter one shows"
+
+[[cover]]
+what = """GET /analytics/errors and GET /analytics/pipelines/{name}/errors answer every error type
+that failed in the range, most failures first. They answered the 50 most frequent ones, so types
+that failed often weeks ago pushed this week's out of the 30 days, and the console's Errors page
+added up its totals from what was left. ANALYTICS_MAX_RESULT_ROWS still bounds the answer: past it
+the read is refused, not cut."""
+crosses = "services"
+source = ["reflowfy/analytics/queries.py", "reflowfy/contracts/analytics.py"]
+unit = [
+    "tests/unit/test_analytics_queries.py::TestErrors::test_every_pipelines_failures_with_when_they_were",
+    "tests/unit/test_analytics_queries.py::TestOnePipeline::test_errors_mask_the_sample_and_name_an_untyped_one",
+]
+e2e = [
+    "tests/e2e/test_analytics_api.py::TestAFinishedRun::test_a_longer_range_holds_every_error_type_of_a_shorter_one",
+    "tests/e2e/test_analytics_api.py::TestAFinishedRun::test_its_errors_among_every_pipelines",
+]
+
+[cover.observability]
+none = "read-only history routes, timed and counted by the existing reflowfy_analytics_query_* metrics"

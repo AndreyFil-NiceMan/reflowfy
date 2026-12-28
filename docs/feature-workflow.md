@@ -48,6 +48,25 @@ of every lane it is in. `status` prints it. Only the user can choose another, wi
 A small or console change needs no coverage map. In particular a version bump needs no tests of
 its own.
 
+## Small pull requests
+
+The user's ruling: work is split into steps, and each step is a pull request of its own.
+
+- **Cut it before you build.** A new feature's plan has "The steps". For any other work of more than
+  one step, tell the user the steps in a line each, and start on the first; it needs no approval.
+- **How big:** about 400 changed lines, added and removed, tests, docs and generated files not
+  counted. See yours with `git diff --stat origin/main...HEAD`. When it grows past that, stop and cut
+  what is there in two. Bigger only where it cannot be cut (a rename, a generated change): the
+  description says why.
+- **Where to cut:** one step does one thing. What only moves code goes first, on its own. Then what
+  works without being seen (the database column, the core function), then what a user writes or sees,
+  with its docs pages. Never tests in a later step than the code they prove.
+- **Each step leaves `main` fit to release:** it passes its gates alone, and a user never meets half a
+  feature. What is not usable yet is not exported, not in the console and not in the docs.
+- **In order.** The next step starts from `main` once the one before is merged. Steps that do not
+  need each other may be open side by side. The description says `Step 2 of 4`, and what comes next.
+- A fix a review asks for belongs to its step. A new wish is a new step.
+
 ## Stages
 
 A stage whose gate is not in the lane is skipped. Each stage lists what it takes in, what it produces, and its check.
@@ -56,10 +75,11 @@ A stage whose gate is not in the lane is skipped. Each stage lists what it takes
 - **In:** the request.
 - **First, for a new feature:** a plan that three readers checked and the user approved, as
   [factory/planning.md](factory/planning.md) says. The map names it
-  (`plan = "docs/plans/<feature>.md"`) and `check` refuses one that is incomplete or not approved.
+  (`plan = "docs/plans/<feature>.md"`) with the step it builds (`step = 1`), and `check` refuses
+  a plan that is incomplete or not approved.
   Any other change says `no_plan = "<why>"`.
 - **Out:** the **coverage map** `docs/features/<feature>.toml` (one per
-  feature branch). It lists what must hold once the change is in, one promise per entry, with
+  pull request). It lists what must hold once the change is in, one promise per entry, with
   the source files it changes, the test that proves it, and the observability (log, job stats,
   metric) per CLAUDE.md. Larger features also get a spec:
   `docs/superpowers/specs/<date>-<name>.md`.
@@ -67,6 +87,7 @@ A stage whose gate is not in the lane is skipped. Each stage lists what it takes
 
 ```toml
 feature = "Kafka message headers per record"
+step = 1                                # which of the plan's steps
 plan = "docs/plans/kafka-headers.md"    # or: no_plan = "a bug fix: headers lost on a retry"
 
 [[cover]]

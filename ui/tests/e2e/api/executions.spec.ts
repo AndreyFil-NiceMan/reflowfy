@@ -241,17 +241,32 @@ test.describe('the filters', () => {
     await expect.poll(() => search(page)).toBe('state=pending%2Crunning')
   })
 
-  test('runs with failed jobs and runs without jobs are found', async ({ page, api, server }) => {
+  test('runs without jobs are hidden with one checkbox', async ({ page, api, server }) => {
     api.db.executions.push(execution({ execution_id: 'e-none-0004', state: 'completed', total_jobs: 0, jobs_completed: 0, no_data: true, created_at: ago(300), completed_at: ago(299) }))
     await open(page, '/executions', server)
     await expect(rows(page)).toHaveCount(4)
-    await filterBy(page, 'Jobs', /No jobs/)
+    const menu = await openFilter(page, 'Jobs')
+    // Failed runs are the State column's to find.
+    await expect(menu.getByRole('checkbox')).toHaveCount(1)
+    await expect(menu).toContainText(/Only runs with jobs\s*3/)
+    await menu.getByRole('checkbox').click()
+    await expect(rows(page)).toHaveCount(3)
+    await expect(rows(page).filter({ hasText: 'No jobs' })).toHaveCount(0)
+    await expect(chips(page)).toContainText('Jobs: With jobs')
+    await expect.poll(() => asked(api).at(-1)).toMatchObject({ jobs: 'some' })
+    await menu.getByRole('checkbox').click()
+    await expect(rows(page)).toHaveCount(4)
+    expect(search(page)).toBe('')
+  })
+
+  test('an old link to the runs with failed jobs still lists them', async ({ page, api, server }) => {
+    await open(page, '/executions?jobs=failed', server)
     await expect(rows(page)).toHaveCount(1)
-    await expect(rows(page)).toContainText('No jobs')
-    await filterBy(page, 'Jobs', /With failed jobs/)
-    await expect(rows(page)).toHaveCount(2)
-    await expect(chips(page)).toContainText('Jobs: No jobs, With failed jobs')
-    await expect.poll(() => asked(api).at(-1)).toMatchObject({ jobs: 'none,failed' })
+    await expect(chips(page)).toContainText('Jobs: With failed jobs')
+    await expect.poll(() => asked(api).at(-1)).toMatchObject({ jobs: 'failed' })
+    // The checkbox takes the place of what the link held.
+    await filterBy(page, 'Jobs', /Only runs with jobs/)
+    await expect.poll(() => search(page)).toBe('jobs=some')
   })
 
   for (const [label, trigger] of [
