@@ -143,6 +143,7 @@ FROM (
               SELECT job_id FROM {{db}}.job_outcomes
               WHERE ({{pipeline:String}} = '' OR pipeline_name = {{pipeline:String}})
                 AND completed_at >= {{start:DateTime64(3, 'UTC')}}
+                AND created_at < {{end:DateTime64(3, 'UTC')}}
                 AND (outcome = {{failed:String}} OR retry_count > 0)
           )
     )

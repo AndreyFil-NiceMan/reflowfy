@@ -416,6 +416,8 @@ class TestOnePipeline:
         one, every = (sql for sql, _ in client.asked)
         assert one == every and "error_history" in one
         assert "(outcome = {failed:String} OR retry_count > 0)" in one
+        # A job made after the range cannot have failed in it: its texts are not gathered.
+        assert "created_at < {end:DateTime64(3, 'UTC')}" in one
 
     def test_no_job_to_open_when_none_is_still_failed(self) -> None:
         """Each job that failed with the type worked later: "a failing job" opened one."""
