@@ -53,7 +53,8 @@ export function Dialog({ open, onClose, title, children, footer }: { open: boole
   }
   return (
     <DialogRoot open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent ref={popup} showCloseButton={false} className="max-w-lg" finalFocus={leaveFocus}>
+      {/* Last in the page, so over a panel that opened after the one it asks for. */}
+      <DialogContent ref={popup} container={document.body} showCloseButton={false} className="max-w-lg" finalFocus={leaveFocus}>
         <Held open={open}>
           <DialogHeader>
             <DialogTitle>{title}</DialogTitle>

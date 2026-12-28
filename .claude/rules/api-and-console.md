@@ -152,6 +152,7 @@ through `FORWARDED`, which reads a whole answer first).
   `useLeaving()` before a `navigate` that follows an answer.
   A form tells `useUnsaved` (`overlays.tsx`) that it holds something. The router asks only one
   blocker, the last added, so never call `useBlocker` anywhere else.
+  It cannot stop a Back to an address set past it: never write `location` or `history`.
 - **The console's parts are shadcn/ui** (`ui/src/components/ui`, on Base UI and Tailwind 4), for a
   PC screen only: read `ui/DESIGN.md` before changing a page. A library that adds a `<style>` at run
   time is blocked by the API's `style-src 'self'`; never loosen it.

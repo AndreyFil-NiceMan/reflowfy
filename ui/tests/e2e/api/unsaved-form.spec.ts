@@ -11,8 +11,11 @@ const discard = (page: Page) => ask(page).getByRole('button', { name: 'Discard' 
 
 async function search(page: Page, text: string) {
   await page.keyboard.press('Control+k')
-  await page.getByRole('combobox', { name: /^Search/ }).fill(text)
+  const box = page.getByPlaceholder('Pipeline, execution ID or page')
+  await box.fill(text)
   await page.keyboard.press('Enter')
+  // Opened again while it still closes, it is under a panel that came meanwhile.
+  await expect(box).toHaveCount(0)
 }
 
 /** Types a limit, and sees the form ask on Close: Playwright's next step can come before the page has drawn this one. */
@@ -28,6 +31,7 @@ async function typeLimit(page: Page) {
 async function openForm(page: Page) {
   await page.getByRole('link', { name: 'Pipelines' }).first().click()
   await page.getByRole('link', { name: 'Run orders_sync' }).click()
+  await expect(limit(page)).toBeVisible()
 }
 
 /** Fills in what is required and presses Start. */
@@ -110,12 +114,40 @@ test('a form over a run is asked about when that run is left, not one that stays
   await search(page, 'bbbb2222')
   await discard(page)
   await expect(page).toHaveURL(/run=bbbb2222-run/)
+  await expect(page.locator('#p-limit')).toHaveCount(0)
   // The run is over the queue's form, which is still there.
   await page.goBack()
   await page.goBack()
   await expect(page).toHaveURL(/#\/dlq$/)
   await expect(ask(page)).toBeHidden()
   await expect(page.getByLabel(/^Reason/)).toHaveValue('later')
+})
+
+test('the question is over a run that was opened over the form', async ({ page, api, server }) => {
+  api.db.executions = [execution({ execution_id: 'aaaa1111-run', state: 'completed', created_at: ago(20), completed_at: ago(10) })]
+  await open(page, '/dlq', server)
+  await page.getByRole('button', { name: 'Queue a run' }).first().click()
+  await page.getByLabel(/^Reason/).fill('later')
+  await search(page, 'aaaa1111')
+  const run = page.getByRole('dialog', { name: 'orders_sync' })
+  await expect(run).toBeVisible()
+
+  await search(page, 'Errors')
+  await keep(page)
+  await expect(ask(page)).toBeHidden()
+  await expect(run).toBeVisible()
+  await search(page, 'Errors')
+  await expect(ask(page).getByRole('button', { name: 'Keep editing' })).toBeVisible()
+  // Escape answers the question only.
+  await page.keyboard.press('Escape')
+  await expect(ask(page)).toBeHidden()
+  await expect(run).toBeVisible()
+  await run.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(page.getByLabel(/^Reason/)).toHaveValue('later')
+
+  await search(page, 'Errors')
+  await discard(page)
+  await titled(page, 'Errors')
 })
 
 test('reloading the page asks only for a form that holds something', async ({ page, server }) => {
@@ -158,6 +190,18 @@ test('a query written in Archaeologist counts as typed', async ({ page, api, ser
 
 test.describe('an API with a token', () => {
   test.use({ token: 'secret' })
+
+  test('Back to the page the reader signed in on asks first', async ({ page, server }) => {
+    await open(page, '/pipelines', server)
+    await page.getByRole('textbox', { name: 'API token' }).fill('secret')
+    await page.keyboard.press('Enter')
+    await page.getByRole('link', { name: 'Run orders_sync' }).click()
+    await typeLimit(page)
+    await page.goBack()
+    await keep(page)
+    await expect(page).toHaveURL(/#\/pipelines\/orders_sync\/run$/)
+    await expect(limit(page)).toHaveValue('7')
+  })
 
   test('being signed out is not held up by a form', async ({ page, api, server }) => {
     await page.clock.install()

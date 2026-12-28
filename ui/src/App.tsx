@@ -1,6 +1,7 @@
 // The console's routes and its root: main.tsx mounts it, the tests render it on a memory router.
 import { useEffect, useMemo, type ReactNode } from 'react'
 import { createHashRouter, Link, Navigate, Outlet, RouterProvider, useLocation, useParams, type RouteObject } from 'react-router-dom'
+import { onRefused } from './api/client'
 import { start } from './api/store'
 import { Shell } from './components/Shell'
 import { Crumbs } from './components/Crumbs'
@@ -80,8 +81,16 @@ export const routes: RouteObject[] = [
 
 /** Starts the store (the API, or the mock) and renders the routes; `router` is for tests. */
 export function App({ router }: { router?: ReturnType<typeof createHashRouter> }) {
-  useEffect(() => start(), [])
   const hashRouter = useMemo(() => router ?? createHashRouter(routes), [router])
+  useEffect(() => {
+    onRefused(() => {
+      const { navigation, location } = hashRouter.state
+      const { pathname, search, hash } = navigation.location ?? location
+      // In place of the page, which Back would only leave again.
+      if (pathname !== '/sign-in') void hashRouter.navigate(`/sign-in?to=${encodeURIComponent(pathname + search + hash)}`, { replace: true })
+    })
+    return start()
+  }, [hashRouter])
   return (
     <Router value={hashRouter}>
       <RouterProvider router={hashRouter} />
