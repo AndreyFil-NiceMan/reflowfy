@@ -78,6 +78,25 @@ test.describe('a run as a bar', () => {
     await expect(timeline(page)).toContainText('5 runs · 7 hours in view')
   })
 
+  test('that was retried long after it ended is two bars, with nothing between them', async ({ page, api, server }) => {
+    const idle_periods = [{ ended_at: at(290), reopened_at: at(20) }]
+    await show(page, api, server, [run('retried', 300, 15, { idle_periods }), run('between', 200, 100)])
+    const parts = bar(page, 'retried')
+    await expect(parts).toHaveCount(2)
+    for (const part of await parts.all()) await expect(part).toHaveAccessibleName('orders_sync: Completed, started 07:00, 15m 00s, 10 jobs')
+    const axis = await axisOf(page)
+    const [first, second] = [(await parts.nth(0).boundingBox())!, (await parts.nth(1).boundingBox())!]
+    expect(Math.abs(first.x - axis.x(NOW - 300 * MIN))).toBeLessThan(2)
+    expect(first.x + first.width).toBeLessThan(axis.x(NOW - 280 * MIN))
+    expect(Math.abs(second.x - axis.x(NOW - 20 * MIN))).toBeLessThan(3)
+    // The run between them needs no lane of its own.
+    expect((await boxOf(page, 'between')).y).toBe(first.y)
+    await expect(timeline(page)).toContainText('2 runs')
+    await parts.nth(1).hover()
+    await expect(tip(page)).toContainText('Took15m 00s')
+    await expect(tip(page)).toContainText('Retried11:40')
+  })
+
   test('is red only as far as its jobs failed, when the others went well', async ({ page, api, server }) => {
     const partly = (id: string, jobs_failed: number, began = 300, ended = 100) => run(id, began, ended, { pipeline_name: id, state: 'failed', total_jobs: 1000, jobs_completed: 1000 - jobs_failed, jobs_failed })
     await show(page, api, server, [partly('few', 4), partly('half', 500), partly('brief', 4, 60, 50), partly('tiny', 4, 60, 57), run('cut', 300, 100, { pipeline_name: 'cut', state: 'failed', total_jobs: 1000, jobs_completed: 500, jobs_failed: 4 })])

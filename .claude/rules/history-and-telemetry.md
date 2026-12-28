@@ -21,6 +21,14 @@ export spans to the collector, which copies them to an OTLP receiver in the mock
 `docs/logging.md` lists every event and is written by `scripts/gen_log_events.py`: run it after
 adding or moving one (a unit test fails while the list is stale).
 
+**What a run looks like after a retry.** `/retry-failed` reopens the same row, and `completed_at` is
+the last end only, so `executions.idle_periods` (`store/idle.py`, written by `reopen_execution`)
+keeps each end and the retry after it; `idle_ms` is their sum, for sorting by duration. How long a
+run took is `started_at` (else `created_at`) to `completed_at` without them (`lengthOf` in `ui/src/lib/timeline.ts`), and
+the timeline draws a bar per part. ClickHouse has no column for them (it would be a schema version):
+`/analytics/executions` adds them from Postgres (and tells ClickHouse the 200 longest, `MOST_IDLE`, when it orders by duration)
+while Postgres has the run, and a purged one is whole again. A reopen fills an empty `started_at` with `created_at`, so no idle period is before the start. `duration_seconds` of the end-of-run hooks still counts from creation to the last end.
+
 ## Job traces
 
 `core/spans.py` + `observability/tracing.py` (off without `OTEL_EXPORTER_OTLP_ENDPOINT`). A job is a

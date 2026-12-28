@@ -14,6 +14,13 @@ _STATE = "The execution's state (store.states.ExecutionState)"
 _TRIGGER = "What started the run (store.states.ExecutionTrigger); None on rows from before it"
 
 
+class IdlePeriod(Answer):
+    """A time a run lay ended, until a retry opened it again."""
+
+    ended_at: str
+    reopened_at: str
+
+
 class ExecutionSummary(Answer):
     """An execution row without its runtime parameters: what ``GET /executions`` lists
     (``Execution.summary_dict`` with the job counters read from the jobs table)."""
@@ -30,6 +37,8 @@ class ExecutionSummary(Answer):
     updated_at: Timestamp
     completed_at: Timestamp
     started_at: Timestamp = None
+    # Oldest first. How long the run took is started_at to completed_at without these.
+    idle_periods: List[IdlePeriod] = []
     error_message: Optional[str] = None
     rate_limit: Optional[float] = None
     record_rate_limit: Optional[float] = None

@@ -655,7 +655,7 @@ function listRuns(runs: A.ExecutionRow[], c: Call): A.ExecutionRow[] {
         : c.query.sort === 'records_out'
           ? Number(e.records_out ?? 0)
           : c.query.sort === 'duration'
-            ? (ended(e) ?? Date.now()) - (e.started_at ? Date.parse(`${String(e.started_at)}Z`) : created(e))
+            ? (ended(e) ?? Date.now()) - (e.started_at ? Date.parse(`${String(e.started_at)}Z`) : created(e)) - (e.idle_periods ?? []).reduce((ms, p) => ms + Date.parse(p.reopened_at) - Date.parse(p.ended_at), 0)
             : created(e)
   const compare = (a: string | number, b: string | number) => (a < b ? -1 : a > b ? 1 : 0)
   const way = c.query.order === 'asc' ? 1 : -1

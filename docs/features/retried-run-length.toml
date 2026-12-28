@@ -1,0 +1,46 @@
+feature = "The time a run lay ended before a retry is not part of how long it took"
+no_plan = "a bug fix: a run of 10 minutes retried a day later was drawn, and timed, as a day long"
+
+[[cover]]
+what = """Every reopen (/retry-failed, /retry-failed-records) adds the time from the run's last end to
+now to executions.idle_periods, on the database's clock, and their sum to idle_ms; the columns reach
+an existing deployment by migration. The run's rows (lists, stats) show idle_periods, and a list by
+duration leaves that time out."""
+crosses = "services"
+source = [
+    "reflowfy/store/idle.py",
+    "reflowfy/store/models.py",
+    "reflowfy/reflow_manager/database.py",
+    "reflowfy/reflow_manager/execution.py",
+    "reflowfy/reflow_manager/execution_list.py",
+    "reflowfy/contracts/executions.py",
+]
+unit = [
+    "tests/unit/test_execution_summary_fields.py::test_a_retry_keeps_when_the_run_lay_ended",
+    "tests/unit/test_execution_list.py::test_the_time_a_run_lay_ended_before_a_retry_is_not_part_of_its_duration",
+    "tests/unit/test_db_hardening.py::test_a_missing_console_column_is_added_alone_with_a_lock_timeout",
+]
+e2e = [
+    "tests/e2e/test_analytics_api.py::TestARetriedFailure::test_the_time_before_the_retry_is_no_part_of_how_long_it_took",
+    "tests/e2e/test_analytics_api.py::TestARetriedFailure::test_a_retry_while_other_jobs_still_run_lies_ended_for_no_time",
+]
+
+[cover.observability]
+none = "when a run ended and was opened again is stored on its row and shown; no new outcome"
+
+[[cover]]
+what = """GET /analytics/executions gives a run's idle_periods too: a live row's own, and for a copied
+one what Postgres still has, since ClickHouse has no column for them. The order by duration leaves
+that time out in both stores (in ClickHouse for the 200 runs that lay ended for longest)."""
+crosses = "nothing"
+source = [
+    "reflowfy/reflow_manager/analytics_routes.py",
+    "reflowfy/analytics/queries.py",
+    "reflowfy/contracts/analytics.py",
+    "reflowfy/contracts/run_list.py",
+]
+unit = ["tests/unit/test_analytics_routes.py::TestExecutions::test_a_retried_run_lists_when_it_lay_ended"]
+e2e = ["tests/e2e/test_analytics_api.py::TestARetriedFailure::test_the_time_before_the_retry_is_no_part_of_how_long_it_took", "tests/e2e/test_analytics_api.py::TestTheListsOfRuns::test_a_page_is_full_while_a_run_of_it_is_retried"]
+
+[cover.observability]
+none = "a field of an answer; no new outcome"

@@ -12,11 +12,13 @@ import {
   firesIn,
   floorTo,
   groupTimes,
+  isIn,
   jobsIn,
   kindOf,
   jobsOverTime,
   layOut,
   lengthOf,
+  reopenedAt,
   rangeFromSearch,
   rangeToSearch,
   startOf,
@@ -161,6 +163,66 @@ describe('kindOf', () => {
   it('is the state of any other run', () => {
     expect(ended('running', { completed: 996, failed: 4 })).toBe('running')
     expect(ended('pending', {})).toBe('running')
+  })
+})
+
+describe('a run retried a day after it ended', () => {
+  // Ten minutes, a day of nothing, then five more.
+  const first = NOW - DAY - 15 * MIN
+  const again = NOW - 5 * MIN
+  const retried = (to: number | null, over: Partial<Execution> = {}) => run(first, to, { idle_periods: [{ ended_at: iso(first + 10 * MIN), reopened_at: iso(again) }], ...over })
+  const view: [number, number] = [NOW - 2 * DAY, NOW]
+
+  it('took the time it was at work, not the day between', () => {
+    expect(lengthOf(retried(NOW), NOW)).toBe(15 * MIN)
+    expect(lengthOf(retried(null), NOW + MIN)).toBe(16 * MIN)
+    // It waited a minute before it began.
+    expect(lengthOf(retried(NOW, { started_at: iso(first + MIN) }), NOW)).toBe(14 * MIN)
+    // A clock behind the manager's.
+    expect(lengthOf(retried(null), again - HOUR)).toBe(10 * MIN)
+    expect(reopenedAt(retried(NOW))).toBe(again)
+    expect(reopenedAt(run(first, NOW))).toBeNull()
+  })
+
+  it('has a bar for each time it ran, and leaves the lane free between them', () => {
+    const between = run(NOW - 12 * HOUR, NOW - 6 * HOUR)
+    const { items, lanes } = layOut([retried(null), between], view, 4800, NOW)
+    expect(lanes).toBe(1)
+    expect(items.map((i) => [i.runs[0].execution_id, i.from, i.to, i.last])).toEqual([
+      [`r${first}`, first, first + 10 * MIN, false],
+      [between.execution_id, NOW - 12 * HOUR, NOW - 6 * HOUR, true],
+      [`r${first}`, again, NOW, true],
+    ])
+    expect(items[0].width).toBeLessThan(20)
+    // Only the part in view is drawn.
+    expect(layOut([retried(null)], [NOW - HOUR, NOW], 600, NOW).items).toHaveLength(1)
+  })
+
+  it('is one run where its parts are too close to be told apart', () => {
+    const soon = run(NOW - DAY, NOW - DAY + 4000, { idle_periods: [{ ended_at: iso(NOW - DAY + 1000), reopened_at: iso(NOW - DAY + 3000) }] })
+    const others = Array.from({ length: 5 }, (_, i) => run(NOW - DAY + 10_000 + i, NOW - DAY + 11_000))
+    expect(layOut([soon, ...others], view, 600, NOW).items.map((i) => i.runs.length)).toEqual([6])
+  })
+
+  it('is not in a range that lies between its parts', () => {
+    expect(isIn(retried(NOW), [NOW - 5 * HOUR, NOW - 4 * HOUR], NOW)).toBe(false)
+    expect(isIn(retried(NOW), [NOW - HOUR, NOW], NOW)).toBe(true)
+    expect(isIn(retried(NOW), [first, first + MIN], NOW)).toBe(true)
+  })
+
+  it('finished its jobs while it ran', () => {
+    expect(jobsIn(retried(NOW), [NOW - 5 * HOUR, NOW - 4 * HOUR], NOW).done).toBe(0)
+    expect(jobsIn(retried(NOW), [NOW - HOUR, NOW], NOW).done).toBe(33)
+    const buckets = jobsOverTime([retried(NOW)], view, HOUR, NOW).filter((b) => b.done > 0)
+    expect(buckets.map((b) => Math.round(b.done))).toEqual([67, 33])
+  })
+
+  it('is two marks in the strip of a closed folder', () => {
+    expect(stripOf([retried(NOW)], view, 600, NOW)).toHaveLength(2)
+  })
+
+  it('is expected to finish by the time it was at work', () => {
+    expect(finishAt(retried(null, { jobs: { ...NO_JOBS, completed: 50 } }), NOW)).toBe(NOW + 15 * MIN)
   })
 })
 

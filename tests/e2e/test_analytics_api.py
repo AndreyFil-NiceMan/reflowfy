@@ -446,6 +446,51 @@ class TestTheList:
 
 
 class TestARetriedFailure:
+    def test_the_time_before_the_retry_is_no_part_of_how_long_it_took(
+        self, api: httpx.Client
+    ) -> None:
+        since = (_now() - timedelta(seconds=1)).isoformat()
+        execution_id = _run(api, [{"id": 1, "fail": True}])
+        first = _ended(api, execution_id)
+        assert first["idle_periods"] == []
+        _copied(execution_id)
+        longer = _run(api, [{"id": 1, "seconds": 4}])
+        other = _ended(api, longer)
+        # The first has lain ended for as long as the other ran, and more.
+        assert api.post(f"/executions/{execution_id}/retry-failed").status_code == 200
+        last = _ended(api, execution_id)
+        [idle] = last["idle_periods"]
+        assert idle["ended_at"][:23] == first["completed_at"][:23]
+        assert other["completed_at"] < idle["reopened_at"] <= last["completed_at"]
+        wait_until_copied([execution_id, longer])
+
+        asked = {"pipeline": PIPELINE, "sort": "duration", "order": "asc"}
+        shown = _get(api, "/executions/page", since=since, **asked)["items"]
+        assert [r["execution_id"] for r in shown] == [execution_id, longer]
+        copied = _get(api, "/analytics/executions", **{"from": since}, **asked)["executions"]
+        assert [r["execution_id"] for r in copied] == [execution_id, longer]
+        # ClickHouse has no column for it: the list has it from Postgres.
+        assert [r["source"] for r in copied] == ["history", "history"]
+        [kept] = copied[0]["idle_periods"]
+        assert _utc(kept["reopened_at"]) == _utc(idle["reopened_at"])
+
+    def test_a_retry_while_other_jobs_still_run_lies_ended_for_no_time(
+        self, api: httpx.Client
+    ) -> None:
+        # Two jobs alike: whichever goes first has failed while the other still runs.
+        job = [{"seconds": 8}, {"fail": True}]
+        execution_id = _run(api, job + job)
+        failed = _eventually(
+            lambda: [j["state"] for j in _postgres_jobs(execution_id)], lambda s: "failed" in s
+        )
+        assert "failed" in failed
+        assert api.get(f"/executions/{execution_id}/stats").json()["state"] == "running"
+        # force: the retry must not wait for the history sync, which is not tested here
+        retried = api.post(f"/executions/{execution_id}/retry-failed", params={"force": "true"})
+        assert (retried.status_code, retried.json()["requeued"]) == (200, 1), retried.text
+        ended = _ended(api, execution_id)
+        assert (ended["state"], ended["idle_periods"]) == ("failed", [])
+
     def test_it_is_two_failures_and_one_failed_job(self, api: httpx.Client) -> None:
         execution_id = _run(api, [{"id": 1, "fail": True}])
         assert _ended(api, execution_id)["state"] == "failed"
@@ -655,11 +700,11 @@ class TestTheListsOfRuns:
         """The copy of the retried run still says failed, and that it was the shorter one: each
         page goes on to the run after it."""
         since = (_now() - timedelta(seconds=1)).isoformat()
-        older = _run(api, [{"id": 1, "seconds": 8}, {"id": 2, "fail": True}])
+        older = _run(api, [{"id": 1, "seconds": 12}, {"id": 2, "fail": True}])
         ended = _ended(api, older)
         lasted = _utc(ended["completed_at"]) - _utc(ended["created_at"])
         # Its job runs for some seconds each time, so that it is running while the list is read.
-        retried = _run(api, [{"id": 1, "seconds": 5}, {"id": 2, "fail": True}])
+        retried = _run(api, [{"id": 1, "seconds": 8}, {"id": 2, "fail": True}])
         began = _utc(_ended(api, retried)["created_at"])
         wait_until_copied([older, retried])
         asked = {"pipeline": PIPELINE, "from": since, "limit": 1}
@@ -671,9 +716,11 @@ class TestTheListsOfRuns:
 
         assert page(**asked, state="failed")[0] == [retried]
         assert page(**shortest)[0] == [retried]
-        # Open again it lasts until now, which is longer than the other one.
-        _eventually(lambda: _now() - began, lambda so_far: so_far > lasted)
+        # Open again it lasts until now, but for the time it lay ended: longer than the other one.
         assert api.post(f"/executions/{retried}/retry-failed").status_code == 200
+        [idle] = _get(api, f"/executions/{retried}/stats")["idle_periods"]
+        between = _utc(idle["reopened_at"]) - _utc(idle["ended_at"])
+        _eventually(lambda: _now() - began - between, lambda so_far: so_far > lasted)
         failed, first = page(**asked, state="failed"), page(**shortest)
         second = page(**shortest, cursor=first[1])
         assert _get(api, f"/executions/{retried}/stats")["state"] == "running"

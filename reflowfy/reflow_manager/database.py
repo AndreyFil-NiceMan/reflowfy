@@ -158,6 +158,9 @@ def _apply_column_migrations() -> None:
         # What started the execution (store.states.ExecutionTrigger); NULL before the column
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS triggered_by VARCHAR(32)",
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS started_at TIMESTAMP",
+        # The times a run lay ended before a retry opened it again, and their sum
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS idle_periods JSON",
+        "ALTER TABLE executions ADD COLUMN IF NOT EXISTS idle_ms BIGINT",
         # Records of the finished jobs, rolled up as each job finishes. No default: rows
         # from before stay NULL ("not kept"); new executions start at 0 (the model's default)
         "ALTER TABLE executions ADD COLUMN IF NOT EXISTS records_in BIGINT",

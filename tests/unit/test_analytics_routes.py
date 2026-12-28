@@ -19,6 +19,7 @@ from reflowfy.contracts.run_list import RunFilters, RunGroup, RunOrder
 from reflowfy.reflow_manager import analytics_routes
 from reflowfy.reflow_manager.analytics_routes import get_queries, get_settings, get_telemetry
 from reflowfy.reflow_manager.database import get_db
+from reflowfy.store.idle import idle_millis, idle_period
 from reflowfy.store.models import AnalyticsSyncState, Base, Execution, Job
 
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
@@ -149,9 +150,15 @@ class FakeQueries:
         position: Any,
         limit: int,
         now: datetime,
+        idle: Dict[str, int],
     ) -> List[Dict[str, Any]]:
         self._check("executions", filters, order, position, limit)
-        rows = [((HISTORY_VALUES[order.sort](r), r["execution_id"]), r) for r in self.history]
+
+        def value(r: Dict[str, Any]) -> Any:
+            found = HISTORY_VALUES[order.sort](r)
+            return found - idle.get(r["execution_id"], 0) if order.sort == "duration" else found
+
+        rows = [((value(r), r["execution_id"]), r) for r in self.history]
         rows.sort(key=lambda row: row[0], reverse=order.descending)
         if position is not None:
             rows = [r for r in rows if (r[0] < position) == order.descending and r[0] != position]
@@ -495,6 +502,67 @@ class TestExecutions:
         assert [(r["execution_id"], r["state"], r["source"]) for r in rows] == [
             ("again", "running", "live")
         ]
+
+    def test_a_retried_run_lists_when_it_lay_ended(
+        self, client: TestClient, queries: FakeQueries, db: Session
+    ) -> None:
+        """ClickHouse has no column for it: a copied run's is Postgres's while it has the run.
+        By duration, that time is no part of what a run took."""
+        day_ago, now = ago(days=1).replace(tzinfo=None), ago(minutes=1).replace(tzinfo=None)
+        periods = [idle_period(day_ago, now)]
+        idle: Dict[str, Any] = {"idle_periods": periods, "idle_ms": idle_millis(periods)}
+        begun = ago(days=1, minutes=10)
+        add_execution(db, "live", "completed", begun, ago(), **idle)
+        add_execution(db, "copied", "completed", begun, ago(seconds=40), **idle)
+        add_execution(db, "longer", "completed", ago(hours=2), ago())
+        copied_until(db, ago(seconds=30))
+        queries.history = [
+            {**history_row(name, begun), "completed_at": ago(seconds=40).isoformat()}
+            for name in ("copied", "purged")
+        ]
+        found: Dict[str, Dict[str, Any]] = {}
+        params = {"sort": "duration", "from": ago(days=2).isoformat(), "limit": "1"}
+        while True:
+            answer = client.get("/analytics/executions", params=params).json()
+            found.update({r["execution_id"]: r for r in answer["executions"]})
+            if answer["next_cursor"] is None:
+                break
+            params["cursor"] = answer["next_cursor"]
+        # Eleven minutes, and forty seconds less: under the run of two hours in both stores.
+        assert list(found) == ["purged", "longer", "live", "copied"]
+        for name in ("live", "copied"):
+            (period,) = found[name]["idle_periods"]
+            assert set(period) == {"ended_at", "reopened_at"}
+            assert period["ended_at"].endswith("+00:00")
+        # Gone from Postgres: nothing says when it lay ended.
+        assert "idle_periods" not in found["purged"]
+        assert found["longer"]["idle_periods"] == []
+
+    @pytest.mark.parametrize("sort", ["created_at", "duration"])
+    def test_every_retried_run_has_its_idle_periods_whatever_their_number(
+        self, client: TestClient, queries: FakeQueries, db: Session, monkeypatch: Any, sort: str
+    ) -> None:
+        monkeypatch.setattr(analytics_routes, "MOST_IDLE", 2)
+        begun = ago(minutes=50)
+        for n in range(5):
+            ended = (begun + timedelta(minutes=1)).replace(tzinfo=None)
+            periods = [idle_period(ended, ended + timedelta(minutes=10 + n))]
+            idle: Dict[str, Any] = {"idle_periods": periods, "idle_ms": idle_millis(periods)}
+            add_execution(db, f"r{n}", "completed", begun, ago(minutes=30), **idle)
+            queries.history.append(
+                {**history_row(f"r{n}", begun), "completed_at": ago(minutes=30).isoformat()}
+            )
+        copied_until(db, ago(minutes=20))
+        rows: List[Dict[str, Any]] = []
+        params = {"sort": sort, "limit": "2"}
+        while True:
+            answer = client.get("/analytics/executions", params=params).json()
+            rows += answer["executions"]
+            if answer["next_cursor"] is None:
+                break
+            params["cursor"] = answer["next_cursor"]
+        assert sorted(r["execution_id"] for r in rows) == [f"r{n}" for n in range(5)]
+        assert all(len(r["idle_periods"]) == 1 for r in rows)
 
     def test_a_run_reopened_since_its_copy_is_not_listed_by_its_old_state(
         self, client: TestClient, queries: FakeQueries, db: Session, caplog: Any

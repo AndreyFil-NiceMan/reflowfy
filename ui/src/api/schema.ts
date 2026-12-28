@@ -282,6 +282,7 @@ export interface ExecutionRow {
   updated_at: string | null
   completed_at: string | null
   started_at?: string | null
+  idle_periods?: IdlePeriod[]
   error_message?: string | null
   rate_limit?: number | null
   record_rate_limit?: number | null
@@ -321,6 +322,7 @@ export interface ExecutionStats {
   updated_at: string | null
   completed_at: string | null
   started_at?: string | null
+  idle_periods?: IdlePeriod[]
   error_message?: string | null
   rate_limit?: number | null
   record_rate_limit?: number | null
@@ -371,6 +373,7 @@ export interface ExecutionSummary {
   updated_at: string | null
   completed_at: string | null
   started_at?: string | null
+  idle_periods?: IdlePeriod[]
   error_message?: string | null
   rate_limit?: number | null
   record_rate_limit?: number | null
@@ -502,6 +505,7 @@ export interface HistoryExecution {
   created_at: string
   started_at?: string | null
   completed_at?: string | null
+  idle_periods?: IdlePeriod[]
   [key: string]: unknown
 }
 
@@ -625,6 +629,13 @@ export interface HourOutcomes {
   hour: string
   jobs: Record<string, number>
   records_out: number
+  [key: string]: unknown
+}
+
+/** A time a run lay ended, until a retry opened it again. */
+export interface IdlePeriod {
+  ended_at: string
+  reopened_at: string
   [key: string]: unknown
 }
 

@@ -12,7 +12,6 @@ import {
   MIN,
   NOTHING,
   added,
-  endOf,
   finishAt,
   firesIn,
   groupTimes,
@@ -52,7 +51,7 @@ const BAR_TOP = 9
 
 /** What the pointer is over. */
 type Over =
-  | { kind: 'runs'; runs: Execution[] }
+  | { kind: 'runs'; runs: Execution[]; from: number; to: number }
   | { kind: 'fires'; pipeline: string; fires: Fire[] }
 
 interface Fire {
@@ -477,7 +476,7 @@ const DrawnRow = memo(function DrawnRow({ name, folder, runs, fires, totals, emp
         {now > from &&
           now < to &&
           items.map((i) => {
-            const end = i.runs.length === 1 ? finishAt(i.runs[0], now) : null
+            const end = i.runs.length === 1 && i.last ? finishAt(i.runs[0], now) : null
             if (end === null || end - now < 20_000) return null
             const left = x(now)
             const cut = x(end) > width
@@ -490,9 +489,9 @@ const DrawnRow = memo(function DrawnRow({ name, folder, runs, fires, totals, emp
           })}
         {items.map((i) =>
           i.runs.length > 1 ? (
-            <Many key={i.runs[0].execution_id} item={i} now={now} style={place(i.left, i.width, i.lane)} pointed={pointed} zoomTo={zoomTo} />
+            <Many key={`${i.runs[0].execution_id} ${i.from}`} item={i} style={place(i.left, i.width, i.lane)} pointed={pointed} zoomTo={zoomTo} />
           ) : (
-            <One key={i.runs[0].execution_id} e={i.runs[0]} item={i} now={now} on={selected === i.runs[0].execution_id} style={place(i.left, i.width, i.lane)} pointed={pointed} onOpen={onOpen} />
+            <One key={`${i.runs[0].execution_id} ${i.from}`} e={i.runs[0]} item={i} now={now} on={selected === i.runs[0].execution_id} style={place(i.left, i.width, i.lane)} pointed={pointed} onOpen={onOpen} />
           ),
         )}
         {firesTogether(fires, view, width).map((f) => {
@@ -587,14 +586,14 @@ type Pointed = (o: Over) => { onPointerEnter: () => void; onPointerLeave: () => 
 function One({ e, item, now, on, style, pointed, onOpen }: { e: Execution; item: Item; now: number; on: boolean; style: CSSProperties; pointed: Pointed; onOpen: (e: Execution) => void }) {
   const kind = kindOf(e)
   const done = e.jobs.completed + e.jobs.deduplicated + e.jobs.failed
-  const counts = !e.completed_at && !noJobs(e) && e.total_jobs > 0
+  const counts = item.last && !e.completed_at && !noJobs(e) && e.total_jobs > 0
   // Words, not places: they stay while the range moves.
   const label = useMemo(
     () => `${e.pipeline_name}: ${e.state === 'pending' ? 'Planning' : barLabel(kindOf(e))}, started ${at(startOf(e))}, ${duration(lengthOf(e, now))}${kindOf(e) === 'empty' ? '' : `, ${jobCount(e)}`}${e.jobs.failed ? `, ${num(e.jobs.failed)} failed` : ''}`,
     [e, now],
   )
   return (
-    <button type="button" className={`rt-bar rt-${kind}${on ? ' is-on' : ''}`} style={style} aria-label={label} aria-pressed={on} data-run={e.execution_id} onClick={() => onOpen(e)} {...pointed({ kind: 'runs', runs: [e] })}>
+    <button type="button" className={`rt-bar rt-${kind}${on ? ' is-on' : ''}`} style={style} aria-label={label} aria-pressed={on} data-run={e.execution_id} onClick={() => onOpen(e)} {...pointed({ kind: 'runs', runs: [e], from: item.from, to: item.to })}>
       {counts && item.width > 96 && <span className="num">{`${num(done)} / ${num(e.total_jobs)}`}</span>}
       {counts && item.width > 46 && item.width <= 96 && <span className="num">{`${Math.floor((done / e.total_jobs) * 100)}%`}</span>}
       {kind === 'empty' && item.width > 58 && <span>No jobs</span>}
@@ -604,7 +603,7 @@ function One({ e, item, now, on, style, pointed, onOpen }: { e: Execution; item:
   )
 }
 
-function Many({ item, now, style, pointed, zoomTo }: { item: Item; now: number; style: CSSProperties; pointed: Pointed; zoomTo: (a: number, b: number) => void }) {
+function Many({ item, style, pointed, zoomTo }: { item: Item; style: CSSProperties; pointed: Pointed; zoomTo: (a: number, b: number) => void }) {
   const { failed, partly, cancelled, empty } = endsOf(item.runs)
   const kind = empty === item.runs.length ? 'empty' : failed + cancelled < item.runs.length ? 'completed' : failed > 0 ? 'failed' : 'cancelled'
   const first = item.runs[0]
@@ -613,9 +612,9 @@ function Many({ item, now, style, pointed, zoomTo }: { item: Item; now: number; 
       type="button"
       className={`rt-bar rt-${kind} is-many num`}
       style={style}
-      aria-label={`${first.pipeline_name}: ${item.runs.length} runs from ${at(startOf(first))}, ${failed} failed${partly ? `, ${partly} partly failed` : ''}${cancelled ? `, ${cancelled} cancelled` : ''}${empty ? `, ${empty} without jobs` : ''}. Zoom in on them`}
-      onClick={() => zoomTo(startOf(first), Math.max(...item.runs.map((e) => endOf(e, now))))}
-      {...pointed({ kind: 'runs', runs: item.runs })}
+      aria-label={`${first.pipeline_name}: ${item.runs.length} runs from ${at(item.from)}, ${failed} failed${partly ? `, ${partly} partly failed` : ''}${cancelled ? `, ${cancelled} cancelled` : ''}${empty ? `, ${empty} without jobs` : ''}. Zoom in on them`}
+      onClick={() => zoomTo(item.from, item.to)}
+      {...pointed({ kind: 'runs', runs: item.runs, from: item.from, to: item.to })}
     >
       {item.width > 18 && num(item.runs.length)}
       {failed + partly > 0 && kind !== 'failed' && <u aria-hidden="true" />}
@@ -669,8 +668,8 @@ function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
             cancelled > 0 && ['Cancelled runs', num(cancelled)],
             empty > 0 && ['Runs without jobs', num(empty)],
             ['Jobs finished', num(total.done + total.failed)],
-            ['From', at(startOf(e))],
-            ['To', at(Math.max(...over.runs.map((r) => endOf(r, now))))],
+            ['From', at(over.from)],
+            ['To', at(over.to)],
           ]}
         />
         <p className="dim">Click to zoom in on them</p>

@@ -91,19 +91,26 @@ export function ticks([from, to]: Window, step: number): number[] {
 // ---- Runs in a window ----------------------------------------------------------------------------
 
 /** The times of a run, whether Postgres or the history holds it. */
-type Times = Pick<Execution, 'created_at'> & Partial<Pick<Execution, 'started_at' | 'completed_at'>>
+type Times = Pick<Execution, 'created_at'> & Partial<Pick<Execution, 'started_at' | 'completed_at' | 'idle_periods'>>
 
 /** When a run began: its first move to running. One that has not begun, or whose row is from before
  * that was kept, counts from its creation. */
 export const startedAt = (e: Times) => e.started_at ?? e.created_at
 
 /** The times of each run, read from their text once: a move of the range asks for them many times over. */
-const read = new WeakMap<Times, { began: string; start: number; completed: string | null | undefined; end: number }>()
+const read = new WeakMap<Times, { began: string; start: number; completed: string | null | undefined; end: number; periods: Times['idle_periods']; idle: Window[] }>()
 function timesOf(e: Times) {
   let t = read.get(e)
   const began = startedAt(e)
-  if (t?.began !== began || t.completed !== e.completed_at) {
-    t = { began, start: Date.parse(began), completed: e.completed_at, end: e.completed_at ? Date.parse(e.completed_at) : NaN }
+  if (t?.began !== began || t.completed !== e.completed_at || t.periods !== e.idle_periods) {
+    t = {
+      began,
+      start: Date.parse(began),
+      completed: e.completed_at,
+      end: e.completed_at ? Date.parse(e.completed_at) : NaN,
+      periods: e.idle_periods,
+      idle: (e.idle_periods ?? []).map((p) => [Date.parse(p.ended_at), Date.parse(p.reopened_at)]),
+    }
     read.set(e, t)
   }
   return t
@@ -114,8 +121,27 @@ export const endOf = (e: Times, now: number) => {
   const { start, completed, end } = timesOf(e)
   return completed ? end : Math.max(now, start)
 }
-export const lengthOf = (e: Times, now: number) => endOf(e, now) - startOf(e)
-export const isIn = (e: Execution, [from, to]: Window, now: number) => startOf(e) <= to && endOf(e, now) >= from
+/** The times the run was at work: one, and one more for each retry that opened it again after it ended. */
+export function partsOf(e: Times, now: number): Window[] {
+  const { idle } = timesOf(e)
+  const starts = [startOf(e), ...idle.map(([, reopened]) => reopened)]
+  const ends = [...idle.map(([ended]) => ended), endOf(e, now)]
+  // This computer's clock may be behind the manager's.
+  return starts.map((start, i) => [start, Math.max(start, ends[i])])
+}
+/** How long the run was at work, from its start. The time it lay ended before a retry is not part of it. */
+export const lengthOf = (e: Times, now: number) => partsOf(e, now).reduce((sum, [start, end]) => sum + end - start, 0)
+/** When a retry last opened it again. */
+export const reopenedAt = (e: Execution) => timesOf(e).idle.at(-1)?.[1] ?? null
+export const isIn = (e: Execution, [from, to]: Window, now: number) => partsOf(e, now).some(([start, end]) => start <= to && end >= from)
+
+interface Part {
+  e: Execution
+  start: number
+  end: number
+  last: boolean
+}
+const partsOfAll = (runs: Execution[], now: number): Part[] => runs.flatMap((e) => partsOf(e, now).map(([start, end], i, all) => ({ e, start, end, last: i === all.length - 1 })))
 
 /** The state a run is drawn as: one that is planning is under way, and one that got through all its
  * jobs with only some of them failed is partly failed. One that completed with no jobs is empty. */
@@ -141,10 +167,9 @@ export const successRate = (t: Totals): number | null => (t.done + t.failed > 0 
 /** The jobs of a run that finished in the window. A row says how many finished, not when, so a run
  * that is partly in the window counts for the part of its time that is. */
 export function jobsIn(e: Execution, [from, to]: Window, now: number): Totals {
-  const start = startOf(e)
-  const end = endOf(e, now)
-  const share = Math.max(0, Math.min(end, to) - Math.max(start, from)) / Math.max(end - start, 1)
-  const whole = start >= from && end <= to
+  const inside = partsOf(e, now).reduce((sum, [start, end]) => sum + Math.max(0, Math.min(end, to) - Math.max(start, from)), 0)
+  const share = inside / Math.max(lengthOf(e, now), 1)
+  const whole = startOf(e) >= from && endOf(e, now) <= to
   const part = (n: number) => (whole ? n : Math.round(n * share))
   return { done: part(finished(e)), failed: part(e.jobs.failed), records: part(e.records_out) }
 }
@@ -166,15 +191,14 @@ export function jobsOverTime(runs: Execution[], [from, to]: Window, step: number
   const first = floorTo(from, step)
   const buckets: Bucket[] = []
   for (let t = first; t < to; t = nextStep(t, step)) buckets.push({ at: t, done: 0, failed: 0 })
-  for (const e of runs) {
-    const start = startOf(e)
-    const end = endOf(e, now)
-    const length = Math.max(end - start, 1)
+  for (const { e, start, end, last } of partsOfAll(runs, now)) {
+    const length = Math.max(lengthOf(e, now), 1)
+    const instant = last && lengthOf(e, now) === 0
     // One before too: a longer day leaves the count of steps one ahead.
     for (let i = Math.max(0, Math.floor((start - first) / step) - 1); i < buckets.length && buckets[i].at < end + 1; i++) {
       const until = buckets[i + 1]?.at ?? nextStep(buckets[i].at, step)
       if (until <= start) continue
-      const share = end === start ? 1 : Math.max(0, Math.min(end, until) - Math.max(start, buckets[i].at)) / length
+      const share = instant ? 1 : Math.max(0, Math.min(end, until) - Math.max(start, buckets[i].at)) / length
       buckets[i].done += finished(e) * share
       buckets[i].failed += e.jobs.failed * share
       if (end === start) break
@@ -201,7 +225,7 @@ function recentRate(perMinute: number[], running: number): number {
 export function finishAt(e: Execution, now: number): number | null {
   const done = finished(e) + e.jobs.failed
   if (e.state !== 'running' || !e.plan_complete || done === 0) return null
-  const running = Math.max((now - startOf(e)) / MIN, 1 / 60)
+  const running = Math.max(lengthOf(e, now) / MIN, 1 / 60)
   const perMinute = e.stats_read ? recentRate(e.rate_history, running) : 0
   // Nothing finished in the half hour the counts go back: it was paused, or has just been retried.
   if (e.stats_read && perMinute === 0 && running > 30) return null
@@ -211,9 +235,15 @@ export function finishAt(e: Execution, now: number): number | null {
 
 // ---- Rows of the timeline --------------------------------------------------------------------------
 
-/** One bar: a run, or several too short to be told apart at this zoom. */
+/** One bar: a run, one part of a run that was retried after it ended, or several runs too short to
+ * be told apart at this zoom. */
 export interface Item {
   runs: Execution[]
+  /** The time it stands for. */
+  from: number
+  to: number
+  /** It ends where its run does, or is at now: not a part from before a retry. */
+  last: boolean
   left: number
   width: number
   lane: number
@@ -236,29 +266,34 @@ export function layOut(runs: Execution[], [from, to]: Window, width: number, now
   const x = (t: number) => ((Math.min(Math.max(t, from), to) - from) / (to - from)) * width
   const cell = stepFor(to - from, width / CELL)
   const fit = Math.floor((cell / (to - from)) * width / (LEAST + GAP))
-  const short = (e: Execution) => Boolean(e.completed_at) && x(endOf(e, now)) - x(startOf(e)) < NARROW
-  const crowded = runs.filter(short).length > width / 10
+  // A run is in order by its start, but the part after a retry comes later than runs in between.
+  const parts = partsOfAll(runs, now)
+    .filter((p) => p.start <= to && p.end >= from)
+    .toSorted((a, b) => a.start - b.start)
+  const short = (p: Part) => (!p.last || Boolean(p.e.completed_at)) && x(p.end) - x(p.start) < NARROW
+  const crowded = parts.filter(short).length > width / 10
 
-  const cells: { runs: Execution[]; at: number | null }[] = []
-  for (const e of runs) {
-    const at = short(e) ? floorTo(startOf(e), cell) : null
+  const cells: { parts: Part[]; at: number | null }[] = []
+  for (const p of parts) {
+    const at = short(p) ? floorTo(p.start, cell) : null
     const open = cells.at(-1)
-    if (open && at !== null && open.at === at) open.runs.push(e)
-    else cells.push({ runs: [e], at })
+    if (open && at !== null && open.at === at) open.parts.push(p)
+    else cells.push({ parts: [p], at })
   }
-  const drawn = cells.flatMap((c) => (crowded || c.runs.length > fit ? [c.runs] : c.runs.map((e) => [e])))
+  const drawn = cells.flatMap((c) => (crowded || c.parts.length > fit ? [c.parts] : c.parts.map((p) => [p])))
 
-  const lanes: { until: number; bars: { runs: Execution[]; left: number; right: number; least: number }[] }[] = []
-  for (const together of drawn) {
-    const start = startOf(together[0])
-    const until = Math.max(...together.map((e) => endOf(e, now)))
+  const lanes: { until: number; bars: (Omit<Item, 'width' | 'lane'> & { right: number; least: number })[] }[] = []
+  for (const pieces of drawn) {
+    const together = [...new Set(pieces.map((p) => p.e))]
+    const { start } = pieces[0]
+    const until = Math.max(...pieces.map((p) => p.end))
     let lane = lanes.find((l) => l.until <= start)
     if (!lane) lanes.push((lane = { until, bars: [] }))
     lane.until = until
     const least = together.length > 1 ? LEAST_BLOCK : LEAST
     const before = lane.bars.at(-1)
     const left = Math.max(x(start), before ? before.right + GAP : 0)
-    lane.bars.push({ runs: together, left, right: Math.max(x(until), left + least), least })
+    lane.bars.push({ runs: together, from: start, to: until, last: pieces.some((p) => p.last), left, right: Math.max(x(until), left + least), least })
   }
   // Nothing that has begun may reach past now: what does goes back, and moves those before it.
   for (const { bars } of lanes) {
@@ -269,8 +304,8 @@ export function layOut(runs: Execution[], [from, to]: Window, width: number, now
       edge = b.left - GAP
     }
   }
-  const items = lanes.flatMap(({ bars }, n) => bars.map((b) => ({ runs: b.runs, left: b.left, width: b.right - b.left, lane: Math.min(n, MOST_LANES - 1) })))
-  return { items: items.toSorted((a, b) => startOf(a.runs[0]) - startOf(b.runs[0])), lanes: Math.min(Math.max(lanes.length, 1), MOST_LANES) }
+  const items = lanes.flatMap(({ bars }, n) => bars.map(({ right, least: _, ...b }) => ({ ...b, width: right - b.left, lane: Math.min(n, MOST_LANES - 1) })))
+  return { items: items.toSorted((a, b) => a.from - b.from), lanes: Math.min(Math.max(lanes.length, 1), MOST_LANES) }
 }
 
 const STRIP = ['empty', 'cancelled', 'completed', 'paused', 'running', 'partial', 'failed'] as const
@@ -280,9 +315,10 @@ export function stripOf(runs: Execution[], [from, to]: Window, width: number, no
   const x = (t: number) => ((Math.min(Math.max(t, from), to) - from) / (to - from)) * width
   return STRIP.flatMap((kind) => {
     const parts: { kind: Kind; left: number; width: number }[] = []
-    for (const e of runs.filter((r) => kindOf(r) === kind).toSorted((a, b) => startOf(a) - startOf(b))) {
-      const left = x(startOf(e))
-      const right = Math.max(x(endOf(e, now)), left + 4)
+    const inView = partsOfAll(runs.filter((r) => kindOf(r) === kind), now).filter((p) => p.start <= to && p.end >= from)
+    for (const p of inView.toSorted((a, b) => a.start - b.start)) {
+      const left = x(p.start)
+      const right = Math.max(x(p.end), left + 4)
       const open = parts.at(-1)
       if (open && left <= open.left + open.width + 1) open.width = Math.max(open.width, right - open.left)
       else parts.push({ kind, left, width: right - left })

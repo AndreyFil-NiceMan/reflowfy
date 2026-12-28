@@ -155,7 +155,9 @@ RUN_SORTS: Dict[RunSort, Tuple[str, str]] = {
     "duration": (
         "(toUnixTimestamp64Milli(least(completed_at, {now:DateTime64(3, 'UTC')}))"
         " - toUnixTimestamp64Milli(ifNull("
-        "if(started_at <= {now:DateTime64(3, 'UTC')}, started_at, NULL), created_at)))",
+        "if(started_at <= {now:DateTime64(3, 'UTC')}, started_at, NULL), created_at))"
+        # Where the id is not among them the index is 0, and so is what is there
+        " - arrayElement({idle_ms:Array(Int64)}, indexOf({idle_ids:Array(String)}, execution_id)))",
         "Int64",
     ),
 }
@@ -638,14 +640,16 @@ LIMIT 100""",
         position: Optional[RunPosition],
         limit: int,
         now: datetime,
+        idle: Mapping[str, int],
     ) -> List[Dict[str, Any]]:
         """Finished runs created in the range, in ``order``, after ``position`` when given;
-        ``limit`` rows at most. A run that ended after ``now`` lasted until then."""
+        ``limit`` rows at most. A run that ended after ``now`` lasted until then, and one of
+        ``idle`` took as many milliseconds less: this table does not say when it lay ended."""
         value, kind = RUN_SORTS[order.sort]
         past, way = ("<", "DESC") if order.descending else (">", "ASC")
         params = {**window.params(), **_run_params(filters), "limit": limit}
         if order.sort == "duration":
-            params["now"] = at(now)
+            params.update(now=at(now), idle_ids=list(idle), idle_ms=list(idle.values()))
         after = ""
         if position is not None:
             by_time = isinstance(position.value, datetime)

@@ -264,8 +264,11 @@ describe('withStats', () => {
     const ended = live.withStats(listed, stats(over))
     expect(ended).toMatchObject({ started_at: '2026-12-01T09:00:00Z', completed_at: '2026-12-01T10:00:00Z', hooks: { fired_at: '2026-12-01T10:00:01Z' } })
     // Retried: running again, so it has no end and no hook result yet.
-    const again = live.withStats(ended, stats(execution({ started_at: '2026-12-01T09:00:00' })))
+    expect(ended.idle_periods).toEqual([])
+    const idle_periods = [{ ended_at: '2026-12-01T10:00:00.000', reopened_at: '2026-12-02T10:00:00.000' }]
+    const again = live.withStats(ended, stats(execution({ started_at: '2026-12-01T09:00:00', idle_periods })))
     expect(again).toMatchObject({ started_at: '2026-12-01T09:00:00Z', completed_at: null, hooks: null })
+    expect(again.idle_periods).toEqual([{ ended_at: '2026-12-01T10:00:00.000Z', reopened_at: '2026-12-02T10:00:00.000Z' }])
   })
 
   it('counts the jobs saved so far while the run is planned, and a list row keeps them', () => {

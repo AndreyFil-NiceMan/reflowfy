@@ -38,6 +38,8 @@ export const iso = (v: unknown): string | null => {
   if (typeof v !== 'string') return null
   return /(?:[zZ]|[+-]\d\d:?\d\d)$/.test(v) ? v : `${v}Z`
 }
+/** None from a manager that does not record them, or from history. */
+const idlePeriods = (all: A.IdlePeriod[] | undefined) => (all ?? []).map((p) => ({ ended_at: iso(p.ended_at)!, reopened_at: iso(p.reopened_at)! }))
 
 // ---- Pipelines -----------------------------------------------------------------------------
 
@@ -215,6 +217,7 @@ export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.Executi
     created_at: iso(r.created_at) ?? '',
     started_at: iso(r.started_at),
     completed_at: iso(r.completed_at),
+    idle_periods: idlePeriods(r.idle_periods),
     // History rows do not say. A run only completes on a whole plan; one that failed or was
     // cancelled with no job counted ended while planning.
     plan_complete: planned,
@@ -278,6 +281,7 @@ export function withStats(e: Execution, s: A.ExecutionStats): Execution {
     // With the state and plan it belongs to: the row this run was opened from may be older.
     started_at: s.started_at === undefined ? e.started_at : iso(s.started_at),
     completed_at: iso(s.completed_at),
+    idle_periods: idlePeriods(s.idle_periods),
     // total_jobs is 0 until every job is planned, and stays 0 when planning fails.
     total_jobs: s.total_jobs || JOB_STATES.reduce((n, x) => n + jobs[x], 0),
     jobs,

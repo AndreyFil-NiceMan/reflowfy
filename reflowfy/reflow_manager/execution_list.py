@@ -136,7 +136,8 @@ def passing(filters: RunFilters) -> List[ColumnElement[bool]]:
 def sort_value(order: RunOrder, now: datetime) -> ColumnElement[Any]:
     """What ``order`` sorts by. A run lasts from its start (its creation, when it had
     not started by ``now``) until its end, and until ``now`` at most, so a run that starts or
-    ends between two pages keeps its place."""
+    ends between two pages keeps its place. The time it lay ended before a retry is not part
+    of it."""
     if order.sort == "pipeline":
         return by_bytes(Execution.pipeline_name)
     if order.sort == "jobs":
@@ -145,10 +146,11 @@ def sort_value(order: RunOrder, now: datetime) -> ColumnElement[Any]:
         return func.coalesce(Execution.records_out, 0)
     if order.sort == "duration":
         started, ended = Execution.started_at, Execution.completed_at
-        return millis_between(
+        lasted = millis_between(
             case((started <= now, started), else_=Execution.created_at),
             case((ended < now, ended), else_=literal(now, SqlDateTime())),
         )
+        return lasted - func.coalesce(Execution.idle_ms, 0)
     return Execution.created_at.expression
 
 

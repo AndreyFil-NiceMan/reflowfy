@@ -466,7 +466,7 @@ class TestRuns:
             active_since=T0 - timedelta(hours=2),
         )
         last = RunPosition(T0 - timedelta(hours=1), "e9")
-        (row,) = queries.executions(WINDOW, filters, RunOrder(), last, limit=11, now=T0)
+        (row,) = queries.executions(WINDOW, filters, RunOrder(), last, limit=11, now=T0, idle={})
         sql, parameters = client.asked[0]
         assert parameters["active_since"] == "2026-12-20 06:00:00.000"
         assert "executions FINAL" in sql and "ORDER BY created_at DESC, execution_id DESC" in sql
@@ -484,7 +484,9 @@ class TestRuns:
 
     def test_the_runs_with_jobs_are_all_but_those_without(self) -> None:
         queries, client = asking([])
-        queries.executions(WINDOW, RunFilters(jobs=("some",)), RunOrder(), None, limit=5, now=T0)
+        queries.executions(
+            WINDOW, RunFilters(jobs=("some",)), RunOrder(), None, limit=5, now=T0, idle={}
+        )
         sql, parameters = client.asked[0]
         without = "(state = {completed:String} AND total_jobs = 0)"
         assert f"{{without_jobs:String}}) AND {without})" in sql
@@ -494,17 +496,31 @@ class TestRuns:
     def test_a_list_in_another_order_goes_on_after_the_last_value(self) -> None:
         queries, client = asking([])
         order = RunOrder("jobs", descending=False)
-        queries.executions(WINDOW, RunFilters(), order, RunPosition(12, "e9"), limit=5, now=T0)
+        queries.executions(
+            WINDOW, RunFilters(), order, RunPosition(12, "e9"), limit=5, now=T0, idle={}
+        )
         sql, parameters = client.asked[0]
         assert "ORDER BY toInt64(total_jobs) ASC, execution_id ASC" in sql
         assert "toInt64(total_jobs) > {last:Int64}" in sql and parameters["last"] == 12
 
     def test_a_run_lasts_until_the_list_was_first_read_at_most(self) -> None:
         queries, client = asking([])
-        queries.executions(WINDOW, RunFilters(), RunOrder("duration"), None, limit=5, now=T0)
+        queries.executions(
+            WINDOW, RunFilters(), RunOrder("duration"), None, limit=5, now=T0, idle={}
+        )
         sql, parameters = client.asked[0]
         assert "if(started_at <= {now:DateTime64(3, 'UTC')}, started_at, NULL)" in sql
         assert "least(completed_at, {now:" in sql and parameters["now"] == "2026-12-20 08:00:00.000"
+
+    def test_the_time_a_run_lay_ended_is_taken_off_what_it_lasted(self) -> None:
+        queries, client = asking([])
+        order = RunOrder("duration")
+        queries.executions(
+            WINDOW, RunFilters(), order, None, limit=5, now=T0, idle={"e1": 7, "e2": 9}
+        )
+        sql, parameters = client.asked[0]
+        assert "- arrayElement({idle_ms:Array(Int64)}, indexOf({idle_ids:Array(String)}" in sql
+        assert (parameters["idle_ids"], parameters["idle_ms"]) == (["e1", "e2"], [7, 9])
 
     def test_the_runs_are_counted_by_what_a_list_is_filtered_by(self) -> None:
         found = {"pipeline_name": "orders", "state": "failed", "triggered_by": "", "runs": "3"}
@@ -554,7 +570,9 @@ class TestRuns:
     def test_a_run_carries_its_jobs_and_records_under_the_live_lists_names(self) -> None:
         """What the console's list shows per run: how many jobs ended each way."""
         queries, client = asking([EXECUTION])
-        (row,) = queries.executions(WINDOW, RunFilters(), RunOrder(), None, limit=5, now=T0)
+        (row,) = queries.executions(
+            WINDOW, RunFilters(), RunOrder(), None, limit=5, now=T0, idle={}
+        )
         assert "jobs_failed" in client.asked[0][0] and "jobs_deduplicated" in client.asked[0][0]
         assert (row["jobs_completed"], row["jobs_failed"], row["deduplicated_jobs"]) == (2, 1, 0)
         assert (row["records_skipped"], row["records_deduplicated"]) == (1, 0)
@@ -565,12 +583,14 @@ class TestRuns:
         ``GET /executions``): a run's numbers stay the same once it is read from history."""
         ended = {**EXECUTION, "jobs_completed": 3, "jobs_skipped": 2, "jobs_deduplicated": 4}
         queries, _ = asking([ended])
-        (row,) = queries.executions(WINDOW, RunFilters(), RunOrder(), None, limit=5, now=T0)
+        (row,) = queries.executions(
+            WINDOW, RunFilters(), RunOrder(), None, limit=5, now=T0, idle={}
+        )
         assert (row["jobs_completed"], row["jobs_failed"], row["deduplicated_jobs"]) == (9, 1, 4)
 
     def test_the_first_page_has_no_position(self) -> None:
         queries, client = asking([])
-        queries.executions(WINDOW, RunFilters(), RunOrder(), None, limit=5, now=T0)
+        queries.executions(WINDOW, RunFilters(), RunOrder(), None, limit=5, now=T0, idle={})
         parameters = client.asked[0][1]
         assert "last" not in parameters
         assert (parameters["pipelines"], parameters["triggers"], parameters["jobs"]) == ([], [], [])

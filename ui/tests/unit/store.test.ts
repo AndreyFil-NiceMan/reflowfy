@@ -690,7 +690,7 @@ describe('the Executions list query', () => {
 
   it('sorts and counts the mock as the manager does', async () => {
     const { mock } = await load()
-    const run = (id: string, over: object) => ({ ...mock.EXECUTIONS[0], execution_id: id, state: 'completed' as const, created_at: '2026-12-20T10:00:00.000Z', completed_at: '2026-12-20T10:01:00.000Z', triggered_by: 'api' as const, ...over })
+    const run = (id: string, over: object) => ({ ...mock.EXECUTIONS[0], execution_id: id, state: 'completed' as const, created_at: '2026-12-20T10:00:00.000Z', started_at: '2026-12-20T10:00:00.000Z', completed_at: '2026-12-20T10:01:00.000Z', triggered_by: 'api' as const, ...over })
     const none = { ...mock.EXECUTIONS[0].jobs, failed: 0 }
     const runs = [
       run('a', { pipeline_name: 'x', total_jobs: 3, records_out: 1, jobs: none }),
