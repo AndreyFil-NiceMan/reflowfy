@@ -65,3 +65,34 @@ it('stops with the screen', async () => {
   expect(load).toHaveBeenCalledTimes(1)
   stop()
 })
+
+it('reads once more when its signal changes, after the read under way, and not when it stays', async () => {
+  const { useHistory, stop } = await live()
+  let n = 0
+  const load = vi.fn(async () => {
+    const mine = ++n
+    await new Promise((done) => setTimeout(done, 1_500))
+    return mine
+  })
+  const { result, rerender, unmount } = renderHook(({ signal }) => useHistory('k', load, () => 0, true, undefined, signal), { initialProps: { signal: '0' } })
+  // It moves every second, faster than an answer comes.
+  await pass(1_000)
+  rerender({ signal: '1' })
+  await pass(500)
+  expect(result.current.data).toBe(1)
+  await pass(500)
+  rerender({ signal: '2' })
+  await pass(10_000)
+  expect(result.current.data).toBe(3)
+  expect(load).toHaveBeenCalledTimes(3)
+  rerender({ signal: '2' })
+  await pass(10_000)
+  expect(load).toHaveBeenCalledTimes(3)
+  // Nothing was under way: it asks at once.
+  rerender({ signal: '3' })
+  expect(load).toHaveBeenCalledTimes(4)
+  await pass(1_500)
+  expect(result.current.data).toBe(4)
+  unmount()
+  stop()
+})

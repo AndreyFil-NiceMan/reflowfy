@@ -11,7 +11,7 @@ import type * as A from './schema'
 import { demo, loadDemo, stopDemo, type Demo } from './standIn'
 import { isOpen } from '../lib/states'
 import { ActionError, commit, state, useStore, type Actions, type DataLevel, type State } from './state'
-import type { ErrorGroup, Execution, HealthComponent, SystemHealth } from './types'
+import { JOB_STATES, type ErrorGroup, type Execution, type HealthComponent, type SystemHealth } from './types'
 
 export { ActionError, useStore, type DataLevel, type State } from './state'
 
@@ -843,6 +843,9 @@ function useRunRead<T>(key: string | null, signal: string, gap: number, ask: () 
   return { now, last: read?.data ?? null, again }
 }
 
+/** The run's jobs in each state as one text: another one only when a count is. */
+export const countsOf = (e: Execution) => JOB_STATES.map((s) => e.jobs[s]).join()
+
 /** A page of a run's jobs with these filters, how many there are, and how many each other choice of a
  * filter would show: derived in the mock, `GET …/jobs` and `…/jobs/counts` when live. */
 export function useJobs(e: Execution | undefined, f: JobFilters, offset: number, limit: number, enabled = true) {
@@ -850,7 +853,7 @@ export function useJobs(e: Execution | undefined, f: JobFilters, offset: number,
   const own = byStateOnly(f)
   const id = liveMode && enabled ? e?.execution_id : undefined
   // Read again when the counts move, not on every poll.
-  const signal = e ? JSON.stringify(e.jobs) : ''
+  const signal = e ? countsOf(e) : ''
   const query = jobsQuery(f, offset, limit)
   const page = useRunRead(id ? JSON.stringify([id, query]) : null, signal, own && f.sort === 'created_at' ? 0 : EVERY_JOB_MS, () => live.read.jobs(id!, query).then((rows) => rows.map(live.toJob)))
   const counted = jobCountsQuery(f)

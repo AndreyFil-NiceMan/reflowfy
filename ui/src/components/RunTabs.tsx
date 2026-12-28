@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { ArrowRight, ChevronLeft, ChevronRight, RotateCcw, Search } from 'lucide-react'
 import type { JobFilters, JobSort } from '../api/jobQuery'
 import * as live from '../api/live'
-import { mockFindJob, useJobs, useStore, type useErrorGroups } from '../api/store'
+import { countsOf, mockFindJob, useJobs, useStore, type useErrorGroups } from '../api/store'
 import { JOB_STATES, type Execution, type Job } from '../api/types'
 import { useHistory } from '../api/useHistory'
 import { useAddressParams } from '../lib/addressParams'
@@ -526,7 +526,7 @@ export function JobPanel({ e, page, set }: { e: Execution; page: JobPage; set: S
     () => (id ? mockFindJob(e, id) : null),
     id !== null && !page.loading && !onPage,
     (j) => (j && !isJobOver(j.state) ? 3000 : null),
-    JSON.stringify(e.jobs),
+    countsOf(e),
   )
   const job = onPage ?? elsewhere.data
   return (
