@@ -38,6 +38,7 @@ from reflowfy.contracts.run_list import (
     RunPosition,
     RunSort,
 )
+from reflowfy.core.job_retry import ERROR_HISTORY_MAX
 from reflowfy.core.secrets import (
     mask_error_text,
     mask_url_passwords_in,
@@ -100,40 +101,62 @@ METRICS: Dict[str, Tuple[str, str, Optional[str]]] = {
 }
 
 
-#: Jobs to find the latest outcome of, without reading every job of the range for it.
-_FAILED_IN_RANGE = """job_id IN (
-               SELECT job_id FROM {db}.job_outcomes
-               WHERE completed_at >= {start:DateTime64(3, 'UTC')}
-                 AND completed_at < {end:DateTime64(3, 'UTC')} AND outcome = {failed:String}
-           )"""
+def _errors_by_type(of: str = "", more: str = "") -> str:
+    """The failures of the range by error type, as ``_error_type`` reads them (and ``more``
+    columns), most first; ``of`` is a filter on the jobs, with its ``AND``.
 
+    A row of ``job_outcomes`` is how a job ended; the attempts ``job_retry`` ran again before
+    that are in its ``error_history``, each at its own time. It keeps a job's last
+    ``ERROR_HISTORY_MAX``, a failed job's end among them, so of a job that failed more often
+    than that the first failures have no type and are not here. A parked job retried by hand
+    keeps its history: its attempts are on both rows, and counted once.
 
-def _error_columns(jobs: str) -> str:
-    """What the failures of one error type add up to, as ``_error_type`` reads them. A job of
-    ``failed_jobs`` is one (of those ``jobs`` names) that is failed now, under the type of its
-    last failure in the range: one that failed first with another is in that one's ``failures``
-    alone, so the types add up to the jobs that failed."""
-    return f"""error_type, count() AS failures, uniqExactIf(job_id, (job_id, error_type) IN (
-           SELECT job_id, argMaxIf(error_type, completed_at, outcome = {{failed:String}}
-                                   AND completed_at < {{end:DateTime64(3, 'UTC')}})
-           FROM {{db}}.job_outcomes
-           WHERE {jobs}
-             AND completed_at >= {{start:DateTime64(3, 'UTC')}}
-           GROUP BY job_id
-           HAVING argMax(outcome, completed_at) = {{failed:String}}
-       )) AS failed_jobs,
-       uniqExact(execution_id) AS runs, min(completed_at) AS first_seen,
-       max(completed_at) AS last_seen,
-       argMax(error_message, completed_at) AS sample_message,
-       argMax(job_id, completed_at) AS sample_job_id,
-       argMax(execution_id, completed_at) AS sample_execution_id,
-       sumMap([intDiv((toUnixTimestamp64Milli(completed_at)
+    A job of ``failed_jobs`` is one that is failed now, under the type of its last failure in
+    the range: one that failed first with another is in that one's ``failures`` alone, so the
+    types add up to the jobs that failed. The sample job is the newest of these, if any."""
+    return f"""SELECT type AS error_type, count() AS failures,
+       uniqExactIf(job_id, still_failed) AS failed_jobs,
+       uniqExact(execution_id) AS runs, min(failed_at) AS first_seen,
+       max(failed_at) AS last_seen,
+       argMax(message, failed_at) AS sample_message,
+       argMaxIf(job_id, failed_at, still_failed) AS sample_job_id,
+       argMaxIf(execution_id, failed_at, still_failed) AS sample_execution_id,
+       sumMap([intDiv((toUnixTimestamp64Milli(failed_at)
                        - toUnixTimestamp64Milli({{start:DateTime64(3, 'UTC')}})) * {{parts:UInt32}},
-                      {{span_ms:UInt64}})], [toUInt64(1)]) AS by_part"""
+                      {{span_ms:UInt64}})], [toUInt64(1)]) AS by_part{more}
+FROM (
+    SELECT job_id, execution_id, pipeline_name, failure.1 AS type, failure.2 AS message,
+           failure.3 AS failed_at, (job_id, failure.1) IN (
+               SELECT job_id, argMaxIf(error_type, completed_at, outcome = {{failed:String}}
+                                       AND completed_at < {{end:DateTime64(3, 'UTC')}})
+               FROM {{db}}.job_outcomes
+               WHERE {of}job_id IN (
+                   SELECT job_id FROM {{db}}.job_outcomes
+                   WHERE {of}completed_at >= {{start:DateTime64(3, 'UTC')}}
+                     AND completed_at < {{end:DateTime64(3, 'UTC')}} AND outcome = {{failed:String}}
+               )
+                 AND completed_at >= {{start:DateTime64(3, 'UTC')}}
+               GROUP BY job_id
+               HAVING argMax(outcome, completed_at) = {{failed:String}}
+           ) AS still_failed
+    FROM {{db}}.job_outcomes
+    ARRAY JOIN arrayConcat(
+        arrayMap(e -> (e.1, e.2, ifNull(e.3, completed_at)), arraySlice(
+            error_history, 1,
+            least(retry_count, {ERROR_HISTORY_MAX} - (outcome = {{failed:String}})))),
+        if(outcome = {{failed:String}},
+           [(toString(error_type), error_message, completed_at)], [])) AS failure
+    WHERE {of}completed_at >= {{start:DateTime64(3, 'UTC')}}
+      AND (outcome = {{failed:String}} OR retry_count > 0)
+      AND failed_at >= {{start:DateTime64(3, 'UTC')}} AND failed_at < {{end:DateTime64(3, 'UTC')}}
+    LIMIT 1 BY job_id, failed_at
+)
+GROUP BY type
+ORDER BY failures DESC, error_type"""
 
 
 def _parts_params(window: "TimeRange", parts: int) -> Dict[str, Any]:
-    """What ``_error_columns`` cuts the range into ``parts`` equal ones with."""
+    """What ``_errors_by_type`` cuts the range into ``parts`` equal ones with."""
     span_ms = (to_ms(window.end) - to_ms(window.start)) // timedelta(milliseconds=1)
     return {"parts": parts, "span_ms": max(span_ms, 1)}
 
@@ -473,13 +496,7 @@ GROUP BY pipeline_name""",
         frequent, a type of this week is missing from the month that holds it."""
         rows = self.rows(
             "errors",
-            """SELECT """ + _error_columns(_FAILED_IN_RANGE) + """,
-       arraySort(groupUniqArray(pipeline_name)) AS pipelines
-FROM {db}.job_outcomes
-WHERE completed_at >= {start:DateTime64(3, 'UTC')} AND completed_at < {end:DateTime64(3, 'UTC')}
-  AND outcome = {failed:String}
-GROUP BY error_type
-ORDER BY failures DESC, error_type""",
+            _errors_by_type(more=",\n       arraySort(groupUniqArray(pipeline_name)) AS pipelines"),
             {**window.params(), **_parts_params(window, parts), "failed": JobState.FAILED},
         )
 
@@ -540,13 +557,7 @@ ORDER BY at"""
     def errors(self, pipeline: str, window: TimeRange, parts: int) -> Dict[str, Any]:
         rows = self.rows(
             "pipeline_errors",
-            """SELECT """ + _error_columns("pipeline_name = {pipeline:String}") + """
-FROM {db}.job_outcomes
-WHERE pipeline_name = {pipeline:String}
-  AND completed_at >= {start:DateTime64(3, 'UTC')} AND completed_at < {end:DateTime64(3, 'UTC')}
-  AND outcome = {failed:String}
-GROUP BY error_type
-ORDER BY failures DESC, error_type""",
+            _errors_by_type("pipeline_name = {pipeline:String} AND "),
             {
                 **window.params(),
                 **_parts_params(window, parts),
@@ -740,12 +751,28 @@ GROUP BY outcome""",
         )
         spread = self.rows(
             "execution_spread",
-            """SELECT countIf(outcome = {failed:String}) AS failures,
-       min(duration_ms) AS min_ms, quantiles(0.5, 0.9, 0.99)(duration_ms) AS q,
+            """SELECT min(duration_ms) AS min_ms, quantiles(0.5, 0.9, 0.99)(duration_ms) AS q,
        max(duration_ms) AS max_ms, count() AS attempts
 FROM {db}.job_outcomes
 WHERE pipeline_name = {pipeline:String} AND execution_id = {execution_id:String}
   AND outcome != {cancelled:String}""",
+            params,
+        )
+        # A cancelled job too: it may have failed before it was cancelled. A parked job retried
+        # by hand keeps the count of its row before, which is then not counted again.
+        failures = self.rows(
+            "execution_failures",
+            """SELECT countIf(outcome = {failed:String}) + sum(retry_count - if(
+           arrayExists(e -> e.3 <= before, error_history), had, 0)) AS failures
+FROM (
+    SELECT outcome, retry_count, error_history,
+           lagInFrame(completed_at) OVER attempts AS before,
+           lagInFrame(retry_count) OVER attempts AS had
+    FROM {db}.job_outcomes
+    WHERE pipeline_name = {pipeline:String} AND execution_id = {execution_id:String}
+    WINDOW attempts AS (PARTITION BY job_id ORDER BY completed_at
+                        ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+)""",
             params,
         )
         slowest = self.rows(
@@ -757,13 +784,13 @@ ORDER BY duration_ms DESC, job_id
 LIMIT 10""",
             params,
         )
-        row = spread[0]  # an aggregate with no GROUP BY: always one row
+        row = spread[0]  # as failures, an aggregate with no GROUP BY: always one row
         attempts = int(row["attempts"])
         quantiles = cast(Sequence[Any], row["q"])
         return {
             "execution": dict(execution),
             "jobs_by_outcome": {str(r["outcome"]): int(r["jobs"]) for r in latest},
-            "failures": int(row["failures"]),
+            "failures": int(failures[0]["failures"]),
             "durations": {
                 "min_ms": float_or_none(row["min_ms"]) if attempts else None,
                 "p50_ms": float_or_none(quantiles[0]) if attempts else None,
@@ -974,8 +1001,8 @@ def _error_type(row: Mapping[str, Any], parts: int) -> Dict[str, Any]:
         "first_seen": iso(row["first_seen"]),
         "last_seen": iso(row["last_seen"]),
         "sample_message": mask_error_text(_blank_none(row["sample_message"])),
-        "sample_job_id": str(row["sample_job_id"]),
-        "sample_execution_id": str(row["sample_execution_id"]),
+        "sample_job_id": _blank_none(row["sample_job_id"]),
+        "sample_execution_id": _blank_none(row["sample_execution_id"]),
         "over_time": over_time,
     }
 

@@ -1,10 +1,15 @@
 """The manager's ``/analytics/*`` answers: run history read from ClickHouse
 (``reflowfy/analytics/queries.py``), merged with Postgres for what is still running.
 
-Times are ISO 8601 in UTC. Two counts are kept apart everywhere: **failed jobs** (a job's
-latest outcome is ``failed``) and **failures** (every failed attempt stored, so a job that
-failed, was retried with ``/retry-failed`` and then succeeded is one failure and no
-failed job).
+Times are ISO 8601 in UTC. **Failed jobs** are those whose latest outcome is ``failed``.
+**Failures** are more, and what they are depends on the answer:
+
+- of an error type or of one run: every failed attempt, the ones ``job_retry`` ran again
+  too, once the job ended. By error type, the last five of a job each time it ended: no
+  more of its errors are kept.
+- beside a number of ``jobs`` (the overview, the pipelines, a time series): the ones of
+  those jobs that ended failed. A job is one each time it ended, so one that failed, was
+  retried with ``/retry-failed`` and then succeeded is two jobs and one failure.
 """
 
 from typing import Dict, List, Optional
@@ -45,6 +50,7 @@ class AnalyticsOverview(Answer):
     jobs: int
     jobs_by_outcome: Dict[str, int]
     records_out: int
+    #: Those of ``jobs`` that ended failed.
     failures: int
     success_rate: Optional[float]
     top_failing: List[PipelineFailures]
@@ -68,7 +74,7 @@ class PipelineHistory(Answer):
     jobs: int
     job_p50_ms: Optional[float]
     job_p95_ms: Optional[float]
-    #: Failed attempts, of ``jobs``.
+    #: Those of ``jobs`` that ended failed.
     failures: int
     last_run_at: Timestamp
     last_state: Optional[str]
@@ -100,14 +106,16 @@ class TimeSeries(Answer):
 
 class ErrorTypeHistory(Answer):
     error_type: str
+    #: Failed attempts, retried ones too: the last five of a job each time it ended.
     failures: int
     failed_jobs: int
     runs: int
     first_seen: str
     last_seen: str
     sample_message: Optional[str]
-    sample_job_id: str
-    sample_execution_id: str
+    #: The newest of the ``failed_jobs`` and its run; None when there is none.
+    sample_job_id: Optional[str]
+    sample_execution_id: Optional[str]
     #: Failures in each equal part of the range, oldest first.
     over_time: List[int]
 
@@ -230,6 +238,7 @@ class HistoryExecutionDetail(Answer):
 
     execution: HistoryExecution
     jobs_by_outcome: Dict[str, int]
+    #: Failed attempts, retried ones too.
     failures: int
     durations: DurationSpread
     slowest_jobs: List[SlowJob]

@@ -28,8 +28,12 @@ async function errorsOf(pipeline: string, query: Between, parts: number | null =
   return answer.errors.map((e) => toErrorRow(pipeline, e))
 }
 
-/** One pipeline's error types: `GET /analytics/pipelines/{name}/errors`, most failures first. */
-export const pipelineErrors = (pipeline: string, range: RangeKey, maxDays: number) => errorsOf(pipeline, fromRange(range, maxDays))
+/** The types of the jobs that are failed: one that only retried attempts met has none. */
+export const ofFailedJobs = (rows: ErrorRow[]) => rows.filter((r) => r.failed_jobs > 0)
+
+/** The error types of one pipeline's failed jobs: `GET /analytics/pipelines/{name}/errors`, most
+ * failures first. */
+export const pipelineErrors = (pipeline: string, range: RangeKey, maxDays: number) => errorsOf(pipeline, fromRange(range, maxDays)).then(ofFailedJobs)
 
 /** Error types across pipelines (`GET /analytics/errors`), or one pipeline's. */
 export const errors = (range: RangeKey, maxDays: number, pipeline: string) =>

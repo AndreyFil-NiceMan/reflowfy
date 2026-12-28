@@ -55,6 +55,17 @@ describe('error types', () => {
     expect(row).toMatchObject({ sample: null, message: '', pipelines: ['orders_sync'], retried: true })
   })
 
+  it('of failed jobs leave out a type that only retried attempts met', async () => {
+    const api = fakeApi()
+    const worked = errorHistory({ error_type: 'TimeoutError', failures: 6, failed_jobs: 0, sample_job_id: null, sample_execution_id: null })
+    api.db.history = history({ errors: { orders_sync: [worked, errorHistory({ failures: 4, failed_jobs: 1 })] } })
+    expect((await historyRead.pipelineErrors('orders_sync', '24h', 30)).map((r) => r.error_type)).toEqual(['DestinationError'])
+    // The Errors page lists every failure, with no job to open where none is still failed.
+    const [first, second] = await historyRead.errors('24h', 30, '')
+    expect([first.error_type, second.error_type]).toEqual(['DestinationError', 'TimeoutError'])
+    expect(second).toMatchObject({ failures: 6, failed_jobs: 0, sample: null })
+  })
+
   it('are a type once across pipelines, with when it failed and a count for each day', async () => {
     const api = fakeApi()
     const base = history()

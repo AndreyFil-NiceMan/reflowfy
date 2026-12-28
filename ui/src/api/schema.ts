@@ -224,8 +224,8 @@ export interface ErrorTypeAcross {
   first_seen: string
   last_seen: string
   sample_message: string | null
-  sample_job_id: string
-  sample_execution_id: string
+  sample_job_id: string | null
+  sample_execution_id: string | null
   over_time: number[]
   pipelines: string[]
   [key: string]: unknown
@@ -239,8 +239,8 @@ export interface ErrorTypeHistory {
   first_seen: string
   last_seen: string
   sample_message: string | null
-  sample_job_id: string
-  sample_execution_id: string
+  sample_job_id: string | null
+  sample_execution_id: string | null
   over_time: number[]
   [key: string]: unknown
 }

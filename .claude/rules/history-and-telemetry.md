@@ -151,8 +151,11 @@ never build SQL from a request value. Reads are bounded: `TimeRange` (default th
 and `connect_reader`'s client (`readonly=2`, `max_execution_time` =
 `ANALYTICS_QUERY_TIMEOUT_SECONDS`, `max_result_rows`); `CLICKHOUSE_QUERY_USER`/`_PASSWORD` name a
 SELECT-only user (Helm `clickhouse.users.reader`; unset, the writer reads). `executions` and
-`pipeline_starts` are read `FINAL`; the job tables as stored, one row per finished attempt, so
-"failures" counts attempts and "failed jobs" the jobs whose latest outcome failed; an interval of an
+`pipeline_starts` are read `FINAL`; the job tables as stored, one row each time a
+job ended (not per attempt: those `job_retry` ran again are in the row's `error_history`, the last 5, and
+`retry_count`). By error type (`_errors_by_type`) and of one run, "failures" counts every attempt;
+beside a number of jobs (overview, pipelines, time series: `pipeline_hourly` has no retries) those that
+ended failed. "Failed jobs" are the jobs whose latest outcome failed. An interval of an
 hour or more reads `pipeline_hourly`. A run's row (list and detail, live or history) carries
 `jobs_completed`/`jobs_failed`/`deduplicated_jobs`/`records_skipped`/`records_deduplicated` under
 the live list's names and counted as it counts (`queries.RUN_COLUMNS`; history keeps jobs by

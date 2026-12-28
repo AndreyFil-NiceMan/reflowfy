@@ -532,9 +532,9 @@ function PipelineHistory({ p }: { p: Pipeline }) {
         <div className="grid gap-5">
           <Card render={<section />} aria-labelledby="h-trend">
             <CardHeader>
-              <CardTitle><h3 id="h-trend">Job attempts per {range === '24h' ? 'hour' : 'day'}</h3></CardTitle>
+              <CardTitle><h3 id="h-trend">Jobs ended per {range === '24h' ? 'hour' : 'day'}</h3></CardTitle>
               <CardDescription className="num">
-                {plural(totalJobs, 'attempt')} · {num(totalFailed)} failed
+                {plural(totalJobs, 'job')} · {num(totalFailed)} failed
               </CardDescription>
             </CardHeader>
             <CardContent>
