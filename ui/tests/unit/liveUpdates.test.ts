@@ -122,20 +122,71 @@ describe('the stream', () => {
     expect(asked()).toBe(2)
   })
 
-  it('has the pipelines read again when it comes back after it broke off, not after a hidden tab', async () => {
-    const { api, streams } = await following()
-    const asked = () => api.sent('GET', /^\/pipelines$/).length
+  it('has the pipelines and the version read again after a hidden tab: another API may answer by then', async () => {
+    const { api, state, streams } = await following()
+    const asked = () => [api.sent('GET', /^\/pipelines$/).length, api.sent('GET', /^\/config$/).length]
     await send(streams[0], 'executions', [row({})])
     await hide(true)
+    api.db.config = { ...api.db.config!, version: '10.0.0' }
+    api.db.problems = ['pipelines/broken.py: SyntaxError']
     await hide(false)
+    await waitFor(() => expect(state().problems).toEqual(['pipelines/broken.py: SyntaxError']))
+    expect(state().config?.version).toBe('10.0.0')
     await send(last(streams), 'executions', [row({})])
-    expect(asked()).toBe(1)
+    expect(asked()).toEqual([2, 2])
+  })
 
+  it('has the pipelines and the list read again when it comes back after it broke off', async () => {
+    const { api, state, streams } = await following()
+    const asked = () => api.sent('GET', /^\/pipelines$/).length
+    // A run older than the list, which ends while there is no stream: no event will tell.
+    await send(streams[0], 'executions', [row({}), row({ execution_id: 'e-ancient-01', created_at: ago(60 * 24 * 9), state: 'running' })])
     act(() => last(streams).end())
     await pass(1_100)
+    const [reads, before] = [asked(), lists(api)]
     await send(last(streams), 'executions', [row({})])
-    expect(streams).toHaveLength(3)
-    expect(asked()).toBe(2)
+    expect(streams).toHaveLength(2)
+    expect([asked(), lists(api)]).toEqual([reads + 1, before + 1])
+    expect(state().executions.map((e) => e.execution_id)).not.toContain('e-ancient-01')
+  })
+
+  it('has the pipelines read only every five minutes while it goes on, and once more when another API answered', async () => {
+    const { api, state, streams } = await following()
+    const asked = () => [api.sent('GET', /^\/pipelines$/).length, api.sent('GET', /^\/config$/).length]
+    const on = async (quarters: number) => {
+      for (let i = 0; i < quarters; i++) {
+        last(streams).raw(': keep-alive\n\n')
+        await pass(15_000)
+      }
+    }
+    await send(streams[0], 'executions', [row({})])
+    await on(19)
+    expect(asked()).toEqual([1, 1])
+    // Two APIs behind one address: the version is the new one's, the pipelines may be the old one's.
+    const real = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      await new Promise((sent) => setTimeout(sent, 5))
+      return real(url, init)
+    })
+    api.db.config = { ...api.db.config!, version: '10.0.0' }
+    await on(1)
+    await pass(10)
+    expect(asked()).toEqual([2, 2])
+    expect(state().config?.version).toBe('10.0.0')
+    await on(1)
+    await pass(10)
+    expect(asked()).toEqual([3, 3])
+    await on(5)
+    expect(asked()).toEqual([3, 3])
+  })
+
+  it('asks for nothing when a tab that is signed out is shown', async () => {
+    const { api, store } = await following()
+    await hide(true)
+    store.signOut()
+    const before = api.calls.length
+    await hide(false)
+    expect(api.calls).toHaveLength(before)
   })
 
   it('is taken for dead when it goes quiet', async () => {
@@ -457,10 +508,14 @@ describe('polling', () => {
     const { waiting, off } = hold(/\/archive\/jobs/)
     await pass(16_000)
     expect(waiting).toHaveLength(1)
-    off()
     await act(async () => void (await store.pauseSchedules('orders_sync', 'nightly', '')))
-    await waitFor(() => expect(state().schedules[0].paused).toBe(true))
+    expect(state().schedules[0].paused).toBe(true)
+    // Also when it comes before the one that is asked for after the pause.
     await answer(waiting[0])
+    expect(state().schedules[0].paused).toBe(true)
+    off()
+    await waitFor(() => expect(waiting).toHaveLength(2))
+    await answer(waiting[1])
     expect(state().schedules[0].paused).toBe(true)
   })
 

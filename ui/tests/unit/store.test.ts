@@ -171,29 +171,24 @@ describe('choosing the data', () => {
   it('polls the catalog every 15 s and stops when the page goes', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const { api, stop } = await liveStore()
-    const schedules = () => api.sent('GET', /^\/schedules$/).length
-    const first = schedules()
+    const pipelines = () => api.sent('GET', /^\/pipelines$/).length
+    const first = pipelines()
 
     await act(async () => vi.advanceTimersByTimeAsync(15_100))
-    expect(schedules()).toBe(first + 1)
+    expect(pipelines()).toBe(first + 1)
 
     stop()
     await act(async () => vi.advanceTimersByTimeAsync(30_000))
-    expect(schedules()).toBe(first + 1)
+    expect(pipelines()).toBe(first + 1)
   })
 
-  it('reads what the code of the API is only every five minutes, and notices an upgrade then', async () => {
+  it('has the pipelines and the version of a restarted API with the next poll, where there are no live updates', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const { api, state } = await liveStore()
-    const read = () => [api.sent('GET', /^\/pipelines$/).length, api.sent('GET', /^\/config$/).length]
     api.db.config = { ...api.db.config!, version: '10.0.0' }
     api.db.problems = ['pipelines/broken.py: SyntaxError']
-
-    await act(async () => vi.advanceTimersByTimeAsync(4 * 60_000))
-    expect(read()).toEqual([1, 1])
-    await act(async () => vi.advanceTimersByTimeAsync(80_000))
-    expect(read()).toEqual([2, 2])
-    expect(state().problems).toEqual(['pipelines/broken.py: SyntaxError'])
+    await act(async () => vi.advanceTimersByTimeAsync(15_100))
+    await waitFor(() => expect(state().problems).toEqual(['pipelines/broken.py: SyntaxError']))
     expect(state().config?.version).toBe('10.0.0')
   })
 
@@ -452,23 +447,25 @@ describe('the live store', () => {
     await expect(store.pauseExecution('e-run-0001')).rejects.toThrow('not known whether this was done')
   })
 
-  it('keeps the last 24 hours it read while the manager is down', async () => {
+  it('keeps the last 24 hours it read while the manager is down, but not once their page is left', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
     const api = fakeApi()
     api.db.day = { groups: [errorGroup({ count: 3 })] }
     const { store, state } = await liveStore(api)
-    const first = renderHook(() => store.useDay('', true))
+    const page = renderHook(() => store.useDay('', true))
     await waitFor(() => expect(state().day).not.toBeNull())
-    first.unmount()
     const back = api.fail('GET', /^\/stats\//, 502, {})
-    const { unmount } = renderHook(() => store.useDay('', true))
+    await act(async () => vi.advanceTimersByTimeAsync(15_100))
     await waitFor(() => expect(state().day_error).toBe('The manager is unavailable'))
     expect(state().day?.errors).toMatchObject([{ count: 3 }])
     // The rest of the console was read, so it is not said to be down.
     expect(state().poll_error).toBeNull()
     back()
-    unmount()
-    renderHook(() => store.useDay('', true))
+    await act(async () => vi.advanceTimersByTimeAsync(15_100))
     await waitFor(() => expect(state().day_error).toBeNull())
+    // Opened again hours later it would be the last 24 hours of then.
+    page.unmount()
+    expect(state()).toMatchObject({ day: null, day_of: null })
   })
 
   it('reads the last 24 hours only while a page shows them', async () => {
@@ -544,11 +541,17 @@ describe('the live store', () => {
   })
 
   it('has done an action when the API says so, however long the lists take after it', async () => {
-    const { store } = await liveStore()
+    const { store, state } = await liveStore()
     const real = vi.mocked(fetch).getMockImplementation()!
     vi.mocked(fetch).mockImplementation((url, init) => ((init?.method ?? 'GET') === 'GET' ? new Promise(() => {}) : real(url, init)))
     expect(await store.runPipeline('orders_sync', { region: 'eu' }, { mode: 'local', ...NO_OPTIONS })).toMatch(/^e-new-/)
-    expect(await store.pauseSchedules('orders_sync', null, 'freeze')).toBe(1)
+    await act(async () => expect(await store.pauseSchedules('orders_sync', null, 'freeze')).toBe(1))
+    // The answer holds the schedule as it is now, so its button offers the right thing at once.
+    const paused = { schedule_name: 'nightly', paused: true, paused_reason: 'freeze', last_state: state().schedules[0].last_state }
+    expect(state().schedules[0]).toMatchObject(paused)
+    expect(state().pipelines.find((p) => p.name === 'orders_sync')?.schedules[0]).toMatchObject(paused)
+    await act(async () => expect(await store.resumeSchedules('orders_sync', 'nightly')).toBe(1))
+    expect(state().schedules[0].paused).toBe(false)
     expect(await store.dispatchDlq('7')).toBe('e-dlq-0009')
   })
 

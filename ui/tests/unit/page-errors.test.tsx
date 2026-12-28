@@ -100,7 +100,7 @@ describe('Errors on the API', () => {
     expect(rowOf('DestinationError')).not.toHaveTextContent('never retried')
   })
 
-  it('keeps what it read, and says so, when the last 24 hours cannot be read again', async () => {
+  it('does not show the last 24 hours of an earlier visit when it is opened again', async () => {
     const api = fakeApi()
     api.db.day = { groups: [errorGroup({ error_type: 'ValueError', count: 3, sample_error_message: 'ValueError: x' })] }
     const { router } = await renderAt('/errors')
@@ -110,8 +110,9 @@ describe('Errors on the API', () => {
     await titled('Settings')
     api.fail('GET', /^\/stats\//, 502, {})
     await router.navigate('/errors')
-    await waitFor(() => expect(section()).toHaveTextContent('The last 24 hours could not be read again: The manager is unavailable'))
-    expect(section()).toHaveTextContent('1 type · 3 failed jobs')
+    await waitFor(() => expect(section()).toHaveTextContent('The last 24 hours could not be read: The manager is unavailable'))
+    expect(section()).toHaveTextContent('not known')
+    expect(section()).not.toHaveTextContent('ValueError')
   })
 
   it('makes up no totals when the last 24 hours were never read', async () => {
@@ -134,19 +135,6 @@ describe('Errors on the API', () => {
     await waitFor(() => expect(section()).toHaveTextContent('The last 24 hours could not be read'))
     expect(section()).toHaveTextContent('not known')
     expect(section()).not.toHaveTextContent('DestinationError')
-  })
-
-  it('shows an answer it already has at once', async () => {
-    const api = fakeApi()
-    api.db.day = { groups: [errorGroup({ error_type: 'KeyError', count: 3 })] }
-    const { router } = await renderAt('/errors')
-    await onSource('live')
-    await waitFor(() => expect(rowOf('KeyError')).toBeInTheDocument())
-    await router.navigate('/settings')
-    await titled('Settings')
-    await router.navigate('/errors')
-    await screen.findByText('1 type · 3 failed jobs')
-    expect(rowOf('KeyError')).toBeInTheDocument()
   })
 
   it('reads the last 24 hours again when opened, not what it last saw', async () => {
