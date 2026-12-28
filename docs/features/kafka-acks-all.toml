@@ -14,14 +14,15 @@ e2e = ["tests/e2e/destinations/test_kafka_destination_acks.py::test_a_write_wait
 none = "A refused write is the job's failure, as before, with the broker's reason."
 
 [[cover]]
-what = """a refused job says the broker's reason (too few replicas) when it is larger than a batch too: one larger than a batch
-said only that the next message timed out waiting"""
+what = """a refused job says the broker's reason (too few replicas) at more than a batch of records too:
+such a job said only that its next message timed out waiting"""
 crosses = "nothing"
 source = ["reflowfy/destinations/kafka.py"]
 unit = ["tests/unit/test_kafka_destination_send.py::TestSend::test_the_brokers_reason_is_told_not_the_wait_behind_it"]
 e2e = [
     "tests/e2e/destinations/test_kafka_destination_acks.py::test_a_write_waits_for_every_replica_unless_acks_says_otherwise",
-    "tests/e2e/test_untangle.py::test_a_mistake_only_the_job_can_tell_fails_it_with_what_is_wrong",
+    "tests/e2e/destinations/test_kafka_destination_acks.py::test_a_message_the_producer_does_not_take_is_named_and_the_next_send_is_well",
 ]
+guards = { "tests/e2e/destinations/test_kafka_destination_acks.py::test_a_message_the_producer_does_not_take_is_named_and_the_next_send_is_well" = "the error of a message that is not taken stays as it was" }
 [cover.observability]
 none = "The same failed job; only the text of its error changes."
