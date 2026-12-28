@@ -41,7 +41,9 @@ paths:
   it — logged `execution_created`, filter `GET /executions?triggered_by=`; NULL on older rows),
   `mode` (`local`/`distributed`, set by the planner, log `execution_mode`), `started_at` (the first
   move to `running`, in `update_execution_state`'s CAS as `coalesce(started_at, now)`, so a resume
-  or `/retry-failed` keeps it; NULL while pending) and `records_in/out/skipped/deduplicated`, which
+  or `/retry-failed` keeps it; NULL while pending; the console shows a run's start and length only
+  through `startedAt`, `startOf`, `endOf` and `lengthOf` of `ui/src/lib/timeline.ts`, while lists are
+  cut and paged by `created_at`, which the Started column of Executions shows) and `records_in/out/skipped/deduplicated`, which
   `JobStore._add_record_counts` adds in the commit that finishes each completed or deduplicated job
   (not a failed one: a retry would count it twice). They are NULL on rows from before the columns.
   The console's history reads come from `reflow_manager/job_history.py` (one grouped query each,

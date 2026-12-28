@@ -22,7 +22,7 @@ import { isOver } from '../lib/states'
 
 export { hash, rng }
 
-function uuid(r: () => number): string {
+export function uuid(r: () => number): string {
   const hex = () => Math.floor(r() * 16).toString(16)
   const part = (n: number) => Array.from({ length: n }, hex).join('')
   return `${part(8)}-${part(4)}-4${part(3)}-${'89ab'[Math.floor(r() * 4)]}${part(3)}-${part(12)}`

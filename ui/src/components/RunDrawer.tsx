@@ -1,20 +1,20 @@
 // Starts a run in a panel over the page it was asked for on, one step at a time: what it runs
 // with, when and how, and a last look. The page stays; a message links to the run.
-import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react'
-import { flushSync } from 'react-dom'
+import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { Link } from 'react-router-dom'
-import { CalendarClock, Check, ChevronDown, CircleAlert, CircleCheck, Pencil, Play } from 'lucide-react'
+import { CalendarClock, ChevronDown, CircleAlert, CircleCheck, Play } from 'lucide-react'
 import { ActionError, failure, runFound, runPipeline, scheduleDlq, useStore, useWatchExecution } from '../api/store'
 import type { Execution, ExecutionMode, Pipeline } from '../api/types'
 import { useLeaving } from '../lib/addressParams'
 import { stringify } from '../lib/exactJson'
-import { num, shortId } from '../lib/format'
+import { num, plural, shortId } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { noRoute } from '../lib/pipelines'
 import { useRunForm } from '../lib/runForm'
 import { curlOf, requestOf } from '../lib/runRequest'
 import { CopyText, Empty } from './bits'
 import { Segmented } from './controls'
+import { FormSteps, openStep, type FormStep } from './FormSteps'
 import { Drawer, useToast, useUnsaved } from './overlays'
 import { RunLink } from './RunLink'
 import { ExtraParams, LimitFields, ParamFields, ReasonField, useRecordSearch, WhenField } from './RunFields'
@@ -72,13 +72,9 @@ export function RunDrawer({ name, from, onClose }: Props) {
 /** Whether the parameters of the earlier run are here. */
 type Reading = 'read' | 'loading' | 'missing' | 'failed'
 
-interface Step {
+interface Step extends FormStep {
   /** Also the name the guide points at it by. */
   id: 'parameters' | 'run-options' | 'request'
-  name: string
-  /** What was chosen in it, once it is done. */
-  said: string
-  body: ReactNode
 }
 
 /** The step a field is in, by its id: every other field is one of the parameters. */
@@ -92,7 +88,7 @@ function limitSaid(asked: number | null | undefined, own: number | null, compute
   return limit ? [limitText(limit, unit)] : []
 }
 
-const records = (n: number) => `${num(n)} ${n === 1 ? 'record' : 'records'}`
+const records = (n: number) => plural(n, 'record')
 
 interface StepsProps {
   p: Pipeline
@@ -130,8 +126,7 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
 
   /** Opens a step, at the field that is wrong or else its first one. */
   const show = (step: Step['id'], field?: string) => {
-    flushSync(() => setNow(step))
-    const first = list.current?.querySelector<HTMLElement>('.arch-form :is(input, textarea, button)')
+    const first = openStep(list, () => setNow(step))
     ;((field && document.getElementById(field)) || first)?.focus()
   }
 
@@ -261,7 +256,7 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
               <strong>Ready to {later ? 'queue' : 'start'}</strong>
               <p>
                 {!asks && 'This pipeline takes no parameters. '}
-                {pushed !== null && `${records(pushed)} in ${num(jobs)} ${jobs === 1 ? 'job' : 'jobs'}. `}
+                {pushed !== null && `${records(pushed)} in ${plural(jobs, 'job')}. `}
                 {p.enable_duplicate_records === false && `Records already sent${p.dedup_key ? ` by ${p.dedup_key}` : ''} are dropped. `}
                 {later ? `It starts ${start}.` : 'It starts right away, and you stay on this page.'}
               </p>
@@ -300,6 +295,14 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
     },
   ]
 
+  const refusal = refused && (
+    <Alert variant="destructive" role="alert">
+      <CircleAlert size={16} />
+      <AlertDescription>{refused}</AlertDescription>
+    </Alert>
+  )
+  const open = steps.filter((s) => order.includes(s.id))
+
   return (
     <>
       {/* A run without parameters has no step for them: the guide points at the whole form instead. */}
@@ -314,42 +317,13 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
             </AlertDescription>
           </Alert>
         )}
-        <ol className="arch-steps" ref={list}>
-          {steps
-            .filter((s) => order.includes(s.id))
-            .map((s, i) => {
-              const state = i < at ? 'done' : i === at ? 'now' : 'next'
-              return (
-                <li key={s.id} data-guide={s.id} data-state={state} aria-current={state === 'now' ? 'step' : undefined}>
-                  <span className="arch-dot" aria-hidden="true">
-                    {state === 'done' ? <Check size={14} /> : i + 1}
-                  </span>
-                  <div className="arch-step">
-                    <div className="arch-step-head">
-                      <h3>{s.name}</h3>
-                      {state === 'done' && (
-                        <Button type="button" variant="outline" size="sm" aria-label={`Change: ${s.name}`} disabled={busy} onClick={() => change(s.id)}>
-                          <Pencil /> Change
-                        </Button>
-                      )}
-                    </div>
-                    {state === 'done' && <p className="mono arch-said">{s.said}</p>}
-                    {state === 'now' && (
-                      <div className="arch-form">
-                        {s.body}
-                        {refused && (
-                          <Alert variant="destructive" role="alert">
-                            <CircleAlert size={16} />
-                            <AlertDescription>{refused}</AlertDescription>
-                          </Alert>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </li>
-              )
-            })}
-        </ol>
+        <FormSteps
+          steps={open.map((s) => ({ ...s, guide: s.id, body: <>{s.body}{refusal}</> }))}
+          at={at}
+          busy={busy}
+          list={list}
+          onChange={(i) => change(order[i])}
+        />
       </form>
       {search.panel}
     </>

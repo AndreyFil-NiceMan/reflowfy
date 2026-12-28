@@ -390,14 +390,14 @@ export function toJob(r: A.JobRow): Job {
       records_deduplicated: s.records_deduplicated ?? 0,
       records_failed: s.records_failed ?? 0,
       record_skip_reasons: s.record_skip_reasons ?? {},
-      // stats.steps (what each step did); jobs from before it kept only the times.
+      // stats.steps (what each step did); jobs from before it kept only the times, not the records.
       steps: s.steps
         ? s.steps.map(toStep)
         : Object.entries(times).map(([name, secs]) => ({
             name,
             mode: 'batch' as const,
-            records_in: 0,
-            records_out: 0,
+            records_in: null,
+            records_out: null,
             duration_ms: Math.round(secs * 1000),
             concurrency: null,
             skip_reasons: {},
@@ -551,10 +551,7 @@ export function toArchived(r: A.ArchivedRun): ArchivedDlqJob {
   }
 }
 
-// ---- Reads -----------------------------------------------------------------------------------
-
 // ---- System health ---------------------------------------------------------------------------
-
 
 export function toHealth(r: A.SystemHealth): SystemHealth {
   const components = r.components.map((c): HealthComponent => ({ name: c.name, status: c.status, detail: c.detail ?? '' }))
@@ -570,7 +567,6 @@ export function toHealth(r: A.SystemHealth): SystemHealth {
       heartbeat_at: iso(w.heartbeat_at),
       partitions: w.partitions,
       current_job_id: w.current_job_id ?? null,
-      current_execution_id: w.current_execution_id ?? null,
       job_outcomes: w.job_outcomes,
     }),
   )
@@ -586,6 +582,8 @@ export function toHealth(r: A.SystemHealth): SystemHealth {
     partitions: kafka?.partitions?.length ?? null,
   }
 }
+
+// ---- Reads -----------------------------------------------------------------------------------
 
 const none = {}
 
@@ -616,16 +614,10 @@ export const read = {
   errors: (id: string) =>
     call('GET /executions/{execution_id}/errors', { execution_id: id }, { query: { group: 'error_type' } }) as Promise<A.ErrorGroup[]>,
   failedRecords: (id: string) => call('GET /executions/{execution_id}/failed-records', { execution_id: id }, { query: { limit: FAILED_RECORDS_SHOWN } }),
-  /** The last 24 hours across every pipeline, or of the one named; null from a manager without these routes
-   * (a 404). Any other failure is one: totals must not be made up while the manager is down. */
-  day: async (pipeline = ''): Promise<Day | null> => {
+  /** The last 24 hours across every pipeline, or of the one named. */
+  day: async (pipeline = ''): Promise<Day> => {
     const since = new Date(serverNow() - 24 * 3_600_000).toISOString()
-    try {
-      return { errors: (await call('GET /stats/errors', none, { query: { since, parts: 24, pipeline: pipeline || null } })).groups }
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 404) return null
-      throw err
-    }
+    return { errors: (await call('GET /stats/errors', none, { query: { since, parts: 24, pipeline: pipeline || null } })).groups }
   },
   /** One status at a time: the route's newest rows of all of them can leave out a run that still waits. */
   dlq: (status: A.DLQJobResponse['status']) => call('GET /dlq/jobs', none, { query: { status_filter: status, limit: status === 'pending' ? 500 : 200 } }),

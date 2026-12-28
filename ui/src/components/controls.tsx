@@ -13,7 +13,6 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 export interface Option {
   value: string
   label: string
-  disabled?: boolean
 }
 
 interface PickProps {
@@ -36,7 +35,7 @@ export function Pick({ label, value, options, onChange, ...trigger }: PickProps)
       </SelectTrigger>
       <SelectContent align="start" alignItemWithTrigger={false}>
         {options.map((o) => (
-          <SelectItem key={o.value} value={o.value} disabled={o.disabled}>
+          <SelectItem key={o.value} value={o.value}>
             {o.label}
           </SelectItem>
         ))}
@@ -58,7 +57,7 @@ export function SearchPick({ label, value, options, onChange, className, ...trig
         <ComboboxEmpty>Nothing matches.</ComboboxEmpty>
         <ComboboxList>
           {(o: Option) => (
-            <ComboboxItem key={o.value} value={o} disabled={o.disabled}>
+            <ComboboxItem key={o.value} value={o}>
               {o.label}
             </ComboboxItem>
           )}
@@ -67,8 +66,6 @@ export function SearchPick({ label, value, options, onChange, className, ...trig
     </Combobox>
   )
 }
-
-export { Tip } from './Tip'
 
 export interface Action {
   label: string

@@ -17,6 +17,7 @@ import {
   type Window,
 } from '../lib/timeline'
 import { useAddressParams } from '../lib/addressParams'
+import { tooFarBack } from '../lib/range'
 import { Tip } from './Tip'
 import { Later } from './Later'
 import { calendar } from './parts'
@@ -124,7 +125,7 @@ export function useTimeRange(now: number, reach: number): TimeRange {
     },
     [show],
   )
-  const follow = useCallback((last = (DEFAULT_RANGE as { last: number }).last) => go({ last }), [go])
+  const follow = useCallback((last = DEFAULT_RANGE.last) => go({ last }), [go])
   const undo = useCallback(() => {
     const before = past.at(-1)
     if (!before) return
@@ -146,9 +147,6 @@ export function rangeText(range: Range): string {
 
 const sameMonth = (a: number, b: number) => new Date(a).getMonth() === new Date(b).getMonth() && new Date(a).getFullYear() === new Date(b).getFullYear()
 
-const NEEDS_HISTORY = 'Older than Postgres keeps finished runs: needs ClickHouse history'
-
-const hhmm = (t: number) => clock(t)
 /** The day at a time of its own, as the reader's clock has it. */
 function atTime(day: Date, time: string): number {
   const [h, m] = time.split(':').map(Number)
@@ -159,8 +157,8 @@ const dayText = (d: Date) => d.toLocaleDateString('en-GB', { weekday: 'short', d
 function RangeMenu({ time, history, onClose }: { time: TimeRange; history: boolean; onClose: () => void }) {
   const [earliest, latest] = clampWindow([-Infinity, Infinity], time.now, time.reach)
   const [days, setDays] = useState<DateRange>(() => ({ from: new Date(time.window[0]), to: new Date(time.window[1]) }))
-  const [from, setFrom] = useState(() => hhmm(time.window[0]))
-  const [to, setTo] = useState(() => hhmm(time.window[1]))
+  const [from, setFrom] = useState(() => clock(time.window[0]))
+  const [to, setTo] = useState(() => clock(time.window[1]))
   const [error, setError] = useState<string | null>(null)
   const reach = Math.round(time.reach / DAY)
   const kept = history ? `History is kept for ${plural(reach, 'day')}.` : 'The last 24 hours can be shown. More needs ClickHouse history.'
@@ -193,7 +191,7 @@ function RangeMenu({ time, history, onClose }: { time: TimeRange; history: boole
                   className="w-full justify-start font-normal aria-pressed:bg-main-soft aria-pressed:font-medium aria-pressed:text-link"
                   aria-pressed={'last' in time.range && time.range.last === q.last}
                   disabled={!ok}
-                  title={ok ? undefined : history ? `This deployment keeps ${plural(reach, 'day')} of history` : NEEDS_HISTORY}
+                  title={ok ? undefined : tooFarBack(history, reach)}
                   onClick={() => {
                     time.follow(q.last)
                     onClose()

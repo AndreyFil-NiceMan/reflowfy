@@ -72,8 +72,10 @@ def span(span_id: str, parent: str = "", nanos: int = 0, failed: bool = False) -
 
 
 def _lasted(row: Dict[str, Any]) -> int:
-    end, start = (datetime.fromisoformat(row[k]) for k in ("completed_at", "created_at"))
-    return (end - start) // timedelta(milliseconds=1)
+    start = row["started_at"] or row["created_at"]
+    return (
+        datetime.fromisoformat(row["completed_at"]) - datetime.fromisoformat(start)
+    ) // timedelta(milliseconds=1)
 
 
 #: What ClickHouse sorts a run by, for each ``sort``.
@@ -539,6 +541,10 @@ class TestExecutions:
             queries.history.append(
                 {
                     **history_row(run_id, created, state="failed"),
+                    # It waited before it began, or its row is from before that was kept.
+                    "started_at": (
+                        (created + timedelta(milliseconds=900 * i)).isoformat() if i % 2 else None
+                    ),
                     "completed_at": (created + timedelta(seconds=i + 1)).isoformat(),
                     "records_out": i,
                 }
@@ -547,7 +553,7 @@ class TestExecutions:
                 add_execution(db, run_id, "running", created, records_out=1000 + i)
         seen: List[str] = []
         params: Dict[str, Any] = {"sort": sort, "order": order, "limit": limit}
-        while True:
+        for _ in range(len(ids)):
             page = client.get("/analytics/executions", params=params).json()
             seen += [r["execution_id"] for r in page["executions"]]
             if page["next_cursor"] is None:

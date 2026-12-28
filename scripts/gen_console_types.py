@@ -103,7 +103,7 @@ def _doc(text: str) -> str:
     return " ".join(text.split()).replace("``", "`").replace("*/", "* /")
 
 
-def _object(schema: Dict[str, Any], indent: str = "") -> str:
+def _object(schema: Dict[str, Any]) -> str:
     properties: Dict[str, Any] = schema.get("properties", {})
     extra = schema.get("additionalProperties")
     if not properties:
@@ -114,13 +114,13 @@ def _object(schema: Dict[str, Any], indent: str = "") -> str:
     for name, field in properties.items():
         description = field.get("description")
         if description:
-            lines.append(f"{indent}  /** {_doc(description)} */")
+            lines.append(f"  /** {_doc(description)} */")
         optional = "" if name in required else "?"
-        lines.append(f"{indent}  {_key(name)}{optional}: {type_of(field)}")
+        lines.append(f"  {_key(name)}{optional}: {type_of(field)}")
     if extra is not False:
         # Answers keep the keys their model does not name (contracts.Answer).
-        lines.append(f"{indent}  [key: string]: unknown")
-    lines.append(f"{indent}}}")
+        lines.append("  [key: string]: unknown")
+    lines.append("}")
     return "\n".join(lines)
 
 

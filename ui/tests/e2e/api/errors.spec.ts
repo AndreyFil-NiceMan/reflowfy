@@ -94,16 +94,12 @@ test.describe('the last 24 hours of the manager', () => {
     expect(asked(api).at(-1)!.query).not.toHaveProperty('pipeline')
   })
 
-  test('are added up from the runs in hand where the manager has no such count', async ({ page, api, server }) => {
-    const failed = (id: string, over: Partial<ReturnType<typeof execution>>) => execution({ execution_id: id, state: 'failed', created_at: at(60), completed_at: at(50), jobs_failed: 2, error_message: 'DestinationError: HTTP 503', ...over })
-    api.db.executions = [failed('a', {}), failed('b', { pipeline_name: 'enrich_users', completed_at: at(10), jobs_failed: 1 }), failed('c', { error_message: "KeyError: 'id'" }), execution({ execution_id: 'd', jobs_failed: 0 })]
+  test('are not made up from the runs in hand where the manager has no such count', async ({ page, api, server }) => {
+    api.db.day = null
+    api.db.executions = [execution({ execution_id: 'a', state: 'failed', created_at: at(60), completed_at: at(50), jobs_failed: 2, error_message: 'DestinationError: HTTP 503' })]
     await open(page, '/errors', server)
-    await expect(summary(page)).toHaveText('2 types · 5 failed jobs')
-    await expect(cells(page, 'DestinationError').nth(1)).toHaveText('3')
-    await expect(rowOf(page, 'DestinationError')).toContainText('last 10 min ago')
-    await expect(rowOf(page, 'DestinationError')).toContainText('2 runs')
-    await pick(page, pipeline(page), 'enrich_users')
-    await expect(summary(page)).toHaveText('1 type · 3 failed jobs')
+    await expect(summary(page)).toHaveText('not known')
+    await expect(rowOf(page, 'DestinationError')).toHaveCount(0)
   })
 
   test('are none when nothing failed, and are being read until then', async ({ page, api, server }) => {

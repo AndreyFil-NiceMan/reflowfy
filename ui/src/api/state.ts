@@ -28,8 +28,7 @@ export interface State {
   loaded: boolean
   /** The executions are being pushed (GET /events); false: they are polled. */
   pushed: boolean
-  /** The manager's last 24 hours (/stats/overview?since=, /stats/errors?since=); null in the
-   * mock, before the first poll, or from a manager without those routes. */
+  /** The manager's last 24 hours (/stats/errors?since=); null in the mock and before the first answer. */
   day: Day | null
   /** The pipeline `day` is about (empty: every one); null: not read yet. */
   day_of: string | null

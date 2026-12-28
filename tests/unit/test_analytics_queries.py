@@ -503,6 +503,7 @@ class TestRuns:
         queries, client = asking([])
         queries.executions(WINDOW, RunFilters(), RunOrder("duration"), None, limit=5, now=T0)
         sql, parameters = client.asked[0]
+        assert "if(started_at <= {now:DateTime64(3, 'UTC')}, started_at, NULL)" in sql
         assert "least(completed_at, {now:" in sql and parameters["now"] == "2026-12-20 08:00:00.000"
 
     def test_the_runs_are_counted_by_what_a_list_is_filtered_by(self) -> None:

@@ -583,8 +583,7 @@ export interface FakeApi {
     errors: Map<string, A.ErrorGroup[]>
     dlq: A.DLQJobResponse[]
     archive: A.ArchivedRun[]
-    /** `/stats/errors` groups; null: 404, as a manager from before the route (the console falls
-     * back to the executions). */
+    /** `/stats/errors` groups; null: 404, as a manager from before the route. */
     day: { groups: A.ErrorGroup[] } | null
     /** `/stats/timeline`; null: 404, as a manager from before the route (the console counts its
      * runs). */
@@ -656,7 +655,7 @@ function listRuns(runs: A.ExecutionRow[], c: Call): A.ExecutionRow[] {
         : c.query.sort === 'records_out'
           ? Number(e.records_out ?? 0)
           : c.query.sort === 'duration'
-            ? (ended(e) ?? Date.now()) - created(e)
+            ? (ended(e) ?? Date.now()) - (e.started_at ? Date.parse(`${String(e.started_at)}Z`) : created(e))
             : created(e)
   const compare = (a: string | number, b: string | number) => (a < b ? -1 : a > b ? 1 : 0)
   const way = c.query.order === 'asc' ? 1 : -1
@@ -736,7 +735,7 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
           ]
         : [],
       archive: [],
-      day: null,
+      day: { groups: [] },
       timeline: null,
       health: null,
       history: null,

@@ -534,6 +534,17 @@ describe('Running a pipeline on the API', () => {
     expect(said('Parameters')).toHaveTextContent('limit=7')
   })
 
+  it('says once which parameters of the earlier run were not copied', async () => {
+    const api = fakeApi()
+    api.db.stats.set('e-run-0001', stats(api.db.executions[0], { runtime_params: { region: 'eu', old_name: 1 } }))
+    const { user } = await renderAt('/pipelines/orders_sync/run?from=e-run-0001')
+    await onSource('live')
+    await screen.findByText(/Filled in from/)
+    expect(screen.queryByText(/^Not copied/)).not.toBeInTheDocument()
+    await toOptions(user)
+    expect(screen.getByText(/^Not copied/)).toHaveTextContent('orders_sync does not declare it: old_name.')
+  })
+
   it('does not say it is filled in from a run that is gone', async () => {
     fakeApi()
     await renderAt('/pipelines/orders_sync/run?from=e-gone-001')

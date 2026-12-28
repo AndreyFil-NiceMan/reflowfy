@@ -156,7 +156,6 @@ export function ParamFields({ p, form, search }: { p: Pipeline; form: RunForm; s
           ))}
         </div>
       )}
-      <ExtraParams p={p} form={form} />
     </>
   )
 }

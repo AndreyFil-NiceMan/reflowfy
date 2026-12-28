@@ -52,7 +52,7 @@ describe('Errors on the mock', () => {
 describe('Errors on the API', () => {
   it('keeps to the last 24 hours without history', async () => {
     const api = fakeApi()
-    api.db.executions[1].error_message = 'DestinationError: HTTP 503 Service Unavailable'
+    api.db.day = { groups: [errorGroup({ error_type: 'DestinationError', pipelines: ['orders_sync'] })] }
     await renderAt('/errors')
     await onSource('live')
     expect(screen.getByText(/Showing the last 24 hours/)).toBeInTheDocument()
@@ -121,6 +121,28 @@ describe('Errors on the API', () => {
     await waitFor(() => expect(section()).toHaveTextContent('could not be read: The manager is unavailable'))
     expect(section()).toHaveTextContent('not known')
     expect(section()).not.toHaveTextContent('No errors')
+  })
+
+  it('makes up no totals when the manager has no such route', async () => {
+    const api = fakeApi()
+    api.db.day = null
+    api.db.executions[1].error_message = 'DestinationError: HTTP 503 Service Unavailable'
+    await renderAt('/errors')
+    await onSource('live')
+    await waitFor(() => expect(section()).toHaveTextContent('The last 24 hours could not be read'))
+    expect(section()).toHaveTextContent('not known')
+    expect(section()).not.toHaveTextContent('DestinationError')
+  })
+
+  it('shows an answer it already has at once', async () => {
+    const api = fakeApi()
+    api.db.day = { groups: [errorGroup({ error_type: 'KeyError', count: 3 })] }
+    const { router } = await renderAt('/')
+    await onSource('live')
+    await waitFor(() => expect(api.sent('GET', /^\/stats\/errors$/).length).toBeGreaterThan(0))
+    await router.navigate('/errors')
+    await screen.findByText('1 type · 3 failed jobs')
+    expect(rowOf('KeyError')).toBeInTheDocument()
   })
 
   it('reads the last 24 hours again when opened, not what the catalog poll last saw', async () => {

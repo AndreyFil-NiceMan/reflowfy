@@ -1,16 +1,16 @@
 import { useEffect, useState } from 'react'
 import { useLocation } from 'react-router-dom'
-import { CircleAlert, CircleCheck, Eye, EyeOff } from 'lucide-react'
+import { CircleAlert, CircleCheck } from 'lucide-react'
 import { ThemePicker } from '../components/ThemePicker'
 import { ColorPicker } from '../components/ColorPicker'
 import { Crumbs } from '../components/Crumbs'
+import { TokenInput } from '../components/TokenInput'
 import { useToast } from '../components/overlays'
 import { checkApi, refusal, setLevel, signIn, useStore } from '../api/store'
 import { LEVEL_LABEL, useKibanaUrl } from '../components/levels'
 import { plural } from '../lib/format'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Field, FieldDescription, FieldLabel, FieldTitle } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Kbd } from '@/components/ui/kbd'
@@ -31,7 +31,6 @@ function Session() {
   const config = useStore((s) => s.config)
   const demo = useStore((s) => s.source === 'mock')
   const [token, setToken] = useState('')
-  const [show, setShow] = useState(false)
   const [check, setCheck] = useState<Check>({ state: 'idle' })
   const typed = token.trim()
 
@@ -60,23 +59,15 @@ function Session() {
         {config?.auth && (
           <Field>
             <FieldLabel htmlFor="api-token">Use another token</FieldLabel>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <Input
-                id="api-token"
-                className="mono"
-                type={show ? 'text' : 'password'}
-                autoComplete="off"
-                value={token}
-                onChange={(e) => {
-                  setToken(e.target.value)
-                  setCheck({ state: 'idle' })
-                }}
-                placeholder="Sent as Authorization: Bearer …"
-              />
-              <Button type="button" variant="outline" size="icon" aria-label={show ? 'Hide token' : 'Show token'} onClick={() => setShow((s) => !s)}>
-                {show ? <EyeOff /> : <Eye />}
-              </Button>
-            </div>
+            <TokenInput
+              id="api-token"
+              value={token}
+              onChange={(e) => {
+                setToken(e.target.value)
+                setCheck({ state: 'idle' })
+              }}
+              placeholder="Sent as Authorization: Bearer …"
+            />
             <FieldDescription>Kept in this tab only, and only once the API takes it.</FieldDescription>
           </Field>
         )}

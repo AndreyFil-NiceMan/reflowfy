@@ -1493,6 +1493,25 @@ def test_an_open_execution_keeps_its_place_as_time_goes_on(client, various, monk
     assert _sorted(client, cursor=first["next_cursor"], **params) == ["near"]
 
 
+@pytest.mark.parametrize("order", ["desc", "asc"])
+def test_an_execution_that_starts_between_two_pages_keeps_its_place(
+    client, various, monkeypatch, order
+):
+    """Its time counted from its start at once: it was on two pages, or on none."""
+    now = _at(5) + timedelta(seconds=100)
+    monkeypatch.setattr(app_module, "database_now", lambda db: now)
+    _execution(various, "pending", "waits", created_at=_at(5))
+    params = {"sort": "duration", "order": order}
+    whole = _sorted(client, **params)
+    first = _page(client, limit=1, **params)
+    various.query(Execution).filter_by(execution_id="waits").update(
+        {"state": "running", "started_at": now + timedelta(seconds=2)}
+    )
+    various.commit()
+    rest = _sorted(client, cursor=first["next_cursor"], **params)
+    assert [r["execution_id"] for r in first["items"]] + rest == whole
+
+
 def test_a_cursor_of_another_order_is_refused(client, various):
     cursor = _page(client, sort="jobs", limit=1)["next_cursor"]
     for params in ({"sort": "duration", "cursor": cursor}, {"cursor": "zz"}):

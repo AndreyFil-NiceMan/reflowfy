@@ -7,10 +7,12 @@ import { JOB_STATES, type Execution } from '../api/types'
 import { ago, dayClock, duration, num, plural, short, shortId, triggerLabel } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { noJobs } from '../lib/noJobs'
+import { isOver } from '../lib/states'
+import { lengthOf, startedAt } from '../lib/timeline'
 import { Capacity, Empty, Flap, JobFlow, NoJobsCallout, ParamTags, Skeleton, stateLabel, useNow } from './bits'
 import { canChangeLimits, ChangeLimits } from './ChangeLimits'
 import type { SetSpot } from './ExecutionPanel'
-import { isOver, type Ask } from './RunActions'
+import type { Ask } from './RunActions'
 import { RunLink } from './RunLink'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -55,18 +57,17 @@ export function Unread({ failed }: { failed: boolean }) {
 export const UnreadValue = ({ failed }: { failed: boolean }) => <span className="dim">{failed ? 'Could not be read' : 'Reading…'}</span>
 
 /** The states its jobs are in. Until /stats is read, only those of the jobs that have ended are known. */
-export const jobStates = (e: Execution) => JOB_STATES.filter((s) => e.jobs[s] > 0 && (e.stats_read || isOver(e) || ['completed', 'failed', 'deduplicated'].includes(s)))
+export const jobStates = (e: Execution) => JOB_STATES.filter((s) => e.jobs[s] > 0 && (e.stats_read || isOver(e.state) || ['completed', 'failed', 'deduplicated'].includes(s)))
 
 export function RunOverview({ e, unread, errors, set, ask }: { e: Execution; unread: boolean; errors: ReturnType<typeof useErrorGroups>; set: SetSpot; ask: (what: Ask) => void }) {
   const pipeline = useStore((s) => s.pipelines.find((p) => p.name === e.pipeline_name))
   const parent = useStore((s) => s.executions.find((x) => x.execution_id === e.parent_execution_id))
   const clock = useNow(1000)
-  // The first move to running; the creation time for a run still pending, or a row from before the column.
-  const begun = e.started_at ?? e.created_at
+  const begun = startedAt(e)
   // This computer's clock may be behind the manager's: a run never starts in the future.
   const now = Math.max(clock, Date.parse(begun))
   const done = e.jobs.completed + e.jobs.failed + e.jobs.deduplicated
-  const over = isOver(e)
+  const over = isOver(e.state)
   const empty = noJobs(e)
   const unplanned = e.state === 'failed' && !e.plan_complete
   const waited = e.record_rate?.jobs_waited ?? 0
@@ -186,7 +187,7 @@ export function RunOverview({ e, unread, errors, set, ask }: { e: Execution; unr
         <Fact name="Started" value={dayClock(begun)} note={ago(begun, now)} />
         <Fact
           name={e.completed_at ? 'Took' : 'Running for'}
-          value={e.state === 'pending' ? '—' : duration((e.completed_at ? Date.parse(e.completed_at) : now) - Date.parse(begun))}
+          value={e.state === 'pending' ? '—' : duration(lengthOf(e, now))}
           note={e.mode ?? ''}
         />
         <Fact name="Records in" value={e.records_known ? short(e.records_in) : '—'} note={`from ${pipeline?.source.type ?? 'the source'}`} />

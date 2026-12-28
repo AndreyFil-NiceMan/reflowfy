@@ -154,7 +154,8 @@ RUN_SORTS: Dict[RunSort, Tuple[str, str]] = {
     "records_out": ("toInt64(records_out)", "Int64"),
     "duration": (
         "(toUnixTimestamp64Milli(least(completed_at, {now:DateTime64(3, 'UTC')}))"
-        " - toUnixTimestamp64Milli(created_at))",
+        " - toUnixTimestamp64Milli(ifNull("
+        "if(started_at <= {now:DateTime64(3, 'UTC')}, started_at, NULL), created_at)))",
         "Int64",
     ),
 }

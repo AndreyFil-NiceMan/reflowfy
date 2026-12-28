@@ -20,14 +20,14 @@ export const QUICK: { label: string; last: number }[] = [
   { label: 'Last 7 days', last: 7 * DAY },
   { label: 'Last 30 days', last: 30 * DAY },
 ]
-export const DEFAULT_RANGE: Range = { last: 6 * HOUR }
+export const DEFAULT_RANGE = { last: 6 * HOUR } satisfies Range
 
 /** How much of a range that follows the clock lies ahead of it, for the scheduled runs. */
 const AHEAD = 1 / 6
 /** The closest zoom. */
 export const SHORTEST = 2 * MIN
 /** The furthest ahead a window may reach. */
-export const FURTHEST_AHEAD = 5 * DAY
+const FURTHEST_AHEAD = 5 * DAY
 
 export const windowOf = (r: Range, now: number): Window => ('last' in r ? [now - r.last, now + r.last * AHEAD] : [r.from, r.to])
 
@@ -58,7 +58,7 @@ export function rangeFromSearch(q: URLSearchParams): Range {
 }
 
 export function rangeToSearch(r: Range): Record<string, string> {
-  if ('last' in r) return 'last' in DEFAULT_RANGE && r.last === DEFAULT_RANGE.last ? {} : { last: String(r.last) }
+  if ('last' in r) return r.last === DEFAULT_RANGE.last ? {} : { last: String(r.last) }
   return { from: String(Math.round(r.from)), to: String(Math.round(r.to)) }
 }
 
@@ -90,21 +90,31 @@ export function ticks([from, to]: Window, step: number): number[] {
 
 // ---- Runs in a window ----------------------------------------------------------------------------
 
+/** The times of a run, whether Postgres or the history holds it. */
+type Times = Pick<Execution, 'created_at'> & Partial<Pick<Execution, 'started_at' | 'completed_at'>>
+
+/** When a run began: its first move to running. One that has not begun, or whose row is from before
+ * that was kept, counts from its creation. */
+export const startedAt = (e: Times) => e.started_at ?? e.created_at
+
 /** The times of each run, read from their text once: a move of the range asks for them many times over. */
-const read = new WeakMap<Execution, { created: string; start: number; completed: string | null; end: number }>()
-function timesOf(e: Execution) {
+const read = new WeakMap<Times, { began: string; start: number; completed: string | null | undefined; end: number }>()
+function timesOf(e: Times) {
   let t = read.get(e)
-  if (t?.created !== e.created_at || t.completed !== e.completed_at) {
-    t = { created: e.created_at, start: Date.parse(e.created_at), completed: e.completed_at, end: e.completed_at ? Date.parse(e.completed_at) : NaN }
+  const began = startedAt(e)
+  if (t?.began !== began || t.completed !== e.completed_at) {
+    t = { began, start: Date.parse(began), completed: e.completed_at, end: e.completed_at ? Date.parse(e.completed_at) : NaN }
     read.set(e, t)
   }
   return t
 }
-export const startOf = (e: Execution) => timesOf(e).start
-export const endOf = (e: Execution, now: number) => {
+export const startOf = (e: Times) => timesOf(e).start
+/** An open run lasts until now. This computer's clock may be behind the manager's: never before it began. */
+export const endOf = (e: Times, now: number) => {
   const { start, completed, end } = timesOf(e)
   return completed ? end : Math.max(now, start)
 }
+export const lengthOf = (e: Times, now: number) => endOf(e, now) - startOf(e)
 export const isIn = (e: Execution, [from, to]: Window, now: number) => startOf(e) <= to && endOf(e, now) >= from
 
 /** The state a run is drawn as: one that is planning is under way, and one that got through all its
@@ -191,7 +201,7 @@ function recentRate(perMinute: number[], running: number): number {
 export function finishAt(e: Execution, now: number): number | null {
   const done = finished(e) + e.jobs.failed
   if (e.state !== 'running' || !e.plan_complete || done === 0) return null
-  const running = Math.max((now - Date.parse(e.started_at ?? e.created_at)) / MIN, 1 / 60)
+  const running = Math.max((now - startOf(e)) / MIN, 1 / 60)
   const perMinute = e.stats_read ? recentRate(e.rate_history, running) : 0
   // Nothing finished in the half hour the counts go back: it was paused, or has just been retried.
   if (e.stats_read && perMinute === 0 && running > 30) return null
@@ -209,7 +219,7 @@ export interface Item {
   lane: number
 }
 
-export const MOST_LANES = 4
+const MOST_LANES = 4
 const NARROW = 9
 /** The least width of a run, and of a block with the number of its runs in it. */
 const LEAST = 7

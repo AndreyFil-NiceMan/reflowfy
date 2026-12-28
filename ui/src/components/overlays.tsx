@@ -53,7 +53,7 @@ export function Dialog({ open, onClose, title, children, footer }: { open: boole
   }
   return (
     <DialogRoot open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent ref={popup} showCloseButton={false} className="sm:max-w-lg" finalFocus={leaveFocus}>
+      <DialogContent ref={popup} showCloseButton={false} className="max-w-lg" finalFocus={leaveFocus}>
         <Held open={open}>
           <DialogHeader>
             <DialogTitle>{title}</DialogTitle>
@@ -209,7 +209,7 @@ export function Drawer({
         ref={ref}
         initialFocus={closeButton}
         showCloseButton={false}
-        className="gap-0 shadow-2xl data-resizing:select-none data-[side=right]:w-auto data-[side=right]:max-w-[calc(100vw-64px)] data-[side=right]:min-w-[400px] data-[side=right]:sm:max-w-[calc(100vw-64px)]"
+        className="gap-0 shadow-2xl data-resizing:select-none data-[side=right]:w-auto data-[side=right]:max-w-[calc(100vw-64px)] data-[side=right]:min-w-[400px]"
         style={{ width }}
         onTop={under !== null}
       >
@@ -310,7 +310,7 @@ export function CommandPalette(props: PaletteProps) {
   return (
     <DialogRoot open={props.open} onOpenChange={(o) => !o && props.onClose()}>
       {/* Not autoFocus: it takes the focus before the dialog has seen where to give it back. */}
-      <DialogContent showCloseButton={false} initialFocus={input} className="top-[14vh] translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-xl">
+      <DialogContent showCloseButton={false} initialFocus={input} className="top-[14vh] translate-y-0 gap-0 overflow-hidden p-0 max-w-xl">
         <PaletteSearch {...props} input={input} />
       </DialogContent>
     </DialogRoot>

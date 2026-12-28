@@ -16,8 +16,11 @@ import {
   kindOf,
   jobsOverTime,
   layOut,
+  lengthOf,
   rangeFromSearch,
   rangeToSearch,
+  startOf,
+  startedAt,
   stepFor,
   stripOf,
   successRate,
@@ -295,5 +298,16 @@ describe('firesIn', () => {
     expect(groups.flat()).toEqual(times)
     expect(groups.length).toBeLessThan(5)
     expect(groupTimes(times, [NOW, NOW + 2 * HOUR], 900)).toHaveLength(24)
+  })
+})
+
+describe('the times of a run', () => {
+  it('count from its first move to running, or from its creation while there is none', () => {
+    const e = run(NOW - 20 * MIN, NOW - 9 * MIN, { started_at: iso(NOW - 10 * MIN) })
+    expect([startedAt(e), startOf(e), lengthOf(e, NOW)]).toEqual([iso(NOW - 10 * MIN), NOW - 10 * MIN, MIN])
+    const waiting = run(NOW - 20 * MIN, null, { state: 'pending', started_at: null })
+    expect([startedAt(waiting), lengthOf(waiting, NOW)]).toEqual([iso(NOW - 20 * MIN), 20 * MIN])
+    // By a clock that is behind the manager's.
+    expect(lengthOf(run(NOW + MIN, null), NOW)).toBe(0)
   })
 })
