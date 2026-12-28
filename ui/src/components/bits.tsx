@@ -270,11 +270,15 @@ export function useNow(intervalMs = 1000, least = 0): number {
 
 const tickers = new Set<() => void>()
 let ticking: number | undefined
+let tickedAt = serverNow()
 
 /** One clock for every `useTicking`, however many there are. */
 function onTick(tick: () => void) {
   tickers.add(tick)
-  ticking ??= window.setInterval(() => tickers.forEach((t) => t()), 1000)
+  ticking ??= window.setInterval(() => {
+    tickedAt = serverNow()
+    tickers.forEach((t) => t())
+  }, 1000)
   return () => {
     tickers.delete(tick)
     if (tickers.size > 0) return
@@ -285,10 +289,18 @@ function onTick(tick: () => void) {
 
 const never = () => () => undefined
 
+/** The time of the last tick. It stands still in between: React asks again after each render, and
+ * would go on rendering for an answer that is new each time. While nothing ticks it is set here. */
+function lastTick(): number {
+  const now = serverNow()
+  if (ticking === undefined && Math.abs(now - tickedAt) >= 1000) tickedAt = now
+  return tickedAt
+}
+
 /** What `say` makes of the time now, by the server's clock: asked each second (not when `ticks` is
  * false), and only another answer draws the component again. */
 export function useTicking<T extends string | number | null>(say: (now: number) => T, ticks = true): T {
-  return useSyncExternalStore(ticks ? onTick : never, () => say(serverNow()))
+  return useSyncExternalStore(ticks ? onTick : never, () => say(lastTick()))
 }
 
 /** A time in words that go on with the clock ("4 min ago"): `as` words it, and only a change of the

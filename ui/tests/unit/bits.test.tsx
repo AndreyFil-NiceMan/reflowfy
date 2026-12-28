@@ -15,6 +15,7 @@ import {
   stateLabel,
   useLoaded,
   useNow,
+  useTicking,
 } from '../../src/components/bits'
 import { Crumbs } from '../../src/components/Crumbs'
 import type { Execution } from '../../src/api/types'
@@ -212,5 +213,41 @@ describe('a clock for what is drawn to scale', () => {
     expect(result.current).toBe(start)
     pass(5000)
     expect(result.current).toBe(start + 10_000)
+  })
+})
+
+describe('a clock for words', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('stands still between two ticks, for an answer that is new each millisecond', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    // As on a real computer: the time goes on from one read to the next.
+    let time = 1_800_000_000_000
+    vi.spyOn(Date, 'now').mockImplementation(() => (time += 7))
+    const { result, rerender } = renderHook(() => useTicking((now) => now))
+    const first = result.current
+    rerender()
+    expect(result.current).toBe(first)
+    time += 1000
+    act(() => vi.advanceTimersByTime(1000))
+    expect(result.current).toBeGreaterThan(first + 1000)
+  })
+
+  it('has the right time at once after nobody asked for a while, and after the clock was set back', () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 })
+    const read = () => {
+      const { result, unmount } = renderHook(() => useTicking((now) => now))
+      const now = result.current
+      unmount()
+      return now
+    }
+    read()
+    for (const by of [3_600_000, -7_200_000]) {
+      vi.setSystemTime(Date.now() + by)
+      expect(read()).toBe(Date.now())
+    }
   })
 })
