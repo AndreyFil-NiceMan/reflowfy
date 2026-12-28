@@ -343,6 +343,26 @@ class TestUiGateway:
         assert api.get("/executions", params={"before": "no-such-execution"}).status_code == 422
         assert api.get("/dlq/jobs", params={"limit": 5}).status_code == 200
 
+    def test_json_goes_out_gzipped_only_to_a_caller_that_takes_it(
+        self, api, reflow_client, wait_for_pipeline_completion
+    ):
+        # Two jobs of 500 records: well over 4 KB, the same at every read once the run ended.
+        ended = _run_to_end(reflow_client, wait_for_pipeline_completion, size=1000)
+        paths = (f"/executions/{ended['execution_id']}/jobs", "/pipelines", "/schedules")
+        for path in paths:
+            gzipped = api.get(path, headers={"Accept-Encoding": "gzip"})
+            plain = api.get(path, headers={"Accept-Encoding": "identity"})
+            assert "content-encoding" not in plain.headers, path
+            for answer in (gzipped, plain):
+                assert answer.status_code == 200, path
+                assert answer.headers["content-type"] == "application/json", path
+                assert answer.headers["vary"] == "Accept-Encoding", path
+            if path != "/schedules":  # as long as the schedules of the stack make it
+                assert gzipped.headers["content-encoding"] == "gzip", path
+                sent = int(gzipped.headers["content-length"])
+                assert sent < int(plain.headers["content-length"]) / 2, path
+                assert gzipped.json() == plain.json(), path
+
     def test_the_api_serves_the_console_built_into_the_wheel(self, api):
         # run_e2e_tests.sh builds the console into the wheel (scripts/build_ui.sh), and the
         # API serves it at /ui with no setting, as any wheel built after build_ui.sh does.

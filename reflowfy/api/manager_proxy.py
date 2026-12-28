@@ -15,6 +15,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Request, Response
 
+from reflowfy.api.gzipped import GzippedRoute
 from reflowfy.api.manager_client import Area, forward
 from reflowfy.contracts import (
     ArchiveList,
@@ -61,7 +62,7 @@ from reflowfy.observability.logging import get_logger
 
 logger = get_logger("api.manager_proxy")
 
-router = APIRouter()
+router = APIRouter(route_class=GzippedRoute)
 
 #: (method, path template, answer model) of every manager route the API forwards. The
 #: model is the manager route's own ``response_model`` (``Dict[str, Any]`` where it names

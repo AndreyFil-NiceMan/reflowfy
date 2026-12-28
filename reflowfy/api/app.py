@@ -8,7 +8,7 @@ from typing import Any, AsyncGenerator, Dict, Set, cast
 from urllib.parse import quote
 
 import httpx
-from fastapi import FastAPI, Response
+from fastapi import APIRouter, FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from reflowfy import __version__
@@ -26,6 +26,7 @@ from reflowfy.observability import process
 from reflowfy.observability.logging import setup_logging
 from reflowfy.observability.tracing import instrument_fastapi, shutdown_tracing
 from reflowfy.contracts.requests import SHORT_FORWARD_TIMEOUT_SECONDS
+from reflowfy.api.gzipped import GzippedRoute
 from reflowfy.api.manager_client import manager_url
 from reflowfy.api.run_client import RunClient
 from reflowfy.api.routes import create_pipeline_routes, pipeline_folder, pipeline_route_base
@@ -113,10 +114,14 @@ def create_app() -> FastAPI:
     async def health_check() -> Dict[str, Any]:
         return {"status": "healthy", "service": "reflowfy-api", "version": __version__}
 
+    pipelines_router = APIRouter(route_class=GzippedRoute)
+
     # List all pipelines: where to run each, and what it is (``to_dict``, credentials redacted)
     # A plain def: to_dict calls the pipelines' own hooks (once each), which may block, so
     # FastAPI runs this in its threadpool instead of on the event loop.
-    @app.get("/pipelines", response_model=PipelineList, response_model_exclude_unset=True)
+    @pipelines_router.get(
+        "/pipelines", response_model=PipelineList, response_model_exclude_unset=True
+    )
     def list_pipelines() -> Dict[str, Any]:
         pipelines = pipeline_registry.list_all()
         no_route: Set[str] = getattr(app.state, "pipelines_without_route", set())
@@ -134,6 +139,8 @@ def create_app() -> FastAPI:
             # A pipeline that failed to load or register used to just be missing here.
             "problems": [mask_error_text(line) for line in project_problems()],
         }
+
+    app.include_router(pipelines_router)
 
     @app.get("/config", response_model=ApiConfig, response_model_exclude_unset=True)
     async def ui_config() -> Dict[str, Any]:

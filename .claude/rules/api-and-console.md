@@ -66,8 +66,10 @@ paths:
 `ui.py` gzips the console's text files itself (`GZIPPED_TYPES`; a font is compressed already), once
 per file and in a thread, and keeps them by path, times and size, as `REFLOWFY_UI_DIR` can be replaced
 under a running API. A range gets the plain file; the gzipped copy has the plain one's ETag made weak
-(Starlette's 304 check ignores the `W/`). Never put a compressing middleware on the whole app:
-`/events` must not be buffered.
+(Starlette's 304 check ignores the `W/`). JSON answers from 4 KB on are gzipped by the route class
+`GzippedRoute` (`api/gzipped.py`, the one owner of `takes_gzip`), which a router names. Never put a
+compressing middleware on the whole app: `/events` must not be buffered. Never add the API token, or
+a secret of the caller, to such an answer: beside text others choose, its compressed length tells it.
 
 **Typed answers:** every JSON object the console reads is a pydantic model in `reflowfy/contracts/`
 (`Answer`: `extra="allow"`, so a key the model does not name passes; `one_of(store.states values)`
