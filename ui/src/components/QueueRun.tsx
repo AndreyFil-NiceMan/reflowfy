@@ -74,7 +74,7 @@ function useQueued(job: ArchivedDlqJob | null): { params: Record<string, unknown
   return {
     params: whole ?? rest,
     waiting: !whole,
-    error: error && `The ${plural(count!, 'record')} of that run could not be read: ${error}. Close this and try again.`,
+    error: error && `The ${plural(count!, 'record')} of that run could not be read: ${error.replace(/\.$/, '')}. Close this and try again.`,
   }
 }
 
