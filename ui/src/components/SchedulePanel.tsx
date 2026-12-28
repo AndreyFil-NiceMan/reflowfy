@@ -7,7 +7,7 @@ import type { Schedule } from '../api/types'
 import { ago, clock, countdown, cronText, dayClock, dayWord, duration, plural } from '../lib/format'
 import { scheduleStanding } from '../lib/pipelines'
 import { lengthOf, startedAt } from '../lib/timeline'
-import { Empty, ParamTags, Skeleton, StateBadge } from './bits'
+import { Empty, ParamTags, Skeleton, StateBadge, TimeText } from './bits'
 import { RunLink } from './RunLink'
 import { ExecutionPanel } from './ExecutionPanel'
 import { Drawer } from './overlays'
@@ -20,7 +20,7 @@ const NEXT_SHOWN = 5
 const RUNS_SHOWN = 5
 
 /** `asked`: the pipeline/schedule the address names; `schedule` is null when there is none. */
-export function SchedulePanel({ asked, schedule: s, now, onOpen, onClose }: { asked: string | null; schedule: Schedule | null; now: number; onOpen: (s: Schedule) => void; onClose: () => void }) {
+export function SchedulePanel({ asked, schedule: s, onOpen, onClose }: { asked: string | null; schedule: Schedule | null; onOpen: (s: Schedule) => void; onClose: () => void }) {
   return (
     <Drawer
       open={asked !== null}
@@ -36,7 +36,7 @@ export function SchedulePanel({ asked, schedule: s, now, onOpen, onClose }: { as
       }
     >
       {s ? (
-        <Details key={`${s.pipeline_name}/${s.schedule_name}`} s={s} now={now} onOpen={onOpen} />
+        <Details key={`${s.pipeline_name}/${s.schedule_name}`} s={s} onOpen={onOpen} />
       ) : (
         <Empty title={`No schedule named ${asked}`}>The manager knows no such schedule. It may have been renamed.</Empty>
       )}
@@ -46,7 +46,7 @@ export function SchedulePanel({ asked, schedule: s, now, onOpen, onClose }: { as
   )
 }
 
-function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Schedule) => void }) {
+function Details({ s, onOpen }: { s: Schedule; onOpen: (s: Schedule) => void }) {
   const resume = useResume()
   const schedules = useStore((x) => x.schedules)
   const siblings = schedules.filter((x) => x.pipeline_name === s.pipeline_name && x.schedule_name !== s.schedule_name)
@@ -70,7 +70,7 @@ function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Sch
         <Alert className="flex items-center gap-3 border-warn/30 bg-warn-soft">
           <Pause size={16} className="shrink-0 text-warn" aria-hidden="true" />
           <div className="mr-auto">
-            <AlertTitle>Paused {ago(s.paused_at, now)}</AlertTitle>
+            <AlertTitle>Paused <TimeText of={s.paused_at ?? ''} as={ago} /></AlertTitle>
             <AlertDescription>{s.paused_reason ?? 'No reason given'}</AlertDescription>
           </div>
           {alsoPaused > 0 && (
@@ -86,7 +86,7 @@ function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Sch
         <Alert className="flex items-center gap-3">
           <CalendarClock size={16} className="shrink-0" aria-hidden="true" />
           <div className="mr-auto">
-            <AlertTitle className="num">Runs in {countdown(s.next_run_at, now)}</AlertTitle>
+            <AlertTitle className="num">Runs in <TimeText of={s.next_run_at} as={countdown} /></AlertTitle>
             <AlertDescription className="num">{dayClock(s.next_run_at)}</AlertDescription>
           </div>
           <PauseSchedule schedule={s} others={beside('active')} button={<Button variant="outline" size="sm" />}>
@@ -146,7 +146,7 @@ function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Sch
                     </TableCell>
                     <TableCell className="num text-right">{e.records_known ? plural(e.records_out, 'record') : ''}</TableCell>
                     <TableCell className="num text-right text-muted-foreground">
-                      {e.completed_at ? duration(lengthOf(e, now)) : 'Not finished'}
+                      {e.completed_at ? duration(lengthOf(e, Date.parse(e.completed_at))) : 'Not finished'}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -169,7 +169,7 @@ function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Sch
                 {scheduleStanding(x) === 'undeclared' ? (
                   <span className="ml-auto font-normal text-muted-foreground">Not in the code any more</span>
                 ) : (
-                  <span className={`ml-auto font-normal ${x.paused ? 'text-warn' : 'num'}`}>{x.paused ? 'Paused' : `in ${countdown(x.next_run_at, now)}`}</span>
+                  <span className={`ml-auto font-normal ${x.paused ? 'text-warn' : 'num'}`}>{x.paused ? 'Paused' : <>in <TimeText of={x.next_run_at} as={countdown} /></>}</span>
                 )}
               </Button>
             ))}

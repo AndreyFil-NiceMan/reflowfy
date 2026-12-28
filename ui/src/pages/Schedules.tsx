@@ -3,7 +3,7 @@ import { Pause, Play, Search } from 'lucide-react'
 import { useStore } from '../api/store'
 import type { Schedule } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
-import { Empty, StateBadge, useNow } from '../components/bits'
+import { Empty, StateBadge, TimeText } from '../components/bits'
 import { Segmented } from '../components/controls'
 import { PauseSchedule, useResume } from '../components/PauseSchedule'
 import { RunLink } from '../components/RunLink'
@@ -22,7 +22,6 @@ const idOf = (s: Schedule) => `${s.pipeline_name}/${s.schedule_name}`
 export function Schedules() {
   const schedules = useStore((s) => s.schedules)
   const runs = useStore((s) => s.executions)
-  const now = useNow(1000)
   const resume = useResume()
   const [address, changeAddress] = useAddressParams()
   const [q, setQ] = useState('')
@@ -108,7 +107,7 @@ export function Schedules() {
                         </span>
                       ) : (
                         <span className="num">
-                          in {countdown(s.next_run_at, now)} <span className="ml-1.5 text-muted-foreground">{dayClock(s.next_run_at)}</span>
+                          in <TimeText of={s.next_run_at} as={countdown} /> <span className="ml-1.5 text-muted-foreground">{dayClock(s.next_run_at)}</span>
                         </span>
                       )}
                     </TableCell>
@@ -116,7 +115,7 @@ export function Schedules() {
                       {s.last_execution_id ? (
                         <RunLink id={s.last_execution_id} className="inline-flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
                           {last && <StateBadge state={last} />}
-                          <span className="dim">{ago(s.last_run_at, now)}</span>
+                          <span className="dim"><TimeText of={s.last_run_at ?? ''} as={ago} /></span>
                         </RunLink>
                       ) : (
                         <span className="dim">Not yet</span>
@@ -142,7 +141,7 @@ export function Schedules() {
         )}
       </Card>
 
-      <SchedulePanel asked={asked} schedule={open} now={now} onOpen={show} onClose={() => show(null)} />
+      <SchedulePanel asked={asked} schedule={open} onOpen={show} onClose={() => show(null)} />
     </>
   )
 }

@@ -277,8 +277,8 @@ function onTick(tick: () => void) {
 
 /** A time in words that go on with the clock ("4 min ago"): `as` words it, and only a change of the
  * words draws it again. What stands around it need not be drawn for that. */
-export function TimeText({ of, as }: { of: string; as: (iso: string) => string }) {
-  return useSyncExternalStore(onTick, () => as(of))
+export function TimeText({ of, as }: { of: string; as: (iso: string, now: number) => string }) {
+  return useSyncExternalStore(onTick, () => as(of, serverNow()))
 }
 
 const PARAM_SHOWN = 40
