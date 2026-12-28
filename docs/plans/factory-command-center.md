@@ -6,7 +6,7 @@ Status: draft — proposal only; no runtime code or approvals
 
 > Ok please make a plan not how to make framework , let’s try to make good code factory in reflowfy , I want to make good factory and ui for me to execute missions and track agents
 
-The follow-up "Continue" asks to prepare an implementation-ready specification. The maintainer also requested an Engineering Intelligence workflow that collects recurring findings and successful lessons across all engineering activity, not only bugs. This plan deliberately targets Reflowfy, not a general-purpose agent framework. Reuse the existing factory practices in docs/factory, CLAUDE.md and .claude/rules; keep production execution independent.
+The follow-up "Continue" asks to prepare an implementation-ready specification. The maintainer also requested an Engineering Intelligence workflow that collects recurring findings and successful lessons across all engineering activity, not only bugs. The maintainer also wants scheduled agents that proactively discover security, feature, bug-fix and other engineering opportunities. This plan deliberately targets Reflowfy, not a general-purpose agent framework. Reuse the existing factory practices in docs/factory, CLAUDE.md and .claude/rules; keep production execution independent.
 
 ## The user story
 
@@ -28,6 +28,8 @@ Proposed local, desktop-oriented development application under `factory/`, with 
 - Agents: live sessions with parent, task, provider/model if reported, workspace name, state, latest observed action, heartbeat, elapsed time, usage/cost if reported and logs. Show "waiting for provider" rather than inventing private reasoning. No nested-agent visibility guarantee unless the provider exposes events.
 - Approvals: exact plan or patch hash, rationale, evidence and approve/reject action. Decisions are immutable audit events; any changed plan/diff invalidates the associated approval. A rejected plan creates a new revision only on user instruction.
 - History: completed/failed/cancelled missions, test artifacts, PR link when explicitly created and its last checked status. No PR or merge is implied by an agent's own success message.
+- Schedules: create, edit, enable/pause, run now and inspect recurring discovery missions. Show agent template, timezone, cadence, next/last run, status, budget, result counts and execution history. No schedule is enabled by default. A paused schedule stops new dispatches, not already-running missions.
+- Opportunity Inbox: triage evidence-linked feature ideas, bug hypotheses, security findings, performance targets, test gaps, debt and process improvements. Show severity when established, impact, evidence confidence, estimated effort (explicitly uncertain), overlap with open work, source mission and approval state. Approve to create one normal mission, defer, reject or mark duplicate.
 - Engineering Intelligence: searchable review inbox of observations from all missions, evidence links, duplicate groups, recurring patterns, successful approaches, cost and quality trends, and prevention/improvement proposals. Filter by category, component, mission, agent/provider, evidence status and date. Review, link, duplicate, reject or approve an observation or proposed follow-up. Show actual denominators, unknown metrics and last measured dates; no invented scores.
 - Invalid input receives field errors. Duplicate submissions use an idempotency key. Insufficient permissions, unconfigured provider, missing executable, dirty base, forbidden path, exhausted budget and missing required gate are explicit failures/blocked states, never a silent success.
 
@@ -72,6 +74,9 @@ Minimum records:
 | observations | typed engineering lesson, mission/stage/attempt, component, observed outcome, source commit, evidence links, validation state |
 | patterns | versioned category/group definition, linked independent observations, recurrence/success counts and matching rationale |
 | proposals | suggested ICM, test, workflow, skill or architecture improvement, evidence links, owner, approval, follow-up mission and verification outcome |
+| schedules | versioned purpose, discovery template, scope, timezone, recurrence, next due time, budgets, overlap/missed-run policy, enabled flag |
+| schedule_occurrences | unique schedule/occurrence key, intended time, schedule revision, resulting mission ID, skipped/coalesced/dispatched state and reason |
+| opportunities | category, evidence-backed hypothesis, affected scope, impact/confidence/effort estimate, related observations, fingerprint, triage state and follow-up mission ID |
 
 Store only normalized activity and bounded redacted output. Cap event payload/chunks and per-mission log/artifact bytes; on truncation emit an explicit event. Never store credentials or raw prompts/tool output that may contain production records by default. No automatic deletion of retained user artifacts without an approved retention policy; refuse additional data at configured limits.
 
@@ -97,6 +102,13 @@ All mutation requests authenticate, validate, return a stable resource ID and us
 | GET /api/intelligence/observations | search/filter observations and validation state |
 | GET /api/intelligence/patterns | grouped findings and independent occurrence counts |
 | GET /api/intelligence/proposals | improvement proposals and their review/verification status |
+| POST /api/schedules | create disabled recurring discovery schedule |
+| GET /api/schedules | schedule definitions, next/last occurrence and status |
+| PATCH /api/schedules/{id} | versioned edit or enable/pause |
+| POST /api/schedules/{id}/run | manually queue an occurrence through same limits |
+| GET /api/schedules/{id}/runs | paginated occurrence and mission history |
+| GET /api/opportunities | filter/search prioritized discovery results |
+| POST /api/opportunities/{id}/decision | confirm, reject, defer or link a duplicate and optionally create one follow-up mission |
 | POST /api/intelligence/proposals/{id}/decision | approve or reject exact proposal revision using existing approval semantics |
 
 SSE reconnect uses Last-Event-ID and persisted event sequence; deduplicate by event ID and reconcile with a cursor-consistent snapshot. A disconnected UI doesn't cancel or restart a mission. A later stale response cannot replace a higher-version snapshot.
@@ -146,6 +158,38 @@ The existing ICM stays authoritative: approved durable knowledge belongs in the 
 
 Metrics: findings per mission, independently recurring issues per 10 comparable missions, first-pass gate success, successful outcomes per task/strategy, human intervention rate, reported cost per validated outcome, elapsed time, review findings, applied proposal verification and regression rate. Compare within comparable task type/budget; report denominators and missing usage. A falling finding count alone is not evidence of improving quality.
 
+### Proactive discovery and scheduled agents
+
+The factory has two entry points into the same mission engine: a maintainer submits a mission manually, or an enabled schedule submits an occurrence. Scheduled agents use the same ICM context, isolation, event tracking, budgets, storage and approvals as manual missions. A scheduled agent is a reusable mission template with a scoped objective, sources, skill set, evidence/output contract and cadence; it is not a permanently running chat session.
+
+Suggested templates and example cadences (disabled until the maintainer configures and enables them):
+
+| Discovery template | Example cadence | What it looks for |
+|---|---|---|
+| Security researcher | Daily | authorized local repo/dependency review: insecure defaults, secrets exposure risks, vulnerable dependencies, authorization gaps; evidence and mitigation, not production probing |
+| Bug hunter | Daily | suspicious code paths, previously reported failures, edge cases, reproduction opportunities |
+| Product/feature scout | Weekly | gaps in documented user journeys, maintainer feedback, GitHub issues and existing capabilities; clearly label inferred demand |
+| Performance scout | Weekly | existing benchmark evidence, costly paths and measurable optimization hypotheses |
+| Reliability scout | Weekly | recovery, state transitions, retries, observability and documented guarantees |
+| Test quality scout | Weekly | missing regression tests, flaky tests and weak assertions |
+| Architecture/debt scout | Weekly | duplication, coupling, obsolete code and simplification opportunities |
+| Engineering process scout | Weekly | recurring review feedback, slow or expensive missions, wasted agent effort and reusable successful approaches |
+| Custom discovery | User configured | maintainer-defined prompt, approved sources/skills, output contract and budget |
+
+Each report contains scope and pinned base commit, findings with evidence references, uncertainty, proposed outcome, impact and effort when estimable, related open issues/missions, and a suggested verification method. Distinguish confirmed defects/vulnerabilities from hypotheses and feature ideas. Rank for the maintainer using validated severity, estimated value, confidence, urgency, effort and overlap where known; no invented usage or priority values. Reuse intelligence observations and similarity grouping so repeated scans of the same unchanged issue update existing evidence rather than opening duplicate work.
+
+The Opportunity Inbox is the Hotspan-inspired targeting layer: discovery produces proposals, not arbitrary implementation. Default scheduled missions are read-only against the owned repository and authorized test resources; no production credentials, public-target scanning, external disclosure, branch pushes or unapproved feature changes. A confirmed opportunity can be converted by the maintainer into a feature-planning, bug-fix, review or optimization mission with its own ICM workflow and approval. Scheduled security findings can be private/redacted, and their notification should avoid exposing secrets. A scheduled run with no evidence-backed opportunity records a successful no-findings result, distinct from an incomplete or failed scan.
+
+Schedule semantics:
+- Versioned cron/calendar expression in an explicit IANA timezone, validated on saving; show next occurrence preview and daylight-saving behavior. Resolve occurrences to unique UTC instants; when a local clock moves backward, the duplicate wall-clock occurrence runs once per documented policy; nonexistent times are skipped.
+- Persist due occurrence and mission creation atomically using a unique (schedule ID, intended UTC occurrence) key. Restart/reconnect must not create duplicate missions; preserve original template revision and resolved base SHA.
+- Default no overlap per schedule, skip missed occurrences while controller is stopped rather than replaying a backlog, and record skipped/coalesced reasons. Optional one catch-up later with explicit configuration. Run-now has a unique request id and obeys same overlap and budget restrictions.
+- Bound per-occurrence wall time and cost/tokens where provider accounting permits, aggregate daily budget, concurrency and queue size; manual missions receive scheduling priority without starving discovery. Do not start new work on exhausted budget; show blocked/unknown accounting explicitly.
+- Pausing/deleting/disabling stops new occurrences; handling existing missions is an explicit separate action. Preserve history; no destructive cleanup without approval. Server clock is authoritative and tests use fake clocks across DST, downtime, clock changes and restarts.
+- On a local desktop, schedules run only while the factory controller is alive. The UI must show scheduler health, last heartbeat and missed runs. Always-on operation may later use a dedicated dev host, subject to approval.
+
+This is a separate scheduler from Reflowfy's data-pipeline schedules. It does not use the production manager, Kafka, Postgres database or default GitHub nightly E2E. Discovery may use approved disposable dev tests only. A first scheduled scan can be a deterministic fake adapter fixture; live scheduling stays disabled until the provider and sandbox capability tests pass.
+
 ## How it fits what is there
 
 The factory is a maintainer-only tool, not a pipeline feature. It uses repository files and existing test/benchmark commands, and must not import or call production control surfaces as part of agent execution. Main pyproject currently packages only reflowfy*; keep the separate factory project outside that namespace. The graph report's primary abstractions are pipeline/source/runner, not agent orchestration; its older names make current source/docs authoritative.
@@ -160,7 +204,7 @@ The factory is a maintainer-only tool, not a pipeline feature. It uses repositor
 | Duplicate protection | not affected | Mission idempotency uses separate store, not record claims. |
 | Stopping and retrying a run | not affected | Factory cancellation never calls production run endpoints. |
 | DLQ | not affected | No dependency on the pipeline DLQ. |
-| Schedules | not affected | No nightly optimization scheduling initially. |
+| Schedules | not affected | Factory discovery schedules use a separate local scheduler and database; production data-pipeline schedules and the ruling against nightly GitHub E2E remain unchanged. |
 | Pipelines that start pipelines | not affected | Mission stage graph is not pipeline chaining. |
 | Secrets | not affected | Existing secret mechanism is unchanged; factory has disjoint restricted credentials. |
 | `reflowfy test` and the testing toolkit | not affected | Existing tests are invoked as trusted gates, with disposable test resources. |
@@ -173,7 +217,7 @@ The factory is a maintainer-only tool, not a pipeline feature. It uses repositor
 
 ## What is left out
 
-A reusable framework for other repositories, distributed agents, cloud hosting/multi-user access, scheduled nightly work, full automated targeting, evolutionary search, automatic semantic clustering, knowledge graph/embedding infrastructure, DPO/LoRA, ClickHouse and LLM training. No automatic merge/release or production incident action. Phase 2 may add competing candidates and experiment lineage once phase 1 reliably executes missions.
+A reusable framework for other repositories, distributed agents, cloud hosting/multi-user access, always-on remote execution, unattended implementation of discovered opportunities, fully automated targeting/ROI allocation, evolutionary search, automatic semantic clustering, knowledge graph/embedding infrastructure, DPO/LoRA, ClickHouse and LLM training. No automatic merge/release or production incident action. Phase 2 may add competing candidates and experiment lineage once phase 1 reliably executes missions.
 
 ## What changes for existing users
 
@@ -198,6 +242,9 @@ Each numbered promise below needs a test in the same PR as its code. For applica
 - P13: Observations of every supported category can be persisted, searched, and linked to immutable evidence, including failed missions; missing evidence stays unverified and duplicates cannot inflate occurrence counts. Unit and API tests including positive lessons and redaction.
 - P14: Intelligence displays independent patterns and comparable metrics, supports human merge/split/reject, and creates evidence-linked improvement proposals without mutating ICM. Deterministic grouping, metric denominator and browser tests.
 - P15: Approving a proposal binds to its revision and creates at most one follow-up mission; no gate, policy or rule changes happen automatically. New missions can retrieve approved contextual lessons while active ones remain pinned. Approval/idempotency, versioning and policy-boundary tests.
+- P16: Enabled schedules create at most one mission per intended occurrence under clock changes, restarts, and repeated scheduler ticks. Test due scheduling, pause, DST, missed runs, overlap, manual run, budgets, and queue limits with a fake clock and SQLite persistence.
+- P17: Discovery templates and custom schedules produce evidence-linked opportunities or explicit no-findings/failed outputs without writing source or bypassing authorization. Repeated findings on unchanged evidence deduplicate; approval creates at most one normal follow-up mission. Fake adapter and policy-boundary tests.
+- P18: User can create, inspect, pause and run a schedule, see next/last occurrence and scheduler health, and review opportunities and related mission history. Browser E2E covers disconnect, empty/failed scans, duplicates, approval and disabled schedule states.
 
 ## The steps
 
@@ -213,7 +260,10 @@ Each numbered promise below needs a test in the same PR as its code. For applica
 10. Engineering Intelligence observation store, evidence references and collection from each stage (P13). Begin capture as soon as the initial runtime is usable; use fixtures for both positive and negative findings.
 11. Intelligence inbox and pattern groups, duplicate handling and comparable trend metrics (P14). Split API and frontend into smaller PRs if necessary.
 12. Improvement proposals, immutable approval and follow-up missions, approved-context retrieval and post-change verification (P15). No direct policy or gate edits.
-13. Acceptance run with fake and opted-in real provider; document setup, limitations and recovery. Demonstrate a positive and negative lesson across separate missions and a reviewed improvement proposal. Add explicit validated PR creation only after separate user approval; no merge or release (P1–P15).
+13. Durable local schedule definitions, occurrence dispatch, fake-clock tests, missed-run/overlap/budget policy (P16).
+14. Read-only discovery templates, evidence-linked opportunity inbox backend, deduplication and approved follow-up missions (P17).
+15. Schedule management and Opportunity Inbox UI with scheduler health, history and triage controls (P18). Split screens into small PRs as required.
+16. Acceptance run with fake and opted-in real provider; document setup, limitations and recovery. Demonstrate a positive and negative lesson, reviewed improvement proposal, and scheduled discovery run with duplicate prevention and approved follow-up. Add explicit validated PR creation only after separate user approval; no merge or release (P1–P18).
 
 Each step is intended as a small PR of about 400 changed non-test/non-doc lines or less, split further if necessary. Tests ship with each change, main remains releasable, and unfinished surfaces stay disabled. Actual line counts and lane classification must be checked when implementing; no gate changes without user approval.
 
