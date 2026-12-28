@@ -162,23 +162,23 @@ describe('toExecution', () => {
   it.each(['cancelled', 'failed'] as const)('keeps the running jobs that /stats counted of a run that is %s, until a row says they ended', (state) => {
     const row = execution({ state, total_jobs: 100, jobs_completed: 40 })
     const read = live.withStats(live.toExecution(row, undefined, none, none), stats(row, { jobs_pending: 0, jobs_running: 6, jobs_cancelled: 54 }))
-    const same = live.toExecution(row, read, none, none)
+    const same = live.toExecution(row, read, none, none, true)
     expect(same).toMatchObject({ in_flight: 6, jobs: { running: 6, cancelled: 54, pending: 0 } })
-    const later = live.toExecution({ ...row, jobs_completed: 43, jobs_failed: 1 }, same, none, none)
+    const later = live.toExecution({ ...row, jobs_completed: 43, jobs_failed: 1 }, same, none, none, true)
     expect(later.jobs).toMatchObject({ running: 2, cancelled: 54 })
-    expect(live.toExecution({ ...row, jobs_completed: 45, jobs_failed: 1 }, later, none, none).jobs).toMatchObject({ running: 0, cancelled: 54 })
+    expect(live.toExecution({ ...row, jobs_completed: 45, jobs_failed: 1 }, later, none, none, true).jobs).toMatchObject({ running: 0, cancelled: 54 })
   })
 
   it('does not take the jobs still being cancelled for running ones', () => {
     const row = execution({ state: 'cancelled', total_jobs: 100, jobs_completed: 40 })
     const read = live.withStats(live.toExecution(row, undefined, none, none), stats(row, { jobs_pending: 30, jobs_running: 6, jobs_cancelled: 24 }))
-    expect(live.toExecution(row, read, none, none).jobs).toMatchObject({ pending: 0, running: 6, cancelled: 54 })
+    expect(live.toExecution(row, read, none, none, true).jobs).toMatchObject({ pending: 0, running: 6, cancelled: 54 })
   })
 
   it('does not say that jobs still run from what was read before the run ended', () => {
     const open = execution({ total_jobs: 100, jobs_completed: 40 })
     const read = live.withStats(live.toExecution(open, undefined, none, none), stats(open, { jobs_pending: 54, jobs_running: 6 }))
-    expect(live.toExecution({ ...open, state: 'cancelled' }, read, none, none).jobs).toMatchObject({ running: 0, cancelled: 60 })
+    expect(live.toExecution({ ...open, state: 'cancelled' }, read, none, none, true).jobs).toMatchObject({ running: 0, cancelled: 60 })
   })
 
   it('leaves the cancelled jobs cancelled when the failed ones are retried', () => {

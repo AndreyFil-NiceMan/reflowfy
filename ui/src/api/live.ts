@@ -161,7 +161,7 @@ export function toSchedule(r: A.ScheduleRow, executions: Execution[]): Schedule 
 /** A row of `GET /analytics/executions` (a live run from Postgres or a finished one from
  * ClickHouse) as the list draws any run: it carries the counts of `GET /executions` under the
  * same names. */
-export function fromHistory(r: A.HistoryExecution, prev: Execution | undefined, scheduled: Set<string>, dlq: Set<string>): Execution {
+export function fromHistory(r: A.HistoryExecution, prev: Execution | undefined, scheduled: Set<string>, dlq: Set<string>, watched = false): Execution {
   return toExecution(
     {
       ...r,
@@ -177,6 +177,7 @@ export function fromHistory(r: A.HistoryExecution, prev: Execution | undefined, 
     prev,
     scheduled,
     dlq,
+    watched,
   )
 }
 
@@ -189,8 +190,10 @@ function stillRunning(prev: Execution | undefined, rest: number): number {
 }
 
 /** A row of `GET /executions`. The list carries finished-job counts only; the in-flight split
- * comes from `/stats` once the execution is open (`withStats`). */
-export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.ExecutionRow['runtime_params'] }, prev: Execution | undefined, scheduled: Set<string>, dlq: Set<string>): Execution {
+ * comes from `/stats` once the execution is open (`withStats`). `watched`: its `/stats` goes on being
+ * read, so what that says of a run that ended does not go stale: a running job can end as cancelled,
+ * which no row tells. */
+export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.ExecutionRow['runtime_params'] }, prev: Execution | undefined, scheduled: Set<string>, dlq: Set<string>, watched = false): Execution {
   const id = r.execution_id
   const state = r.state
   const planned = r.plan_complete ?? (r.total_jobs > 0 || state === 'completed')
@@ -206,7 +209,7 @@ export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.Executi
   // What is in flight, and what was cancelled, is only in /stats: keep what it last said, as far as
   // jobs are left.
   const kept = open ? Math.min(prev?.jobs.cancelled ?? 0, rest) : 0
-  const running = open ? Math.min(prev?.jobs.running ?? 0, rest - kept) : stillRunning(prev, rest)
+  const running = open ? Math.min(prev?.jobs.running ?? 0, rest - kept) : watched ? stillRunning(prev, rest) : 0
   const dispatched = open ? Math.min(prev?.jobs.dispatched ?? 0, rest - kept - running) : 0
   const jobs: Record<JobState, number> = {
     completed,

@@ -103,7 +103,7 @@ function putExecutions(rows: A.ExecutionRow[], asked: number) {
   const prev = new Map(state().executions.map((e) => [e.execution_id, e]))
   const listed = rows.map((r) => {
     const known = prev.get(r.execution_id)
-    return known && pushedSince(r.execution_id, asked) ? known : live.toExecution(r, known, startedBy.schedule, startedBy.dlq)
+    return known && pushedSince(r.execution_id, asked) ? known : live.toExecution(r, known, startedBy.schedule, startedBy.dlq, r.execution_id === onScreen)
   })
   const ids = new Set(listed.map((e) => e.execution_id))
   // Not in the answer is not gone: it holds the newest ones, as they were when it was asked for.
@@ -145,7 +145,7 @@ function onEvent(event: LiveEvent) {
   for (const row of event.data) {
     pushedAt.set(row.execution_id, pushes)
     followed.add(row.execution_id)
-    all.set(row.execution_id, live.toExecution(row, all.get(row.execution_id), startedBy.schedule, startedBy.dlq))
+    all.set(row.execution_id, live.toExecution(row, all.get(row.execution_id), startedBy.schedule, startedBy.dlq, row.execution_id === onScreen))
   }
   failed.executions = null
   commit({ executions: [...all.values()].sort(newestFirst), poll_error: pollError() })
@@ -691,13 +691,13 @@ export function useExecutionPage(f: ExecutionFilters, size: number) {
         const answer = await live.read.sortedExecutionPage(executionQuery(filters, size, serverNow()))
         return () => {
           const prev = known()
-          show(answer.items.map((r) => live.toExecution(r, prev.get(String(r.execution_id)), startedBy.schedule, startedBy.dlq)), answer.next_cursor)
+          show(answer.items.map((r) => live.toExecution(r, prev.get(String(r.execution_id)), startedBy.schedule, startedBy.dlq, r.execution_id === onScreen)), answer.next_cursor)
         }
       }
       const answer = await live.read.historyExecutionPage(historyExecutionQuery(filters, size, maxDays, serverNow()))
       return () => {
         const prev = known()
-        show(answer.executions.map((r) => live.fromHistory(r, prev.get(r.execution_id), startedBy.schedule, startedBy.dlq)), answer.next_cursor)
+        show(answer.executions.map((r) => live.fromHistory(r, prev.get(r.execution_id), startedBy.schedule, startedBy.dlq, r.execution_id === onScreen)), answer.next_cursor)
       }
     }, failed)
     void tick()

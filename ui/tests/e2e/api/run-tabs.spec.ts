@@ -154,6 +154,9 @@ test.describe('Jobs', () => {
     await expect(shown(page)).toContainText('Running 3')
     await expect(shown(page)).toContainText('Cancelled 5')
     back()
+    // With the panel closed nothing says when they end.
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('img', { name: '2 completed, 8 cancelled' })).toBeVisible()
     await open(page, `/executions?run=${RUN}&view=jobs`, server)
     await expect(shown(page).locator('tbody tr')).toContainText(reason)
     await ids(page).first().click()
