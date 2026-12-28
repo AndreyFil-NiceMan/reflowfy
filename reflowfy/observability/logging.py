@@ -63,13 +63,9 @@ def _kubernetes_fields() -> Dict[str, Any]:
 
 
 def _service_version() -> str:
-    # Logging is configured while the reflowfy package may itself still be importing.
-    try:
-        from reflowfy import __version__
+    from reflowfy import __version__  # here: the package imports this module first
 
-        return str(__version__)
-    except Exception:
-        return "unknown"
+    return __version__
 
 
 def _message(record: logging.LogRecord) -> str:
@@ -103,8 +99,6 @@ class ECSJSONFormatter(logging.Formatter):
 
     def __init__(self, service_name: str = "reflowfy", environment: str = "local") -> None:
         super().__init__()
-        self.service_name = service_name
-        self.environment = environment
         self._static: Dict[str, Any] = {
             "service.name": service_name,
             "service.environment": environment,

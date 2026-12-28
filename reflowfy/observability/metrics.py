@@ -162,7 +162,7 @@ DLQ_DEPTH = "reflowfy_dlq_depth"
 
 logs_dropped_total = Counter(
     LOGS_DROPPED,
-    "Log records dropped because the Elastic ship queue was full",
+    "Log records that did not reach Elasticsearch (queue full, refused, or not sent)",
 )
 
 dlq_depth = Gauge(

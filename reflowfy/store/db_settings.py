@@ -67,14 +67,24 @@ def _enabled(url: str) -> bool:
     return os.getenv("DB_SESSION_KEEPALIVES", "true").strip().lower() not in ("0", "false", "no")
 
 
+def _keepalives() -> Tuple[int, int, int]:
+    """Idle seconds, interval seconds and probe count (30s, 10s x 3 ≈ 60s)."""
+    return (
+        _seconds("DB_KEEPALIVE_IDLE_SECONDS", 30),
+        _seconds("DB_KEEPALIVE_INTERVAL_SECONDS", 10),
+        _seconds("DB_KEEPALIVE_COUNT", 3),
+    )
+
+
 def keepalive_settings(url: str) -> Dict[str, str]:
-    """``tcp_keepalives_*`` server settings, as strings (idle 30s, 10s x 3 probes ≈ 60s)."""
+    """``tcp_keepalives_*`` server settings, as strings."""
     if not _enabled(url):
         return {}
+    idle, interval, count = _keepalives()
     return {
-        "tcp_keepalives_idle": str(_seconds("DB_KEEPALIVE_IDLE_SECONDS", 30)),
-        "tcp_keepalives_interval": str(_seconds("DB_KEEPALIVE_INTERVAL_SECONDS", 10)),
-        "tcp_keepalives_count": str(_seconds("DB_KEEPALIVE_COUNT", 3)),
+        "tcp_keepalives_idle": str(idle),
+        "tcp_keepalives_interval": str(interval),
+        "tcp_keepalives_count": str(count),
     }
 
 
@@ -90,13 +100,14 @@ def sync_connect_args(url: str) -> Dict[str, object]:
             *(f"-c {key}={value}" for key, value in keepalive_settings(url).items()),
         ]
     ).strip()
+    idle, interval, count = _keepalives()
     return {
         "options": options,
         # client-side probes too, so this process also notices a vanished server
         "keepalives": 1,
-        "keepalives_idle": _seconds("DB_KEEPALIVE_IDLE_SECONDS", 30),
-        "keepalives_interval": _seconds("DB_KEEPALIVE_INTERVAL_SECONDS", 10),
-        "keepalives_count": _seconds("DB_KEEPALIVE_COUNT", 3),
+        "keepalives_idle": idle,
+        "keepalives_interval": interval,
+        "keepalives_count": count,
     }
 
 

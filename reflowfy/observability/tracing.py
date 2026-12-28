@@ -342,7 +342,7 @@ def hide_query_values(span: Any, scope: Dict[str, Any]) -> None:
 
 
 def instrument_fastapi(app: Any) -> None:
-    """Auto-instrument a FastAPI app (no-op if tracing disabled or lib missing).
+    """Auto-instrument a FastAPI app (no-op if tracing disabled).
 
     ``/health``, ``/metrics`` and ``/events`` make no span, unless the standard
     ``OTEL_PYTHON[_FASTAPI]_EXCLUDED_URLS`` say which requests to leave out instead.
@@ -359,8 +359,6 @@ def instrument_fastapi(app: Any) -> None:
         FastAPIInstrumentor.instrument_app(
             app, excluded_urls=excluded, server_request_hook=hide_query_values
         )
-    except ImportError:
-        pass  # optional package: requests are not traced
     except Exception:
         logging.getLogger(__name__).warning(
             "FastAPI tracing not enabled", exc_info=True, extra={"event": "tracing_error"}

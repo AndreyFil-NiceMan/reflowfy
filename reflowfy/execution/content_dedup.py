@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Un
 
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy import Table, delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from reflowfy.core.runtime_params import PUSHED_RECORDS, RECORDS_PARAM
 from reflowfy.core.secrets import SecretRef, names_credential, without_secrets
@@ -285,7 +286,7 @@ _CLAIM = (
 
 
 async def claim_record_hashes(
-    session_factory: Any, hashes: Sequence[bytes], job_id: str
+    session_factory: async_sessionmaker[AsyncSession], hashes: Sequence[bytes], job_id: str
 ) -> Set[bytes]:
     """Atomically claim record hashes. Returns the ones this job holds.
 
@@ -362,7 +363,9 @@ async def claim_record_hashes(
     return won
 
 
-async def mark_record_hashes_sent(db: Any, hashes: Sequence[bytes], holder: str = SENT) -> None:
+async def mark_record_hashes_sent(
+    db: AsyncSession, hashes: Sequence[bytes], holder: str = SENT
+) -> None:
     """Settle the claims of records that were sent although their job is not over: a slice
     a parked job sent, in the transaction that parks it."""
     for part in _chunks(sorted(set(hashes))):
@@ -375,7 +378,10 @@ async def mark_record_hashes_sent(db: Any, hashes: Sequence[bytes], holder: str 
 
 
 async def release_record_hashes(
-    session_factory: Any, hashes: Sequence[bytes], job_id: str, claim_token: Optional[str]
+    session_factory: async_sessionmaker[AsyncSession],
+    hashes: Sequence[bytes],
+    job_id: str,
+    claim_token: Optional[str],
 ) -> bool:
     """Release this job's own record claims so a retry can send them.
 
@@ -404,14 +410,18 @@ def sent_holder(job_id: str) -> str:
     return "sent-" + hashlib.sha256(job_id.encode()).hexdigest()[:31]  # job_id is String(36)
 
 
-async def keep_sent_hashes(session_factory: Any, hashes: Sequence[bytes], job_id: str) -> None:
+async def keep_sent_hashes(
+    session_factory: async_sessionmaker[AsyncSession], hashes: Sequence[bytes], job_id: str
+) -> None:
     """Hand this job's claims of records already sent to :func:`sent_holder`."""
     async with session_factory() as db:
         await mark_record_hashes_sent(db, hashes, sent_holder(job_id))
         await db.commit()
 
 
-async def any_sent_by_job(session_factory: Any, hashes: Sequence[bytes], job_id: str) -> bool:
+async def any_sent_by_job(
+    session_factory: async_sessionmaker[AsyncSession], hashes: Sequence[bytes], job_id: str
+) -> bool:
     """Whether an earlier run of this job sent any of these records."""
     async with session_factory() as db:
         for part in _chunks(list(dict.fromkeys(hashes))):
