@@ -130,9 +130,10 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
               value={name}
               aria-invalid={chooseErr && !p}
               onChange={(v) => {
+                if (v === name) return
                 setChosen(v)
                 setCopyId('')
-                form.clear()
+                form.clearParams()
               }}
               options={[{ value: '', label: 'Choose a pipeline…' }, ...pipelines.map((x) => ({ value: x.name, label: `${x.folder}/${x.name}` }))]}
             />
@@ -146,6 +147,7 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
               value={copyId}
               aria-describedby="queue-copy-hint"
               onChange={(v) => {
+                if (v === copyId) return
                 const run = executions.find((x) => x.execution_id === v)
                 setCopyId(v)
                 if (run) setChosen(run.pipeline_name)
