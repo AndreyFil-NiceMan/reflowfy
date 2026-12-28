@@ -15,6 +15,7 @@ class ParameterInfo(Answer):
     type: str
     default: Any = None
     choices: Optional[List[Any]] = None
+    format: Optional[str] = None  # OpenAPI's names: "date", "date-time"
 
 
 class StepInfo(Answer):

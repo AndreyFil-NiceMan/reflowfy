@@ -19,6 +19,7 @@ import type {
   HealthComponent,
   Job,
   JobState,
+  LimitChange,
   ParamType,
   Pipeline,
   RunOptions,
@@ -703,6 +704,7 @@ export const write = {
   cancel: (id: string) => call('POST /executions/{execution_id}/cancel', { execution_id: id }),
   pause: (id: string) => call('POST /executions/{execution_id}/pause', { execution_id: id }),
   resume: (id: string) => call('POST /executions/{execution_id}/resume', { execution_id: id }),
+  changeLimits: (id: string, change: LimitChange) => call('PATCH /executions/{execution_id}/rate-limit', { execution_id: id }, { body: change }),
   /** `errorType` null: every failed job; empty: those stored without a type. */
   retryFailed: (id: string, errorType: string | null, force = false) =>
     call('POST /executions/{execution_id}/retry-failed', { execution_id: id }, { query: { error_type: errorType, force: force ? 'true' : null } }),

@@ -31,12 +31,10 @@ class APIPipeline(AbstractPipeline[APIParams]):
     Example pipeline that fetches data from a REST API using ID-based source.
 
     Usage:
-        POST /pipelines/api_pipeline/run
-        {
-            "base_url": "https://jsonplaceholder.typicode.com",
-            "ids": [1, 2, 3, 4, 5],
-            "batch_size": 2
-        }
+        POST /pipelines/api_pipeline/run?batch_size=2
+        {"ids": [1, 2, 3, 4, 5]}
+
+        Lists and dicts go in the body, every other parameter in the query.
     """
 
     name = "api_pipeline"

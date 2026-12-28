@@ -92,18 +92,6 @@
     "deployTimestamp": {
       "$ref": "#/definitions/text"
     },
-    "nameOverride": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "fullnameOverride": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
     "postgresql": {
       "type": "object"
     },
@@ -221,6 +209,9 @@
         "serviceAccountName": {
           "$ref": "#/definitions/text"
         },
+        "automountServiceAccountToken": {
+          "$ref": "#/definitions/switch"
+        },
         "extraVolumes": {
           "$ref": "#/definitions/list"
         },
@@ -303,6 +294,9 @@
         },
         "serviceAccountName": {
           "$ref": "#/definitions/text"
+        },
+        "automountServiceAccountToken": {
+          "$ref": "#/definitions/switch"
         },
         "extraVolumes": {
           "$ref": "#/definitions/list"
@@ -413,6 +407,9 @@
         },
         "serviceAccountName": {
           "$ref": "#/definitions/text"
+        },
+        "automountServiceAccountToken": {
+          "$ref": "#/definitions/switch"
         },
         "extraVolumes": {
           "$ref": "#/definitions/list"

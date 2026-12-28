@@ -156,6 +156,15 @@ services. Workers must be on the new version before a pipeline uses it.
 11. A parked job goes on with the rest of its rows. (e2e)
 12. A column added while the worker runs is found. (unit)
 
+## The steps
+
+1. The checks of names and the connection settings of `sql_source` move to `core/`; nothing changes for users.
+2. `destinations/sql.py`: rows into a table in one transaction, with `key_columns` and `value_field`; not exported
+   yet (promises 1 to 4, 8 and 12).
+3. The mistakes and their messages, the check before a fan-out sends, retries (promises 5 to 7).
+4. Parking, duplicate protection and its warning (promises 9 to 11); the export, the docs page and
+   `docs/reference/destinations.md`, so a user meets it whole.
+
 ## Questions for the user
 
 1. **Do you want this feature now?** (a) Yes, build it (recommended if you or your users write to

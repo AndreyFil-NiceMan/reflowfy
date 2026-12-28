@@ -1,0 +1,16 @@
+feature = "`reflowfy test` from the project's root takes what it takes inside src/"
+no_plan = "a bug fix: two ways to name a pipeline worked inside src/ and failed in the root"
+
+[[cover]]
+what = """In the project's root `reflowfy test pipelines/orders.py` runs src/pipelines/orders.py, and
+`reflowfy test orders` runs the pipeline of that name when the root has a folder called orders."""
+crosses = "nothing"
+source = ["reflowfy/cli/commands/preview_inputs.py"]
+unit = [
+    "tests/unit/test_cli_test_command.py::TestResolvePipeline::test_by_path_as_typed_inside_src",
+    "tests/unit/test_cli_test_command.py::TestResolvePipeline::test_a_name_wins_over_a_folder_called_the_same",
+]
+e2e = ["tests/e2e/cli/test_finding_the_pipeline.py::test_from_the_root_as_from_inside_src"]
+
+[cover.observability]
+none = "a command on the author's machine finds the file it was given; no run, job or service is involved"

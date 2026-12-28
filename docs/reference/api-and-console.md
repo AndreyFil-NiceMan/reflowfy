@@ -6,8 +6,9 @@
 | --- | --- |
 | `POST /pipelines/[folder/]<name>/run` | Generated per pipeline with a typed body and Swagger docs. Optional `mode` and `rate_limit`. |
 | `GET /pipelines`, `GET /pipelines/{name}` | List pipelines with parameters, folder, run path, schedules, retry config. |
-| `GET /executions`, `/executions/page`, `/executions/counts` | Runs, filtered (several pipelines, states, what started them, failed or no jobs, ID, time); `/page` in any order (start, pipeline, jobs, records out, duration) with a cursor; and how many each filter's choices have. `/analytics/executions` and its `/counts` do the same with the ClickHouse history. |
+| `GET /executions`, `/executions/page`, `/executions/counts` | Runs, filtered (several pipelines, states, what started them, with failed jobs, with jobs or without any, ID, time); `/page` in any order (start, pipeline, jobs, records out, duration) with a cursor; and how many each filter's choices have. `/analytics/executions` and its `/counts` do the same with the ClickHouse history. |
 | `GET /executions/{id}/status` | Public status. |
+| `GET /executions/{id}/jobs`, `/jobs/counts` | A run's jobs, filtered (several states and error types, job ID or batch), sorted (creation, records read, time taken), and how many each filter's choices have. |
 | Manager: `POST /run`, `/executions/{id}/stats`, `/jobs`, `/errors`, `/pause`, `/resume`, `/cancel`, `/retry-failed`, `/failed-records`, `/retry-failed-records`, `PATCH /state` | Run and run control ([runs.md](runs.md)). |
 | Manager stats: `GET /overview`, `/pipelines`, `/pipelines/{name}`, `/failures`, `/dlq` | Aggregate dashboards. |
 | `GET /health`, `GET /metrics` | Always open, even with auth on. |
