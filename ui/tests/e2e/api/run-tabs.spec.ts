@@ -139,6 +139,28 @@ test.describe('Jobs', () => {
     await expect(ids(page)).toHaveCount(6)
   })
 
+  test('of a cancelled run go on running where they were, and one that was stopped says why', async ({ page, api, server }) => {
+    const reason = 'The execution ended while this job waited for its record rate limit; the rest of its records were not sent'
+    run(api, { state: 'cancelled', total_jobs: 10, jobs_dispatched: 6, jobs_completed: 2, jobs_failed: 0, completed_at: ago(1) }, { jobs_cancelled: 5, jobs_pending: 0, jobs_running: 3 })
+    api.db.jobs.set(RUN, [jobRow({ job_id: 'cc6', state: 'cancelled', error_message: reason, stats: { records_input: 60, records_output: 10 } })])
+    await open(page, `/executions?run=${RUN}`, server)
+    await expect(shown(page)).toContainText('Running 3')
+    // The list is read again, and does not count them; /stats, which does, is not.
+    const back = api.fail('GET', /\/stats$/, 502)
+    const reads = api.sent('GET', /^\/executions$/).length
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await expect.poll(() => api.sent('GET', /^\/executions$/).length).toBeGreaterThan(reads)
+    await expect.poll(() => api.sent('GET', /^\/executions$/).length).toBeGreaterThan(reads + 1)
+    await expect(shown(page)).toContainText('Running 3')
+    await expect(shown(page)).toContainText('Cancelled 5')
+    back()
+    await open(page, `/executions?run=${RUN}&view=jobs`, server)
+    await expect(shown(page).locator('tbody tr')).toContainText(reason)
+    await ids(page).first().click()
+    await expect(page.locator('.job-outcome')).toContainText(reason)
+    await expect(page.locator('.job-error')).toHaveCount(0)
+  })
+
   test('are sorted from the arrows of the columns, those without the value last', async ({ page, api, server }) => {
     variedJobs(api)
     await open(page, `/executions?run=${RUN}&view=jobs`, server)

@@ -88,6 +88,7 @@ export function JobDetail({ runs, pipelineName }: { runs: Job[]; pipelineName?: 
         {at && <span className="num dim">{fullTime(at)}</span>}
         {attempt.own && attempt.own.stats.records_fetched > 0 && <p className="num">{recordsOf(attempt.own).join(' · ')}</p>}
         {lost && <p style={{ color: 'var(--warn)' }}>{lost}. An optional destination does not fail the job.</p>}
+        {attempt.own?.error_type === null && attempt.own.error_message && <p>{attempt.own.error_message}</p>}
         {s?.skip_reason && <p>Dropped by the pipeline: {s.skip_reason}</p>}
       </div>
 

@@ -141,6 +141,9 @@ through `FORWARDED`, which reads a whole answer first).
   Files under `/ui/assets/` are cached for good and everything else is `no-cache` (`api/ui.py`), or
   a browser runs the old console after an upgrade: a file that is not named by its content's hash
   must not go in `assets/`.
+- A list row does not count running, dispatched or cancelled jobs: only `/stats` does, and `toExecution`
+  keeps what it said. A cancelled job's `error_message` without `stats.error_type` is why it stopped,
+  not an error (the manager's error filter reads it so too).
 - **The first page fetches its own code only.** Every page, the run panel and the calendar are a
   `part` (`components/parts.ts`), shown by `Later`; the rest is fetched while the browser is idle,
   and the router keeps the old page until the next one's code is there. `api/demo.ts` and the
