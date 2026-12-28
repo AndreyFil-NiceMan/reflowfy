@@ -2,6 +2,7 @@
 import { useState, type FormEvent, type ReactElement, type ReactNode } from 'react'
 import { Pause, Play } from 'lucide-react'
 import { changeSchedules, failure, pauseSchedules, resumeSchedules } from '../api/store'
+import { ActionError } from '../api/state'
 import type { Schedule } from '../api/types'
 import { num, plural } from '../lib/format'
 import { REASON_MAX } from '../lib/runForm'
@@ -110,18 +111,21 @@ export function PauseSchedule({ schedule: s, others, button, children }: { sched
 const nameOf = (s: Schedule) => `${s.pipeline_name} / ${s.schedule_name}`
 
 /** What can be done with the ticked schedules. `hidden`: how many of them the list does not show now.
- * `onLeft`: those that are to stay ticked. */
-export function TickedSchedules({ ticked, hidden, onLeft }: { ticked: Schedule[]; hidden: number; onLeft: (left: Schedule[]) => void }) {
+ * `untick`: those that are done with. */
+export function TickedSchedules({ ticked, hidden, untick }: { ticked: Schedule[]; hidden: number; untick: (some: Schedule[]) => void }) {
   const toast = useToast()
   const [busy, setBusy] = useState(false)
   const active = ticked.filter((s) => !s.paused)
   const paused = ticked.filter((s) => s.paused)
-  /** Those refused stay ticked, for another try. */
+  /** Those refused stay ticked, for another try. Throws when that is all of them. */
   const change = async (picked: Schedule[], reason: string | null) => {
-    const { changed, refused } = await changeSchedules(picked, reason)
-    if (changed > 0) toast('ok', reason === null ? `${many(changed)} resumed. Each runs at its next cron time, not at once.` : `${many(changed)} paused. Manual runs still work.`)
-    if (refused.length > 0) toast('fail', `${many(refused.length)} not ${reason === null ? 'resumed' : 'paused'}: ${refused.map((r) => `${nameOf(r.schedule)} (${r.why})`).join(', ')}`)
-    onLeft(refused.map((r) => r.schedule))
+    const refused = await changeSchedules(picked, reason)
+    const done = picked.filter((s) => !refused.some((r) => r.schedule === s))
+    const why = `${many(refused.length)} not ${reason === null ? 'resumed' : 'paused'}: ${refused.map((r) => `${nameOf(r.schedule)} (${r.why})`).join(', ')}`
+    if (done.length === 0) throw new ActionError(why)
+    toast('ok', reason === null ? `${many(done.length)} resumed. Each runs at its next cron time, not at once.` : `${many(done.length)} paused. Manual runs still work.`)
+    if (refused.length > 0) toast('fail', why)
+    untick(done)
   }
   return (
     <div className="ml-auto flex items-center gap-2" role="group" aria-label="Ticked schedules">
@@ -151,13 +155,15 @@ export function TickedSchedules({ ticked, hidden, onLeft }: { ticked: Schedule[]
           disabled={busy}
           onClick={() => {
             setBusy(true)
-            void change(paused, null).finally(() => setBusy(false))
+            change(paused, null)
+              .catch((err: unknown) => toast('fail', failure(err)))
+              .finally(() => setBusy(false))
           }}
         >
           <Play /> Resume {num(paused.length)}
         </Button>
       )}
-      <Button variant="ghost" size="sm" onClick={() => onLeft([])}>
+      <Button variant="ghost" size="sm" onClick={() => untick(ticked)}>
         Clear
       </Button>
     </div>

@@ -209,9 +209,8 @@ async function resumeSchedules(pipeline: string, schedule: string | null): Promi
 }
 
 async function changeSchedules(picked: Schedule[], reason: string | null) {
-  let changed = 0
-  for (const s of picked) changed += await (reason === null ? resumeSchedules(s.pipeline_name, s.schedule_name) : pauseSchedules(s.pipeline_name, s.schedule_name, reason))
-  return { changed, refused: [] }
+  for (const s of picked) await (reason === null ? resumeSchedules(s.pipeline_name, s.schedule_name) : pauseSchedules(s.pipeline_name, s.schedule_name, reason))
+  return []
 }
 
 function syncPipelineSchedules() {

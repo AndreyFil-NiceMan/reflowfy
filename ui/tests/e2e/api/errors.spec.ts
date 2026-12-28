@@ -176,7 +176,7 @@ test.describe('with history', () => {
     await expect(rowOf(page, 'DestinationError').getByRole('link', { name: 'Open a failing job' })).toHaveAttribute('href', '#/errors?run=e-2&view=errors&job=j-2')
     await expect(rowOf(page, 'KeyError').getByRole('link', { name: 'Open a failing job' })).toHaveCount(0)
     const runs = rowOf(page, 'DestinationError').getByRole('link', { name: '3 runs' })
-    await expect(runs).toHaveAttribute('href', /^#\/executions\?pipeline=orders_sync.*&jobs=failed&range=24h$/)
+    await expect(runs).toHaveAttribute('href', /^#\/executions\?pipeline=orders_sync.*&jobs=failed$/)
     await expect(section(page).getByRole('columnheader', { name: 'Per hour' })).toBeVisible()
     expect(read(api)[0].query).toEqual({ from: new Date(NOW - 24 * HOUR).toISOString(), parts: '24' })
 

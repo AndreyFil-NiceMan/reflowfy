@@ -533,10 +533,7 @@ const liveActions: Actions = {
       picked.map((s) => call(() => (reason === null ? live.write.resumeSchedules(s.pipeline_name, s.schedule_name) : live.write.pauseSchedules(s.pipeline_name, s.schedule_name, reason)))),
     )
     await refresh('all')
-    return {
-      changed: answers.reduce((n, a) => n + (a.status === 'fulfilled' ? a.value.changed.length : 0), 0),
-      refused: answers.flatMap((a, i) => (a.status === 'rejected' ? [{ schedule: picked[i], why: failure(a.reason) }] : [])),
-    }
+    return answers.flatMap((a, i) => (a.status === 'rejected' ? [{ schedule: picked[i], why: failure(a.reason) }] : []))
   },
 
   async cancelDlq(jobId) {

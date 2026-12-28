@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom'
 import { ChevronRight, CircleAlert, Pause } from 'lucide-react'
 import { useStore, type useErrorGroups } from '../api/store'
 import { JOB_STATES, type Execution, type IdlePeriod } from '../api/types'
-import { ago, dayClock, duration, num, plural, short, shortId, triggerLabel } from '../lib/format'
+import { ago, dayClock, duration, num, plural, scheduleOf, short, shortId, triggerLabel } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { noJobs } from '../lib/noJobs'
 import { onlyJobs } from '../lib/runAddress'
@@ -297,7 +297,7 @@ export function RunOverview({ e, unread, errors, set, ask }: { e: Execution; unr
             </dd>
             <dt>Trigger</dt>
             <dd>
-              {triggerLabel(e.triggered_by)}
+              {[triggerLabel(e.triggered_by), scheduleOf(e.execution_id)].filter(Boolean).join(' · ')}
               {e.parent_execution_id && (
                 <>
                   {' of '}

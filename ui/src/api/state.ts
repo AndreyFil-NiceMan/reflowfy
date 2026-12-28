@@ -138,9 +138,9 @@ export interface Actions {
   /** How many schedules it changed. */
   pauseSchedules(pipeline: string, schedule: string | null, reason: string): Promise<number>
   resumeSchedules(pipeline: string, schedule: string | null): Promise<number>
-  /** Pause each of these with one reason, or resume each (`reason` null). One that is refused does not
-   * stop the others: it is in `refused`, with why. */
-  changeSchedules(picked: Schedule[], reason: string | null): Promise<{ changed: number; refused: { schedule: Schedule; why: string }[] }>
+  /** Pause each of these with one reason, or resume each (`reason` null). The answer is those that were
+   * refused, with why: one does not stop the others. */
+  changeSchedules(picked: Schedule[], reason: string | null): Promise<{ schedule: Schedule; why: string }[]>
   cancelDlq(jobId: string): Promise<void>
   /** The id of the run it started. */
   dispatchDlq(jobId: string): Promise<string>

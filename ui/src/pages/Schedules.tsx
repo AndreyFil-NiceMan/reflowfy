@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Pause, Play, Search } from 'lucide-react'
 import { useStore } from '../api/store'
 import type { Schedule } from '../api/types'
@@ -47,6 +47,12 @@ export function Schedules() {
   const shownTicked = shown.filter((s) => ticked.includes(s)).length
   const tick = (some: Schedule[], on: boolean) =>
     setPicked((all) => (on ? [...new Set([...all, ...some.map(idOf)])] : all.filter((id) => !some.some((s) => idOf(s) === id))))
+  const every = useRef<HTMLElement>(null)
+  const untick = (some: Schedule[]) => {
+    // The buttons go with the last tick: the keyboard goes on from the box above the list.
+    if (ticked.every((s) => some.some((x) => idOf(x) === idOf(s)))) every.current?.focus()
+    tick(some, false)
+  }
   const activeBeside = (s: Schedule) => schedules.filter((x) => x.pipeline_name === s.pipeline_name && x !== s && scheduleStanding(x) === 'active').length
 
   return (
@@ -74,7 +80,7 @@ export function Schedules() {
               { value: 'paused', label: 'Paused', count: count('paused') },
             ]}
           />
-          {ticked.length > 0 && <TickedSchedules ticked={ticked} hidden={ticked.length - shownTicked} onLeft={(left) => setPicked(left.map(idOf))} />}
+          {ticked.length > 0 && <TickedSchedules ticked={ticked} hidden={ticked.length - shownTicked} untick={untick} />}
         </div>
         {rows.length === 0 ? (
           <Empty title={schedules.length === 0 ? 'No pipeline has a schedule' : filter === 'paused' && !text ? 'No schedule is paused' : 'No schedule matches'} />
@@ -86,6 +92,7 @@ export function Schedules() {
                   <span className="flex items-center gap-3">
                     {shown.length > 0 && (
                       <Checkbox
+                        ref={every}
                         aria-label="Select every schedule shown"
                         checked={shownTicked === shown.length}
                         indeterminate={shownTicked > 0 && shownTicked < shown.length}

@@ -21,7 +21,7 @@ describe('Errors on the mock', () => {
     const permanent = rowOf('PermanentDestinationError')
     expect(permanent).toHaveTextContent('never retried')
     expect(within(permanent).getByRole('link', { name: 'customer_sync' })).toHaveAttribute('href', '/pipelines/customer_sync')
-    expect(within(permanent).getByRole('link', { name: /^\d+ runs?$/ })).toHaveAttribute('href', '/executions?pipeline=customer_sync&jobs=failed&range=24h')
+    expect(within(permanent).getByRole('link', { name: /^\d+ runs?$/ })).toHaveAttribute('href', '/executions?pipeline=customer_sync&jobs=failed')
     await user.click(within(permanent).getByRole('link', { name: /Open a failing job/ }))
     expect(router.state.location.pathname).toBe('/errors')
     expect(router.state.location.search).toMatch(/^\?run=[\w-]+&view=errors&job=/)
