@@ -46,12 +46,12 @@ describe('the attempts of a job', () => {
   it('adds a trace no row names: its own for a finished one, else of a run before', () => {
     const traces = [{ trace_id: 't9', error_type: 'KeyError' }]
     expect(attemptsOf([job({ state: 'completed' })], traces).map((a) => a.trace_id)).toEqual(['t9'])
-    expect(labels([job({ state: 'running' })], traces)).toEqual(['Attempt 1, last', 'Earlier run · KeyError'])
+    expect(labels([job({ state: 'running' })], traces)).toEqual(['Attempt 1, last', 'Earlier attempt · KeyError'])
   })
 
-  it('tells several earlier runs apart', () => {
+  it('tells several earlier attempts apart', () => {
     const traces = ['t3', 't2', 't1'].map((trace_id) => ({ trace_id, error_type: 'KeyError' }))
-    expect(labels([job({ state: 'running' })], traces)).toEqual(['Attempt 1, last', 'Earlier run 3 · KeyError', 'Earlier run 2 · KeyError', 'Earlier run 1 · KeyError'])
+    expect(labels([job({ state: 'running' })], traces)).toEqual(['Attempt 1, last', 'Earlier attempt 3 · KeyError', 'Earlier attempt 2 · KeyError', 'Earlier attempt 1 · KeyError'])
   })
 })
 
