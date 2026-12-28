@@ -297,8 +297,8 @@ function Plot({ time, axis, width, children }: { time: TimeRange; axis: RefObjec
   const [pointer, setPointer] = useState<{ x: number; clientX: number; clientY: number } | null>(null)
   const [drag, setDrag] = useState<{ x: number; at: number; on: boolean } | null>(null)
   const dragged = useRef(false)
-  /** The bar the first of several quick clicks was on. */
-  const clicked = useRef<Element | null>(null)
+  /** Whether the first of several quick clicks was on a bar. */
+  const onBar = useRef(false)
   const focused = useRef<Element | null>(null)
 
   // The bar that had the focus may be gone at another zoom. The keys go on from the plot.
@@ -399,17 +399,16 @@ function Plot({ time, axis, width, children }: { time: TimeRange; axis: RefObjec
         onPointerCancel={() => setDrag(null)}
         onPointerLeave={() => !drag?.on && setPointer(null)}
         onClickCapture={(e) => {
-          const bar = dragged.current ? null : (e.target as Element).closest('.rt-bar')
-          if (e.detail < 2) clicked.current = bar
-          // The click that ends a drag is not a click on the bar under it, nor is the second of a
-          // double click on a bar that the first one took away.
-          if (!dragged.current && (clicked.current === null || clicked.current === bar)) return
+          if (e.detail < 2) onBar.current = !dragged.current && (e.target as Element).closest('.rt-bar') !== null
+          // The click that ends a drag is not a click on the bar under it. A double click on a bar is
+          // one click: what lies there after the first may do something else.
+          if (!dragged.current && !(e.detail > 1 && onBar.current)) return
           dragged.current = false
           e.stopPropagation()
         }}
         onDoubleClick={(e) => {
           const p = spot(e.clientX)
-          if (p.inside && !clicked.current && !(e.target as Element).closest('button, input, a')) time.zoom(2, p.at)
+          if (p.inside && !onBar.current && !(e.target as Element).closest('button, input, a')) time.zoom(2, p.at)
         }}
         onKeyDown={keys}
         onFocus={(e) => (focused.current = e.target)}

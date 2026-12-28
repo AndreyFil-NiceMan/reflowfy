@@ -415,6 +415,18 @@ test.describe('a click on many runs', () => {
     await expect(timeline(page)).toContainText(/1[56](\.\d)? minutes in view/)
   })
 
+  test('twice does not list them, where the zoom leaves them one bar in the same place', async ({ page, api, server }) => {
+    // In the middle of the plot, so the group is under the pointer after the zoom too.
+    await show(page, api, server, Array.from({ length: 16 }, (_, i) => run(`m-${i}`, 150 - i / 120, 150 - (i + 2) / 120)))
+    const block = page.locator('.rt-bar.is-many')
+    await block.dblclick()
+    await expect(page).toHaveURL(/#\/\?from=\d+&to=\d+$/)
+    await expect(timeline(page)).toContainText('2 minutes in view')
+    // A click of its own does.
+    await block.click()
+    await expect(page.getByRole('heading', { name: 'Executions', level: 1 })).toBeVisible()
+  })
+
   test('twice opens nothing that comes to lie there', async ({ page, api, server }) => {
     // Another run is where the block was, once it is zoomed in on.
     await show(page, api, server, [...burst(20, 12), run('long', 119.9, 115)])
