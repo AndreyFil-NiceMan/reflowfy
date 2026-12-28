@@ -91,7 +91,7 @@ export function ticks([from, to]: Window, step: number): number[] {
 // ---- Runs in a window ----------------------------------------------------------------------------
 
 /** The times of a run, whether Postgres or the history holds it. */
-type Times = Pick<Execution, 'created_at'> & Partial<Pick<Execution, 'started_at' | 'completed_at' | 'idle_periods'>>
+type Times = Pick<Execution, 'created_at'> & Partial<Pick<Execution, 'started_at' | 'completed_at'>> & { idle_periods?: Pick<Execution['idle_periods'][number], 'ended_at' | 'reopened_at'>[] }
 
 /** When a run began: its first move to running. One that has not begun, or whose row is from before
  * that was kept, counts from its creation. */
@@ -184,7 +184,7 @@ export interface Go {
   /** How the whole run stood after it. */
   stood: Standing
   /** What was retried; null: the first run. */
-  asked: IdlePeriods[number] | null
+  asked: Execution['idle_periods'][number] | null
 }
 /** The first run and each retry of a run that was retried after it ended. None where the server did
  * not keep what a retry ran. */
