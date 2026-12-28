@@ -37,7 +37,7 @@ class ExecutionSummary(Answer):
     updated_at: Timestamp
     completed_at: Timestamp
     started_at: Timestamp = None
-    # Oldest first. How long the run took is created_at to completed_at without these.
+    # Oldest first. How long the run took is started_at to completed_at without these.
     idle_periods: List[IdlePeriod] = []
     error_message: Optional[str] = None
     rate_limit: Optional[float] = None

@@ -653,9 +653,10 @@ class ExecutionManager:
             .update(
                 {
                     "state": ExecutionState.RUNNING,
-                    # Kept: the retry is the same run. Filled only on a row from before
-                    # the column, like update_execution_state.
-                    "started_at": func.coalesce(Execution.started_at, utc_now()),
+                    # Kept: the retry is the same run. A run that ended with none (a row from
+                    # before the column) counts from its creation, as lists count it, never
+                    # from now: that is after the end that idle_periods begins with.
+                    "started_at": func.coalesce(Execution.started_at, Execution.created_at),
                     "completed_at": None,
                     "error_message": None,
                     # Its next end fires the hooks again (they reported the run before

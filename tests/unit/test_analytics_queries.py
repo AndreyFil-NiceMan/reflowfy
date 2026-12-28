@@ -484,7 +484,9 @@ class TestRuns:
 
     def test_the_runs_with_jobs_are_all_but_those_without(self) -> None:
         queries, client = asking([])
-        queries.executions(WINDOW, RunFilters(jobs=("some",)), RunOrder(), None, limit=5, now=T0)
+        queries.executions(
+            WINDOW, RunFilters(jobs=("some",)), RunOrder(), None, limit=5, now=T0, idle={}
+        )
         sql, parameters = client.asked[0]
         without = "(state = {completed:String} AND total_jobs = 0)"
         assert f"{{without_jobs:String}}) AND {without})" in sql
