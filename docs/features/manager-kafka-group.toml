@@ -1,0 +1,16 @@
+feature = "The manager's health report asks Kafka about the workers' own group"
+no_plan = "a bug fix: with kafka.groupId set, only the workers were given it"
+
+[[cover]]
+what = """The chart gives the manager and the workers the same Kafka variables, kafka.groupId among them:
+the manager's health report asked about the default group, which a Kafka with ACLs refuses"""
+crosses = "nothing"
+source = [
+    "reflowfy/helm/reflowfy/values.yaml",
+    "reflowfy/helm/reflowfy/templates/_helpers.tpl",
+    "reflowfy/helm/reflowfy/templates/reflow-manager.yaml",
+    "reflowfy/helm/reflowfy/templates/worker.yaml",
+]
+unit = ["tests/unit/test_packaging.py::test_helm_lint_and_template"]
+[cover.observability]
+none = "chart templates only: no service code changes"

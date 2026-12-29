@@ -622,6 +622,17 @@ def _check_a_service_gets_a_cluster_token_only_when_asked(tmp_path: Path) -> Non
     }
 
 
+def _check_the_manager_asks_kafka_about_the_workers_group(tmp_path: Path) -> None:
+    """Its health report asked about the default group, which a Kafka with ACLs refuses."""
+    objects = _render_file(tmp_path, "kafka: {groupId: team-a, topic: jobs}")
+    manager, worker = (
+        {k: v for k, v in _variables(objects, service).items() if k.startswith("KAFKA_")}
+        for service in ("reflow-manager", "worker")
+    )
+    assert manager["KAFKA_GROUP_ID"] == "team-a"
+    assert manager == worker
+
+
 def _check_the_api_starts_while_kafka_is_down(tmp_path: Path) -> None:
     """The API never talks to Kafka; waiting for it kept the console closed in an outage."""
     objects = _render_file(tmp_path, "")
@@ -730,6 +741,7 @@ def test_helm_lint_and_template(
     _check_a_switch_for_a_kafka_there_is_not_does_nothing(tmp_path)
     _check_a_service_gets_a_cluster_token_only_when_asked(tmp_path)
     _check_the_api_starts_while_kafka_is_down(tmp_path)
+    _check_the_manager_asks_kafka_about_the_workers_group(tmp_path)
     _check_a_misspelled_setting_is_refused()
 
 

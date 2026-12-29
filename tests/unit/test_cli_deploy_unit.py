@@ -391,9 +391,10 @@ class TestHelmCommand:
         text."""
         helpers = (CHART / "templates/_helpers.tpl").read_text()
         assert '{{- define "reflowfy.kafka.tlsOnly" -}}' in helpers
+        assert 'with include "reflowfy.kafka.securityEnv" .' in helpers
         for service in ("worker", "reflow-manager"):
             template = (CHART / f"templates/{service}.yaml").read_text()
-            assert 'with include "reflowfy.kafka.securityEnv" .' in template
+            assert 'include "reflowfy.kafka.env" .' in template
         worker = (CHART / "templates/worker.yaml").read_text()
         assert 'else if include "reflowfy.kafka.tlsOnly" .' in worker
 
