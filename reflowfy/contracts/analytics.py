@@ -198,6 +198,8 @@ class HistoryExecution(Answer):
     completed_at: Timestamp = None
     # Only while Postgres has the run: history does not keep them.
     idle_periods: List[IdlePeriod] = []
+    records_failed: Optional[int] = None
+    reason: Optional[str] = None
 
 
 class HistoryExecutionPage(Answer):

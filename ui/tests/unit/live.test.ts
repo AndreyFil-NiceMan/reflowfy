@@ -141,6 +141,14 @@ describe('toExecution', () => {
     expect(e).toMatchObject({ records_known: false, records_in: 0, mode: null })
   })
 
+  it('keeps the failed records and the reason of a run listed from the history', () => {
+    const row = { execution_id: 'e1', pipeline_name: 'orders_sync', state: 'completed' as const, source: 'history' as const, created_at: '2026-12-01T10:00:00Z' }
+    const read = (over: object) => live.fromHistory({ ...row, ...over }, undefined, none, none)
+    expect(read({ records_failed: 2, reason: 'Month end' })).toMatchObject({ records_failed: 2, reason: 'Month end' })
+    // Gone from Postgres: the history has neither.
+    expect(read({})).toMatchObject({ records_failed: 0, reason: null })
+  })
+
   it('says how a run started: a parent, a schedule, the DLQ', () => {
     const at = (over: Record<string, unknown>, s = none, d = none) => live.toExecution(execution(over), undefined, s, d).triggered_by
     expect(at({ parent_execution_id: 'p' })).toBe('pipeline_start')

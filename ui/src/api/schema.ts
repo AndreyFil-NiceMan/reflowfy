@@ -506,6 +506,8 @@ export interface HistoryExecution {
   started_at?: string | null
   completed_at?: string | null
   idle_periods?: IdlePeriod[]
+  records_failed?: number | null
+  reason?: string | null
   [key: string]: unknown
 }
 
