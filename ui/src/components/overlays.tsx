@@ -42,6 +42,20 @@ const Held = memo(
   (_, next) => !next.open,
 )
 
+/** After an action, which may have disabled or taken away the button that had the focus (Cancel, of a
+ * run now cancelled): nothing has it then, or Base UI gives it to what had it before, such as the
+ * run's row in the list behind. The panel on top takes it, unless a dialog is over that. */
+export function keepInPanel() {
+  // Once the page is drawn, and a dialog on its way out has given the focus back.
+  requestAnimationFrame(() => {
+    const top = [...document.querySelectorAll<HTMLElement>('[data-slot=dialog-content][data-open], [data-slot=sheet-content][data-open]')].at(-1)
+    const at = document.activeElement
+    if (!top?.matches('[data-slot=sheet-content]') || top.contains(at)) return
+    // A menu or list opened from the panel comes after it in the page.
+    if (at === document.body || at!.compareDocumentPosition(top) & Node.DOCUMENT_POSITION_FOLLOWING) top.focus()
+  })
+}
+
 // ---- Dialog ----------------------------------------------------------------------------------
 
 export function Dialog({ open, onClose, title, children, footer }: { open: boolean; onClose: () => void; title: ReactNode; children: ReactNode; footer?: ReactNode }) {
@@ -49,7 +63,9 @@ export function Dialog({ open, onClose, title, children, footer }: { open: boole
   // What the choice in it opened may have taken the focus already (a guide's step): it stays there.
   const leaveFocus = () => {
     const at = document.activeElement
-    return at === null || at === document.body || popup.current?.contains(at) === true
+    if (at !== null && at !== document.body && !popup.current?.contains(at)) return false
+    keepInPanel()
+    return true
   }
   return (
     <DialogRoot open={open} onOpenChange={(o) => !o && onClose()}>
@@ -353,6 +369,8 @@ interface PaletteProps {
   open: boolean
   onClose: () => void
   onGuide: () => void
+  /** It is about to open a page. */
+  onLeave: () => void
 }
 
 export function CommandPalette(props: PaletteProps) {
@@ -369,7 +387,7 @@ export function CommandPalette(props: PaletteProps) {
 
 /** What the palette holds. The dialog has it in the page only while it is open, so a closed one
  * neither follows the runs nor searches them. */
-function PaletteSearch({ open, onClose, onGuide, input }: PaletteProps & { input: RefObject<HTMLInputElement | null> }) {
+function PaletteSearch({ open, onClose, onGuide, onLeave, input }: PaletteProps & { input: RefObject<HTMLInputElement | null> }) {
   const navigate = useNavigate()
   const at = useLocation()
   const executions = useStore((s) => s.executions)
@@ -429,8 +447,9 @@ function PaletteSearch({ open, onClose, onGuide, input }: PaletteProps & { input
   const go = (i: Item | undefined) => {
     if (!i) return
     onClose()
-    if (i.run) i.run()
-    else navigate(i.to)
+    if (i.run) return i.run()
+    onLeave()
+    navigate(i.to)
   }
 
   let lastGroup = ''

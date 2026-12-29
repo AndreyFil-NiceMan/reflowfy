@@ -138,7 +138,9 @@ through `FORWARDED`, which reads a whole answer first).
   404 says that a run is not there. `history: null` alone is not "off" either: it is also not asked
   yet (`history_asked`) or not answered (`history_unread`).
 - **The console never makes up a number.** While the manager is down it shows its last answer, and
-  the Errors page says the day could not be read (`DayNotRead.tsx`). JSON goes through
+  the Errors page says the day could not be read (`DayNotRead.tsx`). The System page opens before the
+  lists are read (`showsItself`, `Shell.tsx`), so what it shows of them must say when it was not.
+  JSON goes through
   `ui/src/lib/exactJson.ts` (`parse`/`stringify`), never `JSON.parse`/`JSON.stringify`, wherever a
   user's value passes: a whole number past 2^53 is a `BigInt` there, and used to be sent changed.
   What a run is given also keeps 10.0 and 1e2 (`TypedNumber`): typed values (`parseTyped`), and in

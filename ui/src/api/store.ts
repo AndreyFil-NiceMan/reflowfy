@@ -932,13 +932,15 @@ const SERVICE_NAMES: Record<string, string> = { manager: 'Manager', postgres: 'P
 /** Each service: the health probe's, or what the polls themselves say. */
 export function services(health: SystemHealth | null): HealthComponent[] {
   if (!isLive()) return demo().MOCK_SERVICES
-  const { poll_error, config } = state()
+  const { poll_error, config, loaded } = state()
   const down = Boolean(poll_error)
   const api: HealthComponent = {
     name: 'API',
     status: down ? 'degraded' : 'ok',
     detail: config ? `reflowfy-api ${config.version}` : 'answering',
   }
+  // Nothing is known of the manager before its first answer.
+  if (!health && !down && !loaded) return [api]
   return health && !down
     ? [api, ...health.components.map((c) => ({ ...c, name: SERVICE_NAMES[c.name] ?? c.name }))]
     : [api, { name: 'Manager', status: down ? 'down' : 'ok', detail: down ? (poll_error ?? '') : 'answering through the API' }]
