@@ -1,11 +1,15 @@
 // The coverage of the whole console, from the parts that several machines ran (`npm run
-// test:e2e:part`): `npm run test:e2e:merge -- <folder of each part's report>...`. Fails as one run
-// of all the tests does.
-import { existsSync } from 'node:fs'
+// test:e2e:part`): `npm run test:e2e:merge -- <how many parts> <folder of each part's report>...`.
+// Fails under the limits, as one run of all the tests does.
+import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { report } from './coverage.ts'
+import { report, setup } from './coverage.ts'
 
-const parts = process.argv.slice(2).map((part) => join(part, 'raw'))
-const missing = parts.filter((part) => !existsSync(part))
-if (!parts.length || missing.length) throw new Error(`no coverage in ${missing.join(', ') || 'no folder'}`)
+const [count, ...folders] = process.argv.slice(2)
+const parts = folders.map((folder) => join(folder, 'raw'))
+const counted = parts.filter((part) => existsSync(part) && readdirSync(part).some((f) => /^coverage-.*\.json$/.test(f)))
+if (!parts.length || parts.length !== Number(count) || counted.length !== parts.length) {
+  throw new Error(`coverage of ${counted.length} parts in the ${parts.length} folders given, not of ${count}`)
+}
+setup()
 await report(parts).generate()
