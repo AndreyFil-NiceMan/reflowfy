@@ -75,6 +75,13 @@ def test_without_an_execution_none_is_asked_for(client, monkeypatch):
     assert dict(sent[0].url.params) == {}
 
 
+def test_where_to_go_on_from_is_passed_on(client, monkeypatch):
+    sent = _manager(monkeypatch, lambda request: httpx.Response(200, stream=_Body()))
+    assert client.get("/events", params={"execution": "e", "after": "f00.12"}).status_code == 200
+    assert dict(sent[0].url.params) == {"execution": "e", "after": "f00.12"}
+    assert client.get("/events", params={"after": "9" * 65}).status_code == 422
+
+
 def test_a_stream_that_breaks_off_just_ends(client, monkeypatch, caplog):
     body = _Body(b": open\n\n", error=httpx.ReadTimeout("quiet"))
     _manager(monkeypatch, lambda request: httpx.Response(200, stream=body))

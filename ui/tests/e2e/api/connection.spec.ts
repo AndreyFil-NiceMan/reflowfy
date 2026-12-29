@@ -371,6 +371,20 @@ test.describe('live updates', () => {
     await expect.poll(() => api.streams!.filter((s) => s.open).length).toBe(1)
   })
 
+  test('are not sent again from the start when a run is opened or closed', async ({ page, api, server }) => {
+    await open(page, '/executions?run=e-run-0001', server)
+    await expect.poll(() => api.streams!.at(-1)?.execution).toBe('e-run-0001')
+    api.streams!.at(-1)!.send('executions', [row({ execution_id: 'e-run-0001' }), row({ execution_id: 'e-ancient', state: 'running', created_at: ago(60 * 24 * 9) })], 'f00.5')
+    const panel = page.getByRole('dialog')
+    await expect(panel).toBeVisible()
+    await panel.getByRole('button', { name: 'Close' }).click()
+    await expect.poll(() => api.streams!.at(-1)).toMatchObject({ execution: null, after: 'f00.5' })
+    // Told only what changed since: the run it has and is not told of stays.
+    api.streams!.at(-1)!.send('resumed', {})
+    api.streams!.at(-1)!.send('executions', [row({ execution_id: 'e-born', state: 'running', created_at: ago(0) })], 'f00.6')
+    await expect(active(page, 3)).toBeVisible()
+  })
+
   test('win over a list asked for before them', async ({ page, api, server }) => {
     await following(page, api, server)
     const release = server.hold('GET', /^\/executions$/)

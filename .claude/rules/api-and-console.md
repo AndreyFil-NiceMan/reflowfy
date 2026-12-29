@@ -116,7 +116,11 @@ or no longer declared (`enabled` false). Map: `docs/features/ui-gateway.toml`.
 one, until its end has been told and no job of it is in hand) and, with `?execution=`, `execution`
 (that run's `/stats`). One read a second (`_read`, in a thread) serves every viewer and runs only
 while there is one; it rests 5 × the read's time, and does not count the jobs of ended runs again.
-What waits for a slow viewer is the latest row per execution, never a backlog. Rows are redacted and
+What waits for a slow viewer is the latest row per execution, never a backlog. An `executions`
+event has an `id` (`<feed>.<round>`); a stream opened with `?after=<id>` is sent `resumed` and only
+the rows changed since, or everything when the feed cannot say (`_since`: another manager, a feed
+that stopped, a changed row no longer followed). The console names it only when it replaces an open
+stream (a run opened or closed), never after a time without one. Rows are redacted and
 validated by the routes' own contract models. A failed read (`live_feed_failed`) ends every stream,
 and the console polls until it can open one again. `api/event_routes.py` passes the bytes on (not
 through `FORWARDED`, which reads a whole answer first).
