@@ -25,6 +25,8 @@ async function level(page: Page, name: keyof typeof LEVELS) {
 /** The jobs in this state of the newest run of a pipeline. */
 async function jobsOf(page: Page, pipeline: string, run: string, state: string) {
   await open(page, `/executions?state=${run}&pipeline=${pipeline}`)
+  // The page before (Settings, of `level`) stays until this one is loaded, and has a table too.
+  await expect(page.getByRole('heading', { name: 'Executions', level: 1 })).toBeVisible()
   await page.getByRole('table').getByRole('row').filter({ has: page.getByRole('cell') }).first().getByRole('cell').first().click()
   const drawer = page.getByRole('dialog', { name: pipeline, exact: true })
   await drawer.getByRole('tab', { name: /^Jobs/ }).click()
