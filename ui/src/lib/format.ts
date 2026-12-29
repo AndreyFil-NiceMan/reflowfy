@@ -164,3 +164,6 @@ export function stepModeLabel(mode: string): string {
       return mode
   }
 }
+
+/** Up to three names, or the first two and how many more there are. */
+export const fewNames = (names: string[]) => (names.length > 3 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : names.join(', '))

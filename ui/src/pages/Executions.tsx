@@ -12,7 +12,7 @@ import { runAddress } from '../lib/runAddress'
 import { useLevel } from '../components/levels'
 import { CopyText, Empty, JobsCell, Skeleton, StateBadge, stateLabel } from '../components/bits'
 import { useAddressParams } from '../lib/addressParams'
-import { TRIGGER_LABEL, clock, dayClock, dayWord, duration, num, plural, shortId, triggerLabel } from '../lib/format'
+import { TRIGGER_LABEL, clock, dayClock, dayWord, duration, fewNames, num, plural, shortId, triggerLabel } from '../lib/format'
 import { useSettled } from '../lib/settled'
 import { OPEN_RUN } from '../lib/states'
 import { LAST_DATE, lengthOf } from '../lib/timeline'
@@ -210,7 +210,7 @@ export function Executions() {
 
   const chips = [
     { name: 'Started', param: 'range', text: moment ? `${second(moment[0])} to ${second(moment[1] - 1)}` : (RANGES[range]?.label ?? '') },
-    { name: 'Pipeline', param: 'pipeline', text: pipelines.length > 3 ? `${pipelines.slice(0, 2).join(', ')} and ${pipelines.length - 2} more` : pipelines.join(', ') },
+    { name: 'Pipeline', param: 'pipeline', text: fewNames(pipelines) },
     { name: 'Started by', param: 'trigger', text: triggers.map((t) => TRIGGER_LABEL[t as keyof typeof TRIGGER_LABEL] ?? t).join(', ') },
     { name: 'Execution', param: 'id', text: id },
     { name: 'Jobs', param: 'jobs', text: jobs.map((j) => JOBS[j] ?? j).join(', ') },

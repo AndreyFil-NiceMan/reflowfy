@@ -29,7 +29,7 @@ async function errorsOf(pipeline: string, query: Between, parts: number | null =
 }
 
 /** The types that failed most jobs first: the routes order by failures, retried attempts too. */
-const mostFailedJobs = (rows: ErrorRow[]) => rows.sort((a, b) => b.failed_jobs - a.failed_jobs || b.failures - a.failures)
+const mostFailedJobs = (rows: ErrorRow[]) => rows.sort((a, b) => b.failed_jobs - a.failed_jobs || (b.failures ?? 0) - (a.failures ?? 0))
 
 /** The types of the jobs that are failed: one that only retried attempts met has none. */
 export const ofFailedJobs = (rows: ErrorRow[]) => rows.filter((r) => r.failed_jobs > 0)
