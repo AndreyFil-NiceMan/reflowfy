@@ -606,8 +606,9 @@ test.describe('the runs of the range', () => {
     for (const id of ['new', 'open', 'ended', 'early']) await expect(bar(page, id)).toBeVisible()
     expect(Math.min(...asked().slice(before))).toBeGreaterThan(NOW - 5 * MIN)
     // A range that the read before does not reach is read whole.
+    const more = asked().length + 1
     await quick(page, 'Last 24 hours')
-    await read(asked().length + 1)
+    await read(more)
     expect(Math.min(...asked())).toBeLessThan(NOW - 23 * HOUR)
   })
 
