@@ -184,7 +184,7 @@ export function Dlq() {
                             <Link className="primary-cell" to={`/pipelines/${j.pipeline_name}`}>
                               {j.pipeline_name}
                             </Link>
-                            <span className="sub">queued {ago(j.created_at)}</span>
+                            <span className="sub">queued {ago(j.created_at, now)}</span>
                           </TableCell>
                           <TableCell className="min-w-52">
                             <Params of={j.job_payload} />

@@ -77,7 +77,7 @@ function lastRuns(rows: Execution[], history: Map<string, PipelineHistory> | nul
     const at = live.iso(h.last_run_at)
     const last = of.get(h.pipeline)?.last
     if (!at || (last?.state && isOpen(last.state)) || Date.parse(at) <= (ended.get(h.pipeline) ?? 0)) continue
-    of.set(h.pipeline, { open: of.get(h.pipeline)?.open ?? 0, last: { state: h.last_state as ExecutionState | null, at, failed_jobs: 0, kept: false } })
+    of.set(h.pipeline, { open: of.get(h.pipeline)?.open ?? 0, last: { state: h.last_state as ExecutionState | null, at, ended: true, failed_jobs: 0, kept: false } })
   }
   // A schedule remembers when it last started a run, for good.
   for (const s of schedules) {

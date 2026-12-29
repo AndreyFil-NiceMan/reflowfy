@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowRight } from 'lucide-react'
+import { serverNow } from '../api/client'
 import { errorsFromManager } from '../api/errorRows'
 import { errorsExplorer } from '../api/errorsOfRuns'
 import * as historyRead from '../api/history'
@@ -64,6 +65,7 @@ export function Errors() {
   const rows = answered ?? []
   const loaded = answered !== null || error !== null
   const trend = rows.some((r) => r.series.length > 0)
+  const now = serverNow()
   const totalJobs = rows.reduce((a, r) => a + r.failed_jobs, 0)
 
   return (
@@ -154,8 +156,8 @@ export function Errors() {
                       ))}
                     </TableCell>
                     <TableCell className="num">
-                      <span>last {ago(r.last_seen)}</span>
-                      <span className="sub">first {ago(r.first_seen)} · {plural(r.affected_runs, 'run')}</span>
+                      <span>last {ago(r.last_seen, now)}</span>
+                      <span className="sub">first {ago(r.first_seen, now)} · {plural(r.affected_runs, 'run')}</span>
                     </TableCell>
                     <TableCell className="text-right">
                       {r.sample && (
