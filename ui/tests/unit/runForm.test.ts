@@ -1,7 +1,9 @@
 import { act, renderHook } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { PIPELINES } from '../../src/api/mockData'
+import { parseTyped, stringify, TypedNumber } from '../../src/lib/exactJson'
 import { describeRecords, useRunForm } from '../../src/lib/runForm'
+import { curlOf, requestOf } from '../../src/lib/runRequest'
 
 describe('useRunForm', () => {
   it('says which params are not copied, but not the two the DLQ adds to its own runs', () => {
@@ -54,6 +56,73 @@ describe('useRunForm', () => {
     expect(read('{"a":1},{"b"')).toMatch(/Not a valid JSON list/)
     expect(read('a[0], it"s')).toEqual(['a[0]', 'it"s'])
     expect(read('true, 007')).toEqual(['true', '007'])
+    expect(read('true, null')).toEqual(['true', 'null'])
+  })
+
+  it('reads each item of a list on its own: quoted text without its quotes, a number as one', () => {
+    const base = PIPELINES.find((x) => x.name === 'customer_sync')!
+    const p = { ...base, parameters: [{ name: 'tags', type: 'list' as const, required: false, description: '' }] }
+    const { result } = renderHook(() => useRunForm(p, undefined, false))
+    const read = (text: string) => {
+      act(() => result.current.setValue('tags', text))
+      return result.current.errors.length > 0 ? 'refused' : result.current.params.tags
+    }
+    expect(read('north, "5"')).toEqual(['north', '5'])
+    expect(read('"5", north,')).toEqual(['5', 'north'])
+    expect(read('5, north, 9007199254740993')).toEqual([5, 'north', 9007199254740993n])
+    expect(read('north, "a, b" , "say \\"hi, you\\"", c')).toEqual(['north', 'a, b', 'say "hi, you"', 'c'])
+    for (const bad of ['north, "5', 'north, "a, b', '"5, north', 'north, "5" x', 'north, {"a"']) expect(read(bad)).toBe('refused')
+  })
+
+  it('sends the numbers of records, lists and objects as they were typed', () => {
+    const push = PIPELINES.find((x) => x.kind === 'push')!
+    const p = { ...push, parameters: (['list', 'dict'] as const).map((type) => ({ name: type, type, required: false, description: '' })) }
+    const { result } = renderHook(() => useRunForm(p, undefined, false))
+    act(() => result.current.setRecords('[{"price": 10.0}, 1e2, -0.0]'))
+    act(() => result.current.setValue('list', 'a, 1.10'))
+    act(() => result.current.setValue('dict', '{"rate": 2.0}'))
+    expect(stringify(result.current.params)).toBe('{"list":["a",1.10],"dict":{"rate":2.0},"records":[{"price":10.0},1e2,-0.0]}')
+    expect(describeRecords(result.current.parsed!)).toBe('1 object and 2 numbers')
+    expect(curlOf(requestOf({ ...p, run_path: '/run' }, result.current, null), false).command).toContain('"price": 10.0')
+    // A number alone is no object.
+    act(() => result.current.setValue('dict', '2.0'))
+    expect(result.current.errors.map((e) => e.id)).toEqual(['p-dict'])
+  })
+
+  it('sends a decimal parameter as it was typed', () => {
+    const p = { ...PIPELINES[0], kind: 'pull' as const, parameters: [{ name: 'share', type: 'float' as const, required: false, description: '' }] }
+    const { result } = renderHook(() => useRunForm(p, undefined, true))
+    const sent = (text: string) => {
+      act(() => result.current.setValue('share', text))
+      return stringify(result.current.params)
+    }
+    expect(['2.0', '2', ' 0.25 ', '.5', '007'].map(sent)).toEqual(['{"share":2.0}', '{"share":2}', '{"share":0.25}', '{"share":0.5}', '{"share":7}'])
+  })
+
+  it('fills every kind of field from a number an earlier run or a default wrote as 2.0', () => {
+    const two = new TypedNumber('2.0')
+    const field = (type: 'float' | 'int' | 'bool' | 'list', over: object, from?: unknown) => {
+      const p = { ...PIPELINES[0], kind: 'pull' as const, parameters: [{ name: 'x', type, required: false, description: '', ...over }] }
+      const { result } = renderHook(() => useRunForm(p, from === undefined ? undefined : { params: { x: from }, rate_limit: null, record_rate_limit: null, reason: null }, true))
+      return result.current.errors[0]?.text ?? stringify(result.current.params)
+    }
+    expect(field('float', {}, two)).toBe('{"x":2.0}')
+    expect(field('float', { default: two })).toBe('{"x":2.0}')
+    expect(field('list', { default: [two, { r: two }] })).toBe('{"x":[2.0,{"r":2.0}]}')
+    // To Python these are the int 2, and no.
+    expect(field('int', {}, two)).toBe('{"x":2}')
+    expect(field('bool', { default: true }, new TypedNumber('0.0'))).toBe('{"x":false}')
+    // A choice goes as it was declared, however the run wrote it.
+    const choices = [new TypedNumber('1.0'), two]
+    expect(field('float', { choices }, two)).toBe('{"x":2.0}')
+    expect(field('float', { choices, default: 2 })).toBe('{"x":2.0}')
+    expect(field('float', { choices }, 3)).toBe('Pick one of 1.0, 2.0.')
+  })
+
+  it('shows a long number whole in the short body', () => {
+    const long = `0.${'1'.repeat(90)}`
+    const { file } = curlOf({ route: '/run', body: parseTyped(`{"n": ${long}, "tags": "${'x'.repeat(3000)}"}`) }, false)
+    expect(file!.brief).toContain(`"n": ${long}`)
   })
 
   it('refuses a number too large to send', () => {

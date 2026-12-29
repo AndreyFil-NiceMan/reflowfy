@@ -416,17 +416,17 @@ test('the system page shows what each process uses', async ({ page, request }) =
 })
 
 test('a run is followed live: one stream, and nothing asked for again', async ({ page }) => {
-  const streams: string[] = []
+  const streams: (string | null)[] = []
   const stats: string[] = []
   page.on('request', (r) => {
-    const { pathname, search } = new URL(r.url())
-    if (pathname === '/events') streams.push(search)
+    const { pathname, searchParams } = new URL(r.url())
+    if (pathname === '/events') streams.push(searchParams.get('execution'))
     if (pathname.endsWith('/stats')) stats.push(pathname)
   })
   await startRun(page, 'e2e_ui_gateway')
   await expect(header(page)).toContainText('Completed')
   const id = runId(page)
-  await expect.poll(() => streams.at(-1)).toBe(`?execution=${id}`)
+  await expect.poll(() => streams.at(-1)).toBe(id)
 
   // Started elsewhere, a run is on the screen without the page asking again and again.
   await open(page, '/')

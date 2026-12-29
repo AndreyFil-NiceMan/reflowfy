@@ -48,6 +48,18 @@ describe('Executions on the mock', () => {
     expect(router.state.location.search).toBe('')
   })
 
+  it('lists the runs of the moment a link names', async () => {
+    noApi()
+    const all = newest()
+    const [until, from] = [Date.parse(all[2].created_at), Date.parse(all[4].created_at)]
+    const { router, user } = await renderAt(`/executions?range=${from}-${until}`)
+    await onSource('mock')
+    await waitFor(() => expect(bodyRows()).toHaveLength(all.filter((e) => Date.parse(e.created_at) >= from && Date.parse(e.created_at) < until).length))
+    await filterBy(user, 'Started', /^Any time/)
+    expect(router.state.location.search).toBe('')
+    await waitFor(() => expect(bodyRows()).toHaveLength(15))
+  })
+
   it('filters by state, pipelines, what started it and ID, and clears them', async () => {
     noApi()
     const { user, router } = await renderAt('/executions')

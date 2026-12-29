@@ -15,6 +15,7 @@ import {
   stateLabel,
   useLoaded,
   useNow,
+  useTicking,
 } from '../../src/components/bits'
 import { Crumbs } from '../../src/components/Crumbs'
 import type { Execution } from '../../src/api/types'
@@ -180,5 +181,73 @@ describe('Crumbs', () => {
     const { container } = inRouter(<Crumbs title="Alone" items={[{ label: 'A' }]} />)
     expect(container).toBeEmptyDOMElement()
     expect(document.title).toBe('Alone · Reflowfy')
+  })
+})
+
+describe('a clock for what is drawn to scale', () => {
+  afterEach(() => void vi.useRealTimers())
+  const clockAt = (time: Date, least: number) => {
+    vi.useFakeTimers({ now: time })
+    const view = renderHook((ms: number) => useNow(5000, ms), { initialProps: least })
+    return { ...view, start: time.getTime(), pass: (ms: number) => act(() => vi.advanceTimersByTime(ms)) }
+  }
+
+  it('goes on once it is a pixel off, also while the range is being zoomed', () => {
+    const { result, rerender, start, pass } = clockAt(new Date(2026, 5, 10, 12), 30_000)
+    pass(20_000)
+    expect(result.current).toBe(start)
+    // A pixel is a second now: the 20 are seen at once.
+    rerender(1000)
+    expect(result.current).toBe(start + 20_000)
+    for (let i = 1; i <= 4; i++) {
+      pass(2000)
+      rerender(20_000 - i)
+    }
+    pass(17_000)
+    expect(result.current).toBe(start + 40_000)
+  })
+
+  it('goes on at midnight, for the days that are named', () => {
+    const { result, pass, start } = clockAt(new Date(2026, 5, 10, 23, 59, 50), 30_000)
+    pass(5000)
+    expect(result.current).toBe(start)
+    pass(5000)
+    expect(result.current).toBe(start + 10_000)
+  })
+})
+
+describe('a clock for words', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('stands still between two ticks, for an answer that is new each millisecond', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    // As on a real computer: the time goes on from one read to the next.
+    let time = 1_800_000_000_000
+    vi.spyOn(Date, 'now').mockImplementation(() => (time += 7))
+    const { result, rerender } = renderHook(() => useTicking((now) => now))
+    const first = result.current
+    rerender()
+    expect(result.current).toBe(first)
+    time += 1000
+    act(() => vi.advanceTimersByTime(1000))
+    expect(result.current).toBeGreaterThan(first + 1000)
+  })
+
+  it('has the right time at once after nobody asked for a while, and after the clock was set back', () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 })
+    const read = () => {
+      const { result, unmount } = renderHook(() => useTicking((now) => now))
+      const now = result.current
+      unmount()
+      return now
+    }
+    read()
+    for (const by of [3_600_000, -7_200_000]) {
+      vi.setSystemTime(Date.now() + by)
+      expect(read()).toBe(Date.now())
+    }
   })
 })

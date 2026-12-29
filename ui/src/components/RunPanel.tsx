@@ -3,13 +3,15 @@ import { X } from 'lucide-react'
 import { useErrors } from '../api/store'
 import type { Execution, Pipeline } from '../api/types'
 import { MIN, endOf, kindOf, startOf, type Window } from '../lib/timeline'
-import { JobFlow, StateBadge } from './bits'
+import { JobFlow, StateBadge, useNow } from './bits'
 import { Facts, runFacts } from './chartParts'
 import { RunLink } from './RunLink'
 import { Button, buttonVariants } from '@/components/ui/button'
 
 /** One run beside the page, which stays in use: Escape or the button closes it. */
-export function RunPanel({ e, pipeline, now, onClose, onZoom }: { e: Execution; pipeline: Pipeline | undefined; now: number; onClose: () => void; onZoom: (w: Window) => void }) {
+export function RunPanel({ e, pipeline, onClose, onZoom }: { e: Execution; pipeline: Pipeline | undefined; onClose: () => void; onZoom: (w: Window) => void }) {
+  // Of its own: the page's clock may be half a minute behind.
+  const now = useNow(5000)
   const [top] = useErrors(e)
   const latest = useRef(onClose)
   useEffect(() => {
@@ -44,11 +46,13 @@ export function RunPanel({ e, pipeline, now, onClose, onZoom }: { e: Execution; 
             Boolean(e.reason) && ['Reason', e.reason],
           ]}
         />
-        {top && (
+        {top ? (
           <div>
             <b className="fail">{top.error_type}</b>
             <p className="run-panel-error mono">{top.message}</p>
           </div>
+        ) : (
+          e.error_message && <p className="run-panel-error mono">{e.error_message}</p>
         )}
         <div className="run-panel-actions">
           <RunLink id={e.execution_id} className={buttonVariants()}>

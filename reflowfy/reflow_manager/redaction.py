@@ -6,6 +6,7 @@ Nothing here changes a stored row. The columns of an error text are stored maske
 
 from typing import Any, Dict, List, Protocol, cast
 
+from reflowfy.core.runtime_params import RECORDS_PARAM
 from reflowfy.core.secrets import mask_error_text, mask_url_passwords_in, redact_config
 from reflowfy.factories.source_factory import SourceFactory
 
@@ -84,3 +85,22 @@ def public_row(row: _Row) -> Dict[str, Any]:
     """A stored row (job, execution, schedule, DLQ job) as a route returns it: its
     ``to_dict()``, redacted. Routes never return ``to_dict()`` directly."""
     return redact_row(row.to_dict())
+
+
+#: What ``compact`` does on the lists of queued runs, for their OpenAPI entries.
+COMPACT_ROWS = (
+    'Give the records pushed to a run as their number, {"count": 1000}. The route of one run '
+    "has them all"
+)
+
+
+def compact_row(row: _Row) -> Dict[str, Any]:
+    """:func:`public_row` of a queued run, its pushed records as their count, the way an
+    execution's ``runtime_params`` show them (``Execution.public_params``)."""
+    fields = row.to_dict()
+    payload = cast(Dict[str, Any], fields["job_payload"])
+    records: Any = payload.get(RECORDS_PARAM)
+    if isinstance(records, list):
+        count = len(cast(List[Any], records))
+        fields["job_payload"] = {**payload, RECORDS_PARAM: {"count": count}}
+    return redact_row(fields)

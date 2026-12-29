@@ -237,6 +237,51 @@ test('each end of a pipeline has the icon of its product, or of its kind, named 
   await expect(page.locator('[data-slot="tooltip-content"]')).toHaveText('Elasticsearch')
 })
 
+test('no cell runs into the next one, on a small screen or a zoomed page', async ({ page, api, server }) => {
+  const [long, busy] = ['warehouse_orders_eu_west_to_salesforce_accounts_nightly_full_refresh_v2_production', 'busy']
+  api.db.pipelines = [long, busy].map((name) => listedPipeline({ name }))
+  const schedule = { ...api.db.schedules[0], next_run_at: ago(-60 * 23) }
+  api.db.schedules = [long, busy].flatMap((pipeline_name) => [
+    { ...schedule, pipeline_name, schedule_name: 'eu', cron_expression: pipeline_name === long ? '0,5,10,15,20,25,30,35,40,45,50,55 6 * * *' : '0 6 28 * *' },
+    { ...schedule, pipeline_name, schedule_name: 'us', paused: true },
+  ])
+  api.db.executions = [
+    execution({ execution_id: 'e-1', pipeline_name: long, state: 'completed', jobs_failed: 1200, created_at: ago(175), completed_at: ago(170) }),
+    execution({ execution_id: 'e-2', pipeline_name: busy, state: 'cancelled', created_at: ago(119), completed_at: ago(118) }),
+    ...Array.from({ length: 12 }, (_, i) => execution({ execution_id: `e-open-${i}`, pipeline_name: busy, created_at: ago(200 + i) })),
+  ]
+  api.db.history = history({ pipelines: [long, busy].map((name) => pipelineHistory(name, { daily_jobs: [1, 0].map((d) => ({ day: ago(60 * 24 * d), jobs: d, failures: 0 })) })) })
+  await open(page, '/pipelines', server)
+  await expect(row(page, busy)).toContainText('12 older runs open')
+  await expect(page.locator('.pipeline-row td:nth-child(4) svg')).toHaveCount(2)
+  // The description is cut on purpose.
+  const over = () =>
+    page.locator('.pipeline-row td').evaluateAll((cells) =>
+      cells.flatMap((cell) =>
+        [...cell.querySelectorAll('*:not(.pipeline-id .sub)')]
+          .filter((e) => e.getBoundingClientRect().right > cell.getBoundingClientRect().right + 0.5)
+          .map((e) => e.textContent),
+      ),
+    )
+  for (const width of [960, 1152, 1280, 1366, 1440, 1536, 1920]) {
+    await page.setViewportSize({ width, height: 800 })
+    expect(await over(), `${width} pixels wide`).toEqual([])
+  }
+})
+
+test('counts from the time of the server, whatever the clock of the computer says', async ({ page, api, server }) => {
+  api.ahead = 10 * 60_000
+  api.db.executions = [execution({ execution_id: 'e-1', state: 'completed', created_at: ago(20), completed_at: ago(19) })]
+  api.db.schedules[0].next_run_at = ago(-60.5)
+  await open(page, '/pipelines', server)
+  await expect(row(page, 'orders_sync')).toContainText('30 min ago')
+  await expect(row(page, 'orders_sync')).toContainText('in 50 min')
+  await row(page, 'orders_sync').getByRole('cell').nth(1).click()
+  const facts = page.locator('.pipeline-facts')
+  await expect(facts).toContainText('30 min ago')
+  await expect(facts).toContainText('in 50 min')
+})
+
 test('a pipeline without a run route cannot be run from the list', async ({ page, api, server }) => {
   api.db.pipelines[0].run_path = null
   await open(page, '/pipelines', server)

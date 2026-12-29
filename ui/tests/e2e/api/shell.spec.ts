@@ -52,6 +52,49 @@ test.describe('the sidebar', () => {
   })
 })
 
+/** How far the text of `at` stands out from what it is written on (WCAG), with what is see-through mixed. */
+const contrast = (at: Locator) =>
+  at.evaluate((el) => {
+    const pen = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+    const under: string[] = []
+    for (let e: Element | null = el; e; e = e.parentElement) under.unshift(getComputedStyle(e).backgroundColor)
+    const light = () => {
+      const [r, g, b] = [...pen.getImageData(0, 0, 1, 1).data].map((c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4))
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+    const paint = (color: string) => {
+      pen.fillStyle = color
+      pen.fillRect(0, 0, 1, 1)
+    }
+    under.forEach(paint)
+    const ground = light()
+    paint(getComputedStyle(el).color)
+    const [lo, hi] = [ground, light()].sort((x, y) => x - y)
+    return (hi + 0.05) / (lo + 0.05)
+  })
+
+for (const theme of ['light', 'dark'] as const)
+  test(`every choice and its count can be read in ${theme}`, async ({ page, server }) => {
+    await page.emulateMedia({ colorScheme: theme })
+    await open(page, '/schedules', server)
+    const show = page.getByRole('group', { name: 'Show' }).getByRole('button')
+    await expect(show).toHaveCount(3)
+    for (const c of [...(await show.all()), ...(await show.locator('span').all())]) expect(await contrast(c), await c.innerText()).toBeGreaterThanOrEqual(4.5)
+    await open(page, '/dlq', server)
+    const tabs = page.getByRole('main').getByRole('tab')
+    await expect(tabs).toHaveCount(2)
+    for (const c of await tabs.all()) expect(await contrast(c), await c.innerText()).toBeGreaterThanOrEqual(4.5)
+  })
+
+test('the content of a tab shows that it has the focus', async ({ page, server }) => {
+  await open(page, '/executions?run=e-run-0001', server)
+  await page.getByRole('dialog').getByRole('tab', { name: 'Overview' }).focus()
+  await page.keyboard.press('Tab')
+  const content = page.getByRole('tabpanel')
+  await expect(content).toBeFocused()
+  await expect(content).toHaveCSS('outline-style', 'solid')
+})
+
 test.describe('the place on a page', () => {
   /** Back to a list of runs that was left at 300, while it is read slowly. */
   async function backTo(page: Page, api: FakeApi, server: Served) {
@@ -570,6 +613,32 @@ test.describe('the guide', () => {
     await menu.getByRole('button', { name: 'Close' }).click()
     await expect(menu).toBeHidden()
   })
+
+  test('its menu goes when the search opens a page', async ({ page, server }) => {
+    await open(page, '/settings', server)
+    await rail(page).getByRole('button', { name: 'Guide' }).click()
+    await expect(page.getByRole('dialog', { name: 'What do you want to do?' })).toBeVisible()
+    await page.keyboard.press('Control+k')
+    await search(page).fill('system')
+    await page.keyboard.press('Enter')
+    await titled(page, 'System')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  })
+
+  for (const name of ['Find your way around', 'Pause, cancel'])
+    test(`"${name}" from the keyboard has the focus at each step`, async ({ page, server }) => {
+      await open(page, '/', server)
+      await rail(page).getByRole('button', { name: 'Guide' }).press('Enter')
+      await page.getByRole('dialog').getByRole('button', { name: new RegExp(`^${name}`) }).press('Enter')
+      for (const n of [1, 2]) {
+        await expect(card(page)).toContainText(`${n} of `)
+        // Whatever the step before had open is gone by now, and has given the focus back.
+        await expect(page.locator('[data-slot=dialog-content], [data-slot=sheet-content][data-closed]')).toHaveCount(0)
+        await expect(page.locator('.guide-spot')).toBeVisible()
+        await expect(card(page).getByRole('heading')).toBeFocused()
+        await next(page).press('Enter')
+      }
+    })
 
   test('goes back a step, and is left with Escape or its button', async ({ page, server }) => {
     await open(page, '/', server)

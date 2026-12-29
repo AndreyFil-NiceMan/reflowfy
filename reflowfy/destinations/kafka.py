@@ -169,7 +169,8 @@ class KafkaDestination(ConnectedDestination[AIOKafkaProducer]):
                 no headers). Headers with the same name as a metadata header
                 replace it. A record missing a placeholder field, or a function
                 that raises, fails the job before anything is sent.
-            **producer_config: Additional producer configuration
+            **producer_config: Additional producer configuration. ``acks`` is "all" unless
+                given: every in-sync replica has a message before it counts as sent
         """
         _check_topic(topic)
         _check_compression(compression_type)
@@ -224,6 +225,9 @@ class KafkaDestination(ConnectedDestination[AIOKafkaProducer]):
         producer_kwargs = {
             **self._build_connection_kwargs(),
             "compression_type": self.config["compression_type"],
+            # aiokafka's own default is 1, the leader's alone: records it acknowledged are lost
+            # when it dies before a replica has them.
+            "acks": "all",
         }
         username = self.config.get("sasl_username")
         if username:
@@ -311,6 +315,7 @@ class KafkaDestination(ConnectedDestination[AIOKafkaProducer]):
         # On a retry, only the messages the failed attempt did not get acknowledged.
         pending = still_to_send(self, total, _OWNER)
         futures: List["asyncio.Future[Any]"] = []
+        not_taken: Optional[KafkaError] = None  # why the next message was not handed over
         try:
             try:
                 for index in pending:
@@ -325,13 +330,7 @@ class KafkaDestination(ConnectedDestination[AIOKafkaProducer]):
                         )
                     )
             except KafkaError as e:
-                await self._replace(producer)
-                raise DestinationError(
-                    "kafka",
-                    f"Failed to send to topic '{topic}': record {pending[len(futures)] + 1} of "
-                    f"{total}: {e}",
-                    e,
-                )
+                not_taken = e
             finally:
                 # Every message handed over is awaited, even after a failure, so no
                 # ack is left unobserved.
@@ -347,6 +346,16 @@ class KafkaDestination(ConnectedDestination[AIOKafkaProducer]):
                         f"{result}",
                         result if isinstance(result, Exception) else None,
                     )
+            # Last: a message times out waiting for room behind ones the broker refuses, and
+            # the reason is in those.
+            if not_taken is not None:
+                await self._replace(producer)
+                raise DestinationError(
+                    "kafka",
+                    f"Failed to send to topic '{topic}': record {pending[len(futures)] + 1} of "
+                    f"{total}: {not_taken}",
+                    not_taken,
+                )
         except DestinationError:
             raise
         except Exception as e:

@@ -1,6 +1,7 @@
 // The state every screen reads, and what a person can do to it. Who fills it is store.ts (a
 // deployment) or demo.ts (no API behind the page).
 import { useSyncExternalStore } from 'react'
+import { sameValues } from '../lib/sameValues'
 import type { ApiConfig } from './client'
 import type { Day, RecordSearch } from './live'
 import type * as A from './schema'
@@ -42,6 +43,8 @@ export interface State {
   history: A.AnalyticsStatus | null
   /** Whether `/analytics/status` has been asked yet: until then nobody knows which store lists the runs. */
   history_asked: boolean
+  /** It was asked and has never answered: whether there is history is not known. */
+  history_unread: boolean
   /** ClickHouse did not answer: the runs are listed from Postgres until it does. */
   history_down: boolean
   version: number
@@ -71,6 +74,7 @@ let current: State = {
   health: null,
   history: null,
   history_asked: false,
+  history_unread: false,
   history_down: false,
   version: 0,
 }
@@ -80,7 +84,22 @@ export const state = (): State => current
 
 const listeners = new Set<() => void>()
 
+/** `next`, with what says the same as before as the object it was: each read makes all of them anew,
+ * and what is drawn from one is drawn again for another. */
+function kept<T>(before: T[], next: T[], idOf: (x: T) => string): T[] {
+  const known = new Map(before.map((x) => [idOf(x), x]))
+  const rows = next.map((x) => {
+    const old = known.get(idOf(x))
+    return old !== undefined && sameValues(old, x) ? old : x
+  })
+  return rows.length === before.length && rows.every((x, i) => x === before[i]) ? before : rows
+}
+
 export function commit(next: Partial<State>) {
+  next = { ...next }
+  if (next.executions) next.executions = kept(current.executions, next.executions, (e) => e.execution_id)
+  if (next.pipelines) next.pipelines = kept(current.pipelines, next.pipelines, (p) => p.name)
+  if (next.schedules) next.schedules = kept(current.schedules, next.schedules, (s) => `${s.pipeline_name}/${s.schedule_name}`)
   current = { ...current, ...next, version: current.version + 1 }
   listeners.forEach((l) => l())
 }

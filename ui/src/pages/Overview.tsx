@@ -8,12 +8,12 @@ import { useStatsOf, useStore } from '../api/store'
 import type { Execution } from '../api/types'
 import { RunLink } from '../components/RunLink'
 import { Crumbs } from '../components/Crumbs'
-import { Empty, Skeleton, useNow } from '../components/bits'
+import { Empty, Skeleton } from '../components/bits'
 import { JobsFinished } from '../components/JobsFinished'
 import { RunPanel } from '../components/RunPanel'
 import { RunTimeline } from '../components/RunTimeline'
 import { TimeRangeBar, rangeText, useTimeRange } from '../components/TimeRangeBar'
-import { dayClock, num } from '../lib/format'
+import { dayClock, fewNames, num } from '../lib/format'
 import { isIn, type Window } from '../lib/timeline'
 import { Card, CardAction, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { buttonVariants } from '@/components/ui/button'
@@ -23,8 +23,8 @@ export function Overview() {
   const pipelines = useStore((s) => s.pipelines)
   const schedules = useStore((s) => s.schedules)
   const { history } = useLevel()
-  const now = useNow(5000)
-  const time = useTimeRange(now, useReach())
+  const time = useTimeRange(useReach())
+  const { now } = time
   const read = useRuns(time.window, now)
   const { counted, counting } = useCounted(time.window, time.following, now)
   const [opened, setOpened] = useState<Execution | null>(null)
@@ -67,7 +67,7 @@ export function Overview() {
         onOpen={(e) => (e.execution_id === open?.execution_id ? close() : setOpened(e))}
       />
       <Errors window={time.window} following={time.following} label={rangeText(time.range)} runs={read.runs} now={now} onLook={setLook} />
-      {open && <RunPanel key={open.execution_id} e={open} pipeline={pipelines.find((p) => p.name === open.pipeline_name)} now={now} onClose={close} onZoom={time.show} />}
+      {open && <RunPanel key={open.execution_id} e={open} pipeline={pipelines.find((p) => p.name === open.pipeline_name)} onClose={close} onZoom={time.show} />}
     </>
   )
 }
@@ -117,7 +117,7 @@ function Errors({ window: view, following, label, runs, now, onLook }: { window:
                   <TableCell className="error-latest">
                     {r.sample ? <RunLink id={r.sample.execution_id} spot={{ view: 'errors' }}>{r.message || 'Open the run'}</RunLink> : r.message}
                   </TableCell>
-                  <TableCell>{r.pipelines.join(', ')}</TableCell>
+                  <TableCell>{fewNames(r.pipelines)}</TableCell>
                   <TableCell>
                     <When row={r} />
                   </TableCell>

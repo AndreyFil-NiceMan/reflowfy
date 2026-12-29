@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { url } from '../../src/api/client'
 import { mockExecutionPage, mockRunCounts } from '../../src/api/demo'
 import { EVERY_RUN, executionQuery, type ExecutionFilters } from '../../src/api/executionQuery'
-import { archivedRow, dlqRow, errorGroup, fakeApi, history, historyStatus, jobRow, noApi, type FakeApi } from './fakeApi'
+import { ago, archivedRow, dlqRow, errorGroup, execution, fakeApi, history, historyJob, historyStatus, jobRow, noApi, purgedRun, type FakeApi } from './fakeApi'
 
 const NO_OPTIONS = { rate_limit: null, record_rate_limit: null, reason: null }
 
@@ -180,6 +180,16 @@ describe('choosing the data', () => {
     stop()
     await act(async () => vi.advanceTimersByTimeAsync(30_000))
     expect(pipelines()).toBe(first + 1)
+  })
+
+  it('has the pipelines and the version of a restarted API with the next poll, where there are no live updates', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { api, state } = await liveStore()
+    api.db.config = { ...api.db.config!, version: '10.0.0' }
+    api.db.problems = ['pipelines/broken.py: SyntaxError']
+    await act(async () => vi.advanceTimersByTimeAsync(15_100))
+    await waitFor(() => expect(state().problems).toEqual(['pipelines/broken.py: SyntaxError']))
+    expect(state().config?.version).toBe('10.0.0')
   })
 
   it('does not poll a hidden tab', async () => {
@@ -409,10 +419,10 @@ describe('the live store', () => {
     const { store, api, state } = await liveStore()
 
     await act(async () => store.pauseExecution('e-run-0001'))
-    expect(state().executions[0].state).toBe('paused')
+    await waitFor(() => expect(state().executions[0].state).toBe('paused'))
     await act(async () => store.resumeExecution('e-run-0001'))
     await act(async () => expect(await store.cancelExecution('e-run-0001')).toEqual({ jobs_cancelled: 3 }))
-    expect(state().executions[0].state).toBe('cancelled')
+    await waitFor(() => expect(state().executions[0].state).toBe('cancelled'))
     await act(async () => expect(await store.retryFailed('e-done-0002', 'DestinationError')).toEqual({ execution_id: 'e-done-0002', requeued: 2 }))
     await act(async () => store.forceFail('e-old-0003', 'stuck'))
 
@@ -437,21 +447,42 @@ describe('the live store', () => {
     await expect(store.pauseExecution('e-run-0001')).rejects.toThrow('not known whether this was done')
   })
 
-  it('keeps the last 24 hours it read while the manager is down', async () => {
+  it('keeps the last 24 hours it read while the manager is down, but not once their page is left', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
     const api = fakeApi()
     api.db.day = { groups: [errorGroup({ count: 3 })] }
     const { store, state } = await liveStore(api)
+    const page = renderHook(() => store.useDay('', true))
     await waitFor(() => expect(state().day).not.toBeNull())
     const back = api.fail('GET', /^\/stats\//, 502, {})
-    const { unmount } = renderHook(() => store.useDayOnOpen())
+    await act(async () => vi.advanceTimersByTimeAsync(15_100))
     await waitFor(() => expect(state().day_error).toBe('The manager is unavailable'))
     expect(state().day?.errors).toMatchObject([{ count: 3 }])
     // The rest of the console was read, so it is not said to be down.
     expect(state().poll_error).toBeNull()
     back()
-    unmount()
-    renderHook(() => store.useDayOnOpen())
+    await act(async () => vi.advanceTimersByTimeAsync(15_100))
     await waitFor(() => expect(state().day_error).toBeNull())
+    // Opened again hours later it would be the last 24 hours of then.
+    page.unmount()
+    expect(state()).toMatchObject({ day: null, day_of: null })
+  })
+
+  it('reads the last 24 hours only while a page shows them', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { store, api } = await liveStore()
+    const asked = () => api.sent('GET', /^\/stats\/errors$/).length
+    await act(async () => vi.advanceTimersByTimeAsync(16_000))
+    expect(asked()).toBe(0)
+    const page = renderHook(({ shown }) => store.useDay('', shown), { initialProps: { shown: true } })
+    expect(asked()).toBe(1)
+    await act(async () => vi.advanceTimersByTimeAsync(15_100))
+    expect(asked()).toBe(2)
+    // With the history on the same page shows that.
+    page.rerender({ shown: false })
+    await act(async () => vi.advanceTimersByTimeAsync(16_000))
+    expect(asked()).toBe(2)
+    page.unmount()
   })
 
   it('says so when a retry matched no failed job', async () => {
@@ -467,7 +498,7 @@ describe('the live store', () => {
       id = await store.runPipeline('orders_sync', { region: 'eu' }, { mode: 'local', ...NO_OPTIONS })
     })
     expect(id).toMatch(/^e-new-/)
-    expect(state().executions[0].execution_id).toBe(id)
+    await waitFor(() => expect(state().executions[0].execution_id).toBe(id))
     expect(api.sent('POST', /\/run$/)[0].query).toEqual({ mode: 'local', region: 'eu' })
     await expect(store.runPipeline('nope', {}, { mode: 'local', ...NO_OPTIONS })).rejects.toThrow("Pipeline 'nope' not found (404)")
   })
@@ -476,21 +507,36 @@ describe('the live store', () => {
     const { store, api, state } = await liveStore()
 
     await act(async () => expect(await store.pauseSchedules('orders_sync', null, 'freeze')).toBe(1))
-    expect(state().schedules[0]).toMatchObject({ paused: true, paused_reason: 'freeze' })
+    await waitFor(() => expect(state().schedules[0]).toMatchObject({ paused: true, paused_reason: 'freeze' }))
     await act(async () => expect(await store.resumeSchedules('orders_sync', 'nightly')).toBe(1))
 
     await act(async () => expect(await store.dispatchDlq('7')).toBe('e-dlq-0009'))
+    await waitFor(() => expect(state().executions.find((e) => e.execution_id === 'e-dlq-0009')?.triggered_by).toBe('dlq'))
     expect(state().dlq).toEqual([])
     expect(state().archive[0]).toMatchObject({ job_id: '7', outcome: 'completed', execution_id: 'e-dlq-0009' })
-    expect(state().executions.find((e) => e.execution_id === 'e-dlq-0009')?.triggered_by).toBe('dlq')
 
     api.db.dlq.push(dlqRow({ id: 8, scheduled_at: '2026-12-01T10:00:00', created_at: '2026-12-01T09:00:00' }))
     await act(async () => store.cancelDlq('8'))
-    expect(state().archive.find((a) => a.job_id === '8')?.outcome).toBe('cancelled')
+    await waitFor(() => expect(state().archive.find((a) => a.job_id === '8')?.outcome).toBe('cancelled'))
 
     await act(async () => store.scheduleDlq('orders_sync', { region: 'us' }, new Date(Date.now() + 60_000).toISOString(), { rate_limit: null, record_rate_limit: 90, reason: 'late' }))
     expect(api.sent('POST', /\/dlq\/schedule$/)[0].body).toMatchObject({ pipeline_name: 'orders_sync', job_payload: { region: 'us' }, record_rate_limit: 90, reason: 'late' })
-    expect(state().dlq[0]).toMatchObject({ rate_limit: null, record_rate_limit: 90, reason: 'late' })
+    await waitFor(() => expect(state().dlq[0]).toMatchObject({ rate_limit: null, record_rate_limit: 90, reason: 'late' }))
+  })
+
+  it('has done an action when the API says so, however long the lists take after it', async () => {
+    const { store, state } = await liveStore()
+    const real = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation((url, init) => ((init?.method ?? 'GET') === 'GET' ? new Promise(() => {}) : real(url, init)))
+    expect(await store.runPipeline('orders_sync', { region: 'eu' }, { mode: 'local', ...NO_OPTIONS })).toMatch(/^e-new-/)
+    await act(async () => expect(await store.pauseSchedules('orders_sync', null, 'freeze')).toBe(1))
+    // The answer holds the schedule as it is now, so its button offers the right thing at once.
+    const paused = { schedule_name: 'nightly', paused: true, paused_reason: 'freeze', last_state: state().schedules[0].last_state }
+    expect(state().schedules[0]).toMatchObject(paused)
+    expect(state().pipelines.find((p) => p.name === 'orders_sync')?.schedules[0]).toMatchObject(paused)
+    await act(async () => expect(await store.resumeSchedules('orders_sync', 'nightly')).toBe(1))
+    expect(state().schedules[0].paused).toBe(false)
+    expect(await store.dispatchDlq('7')).toBe('e-dlq-0009')
   })
 
   it('says so when a dispatched DLQ job started no run', async () => {
@@ -532,18 +578,120 @@ describe('the live store', () => {
     ])
   })
 
-  it('groups errors from the error message until /errors answers', async () => {
-    const { store, state } = await liveStore()
+  it('names no error type of a run until /errors answers, nor when it cannot', async () => {
+    const api = fakeApi()
+    const { store, state } = await liveStore(api)
     const failed = state().executions.find((e) => e.execution_id === 'e-done-0002')!
-    expect(store.errorsFor(failed)).toEqual([
-      expect.objectContaining({ error_type: 'Error', message: '2 of 4 jobs failed; see /executions/e-done-0002/errors', count: 2 }),
-    ])
-    expect(store.errorsFor(state().executions[0])).toEqual([])
+    const heal = api.fail('GET', /\/e-done-0002\/errors$/, 502)
+    const unread = renderHook(() => store.useErrors(failed))
+    await waitFor(() => expect(api.sent('GET', /\/e-done-0002\/errors$/)).toHaveLength(1))
+    await act(async () => {})
+    expect(unread.result.current).toEqual([])
+    unread.unmount()
+    heal()
 
-    const hook = renderHook(() => store.useErrors(failed))
+    const seen: number[] = []
+    const hook = renderHook(() => {
+      const groups = store.useErrors(failed)
+      seen.push(groups.length)
+      return groups
+    })
     await waitFor(() => expect(hook.result.current[0]).toMatchObject({ error_type: 'DestinationError', count: 2 }))
-    expect(store.errorsFor(failed)[0].error_type).toBe('DestinationError')
+    expect(seen[0]).toBe(0)
     expect(renderHook(() => store.useErrors(undefined)).result.current).toEqual([])
+  })
+
+  it('reads the error types of a purged run from the history, when it holds each of its failures', async () => {
+    const api = fakeApi()
+    const run = execution({ execution_id: 'e-hist-1', state: 'failed', jobs_failed: 3, error_message: '3 of 30 jobs failed; see /executions/e-hist-1/errors' })
+    api.db.purged = [run]
+    const job = (job_id: string, error_type: string | null, min: number) =>
+      historyJob({ job_id, outcome: 'failed', error_type, error_message: `${error_type}: of ${job_id}`, completed_at: `${ago(min)}Z` })
+    const kept = purgedRun()
+    // The job `a` failed twice: a retry gave it another error.
+    const failures = [job('a', 'KeyError', 1), job('b', 'TimeoutError', 2), job('c', 'TimeoutError', 3), job('a', 'ValueError', 9)]
+    kept.jobs = [historyJob({ job_id: 'ok' }), ...failures]
+    api.db.history = history({ runs: { 'e-hist-1': kept } })
+    const { store, state } = await liveStore(api)
+    await waitFor(() => expect(state().history).not.toBeNull())
+    const live = await import('../../src/api/live')
+    const e = live.toExecution(run, undefined, new Set(), new Set())
+    const types = async (failed: number) => {
+      const reads = api.sent('GET', /^\/analytics\/executions\/e-hist-1\/jobs$/).length
+      const hook = renderHook(() => store.useErrors({ ...e, jobs: { ...e.jobs, failed } }))
+      await waitFor(() => expect(api.sent('GET', /^\/analytics\/executions\/e-hist-1\/jobs$/)).toHaveLength(reads + 1))
+      await act(async () => {})
+      return hook
+    }
+    const known = await types(3)
+    await waitFor(() =>
+      expect(known.result.current).toEqual([
+        expect.objectContaining({ error_type: 'TimeoutError', count: 2, message: 'of b', sample_job_id: 'b' }),
+        expect.objectContaining({ error_type: 'KeyError', count: 1, message: 'of a', sample_job_id: 'a' }),
+      ]),
+    )
+    expect(api.sent('GET', /^\/analytics\/executions\/e-hist-1\/jobs$/)[0].query).toEqual({ outcome: 'failed', limit: '200' })
+    // Only two of them failed in the end, and the history does not say which.
+    expect((await types(2)).result.current).toEqual([])
+    // More than one page of them.
+    kept.jobs = Array.from({ length: 201 }, (_, i) => job(`j-${i}`, 'KeyError', i))
+    expect((await types(200)).result.current).toEqual([])
+  })
+
+  it('shows the newest error groups of a run that goes on failing, one request at a time', async () => {
+    const api = fakeApi()
+    const { store, state } = await liveStore(api)
+    vi.useFakeTimers()
+    const run = state().executions.find((e) => e.execution_id === 'e-done-0002')!
+    // Each answer is what the manager counted when it was asked; the first comes last.
+    let count = 1
+    let open = 0
+    let most = 0
+    let n = 0
+    const answer = api.answer
+    api.fetch.mockImplementation(async (...args: Parameters<typeof answer>) => {
+      if (!/\/e-done-0002\/errors\?/.test(String(args[0]))) return answer(...args)
+      api.db.errors.set('e-done-0002', [errorGroup({ count })])
+      const slow = n++ === 0
+      most = Math.max(most, ++open)
+      const got = await answer(...args)
+      await new Promise((done) => setTimeout(done, slow ? 6_000 : 100))
+      open -= 1
+      return got
+    })
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    const failing = (failed: number) => ({ e: { ...run, jobs: { ...run.jobs, failed } } })
+    const hook = renderHook(({ e }) => store.useErrorGroups(e), { initialProps: failing(1) })
+    for (count = 2; count <= 4; count++) {
+      await pass(1_000)
+      hook.rerender(failing(count))
+    }
+    count = 4
+    await pass(12_000)
+    expect(hook.result.current.groups).toMatchObject([{ count: 4 }])
+    expect([most, n]).toEqual([1, 2])
+  })
+
+  it('reads the error groups again when as many jobs failed anew, and keeps them when it cannot', async () => {
+    const api = fakeApi()
+    const { store, state } = await liveStore(api)
+    vi.useFakeTimers()
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    const run = state().executions.find((e) => e.execution_id === 'e-done-0002')!
+    const hook = renderHook(({ e }) => store.useErrorGroups(e), { initialProps: { e: run } })
+    await pass(100)
+    expect(hook.result.current.groups).toMatchObject([{ error_type: 'DestinationError' }])
+
+    api.db.errors.set('e-done-0002', [errorGroup({ error_type: 'KeyError', count: 2 })])
+    hook.rerender({ e: { ...run, completed_at: new Date().toISOString() } })
+    await pass(5_000)
+    expect(hook.result.current.groups).toMatchObject([{ error_type: 'KeyError' }])
+
+    api.fail('GET', /\/e-done-0002\/errors$/, 502)
+    hook.rerender({ e: { ...run, completed_at: null } })
+    await pass(10_000)
+    expect(api.sent('GET', /\/e-done-0002\/errors$/)).toHaveLength(3)
+    expect(hook.result.current).toMatchObject({ groups: [{ error_type: 'KeyError' }], failed: false })
   })
 
   it('pages an execution\'s jobs from the API, again when the counts move', async () => {

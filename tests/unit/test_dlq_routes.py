@@ -30,7 +30,7 @@ from reflowfy.reflow_manager.dlq_scheduler import (
 )
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.runtime_params import Param, RuntimeParams
-from reflowfy.store.models import Base, DLQJob
+from reflowfy.store.models import Base, DLQJob, DLQJobArchive
 
 CONTROLS = ("rate_limit", "record_rate_limit", "reason")
 
@@ -322,6 +322,32 @@ def test_list_pagination(client, db):
 
     past_end = client.get("/dlq/jobs", params={"offset": 10}).json()
     assert past_end == {"jobs": [], "total": 5}
+
+
+@pytest.mark.parametrize("path", ["/dlq/jobs", "/archive/jobs"])
+def test_compact_counts_the_pushed_records_and_the_route_of_one_run_has_them(client, db, path):
+    records = [{"id": n, "token": "s3cret"} for n in range(3)]
+    pushed = {"region": "eu", "password": "pw", "records": records}
+    for job_id, payload in enumerate([pushed, {"records": "a word"}, {"ids": [1, 2]}], start=1):
+        row = dict(id=job_id, job_payload=payload, pipeline_name="p", delay_minutes=0)
+        db.add(DLQJob(**row, scheduled_at=_now()))
+        db.add(DLQJobArchive(**row, retry_count=5, max_retries=5, created_at=_now()))
+    db.commit()
+
+    def payloads(**params: Any) -> Dict[int, Any]:
+        jobs = client.get(path, params=params).json()["jobs"]
+        return {job["id"]: job["job_payload"] for job in jobs}
+
+    masked = {
+        "region": "eu",
+        "password": "***",
+        "records": [{**r, "token": "***"} for r in records],
+    }
+    whole = {1: masked, 2: {"records": "a word"}, 3: {"ids": [1, 2]}}
+    # Who does not ask for it gets what they always got.
+    assert payloads() == payloads(compact="false") == whole
+    assert payloads(compact="true") == {**whole, 1: {**masked, "records": {"count": 3}}}
+    assert client.get(f"{path}/1", params={"compact": "true"}).json()["job_payload"] == masked
 
 
 def test_get_one(client):

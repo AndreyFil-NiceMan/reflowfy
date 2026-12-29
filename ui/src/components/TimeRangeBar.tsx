@@ -6,11 +6,12 @@ import {
   DEFAULT_RANGE,
   MIN,
   QUICK,
-  SHORTEST,
   clampWindow,
   floorTo,
+  isClosest,
   rangeFromSearch,
   rangeToSearch,
+  sameRange,
   windowOf,
   zoomed,
   type Range,
@@ -18,6 +19,7 @@ import {
 } from '../lib/timeline'
 import { useAddressParams } from '../lib/addressParams'
 import { tooFarBack } from '../lib/range'
+import { useNow } from './bits'
 import { Tip } from './Tip'
 import { Later } from './Later'
 import { calendar } from './parts'
@@ -48,8 +50,11 @@ const MOST_STEPS = 50
 const OWN = ['last', 'from', 'to']
 const ownOf = (params: URLSearchParams) => new URLSearchParams([...params].filter(([k]) => OWN.includes(k))).toString()
 
+/** How long a pixel of the range is, about, and at most how far the clock may stay behind. */
+const pixelOf = (range: Range) => Math.min((windowOf(range, 0)[1] - windowOf(range, 0)[0]) / 1000, 30_000)
+
 /** The range in view. The address holds it, so Back from a run returns to the same zoom. */
-export function useTimeRange(now: number, reach: number): TimeRange {
+export function useTimeRange(reach: number): TimeRange {
   const [params, change] = useAddressParams()
   const [range, setRange] = useState(() => rangeFromSearch(params))
   const [past, setPast] = useState<Range[]>([])
@@ -82,6 +87,8 @@ export function useTimeRange(now: number, reach: number): TimeRange {
     return () => window.clearTimeout(t)
   }, [range, change])
 
+  // Every bar moves with the clock, so it goes on only when that is seen.
+  const now = useNow(5000, pixelOf(range))
   const following = 'last' in range && range.last <= reach + DAY / 24
   // At the edge of what is kept it moves with the clock, a minute at a time: each place is read anew.
   const window_: Window = 'from' in range ? clampWindow([range.from, range.to], floorTo(now, MIN), reach) : windowOf(following ? range : DEFAULT_RANGE, now)
@@ -93,6 +100,8 @@ export function useTimeRange(now: number, reach: number): TimeRange {
   })
 
   const go = useCallback((next: Range, quiet = false) => {
+    // At the edge of what can be shown, or as close as it gets: there is no step to take back.
+    if (sameRange(next, latest.current.range)) return
     const t = Date.now()
     if (!quiet || t - quietAt.current > 800) {
       const { range: before } = latest.current
@@ -105,7 +114,7 @@ export function useTimeRange(now: number, reach: number): TimeRange {
   }, [])
   const show = useCallback(
     (w: Window, quiet?: boolean) => {
-      const [from, to] = clampWindow(w, latest.current.now, latest.current.reach)
+      const [from, to] = clampWindow(w, floorTo(latest.current.now, MIN), latest.current.reach)
       go({ from, to }, quiet)
     },
     [go],
@@ -300,7 +309,7 @@ export function TimeRangeBar({ time, history }: { time: TimeRange; history: bool
           </Button>
         </Tip>
         <Tip text="Zoom in">
-          <Button type="button" variant="outline" size="icon" aria-label="Zoom in" disabled={to - from <= SHORTEST * 1.01} onClick={() => time.zoom(0.5)}>
+          <Button type="button" variant="outline" size="icon" aria-label="Zoom in" disabled={isClosest(time.window)} onClick={() => time.zoom(0.5)}>
             <Plus aria-hidden="true" />
           </Button>
         </Tip>

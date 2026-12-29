@@ -290,6 +290,12 @@ export function archivedRow(over: Partial<A.ArchivedRun> = {}): A.ArchivedRun {
   }
 }
 
+/** A row of either list: with `compact=true` its pushed records are their number. */
+function listed<T extends { job_payload: Record<string, unknown> }>(row: T, c: Call): T {
+  const { records } = row.job_payload
+  return c.query.compact === 'true' && Array.isArray(records) ? { ...row, job_payload: { ...row.job_payload, records: { count: records.length } } } : row
+}
+
 /** One error group (`/executions/{id}/errors?group=error_type`, `/stats/errors`). */
 export function errorGroup(over: Partial<A.ErrorGroup> = {}): A.ErrorGroup {
   return {
@@ -339,6 +345,8 @@ export interface History {
   points: Record<string, A.Point[]>
   /** Runs only the history holds (purged from Postgres), with their job attempts. */
   runs: Record<string, { detail: A.HistoryExecutionDetail; jobs: A.HistoryJob[] }>
+  /** What `/analytics/executions/{id}/lineage` answers: the runs started from it. */
+  lineage: Record<string, A.LineageNode[]>
   /** What `/analytics/jobs/{id}` answers: a job's finished attempts, newest first. */
   attempts: Record<string, A.HistoryJobAttempt[]>
   /** What `/analytics/jobs/{id}/trace` answers, by job and by trace id. */
@@ -546,6 +554,7 @@ export function history(over: Partial<History> = {}): History {
     skips: { orders_sync: { records: [{ step: 'stamp', reason: 'test tenant', count: 4, last_seen: ago(5) }], jobs: [] } },
     points: {},
     runs: {},
+    lineage: {},
     attempts: {},
     traces: {},
     system: NO_TELEMETRY,
@@ -556,11 +565,13 @@ export function history(over: Partial<History> = {}): History {
 /** One open `GET /events`, as the test drives it. */
 export interface Stream {
   execution: string | null
+  /** The id of the last rows of the stream before it, when it is to go on from there. */
+  after: string | null
   /** Whether the console still reads it. */
   open: boolean
   /** Raw bytes, cut wherever the test likes. */
   raw(text: string): void
-  send(name: string, data: unknown): void
+  send(name: string, data: unknown, id?: string): void
   end(): void
 }
 
@@ -809,9 +820,10 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
       start(to) {
         const one: Stream = {
           execution: c.query.execution ?? null,
+          after: c.query.after ?? null,
           open: true,
           raw: (text) => to.enqueue(bytes.encode(text)),
-          send: (name, data) => one.raw(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`),
+          send: (name, data, id) => one.raw(`event: ${name}\n${id ? `id: ${id}\n` : ''}data: ${JSON.stringify(data)}\n\n`),
           end: () => {
             one.open = false
             to.close()
@@ -882,8 +894,11 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
       const offset = Number(c.query.offset ?? 0)
       return ok('GET /executions/{execution_id}/jobs', rows.slice(offset, offset + Number(c.query.limit ?? 50)))
     }
-    if (c.method === 'GET' && (hit = m(/^\/executions\/([^/]+)\/errors$/)))
-      return ok('GET /executions/{execution_id}/errors', db.errors.get(decodeURIComponent(hit[1])) ?? [])
+    if (c.method === 'GET' && (hit = m(/^\/executions\/([^/]+)\/errors$/))) {
+      const id = decodeURIComponent(hit[1])
+      const groups = db.errors.get(id) ?? (db.purged.some((e) => e.execution_id === id) ? null : [])
+      return groups ? ok('GET /executions/{execution_id}/errors', groups) : json(404, { detail: `Execution ${id} not found` })
+    }
     if (c.method === 'GET' && c.path.startsWith('/analytics/')) {
       const h = db.history
       if (!h) return json(404, { detail: 'Analytics is not enabled. Set ANALYTICS_ENABLED=true and CLICKHOUSE_URL.' })
@@ -923,6 +938,10 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
       }
       if (c.path === '/analytics/system') return ok('GET /analytics/system', h.system)
       if (c.path === '/analytics/executions/counts') return ok('GET /analytics/executions/counts', countRuns([...db.executions, ...db.purged], c))
+      if ((hit = m(/^\/analytics\/executions\/([^/]+)\/lineage$/))) {
+        const execution_id = decodeURIComponent(hit[1])
+        return ok('GET /analytics/executions/{execution_id}/lineage', { execution_id, children: h.lineage[execution_id] ?? [], truncated: false })
+      }
       if ((hit = m(/^\/analytics\/executions\/([^/]+)(\/jobs)?$/))) {
         const id = decodeURIComponent(hit[1])
         const run = h.runs[id]
@@ -1044,11 +1063,18 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
     }
     if (c.method === 'GET' && c.path === '/dlq/jobs') {
       const rows = db.dlq.filter((x) => !c.query.status_filter || x.status === c.query.status_filter).sort((a, b) => b.created_at.localeCompare(a.created_at))
-      return ok('GET /dlq/jobs', { jobs: rows.slice(0, Number(c.query.limit ?? 100)), total: rows.length })
+      return ok('GET /dlq/jobs', { jobs: rows.slice(0, Number(c.query.limit ?? 100)).map((x) => listed(x, c)), total: rows.length })
     }
     if (c.method === 'GET' && c.path === '/archive/jobs') {
       const limit = Number(c.query.limit ?? 100)
-      return ok('GET /archive/jobs', { jobs: db.archive.slice(0, limit), total: db.archive.length, limit, offset: 0 })
+      return ok('GET /archive/jobs', { jobs: db.archive.slice(0, limit).map((x) => listed(x, c)), total: db.archive.length, limit, offset: 0 })
+    }
+    if (c.method === 'GET' && (hit = m(/^\/(dlq|archive)\/jobs\/([^/]+)$/))) {
+      const id = hit[2]
+      const archived = db.archive.find((x) => String(x.id) === id)
+      const queued = db.dlq.find((x) => String(x.id) === id)
+      if (hit[1] === 'archive') return archived ? ok('GET /archive/jobs/{job_id}', archived) : json(404, { detail: `Archived job ${id} not found` })
+      return queued ? ok('GET /dlq/jobs/{job_id}', queued) : json(404, { detail: `DLQ job ${id} not found` })
     }
     if (c.method === 'DELETE' && (hit = m(/^\/dlq\/jobs\/([^/]+)$/))) {
       const j = db.dlq.find((x) => String(x.id) === decodeURIComponent(hit![1]))

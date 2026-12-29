@@ -184,7 +184,7 @@ describe('An execution on the mock', () => {
 
     await user.click(tab('Timeline'))
     expect(panel()).toHaveTextContent('This pipeline defines no on_execution_* hook.')
-    expect(panel()).toHaveTextContent('Execution created (POST /run)')
+    expect(panel()).toHaveTextContent('Execution created (Manual / API)')
   })
 
   it('links a child run to its parent', async () => {
@@ -587,6 +587,14 @@ describe('An action on a run', () => {
 })
 
 describe('An execution on the API', () => {
+  it('asks for its numbers once when it opens: the closed "Run again" form watches nothing', async () => {
+    const api = fakeApi()
+    await renderAt('/executions?run=e-done-0002')
+    const asked = () => api.sent('GET', /^\/executions\/e-done-0002\/stats$/).length
+    await waitFor(() => expect(asked()).toBeGreaterThan(0))
+    expect(asked()).toBe(1)
+  })
+
   it('lists the first child runs of many, and why one could not start', async () => {
     const api = fakeApi()
     const e = api.db.executions[0]
@@ -984,6 +992,19 @@ describe('A run Postgres no longer holds', () => {
     await screen.findByText('No cancelled job in the history of this run.')
   })
 
+  it('says why a job was cancelled, in its row and its panel', async () => {
+    const api = fakeApi()
+    const run = purgedRun()
+    const reason = 'The execution ended while this job waited for its record rate limit'
+    run.jobs = [{ ...run.jobs[0], job_id: 'j-hist-00', outcome: 'cancelled', error_type: null, error_message: reason }]
+    api.db.history = history({ runs: { 'e-hist-1': run }, attempts: { 'j-hist-00': [historyAttempt({ job_id: 'j-hist-00', outcome: 'cancelled', error_message: reason })] } })
+    const { user } = await renderAt('/executions?run=e-hist-1&view=jobs')
+    await onSource('live')
+    await screen.findByText(reason)
+    await user.click(screen.getByRole('button', { name: /^Open job/ }))
+    await waitFor(() => expect(dialog().querySelector('.job-outcome')).toHaveTextContent(reason))
+  })
+
   it('says that a run had no jobs', async () => {
     const api = fakeApi()
     const run = purgedRun()
@@ -1025,7 +1046,8 @@ describe('A run Postgres no longer holds', () => {
     await renderAt('/executions?run=nope-000')
     await onSource('live')
     await runOf('Execution')
-    expect(await screen.findByText('No execution nope-000 in the history')).toBeInTheDocument()
+    expect(await screen.findByText(/^Neither Postgres nor the history holds it/)).toBeInTheDocument()
+    expect(screen.getByText('No execution nope-000')).toBeInTheDocument()
   })
 
   it('opens a job: each attempt with its errors and steps, and the trace', async () => {
@@ -1149,6 +1171,16 @@ describe('the panel of a job of this deployment', () => {
     const { drawer } = await openJob({ stats: { records_input: 5, records_output: 5, destinations: 2, destinations_failed_optional: 1 } })
     expect(drawer).toHaveTextContent('Completed')
     expect(drawer.querySelector('.job-outcome')).toHaveTextContent('1 of 2 destinations failed. An optional destination does not fail the job.')
+  })
+
+  it('says why a cancelled job stopped, and not as an error', async () => {
+    const reason = 'The execution ended while this job waited for its record rate limit; the rest of its records were not sent'
+    const { drawer } = await openJob({ state: 'cancelled', error_message: reason, stats: { records_input: 60, records_output: 10 } })
+    expect(drawer.querySelector('.job-outcome')).toHaveTextContent(`the rest not sent${reason}`)
+    expect(drawer.querySelector('.job-error')).toBeNull()
+    const row = document.querySelector('[role=tabpanel] tbody tr')!
+    expect(row).toHaveTextContent(reason)
+    expect(row.querySelector('.text-fail')).toBeNull()
   })
 
   it('says that a cancelled job never ran, and gives it no time', async () => {

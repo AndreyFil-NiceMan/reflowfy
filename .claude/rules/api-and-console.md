@@ -66,8 +66,11 @@ paths:
 `ui.py` gzips the console's text files itself (`GZIPPED_TYPES`; a font is compressed already), once
 per file and in a thread, and keeps them by path, times and size, as `REFLOWFY_UI_DIR` can be replaced
 under a running API. A range gets the plain file; the gzipped copy has the plain one's ETag made weak
-(Starlette's 304 check ignores the `W/`). Never put a compressing middleware on the whole app:
-`/events` must not be buffered.
+(Starlette's 304 check ignores the `W/`). JSON answers from 4 KB on are gzipped by the route class
+`GzippedRoute` (`api/gzipped.py`, the one owner of `takes_gzip`), which the app (for `@app.get` and
+the run routes) and each router but that of `/events` name; a stream needs a router without it. Never put a
+compressing middleware on the whole app: `/events` must not be buffered. Never add the API token, or
+a secret of the caller, to such an answer: beside text others choose, its compressed length tells it.
 
 **Typed answers:** every JSON object the console reads is a pydantic model in `reflowfy/contracts/`
 (`Answer`: `extra="allow"`, so a key the model does not name passes; `one_of(store.states values)`
@@ -113,7 +116,11 @@ or no longer declared (`enabled` false). Map: `docs/features/ui-gateway.toml`.
 one, until its end has been told and no job of it is in hand) and, with `?execution=`, `execution`
 (that run's `/stats`). One read a second (`_read`, in a thread) serves every viewer and runs only
 while there is one; it rests 5 × the read's time, and does not count the jobs of ended runs again.
-What waits for a slow viewer is the latest row per execution, never a backlog. Rows are redacted and
+What waits for a slow viewer is the latest row per execution, never a backlog. An `executions`
+event has an `id` (`<feed>.<round>`); a stream opened with `?after=<id>` is sent `resumed` and only
+the rows changed since, or everything when the feed cannot say (`_since`: another manager, a feed
+that stopped, a changed row no longer followed). The console names it only when it replaces an open
+stream (a run opened or closed), never after a time without one. Rows are redacted and
 validated by the routes' own contract models. A failed read (`live_feed_failed`) ends every stream,
 and the console polls until it can open one again. `api/event_routes.py` passes the bytes on (not
 through `FORWARDED`, which reads a whole answer first).
@@ -133,14 +140,34 @@ through `FORWARDED`, which reads a whole answer first).
   (`openStream`): **one stream per tab** (a browser opens six connections per host), closed while
   the tab is hidden; `state.pushed` is what stops the polling. An answer asked for before an event
   never overwrites it (`pushedSince`).
+- What the 15 s poll leaves out (`store.ts`) while the stream goes on: `/pipelines` and `/config`,
+  which only another API changes, and the list of runs; each every 5 minutes (`RARELY_MS`). After any
+  gap (a hidden tab, a stream that broke off or began afresh) it may be another API, so `returned()` reads them all;
+  without a stream nothing tells of a restart, so every poll does. The day's errors are read only
+  while the Errors page shows them (`useDay`), and dropped with it. An action answers before the lists
+  are read again: what must not be pressed until they show it waits for `listsRead()`.
+- In a run's `child_pipelines`, `started` with `state` null is a child Postgres has deleted (completed
+  runs go before a failed parent does), not one that never ran; `/analytics/executions/{id}/lineage`
+  has its state. When a plan was complete is not stored.
 - One execution that cannot be read (`live_feed_execution_failed`) ends only the streams open on it.
+- **A history read that failed is no answer**: say so and ask again (`again` of `useHistory`); only a
+  404 says that a run is not there. `history: null` alone is not "off" either: it is also not asked
+  yet (`history_asked`) or not answered (`history_unread`).
 - **The console never makes up a number.** While the manager is down it shows its last answer, and
-  the Errors page says the day could not be read (`DayNotRead.tsx`). JSON goes through
+  the Errors page says the day could not be read (`DayNotRead.tsx`). The System page opens before the
+  lists are read (`showsItself`, `Shell.tsx`), so what it shows of them must say when it was not.
+  JSON goes through
   `ui/src/lib/exactJson.ts` (`parse`/`stringify`), never `JSON.parse`/`JSON.stringify`, wherever a
   user's value passes: a whole number past 2^53 is a `BigInt` there, and used to be sent changed.
+  What a run is given also keeps 10.0 and 1e2 (`TypedNumber`): typed values (`parseTyped`), and in
+  answers the values under the keys in `GIVEN` there. A new key with such values must be added to it.
   Files under `/ui/assets/` are cached for good and everything else is `no-cache` (`api/ui.py`), or
   a browser runs the old console after an upgrade: a file that is not named by its content's hash
   must not go in `assets/`.
+- A list row does not count running, dispatched or cancelled jobs: only `/stats` does, and `toExecution`
+  keeps what it said, for a run that ended only while it is on the screen (its `/stats` is read then:
+  a running job can end as cancelled, which no row tells). A cancelled job's `error_message` without
+  `stats.error_type` is why it stopped, not an error (the manager's error filter reads it so too).
 - **The first page fetches its own code only.** Every page, the run panel and the calendar are a
   `part` (`components/parts.ts`), shown by `Later`; the rest is fetched while the browser is idle,
   and the router keeps the old page until the next one's code is there. `api/demo.ts` and the
@@ -150,9 +177,17 @@ through `FORWARDED`, which reads a whole answer first).
   While that code comes, the page being left is still mounted: a write to its address would call
   the way off, so change the address through `useAddressParams`, never `useSearchParams`, and ask
   `useLeaving()` before a `navigate` that follows an answer.
+  A form tells `useUnsaved` (`overlays.tsx`) that it holds something. The router asks only one
+  blocker, the last added, so never call `useBlocker` anywhere else.
+  It cannot stop a Back to an address set past it: never write `location` or `history`.
+- The Overview keeps its last read of runs for a page come back to (`kept` in `api/runs.ts`) and asks
+  for what is open or ended since (`active_since`). An open run that is not in that answer was purged.
 - **The console's parts are shadcn/ui** (`ui/src/components/ui`, on Base UI and Tailwind 4), for a
   PC screen only: read `ui/DESIGN.md` before changing a page. A library that adds a `<style>` at run
   time is blocked by the API's `style-src 'self'`; never loosen it.
+- A run's error types are what `/executions/{id}/errors` counts, or for a purged run (404) the failed
+  attempts of the history, and only when these are all of its failures (`useErrors` in `store.ts`).
+  `error_message` of a run is a summary: never read a type off it.
 - Map: `docs/features/live-updates.toml`. Tests: `tests/unit/test_live_feed.py`,
   `test_api_event_routes.py`; E2E `tests/e2e/test_live_updates.py` (stops the manager and Postgres);
   distributed `tests/e2e_distributed/test_live_updates.py`; `ui/tests/unit/liveUpdates.test.ts`.

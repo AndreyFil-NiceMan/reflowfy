@@ -1,5 +1,5 @@
 import { Fragment, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { ChevronsDownUp, ChevronsUpDown } from 'lucide-react'
 import type { Counted } from '../api/runs'
 import { useSettled } from '../lib/settled'
@@ -16,6 +16,7 @@ import {
   firesIn,
   goesOf,
   groupTimes,
+  isClosest,
   isIn,
   jobsIn,
   kindOf,
@@ -32,7 +33,7 @@ import {
   type Totals,
   type Window,
 } from '../lib/timeline'
-import { StateBadge, stateLabel } from './bits'
+import { StateBadge, stateLabel, useNow, useTicking } from './bits'
 import { FolderToggle, useClosedFolders } from './folders'
 import { ChartTip, Facts, Ticks, at, bad, goFacts, partsFacts, runFacts, spanText, useWidth } from './chartParts'
 import { Tip } from './Tip'
@@ -176,14 +177,20 @@ export function RunTimeline({
   const allClosed = folders.every((f) => closed.has(f))
 
   // The same functions at every render, for the rows are drawn again only when what they show changes.
-  const latest = useRef({ time, onOpen })
+  const navigate = useNavigate()
+  const latest = useRef({ time, onOpen, navigate })
   useEffect(() => {
-    latest.current = { time, onOpen }
+    latest.current = { time, onOpen, navigate }
   })
   const openRun = useCallback((e: Execution) => latest.current.onOpen(e), [])
   const zoomTo = useCallback((a: number, b: number) => {
     const margin = Math.max((b - a) * 0.08, MIN / 2)
     latest.current.time.show([a - margin, b + margin])
+  }, [])
+  // The list is cut by when a run was created, which is not when it began.
+  const listRuns = useCallback((of: Execution[]) => {
+    const created = of.map((e) => Date.parse(e.created_at))
+    latest.current.navigate(`/executions?${new URLSearchParams({ pipeline: of[0].pipeline_name, range: `${Math.min(...created)}-${Math.max(...created) + 1}` })}`)
   }, [])
 
   return (
@@ -247,7 +254,7 @@ export function RunTimeline({
             )}
             {!isClosed(g.folder) &&
               g.rows.map((r) => (
-                <PipelineRow key={r.name} {...r} dim={Boolean(look && !look.includes(r.name))} view={view} width={width} now={now} moving={moving} selected={r.runs.some((e) => e.execution_id === selected) ? selected : null} zoomTo={zoomTo} onOpen={openRun} />
+                <PipelineRow key={r.name} {...r} dim={Boolean(look && !look.includes(r.name))} view={view} width={width} now={now} moving={moving} selected={r.runs.some((e) => e.execution_id === selected) ? selected : null} zoomTo={zoomTo} listRuns={listRuns} onOpen={openRun} />
               ))}
           </Fragment>
         ))}
@@ -290,6 +297,24 @@ function Plot({ time, axis, width, children }: { time: TimeRange; axis: RefObjec
   const [pointer, setPointer] = useState<{ x: number; clientX: number; clientY: number } | null>(null)
   const [drag, setDrag] = useState<{ x: number; at: number; on: boolean } | null>(null)
   const dragged = useRef(false)
+  /** Whether the first of several quick clicks was on a bar. */
+  const onBar = useRef(false)
+  const focused = useRef<Element | null>(null)
+
+  // The bar that had the focus may be gone at another zoom. The keys go on from the plot.
+  useLayoutEffect(() => {
+    if (!focused.current || focused.current.isConnected) return
+    focused.current = null
+    if (document.activeElement === document.body) plot.current!.focus({ preventScroll: true })
+  })
+  // Until it is a drag the plot does not hold the pointer, which may be let go anywhere.
+  const pressed = drag !== null
+  useEffect(() => {
+    if (!pressed) return
+    const end = () => setDrag(null)
+    window.addEventListener('pointerup', end)
+    return () => window.removeEventListener('pointerup', end)
+  }, [pressed])
 
   const spot = (clientX: number) => {
     const box = axis.current!.getBoundingClientRect()
@@ -374,16 +399,20 @@ function Plot({ time, axis, width, children }: { time: TimeRange; axis: RefObjec
         onPointerCancel={() => setDrag(null)}
         onPointerLeave={() => !drag?.on && setPointer(null)}
         onClickCapture={(e) => {
-          // The click that ends a drag is not a click on the bar under it.
-          if (!dragged.current) return
+          if (e.detail < 2) onBar.current = !dragged.current && (e.target as Element).closest('.rt-bar') !== null
+          // The click that ends a drag is not a click on the bar under it. A double click on a bar is
+          // one click: what lies there after the first may do something else.
+          if (!dragged.current && !(e.detail > 1 && onBar.current)) return
           dragged.current = false
           e.stopPropagation()
         }}
         onDoubleClick={(e) => {
           const p = spot(e.clientX)
-          if (p.inside && !(e.target as Element).closest('button, input, a')) time.zoom(2, p.at)
+          if (p.inside && !onBar.current && !(e.target as Element).closest('button, input, a')) time.zoom(2, p.at)
         }}
         onKeyDown={keys}
+        onFocus={(e) => (focused.current = e.target)}
+        onBlur={() => (focused.current = null)}
       >
         {children}
         <div className="rt-over" aria-hidden="true">
@@ -408,7 +437,7 @@ function Plot({ time, axis, width, children }: { time: TimeRange; axis: RefObjec
       </div>
       {over && pointer && !drag?.on && (
         <ChartTip x={pointer.clientX} y={pointer.clientY}>
-          <Told over={over} now={now} view={view} />
+          <Told over={over} view={view} />
         </ChartTip>
       )}
     </TellOver>
@@ -435,6 +464,7 @@ interface DrawnRowProps extends Row {
   /** The run whose panel is open, when it is one of this row's. */
   selected: string | null
   zoomTo: (a: number, b: number) => void
+  listRuns: (of: Execution[]) => void
   onOpen: (e: Execution) => void
   row: RefObject<HTMLDivElement | null>
   /** Far off the screen. */
@@ -457,7 +487,7 @@ function PipelineRow(props: Omit<DrawnRowProps, 'row' | 'away'>) {
 }
 
 /** One pipeline's runs. An event about another's, every second while anything runs, leaves it as it is. */
-const DrawnRow = memo(function DrawnRow({ name, folder, runs, fires, totals, empty, dim, view, width, now, selected, zoomTo, onOpen, row }: DrawnRowProps) {
+const DrawnRow = memo(function DrawnRow({ name, folder, runs, fires, totals, empty, dim, view, width, now, selected, zoomTo, listRuns, onOpen, row }: DrawnRowProps) {
   const [from, to] = view
   const x = (t: number) => ((t - from) / (to - from)) * width
   const { items, lanes } = layOut(runs, view, width, now)
@@ -477,20 +507,12 @@ const DrawnRow = memo(function DrawnRow({ name, folder, runs, fires, totals, emp
         {now > from &&
           now < to &&
           items.map((i) => {
-            const end = i.runs.length === 1 && i.last ? finishAt(i.runs[0], now) : null
-            if (end === null || end - now < 20_000) return null
-            const left = x(now)
-            const cut = x(end) > width
-            const w = Math.min(x(end), width) - left
-            return (
-              <span key={i.runs[0].execution_id} className={`rt-eta num${cut ? ' is-cut' : ''}`} style={place(left, w, i.lane)} aria-hidden="true">
-                {w > 66 && `${cut ? 'until' : 'done'} ${at(end)}`}
-              </span>
-            )
+            const [e] = i.runs
+            return i.runs.length === 1 && i.last && e.state === 'running' && <Eta key={e.execution_id} e={e} left={x(now)} x={x} width={width} place={(left, w) => place(left, w, i.lane)} />
           })}
         {items.map((i) =>
           i.runs.length > 1 ? (
-            <Many key={`${i.runs[0].execution_id} ${i.from}`} item={i} style={place(i.left, i.width, i.lane)} pointed={pointed} zoomTo={zoomTo} />
+            <Many key={`${i.runs[0].execution_id} ${i.from}`} item={i} style={place(i.left, i.width, i.lane)} pointed={pointed} onClick={() => (isClosest(view) ? listRuns(i.runs) : zoomTo(i.from, i.to))} does={blockDoes(view)} />
           ) : (
             <One key={`${i.runs[0].execution_id} ${i.from}`} e={i.runs[0]} item={i} now={now} on={selected === i.runs[0].execution_id} style={place(i.left, i.width, i.lane)} pointed={pointed} onOpen={onOpen} />
           ),
@@ -543,10 +565,19 @@ function useAway() {
   return [row, away] as const
 }
 
-/** What a bar does under the pointer. */
+/** What the bars of a row do under the pointer. A bar that is taken away hears no leave: its card goes with it. */
 function usePointed(): Pointed {
   const tell = useContext(TellOver)
-  return (o) => ({ onPointerEnter: () => tell(o), onPointerLeave: () => tell(null) })
+  const bar = useRef<Element | null>(null)
+  const point = (el: Element | null, o: Over | null) => {
+    bar.current = el
+    tell(o)
+  }
+  useLayoutEffect(() => {
+    if (bar.current && !bar.current.isConnected) point(null, null)
+  })
+  useLayoutEffect(() => () => void (bar.current && tell(null)), [tell])
+  return (o) => ({ onPointerEnter: (e) => point(e.currentTarget, o), onPointerLeave: () => point(null, null) })
 }
 
 /** A folder of pipelines: closed, it says when any of them ran and whether one failed. */
@@ -582,7 +613,36 @@ function endsOf({ stood }: Item) {
   return { failed: of('failed'), partly: of('partial'), cancelled: of('cancelled'), empty: of('empty') }
 }
 
-type Pointed = (o: Over) => { onPointerEnter: () => void; onPointerLeave: () => void }
+type Pointed = (o: Over) => { onPointerEnter: (e: PointerEvent) => void; onPointerLeave: () => void }
+
+/** The pale end of a running bar: where the run finishes if it goes on as it does now. */
+function Eta({ e, left, x, width, place }: { e: Execution; left: number; x: (t: number) => number; width: number; place: (left: number, w: number) => CSSProperties }) {
+  // By the time as it is: a few seconds are a good part of a run that has just begun.
+  const right = useTicking((now) => {
+    const end = finishAt(e, now)
+    return end === null || end - now < 20_000 ? null : Math.round(x(end))
+  })
+  const until = useTicking((now) => at(finishAt(e, now) ?? now))
+  if (right === null) return null
+  const cut = right > width
+  const w = Math.min(right, width) - left
+  return (
+    <span className={`rt-eta num${cut ? ' is-cut' : ''}`} style={place(left, w)} aria-hidden="true">
+      {w > 66 && `${cut ? 'until' : 'done'} ${until}`}
+    </span>
+  )
+}
+
+/** The accessible name of a run's bar, or of its `nth` part when a retry opened it again. */
+function nameOf(e: Execution, nth: number | null, now: number): string {
+  const goes = goesOf(e, now)
+  if (nth !== null && goes.length > 0) {
+    const { start, end, jobs, failed: bad, stood } = goes[nth]
+    const which = nth === 0 ? 'First run' : `Retry ${nth} of ${goes.length - 1}`
+    return `${e.pipeline_name}: ${which}, ${barLabel(stood.kind)}, started ${at(start)}, ${duration(end - start)}, ${plural(jobs, 'job')}${bad ? `, ${num(bad)} failed` : ''}`
+  }
+  return `${e.pipeline_name}: ${e.state === 'pending' ? 'Planning' : barLabel(kindOf(e))}, started ${at(startOf(e))}, ${duration(lengthOf(e, now))}${kindOf(e) === 'empty' ? '' : `, ${jobCount(e)}`}${e.jobs.failed ? `, ${num(e.jobs.failed)} failed` : ''}`
+}
 
 function One({ e, item, now, on, style, pointed, onOpen }: { e: Execution; item: Item; now: number; on: boolean; style: CSSProperties; pointed: Pointed; onOpen: (e: Execution) => void }) {
   const { nth } = item
@@ -590,15 +650,8 @@ function One({ e, item, now, on, style, pointed, onOpen }: { e: Execution; item:
   const done = completed + failed
   const counts = item.last && !e.completed_at && !noJobs(e) && e.total_jobs > 0
   // Words, not places: they stay while the range moves.
-  const label = useMemo(() => {
-    const goes = goesOf(e, now)
-    if (nth !== null && goes.length > 0) {
-      const { start, end, jobs, failed: bad, stood } = goes[nth]
-      const which = nth === 0 ? 'First run' : `Retry ${nth} of ${goes.length - 1}`
-      return `${e.pipeline_name}: ${which}, ${barLabel(stood.kind)}, started ${at(start)}, ${duration(end - start)}, ${plural(jobs, 'job')}${bad ? `, ${num(bad)} failed` : ''}`
-    }
-    return `${e.pipeline_name}: ${e.state === 'pending' ? 'Planning' : barLabel(kindOf(e))}, started ${at(startOf(e))}, ${duration(lengthOf(e, now))}${kindOf(e) === 'empty' ? '' : `, ${jobCount(e)}`}${e.jobs.failed ? `, ${num(e.jobs.failed)} failed` : ''}`
-  }, [e, now, nth])
+  const ended = useMemo(() => (e.completed_at ? nameOf(e, nth, now) : null), [e, now, nth])
+  const label = useTicking((time) => ended ?? nameOf(e, nth, time), ended === null)
   const some = nth === null && !item.last && `${e.pipeline_name}: ${barLabel(kind)}, ${at(item.from)} to ${at(item.to)}${failed ? `, ${num(failed)} failed` : ''}`
   return (
     <button type="button" className={`rt-bar rt-${kind}${on ? ' is-on' : ''}`} style={style} aria-label={some || label} aria-pressed={on} data-run={e.execution_id} onClick={() => onOpen(e)} {...pointed({ kind: 'runs', item })}>
@@ -611,7 +664,10 @@ function One({ e, item, now, on, style, pointed, onOpen }: { e: Execution; item:
   )
 }
 
-function Many({ item, style, pointed, zoomTo }: { item: Item; style: CSSProperties; pointed: Pointed; zoomTo: (a: number, b: number) => void }) {
+/** What a click on several runs does. As close as the zoom gets, they are still one bar. */
+const blockDoes = (view: Window) => (isClosest(view) ? 'list them' : 'zoom in on them')
+
+function Many({ item, style, pointed, does, onClick }: { item: Item; style: CSSProperties; pointed: Pointed; does: string; onClick: () => void }) {
   const { failed, partly, cancelled, empty } = endsOf(item)
   const kind = empty === item.runs.length ? 'empty' : failed + cancelled < item.runs.length ? 'completed' : failed > 0 ? 'failed' : 'cancelled'
   const first = item.runs[0]
@@ -620,8 +676,8 @@ function Many({ item, style, pointed, zoomTo }: { item: Item; style: CSSProperti
       type="button"
       className={`rt-bar rt-${kind} is-many num`}
       style={style}
-      aria-label={`${first.pipeline_name}: ${item.runs.length} runs from ${at(item.from)}, ${failed} failed${partly ? `, ${partly} partly failed` : ''}${cancelled ? `, ${cancelled} cancelled` : ''}${empty ? `, ${empty} without jobs` : ''}. Zoom in on them`}
-      onClick={() => zoomTo(item.from, item.to)}
+      aria-label={`${first.pipeline_name}: ${item.runs.length} runs from ${at(item.from)}, ${failed} failed${partly ? `, ${partly} partly failed` : ''}${cancelled ? `, ${cancelled} cancelled` : ''}${empty ? `, ${empty} without jobs` : ''}. ${does[0].toUpperCase()}${does.slice(1)}`}
+      onClick={onClick}
       {...pointed({ kind: 'runs', item })}
     >
       {item.width > 18 && num(item.runs.length)}
@@ -645,7 +701,8 @@ function Flag({ at: px, width, children }: { at: number; width: number; children
   )
 }
 
-function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
+function Told({ over, view }: { over: Over; view: Window }) {
+  const now = useNow(1000)
   if (over.kind === 'fires') {
     const { fires } = over
     const first = fires[0].at
@@ -681,7 +738,7 @@ function Told({ over, now, view }: { over: Over; now: number; view: Window }) {
             ['To', at(to)],
           ]}
         />
-        <p className="dim">Click to zoom in on them</p>
+        <p className="dim">Click to {blockDoes(view)}</p>
       </>
     )
   }

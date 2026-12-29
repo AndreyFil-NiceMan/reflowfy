@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { errorGroup, fakeApi, history, historyStatus, noApi } from './fakeApi'
 import { onSource, pick, renderAt, titled } from './render'
@@ -25,6 +25,18 @@ describe('Errors on the mock', () => {
     await user.click(within(permanent).getByRole('link', { name: /Open a failing job/ }))
     expect(router.state.location.pathname).toBe('/errors')
     expect(router.state.location.search).toMatch(/^\?run=[\w-]+&view=errors&job=/)
+  })
+
+  it('counts every attempt only at a level with history', async () => {
+    noApi()
+    const { store } = await renderAt('/errors')
+    await onSource('mock')
+    await waitFor(() => expect(rows().length).toBeGreaterThan(1))
+    expect(screen.getByRole('columnheader', { name: 'Failures' })).toBeInTheDocument()
+    act(() => store.setLevel('live'))
+    await waitFor(() => expect(screen.queryByRole('columnheader', { name: 'Failures' })).toBeNull())
+    expect(rows().length).toBeGreaterThan(1)
+    expect(section()).not.toHaveTextContent('every attempt')
   })
 
   it('widens the range and filters by pipeline', async () => {
@@ -101,16 +113,19 @@ describe('Errors on the API', () => {
     expect(rowOf('DestinationError')).not.toHaveTextContent('never retried')
   })
 
-  it('keeps what it read, and says so, when the last 24 hours cannot be read again', async () => {
+  it('does not show the last 24 hours of an earlier visit when it is opened again', async () => {
     const api = fakeApi()
     api.db.day = { groups: [errorGroup({ error_type: 'ValueError', count: 3, sample_error_message: 'ValueError: x' })] }
-    const { router } = await renderAt('/')
+    const { router } = await renderAt('/errors')
     await onSource('live')
-    await waitFor(() => expect(api.sent('GET', /^\/stats\/errors$/).length).toBeGreaterThan(0))
+    await waitFor(() => expect(rowOf('ValueError')).toBeInTheDocument())
+    await router.navigate('/settings')
+    await titled('Settings')
     api.fail('GET', /^\/stats\//, 502, {})
     await router.navigate('/errors')
-    await waitFor(() => expect(section()).toHaveTextContent('The last 24 hours could not be read again: The manager is unavailable'))
-    expect(section()).toHaveTextContent('1 type · 3 failed jobs')
+    await waitFor(() => expect(section()).toHaveTextContent('The last 24 hours could not be read: The manager is unavailable'))
+    expect(section()).toHaveTextContent('not known')
+    expect(section()).not.toHaveTextContent('ValueError')
   })
 
   it('makes up no totals when the last 24 hours were never read', async () => {
@@ -135,23 +150,14 @@ describe('Errors on the API', () => {
     expect(section()).not.toHaveTextContent('DestinationError')
   })
 
-  it('shows an answer it already has at once', async () => {
-    const api = fakeApi()
-    api.db.day = { groups: [errorGroup({ error_type: 'KeyError', count: 3 })] }
-    const { router } = await renderAt('/')
-    await onSource('live')
-    await waitFor(() => expect(api.sent('GET', /^\/stats\/errors$/).length).toBeGreaterThan(0))
-    await router.navigate('/errors')
-    await screen.findByText('1 type · 3 failed jobs')
-    expect(rowOf('KeyError')).toBeInTheDocument()
-  })
-
-  it('reads the last 24 hours again when opened, not what the catalog poll last saw', async () => {
+  it('reads the last 24 hours again when opened, not what it last saw', async () => {
     const api = fakeApi({ seed: false })
-    const { router } = await renderAt('/')
+    const { router } = await renderAt('/errors')
     await onSource('live')
-    await waitFor(() => expect(api.sent('GET', /^\/stats\/errors$/).length).toBeGreaterThan(0))
-    // A run fails after the poll read the day: the page shows it as soon as it opens.
+    await screen.findByText('No errors in this range')
+    await router.navigate('/settings')
+    await titled('Settings')
+    // A run fails after the page was left: it is there as soon as it opens.
     api.db.day = { groups: [errorGroup({ error_type: 'KeyError', sample_error_message: 'KeyError: x' })] }
     await router.navigate('/errors')
     await waitFor(() => expect(rowOf('KeyError')).toBeInTheDocument())
@@ -268,6 +274,7 @@ describe('Errors with history on', () => {
     await onSource('live')
     await waitFor(() => expect(rows()).toHaveLength(2))
     expect(screen.queryByRole('alert')).toBeNull()
+    expect(api.sent('GET', /^\/stats\/errors$/)).toHaveLength(0)
   })
 
   it('asks for a count per hour or per day, of one pipeline too', async () => {
@@ -286,6 +293,18 @@ describe('Errors with history on', () => {
     await waitFor(() => expect(rows()).toHaveLength(1))
     expect(screen.getByRole('columnheader', { name: 'Per day' })).toBeInTheDocument()
     expect(api.sent('GET', /^\/analytics\/pipelines\/orders_sync\/errors$/).at(-1)?.query.parts).toBe('30')
+  })
+
+  it('links the runs only of a type that jobs still failed with: Executions finds no others', async () => {
+    const api = fakeApi()
+    const h = history()
+    api.db.history = h
+    h.errors.enrich_users[1].failed_jobs = 0
+    await renderAt('/errors')
+    await onSource('live')
+    await waitFor(() => expect(rowOf('KeyError')).toHaveTextContent(/· \d+ runs?/))
+    expect(within(rowOf('KeyError')).queryByRole('link', { name: /^\d+ runs?$/ })).toBeNull()
+    expect(within(rowOf('DestinationError')).getByRole('link', { name: /^\d+ runs?$/ })).toBeInTheDocument()
   })
 
   it('reads again while it is open, and keeps the table when that fails', async () => {

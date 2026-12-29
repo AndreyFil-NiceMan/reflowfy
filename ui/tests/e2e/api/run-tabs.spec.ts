@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { ago, errorGroup, execution, jobRow, stats, type FakeApi } from '../../fake/api'
+import { ago, errorGroup, execution, history, jobRow, stats, type FakeApi } from '../../fake/api'
 import { expect, open, test } from '../fixtures'
 
 type Run = ReturnType<typeof execution>
@@ -104,7 +104,7 @@ test.describe('Jobs', () => {
     variedJobs(api)
     await open(page, `/executions?run=${RUN}&view=jobs`, server)
     const errors = await filterBy(page, 'error')
-    await expect(errors.locator('label')).toHaveText(['KeyError1', 'TimeoutError1', 'Stored without a type1'])
+    await expect(errors.locator('label')).toHaveText(['KeyError1', 'Stored without a type1', 'TimeoutError1'])
     await errors.getByRole('checkbox', { name: /TimeoutError/ }).click()
     await errors.getByRole('checkbox', { name: /Stored without/ }).click()
     await expect(ids(page)).toHaveText(['bb3', 'bb4'])
@@ -137,6 +137,43 @@ test.describe('Jobs', () => {
     await open(page, `/executions?run=${RUN}&view=jobs&jid=zz`, server)
     await shown(page).getByRole('button', { name: 'Clear all filters' }).click()
     await expect(ids(page)).toHaveCount(6)
+  })
+
+  test('of a cancelled run go on running where they were, and one that was stopped says why', async ({ page, api, server }) => {
+    const reason = 'The execution ended while this job waited for its record rate limit; the rest of its records were not sent'
+    run(api, { state: 'cancelled', total_jobs: 10, jobs_dispatched: 6, jobs_completed: 2, jobs_failed: 0, completed_at: ago(1) }, { jobs_cancelled: 5, jobs_pending: 0, jobs_running: 3 })
+    api.db.jobs.set(RUN, [jobRow({ job_id: 'cc6', state: 'cancelled', error_message: reason, stats: { records_input: 60, records_output: 10 } })])
+    await open(page, `/executions?run=${RUN}`, server)
+    await expect(shown(page)).toContainText('Running 3')
+    // The list is read again, and does not count them; /stats, which does, is not.
+    const back = api.fail('GET', /\/stats$/, 502)
+    const reads = api.sent('GET', /^\/executions$/).length
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await expect.poll(() => api.sent('GET', /^\/executions$/).length).toBeGreaterThan(reads)
+    await expect.poll(() => api.sent('GET', /^\/executions$/).length).toBeGreaterThan(reads + 1)
+    await expect(shown(page)).toContainText('Running 3')
+    await expect(shown(page)).toContainText('Cancelled 5')
+    back()
+    // With the panel closed nothing says when they end.
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('img', { name: '2 completed, 8 cancelled' })).toBeVisible()
+    await open(page, `/executions?run=${RUN}&view=jobs`, server)
+    await expect(shown(page).locator('tbody tr')).toContainText(reason)
+    await ids(page).first().click()
+    await expect(page.locator('.job-outcome')).toContainText(reason)
+    await expect(page.locator('.job-error')).toHaveCount(0)
+  })
+
+  test('keep the places of the error types in the open menu when one is ticked', async ({ page, api, server }) => {
+    run(api, { state: 'failed', total_jobs: 4, jobs_dispatched: 4, jobs_completed: 0, jobs_failed: 4, completed_at: ago(1) })
+    api.db.jobs.set(RUN, ['TimeoutError', 'KeyError', 'TimeoutError', 'ValueError'].map((error_type, i) => jobRow({ job_id: `j-${i}`, state: 'failed', error_message: 'it broke', stats: { error_type } })))
+    await open(page, `/executions?run=${RUN}&view=jobs&jerr=GoneError`, server)
+    const labels = (await filterBy(page, 'error')).locator('label')
+    // One the address asks for, but no job has, is last.
+    await expect(labels).toHaveText(['TimeoutError2', 'KeyError1', 'ValueError1', 'GoneError0'])
+    await labels.nth(2).click()
+    await expect(ids(page)).toHaveText(['j-3'])
+    await expect(labels).toHaveText(['TimeoutError2', 'KeyError1', 'ValueError1', 'GoneError0'])
   })
 
   test('are sorted from the arrows of the columns, those without the value last', async ({ page, api, server }) => {
@@ -463,6 +500,67 @@ test.describe('Child runs', () => {
     await expect(panel(page, 'enrich_users')).toBeVisible()
   })
 
+  test('that Postgres has deleted are not said to have never started', async ({ page, api, server }) => {
+    run(api, {}, { child_pipelines: { counts: { started: 2 }, runs: [child(1, { state: null }), child(2)] } })
+    await open(page, `/executions?run=${RUN}&view=lineage`, server)
+    const nodes = shown(page).locator('.lineage-node')
+    await expect(nodes.nth(1)).toContainText('c-1 · started, and deleted since to save spaceNo longer kept')
+    // There is nothing to open.
+    await expect(nodes.nth(1).getByRole('link')).toHaveCount(0)
+    await expect(nodes.nth(2)).toContainText('Completed')
+    await expect(shown(page)).not.toContainText('Not started')
+  })
+
+  test('that Postgres has deleted show how they ended, from the history', async ({ page, api, server }) => {
+    const node = { execution_id: 'c-1', parent_execution_id: RUN, parent_job_id: 'j-1', pipeline: 'enrich_users', status: 'started', state: 'completed', records: 20, depth: 2, error: null }
+    api.db.history = history({ lineage: { [RUN]: [node] } })
+    run(api, {}, { child_pipelines: { counts: { started: 2 }, runs: [child(1, { state: null }), child(2, { state: null })] } })
+    const release = server.hold('GET', /\/lineage$/)
+    await open(page, `/executions?run=${RUN}&view=lineage`, server)
+    const nodes = shown(page).locator('.lineage-node')
+    await expect(nodes.nth(1)).toContainText('c-1Reading…')
+    release()
+    await expect(nodes.nth(1)).toContainText('c-1Completed')
+    await expect(nodes.nth(1).getByRole('link', { name: 'enrich_users' })).toBeVisible()
+    // One the history does not have either.
+    await expect(nodes.nth(2)).toContainText('No longer kept')
+    expect(api.sent('GET', /\/lineage$/)).toHaveLength(1)
+  })
+
+  test('that Postgres has deleted are not said to be gone while the history cannot be read, and it is asked again', async ({ page, api, server }) => {
+    const node = { execution_id: 'c-1', parent_execution_id: RUN, parent_job_id: 'j-1', pipeline: 'enrich_users', status: 'started', state: 'completed', records: 20, depth: 2, error: null }
+    api.db.history = history({ lineage: { [RUN]: [node] } })
+    run(api, {}, { child_pipelines: { counts: { started: 1 }, runs: [child(1, { state: null })] } })
+    const mend = api.fail('GET', /\/lineage$/, 503)
+    await page.clock.install()
+    await open(page, `/executions?run=${RUN}&view=lineage`, server)
+    const node1 = shown(page).locator('.lineage-node').nth(1)
+    await expect(node1).toContainText('c-1Could not be read')
+    await expect(node1.getByRole('link', { name: 'enrich_users' })).toBeVisible()
+    mend()
+    await page.clock.runFor(5_100)
+    await expect(node1).toContainText('c-1Completed')
+  })
+
+  test('that Postgres has deleted wait for the history to say whether it is on', async ({ page, api, server }) => {
+    api.db.history = history()
+    run(api, {}, { child_pipelines: { counts: { started: 1 }, runs: [child(1, { state: null })] } })
+    const mend = api.fail('GET', /\/analytics\/status$/, 502)
+    const release = server.hold('GET', /\/analytics\/status$/)
+    await page.clock.install()
+    await open(page, `/executions?run=${RUN}&view=lineage`, server)
+    const node1 = shown(page).locator('.lineage-node').nth(1)
+    await expect(node1).toContainText('c-1Reading…')
+    await expect(node1.getByRole('link')).toBeVisible()
+    release()
+    await expect(node1).toContainText('c-1Could not be read')
+    mend()
+    await page.clock.runFor(61_000)
+    // It is on, and does not have the run either.
+    await expect(node1).toContainText('No longer kept')
+    await expect(node1.getByRole('link')).toHaveCount(0)
+  })
+
   test('list the first of many', async ({ page, api, server }) => {
     run(api, {}, { child_pipelines: { counts: { started: 1431 }, runs: Array.from({ length: 100 }, (_, i) => child(i)) } })
     await open(page, `/executions?run=${RUN}&view=lineage`, server)
@@ -533,7 +631,7 @@ test.describe('Timeline', () => {
   test('of an open run: the hook has not run', async ({ page, api, server }) => {
     run(api, { triggered_by: 'api', started_at: ago(4), total_jobs: 1, jobs_dispatched: 1, jobs_completed: 0 })
     await open(page, `/executions?run=${RUN}&view=hooks`, server)
-    await expect.poll(() => said(page)).toEqual(['Execution created (POST /run)', 'Planning started: source split into jobs', 'Plan complete: 1 job in 2 checkpoints'])
+    await expect.poll(() => said(page)).toEqual(['Execution created (Manual / API)', 'Planning started: source split into jobs', 'Plan complete: 1 job in 2 checkpoints'])
     await expect(events(page).first().locator('.num')).toHaveText(/^\d{1,2} \w+ \d{4}, \d\d:\d\d:\d\d$/)
     await expect(hook(page)).toContainText('Hooks run once, when the execution ends. A hook error never changes the execution’s state.')
   })
@@ -541,7 +639,7 @@ test.describe('Timeline', () => {
   test('of a paused run whose plan is not whole', async ({ page, api, server }) => {
     run(api, { triggered_by: 'schedule', state: 'paused', plan_complete: false })
     await open(page, `/executions?run=${RUN}&view=hooks`, server)
-    await expect.poll(() => said(page)).toEqual(['Execution created (schedule)', 'Planning started: source split into jobs', 'Paused by operator'])
+    await expect.poll(() => said(page)).toEqual(['Execution created (Schedule)', 'Planning started: source split into jobs', 'Paused by operator'])
     await expect(events(page).last().locator('.num')).toHaveText('—')
   })
 
@@ -549,7 +647,7 @@ test.describe('Timeline', () => {
     run(api, { triggered_by: 'dlq', state: 'completed', total_jobs: 0, jobs_dispatched: 0, jobs_completed: 0, completed_at: ago(2), hooks_fired_at: ago(2), hooks_finished_at: ago(1) })
     await open(page, `/executions?run=${RUN}&view=hooks`, server)
     await expect.poll(() => said(page)).toEqual([
-      'Execution created (dlq)',
+      'Execution created (DLQ)',
       'Planning started: source split into jobs',
       'Plan complete: no jobs',
       'Execution completed',
@@ -557,6 +655,37 @@ test.describe('Timeline', () => {
       'Hook finished',
     ])
     await expect(hook(page)).toContainText('ResultReturned normally')
+  })
+
+  test('of a retried run: each end and each retry, and the jobs its plan made', async ({ page, api, server }) => {
+    const found = { state: 'failed', total_jobs: 5, jobs_completed: 3, jobs_failed: 2, jobs_running: 0, jobs_requeued: 2, records_requeued: 0, error_type: null }
+    const idle_periods = [
+      { ended_at: ago(50), reopened_at: ago(40), ...found },
+      { ended_at: ago(30), reopened_at: ago(20), ...found, state: 'completed', jobs_failed: 0, jobs_requeued: 0, records_requeued: 3 },
+    ]
+    const over = { triggered_by: null, state: 'completed' as const, created_at: ago(60), started_at: ago(59), total_jobs: 8, jobs_dispatched: 8, jobs_completed: 8, completed_at: ago(10) }
+    run(api, { ...over, idle_periods })
+    await open(page, `/executions?run=${RUN}&view=hooks`, server)
+    await expect.poll(() => said(page)).toEqual([
+      'Execution created (Manual / API)',
+      'Planning started: source split into jobs',
+      'Plan complete: 5 jobs in 2 checkpoints',
+      'Execution failed',
+      'Retried: all failed jobs',
+      'Execution completed',
+      'Retried: 3 failed records',
+      'Execution completed',
+    ])
+    // When the plan was complete is not stored.
+    await expect(events(page).nth(2).locator('.num')).toHaveText('—')
+    await expect(events(page).nth(3)).toHaveAttribute('data-tone', 'fail')
+    await expect(events(page).nth(4).locator('.num')).toHaveText(/^\d{1,2} \w+ \d{4}, \d\d:\d\d:\d\d$/)
+  })
+
+  test('of a run retried before its counts were kept: it makes up none', async ({ page, api, server }) => {
+    run(api, { state: 'completed', total_jobs: 8, jobs_dispatched: 8, jobs_completed: 8, completed_at: ago(1), idle_periods: [{ ended_at: ago(5), reopened_at: ago(4) }, { ended_at: ago(3), reopened_at: ago(2), state: 'failed', total_jobs: 8, jobs_completed: 7, jobs_failed: 1, jobs_running: 0, jobs_requeued: 0, records_requeued: 0, error_type: null }] })
+    await open(page, `/executions?run=${RUN}&view=hooks`, server)
+    await expect.poll(async () => (await said(page)).slice(2)).toEqual(['Plan complete', 'Execution ended', 'Retried', 'Execution failed', 'Retried', 'Execution completed'])
   })
 
   test('of a run whose hook failed: the tab says so', async ({ page, api, server }) => {
@@ -575,6 +704,7 @@ test.describe('Timeline', () => {
     await open(page, `/executions?run=${e.execution_id}&view=hooks`, server)
     await expect(events(page).last()).toContainText('on_execution_failed fired')
     await expect(hook(page)).toContainText('Finished—')
+    await expect(hook(page)).toContainText('ResultStill running')
   })
 
   for (const [hooks, text] of [

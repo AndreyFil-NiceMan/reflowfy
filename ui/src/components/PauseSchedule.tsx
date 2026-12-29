@@ -16,12 +16,14 @@ import { useToast } from './overlays'
 const many = (n: number) => plural(n, 'schedule')
 
 /** The form under a pause button. `pause` throws when it was refused: the form then stays, with what
- * was typed, for another try. */
-function PauseForm({ title, about, extra, button, children, onOpen, pause }: { title: string; about?: ReactNode; extra?: ReactNode; button: ReactElement; children: ReactNode; onOpen?: () => void; pause: (reason: string) => Promise<void> }) {
+ * was typed, for another try. `resume`: what the button does instead, once there is nothing to pause. */
+function PauseForm({ title, about, extra, button, children, onOpen, pause, resume }: { title: string; about?: ReactNode; extra?: ReactNode; button: ReactElement; children: ReactNode; onOpen?: () => void; pause: (reason: string) => Promise<void>; resume?: () => void }) {
   const toast = useToast()
   const [open, setOpen] = useState(false)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
+  // Paused, here or by someone else: there is nothing left to ask.
+  if (open && resume) setOpen(false)
   const length = [...reason.trim()].length
   const tooLong = length > REASON_MAX
   const submit = (e: FormEvent) => {
@@ -36,6 +38,7 @@ function PauseForm({ title, about, extra, button, children, onOpen, pause }: { t
     <Popover
       open={open}
       onOpenChange={(o) => {
+        if (o && resume) return resume()
         setOpen(o)
         if (o) {
           setReason('')
@@ -43,7 +46,9 @@ function PauseForm({ title, about, extra, button, children, onOpen, pause }: { t
         }
       }}
     >
-      <PopoverTrigger render={button}>{children}</PopoverTrigger>
+      <PopoverTrigger render={button} {...(resume && { 'aria-haspopup': undefined, 'aria-expanded': undefined })}>
+        {children}
+      </PopoverTrigger>
       <PopoverContent align="end" className="w-80 p-4">
         <form className="grid gap-4" onSubmit={submit}>
           <PopoverTitle>{title}</PopoverTitle>
@@ -81,8 +86,10 @@ function PauseForm({ title, about, extra, button, children, onOpen, pause }: { t
   )
 }
 
-/** `others`: how many more schedules of its pipeline are active, which the same click can pause. */
-export function PauseSchedule({ schedule: s, others, button, children }: { schedule: Schedule; others: number; button: ReactElement; children: ReactNode }) {
+/** Pause, or Resume once it is paused. One button for both: the one that was pressed keeps the focus.
+ * `others`: how many more schedules of its pipeline are active, which the same click can pause. */
+export function PauseSchedule({ schedule: s, others, button }: { schedule: Schedule; others: number; button: ReactElement }) {
+  const resume = useResume()
   const toast = useToast()
   const [all, setAll] = useState(false)
   return (
@@ -102,8 +109,9 @@ export function PauseSchedule({ schedule: s, others, button, children }: { sched
         const n = await pauseSchedules(s.pipeline_name, all ? null : s.schedule_name, reason)
         toast('ok', `${many(n)} paused. Manual runs still work.`)
       }}
+      resume={s.paused ? () => void resume(s) : undefined}
     >
-      {children}
+      {s.paused ? <Play /> : <Pause />} {s.paused ? 'Resume' : 'Pause'}
     </PauseForm>
   )
 }

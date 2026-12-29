@@ -1,0 +1,28 @@
+feature = "Live updates: a stream that takes the place of another goes on where that one was"
+no_plan = "a performance fix: the console was sent its 200 newest runs again, 170 KB, for each run opened or closed. It adds the small option `?after=<id>` of GET /events, and the `resumed` event that answers it"
+
+[[cover]]
+what = """Each executions event of GET /events has an id. A stream opened with after=<that id> is sent
+a resumed event and then only the rows that changed since; when the feed cannot say what those are
+(another manager's id, a feed that stopped meanwhile, a changed row that is no longer followed) it
+begins with every row, as before. The console names the id when it opens or closes a run, and not
+after a time without a stream (`ui/src/api/events.ts`, `store.ts`; tests in
+`ui/tests/unit/liveUpdates.test.ts` and `ui/tests/e2e/api/connection.spec.ts`)."""
+crosses = "nothing"
+source = [
+    "reflowfy/reflow_manager/live_feed.py",
+    "reflowfy/reflow_manager/event_routes.py",
+    "reflowfy/api/event_routes.py",
+]
+unit = [
+    "tests/unit/test_live_feed.py::TestGoingOn::test_only_what_changed_since_is_sent",
+    "tests/unit/test_live_feed.py::TestGoingOn::test_a_change_that_can_no_longer_be_told_begins_it_again",
+    "tests/unit/test_live_feed.py::TestGoingOn::test_an_id_this_feed_did_not_give_begins_it_again",
+    "tests/unit/test_api_event_routes.py::test_where_to_go_on_from_is_passed_on",
+]
+e2e = [
+    "tests/e2e/test_live_updates.py::test_a_stream_in_place_of_another_is_sent_only_what_changed",
+]
+
+[cover.observability]
+none = "the same rows reach the console, fewer times: no outcome or decision about a run, and a stream that goes on says so itself in its resumed event"

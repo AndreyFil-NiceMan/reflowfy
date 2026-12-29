@@ -1,6 +1,6 @@
 import { jobsBetween } from '../../src/api/history'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
 import { errorGroup, errorHistory, execution, fakeApi, history, noApi, pipelineHistory } from './fakeApi'
 import { onSource, renderAt, titled } from './render'
@@ -398,6 +398,74 @@ describe('Overview live', () => {
     await waitFor(() => expect(within(timeline()).getByRole('button', { name: /^Completed/ })).toHaveTextContent('Completed 310'), { timeout: 3000 })
   })
 
+  describe('come back to', () => {
+    const state = (name: string) => within(timeline()).getByRole('button', { name: new RegExp(`^${name}`) })
+    const run = (id: string, minutes: number, over = {}) =>
+      execution({ execution_id: id, state: 'completed', created_at: ago(minutes), completed_at: ago(minutes - 0.5), jobs_completed: 1, total_jobs: 1, ...over })
+    /** 450 runs that ended and two older ones still open, all read, and then another page. */
+    async function left(opts?: Parameters<typeof fakeApi>[0]) {
+      const api = fakeApi(opts)
+      const open = { state: 'running', completed_at: null } as const
+      api.db.executions = [...Array.from({ length: 450 }, (_, i) => run(`r${String(i).padStart(4, '0')}`, 10 + i / 2)), run('ends', 300, open), run('goes', 301, open)]
+      // Neither the polls nor a run's own numbers: only the reads of the range tell of the old ones.
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+      api.fail('GET', /\/stats$/, 502)
+      const { router, user } = await renderAt('/')
+      await onSource('live')
+      await waitFor(() => expect(state('Completed')).toHaveTextContent('Completed 450'), { timeout: 3000 })
+      expect(state('Running')).toHaveTextContent('Running 2')
+      const read = () => api.sent('GET', /^\/executions$/).filter((c) => c.query.active_since)
+      return { api, router, user, read, go: (to: string) => act(() => router.navigate(to)) }
+    }
+
+    afterEach(() => void vi.useRealTimers())
+
+    it('reads what changed since, not every run again', async () => {
+      const { api, read, go } = await left()
+      expect(read()).toHaveLength(3)
+      await go('/system')
+      // One ends, one is purged, an old one is run again and one is new.
+      const again = { state: 'failed', completed_at: ago(0), jobs_failed: 1, jobs_completed: 0 } as const
+      api.db.executions = [run('new', 1), ...api.db.executions.flatMap((e) => (e.execution_id === 'goes' ? [] : e.execution_id === 'ends' ? [{ ...e, state: 'completed' as const, completed_at: ago(0) }] : e.execution_id === 'r0440' ? [{ ...e, ...again }] : [e]))]
+      await go('/')
+      expect(state('Completed')).toHaveTextContent(/Completed 45\d/)
+      await waitFor(() => expect(state('Running')).toHaveTextContent('Running 0'), { timeout: 3000 })
+      expect(state('Completed')).toHaveTextContent('Completed 451')
+      expect(state('Failed')).toHaveTextContent('Failed 1')
+      expect(read()).toHaveLength(4)
+    })
+
+    it('reads all of a longer range, which the last read did not reach', async () => {
+      const { api, read, go } = await left()
+      api.db.executions.push(run('older', 20 * 60))
+      await go('/system')
+      await go('/?last=86400000')
+      await waitFor(() => expect(state('Completed')).toHaveTextContent('Completed 451'), { timeout: 3000 })
+      expect(read()).toHaveLength(6)
+    })
+
+    it('reads all again after a while', async () => {
+      const { read, go } = await left()
+      await go('/system')
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000)
+      await go('/')
+      await waitFor(() => expect(read()).toHaveLength(6), { timeout: 3000 })
+      vi.mocked(Date.now).mockRestore()
+    })
+
+    it.each(['/', '/system'])('knows no run any more after signing out on %s', async (from) => {
+      sessionStorage.setItem('reflowfy.token', 's3cret')
+      const { read, go, user, router } = await left({ token: 's3cret' })
+      await go(from)
+      await user.click(screen.getByRole('link', { name: 'Sign out' }))
+      await waitFor(() => expect(router.state.location.pathname).toBe('/sign-in'))
+      const { signIn } = await import('../../src/api/store')
+      await act(() => signIn('s3cret'))
+      await go('/')
+      await waitFor(() => expect(read()).toHaveLength(6), { timeout: 3000 })
+    })
+  })
+
   it('says when the older runs cannot be read, and tries again', async () => {
     const api = fakeApi()
     const { user } = await renderAt('/')
@@ -534,9 +602,16 @@ describe('Overview with history', () => {
     api.db.history = history()
     api.db.executions = []
     api.db.purged = runs(2100, 24 * 60, 10)
-    await renderAt('/?last=2592000000')
+    const { router } = await renderAt('/?last=2592000000')
     await onSource('live')
     await waitFor(() => expect(timeline()).toHaveTextContent('2,000 runs · 35 days in view · runs back to'), { timeout: 10_000 })
+    // Come back to, it says so too, and reads only what is new.
+    const read = () => api.sent('GET', /^\/analytics\/executions$/).filter((c) => c.query.active_since).length
+    const before = read()
+    await act(() => router.navigate('/system'))
+    await act(() => router.navigate('/?last=2592000000'))
+    await waitFor(() => expect(read()).toBe(before + 1), { timeout: 3000 })
+    await waitFor(() => expect(timeline()).toHaveTextContent('2,000 runs · 35 days in view · runs back to'), { timeout: 3000 })
   })
 })
 
@@ -562,7 +637,7 @@ describe('Overview counted by the history', () => {
     const { user } = await renderAt('/?last=604800000')
     await onSource('live')
     await waitFor(() => expect(jobs()).toHaveTextContent('Finished1,200same as the 7 days before'))
-    expect(jobs()).toHaveTextContent('Succeeded97.5%was 97.5%Failed attempts30')
+    expect(jobs()).toHaveTextContent('Succeeded97.5%was 97.5%Failed30')
     expect(row('orders_sync').querySelector('.rt-end')).toHaveTextContent('3097%')
     expect(row('enrich_users').querySelector('.rt-end')).toHaveTextContent('100%')
     await waitFor(() => expect(panel('Errors')).toHaveTextContent('SourceError'))
