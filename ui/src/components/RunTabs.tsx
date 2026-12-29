@@ -228,6 +228,8 @@ export function JobsTab({ e, list, unread, set }: { e: Execution; list: JobPage;
               <TableCell>
                 {underWay(j) ? null : j.error_type ? (
                   <span className="font-semibold text-fail">{j.error_type}</span>
+                ) : j.error_message ? (
+                  <span className="dim whitespace-normal">{j.error_message}</span>
                 ) : (j.stats.records_failed ?? 0) > 0 ? (
                   <span className="num text-fail">{plural(j.stats.records_failed ?? 0, 'record')} failed</span>
                 ) : j.stats.records_skipped > 0 ? (

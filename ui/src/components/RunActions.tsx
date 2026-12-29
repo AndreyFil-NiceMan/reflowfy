@@ -186,7 +186,10 @@ export function RunDialogs({ e, errors, act, asked, ask }: { e: Execution; error
           second. Jobs already running{e.stats_read && ` (${num(e.jobs.running)})`} cannot be interrupted and will finish, so a few more records may
           still arrive.
         </p>
-        <p>This cannot be undone. A cancelled execution can not be resumed; start a new run instead.</p>
+        <p>
+          A cancelled execution cannot be resumed, and its cancelled jobs will not run. Jobs that failed can still be retried. For the rest,
+          start a new run.
+        </p>
       </Dialog>
 
       <Dialog

@@ -6,7 +6,7 @@
 import { ApiError, api, call, serverNow, type Query } from './client'
 import { stringify, TypedNumber } from '../lib/exactJson'
 import { noRoute, schedulesOf } from '../lib/pipelines'
-import { isOpen } from '../lib/states'
+import { isOpen, isOver } from '../lib/states'
 import type * as A from './schema'
 import { JOB_STATES } from './types'
 import type {
@@ -161,7 +161,7 @@ export function toSchedule(r: A.ScheduleRow, executions: Execution[]): Schedule 
 /** A row of `GET /analytics/executions` (a live run from Postgres or a finished one from
  * ClickHouse) as the list draws any run: it carries the counts of `GET /executions` under the
  * same names. */
-export function fromHistory(r: A.HistoryExecution, prev: Execution | undefined, scheduled: Set<string>, dlq: Set<string>): Execution {
+export function fromHistory(r: A.HistoryExecution, prev: Execution | undefined, scheduled: Set<string>, dlq: Set<string>, watched = false): Execution {
   return toExecution(
     {
       ...r,
@@ -177,12 +177,23 @@ export function fromHistory(r: A.HistoryExecution, prev: Execution | undefined, 
     prev,
     scheduled,
     dlq,
+    watched,
   )
 }
 
+/** The jobs a cancelled or failed run left to finish: those /stats counted once it had ended, less
+ * the ones that ended since. What it counted while the run was open says nothing of its end. */
+function stillRunning(prev: Execution | undefined, rest: number): number {
+  if (!prev || !isOver(prev.state)) return 0
+  const { pending, dispatched, running, cancelled } = prev.jobs
+  return Math.min(running, Math.max(0, rest - pending - dispatched - cancelled))
+}
+
 /** A row of `GET /executions`. The list carries finished-job counts only; the in-flight split
- * comes from `/stats` once the execution is open (`withStats`). */
-export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.ExecutionRow['runtime_params'] }, prev: Execution | undefined, scheduled: Set<string>, dlq: Set<string>): Execution {
+ * comes from `/stats` once the execution is open (`withStats`). `watched`: its `/stats` goes on being
+ * read, so what that says of a run that ended does not go stale: a running job can end as cancelled,
+ * which no row tells. */
+export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.ExecutionRow['runtime_params'] }, prev: Execution | undefined, scheduled: Set<string>, dlq: Set<string>, watched = false): Execution {
   const id = r.execution_id
   const state = r.state
   const planned = r.plan_complete ?? (r.total_jobs > 0 || state === 'completed')
@@ -195,18 +206,20 @@ export function toExecution(r: A.ExecutionSummary & { runtime_params?: A.Executi
   const finished = completed + failed + deduplicated
   const rest = Math.max(0, total - finished)
   const open = isOpen(state)
-  // What is in flight is only in /stats: keep what it last said, as far as jobs are left.
-  const running = open ? Math.min(prev?.jobs.running ?? 0, rest) : 0
-  const dispatched = open ? Math.min(prev?.jobs.dispatched ?? 0, rest - running) : 0
+  // What is in flight, and what was cancelled, is only in /stats: keep what it last said, as far as
+  // jobs are left.
+  const kept = open ? Math.min(prev?.jobs.cancelled ?? 0, rest) : 0
+  const running = open ? Math.min(prev?.jobs.running ?? 0, rest - kept) : watched ? stillRunning(prev, rest) : 0
+  const dispatched = open ? Math.min(prev?.jobs.dispatched ?? 0, rest - kept - running) : 0
   const jobs: Record<JobState, number> = {
     completed,
     failed,
     deduplicated,
     running,
     dispatched,
-    pending: open ? rest - running - dispatched : 0,
-    // The row does not count them: what is left of a run that ended was cancelled with it.
-    cancelled: open ? 0 : rest,
+    pending: open ? rest - kept - running - dispatched : 0,
+    // What is left of a run that ended was cancelled with it.
+    cancelled: open ? kept : rest - running,
   }
   const parent = r.parent_execution_id ?? null
   const hooks =
@@ -393,7 +406,8 @@ export function toJob(r: A.JobRow): Job {
           r.attempts > 0 && started && ended
           ? Date.parse(ended) - Date.parse(started)
           : null,
-    error_type: s.error_type ?? (r.error_message ? splitError(r.error_message).type : null),
+    // Without a type, the message of a cancelled job says why it stopped: it did not fail.
+    error_type: s.error_type ?? (r.error_message && r.state !== 'cancelled' ? splitError(r.error_message).type : null),
     error_message: r.error_message ?? null,
     error_traceback: r.error_traceback ?? null,
     source: sliceOf(r.job_payload),

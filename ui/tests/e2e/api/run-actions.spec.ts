@@ -116,6 +116,8 @@ test.describe('cancel', () => {
     const ask = dialog(page, 'Cancel this execution?')
     await expect(ask).toContainText('Jobs no worker has started (4) are marked cancelled')
     await expect(ask).toContainText('Jobs already running (2) cannot be interrupted')
+    await expect(ask).toContainText('cannot be resumed, and its cancelled jobs will not run. Jobs that failed can still be retried.')
+    await expect(ask).not.toContainText('cannot be undone')
     await ask.getByRole('button', { name: 'Keep running' }).click()
     await expect(ask).toBeHidden()
     await button(page, 'Cancel').click()

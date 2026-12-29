@@ -409,4 +409,33 @@ describe('polling', () => {
     await answer(waiting[0])
     expect(run()).toBe('cancelled')
   })
+
+  it.each(['with', 'without'])('says that jobs of a cancelled run still run only while it is on the screen, %s the stream', async (how) => {
+    const api = fakeApi()
+    if (how === 'with') api.streams = []
+    const over = Object.assign(api.db.executions[0], { state: 'cancelled', total_jobs: 10, jobs_completed: 2, jobs_failed: 0, completed_at: ago(1) })
+    api.db.stats.set('e-run-0001', stats(over, { jobs_pending: 0, jobs_running: 3, jobs_cancelled: 5 }))
+    vi.resetModules()
+    const store = await import('../../src/api/store')
+    const hook = renderHook(() => store.useStore((s) => s))
+    stop = store.start()
+    await waitFor(() => expect(hook.result.current.loaded).toBe(true))
+    const jobs = () => hook.result.current.executions.find((e) => e.execution_id === 'e-run-0001')!.jobs
+    const told = async () => {
+      await pass(3_100)
+      if (how === 'with') await send(last(api.streams!), 'executions', [row(over)])
+    }
+    const page = renderHook(() => store.useWatchExecution('e-run-0001'))
+    await waitFor(() => expect(jobs().running).toBe(3))
+    // Only the list goes on answering.
+    const back = api.fail('GET', /\/stats$/, 502)
+    await told()
+    expect(jobs()).toMatchObject({ running: 3, cancelled: 5 })
+    back()
+
+    // They end as cancelled once the panel is closed: no list row tells that.
+    page.unmount()
+    await told()
+    expect(jobs()).toMatchObject({ running: 0, cancelled: 8 })
+  })
 })
