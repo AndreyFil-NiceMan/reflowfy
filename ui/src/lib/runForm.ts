@@ -269,7 +269,9 @@ export interface RunForm {
   params: Record<string, unknown>
   options: RunOptions
   parsed: unknown[] | null
-  /** Forget what was typed for one pipeline or run, before another is filled in. */
+  /** Forget what was typed for one pipeline, before another's parameters are filled in. */
+  clearParams: () => void
+  /** The same before another run is filled in, which brings its limits too. */
   clear: () => void
 }
 
@@ -381,6 +383,10 @@ export function useRunForm(p: Pipeline | undefined, from: Prefill | undefined, l
     params,
     options: { rate_limit: jobs.value, record_rate_limit: perMinute.value, reason: reason.trim() || null },
     parsed: read.records,
+    clearParams: () => {
+      setTyped(({ rate, recordRate, reason }) => ({ values: {}, rate, recordRate, reason }))
+      setTouched(false)
+    },
     clear: () => {
       setTyped((t) => ({ values: {}, reason: t.reason }))
       setTouched(false)

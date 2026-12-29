@@ -148,6 +148,39 @@ describe('The DLQ on the mock', () => {
     expect(screen.getByLabelText(/^Reason/)).toHaveValue('same again')
   })
 
+  it('keeps the limits when a pipeline is chosen after them, and drops only the parameters of the one left', async () => {
+    noApi()
+    const { user } = await renderAt('/dlq')
+    await onSource('mock')
+    await openForm(user)
+    await user.type(screen.getByLabelText(/Job rate limit/), '30')
+    await user.type(screen.getByLabelText(/Record rate limit/), '900')
+    await pick(user, screen.getByLabelText('Pipeline'), /\/returns_backfill$/)
+    expect(screen.getByLabelText(/Job rate limit/)).toHaveValue('30')
+    expect(screen.getByLabelText(/Record rate limit/)).toHaveValue('900')
+    fireEvent.change(screen.getByLabelText(/^from_day/), { target: { value: '2026-05-05' } })
+
+    await pick(user, screen.getByLabelText('Pipeline'), /\/customer_sync$/)
+    await pick(user, screen.getByLabelText('Pipeline'), /\/returns_backfill$/)
+    expect(screen.getByLabelText(/^from_day/)).not.toHaveValue('2026-05-05')
+    expect(screen.getByLabelText(/Job rate limit/)).toHaveValue('30')
+  })
+
+  it('changes nothing when the same pipeline or the same run is chosen again', async () => {
+    noApi()
+    const { user } = await renderAt('/dlq')
+    await onSource('mock')
+    await openForm(user)
+    const run = new RegExp(shortId(EXECUTIONS[0].execution_id))
+    await pick(user, screen.getByLabelText(/^Copy from an execution/), run)
+    fireEvent.change(screen.getByLabelText(/^from_day/), { target: { value: '2026-05-05' } })
+    await pick(user, screen.getByLabelText('Pipeline'), /\/returns_backfill$/)
+    expect(screen.getByLabelText(/^from_day/)).toHaveValue('2026-05-05')
+    expect(screen.getByLabelText(/^Copy from an execution/)).toHaveTextContent(run)
+    await pick(user, screen.getByLabelText(/^Copy from an execution/), run)
+    expect(screen.getByLabelText(/^from_day/)).toHaveValue('2026-05-05')
+  })
+
   it.each(['Cancel', 'Close'])('asks before %s discards what was typed in the form', async (button) => {
     noApi()
     const { user } = await renderAt('/dlq')
