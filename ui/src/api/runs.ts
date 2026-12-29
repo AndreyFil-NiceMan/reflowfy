@@ -7,7 +7,7 @@ import { isOpen } from '../lib/states'
 import type { Bucket, Totals, Window } from '../lib/timeline'
 import { DAY, HOUR, MIN, floorTo, jobsIn } from '../lib/timeline'
 import { errorsFromManager, errorsOf, type ErrorRow } from './errorRows'
-import { call, serverNow } from './client'
+import { call, isSignedOut, onDropToken, serverNow } from './client'
 import * as historyRead from './history'
 import * as live from './live'
 import { useMaxRangeDays, useStore } from './store'
@@ -16,6 +16,8 @@ import { useHistory } from './useHistory'
 
 /** The rows of a page, and the most pages one window reads: a wider one shows its newest runs. */
 const PAGE = 200
+/** A page may come every 50 ms: the runs are drawn at most this often while they do. */
+const DRAWN_MS = 500
 const MOST_PAGES = 10
 /** From this long on, the history counts a window's jobs (by the hour) and those before it. */
 const LONG = DAY
@@ -43,6 +45,23 @@ interface Read {
   error: string | null
   /** How many times the store had lost a run when this was asked for. */
   losses: number
+  /** When it was asked for, by the server's clock: each run is as it was then, or later. */
+  at: number
+  history: boolean
+}
+
+/** The last whole read, for a page that is come back to soon: only what changed since is read then. */
+let kept: { read: Read; left: number } | null = null
+const KEPT_MS = 10 * MIN
+onDropToken(() => void (kept = null))
+const keptRead = () => (kept && Date.now() - kept.left < KEPT_MS ? kept.read : null)
+
+/** What of `last` still stands between `lo` and `hi`, to which the runs open or ended since are added:
+ * the ended ones, for one that was open is among those, or purged. Null: it does not reach that far. */
+function standing(last: Read, lo: number, hi: number, history: boolean): Map<string, Execution> | null {
+  const whole = last.since <= lo || hi - lo > (last.hi - last.lo) * 0.8
+  if (last.history !== history || last.lo > lo || last.hi < Math.min(hi, last.at - MIN) || !whole) return null
+  return new Map([...last.runs].filter(([, e]) => e.completed_at !== null && Date.parse(e.completed_at) >= lo))
 }
 
 export interface RunsRead {
@@ -80,7 +99,19 @@ export function useRuns([from, to]: Window, now: number): RunsRead {
   const asked = useStore((s) => s.history_asked)
   const history = useStore((s) => s.source === 'live' && s.history !== null)
   const reach = useReach()
-  const [read, setRead] = useState<Read | null>(null)
+  // What the first read here adds to; shown until then.
+  const [back] = useState(keptRead)
+  const [read, setRead] = useState<Read | null>(back && { ...back, done: false })
+  const last = useRef(back)
+  useEffect(() => {
+    if (read?.done && read.error === null) last.current = read
+  }, [read])
+  useEffect(
+    () => () => {
+      kept = last.current && !isSignedOut() ? { read: last.current, left: Date.now() } : null
+    },
+    [],
+  )
   const [attempt, setAttempt] = useState(0)
 
   // A little before the window too, so a small move back needs no read.
@@ -124,14 +155,21 @@ export function useRuns([from, to]: Window, now: number): RunsRead {
     let again: number | undefined
     // Zooming with the wheel passes through many windows: the one it stops at is read.
     const t = window.setTimeout(() => {
-      const runs = new Map<string, Execution>()
-      const earliest = Math.max(lo, serverNow() - reach)
-      const base = { lo, hi, runs, error: null, losses }
+      const at = serverNow()
+      const earliest = Math.max(lo, at - reach)
+      const known = last.current === back && back && standing(back, lo, hi, history)
+      const runs = known || new Map<string, Execution>()
+      const base = { lo, hi, runs, error: null, losses, at, history }
+      // A minute more than since then: the server's clock is known to about a second.
+      const changed = known ? Math.max(earliest, back.at - MIN) : earliest
       let since = hi
-      readPages(earliest, hi, serverNow() - reach, history, (rows, more) => {
+      let drawn = -Infinity
+      readPages(changed, hi, at - reach, history, (rows, more) => {
         if (!alive) return false
         for (const e of rows) runs.set(e.execution_id, e)
-        since = more && rows.length ? createdAt(rows[rows.length - 1]) : lo
+        since = Math.max(more && rows.length ? createdAt(rows[rows.length - 1]) : lo, known ? back.since : lo)
+        if (Date.now() - drawn < DRAWN_MS) return true
+        drawn = Date.now()
         // What was on the screen stays until the last page.
         setRead((last) => ({ ...base, runs: new Map([...(last?.runs ?? []), ...runs]), since, done: false }))
         return true

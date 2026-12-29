@@ -3,7 +3,7 @@ import { Pause, Search } from 'lucide-react'
 import { useStore } from '../api/store'
 import type { Schedule } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
-import { Empty, StateBadge, useNow } from '../components/bits'
+import { Empty, StateBadge, TimeText } from '../components/bits'
 import { Segmented } from '../components/controls'
 import { PauseSchedule } from '../components/PauseSchedule'
 import { RunLink } from '../components/RunLink'
@@ -24,7 +24,6 @@ export function Schedules() {
   // Not before the API has said so: a question it has not answered is no "off".
   const historyOff = useStore((s) => s.history_asked && !s.history_unread && s.history === null)
   const runs = useStore((s) => s.executions)
-  const now = useNow(1000)
   const [address, changeAddress] = useAddressParams()
   const [q, setQ] = useState('')
   const [filter, setFilter] = useState<'all' | 'active' | 'paused'>('all')
@@ -109,7 +108,7 @@ export function Schedules() {
                         </span>
                       ) : (
                         <span className="num">
-                          in {countdown(s.next_run_at, now)} <span className="ml-1.5 text-muted-foreground">{dayClock(s.next_run_at)}</span>
+                          in <TimeText of={s.next_run_at} as={countdown} /> <span className="ml-1.5 text-muted-foreground"><TimeText of={s.next_run_at} as={dayClock} /></span>
                         </span>
                       )}
                     </TableCell>
@@ -119,11 +118,11 @@ export function Schedules() {
                       ) : last || !historyOff ? (
                         <RunLink id={s.last_execution_id} className="inline-flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
                           {last && <StateBadge state={last} />}
-                          <span className="dim">{ago(s.last_run_at, now)}</span>
+                          <span className="dim"><TimeText of={s.last_run_at ?? ''} as={ago} /></span>
                         </RunLink>
                       ) : (
                         // Without a state Postgres has deleted the run, and no other store has it.
-                        <span className="dim">{ago(s.last_run_at, now)}, no longer kept</span>
+                        <span className="dim"><TimeText of={s.last_run_at ?? ''} as={ago} />, no longer kept</span>
                       )}
                     </TableCell>
                     {/* The pause form is a child of the cell for React, so its clicks come through here too. */}
@@ -138,7 +137,7 @@ export function Schedules() {
         )}
       </Card>
 
-      <SchedulePanel asked={asked} schedule={open} now={now} onOpen={show} onClose={() => show(null)} />
+      <SchedulePanel asked={asked} schedule={open} onOpen={show} onClose={() => show(null)} />
     </>
   )
 }

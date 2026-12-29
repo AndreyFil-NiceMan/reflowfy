@@ -246,11 +246,23 @@ export function useLoaded(key: unknown, ms = 350): boolean {
   return loaded
 }
 
-/** The time now, by the server's clock: what it is compared with was written by that one. */
-export function useNow(intervalMs = 1000): number {
+const movedOn = (now: number, next: number, least: number) => (Math.abs(next - now) < least && new Date(next).getDate() === new Date(now).getDate() ? now : next)
+
+/** The time now, by the server's clock: what it is compared with was written by that one. For what
+ * is drawn to scale it stays as it is until it is `least` ms off, or another day; words need `useTicking`. */
+export function useNow(intervalMs = 1000, least = 0): number {
   const [now, setNow] = useState(() => serverNow())
+  const latest = useRef(least)
   useEffect(() => {
-    const t = window.setInterval(() => setNow(serverNow()), intervalMs)
+    latest.current = least
+    // Zoomed in, a pixel is less time than it was.
+    if (least > 0) setNow((now) => movedOn(now, serverNow(), least))
+  }, [least])
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      const next = serverNow()
+      setNow((now) => movedOn(now, next, latest.current))
+    }, intervalMs)
     return () => window.clearInterval(t)
   }, [intervalMs])
   return now
@@ -258,11 +270,15 @@ export function useNow(intervalMs = 1000): number {
 
 const tickers = new Set<() => void>()
 let ticking: number | undefined
+let tickedAt = serverNow()
 
-/** One clock for every TimeText, however many there are. */
+/** One clock for every `useTicking`, however many there are. */
 function onTick(tick: () => void) {
   tickers.add(tick)
-  ticking ??= window.setInterval(() => tickers.forEach((t) => t()), 1000)
+  ticking ??= window.setInterval(() => {
+    tickedAt = serverNow()
+    tickers.forEach((t) => t())
+  }, 1000)
   return () => {
     tickers.delete(tick)
     if (tickers.size > 0) return
@@ -271,10 +287,26 @@ function onTick(tick: () => void) {
   }
 }
 
+const never = () => () => undefined
+
+/** The time of the last tick. It stands still in between: React asks again after each render, and
+ * would go on rendering for an answer that is new each time. While nothing ticks it is set here. */
+function lastTick(): number {
+  const now = serverNow()
+  if (ticking === undefined && Math.abs(now - tickedAt) >= 1000) tickedAt = now
+  return tickedAt
+}
+
+/** What `say` makes of the time now, by the server's clock: asked each second (not when `ticks` is
+ * false), and only another answer draws the component again. */
+export function useTicking<T extends string | number | null>(say: (now: number) => T, ticks = true): T {
+  return useSyncExternalStore(ticks ? onTick : never, () => say(lastTick()))
+}
+
 /** A time in words that go on with the clock ("4 min ago"): `as` words it, and only a change of the
  * words draws it again. What stands around it need not be drawn for that. */
 export function TimeText({ of, as }: { of: string; as: (iso: string, now: number) => string }) {
-  return useSyncExternalStore(onTick, () => as(of, serverNow()))
+  return useTicking((now) => as(of, now))
 }
 
 const PARAM_SHOWN = 40

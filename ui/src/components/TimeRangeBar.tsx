@@ -19,6 +19,7 @@ import {
 } from '../lib/timeline'
 import { useAddressParams } from '../lib/addressParams'
 import { tooFarBack } from '../lib/range'
+import { useNow } from './bits'
 import { Tip } from './Tip'
 import { Later } from './Later'
 import { calendar } from './parts'
@@ -49,8 +50,11 @@ const MOST_STEPS = 50
 const OWN = ['last', 'from', 'to']
 const ownOf = (params: URLSearchParams) => new URLSearchParams([...params].filter(([k]) => OWN.includes(k))).toString()
 
+/** How long a pixel of the range is, about, and at most how far the clock may stay behind. */
+const pixelOf = (range: Range) => Math.min((windowOf(range, 0)[1] - windowOf(range, 0)[0]) / 1000, 30_000)
+
 /** The range in view. The address holds it, so Back from a run returns to the same zoom. */
-export function useTimeRange(now: number, reach: number): TimeRange {
+export function useTimeRange(reach: number): TimeRange {
   const [params, change] = useAddressParams()
   const [range, setRange] = useState(() => rangeFromSearch(params))
   const [past, setPast] = useState<Range[]>([])
@@ -83,6 +87,8 @@ export function useTimeRange(now: number, reach: number): TimeRange {
     return () => window.clearTimeout(t)
   }, [range, change])
 
+  // Every bar moves with the clock, so it goes on only when that is seen.
+  const now = useNow(5000, pixelOf(range))
   const following = 'last' in range && range.last <= reach + DAY / 24
   // At the edge of what is kept it moves with the clock, a minute at a time: each place is read anew.
   const window_: Window = 'from' in range ? clampWindow([range.from, range.to], floorTo(now, MIN), reach) : windowOf(following ? range : DEFAULT_RANGE, now)
