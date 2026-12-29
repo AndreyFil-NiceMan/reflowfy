@@ -688,8 +688,11 @@ export const read = {
     return { errors: (await call('GET /stats/errors', none, { query: { since, parts: 24, pipeline: pipeline || null } })).groups }
   },
   /** One status at a time: the route's newest rows of all of them can leave out a run that still waits. */
-  dlq: (status: A.DLQJobResponse['status']) => call('GET /dlq/jobs', none, { query: { status_filter: status, limit: status === 'pending' ? 500 : 200 } }),
-  archive: () => call('GET /archive/jobs', none, { query: { limit: 200 } }),
+  dlq: (status: A.DLQJobResponse['status']) => call('GET /dlq/jobs', none, { query: { status_filter: status, limit: status === 'pending' ? 500 : 200, compact: 'true' } }),
+  archive: () => call('GET /archive/jobs', none, { query: { limit: 200, compact: 'true' } }),
+  /** One of either list, with its pushed records, which the lists only count. */
+  queued: (j: ArchivedDlqJob): Promise<A.DLQJobResponse | A.ArchivedRun> =>
+    j.outcome === 'failed' ? call('GET /archive/jobs/{job_id}', { job_id: j.job_id }) : call('GET /dlq/jobs/{job_id}', { job_id: j.job_id }),
   health: () => call('GET /system/health', none).then(toHealth),
   /** `GET /analytics/status`; null from a deployment with analytics off (the route is a 404). */
   historyStatus: async (): Promise<A.AnalyticsStatus | null> => {

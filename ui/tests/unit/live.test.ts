@@ -564,8 +564,8 @@ describe('read', () => {
     expect((await live.read.dlq('pending')).jobs).toHaveLength(1)
     expect((await live.read.dlq('completed')).jobs).toHaveLength(0)
     expect(api.sent('GET', /^\/dlq\/jobs$/).map((c) => c.query)).toEqual([
-      { status_filter: 'pending', limit: '500' },
-      { status_filter: 'completed', limit: '200' },
+      { status_filter: 'pending', limit: '500', compact: 'true' },
+      { status_filter: 'completed', limit: '200', compact: 'true' },
     ])
     expect((await live.read.archive()).jobs).toEqual([])
   })
