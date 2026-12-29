@@ -391,6 +391,24 @@ class TestDLQRetryAndArchive:
         stats = client.get("/stats/dlq", params={"pipeline_name": REQUIRED}).json()
         assert stats["total_archived"] >= 1
 
+    def test_the_lists_count_pushed_records_when_asked_to(self, client: httpx.Client, dlq: Any):
+        records = [{"id": n} for n in range(30)]
+        queued = dlq({"needed": "listed", "records": records})
+        given_up = dlq({"records": records})
+        for _ in range(given_up["max_retries"]):
+            assert client.post(f"/dlq/jobs/{given_up['id']}/dispatch").status_code == 400
+
+        for path, job_id in (("/dlq/jobs", queued["id"]), ("/archive/jobs", given_up["id"])):
+
+            def listed(**params: Any) -> Any:
+                query = {"pipeline_name": REQUIRED, "limit": 500, **params}
+                jobs = client.get(path, params=query).json()["jobs"]
+                return next(j["job_payload"]["records"] for j in jobs if j["id"] == job_id)
+
+            assert listed() == records
+            assert listed(compact=True) == {"count": 30}
+            assert client.get(f"{path}/{job_id}").json()["job_payload"]["records"] == records
+
     def test_dispatching_a_job_twice_is_a_400(self, client: httpx.Client, dlq: Any):
         job_id = dlq({"needed": "twice"})["id"]
         first = client.post(f"/dlq/jobs/{job_id}/dispatch")
