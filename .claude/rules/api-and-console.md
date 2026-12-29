@@ -139,7 +139,7 @@ through `FORWARDED`, which reads a whole answer first).
   never overwrites it (`pushedSince`).
 - What the 15 s poll leaves out (`store.ts`) while the stream goes on: `/pipelines` and `/config`,
   which only another API changes, and the list of runs; each every 5 minutes (`RARELY_MS`). After any
-  gap (a hidden tab, a stream that broke off) it may be another API, so `returned()` reads them all;
+  gap (a hidden tab, a stream that broke off or began afresh) it may be another API, so `returned()` reads them all;
   without a stream nothing tells of a restart, so every poll does. The day's errors are read only
   while the Errors page shows them (`useDay`), and dropped with it. An action answers before the lists
   are read again: what must not be pressed until they show it waits for `listsRead()`.

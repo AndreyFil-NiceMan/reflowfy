@@ -147,7 +147,10 @@ export const newestFirst = (a: Execution, b: Execution) => Date.parse(b.created_
 
 function onEvent(event: LiveEvent) {
   // Asked to go on, it began again: what the stream before it told of may have ended since.
-  if (resuming && event.name !== 'resumed') followed.clear()
+  if (resuming && event.name !== 'resumed') {
+    followed.clear()
+    returned()
+  }
   resuming = false
   if (event.name === 'resumed') return
   pushes += 1

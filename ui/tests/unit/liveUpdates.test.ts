@@ -486,7 +486,11 @@ describe('a stream that takes the place of another', () => {
     await send(last(streams), 'resumed', {})
     await send(last(streams), 'execution', { ...stats(execution({})), jobs_running: 5 })
     const before = lists(api)
-    await pass(16_000)
+    // The list is read only every 5 minutes while the stream goes on, as its comments say it does.
+    for (let i = 0; i < 16; i++) {
+      last(streams).raw(': keep-alive\n\n')
+      await pass(20_000)
+    }
     expect(lists(api)).toBeGreaterThan(before)
     expect(ids(state())).toContain('e-ancient-01')
 
@@ -502,9 +506,8 @@ describe('a stream that takes the place of another', () => {
   it('that begins again instead has said which older runs are still open', async () => {
     const { state, streams, page } = await opened()
     await send(last(streams), 'executions', [row({})], 'ba4.1')
-    expect(ids(state())).toContain('e-ancient-01')
-    await pass(16_000)
-    expect(ids(state())).not.toContain('e-ancient-01')
+    // It may be another API, so the lists are read at once.
+    await waitFor(() => expect(ids(state())).not.toContain('e-ancient-01'))
     page.unmount()
     await waitFor(() => expect(last(streams).after).toBe('ba4.1'))
   })
