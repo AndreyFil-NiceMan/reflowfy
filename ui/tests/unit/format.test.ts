@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ago, clock, countdown, cronText, dayClock, dayWord, duration, fullTime, isIdOf, num, pct, plural, short, shortId, stepModeLabel, triggerLabel } from '../../src/lib/format'
+import { ago, clock, countdown, cronText, dayClock, dayWord, duration, fullTime, isIdOf, num, pct, plural, rate, short, shortId, stepModeLabel, triggerLabel } from '../../src/lib/format'
 
 const NOON = new Date(2026, 11, 17, 12, 0, 0)
 
@@ -88,7 +88,7 @@ describe('times', () => {
   it('says how long ago, or how long until', () => {
     const now = NOON.getTime()
     const before = (s: number) => new Date(now - s * 1000).toISOString()
-    expect(ago(null)).toBe('—')
+    expect(ago(null, now)).toBe('—')
     expect(ago(before(0.2), now)).toBe('1s ago')
     expect(ago(before(30), now)).toBe('30s ago')
     expect(ago(before(600), now)).toBe('10 min ago')
@@ -97,7 +97,6 @@ describe('times', () => {
     expect(ago(before(4 * 3600 + 600), now)).toBe('4 h ago')
     expect(ago(before(3 * 86400), now)).toBe('3 d ago')
     expect(ago(new Date(now + 120_000).toISOString(), now)).toBe('in 2 min')
-    expect(ago(before(30))).toBe('30s ago')
   })
 
   it('counts down to a time, never below zero', () => {
@@ -107,7 +106,17 @@ describe('times', () => {
     expect(countdown(after(42), now)).toBe('42s')
     expect(countdown(after(600), now)).toBe('10 min')
     expect(countdown(after(3600 + 5 * 60), now)).toBe('1 h 05')
-    expect(countdown(after(42))).toBe('42s')
+  })
+})
+
+describe('rate', () => {
+  it('is rounded down, so 100% means that nothing failed', () => {
+    expect(rate(null)).toBe('—')
+    expect(rate(1)).toBe('100%')
+    expect(rate(29_999 / 30_000)).toBe('99.9%')
+    expect(rate(0.9996)).toBe('99.9%')
+    // Products that come out just under their number.
+    for (let n = 0; n <= 1000; n++) expect(rate(n / 1000)).toBe(`${n / 10}%`)
   })
 })
 

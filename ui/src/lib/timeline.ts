@@ -26,6 +26,8 @@ export const DEFAULT_RANGE = { last: 6 * HOUR } satisfies Range
 const AHEAD = 1 / 6
 /** The closest zoom. */
 export const SHORTEST = 2 * MIN
+/** Zoomed in as far as it goes. */
+export const isClosest = ([from, to]: Window) => to - from <= SHORTEST * 1.01
 /** The furthest ahead a window may reach. */
 const FURTHEST_AHEAD = 5 * DAY
 
@@ -45,8 +47,11 @@ export function clampWindow([from, to]: Window, now: number, back: number): Wind
 /** Zoomed by `factor` (under 1: in), `at` staying where it is on the screen. */
 export const zoomed = ([from, to]: Window, factor: number, at: number): Window => [at - (at - from) * factor, at + (to - at) * factor]
 
+/** The same range, but for what the arithmetic of a move rounds off. */
+export const sameRange = (a: Range, b: Range) => ('last' in a ? 'last' in b && a.last === b.last : 'from' in b && Math.abs(a.from - b.from) < 1 && Math.abs(a.to - b.to) < 1)
+
 /** The last time a Date can hold. */
-const LAST_DATE = 8.64e15
+export const LAST_DATE = 8.64e15
 
 /** The range as the address keeps it (`?last=…`, `?from=…&to=…`), so Back returns to it. */
 export function rangeFromSearch(q: URLSearchParams): Range {

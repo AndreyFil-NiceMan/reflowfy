@@ -1,6 +1,6 @@
 // What one schedule does, when it runs next and how its last runs went.
 import { Link } from 'react-router-dom'
-import { ArrowUpRight, CalendarClock, CalendarOff, Pause, Play } from 'lucide-react'
+import { ArrowUpRight, CalendarClock, CalendarOff, Pause } from 'lucide-react'
 import { useExecutionPage, useStore } from '../api/store'
 import { EVERY_RUN } from '../api/executionQuery'
 import type { Schedule } from '../api/types'
@@ -78,9 +78,7 @@ function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Sch
               Resume all {alsoPaused + 1}
             </Button>
           )}
-          <Button size="sm" onClick={() => resume(s)}>
-            <Play /> Resume
-          </Button>
+          <PauseSchedule key="pause" schedule={s} others={0} button={<Button size="sm" />} />
         </Alert>
       ) : (
         <Alert className="flex items-center gap-3">
@@ -89,9 +87,8 @@ function Details({ s, now, onOpen }: { s: Schedule; now: number; onOpen: (s: Sch
             <AlertTitle className="num">Runs in {countdown(s.next_run_at, now)}</AlertTitle>
             <AlertDescription className="num">{dayClock(s.next_run_at)}</AlertDescription>
           </div>
-          <PauseSchedule schedule={s} others={beside('active')} button={<Button variant="outline" size="sm" />}>
-            <Pause /> Pause
-          </PauseSchedule>
+          {/* The key of the one above, so that it stays the same button. */}
+          <PauseSchedule key="pause" schedule={s} others={beside('active')} button={<Button variant="outline" size="sm" />} />
         </Alert>
       )}
 

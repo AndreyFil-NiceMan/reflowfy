@@ -1,5 +1,6 @@
 // Pausing and resuming a schedule, from its row or its panel: a small form under the button, not a dialog over the page.
-import { useState, type FormEvent, type ReactElement, type ReactNode } from 'react'
+import { useState, type FormEvent, type ReactElement } from 'react'
+import { Pause, Play } from 'lucide-react'
 import { failure, pauseSchedules, resumeSchedules } from '../api/store'
 import type { Schedule } from '../api/types'
 import { num, plural } from '../lib/format'
@@ -13,13 +14,17 @@ import { useToast } from './overlays'
 
 const many = (n: number) => plural(n, 'schedule')
 
-/** `others`: how many more schedules of its pipeline are active, which the same click can pause. */
-export function PauseSchedule({ schedule: s, others, button, children }: { schedule: Schedule; others: number; button: ReactElement; children: ReactNode }) {
+/** Pause, or Resume once it is paused. One button for both: the one that was pressed keeps the focus.
+ * `others`: how many more schedules of its pipeline are active, which the same click can pause. */
+export function PauseSchedule({ schedule: s, others, button }: { schedule: Schedule; others: number; button: ReactElement }) {
+  const resume = useResume()
   const toast = useToast()
   const [open, setOpen] = useState(false)
   const [reason, setReason] = useState('')
   const [all, setAll] = useState(false)
   const [busy, setBusy] = useState(false)
+  // Paused, here or by someone else: there is nothing left to ask.
+  if (open && s.paused) setOpen(false)
   const length = [...reason.trim()].length
   const tooLong = length > REASON_MAX
   const pause = (e: FormEvent) => {
@@ -41,6 +46,7 @@ export function PauseSchedule({ schedule: s, others, button, children }: { sched
     <Popover
       open={open}
       onOpenChange={(o) => {
+        if (o && s.paused) return void resume(s)
         setOpen(o)
         if (o) {
           setReason('')
@@ -48,7 +54,17 @@ export function PauseSchedule({ schedule: s, others, button, children }: { sched
         }
       }}
     >
-      <PopoverTrigger render={button}>{children}</PopoverTrigger>
+      <PopoverTrigger render={button} {...(s.paused && { 'aria-haspopup': undefined, 'aria-expanded': undefined })}>
+        {s.paused ? (
+          <>
+            <Play /> Resume
+          </>
+        ) : (
+          <>
+            <Pause /> Pause
+          </>
+        )}
+      </PopoverTrigger>
       <PopoverContent align="end" className="w-80 p-4">
         <form className="grid gap-4" onSubmit={pause}>
           <PopoverTitle>

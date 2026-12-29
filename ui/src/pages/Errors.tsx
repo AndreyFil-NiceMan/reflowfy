@@ -1,11 +1,12 @@
 import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowRight } from 'lucide-react'
+import { serverNow } from '../api/client'
 import { errorsFromManager } from '../api/errorRows'
 import { errorsExplorer } from '../api/errorsOfRuns'
 import * as historyRead from '../api/history'
 import { useHistory } from '../api/useHistory'
-import { useDayOnOpen, useMaxRangeDays, useStore } from '../api/store'
+import { useDay, useMaxRangeDays, useStore } from '../api/store'
 import { RunLink } from '../components/RunLink'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, Skeleton, Spark } from '../components/bits'
@@ -57,7 +58,7 @@ export function Errors() {
   const [params, change] = useAddressParams()
   const range = (Object.keys(RANGE_HOURS) as RangeKey[]).find((r) => r === params.get('range')) ?? '24h'
   const pipeline = params.get('pipeline') ?? ''
-  useDayOnOpen(pipeline)
+  useDay(pipeline, known && !history)
   // Live: the manager's grouping of the last 24 hours, once it answered about this pipeline.
   const live = useStore((s) => s.source === 'live')
   const day = useStore((s) => (s.day_of === pipeline ? s.day : null))
@@ -90,6 +91,7 @@ export function Errors() {
   const rows = answered ?? []
   const loaded = answered !== null || error !== null
   const trend = rows.some((r) => r.series.length > 0)
+  const now = serverNow()
   // Without history nothing counts every attempt.
   const counted = rows.some((r) => r.failures !== null)
   const totalJobs = rows.reduce((a, r) => a + r.failed_jobs, 0)
@@ -180,8 +182,8 @@ export function Errors() {
                       <PipelinesHit names={r.pipelines} />
                     </TableCell>
                     <TableCell className="num">
-                      <span>last {ago(r.last_seen)}</span>
-                      <span className="sub">first {ago(r.first_seen)} · {plural(r.affected_runs, 'run')}</span>
+                      <span>last {ago(r.last_seen, now)}</span>
+                      <span className="sub">first {ago(r.first_seen, now)} · {plural(r.affected_runs, 'run')}</span>
                     </TableCell>
                     <TableCell className="text-right">
                       {r.sample && (

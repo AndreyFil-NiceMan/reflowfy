@@ -380,7 +380,8 @@ function mockPassing(all: Execution[], f: ExecutionFilters, now: number, but?: '
       one('triggers', f.triggers, [e.triggered_by ?? '']) &&
       one('jobs', f.jobs, byJobs(e)) &&
       (!f.id || isIdOf(e.execution_id, f.id.toLowerCase())) &&
-      (f.hours === null || Date.parse(e.created_at) >= now - f.hours * 3600_000),
+      (f.hours === null || Date.parse(e.created_at) >= now - f.hours * 3600_000) &&
+      (!f.between || (Date.parse(e.created_at) >= f.between[0] && Date.parse(e.created_at) < f.between[1])),
   )
 }
 

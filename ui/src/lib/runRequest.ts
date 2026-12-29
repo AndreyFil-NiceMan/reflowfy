@@ -2,7 +2,7 @@
 import { url } from '../api/client'
 import { foundBody, runRequest, scheduleBody } from '../api/live'
 import type { ExecutionMode, Pipeline } from '../api/types'
-import { stringify } from './exactJson'
+import { stringify, TypedNumber } from './exactJson'
 import { num, plural } from './format'
 import { noRoute } from './pipelines'
 import type { RunForm } from './runForm'
@@ -29,7 +29,7 @@ const BRIEF = 80
 /** A body in short: its own shape, with what is long in it cut to its size. */
 function brief(v: unknown, depth = 0): string {
   const text = stringify(v)
-  if (text.length <= BRIEF || typeof v === 'number') return text
+  if (text.length <= BRIEF || typeof v === 'number' || v instanceof TypedNumber) return text
   if (Array.isArray(v)) return `[… ${plural(v.length, 'item')}]`
   if (typeof v !== 'object' || v === null) return `"… ${num(text.length)} characters"`
   const entries = Object.entries(v)

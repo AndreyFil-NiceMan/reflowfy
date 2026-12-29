@@ -225,12 +225,13 @@ test.describe('with history', () => {
     api.db.day = { groups: [key] }
     const release = server.hold('GET', /^\/analytics\/status$/)
     await open(page, '/errors', server)
-    await expect.poll(() => asked(api).length).toBeGreaterThan(0)
     await expect(page.getByRole('main')).toContainText('Error types')
     await expect(summary(page)).toHaveText('reading')
     await expect(page.getByRole('main')).not.toContainText('Showing the last 24 hours')
     release()
     await expect(summary(page)).toHaveText('2 types · 7 failed jobs')
+    // Nor is Postgres asked for its hours, which nothing shows.
+    expect(asked(api)).toHaveLength(0)
   })
 
   test('offers the ranges that are kept', async ({ page, api, server }) => {

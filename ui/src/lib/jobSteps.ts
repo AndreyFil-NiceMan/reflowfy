@@ -16,12 +16,21 @@ export interface Attempt {
   error: { type: string; message: string } | null
   at: string | null
   trace_id: string | null
-  /** What came of a failed attempt that was not the last. */
+  /** What came of a failed attempt that was not the last; null too for one that only its trace
+   * names (`ranAgain`). */
   next: string | null
 }
 
-/** The row's stats are still an earlier run's: this one saves its own when it ends. */
-const underWay = (j: Job) => j.state === 'running' && j.stats.retry_count > 0
+/** The row's stats and error are still those of the attempt before, which failed: this one saves its
+ * own when it ends. A job sent in slices has no error between them, and its stats add up. */
+export const underWay = (j: Job) => j.state === 'running' && j.error_type !== null
+
+/** Who started the job again after an attempt no row names, from the `outcome` on its trace. */
+export function ranAgain(outcome: string | undefined): string {
+  if (outcome === 'retry_scheduled') return 'Retried by job_retry.'
+  if (outcome === 'failed') return 'Run again with “Retry failed jobs”.'
+  return 'The job ran again after this.'
+}
 
 /** Whether the last entry of the error history is the run the row itself describes. */
 function endsWithOwn(j: Job): boolean {
@@ -32,7 +41,7 @@ function endsWithOwn(j: Job): boolean {
 }
 
 /** Every attempt known of, newest first. `rows`: the job as it is now, or each finished run the
- * history holds, newest first. `traces`: the job's kept traces; one that no row names is of a run
+ * history holds, newest first. `traces`: the job's kept traces; one that no row names is of an attempt
  * from before "Retry failed jobs", which clears the row. */
 export function attemptsOf(rows: Job[], traces: TraceRef[] = []): Attempt[] {
   const found: Attempt[] = []
@@ -79,13 +88,13 @@ export function attemptsOf(rows: Job[], traces: TraceRef[] = []): Attempt[] {
     ...unnamed.map((t, i) => ({
       key: t.trace_id,
       // They come newest first; when each ran is only in its trace.
-      label: `Earlier run${unnamed.length > 1 ? ` ${unnamed.length - i}` : ''}${t.error_type ? ` · ${t.error_type}` : ''}`,
+      label: `Earlier attempt${unnamed.length > 1 ? ` ${unnamed.length - i}` : ''}${t.error_type ? ` · ${t.error_type}` : ''}`,
       own: null,
       failed: t.error_type !== null,
       error: t.error_type ? { type: t.error_type, message: '' } : null,
       at: null,
       trace_id: t.trace_id,
-      next: 'Run again with “Retry failed jobs”.',
+      next: null,
     })),
   ]
 }

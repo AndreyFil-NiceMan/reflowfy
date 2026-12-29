@@ -73,6 +73,27 @@ test.describe('the buttons beside the range', () => {
     await expect(button(page, 'Move forward in time')).toBeEnabled()
   })
 
+  test('take back only the steps that changed the range', async ({ page, server }) => {
+    await open(page, `/?from=${NOW - 6 * HOUR}&to=${NOW}`, server)
+    await page.getByRole('group', { name: /^Run timeline/ }).focus()
+    // Three steps to the edge, and three against it.
+    for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowRight')
+    await expect(range(page)).toHaveText('Today 10:00 to 16:00')
+    await expect(page).toHaveURL(new RegExp(`#/\\?from=${NOW - 2 * HOUR}&to=${NOW + 4 * HOUR}$`))
+    // The same quick range again is no step either.
+    for (let i = 0; i < 2; i++) {
+      await openMenu(page)
+      await menu(page).getByRole('button', { name: 'Last hour' }).click()
+    }
+    await expect(page).toHaveURL(/#\/\?last=3600000$/)
+    const undo = button(page, 'Back to the previous range')
+    for (const before of ['Today 10:00 to 16:00', 'Today 09:00 to 15:00', 'Today 07:30 to 13:30', 'Today 06:00 to 12:00']) {
+      await undo.click()
+      await expect(range(page)).toHaveText(before)
+    }
+    await expect(undo).toBeDisabled()
+  })
+
   test('say what they do under the pointer', async ({ page, server }) => {
     await open(page, '/', server)
     for (const name of ['Move back in time', 'Move forward in time', 'Zoom out', 'Zoom in']) {

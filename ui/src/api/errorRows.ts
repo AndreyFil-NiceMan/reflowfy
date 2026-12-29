@@ -57,7 +57,7 @@ export function toErrorRow(pipeline: string, e: A.ErrorTypeHistory): ErrorRow {
     affected_runs: e.runs,
     first_seen: e.first_seen,
     last_seen: e.last_seen,
-    sample: e.sample_job_id ? { execution_id: e.sample_execution_id, job_id: e.sample_job_id } : null,
+    sample: e.sample_job_id && e.sample_execution_id ? { execution_id: e.sample_execution_id, job_id: e.sample_job_id } : null,
     series: e.over_time,
     retried: !neverRetried(e.error_type),
   }

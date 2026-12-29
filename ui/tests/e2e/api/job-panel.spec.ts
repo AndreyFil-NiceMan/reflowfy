@@ -306,11 +306,26 @@ test('a retry under way does not show the last try as its own', async ({ page, a
     state: 'running',
     completed_at: null,
     error_message: 'ConnectionError: refused',
-    stats: { records_input: 50, error_type: 'ConnectionError', retry_count: 1, retry_scheduled: true, retry_in_seconds: 5, error_history: [{ type: 'ConnectionError', message: 'refused' }], steps: [step('add_tax')] },
+    stats: { records_input: 50, records_output: 20, duration_seconds: 7, error_type: 'ConnectionError', retry_count: 1, retry_scheduled: true, retry_in_seconds: 5, error_history: [{ type: 'ConnectionError', message: 'refused' }], steps: [step('add_tax')] },
   })
   await expect(drawer.getByRole('group', { name: 'Attempts of this job' }).getByRole('button')).toHaveText(['Attempt 2, last', 'Attempt 1'])
   await expect(errorOf(drawer)).toHaveCount(0)
   await expect(steps(page)).toContainText('Running now. Its steps are saved when it ends.')
+  await expect(drawer.locator('.job-outcome')).toContainText('Running')
+  await expect(drawer.locator('.job-outcome')).not.toContainText(/7s|fetched/)
+  await page.getByRole('button', { name: 'Close' }).click()
+  await expect(page.getByRole('tabpanel').getByRole('row', { name: /j-0001/ }).getByRole('cell')).toHaveText([/j-0001/, 'Running', '—', 'running', ''])
+})
+
+test('a job sent in slices shows what it sent so far while the next one runs, also after a retry', async ({ page, api, server }) => {
+  const drawer = await show(page, api, server, {
+    state: 'running',
+    completed_at: null,
+    stats: { records_input: 1000, records_output: 300, parked: true, records_left: 700, retry_count: 1, error_history: [{ type: 'ConnectionError', message: 'refused' }] },
+  })
+  await expect(drawer).toContainText('1,000 fetched · 300 sent · 700 to send')
+  await page.getByRole('button', { name: 'Close' }).click()
+  await expect(page.getByRole('tabpanel').getByRole('row', { name: /j-0001/ })).toContainText('1,000 → 300')
 })
 
 test('the attempts are numbered by how many there were, though only the last errors are kept', async ({ page, api, server }) => {
@@ -481,6 +496,23 @@ test('a job of another page is read by itself, and followed while it runs', asyn
   await page.clock.runFor(10_000)
   // It ended: nothing more to follow.
   expect(reads()).toBe(read)
+})
+
+test('a job that leaves the list behind its panel keeps open what the reader opened', async ({ page, api, server }) => {
+  const e = api.db.executions.find((x) => x.execution_id === RUN)!
+  const row = jobRow({ state: 'running', completed_at: null })
+  api.db.jobs.set(RUN, [row])
+  await open(page, `/executions?run=${RUN}&view=jobs&jstate=running&job=${JOB}`, server)
+  await panel(page).getByRole('button', { name: /^Job details/ }).click()
+  const release = server.hold('GET', /\/jobs\/j-0001$/)
+  Object.assign(row, { state: 'completed', completed_at: ago(0), stats: { records_input: 9, records_output: 9 } })
+  e.jobs_completed += 1
+  await expect.poll(() => api.sent('GET', /\/jobs\/j-0001$/).length).toBe(1)
+  await expect(steps(page)).toContainText('Running now')
+  await expect(said(panel(page), 'Job ID')).toBeVisible()
+  release()
+  await expect(panel(page)).toContainText('9 fetched · 9 sent')
+  await expect(said(panel(page), 'Job ID')).toBeVisible()
 })
 
 test('a job that is not in the run says so', async ({ page, api, server }) => {

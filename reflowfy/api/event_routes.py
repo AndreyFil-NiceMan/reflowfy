@@ -52,10 +52,17 @@ async def _relay(client: httpx.AsyncClient, answer: httpx.Response) -> AsyncGene
 @router.get("/events", response_class=StreamingResponse)
 async def events(
     execution: Optional[str] = Query(None, description="An execution whose stats to send too"),
+    after: Optional[str] = Query(
+        None,
+        max_length=64,
+        description="The id of the last executions event of a stream this one takes the place of: "
+        "only what changed since is sent, after a resumed event, where that is known",
+    ),
 ) -> Response:
     """The executions as they change, as server-sent events: ``executions`` (rows of
     ``GET /executions``) and, with ``execution``, ``execution`` (its stats)."""
-    query: Dict[str, str] = {"execution": execution} if execution else {}
+    asked = {"execution": execution, "after": after}
+    query: Dict[str, str] = {name: value for name, value in asked.items() if value}
     client = httpx.AsyncClient(
         base_url=manager_url(),
         timeout=httpx.Timeout(10.0, read=SILENCE_SECONDS),

@@ -15,6 +15,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Query
 
+from reflowfy.api.gzipped import GzippedRoute
 from reflowfy.api.manager_client import Area, forward
 from reflowfy.contracts import (
     ErrorGroup,
@@ -27,7 +28,7 @@ from reflowfy.contracts.requests import SHORT_FORWARD_TIMEOUT_SECONDS, ChangeRat
 
 logger = logging.getLogger("reflowfy.api.execution_routes")
 
-router = APIRouter(tags=["executions"])
+router = APIRouter(tags=["executions"], route_class=GzippedRoute)
 
 _AREA = Area(logger, "execution_manager_unreachable", "Executions are unavailable")
 _PASSED_ON = {404, 409, 422}

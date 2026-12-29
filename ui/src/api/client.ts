@@ -17,6 +17,13 @@ export function dropToken() {
   wanted = true
 }
 
+let askSignIn: () => void = () => undefined
+/** How the console goes to its sign-in page when the token is refused. Its router does it: an address
+ * changed past it is one it cannot stop a Back to, over a form that holds something. */
+export function onRefused(go: () => void) {
+  askSignIn = go
+}
+
 /** How far the server's clock is ahead of this computer's, in ms, as its answers say. */
 let ahead = 0
 
@@ -127,10 +134,9 @@ export async function api<T>(route: string, call: Call = {}): Promise<T> {
   }
   // Only what was sent is refused: a token stored since (a sign-in) is another one.
   if (res.status === 401 && call.token === undefined && token === sessionStorage.getItem(TOKEN_KEY)) {
-    // The token was revoked or rotated: back to sign-in, once. In place of the page, which Back
-    // would only leave again.
+    // The token was revoked or rotated.
     dropToken()
-    if (!location.hash.startsWith('#/sign-in')) location.replace(`#/sign-in?to=${encodeURIComponent(location.hash.slice(1) || '/')}`)
+    askSignIn()
   }
   // An API that answers without a token wants none.
   if (res.ok && !token) wanted = false
