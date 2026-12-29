@@ -22,6 +22,11 @@ export function System() {
   const syncedAt = useStore((s) => s.synced_at)
   const { level, history, telemetry } = useLevel()
   const known = useLevelKnown()
+  const levelUnread = useStore((s) => s.history_unread)
+  /** Why the level is not known; null once it is. */
+  const noLevel = !known ? 'reading' : levelUnread ? 'could not be read' : null
+  const listed = useStore((s) => s.loaded)
+  const pollError = useStore((s) => s.poll_error)
   const now = useNow(1000)
   const health = useStore((s) => s.health)
   const busy = executions.filter((e) => e.state === 'running').length
@@ -58,7 +63,7 @@ export function System() {
           <p>Is the platform itself healthy: services, the history sync, and each process.</p>
         </div>
         <div className="actions">
-          {known && <Badge variant="secondary">{LEVEL_LABEL[level]}</Badge>}
+          {noLevel === null && <Badge variant="secondary">{LEVEL_LABEL[level]}</Badge>}
         </div>
       </div>
 
@@ -84,8 +89,8 @@ export function System() {
               : mock
                 ? `${Math.min(6, busy)} busy · 6 partitions`
                 : 'the manager has not said'} />
-        <Stat name="DLQ depth" value={num(dlq.length + unreadDlq)} note={`${unreadDlq > 0 ? 'at least ' : ''}${num(due)} due now`} />
-        <Stat name="Log lines dropped · 24 h" value={dropped === null ? '—' : num(dropped)} bad={Boolean(dropped)} note={!known ? 'reading' : !telemetry
+        <Stat name="DLQ depth" value={listed ? num(dlq.length + unreadDlq) : '—'} note={listed ? `${unreadDlq > 0 ? 'at least ' : ''}${num(due)} due now` : pollError ? 'could not be read' : 'reading'} />
+        <Stat name="Log lines dropped · 24 h" value={dropped === null ? '—' : num(dropped)} bad={Boolean(dropped)} note={noLevel ?? (!telemetry
               ? 'needs telemetry'
               : day24.error
                 ? 'could not be read'
@@ -93,8 +98,8 @@ export function System() {
                   ? (day24.data?.reason ?? 'reading')
                   : dropped
                     ? 'Elasticsearch was slower than the logs, or down'
-                    : 'none was lost'} />
-        <Stat name="History sync lag" value={history ? `${worstLag} s` : '—'} note={!known ? 'reading' : !history ? 'analytics off' : syncError ? `last pass failed: ${syncError}` : 'every 10 s, plus a nudge when a run ends'} />
+                    : 'none was lost')} />
+        <Stat name="History sync lag" value={history ? `${worstLag} s` : '—'} note={noLevel ?? (!history ? 'analytics off' : syncError ? `last pass failed: ${syncError}` : 'every 10 s, plus a nudge when a run ends')} />
       </div>
 
       <Card render={<section />} aria-labelledby="h-sync">
@@ -132,7 +137,7 @@ export function System() {
             </TableBody>
           </Table>
         ) : (
-          <NeedsLevel need="history">Runs older than about a day are purged from Postgres and not kept anywhere.</NeedsLevel>
+          <NeedsLevel need="history">{!levelUnread && 'Runs older than about a day are purged from Postgres and not kept anywhere.'}</NeedsLevel>
         )}
       </Card>
 

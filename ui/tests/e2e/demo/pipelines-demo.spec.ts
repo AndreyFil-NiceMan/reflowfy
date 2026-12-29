@@ -42,9 +42,9 @@ test('a pipeline shows its flow, configuration and history', async ({ page }) =>
 
   await tab(page, /^Performance/).click()
   await expect(section(page, 'Slowest steps').getByRole('row')).toHaveCount(6)
-  await expect(section(page, 'Job attempts per day')).toContainText(/\d attempts · /)
+  await expect(section(page, 'Jobs ended per day')).toContainText(/\d jobs · /)
   await page.getByRole('group', { name: 'Time range' }).getByRole('button', { name: '24 h' }).click()
-  await expect(section(page, 'Job attempts per hour')).toBeVisible()
+  await expect(section(page, 'Jobs ended per hour')).toBeVisible()
 })
 
 test('one without parameters, and one that takes records, say so', async ({ page }) => {

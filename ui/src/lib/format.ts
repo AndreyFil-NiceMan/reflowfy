@@ -60,7 +60,8 @@ export function duration(ms: number): string {
   return `${h}h ${String(m % 60).padStart(2, '0')}m`
 }
 
-export function ago(iso: string | null, now = Date.now()): string {
+/** `now`, here and in `countdown`: the server's, as `serverNow` has it. The clock of this computer may be off. */
+export function ago(iso: string | null, now: number): string {
   if (!iso) return '—'
   const diff = now - Date.parse(iso)
   const future = diff < 0
@@ -77,7 +78,7 @@ export function ago(iso: string | null, now = Date.now()): string {
   return future ? `in ${v}` : `${v} ago`
 }
 
-export function countdown(iso: string, now = Date.now()): string {
+export function countdown(iso: string, now: number): string {
   const s = Math.max(0, Math.round((Date.parse(iso) - now) / 1000))
   if (s < 60) return `${s}s`
   const m = Math.floor(s / 60)
@@ -102,7 +103,8 @@ export function pct(part: number, whole: number): number {
 
 /** A rate of `/analytics/*` (0 to 1); a dash when nothing ran. Rounded down, so 100% means all of them. */
 export function rate(value: number | null): string {
-  return value === null ? '—' : `${Math.floor(Math.round(value * 10_000) / 10) / 10}%`
+  // The little added is for a product that comes out just under its number (0.57 * 100 is 56.999…).
+  return value === null ? '—' : `${Math.floor(value * 1000 + 1e-9) / 10}%`
 }
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
@@ -162,3 +164,6 @@ export function stepModeLabel(mode: string): string {
       return mode
   }
 }
+
+/** Up to three names, or the first two and how many more there are. */
+export const fewNames = (names: string[]) => (names.length > 3 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : names.join(', '))

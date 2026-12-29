@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { ago, errorHistory, execution, history, listedPipeline, pipelineHistory, type FakeApi } from '../../fake/api'
+import { ago, errorHistory, execution, history, historyJob, listedPipeline, pipelineHistory, purgedRun, type FakeApi } from '../../fake/api'
 import { expect, open, test, titled, toast } from '../fixtures'
 
 const section = (page: Page, name: string) => page.getByRole('region', { name, exact: true })
@@ -93,6 +93,82 @@ test.describe('The overview', () => {
     await open(page, '/pipelines/orders_sync', server)
     await expect(page.locator('[data-slot=alert]')).toContainText(/1 job failed in the last run\s*See the errors/)
   })
+
+  test('names the errors of a last run that only the history holds, and none it cannot know', async ({ page, api, server }) => {
+    const last = execution({ execution_id: 'e-hist-1', state: 'failed', total_jobs: 4, jobs_completed: 1, jobs_failed: 3, created_at: ago(30), completed_at: ago(29), error_message: '3 of 4 jobs failed; see /executions/e-hist-1/errors' })
+    const failed = ['TimeoutError', 'KeyError', 'KeyError'].map((error_type, i) => historyJob({ job_id: `j-${i}`, outcome: 'failed', error_type, error_message: `${error_type}: message ${i}` }))
+    api.db.executions = []
+    api.db.purged = [last]
+    api.db.history = history({ runs: { 'e-hist-1': { ...purgedRun(), jobs: failed } } })
+    await open(page, '/pipelines/orders_sync', server)
+    const alert = page.locator('[data-slot=alert]')
+    await expect(alert).toContainText(/3 jobs failed in the last run, most with KeyError\s*message 1\s*See the errors/)
+
+    // The history lost one of the three.
+    failed.pop()
+    await page.reload()
+    await expect(alert).toContainText(/3 jobs failed in the last run\s*See the errors/)
+    await expect.poll(() => api.sent('GET', /^\/analytics\/executions\/e-hist-1\/jobs$/).length).toBeGreaterThan(1)
+    await expect(alert).toContainText(/3 jobs failed in the last run\s*See the errors/)
+  })
+})
+
+test('does not take an old failed run for the last one, once Postgres has purged that', async ({ page, api, server }) => {
+  // Without history: only the schedule still knows of the run that went well after it.
+  api.db.executions = [execution({ execution_id: 'e-old', state: 'failed', jobs_failed: 1, created_at: ago(60 * 24 * 5), completed_at: ago(60 * 24 * 5 - 1) })]
+  Object.assign(api.db.schedules[0], { last_execution_id: 'sched-gone', last_triggered_at: ago(60 * 25) })
+  await open(page, '/pipelines/orders_sync', server)
+  await expect(section(page, 'Recent runs')).toContainText('Failed')
+  await expect(fact(page, 'Last run')).toHaveText(['1 d ago', 'No longer kept'])
+  await expect(fact(page, 'A run takes')).toHaveText(['1m 00s', 'the last run kept'])
+  await expect(page.locator('[data-slot=alert]')).toHaveCount(0)
+})
+
+test('takes a run that only the history still lists for the last one, by when it ended', async ({ page, api, server }) => {
+  const day = 60 * 24
+  api.db.executions = []
+  // The newest one was over before the long one that began earlier: the history names the last to end.
+  api.db.purged = [
+    execution({ execution_id: 'e-new', state: 'failed', jobs_failed: 2, triggered_by: 'schedule', created_at: ago(10 * day), completed_at: ago(10 * day - 3) }),
+    execution({ execution_id: 'e-long', state: 'completed', created_at: ago(10 * day + 60), completed_at: ago(10 * day - 60) }),
+  ]
+  const known = (of: (typeof api.db.purged)[number]) => history({ pipelines: [pipelineHistory('orders_sync', { last_run_at: of.completed_at, last_state: of.state })] })
+  for (const last of api.db.purged) {
+    api.db.history = known(last)
+    await open(page, '/pipelines/orders_sync', server)
+    await page.reload()
+    await expect(fact(page, 'Last run')).toHaveText(['10 d ago', /schedule/i])
+    await expect(page.locator('[data-slot=alert]')).toContainText('2 jobs failed in the last run')
+  }
+  // Alone, it is also the one that says how long a run takes.
+  api.db.purged = api.db.purged.slice(0, 1)
+  api.db.history = known(api.db.purged[0])
+  await page.reload()
+  await expect(fact(page, 'A run takes')).toHaveText(['3m 00s', 'the last run'])
+})
+
+test('an address with a tab there is not opens the overview', async ({ page, server }) => {
+  await open(page, '/pipelines/orders_sync?tab=nope', server)
+  await expect(tab(page, /^Overview/)).toHaveAttribute('aria-selected', 'true')
+  await expect(section(page, 'What a job does')).toBeVisible()
+})
+
+test('a long name stays clear of the buttons, in the panel and in the form that runs it', async ({ page, api, server }) => {
+  const name = 'warehouse_orders_eu_west_to_salesforce_accounts_nightly_full_refresh_v2_production'
+  api.db.pipelines = [listedPipeline({ name })]
+  await open(page, `/pipelines/${name}`, server)
+  const panel = page.getByRole('dialog')
+  const run = panel.getByRole('link', { name: 'Run', exact: true })
+  // Measured at one moment: the panel slides in.
+  const titleOverRun = await panel.getByRole('heading', { name }).evaluate((title, button) => {
+    const words = document.createRange()
+    words.selectNodeContents(title)
+    return words.getBoundingClientRect().right - button!.getBoundingClientRect().left
+  }, await run.elementHandle())
+  expect(titleOverRun).toBeLessThanOrEqual(0)
+  await run.click()
+  const overPanel = await page.getByRole('button', { name: `Start ${name}` }).evaluate((start) => start.getBoundingClientRect().right - start.closest('[role=dialog]')!.getBoundingClientRect().right)
+  expect(overPanel).toBeLessThanOrEqual(0)
 })
 
 test.describe('Its runs', () => {
@@ -393,29 +469,32 @@ test.describe('Its performance', () => {
     api.db.history = history({ points: { jobs: [{ at: at(day), value: 40 }, { at: at(day - 2 * 86_400_000), value: 10 }], failures: [{ at: at(day), value: 4 }] } })
     await open(page, '/pipelines/orders_sync?tab=performance', server)
     await expect(section(page, 'Slowest steps').getByRole('row')).toHaveText([/^Step/, 'stampper record · 12 attempts900 ms40 ms1s4', 'add_taxbatch · 12 attempts12 ms3 ms20 ms—'])
-    const trend = section(page, 'Job attempts per day')
-    await expect(trend).toContainText('50 attempts · 4 failed')
-    await expect(trend.getByTitle(/: 40 attempts, 4 failed$/)).toHaveCount(1)
+    const trend = section(page, 'Jobs ended per day')
+    await expect(trend).toContainText('50 jobs · 4 failed')
+    await expect(trend.getByTitle(/: 40 jobs, 4 failed$/)).toHaveCount(1)
     await expect(section(page, 'Top errors').getByRole('listitem')).toHaveText(['DestinationError4 jobsDestinationError: HTTP 503 Service Unavailable'])
     expect(api.sent('GET', /\/timeseries$/).at(-1)!.query).toMatchObject({ interval: '1d' })
 
     api.db.history.points = { jobs: [{ at: at(hour), value: 3 }] }
     await range(page, '24 h').click()
-    await expect(section(page, 'Job attempts per hour')).toContainText('3 attempts · 0 failed')
+    await expect(section(page, 'Jobs ended per hour')).toContainText('3 jobs · 0 failed')
     expect(api.sent('GET', /\/timeseries$/).at(-1)!.query).toMatchObject({ interval: '1h' })
     await range(page, '30 days').click()
-    await expect(section(page, 'Job attempts per day')).toBeVisible()
+    await expect(section(page, 'Jobs ended per day')).toBeVisible()
     await section(page, 'Top errors').getByRole('link', { name: 'All errors' }).click()
-    await expect(page).toHaveURL(/#\/errors$/)
+    await expect(page).toHaveURL(/#\/errors\?pipeline=orders_sync&range=30d$/)
   })
 
   test('shows at most four errors, and says when there is nothing to show', async ({ page, api, server }) => {
-    api.db.history = history({ errors: { orders_sync: ['A', 'B', 'C', 'D', 'E'].map((t) => errorHistory({ error_type: `${t}Error`, failed_jobs: 1 })) } })
+    // The route puts first what was retried most; the error that failed most jobs must not be cut off.
+    const retried = ['A', 'B', 'C', 'D'].map((t) => errorHistory({ error_type: `${t}Error`, failures: 11, failed_jobs: 1 }))
+    api.db.history = history({ errors: { orders_sync: [...retried, errorHistory({ error_type: 'KeyError', failures: 9, failed_jobs: 9 })] } })
     await open(page, '/pipelines/orders_sync?tab=performance', server)
     await expect(section(page, 'Top errors').getByRole('listitem')).toHaveCount(4)
+    await expect(section(page, 'Top errors').getByRole('listitem').first()).toContainText('KeyError9 jobs')
     await open(page, '/pipelines/enrich_users?tab=performance', server)
     await expect(section(page, 'Slowest steps')).toContainText('No job ran a step in this range.')
-    await expect(section(page, 'Job attempts per day')).toContainText('0 attempts · 0 failed')
+    await expect(section(page, 'Jobs ended per day')).toContainText('0 jobs · 0 failed')
     await expect(section(page, 'Top errors')).toContainText('No failed job in this range.')
   })
 
@@ -434,7 +513,7 @@ test.describe('Its performance', () => {
     api.db.history = history()
     api.db.history.status.max_range_days = 1
     await open(page, '/pipelines/orders_sync?tab=performance', server)
-    await expect(section(page, 'Job attempts per hour')).toBeVisible()
+    await expect(section(page, 'Jobs ended per hour')).toBeVisible()
     await expect(range(page, '7 days')).toBeDisabled()
     await expect(range(page, '7 days')).toHaveAttribute('title', 'This deployment keeps 1 day of history')
     await tab(page, /^Overview/).click()

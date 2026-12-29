@@ -6,7 +6,7 @@ import { useMemo, useState } from 'react'
 import type { FoundRecords } from '../api/schema'
 import type { Pipeline, PipelineParameter, RunOptions } from '../api/types'
 import { dayOf, fieldText, isSent, momentOf, sentText } from './day'
-import { parse, stringify } from './exactJson'
+import { parseTyped, plain, stringify, TypedNumber } from './exactJson'
 import { num, plural } from './format'
 
 export type Values = Record<string, string | boolean>
@@ -38,10 +38,10 @@ export function masked(v: unknown): boolean {
 }
 
 /** As the API reads one: a run queued over it may say "false". */
-const asBool = (v: unknown) => (typeof v === 'string' ? !['false', 'f', 'no', 'n', 'off', '0', ''].includes(v.trim().toLowerCase()) : Boolean(v))
+const asBool = (v: unknown) => (typeof v === 'string' ? !['false', 'f', 'no', 'n', 'off', '0', ''].includes(v.trim().toLowerCase()) : Boolean(plain(v)))
 
 /** Whether an earlier run's value can stand in this field (the parameter may have changed since). */
-const fits = (x: PipelineParameter, v: unknown) => v !== undefined && v !== null && (typeof v !== 'object' || x.type === 'list' || x.type === 'dict')
+const fits = (x: PipelineParameter, v: unknown) => v !== undefined && v !== null && (typeof v !== 'object' || v instanceof TypedNumber || x.type === 'list' || x.type === 'dict')
 
 /** A parameter that is true or false. A bool with other choices is a list like any other. */
 export const isFlag = (x: PipelineParameter) => x.type === 'bool' && (!x.choices || (x.choices.length === 2 && x.choices.every((c) => typeof c === 'boolean')))
@@ -53,16 +53,18 @@ export const unsetBool = (x: PipelineParameter) => isFlag(x) && !x.required && x
 /** What a list of choices holds for one: its JSON, so that 1 and "1" stay apart. */
 export const choiceKey = (c: unknown) => stringify(c)
 
-/** A value as its field shows it: a moment on the reader's clock, the rest as `asText`. */
-export const shownText = (x: PipelineParameter, v: unknown) => (x.type === 'datetime' && isSent(String(v)) ? fieldText(new Date(String(v))) : asText(v))
+/** A value as its field shows it: a moment on the reader's clock, 10.0 as the 10 it is to an int,
+ * the rest as `asText`. */
+export const shownText = (x: PipelineParameter, v: unknown) =>
+  x.type === 'datetime' && isSent(String(v)) ? fieldText(new Date(String(v))) : asText(x.type === 'int' ? plain(v) : v)
 
 /** A choice as it reads: as JSON where its text alone is blank or could be another choice. */
 export const choiceLabel = (x: PipelineParameter, c: unknown) =>
   String(c).trim() === '' || x.choices!.filter((o) => String(o) === String(c)).length > 1 ? stringify(c) : String(c)
 
 /** The choice a value is, or names in text; one that is not offered (any more) stays its text. */
-function choiceValue(x: PipelineParameter, v: unknown): string {
-  const same = x.choices!.find((c) => stringify(c) === stringify(v)) ?? x.choices!.find((c) => String(c) === String(v))
+export function choiceValue(x: PipelineParameter, v: unknown): string {
+  const same = x.choices!.find((c) => stringify(c) === stringify(v)) ?? x.choices!.find((c) => String(plain(c)) === String(plain(v)))
   return same === undefined ? asText(v) : choiceKey(same)
 }
 
@@ -89,6 +91,13 @@ function initialValues(p: Pipeline, from: Record<string, unknown> | undefined): 
   return v
 }
 
+/** How many records a run pushed, by the records themselves or by the number kept of them. */
+export function recordCount(records: unknown): number | undefined {
+  if (Array.isArray(records)) return records.length
+  const count = isObject(records) ? (records as { count?: unknown }).count : undefined
+  return typeof count === 'number' ? count : undefined
+}
+
 /** The records of an earlier run, or why there are none to copy. A run keeps only their count; a
  * queued one keeps them. */
 function initialRecords(records: unknown): { text: string; note: string | null } {
@@ -96,20 +105,20 @@ function initialRecords(records: unknown): { text: string; note: string | null }
     if (masked(records)) return { text: '', note: 'These records held credentials, which are masked here. Paste them again.' }
     return { text: stringify(records, 2), note: null }
   }
-  const count = isObject(records) ? (records as { count?: unknown }).count : undefined
-  if (typeof count !== 'number') return { text: '', note: null }
+  const count = recordCount(records)
+  if (count === undefined) return { text: '', note: null }
   return { text: '', note: `That run pushed ${plural(count, 'record')}. Only their number is kept, so paste the records again.` }
 }
 
 function parseJson(s: string): unknown {
   try {
-    return parse(s)
+    return parseTyped(s)
   } catch {
     return undefined
   }
 }
 
-const isObject = (v: unknown) => typeof v === 'object' && v !== null && !Array.isArray(v)
+const isObject = (v: unknown) => typeof v === 'object' && v !== null && !Array.isArray(v) && !(v instanceof TypedNumber)
 
 function parameterError(x: PipelineParameter, v: string | boolean | undefined): string | null {
   if (isFlag(x)) return null
@@ -121,23 +130,28 @@ function parameterError(x: PipelineParameter, v: string | boolean | undefined): 
   if (x.type === 'date' && !dayOf(s)) return 'Enter a day that exists as YYYY-MM-DD, e.g. 2026-12-27.'
   if (x.type === 'datetime' && !momentOf(s)) return 'Enter a date and time that exist, e.g. 2026-12-27 17:30:00.'
   if (x.type === 'dict' && !isObject(parseJson(s))) return 'Enter a JSON object, e.g. {"region": "eu"}.'
-  if (x.type === 'list' && /^["[{]/.test(s) && !readItems(s)) return 'Not a valid JSON list, e.g. ["a", "b"].'
+  if (x.type === 'list' && !readList(s)) return 'Not a valid JSON list, e.g. ["a", "b"].'
   return null
 }
 
-/** The items of a list field that is written as JSON, brackets or not; null for words. */
-function readItems(s: string): unknown[] | null {
-  const list = parseJson(s)
-  if (Array.isArray(list)) return list
-  const items = parseJson(`[${s.replace(/,\s*$/, '')}]`)
-  if (!Array.isArray(items)) return null
-  return items.every((x) => ['number', 'bigint', 'string', 'object'].includes(typeof x) && x !== null) ? items : null
+/** One item between commas; undefined when it begins as JSON and is not. */
+function readItem(item: string): unknown {
+  const v = parseJson(item)
+  if (/^["[{]/.test(item)) return v
+  return v === undefined || v === null || typeof v === 'boolean' ? item : v
 }
 
 /** What a list field holds: a JSON list, or its items with commas between them. Numbers are
- * numbers and quoted text is text, as in JSON; anything else is words. */
-function readList(s: string): unknown[] {
-  return readItems(s) ?? s.split(',').map((w) => w.trim()).filter(Boolean)
+ * numbers and quoted text is text, as in JSON; anything else is words. Undefined when an item that
+ * begins as JSON is not. */
+function readList(s: string): unknown[] | undefined {
+  const list = parseJson(s)
+  if (Array.isArray(list)) return list
+  const json = parseJson(`[${s.replace(/,\s*$/, '')}]`)
+  if (Array.isArray(json) && json.every((x) => x !== null && typeof x !== 'boolean')) return json
+  // A comma inside quotes is part of its item.
+  const items = (s.match(/\s*"(?:[^"\\]|\\.)*"[^,]*|[^,]+/g) ?? []).map((w) => w.trim()).filter(Boolean).map(readItem)
+  return items.includes(undefined) ? undefined : items
 }
 
 /** JSON whose strings are in curly quotes, as phones and word processors type them, with straight
@@ -151,7 +165,7 @@ function readRecords(text: string): { records: unknown[] | null; error: string |
   if (!text.trim()) return no('Paste the records to push: a JSON list of objects or strings.')
   let j: unknown
   try {
-    j = parse(text)
+    j = parseTyped(text)
   } catch (e) {
     j = parseJson(straightQuotes(text))
     if (j === undefined) return no(`Not valid JSON: ${(e as Error).message}`)
@@ -165,7 +179,7 @@ function readRecords(text: string): { records: unknown[] | null; error: string |
 export function describeRecords(records: unknown[]): string {
   const counts = new Map<string, number>()
   for (const r of records) {
-    const kind = r === null ? 'null' : Array.isArray(r) ? 'list' : typeof r === 'bigint' ? 'number' : typeof r
+    const kind = r === null ? 'null' : Array.isArray(r) ? 'list' : typeof r === 'bigint' || r instanceof TypedNumber ? 'number' : typeof r
     counts.set(kind, (counts.get(kind) ?? 0) + 1)
   }
   const parts = [...counts].map(([k, n]) => `${num(n)} ${k}${n === 1 ? '' : 's'}`)
@@ -179,7 +193,8 @@ function coerce(x: PipelineParameter, v: string | boolean): unknown {
     const n = Number(v)
     return Number.isSafeInteger(n) ? n : /^\s*-?\d+\s*$/.test(String(v)) ? BigInt(String(v)) : n
   }
-  if (x.type === 'float') return Number(v)
+  // As it was typed; .5 and 007 are no JSON.
+  if (x.type === 'float') return parseJson(String(v)) ?? Number(v)
   if (x.type === 'list') return readList(String(v).trim())
   if (x.type === 'dict') return parseJson(String(v))
   if (x.type === 'date') return String(v).trim()
@@ -261,7 +276,9 @@ export interface RunForm {
   params: Record<string, unknown>
   options: RunOptions
   parsed: unknown[] | null
-  /** Forget what was typed for one pipeline or run, before another is filled in. */
+  /** Forget what was typed for one pipeline, before another's parameters are filled in. */
+  clearParams: () => void
+  /** The same before another run is filled in, which brings its limits too. */
   clear: () => void
 }
 
@@ -373,6 +390,10 @@ export function useRunForm(p: Pipeline | undefined, from: Prefill | undefined, l
     params,
     options: { rate_limit: jobs.value, record_rate_limit: perMinute.value, reason: reason.trim() || null },
     parsed: read.records,
+    clearParams: () => {
+      setTyped(({ rate, recordRate, reason }) => ({ values: {}, rate, recordRate, reason }))
+      setTouched(false)
+    },
     clear: () => {
       setTyped((t) => ({ values: {}, reason: t.reason }))
       setTouched(false)

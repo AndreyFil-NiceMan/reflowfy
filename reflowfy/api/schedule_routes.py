@@ -11,13 +11,14 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Body, Query
 
+from reflowfy.api.gzipped import GzippedRoute
 from reflowfy.api.manager_client import Area, forward
 from reflowfy.contracts import ScheduleChange, ScheduleList
 from reflowfy.contracts.requests import SHORT_FORWARD_TIMEOUT_SECONDS, PauseScheduleRequest
 
 logger = logging.getLogger("reflowfy.api.schedule_routes")
 
-router = APIRouter(tags=["schedules"])
+router = APIRouter(tags=["schedules"], route_class=GzippedRoute)
 
 _AREA = Area(logger, "schedule_manager_unreachable", "Schedules are unavailable")
 

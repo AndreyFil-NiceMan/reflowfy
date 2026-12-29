@@ -59,7 +59,7 @@ export function Unread({ failed }: { failed: boolean }) {
 export const UnreadValue = ({ failed }: { failed: boolean }) => <span className="dim">{failed ? 'Could not be read' : 'Reading…'}</span>
 
 /** What a retry ran again. */
-function askedFor({ jobs_requeued, jobs_failed, records_requeued, error_type }: IdlePeriod): string {
+export function askedFor({ jobs_requeued, jobs_failed, records_requeued, error_type }: IdlePeriod): string {
   const some = jobs_requeued! < jobs_failed! ? `${num(jobs_requeued!)} of ${num(jobs_failed!)} failed jobs` : 'all failed jobs'
   const jobs = error_type === null ? some : error_type === '' ? 'only jobs without an error type' : `only ${error_type}`
   return [jobs_requeued! > 0 && jobs, records_requeued! > 0 && plural(records_requeued!, 'failed record')].filter(Boolean).join(' and ')

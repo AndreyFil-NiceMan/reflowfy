@@ -39,6 +39,74 @@ const menu = async (page: Page) => {
   return items
 }
 
+test.describe('from the keyboard, in the panel of a run opened from its row', () => {
+  const fromRow = (page: Page, id: string) => page.getByRole('main').getByRole('table').locator(`a[href*="run=${id}"]`).first().press('Enter')
+  /** The panel has the focus, and Tab goes on in it. */
+  async function stays(page: Page) {
+    await expect(panel(page)).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(panel(page).locator(':focus')).toBeVisible()
+  }
+  async function cancel(page: Page) {
+    await button(page, 'Cancel').press('Enter')
+    await dialog(page, 'Cancel this execution?').getByRole('button', { name: 'Cancel execution' }).press('Enter')
+    await expect(state(page, 'cancelled')).toBeVisible()
+    await expect(dialog(page, 'Cancel this execution?')).toHaveCount(0)
+  }
+
+  test('Cancel keeps the focus in the panel', async ({ page, server }) => {
+    await open(page, '/executions', server)
+    await fromRow(page, RUN)
+    await cancel(page)
+    await stays(page)
+  })
+
+  test('Cancel in a panel over another keeps it in the one on top', async ({ page, server }) => {
+    await open(page, '/pipelines/orders_sync?tab=runs', server)
+    await dialog(page, 'orders_sync').locator(`a[href*="run=${RUN}"]`).first().press('Enter')
+    const top = page.locator('[data-slot=sheet-content]').last()
+    await expect(page.locator('[data-slot=sheet-content]')).toHaveCount(2)
+    await top.getByRole('button', { name: 'Cancel', exact: true }).press('Enter')
+    await dialog(page, 'Cancel this execution?').getByRole('button', { name: 'Cancel execution' }).press('Enter')
+    await expect(dialog(page, 'Cancel this execution?')).toHaveCount(0)
+    await expect(top).toBeFocused()
+  })
+
+  test('a retry keeps it there', async ({ page, server }) => {
+    await open(page, '/executions', server)
+    await fromRow(page, FAILED)
+    await button(page, 'Retry failed jobs').press('Enter')
+    await retryBox(page).getByRole('button', { name: 'Requeue all failed jobs' }).press('Enter')
+    await expect(state(page, 'running')).toBeVisible()
+    await expect(retryBox(page)).toHaveCount(0)
+    await stays(page)
+  })
+
+  test('Pause and Resume keep it there', async ({ page, server }) => {
+    await open(page, '/executions', server)
+    await fromRow(page, RUN)
+    await button(page, 'Pause').press('Enter')
+    await expect(button(page, 'Resume')).toBeEnabled()
+    await stays(page)
+    await button(page, 'Resume').press('Enter')
+    await expect(button(page, 'Pause')).toBeEnabled()
+    await stays(page)
+  })
+
+  test('an answer that comes while the menu is open leaves the focus in the menu', async ({ page, server }) => {
+    const release = server.hold('POST', /\/pause$/)
+    await open(page, '/executions', server)
+    await fromRow(page, RUN)
+    await button(page, 'Pause').press('Enter')
+    await panel(page).getByRole('button', { name: 'More' }).press('Enter')
+    await expect(page.getByRole('menu').locator(':focus')).toBeVisible()
+    release()
+    await expect(button(page, 'Resume')).toBeEnabled()
+    await page.evaluate(() => new Promise(requestAnimationFrame))
+    await expect(page.getByRole('menu').locator(':focus')).toBeVisible()
+  })
+})
+
 test.describe('pause and resume', () => {
   test('a running run pauses, and goes on again', async ({ page, api, server }) => {
     await open(page, `/executions?run=${RUN}`, server)
@@ -62,6 +130,18 @@ test.describe('pause and resume', () => {
     await expect(state(page, 'paused')).toBeVisible()
     await expect(button(page, 'Cancel')).toBeEnabled()
     expect(api.sent('POST', /\/(pause|resume)$/)).toHaveLength(1)
+  })
+
+  test('the message does not wait for the list, but the buttons do: they are those of the state it was in', async ({ page, api, server }) => {
+    await open(page, `/executions?run=${RUN}`, server)
+    await expect(button(page, 'Pause')).toBeEnabled()
+    const release = server.hold('GET', /^\/executions(\/[^/]+\/stats)?$/)
+    await button(page, 'Pause').click()
+    await expect(toast(page)).toContainText('Paused.')
+    await expect(button(page, 'Pause')).toBeDisabled()
+    release()
+    await expect(button(page, 'Resume')).toBeEnabled()
+    expect(api.sent('POST', /\/pause$/)).toHaveLength(1)
   })
 
   test('the second click of a double click does not hit the button that took its place', async ({ page, api, server }) => {
@@ -116,6 +196,8 @@ test.describe('cancel', () => {
     const ask = dialog(page, 'Cancel this execution?')
     await expect(ask).toContainText('Jobs no worker has started (4) are marked cancelled')
     await expect(ask).toContainText('Jobs already running (2) cannot be interrupted')
+    await expect(ask).toContainText('cannot be resumed, and its cancelled jobs will not run. Jobs that failed can still be retried.')
+    await expect(ask).not.toContainText('cannot be undone')
     await ask.getByRole('button', { name: 'Keep running' }).click()
     await expect(ask).toBeHidden()
     await button(page, 'Cancel').click()
@@ -293,6 +375,79 @@ test.describe('failed records', () => {
     await expect(panel(page).getByRole('cell', { name: '3 records failed' })).toBeVisible()
     await panel(page).getByRole('button', { name: 'j-kept' }).click()
     await expect(page.getByText('10 fetched · 3 failed and set aside · 7 sent')).toBeVisible()
+  })
+
+  /** The manager tells of the open run, changed so. */
+  const push = async (api: FakeApi, over: Partial<Run>) => {
+    const following = () => api.streams!.find((s) => s.open && s.execution === DONE)
+    await expect.poll(() => following() !== undefined).toBe(true)
+    following()!.send('execution', stats(run(api, over, 2)))
+  }
+  const LIST = /\/failed-records$/
+
+  test('stay on the screen while a longer list is read, and are read again after a refusal', async ({ page, api, server }) => {
+    await page.clock.install()
+    setAside(api, { state: 'running' })
+    await open(page, `/executions?run=${DONE}&view=errors`, server)
+    await expect(records(page).getByRole('row')).toHaveCount(4)
+    api.db.failedRecords[DONE].push(failedRecord(50))
+    const heal = api.fail('GET', LIST, 502, {})
+    const asked = api.sent('GET', LIST).length
+    await push(api, { records_failed: 4 })
+    await expect(records(page)).toContainText('4 waiting to run again')
+    await expect.poll(() => api.sent('GET', LIST).length).toBeGreaterThan(asked)
+    await expect(records(page).getByRole('alert')).toHaveText('The list below is an earlier one. It could not be read again: The manager is unavailable')
+    await expect(records(page).getByRole('row')).toHaveCount(4)
+    heal()
+    await page.clock.runFor(5_000)
+    await expect(records(page).getByRole('row')).toHaveCount(5)
+    await expect(records(page).getByRole('alert')).toBeHidden()
+  })
+
+  test('stay listed when all of them run again, until each is said to have run', async ({ page, api, server }) => {
+    setAside(api)
+    await open(page, `/executions?run=${DONE}&view=errors`, server)
+    await expect(records(page).getByRole('row')).toHaveCount(4)
+    const answer = server.hold('GET', LIST)
+    await button(page, 'Retry failed records').click()
+    await expect(records(page)).toContainText('none waiting to run again')
+    await expect(records(page).getByRole('row')).toHaveCount(4)
+    await expect(panel(page).getByText('No failed jobs')).toBeHidden()
+    answer()
+    await expect(records(page).getByText('runs it again')).toHaveCount(3)
+    await expect(panel(page).getByText('No failed jobs')).toBeHidden()
+
+    // The run goes on: only the count of its jobs changes.
+    for (const r of api.db.failedRecords[DONE]) r.retry_state = 'completed'
+    await push(api, { jobs_completed: api.db.executions[2].jobs_completed + 1 })
+    await expect(records(page).getByText('ran it again')).toHaveCount(3)
+  })
+
+  test('that failed again are read once more when a failed job is run again, not whenever one ends', async ({ page, api, server }) => {
+    setAside(api, { state: 'running', jobs_failed: 1, records_failed: 0 })
+    api.db.failedRecords[DONE] = [failedRecord(1, { retry_job_id: 'j-again', retry_state: 'failed' })]
+    await open(page, `/executions?run=${DONE}&view=errors`, server)
+    await expect(records(page)).toContainText('failed again')
+    const asked = api.sent('GET', LIST).length
+    const done = api.db.executions[2].jobs_completed
+    await push(api, { jobs_completed: done + 1, total_jobs: 1234 })
+    await expect(panel(page).getByRole('tab', { name: 'Jobs 1,234' })).toBeVisible()
+    expect(api.sent('GET', LIST)).toHaveLength(asked)
+    api.db.failedRecords[DONE][0].retry_state = 'pending'
+    await push(api, { jobs_failed: 0 })
+    await expect(records(page)).toContainText('runs it again')
+  })
+
+  test('are looked for before a run is said to have no failed jobs', async ({ page, api, server }) => {
+    setAside(api, { records_failed: 0 })
+    api.db.failedRecords[DONE] = []
+    const answer = server.hold('GET', LIST)
+    await open(page, `/executions?run=${DONE}&view=errors`, server)
+    await expect(panel(page).getByRole('tabpanel').getByLabel('Loading')).toBeVisible()
+    await expect(panel(page).getByText('No failed jobs')).toBeHidden()
+    answer()
+    await expect(panel(page).getByText('No failed jobs')).toBeVisible()
+    await expect(records(page)).toBeHidden()
   })
 
   test('list the first 200 of many, and open the job of one', async ({ page, api, server }) => {

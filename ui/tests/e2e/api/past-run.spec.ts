@@ -289,11 +289,72 @@ test('a run that no store holds says where it was looked for', async ({ page, ap
   api.db.history = history()
   await open(page, '/executions?run=e-nowhere', server)
   await expect(run(page)).toContainText('No execution e-nowher')
-  await expect(run(page)).toContainText('No execution e-nowhere in the history')
+  await expect(run(page)).toContainText('Neither Postgres nor the history holds it.')
 })
 
-test('without a history a run Postgres does not hold may be a mistyped ID', async ({ page, server }) => {
+test('a history that does not answer is not a run that is gone: it is asked until it does', async ({ page, api, server }) => {
+  await page.clock.install()
+  purge(api)
+  const heal = api.fail('GET', /^\/analytics\/executions\/e-hist-1$/, 503, { detail: 'ClickHouse is not reachable' })
+  await open(page, `/executions?run=${RUN}`, server)
+  await expect(run(page)).toContainText('The history could not be read')
+  await expect(run(page)).toContainText('ClickHouse is not reachable')
+  await expect(run(page)).not.toContainText('No execution')
+  heal()
+  await page.clock.runFor(5_000)
+  await expect(run(page)).toContainText('Shown from history.')
+})
+
+test('until it is known whether there is a history, a run is not said to be gone', async ({ page, api, server }) => {
+  purge(api)
+  const status = server.hold('GET', /^\/analytics\/status$/)
+  const missing = page.waitForResponse(/\/executions\/e-hist-1\/stats/)
+  await open(page, `/executions?run=${RUN}`, server)
+  await missing
+  await expect(run(page).getByLabel('Loading')).toBeVisible()
+  await expect(run(page)).not.toContainText('No execution')
+  status()
+  await expect(run(page)).toContainText('Shown from history.')
+})
+
+test('a run is not said to be gone while the API cannot say whether there is a history', async ({ page, api, server }) => {
+  await page.clock.install()
+  purge(api)
+  const heal = api.fail('GET', /^\/analytics\/status$/, 502, {})
+  await open(page, `/executions?run=${RUN}`, server)
+  await expect(run(page)).toContainText('The history could not be read')
+  await expect(run(page)).not.toContainText('No execution')
+  heal()
+  await expect.poll(async () => (await page.clock.runFor(3_000), run(page).textContent())).toContain('Shown from history.')
+})
+
+test('a link to the errors of a run lands on its failed jobs, and any other outcome can be picked', async ({ page, api, server }) => {
+  purge(api)
+  await show(page, server, '&view=errors')
+  await expect(run(page).getByRole('tab', { name: 'Jobs 30' })).toHaveAttribute('aria-selected', 'true')
+  await expect(rows(page)).toHaveCount(2)
+  await expect(rows(page).nth(1)).toContainText('HTTP 503 Service Unavailable')
+  await pick(page, jobs(page).getByRole('combobox', { name: 'Outcome' }), 'Every outcome')
+  await expect(rows(page)).toHaveCount(26)
+})
+
+for (const [states, shown, count] of [
+  ['failed,completed', 'Every outcome', 26],
+  ['dispatched', 'Every outcome', 26],
+  ['failed,dispatched', 'failed', 2],
+] as const) {
+  test(`a link to the ${states} jobs of a run shows ${shown === 'failed' ? 'those that failed' : 'them all'}`, async ({ page, api, server }) => {
+    purge(api)
+    await show(page, server, `&view=jobs&jstate=${states}`)
+    await expect(jobs(page).getByRole('combobox', { name: 'Outcome' })).toContainText(shown)
+    await expect(rows(page)).toHaveCount(count)
+    // The API refuses any other outcome than one of its own.
+    expect(api.sent('GET', /^\/analytics\/executions\/.*\/jobs$/).map((c) => c.query.outcome)).toEqual([shown === 'failed' ? 'failed' : undefined])
+  })
+}
+
+test('without a history a run Postgres does not hold may have been deleted, or the ID is mistyped', async ({ page, server }) => {
   await open(page, '/executions?run=e-nowhere', server)
   await expect(run(page)).toContainText('No execution e-nowher')
-  await expect(run(page)).toContainText('It may belong to another environment, or the ID is mistyped.')
+  await expect(run(page)).toContainText('It may have been deleted: a finished run is kept for a limited time only. Or the ID is mistyped, or belongs to another environment.')
 })

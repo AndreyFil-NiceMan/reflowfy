@@ -2,7 +2,7 @@
 // fires on the Overview's timeline. The clock stands at a Thursday noon, UTC.
 import type { Page } from '@playwright/test'
 import type { ScheduleRow } from '../../../src/api/schema'
-import { execution, history, listedPipeline, SCHEDULE, type FakeApi } from '../../fake/api'
+import { execution, history, listedPipeline, purgedRun, SCHEDULE, type FakeApi } from '../../fake/api'
 import { expect, open, stopClocks, test, titled, toast } from '../fixtures'
 
 test.use({ timezoneId: 'UTC' })
@@ -112,13 +112,16 @@ test('the last run is shown with its state, opens over the page, and Back closes
   api.db.executions = [execution({ execution_id: 'e-last-0001', state: 'failed', created_at: at(-3), completed_at: at(-2) })]
   api.db.schedules = [
     schedule({ schedule_name: 'a', next_run_at: at(1), last_execution_id: 'e-last-0001', last_execution_state: 'running', last_triggered_at: at(-3) }),
-    // Its run was purged: only the manager's word is left, or not even that.
+    // The list of runs does not reach back to it: the manager's word is left.
     schedule({ schedule_name: 'b', next_run_at: at(2), last_execution_id: 'e-gone-1', last_execution_state: 'cancelled', last_triggered_at: at(-5) }),
+    // Deleted after its retention, and there is no history to open it from.
     schedule({ schedule_name: 'c', next_run_at: at(3), last_execution_id: 'e-gone-2', last_execution_state: null, last_triggered_at: at(-50) }),
     schedule({ schedule_name: 'd', next_run_at: at(4) }),
   ]
   await open(page, '/schedules', server)
-  await expect(rows(page).locator('td:nth-child(4)')).toHaveText(['Failed3 h ago', 'Cancelled5 h ago', '2 d ago', 'Not yet'])
+  await expect(rows(page).locator('td:nth-child(4)')).toHaveText(['Failed3 h ago', 'Cancelled5 h ago', '2 d ago, no longer kept', 'Not yet'])
+  await expect(rows(page).nth(1).getByRole('link')).toBeVisible()
+  await expect(rows(page).nth(2).getByRole('link')).toHaveCount(0)
   await rows(page).first().getByRole('link', { name: /Failed/ }).click()
   await expect(panel(page, 'orders_sync')).toBeVisible()
   await expect(page).toHaveURL(/#\/schedules\?run=e-last-0001$/)
@@ -126,6 +129,28 @@ test('the last run is shown with its state, opens over the page, and Back closes
   await expect(panel(page, 'orders_sync')).toBeHidden()
   await expect(page).toHaveURL(/#\/schedules$/)
 })
+
+test('the last run is linked without its state when the history may still have it', async ({ page, api, server }) => {
+  api.db.history = history({ runs: { 'e-hist-1': purgedRun() } })
+  api.db.schedules = [schedule({ last_execution_id: 'e-hist-1', last_execution_state: null, last_triggered_at: at(-72) })]
+  await open(page, '/schedules', server)
+  await rows(page).getByRole('link', { name: /ago/ }).click()
+  await expect(panel(page, 'orders_sync')).toContainText('Shown from history.')
+})
+
+for (const [when, late] of [['has not been said', true], ['could not be read', false]] as const) {
+  test(`the last run stays linked while it ${when} whether there is a history`, async ({ page, api, server }) => {
+    api.db.history = history({ runs: { 'e-hist-1': purgedRun() } })
+    api.db.schedules = [schedule({ last_execution_id: 'e-hist-1', last_execution_state: null, last_triggered_at: at(-72) })]
+    if (late) server.hold('GET', /^\/analytics\/status$/)
+    else api.fail('GET', /^\/analytics\/status$/, 502, {})
+    const answered = late ? null : page.waitForResponse(/\/analytics\/status/)
+    await open(page, '/schedules', server)
+    await answered
+    await expect(rows(page).getByRole('link', { name: /ago/ })).toBeVisible()
+    await expect(rows(page)).not.toContainText('no longer kept')
+  })
+}
 
 test('a run that a schedule starts shows at once, with the next time it will run', async ({ page, api, server }) => {
   await noon(page, api)
@@ -167,6 +192,32 @@ test.describe('pausing and resuming', () => {
     await expect(toast(page)).toContainText('orders_sync / nightly resumed. It runs at its next cron time, not at once.')
     expect(api.sent('POST', /\/resume$/).map((c) => [c.path, c.body])).toEqual([['/schedules/orders_sync/nightly/resume', null]])
     await expect(row(page, /nightly/).getByRole('button', { name: 'Pause' })).toBeVisible()
+  })
+
+  for (const [where, path] of [['its row', '/schedules'], ['its panel', '/schedules?schedule=orders_sync%2Fnightly'], ['the panel of its pipeline', '/pipelines/orders_sync?tab=schedules']])
+    test(`from ${where}, the button keeps the focus as it turns into the other`, async ({ page, api, server }) => {
+      api.db.schedules = [schedule(), schedule({ pipeline_name: 'enrich_users', schedule_name: 'weekly' })]
+      await open(page, path, server)
+      const at = path === '/schedules' ? row(page, /nightly/) : page.getByRole('dialog').first()
+      await at.getByRole('button', { name: 'Pause', exact: true }).press('Enter')
+      await form(page).getByLabel(/^Reason/).press('Enter')
+      const resume = at.getByRole('button', { name: 'Resume', exact: true })
+      await expect(resume).toBeFocused()
+      await expect(resume).not.toHaveAttribute('aria-haspopup')
+      await page.keyboard.press('Enter')
+      await expect(at.getByRole('button', { name: 'Pause', exact: true })).toBeFocused()
+      await expect(form(page)).toBeHidden()
+    })
+
+  test('the form goes away when someone else pauses the schedule', async ({ page, api, server }) => {
+    await page.clock.install()
+    await open(page, '/schedules', server)
+    await row(page, /nightly/).getByRole('button', { name: 'Pause' }).click()
+    await expect(form(page)).toBeVisible()
+    api.db.schedules[0].paused = true
+    await page.clock.runFor(16_000)
+    await expect(row(page, /nightly/).getByRole('button', { name: 'Resume' })).toBeVisible()
+    await expect(form(page)).toBeHidden()
   })
 
   test('without a reason none is sent, and one click sends one request', async ({ page, api, server }) => {
@@ -220,6 +271,18 @@ test.describe('pausing and resuming', () => {
     await form(page).getByRole('button', { name: 'Pause' }).click()
     await expect(toast(page)).toContainText('1 schedule paused.')
     await expect(row(page, /nightly/)).toContainText('vendor outage')
+  })
+
+  test('its row offers the other action at once, also when the list is slow to come', async ({ page, server }) => {
+    await open(page, '/schedules', server)
+    await expect(row(page, /nightly/)).toBeVisible()
+    server.hold('GET', /^\/schedules$/)
+    await row(page, /nightly/).getByRole('button', { name: 'Pause' }).click()
+    await page.keyboard.press('Enter')
+    await expect(row(page, /nightly/)).toContainText('Paused')
+    await row(page, /nightly/).getByRole('button', { name: 'Resume' }).click()
+    await expect(toast(page)).toContainText('nightly resumed.')
+    await expect(row(page, /nightly/).getByRole('button', { name: 'Pause' })).toBeVisible()
   })
 
   test('a schedule that is gone by now is refused, for pausing and for resuming', async ({ page, api, server }) => {

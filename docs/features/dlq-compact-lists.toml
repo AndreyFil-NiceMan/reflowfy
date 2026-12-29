@@ -1,0 +1,21 @@
+feature = "The lists of queued runs can leave the pushed records out"
+no_plan = "a performance fix: the web console read every pushed record of every queued run again on each poll"
+
+[[cover]]
+what = """GET /dlq/jobs and GET /archive/jobs take compact=true: a run's pushed records come as their
+number ({"count": 1000}), as an execution's runtime_params give them, and everything else as before.
+Without it both answer what they always did, and the route of one run has the records either way.
+The console asks for it on every poll, and reads the whole run when it is queued again"""
+crosses = "nothing"
+source = [
+    "reflowfy/reflow_manager/redaction.py",
+    "reflowfy/reflow_manager/dlq_routes.py",
+    "reflowfy/reflow_manager/schedule_routes.py",
+]
+unit = [
+    "tests/unit/test_dlq_routes.py::test_compact_counts_the_pushed_records_and_the_route_of_one_run_has_them",
+]
+e2e = ["tests/e2e/test_cov_b_manager_routes.py::TestDLQRetryAndArchive::test_the_lists_count_pushed_records_when_asked_to"]
+
+[cover.observability]
+none = "a read-only choice of what a list answers: no new outcome, state or decision to observe"

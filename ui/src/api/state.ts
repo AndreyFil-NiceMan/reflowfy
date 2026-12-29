@@ -45,6 +45,8 @@ export interface State {
   history: A.AnalyticsStatus | null
   /** Whether `/analytics/status` has been asked yet: until then nobody knows which store lists the runs. */
   history_asked: boolean
+  /** It was asked and has never answered: whether there is history is not known. */
+  history_unread: boolean
   /** ClickHouse did not answer: the runs are listed from Postgres until it does. */
   history_down: boolean
   version: number
@@ -75,6 +77,7 @@ let current: State = {
   health: null,
   history: null,
   history_asked: false,
+  history_unread: false,
   history_down: false,
   version: 0,
 }

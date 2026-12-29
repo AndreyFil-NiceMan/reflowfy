@@ -9,9 +9,10 @@ import { byStateOnly, jobCountsQuery, jobsQuery, type JobFilters } from './jobQu
 import * as live from './live'
 import type * as A from './schema'
 import { demo, loadDemo, stopDemo, type Demo } from './standIn'
+import { schedulesOf } from '../lib/pipelines'
 import { isOpen } from '../lib/states'
 import { ActionError, commit, state, useStore, type Actions, type DataLevel, type State } from './state'
-import { JOB_STATES, type ErrorGroup, type Execution, type HealthComponent, type SystemHealth } from './types'
+import { JOB_STATES, type ArchivedDlqJob, type ErrorGroup, type Execution, type HealthComponent, type SystemHealth } from './types'
 
 export { ActionError, useStore, type DataLevel, type State } from './state'
 
@@ -64,6 +65,11 @@ const pollError = () => failed.executions ?? failed.catalog
 /** Which of the lists have been read at all. */
 const haveRead = { executions: false, catalog: false }
 
+/** While the stream goes on, what its events tell and what only another API changes is read this seldom. */
+const RARELY_MS = 5 * 60_000
+/** When the list of runs last came. */
+let listedAt = 0
+
 /** A request with no answer after this long is taken for lost (a laptop that slept). */
 const LOST_MS = 30_000
 
@@ -103,7 +109,7 @@ function putExecutions(rows: A.ExecutionRow[], asked: number) {
   const prev = new Map(state().executions.map((e) => [e.execution_id, e]))
   const listed = rows.map((r) => {
     const known = prev.get(r.execution_id)
-    return known && pushedSince(r.execution_id, asked) ? known : live.toExecution(r, known, startedBy.schedule, startedBy.dlq)
+    return known && pushedSince(r.execution_id, asked) ? known : live.toExecution(r, known, startedBy.schedule, startedBy.dlq, r.execution_id === onScreen)
   })
   const ids = new Set(listed.map((e) => e.execution_id))
   // Not in the answer is not gone: it holds the newest ones, as they were when it was asked for.
@@ -116,6 +122,7 @@ function putExecutions(rows: A.ExecutionRow[], asked: number) {
   const fired = scheduleFired(rows)
   failed.executions = null
   haveRead.executions = true
+  listedAt = Date.now()
   commit({ executions: beside.length ? [...listed, ...beside].sort(newestFirst) : listed, poll_error: pollError() })
   if (fired) void pollCatalog()
 }
@@ -131,21 +138,33 @@ const pushedSince = (id: string, asked: number) => (pushedAt.get(id) ?? 0) > ask
 /** The executions the open stream has told of. Its first event is every one it follows, so an open
  * run it never named has ended while there was no stream. */
 const followed = new Set<string>()
+/** The last rows the open stream told, for the stream that takes its place to go on from; and
+ * whether this one was asked to, and has not said yet if it does. */
+let toldTo: string | null = null
+let resuming = false
 
 export const newestFirst = (a: Execution, b: Execution) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.execution_id.localeCompare(a.execution_id)
 
 function onEvent(event: LiveEvent) {
+  // Asked to go on, it began again: what the stream before it told of may have ended since.
+  if (resuming && event.name !== 'resumed') {
+    followed.clear()
+    returned()
+  }
+  resuming = false
+  if (event.name === 'resumed') return
   pushes += 1
   if (event.name === 'execution') {
     pushedAt.set(event.data.execution_id, pushes)
     return applyStats(event.data)
   }
+  toldTo = event.id ?? null
   const fired = scheduleFired(event.data)
   const all = new Map(state().executions.map((e) => [e.execution_id, e]))
   for (const row of event.data) {
     pushedAt.set(row.execution_id, pushes)
     followed.add(row.execution_id)
-    all.set(row.execution_id, live.toExecution(row, all.get(row.execution_id), startedBy.schedule, startedBy.dlq))
+    all.set(row.execution_id, live.toExecution(row, all.get(row.execution_id), startedBy.schedule, startedBy.dlq, row.execution_id === onScreen))
   }
   failed.executions = null
   commit({ executions: [...all.values()].sort(newestFirst), poll_error: pollError() })
@@ -165,6 +184,8 @@ let onScreen: string | null = null
 let stream: AbortController | null = null
 let reopen: number | undefined
 let failures = 0
+/** The stream has broken off since it last told something. */
+let lost = false
 /** The API has no `/events` (a 404: an older one) or wants a sign-in: asked again only after one. */
 let refused = false
 
@@ -172,9 +193,13 @@ let refused = false
  * browser opens six connections to a server at most, and every request needs one. */
 function openStream() {
   window.clearTimeout(reopen)
+  // In place of an open one it goes on where that one was: every row again is 170 KB for each run
+  // opened or closed. After a time without a stream it starts afresh.
+  if (!stream || document.hidden) toldTo = null
+  resuming = toldTo !== null
   stream?.abort()
   stream = null
-  followed.clear()
+  if (!resuming) followed.clear()
   if (!isLive() || isSignedOut() || document.hidden || refused) return commit({ pushed: false })
   const mine = new AbortController()
   stream = mine
@@ -183,12 +208,17 @@ function openStream() {
   const told = (event: LiveEvent) => {
     if (stream !== mine) return
     failures = 0
-    if (!state().pushed) commit({ pushed: true })
+    if (!state().pushed) {
+      commit({ pushed: true })
+      if (lost) returned()
+      lost = false
+    }
     onEvent(event)
   }
   const ended = (err?: unknown) => {
     if (stream !== mine) return
     stream = null
+    lost = true
     followed.clear()
     commit({ pushed: false })
     refused = err instanceof ApiError && (err.status === 404 || err.status === 401)
@@ -197,15 +227,40 @@ function openStream() {
     reopen = window.setTimeout(openStream, Math.min(30_000, 1000 * 2 ** failures))
     failures += 1
   }
-  followEvents(onScreen, told, mine.signal).then(() => ended(), ended)
+  followEvents(onScreen, toldTo, told, mine.signal).then(() => ended(), ended)
 }
 
-/** Have the stream send `id`'s stats. Leaving one run's page for another's is one reopening. */
-function putOnScreen(id: string | null) {
+/** The runs being watched, the last one opened last: a panel and a form over it may watch the same. */
+const watched: string[] = []
+
+/** Have the stream send `id`'s stats until the function it returns is called. Leaving one run's page
+ * for another's is one reopening. */
+function putOnScreen(id: string) {
+  watched.push(id)
+  followScreen()
+  return () => {
+    watched.splice(watched.lastIndexOf(id), 1)
+    followScreen()
+  }
+}
+
+function followScreen() {
+  const id = watched.at(-1) ?? null
+  if (id === onScreen) return
   onScreen = id
-  if (!isLive()) return
   window.clearTimeout(reopen)
   reopen = window.setTimeout(openStream, 0)
+}
+
+/** When this tab last had the API back, after a time without its stream. */
+let backAt = 0
+/** It may be another API by now, and what ended meanwhile no event will tell: read the lists at once. */
+function returned() {
+  if (isSignedOut()) return
+  backAt = Date.now()
+  void refresh()
+  void pollCatalog()
+  if (dayOf !== null) void pollDay()
 }
 
 /** Whether these rows hold a run, not heard of before, that a schedule started: its last and next
@@ -215,9 +270,21 @@ function scheduleFired(rows: A.ExecutionSummary[]): boolean {
   return state().loaded && rows.some((r) => r.triggered_by === 'schedule' && !known.has(r.execution_id))
 }
 
+/** What `GET /pipelines` said last, and when it was asked. It describes the code the API loaded when it
+ * started: the same as long as the stream goes on, and without one nothing tells of a restart. */
+let described: { list: A.PipelineList; at: number } | null = null
+async function readPipelines() {
+  if (described) {
+    if (state().pushed && described.at >= backAt && Date.now() - described.at < RARELY_MS) return described
+    void readConfig()
+  }
+  const at = Date.now()
+  return { list: await live.read.pipelines(), at }
+}
+
 const readCatalog = () =>
   Promise.all([
-    live.read.pipelines(),
+    readPipelines(),
     live.read.schedules(),
     live.read.dlq('pending'),
     live.read.dlq('completed'),
@@ -225,12 +292,20 @@ const readCatalog = () =>
     live.read.archive(),
   ])
 
+/** How many times schedules were paused or resumed here: an answer asked for before is older than that. */
+let changes = 0
+
 const pollCatalog = inOrder(async () => {
+  const asked = changes
   const answers = await readCatalog()
-  return () => putCatalog(answers)
+  return () => {
+    if (asked === changes) putCatalog(answers)
+  }
 }, notRead('catalog'))
 
-function putCatalog([{ pipelines, problems }, schedules, queued, ran, cancelled, archive]: Awaited<ReturnType<typeof readCatalog>>) {
+function putCatalog([read, schedules, queued, ran, cancelled, archive]: Awaited<ReturnType<typeof readCatalog>>) {
+  described = read
+  const { pipelines, problems } = read.list
   const sched = schedules.map((r) => live.toSchedule(r, state().executions))
   startedBy = {
     schedule: new Set(sched.map((s) => s.last_execution_id).filter((x): x is string => Boolean(x))),
@@ -252,12 +327,25 @@ function putCatalog([{ pipelines, problems }, schedules, queued, ran, cancelled,
   haveRead.catalog = true
 }
 
-/** Whose last 24 hours the Errors page asks for: every pipeline's, or one's. */
-let dayOf = ''
+/** The rows a pause or resume answered with, in place of those there are. */
+function putChanged(rows: A.ScheduleRow[]) {
+  changes += 1
+  const schedules = state().schedules.map((s) => {
+    const row = rows.find((r) => r.pipeline_name === s.pipeline_name && r.schedule_name === s.schedule_name)
+    // The answer does not say how the last run went.
+    return row ? { ...live.toSchedule(row, []), last_state: s.last_state } : s
+  })
+  commit({ schedules, pipelines: state().pipelines.map((p) => ({ ...p, schedules: schedulesOf(p.name, schedules) })) })
+}
 
-/** Apart from the catalog, which a slow count over a day's jobs must not hold back. */
+/** Whose last 24 hours the Errors page asks for: every pipeline's (empty), or one's. Null: that page is
+ * not open, or shows the history. */
+let dayOf: string | null = null
+
+/** Asked while that page is open only, and apart from the catalog, which a slow count over a day's
+ * jobs must not hold back. */
 const pollDay = inOrder(async () => {
-  const pipeline = dayOf
+  const pipeline = dayOf!
   const put = (change: Partial<State>) => () => {
     if (pipeline === dayOf) commit(change)
   }
@@ -285,16 +373,18 @@ export function failedRecently(s: State): number {
   return ids.size
 }
 
-/** Load the manager's last 24 hours now: the pages that show it call this when they open, so
- * they never show what the catalog poll last read (up to 15 s old) after a run just ended. */
-export function useDayOnOpen(pipeline = '') {
+/** Keep the manager's last 24 hours read while `shown`: now, and with the polls. */
+export function useDay(pipeline: string, shown: boolean) {
   useEffect(() => {
-    // The last failure was about another pipeline's day.
-    if (pipeline !== dayOf) commit({ day_error: null })
+    if (!shown) return
     dayOf = pipeline
-    if (!isLive()) return
-    void pollDay()
-  }, [pipeline])
+    if (isLive()) void pollDay()
+    return () => {
+      // Nothing keeps it current from here on: opened again, the page must not show it as the last 24 hours.
+      dayOf = null
+      commit({ day: null, day_of: null, day_error: null })
+    }
+  }, [pipeline, shown])
 }
 
 /** Apart from the catalog: a manager without the route (or a probe that fails) must not stop
@@ -319,13 +409,13 @@ const pollHistory = inOrder(
     const status = await live.read.historyStatus()
     if (!status) {
       historyOff = true
-      return () => commit({ history: null, history_asked: true, level: 'live' })
+      return () => commit({ history: null, history_asked: true, history_unread: false, level: 'live' })
     }
     const behind = Math.max(0, ...status.streams.map((s) => s.lag_seconds))
-    return () => commit({ history: status, history_asked: true, level: status.telemetry ? 'telemetry' : 'history', synced_at: serverNow() - behind * 1000 })
+    return () => commit({ history: status, history_asked: true, history_unread: false, level: status.telemetry ? 'telemetry' : 'history', synced_at: serverNow() - behind * 1000 })
   },
   // not answered this time: the next poll asks again
-  () => commit({ history_asked: true }),
+  () => commit({ history_asked: true, history_unread: state().history === null }),
 )
 
 /** How many days back a history read may go (30 in the mock). */
@@ -337,14 +427,16 @@ async function refresh(what: 'executions' | 'all' = 'executions', poll = false) 
   if (isSignedOut()) return
   if (what === 'all') {
     // Beside the lists, which wait for none of them: a slow one must not keep the console blank.
-    void pollDay(poll)
+    if (dayOf !== null) void pollDay(poll)
     void pollFailed(poll)
     void pollHealth(poll)
     void pollHistory(poll)
     // The catalog first: a run is told apart by what a schedule or the DLQ started.
     await pollCatalog(poll)
   }
-  await pollExecutions(poll)
+  // While events tell of the runs, only a purge changes the list unsaid (`returned` reads it after a gap).
+  const told = state().pushed && failed.executions === null && Date.now() - listedAt < RARELY_MS
+  if (!poll || !told) await pollExecutions(poll)
   commit({ poll_error: pollError(), loaded: state().loaded || (haveRead.executions && haveRead.catalog) })
 }
 
@@ -373,7 +465,7 @@ export function start(): () => void {
   const seen = () => {
     if (!isLive()) return
     openStream()
-    if (!document.hidden) void refresh()
+    if (!document.hidden) returned()
   }
   const goLive = (config: ApiConfig | null) => {
     commit({ source: 'live', config, poll_error: null })
@@ -452,10 +544,21 @@ export function refusal(err: unknown): string {
   return message(err)
 }
 
+const readConfig = () =>
+  api<unknown>('/config').then((cfg) => {
+    if (!isConfig(cfg)) return
+    const had = state().config
+    // Another API than the one asked for its pipelines, which may be an older one behind the same address:
+    // the next poll reads them again.
+    if (had && had.version !== cfg.version) backAt = Date.now()
+    commit({ config: cfg })
+  }, () => undefined)
+
 /** So the first screen after signing in does not wait a poll. */
 export function reloadLive() {
   if (isLive()) {
-    void api<unknown>('/config').then((cfg) => isConfig(cfg) && commit({ config: cfg }), () => undefined)
+    void readConfig()
+    described = null
     void refresh('all')
     refused = false
     openStream()
@@ -464,52 +567,65 @@ export function reloadLive() {
 
 // ---- Actions ----------------------------------------------------------------------------------
 
+let reread: Promise<void> = Promise.resolve()
+/** Read the lists again after an action, which is done without them: they may be slow to come. */
+const readAgain = (what?: 'all') => void (reread = refresh(what))
+/** The lists have been read since the last action: for what must not be pressed before they show it. */
+export const listsRead = () => reread
+
+/** It may have been started or cancelled elsewhere, or moved to a later time: the list says whether it
+ * still waits before the refusal does, and with it whether it can be tried again. */
+async function refusedDlq(err: unknown): Promise<never> {
+  await refresh('all')
+  throw err
+}
+
 const liveActions: Actions = {
   async cancelExecution(id) {
     const r = await call(() => live.write.cancel(id))
-    await refresh()
+    readAgain()
     return { jobs_cancelled: typeof r.cancelled_jobs === 'number' ? r.cancelled_jobs : 0 }
   },
 
   async pauseExecution(id) {
     await call(() => live.write.pause(id))
-    await refresh()
+    readAgain()
   },
 
   async resumeExecution(id) {
     await call(() => live.write.resume(id))
-    await refresh()
+    readAgain()
   },
 
   async changeLimits(id, change) {
     await call(() => live.write.changeLimits(id, change))
-    await refresh()
+    readAgain()
   },
 
   async retryFailed(id, errorType = null, force = false) {
     const r = await call(() => live.write.retryFailed(id, errorType, force))
     if (r.requeued === 0) throw new ActionError('No failed jobs match')
-    await refresh()
+    readAgain()
     return r
   },
 
   async retryFailedRecords(id) {
     const r = await call(() => live.write.retryFailedRecords(id))
     if (r.requeued === 0) throw new ActionError('No failed records are waiting')
-    await refresh()
+    readAgain()
     return r
   },
 
   async forceFail(id, msg) {
     await call(() => live.write.forceFail(id, msg))
-    await refresh()
+    readAgain()
   },
 
   async runPipeline(name, params, opts) {
     const p = state().pipelines.find((x) => x.name === name)
     if (!p) throw new ActionError(`Pipeline '${name}' not found (404)`)
     const r = await call(() => live.write.run(p, params, opts.mode, opts))
-    await refresh()
+    readAgain()
     return r.execution_id
   },
 
@@ -530,37 +646,40 @@ const liveActions: Actions = {
   async runFound(name, found, params, opts) {
     const { mode, ...options } = opts
     const r = await call(() => live.write.runFound(live.foundBody(name, found, params, mode, options)))
-    await refresh()
+    readAgain()
     return r.execution_id
   },
 
   async pauseSchedules(pipeline, schedule, reason) {
     const r = await call(() => live.write.pauseSchedules(pipeline, schedule, reason))
-    await refresh('all')
+    putChanged(r.schedules)
+    readAgain('all')
     return r.changed.length
   },
 
   async resumeSchedules(pipeline, schedule) {
     const r = await call(() => live.write.resumeSchedules(pipeline, schedule))
-    await refresh('all')
+    putChanged(r.schedules)
+    readAgain('all')
     return r.changed.length
   },
 
   async cancelDlq(jobId) {
-    await call(() => live.write.cancelDlq(jobId)).finally(() => refresh('all'))
+    await call(() => live.write.cancelDlq(jobId)).catch(refusedDlq)
+    readAgain('all')
   },
 
   async dispatchDlq(jobId) {
-    // Refused, too: it may have been started or cancelled elsewhere, or moved to a later time.
-    const r = await call(() => live.write.dispatchDlq(jobId)).finally(() => refresh('all'))
+    const r = await call(() => live.write.dispatchDlq(jobId)).catch(refusedDlq)
     const id = r.execution_id ?? r.execution_ids[0]
-    if (!id) throw new ActionError('The DLQ job started no run')
+    if (!id) return refusedDlq(new ActionError('The DLQ job started no run'))
+    readAgain('all')
     return id
   },
 
   async scheduleDlq(pipeline, payload, at, options) {
     const r = await call(() => live.write.scheduleDlq(pipeline, payload, at, options))
-    await refresh('all')
+    readAgain('all')
     return r.warnings ?? []
   },
 }
@@ -583,55 +702,39 @@ export const cancelDlq: Actions['cancelDlq'] = (...args) => actions().cancelDlq(
 export const dispatchDlq: Actions['dispatchDlq'] = (...args) => actions().dispatchDlq(...args)
 export const scheduleDlq: Actions['scheduleDlq'] = (...args) => actions().scheduleDlq(...args)
 
+/** What an archived run was queued with, whole. */
+export const queuedParams = (j: ArchivedDlqJob) => call(() => live.read.queued(j)).then((r) => r.job_payload)
+
 // ---- Reads that are routes of their own when live ----------------------------------------------
 
-const errorCache = new Map<string, ErrorGroup[]>()
+export const errorsFor: Demo['errorsFor'] = (e) => demo().errorsFor(e)
 
-/** The error groups of an execution: `/errors` once fetched (useErrors), else its error message. */
-export function errorsFor(e: Execution): ErrorGroup[] {
-  if (!isLive()) return demo().errorsFor(e)
-  const cached = errorCache.get(e.execution_id)
-  if (cached) return cached
-  if (e.jobs.failed === 0 && !e.error_message) return []
-  const { type, message: msg } = live.splitError(e.error_message)
-  const at = e.completed_at ?? e.created_at
-  return [{ error_type: type, retry_type: null, message: msg, count: e.jobs.failed, first_seen: at, last_seen: at, sample_job_id: '' }]
-}
-
-export function useErrors(e: Execution | undefined): ErrorGroup[] {
-  useErrorGroups(e)
-  return e ? errorsFor(e) : []
-}
-
-/** The error groups as `/errors` gives them: null until it has answered. */
-export function useErrorGroups(e: Execution | undefined): { groups: ErrorGroup[] | null; failed: boolean; again: () => void } {
-  const [, bump] = useState(0)
-  const [unread, setUnread] = useState<string | null>(null)
-  const [asked, setAsked] = useState(0)
-  const again = () => {
-    setUnread(null)
-    setAsked((n) => n + 1)
-  }
-  const id = e?.execution_id
-  const failed = e?.jobs.failed ?? 0
+/** The error groups of a run's failed jobs, as `ask` reads them: null until it has answered. */
+function useErrorRead(e: Execution | undefined, ask: (e: Execution) => Promise<ErrorGroup[]>): { groups: ErrorGroup[] | null; failed: boolean; again: () => void } {
   const liveMode = useStore((s) => s.source === 'live')
-  useEffect(() => {
-    if (!liveMode || !id || failed === 0) return
-    let alive = true
-    live.read.errors(id).then(
-      (rows) => {
-        errorCache.set(id, live.toErrorGroups(rows))
-        if (alive) bump((n) => n + 1)
-      },
-      () => alive && setUnread(id),
-    )
-    return () => {
-      alive = false
-    }
-  }, [liveMode, id, failed, asked])
+  const failed = e?.jobs.failed ?? 0
+  // As many jobs may fail again after a retry, with another error: the run ends anew then.
+  const signal = e ? [failed, e.completed_at, e.idle_periods.length].join() : ''
+  const { now, again } = useRunRead(liveMode && e && failed > 0 ? e.execution_id : null, signal, EVERY_JOB_MS, () => ask(e!))
   if (!e || failed === 0) return { groups: [], failed: false, again }
-  const groups = liveMode ? (errorCache.get(e.execution_id) ?? null) : demo().errorsFor(e)
-  return { groups, failed: groups === null && unread === id, again }
+  const groups = liveMode ? (now?.data ?? null) : demo().errorsFor(e)
+  return { groups, failed: groups === null && Boolean(now?.error), again }
+}
+
+/** The error groups as `/errors` gives them. */
+export const useErrorGroups = (e: Execution | undefined) => useErrorRead(e, (run) => live.read.errors(run.execution_id).then(live.toErrorGroups))
+
+/** The error groups as far as they are known, of a run that Postgres purged too: none until read. */
+export function useErrors(e: Execution | undefined): ErrorGroup[] {
+  const { groups } = useErrorRead(e, async (run) => {
+    try {
+      return live.toErrorGroups(await live.read.errors(run.execution_id))
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 404 && state().history)) throw err
+      return live.toErrorGroups(await live.read.pastErrors(run.execution_id, run.jobs.failed))
+    }
+  })
+  return groups ?? []
 }
 
 // ---- The Executions list: one page of GET /executions/page -------------------------------
@@ -691,13 +794,13 @@ export function useExecutionPage(f: ExecutionFilters, size: number) {
         const answer = await live.read.sortedExecutionPage(executionQuery(filters, size, serverNow()))
         return () => {
           const prev = known()
-          show(answer.items.map((r) => live.toExecution(r, prev.get(String(r.execution_id)), startedBy.schedule, startedBy.dlq)), answer.next_cursor)
+          show(answer.items.map((r) => live.toExecution(r, prev.get(String(r.execution_id)), startedBy.schedule, startedBy.dlq, r.execution_id === onScreen)), answer.next_cursor)
         }
       }
       const answer = await live.read.historyExecutionPage(historyExecutionQuery(filters, size, maxDays, serverNow()))
       return () => {
         const prev = known()
-        show(answer.executions.map((r) => live.fromHistory(r, prev.get(r.execution_id), startedBy.schedule, startedBy.dlq)), answer.next_cursor)
+        show(answer.executions.map((r) => live.fromHistory(r, prev.get(r.execution_id), startedBy.schedule, startedBy.dlq, r.execution_id === onScreen)), answer.next_cursor)
       }
     }, failed)
     void tick()
@@ -789,7 +892,7 @@ export function useRunCounts(f: ExecutionFilters): { total: number | null; count
 const EVERY_JOB_MS = 5000
 
 /** What `ask` answers for `key` (null: nothing is asked), read again when `signal` changes: one
- * request at a time, `gap` ms apart. */
+ * request at a time, `gap` ms apart. What was read stays beside the error of a later read. */
 function useRunRead<T>(key: string | null, signal: string, gap: number, ask: () => Promise<T>) {
   const [read, setRead] = useState<{ key: string; data: T | null; error: string | null } | null>(null)
   const [asked, setAsked] = useState(0)
@@ -820,7 +923,7 @@ function useRunRead<T>(key: string | null, signal: string, gap: number, ask: () 
       // A later request was sent, for this one was taken for lost.
       if (!alive || sent !== mine) return
       busy = false
-      setRead(answer)
+      setRead((before) => (answer.error !== null && before?.key === key ? { ...answer, data: before.data } : answer))
       next()
     }
     const next = () => {
@@ -897,7 +1000,7 @@ export function useWatchExecution(id: string): 'ready' | 'loading' | 'missing' |
   useEffect(() => {
     if (!liveMode || !id) return
     let alive = true
-    putOnScreen(id)
+    const leave = putOnScreen(id)
     const tick = () =>
       readStats(id).catch((err: unknown) => {
         if (alive) (err instanceof ApiError && err.status === 404 ? setMissing : setUnread)(id)
@@ -906,7 +1009,7 @@ export function useWatchExecution(id: string): 'ready' | 'loading' | 'missing' |
     const t = window.setInterval(() => !document.hidden && !state().pushed && void tick(), 2000)
     return () => {
       alive = false
-      putOnScreen(null)
+      leave()
       window.clearInterval(t)
     }
   }, [liveMode, id])
@@ -951,13 +1054,15 @@ const SERVICE_NAMES: Record<string, string> = { manager: 'Manager', postgres: 'P
 /** Each service: the health probe's, or what the polls themselves say. */
 export function services(health: SystemHealth | null): HealthComponent[] {
   if (!isLive()) return demo().MOCK_SERVICES
-  const { poll_error, config } = state()
+  const { poll_error, config, loaded } = state()
   const down = Boolean(poll_error)
   const api: HealthComponent = {
     name: 'API',
     status: down ? 'degraded' : 'ok',
     detail: config ? `reflowfy-api ${config.version}` : 'answering',
   }
+  // Nothing is known of the manager before its first answer.
+  if (!health && !down && !loaded) return [api]
   return health && !down
     ? [api, ...health.components.map((c) => ({ ...c, name: SERVICE_NAMES[c.name] ?? c.name }))]
     : [api, { name: 'Manager', status: down ? 'down' : 'ok', detail: down ? (poll_error ?? '') : 'answering through the API' }]

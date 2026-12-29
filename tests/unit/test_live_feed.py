@@ -74,17 +74,25 @@ def _set_state(sessions: Any, model: Any, key: Any, state: str) -> None:
 Event = Tuple[str, Any]
 
 
+def _fields(chunk: bytes) -> Dict[str, str]:
+    return dict(line.split(": ", 1) for line in chunk.decode().strip().split("\n"))
+
+
 def _parsed(chunk: bytes) -> Event:
-    name, data = chunk.decode().strip().split("\n")
-    return name.removeprefix("event: "), json.loads(data.removeprefix("data: "))
+    fields = _fields(chunk)
+    return fields["event"], json.loads(fields["data"])
 
 
-async def _next(stream: AsyncGenerator[bytes, None]) -> Event:
-    """The stream's next event; comments are passed over."""
+async def _next_chunk(stream: AsyncGenerator[bytes, None]) -> bytes:
+    """The stream's next event as it is sent; comments are passed over."""
     while True:
         chunk = await asyncio.wait_for(stream.__anext__(), 5)
         if not chunk.startswith(b":"):
-            return _parsed(chunk)
+            return chunk
+
+
+async def _next(stream: AsyncGenerator[bytes, None]) -> Event:
+    return _parsed(await _next_chunk(stream))
 
 
 async def _stopped(feed: LiveFeed) -> None:
@@ -219,7 +227,7 @@ class TestFeed:
         feed, viewer = LiveFeed(sessions), live_feed._Viewer(None)
         for state in ("pending", "running", "completed"):
             _set_state(sessions, Execution, Execution.execution_id == "a", state)
-            viewer.tell(feed._read(frozenset())[0], None)
+            viewer.tell(feed._read(frozenset())[0], None, "")
         (event,) = viewer.events()
         assert [row["state"] for row in _parsed(event)[1]] == ["completed"]
         assert not viewer.news.is_set()
@@ -369,6 +377,88 @@ class TestFeed:
         assert live_feed.live_streams._value.get() == before + 1
         await stream.aclose()
         assert live_feed.live_streams._value.get() == before
+        await _stopped(feed)
+
+
+class TestGoingOn:
+    """A stream that takes the place of another (a run was opened or closed) names the last rows
+    that one was sent, and is not sent the rest again."""
+
+    @staticmethod
+    async def _first_rows(stream: AsyncGenerator[bytes, None]) -> Tuple[List[str], str]:
+        """The runs in the stream's next rows, and the id to go on from them."""
+        chunk = await _next_chunk(stream)
+        name, rows = _parsed(chunk)
+        assert name == "executions"
+        return sorted(row["execution_id"] for row in rows), _fields(chunk)["id"]
+
+    async def test_only_what_changed_since_is_sent(self, sessions):
+        _add(sessions, _execution("a"), _execution("b", "completed"), _execution("c"))
+        feed = LiveFeed(sessions)
+        first = feed.stream(None)
+        rows, told_to = await self._first_rows(first)
+        assert rows == ["a", "b", "c"]
+        # Told on the first one alone: what the second one's console has not heard.
+        _set_state(sessions, Execution, Execution.execution_id == "a", "paused")
+        rows, later = await self._first_rows(first)
+        assert rows == ["a"] and later != told_to
+
+        second = feed.stream("b", told_to)
+        assert await _next(second) == ("resumed", {})
+        assert await self._first_rows(second) == (["a"], later)
+        name, stats = await _next(second)
+        assert (name, stats["execution_id"]) == ("execution", "b")
+
+        # One that has heard it all hears of the next change, as any stream does.
+        third = feed.stream(None, later)
+        assert await _next(third) == ("resumed", {})
+        _set_state(sessions, Execution, Execution.execution_id == "c", "paused")
+        assert (await self._first_rows(third))[0] == ["c"]
+        for stream in (first, second, third):
+            await stream.aclose()
+        await _stopped(feed)
+
+    async def test_a_change_that_can_no_longer_be_told_begins_it_again(self, sessions, monkeypatch):
+        """An older run ended while there was no stream, and is no longer followed: only a
+        stream that begins again says so, by not naming it."""
+        monkeypatch.setattr(live_feed, "EXECUTIONS_FOLLOWED", 1)
+        _add(sessions, _execution("old"), _execution("new", "completed", 5))
+        feed = LiveFeed(sessions)
+        first = feed.stream(None)
+        _, before_the_end = await self._first_rows(first)
+        _set_state(sessions, Execution, Execution.execution_id == "old", "cancelled")
+        rows, told_the_end = await self._first_rows(first)
+        assert rows == ["old"]
+        for _ in range(500):
+            if set(feed._rows) == {"new"}:
+                break
+            await asyncio.sleep(0.01)
+
+        missed = feed.stream(None, before_the_end)
+        assert (await self._first_rows(missed))[0] == ["new"]  # and no "resumed" before it
+        heard = feed.stream(None, told_the_end)
+        assert await _next(heard) == ("resumed", {})
+        for stream in (first, missed, heard):
+            await stream.aclose()
+        await _stopped(feed)
+
+    async def test_an_id_this_feed_did_not_give_begins_it_again(self, sessions):
+        _add(sessions, _execution("a"))
+        feed = LiveFeed(sessions)
+        first = feed.stream(None)
+        _, told_to = await self._first_rows(first)
+        name = told_to.partition(".")[0]
+        for other in ("", name, f"{name}.x", f"{name}.-1", f"{'0' * 32}.1"):
+            stream = feed.stream(None, other)
+            assert (await self._first_rows(stream))[0] == ["a"], other
+            await stream.aclose()
+        await first.aclose()
+        await _stopped(feed)
+
+        # Nobody watched for a while: what happened meanwhile, no one knows.
+        again = feed.stream(None, told_to)
+        assert (await self._first_rows(again))[0] == ["a"]
+        await again.aclose()
         await _stopped(feed)
 
 

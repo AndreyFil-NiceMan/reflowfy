@@ -21,6 +21,8 @@ export interface LastRun {
   /** Null: only when it ran is known. */
   state: ExecutionState | null
   at: string
+  /** `at` is when it ended, not when it began: the history says no more. */
+  ended?: boolean
   failed_jobs: number
   /** Its row is still in Postgres. */
   kept: boolean

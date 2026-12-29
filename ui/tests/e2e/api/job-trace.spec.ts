@@ -163,7 +163,7 @@ for (const [how, arrange, text] of [
     await expect(names(page)).toHaveText(['Fetch', 'Send'])
   })
 
-test('the runs from before “Retry failed jobs” are found by their traces', async ({ page, api, server }) => {
+test('the attempts from before “Retry failed jobs” are found by their traces', async ({ page, api, server }) => {
   const traces = [
     { trace_id: id('a'), error_type: null },
     { trace_id: id('c'), error_type: 'KeyError' },
@@ -174,20 +174,38 @@ test('the runs from before “Retry failed jobs” are found by their traces', a
     [id('c')]: kept(id('c'), [span('r', null, 'process_job', 0, 10, { failed: true }), span('t', 'r', 'transform stamp', 0, 5, { failed: true })], traces),
     [id('d')]: kept(id('d'), [span('r', null, 'process_job', 0, 10), span('t', 'r', 'transform stamp', 0, 5)], traces),
   })
-  await expect(attempts(page)).toHaveText(['Attempt 1, last', 'Earlier run 2 · KeyError', 'Earlier run 1'])
+  await expect(attempts(page)).toHaveText(['Attempt 1, last', 'Earlier attempt 2 · KeyError', 'Earlier attempt 1'])
   await attempts(page).nth(1).click()
   await expect(names(page)).toHaveText(['stampFailed here', 'add_taxDid not run', 'Send to KafkaDid not run'])
-  await expect(drawer.locator('[data-slot=alert]')).toHaveText('KeyErrorRun again with “Retry failed jobs”.')
+  await expect(drawer.locator('[data-slot=alert]')).toHaveText('KeyErrorThe job ran again after this.')
   await attempts(page).nth(2).click()
   await expect(names(page)).toHaveText(['stamp'])
   await expect(drawer.locator('.job-outcome')).toContainText('Completed')
   await expect(drawer.locator('[data-slot=alert]')).toHaveCount(0)
 })
 
-test('one earlier run has no number, and a running job takes no trace for its own', async ({ page, api, server }) => {
+test('an attempt known by its trace alone says who started the job again', async ({ page, api, server }) => {
+  const traces = [
+    { trace_id: id('a'), error_type: null },
+    { trace_id: id('c'), error_type: 'KeyError' },
+    { trace_id: id('b'), error_type: 'TimeoutError' },
+  ]
+  const ended = (outcome: string) => [span('r', null, 'process_job', 0, 10, { failed: true, attributes: { outcome } })]
+  const drawer = await show(page, api, server, { stats: { records_input: 5, records_output: 5, trace_id: id('a'), trace_kept: true } }, {
+    [JOB]: kept(id('a'), [span('r', null, 'process_job', 0, 10)], traces),
+    [id('c')]: kept(id('c'), ended('failed'), traces),
+    [id('b')]: kept(id('b'), ended('retry_scheduled'), traces),
+  })
+  await attempts(page).nth(2).click()
+  await expect(drawer.locator('[data-slot=alert]')).toHaveText('TimeoutErrorRetried by job_retry.')
+  await attempts(page).nth(1).click()
+  await expect(drawer.locator('[data-slot=alert]')).toHaveText('KeyErrorRun again with “Retry failed jobs”.')
+})
+
+test('one earlier attempt has no number, and a running job takes no trace for its own', async ({ page, api, server }) => {
   const answer = kept(id('c'), [span('r', null, 'process_job', 0, 10), span('t', 'r', 'transform stamp', 0, 5)], [{ trace_id: id('c'), error_type: 'KeyError' }])
   await show(page, api, server, { state: 'running', completed_at: null, stats: null }, { [JOB]: answer, [id('c')]: answer })
-  await expect(attempts(page)).toHaveText(['Attempt 1, last', 'Earlier run · KeyError'])
+  await expect(attempts(page)).toHaveText(['Attempt 1, last', 'Earlier attempt · KeyError'])
   await expect(steps(page)).toContainText('Running now. Its steps are saved when it ends.')
   await expect(steps(page)).not.toContainText('stamp')
 })

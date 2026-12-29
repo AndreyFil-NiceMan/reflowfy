@@ -280,8 +280,9 @@ def analytics_pipeline_errors(
     queries: Queries = Depends(get_queries),
 ) -> Dict[str, Any]:
     """The pipeline's failures by error type: counts, runs affected, first and last seen,
-    the latest message (masked) and the job it came from, the failures in each equal part
-    of the range."""
+    the failures in each equal part of the range, and a sample: the message (masked) of the
+    newest job that is still failed with it, with that job and its run. When there is none, the
+    message of the newest failure, with no job."""
     window = _window(settings, start, end)
     return _ask(lambda: queries.errors(pipeline_name, window, parts))
 
@@ -329,19 +330,26 @@ def _idle_periods(stored: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
     return [{**p, **{k: iso(datetime.fromisoformat(p[k])) for k in times}} for p in stored]
 
 
-def _with_idle_periods(db: Session, page: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The page, its copied runs with the idle periods Postgres has of them: ClickHouse has no
-    column for those, and takes a run seconds after it ended."""
+def _with_postgres_facts(db: Session, page: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The page, its copied runs with what only Postgres has of them: ClickHouse has no column
+    for these, and takes a run seconds after it ended."""
     copied = [row["execution_id"] for row in page if row["source"] == "history"]
-    kept = select(Execution.execution_id, Execution.idle_periods).where(
-        Execution.execution_id.in_(copied), Execution.idle_ms.is_not(None)
-    )
-    known = {run_id: _idle_periods(periods or []) for run_id, periods in db.execute(kept)}
+    kept = select(
+        Execution.execution_id,
+        Execution.idle_periods,
+        Execution.records_failed,
+        Execution.reason,
+    ).where(Execution.execution_id.in_(copied))
+    known = {
+        run_id: {
+            "idle_periods": _idle_periods(periods or []),
+            "records_failed": failed,
+            "reason": reason,
+        }
+        for run_id, periods, failed, reason in db.execute(kept)
+    }
     db.commit()
-    return [
-        {**row, "idle_periods": known[row["execution_id"]]} if row["execution_id"] in known else row
-        for row in page
-    ]
+    return [{**row, **known.get(row["execution_id"], {})} for row in page]
 
 
 #: The most retried runs whose idle time ClickHouse is told, so that the statement's address
@@ -551,7 +559,7 @@ def analytics_executions(
     page, rest = found[:limit], found[limit:]
     return {
         "window": window.window(),
-        "executions": _with_idle_periods(db, page),
+        "executions": _with_postgres_facts(db, page),
         "next_cursor": encode_run_cursor(placed(page[-1]), by, now) if rest else None,
     }
 

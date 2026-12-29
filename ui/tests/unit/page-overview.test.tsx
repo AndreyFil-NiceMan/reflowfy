@@ -637,7 +637,7 @@ describe('Overview counted by the history', () => {
     const { user } = await renderAt('/?last=604800000')
     await onSource('live')
     await waitFor(() => expect(jobs()).toHaveTextContent('Finished1,200same as the 7 days before'))
-    expect(jobs()).toHaveTextContent('Succeeded97.5%was 97.5%Failed attempts30')
+    expect(jobs()).toHaveTextContent('Succeeded97.5%was 97.5%Failed30')
     expect(row('orders_sync').querySelector('.rt-end')).toHaveTextContent('3097%')
     expect(row('enrich_users').querySelector('.rt-end')).toHaveTextContent('100%')
     await waitFor(() => expect(panel('Errors')).toHaveTextContent('SourceError'))

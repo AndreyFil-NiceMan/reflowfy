@@ -8,7 +8,7 @@ import type { Job } from '../api/types'
 import { useHistory } from '../api/useHistory'
 import { stringify } from '../lib/exactJson'
 import { duration, fullTime, num, plural } from '../lib/format'
-import { attemptsOf, jobSteps, optionalFailed, recordsOf, type StepRow } from '../lib/jobSteps'
+import { attemptsOf, jobSteps, optionalFailed, ranAgain, recordsOf, underWay, type StepRow } from '../lib/jobSteps'
 import { isJobOver } from '../lib/states'
 import { CopyText, StateBadge } from './bits'
 import { useLevel } from './levels'
@@ -45,11 +45,13 @@ export function JobDetail({ runs, pipelineName }: { runs: Job[]; pipelineName?: 
   const trace = answer?.data?.available ? answer.data : null
 
   const { rows, total, timed } = jobSteps(attempt.own, trace?.spans ?? null, pipeline)
-  const s = attempt.own?.stats
+  // What the row saved of this attempt: nothing yet while a retry runs.
+  const own = attempt.own && !underWay(attempt.own) ? attempt.own : null
+  const s = own?.stats
   const root = trace?.spans?.find((x) => x.name === 'process_job')
-  const ms = attempt.own ? attempt.own.duration_ms : (root?.duration_ms ?? null)
+  const ms = own ? own.duration_ms : (root?.duration_ms ?? null)
   const at = attempt.at ?? root?.started_at
-  const lost = attempt.own && optionalFailed(attempt.own)
+  const lost = own && optionalFailed(own)
   // An attempt of the history is printed as the history has it: it keeps the row's stats as
   // columns of its own.
   const stored = attempt.own && (attempt.own.stored === undefined ? attempt.own.stats : attempt.own.stored)
@@ -86,8 +88,9 @@ export function JobDetail({ runs, pipelineName }: { runs: Job[]; pipelineName?: 
         <StateBadge state={state} />
         {ms ? <strong className="num">{duration(ms)}</strong> : null}
         {at && <span className="num dim">{fullTime(at)}</span>}
-        {attempt.own && attempt.own.stats.records_fetched > 0 && <p className="num">{recordsOf(attempt.own).join(' · ')}</p>}
+        {own && own.stats.records_fetched > 0 && <p className="num">{recordsOf(own).join(' · ')}</p>}
         {lost && <p style={{ color: 'var(--warn)' }}>{lost}. An optional destination does not fail the job.</p>}
+        {attempt.own?.error_type === null && attempt.own.error_message && <p>{attempt.own.error_message}</p>}
         {s?.skip_reason && <p>Dropped by the pipeline: {s.skip_reason}</p>}
       </div>
 
@@ -97,7 +100,7 @@ export function JobDetail({ runs, pipelineName }: { runs: Job[]; pipelineName?: 
           <AlertDescription className="job-error">
             <strong>{attempt.error.type}</strong>
             {attempt.error.message && <p className="mono">{attempt.error.message}</p>}
-            {attempt.next && <p>{attempt.next}</p>}
+            {attempt !== attempts[0] && <p>{attempt.next ?? ranAgain(root?.attributes.outcome)}</p>}
             {s?.retry_scheduled && job.state === 'pending' && s.retry_in_seconds !== null && <p>Runs again {duration(s.retry_in_seconds * 1000)} after it failed.</p>}
             {attempt.own?.error_traceback && (
               <Collapsible>

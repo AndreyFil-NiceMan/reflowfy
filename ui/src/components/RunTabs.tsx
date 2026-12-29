@@ -2,14 +2,16 @@
 import { useState } from 'react'
 import { ArrowRight, ChevronLeft, ChevronRight, RotateCcw, Search } from 'lucide-react'
 import type { JobFilters, JobSort } from '../api/jobQuery'
+import { call } from '../api/client'
 import * as live from '../api/live'
 import { countsOf, mockFindJob, useJobs, useStore, type useErrorGroups } from '../api/store'
-import { JOB_STATES, type Execution, type Job } from '../api/types'
+import { JOB_STATES, type Execution, type ExecutionState, type Job } from '../api/types'
 import { useHistory } from '../api/useHistory'
 import { useAddressParams } from '../lib/addressParams'
 import { neverRetried } from '../lib/errorTypes'
 import { stringify } from '../lib/exactJson'
-import { ago, duration, fullTime, num, plural, shortId } from '../lib/format'
+import { ago, duration, fullTime, num, plural, shortId, triggerLabel } from '../lib/format'
+import { underWay } from '../lib/jobSteps'
 import { limitText } from '../lib/limits'
 import { noJobs, type NoJobs } from '../lib/noJobs'
 import { endHook } from '../lib/pipelines'
@@ -25,7 +27,7 @@ import { JobLogs } from './levels'
 import { Drawer } from './overlays'
 import type { Ask } from './RunActions'
 import { RunLink } from './RunLink'
-import { jobStates, Unread, UnreadValue } from './RunOverview'
+import { askedFor, jobStates, Unread, UnreadValue } from './RunOverview'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -128,7 +130,8 @@ export function JobsTab({ e, list, unread, set }: { e: Execution; list: JobPage;
   // Until the next answer is here the last one stays, dimmed, so the table does not jump.
   const jobs = error ? [] : loading ? list.old : list.jobs
   const states = JOB_STATES.filter((s) => filters.states.includes(s) || jobStates(e).includes(s))
-  const types = [...new Set([...filters.errors, ...Object.entries(list.errorTypes ?? {}).sort(([, a], [, b]) => b - a).map(([type]) => type)])]
+  // A picked type keeps its place: moved to the top, the next click there would hit another one.
+  const types = [...new Set([...Object.entries(list.errorTypes ?? {}).sort(([x, a], [y, b]) => b - a || typeName(x).localeCompare(typeName(y))).map(([type]) => type), ...filters.errors])]
   return (
     <Card className="gap-0 py-0" render={<section />} aria-label="Jobs">
       <FilterChips chips={chips} count={total === null || loading ? null : plural(total, 'job')} onClear={pick} onClearAll={clear} />
@@ -222,11 +225,13 @@ export function JobsTab({ e, list, unread, set }: { e: Execution; list: JobPage;
               <TableCell>
                 <StateBadge state={j.state} />
               </TableCell>
-              <TableCell className="num text-right">{j.stats.records_fetched ? `${num(j.stats.records_fetched)} → ${num(j.stats.records_sent)}` : '—'}</TableCell>
-              <TableCell className="num text-right">{j.duration_ms ? duration(j.duration_ms) : j.state === 'running' ? 'running' : '—'}</TableCell>
+              <TableCell className="num text-right">{j.stats.records_fetched && !underWay(j) ? `${num(j.stats.records_fetched)} → ${num(j.stats.records_sent)}` : '—'}</TableCell>
+              <TableCell className="num text-right">{j.duration_ms && !underWay(j) ? duration(j.duration_ms) : j.state === 'running' ? 'running' : '—'}</TableCell>
               <TableCell>
-                {j.error_type ? (
+                {underWay(j) ? null : j.error_type ? (
                   <span className="font-semibold text-fail">{j.error_type}</span>
+                ) : j.error_message ? (
+                  <span className="dim whitespace-normal">{j.error_message}</span>
                 ) : (j.stats.records_failed ?? 0) > 0 ? (
                   <span className="num text-fail">{plural(j.stats.records_failed ?? 0, 'record')} failed</span>
                 ) : j.stats.records_skipped > 0 ? (
@@ -335,6 +340,22 @@ export function ChildrenTab({ e, unread }: { e: Execution; unread: boolean }) {
   const parent = useStore((s) => s.executions.find((x) => x.execution_id === e.parent_execution_id))
   const total = childTotal(e)
   const failed = e.child_counts.failed ?? 0
+  // Started, but without a state: Postgres has deleted the run, which history may still have.
+  const gone = e.children.filter((c) => c.status === 'started' && !c.state).length
+  const kept = useStore((s) => s.source === 'live' && s.history !== null)
+  const past = useHistory(
+    `children ${e.execution_id} ${gone}`,
+    () => call('GET /analytics/executions/{execution_id}/lineage', { execution_id: e.execution_id }),
+    () => null,
+    kept && gone > 0,
+    (answer) => (answer ? null : 5000),
+  )
+  // Without history, or with its answer, nothing else has the run. Until then that is not known.
+  const off = useStore((s) => s.source !== 'live' || (s.history_asked && !s.history && !s.history_unread))
+  const historyUnread = useStore((s) => s.history_unread)
+  const lost = off || past.data !== null
+  const missing = lost ? 'No longer kept' : past.error || historyUnread ? 'Could not be read' : 'Reading…'
+  const pastStates = new Map(past.data?.children.map((c) => [c.execution_id, c.state as ExecutionState | null]))
   if (!e.parent_execution_id && !e.stats_read) return <Unread failed={unread} />
   if (!e.parent_execution_id && total === 0) {
     return (
@@ -367,26 +388,34 @@ export function ChildrenTab({ e, unread }: { e: Execution; unread: boolean }) {
           </div>
           <StateBadge state={e.state} />
         </div>
-        {e.children.map((c) => (
-          <div key={c.execution_id} className="lineage-node" style={{ paddingLeft: e.parent_execution_id ? 64 : 40 }}>
-            <span className="rail-line" aria-hidden="true" />
-            <div>
-              {c.status === 'started' ? (
-                <RunLink id={c.execution_id} className="primary-cell font-semibold">
-                  {c.pipeline_name}
-                </RunLink>
-              ) : (
-                <b>{c.pipeline_name}</b>
-              )}
-              <div className="dim num text-xs">
-                {c.records === null ? 'parameters only' : `${plural(c.records, 'record')} pushed`} · depth {c.depth} · <span className="mono">{shortId(c.execution_id)}</span>
-                {c.status === 'pending' && ' · waiting for the start poller'}
-                {c.status === 'failed' && ` · could not start: ${c.error ?? 'no reason was kept'}`}
+        {e.children.map((c) => {
+          const state = c.state ?? pastStates.get(c.execution_id) ?? null
+          return (
+            <div key={c.execution_id} className="lineage-node" style={{ paddingLeft: e.parent_execution_id ? 64 : 40 }}>
+              <span className="rail-line" aria-hidden="true" />
+              <div>
+                {state || (c.status === 'started' && !lost) ? (
+                  <RunLink id={c.execution_id} className="primary-cell font-semibold">
+                    {c.pipeline_name}
+                  </RunLink>
+                ) : (
+                  <b>{c.pipeline_name}</b>
+                )}
+                <div className="dim num text-xs">
+                  {c.records === null ? 'parameters only' : `${plural(c.records, 'record')} pushed`} · depth {c.depth} · <span className="mono">{shortId(c.execution_id)}</span>
+                  {c.status === 'pending' && ' · waiting for the start poller'}
+                  {c.status === 'failed' && ` · could not start: ${c.error ?? 'no reason was kept'}`}
+                  {c.status === 'started' && !state && lost && ' · started, and deleted since to save space'}
+                </div>
               </div>
+              {state ? (
+                <StateBadge state={state} />
+              ) : (
+                <Badge variant={c.status === 'failed' ? 'destructive' : 'outline'}>{c.status === 'failed' ? 'Start failed' : c.status === 'pending' ? 'Not started' : missing}</Badge>
+              )}
             </div>
-            {c.state ? <StateBadge state={c.state} /> : <Badge variant={c.status === 'failed' ? 'destructive' : 'outline'}>{c.status === 'failed' ? 'Start failed' : 'Not started'}</Badge>}
-          </div>
-        ))}
+          )
+        })}
       </div>
       {!e.stats_read && <Unread failed={unread} />}
       {(total > e.children.length || failed > 0) && (
@@ -458,12 +487,19 @@ export function TimelineTab({ e }: { e: Execution }) {
   const called = endHook(e.state)
   const none = defined === null ? false : defined.length === 0 || (e.completed_at !== null && !defined.includes(called))
   const hooks = none ? null : e.hooks
+  // The run counts the new jobs of its retries too, so this is its count at its first end (null: not kept).
+  // Those of failed records retried before that end are in it: nothing stores them apart.
+  const planned = e.idle_periods.length > 0 ? e.idle_periods[0].total_jobs : e.total_jobs
+  const jobs = planned === null ? '' : planned === 0 ? ': no jobs' : `: ${plural(planned, 'job')}${e.stats_read ? ` in ${plural(e.checkpoints_total, 'checkpoint')}` : ''}`
+  const ended = (at: string, state: Execution['state'] | null) => ({ at, text: `Execution ${state ?? 'ended'}`, tone: state === 'failed' ? ('fail' as const) : undefined })
   const events: { at: string | null; text: string; tone?: 'fail' | 'warn' }[] = [
-    { at: e.created_at, text: `Execution created (${e.triggered_by === 'api' ? 'POST /run' : e.triggered_by})` },
+    { at: e.created_at, text: `Execution created (${triggerLabel(e.triggered_by)})` },
     { at: e.started_at, text: 'Planning started: source split into jobs' },
-    ...(e.plan_complete ? [{ at: e.started_at, text: e.total_jobs === 0 ? 'Plan complete: no jobs' : `Plan complete: ${plural(e.total_jobs, 'job')}${e.stats_read ? ` in ${plural(e.checkpoints_total, 'checkpoint')}` : ''}` }] : []),
+    // When is not stored.
+    ...(e.plan_complete ? [{ at: null, text: `Plan complete${jobs}` }] : []),
+    ...e.idle_periods.flatMap((p) => [ended(p.ended_at, p.state), { at: p.reopened_at, text: ['Retried', p.state && askedFor(p)].filter(Boolean).join(': ') }]),
     ...(e.state === 'paused' ? [{ at: null, text: 'Paused by operator', tone: 'warn' as const }] : []),
-    ...(e.completed_at ? [{ at: e.completed_at, text: `Execution ${e.state}`, tone: e.state === 'failed' ? ('fail' as const) : undefined }] : []),
+    ...(e.completed_at ? [ended(e.completed_at, e.state)] : []),
     ...(hooks?.fired_at ? [{ at: hooks.fired_at, text: `${called} fired` }] : []),
     ...(hooks?.finished_at
       ? [{ at: hooks.finished_at, text: hooks.error ? `Hook failed: ${hooks.error}` : 'Hook finished', tone: hooks.error ? ('fail' as const) : undefined }]
@@ -478,7 +514,7 @@ export function TimelineTab({ e }: { e: Execution }) {
         <CardContent>
           <ol className="run-events">
             {events.map((ev) => (
-              <li key={ev.text} data-tone={ev.tone}>
+              <li key={`${ev.at} ${ev.text}`} data-tone={ev.tone}>
                 <span className="num">{ev.at ? fullTime(ev.at) : '—'}</span>
                 <span>{ev.text}</span>
               </li>
@@ -498,7 +534,7 @@ export function TimelineTab({ e }: { e: Execution }) {
               <dt>Finished</dt>
               <dd className="num">{fullTime(hooks.finished_at)}</dd>
               <dt>Result</dt>
-              <dd>{hooks.error ? <span className="text-fail">{hooks.error}</span> : 'Returned normally'}</dd>
+              <dd>{hooks.error ? <span className="text-fail">{hooks.error}</span> : hooks.finished_at ? 'Returned normally' : 'Still running'}</dd>
             </dl>
           ) : (
             <p className="dim">
@@ -528,7 +564,11 @@ export function JobPanel({ e, page, set }: { e: Execution; page: JobPage; set: S
     (j) => (j && !isJobOver(j.state) ? 3000 : null),
     countsOf(e),
   )
-  const job = onPage ?? elsewhere.data
+  // One that leaves the page is still known: its row stays until the read of its own answers, so
+  // what the reader opened in the panel stays open.
+  const [last, setLast] = useState<Job | null>(null)
+  if (onPage && onPage !== last) setLast(onPage)
+  const job = onPage ?? elsewhere.data ?? (elsewhere.error === null && last?.job_id === id ? last : null)
   return (
     <Drawer
       open={id !== null}

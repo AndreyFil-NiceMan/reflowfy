@@ -1,7 +1,7 @@
 // What the console says of its connection to the API: finding it, losing it, polling it and
 // following its live updates (GET /events).
 import type { Page } from '@playwright/test'
-import { ago, dlqRow, execution, stats, type FakeApi } from '../../fake/api'
+import { ago, dlqRow, execution, listedPipeline, stats, type FakeApi } from '../../fake/api'
 import { expect, open, test, titled, toast } from '../fixtures'
 
 const rail = (page: Page) => page.getByRole('complementary', { name: 'Main' })
@@ -290,6 +290,19 @@ test.describe('live updates', () => {
     expect(stream.open).toBe(true)
   })
 
+  test('closed with a hidden tab open again on what was deployed meanwhile', async ({ page, api, server }) => {
+    await open(page, '/pipelines', server)
+    await expect.poll(() => api.streams!.length).toBe(1)
+    api.streams![0].send('executions', [row({})])
+    await expect(page.getByRole('link', { name: 'orders_sync', exact: true }).first()).toBeVisible()
+    await hide(page, true)
+    await server.down()
+    api.db.pipelines.push(listedPipeline({ name: 'just_deployed' }))
+    await server.up()
+    await hide(page, false)
+    await expect(page.getByRole('link', { name: 'just_deployed', exact: true })).toBeVisible()
+  })
+
   test('that break off are opened again, after a wait that doubles until one tells something', async ({ page, api, server }) => {
     await following(page, api, server)
     const opened = () => api.streams!.length
@@ -369,6 +382,20 @@ test.describe('live updates', () => {
     await expect.poll(() => api.streams!.at(-1)?.execution).toBe(null)
     // One stream at a time.
     await expect.poll(() => api.streams!.filter((s) => s.open).length).toBe(1)
+  })
+
+  test('are not sent again from the start when a run is opened or closed', async ({ page, api, server }) => {
+    await open(page, '/executions?run=e-run-0001', server)
+    await expect.poll(() => api.streams!.at(-1)?.execution).toBe('e-run-0001')
+    api.streams!.at(-1)!.send('executions', [row({ execution_id: 'e-run-0001' }), row({ execution_id: 'e-ancient', state: 'running', created_at: ago(60 * 24 * 9) })], 'f00.5')
+    const panel = page.getByRole('dialog')
+    await expect(panel).toBeVisible()
+    await panel.getByRole('button', { name: 'Close' }).click()
+    await expect.poll(() => api.streams!.at(-1)).toMatchObject({ execution: null, after: 'f00.5' })
+    // Told only what changed since: the run it has and is not told of stays.
+    api.streams!.at(-1)!.send('resumed', {})
+    api.streams!.at(-1)!.send('executions', [row({ execution_id: 'e-born', state: 'running', created_at: ago(0) })], 'f00.6')
+    await expect(active(page, 3)).toBeVisible()
   })
 
   test('win over a list asked for before them', async ({ page, api, server }) => {

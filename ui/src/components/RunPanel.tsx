@@ -46,11 +46,13 @@ export function RunPanel({ e, pipeline, onClose, onZoom }: { e: Execution; pipel
             Boolean(e.reason) && ['Reason', e.reason],
           ]}
         />
-        {top && (
+        {top ? (
           <div>
             <b className="fail">{top.error_type}</b>
             <p className="run-panel-error mono">{top.message}</p>
           </div>
+        ) : (
+          e.error_message && <p className="run-panel-error mono">{e.error_message}</p>
         )}
         <div className="run-panel-actions">
           <RunLink id={e.execution_id} className={buttonVariants()}>

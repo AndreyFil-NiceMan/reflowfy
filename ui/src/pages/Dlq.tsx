@@ -11,6 +11,7 @@ import { QueueRun, type QueueFrom } from '../components/QueueRun'
 import { useAddressParams } from '../lib/addressParams'
 import { ago, countdown, dayClock, num, shortId } from '../lib/format'
 import { queuedLimits } from '../lib/limits'
+import { recordCount } from '../lib/runForm'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -20,7 +21,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 /** The params as tags; a push run's records as their number, not one by one. */
 function Params({ of }: { of: Record<string, unknown> }) {
   const { records, ...rest } = of
-  return <ParamTags params={Array.isArray(records) ? { ...rest, records: `${num(records.length)} pushed` } : of} />
+  const count = recordCount(records)
+  return <ParamTags params={count === undefined ? of : { ...rest, records: `${num(count)} pushed` }} />
 }
 
 function Limits({ of }: { of: DlqJob | ArchivedDlqJob }) {
@@ -182,7 +184,7 @@ export function Dlq() {
                             <Link className="primary-cell" to={`/pipelines/${j.pipeline_name}`}>
                               {j.pipeline_name}
                             </Link>
-                            <span className="sub">queued {ago(j.created_at)}</span>
+                            <span className="sub">queued {ago(j.created_at, now)}</span>
                           </TableCell>
                           <TableCell className="min-w-52">
                             <Params of={j.job_payload} />

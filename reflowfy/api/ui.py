@@ -8,14 +8,13 @@ token: they hold no data, and the UI asks for the token before it calls the API.
 served, and every answer under it (a 404 too) carries, a strict Content-Security-Policy: the UI loads nothing from anywhere else.
 
 Its text files go out gzipped to a browser that takes it: a cluster often has no proxy in front
-that would. Only these files: the API's own answers are never compressed here.
+that would. The API's own answers are compressed route by route (``api/gzipped.py``).
 """
 
 import asyncio
 import gzip
 import logging
 import os
-import re
 from functools import lru_cache
 from mimetypes import guess_type
 from pathlib import Path
@@ -28,6 +27,7 @@ from starlette.responses import FileResponse, Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Receive, Scope, Send
 
+from reflowfy.api.gzipped import takes_gzip
 from reflowfy.observability.logging import get_logger
 
 logger = get_logger("api.ui")
@@ -68,16 +68,6 @@ GZIPPED_TYPES = frozenset(
         "text/javascript",
     }
 )
-_REFUSED = re.compile(r"\s*q\s*=\s*0(\.0*)?\s*", re.IGNORECASE)
-
-
-def _takes_gzip(request: Headers) -> bool:
-    """Whether the ``Accept-Encoding`` sent names gzip (or ``*``) and does not refuse it (q=0)."""
-    takes: Dict[str, bool] = {}
-    for item in ",".join(request.getlist("accept-encoding")).split(","):
-        coding, _, weight = item.partition(";")
-        takes[coding.strip().lower()] = not _REFUSED.fullmatch(weight)
-    return takes.get("gzip", takes.get("*", False))
 
 
 @lru_cache(maxsize=256)
@@ -125,7 +115,7 @@ class _UiFiles(StaticFiles):
         response = super().file_response(full_path, stat_result, scope, status_code)
         text = guess_type(str(full_path))[0] in GZIPPED_TYPES
         request = Headers(scope=scope)
-        if text and _takes_gzip(request) and "range" not in request:
+        if text and takes_gzip(request) and "range" not in request:
             if response.status_code != 304:
                 response = _GzippedFile(full_path, status_code, stat_result=stat_result)
             # Weak: the same file as the plain answer's strong tag names, in other bytes.
