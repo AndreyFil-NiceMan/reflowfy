@@ -2,7 +2,8 @@
 // so a crash the user would see as a blank panel is a failure here too.
 import { test as base, expect, type Locator, type Page } from '@playwright/test'
 import { deployment, type FakeApi } from '../fake/api'
-import { added, COVERAGE, report, type Ran } from './coverage'
+import { added, counting, type Ran } from './counting'
+import { COVERAGE, report } from './coverage'
 import { serve, takenAway, type Served } from './server'
 
 const API_ROUTE = /^\/(config|pipelines|executions|events|schedules|dlq|archive|stats)\b/
@@ -47,9 +48,9 @@ export const test = base.extend<Fixtures, { ran: Ran }>({
   ],
   covered: [
     async ({ page, ran }, provide) => {
-      if (COVERAGE) await page.coverage.startJSCoverage({ resetOnNavigation: false })
+      const count = COVERAGE ? await counting(page) : null
       await provide()
-      if (COVERAGE) ran.entries = added(ran.entries, await page.coverage.stopJSCoverage())
+      if (count) ran.entries = added(ran.entries, await count())
     },
     { auto: true },
   ],
