@@ -6,6 +6,7 @@ Elasticsearch client and boto3.
 """
 
 import asyncio
+import logging
 import re
 from typing import Any, Dict, Iterator, List
 
@@ -18,6 +19,7 @@ from elasticsearch import Elasticsearch
 
 from reflowfy.core.exceptions import PermanentDestinationError
 from reflowfy.destinations import connected
+from reflowfy.observability.elastic_handler import ElasticLogHandler
 from reflowfy.sources.mock import MockSource
 from reflowfy.testing import UnmockedCallError, mock_network
 from reflowfy.testing.cassette import (
@@ -305,6 +307,23 @@ class TestRecordAndReplay:
         first, second, stored = self._round_trip(server, call)
         assert first == second == b"plain words"
         assert "Signature" not in str(stored) and "AWS4" not in str(stored)
+
+
+class TestReflowfysOwnLogs:
+    """LOG_DESTINATION=elastic: the logs are sent by a thread of their own, while a test runs."""
+
+    @pytest.mark.parametrize("mode", ["replay", "record"])
+    def test_they_are_sent_and_are_no_request_of_the_pipeline(self, server, mode):
+        session = Session(mode)
+        session.in_job = True
+        handler = ElasticLogHandler(client=Elasticsearch(server.url, max_retries=0))
+        handler.setFormatter(logging.Formatter('{"message": "%(message)s"}'))
+        with activate(session):
+            handler.emit(logging.makeLogRecord({"msg": "working"}))
+            handler.close()  # joins the thread, which sends what is queued first
+        assert server.hits == ["PUT /_bulk"]
+        assert b"working" in server.bodies[0]
+        assert (session.refused, session.recorded_http, session.http.calls) == ([], [], [])
 
 
 class Lookup(MockSource):

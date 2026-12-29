@@ -1,0 +1,20 @@
+feature = "Logs sent to Elasticsearch do not fail a pipeline's tests"
+no_plan = "a bug fix: with LOG_DESTINATION=elastic a test failed on Reflowfy's own PUT /_bulk"
+
+[[cover]]
+what = """While a test runs or a fixture is recorded, the log shipper's requests go to Elasticsearch and are
+neither refused, recorded nor listed among the pipeline's calls."""
+crosses = "nothing"
+source = [
+    "reflowfy/observability/context.py",
+    "reflowfy/observability/elastic_handler.py",
+    "reflowfy/testing/cassette.py",
+]
+unit = [
+    "tests/unit/test_testing_cassette.py::TestReflowfysOwnLogs::test_they_are_sent_and_are_no_request_of_the_pipeline",
+]
+e2e = ["tests/e2e/cli/test_cov_a_cli_fixtures.py::test_record_replay_update",
+    "tests/e2e/test_observability.py::test_logs_land_in_elastic"]
+
+[cover.observability]
+none = "the logs themselves reach Elasticsearch as configured; services never run a test session, so nothing of a run changes"
