@@ -139,7 +139,10 @@ def test_a_stream_in_place_of_another_is_sent_only_what_changed() -> None:
     try:
         with stream() as answer:  # open all the time, so the feed goes on
             lines = answer.iter_lines()
-            told_to = next(line for line in lines if line.startswith("id: ")).removeprefix("id: ")
+            assert "event: executions" in lines  # reads up to it: the comments never end
+            named_as = next(lines)
+            assert named_as.startswith("id: "), "the rows came without an id"
+            told_to = named_as.removeprefix("id: ")
             assert still in next(lines)
 
             with stream(after=told_to, execution=still) as second:
