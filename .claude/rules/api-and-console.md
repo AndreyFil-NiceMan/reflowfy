@@ -146,6 +146,9 @@ through `FORWARDED`, which reads a whole answer first).
   without a stream nothing tells of a restart, so every poll does. The day's errors are read only
   while the Errors page shows them (`useDay`), and dropped with it. An action answers before the lists
   are read again: what must not be pressed until they show it waits for `listsRead()`.
+- In a run's `child_pipelines`, `started` with `state` null is a child Postgres has deleted (completed
+  runs go before a failed parent does), not one that never ran; `/analytics/executions/{id}/lineage`
+  has its state. When a plan was complete is not stored.
 - One execution that cannot be read (`live_feed_execution_failed`) ends only the streams open on it.
 - **A history read that failed is no answer**: say so and ask again (`again` of `useHistory`); only a
   404 says that a run is not there. `history: null` alone is not "off" either: it is also not asked

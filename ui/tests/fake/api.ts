@@ -344,6 +344,8 @@ export interface History {
   points: Record<string, A.Point[]>
   /** Runs only the history holds (purged from Postgres), with their job attempts. */
   runs: Record<string, { detail: A.HistoryExecutionDetail; jobs: A.HistoryJob[] }>
+  /** What `/analytics/executions/{id}/lineage` answers: the runs started from it. */
+  lineage: Record<string, A.LineageNode[]>
   /** What `/analytics/jobs/{id}` answers: a job's finished attempts, newest first. */
   attempts: Record<string, A.HistoryJobAttempt[]>
   /** What `/analytics/jobs/{id}/trace` answers, by job and by trace id. */
@@ -550,6 +552,7 @@ export function history(over: Partial<History> = {}): History {
     },
     points: {},
     runs: {},
+    lineage: {},
     attempts: {},
     traces: {},
     system: NO_TELEMETRY,
@@ -932,6 +935,10 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
       }
       if (c.path === '/analytics/system') return ok('GET /analytics/system', h.system)
       if (c.path === '/analytics/executions/counts') return ok('GET /analytics/executions/counts', countRuns([...db.executions, ...db.purged], c))
+      if ((hit = m(/^\/analytics\/executions\/([^/]+)\/lineage$/))) {
+        const execution_id = decodeURIComponent(hit[1])
+        return ok('GET /analytics/executions/{execution_id}/lineage', { execution_id, children: h.lineage[execution_id] ?? [], truncated: false })
+      }
       if ((hit = m(/^\/analytics\/executions\/([^/]+)(\/jobs)?$/))) {
         const id = decodeURIComponent(hit[1])
         const run = h.runs[id]
