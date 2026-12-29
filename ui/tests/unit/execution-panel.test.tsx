@@ -1025,7 +1025,8 @@ describe('A run Postgres no longer holds', () => {
     await renderAt('/executions?run=nope-000')
     await onSource('live')
     await runOf('Execution')
-    expect(await screen.findByText('No execution nope-000 in the history')).toBeInTheDocument()
+    expect(await screen.findByText(/^Neither Postgres nor the history holds it/)).toBeInTheDocument()
+    expect(screen.getByText('No execution nope-000')).toBeInTheDocument()
   })
 
   it('opens a job: each attempt with its errors and steps, and the trace', async () => {

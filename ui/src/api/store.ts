@@ -319,13 +319,13 @@ const pollHistory = inOrder(
     const status = await live.read.historyStatus()
     if (!status) {
       historyOff = true
-      return () => commit({ history: null, history_asked: true, level: 'live' })
+      return () => commit({ history: null, history_asked: true, history_unread: false, level: 'live' })
     }
     const behind = Math.max(0, ...status.streams.map((s) => s.lag_seconds))
-    return () => commit({ history: status, history_asked: true, level: status.telemetry ? 'telemetry' : 'history', synced_at: serverNow() - behind * 1000 })
+    return () => commit({ history: status, history_asked: true, history_unread: false, level: status.telemetry ? 'telemetry' : 'history', synced_at: serverNow() - behind * 1000 })
   },
   // not answered this time: the next poll asks again
-  () => commit({ history_asked: true }),
+  () => commit({ history_asked: true, history_unread: state().history === null }),
 )
 
 /** How many days back a history read may go (30 in the mock). */

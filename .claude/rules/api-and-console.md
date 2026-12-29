@@ -134,6 +134,9 @@ through `FORWARDED`, which reads a whole answer first).
   the tab is hidden; `state.pushed` is what stops the polling. An answer asked for before an event
   never overwrites it (`pushedSince`).
 - One execution that cannot be read (`live_feed_execution_failed`) ends only the streams open on it.
+- **A history read that failed is no answer**: say so and ask again (`again` of `useHistory`); only a
+  404 says that a run is not there. `history: null` alone is not "off" either: it is also not asked
+  yet (`history_asked`) or not answered (`history_unread`).
 - **The console never makes up a number.** While the manager is down it shows its last answer, and
   the Errors page says the day could not be read (`DayNotRead.tsx`). JSON goes through
   `ui/src/lib/exactJson.ts` (`parse`/`stringify`), never `JSON.parse`/`JSON.stringify`, wherever a
