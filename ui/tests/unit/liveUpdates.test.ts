@@ -44,9 +44,9 @@ const row = (over: Parameters<typeof execution>[0]) => {
   return listed
 }
 const last = (streams: Stream[]) => streams[streams.length - 1]
-async function send(stream: Stream, name: string, data: unknown) {
+async function send(stream: Stream, name: string, data: unknown, id?: string) {
   await act(async () => {
-    stream.send(name, data)
+    stream.send(name, data, id)
     await vi.advanceTimersByTimeAsync(1)
   })
 }
@@ -463,6 +463,68 @@ describe('the run on the screen', () => {
       await vi.advanceTimersByTimeAsync(1)
     })
     expect(state().executions.find((e) => e.execution_id === 'e-run-0001')?.jobs.running).toBe(9)
+    page.unmount()
+  })
+})
+
+describe('a stream that takes the place of another', () => {
+  const ancient = (state: 'running' | 'cancelled') => row({ execution_id: 'e-ancient-01', created_at: ago(60 * 24 * 9), state })
+  const ids = (s: State) => s.executions.map((e) => e.execution_id)
+
+  /** A run opened, on a stream that had told of an open run older than the list. */
+  async function opened() {
+    const all = await following()
+    await send(all.streams[0], 'executions', [row({}), ancient('running')], 'f00.3')
+    const page = renderHook(() => all.store.useWatchExecution('e-run-0001'))
+    await waitFor(() => expect(last(all.streams).execution).toBe('e-run-0001'))
+    return { ...all, page }
+  }
+
+  it('goes on from the last rows told, and keeps what it is not told again', async () => {
+    const { api, state, streams, page } = await opened()
+    expect(streams.map((s) => s.after)).toEqual([null, 'f00.3'])
+    await send(last(streams), 'resumed', {})
+    await send(last(streams), 'execution', { ...stats(execution({})), jobs_running: 5 })
+    const before = lists(api)
+    await pass(16_000)
+    expect(lists(api)).toBeGreaterThan(before)
+    expect(ids(state())).toContain('e-ancient-01')
+
+    // Closed before any more rows came: from the same place.
+    page.unmount()
+    await waitFor(() => expect(last(streams).execution).toBeNull())
+    expect(last(streams).after).toBe('f00.3')
+    await send(last(streams), 'resumed', {})
+    await send(last(streams), 'executions', [ancient('cancelled')], 'f00.4')
+    expect(state().executions.find((e) => e.execution_id === 'e-ancient-01')?.state).toBe('cancelled')
+  })
+
+  it('that begins again instead has said which older runs are still open', async () => {
+    const { state, streams, page } = await opened()
+    await send(last(streams), 'executions', [row({})], 'ba4.1')
+    expect(ids(state())).toContain('e-ancient-01')
+    await pass(16_000)
+    expect(ids(state())).not.toContain('e-ancient-01')
+    page.unmount()
+    await waitFor(() => expect(last(streams).after).toBe('ba4.1'))
+  })
+
+  it('goes on from nothing after a time without a stream', async () => {
+    const { streams } = await following()
+    await send(streams[0], 'executions', [row({})], 'f00.3')
+    await hide(true)
+    await hide(false)
+    act(() => last(streams).end())
+    await pass(1_100)
+    expect(streams.map((s) => s.after)).toEqual([null, null, null])
+  })
+
+  it('asks a manager that gives no ids for everything', async () => {
+    const { store, streams } = await following()
+    await send(streams[0], 'executions', [row({})])
+    const page = renderHook(() => store.useWatchExecution('e-run-0001'))
+    await waitFor(() => expect(last(streams).execution).toBe('e-run-0001'))
+    expect(last(streams).after).toBeNull()
     page.unmount()
   })
 })

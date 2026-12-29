@@ -4,16 +4,18 @@ import { parse as parseJson } from '../lib/exactJson'
 import { ApiError, TOKEN_KEY } from './client'
 import type * as A from './schema'
 
-/** What the stream sends: rows of `GET /executions` that changed (first, every one followed),
- * and the stats of the execution asked for. */
-export type LiveEvent = { name: 'executions'; data: A.ExecutionSummary[] } | { name: 'execution'; data: A.ExecutionStats }
+/** What the stream sends: rows of `GET /executions` that changed (first, every one followed) with
+ * the id a next stream can go on from, and the stats of the execution asked for. `resumed` comes
+ * first on a stream that goes on: its rows are only those that changed since. */
+export type LiveEvent = { name: 'executions'; data: A.ExecutionSummary[]; id?: string } | { name: 'resumed' } | { name: 'execution'; data: A.ExecutionStats }
 
 /** The manager sends at least a comment every 10 s; quiet for this long, the connection is
  * dead (a laptop that slept, a proxy that went) even if nothing said so. */
 export const SILENCE_MS = 30_000
 
-/** Read the stream until it ends; rejects when it cannot be opened, breaks off or goes quiet. */
-export async function followEvents(execution: string | null, on: (event: LiveEvent) => void, signal: AbortSignal): Promise<void> {
+/** Read the stream until it ends; rejects when it cannot be opened, breaks off or goes quiet.
+ * `after` is the id of the last rows the stream before it told. */
+export async function followEvents(execution: string | null, after: string | null, on: (event: LiveEvent) => void, signal: AbortSignal): Promise<void> {
   const silence = new AbortController()
   let timer = 0
   const heard = () => {
@@ -23,9 +25,10 @@ export async function followEvents(execution: string | null, on: (event: LiveEve
   const leave = () => silence.abort()
   signal.addEventListener('abort', leave)
   const token = sessionStorage.getItem(TOKEN_KEY)
+  const query = new URLSearchParams({ ...(execution && { execution }), ...(after && { after }) }).toString()
   heard()
   try {
-    const res = await fetch(execution ? `/events?${new URLSearchParams({ execution }).toString()}` : '/events', {
+    const res = await fetch(query ? `/events?${query}` : '/events', {
       headers: { Accept: 'text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       credentials: 'omit',
       signal: silence.signal,
@@ -56,6 +59,6 @@ function parse(part: string): LiveEvent | null {
   const line = (field: string) => part.split('\n').find((l) => l.startsWith(`${field}: `))?.slice(field.length + 2)
   const name = line('event')
   const data = line('data')
-  if (data === undefined || (name !== 'executions' && name !== 'execution')) return null
-  return { name, data: parseJson(data) } as LiveEvent
+  if (data === undefined || (name !== 'executions' && name !== 'execution' && name !== 'resumed')) return null
+  return { name, data: parseJson(data), id: line('id') } as LiveEvent
 }

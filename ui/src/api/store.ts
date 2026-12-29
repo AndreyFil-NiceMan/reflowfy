@@ -138,15 +138,24 @@ const pushedSince = (id: string, asked: number) => (pushedAt.get(id) ?? 0) > ask
 /** The executions the open stream has told of. Its first event is every one it follows, so an open
  * run it never named has ended while there was no stream. */
 const followed = new Set<string>()
+/** The last rows the open stream told, for the stream that takes its place to go on from; and
+ * whether this one was asked to, and has not said yet if it does. */
+let toldTo: string | null = null
+let resuming = false
 
 export const newestFirst = (a: Execution, b: Execution) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.execution_id.localeCompare(a.execution_id)
 
 function onEvent(event: LiveEvent) {
+  // Asked to go on, it began again: what the stream before it told of may have ended since.
+  if (resuming && event.name !== 'resumed') followed.clear()
+  resuming = false
+  if (event.name === 'resumed') return
   pushes += 1
   if (event.name === 'execution') {
     pushedAt.set(event.data.execution_id, pushes)
     return applyStats(event.data)
   }
+  toldTo = event.id ?? null
   const fired = scheduleFired(event.data)
   const all = new Map(state().executions.map((e) => [e.execution_id, e]))
   for (const row of event.data) {
@@ -181,9 +190,13 @@ let refused = false
  * browser opens six connections to a server at most, and every request needs one. */
 function openStream() {
   window.clearTimeout(reopen)
+  // In place of an open one it goes on where that one was: every row again is 170 KB for each run
+  // opened or closed. After a time without a stream it starts afresh.
+  if (!stream || document.hidden) toldTo = null
+  resuming = toldTo !== null
   stream?.abort()
   stream = null
-  followed.clear()
+  if (!resuming) followed.clear()
   if (!isLive() || isSignedOut() || document.hidden || refused) return commit({ pushed: false })
   const mine = new AbortController()
   stream = mine
@@ -211,7 +224,7 @@ function openStream() {
     reopen = window.setTimeout(openStream, Math.min(30_000, 1000 * 2 ** failures))
     failures += 1
   }
-  followEvents(onScreen, told, mine.signal).then(() => ended(), ended)
+  followEvents(onScreen, toldTo, told, mine.signal).then(() => ended(), ended)
 }
 
 /** The runs being watched, the last one opened last: a panel and a form over it may watch the same. */
