@@ -1875,6 +1875,16 @@ class TestFixtureNames:
         assert result.exit_code == 2 and "is not a fixture name" in result.output
         assert not (project / "tests").exists()
 
+    @pytest.mark.parametrize(
+        ("name", "module"), [("build", "pipelines.x"), ("cli_unseen", "pipelines.a.dist.x")]
+    )
+    def test_a_name_pytest_would_not_find_is_refused(self, project, name, module):
+        """pytest looks in no folder called build or dist: saved there, nothing would run it."""
+        self._nested(name, module=module)
+        result = invoke(name, "--no-input", "--save-fixture", "eu")
+        assert result.exit_code == 2 and "pytest does not look in folders" in result.output
+        assert not (project / "tests").exists()
+
     def test_a_name_needs_the_project(self, project, monkeypatch):
         """In src/pipelines the pipeline's folder is not known: no second tests/ is made."""
         self._nested("cli_lost")

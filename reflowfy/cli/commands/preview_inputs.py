@@ -268,6 +268,10 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
         raise typer.Exit(1)
 
 
+#: Folders pytest does not look in by default, among the names a pipeline or its folder can have.
+_SKIPPED_BY_PYTEST = {"build", "dist", "venv", "node_modules", "CVS", "_darcs"}
+
+
 def fixture_file(value: str, pipeline: "AbstractPipeline[Any]") -> Path:
     """The file ``--save-fixture`` / ``--fixture`` means. What has a slash or ends in ``.json``
     is a path. Anything else is a name, kept under the pipeline's own folder: ``eu`` of the
@@ -287,8 +291,18 @@ def fixture_file(value: str, pipeline: "AbstractPipeline[Any]") -> Path:
         console.print(f"❌ {not_in_project()}", style="red", markup=False, soft_wrap=True)
         console.print("A fixture's name is looked up in the project; a path works anywhere.")
         raise typer.Exit(1)
-    folder = root / "tests" / "fixtures" / pipeline_folder(pipeline) / pipeline.name
-    return folder / f"{value}.json"
+    kept = Path(pipeline_folder(pipeline)) / pipeline.name
+    unseen = sorted(_SKIPPED_BY_PYTEST.intersection(kept.parts))
+    if unseen:  # saved there, the fixture would never be run, and nothing would say so
+        console.print(
+            f"❌ pytest does not look in folders called '{unseen[0]}', so it would never run "
+            f"tests/fixtures/{kept.as_posix()}/{value}.json. Give a path instead, e.g. "
+            f"tests/fixtures/{value}.json",
+            style="red",
+            markup=False,
+        )
+        raise typer.Exit(2)
+    return root / "tests" / "fixtures" / kept / f"{value}.json"
 
 
 def parse_param_flags(values: Sequence[str]) -> Dict[str, str]:

@@ -20,15 +20,11 @@ coverage run.
 
 import json
 from pathlib import Path
-from typing import Any, Iterator, List, Optional
+from typing import Any, Iterator, Optional
 
 import pytest
 
 DEFAULT_FIXTURE_DIRS = ["tests/fixtures"]
-
-#: Folders pytest does not look in by default that a pipeline, or a folder of pipelines, can be
-#: called. A fixture saved by name is kept in a folder called the same.
-SKIPPED_BY_PYTEST = {"build", "dist", "venv", "node_modules", "CVS", "_darcs"}
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -65,54 +61,17 @@ def is_broken_json(path: Path) -> bool:
     return False
 
 
-def _within_fixture_dirs(path: Path, config: pytest.Config) -> Optional[Path]:
-    """``path`` from the fixture folder it is in; None when it is in none."""
-    try:
-        names = config.getini("reflowfy_fixtures")
-    except ValueError:  # registered after the options were parsed (a conftest did it)
-        names = DEFAULT_FIXTURE_DIRS
-    resolved = path.resolve()
-    for name in names:
-        directory = (config.rootpath / name).resolve()
-        if directory in resolved.parents:
-            return resolved.relative_to(directory)
-    return None
-
-
-def _skips_by_default(config: pytest.Config) -> bool:
-    """False when the project says itself which folders pytest leaves out."""
-    return "norecursedirs" not in config.inicfg
-
-
-def pytest_configure(config: pytest.Config) -> None:
-    """Take over the skipping of ``SKIPPED_BY_PYTEST`` from pytest: the fixtures of a pipeline
-    called ``build`` were never run, and nothing said so. Its other reasons to leave a file out
-    (``--ignore``, ``collect_ignore``, a virtualenv) stay pytest's."""
-    if _skips_by_default(config):
-        skipped: List[str] = config.getini("norecursedirs")  # the list pytest reads
-        skipped[:] = [name for name in skipped if name not in SKIPPED_BY_PYTEST]
-
-
-def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> Optional[bool]:
-    """Skip those folders as pytest did, but for the ``.json`` files of the fixture folders."""
-    if not _skips_by_default(config):
-        return None
-    within = _within_fixture_dirs(collection_path, config)
-    if within is None:
-        skip = collection_path.name in SKIPPED_BY_PYTEST and collection_path.is_dir()
-    else:
-        skip = (
-            not SKIPPED_BY_PYTEST.isdisjoint(within.parent.parts)
-            and collection_path.suffix != ".json"
-            and collection_path.is_file()
-        )
-    return True if skip else None
-
-
 def pytest_collect_file(file_path: Path, parent: pytest.Collector) -> Optional[pytest.Collector]:
     if file_path.suffix != ".json":
         return None
-    if _within_fixture_dirs(file_path, parent.config) is None:
+    root = parent.config.rootpath
+    try:
+        names = parent.config.getini("reflowfy_fixtures")
+    except ValueError:  # registered after the options were parsed (a conftest did it)
+        names = DEFAULT_FIXTURE_DIRS
+    directories = [(root / name).resolve() for name in names]
+    resolved = file_path.resolve()
+    if not any(directory in resolved.parents for directory in directories):
         return None
     if not is_fixture_file(file_path) and not is_broken_json(file_path):
         return None

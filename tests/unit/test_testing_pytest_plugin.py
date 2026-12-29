@@ -129,30 +129,6 @@ def test_a_fixture_file_that_does_not_parse_fails_instead_of_vanishing(project: 
     assert "is not valid JSON" in result.stdout
 
 
-def test_a_folder_called_build_is_looked_in(project: Path):
-    """pytest leaves folders called build and dist out, so a pipeline called so lost its tests."""
-    for folder in ("tests/fixtures/dist/build", "tests/build"):
-        (project / folder).mkdir(parents=True)
-        (project / folder / "eu.json").write_text('{"reflowfy_fixture": 1, "pipel')
-        (project / folder / "test_not_ours.py").write_text("def test_no():\n    assert False\n")
-    broken = "FAILED tests/fixtures/dist/build/eu.json::test_fixture[eu]"
-
-    # An --ignore of something else changes nothing.
-    for args in ([], ["--ignore", "tests/integration"]):
-        found = pytest_in(project, "-q", "tests", *args)
-        assert broken in found.stdout and "1 failed" in found.stdout, found.stdout
-
-    # What the user leaves out stays out, however they say it.
-    left_out = pytest_in(project, "-q", "tests", "--ignore", "tests/fixtures/dist")
-    assert "eu.json" not in left_out.stdout, left_out.stdout
-    conftest = project / "tests" / "fixtures" / "conftest.py"
-    conftest.write_text('collect_ignore = ["dist"]\n')
-    assert "eu.json" not in pytest_in(project, "-q", "tests").stdout
-    conftest.unlink()
-    left_out = pytest_in(project, "-q", "tests", "-o", "norecursedirs=dist")
-    assert "tests/fixtures/dist" not in left_out.stdout, left_out.stdout
-
-
 def test_is_broken_json(tmp_path: Path):
     def write(name: str, text: str) -> Path:
         path = tmp_path / name

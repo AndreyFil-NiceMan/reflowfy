@@ -7,8 +7,8 @@ def test_a_name_is_kept_where_the_pipeline_is(project):
     cases.test_a_name_is_kept_where_the_pipeline_is(project)
 
 
-def test_the_fixtures_of_a_pipeline_called_build_are_run(project):
-    cases.test_the_fixtures_of_a_pipeline_called_build_are_run(project)
+def test_a_name_pytest_would_not_find_is_refused(project):
+    cases.test_a_name_pytest_would_not_find_is_refused(project)
 
 
 def test_what_is_no_name_is_refused_and_a_name_needs_the_project(project, tmp_path):

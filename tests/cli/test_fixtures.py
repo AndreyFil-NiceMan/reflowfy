@@ -125,16 +125,19 @@ def test_a_name_is_kept_where_the_pipeline_is(project):
     assert "2 passed" in tests.out, str(tests)
 
 
-def test_the_fixtures_of_a_pipeline_called_build_are_run(project):
-    """pytest looks in no folder called build or dist, unless it is told to."""
-    named = PIPELINE.replace('"fixtured"', '"build"')
+def test_a_name_pytest_would_not_find_is_refused(project):
+    """pytest looks in no folder called build or dist: saved there, nothing would run it."""
+    named = PIPELINE.replace('"fixtured"', '"builds"')
     project.write_pipeline("builds", named, folder="pipelines/dist")
-    saved = project.cli("test", "build", "--no-input", "--save-fixture", "eu", *GOOD)
-    assert saved.code == 0, str(saved)
+    save = ("test", "builds", "--no-input", *GOOD, "--save-fixture")
 
+    refused = project.cli(*save, "eu")
+    assert refused.code == 2, str(refused)
+    assert "pytest does not look in folders called 'dist'" in refused.out
+    assert not list((project.path / "tests").rglob("eu.json"))
+
+    assert project.cli(*save, "tests/fixtures/builds_eu.json").code == 0
     assert "1 passed" in project.pytest("tests/fixtures").out
-    left_out = project.pytest("tests/fixtures", "--ignore", "tests/fixtures/dist")
-    assert "no tests ran" in left_out.out, str(left_out)
 
 
 def test_what_is_no_name_is_refused_and_a_name_needs_the_project(proj, tmp_path):
