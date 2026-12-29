@@ -581,6 +581,36 @@ test.describe('the runs of the range', () => {
     await expect(completed(page)).toHaveText('Completed 250')
   })
 
+  test('stand when the page is left for a moment, and only what changed since is asked for', async ({ page, api, server }) => {
+    const pass = await goOn(page, api)
+    api.db.executions = [run('open', 30, null), run('ended', 60, 50), run('early', 340, 330)]
+    const asked = () => api.sent('GET', /^\/executions$/).filter((c) => c.query.active_since).map((c) => Date.parse(c.query.active_since))
+    /** Until one more read of the range is done: it waits for the range to stand still, by the page's clock. */
+    const read = async (more: number) => {
+      await expect.poll(async () => (await pass(300), asked().length)).toBeGreaterThanOrEqual(more)
+      await expect(timeline(page)).not.toContainText('reading older runs')
+    }
+    await open(page, '/', server)
+    await read(1)
+    await expect(completed(page)).toHaveText('Completed 2')
+    const link = (name: string) => page.getByRole('navigation').getByRole('link', { name })
+    await link('Pipelines').click()
+    await expect(page.getByRole('heading', { level: 1, name: 'Pipelines' })).toBeVisible()
+    await pass(2 * MIN)
+    // One ended and one began while another page was open.
+    api.db.executions = [run('new', -1, null), run('open', 30, -1), run('ended', 60, 50), run('early', 340, 330)]
+    const before = asked().length
+    await link('Overview').click()
+    await read(before + 1)
+    await expect(completed(page)).toHaveText('Completed 3')
+    for (const id of ['new', 'open', 'ended', 'early']) await expect(bar(page, id)).toBeVisible()
+    expect(Math.min(...asked().slice(before))).toBeGreaterThan(NOW - 5 * MIN)
+    // A range that the read before does not reach is read whole.
+    await quick(page, 'Last 24 hours')
+    await read(asked().length + 1)
+    expect(Math.min(...asked())).toBeLessThan(NOW - 23 * HOUR)
+  })
+
   test('that Postgres purged are read once more, as they ended', async ({ page, api, server }) => {
     const pass = await goOn(page, api)
     api.db.history = history()
