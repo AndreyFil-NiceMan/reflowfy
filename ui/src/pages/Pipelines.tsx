@@ -1,5 +1,6 @@
 import { memo, useCallback, useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { cn } from 'cn'
 import { ArrowRight, ChevronsDownUp, ChevronsUpDown, Pause, Search, X } from 'lucide-react'
 import { pipelineSummaries } from '../api/analytics'
 import * as historyRead from '../api/history'
@@ -49,7 +50,7 @@ function NextRun({ p }: { p: Pipeline }) {
   if (p.schedules.length === 0) return <span className="dim">On demand</span>
   const paused = p.schedules.filter((s) => s.paused).length
   return (
-    <span className="flex items-center gap-2 whitespace-nowrap">
+    <span className="flex flex-wrap items-center gap-x-2 gap-y-1 wrap-anywhere">
       {next && (
         <span>
           in <TimeText of={next.next_run_at} as={countdown} />
@@ -71,7 +72,7 @@ function LastRunCell({ of, none }: { of: PipelineRuns | undefined; none: string 
   const older = olderOpen(of)
   const { state, at, failed_jobs } = of.last
   return (
-    <span className="flex items-center gap-2 whitespace-nowrap">
+    <span className="flex flex-wrap items-center gap-x-2 gap-y-1 whitespace-nowrap">
       {state && <StateBadge state={state} />}
       <span className="dim">
         <TimeText of={at} as={ago} />
@@ -273,13 +274,15 @@ export function Pipelines({ run = false }: { run?: boolean }) {
             {problems.length > 0 && 'One that did not load is not listed: see the errors above.'}
           </Empty>
         ) : (
-          <Table className="pipelines-table table-fixed">
+          <Table className={cn('pipelines-table table-fixed', history ? 'min-w-211' : 'min-w-176')}>
+            {/* What these hold does not get narrower with the window: only the name does. Under 1280 the
+                last run stands below its state; a table narrower than its least width scrolls. */}
             <colgroup>
               <col />
-              <col style={{ width: '11%' }} />
-              <col style={{ width: '18%' }} />
-              {history && <col style={{ width: '14%' }} />}
-              <col style={{ width: '19%' }} />
+              <col className="w-24 2xl:w-[11%]" />
+              <col className="w-34 xl:w-54 2xl:w-[18%]" />
+              {history && <col className="w-35 2xl:w-[14%]" />}
+              <col className="w-45 2xl:w-[19%]" />
               <col style={{ width: 92 }} />
             </colgroup>
             <TableHeader>

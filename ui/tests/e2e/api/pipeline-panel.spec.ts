@@ -95,7 +95,7 @@ test.describe('The overview', () => {
   })
 
   test('names the errors of a last run that only the history holds, and none it cannot know', async ({ page, api, server }) => {
-    const last = execution({ execution_id: 'e-hist-1', state: 'failed', total_jobs: 4, jobs_completed: 1, jobs_failed: 3, created_at: ago(60), completed_at: ago(59), error_message: '3 of 4 jobs failed; see /executions/e-hist-1/errors' })
+    const last = execution({ execution_id: 'e-hist-1', state: 'failed', total_jobs: 4, jobs_completed: 1, jobs_failed: 3, created_at: ago(30), completed_at: ago(29), error_message: '3 of 4 jobs failed; see /executions/e-hist-1/errors' })
     const failed = ['TimeoutError', 'KeyError', 'KeyError'].map((error_type, i) => historyJob({ job_id: `j-${i}`, outcome: 'failed', error_type, error_message: `${error_type}: message ${i}` }))
     api.db.executions = []
     api.db.purged = [last]
@@ -111,6 +111,64 @@ test.describe('The overview', () => {
     await expect.poll(() => api.sent('GET', /^\/analytics\/executions\/e-hist-1\/jobs$/).length).toBeGreaterThan(1)
     await expect(alert).toContainText(/3 jobs failed in the last run\s*See the errors/)
   })
+})
+
+test('does not take an old failed run for the last one, once Postgres has purged that', async ({ page, api, server }) => {
+  // Without history: only the schedule still knows of the run that went well after it.
+  api.db.executions = [execution({ execution_id: 'e-old', state: 'failed', jobs_failed: 1, created_at: ago(60 * 24 * 5), completed_at: ago(60 * 24 * 5 - 1) })]
+  Object.assign(api.db.schedules[0], { last_execution_id: 'sched-gone', last_triggered_at: ago(60 * 25) })
+  await open(page, '/pipelines/orders_sync', server)
+  await expect(section(page, 'Recent runs')).toContainText('Failed')
+  await expect(fact(page, 'Last run')).toHaveText(['1 d ago', 'No longer kept'])
+  await expect(fact(page, 'A run takes')).toHaveText(['1m 00s', 'the last run kept'])
+  await expect(page.locator('[data-slot=alert]')).toHaveCount(0)
+})
+
+test('takes a run that only the history still lists for the last one, by when it ended', async ({ page, api, server }) => {
+  const day = 60 * 24
+  api.db.executions = []
+  // The newest one was over before the long one that began earlier: the history names the last to end.
+  api.db.purged = [
+    execution({ execution_id: 'e-new', state: 'failed', jobs_failed: 2, triggered_by: 'schedule', created_at: ago(10 * day), completed_at: ago(10 * day - 3) }),
+    execution({ execution_id: 'e-long', state: 'completed', created_at: ago(10 * day + 60), completed_at: ago(10 * day - 60) }),
+  ]
+  const known = (of: (typeof api.db.purged)[number]) => history({ pipelines: [pipelineHistory('orders_sync', { last_run_at: of.completed_at, last_state: of.state })] })
+  for (const last of api.db.purged) {
+    api.db.history = known(last)
+    await open(page, '/pipelines/orders_sync', server)
+    await page.reload()
+    await expect(fact(page, 'Last run')).toHaveText(['10 d ago', /schedule/i])
+    await expect(page.locator('[data-slot=alert]')).toContainText('2 jobs failed in the last run')
+  }
+  // Alone, it is also the one that says how long a run takes.
+  api.db.purged = api.db.purged.slice(0, 1)
+  api.db.history = known(api.db.purged[0])
+  await page.reload()
+  await expect(fact(page, 'A run takes')).toHaveText(['3m 00s', 'the last run'])
+})
+
+test('an address with a tab there is not opens the overview', async ({ page, server }) => {
+  await open(page, '/pipelines/orders_sync?tab=nope', server)
+  await expect(tab(page, /^Overview/)).toHaveAttribute('aria-selected', 'true')
+  await expect(section(page, 'What a job does')).toBeVisible()
+})
+
+test('a long name stays clear of the buttons, in the panel and in the form that runs it', async ({ page, api, server }) => {
+  const name = 'warehouse_orders_eu_west_to_salesforce_accounts_nightly_full_refresh_v2_production'
+  api.db.pipelines = [listedPipeline({ name })]
+  await open(page, `/pipelines/${name}`, server)
+  const panel = page.getByRole('dialog')
+  const run = panel.getByRole('link', { name: 'Run', exact: true })
+  // Measured at one moment: the panel slides in.
+  const titleOverRun = await panel.getByRole('heading', { name }).evaluate((title, button) => {
+    const words = document.createRange()
+    words.selectNodeContents(title)
+    return words.getBoundingClientRect().right - button!.getBoundingClientRect().left
+  }, await run.elementHandle())
+  expect(titleOverRun).toBeLessThanOrEqual(0)
+  await run.click()
+  const overPanel = await page.getByRole('button', { name: `Start ${name}` }).evaluate((start) => start.getBoundingClientRect().right - start.closest('[role=dialog]')!.getBoundingClientRect().right)
+  expect(overPanel).toBeLessThanOrEqual(0)
 })
 
 test.describe('Its runs', () => {
@@ -424,7 +482,7 @@ test.describe('Its performance', () => {
     await range(page, '30 days').click()
     await expect(section(page, 'Jobs ended per day')).toBeVisible()
     await section(page, 'Top errors').getByRole('link', { name: 'All errors' }).click()
-    await expect(page).toHaveURL(/#\/errors$/)
+    await expect(page).toHaveURL(/#\/errors\?pipeline=orders_sync&range=30d$/)
   })
 
   test('shows at most four errors, and says when there is nothing to show', async ({ page, api, server }) => {
