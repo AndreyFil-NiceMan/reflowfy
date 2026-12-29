@@ -27,7 +27,8 @@ services.
   `ClientSession._request` (`testing/aiohttp_layer.py`, installed only if aiohttp
   imports); its replayed answer is a duck-typed `ReplayedResponse`, because a real
   `ClientResponse` needs private constructor args that change between releases.
-  Not covered: raw sockets, DB drivers.
+  Not covered: raw sockets, DB drivers. Reflowfy's own log shipper is let through in every mode
+  (`shipping_logs`): its `_bulk` on another thread failed users' tests and got into fixtures.
 - **`reflowfy test` runs on the same loop**: `cli/commands/test.py::run_batch` calls
   `runner.execute` in a `passthrough` session, passing a `sender` (prints,
   health-checks, sends) and its own `job_logger`. So the preview, `run_pipeline`

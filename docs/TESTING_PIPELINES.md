@@ -52,6 +52,8 @@ What happens:
   records go to an in-memory capture and not to the destination it returned.
 - **HTTP is blocked.** A request no mock answers raises `UnmockedCallError`
   naming the step and the URL. See [steps that call out](#steps-that-call-out).
+  Reflowfy's own logs are not part of the test: with `LOG_DESTINATION=elastic` or `both` they
+  are still sent. Set `LOG_DESTINATION=stdout` where you run the tests to keep them out.
 
 Other inputs, one at a time:
 

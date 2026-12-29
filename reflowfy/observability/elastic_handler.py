@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional
 from elasticsearch import Elasticsearch, helpers
 
 from reflowfy.observability import metrics
+from reflowfy.observability.context import shipping_logs
 
 
 def _holds_logging_lock() -> bool:
@@ -116,6 +117,7 @@ class ElasticLogHandler(logging.Handler):
         return Elasticsearch(url, **kwargs)
 
     def _run(self) -> None:
+        shipping_logs.set(True)  # this thread's own context, which nothing else runs in
         batch: List[str] = []
         last = time.monotonic()
         while not self._stop.is_set():

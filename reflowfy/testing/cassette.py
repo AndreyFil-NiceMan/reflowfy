@@ -69,6 +69,7 @@ from reflowfy.core.secrets import REDACTED, mask_url_password, without_secrets
 from reflowfy.core.serialization import to_json_safe
 from reflowfy.core.types import wrap_as_record
 from reflowfy.destinations import connected
+from reflowfy.observability.context import shipping_logs
 from reflowfy.sources.base import BaseSource, materialize_fetch
 
 
@@ -787,7 +788,8 @@ def _urlopen(
     *args: Any,
     **kwargs: Any,
 ) -> Any:
-    session = _active
+    # The logs (LOG_DESTINATION=elastic) go on while a test runs, as they do around it.
+    session = None if shipping_logs.get() else _active
     # urlopen calls itself to retry and to follow a redirect: only the outer call counts.
     if session is None or getattr(_local, "in_urlopen", False):
         return _urllib3_urlopen(self, method, url, body, headers, *args, **kwargs)

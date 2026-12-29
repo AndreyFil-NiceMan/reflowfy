@@ -27,6 +27,12 @@ _ctx: contextvars.ContextVar[Mapping[str, Any]] = contextvars.ContextVar(
     "reflowfy_log_ctx", default=MappingProxyType({})
 )
 
+shipping_logs: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "reflowfy_shipping_logs", default=False
+)
+"""True on the thread that sends the logs: its requests are not the pipeline's, so a test
+neither answers, refuses nor records them (``testing/cassette.py``)."""
+
 _installed = False
 
 
