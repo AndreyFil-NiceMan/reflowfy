@@ -356,7 +356,8 @@ class TestUiGateway:
             for answer in (gzipped, plain):
                 assert answer.status_code == 200, path
                 assert answer.headers["content-type"] == "application/json", path
-                assert answer.headers["vary"] == "Accept-Encoding", path
+                # Newer Starlettes name Origin beside it, for the CORS headers.
+                assert "Accept-Encoding" in answer.headers["vary"].split(", "), path
             if path != "/schedules":  # as long as the schedules of the stack make it
                 assert gzipped.headers["content-encoding"] == "gzip", path
                 sent = int(gzipped.headers["content-length"])
