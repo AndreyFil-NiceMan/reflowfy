@@ -293,6 +293,9 @@ test.describe('a run as a bar', () => {
   test('is told about above the pointer low on the page, and inside its right edge', async ({ page, api, server }) => {
     const names = Array.from({ length: 16 }, (_, i) => `p${String(i).padStart(2, '0')}`)
     await show(page, api, server, names.map((n) => run(n, 40, null, { pipeline_name: n })))
+    // Read to the end: the bars move while the caption says that older runs are read.
+    await expect(timeline(page)).toContainText('in view')
+    await expect(timeline(page)).not.toContainText('reading older runs')
     await bar(page, 'p15').scrollIntoViewIfNeeded()
     await page.evaluate(() => window.scrollTo(0, 0))
     // The lowest bar that is on the screen.
@@ -300,6 +303,7 @@ test.describe('a run as a bar', () => {
     const low = boxes.filter((b) => b.y + b.height < 700).at(-1)!
     expect(low.y).toBeGreaterThan(720 * 0.6)
     await page.mouse.move(low.x + low.width / 2, low.y + low.height / 2)
+    await expect(tip(page)).toBeVisible()
     const told = (await tip(page).boundingBox())!
     expect(told.y + told.height).toBeLessThanOrEqual(low.y + low.height / 2)
     expect(told.x + told.width).toBeLessThanOrEqual(1280)
