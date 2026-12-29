@@ -5,7 +5,7 @@
 .arch-open > div:first-child { min-width: 0; overflow-wrap: anywhere; }
 .arch-open-tools { display: flex; flex: none; gap: var(--s-2); }
 
-.arch-form { display: grid; gap: var(--s-4); min-width: 0; }
+.arch-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); min-width: 0; }
 .arch-two { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-4); }
 
 .arch-dot { display: grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 999px; border: 1px solid var(--line-strong); font-size: 12px; font-weight: 600; color: var(--ink-3); background: var(--surface); }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, TOKEN_KEY, api, isConfig, path, serverNow } from '../../src/api/client'
+import { ApiError, TOKEN_KEY, api, isConfig, onRefused, path, serverNow } from '../../src/api/client'
 
 function answer(status: number, body: string | object | null, contentType = 'application/json') {
   const f = vi.fn(async (_url: string, _init?: RequestInit) =>
@@ -93,40 +93,27 @@ describe('api', () => {
     await expect(api('/x', { method: 'POST' })).rejects.toMatchObject(unknown)
   })
 
-  it('drops a refused token and goes back to sign-in, once', async () => {
+  it('drops a refused token and asks for the sign-in page', async () => {
     sessionStorage.setItem(TOKEN_KEY, 'revoked')
     answer(401, { detail: 'Not authenticated' })
-    location.hash = '#/executions?state=failed'
-
+    const go = vi.fn()
+    onRefused(go)
     await expect(api('/executions')).rejects.toMatchObject({ status: 401 })
-
     expect(sessionStorage.getItem(TOKEN_KEY)).toBeNull()
-    expect(location.hash).toBe('#/sign-in?to=%2Fexecutions%3Fstate%3Dfailed')
-    location.hash = '#/sign-in?next=x'
-    await expect(api('/executions')).rejects.toMatchObject({ status: 401 })
-    expect(location.hash).toBe('#/sign-in?next=x')
-  })
-
-  it('goes to sign-in in place of the page, so Back does not return to it', async () => {
-    sessionStorage.setItem(TOKEN_KEY, 'revoked')
-    answer(401, { detail: 'Not authenticated' })
-    location.hash = '#/pipelines'
-    const entries = history.length
-    await expect(api('/executions')).rejects.toMatchObject({ status: 401 })
-    expect(location.hash).toBe('#/sign-in?to=%2Fpipelines')
-    expect(history.length).toBe(entries)
+    expect(go).toHaveBeenCalledTimes(1)
   })
 
   it.each([[null], ['old']])('keeps a token stored since the refused request was sent (with %s)', async (sent) => {
     if (sent) sessionStorage.setItem(TOKEN_KEY, sent)
-    location.hash = '#/pipelines'
+    const go = vi.fn()
+    onRefused(go)
     const f = answer(401, { detail: 'Not authenticated' })
     const late = api('/executions')
     expect(f).toHaveBeenCalled()
     sessionStorage.setItem(TOKEN_KEY, 'good')
     await expect(late).rejects.toMatchObject({ status: 401 })
     expect(sessionStorage.getItem(TOKEN_KEY)).toBe('good')
-    expect(location.hash).toBe('#/pipelines')
+    expect(go).not.toHaveBeenCalled()
   })
 
   it('keeps the stored token when sign-in checks another one', async () => {

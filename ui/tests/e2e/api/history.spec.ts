@@ -124,7 +124,8 @@ test.describe('the Errors page', () => {
     await expect(rows(page).nth(2)).toContainText('No message')
     await expect(rows(page).nth(2)).toContainText('last —')
     await expect(rows(page).nth(0)).toContainText('HTTP 503')
-    await expect(rows(page).nth(0).getByRole('cell').nth(2)).toHaveText('3')
+    await expect(rows(page).nth(0).getByRole('cell').nth(1)).toHaveText('3')
+    await expect(page.getByRole('columnheader', { name: 'Failures' })).toHaveCount(0)
     await expect(rows(page).nth(1)).toContainText('never retried')
     await expect(rows(page).nth(1).getByRole('link', { name: /Open a failing job/ })).toHaveCount(0)
     await expect(range(page, '7 days')).toBeDisabled()
@@ -138,7 +139,7 @@ test.describe('the Errors page', () => {
 test.describe('the performance of a pipeline', () => {
   const PERFORMANCE = '/pipelines/orders_sync?tab=performance'
   const steps = (page: Page) => page.getByRole('region', { name: 'Slowest steps' })
-  const trend = (page: Page) => page.getByRole('region', { name: /^Job attempts per/ })
+  const trend = (page: Page) => page.getByRole('region', { name: /^Jobs ended per/ })
   const bars = (page: Page) => trend(page).getByRole('img').locator('span')
 
   test('says how each step ran and how long it took', async ({ page, api, server }) => {
@@ -164,26 +165,26 @@ test.describe('the performance of a pipeline', () => {
     await expect(rows.nth(2).locator('.hbar span')).toHaveAttribute('style', /width: 0\.01/)
   })
 
-  test('counts attempts by the day, and by the hour over one day, a gap being none', async ({ page, api, server }) => {
+  test('counts jobs by the day, and by the hour over one day, a gap being none', async ({ page, api, server }) => {
     await now(page, api)
     const points = (...given: [number, number | null][]) => given.map(([t, value]) => ({ at: new Date(t).toISOString(), value }))
     const today = Date.parse('2026-12-17T00:00:00Z')
     api.db.history = history({ points: { jobs: points([today, 40], [today - 2 * DAY, 20], [today - 3 * DAY, null]), failures: points([today, 10]) } })
     await open(page, PERFORMANCE, server)
-    await expect(trend(page)).toContainText('Job attempts per day')
-    await expect(trend(page)).toContainText('60 attempts · 10 failed')
+    await expect(trend(page)).toContainText('Jobs ended per day')
+    await expect(trend(page)).toContainText('60 jobs · 10 failed')
     // Eight days: the range begins in the middle of the first.
     await expect(bars(page)).toHaveCount(8)
-    await expect(bars(page).last()).toHaveAttribute('title', '17/12/2026, 00:00:00: 40 attempts, 10 failed')
+    await expect(bars(page).last()).toHaveAttribute('title', '17/12/2026, 00:00:00: 40 jobs, 10 failed')
     await expect(bars(page).last().locator('.bad')).toHaveAttribute('style', 'height: 25%;')
     await expect(bars(page).nth(5).locator('.ok')).toHaveAttribute('style', 'height: 50%;')
-    await expect(bars(page).nth(6)).toHaveAttribute('title', /: 0 attempts, 0 failed$/)
+    await expect(bars(page).nth(6)).toHaveAttribute('title', /: 0 jobs, 0 failed$/)
     expect(asked(api, /\/timeseries$/)).toEqual({ from: at(-7 * DAY), interval: '1d', metric: 'failures' })
 
     api.db.history.points = { jobs: points([Date.parse('2026-12-17T12:00:00Z'), 1]), failures: [] }
     await range(page, '24 h').click()
-    await expect(trend(page)).toContainText('Job attempts per hour')
-    await expect(trend(page)).toContainText('1 attempt · 0 failed')
+    await expect(trend(page)).toContainText('Jobs ended per hour')
+    await expect(trend(page)).toContainText('1 job · 0 failed')
     await expect(bars(page)).toHaveCount(25)
     expect(asked(api, /\/timeseries$/)).toEqual({ from: at(-DAY), interval: '1h', metric: 'failures' })
     await range(page, '30 days').click()
@@ -195,7 +196,7 @@ test.describe('the performance of a pipeline', () => {
     await open(page, PERFORMANCE, server)
     await expect(steps(page)).toContainText('No job ran a step in this range.')
     await expect(page.getByText('No failed job in this range.')).toBeVisible()
-    await expect(trend(page)).toContainText('0 attempts · 0 failed')
+    await expect(trend(page)).toContainText('0 jobs · 0 failed')
   })
 
   test('a history that cannot be read is told, and one that is off says what it would add', async ({ page, api, server }) => {

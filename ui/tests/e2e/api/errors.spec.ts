@@ -43,11 +43,13 @@ test.describe('the last 24 hours of the manager', () => {
     await titled(page, 'Errors')
     await expect(summary(page)).toHaveText('2 types · 8 failed jobs')
     await expect(page.getByRole('main')).toContainText('Showing the last 24 hours, which is what Postgres still holds. Needs analytics (ClickHouse history)')
-    await expect(section(page).getByRole('columnheader')).toHaveText(['Error', 'Failed jobs', 'Failures', 'Per hour', 'Pipelines', 'Seen', ''])
+    await expect(section(page).getByRole('columnheader')).toHaveText(['Error', 'Failed jobs', 'Per hour', 'Pipelines', 'Seen', ''])
     await expect(cells(page, 'KeyError').nth(0)).toHaveText("KeyErrornever retried'id'")
     await expect(cells(page, 'KeyError').nth(1)).toHaveText('7')
-    await expect(cells(page, 'KeyError').nth(2)).toHaveText('7')
-    await expect(cells(page, 'KeyError').nth(5)).toHaveText('last 20 min agofirst 5 h ago · 3 runs')
+    // Postgres knows no failures of an earlier attempt, so none are counted.
+    await expect(section(page)).toContainText('Failed jobs = latest attempt per job')
+    await expect(section(page)).not.toContainText('every attempt')
+    await expect(cells(page, 'KeyError').nth(4)).toHaveText('last 20 min agofirst 5 h ago · 3 runs')
     await expect(rowOf(page, 'DestinationError')).toContainText('1 run')
     await expect(rowOf(page, 'DestinationError')).not.toContainText('never retried')
     await expect(rowOf(page, 'DestinationError').getByRole('link')).toHaveText(['orders_sync'])
@@ -59,6 +61,29 @@ test.describe('the last 24 hours of the manager', () => {
     await page.goBack()
     await expect(rowOf(page, 'KeyError')).toBeVisible()
     await expect(page).toHaveURL(/#\/errors$/)
+  })
+
+  test('name the first pipelines a type hit, and the rest on demand, by keyboard too', async ({ page, api, server }) => {
+    const names = Array.from({ length: 45 }, (_, i) => `orders_region_${String(i + 1).padStart(2, '0')}`)
+    api.db.day = { groups: [{ ...key, pipelines: names }, { ...http, pipelines: names.slice(0, 3) }] }
+    await open(page, '/errors', server)
+    await expect(rowOf(page, 'DestinationError').getByRole('link', { name: 'orders_region' })).toHaveText(names.slice(0, 3))
+    await expect(rowOf(page, 'KeyError').getByRole('link', { name: 'orders_region' })).toHaveText(names.slice(0, 2))
+    const height = () => rowOf(page, 'KeyError').evaluate((r) => (r as HTMLElement).offsetHeight)
+    expect(await height()).toBeLessThan(120)
+
+    const more = rowOf(page, 'KeyError').getByRole('button', { name: 'and 43 more' })
+    await more.focus()
+    await page.keyboard.press('Enter')
+    const rest = page.getByRole('dialog', { name: '43 more pipelines' })
+    await expect(rest.getByRole('link')).toHaveText(names.slice(2))
+    await expect(rest.getByRole('link').first()).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(rest).toHaveCount(0)
+    await expect(more).toBeFocused()
+    await page.keyboard.press('Enter')
+    await rest.getByRole('link', { name: 'orders_region_45' }).click()
+    await expect(page).toHaveURL(/#\/pipelines\/orders_region_45/)
   })
 
   test('offer no longer range, whatever the address asks for', async ({ page, api, server }) => {
@@ -172,6 +197,7 @@ test.describe('with history', () => {
     await expect(page.getByRole('main')).toContainText(/synced \d+ s ago/)
     await expect(cells(page, 'DestinationError').nth(1)).toHaveText('6')
     await expect(cells(page, 'DestinationError').nth(2)).toHaveText('11')
+    await expect(section(page)).toContainText('Failed jobs = latest attempt per job · failures = every attempt')
     await expect(rowOf(page, 'DestinationError')).toContainText('last 5 min agofirst 5 d ago · 3 runs')
     await expect(rowOf(page, 'DestinationError').getByRole('link', { name: 'Open a failing job' })).toHaveAttribute('href', '#/errors?run=e-2&view=errors&job=j-2')
     await expect(rowOf(page, 'KeyError').getByRole('link', { name: 'Open a failing job' })).toHaveCount(0)
@@ -199,12 +225,13 @@ test.describe('with history', () => {
     api.db.day = { groups: [key] }
     const release = server.hold('GET', /^\/analytics\/status$/)
     await open(page, '/errors', server)
-    await expect.poll(() => asked(api).length).toBeGreaterThan(0)
     await expect(page.getByRole('main')).toContainText('Error types')
     await expect(summary(page)).toHaveText('reading')
     await expect(page.getByRole('main')).not.toContainText('Showing the last 24 hours')
     release()
     await expect(summary(page)).toHaveText('2 types · 7 failed jobs')
+    // Nor is Postgres asked for its hours, which nothing shows.
+    expect(asked(api)).toHaveLength(0)
   })
 
   test('offers the ranges that are kept', async ({ page, api, server }) => {

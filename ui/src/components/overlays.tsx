@@ -1,5 +1,5 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useBeforeUnload, useBlocker, useLocation, useNavigate, type Blocker, type Location } from 'react-router-dom'
 import { CornerDownLeft, GripVertical, Maximize2, Minimize2, Search, X } from 'lucide-react'
 import { cn } from 'cn'
 import { Button } from '@/components/ui/button'
@@ -42,6 +42,20 @@ const Held = memo(
   (_, next) => !next.open,
 )
 
+/** After an action, which may have disabled or taken away the button that had the focus (Cancel, of a
+ * run now cancelled): nothing has it then, or Base UI gives it to what had it before, such as the
+ * run's row in the list behind. The panel on top takes it, unless a dialog is over that. */
+export function keepInPanel() {
+  // Once the page is drawn, and a dialog on its way out has given the focus back.
+  requestAnimationFrame(() => {
+    const top = [...document.querySelectorAll<HTMLElement>('[data-slot=dialog-content][data-open], [data-slot=sheet-content][data-open]')].at(-1)
+    const at = document.activeElement
+    if (!top?.matches('[data-slot=sheet-content]') || top.contains(at)) return
+    // A menu or list opened from the panel comes after it in the page.
+    if (at === document.body || at!.compareDocumentPosition(top) & Node.DOCUMENT_POSITION_FOLLOWING) top.focus()
+  })
+}
+
 // ---- Dialog ----------------------------------------------------------------------------------
 
 export function Dialog({ open, onClose, title, children, footer }: { open: boolean; onClose: () => void; title: ReactNode; children: ReactNode; footer?: ReactNode }) {
@@ -49,11 +63,14 @@ export function Dialog({ open, onClose, title, children, footer }: { open: boole
   // What the choice in it opened may have taken the focus already (a guide's step): it stays there.
   const leaveFocus = () => {
     const at = document.activeElement
-    return at === null || at === document.body || popup.current?.contains(at) === true
+    if (at !== null && at !== document.body && !popup.current?.contains(at)) return false
+    keepInPanel()
+    return true
   }
   return (
     <DialogRoot open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent ref={popup} showCloseButton={false} className="max-w-lg" finalFocus={leaveFocus}>
+      {/* Last in the page, so over a panel that opened after the one it asks for. */}
+      <DialogContent ref={popup} container={document.body} showCloseButton={false} className="max-w-lg" finalFocus={leaveFocus}>
         <Held open={open}>
           <DialogHeader>
             <DialogTitle>{title}</DialogTitle>
@@ -86,16 +103,51 @@ interface DrawerSize {
 /** The width of the panel this one was opened from; null: opened from the page. */
 const Under = createContext<number | null>(null)
 
-/** What a form tells the panel it is in: whether it holds anything the reader put in. */
-const Unsaved = createContext<(typed: boolean) => void>(() => {})
+/** What a form tells the panel it is in, while it holds anything the reader put in: whether that was
+ * sent. Null: it holds nothing. */
+type Typed = RefObject<boolean> | null
+const Unsaved = createContext<(typed: Typed) => void>(() => {})
 
-/** For a form in a `Drawer`: while `typed`, the panel asks before it is closed. */
-export function useUnsaved(typed: boolean) {
+/** For a form in a `Drawer`: while `typed`, the panel asks before it is closed or its page is left.
+ * Returns what the form calls once it was sent: from then on nothing is asked, also when the form
+ * closes before React has drawn that. */
+export function useUnsaved(typed: boolean): () => void {
   const tell = useContext(Unsaved)
+  const sent = useRef(false)
   useEffect(() => {
-    tell(typed)
-    return () => tell(false)
+    tell(typed ? sent : null)
+    return () => tell(null)
   }, [tell, typed])
+  return useCallback(() => {
+    sent.current = true
+  }, [])
+}
+
+type Stopped = Extract<Blocker, { state: 'blocked' }>
+
+const runOf = (at: { search: string }) => new URLSearchParams(at.search).get('run')
+
+/** In a panel whose form holds something typed: stops the way to where that form is not, unless
+ * it is `over`, and hands `onStop` how to go on with it, or null when there is nothing to go on with
+ * any more. `ofRun`: the form is one of the open run's, and goes with it. Rendered only then: the
+ * router asks one blocker, the last that was added. */
+function StopLeaving({ ofRun, over, onStop }: { ofRun: boolean; over: () => boolean; onStop: (stopped: Stopped | null) => void }) {
+  const drawn = useLocation()
+  const leaves = (from: Location, to: Location) => to.pathname !== from.pathname || (ofRun && runOf(to) !== runOf(from))
+  const blocker = useBlocker(
+    ({ currentLocation: at, nextLocation: to }) =>
+      // Signing out, or being signed out, is not held up. The router is at the next address before
+      // React has drawn it: the form is left by then.
+      !over() && to.pathname !== '/sign-in' && leaves(at, to) && !leaves(drawn, at),
+  )
+  useEffect(() => {
+    if (blocker.state !== 'blocked') return
+    onStop(blocker)
+    return () => onStop(null)
+  }, [blocker, onStop])
+  // Asked already: a page whose code the server no longer has loads the console again.
+  useBeforeUnload((e) => blocker.state !== 'proceeding' && !over() && e.preventDefault())
+  return null
 }
 
 function savedSize(): DrawerSize | null {
@@ -148,14 +200,26 @@ export function Drawer({
   const usual: DrawerSize = { width: under === null ? DRAWER_WIDTH : null, expanded: false }
   const [size, setSize] = useState<DrawerSize>(() => (under === null ? savedSize() : null) ?? usual)
 
-  const [unsaved, setUnsaved] = useState(false)
-  const [asking, setAsking] = useState(false)
-  const leave = () => (unsaved ? setAsking(true) : onClose())
+  const [unsaved, setUnsaved] = useState<Typed>(null)
+  /** What the reader is asked about: closing the panel, or the way to another page. */
+  const [asking, setAsking] = useState<'close' | Stopped | null>(null)
+  const discarded = useRef(false)
+  /** Nothing is lost any more: the reader said so, or it was sent. */
+  const over = () => discarded.current || unsaved?.current !== false
+  const leave = () => (!over() ? setAsking('close') : onClose())
+  const keep = () => (asking === 'close' ? setAsking(null) : asking?.reset())
+  const discard = () => {
+    if (asking !== 'close') return asking?.proceed()
+    // Closing may go to another address: that is not asked about again.
+    discarded.current = true
+    onClose()
+    discarded.current = false
+  }
 
   const [wasOpen, setWasOpen] = useState(open)
   if (open !== wasOpen) {
     setWasOpen(open)
-    setAsking(false)
+    setAsking(null)
     // Another drawer may have been resized since. One over another never opens covering it.
     if (open) setSize((s) => (under === null ? (savedSize() ?? s) : s.width !== null && s.width < beside ? { ...s, expanded: false } : usual))
   }
@@ -238,7 +302,7 @@ export function Drawer({
           <div className="flex items-start gap-2 border-b px-6 py-4">
             <div className="mr-auto min-w-0">
               <div className="flex items-center gap-1.5">
-                <SheetTitle className="text-lg font-semibold">{title}</SheetTitle>
+                <SheetTitle className="text-lg font-semibold wrap-anywhere">{title}</SheetTitle>
                 {copy && (
                   <CopyText text={copy}>
                     <></>
@@ -261,22 +325,24 @@ export function Drawer({
             </Under.Provider>
           </div>
         </Held>
+        {/* A form over another panel is always one of a run's. */}
+        {open && unsaved && <StopLeaving ofRun={under !== null} over={over} onStop={setAsking} />}
         <Dialog
-          open={open && asking}
-          onClose={() => setAsking(false)}
+          open={open && asking !== null}
+          onClose={keep}
           title="Discard what you typed?"
           footer={
             <>
-              <Button variant="outline" onClick={() => setAsking(false)}>
+              <Button variant="outline" onClick={keep}>
                 Keep editing
               </Button>
-              <Button variant="outline" onClick={onClose}>
+              <Button variant="outline" onClick={discard}>
                 Discard
               </Button>
             </>
           }
         >
-          <p>This form was not sent. Closing the panel clears it.</p>
+          <p>This form was not sent. Leaving it clears it.</p>
         </Dialog>
       </SheetContent>
     </Sheet>
@@ -303,6 +369,8 @@ interface PaletteProps {
   open: boolean
   onClose: () => void
   onGuide: () => void
+  /** It is about to open a page. */
+  onLeave: () => void
 }
 
 export function CommandPalette(props: PaletteProps) {
@@ -319,7 +387,7 @@ export function CommandPalette(props: PaletteProps) {
 
 /** What the palette holds. The dialog has it in the page only while it is open, so a closed one
  * neither follows the runs nor searches them. */
-function PaletteSearch({ open, onClose, onGuide, input }: PaletteProps & { input: RefObject<HTMLInputElement | null> }) {
+function PaletteSearch({ open, onClose, onGuide, onLeave, input }: PaletteProps & { input: RefObject<HTMLInputElement | null> }) {
   const navigate = useNavigate()
   const at = useLocation()
   const executions = useStore((s) => s.executions)
@@ -379,8 +447,9 @@ function PaletteSearch({ open, onClose, onGuide, input }: PaletteProps & { input
   const go = (i: Item | undefined) => {
     if (!i) return
     onClose()
-    if (i.run) i.run()
-    else navigate(i.to)
+    if (i.run) return i.run()
+    onLeave()
+    navigate(i.to)
   }
 
   let lastGroup = ''

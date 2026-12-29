@@ -11,6 +11,7 @@ import { useAddressParams } from '../lib/addressParams'
 import { neverRetried } from '../lib/errorTypes'
 import { stringify } from '../lib/exactJson'
 import { ago, duration, fullTime, num, plural, shortId, triggerLabel } from '../lib/format'
+import { underWay } from '../lib/jobSteps'
 import { limitText } from '../lib/limits'
 import { noJobs, type NoJobs } from '../lib/noJobs'
 import { endHook } from '../lib/pipelines'
@@ -224,11 +225,13 @@ export function JobsTab({ e, list, unread, set }: { e: Execution; list: JobPage;
               <TableCell>
                 <StateBadge state={j.state} />
               </TableCell>
-              <TableCell className="num text-right">{j.stats.records_fetched ? `${num(j.stats.records_fetched)} → ${num(j.stats.records_sent)}` : '—'}</TableCell>
-              <TableCell className="num text-right">{j.duration_ms ? duration(j.duration_ms) : j.state === 'running' ? 'running' : '—'}</TableCell>
+              <TableCell className="num text-right">{j.stats.records_fetched && !underWay(j) ? `${num(j.stats.records_fetched)} → ${num(j.stats.records_sent)}` : '—'}</TableCell>
+              <TableCell className="num text-right">{j.duration_ms && !underWay(j) ? duration(j.duration_ms) : j.state === 'running' ? 'running' : '—'}</TableCell>
               <TableCell>
-                {j.error_type ? (
+                {underWay(j) ? null : j.error_type ? (
                   <span className="font-semibold text-fail">{j.error_type}</span>
+                ) : j.error_message ? (
+                  <span className="dim whitespace-normal">{j.error_message}</span>
                 ) : (j.stats.records_failed ?? 0) > 0 ? (
                   <span className="num text-fail">{plural(j.stats.records_failed ?? 0, 'record')} failed</span>
                 ) : j.stats.records_skipped > 0 ? (
@@ -561,7 +564,11 @@ export function JobPanel({ e, page, set }: { e: Execution; page: JobPage; set: S
     (j) => (j && !isJobOver(j.state) ? 3000 : null),
     countsOf(e),
   )
-  const job = onPage ?? elsewhere.data
+  // One that leaves the page is still known: its row stays until the read of its own answers, so
+  // what the reader opened in the panel stays open.
+  const [last, setLast] = useState<Job | null>(null)
+  if (onPage && onPage !== last) setLast(onPage)
+  const job = onPage ?? elsewhere.data ?? (elsewhere.error === null && last?.job_id === id ? last : null)
   return (
     <Drawer
       open={id !== null}

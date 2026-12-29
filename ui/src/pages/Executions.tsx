@@ -12,10 +12,10 @@ import { runAddress } from '../lib/runAddress'
 import { useLevel } from '../components/levels'
 import { CopyText, Empty, JobsCell, Skeleton, StateBadge, stateLabel } from '../components/bits'
 import { useAddressParams } from '../lib/addressParams'
-import { TRIGGER_LABEL, clock, dayWord, duration, num, plural, shortId, triggerLabel } from '../lib/format'
+import { TRIGGER_LABEL, clock, dayClock, dayWord, duration, fewNames, num, plural, shortId, triggerLabel } from '../lib/format'
 import { useSettled } from '../lib/settled'
 import { OPEN_RUN } from '../lib/states'
-import { lengthOf } from '../lib/timeline'
+import { LAST_DATE, lengthOf } from '../lib/timeline'
 import { Card } from '@/components/ui/card'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Button } from '@/components/ui/button'
@@ -28,6 +28,12 @@ const RANGES: Record<string, { hours: number; label: string }> = {
   '7d': { hours: 24 * 7, label: 'Last 7 days' },
   '30d': { hours: 24 * 30, label: 'Last 30 days' },
 }
+/** A range may also be two times, `<from>-<until>`: a link to the runs of one moment. */
+function momentOf(range: string | null): [from: number, until: number] | null {
+  const [from, until] = (/^\d+-\d+$/.exec(range ?? '')?.[0] ?? '').split('-').map(Number)
+  return from < until && until <= LAST_DATE ? [from, until] : null
+}
+const second = (t: number) => `${dayClock(new Date(t).toISOString())}:${String(new Date(t).getSeconds()).padStart(2, '0')}`
 /** What a link may hold. The menu is one checkbox, for `some`: failed runs are found by their state. */
 const JOBS: Record<JobFilter, string> = { some: 'With jobs', none: 'No jobs', failed: 'With failed jobs' }
 const onlyWithJobs = (jobs: JobFilter[]) => jobs.join() === 'some'
@@ -120,6 +126,7 @@ export function Executions() {
   const [params, change] = useAddressParams()
 
   const { state: states, pipeline: pipelines, trigger: triggers, jobs } = picked(params)
+  const moment = momentOf(params.get('range'))
   const range = Object.keys(RANGES).find((r) => r === params.get('range')) ?? ''
   const id = params.get('id') ?? ''
   const sort = (Object.keys(SORTS) as RunSort[]).find((s) => s === params.get('sort')) ?? 'created_at'
@@ -132,7 +139,7 @@ export function Executions() {
   // Not asked for at every letter; cleared, it is gone at once.
   const typed = id.trim()
   const settledId = useSettled(typed, 300)
-  const chosen: ExecutionFilters = { states, pipelines, triggers, jobs, id: typed && settledId, hours: RANGES[range]?.hours ?? null, sort, order, before: null }
+  const chosen: ExecutionFilters = { states, pipelines, triggers, jobs, id: typed && settledId, hours: RANGES[range]?.hours ?? null, between: moment, sort, order, before: null }
   // A cursor is one list's (it says how far each store was read): when the history
   // turns on or off under a later page, the cursor is dropped and the newest page read.
   const [cursorList, setCursorList] = useState<string | null>(null)
@@ -202,8 +209,8 @@ export function Executions() {
   const placed = known && (!read || total === null || (page.more ? total > last : total === last))
 
   const chips = [
-    { name: 'Started', param: 'range', text: RANGES[range]?.label ?? '' },
-    { name: 'Pipeline', param: 'pipeline', text: pipelines.length > 3 ? `${pipelines.slice(0, 2).join(', ')} and ${pipelines.length - 2} more` : pipelines.join(', ') },
+    { name: 'Started', param: 'range', text: moment ? `${second(moment[0])} to ${second(moment[1] - 1)}` : (RANGES[range]?.label ?? '') },
+    { name: 'Pipeline', param: 'pipeline', text: fewNames(pipelines) },
     { name: 'Started by', param: 'trigger', text: triggers.map((t) => TRIGGER_LABEL[t as keyof typeof TRIGGER_LABEL] ?? t).join(', ') },
     { name: 'Execution', param: 'id', text: id },
     { name: 'Jobs', param: 'jobs', text: jobs.map((j) => JOBS[j] ?? j).join(', ') },
@@ -256,13 +263,13 @@ export function Executions() {
                 label="Started"
                 sort={sortBy('created_at')}
                 filter={{
-                  on: range !== '',
+                  on: range !== '' || moment !== null,
                   onClear: () => set('range'),
                   menu: times.map((t) => (
                     <button
                       key={t.value}
                       type="button"
-                      aria-pressed={range === t.value}
+                      aria-pressed={!moment && range === t.value}
                       disabled={t.off}
                       className="w-full cursor-pointer rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent disabled:pointer-events-none disabled:text-muted-foreground aria-pressed:font-medium aria-pressed:text-link"
                       onClick={() => set('range', t.value)}

@@ -139,6 +139,31 @@ test.describe('Jobs', () => {
     await expect(ids(page)).toHaveCount(6)
   })
 
+  test('of a cancelled run go on running where they were, and one that was stopped says why', async ({ page, api, server }) => {
+    const reason = 'The execution ended while this job waited for its record rate limit; the rest of its records were not sent'
+    run(api, { state: 'cancelled', total_jobs: 10, jobs_dispatched: 6, jobs_completed: 2, jobs_failed: 0, completed_at: ago(1) }, { jobs_cancelled: 5, jobs_pending: 0, jobs_running: 3 })
+    api.db.jobs.set(RUN, [jobRow({ job_id: 'cc6', state: 'cancelled', error_message: reason, stats: { records_input: 60, records_output: 10 } })])
+    await open(page, `/executions?run=${RUN}`, server)
+    await expect(shown(page)).toContainText('Running 3')
+    // The list is read again, and does not count them; /stats, which does, is not.
+    const back = api.fail('GET', /\/stats$/, 502)
+    const reads = api.sent('GET', /^\/executions$/).length
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await expect.poll(() => api.sent('GET', /^\/executions$/).length).toBeGreaterThan(reads)
+    await expect.poll(() => api.sent('GET', /^\/executions$/).length).toBeGreaterThan(reads + 1)
+    await expect(shown(page)).toContainText('Running 3')
+    await expect(shown(page)).toContainText('Cancelled 5')
+    back()
+    // With the panel closed nothing says when they end.
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('img', { name: '2 completed, 8 cancelled' })).toBeVisible()
+    await open(page, `/executions?run=${RUN}&view=jobs`, server)
+    await expect(shown(page).locator('tbody tr')).toContainText(reason)
+    await ids(page).first().click()
+    await expect(page.locator('.job-outcome')).toContainText(reason)
+    await expect(page.locator('.job-error')).toHaveCount(0)
+  })
+
   test('keep the places of the error types in the open menu when one is ticked', async ({ page, api, server }) => {
     run(api, { state: 'failed', total_jobs: 4, jobs_dispatched: 4, jobs_completed: 0, jobs_failed: 4, completed_at: ago(1) })
     api.db.jobs.set(RUN, ['TimeoutError', 'KeyError', 'TimeoutError', 'ValueError'].map((error_type, i) => jobRow({ job_id: `j-${i}`, state: 'failed', error_message: 'it broke', stats: { error_type } })))

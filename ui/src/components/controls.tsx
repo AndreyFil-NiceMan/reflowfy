@@ -116,10 +116,10 @@ export function Segmented<T extends string>({
           value={c.value}
           disabled={c.disabled}
           title={c.title}
-          className="h-full rounded-md! px-3! text-foreground/60 hover:bg-transparent aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-sm dark:text-muted-foreground dark:aria-pressed:bg-input/50"
+          className="h-full rounded-md! px-3! text-muted-foreground hover:bg-transparent aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-sm dark:aria-pressed:bg-input/50"
         >
           {c.label}
-          {c.count !== undefined && <span className="text-xs font-normal text-muted-foreground tabular-nums">{c.count}</span>}
+          {c.count !== undefined && <span className="text-xs font-normal text-muted-foreground tabular-nums dark:in-aria-pressed:text-foreground/80">{c.count}</span>}
         </ToggleGroupItem>
       ))}
     </ToggleGroup>

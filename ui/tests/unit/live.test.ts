@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EVERY_JOB, jobsQuery } from '../../src/api/jobQuery'
 import * as live from '../../src/api/live'
+import { parse, stringify, TypedNumber } from '../../src/lib/exactJson'
 import type { Execution, Pipeline } from '../../src/api/types'
 import { jobCount, noJobs } from '../../src/lib/noJobs'
 import { PIPELINE, PUSH_PIPELINE, SCHEDULE, archivedRow, dlqRow, errorGroup, execution, fakeApi, jobRow, listedPipeline, stats, systemHealth } from './fakeApi'
@@ -140,6 +141,14 @@ describe('toExecution', () => {
     expect(e).toMatchObject({ records_known: false, records_in: 0, mode: null })
   })
 
+  it('keeps the failed records and the reason of a run listed from the history', () => {
+    const row = { execution_id: 'e1', pipeline_name: 'orders_sync', state: 'completed' as const, source: 'history' as const, created_at: '2026-12-01T10:00:00Z' }
+    const read = (over: object) => live.fromHistory({ ...row, ...over }, undefined, none, none)
+    expect(read({ records_failed: 2, reason: 'Month end' })).toMatchObject({ records_failed: 2, reason: 'Month end' })
+    // Gone from Postgres: the history has neither.
+    expect(read({})).toMatchObject({ records_failed: 0, reason: null })
+  })
+
   it('says how a run started: a parent, a schedule, the DLQ', () => {
     const at = (over: Record<string, unknown>, s = none, d = none) => live.toExecution(execution(over), undefined, s, d).triggered_by
     expect(at({ parent_execution_id: 'p' })).toBe('pipeline_start')
@@ -157,6 +166,34 @@ describe('toExecution', () => {
     const row = execution({ state: 'failed', total_jobs: 60, jobs_completed: 5 })
     const read = live.withStats(live.toExecution(row, undefined, none, none), stats(row, { jobs_pending: 0, jobs_running: 0, jobs_cancelled: 55 }))
     expect(live.toExecution(row, read, none, none).jobs.cancelled).toBe(55)
+  })
+
+  it.each(['cancelled', 'failed'] as const)('keeps the running jobs that /stats counted of a run that is %s, until a row says they ended', (state) => {
+    const row = execution({ state, total_jobs: 100, jobs_completed: 40 })
+    const read = live.withStats(live.toExecution(row, undefined, none, none), stats(row, { jobs_pending: 0, jobs_running: 6, jobs_cancelled: 54 }))
+    const same = live.toExecution(row, read, none, none, true)
+    expect(same).toMatchObject({ in_flight: 6, jobs: { running: 6, cancelled: 54, pending: 0 } })
+    const later = live.toExecution({ ...row, jobs_completed: 43, jobs_failed: 1 }, same, none, none, true)
+    expect(later.jobs).toMatchObject({ running: 2, cancelled: 54 })
+    expect(live.toExecution({ ...row, jobs_completed: 45, jobs_failed: 1 }, later, none, none, true).jobs).toMatchObject({ running: 0, cancelled: 54 })
+  })
+
+  it('does not take the jobs still being cancelled for running ones', () => {
+    const row = execution({ state: 'cancelled', total_jobs: 100, jobs_completed: 40 })
+    const read = live.withStats(live.toExecution(row, undefined, none, none), stats(row, { jobs_pending: 30, jobs_running: 6, jobs_cancelled: 24 }))
+    expect(live.toExecution(row, read, none, none, true).jobs).toMatchObject({ pending: 0, running: 6, cancelled: 54 })
+  })
+
+  it('does not say that jobs still run from what was read before the run ended', () => {
+    const open = execution({ total_jobs: 100, jobs_completed: 40 })
+    const read = live.withStats(live.toExecution(open, undefined, none, none), stats(open, { jobs_pending: 54, jobs_running: 6 }))
+    expect(live.toExecution({ ...open, state: 'cancelled' }, read, none, none, true).jobs).toMatchObject({ running: 0, cancelled: 60 })
+  })
+
+  it('leaves the cancelled jobs cancelled when the failed ones are retried', () => {
+    const row = execution({ state: 'cancelled', total_jobs: 100, jobs_completed: 40, jobs_failed: 5 })
+    const read = live.withStats(live.toExecution(row, undefined, none, none), stats(row, { jobs_pending: 0, jobs_running: 0, jobs_cancelled: 55 }))
+    expect(live.toExecution({ ...row, state: 'running', jobs_failed: 0 }, read, none, none).jobs).toMatchObject({ pending: 5, cancelled: 55 })
   })
 
   it('counts the jobs a cancelled run never started as cancelled', () => {
@@ -396,6 +433,14 @@ describe('toJob', () => {
   })
 })
 
+describe('the message of a cancelled job', () => {
+  it('is a reason, unless its last try failed', () => {
+    const reason = 'The execution ended while this job waited for its record rate limit; the rest of its records were not sent'
+    expect(live.toJob(jobRow({ state: 'cancelled', error_message: reason }))).toMatchObject({ error_type: null, error_message: reason })
+    expect(live.toJob(jobRow({ state: 'cancelled', error_message: 'refused', stats: { error_type: 'ConnectionError' } })).error_type).toBe('ConnectionError')
+  })
+})
+
 describe('toErrorGroups', () => {
   it('reads the manager\'s groups, and a type it did not store off the sample message', () => {
     const groups = live.toErrorGroups([
@@ -434,6 +479,11 @@ describe('the manager\'s numbers on an execution', () => {
     expect(watched).toMatchObject({ max_in_flight: 50, rate_history: [1, 2, 3], stats_read: true })
     const polled = live.toExecution(execution(), watched, none, none)
     expect(polled).toMatchObject({ max_in_flight: 50, rate_history: [1, 2, 3] })
+  })
+
+  it('names a decimal number in the slice as the job has it', () => {
+    const [row] = parse(stringify([jobRow({ job_payload: { source: { type: 'ApiSource', config: { wait: new TypedNumber('30.0') } } } })])) as Parameters<typeof live.toJob>
+    expect(live.toJob(row).source!.slice).toBe('wait=30.0')
   })
 
   it('says which lists of a job it was sent cut short', () => {
@@ -514,8 +564,8 @@ describe('read', () => {
     expect((await live.read.dlq('pending')).jobs).toHaveLength(1)
     expect((await live.read.dlq('completed')).jobs).toHaveLength(0)
     expect(api.sent('GET', /^\/dlq\/jobs$/).map((c) => c.query)).toEqual([
-      { status_filter: 'pending', limit: '500' },
-      { status_filter: 'completed', limit: '200' },
+      { status_filter: 'pending', limit: '500', compact: 'true' },
+      { status_filter: 'completed', limit: '200', compact: 'true' },
     ])
     expect((await live.read.archive()).jobs).toEqual([])
   })

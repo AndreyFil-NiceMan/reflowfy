@@ -68,7 +68,7 @@ export function JobsFinished({
             {compare && <dd>was {rate(successRate(compare))}</dd>}
           </div>
           <div>
-            <dt>Failed{counted?.attempts && ' attempts'}</dt>
+            <dt>Failed</dt>
             <dd className={total.failed ? 'fail' : undefined}>{num(total.failed)}</dd>
             {compare && <dd>was {num(compare.failed)}</dd>}
           </div>

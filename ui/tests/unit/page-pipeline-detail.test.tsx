@@ -33,10 +33,10 @@ describe('A pipeline on the mock', () => {
 
     await tab(user, /Performance/)
     expect(section('Slowest steps')).toHaveTextContent('p95')
-    expect(section('Job attempts per day')).toHaveTextContent('attempts')
+    expect(section('Jobs ended per day')).toHaveTextContent('jobs')
 
     await user.click(within(screen.getByRole('group', { name: 'Time range' })).getByRole('button', { name: '24 h' }))
-    expect(screen.getByRole('heading', { name: 'Job attempts per hour' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Jobs ended per hour' })).toBeInTheDocument()
   })
 
   it('pauses a schedule with a reason, and goes back without pausing', async () => {
@@ -255,17 +255,17 @@ describe('A pipeline with history on', () => {
     const steps = within(section('Slowest steps')).getAllByRole('row').slice(1)
     expect(steps.map((r) => r.textContent)).toEqual(['stampper record · 12 attempts900 ms40 ms1s4', 'add_taxbatch · 12 attempts12 ms3 ms20 ms—'])
     // Seven days, a bar each: a day with no job is an empty bar, not a gap.
-    expect(section('Job attempts per day')).toHaveTextContent('50 attempts · 4 failed')
-    const bars = within(section('Job attempts per day')).getByRole('img').children
+    expect(section('Jobs ended per day')).toHaveTextContent('50 jobs · 4 failed')
+    const bars = within(section('Jobs ended per day')).getByRole('img').children
     expect(bars.length).toBeGreaterThanOrEqual(7)
-    expect(within(section('Job attempts per day')).getByTitle(/: 40 attempts, 4 failed$/)).toBeInTheDocument()
+    expect(within(section('Jobs ended per day')).getByTitle(/: 40 jobs, 4 failed$/)).toBeInTheDocument()
     expect(section('Top errors')).toHaveTextContent('DestinationError')
     expect(section('Top errors')).toHaveTextContent('4 jobs')
     expect(api.sent('GET', /\/timeseries$/).at(-1)!.query).toMatchObject({ interval: '1d' })
 
     api.db.history.points = { jobs: [{ at: new Date(hour).toISOString(), value: 3 }] }
     await user.click(within(screen.getByRole('group', { name: 'Time range' })).getByRole('button', { name: '24 h' }))
-    await waitFor(() => expect(section('Job attempts per hour')).toHaveTextContent('3 attempts · 0 failed'))
+    await waitFor(() => expect(section('Jobs ended per hour')).toHaveTextContent('3 jobs · 0 failed'))
     expect(api.sent('GET', /\/timeseries$/).at(-1)!.query).toMatchObject({ interval: '1h' })
   })
 
@@ -275,7 +275,7 @@ describe('A pipeline with history on', () => {
     await renderAt('/pipelines/enrich_users?tab=performance')
     await onSource('live')
     await screen.findByText('No job ran a step in this range.')
-    expect(section('Job attempts per day')).toHaveTextContent('0 attempts · 0 failed')
+    expect(section('Jobs ended per day')).toHaveTextContent('0 jobs · 0 failed')
   })
 
   it('says so when the history does not answer', async () => {

@@ -234,9 +234,9 @@ test('more than the console reads: it says how many there are, and that the othe
   await expect(rows(page)).toHaveCount(500)
   expect(api.sent('GET', /^\/dlq\/jobs$/).slice(0, 3).map((c) => c.query)).toEqual(
     expect.arrayContaining([
-      { status_filter: 'pending', limit: '500' },
-      { status_filter: 'completed', limit: '200' },
-      { status_filter: 'cancelled', limit: '200' },
+      { status_filter: 'pending', limit: '500', compact: 'true' },
+      { status_filter: 'completed', limit: '200', compact: 'true' },
+      { status_filter: 'cancelled', limit: '200', compact: 'true' },
     ]),
   )
 })

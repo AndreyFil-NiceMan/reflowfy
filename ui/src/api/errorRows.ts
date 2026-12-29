@@ -9,8 +9,8 @@ import type { Execution } from './types'
 export interface ErrorRow {
   error_type: string
   message: string
-  /** Every attempt that failed with it. */
-  failures: number
+  /** Every attempt that failed with it. Only the history counts them; null: not known. */
+  failures: number | null
   /** Jobs whose latest attempt failed with it. */
   failed_jobs: number
   pipelines: string[]
@@ -24,7 +24,7 @@ export interface ErrorRow {
 }
 
 /** The live level's answer: `/stats/errors?since=` (a range of the last 24 hours, failed jobs in
- * Postgres). Postgres keeps each job's latest attempt only, so failures equal failed jobs; the
+ * Postgres). Postgres keeps each job's latest attempt only, so the failures are not known; the
  * series is there when the range was asked for in `parts`. */
 export function errorsFromManager(groups: A.ErrorGroup[]): ErrorRow[] {
   return groups.map((g) => {
@@ -33,7 +33,7 @@ export function errorsFromManager(groups: A.ErrorGroup[]): ErrorRow[] {
     return {
       error_type: group.error_type,
       message: group.message,
-      failures: group.count,
+      failures: null,
       failed_jobs: group.count,
       pipelines: g.pipelines,
       affected_runs: g.executions,
@@ -57,7 +57,7 @@ export function toErrorRow(pipeline: string, e: A.ErrorTypeHistory): ErrorRow {
     affected_runs: e.runs,
     first_seen: e.first_seen,
     last_seen: e.last_seen,
-    sample: e.sample_job_id ? { execution_id: e.sample_execution_id, job_id: e.sample_job_id } : null,
+    sample: e.sample_job_id && e.sample_execution_id ? { execution_id: e.sample_execution_id, job_id: e.sample_job_id } : null,
     series: e.over_time,
     retried: !neverRetried(e.error_type),
   }
@@ -77,7 +77,7 @@ export function errorsOf(runs: Execution[], counted: (e: Execution) => ((failure
         rows.set(g.error_type, {
           error_type: g.error_type,
           message: g.message,
-          failures: count,
+          failures: null,
           failed_jobs: count,
           pipelines: [e.pipeline_name],
           affected_runs: 1,
@@ -90,7 +90,6 @@ export function errorsOf(runs: Execution[], counted: (e: Execution) => ((failure
         continue
       }
       row.failed_jobs += count
-      row.failures += count
       row.series = series.map((n, i) => n + row.series[i])
       row.affected_runs += 1
       if (!row.pipelines.includes(e.pipeline_name)) row.pipelines.push(e.pipeline_name)

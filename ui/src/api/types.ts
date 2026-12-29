@@ -306,6 +306,7 @@ export interface ArchivedDlqJob extends RunOptions {
   outcome: 'completed' | 'cancelled' | 'failed'
   error: string | null
   execution_id: string | null
+  /** Live, pushed `records` are their number here (`{count: 3}`); `queuedParams` reads them. */
   job_payload: Record<string, unknown>
 }
 

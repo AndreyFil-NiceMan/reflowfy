@@ -195,14 +195,14 @@ export function Spark({ values, width = 96, height = 24, color }: { values: numb
   )
 }
 
-/** Finished attempts of jobs per interval, the failed ones on top of the bar. A job that is retried
- * counts once for each. */
+/** The jobs that ended per interval, the failed ones on top of the bar. A job retried by hand counts
+ * each time it ended. */
 export function JobBars({ days, per }: { days: { at: string; jobs: number; failed: number }[]; per: 'hour' | 'day' }) {
   const max = Math.max(1, ...days.map((d) => d.jobs))
   return (
-    <div className="minibars" role="img" aria-label={`Job attempts per ${per}, failed in red`}>
+    <div className="minibars" role="img" aria-label={`Jobs ended per ${per}, failed in red`}>
       {days.map((d) => (
-        <span key={d.at} title={`${new Date(d.at).toLocaleString('en-GB')}: ${plural(d.jobs, 'attempt')}, ${num(d.failed)} failed`}>
+        <span key={d.at} title={`${new Date(d.at).toLocaleString('en-GB')}: ${plural(d.jobs, 'job')}, ${num(d.failed)} failed`}>
           <i className="ok" style={{ height: `${((d.jobs - d.failed) / max) * 100}%` }} />
           <i className="bad" style={{ height: `${(d.failed / max) * 100}%` }} />
         </span>
@@ -273,8 +273,8 @@ function onTick(tick: () => void) {
 
 /** A time in words that go on with the clock ("4 min ago"): `as` words it, and only a change of the
  * words draws it again. What stands around it need not be drawn for that. */
-export function TimeText({ of, as }: { of: string; as: (iso: string) => string }) {
-  return useSyncExternalStore(onTick, () => as(of))
+export function TimeText({ of, as }: { of: string; as: (iso: string, now: number) => string }) {
+  return useSyncExternalStore(onTick, () => as(of, serverNow()))
 }
 
 const PARAM_SHOWN = 40

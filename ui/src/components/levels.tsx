@@ -40,16 +40,21 @@ export function SyncedAgo() {
 /** One line in place of a panel the deployment has not turned on. */
 export function NeedsLevel({ need, children }: { need: 'history' | 'telemetry'; children: ReactNode }) {
   const known = useLevelKnown()
+  const unread = useStore((s) => s.history_unread)
+  const what = need === 'history' ? 'analytics (ClickHouse history)' : 'telemetry (the collector)'
   if (!known) return null
   return (
     <div className="flex items-start gap-3 px-4 text-sm">
       <Database className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       <div>
         {children}{' '}
-        <span className="dim">
-          Needs {need === 'history' ? 'analytics (ClickHouse history)' : 'telemetry (the collector)'} on this deployment.
-        </span>{' '}
-        <Link to="/settings#data">How to turn it on</Link>
+        {unread ? (
+          <span className="fail-text">It could not be read whether this deployment has {what}.</span>
+        ) : (
+          <>
+            <span className="dim">Needs {what} on this deployment.</span> <Link to="/settings#data">How to turn it on</Link>
+          </>
+        )}
       </div>
     </div>
   )

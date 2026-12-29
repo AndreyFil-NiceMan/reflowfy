@@ -101,7 +101,9 @@ it was never committed). `DELETE /dlq/jobs/{id}` is one `UPDATE … WHERE status
 cancel racing a poll that started the run answers 400 instead of overwriting `completed`. Due jobs
 of one pipeline are grouped by identical params — one execution per distinct set, so every job runs
 with its own params (`/dlq/pipelines/{name}/dispatch` returns all of them as `execution_ids`).
-`dlq_routes.py` handles inspection. `pipeline_scheduler.py` runs cron-scheduled pipelines (5-field
+`dlq_routes.py` handles inspection. The console reads both lists with `compact=true` on every poll
+(records as their count) and the whole run from `/dlq/jobs/{id}` or `/archive/jobs/{id}` when it is
+queued again. `pipeline_scheduler.py` runs cron-scheduled pipelines (5-field
 cron, validated at class-definition time in the metaclass).
 
 **Pausing schedules.** `POST /schedules/{pipeline}/pause` (every schedule of it) or

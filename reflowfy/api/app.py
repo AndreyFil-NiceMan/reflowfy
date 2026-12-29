@@ -26,6 +26,7 @@ from reflowfy.observability import process
 from reflowfy.observability.logging import setup_logging
 from reflowfy.observability.tracing import instrument_fastapi, shutdown_tracing
 from reflowfy.contracts.requests import SHORT_FORWARD_TIMEOUT_SECONDS
+from reflowfy.api.gzipped import GzippedRoute
 from reflowfy.api.manager_client import manager_url
 from reflowfy.api.run_client import RunClient
 from reflowfy.api.routes import create_pipeline_routes, pipeline_folder, pipeline_route_base
@@ -75,6 +76,8 @@ def create_app() -> FastAPI:
         version=__version__,
         lifespan=lifespan,
     )
+    # For the routes made on the app itself, the pipelines' run routes too. A router has its own.
+    app.router.route_class = GzippedRoute
 
     # Optional bearer token (REFLOWFY_API_TOKEN); CORS stays outermost.
     install_api_auth(app, service="api")
