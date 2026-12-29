@@ -6,10 +6,11 @@ import { join } from 'node:path'
 import { report, setup } from './coverage.ts'
 
 const [count, ...folders] = process.argv.slice(2)
-const parts = folders.map((folder) => join(folder, 'raw'))
+// One given twice stands in for none that is missing.
+const parts = [...new Set(folders)].map((folder) => join(folder, 'raw'))
 const counted = parts.filter((part) => existsSync(part) && readdirSync(part).some((f) => /^coverage-.*\.json$/.test(f)))
 if (!parts.length || parts.length !== Number(count) || counted.length !== parts.length) {
-  throw new Error(`coverage of ${counted.length} parts in the ${parts.length} folders given, not of ${count}`)
+  throw new Error(`coverage of ${counted.length} parts in the ${folders.length} folders given, not of ${count}`)
 }
 setup()
 await report(parts).generate()

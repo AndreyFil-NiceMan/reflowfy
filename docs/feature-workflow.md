@@ -341,7 +341,8 @@ one to drop.
 
 - **On GitHub** (`.github/workflows/tests.yml`), for every pull request: the Python jobs; `console`,
   which lints, type-checks, builds and tests the web console (unit tests, and the browser tests
-  that need no backend, with their coverage limits); and `gate-check`, which runs
+  that need no backend, with their coverage limits; split over machines, as `console-unit` and
+  `console-browser`); and `gate-check`, which runs
   `feature_gate.py check`: the length of CLAUDE.md, the rules files, the coverage map, added skip/ignore markers and changed check
   settings. The gates that need Docker or a reviewer do not run there.
 - **git pre-push.** `python3 scripts/feature_gate.py install-git-hook` (once per clone) sets
