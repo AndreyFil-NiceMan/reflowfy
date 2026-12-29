@@ -273,6 +273,18 @@ test.describe('pausing and resuming', () => {
     await expect(row(page, /nightly/)).toContainText('vendor outage')
   })
 
+  test('its row offers the other action at once, also when the list is slow to come', async ({ page, server }) => {
+    await open(page, '/schedules', server)
+    await expect(row(page, /nightly/)).toBeVisible()
+    server.hold('GET', /^\/schedules$/)
+    await row(page, /nightly/).getByRole('button', { name: 'Pause' }).click()
+    await page.keyboard.press('Enter')
+    await expect(row(page, /nightly/)).toContainText('Paused')
+    await row(page, /nightly/).getByRole('button', { name: 'Resume' }).click()
+    await expect(toast(page)).toContainText('nightly resumed.')
+    await expect(row(page, /nightly/).getByRole('button', { name: 'Pause' })).toBeVisible()
+  })
+
   test('a schedule that is gone by now is refused, for pausing and for resuming', async ({ page, api, server }) => {
     api.db.schedules = [schedule(), schedule({ schedule_name: 'held', paused: true })]
     api.fail('POST', /\/pause$/, 404, { detail: "Schedule 'nightly' of 'orders_sync' not found" })

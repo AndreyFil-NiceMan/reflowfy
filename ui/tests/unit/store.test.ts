@@ -182,6 +182,16 @@ describe('choosing the data', () => {
     expect(pipelines()).toBe(first + 1)
   })
 
+  it('has the pipelines and the version of a restarted API with the next poll, where there are no live updates', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { api, state } = await liveStore()
+    api.db.config = { ...api.db.config!, version: '10.0.0' }
+    api.db.problems = ['pipelines/broken.py: SyntaxError']
+    await act(async () => vi.advanceTimersByTimeAsync(15_100))
+    await waitFor(() => expect(state().problems).toEqual(['pipelines/broken.py: SyntaxError']))
+    expect(state().config?.version).toBe('10.0.0')
+  })
+
   it('does not poll a hidden tab', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const { api } = await liveStore()
@@ -409,10 +419,10 @@ describe('the live store', () => {
     const { store, api, state } = await liveStore()
 
     await act(async () => store.pauseExecution('e-run-0001'))
-    expect(state().executions[0].state).toBe('paused')
+    await waitFor(() => expect(state().executions[0].state).toBe('paused'))
     await act(async () => store.resumeExecution('e-run-0001'))
     await act(async () => expect(await store.cancelExecution('e-run-0001')).toEqual({ jobs_cancelled: 3 }))
-    expect(state().executions[0].state).toBe('cancelled')
+    await waitFor(() => expect(state().executions[0].state).toBe('cancelled'))
     await act(async () => expect(await store.retryFailed('e-done-0002', 'DestinationError')).toEqual({ execution_id: 'e-done-0002', requeued: 2 }))
     await act(async () => store.forceFail('e-old-0003', 'stuck'))
 
@@ -437,21 +447,42 @@ describe('the live store', () => {
     await expect(store.pauseExecution('e-run-0001')).rejects.toThrow('not known whether this was done')
   })
 
-  it('keeps the last 24 hours it read while the manager is down', async () => {
+  it('keeps the last 24 hours it read while the manager is down, but not once their page is left', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
     const api = fakeApi()
     api.db.day = { groups: [errorGroup({ count: 3 })] }
     const { store, state } = await liveStore(api)
+    const page = renderHook(() => store.useDay('', true))
     await waitFor(() => expect(state().day).not.toBeNull())
     const back = api.fail('GET', /^\/stats\//, 502, {})
-    const { unmount } = renderHook(() => store.useDayOnOpen())
+    await act(async () => vi.advanceTimersByTimeAsync(15_100))
     await waitFor(() => expect(state().day_error).toBe('The manager is unavailable'))
     expect(state().day?.errors).toMatchObject([{ count: 3 }])
     // The rest of the console was read, so it is not said to be down.
     expect(state().poll_error).toBeNull()
     back()
-    unmount()
-    renderHook(() => store.useDayOnOpen())
+    await act(async () => vi.advanceTimersByTimeAsync(15_100))
     await waitFor(() => expect(state().day_error).toBeNull())
+    // Opened again hours later it would be the last 24 hours of then.
+    page.unmount()
+    expect(state()).toMatchObject({ day: null, day_of: null })
+  })
+
+  it('reads the last 24 hours only while a page shows them', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { store, api } = await liveStore()
+    const asked = () => api.sent('GET', /^\/stats\/errors$/).length
+    await act(async () => vi.advanceTimersByTimeAsync(16_000))
+    expect(asked()).toBe(0)
+    const page = renderHook(({ shown }) => store.useDay('', shown), { initialProps: { shown: true } })
+    expect(asked()).toBe(1)
+    await act(async () => vi.advanceTimersByTimeAsync(15_100))
+    expect(asked()).toBe(2)
+    // With the history on the same page shows that.
+    page.rerender({ shown: false })
+    await act(async () => vi.advanceTimersByTimeAsync(16_000))
+    expect(asked()).toBe(2)
+    page.unmount()
   })
 
   it('counts the failed runs of the last hours, however many runs are newer', async () => {
@@ -483,7 +514,7 @@ describe('the live store', () => {
       id = await store.runPipeline('orders_sync', { region: 'eu' }, { mode: 'local', ...NO_OPTIONS })
     })
     expect(id).toMatch(/^e-new-/)
-    expect(state().executions[0].execution_id).toBe(id)
+    await waitFor(() => expect(state().executions[0].execution_id).toBe(id))
     expect(api.sent('POST', /\/run$/)[0].query).toEqual({ mode: 'local', region: 'eu' })
     await expect(store.runPipeline('nope', {}, { mode: 'local', ...NO_OPTIONS })).rejects.toThrow("Pipeline 'nope' not found (404)")
   })
@@ -492,21 +523,36 @@ describe('the live store', () => {
     const { store, api, state } = await liveStore()
 
     await act(async () => expect(await store.pauseSchedules('orders_sync', null, 'freeze')).toBe(1))
-    expect(state().schedules[0]).toMatchObject({ paused: true, paused_reason: 'freeze' })
+    await waitFor(() => expect(state().schedules[0]).toMatchObject({ paused: true, paused_reason: 'freeze' }))
     await act(async () => expect(await store.resumeSchedules('orders_sync', 'nightly')).toBe(1))
 
     await act(async () => expect(await store.dispatchDlq('7')).toBe('e-dlq-0009'))
+    await waitFor(() => expect(state().executions.find((e) => e.execution_id === 'e-dlq-0009')?.triggered_by).toBe('dlq'))
     expect(state().dlq).toEqual([])
     expect(state().archive[0]).toMatchObject({ job_id: '7', outcome: 'completed', execution_id: 'e-dlq-0009' })
-    expect(state().executions.find((e) => e.execution_id === 'e-dlq-0009')?.triggered_by).toBe('dlq')
 
     api.db.dlq.push(dlqRow({ id: 8, scheduled_at: '2026-12-01T10:00:00', created_at: '2026-12-01T09:00:00' }))
     await act(async () => store.cancelDlq('8'))
-    expect(state().archive.find((a) => a.job_id === '8')?.outcome).toBe('cancelled')
+    await waitFor(() => expect(state().archive.find((a) => a.job_id === '8')?.outcome).toBe('cancelled'))
 
     await act(async () => store.scheduleDlq('orders_sync', { region: 'us' }, new Date(Date.now() + 60_000).toISOString(), { rate_limit: null, record_rate_limit: 90, reason: 'late' }))
     expect(api.sent('POST', /\/dlq\/schedule$/)[0].body).toMatchObject({ pipeline_name: 'orders_sync', job_payload: { region: 'us' }, record_rate_limit: 90, reason: 'late' })
-    expect(state().dlq[0]).toMatchObject({ rate_limit: null, record_rate_limit: 90, reason: 'late' })
+    await waitFor(() => expect(state().dlq[0]).toMatchObject({ rate_limit: null, record_rate_limit: 90, reason: 'late' }))
+  })
+
+  it('has done an action when the API says so, however long the lists take after it', async () => {
+    const { store, state } = await liveStore()
+    const real = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation((url, init) => ((init?.method ?? 'GET') === 'GET' ? new Promise(() => {}) : real(url, init)))
+    expect(await store.runPipeline('orders_sync', { region: 'eu' }, { mode: 'local', ...NO_OPTIONS })).toMatch(/^e-new-/)
+    await act(async () => expect(await store.pauseSchedules('orders_sync', null, 'freeze')).toBe(1))
+    // The answer holds the schedule as it is now, so its button offers the right thing at once.
+    const paused = { schedule_name: 'nightly', paused: true, paused_reason: 'freeze', last_state: state().schedules[0].last_state }
+    expect(state().schedules[0]).toMatchObject(paused)
+    expect(state().pipelines.find((p) => p.name === 'orders_sync')?.schedules[0]).toMatchObject(paused)
+    await act(async () => expect(await store.resumeSchedules('orders_sync', 'nightly')).toBe(1))
+    expect(state().schedules[0].paused).toBe(false)
+    expect(await store.dispatchDlq('7')).toBe('e-dlq-0009')
   })
 
   it('says so when a dispatched DLQ job started no run', async () => {

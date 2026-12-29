@@ -587,6 +587,14 @@ describe('An action on a run', () => {
 })
 
 describe('An execution on the API', () => {
+  it('asks for its numbers once when it opens: the closed "Run again" form watches nothing', async () => {
+    const api = fakeApi()
+    await renderAt('/executions?run=e-done-0002')
+    const asked = () => api.sent('GET', /^\/executions\/e-done-0002\/stats$/).length
+    await waitFor(() => expect(asked()).toBeGreaterThan(0))
+    expect(asked()).toBe(1)
+  })
+
   it('lists the first child runs of many, and why one could not start', async () => {
     const api = fakeApi()
     const e = api.db.executions[0]
