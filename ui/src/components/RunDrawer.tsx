@@ -6,14 +6,14 @@ import { CalendarClock, ChevronDown, CircleAlert, CircleCheck, Play } from 'luci
 import { ActionError, failure, runFound, runPipeline, scheduleDlq, useStore, useWatchExecution } from '../api/store'
 import type { Execution, ExecutionMode, Pipeline } from '../api/types'
 import { useLeaving } from '../lib/addressParams'
-import { stringify } from '../lib/exactJson'
+import { stringify, TypedNumber } from '../lib/exactJson'
 import { num, plural, shortId } from '../lib/format'
 import { limitText } from '../lib/limits'
 import { noRoute } from '../lib/pipelines'
 import { useRunForm } from '../lib/runForm'
 import { curlOf, requestOf } from '../lib/runRequest'
 import { CopyText, Empty } from './bits'
-import { Segmented } from './controls'
+import { Refusal, Segmented } from './controls'
 import { FormSteps, openStep, type FormStep } from './FormSteps'
 import { Drawer, useToast, useUnsaved } from './overlays'
 import { RunLink } from './RunLink'
@@ -96,7 +96,7 @@ const LIST_SHOWN = 40
 /** A parameter as the closed step says it. */
 function valueSaid(v: unknown): string {
   const text = typeof v === 'object' || String(v).trim() === '' ? stringify(v) : String(v)
-  if (typeof v !== 'object' || v === null || text.length <= LIST_SHOWN) return text
+  if (typeof v !== 'object' || v === null || v instanceof TypedNumber || text.length <= LIST_SHOWN) return text
   return Array.isArray(v) ? plural(v.length, 'item') : plural(Object.keys(v).length, 'field')
 }
 
@@ -204,13 +204,7 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
   ]
   const curl = curlOf(requestOf(p, form, mode), token)
 
-  // With the button that was pressed, wherever the reader is in the form.
-  const refusal = refused && (
-    <Alert variant="destructive" role="alert">
-      <CircleAlert size={16} />
-      <AlertDescription>{refused}</AlertDescription>
-    </Alert>
-  )
+  const refusal = refused && <Refusal inSight>{refused}</Refusal>
 
   const steps: Step[] = [
     {
@@ -220,8 +214,8 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
       body: (
         <>
           <ParamFields p={p} form={form} search={search.box} />
+          {refusal}
           <div className="form-go">
-            {refusal}
             <Button type="submit">Next: when and how</Button>
           </div>
         </>
@@ -263,8 +257,8 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
           )}
           <LimitFields p={p} form={form} />
           <ExtraParams p={p} form={form} />
+          {refusal}
           <div className="form-go">
-            {refusal}
             <Button type="submit">Next: check and start</Button>
           </div>
         </>
@@ -312,8 +306,8 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
               )}
             </CollapsibleContent>
           </Collapsible>
+          {refusal}
           <div className="form-go">
-            {refusal}
             <Button type="submit" className="max-w-full" disabled={busy || waiting}>
               {later ? <CalendarClock /> : <Play />}
               {busy ? 'Sending…' : waiting ? (reading === 'failed' ? 'That run could not be read' : 'Reading that run’s parameters…') : later ? 'Queue run' : <span className="truncate">Start {p.name}</span>}

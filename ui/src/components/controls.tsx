@@ -1,7 +1,9 @@
 // The console's lists, menus, tips and choices, put together from shadcn/ui's parts
 // (src/components/ui).
 import type { ComponentProps, ReactElement, ReactNode } from 'react'
+import { CircleAlert } from 'lucide-react'
 import { cn } from 'cn'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxTrigger } from '@/components/ui/combobox'
@@ -139,5 +141,18 @@ export function Stat({ name, value, note, bad }: { name: string; value: ReactNod
       <span className={cn('text-2xl font-semibold tracking-tight tabular-nums', bad && 'text-fail')}>{value}</span>
       <span className="text-xs text-muted-foreground">{note}</span>
     </Card>
+  )
+}
+
+const intoSight = (e: HTMLElement | null) => e?.scrollIntoView({ block: 'nearest' })
+
+/** Why a form was not sent, over its button. `inSight`: scrolled there when it appears, as the button can be
+ * pressed from anywhere in the form. */
+export function Refusal({ inSight, children }: { inSight: boolean; children: ReactNode }) {
+  return (
+    <Alert ref={inSight ? intoSight : undefined} variant="destructive" role="alert">
+      <CircleAlert size={16} />
+      <AlertDescription className="wrap-anywhere">{children}</AlertDescription>
+    </Alert>
   )
 }

@@ -453,21 +453,14 @@ a.primary-cell:hover {
   bottom: calc(-1 * var(--s-5));
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--s-3);
   /* As wide as the focus ring of a field that goes under it. */
   margin: 0 -4px calc(-1 * var(--s-3));
   padding: var(--s-3) 4px;
   background: var(--surface);
 }
 
-/* Why it was refused stands over the button; a long answer scrolls. */
-.form-go > [role='alert'] {
-  max-height: 30vh;
-  overflow-y: auto;
-}
-
-/* A field that gets the focus is scrolled clear of that button. */
-form:has(.form-go) :is(input, textarea, button) {
+/* A field that gets the focus, and why the form was refused, are scrolled clear of that button. */
+form:has(.form-go) :is(input, textarea, button, [role='alert']) {
   scroll-margin-bottom: 72px;
 }
 

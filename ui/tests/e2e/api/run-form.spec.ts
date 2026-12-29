@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import type { ParameterInfo } from '../../../src/api/schema'
 import { parseTyped, TypedNumber } from '../../../src/lib/exactJson'
 import { ago, archivedRow, execution, listedPipeline, stats, systemHealth, type FakeApi } from '../../fake/api'
@@ -231,6 +231,24 @@ test.describe('Parameters', () => {
     await press(page, 'Queue a run')
     await pick(page, page.getByLabel('Pipeline', { exact: true }), /plain/)
     await field(page, 'a').fill('1, 2')
+    const queue = page.getByRole('button', { name: 'Queue run' })
+    /** The field that has the focus is not under the button. */
+    const clear = async (at: Locator) => {
+      await expect(at).toBeFocused()
+      const [box, button] = [(await at.boundingBox())!, (await queue.boundingBox())!]
+      expect(box.y + box.height).toBeLessThanOrEqual(button.y)
+    }
+    // Something is wrong at the end of the form: it goes there, and the message is not in the way.
+    await page.locator('#rate').fill('x')
+    await field(page, 'a').focus()
+    await queue.click()
+    await clear(page.locator('#rate'))
+    await page.locator('#rate').fill('')
+    for (const id of ['record-rate', 'when']) {
+      await page.locator(`#${id}`).focus()
+      await clear(page.locator(`#${id}`))
+    }
+    await field(page, 'a').focus()
     api.fail('POST', /^\/dlq\/schedule$/, 503, { detail: 'The manager is unavailable' })
     await press(page, 'Queue run')
     const refusal = page.getByRole('dialog').getByRole('alert')
