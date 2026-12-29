@@ -139,11 +139,16 @@ def test_a_stream_in_place_of_another_is_sent_only_what_changed() -> None:
     try:
         with stream() as answer:  # open all the time, so the feed goes on
             lines = answer.iter_lines()
-            assert "event: executions" in lines  # reads up to it: the comments never end
-            named_as = next(lines)
-            assert named_as.startswith("id: "), "the rows came without an id"
-            told_to = named_as.removeprefix("id: ")
-            assert still in next(lines)
+            told_to, deadline = "", time.monotonic() + 60
+            # The first rows may be what the feed read for the test before, without this run.
+            for line in lines:  # never silent for long: a comment every 10 s
+                assert time.monotonic() < deadline, "the run was never told"
+                if line == "event: executions":
+                    named_as, rows_told = next(lines), next(lines)
+                    assert named_as.startswith("id: "), "the rows came without an id"
+                    if still in rows_told:
+                        told_to = named_as.removeprefix("id: ")
+                        break
 
             with stream(after=told_to, execution=still) as second:
                 told = events(second)
