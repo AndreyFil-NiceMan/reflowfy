@@ -1,0 +1,47 @@
+feature = "The run history counts the attempts job_retry ran again as failures"
+no_plan = "a bug fix: failures counted how jobs ended, and the sample job could have worked since"
+
+[[cover]]
+what = """The failures of an error type (GET /analytics/errors and /analytics/pipelines/{name}/errors)
+are every failed attempt, those job_retry ran again too, each under its own error type and at its
+own time. They are read from the job row's error_history, which keeps the last five failures of a
+job, so of one that failed more often the first are not among them. An attempt on two rows (a parked
+job retried by hand keeps its history) is counted once, and the failure it had ended with is there
+under its type. Not told apart: the loss of the worker of such a job after the retry by hand, which
+no history notes; it is in the run's number alone. The failures of one run (GET /analytics/executions/{id}) are
+the number the rows hold, however many. Failures beside a number of jobs (overview, pipelines, a
+time series) stay the jobs that ended failed, and the contract and the console's labels say so."""
+crosses = "services"
+source = ["reflowfy/analytics/queries.py", "reflowfy/contracts/analytics.py"]
+unit = [
+    "tests/unit/test_analytics_queries.py::TestOnePipeline::test_the_attempts_job_retry_ran_again_are_failures_of_their_own_type",
+    "tests/unit/test_analytics_queries.py::TestRuns::test_a_runs_breakdown",
+]
+e2e = [
+    "tests/e2e/test_analytics_api.py::TestAJobRetriedByItsPipeline::test_every_attempt_of_it_is_a_failure",
+    "tests/e2e/test_analytics_api.py::TestAJobRetriedByItsPipeline::test_what_a_row_keeps_of_its_failures_is_counted_once",
+]
+
+[cover.observability]
+none = "what an answer reads from rows already stored: no new outcome or decision"
+
+[[cover]]
+what = """The sample of an error type is one failure: message, job and run of the newest job that is
+still failed with it. When every job that failed with it has worked since, the message is of the newest
+failure and job and run are null; the console then offers no job to open."""
+crosses = "nothing"
+source = [
+    "reflowfy/analytics/queries.py",
+    "reflowfy/contracts/analytics.py",
+    "reflowfy/reflow_manager/analytics_routes.py",
+]
+unit = [
+    "tests/unit/test_analytics_queries.py::TestOnePipeline::test_no_job_to_open_when_none_is_still_failed",
+]
+e2e = [
+    "tests/e2e/test_analytics_api.py::TestAJobRetriedByItsPipeline::test_every_attempt_of_it_is_a_failure",
+    "tests/e2e/test_analytics_api.py::TestAJobRetriedByItsPipeline::test_what_a_row_keeps_of_its_failures_is_counted_once",
+]
+
+[cover.observability]
+none = "what an answer reads from rows already stored: no new outcome or decision"

@@ -411,29 +411,32 @@ test.describe('Its performance', () => {
     api.db.history = history({ points: { jobs: [{ at: at(day), value: 40 }, { at: at(day - 2 * 86_400_000), value: 10 }], failures: [{ at: at(day), value: 4 }] } })
     await open(page, '/pipelines/orders_sync?tab=performance', server)
     await expect(section(page, 'Slowest steps').getByRole('row')).toHaveText([/^Step/, 'stampper record · 12 attempts900 ms40 ms1s4', 'add_taxbatch · 12 attempts12 ms3 ms20 ms—'])
-    const trend = section(page, 'Job attempts per day')
-    await expect(trend).toContainText('50 attempts · 4 failed')
-    await expect(trend.getByTitle(/: 40 attempts, 4 failed$/)).toHaveCount(1)
+    const trend = section(page, 'Jobs ended per day')
+    await expect(trend).toContainText('50 jobs · 4 failed')
+    await expect(trend.getByTitle(/: 40 jobs, 4 failed$/)).toHaveCount(1)
     await expect(section(page, 'Top errors').getByRole('listitem')).toHaveText(['DestinationError4 jobsDestinationError: HTTP 503 Service Unavailable'])
     expect(api.sent('GET', /\/timeseries$/).at(-1)!.query).toMatchObject({ interval: '1d' })
 
     api.db.history.points = { jobs: [{ at: at(hour), value: 3 }] }
     await range(page, '24 h').click()
-    await expect(section(page, 'Job attempts per hour')).toContainText('3 attempts · 0 failed')
+    await expect(section(page, 'Jobs ended per hour')).toContainText('3 jobs · 0 failed')
     expect(api.sent('GET', /\/timeseries$/).at(-1)!.query).toMatchObject({ interval: '1h' })
     await range(page, '30 days').click()
-    await expect(section(page, 'Job attempts per day')).toBeVisible()
+    await expect(section(page, 'Jobs ended per day')).toBeVisible()
     await section(page, 'Top errors').getByRole('link', { name: 'All errors' }).click()
     await expect(page).toHaveURL(/#\/errors$/)
   })
 
   test('shows at most four errors, and says when there is nothing to show', async ({ page, api, server }) => {
-    api.db.history = history({ errors: { orders_sync: ['A', 'B', 'C', 'D', 'E'].map((t) => errorHistory({ error_type: `${t}Error`, failed_jobs: 1 })) } })
+    // The route puts first what was retried most; the error that failed most jobs must not be cut off.
+    const retried = ['A', 'B', 'C', 'D'].map((t) => errorHistory({ error_type: `${t}Error`, failures: 11, failed_jobs: 1 }))
+    api.db.history = history({ errors: { orders_sync: [...retried, errorHistory({ error_type: 'KeyError', failures: 9, failed_jobs: 9 })] } })
     await open(page, '/pipelines/orders_sync?tab=performance', server)
     await expect(section(page, 'Top errors').getByRole('listitem')).toHaveCount(4)
+    await expect(section(page, 'Top errors').getByRole('listitem').first()).toContainText('KeyError9 jobs')
     await open(page, '/pipelines/enrich_users?tab=performance', server)
     await expect(section(page, 'Slowest steps')).toContainText('No job ran a step in this range.')
-    await expect(section(page, 'Job attempts per day')).toContainText('0 attempts · 0 failed')
+    await expect(section(page, 'Jobs ended per day')).toContainText('0 jobs · 0 failed')
     await expect(section(page, 'Top errors')).toContainText('No failed job in this range.')
   })
 
@@ -452,7 +455,7 @@ test.describe('Its performance', () => {
     api.db.history = history()
     api.db.history.status.max_range_days = 1
     await open(page, '/pipelines/orders_sync?tab=performance', server)
-    await expect(section(page, 'Job attempts per hour')).toBeVisible()
+    await expect(section(page, 'Jobs ended per hour')).toBeVisible()
     await expect(range(page, '7 days')).toBeDisabled()
     await expect(range(page, '7 days')).toHaveAttribute('title', 'This deployment keeps 1 day of history')
     await tab(page, /^Overview/).click()

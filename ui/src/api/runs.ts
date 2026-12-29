@@ -211,7 +211,7 @@ export function useErrorsIn(window: Window, following: boolean, runs: Execution[
     `errors ${key} ${old}`,
     () => {
       const from = since(serverNow())
-      return old ? historyRead.errorsBetween(end === null ? { from: iso(from) } : { from: iso(from), to: iso(end) }) : managerErrors(from, end)
+      return old ? historyRead.errorsBetween(end === null ? { from: iso(from) } : { from: iso(from), to: iso(end) }).then(historyRead.ofFailedJobs) : managerErrors(from, end)
     },
     () => errorsOfRuns(runs, window, now),
     // A range that has not begun has no errors yet, and the server refuses a start after its now.
@@ -232,9 +232,8 @@ export interface Counted {
   step: number
   /** The time that was counted: the range may have moved on since. */
   window: Window
+  /** The history counts a job each time it ended (again after a retry by hand), Postgres once. */
   pipelines: Map<string, Totals>
-  /** The history counts every attempt of a job, Postgres each job once. */
-  attempts: boolean
 }
 
 /** Bucket lengths each axis step is a whole number of, and the most buckets asked for. */
@@ -255,7 +254,6 @@ async function countedByManager(from: number, to: number | null, now: number): P
     step,
     window: [from, to ?? now],
     pipelines: new Map(answer.pipelines.map((p) => [p.pipeline, totals(p)])),
-    attempts: false,
   }
 }
 
@@ -265,7 +263,7 @@ async function countedByHistory(from: number, to: number, oldest: number): Promi
     historyRead.jobsBetween({ from: iso(from), to: iso(to) }),
     earlier >= oldest ? historyRead.jobsBetween({ from: iso(earlier), to: iso(from) }) : null,
   ])
-  return { total: current.total, before: before?.total ?? null, buckets: current.hours, step: HOUR, window: [from, to], pipelines: current.pipelines, attempts: true }
+  return { total: current.total, before: before?.total ?? null, buckets: current.hours, step: HOUR, window: [from, to], pipelines: current.pipelines }
 }
 
 /** The window's jobs as the server counted them, and those of as long before it: by the history
