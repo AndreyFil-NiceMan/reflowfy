@@ -95,7 +95,7 @@ test.describe('The overview', () => {
   })
 
   test('names the errors of a last run that only the history holds, and none it cannot know', async ({ page, api, server }) => {
-    const last = execution({ execution_id: 'e-hist-1', state: 'failed', total_jobs: 4, jobs_completed: 1, jobs_failed: 3, created_at: ago(60), completed_at: ago(59), error_message: '3 of 4 jobs failed; see /executions/e-hist-1/errors' })
+    const last = execution({ execution_id: 'e-hist-1', state: 'failed', total_jobs: 4, jobs_completed: 1, jobs_failed: 3, created_at: ago(30), completed_at: ago(29), error_message: '3 of 4 jobs failed; see /executions/e-hist-1/errors' })
     const failed = ['TimeoutError', 'KeyError', 'KeyError'].map((error_type, i) => historyJob({ job_id: `j-${i}`, outcome: 'failed', error_type, error_message: `${error_type}: message ${i}` }))
     api.db.executions = []
     api.db.purged = [last]
