@@ -6,7 +6,7 @@ Installed with reflowfy and loaded by pytest automatically. It adds:
   calls; any other HTTP request fails the test), ``capture_destination``, and
   ``reflowfy_pipelines`` (the registry, after discovery);
 - **collection of recorded fixtures**: every ``*.json`` file under
-  ``tests/fixtures`` written by ``reflowfy test <pipeline> --save-fixture`` is a
+  ``tests/fixtures`` (and its subfolders) written by ``reflowfy test <pipeline> --save-fixture`` is a
   test of its own, ``test_fixture[<file name>]``. Change the directories with::
 
       [tool.pytest.ini_options]

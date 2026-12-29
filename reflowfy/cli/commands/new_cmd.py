@@ -118,7 +118,7 @@ def test_{name}_on_sample_records():
 #
 # Or record one real run and let pytest replay it offline:
 #
-#   reflowfy test {name} --save-fixture tests/fixtures/{name}.json
+#   reflowfy test {name} --save-fixture sample
 '''
 
 

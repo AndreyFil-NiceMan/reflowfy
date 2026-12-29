@@ -195,6 +195,23 @@ def _pipeline_module() -> str:
     return os.getenv("PIPELINE_MODULE", "pipelines")
 
 
+def pipeline_folder(pipeline: object, module_name: Optional[str] = None) -> str:
+    """Folder of the pipeline's file relative to the pipeline module, '' at the top level.
+
+    ``pipelines/bob1_pipeline/pipeline1.py`` (module ``pipelines.bob1_pipeline.pipeline1``)
+    gives ``"bob1_pipeline"``; ``pipelines/a/b/x.py`` gives ``"a/b"``. A pipeline defined
+    outside the pipeline module (a test, an installed package) counts as top level.
+    """
+    if module_name is None:
+        module_name = _pipeline_module()
+    defined_in = type(pipeline).__module__
+    prefix = module_name + "."
+    if not defined_in.startswith(prefix):
+        return ""
+    parts = defined_in[len(prefix) :].split(".")
+    return "/".join(parts[:-1])  # drop the file name itself
+
+
 def _component_packages(module_name: str) -> List[str]:
     return ["sources", "destinations", "transformations", module_name]
 

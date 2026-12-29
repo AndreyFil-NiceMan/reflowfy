@@ -102,6 +102,15 @@ def components_dir() -> Optional[Path]:
     return Path("src") if Path("src").is_dir() and not _projects_below() else None
 
 
+def project_root() -> Optional[Path]:
+    """The project's root as seen from the root itself or from its src/, where `reflowfy test`
+    finds the pipelines too. None in any other folder."""
+    here = Path.cwd()
+    if here.name == "src" and _is_root(here.parent):
+        return Path("..")
+    return None if components_dir() is None else Path(".")
+
+
 def cd(folder: str) -> str:
     """The command that changes to ``folder``, quoted as every shell takes it, cmd.exe too."""
     return f'cd "{folder}"' if re.search(r"[^\w./\\:-]", folder) else f"cd {folder}"

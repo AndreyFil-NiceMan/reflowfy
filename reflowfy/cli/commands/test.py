@@ -53,6 +53,7 @@ from reflowfy.core.start_buffer import (
 from reflowfy.cli.commands.preview_inputs import (
     build_flat_params,
     collect_params,
+    fixture_file,
     parse_param_flags,
     refuse_misspelled,
     refuse_no_name,
@@ -553,16 +554,21 @@ def register(app: typer.Typer) -> None:
         as_json: bool = typer.Option(
             False, "--json", help="Emit a machine-readable report on stdout"
         ),
-        save_fixture: Optional[Path] = typer.Option(
+        save_fixture: Optional[str] = typer.Option(
             None,
             "--save-fixture",
+            metavar="NAME",
             help="Record this run (input, what the steps' calls answered, expected output) "
-            "to a JSON file your tests replay offline. Never sends to the destination.",
+            "to a JSON file your tests replay offline. A name (eu) is kept as "
+            "tests/fixtures/<the pipeline's folder>/<pipeline>/eu.json; a path is used as it "
+            "is. Never sends to the destination.",
         ),
-        fixture: Optional[Path] = typer.Option(
+        fixture: Optional[str] = typer.Option(
             None,
             "--fixture",
-            help="Replay a recorded fixture offline and compare with its expected output",
+            metavar="NAME",
+            help="Replay a recorded fixture, by its name or path, offline and compare with "
+            "its expected output",
         ),
         update_fixture: bool = typer.Option(
             False,
@@ -672,16 +678,18 @@ def register(app: typer.Typer) -> None:
         console.print(Panel(f"🧪 Testing [bold]{resolved.name}[/bold]", style="cyan"))
 
         if update_fixture and fixture is None:
-            console.print("[red]❌ --update-fixture needs --fixture <file>[/red]")
+            console.print("[red]❌ --update-fixture needs --fixture <name>[/red]")
             raise typer.Exit(2)
-        if opts.follow_starts and (fixture is not None or save_fixture is not None):
+        fixture_path = None if fixture is None else fixture_file(fixture, resolved)
+        save_path = None if save_fixture is None else fixture_file(save_fixture, resolved)
+        if opts.follow_starts and (fixture_path is not None or save_path is not None):
             console.print("[dim]Fixtures do not run the pipelines a job starts.[/dim]")
             logger.info(
                 "Fixtures do not run the pipelines a job starts",
                 extra={"event": "pipeline_start_follow_skipped"},
             )
-        if fixture is not None:
-            replay_fixture_file(resolved, fixture, opts, update=update_fixture)
+        if fixture_path is not None:
+            replay_fixture_file(resolved, fixture_path, opts, update=update_fixture)
             return
 
         try:
@@ -701,11 +709,11 @@ def register(app: typer.Typer) -> None:
             console.print(f"[red]❌ {escape(error_text(problem))}[/red]")
         if refused:
             raise typer.Exit(2)
-        if save_fixture is not None:
+        if save_path is not None:
             record_fixture_file(
                 resolved,
                 params,
-                save_fixture,
+                save_path,
                 opts,
                 redact=split_fields(redact),
                 ignore=split_fields(ignore),

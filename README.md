@@ -175,8 +175,8 @@ def test_orders_are_taxed(mock_http):
 Or record one real run and let pytest replay it offline from then on:
 
 ```bash
-reflowfy test orders --limit 50 --save-fixture tests/fixtures/orders.json --redact email
-pytest                      # tests/fixtures/orders.json::test_fixture[orders]
+reflowfy test orders --limit 50 --save-fixture basic --redact email
+pytest                      # tests/fixtures/orders/basic.json::test_fixture[basic]
 ```
 
 Full guide: [docs/TESTING_PIPELINES.md](docs/TESTING_PIPELINES.md).

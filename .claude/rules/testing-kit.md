@@ -39,6 +39,8 @@ services.
 - **Fixtures** (`testing/fixtures.py`, `reflowfy test --save-fixture/--fixture/
   --update-fixture`): the file holds input (`params`, `context`, `jobs`,
   `job_params`), answers (`http`, `source_calls`, `step_outputs`) and `expected`.
+  A name instead of a path (`preview_inputs.fixture_file`) goes under
+  `core/pipeline_discovery.pipeline_folder`, the folder of the run route; `run_fixture` takes paths only.
   `expected` is computed by *replaying the fixture as saved* (after `--redact`),
   never taken from the recording run, and a second replay must match or recording
   fails naming the fields to `--ignore`. Only what happens after a job's fetch is

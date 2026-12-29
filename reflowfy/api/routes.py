@@ -1,7 +1,6 @@
 """Dynamic route generation for pipelines."""
 
 import logging
-import os
 from typing import AbstractSet, Annotated, Any, Callable, Dict, List, Literal, Optional, cast
 from inspect import Parameter, Signature
 
@@ -19,6 +18,7 @@ from reflowfy.core.abstract_pipeline import (
     TRUE_TEXT,
     names_choice,
 )
+from reflowfy.core.pipeline_discovery import pipeline_folder
 from reflowfy.core.run_reason import RUN_REASON_PARAM, RunReason
 from reflowfy.core.secrets import mask_error_text
 
@@ -108,23 +108,6 @@ def _run_body(
         record_rate_limit=record_rate_limit,
         status=run.to_dict(),
     )
-
-
-def pipeline_folder(pipeline: Any, module_name: Optional[str] = None) -> str:
-    """Folder of the pipeline's file relative to the pipeline module, '' at the top level.
-
-    ``pipelines/bob1_pipeline/pipeline1.py`` (module ``pipelines.bob1_pipeline.pipeline1``)
-    gives ``"bob1_pipeline"``; ``pipelines/a/b/x.py`` gives ``"a/b"``. A pipeline defined
-    outside the pipeline module (a test, an installed package) counts as top level.
-    """
-    if module_name is None:
-        module_name = os.getenv("PIPELINE_MODULE", "pipelines")
-    defined_in = type(pipeline).__module__
-    prefix = module_name + "."
-    if not defined_in.startswith(prefix):
-        return ""
-    parts = defined_in[len(prefix) :].split(".")
-    return "/".join(parts[:-1])  # drop the file name itself
 
 
 def pipeline_route_base(pipeline: Any) -> str:

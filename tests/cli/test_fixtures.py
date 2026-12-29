@@ -98,6 +98,32 @@ def test_a_changed_step_fails_the_replay_with_a_diff_until_updated(proj):
     assert proj.cli("test", "fixtured", "--fixture", FIXTURE).code == 0
 
 
+def test_a_name_is_kept_where_the_pipeline_is(project):
+    """`--save-fixture eu`: no path to type, in the root and inside src/ alike."""
+    options = ("--no-input", *GOOD)
+    project.write_pipeline("sales_file", PIPELINE, folder="pipelines/shop/sales")
+    fixtures = project.path / "tests/fixtures"
+
+    saved = project.cli("test", "fixtured", "--save-fixture", "eu", *options)
+    assert saved.code == 0, str(saved)
+    assert "tests/fixtures/shop/sales/fixtured/eu.json" in saved.out
+    in_src = project.path / "src"
+    again = project.cli("test", "fixtured", "--save-fixture", "v1.2", *options, cwd=in_src)
+    assert again.code == 0, str(again)
+    kept = sorted(p.relative_to(fixtures).as_posix() for p in fixtures.rglob("*.json"))
+    assert kept == ["shop/sales/fixtured/eu.json", "shop/sales/fixtured/v1.2.json"]
+
+    for cwd in (project.path, in_src):
+        replay = project.cli("test", "fixtured", "--fixture", "eu", cwd=cwd)
+        assert replay.code == 0, str(replay)
+        assert "shop/sales/fixtured/eu.json" in replay.out
+    updated = project.cli("test", "fixtured", "--fixture", "eu", "--update-fixture")
+    assert updated.code == 0, str(updated)
+
+    tests = project.pytest("tests/fixtures")
+    assert "2 passed" in tests.out, str(tests)
+
+
 def test_update_fixture_needs_a_fixture(proj):
     result = proj.cli("test", "fixtured", "--no-input", "--update-fixture")
     assert result.code == 2, str(result)

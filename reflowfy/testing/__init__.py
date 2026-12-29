@@ -16,7 +16,7 @@ with no Docker, Kafka, Postgres or network:
 - ``mock_http`` / ``mock_source`` (pytest fixtures) or :func:`mock_network` — canned
   answers for what a step calls.
 - :func:`run_fixture` — replay a run recorded with
-  ``reflowfy test <pipeline> --save-fixture <file>``.
+  ``reflowfy test <pipeline> --save-fixture <name>``.
 
 Install with ``pip install "reflowfy[test]"``. Guide: ``docs/TESTING_PIPELINES.md``.
 """

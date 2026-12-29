@@ -1,6 +1,7 @@
 """``reflowfy test`` inputs: finding the pipeline and collecting its parameters."""
 
 import copy
+import re
 import sys
 import importlib.util
 import json
@@ -14,7 +15,7 @@ if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotation
     from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.literal import literal_params
 from reflowfy.cli.select import UNSET, interactive, label, select
-from reflowfy.cli.project import components_dir, not_in_project
+from reflowfy.cli.project import components_dir, not_in_project, project_root
 from reflowfy.cli.utils import console, error_text, masked_value
 from reflowfy.execution.job_runner import preview_runtime_params
 
@@ -265,6 +266,29 @@ def resolve_pipeline(target: str, no_input: bool) -> "AbstractPipeline[Any]":
     except (ValueError, IndexError):
         console.print("[red]Invalid choice[/red]")
         raise typer.Exit(1)
+
+
+def fixture_file(value: str, pipeline: "AbstractPipeline[Any]") -> Path:
+    """The file ``--save-fixture`` / ``--fixture`` means. What has a slash or ends in ``.json``
+    is a path. Anything else is a name, kept under the pipeline's own folder: ``eu`` of the
+    pipeline ``orders`` in ``pipelines/sales/`` is ``tests/fixtures/sales/orders/eu.json``."""
+    from reflowfy.core.pipeline_discovery import pipeline_folder
+
+    if "/" in value or "\\" in value or value.lower().endswith(".json"):
+        return Path(value)
+    if not re.fullmatch(r"\w[\w.-]*", value):
+        console.print(
+            f"[red]❌ {escape(repr(value))} is not a fixture name: use letters, digits, '_', '-' "
+            "and '.' (e.g. eu_orders), or give a path ending in .json[/red]"
+        )
+        raise typer.Exit(2)
+    root = project_root()
+    if root is None:
+        console.print(f"❌ {not_in_project()}", style="red", markup=False, soft_wrap=True)
+        console.print("A fixture's name is looked up in the project; a path works anywhere.")
+        raise typer.Exit(1)
+    folder = root / "tests" / "fixtures" / pipeline_folder(pipeline) / pipeline.name
+    return folder / f"{value}.json"
 
 
 def parse_param_flags(values: Sequence[str]) -> Dict[str, str]:
