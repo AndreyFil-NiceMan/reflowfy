@@ -18,8 +18,9 @@ e2e = [
     "tests/e2e/cli/test_fixture_names.py::test_a_name_is_kept_where_the_pipeline_is",
     "tests/e2e/cli/test_fixture_names.py::test_what_is_no_name_is_refused_and_a_name_needs_the_project",
     "tests/e2e/cli/test_fixture_names.py::test_update_fixture_needs_a_fixture",
+    "tests/e2e/cli/test_fixture_names.py::test_a_path_is_used_as_it_is",
 ]
-guards = { "tests/e2e/cli/test_fixture_names.py::test_update_fixture_needs_a_fixture" = "the refusal was there; only its wording says name now", "tests/unit/test_cli_test_command.py::TestFixtureNames::test_a_path_is_used_as_it_is" = "every command and CI script that gives a path must work as it did" }
+guards = { "tests/e2e/cli/test_fixture_names.py::test_a_path_is_used_as_it_is" = "every command and CI script that gives a path must work as it did", "tests/e2e/cli/test_fixture_names.py::test_update_fixture_needs_a_fixture" = "the refusal was there; only its wording says name now", "tests/unit/test_cli_test_command.py::TestFixtureNames::test_a_path_is_used_as_it_is" = "every command and CI script that gives a path must work as it did" }
 
 [cover.observability]
 none = "a command on the author's machine writes a file and prints its path; no run, job or service is involved"

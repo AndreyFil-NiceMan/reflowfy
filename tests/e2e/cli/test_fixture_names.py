@@ -19,3 +19,8 @@ def test_what_is_no_name_is_refused_and_a_name_needs_the_project(project, tmp_pa
 def test_update_fixture_needs_a_fixture(project):
     project.write_pipeline("fixtured", cases.PIPELINE)
     cases.test_update_fixture_needs_a_fixture(project)
+
+
+def test_a_path_is_used_as_it_is(project):
+    project.write_pipeline("fixtured", cases.PIPELINE)
+    cases.test_save_then_replay_offline(project)
