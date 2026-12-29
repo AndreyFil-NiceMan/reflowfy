@@ -132,6 +132,18 @@ test.describe('pause and resume', () => {
     expect(api.sent('POST', /\/(pause|resume)$/)).toHaveLength(1)
   })
 
+  test('the message does not wait for the list, but the buttons do: they are those of the state it was in', async ({ page, api, server }) => {
+    await open(page, `/executions?run=${RUN}`, server)
+    await expect(button(page, 'Pause')).toBeEnabled()
+    const release = server.hold('GET', /^\/executions(\/[^/]+\/stats)?$/)
+    await button(page, 'Pause').click()
+    await expect(toast(page)).toContainText('Paused.')
+    await expect(button(page, 'Pause')).toBeDisabled()
+    release()
+    await expect(button(page, 'Resume')).toBeEnabled()
+    expect(api.sent('POST', /\/pause$/)).toHaveLength(1)
+  })
+
   test('the second click of a double click does not hit the button that took its place', async ({ page, api, server }) => {
     await open(page, `/executions?run=${RUN}`, server)
     await button(page, 'Pause').click()

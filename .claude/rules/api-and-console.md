@@ -140,6 +140,12 @@ through `FORWARDED`, which reads a whole answer first).
   (`openStream`): **one stream per tab** (a browser opens six connections per host), closed while
   the tab is hidden; `state.pushed` is what stops the polling. An answer asked for before an event
   never overwrites it (`pushedSince`).
+- What the 15 s poll leaves out (`store.ts`) while the stream goes on: `/pipelines` and `/config`,
+  which only another API changes, and the list of runs; each every 5 minutes (`RARELY_MS`). After any
+  gap (a hidden tab, a stream that broke off or began afresh) it may be another API, so `returned()` reads them all;
+  without a stream nothing tells of a restart, so every poll does. The day's errors are read only
+  while the Errors page shows them (`useDay`), and dropped with it. An action answers before the lists
+  are read again: what must not be pressed until they show it waits for `listsRead()`.
 - One execution that cannot be read (`live_feed_execution_failed`) ends only the streams open on it.
 - **A history read that failed is no answer**: say so and ask again (`again` of `useHistory`); only a
   404 says that a run is not there. `history: null` alone is not "off" either: it is also not asked

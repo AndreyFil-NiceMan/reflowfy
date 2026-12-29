@@ -1,7 +1,7 @@
 // What the console says of its connection to the API: finding it, losing it, polling it and
 // following its live updates (GET /events).
 import type { Page } from '@playwright/test'
-import { ago, dlqRow, execution, stats, type FakeApi } from '../../fake/api'
+import { ago, dlqRow, execution, listedPipeline, stats, type FakeApi } from '../../fake/api'
 import { expect, open, test, titled, toast } from '../fixtures'
 
 const rail = (page: Page) => page.getByRole('complementary', { name: 'Main' })
@@ -288,6 +288,19 @@ test.describe('live updates', () => {
     stream.raw('\n')
     await expect(active(page, 2)).toBeVisible()
     expect(stream.open).toBe(true)
+  })
+
+  test('closed with a hidden tab open again on what was deployed meanwhile', async ({ page, api, server }) => {
+    await open(page, '/pipelines', server)
+    await expect.poll(() => api.streams!.length).toBe(1)
+    api.streams![0].send('executions', [row({})])
+    await expect(page.getByRole('link', { name: 'orders_sync', exact: true }).first()).toBeVisible()
+    await hide(page, true)
+    await server.down()
+    api.db.pipelines.push(listedPipeline({ name: 'just_deployed' }))
+    await server.up()
+    await hide(page, false)
+    await expect(page.getByRole('link', { name: 'just_deployed', exact: true })).toBeVisible()
   })
 
   test('that break off are opened again, after a wait that doubles until one tells something', async ({ page, api, server }) => {

@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { Ban, CalendarPlus, ChevronDown, ExternalLink, History, OctagonX, Pause, Play, RotateCcw } from 'lucide-react'
 import { kibanaLogsUrl } from '../lib/kibana'
-import { ActionError, cancelExecution, failure, forceFail, historyBehind, pauseExecution, resumeExecution, retryFailed, retryFailedRecords, useStore } from '../api/store'
+import { ActionError, cancelExecution, failure, forceFail, historyBehind, listsRead, pauseExecution, resumeExecution, retryFailed, retryFailedRecords, useStore } from '../api/store'
 import type { ErrorGroup, Execution } from '../api/types'
 import { num, plural } from '../lib/format'
 import { isOver } from '../lib/states'
@@ -41,6 +41,8 @@ export function useRunAct(id: string | null): RunAct {
     try {
       const done = await fn()
       if (done !== null) toast('ok', done)
+      // Until then the buttons are those of the state it was in.
+      await listsRead()
     } catch (err) {
       toast('fail', failure(err))
     } finally {
