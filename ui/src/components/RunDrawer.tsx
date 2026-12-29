@@ -90,13 +90,14 @@ function limitSaid(asked: number | null | undefined, own: number | null, compute
 
 const records = (n: number) => plural(n, 'record')
 
-/** Longer than this, a list is said by its length: the parameters after it stay in sight. */
+/** Longer than this, a list or an object is said by its length: the parameters after it stay in sight. */
 const LIST_SHOWN = 40
 
 /** A parameter as the closed step says it. */
 function valueSaid(v: unknown): string {
   const text = typeof v === 'object' || String(v).trim() === '' ? stringify(v) : String(v)
-  return Array.isArray(v) && text.length > LIST_SHOWN ? plural(v.length, 'item') : text
+  if (typeof v !== 'object' || v === null || text.length <= LIST_SHOWN) return text
+  return Array.isArray(v) ? plural(v.length, 'item') : plural(Object.keys(v).length, 'field')
 }
 
 interface StepsProps {
@@ -203,6 +204,14 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
   ]
   const curl = curlOf(requestOf(p, form, mode), token)
 
+  // With the button that was pressed, wherever the reader is in the form.
+  const refusal = refused && (
+    <Alert variant="destructive" role="alert">
+      <CircleAlert size={16} />
+      <AlertDescription>{refused}</AlertDescription>
+    </Alert>
+  )
+
   const steps: Step[] = [
     {
       id: 'parameters',
@@ -212,6 +221,7 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
         <>
           <ParamFields p={p} form={form} search={search.box} />
           <div className="form-go">
+            {refusal}
             <Button type="submit">Next: when and how</Button>
           </div>
         </>
@@ -254,6 +264,7 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
           <LimitFields p={p} form={form} />
           <ExtraParams p={p} form={form} />
           <div className="form-go">
+            {refusal}
             <Button type="submit">Next: check and start</Button>
           </div>
         </>
@@ -302,6 +313,7 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
             </CollapsibleContent>
           </Collapsible>
           <div className="form-go">
+            {refusal}
             <Button type="submit" className="max-w-full" disabled={busy || waiting}>
               {later ? <CalendarClock /> : <Play />}
               {busy ? 'Sending…' : waiting ? (reading === 'failed' ? 'That run could not be read' : 'Reading that run’s parameters…') : later ? 'Queue run' : <span className="truncate">Start {p.name}</span>}
@@ -312,12 +324,6 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
     },
   ]
 
-  const refusal = refused && (
-    <Alert variant="destructive" role="alert">
-      <CircleAlert size={16} />
-      <AlertDescription>{refused}</AlertDescription>
-    </Alert>
-  )
   const open = steps.filter((s) => order.includes(s.id))
 
   return (
@@ -335,7 +341,7 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
           </Alert>
         )}
         <FormSteps
-          steps={open.map((s) => ({ ...s, guide: s.id, body: <>{s.body}{refusal}</> }))}
+          steps={open.map((s) => ({ ...s, guide: s.id }))}
           at={at}
           busy={busy}
           list={list}

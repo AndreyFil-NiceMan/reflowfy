@@ -205,14 +205,37 @@ test.describe('Parameters', () => {
       expect(box.y + box.height).toBeLessThanOrEqual(button.y)
     }
     await field(page, 'region').fill('eu')
+    const filters = { status: ['failed', 'cancelled', 'pending'], tenant: 'north' }
+    await field(page, 'filters').fill(JSON.stringify(filters))
     await next(page)
-    await expect(said(page, 'Parameters')).toHaveText('order_ids=150 items · region=eu')
+    await expect(said(page, 'Parameters')).toHaveText('order_ids=150 items · filters=2 fields · region=eu')
     await check(page)
     await press(page, 'Show request')
     await expect(page.getByRole('button', { name: 'Start plain' })).toBeInViewport({ ratio: 1 })
+    // Refused, it says so by the button, not under the long request.
+    const undo = api.fail('POST', /\/run$/, 503, { detail: 'The manager is unavailable' })
+    await press(page, 'Start plain')
+    const refusal = page.getByRole('dialog').getByRole('alert')
+    await expect(refusal).toContainText('The manager is unavailable')
+    await expect(refusal).toBeInViewport({ ratio: 1 })
+    undo()
     await press(page, 'Start plain')
     await expect(toast(page)).toContainText('plain started.')
-    expect(runs(api)[0].body).toEqual({ order_ids: ids })
+    expect(runs(api).at(-1)!.body).toEqual({ order_ids: ids, filters })
+  })
+
+  test('a queued run that is refused says so by the button, from anywhere in a long form', async ({ page, api, server }) => {
+    await page.setViewportSize({ width: 1366, height: 640 })
+    plain(api, ['a', 'b', 'c', 'd'].map((name) => param(name, 'array')))
+    await open(page, '/dlq', server)
+    await press(page, 'Queue a run')
+    await pick(page, page.getByLabel('Pipeline', { exact: true }), /plain/)
+    await field(page, 'a').fill('1, 2')
+    api.fail('POST', /^\/dlq\/schedule$/, 503, { detail: 'The manager is unavailable' })
+    await press(page, 'Queue run')
+    const refusal = page.getByRole('dialog').getByRole('alert')
+    await expect(refusal).toContainText('The manager is unavailable')
+    await expect(refusal).toBeInViewport({ ratio: 1 })
   })
 
   test('choices that read alike stay apart, and each is sent as it was declared', async ({ page, api, server }) => {
