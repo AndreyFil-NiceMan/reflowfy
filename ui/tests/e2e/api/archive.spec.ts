@@ -175,3 +175,21 @@ test('the pushed records of a run are read when it is queued again, and it says 
     { pipeline_name: 'enrich_users', job_payload: { ratio: 0.25, records: ['a', 'b', 'c'] }, delay_minutes: 60, reason: 'gave up' },
   ])
 })
+
+test('nothing can be typed over the parameters of a run before they are all there', async ({ page, api, server }) => {
+  // It declares no parameters: they are one field of JSON, and what is typed there is all that is sent.
+  api.db.pipelines.push({ ...structuredClone(PIPELINE), name: 'plain', parameters: [] })
+  api.db.archive = [archivedRow({ id: 5, pipeline_name: 'plain', archived_at: at(-20), reason: 'gave up', job_payload: { region: 'eu', records: ['a', 'b', 'c'] } })]
+  const release = server.hold('GET', /^\/archive\/jobs\/5$/)
+  await open(page, '/dlq?tab=archive', server)
+  await again(page, 'gave up').click()
+  await expect(form(page).getByRole('status')).toHaveText('Reading that run’s parameters…')
+  const params = form(page).locator('#extra-params')
+  await expect(params).toHaveCount(0)
+  release()
+  await expect(params).toHaveValue(/"region": "eu",\s+"records": \[\s*"a",\s*"b",\s*"c"\s*\]/)
+  await params.fill((await params.inputValue()).replace('eu', 'us'))
+  await form(page).getByRole('button', { name: 'Queue run' }).click()
+  await expect(toast(page)).toContainText('plain queued for')
+  expect(api.sent('POST', /^\/dlq\/schedule$/)[0].body).toMatchObject({ job_payload: { region: 'us', records: ['a', 'b', 'c'] } })
+})

@@ -52,9 +52,10 @@ const fromExecution = (e: Execution, p: Pipeline | undefined): Prefill => ({
 })
 
 /** What the archived run was queued with. The lists say only how many records were pushed, so those
- * are read when the form opens. Without them it is not to be sent: `waiting` stays. */
+ * are read when the form opens. Until then there are no parameters to show or change: what is typed
+ * over a part of them would be sent as the whole. Without them it is not to be sent: `waiting` stays. */
 function useQueued(job: ArchivedDlqJob | null): { params: Record<string, unknown> | undefined; waiting: boolean; error: string } {
-  const { records, ...rest } = job?.job_payload ?? {}
+  const records = job?.job_payload.records
   const count = Array.isArray(records) ? undefined : recordCount(records)
   const unread = count === undefined ? null : job
   const [whole, setWhole] = useState<Record<string, unknown> | null>(null)
@@ -72,7 +73,7 @@ function useQueued(job: ArchivedDlqJob | null): { params: Record<string, unknown
   }, [unread])
   if (!unread) return { params: job?.job_payload, waiting: false, error: '' }
   return {
-    params: whole ?? rest,
+    params: whole ?? {},
     waiting: !whole,
     error: error && `The ${plural(count!, 'record')} of that run could not be read: ${error.replace(/\.$/, '')}. Close this and try again.`,
   }
@@ -209,8 +210,12 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
               <AlertDescription>{queued.error}</AlertDescription>
             </Alert>
           )}
-          <ParamFields p={p} form={form} />
-          <ExtraParams p={p} form={form} />
+          {!queued.waiting && (
+            <>
+              <ParamFields p={p} form={form} />
+              <ExtraParams p={p} form={form} />
+            </>
+          )}
         </fieldset>
       )}
       <LimitFields p={p} form={form} />

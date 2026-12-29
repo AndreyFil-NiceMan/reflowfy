@@ -396,7 +396,7 @@ describe('The DLQ on the API', () => {
     const undo = api.fail('GET', /^\/archive\/jobs\/8$/, 502, { detail: 'The manager is unavailable' })
     await user.click(within(rowOf('gave up')).getByRole('button', { name: /Queue again/ }))
     expect(await within(dialog()).findByText(/The 3 records of that run could not be read: The manager is unavailable/)).toBeInTheDocument()
-    expect(screen.getByLabelText(/^records/)).toHaveValue('')
+    expect(screen.queryByLabelText(/^records/)).not.toBeInTheDocument()
     await user.click(within(dialog()).getByRole('button', { name: 'Cancel' }))
     undo()
 
