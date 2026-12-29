@@ -1,11 +1,11 @@
 import { useState } from 'react'
-import { Pause, Play, Search } from 'lucide-react'
+import { Pause, Search } from 'lucide-react'
 import { useStore } from '../api/store'
 import type { Schedule } from '../api/types'
 import { Crumbs } from '../components/Crumbs'
 import { Empty, StateBadge, useNow } from '../components/bits'
 import { Segmented } from '../components/controls'
-import { PauseSchedule, useResume } from '../components/PauseSchedule'
+import { PauseSchedule } from '../components/PauseSchedule'
 import { RunLink } from '../components/RunLink'
 import { SchedulePanel } from '../components/SchedulePanel'
 import { useAddressParams } from '../lib/addressParams'
@@ -25,7 +25,6 @@ export function Schedules() {
   const historyOff = useStore((s) => s.history_asked && !s.history_unread && s.history === null)
   const runs = useStore((s) => s.executions)
   const now = useNow(1000)
-  const resume = useResume()
   const [address, changeAddress] = useAddressParams()
   const [q, setQ] = useState('')
   const [filter, setFilter] = useState<'all' | 'active' | 'paused'>('all')
@@ -129,15 +128,7 @@ export function Schedules() {
                     </TableCell>
                     {/* The pause form is a child of the cell for React, so its clicks come through here too. */}
                     <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
-                      {scheduleStanding(s) === 'undeclared' ? null : s.paused ? (
-                        <Button variant="outline" size="sm" onClick={() => resume(s)}>
-                          <Play /> Resume
-                        </Button>
-                      ) : (
-                        <PauseSchedule schedule={s} others={activeBeside(s)} button={<Button variant="outline" size="sm" />}>
-                          <Pause /> Pause
-                        </PauseSchedule>
-                      )}
+                      {scheduleStanding(s) !== 'undeclared' && <PauseSchedule schedule={s} others={activeBeside(s)} button={<Button variant="outline" size="sm" />} />}
                     </TableCell>
                   </TableRow>
                 )

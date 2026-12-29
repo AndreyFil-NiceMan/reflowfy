@@ -233,7 +233,7 @@ function Jobs({ id, outcome, set }: { id: string; outcome: string; set: SetSpot 
                       <span className="sub mono">{j.error_message}</span>
                     </>
                   ) : (
-                    (j.skip_reason ?? <span className="dim">—</span>)
+                    (j.skip_reason ?? j.error_message ?? <span className="dim">—</span>)
                   )}
                 </TableCell>
               </TableRow>

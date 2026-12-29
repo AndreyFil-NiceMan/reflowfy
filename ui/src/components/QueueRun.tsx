@@ -3,11 +3,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { CalendarClock, CircleAlert } from 'lucide-react'
-import { failure, scheduleDlq, useStore, useWatchExecution } from '../api/store'
+import { failure, queuedParams, scheduleDlq, useStore, useWatchExecution } from '../api/store'
 import type { ArchivedDlqJob, Execution, Pipeline } from '../api/types'
 import { useLeaving } from '../lib/addressParams'
-import { dayClock, shortId } from '../lib/format'
-import { useRunForm, type Prefill } from '../lib/runForm'
+import { dayClock, plural, shortId } from '../lib/format'
+import { recordCount, useRunForm, type Prefill } from '../lib/runForm'
 import { startedAt } from '../lib/timeline'
 import { Drawer, useToast, useUnsaved } from './overlays'
 import { ExtraParams, LimitFields, ParamFields, ReasonField, WhenField } from './RunFields'
@@ -51,6 +51,34 @@ const fromExecution = (e: Execution, p: Pipeline | undefined): Prefill => ({
   reason: null,
 })
 
+/** What the archived run was queued with. The lists say only how many records were pushed, so those
+ * are read when the form opens. Until then there are no parameters to show or change: what is typed
+ * over a part of them would be sent as the whole. Without them it is not to be sent: `waiting` stays. */
+function useQueued(job: ArchivedDlqJob | null): { params: Record<string, unknown> | undefined; waiting: boolean; error: string } {
+  const records = job?.job_payload.records
+  const count = Array.isArray(records) ? undefined : recordCount(records)
+  const unread = count === undefined ? null : job
+  const [whole, setWhole] = useState<Record<string, unknown> | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (!unread) return
+    let alive = true
+    queuedParams(unread).then(
+      (params) => alive && setWhole(params),
+      (e: unknown) => alive && setError(failure(e)),
+    )
+    return () => {
+      alive = false
+    }
+  }, [unread])
+  if (!unread) return { params: job?.job_payload, waiting: false, error: '' }
+  return {
+    params: whole ?? {},
+    waiting: !whole,
+    error: error && `The ${plural(count!, 'record')} of that run could not be read: ${error.replace(/\.$/, '')}. Close this and try again.`,
+  }
+}
+
 function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void }) {
   const pipelines = useStore((s) => s.pipelines)
   const executions = useStore((s) => s.executions)
@@ -75,10 +103,11 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
   const name = from.kind === 'execution' ? from.execution.pipeline_name : from.kind === 'queued' ? from.job.pipeline_name : chosen
   const p = pipelines.find((x) => x.name === name)
   const source = from.kind === 'execution' ? from.execution : executions.find((e) => copyId !== '' && e.execution_id === copyId)
-  const waiting = source !== undefined && !source.stats_read && (copyId === '' || copyRead !== 'missing')
-  const prefill: Prefill | undefined = from.kind === 'queued' ? { ...from.job, params: from.job.job_payload } : source && fromExecution(source, p)
+  const queued = useQueued(from.kind === 'queued' ? from.job : null)
+  const waiting = queued.waiting || (source !== undefined && !source.stats_read && (copyId === '' || copyRead !== 'missing'))
+  const prefill: Prefill | undefined = from.kind === 'queued' ? { ...from.job, params: queued.params! } : source && fromExecution(source, p)
   const form = useRunForm(p, prefill, true)
-  useUnsaved(form.typed && !busy)
+  const sent = useUnsaved(form.typed && !busy)
 
   if (name && !p) {
     return (
@@ -102,6 +131,7 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
     const at = new Date(form.when)
     try {
       const warnings = await scheduleDlq(p.name, form.params, at.toISOString(), form.options)
+      sent()
       toast(
         warnings.length > 0 ? 'fail' : 'ok',
         <>
@@ -130,9 +160,10 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
               value={name}
               aria-invalid={chooseErr && !p}
               onChange={(v) => {
+                if (v === name) return
                 setChosen(v)
                 setCopyId('')
-                form.clear()
+                form.clearParams()
               }}
               options={[{ value: '', label: 'Choose a pipeline…' }, ...pipelines.map((x) => ({ value: x.name, label: `${x.folder}/${x.name}` }))]}
             />
@@ -146,6 +177,7 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
               value={copyId}
               aria-describedby="queue-copy-hint"
               onChange={(v) => {
+                if (v === copyId) return
                 const run = executions.find((x) => x.execution_id === v)
                 setCopyId(v)
                 if (run) setChosen(run.pipeline_name)
@@ -170,13 +202,23 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
         <fieldset>
           <legend className="sr-only">Parameters</legend>
           <h3 aria-hidden="true">Parameters</h3>
-          {waiting && (
+          {waiting && !queued.error && (
             <p className="dim" role="status">
               Reading that run’s parameters…
             </p>
           )}
-          <ParamFields p={p} form={form} />
-          <ExtraParams p={p} form={form} />
+          {queued.error && (
+            <Alert variant="warning">
+              <CircleAlert size={16} />
+              <AlertDescription>{queued.error}</AlertDescription>
+            </Alert>
+          )}
+          {!queued.waiting && (
+            <>
+              <ParamFields p={p} form={form} />
+              <ExtraParams p={p} form={form} />
+            </>
+          )}
         </fieldset>
       )}
       <LimitFields p={p} form={form} />

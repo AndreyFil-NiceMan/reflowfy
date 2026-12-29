@@ -54,6 +54,36 @@ test.describe('the services', () => {
     await page.clock.runFor(16_000)
     await expect(services(page)).toHaveCount(5)
   })
+
+  test('opened while the manager is down, the page says so and shows no number it did not read', async ({ page, api, server }) => {
+    await page.clock.install()
+    api.streams = null
+    api.db.health = systemHealth()
+    // The API answers for itself, and for every route of the manager that it cannot be reached.
+    const heal = api.fail('GET', /^\/(?!config$|pipelines$)/, 502, { error: 'The manager is unavailable' })
+    await open(page, '/system', server)
+    await expect(services(page)).toHaveText(['APIreflowfy-api 9.9.9', 'ManagerThe manager is unavailable'])
+    await expect(services(page).nth(1).getByRole('img', { name: 'down' })).toBeVisible()
+    await expect(stat(page, 'Workers online')).toContainText('—the manager has not said')
+    for (const name of ['DLQ depth', 'Log lines dropped · 24 h', 'History sync lag']) await expect(stat(page, name)).toContainText('—could not be read')
+    await expect(card(page, 'History sync')).toContainText('It could not be read whether this deployment has analytics')
+    await expect(card(page, 'Processes')).toContainText('It could not be read whether this deployment has telemetry')
+    await expect(page.getByRole('link', { name: 'How to turn it on' })).toHaveCount(0)
+    heal()
+    await page.clock.runFor(16_000)
+    await expect(services(page)).toHaveCount(5)
+    await expect(stat(page, 'DLQ depth')).toContainText('10 due now')
+    await expect(page.getByText('Live only (Postgres)')).toBeVisible()
+  })
+
+  test('nothing is said of the manager before its first answer', async ({ page, server }) => {
+    const release = server.hold('GET', /^\/(?!config$)/)
+    await open(page, '/system', server)
+    await expect(services(page)).toHaveText(['APIreflowfy-api 9.9.9'])
+    await expect(stat(page, 'DLQ depth')).toContainText('—reading')
+    release()
+    await expect(services(page)).toHaveText(['APIreflowfy-api 9.9.9', 'Manageranswering through the API'])
+  })
 })
 
 test.describe('the workers', () => {
@@ -151,7 +181,9 @@ test.describe('the history sync', () => {
     await page.clock.install()
     const heal = api.fail('GET', /^\/analytics\/status$/, 503)
     await open(page, '/system', server)
-    await expect(page.getByText('Live only (Postgres)')).toBeVisible()
+    // Neither "off" nor "on" was said.
+    await expect(stat(page, 'History sync lag')).toContainText('—could not be read')
+    await expect(page.getByText('Live only (Postgres)')).toBeHidden()
     heal()
     api.db.history = history()
     await page.clock.runFor(15_000)

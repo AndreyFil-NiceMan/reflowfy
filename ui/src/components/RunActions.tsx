@@ -8,7 +8,7 @@ import { num, plural } from '../lib/format'
 import { isOver } from '../lib/states'
 import { ActionMenu, Pick, type Action } from './controls'
 import { useKibanaUrl } from './levels'
-import { Dialog, useToast } from './overlays'
+import { Dialog, keepInPanel, useToast } from './overlays'
 import { QueueRun } from './QueueRun'
 import { RunDrawer } from './RunDrawer'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -48,6 +48,7 @@ export function useRunAct(id: string | null): RunAct {
     } finally {
       sending.delete(id)
       render((n) => n + 1)
+      keepInPanel()
     }
   }
   return { busy: id !== null && sending.has(id), send }
@@ -188,7 +189,10 @@ export function RunDialogs({ e, errors, act, asked, ask }: { e: Execution; error
           second. Jobs already running{e.stats_read && ` (${num(e.jobs.running)})`} cannot be interrupted and will finish, so a few more records may
           still arrive.
         </p>
-        <p>This cannot be undone. A cancelled execution can not be resumed; start a new run instead.</p>
+        <p>
+          A cancelled execution cannot be resumed, and its cancelled jobs will not run. Jobs that failed can still be retried. For the rest,
+          start a new run.
+        </p>
       </Dialog>
 
       <Dialog

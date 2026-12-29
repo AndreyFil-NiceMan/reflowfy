@@ -39,6 +39,74 @@ const menu = async (page: Page) => {
   return items
 }
 
+test.describe('from the keyboard, in the panel of a run opened from its row', () => {
+  const fromRow = (page: Page, id: string) => page.getByRole('main').getByRole('table').locator(`a[href*="run=${id}"]`).first().press('Enter')
+  /** The panel has the focus, and Tab goes on in it. */
+  async function stays(page: Page) {
+    await expect(panel(page)).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(panel(page).locator(':focus')).toBeVisible()
+  }
+  async function cancel(page: Page) {
+    await button(page, 'Cancel').press('Enter')
+    await dialog(page, 'Cancel this execution?').getByRole('button', { name: 'Cancel execution' }).press('Enter')
+    await expect(state(page, 'cancelled')).toBeVisible()
+    await expect(dialog(page, 'Cancel this execution?')).toHaveCount(0)
+  }
+
+  test('Cancel keeps the focus in the panel', async ({ page, server }) => {
+    await open(page, '/executions', server)
+    await fromRow(page, RUN)
+    await cancel(page)
+    await stays(page)
+  })
+
+  test('Cancel in a panel over another keeps it in the one on top', async ({ page, server }) => {
+    await open(page, '/pipelines/orders_sync?tab=runs', server)
+    await dialog(page, 'orders_sync').locator(`a[href*="run=${RUN}"]`).first().press('Enter')
+    const top = page.locator('[data-slot=sheet-content]').last()
+    await expect(page.locator('[data-slot=sheet-content]')).toHaveCount(2)
+    await top.getByRole('button', { name: 'Cancel', exact: true }).press('Enter')
+    await dialog(page, 'Cancel this execution?').getByRole('button', { name: 'Cancel execution' }).press('Enter')
+    await expect(dialog(page, 'Cancel this execution?')).toHaveCount(0)
+    await expect(top).toBeFocused()
+  })
+
+  test('a retry keeps it there', async ({ page, server }) => {
+    await open(page, '/executions', server)
+    await fromRow(page, FAILED)
+    await button(page, 'Retry failed jobs').press('Enter')
+    await retryBox(page).getByRole('button', { name: 'Requeue all failed jobs' }).press('Enter')
+    await expect(state(page, 'running')).toBeVisible()
+    await expect(retryBox(page)).toHaveCount(0)
+    await stays(page)
+  })
+
+  test('Pause and Resume keep it there', async ({ page, server }) => {
+    await open(page, '/executions', server)
+    await fromRow(page, RUN)
+    await button(page, 'Pause').press('Enter')
+    await expect(button(page, 'Resume')).toBeEnabled()
+    await stays(page)
+    await button(page, 'Resume').press('Enter')
+    await expect(button(page, 'Pause')).toBeEnabled()
+    await stays(page)
+  })
+
+  test('an answer that comes while the menu is open leaves the focus in the menu', async ({ page, server }) => {
+    const release = server.hold('POST', /\/pause$/)
+    await open(page, '/executions', server)
+    await fromRow(page, RUN)
+    await button(page, 'Pause').press('Enter')
+    await panel(page).getByRole('button', { name: 'More' }).press('Enter')
+    await expect(page.getByRole('menu').locator(':focus')).toBeVisible()
+    release()
+    await expect(button(page, 'Resume')).toBeEnabled()
+    await page.evaluate(() => new Promise(requestAnimationFrame))
+    await expect(page.getByRole('menu').locator(':focus')).toBeVisible()
+  })
+})
+
 test.describe('pause and resume', () => {
   test('a running run pauses, and goes on again', async ({ page, api, server }) => {
     await open(page, `/executions?run=${RUN}`, server)
@@ -128,6 +196,8 @@ test.describe('cancel', () => {
     const ask = dialog(page, 'Cancel this execution?')
     await expect(ask).toContainText('Jobs no worker has started (4) are marked cancelled')
     await expect(ask).toContainText('Jobs already running (2) cannot be interrupted')
+    await expect(ask).toContainText('cannot be resumed, and its cancelled jobs will not run. Jobs that failed can still be retried.')
+    await expect(ask).not.toContainText('cannot be undone')
     await ask.getByRole('button', { name: 'Keep running' }).click()
     await expect(ask).toBeHidden()
     await button(page, 'Cancel').click()

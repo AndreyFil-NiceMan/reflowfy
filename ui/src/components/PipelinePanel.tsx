@@ -1,7 +1,7 @@
 // A pipeline beside the list it was opened from: what it does, how it goes, its runs, schedules and settings.
 import { useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { ArrowRight, CircleAlert, List, Pause, Play } from 'lucide-react'
+import { ArrowRight, CircleAlert, List, Pause } from 'lucide-react'
 import { pipelineSummaries, dailyRuns, slowestSteps } from '../api/analytics'
 import { errorsExplorer } from '../api/errorsOfRuns'
 import { rangeAllowed, type RangeKey } from '../lib/range'
@@ -29,7 +29,7 @@ import { RunPipelineLink } from './RunPipelineLink'
 import { ExecutionPanel } from './ExecutionPanel'
 import { Fact } from './RunOverview'
 import { Drawer } from './overlays'
-import { PauseSchedule, useResume } from './PauseSchedule'
+import { PauseSchedule } from './PauseSchedule'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -288,7 +288,6 @@ function Runs({ p, page, noRuns }: { p: Pipeline; page: RunsPage; noRuns: string
 }
 
 function Schedules({ p }: { p: Pipeline }) {
-  const resume = useResume()
   const runs = useStore((s) => s.executions)
   const active = p.schedules.filter((s) => !s.paused).length
   return (
@@ -319,15 +318,7 @@ function Schedules({ p }: { p: Pipeline }) {
                     </RunLink>
                   )}
                 </div>
-                {s.paused ? (
-                  <Button variant="outline" size="sm" onClick={() => resume(s)}>
-                    <Play /> Resume
-                  </Button>
-                ) : (
-                  <PauseSchedule schedule={s} others={active - 1} button={<Button variant="outline" size="sm" />}>
-                    <Pause /> Pause
-                  </PauseSchedule>
-                )}
+                <PauseSchedule schedule={s} others={active - 1} button={<Button variant="outline" size="sm" />} />
               </li>
             )
           })}
@@ -532,9 +523,9 @@ function PipelineHistory({ p }: { p: Pipeline }) {
         <div className="grid gap-5">
           <Card render={<section />} aria-labelledby="h-trend">
             <CardHeader>
-              <CardTitle><h3 id="h-trend">Job attempts per {range === '24h' ? 'hour' : 'day'}</h3></CardTitle>
+              <CardTitle><h3 id="h-trend">Jobs ended per {range === '24h' ? 'hour' : 'day'}</h3></CardTitle>
               <CardDescription className="num">
-                {plural(totalJobs, 'attempt')} · {num(totalFailed)} failed
+                {plural(totalJobs, 'job')} · {num(totalFailed)} failed
               </CardDescription>
             </CardHeader>
             <CardContent>

@@ -12,7 +12,7 @@ import { demo, loadDemo, stopDemo, type Demo } from './standIn'
 import { schedulesOf } from '../lib/pipelines'
 import { isOpen } from '../lib/states'
 import { ActionError, commit, state, useStore, type Actions, type DataLevel, type State } from './state'
-import { JOB_STATES, type ErrorGroup, type Execution, type HealthComponent, type SystemHealth } from './types'
+import { JOB_STATES, type ArchivedDlqJob, type ErrorGroup, type Execution, type HealthComponent, type SystemHealth } from './types'
 
 export { ActionError, useStore, type DataLevel, type State } from './state'
 
@@ -109,7 +109,7 @@ function putExecutions(rows: A.ExecutionRow[], asked: number) {
   const prev = new Map(state().executions.map((e) => [e.execution_id, e]))
   const listed = rows.map((r) => {
     const known = prev.get(r.execution_id)
-    return known && pushedSince(r.execution_id, asked) ? known : live.toExecution(r, known, startedBy.schedule, startedBy.dlq)
+    return known && pushedSince(r.execution_id, asked) ? known : live.toExecution(r, known, startedBy.schedule, startedBy.dlq, r.execution_id === onScreen)
   })
   const ids = new Set(listed.map((e) => e.execution_id))
   // Not in the answer is not gone: it holds the newest ones, as they were when it was asked for.
@@ -164,7 +164,7 @@ function onEvent(event: LiveEvent) {
   for (const row of event.data) {
     pushedAt.set(row.execution_id, pushes)
     followed.add(row.execution_id)
-    all.set(row.execution_id, live.toExecution(row, all.get(row.execution_id), startedBy.schedule, startedBy.dlq))
+    all.set(row.execution_id, live.toExecution(row, all.get(row.execution_id), startedBy.schedule, startedBy.dlq, row.execution_id === onScreen))
   }
   failed.executions = null
   commit({ executions: [...all.values()].sort(newestFirst), poll_error: pollError() })
@@ -702,6 +702,9 @@ export const cancelDlq: Actions['cancelDlq'] = (...args) => actions().cancelDlq(
 export const dispatchDlq: Actions['dispatchDlq'] = (...args) => actions().dispatchDlq(...args)
 export const scheduleDlq: Actions['scheduleDlq'] = (...args) => actions().scheduleDlq(...args)
 
+/** What an archived run was queued with, whole. */
+export const queuedParams = (j: ArchivedDlqJob) => call(() => live.read.queued(j)).then((r) => r.job_payload)
+
 // ---- Reads that are routes of their own when live ----------------------------------------------
 
 export const errorsFor: Demo['errorsFor'] = (e) => demo().errorsFor(e)
@@ -791,13 +794,13 @@ export function useExecutionPage(f: ExecutionFilters, size: number) {
         const answer = await live.read.sortedExecutionPage(executionQuery(filters, size, serverNow()))
         return () => {
           const prev = known()
-          show(answer.items.map((r) => live.toExecution(r, prev.get(String(r.execution_id)), startedBy.schedule, startedBy.dlq)), answer.next_cursor)
+          show(answer.items.map((r) => live.toExecution(r, prev.get(String(r.execution_id)), startedBy.schedule, startedBy.dlq, r.execution_id === onScreen)), answer.next_cursor)
         }
       }
       const answer = await live.read.historyExecutionPage(historyExecutionQuery(filters, size, maxDays, serverNow()))
       return () => {
         const prev = known()
-        show(answer.executions.map((r) => live.fromHistory(r, prev.get(r.execution_id), startedBy.schedule, startedBy.dlq)), answer.next_cursor)
+        show(answer.executions.map((r) => live.fromHistory(r, prev.get(r.execution_id), startedBy.schedule, startedBy.dlq, r.execution_id === onScreen)), answer.next_cursor)
       }
     }, failed)
     void tick()
@@ -1051,13 +1054,15 @@ const SERVICE_NAMES: Record<string, string> = { manager: 'Manager', postgres: 'P
 /** Each service: the health probe's, or what the polls themselves say. */
 export function services(health: SystemHealth | null): HealthComponent[] {
   if (!isLive()) return demo().MOCK_SERVICES
-  const { poll_error, config } = state()
+  const { poll_error, config, loaded } = state()
   const down = Boolean(poll_error)
   const api: HealthComponent = {
     name: 'API',
     status: down ? 'degraded' : 'ok',
     detail: config ? `reflowfy-api ${config.version}` : 'answering',
   }
+  // Nothing is known of the manager before its first answer.
+  if (!health && !down && !loaded) return [api]
   return health && !down
     ? [api, ...health.components.map((c) => ({ ...c, name: SERVICE_NAMES[c.name] ?? c.name }))]
     : [api, { name: 'Manager', status: down ? 'down' : 'ok', detail: down ? (poll_error ?? '') : 'answering through the API' }]

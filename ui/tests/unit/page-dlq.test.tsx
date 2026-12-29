@@ -148,6 +148,39 @@ describe('The DLQ on the mock', () => {
     expect(screen.getByLabelText(/^Reason/)).toHaveValue('same again')
   })
 
+  it('keeps the limits when a pipeline is chosen after them, and drops only the parameters of the one left', async () => {
+    noApi()
+    const { user } = await renderAt('/dlq')
+    await onSource('mock')
+    await openForm(user)
+    await user.type(screen.getByLabelText(/Job rate limit/), '30')
+    await user.type(screen.getByLabelText(/Record rate limit/), '900')
+    await pick(user, screen.getByLabelText('Pipeline'), /\/returns_backfill$/)
+    expect(screen.getByLabelText(/Job rate limit/)).toHaveValue('30')
+    expect(screen.getByLabelText(/Record rate limit/)).toHaveValue('900')
+    fireEvent.change(screen.getByLabelText(/^from_day/), { target: { value: '2026-05-05' } })
+
+    await pick(user, screen.getByLabelText('Pipeline'), /\/customer_sync$/)
+    await pick(user, screen.getByLabelText('Pipeline'), /\/returns_backfill$/)
+    expect(screen.getByLabelText(/^from_day/)).not.toHaveValue('2026-05-05')
+    expect(screen.getByLabelText(/Job rate limit/)).toHaveValue('30')
+  })
+
+  it('changes nothing when the same pipeline or the same run is chosen again', async () => {
+    noApi()
+    const { user } = await renderAt('/dlq')
+    await onSource('mock')
+    await openForm(user)
+    const run = new RegExp(shortId(EXECUTIONS[0].execution_id))
+    await pick(user, screen.getByLabelText(/^Copy from an execution/), run)
+    fireEvent.change(screen.getByLabelText(/^from_day/), { target: { value: '2026-05-05' } })
+    await pick(user, screen.getByLabelText('Pipeline'), /\/returns_backfill$/)
+    expect(screen.getByLabelText(/^from_day/)).toHaveValue('2026-05-05')
+    expect(screen.getByLabelText(/^Copy from an execution/)).toHaveTextContent(run)
+    await pick(user, screen.getByLabelText(/^Copy from an execution/), run)
+    expect(screen.getByLabelText(/^from_day/)).toHaveValue('2026-05-05')
+  })
+
   it.each(['Cancel', 'Close'])('asks before %s discards what was typed in the form', async (button) => {
     noApi()
     const { user } = await renderAt('/dlq')
@@ -369,14 +402,57 @@ describe('The DLQ on the API', () => {
     await waitFor(() => expect(rows()).toHaveLength(2))
     expect(rowOf('whole')).toHaveTextContent('records=2 pushed')
     await user.click(within(rowOf('secret')).getByRole('button', { name: /Queue again/ }))
+    expect(await within(dialog()).findByText(/These records held/)).toBeInTheDocument()
     expect(screen.getByLabelText(/^records/)).toHaveValue('')
     expect(dialog()).toHaveTextContent('These records held credentials, which are masked here.')
     await user.click(within(dialog()).getByRole('button', { name: 'Cancel' }))
 
     await user.click(within(rowOf('whole')).getByRole('button', { name: /Queue again/ }))
+    await waitFor(() => expect(screen.getByLabelText(/^records/)).not.toHaveValue(''))
     await user.click(within(dialog()).getByRole('button', { name: 'Queue run' }))
     await toastSays(/^enrich_users queued for /)
     expect(api.sent('POST', /^\/dlq\/schedule$/)[0].body).toMatchObject({ job_payload: { records: [{ id: 1 }, { id: 2 }] }, reason: 'whole' })
+  })
+
+  it('reads the pushed records only when a run is queued again, and sends them as they were stored', async () => {
+    const api = fakeApi()
+    const at = { scheduled_at: '2026-12-01T10:00:00', created_at: '2026-12-01T09:00:00' }
+    api.db.dlq.push(dlqRow({ id: 8, ...at, pipeline_name: 'enrich_users', status: 'cancelled', reason: 'taken off', job_payload: { ratio: 2, records: [{ id: 'a' }, { id: 'b' }] } }))
+    // The archive counts its own ids.
+    api.db.archive.push(archivedRow({ id: 8, pipeline_name: 'enrich_users', reason: 'gave up', job_payload: { records: ['x', 'y', 'z'] } }))
+    const { user } = await renderAt('/dlq?tab=archive')
+    await onSource('live')
+    await waitFor(() => expect(rowOf('gave up')).toHaveTextContent('records=3 pushed'))
+    expect(rowOf('taken off')).toHaveTextContent('records=2 pushed')
+    for (const c of api.sent('GET', /^\/(dlq|archive)\/jobs/)) expect(c.query.compact).toBe('true')
+
+    const undo = api.fail('GET', /^\/archive\/jobs\/8$/, 502, { detail: 'The manager is unavailable' })
+    await user.click(within(rowOf('gave up')).getByRole('button', { name: /Queue again/ }))
+    expect(await within(dialog()).findByText(/The 3 records of that run could not be read: The manager is unavailable/)).toBeInTheDocument()
+    expect(screen.queryByLabelText(/^records/)).not.toBeInTheDocument()
+    await user.click(within(dialog()).getByRole('button', { name: 'Cancel' }))
+    undo()
+
+    let answer = () => {}
+    const waits = new Promise<void>((r) => (answer = r))
+    const real = globalThis.fetch
+    globalThis.fetch = async (...a) => {
+      if (String(a[0]).endsWith('/dlq/jobs/8')) await waits
+      return real(...a)
+    }
+    await user.click(within(rowOf('taken off')).getByRole('button', { name: /Queue again/ }))
+    expect(within(dialog()).getByText('Reading that run’s parameters…')).toBeInTheDocument()
+    expect(within(dialog()).getByRole('button', { name: 'Queue run' })).toBeDisabled()
+    // Not said of records that are on their way.
+    expect(dialog()).not.toHaveTextContent('Only their number is kept')
+    await act(async () => answer())
+    await waitFor(() => expect(within(dialog()).getByRole('button', { name: 'Queue run' })).toBeEnabled())
+    await user.click(within(dialog()).getByRole('button', { name: 'Queue run' }))
+    await toastSays(/^enrich_users queued for /)
+    expect(api.sent('POST', /^\/dlq\/schedule$/)[0].body).toMatchObject({ job_payload: { ratio: 2, records: [{ id: 'a' }, { id: 'b' }] } })
+
+    await user.click(within(rowOf('gave up')).getByRole('button', { name: /Queue again/ }))
+    await waitFor(() => expect((screen.getByLabelText(/^records/) as HTMLTextAreaElement).value).toContain('"z"'))
   })
 
   it('shows what the API refused', async () => {

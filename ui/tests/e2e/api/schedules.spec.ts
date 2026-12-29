@@ -194,6 +194,32 @@ test.describe('pausing and resuming', () => {
     await expect(row(page, /nightly/).getByRole('button', { name: 'Pause' })).toBeVisible()
   })
 
+  for (const [where, path] of [['its row', '/schedules'], ['its panel', '/schedules?schedule=orders_sync%2Fnightly'], ['the panel of its pipeline', '/pipelines/orders_sync?tab=schedules']])
+    test(`from ${where}, the button keeps the focus as it turns into the other`, async ({ page, api, server }) => {
+      api.db.schedules = [schedule(), schedule({ pipeline_name: 'enrich_users', schedule_name: 'weekly' })]
+      await open(page, path, server)
+      const at = path === '/schedules' ? row(page, /nightly/) : page.getByRole('dialog').first()
+      await at.getByRole('button', { name: 'Pause', exact: true }).press('Enter')
+      await form(page).getByLabel(/^Reason/).press('Enter')
+      const resume = at.getByRole('button', { name: 'Resume', exact: true })
+      await expect(resume).toBeFocused()
+      await expect(resume).not.toHaveAttribute('aria-haspopup')
+      await page.keyboard.press('Enter')
+      await expect(at.getByRole('button', { name: 'Pause', exact: true })).toBeFocused()
+      await expect(form(page)).toBeHidden()
+    })
+
+  test('the form goes away when someone else pauses the schedule', async ({ page, api, server }) => {
+    await page.clock.install()
+    await open(page, '/schedules', server)
+    await row(page, /nightly/).getByRole('button', { name: 'Pause' }).click()
+    await expect(form(page)).toBeVisible()
+    api.db.schedules[0].paused = true
+    await page.clock.runFor(16_000)
+    await expect(row(page, /nightly/).getByRole('button', { name: 'Resume' })).toBeVisible()
+    await expect(form(page)).toBeHidden()
+  })
+
   test('without a reason none is sent, and one click sends one request', async ({ page, api, server }) => {
     await open(page, '/schedules', server)
     await row(page, /nightly/).getByRole('button', { name: 'Pause' }).click()

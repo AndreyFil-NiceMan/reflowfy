@@ -66,7 +66,7 @@ it('asks a selector that reads the clock again at every commit', () => {
 it('does no work in the closed palette when the runs change', () => {
   render(
     <Profiler id="palette" onRender={drawn}>
-      <CommandPalette open={false} onClose={() => undefined} onGuide={() => undefined} />
+      <CommandPalette open={false} onClose={() => undefined} onGuide={() => undefined} onLeave={() => undefined} />
     </Profiler>,
     { wrapper: MemoryRouter },
   )
