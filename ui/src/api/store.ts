@@ -393,13 +393,13 @@ const pollHistory = inOrder(
     const status = await live.read.historyStatus()
     if (!status) {
       historyOff = true
-      return () => commit({ history: null, history_asked: true, level: 'live' })
+      return () => commit({ history: null, history_asked: true, history_unread: false, level: 'live' })
     }
     const behind = Math.max(0, ...status.streams.map((s) => s.lag_seconds))
-    return () => commit({ history: status, history_asked: true, level: status.telemetry ? 'telemetry' : 'history', synced_at: serverNow() - behind * 1000 })
+    return () => commit({ history: status, history_asked: true, history_unread: false, level: status.telemetry ? 'telemetry' : 'history', synced_at: serverNow() - behind * 1000 })
   },
   // not answered this time: the next poll asks again
-  () => commit({ history_asked: true }),
+  () => commit({ history_asked: true, history_unread: state().history === null }),
 )
 
 /** How many days back a history read may go (30 in the mock). */
@@ -688,53 +688,34 @@ export const scheduleDlq: Actions['scheduleDlq'] = (...args) => actions().schedu
 
 // ---- Reads that are routes of their own when live ----------------------------------------------
 
-const errorCache = new Map<string, ErrorGroup[]>()
+export const errorsFor: Demo['errorsFor'] = (e) => demo().errorsFor(e)
 
-/** The error groups of an execution: `/errors` once fetched (useErrors), else its error message. */
-export function errorsFor(e: Execution): ErrorGroup[] {
-  if (!isLive()) return demo().errorsFor(e)
-  const cached = errorCache.get(e.execution_id)
-  if (cached) return cached
-  if (e.jobs.failed === 0 && !e.error_message) return []
-  const { type, message: msg } = live.splitError(e.error_message)
-  const at = e.completed_at ?? e.created_at
-  return [{ error_type: type, retry_type: null, message: msg, count: e.jobs.failed, first_seen: at, last_seen: at, sample_job_id: '' }]
-}
-
-export function useErrors(e: Execution | undefined): ErrorGroup[] {
-  useErrorGroups(e)
-  return e ? errorsFor(e) : []
-}
-
-/** The error groups as `/errors` gives them: null until it has answered. */
-export function useErrorGroups(e: Execution | undefined): { groups: ErrorGroup[] | null; failed: boolean; again: () => void } {
-  const [, bump] = useState(0)
-  const [unread, setUnread] = useState<string | null>(null)
-  const [asked, setAsked] = useState(0)
-  const again = () => {
-    setUnread(null)
-    setAsked((n) => n + 1)
-  }
-  const id = e?.execution_id
-  const failed = e?.jobs.failed ?? 0
+/** The error groups of a run's failed jobs, as `ask` reads them: null until it has answered. */
+function useErrorRead(e: Execution | undefined, ask: (e: Execution) => Promise<ErrorGroup[]>): { groups: ErrorGroup[] | null; failed: boolean; again: () => void } {
   const liveMode = useStore((s) => s.source === 'live')
-  useEffect(() => {
-    if (!liveMode || !id || failed === 0) return
-    let alive = true
-    live.read.errors(id).then(
-      (rows) => {
-        errorCache.set(id, live.toErrorGroups(rows))
-        if (alive) bump((n) => n + 1)
-      },
-      () => alive && setUnread(id),
-    )
-    return () => {
-      alive = false
-    }
-  }, [liveMode, id, failed, asked])
+  const failed = e?.jobs.failed ?? 0
+  // As many jobs may fail again after a retry, with another error: the run ends anew then.
+  const signal = e ? [failed, e.completed_at, e.idle_periods.length].join() : ''
+  const { now, again } = useRunRead(liveMode && e && failed > 0 ? e.execution_id : null, signal, EVERY_JOB_MS, () => ask(e!))
   if (!e || failed === 0) return { groups: [], failed: false, again }
-  const groups = liveMode ? (errorCache.get(e.execution_id) ?? null) : demo().errorsFor(e)
-  return { groups, failed: groups === null && unread === id, again }
+  const groups = liveMode ? (now?.data ?? null) : demo().errorsFor(e)
+  return { groups, failed: groups === null && Boolean(now?.error), again }
+}
+
+/** The error groups as `/errors` gives them. */
+export const useErrorGroups = (e: Execution | undefined) => useErrorRead(e, (run) => live.read.errors(run.execution_id).then(live.toErrorGroups))
+
+/** The error groups as far as they are known, of a run that Postgres purged too: none until read. */
+export function useErrors(e: Execution | undefined): ErrorGroup[] {
+  const { groups } = useErrorRead(e, async (run) => {
+    try {
+      return live.toErrorGroups(await live.read.errors(run.execution_id))
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 404 && state().history)) throw err
+      return live.toErrorGroups(await live.read.pastErrors(run.execution_id, run.jobs.failed))
+    }
+  })
+  return groups ?? []
 }
 
 // ---- The Executions list: one page of GET /executions/page -------------------------------
@@ -892,7 +873,7 @@ export function useRunCounts(f: ExecutionFilters): { total: number | null; count
 const EVERY_JOB_MS = 5000
 
 /** What `ask` answers for `key` (null: nothing is asked), read again when `signal` changes: one
- * request at a time, `gap` ms apart. */
+ * request at a time, `gap` ms apart. What was read stays beside the error of a later read. */
 function useRunRead<T>(key: string | null, signal: string, gap: number, ask: () => Promise<T>) {
   const [read, setRead] = useState<{ key: string; data: T | null; error: string | null } | null>(null)
   const [asked, setAsked] = useState(0)
@@ -923,7 +904,7 @@ function useRunRead<T>(key: string | null, signal: string, gap: number, ask: () 
       // A later request was sent, for this one was taken for lost.
       if (!alive || sent !== mine) return
       busy = false
-      setRead(answer)
+      setRead((before) => (answer.error !== null && before?.key === key ? { ...answer, data: before.data } : answer))
       next()
     }
     const next = () => {

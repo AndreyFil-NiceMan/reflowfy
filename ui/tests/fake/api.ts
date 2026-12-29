@@ -880,8 +880,11 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
       const offset = Number(c.query.offset ?? 0)
       return ok('GET /executions/{execution_id}/jobs', rows.slice(offset, offset + Number(c.query.limit ?? 50)))
     }
-    if (c.method === 'GET' && (hit = m(/^\/executions\/([^/]+)\/errors$/)))
-      return ok('GET /executions/{execution_id}/errors', db.errors.get(decodeURIComponent(hit[1])) ?? [])
+    if (c.method === 'GET' && (hit = m(/^\/executions\/([^/]+)\/errors$/))) {
+      const id = decodeURIComponent(hit[1])
+      const groups = db.errors.get(id) ?? (db.purged.some((e) => e.execution_id === id) ? null : [])
+      return groups ? ok('GET /executions/{execution_id}/errors', groups) : json(404, { detail: `Execution ${id} not found` })
+    }
     if (c.method === 'GET' && c.path.startsWith('/analytics/')) {
       const h = db.history
       if (!h) return json(404, { detail: 'Analytics is not enabled. Set ANALYTICS_ENABLED=true and CLICKHOUSE_URL.' })

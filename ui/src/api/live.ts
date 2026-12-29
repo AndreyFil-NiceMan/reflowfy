@@ -493,6 +493,38 @@ function sumReasons(steps: A.HistoryStep[]): Record<string, number> {
   return total
 }
 
+/** The most rows the history gives at once. */
+const HISTORY_PAGE = 200
+
+/** The failed attempts (newest first) of a run with this many failed jobs, as `/errors` groups them.
+ * None if they are of other jobs too: those a retry completed, and nothing says which they are. */
+function groupAttempts(attempts: A.HistoryJob[], failed: number): A.ErrorGroup[] {
+  const last = new Map<string, A.HistoryJob>()
+  for (const j of attempts) if (!last.has(j.job_id)) last.set(j.job_id, j)
+  if (last.size !== failed) return []
+  const groups = new Map<string | null, A.ErrorGroup>()
+  for (const j of last.values()) {
+    const g = groups.get(j.error_type)
+    if (g) {
+      g.count += 1
+      g.first_failed_at = j.completed_at
+    } else {
+      groups.set(j.error_type, {
+        error_type: j.error_type,
+        count: 1,
+        executions: 1,
+        pipelines: [j.pipeline_name],
+        first_failed_at: j.completed_at,
+        last_failed_at: j.completed_at,
+        sample_job_id: j.job_id,
+        sample_execution_id: j.execution_id,
+        sample_error_message: j.error_message,
+      })
+    }
+  }
+  return [...groups.values()].sort((a, b) => b.count - a.count)
+}
+
 /** `GET /executions/{id}/errors?group=error_type` (and the groups of `/stats/errors`): one row
  * per error type. A type the worker did not store (older jobs) is read off the sample's message. */
 export function toErrorGroups(rows: A.ErrorGroup[]): ErrorGroup[] {
@@ -631,6 +663,10 @@ export const read = {
   /** Grouped by type (`group=error_type`), so the answer is the ErrorGroup half of the route's. */
   errors: (id: string) =>
     call('GET /executions/{execution_id}/errors', { execution_id: id }, { query: { group: 'error_type' } }) as Promise<A.ErrorGroup[]>,
+  pastErrors: async (id: string, failed: number) => {
+    const { jobs, next_cursor } = await call('GET /analytics/executions/{execution_id}/jobs', { execution_id: id }, { query: { outcome: 'failed', limit: HISTORY_PAGE } })
+    return next_cursor === null ? groupAttempts(jobs, failed) : []
+  },
   failedRecords: (id: string) => call('GET /executions/{execution_id}/failed-records', { execution_id: id }, { query: { limit: FAILED_RECORDS_SHOWN } }),
   /** The last 24 hours across every pipeline, or of the one named. */
   day: async (pipeline = ''): Promise<Day> => {

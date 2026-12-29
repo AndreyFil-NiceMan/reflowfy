@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { url } from '../../src/api/client'
 import { mockExecutionPage, mockRunCounts } from '../../src/api/demo'
 import { EVERY_RUN, executionQuery, type ExecutionFilters } from '../../src/api/executionQuery'
-import { ago, archivedRow, dlqRow, errorGroup, execution, fakeApi, history, historyStatus, jobRow, noApi, type FakeApi } from './fakeApi'
+import { ago, archivedRow, dlqRow, errorGroup, execution, fakeApi, history, historyJob, historyStatus, jobRow, noApi, purgedRun, type FakeApi } from './fakeApi'
 
 const NO_OPTIONS = { rate_limit: null, record_rate_limit: null, reason: null }
 
@@ -594,18 +594,120 @@ describe('the live store', () => {
     ])
   })
 
-  it('groups errors from the error message until /errors answers', async () => {
-    const { store, state } = await liveStore()
+  it('names no error type of a run until /errors answers, nor when it cannot', async () => {
+    const api = fakeApi()
+    const { store, state } = await liveStore(api)
     const failed = state().executions.find((e) => e.execution_id === 'e-done-0002')!
-    expect(store.errorsFor(failed)).toEqual([
-      expect.objectContaining({ error_type: 'Error', message: '2 of 4 jobs failed; see /executions/e-done-0002/errors', count: 2 }),
-    ])
-    expect(store.errorsFor(state().executions[0])).toEqual([])
+    const heal = api.fail('GET', /\/e-done-0002\/errors$/, 502)
+    const unread = renderHook(() => store.useErrors(failed))
+    await waitFor(() => expect(api.sent('GET', /\/e-done-0002\/errors$/)).toHaveLength(1))
+    await act(async () => {})
+    expect(unread.result.current).toEqual([])
+    unread.unmount()
+    heal()
 
-    const hook = renderHook(() => store.useErrors(failed))
+    const seen: number[] = []
+    const hook = renderHook(() => {
+      const groups = store.useErrors(failed)
+      seen.push(groups.length)
+      return groups
+    })
     await waitFor(() => expect(hook.result.current[0]).toMatchObject({ error_type: 'DestinationError', count: 2 }))
-    expect(store.errorsFor(failed)[0].error_type).toBe('DestinationError')
+    expect(seen[0]).toBe(0)
     expect(renderHook(() => store.useErrors(undefined)).result.current).toEqual([])
+  })
+
+  it('reads the error types of a purged run from the history, when it holds each of its failures', async () => {
+    const api = fakeApi()
+    const run = execution({ execution_id: 'e-hist-1', state: 'failed', jobs_failed: 3, error_message: '3 of 30 jobs failed; see /executions/e-hist-1/errors' })
+    api.db.purged = [run]
+    const job = (job_id: string, error_type: string | null, min: number) =>
+      historyJob({ job_id, outcome: 'failed', error_type, error_message: `${error_type}: of ${job_id}`, completed_at: `${ago(min)}Z` })
+    const kept = purgedRun()
+    // The job `a` failed twice: a retry gave it another error.
+    const failures = [job('a', 'KeyError', 1), job('b', 'TimeoutError', 2), job('c', 'TimeoutError', 3), job('a', 'ValueError', 9)]
+    kept.jobs = [historyJob({ job_id: 'ok' }), ...failures]
+    api.db.history = history({ runs: { 'e-hist-1': kept } })
+    const { store, state } = await liveStore(api)
+    await waitFor(() => expect(state().history).not.toBeNull())
+    const live = await import('../../src/api/live')
+    const e = live.toExecution(run, undefined, new Set(), new Set())
+    const types = async (failed: number) => {
+      const reads = api.sent('GET', /^\/analytics\/executions\/e-hist-1\/jobs$/).length
+      const hook = renderHook(() => store.useErrors({ ...e, jobs: { ...e.jobs, failed } }))
+      await waitFor(() => expect(api.sent('GET', /^\/analytics\/executions\/e-hist-1\/jobs$/)).toHaveLength(reads + 1))
+      await act(async () => {})
+      return hook
+    }
+    const known = await types(3)
+    await waitFor(() =>
+      expect(known.result.current).toEqual([
+        expect.objectContaining({ error_type: 'TimeoutError', count: 2, message: 'of b', sample_job_id: 'b' }),
+        expect.objectContaining({ error_type: 'KeyError', count: 1, message: 'of a', sample_job_id: 'a' }),
+      ]),
+    )
+    expect(api.sent('GET', /^\/analytics\/executions\/e-hist-1\/jobs$/)[0].query).toEqual({ outcome: 'failed', limit: '200' })
+    // Only two of them failed in the end, and the history does not say which.
+    expect((await types(2)).result.current).toEqual([])
+    // More than one page of them.
+    kept.jobs = Array.from({ length: 201 }, (_, i) => job(`j-${i}`, 'KeyError', i))
+    expect((await types(200)).result.current).toEqual([])
+  })
+
+  it('shows the newest error groups of a run that goes on failing, one request at a time', async () => {
+    const api = fakeApi()
+    const { store, state } = await liveStore(api)
+    vi.useFakeTimers()
+    const run = state().executions.find((e) => e.execution_id === 'e-done-0002')!
+    // Each answer is what the manager counted when it was asked; the first comes last.
+    let count = 1
+    let open = 0
+    let most = 0
+    let n = 0
+    const answer = api.answer
+    api.fetch.mockImplementation(async (...args: Parameters<typeof answer>) => {
+      if (!/\/e-done-0002\/errors\?/.test(String(args[0]))) return answer(...args)
+      api.db.errors.set('e-done-0002', [errorGroup({ count })])
+      const slow = n++ === 0
+      most = Math.max(most, ++open)
+      const got = await answer(...args)
+      await new Promise((done) => setTimeout(done, slow ? 6_000 : 100))
+      open -= 1
+      return got
+    })
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    const failing = (failed: number) => ({ e: { ...run, jobs: { ...run.jobs, failed } } })
+    const hook = renderHook(({ e }) => store.useErrorGroups(e), { initialProps: failing(1) })
+    for (count = 2; count <= 4; count++) {
+      await pass(1_000)
+      hook.rerender(failing(count))
+    }
+    count = 4
+    await pass(12_000)
+    expect(hook.result.current.groups).toMatchObject([{ count: 4 }])
+    expect([most, n]).toEqual([1, 2])
+  })
+
+  it('reads the error groups again when as many jobs failed anew, and keeps them when it cannot', async () => {
+    const api = fakeApi()
+    const { store, state } = await liveStore(api)
+    vi.useFakeTimers()
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    const run = state().executions.find((e) => e.execution_id === 'e-done-0002')!
+    const hook = renderHook(({ e }) => store.useErrorGroups(e), { initialProps: { e: run } })
+    await pass(100)
+    expect(hook.result.current.groups).toMatchObject([{ error_type: 'DestinationError' }])
+
+    api.db.errors.set('e-done-0002', [errorGroup({ error_type: 'KeyError', count: 2 })])
+    hook.rerender({ e: { ...run, completed_at: new Date().toISOString() } })
+    await pass(5_000)
+    expect(hook.result.current.groups).toMatchObject([{ error_type: 'KeyError' }])
+
+    api.fail('GET', /\/e-done-0002\/errors$/, 502)
+    hook.rerender({ e: { ...run, completed_at: null } })
+    await pass(10_000)
+    expect(api.sent('GET', /\/e-done-0002\/errors$/)).toHaveLength(3)
+    expect(hook.result.current).toMatchObject({ groups: [{ error_type: 'KeyError' }], failed: false })
   })
 
   it('pages an execution\'s jobs from the API, again when the counts move', async () => {

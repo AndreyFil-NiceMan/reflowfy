@@ -307,6 +307,79 @@ test.describe('failed records', () => {
     await expect(page.getByText('10 fetched · 3 failed and set aside · 7 sent')).toBeVisible()
   })
 
+  /** The manager tells of the open run, changed so. */
+  const push = async (api: FakeApi, over: Partial<Run>) => {
+    const following = () => api.streams!.find((s) => s.open && s.execution === DONE)
+    await expect.poll(() => following() !== undefined).toBe(true)
+    following()!.send('execution', stats(run(api, over, 2)))
+  }
+  const LIST = /\/failed-records$/
+
+  test('stay on the screen while a longer list is read, and are read again after a refusal', async ({ page, api, server }) => {
+    await page.clock.install()
+    setAside(api, { state: 'running' })
+    await open(page, `/executions?run=${DONE}&view=errors`, server)
+    await expect(records(page).getByRole('row')).toHaveCount(4)
+    api.db.failedRecords[DONE].push(failedRecord(50))
+    const heal = api.fail('GET', LIST, 502, {})
+    const asked = api.sent('GET', LIST).length
+    await push(api, { records_failed: 4 })
+    await expect(records(page)).toContainText('4 waiting to run again')
+    await expect.poll(() => api.sent('GET', LIST).length).toBeGreaterThan(asked)
+    await expect(records(page).getByRole('alert')).toHaveText('The list below is an earlier one. It could not be read again: The manager is unavailable')
+    await expect(records(page).getByRole('row')).toHaveCount(4)
+    heal()
+    await page.clock.runFor(5_000)
+    await expect(records(page).getByRole('row')).toHaveCount(5)
+    await expect(records(page).getByRole('alert')).toBeHidden()
+  })
+
+  test('stay listed when all of them run again, until each is said to have run', async ({ page, api, server }) => {
+    setAside(api)
+    await open(page, `/executions?run=${DONE}&view=errors`, server)
+    await expect(records(page).getByRole('row')).toHaveCount(4)
+    const answer = server.hold('GET', LIST)
+    await button(page, 'Retry failed records').click()
+    await expect(records(page)).toContainText('none waiting to run again')
+    await expect(records(page).getByRole('row')).toHaveCount(4)
+    await expect(panel(page).getByText('No failed jobs')).toBeHidden()
+    answer()
+    await expect(records(page).getByText('runs it again')).toHaveCount(3)
+    await expect(panel(page).getByText('No failed jobs')).toBeHidden()
+
+    // The run goes on: only the count of its jobs changes.
+    for (const r of api.db.failedRecords[DONE]) r.retry_state = 'completed'
+    await push(api, { jobs_completed: api.db.executions[2].jobs_completed + 1 })
+    await expect(records(page).getByText('ran it again')).toHaveCount(3)
+  })
+
+  test('that failed again are read once more when a failed job is run again, not whenever one ends', async ({ page, api, server }) => {
+    setAside(api, { state: 'running', jobs_failed: 1, records_failed: 0 })
+    api.db.failedRecords[DONE] = [failedRecord(1, { retry_job_id: 'j-again', retry_state: 'failed' })]
+    await open(page, `/executions?run=${DONE}&view=errors`, server)
+    await expect(records(page)).toContainText('failed again')
+    const asked = api.sent('GET', LIST).length
+    const done = api.db.executions[2].jobs_completed
+    await push(api, { jobs_completed: done + 1, total_jobs: 1234 })
+    await expect(panel(page).getByRole('tab', { name: 'Jobs 1,234' })).toBeVisible()
+    expect(api.sent('GET', LIST)).toHaveLength(asked)
+    api.db.failedRecords[DONE][0].retry_state = 'pending'
+    await push(api, { jobs_failed: 0 })
+    await expect(records(page)).toContainText('runs it again')
+  })
+
+  test('are looked for before a run is said to have no failed jobs', async ({ page, api, server }) => {
+    setAside(api, { records_failed: 0 })
+    api.db.failedRecords[DONE] = []
+    const answer = server.hold('GET', LIST)
+    await open(page, `/executions?run=${DONE}&view=errors`, server)
+    await expect(panel(page).getByRole('tabpanel').getByLabel('Loading')).toBeVisible()
+    await expect(panel(page).getByText('No failed jobs')).toBeHidden()
+    answer()
+    await expect(panel(page).getByText('No failed jobs')).toBeVisible()
+    await expect(records(page)).toBeHidden()
+  })
+
   test('list the first 200 of many, and open the job of one', async ({ page, api, server }) => {
     setAside(api, { records_failed: 250 })
     api.db.failedRecords[DONE] = Array.from({ length: 250 }, (_, i) => failedRecord(i))

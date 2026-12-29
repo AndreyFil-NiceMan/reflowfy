@@ -10,6 +10,7 @@ import { jobAttempts } from '../api/history'
 import { useHistory } from '../api/useHistory'
 import { useAddressParams } from '../lib/addressParams'
 import { ago, dayClock, duration, fullTime, num, short, shortId, triggerLabel } from '../lib/format'
+import { viewOf } from '../lib/runAddress'
 import { lengthOf, startedAt } from '../lib/timeline'
 import { Empty, NoJobsCallout, Skeleton, useNow } from './bits'
 import { Pick } from './controls'
@@ -34,8 +35,13 @@ type Run = Answers['GET /analytics/executions/{execution_id}']
 export function PastRun({ run, set }: { run: Run; set: SetSpot }) {
   const [params] = useAddressParams()
   const e = run.execution
-  const view = params.get('view') === 'jobs' ? 'jobs' : 'overview'
-  const outcome = params.get('jstate') ?? 'all'
+  // The address may come from the run as it was in Postgres: with a tab for its errors, and with
+  // states that no job of the history is in, or several, where the history is asked for one.
+  const asked = viewOf(params)
+  const view = asked === 'jobs' || asked === 'errors' ? 'jobs' : 'overview'
+  const states = (params.get('jstate') ?? '').split(',')
+  const picked = OUTCOMES.filter((o) => states.includes(o))
+  const outcome = asked === 'errors' ? 'failed' : picked.length === 1 ? picked[0] : 'all'
   return (
     <>
       <Tabs value={view} onValueChange={(v: 'overview' | 'jobs') => set({ view: v })} className="gap-5">
@@ -172,7 +178,7 @@ function Jobs({ id, outcome, set }: { id: string; outcome: string; set: SetSpot 
           <Pick
             label="Outcome"
             value={outcome}
-            onChange={(v) => set({ jstate: v === 'all' ? null : v })}
+            onChange={(v) => set({ view: 'jobs', jstate: v === 'all' ? null : v })}
             options={OUTCOMES.map((o) => ({ value: o, label: o === 'all' ? 'Every outcome' : o }))}
           />
         </CardAction>

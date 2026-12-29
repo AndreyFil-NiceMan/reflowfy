@@ -374,7 +374,7 @@ test.describe('a run beside the page', () => {
     api.db.executions = [{ ...failed, error_message: 'SourceError: no such table' }]
     await open(page, '/', server)
     await bar(page, 'a').click()
-    await expect(side(page)).toContainText('SourceErrorno such table')
+    await expect(side(page)).toContainText('SourceError: no such table')
   })
 
   test('closes with its button, its bar and Escape, which gives the bar the focus back', async ({ page, api, server }) => {
