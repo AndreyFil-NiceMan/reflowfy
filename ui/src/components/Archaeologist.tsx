@@ -1,6 +1,6 @@
 // Archaeologist: find a push pipeline's records in Elasticsearch instead of pasting them. A side
 // panel of three steps; what the last one approves is loaded into the run form (lib/runForm.ts).
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, CircleAlert, CircleCheck, Search } from 'lucide-react'
 import { failure, searchRecords } from '../api/store'
@@ -44,9 +44,11 @@ interface Props {
   /** The search (its `pit_id`) that a run was refused for: Elasticsearch does not have it any more. */
   gone: string | null
   onLoad: (found: FoundRecords) => void
+  /** Told whether anything is written here: closing this panel keeps it, leaving the run form does not. */
+  onTyped: (typed: boolean) => void
 }
 
-export function Archaeologist({ p, sources, open, onClose, loaded, gone, onLoad }: Props) {
+export function Archaeologist({ p, sources, open, onClose, loaded, gone, onLoad, onTyped }: Props) {
   const [opened, setOpened] = useState(0)
   const [source, setSource] = useState('')
   const [index, setIndex] = useState('')
@@ -56,6 +58,11 @@ export function Archaeologist({ p, sources, open, onClose, loaded, gone, onLoad 
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const list = useRef<HTMLOListElement>(null)
+  const typed = [source, index, idField, query].some((v) => v.trim() !== '')
+  useEffect(() => {
+    onTyped(typed)
+    return () => onTyped(false)
+  }, [onTyped, typed])
   // A search that is gone has nothing to load: its query is there to be asked again.
   const found = result?.pit_id === gone ? null : result
   const step = opened === 2 && !found ? 1 : opened

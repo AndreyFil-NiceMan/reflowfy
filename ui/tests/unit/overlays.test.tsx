@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
+import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Dialog, Drawer, ToastProvider, useToast, useUnsaved } from '../../src/components/overlays'
 
@@ -141,6 +142,9 @@ function Form() {
   return <input aria-label="name" value={text} onChange={(e) => setText(e.target.value)} />
 }
 
+/** A form that holds something watches the way to another page, so it is under the console's kind of router. */
+const inRouter = (ui: ReactNode) => render(<RouterProvider router={createMemoryRouter([{ path: '/', element: ui }])} />)
+
 describe('a form in the drawer', () => {
   const question = () => screen.queryByRole('dialog', { name: 'Discard what you typed?' })
   const ways: [string, (user: ReturnType<typeof userEvent.setup>) => Promise<void>][] = [
@@ -152,7 +156,7 @@ describe('a form in the drawer', () => {
   it.each(ways)('is asked about before %s discards what was typed', async (_, leave) => {
     const user = userEvent.setup()
     const onClose = vi.fn()
-    render(
+    inRouter(
       <Drawer open onClose={onClose} title="T">
         <Form />
       </Drawer>,
@@ -176,7 +180,7 @@ describe('a form in the drawer', () => {
   it.each(ways)('closes at once by %s with nothing typed', async (_, leave) => {
     const user = userEvent.setup()
     const onClose = vi.fn()
-    render(
+    inRouter(
       <Drawer open onClose={onClose} title="T">
         <Form />
       </Drawer>,
