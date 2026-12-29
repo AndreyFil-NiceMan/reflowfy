@@ -136,8 +136,16 @@ def test_a_name_pytest_would_not_find_is_refused(project):
     assert "pytest does not look in folders called 'dist'" in refused.out
     assert not list((project.path / "tests").rglob("eu.json"))
 
-    assert project.cli(*save, "tests/fixtures/builds_eu.json").code == 0
-    assert "1 passed" in project.pytest("tests/fixtures").out
+    # The path it offers is the pipeline's own, and pytest finds it, from src/ too.
+    for cwd, path in (
+        (project.path, "tests/fixtures/builds_eu.json"),
+        (project.path / "src", "../tests/fixtures/builds_eu.json"),
+    ):
+        offered = project.cli(*save, "eu", cwd=cwd)
+        assert offered.out.rstrip().endswith(f"e.g. {path}"), str(offered)
+        assert project.cli(*save, path, cwd=cwd).code == 0
+        assert "1 passed" in project.pytest("tests/fixtures").out
+        (project.path / "tests/fixtures/builds_eu.json").unlink()
 
 
 def test_what_is_no_name_is_refused_and_a_name_needs_the_project(proj, tmp_path):

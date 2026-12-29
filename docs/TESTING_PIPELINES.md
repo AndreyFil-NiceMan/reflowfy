@@ -174,8 +174,8 @@ You give a name, and the file goes where the pipeline is: `eu` of the pipeline `
 `src/pipelines/orders.py` it is `tests/fixtures/orders/eu.json`. Missing folders are created, and two
 pipelines can each have an `eu`. When you move a pipeline to another folder, move its fixtures too:
 pytest still runs them where they were, but the name no longer finds them. A value with a slash
-or ending in `.json` is a path, used as it is. For a pipeline or folder called `build`, `dist` or `venv`, which pytest does
-not look in, a name is refused: give a path.
+or ending in `.json` is a path, used as it is. For a pipeline or folder called `build`, `dist`, `venv` or `node_modules`,
+which pytest does not look in, a name is refused: give a path.
 
 A replay is offline. The source is never built, a request that is not in the file
 fails the test, and nothing is sent. It keeps passing after the source has dropped
