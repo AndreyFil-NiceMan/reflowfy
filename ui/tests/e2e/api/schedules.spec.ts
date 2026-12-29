@@ -339,6 +339,119 @@ test.describe('pausing and resuming', () => {
   })
 })
 
+test.describe('ticked schedules', () => {
+  const box = (page: Page, name: string) => list(page).getByRole('checkbox', { name })
+  const every = 'Select every schedule shown'
+  const bar = (page: Page) => page.getByRole('group', { name: 'Ticked schedules' })
+  const sent = (api: FakeApi, what: string) => api.sent('POST', new RegExp(`/${what}$`)).map((c) => c.path).sort()
+
+  test('are paused together with one reason, and only those are resumed', async ({ page, api, server }) => {
+    api.db.schedules = [
+      ...['one', 'two', 'three'].map((schedule_name) => schedule({ schedule_name })),
+      schedule({ pipeline_name: 'enrich_users', schedule_name: 'held', paused: true, paused_reason: 'INC-1' }),
+      schedule({ schedule_name: 'gone', enabled: false }),
+    ]
+    await open(page, '/schedules', server)
+    await expect(bar(page)).toBeHidden()
+    // One that is not in the code any more can be neither paused nor resumed.
+    await expect(list(page).getByRole('checkbox')).toHaveCount(5)
+    await box(page, 'Select orders_sync/one').check()
+    await box(page, 'Select orders_sync/two').check()
+    // A tick does not open the schedule.
+    await expect(page).toHaveURL(/#\/schedules$/)
+    await expect(bar(page)).toContainText('2 selected')
+    await expect(box(page, every)).toHaveAttribute('aria-checked', 'mixed')
+    await expect(bar(page).getByRole('button', { name: /^Resume/ })).toHaveCount(0)
+    await bar(page).getByRole('button', { name: 'Pause 2' }).click()
+    await expect(form(page).getByRole('listitem')).toHaveText(['orders_sync / one', 'orders_sync / two'])
+    await form(page).getByLabel(/^Reason/).fill('Kafka outage INC-3001')
+    await page.keyboard.press('Enter')
+    await expect(toast(page)).toContainText('2 schedules paused. Manual runs still work.')
+    await expect(box(page, every)).toBeFocused()
+    expect(sent(api, 'pause')).toEqual(['/schedules/orders_sync/one/pause', '/schedules/orders_sync/two/pause'])
+    expect(api.sent('POST', /\/pause$/).map((c) => c.body)).toEqual([{ reason: 'Kafka outage INC-3001' }, { reason: 'Kafka outage INC-3001' }])
+    await expect(bar(page)).toBeHidden()
+
+    // The reason finds them again.
+    await page.getByLabel('Filter schedules').fill('inc-3001')
+    await expect(rows(page)).toHaveCount(2)
+    await box(page, every).check()
+    await bar(page).getByRole('button', { name: 'Resume 2' }).click()
+    await expect(toast(page)).toContainText('2 schedules resumed.')
+    await expect(bar(page)).toBeHidden()
+    // None has that reason any more.
+    await expect(page.getByLabel('Filter schedules')).toBeFocused()
+    expect(sent(api, 'resume')).toEqual(['/schedules/orders_sync/one/resume', '/schedules/orders_sync/two/resume'])
+    await page.getByLabel('Filter schedules').fill('')
+    await expect(row(page, /held/)).toContainText('INC-1')
+  })
+
+  test('show the change at once, also when the list is slow to come', async ({ page, api, server }) => {
+    api.db.schedules = ['one', 'two'].map((schedule_name) => schedule({ schedule_name }))
+    await open(page, '/schedules', server)
+    await box(page, every).check()
+    server.hold('GET', /^\/schedules$/)
+    await bar(page).getByRole('button', { name: 'Pause 2' }).click()
+    await page.keyboard.press('Enter')
+    await expect(toast(page)).toContainText('2 schedules paused.')
+    await expect(row(page, /one/)).toContainText('Paused')
+    await expect(row(page, /two/)).toContainText('Paused')
+    await expect(bar(page)).toBeHidden()
+    await expect(box(page, every)).toBeFocused()
+  })
+
+  test('that were not acted on stay ticked', async ({ page, api, server }) => {
+    api.db.schedules = [schedule({ schedule_name: 'one' }), schedule({ schedule_name: 'two', paused: true })]
+    await open(page, '/schedules', server)
+    await box(page, every).check()
+    await bar(page).getByRole('button', { name: 'Resume 1' }).click()
+    await expect(toast(page)).toContainText('1 schedule resumed.')
+    await expect(bar(page)).toContainText('1 selected')
+    await expect(box(page, every)).toBeFocused()
+    await expect(box(page, 'Select orders_sync/one')).toBeChecked()
+  })
+
+  test('stay ticked while the list is narrowed, and Clear lets them go', async ({ page, api, server }) => {
+    api.db.schedules = [schedule({ schedule_name: 'one' }), schedule({ schedule_name: 'two', paused: true })]
+    await open(page, '/schedules', server)
+    await box(page, every).check()
+    await expect(bar(page)).toContainText('2 selected')
+    await page.getByLabel('Filter schedules').fill('two')
+    await expect(bar(page)).toContainText('2 selected, 1 not shown')
+    await expect(bar(page).getByRole('button', { name: 'Pause 1' })).toBeVisible()
+    await expect(bar(page).getByRole('button', { name: 'Resume 1' })).toBeVisible()
+    await box(page, every).uncheck()
+    await expect(bar(page)).toContainText('1 selected, 1 not shown')
+    await bar(page).getByRole('button', { name: 'Clear' }).click()
+    await expect(bar(page)).toBeHidden()
+  })
+
+  test('one that is refused does not stop the others, and stays ticked', async ({ page, api, server }) => {
+    api.db.schedules = ['one', 'two'].map((schedule_name) => schedule({ schedule_name }))
+    api.fail('POST', /\/two\/pause$/, 503, { error: 'Schedules are unavailable' })
+    api.fail('POST', /\/one\/resume$/, 503, { error: 'Schedules are unavailable' })
+    await open(page, '/schedules', server)
+    await box(page, every).check()
+    await bar(page).getByRole('button', { name: 'Pause 2' }).click()
+    await form(page).getByRole('button', { name: 'Pause' }).click()
+    await expect(toast(page)).toContainText('1 schedule paused.')
+    await expect(toast(page)).toContainText('1 schedule not paused: orders_sync / two (Schedules are unavailable (503))')
+    await expect(bar(page)).toContainText('1 selected')
+    await expect(box(page, 'Select orders_sync/two')).toBeChecked()
+    // When none could be paused, the form stays with the reason that was typed.
+    await bar(page).getByRole('button', { name: 'Pause 1' }).click()
+    await form(page).getByLabel(/^Reason/).fill('INC-3001')
+    await page.keyboard.press('Enter')
+    await expect(form(page).getByRole('button', { name: 'Pause' })).toBeEnabled()
+    await expect(form(page).getByLabel(/^Reason/)).toHaveValue('INC-3001')
+    await page.keyboard.press('Escape')
+    await box(page, 'Select orders_sync/two').uncheck()
+    await box(page, 'Select orders_sync/one').check()
+    await bar(page).getByRole('button', { name: 'Resume 1' }).click()
+    await expect(toast(page)).toContainText('1 schedule not resumed: orders_sync / one')
+  })
+})
+
 test.describe('the panel of a schedule', () => {
   test('says when it runs next, with what, and how its last runs went', async ({ page, api, server }) => {
     await noon(page, api)

@@ -38,7 +38,7 @@ describe('Schedules on the mock', () => {
     await user.click(within(rowOf('nightly')).getByRole('button', { name: /^Pause/ }))
     expect(await pauseForm()).toHaveTextContent('Pause orders_to_kafka / nightly')
     // Its pipeline has no other schedule to pause with it.
-    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+    expect(within(await pauseForm()).queryByRole('checkbox')).not.toBeInTheDocument()
     await user.type(screen.getByLabelText(/Reason/), 'for another one')
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Pause/ })).not.toBeInTheDocument())

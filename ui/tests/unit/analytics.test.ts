@@ -3,6 +3,7 @@ import {
   dailyRuns,
   errorsExplorer,
   jobTrace,
+  skipReasons,
   slowestSteps,
   syncStreams,
   systemUsage,
@@ -77,6 +78,12 @@ describe('pipeline history', () => {
         expect(r.p99_ms).toBeGreaterThanOrEqual(r.p50_ms)
       }
     }
+  })
+
+  it('gives a reason for every record its steps skipped', () => {
+    const total = (rows: { n: number }[]) => rows.reduce((a, r) => a + r.n, 0)
+    for (const p of PIPELINES)
+      expect(total(skipReasons(p, '7d').map((r) => ({ n: r.count })))).toBe(total(slowestSteps(p, '7d').map((r) => ({ n: r.skipped }))))
   })
 
   it('counts runs per hour for a day and per day for longer', () => {

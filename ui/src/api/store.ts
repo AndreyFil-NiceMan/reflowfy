@@ -356,23 +356,6 @@ const pollDay = inOrder(async () => {
   }
 })
 
-const RECENT_HOURS = 6
-const pollFailed = inOrder(async () => {
-  const rows = await live.read.failedSince(new Date(serverNow() - RECENT_HOURS * 3600_000).toISOString())
-  return () => commit({ failed_recently: rows.map((r) => ({ id: r.execution_id, at: live.iso(r.created_at) ?? '' })) })
-})
-
-/** How many runs of the last hours failed: those read for this, and what the list says since. */
-export function failedRecently(s: State): number {
-  const from = serverNow() - RECENT_HOURS * 3600_000
-  const ids = new Set(s.failed_recently.filter((r) => Date.parse(r.at) > from).map((r) => r.id))
-  for (const e of s.executions) {
-    if (e.state === 'failed' && Date.parse(e.created_at) > from) ids.add(e.execution_id)
-    else ids.delete(e.execution_id)
-  }
-  return ids.size
-}
-
 /** Keep the manager's last 24 hours read while `shown`: now, and with the polls. */
 export function useDay(pipeline: string, shown: boolean) {
   useEffect(() => {
@@ -428,7 +411,6 @@ async function refresh(what: 'executions' | 'all' = 'executions', poll = false) 
   if (what === 'all') {
     // Beside the lists, which wait for none of them: a slow one must not keep the console blank.
     if (dayOf !== null) void pollDay(poll)
-    void pollFailed(poll)
     void pollHealth(poll)
     void pollHistory(poll)
     // The catalog first: a run is told apart by what a schedule or the DLQ started.
@@ -664,6 +646,15 @@ const liveActions: Actions = {
     return r.changed.length
   },
 
+  async changeSchedules(picked, reason) {
+    const answers = await Promise.allSettled(
+      picked.map((s) => call(() => (reason === null ? live.write.resumeSchedules(s.pipeline_name, s.schedule_name) : live.write.pauseSchedules(s.pipeline_name, s.schedule_name, reason)))),
+    )
+    putChanged(answers.flatMap((a) => (a.status === 'fulfilled' ? a.value.schedules : [])))
+    readAgain('all')
+    return answers.flatMap((a, i) => (a.status === 'rejected' ? [{ schedule: picked[i], why: failure(a.reason) }] : []))
+  },
+
   async cancelDlq(jobId) {
     await call(() => live.write.cancelDlq(jobId)).catch(refusedDlq)
     readAgain('all')
@@ -698,6 +689,7 @@ export const searchRecords: Actions['searchRecords'] = (...args) => actions().se
 export const runFound: Actions['runFound'] = (...args) => actions().runFound(...args)
 export const pauseSchedules: Actions['pauseSchedules'] = (...args) => actions().pauseSchedules(...args)
 export const resumeSchedules: Actions['resumeSchedules'] = (...args) => actions().resumeSchedules(...args)
+export const changeSchedules: Actions['changeSchedules'] = (...args) => actions().changeSchedules(...args)
 export const cancelDlq: Actions['cancelDlq'] = (...args) => actions().cancelDlq(...args)
 export const dispatchDlq: Actions['dispatchDlq'] = (...args) => actions().dispatchDlq(...args)
 export const scheduleDlq: Actions['scheduleDlq'] = (...args) => actions().scheduleDlq(...args)

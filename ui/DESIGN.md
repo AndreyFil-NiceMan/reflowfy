@@ -236,7 +236,7 @@ A 1.5px dashed outline means a scheduled run that has not started.
 - **No `<style>` at run time.** The API serves the console with `style-src 'self'`, and the browser blocks any `<style>` a library adds. `CSPProvider disableStyleElements` in `src/main.tsx` tells Base UI not to. A library that needs one cannot be used, and the policy is not loosened. `tests/e2e/demo/csp.spec.ts` opens the parts under it.
 
 ### App shell
-The sidebar is white with a right hairline: the logo beside "Reflowfy", then links in two groups. The current page has a Main Wash fill with Main text. So has a page on its way while its code is fetched, with its icon pulsing. Counts are pills; paused schedules use the warning wash. The foot holds only what needs saying: runs failed in the last 6 h, the mock-data flag, the "Not updating" line. Last, at the bottom left, the environment box: Live or Demo, and the version. In a short window the links scroll and the box stays in view.
+The sidebar is white with a right hairline: the logo beside "Reflowfy", then links in two groups. The current page has a Main Wash fill with Main text. So has a page on its way while its code is fetched, with its icon pulsing. Counts are pills; paused schedules use the warning wash. The foot holds only what needs saying: the mock-data flag, the "Not updating" line. Last, at the bottom left, the environment box: Live or Demo, and the version. In a short window the links scroll and the box stays in view.
 
 ### Buttons
 - **Default** (Main fill): the one main action of a view.
@@ -316,7 +316,7 @@ Run opens a side panel in steps (`RunDrawer`), never a page or a dialog, from th
 - **Command palette** (Ctrl K or /): a search box over grouped results. Its pages are the sidebar's (`lib/pages.ts`).
 
 ### Alerts and messages
-An `Alert` stays on the page: plain, warning wash or failure wash, with an icon and at most one action. A message about an action just done is a toast at the bottom right, and may hold a link.
+An `Alert` stays on the page: plain, warning wash or failure wash, with an icon and at most one action. A message about an action just done is a toast at the bottom right. It goes by itself after a few seconds, but one that holds a link stays until it is closed or the link is followed.
 
 ## Do's and Don'ts
 

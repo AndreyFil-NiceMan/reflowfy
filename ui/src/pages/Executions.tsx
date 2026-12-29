@@ -12,7 +12,7 @@ import { runAddress } from '../lib/runAddress'
 import { useLevel } from '../components/levels'
 import { CopyText, Empty, JobsCell, Skeleton, StateBadge, stateLabel } from '../components/bits'
 import { useAddressParams } from '../lib/addressParams'
-import { TRIGGER_LABEL, clock, dayClock, dayWord, duration, fewNames, num, plural, shortId, triggerLabel } from '../lib/format'
+import { TRIGGER_LABEL, clock, dayClock, dayWord, duration, fewNames, num, plural, scheduleOf, shortId, triggerLabel } from '../lib/format'
 import { useSettled } from '../lib/settled'
 import { OPEN_RUN } from '../lib/states'
 import { LAST_DATE, lengthOf } from '../lib/timeline'
@@ -369,7 +369,14 @@ export function Executions() {
                     </span>
                   )}
                 </TableCell>
-                <TableCell className="whitespace-nowrap text-muted-foreground">{triggerLabel(e.triggered_by)}</TableCell>
+                <TableCell className="whitespace-nowrap text-muted-foreground">
+                  {triggerLabel(e.triggered_by)}
+                  {scheduleOf(e.execution_id) && (
+                    <span className="sub max-w-[20ch] truncate" title={scheduleOf(e.execution_id)!}>
+                      {scheduleOf(e.execution_id)}
+                    </span>
+                  )}
+                </TableCell>
                 <TableCell>
                   <CopyText text={e.execution_id}>
                     <span className="mono">{shortId(e.execution_id)}</span>

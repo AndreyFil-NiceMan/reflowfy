@@ -37,8 +37,6 @@ export interface State {
   day_error: string | null
   /** What of the project did not load (`GET /pipelines` problems), one line each. */
   problems: string[]
-  /** Runs of the last 6 hours that failed, also those older than the newest 200. */
-  failed_recently: { id: string; at: string }[]
   /** GET /system/health; null in the mock, before it answers, or from a manager without it. */
   health: SystemHealth | null
   /** GET /analytics/status; null in the mock and from a deployment with analytics off. */
@@ -73,7 +71,6 @@ let current: State = {
   day_of: null,
   day_error: null,
   problems: [],
-  failed_recently: [],
   health: null,
   history: null,
   history_asked: false,
@@ -160,6 +157,9 @@ export interface Actions {
   /** How many schedules it changed. */
   pauseSchedules(pipeline: string, schedule: string | null, reason: string): Promise<number>
   resumeSchedules(pipeline: string, schedule: string | null): Promise<number>
+  /** Pause each of these with one reason, or resume each (`reason` null). The answer is those that were
+   * refused, with why: one does not stop the others. */
+  changeSchedules(picked: Schedule[], reason: string | null): Promise<{ schedule: Schedule; why: string }[]>
   cancelDlq(jobId: string): Promise<void>
   /** The id of the run it started. */
   dispatchDlq(jobId: string): Promise<string>

@@ -1,3 +1,4 @@
+import { shortId } from '../../src/lib/format'
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DLQ, EXECUTIONS, PIPELINES, SCHEDULES } from '../../src/api/mockData'
@@ -17,7 +18,7 @@ afterEach(() => {
 })
 
 describe('the shell on the mock', () => {
-  it('counts active runs, paused schedules, due DLQ jobs and recent failures', async () => {
+  it('counts active runs, paused schedules and due DLQ jobs', async () => {
     noApi()
     await renderAt('/')
     await onSource('mock')
@@ -31,8 +32,6 @@ describe('the shell on the mock', () => {
     // No deployment, so no version to name.
     expect(rail()).not.toHaveTextContent(/\d+\.\d+\.\d+/)
     expect(within(rail()).queryByLabelText(/^Local time/)).not.toBeInTheDocument()
-    const failing = EXECUTIONS.filter((e) => e.state === 'failed' && Date.parse(e.created_at) > Date.now() - 6 * 3600_000).length
-    if (failing > 0) expect(within(rail()).getByRole('link', { name: /failed in the last 6 h/ })).toHaveAttribute('href', '/executions?state=failed&range=6h')
   })
 
   it('navigates from the rail', async () => {
@@ -146,7 +145,7 @@ describe('the command palette', () => {
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
     expect(palette()).toHaveValue('')
     const e = EXECUTIONS[7]
-    await user.type(palette()!, e.execution_id.slice(0, 8))
+    await user.type(palette()!, shortId(e.execution_id))
     expect(options()[0]).toHaveTextContent(e.pipeline_name)
     fireEvent.keyDown(palette()!, { key: 'Enter' })
     expect(router.state.location.pathname).not.toMatch(/^\/executions\//)

@@ -21,9 +21,10 @@ describe('Errors on the mock', () => {
     const permanent = rowOf('PermanentDestinationError')
     expect(permanent).toHaveTextContent('never retried')
     expect(within(permanent).getByRole('link', { name: 'customer_sync' })).toHaveAttribute('href', '/pipelines/customer_sync')
+    expect(within(permanent).getByRole('link', { name: /^\d+ runs?$/ })).toHaveAttribute('href', '/executions?pipeline=customer_sync&jobs=failed')
     await user.click(within(permanent).getByRole('link', { name: /Open a failing job/ }))
     expect(router.state.location.pathname).toBe('/errors')
-    expect(router.state.location.search).toMatch(/^\?run=[0-9a-f-]+&view=errors&job=/)
+    expect(router.state.location.search).toMatch(/^\?run=[\w-]+&view=errors&job=/)
   })
 
   it('counts every attempt only at a level with history', async () => {
@@ -292,6 +293,18 @@ describe('Errors with history on', () => {
     await waitFor(() => expect(rows()).toHaveLength(1))
     expect(screen.getByRole('columnheader', { name: 'Per day' })).toBeInTheDocument()
     expect(api.sent('GET', /^\/analytics\/pipelines\/orders_sync\/errors$/).at(-1)?.query.parts).toBe('30')
+  })
+
+  it('links the runs only of a type that jobs still failed with: Executions finds no others', async () => {
+    const api = fakeApi()
+    const h = history()
+    api.db.history = h
+    h.errors.enrich_users[1].failed_jobs = 0
+    await renderAt('/errors')
+    await onSource('live')
+    await waitFor(() => expect(rowOf('KeyError')).toHaveTextContent(/· \d+ runs?/))
+    expect(within(rowOf('KeyError')).queryByRole('link', { name: /^\d+ runs?$/ })).toBeNull()
+    expect(within(rowOf('DestinationError')).getByRole('link', { name: /^\d+ runs?$/ })).toBeInTheDocument()
   })
 
   it('reads again while it is open, and keeps the table when that fails', async () => {

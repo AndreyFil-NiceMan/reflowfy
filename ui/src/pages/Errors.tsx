@@ -183,7 +183,18 @@ export function Errors() {
                     </TableCell>
                     <TableCell className="num">
                       <span>last {ago(r.last_seen, now)}</span>
-                      <span className="sub">first {ago(r.first_seen, now)} · {plural(r.affected_runs, 'run')}</span>
+                      <span className="sub">
+                        first {ago(r.first_seen, now)} ·{' '}
+                        {/* Executions filters by failed jobs, not by the type of their error, and its range is of when
+                            a run started: one from before this range can have failed in it, so no range is set. */}
+                        {r.failed_jobs === 0 ? (
+                          plural(r.affected_runs, 'run')
+                        ) : (
+                          <Link className="font-medium text-link hover:underline" title="All runs of these pipelines with failed jobs" to={`/executions?${new URLSearchParams([...r.pipelines.map((p) => ['pipeline', p]), ['jobs', 'failed']])}`}>
+                            {plural(r.affected_runs, 'run')}
+                          </Link>
+                        )}
+                      </span>
                     </TableCell>
                     <TableCell className="text-right">
                       {r.sample && (

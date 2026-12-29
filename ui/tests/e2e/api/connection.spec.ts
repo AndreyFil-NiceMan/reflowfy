@@ -422,10 +422,10 @@ test.describe('the server’s clock', () => {
     test(`a range is asked for in its time, when it is ${name}`, async ({ page, api, server }) => {
       api.ahead = ahead
       const began = Date.now()
-      await open(page, '/dlq', server)
-      const since = () => api.calls.find((c) => c.path === '/executions' && c.query.state === 'failed')?.query.since
+      await open(page, '/errors', server)
+      const since = () => api.calls.find((c) => c.path === '/stats/errors')?.query.since
       await expect.poll(since).toBeTruthy()
-      const off = Date.parse(since()!) + 6 * 3_600_000 - began
+      const off = Date.parse(since()!) + 24 * 3_600_000 - began
       // Its Date header names a second, not an instant.
       expect(off).toBeGreaterThan(ahead - 2000)
       expect(off).toBeLessThan(ahead + 20_000)
@@ -434,16 +434,17 @@ test.describe('the server’s clock', () => {
 
   test('is this computer’s when its answers do not say', async ({ page, api, server }) => {
     api.ahead = 10 * 60_000
-    await page.route(/\/(config|executions)(\?|$)/, async (route) => {
+    await page.route((url) => !url.pathname.startsWith('/events'), async (route) => {
+      if (route.request().resourceType() !== 'fetch') return route.fallback()
       const response = await route.fetch()
       const { date: _, ...headers } = response.headers()
       await route.fulfill({ response, headers })
     })
     const began = Date.now()
-    await open(page, '/dlq', server)
-    const since = () => api.calls.find((c) => c.path === '/executions' && c.query.state === 'failed')?.query.since
+    await open(page, '/errors', server)
+    const since = () => api.calls.find((c) => c.path === '/stats/errors')?.query.since
     await expect.poll(since).toBeTruthy()
-    expect(Date.parse(since()!) + 6 * 3_600_000 - began).toBeLessThan(60_000)
+    expect(Date.parse(since()!) + 24 * 3_600_000 - began).toBeLessThan(60_000)
     // A poll in hand would find the server gone.
     await page.unrouteAll({ behavior: 'ignoreErrors' })
   })

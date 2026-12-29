@@ -1,3 +1,4 @@
+import { shortId } from '../../src/lib/format'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EXECUTIONS } from '../../src/api/mockData'
@@ -83,13 +84,13 @@ describe('Executions on the mock', () => {
     expect(router.state.location.search).toBe('')
 
     const fifth = newest()[4]
-    await user.type(within(await openFilter(user, 'Execution')).getByRole('textbox', { name: 'Execution ID' }), fifth.execution_id.slice(0, 8))
+    await user.type(within(await openFilter(user, 'Execution')).getByRole('textbox', { name: 'Execution ID' }), shortId(fifth.execution_id))
     await user.keyboard('{Escape}')
     await waitFor(() => expect(bodyRows()).toHaveLength(1))
     expect(bodyRows()[0]).toHaveTextContent(fifth.pipeline_name)
 
     await user.click(bodyRows()[0])
-    expect(router.state.location.search).toBe(`?id=${fifth.execution_id.slice(0, 8)}&run=${fifth.execution_id}`)
+    expect(router.state.location.search).toBe(`?id=${shortId(fifth.execution_id)}&run=${fifth.execution_id}`)
   })
 
   it('finds pipelines by name or folder, selects all it found and counts the runs of each', async () => {

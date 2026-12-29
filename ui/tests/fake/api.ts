@@ -340,6 +340,7 @@ export interface History {
   pipelines: A.PipelineHistory[]
   errors: Record<string, A.ErrorTypeHistory[]>
   steps: Record<string, A.StepHistory[]>
+  skips: Record<string, { records: A.SkipReason[]; jobs: A.SkipReason[] }>
   /** Points by metric (`jobs`, `failures`), for any pipeline. */
   points: Record<string, A.Point[]>
   /** Runs only the history holds (purged from Postgres), with their job attempts. */
@@ -550,6 +551,7 @@ export function history(over: Partial<History> = {}): History {
         { step: 'add_tax', mode: 'sync', runs: 12, p50_ms: 3, p95_ms: 12, p99_ms: 20, records_in: 400, records_out: 400, records_skipped: 0, skip_rate: 0 },
       ],
     },
+    skips: { orders_sync: { records: [{ step: 'stamp', reason: 'test tenant', count: 4, last_seen: ago(5) }], jobs: [] } },
     points: {},
     runs: {},
     lineage: {},
@@ -908,7 +910,7 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
       if (c.path === '/analytics/overview') return ok('GET /analytics/overview', { ...h.overview, window })
       if (c.path === '/analytics/errors') return ok('GET /analytics/errors', { window, errors: errorsAcross(h, Number(c.query.parts ?? 24)) })
       if (c.path === '/analytics/pipelines') return ok('GET /analytics/pipelines', { window, pipelines: h.pipelines })
-      if ((hit = m(/^\/analytics\/pipelines\/([^/]+)\/(errors|steps|timeseries)$/))) {
+      if ((hit = m(/^\/analytics\/pipelines\/([^/]+)\/(errors|steps|skip-reasons|timeseries)$/))) {
         const pipeline = decodeURIComponent(hit[1])
         if (hit[2] === 'errors') {
           const parts = Number(c.query.parts ?? 24)
@@ -916,6 +918,7 @@ export function deployment(opts: { token?: string | null; seed?: boolean } = {})
           return ok('GET /analytics/pipelines/{pipeline_name}/errors', { window, pipeline, errors })
         }
         if (hit[2] === 'steps') return ok('GET /analytics/pipelines/{pipeline_name}/steps', { window, pipeline, steps: h.steps[pipeline] ?? [] })
+        if (hit[2] === 'skip-reasons') return ok('GET /analytics/pipelines/{pipeline_name}/skip-reasons', { window, pipeline, ...(h.skips[pipeline] ?? { records: [], jobs: [] }) })
         return ok('GET /analytics/pipelines/{pipeline_name}/timeseries', {
           window,
           pipeline,

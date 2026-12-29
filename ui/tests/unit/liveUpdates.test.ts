@@ -552,7 +552,7 @@ describe('polling', () => {
       await vi.advanceTimersByTimeAsync(1)
     })
 
-  it.each([/\/stats\/errors/, /\/system\/health/, /\/analytics\/status/, /state=failed/])('shows the lists while %s is slow, and does not pile it up', async (slow) => {
+  it.each([/\/stats\/errors/, /\/system\/health/, /\/analytics\/status/])('shows the lists while %s is slow, and does not pile it up', async (slow) => {
     fakeApi()
     const { waiting } = hold(slow)
     vi.resetModules()

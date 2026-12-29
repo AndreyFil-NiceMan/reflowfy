@@ -485,22 +485,6 @@ describe('the live store', () => {
     page.unmount()
   })
 
-  it('counts the failed runs of the last hours, however many runs are newer', async () => {
-    const api = fakeApi()
-    api.db.executions = [
-      ...Array.from({ length: 230 }, (_, i) => execution({ execution_id: `e-busy-${i}`, pipeline_name: 'busy', state: 'completed', created_at: ago(i / 10) })),
-      execution({ execution_id: 'e-daily', state: 'failed', created_at: ago(180), completed_at: ago(170) }),
-      execution({ execution_id: 'e-before', state: 'failed', created_at: ago(400), completed_at: ago(390) }),
-    ]
-    const { store, state } = await liveStore(api)
-    expect(state().executions.some((e) => e.execution_id === 'e-daily')).toBe(false)
-    await waitFor(() => expect(store.failedRecently(state())).toBe(1))
-    // Retried since, says the list: no failed run any more.
-    const retried = { ...state().executions[0], execution_id: 'e-daily', state: 'running' as const }
-    expect(store.failedRecently({ ...state(), executions: [retried] })).toBe(0)
-    expect(store.failedRecently({ ...state(), failed_recently: [], executions: [{ ...retried, state: 'failed' }] })).toBe(1)
-  })
-
   it('says so when a retry matched no failed job', async () => {
     const { store, api } = await liveStore()
     api.db.executions[1].jobs_failed = 0
