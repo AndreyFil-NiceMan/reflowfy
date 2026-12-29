@@ -6,7 +6,7 @@ import type { SearchableSource } from '../api/schema'
 import { failure, searchableSources, useStore } from '../api/store'
 import type { Pipeline, PipelineParameter } from '../api/types'
 import { num, plural } from '../lib/format'
-import { choiceKey, choiceLabel, describeRecords, isFlag, masked, REASON_MAX, shownText, unsetBool, type RunForm } from '../lib/runForm'
+import { choiceKey, choiceLabel, choiceValue, describeRecords, isFlag, masked, REASON_MAX, shownText, unsetBool, type RunForm } from '../lib/runForm'
 import { Archaeologist } from './Archaeologist'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
@@ -217,7 +217,7 @@ function ParamField({
   const id = `p-${x.name}`
   const hasDefault = x.default !== undefined && !masked(x.default)
   // Given up, a list goes back to its default; an empty text field already means it.
-  const unset = !hasDefault ? '' : isFlag(x) ? x.default === true : x.choices ? choiceKey(x.default) : ''
+  const unset = !hasDefault ? '' : isFlag(x) ? x.default === true : x.choices ? choiceValue(x, x.default) : ''
   // A checkbox has no way to show null.
   if (isFlag(x) && !unsetBool(x) && !empty) {
     return (
