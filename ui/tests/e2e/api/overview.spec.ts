@@ -617,15 +617,21 @@ test.describe('with history', () => {
     history({
       overview,
       pipelines: [pipelineHistory('orders_sync', { jobs: 1000, failures: 30, records_out: 1 }), pipelineHistory('enrich_users', { jobs: 200 })],
-      errors: { orders_sync: [errorHistory({ error_type: 'SourceError', failed_jobs: 30, sample_message: null, sample_execution_id: 'p1', sample_job_id: 'j1' })] },
+      errors: {
+        orders_sync: [
+          // Only attempts that were retried met it: no job failed with it.
+          errorHistory({ error_type: 'TimeoutError', failures: 90, failed_jobs: 0, sample_execution_id: null, sample_job_id: null }),
+          errorHistory({ error_type: 'SourceError', failed_jobs: 30, sample_message: null, sample_execution_id: 'p1', sample_job_id: 'j1' }),
+        ],
+      },
     })
 
-  test('counts days in ClickHouse, attempts and all, against as many days before', async ({ page, api, server }) => {
+  test('counts days in ClickHouse, against as many days before', async ({ page, api, server }) => {
     api.db.history = week()
     api.db.purged = [run('p1', 50 * 60, 49 * 60), run('p2', 90 * 60, 80 * 60, { pipeline_name: 'enrich_users' })]
     await open(page, '/?last=604800000', server)
     await expect(figure(page, 'Finished')).toHaveText('Finished1,200same as the 7 days before')
-    await expect(figure(page, 'Failed attempts')).toHaveText('Failed attempts30was 30')
+    await expect(figure(page, 'Failed')).toHaveText('Failed30was 30')
     await expect(row(page, 'orders_sync').locator('.rt-end')).toHaveText('3097%')
     await expect(row(page, 'enrich_users').locator('.rt-end')).toHaveText('100%')
     await expect(bar(page, 'p1')).toBeVisible()
@@ -634,6 +640,7 @@ test.describe('with history', () => {
       [NOW - 7 * DAY, NOW],
       [NOW - 14 * DAY, NOW - 7 * DAY],
     ])
+    await expect(errors(page).getByRole('row')).toHaveCount(2)
     await expect(errors(page).getByRole('row').nth(1)).toHaveText(/^SourceErrorOpen the runorders_sync/)
     await expect(errors(page).getByRole('link', { name: 'Open the run' })).toHaveAttribute('href', '#/?last=604800000&run=p1&view=errors')
     expect(api.sent('GET', /^\/analytics\/errors$/).at(-1)!.query).toEqual({ from: new Date(NOW - 7 * DAY).toISOString() })

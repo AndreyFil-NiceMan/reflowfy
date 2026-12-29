@@ -280,8 +280,9 @@ def analytics_pipeline_errors(
     queries: Queries = Depends(get_queries),
 ) -> Dict[str, Any]:
     """The pipeline's failures by error type: counts, runs affected, first and last seen,
-    the latest message (masked) and the job it came from, the failures in each equal part
-    of the range."""
+    the failures in each equal part of the range, and a sample: the message (masked) of the
+    newest job that is still failed with it, with that job and its run. When there is none, the
+    message of the newest failure, with no job."""
     window = _window(settings, start, end)
     return _ask(lambda: queries.errors(pipeline_name, window, parts))
 

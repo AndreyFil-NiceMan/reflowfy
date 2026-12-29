@@ -25,11 +25,18 @@ export type Between = { from: string; to?: string }
 
 async function errorsOf(pipeline: string, query: Between, parts: number | null = null): Promise<ErrorRow[]> {
   const answer = await call('GET /analytics/pipelines/{pipeline_name}/errors', { pipeline_name: pipeline }, { query: { ...query, parts } })
-  return answer.errors.map((e) => toErrorRow(pipeline, e))
+  return mostFailedJobs(answer.errors.map((e) => toErrorRow(pipeline, e)))
 }
 
-/** One pipeline's error types: `GET /analytics/pipelines/{name}/errors`, most failures first. */
-export const pipelineErrors = (pipeline: string, range: RangeKey, maxDays: number) => errorsOf(pipeline, fromRange(range, maxDays))
+/** The types that failed most jobs first: the routes order by failures, retried attempts too. */
+const mostFailedJobs = (rows: ErrorRow[]) => rows.sort((a, b) => b.failed_jobs - a.failed_jobs || b.failures - a.failures)
+
+/** The types of the jobs that are failed: one that only retried attempts met has none. */
+export const ofFailedJobs = (rows: ErrorRow[]) => rows.filter((r) => r.failed_jobs > 0)
+
+/** The error types of one pipeline's failed jobs: `GET /analytics/pipelines/{name}/errors`, most
+ * failed jobs first. */
+export const pipelineErrors = (pipeline: string, range: RangeKey, maxDays: number) => errorsOf(pipeline, fromRange(range, maxDays)).then(ofFailedJobs)
 
 /** Error types across pipelines (`GET /analytics/errors`), or one pipeline's. */
 export const errors = (range: RangeKey, maxDays: number, pipeline: string) =>
@@ -39,9 +46,7 @@ export const errors = (range: RangeKey, maxDays: number, pipeline: string) =>
 export async function errorsBetween(query: Between, pipeline = '', parts: number | null = null): Promise<ErrorRow[]> {
   if (pipeline) return errorsOf(pipeline, query, parts)
   const answer = await call('GET /analytics/errors', none, { query: { ...query, parts } })
-  return answer.errors
-    .map((e) => ({ ...toErrorRow('', e), pipelines: e.pipelines }))
-    .sort((a, b) => b.failed_jobs - a.failed_jobs || b.failures - a.failures)
+  return mostFailedJobs(answer.errors.map((e) => ({ ...toErrorRow('', e), pipelines: e.pipelines })))
 }
 
 export interface StepRow {
