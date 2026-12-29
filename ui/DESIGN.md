@@ -247,6 +247,8 @@ The sidebar is white with a right hairline: the logo beside "Reflowfy", then lin
 ### Fields and choices
 A `Field` holds the label, the control and a hint; an error takes the hint's place, in red. Lists of a few choices are a `Pick`, long ones a `SearchPick` with a box to type in. Two to five short choices are a `Segmented`; the chosen one is a white tile on the grey track. A choice that is not possible stays visible, disabled.
 
+A list or an object is a text box over the whole width of the form, which wraps and grows up to 160px, then scrolls; a list says under it how many items it holds. A closed step says a long list by its length ("order_ids=150 items"), so the parameters after it stay in sight. The button of a form in a side panel (`.form-go`) sticks to the panel's foot while the form is longer than the panel, and messages stand above it.
+
 A day is a text field with a calendar button at its right end (`DateField`), never the browser's own date field, which shows the day in the order of the browser's language. The calendar has lists of months and years, weeks from Monday, and Today, Yesterday and Clear under it. Picking closes it.
 
 A moment is a text field too (`DateTimeField`), on the reader's clock, and says under it what is sent, in UTC. A press on it opens a picker like Kibana's while typing goes on: the calendar, a list of half hours beside it, and under both a field for the exact time, the reader's zone and Now. Picking leaves it open.

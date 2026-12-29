@@ -90,6 +90,15 @@ function limitSaid(asked: number | null | undefined, own: number | null, compute
 
 const records = (n: number) => plural(n, 'record')
 
+/** Longer than this, a list is said by its length: the parameters after it stay in sight. */
+const LIST_SHOWN = 40
+
+/** A parameter as the closed step says it. */
+function valueSaid(v: unknown): string {
+  const text = typeof v === 'object' || String(v).trim() === '' ? stringify(v) : String(v)
+  return Array.isArray(v) && text.length > LIST_SHOWN ? plural(v.length, 'item') : text
+}
+
 interface StepsProps {
   p: Pipeline
   from?: string
@@ -187,7 +196,7 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
   const perJob = p.records_per_job ?? 100
   const jobs = pushed === null ? 0 : Math.ceil(pushed / perJob)
   const start = later ? new Date(form.when).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : 'Now'
-  const given = Object.entries(params).filter(([k]) => k !== 'records').map(([k, v]) => `${k}=${typeof v === 'object' || String(v).trim() === '' ? stringify(v) : String(v)}`)
+  const given = Object.entries(params).filter(([k]) => k !== 'records').map(([k, v]) => `${k}=${valueSaid(v)}`)
   const limits = [
     ...limitSaid(options.rate_limit, p.rate_limit, p.computes_rate_limit, 'jobs'),
     ...limitSaid(options.record_rate_limit, p.record_rate_limit, p.computes_record_rate_limit, 'records'),
@@ -202,7 +211,9 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
       body: (
         <>
           <ParamFields p={p} form={form} search={search.box} />
-          <Button type="submit">Next: when and how</Button>
+          <div className="form-go">
+            <Button type="submit">Next: when and how</Button>
+          </div>
         </>
       ),
     },
@@ -242,7 +253,9 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
           )}
           <LimitFields p={p} form={form} />
           <ExtraParams p={p} form={form} />
-          <Button type="submit">Next: check and start</Button>
+          <div className="form-go">
+            <Button type="submit">Next: check and start</Button>
+          </div>
         </>
       ),
     },
@@ -288,10 +301,12 @@ function RunSteps({ p, from, prior, reading, opening, onClose }: StepsProps) {
               )}
             </CollapsibleContent>
           </Collapsible>
-          <Button type="submit" className="max-w-full" disabled={busy || waiting}>
-            {later ? <CalendarClock /> : <Play />}
-            {busy ? 'Sending…' : waiting ? (reading === 'failed' ? 'That run could not be read' : 'Reading that run’s parameters…') : later ? 'Queue run' : <span className="truncate">Start {p.name}</span>}
-          </Button>
+          <div className="form-go">
+            <Button type="submit" className="max-w-full" disabled={busy || waiting}>
+              {later ? <CalendarClock /> : <Play />}
+              {busy ? 'Sending…' : waiting ? (reading === 'failed' ? 'That run could not be read' : 'Reading that run’s parameters…') : later ? 'Queue run' : <span className="truncate">Start {p.name}</span>}
+            </Button>
+          </div>
         </>
       ),
     },

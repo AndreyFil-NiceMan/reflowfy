@@ -237,6 +237,8 @@ function ParamField({
       </Field>
     )
   }
+  // A list or an object can be long: it wraps, over the whole width of the form.
+  const wide = !x.choices && (x.type === 'list' || x.type === 'dict')
   const placeholder = empty ?? (hasDefault ? `Default: ${shownText(x, x.default)}` : undefined)
   const common = {
     id,
@@ -244,7 +246,7 @@ function ParamField({
     'aria-describedby': `${id}-hint`,
   }
   return (
-    <Field>
+    <Field className={wide ? 'col-span-full' : undefined}>
       <FieldLabel htmlFor={id}>
         <span className="mono">{x.name}</span>
         <span className="font-normal text-muted-foreground">{x.required ? 'required' : 'optional'}</span>
@@ -268,6 +270,8 @@ function ParamField({
         <DateField {...common} name={x.name} value={String(value)} placeholder={placeholder ?? 'YYYY-MM-DD'} onChange={onChange} />
       ) : x.type === 'datetime' ? (
         <DateTimeField {...common} name={x.name} value={String(value)} placeholder={placeholder ?? 'YYYY-MM-DD HH:MM:SS'} onChange={onChange} />
+      ) : wide ? (
+        <Textarea {...common} className="mono max-h-40" spellCheck={false} value={String(value)} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
       ) : (
         <Input
           {...common}
@@ -291,7 +295,8 @@ function ParamField({
             )}
             {x.description} {!x.choices && (x.type === 'int' || x.type === 'float') ? `(${x.type})` : ''}
             {x.type === 'datetime' && Boolean(sent) && <span className="num block">Sent as {String(sent)}</span>}
-            {x.type === 'list' && 'Commas between the items; quote a number to send it as text.'}
+            {x.type === 'list' && 'Commas or new lines between the items; quote a number to send it as text.'}
+            {x.type === 'list' && Array.isArray(sent) && sent.length > 0 && <strong className="num block">{plural(sent.length, 'item')}</strong>}
           </>
         )}
       </Hint>

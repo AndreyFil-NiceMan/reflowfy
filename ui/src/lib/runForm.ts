@@ -141,7 +141,7 @@ function readItem(item: string): unknown {
   return v === undefined || v === null || typeof v === 'boolean' ? item : v
 }
 
-/** What a list field holds: a JSON list, or its items with commas between them. Numbers are
+/** What a list field holds: a JSON list, or its items with commas or new lines between them. Numbers are
  * numbers and quoted text is text, as in JSON; anything else is words. Undefined when an item that
  * begins as JSON is not. */
 function readList(s: string): unknown[] | undefined {
@@ -150,7 +150,7 @@ function readList(s: string): unknown[] | undefined {
   const json = parseJson(`[${s.replace(/,\s*$/, '')}]`)
   if (Array.isArray(json) && json.every((x) => x !== null && typeof x !== 'boolean')) return json
   // A comma inside quotes is part of its item.
-  const items = (s.match(/\s*"(?:[^"\\]|\\.)*"[^,]*|[^,]+/g) ?? []).map((w) => w.trim()).filter(Boolean).map(readItem)
+  const items = (s.match(/\s*"(?:[^"\\]|\\.)*"[^,\n]*|[^,\n]+/g) ?? []).map((w) => w.trim()).filter(Boolean).map(readItem)
   return items.includes(undefined) ? undefined : items
 }
 

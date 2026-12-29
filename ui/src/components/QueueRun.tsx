@@ -231,7 +231,7 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
           <AlertDescription>{problem}</AlertDescription>
         </Alert>
       )}
-      <div className="queue-run-foot">
+      <div className="form-go queue-run-foot">
         <SheetClose render={<Button type="button" variant="outline" />}>Cancel</SheetClose>
         <Button type="submit" disabled={busy || waiting}>
           <CalendarClock /> {busy ? 'Sending…' : 'Queue run'}

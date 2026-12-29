@@ -51,7 +51,7 @@ test.describe('Parameters', () => {
     await expect(field(page, 'count')).toHaveAccessibleDescription('How many (int)')
     await expect(field(page, 'share')).toHaveAttribute('inputmode', 'decimal')
     await expect(field(page, 'share')).toHaveAccessibleDescription('How much (float)')
-    await expect(field(page, 'tags')).toHaveAccessibleDescription(/Commas between the items/)
+    await expect(field(page, 'tags')).toHaveAccessibleDescription(/Commas or new lines between the items/)
     // Neither was chosen, and "not set" is not false.
     await expect(chosen(page, 'strict')).toHaveText('Not set')
     await expect(chosen(page, 'level')).toHaveText('Not set')
@@ -182,6 +182,37 @@ test.describe('Parameters', () => {
     await field(page, 'tags').fill('{"a":1},{"b"')
     await next(page)
     await expect(field(page, 'tags')).toHaveAccessibleDescription('Not a valid JSON list, e.g. ["a", "b"].')
+  })
+
+  test('a long list wraps, is counted, and hides neither the other parameters nor the button', async ({ page, api, server }) => {
+    await page.setViewportSize({ width: 1366, height: 640 })
+    const ids = Array.from({ length: 150 }, (_, i) => 29282 + i * 37)
+    plain(api, [param('order_ids', 'array', { required: true }), param('filters', 'object'), param('region', 'string'), param('note', 'string'), param('source', 'string'), param('target', 'string')])
+    await open(page, '/pipelines/plain/run', server)
+    const list = field(page, 'order_ids')
+    await list.fill(ids.join(','))
+    await expect(list).toHaveAccessibleDescription(/150 items/)
+    // Nothing of it is off to the side, and what is below is a scroll away.
+    expect(await list.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true)
+    const go = page.getByRole('button', { name: 'Next: when and how' })
+    await expect(go).toBeInViewport({ ratio: 1 })
+    // Going through the fields with Tab, none ends up under the button.
+    for (const name of ['filters', 'region', 'note', 'source', 'target']) {
+      await page.keyboard.press('Tab')
+      const at = field(page, name)
+      await expect(at).toBeFocused()
+      const [box, button] = [(await at.boundingBox())!, (await go.boundingBox())!]
+      expect(box.y + box.height).toBeLessThanOrEqual(button.y)
+    }
+    await field(page, 'region').fill('eu')
+    await next(page)
+    await expect(said(page, 'Parameters')).toHaveText('order_ids=150 items · region=eu')
+    await check(page)
+    await press(page, 'Show request')
+    await expect(page.getByRole('button', { name: 'Start plain' })).toBeInViewport({ ratio: 1 })
+    await press(page, 'Start plain')
+    await expect(toast(page)).toContainText('plain started.')
+    expect(runs(api)[0].body).toEqual({ order_ids: ids })
   })
 
   test('choices that read alike stay apart, and each is sent as it was declared', async ({ page, api, server }) => {
