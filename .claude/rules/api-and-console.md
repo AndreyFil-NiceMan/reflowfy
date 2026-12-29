@@ -153,6 +153,9 @@ through `FORWARDED`, which reads a whole answer first).
 - **The console's parts are shadcn/ui** (`ui/src/components/ui`, on Base UI and Tailwind 4), for a
   PC screen only: read `ui/DESIGN.md` before changing a page. A library that adds a `<style>` at run
   time is blocked by the API's `style-src 'self'`; never loosen it.
+- A run's error types are what `/executions/{id}/errors` counts, or for a purged run (404) the failed
+  attempts of the history, and only when these are all of its failures (`useErrors` in `store.ts`).
+  `error_message` of a run is a summary: never read a type off it.
 - Map: `docs/features/live-updates.toml`. Tests: `tests/unit/test_live_feed.py`,
   `test_api_event_routes.py`; E2E `tests/e2e/test_live_updates.py` (stops the manager and Postgres);
   distributed `tests/e2e_distributed/test_live_updates.py`; `ui/tests/unit/liveUpdates.test.ts`.
