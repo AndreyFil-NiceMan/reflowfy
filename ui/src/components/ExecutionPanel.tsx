@@ -2,7 +2,7 @@
 // own; `?run=<id>` opens it on any page.
 import { useState } from 'react'
 import { useAddressParams } from '../lib/addressParams'
-import { call } from '../api/client'
+import { ApiError, call } from '../api/client'
 import { useErrorGroups, useStore, useWatchExecution } from '../api/store'
 import type { Execution } from '../api/types'
 import { useHistory } from '../api/useHistory'
@@ -12,7 +12,7 @@ import { closeRun, viewOf, type RunView } from '../lib/runAddress'
 import { startedAt } from '../lib/timeline'
 import { CopyText, Empty, FailedRecordsTag, NoJobsTag, Skeleton, StateBadge } from './bits'
 import { FailedRecords } from './FailedRecords'
-import { KibanaLink } from './levels'
+import { KibanaLink, useLevelKnown } from './levels'
 import { Drawer } from './overlays'
 import { PastRun } from './PastRun'
 import { RunActions, RunDialogs, useRunAct, type Ask, type RunAct } from './RunActions'
@@ -24,6 +24,15 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 /** Changes what the panel shows: null leaves a part out of the address. */
 export type SetSpot = (patch: { view?: RunView | null; jstate?: string | null; jerr?: string | null; jid?: string | null; jp?: string | null; job?: string | null }) => void
 
+/** The run as the history keeps it, or 'none': it has no such run. Any other refusal is no answer. */
+const fromHistory = (id: string) =>
+  call('GET /analytics/executions/{execution_id}', { execution_id: id }).catch((err: unknown) => {
+    if (err instanceof ApiError && err.status === 404) return 'none' as const
+    throw err
+  })
+
+const AGAIN = 5_000
+
 export function ExecutionPanel() {
   const [params, change] = useAddressParams()
   const id = params.get('run')
@@ -32,7 +41,10 @@ export function ExecutionPanel() {
   const kept = useStore((s) => s.source === 'live' && s.history !== null)
   // Not in Postgres: with history on, a run purged after its retention is still in ClickHouse.
   const purged = id !== null && !e && watch === 'missing' && kept
-  const past = useHistory(`run ${id}`, () => call('GET /analytics/executions/{execution_id}', { execution_id: id ?? '' }), () => null, purged)
+  const read = useHistory(`run ${id}`, () => fromHistory(id ?? ''), () => null, purged, (answer) => (answer === null ? AGAIN : null))
+  const past = read.data === 'none' ? null : read.data
+  const historyKnown = useLevelKnown()
+  const historyUnread = useStore((s) => s.history_unread)
   const [asked, setAsked] = useState<{ of: string; what: Ask } | null>(null)
   // A question the reader left with the browser's Back is not asked again when the run is.
   const [askedAt, setAskedAt] = useState(id)
@@ -50,7 +62,7 @@ export function ExecutionPanel() {
         else p.delete(k)
       }
     })
-  const run = e ?? past.data?.execution
+  const run = e ?? past?.execution
   return (
     <Drawer
       open={id !== null}
@@ -83,15 +95,18 @@ export function ExecutionPanel() {
     >
       {e ? (
         <Body key={e.execution_id} e={e} unread={watch === 'unread'} set={set} act={act} ask={ask} asked={asked?.of === e.execution_id ? asked.what : null} />
-      ) : past.data ? (
-        <PastRun key={id} run={past.data} set={set} />
-      ) : watch === 'loading' || (purged && past.loading) ? (
+      ) : past ? (
+        <PastRun key={id} run={past} set={set} />
+      ) : watch === 'loading' || (watch === 'missing' && !historyKnown) || read.loading ? (
         <Skeleton rows={6} />
       ) : watch === 'unread' ? (
         <Unread failed />
+      ) : read.error || historyUnread ? (
+        <Empty title="The history could not be read">Postgres does not hold this run. The console keeps asking the history{read.error && `: ${read.error}`}</Empty>
       ) : (
         <Empty title={`No execution ${shortId(id ?? '')}`}>
-          {past.error ?? (kept ? 'It is not in Postgres and not in the history.' : 'It may belong to another environment, or the ID is mistyped.')}
+          {kept ? 'Neither Postgres nor the history holds it. It may be older than what the history keeps' : 'It may have been deleted: a finished run is kept for a limited time only'}. Or the ID is mistyped, or belongs to another
+          environment.
         </Empty>
       )}
     </Drawer>
@@ -104,6 +119,7 @@ function Body({ e, unread, set, act, ask, asked }: { e: Execution; unread: boole
   const view = viewOf(params)
   const errors = useErrorGroups(e)
   const list = useJobPage(e, view === 'jobs')
+  const failedJobs = <ErrorsTab e={e} errors={errors} ask={ask} set={set} />
   const runs = e.stats_read ? childTotal(e) + (e.parent_execution_id ? 1 : 0) : 0
   return (
     <>
@@ -132,8 +148,8 @@ function Body({ e, unread, set, act, ask, asked }: { e: Execution; unread: boole
           <JobsTab e={e} list={list} unread={unread} set={set} />
         </TabsContent>
         <TabsContent value="errors" className="grid gap-5" data-guide="run-panel">
-          <FailedRecords e={e} set={set} />
-          {(e.records_failed === 0 || e.jobs.failed > 0) && <ErrorsTab e={e} errors={errors} ask={ask} set={set} />}
+          <FailedRecords e={e} set={set} none={e.jobs.failed === 0 && failedJobs} />
+          {e.jobs.failed > 0 && failedJobs}
         </TabsContent>
         <TabsContent value="lineage" className="grid gap-5">
           <ChildrenTab e={e} unread={unread} />

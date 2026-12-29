@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { ago, errorHistory, execution, history, listedPipeline, pipelineHistory, type FakeApi } from '../../fake/api'
+import { ago, errorHistory, execution, history, historyJob, listedPipeline, pipelineHistory, purgedRun, type FakeApi } from '../../fake/api'
 import { expect, open, test, titled, toast } from '../fixtures'
 
 const section = (page: Page, name: string) => page.getByRole('region', { name, exact: true })
@@ -92,6 +92,24 @@ test.describe('The overview', () => {
     api.db.executions = [execution({ execution_id: 'e-one', jobs_failed: 1 })]
     await open(page, '/pipelines/orders_sync', server)
     await expect(page.locator('[data-slot=alert]')).toContainText(/1 job failed in the last run\s*See the errors/)
+  })
+
+  test('names the errors of a last run that only the history holds, and none it cannot know', async ({ page, api, server }) => {
+    const last = execution({ execution_id: 'e-hist-1', state: 'failed', total_jobs: 4, jobs_completed: 1, jobs_failed: 3, created_at: ago(60), completed_at: ago(59), error_message: '3 of 4 jobs failed; see /executions/e-hist-1/errors' })
+    const failed = ['TimeoutError', 'KeyError', 'KeyError'].map((error_type, i) => historyJob({ job_id: `j-${i}`, outcome: 'failed', error_type, error_message: `${error_type}: message ${i}` }))
+    api.db.executions = []
+    api.db.purged = [last]
+    api.db.history = history({ runs: { 'e-hist-1': { ...purgedRun(), jobs: failed } } })
+    await open(page, '/pipelines/orders_sync', server)
+    const alert = page.locator('[data-slot=alert]')
+    await expect(alert).toContainText(/3 jobs failed in the last run, most with KeyError\s*message 1\s*See the errors/)
+
+    // The history lost one of the three.
+    failed.pop()
+    await page.reload()
+    await expect(alert).toContainText(/3 jobs failed in the last run\s*See the errors/)
+    await expect.poll(() => api.sent('GET', /^\/analytics\/executions\/e-hist-1\/jobs$/).length).toBeGreaterThan(1)
+    await expect(alert).toContainText(/3 jobs failed in the last run\s*See the errors/)
   })
 })
 

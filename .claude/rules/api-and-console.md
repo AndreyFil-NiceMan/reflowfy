@@ -134,6 +134,9 @@ through `FORWARDED`, which reads a whole answer first).
   the tab is hidden; `state.pushed` is what stops the polling. An answer asked for before an event
   never overwrites it (`pushedSince`).
 - One execution that cannot be read (`live_feed_execution_failed`) ends only the streams open on it.
+- **A history read that failed is no answer**: say so and ask again (`again` of `useHistory`); only a
+  404 says that a run is not there. `history: null` alone is not "off" either: it is also not asked
+  yet (`history_asked`) or not answered (`history_unread`).
 - **The console never makes up a number.** While the manager is down it shows its last answer, and
   the Errors page says the day could not be read (`DayNotRead.tsx`). JSON goes through
   `ui/src/lib/exactJson.ts` (`parse`/`stringify`), never `JSON.parse`/`JSON.stringify`, wherever a
@@ -153,6 +156,9 @@ through `FORWARDED`, which reads a whole answer first).
 - **The console's parts are shadcn/ui** (`ui/src/components/ui`, on Base UI and Tailwind 4), for a
   PC screen only: read `ui/DESIGN.md` before changing a page. A library that adds a `<style>` at run
   time is blocked by the API's `style-src 'self'`; never loosen it.
+- A run's error types are what `/executions/{id}/errors` counts, or for a purged run (404) the failed
+  attempts of the history, and only when these are all of its failures (`useErrors` in `store.ts`).
+  `error_message` of a run is a summary: never read a type off it.
 - Map: `docs/features/live-updates.toml`. Tests: `tests/unit/test_live_feed.py`,
   `test_api_event_routes.py`; E2E `tests/e2e/test_live_updates.py` (stops the manager and Postgres);
   distributed `tests/e2e_distributed/test_live_updates.py`; `ui/tests/unit/liveUpdates.test.ts`.
