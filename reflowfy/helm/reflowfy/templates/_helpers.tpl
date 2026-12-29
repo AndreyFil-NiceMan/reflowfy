@@ -215,7 +215,7 @@ protocols of the setting need SASL, and its default is one of them.
 {{- end }}
 
 {{/*
-Kafka's security variables, shared by reflow-manager and worker deployments. With SASL,
+Kafka's security variables, part of `reflowfy.kafka.env`. With SASL,
 username and password are read from the Kafka SASL secret; protocol and mechanism are plain
 config values.
 */}}
@@ -238,6 +238,22 @@ config values.
     secretKeyRef:
       name: {{ include "reflowfy.kafka.secretName" . }}
       key: {{ include "reflowfy.kafka.passwordKey" . }}
+{{- end }}
+{{- end }}
+
+{{/*
+Every Kafka variable of the services that connect to it: the worker reads the topic in the group,
+the manager's health report asks how far that same group is behind.
+*/}}
+{{- define "reflowfy.kafka.env" -}}
+- name: KAFKA_BOOTSTRAP_SERVERS
+  value: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
+- name: KAFKA_TOPIC
+  value: {{ include "reflowfy.kafka.topic" . | quote }}
+- name: KAFKA_GROUP_ID
+  value: {{ include "reflowfy.kafka.groupId" . | quote }}
+{{- with include "reflowfy.kafka.securityEnv" . }}
+{{ . }}
 {{- end }}
 {{- end }}
 

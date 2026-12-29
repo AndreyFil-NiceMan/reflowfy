@@ -14,13 +14,7 @@
             - name: PORT
               value: "8001"
             {{- include "reflowfy.database.env" . | nindent 12 }}
-            - name: KAFKA_BOOTSTRAP_SERVERS
-              value: {{ include "reflowfy.kafka.bootstrapServers" . | quote }}
-            - name: KAFKA_TOPIC
-              value: {{ include "reflowfy.kafka.topic" . | quote }}
-            {{- with include "reflowfy.kafka.securityEnv" . }}
-            {{- . | nindent 12 }}
-            {{- end }}
+            {{- include "reflowfy.kafka.env" . | nindent 12 }}
             - name: PIPELINE_MODULE
               value: {{ .Values.reflowManager.pipelineModule | quote }}
             - name: LOG_LEVEL
