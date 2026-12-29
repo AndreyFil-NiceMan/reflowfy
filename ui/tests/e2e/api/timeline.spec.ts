@@ -42,6 +42,8 @@ async function show(page: Page, api: FakeApi, server: Served, runs: ExecutionRow
   api.db.executions = runs
   await open(page, route, server)
   if (runs.length) await expect(page.locator('.rt-bar').first()).toBeVisible()
+  // That note takes a line of its own: the rows move up when it goes.
+  await expect(timeline(page)).not.toContainText('reading older runs')
 }
 
 /** Where a time is on the axis, in page pixels, in a view from `from` to `to`. */
@@ -293,9 +295,6 @@ test.describe('a run as a bar', () => {
   test('is told about above the pointer low on the page, and inside its right edge', async ({ page, api, server }) => {
     const names = Array.from({ length: 16 }, (_, i) => `p${String(i).padStart(2, '0')}`)
     await show(page, api, server, names.map((n) => run(n, 40, null, { pipeline_name: n })))
-    // Read to the end: the bars move while the caption says that older runs are read.
-    await expect(timeline(page)).toContainText('in view')
-    await expect(timeline(page)).not.toContainText('reading older runs')
     await bar(page, 'p15').scrollIntoViewIfNeeded()
     await page.evaluate(() => window.scrollTo(0, 0))
     // The lowest bar that is on the screen.
