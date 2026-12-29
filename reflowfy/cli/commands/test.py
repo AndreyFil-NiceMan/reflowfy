@@ -709,11 +709,12 @@ def register(app: typer.Typer) -> None:
             console.print(f"[red]❌ {escape(error_text(problem))}[/red]")
         if refused:
             raise typer.Exit(2)
-        if save_path is not None:
+        if save_fixture is not None and save_path is not None:
             record_fixture_file(
                 resolved,
                 params,
                 save_path,
+                save_fixture,
                 opts,
                 redact=split_fields(redact),
                 ignore=split_fields(ignore),
@@ -833,6 +834,7 @@ def record_fixture_file(
     pipeline: "AbstractPipeline[Any]",
     params: Dict[str, Any],
     path: Path,
+    typed: str,
     opts: TestOptions,
     *,
     redact: List[str],
@@ -840,7 +842,8 @@ def record_fixture_file(
     freeze_steps: List[str],
     max_body_kb: int,
 ) -> None:
-    """``--save-fixture``: run against the real source and write the run to ``path``."""
+    """``--save-fixture``: run against the real source and write the run to ``path``,
+    which the user gave as ``typed``."""
     from reflowfy.testing.cassette import FixtureError
     from reflowfy.testing.fixtures import record_fixture
 
@@ -888,7 +891,10 @@ def record_fixture_file(
         "(--redact masks fields).[/yellow]"
     )
     console.print(
-        f"[dim]Replay it offline: pytest, or reflowfy test {pipeline.name} --fixture {path}[/dim]"
+        f"Replay it offline: pytest, or reflowfy test {pipeline.name} --fixture {typed}",
+        style="dim",
+        markup=False,
+        soft_wrap=True,
     )
 
 

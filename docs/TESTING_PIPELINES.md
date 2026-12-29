@@ -236,7 +236,7 @@ def test_something_else_on_the_same_data():
     assert all(r["tax"] > 0 for r in result.sent)
 ```
 
-Fixture files in other directories:
+Fixture files in other directories (names always go to `tests/fixtures`, so keep it in the list):
 
 ```toml
 [tool.pytest.ini_options]

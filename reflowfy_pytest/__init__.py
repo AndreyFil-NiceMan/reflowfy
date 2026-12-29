@@ -20,11 +20,15 @@ coverage run.
 
 import json
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, List, Optional
 
 import pytest
 
 DEFAULT_FIXTURE_DIRS = ["tests/fixtures"]
+
+#: Folders pytest does not look in by default that a pipeline, or a folder of pipelines, can be
+#: called. A fixture saved by name is kept in a folder called the same.
+SKIPPED_BY_PYTEST = {"build", "dist", "venv", "node_modules", "CVS", "_darcs"}
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -61,17 +65,29 @@ def is_broken_json(path: Path) -> bool:
     return False
 
 
+def _in_fixture_dirs(path: Path, config: pytest.Config) -> bool:
+    try:
+        names = config.getini("reflowfy_fixtures")
+    except ValueError:  # registered after the options were parsed (a conftest did it)
+        names = DEFAULT_FIXTURE_DIRS
+    directories: List[Path] = [(config.rootpath / name).resolve() for name in names]
+    return any(directory in path.resolve().parents for directory in directories)
+
+
+def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> Optional[bool]:
+    """Look in ``tests/fixtures/build`` too: the fixtures of a pipeline called ``build`` were
+    never run, and nothing said so. What the user leaves out with ``--ignore`` stays out."""
+    if collection_path.name not in SKIPPED_BY_PYTEST:
+        return None
+    if config.getoption("ignore") or config.getoption("ignore_glob"):
+        return None
+    return False if _in_fixture_dirs(collection_path, config) else None
+
+
 def pytest_collect_file(file_path: Path, parent: pytest.Collector) -> Optional[pytest.Collector]:
     if file_path.suffix != ".json":
         return None
-    root = parent.config.rootpath
-    try:
-        names = parent.config.getini("reflowfy_fixtures")
-    except ValueError:  # registered after the options were parsed (a conftest did it)
-        names = DEFAULT_FIXTURE_DIRS
-    directories = [(root / name).resolve() for name in names]
-    resolved = file_path.resolve()
-    if not any(directory in resolved.parents for directory in directories):
+    if not _in_fixture_dirs(file_path, parent.config):
         return None
     if not is_fixture_file(file_path) and not is_broken_json(file_path):
         return None

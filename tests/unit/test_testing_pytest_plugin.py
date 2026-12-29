@@ -129,6 +129,20 @@ def test_a_fixture_file_that_does_not_parse_fails_instead_of_vanishing(project: 
     assert "is not valid JSON" in result.stdout
 
 
+def test_a_folder_called_build_is_looked_in(project: Path):
+    """pytest leaves folders called build and dist out, so a pipeline called so lost its tests."""
+    for folder in ("tests/fixtures/dist/build", "tests/build"):
+        (project / folder).mkdir(parents=True)
+        (project / folder / "eu.json").write_text('{"reflowfy_fixture": 1, "pipel')
+
+    found = pytest_in(project, "-q", "tests")
+
+    assert "FAILED tests/fixtures/dist/build/eu.json::test_fixture[eu]" in found.stdout
+    assert "FAILED tests/build" not in found.stdout
+    left_out = pytest_in(project, "-q", "tests", "--ignore", "tests/fixtures/dist")
+    assert "eu.json" not in left_out.stdout, left_out.stdout
+
+
 def test_is_broken_json(tmp_path: Path):
     def write(name: str, text: str) -> Path:
         path = tmp_path / name

@@ -14,17 +14,31 @@ unit = [
     "tests/unit/test_cli_test_command.py::TestFixtureNames::test_what_is_no_name_is_refused",
     "tests/unit/test_cli_test_command.py::TestFixtureNames::test_a_name_needs_the_project",
 ]
-e2e = ["tests/e2e/cli/test_fixture_names.py::test_a_name_is_kept_where_the_pipeline_is"]
-guards = { "tests/unit/test_cli_test_command.py::TestFixtureNames::test_a_path_is_used_as_it_is" = "every command and CI script that gives a path must work as it did" }
+e2e = [
+    "tests/e2e/cli/test_fixture_names.py::test_a_name_is_kept_where_the_pipeline_is",
+    "tests/e2e/cli/test_fixture_names.py::test_what_is_no_name_is_refused_and_a_name_needs_the_project",
+    "tests/e2e/cli/test_fixture_names.py::test_update_fixture_needs_a_fixture",
+]
+guards = { "tests/e2e/cli/test_fixture_names.py::test_update_fixture_needs_a_fixture" = "the refusal was there; only its wording says name now", "tests/unit/test_cli_test_command.py::TestFixtureNames::test_a_path_is_used_as_it_is" = "every command and CI script that gives a path must work as it did" }
 
 [cover.observability]
 none = "a command on the author's machine writes a file and prints its path; no run, job or service is involved"
 
 [[cover]]
+what = "pytest runs the fixtures of a pipeline, or a folder of pipelines, called build, dist or venv: it looks in no folder called so by default"
+crosses = "nothing"
+source = ["reflowfy_pytest/__init__.py"]
+unit = ["tests/unit/test_testing_pytest_plugin.py::test_a_folder_called_build_is_looked_in"]
+e2e = ["tests/e2e/cli/test_fixture_names.py::test_the_fixtures_of_a_pipeline_called_build_are_run"]
+
+[cover.observability]
+none = "pytest on the author's machine collects a file and names it as a test; no run, job or service is involved"
+
+[[cover]]
 what = "The folder of a pipeline is worked out in one place, for its run route and its fixtures; hints name a fixture by name"
 crosses = "nothing"
 refactor = "pipeline_folder moved from the API to core unchanged; the rest is text of comments and docstrings"
-source = ["reflowfy/api/app.py", "reflowfy/api/routes.py", "reflowfy/core/pipeline_discovery.py", "reflowfy/cli/commands/new_cmd.py", "reflowfy/testing/__init__.py", "reflowfy/testing/fixtures.py", "reflowfy_pytest/__init__.py"]
+source = ["reflowfy/api/app.py", "reflowfy/api/routes.py", "reflowfy/core/pipeline_discovery.py", "reflowfy/cli/commands/new_cmd.py", "reflowfy/testing/__init__.py", "reflowfy/testing/fixtures.py"]
 unit = ["tests/unit/test_api_routes_unit.py::TestPipelineFolders::test_folder_is_relative_to_the_pipeline_module"]
 
 [cover.observability]

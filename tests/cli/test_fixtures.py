@@ -107,6 +107,7 @@ def test_a_name_is_kept_where_the_pipeline_is(project):
     saved = project.cli("test", "fixtured", "--save-fixture", "eu", *options)
     assert saved.code == 0, str(saved)
     assert "tests/fixtures/shop/sales/fixtured/eu.json" in saved.out
+    assert "reflowfy test fixtured --fixture eu\n" in saved.out
     in_src = project.path / "src"
     again = project.cli("test", "fixtured", "--save-fixture", "v1.2", *options, cwd=in_src)
     assert again.code == 0, str(again)
@@ -122,6 +123,42 @@ def test_a_name_is_kept_where_the_pipeline_is(project):
 
     tests = project.pytest("tests/fixtures")
     assert "2 passed" in tests.out, str(tests)
+
+
+def test_the_fixtures_of_a_pipeline_called_build_are_run(project):
+    """pytest looks in no folder called build or dist, unless it is told to."""
+    named = PIPELINE.replace('"fixtured"', '"build"')
+    project.write_pipeline("builds", named, folder="pipelines/dist")
+    saved = project.cli("test", "build", "--no-input", "--save-fixture", "eu", *GOOD)
+    assert saved.code == 0, str(saved)
+
+    assert "1 passed" in project.pytest("tests/fixtures").out
+    left_out = project.pytest("tests/fixtures", "--ignore", "tests/fixtures/dist")
+    assert "no tests ran" in left_out.out, str(left_out)
+
+
+def test_what_is_no_name_is_refused_and_a_name_needs_the_project(proj, tmp_path):
+    odd = proj.cli("test", "fixtured", "--no-input", "--save-fixture", "a b")
+    assert odd.code == 2, str(odd)
+    assert "is not a fixture name" in odd.out
+
+    lost = proj.cli(
+        "test", "fixtured.py", "--no-input", "--save-fixture", "eu", cwd=proj.path / "src/pipelines"
+    )
+    assert lost.code == 1, str(lost)
+    assert "not the root of a Reflowfy project" in lost.out
+    assert not list((proj.path / "src").rglob("eu.json"))
+
+    # A file from outside the project has no folder in it.
+    outside = tmp_path / "loose.py"
+    text = PIPELINE.replace('"fixtured"', '"loose"')
+    for step in ("stamp", "roll", "shout"):
+        text = text.replace(step, f"loose_{step}")
+    outside.write_text(text)
+    options = ("--ignore", "processed_at", "--freeze-step", "loose_roll")
+    kept = proj.cli("test", str(outside), "--no-input", "--save-fixture", "eu", *options)
+    assert kept.code == 0, str(kept)
+    assert (proj.path / "tests/fixtures/loose/eu.json").is_file()
 
 
 def test_update_fixture_needs_a_fixture(proj):
