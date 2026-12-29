@@ -6,11 +6,12 @@ import {
   DEFAULT_RANGE,
   MIN,
   QUICK,
-  SHORTEST,
   clampWindow,
   floorTo,
+  isClosest,
   rangeFromSearch,
   rangeToSearch,
+  sameRange,
   windowOf,
   zoomed,
   type Range,
@@ -93,6 +94,8 @@ export function useTimeRange(now: number, reach: number): TimeRange {
   })
 
   const go = useCallback((next: Range, quiet = false) => {
+    // At the edge of what can be shown, or as close as it gets: there is no step to take back.
+    if (sameRange(next, latest.current.range)) return
     const t = Date.now()
     if (!quiet || t - quietAt.current > 800) {
       const { range: before } = latest.current
@@ -105,7 +108,7 @@ export function useTimeRange(now: number, reach: number): TimeRange {
   }, [])
   const show = useCallback(
     (w: Window, quiet?: boolean) => {
-      const [from, to] = clampWindow(w, latest.current.now, latest.current.reach)
+      const [from, to] = clampWindow(w, floorTo(latest.current.now, MIN), latest.current.reach)
       go({ from, to }, quiet)
     },
     [go],
@@ -300,7 +303,7 @@ export function TimeRangeBar({ time, history }: { time: TimeRange; history: bool
           </Button>
         </Tip>
         <Tip text="Zoom in">
-          <Button type="button" variant="outline" size="icon" aria-label="Zoom in" disabled={to - from <= SHORTEST * 1.01} onClick={() => time.zoom(0.5)}>
+          <Button type="button" variant="outline" size="icon" aria-label="Zoom in" disabled={isClosest(time.window)} onClick={() => time.zoom(0.5)}>
             <Plus aria-hidden="true" />
           </Button>
         </Tip>
