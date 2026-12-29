@@ -546,6 +546,8 @@ describe('the bars and numbers of a row', () => {
   })
 
   it('draw a block of runs that were all cancelled as cancelled', async () => {
+    // Runs are put in one block by the clock's own minutes: these must not lie on both sides of one's edge.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 17, 12, 3) })
     const api = fakeApi()
     const block = (pipeline_name: string, states: ('cancelled' | 'completed')[]) =>
       states.map((state, i) => execution({ execution_id: `${pipeline_name}-${i}`, pipeline_name, state, created_at: ago(60 + i / 50), completed_at: ago(60 + i / 50 - 0.01), total_jobs: 4, jobs_completed: 0 }))
@@ -557,6 +559,7 @@ describe('the bars and numbers of a row', () => {
     await waitFor(() => expect(bar('orders_sync')).toHaveClass('rt-cancelled'))
     expect(bar('orders_sync')).toHaveAccessibleName(/, 0 failed, \d+ cancelled\. Zoom in on them$/)
     expect(bar('enrich_users')).toHaveClass('rt-completed')
+    vi.useRealTimers()
   })
 })
 
