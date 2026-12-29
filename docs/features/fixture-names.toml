@@ -1,0 +1,39 @@
+feature = "`reflowfy test --save-fixture eu`: a fixture is saved and replayed by its name"
+no_plan = "a small addition to a flag that is there: a name beside a path; the user saw the design and approved it on 2026-12-29"
+
+[[cover]]
+what = """--save-fixture and --fixture take a name, kept as
+tests/fixtures/<the pipeline's folder>/<pipeline>/<name>.json of the project, from its root and
+from inside src/. A value with a slash or ending in .json is a path, as before. A name whose
+folder pytest skips by default (build, dist, venv) is refused: nothing would run that fixture."""
+crosses = "nothing"
+source = ["reflowfy/cli/commands/preview_inputs.py", "reflowfy/cli/commands/test.py", "reflowfy/cli/project.py"]
+unit = [
+    "tests/unit/test_cli_test_command.py::TestFixtureNames::test_a_name_goes_where_the_pipeline_is",
+    "tests/unit/test_cli_test_command.py::TestFixtureNames::test_a_pipeline_at_the_top_has_no_folder",
+    "tests/unit/test_cli_test_command.py::TestFixtureNames::test_a_path_is_used_as_it_is",
+    "tests/unit/test_cli_test_command.py::TestFixtureNames::test_what_is_no_name_is_refused",
+    "tests/unit/test_cli_test_command.py::TestFixtureNames::test_a_name_needs_the_project",
+    "tests/unit/test_cli_test_command.py::TestFixtureNames::test_a_name_pytest_would_not_find_is_refused",
+]
+e2e = [
+    "tests/e2e/cli/test_fixture_names.py::test_a_name_is_kept_where_the_pipeline_is",
+    "tests/e2e/cli/test_fixture_names.py::test_what_is_no_name_is_refused_and_a_name_needs_the_project",
+    "tests/e2e/cli/test_fixture_names.py::test_a_name_pytest_would_not_find_is_refused",
+    "tests/e2e/cli/test_fixture_names.py::test_update_fixture_needs_a_fixture",
+    "tests/e2e/cli/test_fixture_names.py::test_a_path_is_used_as_it_is",
+]
+guards = { "tests/e2e/cli/test_fixture_names.py::test_a_path_is_used_as_it_is" = "every command and CI script that gives a path must work as it did", "tests/e2e/cli/test_fixture_names.py::test_update_fixture_needs_a_fixture" = "the refusal was there; only its wording says name now", "tests/unit/test_cli_test_command.py::TestFixtureNames::test_a_path_is_used_as_it_is" = "every command and CI script that gives a path must work as it did" }
+
+[cover.observability]
+none = "a command on the author's machine writes a file and prints its path; no run, job or service is involved"
+
+[[cover]]
+what = "The folder of a pipeline is worked out in one place, for its run route and its fixtures; hints name a fixture by name"
+crosses = "nothing"
+refactor = "pipeline_folder moved from the API to core unchanged; the rest is text of comments and docstrings"
+source = ["reflowfy/api/app.py", "reflowfy/api/routes.py", "reflowfy/core/pipeline_discovery.py", "reflowfy/cli/commands/new_cmd.py", "reflowfy/testing/__init__.py", "reflowfy/testing/fixtures.py", "reflowfy_pytest/__init__.py"]
+unit = ["tests/unit/test_api_routes_unit.py::TestPipelineFolders::test_folder_is_relative_to_the_pipeline_module"]
+
+[cover.observability]
+none = "pure refactor: no new outcome or decision to observe"

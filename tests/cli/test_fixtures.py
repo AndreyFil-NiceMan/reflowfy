@@ -98,6 +98,80 @@ def test_a_changed_step_fails_the_replay_with_a_diff_until_updated(proj):
     assert proj.cli("test", "fixtured", "--fixture", FIXTURE).code == 0
 
 
+def test_a_name_is_kept_where_the_pipeline_is(project):
+    """`--save-fixture eu`: no path to type, in the root and inside src/ alike."""
+    options = ("--no-input", *GOOD)
+    project.write_pipeline("sales_file", PIPELINE, folder="pipelines/shop/sales")
+    fixtures = project.path / "tests/fixtures"
+
+    saved = project.cli("test", "fixtured", "--save-fixture", "eu", *options)
+    assert saved.code == 0, str(saved)
+    assert "tests/fixtures/shop/sales/fixtured/eu.json" in saved.out
+    assert "reflowfy test fixtured --fixture eu\n" in saved.out
+    in_src = project.path / "src"
+    again = project.cli("test", "fixtured", "--save-fixture", "v1.2", *options, cwd=in_src)
+    assert again.code == 0, str(again)
+    kept = sorted(p.relative_to(fixtures).as_posix() for p in fixtures.rglob("*.json"))
+    assert kept == ["shop/sales/fixtured/eu.json", "shop/sales/fixtured/v1.2.json"]
+
+    for cwd in (project.path, in_src):
+        replay = project.cli("test", "fixtured", "--fixture", "eu", cwd=cwd)
+        assert replay.code == 0, str(replay)
+        assert "shop/sales/fixtured/eu.json" in replay.out
+    updated = project.cli("test", "fixtured", "--fixture", "eu", "--update-fixture")
+    assert updated.code == 0, str(updated)
+
+    tests = project.pytest("tests/fixtures")
+    assert "2 passed" in tests.out, str(tests)
+
+
+def test_a_name_pytest_would_not_find_is_refused(project):
+    """pytest looks in no folder called build or dist: saved there, nothing would run it."""
+    named = PIPELINE.replace('"fixtured"', '"builds"')
+    project.write_pipeline("builds", named, folder="pipelines/dist")
+    save = ("test", "builds", "--no-input", *GOOD, "--save-fixture")
+
+    refused = project.cli(*save, "eu")
+    assert refused.code == 2, str(refused)
+    assert "pytest does not look in folders called 'dist'" in refused.out
+    assert not list((project.path / "tests").rglob("eu.json"))
+
+    # The path it offers is the pipeline's own, and pytest finds it, from src/ too.
+    for cwd, path in (
+        (project.path, "tests/fixtures/builds_eu.json"),
+        (project.path / "src", "../tests/fixtures/builds_eu.json"),
+    ):
+        offered = project.cli(*save, "eu", cwd=cwd)
+        assert offered.out.rstrip().endswith(f"e.g. {path}"), str(offered)
+        assert project.cli(*save, path, cwd=cwd).code == 0
+        assert "1 passed" in project.pytest("tests/fixtures").out
+        (project.path / "tests/fixtures/builds_eu.json").unlink()
+
+
+def test_what_is_no_name_is_refused_and_a_name_needs_the_project(proj, tmp_path):
+    odd = proj.cli("test", "fixtured", "--no-input", "--save-fixture", "a b")
+    assert odd.code == 2, str(odd)
+    assert "is not a fixture name" in odd.out
+
+    lost = proj.cli(
+        "test", "fixtured.py", "--no-input", "--save-fixture", "eu", cwd=proj.path / "src/pipelines"
+    )
+    assert lost.code == 1, str(lost)
+    assert "not the root of a Reflowfy project" in lost.out
+    assert not list((proj.path / "src").rglob("eu.json"))
+
+    # A file from outside the project has no folder in it.
+    outside = tmp_path / "loose.py"
+    text = PIPELINE.replace('"fixtured"', '"loose"')
+    for step in ("stamp", "roll", "shout"):
+        text = text.replace(step, f"loose_{step}")
+    outside.write_text(text)
+    options = ("--ignore", "processed_at", "--freeze-step", "loose_roll")
+    kept = proj.cli("test", str(outside), "--no-input", "--save-fixture", "eu", *options)
+    assert kept.code == 0, str(kept)
+    assert (proj.path / "tests/fixtures/loose/eu.json").is_file()
+
+
 def test_update_fixture_needs_a_fixture(proj):
     result = proj.cli("test", "fixtured", "--no-input", "--update-fixture")
     assert result.code == 2, str(result)

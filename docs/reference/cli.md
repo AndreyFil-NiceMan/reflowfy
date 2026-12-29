@@ -33,7 +33,7 @@ Fetches a capped sample through the same execution core the worker uses, applies
 | `--no-input` | Never prompt; fail on a missing required parameter. |
 | `--json` | Machine-readable report on stdout; pipeline prints go to stderr. |
 | `--fail-fast` | On a push pipeline, stop at the first failed job. |
-| `--save-fixture FILE`, `--fixture FILE`, `--update-fixture` | Record, replay and refresh a fixture of the run. |
+| `--save-fixture NAME`, `--fixture NAME`, `--update-fixture` | Record, replay and refresh a fixture of the run. A name is kept as `tests/fixtures/<folder>/<pipeline>/<name>.json`, `<folder>` being where the pipeline is under `pipelines/`; a value with a slash or ending in `.json` is a path. |
 | `--redact`, `--ignore`, `--freeze-step`, `--max-body-kb` | Fixture controls: hide values, ignore fields, freeze a step's recorded output, cap stored bodies. |
 | `--follow-starts / --no-follow-starts` | Run the children of `start_pipeline` and `pipeline_destination` (default) or only list them. |
 

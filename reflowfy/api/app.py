@@ -17,7 +17,11 @@ from reflowfy.contracts import ApiConfig, PipelineList
 from reflowfy.core.api_auth import api_token, auth_headers, install_api_auth
 from reflowfy.core.request_checks import install_request_checks
 from reflowfy.core.registry import pipeline_registry
-from reflowfy.core.pipeline_discovery import discover_and_load_pipelines, project_problems
+from reflowfy.core.pipeline_discovery import (
+    discover_and_load_pipelines,
+    pipeline_folder,
+    project_problems,
+)
 from reflowfy.core.secrets import mask_error_text
 from reflowfy.observability import (  # noqa: F401  (register families)
     metrics as _metrics,  # pyright: ignore[reportUnusedImport]
@@ -29,7 +33,7 @@ from reflowfy.contracts.requests import SHORT_FORWARD_TIMEOUT_SECONDS
 from reflowfy.api.gzipped import GzippedRoute
 from reflowfy.api.manager_client import manager_url
 from reflowfy.api.run_client import RunClient
-from reflowfy.api.routes import create_pipeline_routes, pipeline_folder, pipeline_route_base
+from reflowfy.api.routes import create_pipeline_routes, pipeline_route_base
 from reflowfy.api.manager_proxy import router as manager_router
 from reflowfy.api.event_routes import router as event_router
 from reflowfy.api.execution_routes import router as execution_router

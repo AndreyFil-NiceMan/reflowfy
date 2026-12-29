@@ -17,9 +17,9 @@ from reflowfy.api.routes import (
     _choice_from_text,
     _create_run_route,
     create_pipeline_routes,
-    pipeline_folder,
 )
 from reflowfy.core.abstract_pipeline import PipelineParameter
+from reflowfy.core.pipeline_discovery import pipeline_folder
 from reflowfy.api.run_client import AcceptedRun, ManagerFailed, RunClient, RunRefused
 
 

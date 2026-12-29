@@ -157,7 +157,7 @@ Run the pipeline once against the real source and save the run:
 
 ```bash
 reflowfy test orders -p region=eu --limit 50 \
-    --save-fixture tests/fixtures/orders_eu.json \
+    --save-fixture eu \
     --redact customer.email
 ```
 
@@ -165,9 +165,17 @@ Nothing is sent to the destination. The file now holds the input, what every
 outside call answered, and the expected output, so it is a test:
 
 ```bash
-pytest                                      # tests/fixtures/orders_eu.json::test_fixture[orders_eu]
-reflowfy test orders --fixture tests/fixtures/orders_eu.json     # the same check, from the CLI
+pytest                                      # tests/fixtures/orders/eu.json::test_fixture[eu]
+reflowfy test orders --fixture eu     # the same check, from the CLI
 ```
+
+You give a name, and the file goes where the pipeline is: `eu` of the pipeline `orders` in
+`src/pipelines/sales/orders.py` is `tests/fixtures/sales/orders/eu.json`, and in
+`src/pipelines/orders.py` it is `tests/fixtures/orders/eu.json`. Missing folders are created, and two
+pipelines can each have an `eu`. When you move a pipeline to another folder, move its fixtures too:
+pytest still runs them where they were, but the name no longer finds them. A value with a slash
+or ending in `.json` is a path, used as it is. For a pipeline or folder called `build`, `dist`, `venv` or `node_modules`,
+which pytest does not look in, a name is refused: give a path.
 
 A replay is offline. The source is never built, a request that is not in the file
 fails the test, and nothing is sent. It keeps passing after the source has dropped
@@ -176,7 +184,7 @@ the data.
 When the pipeline's output changes, the test fails with what changed:
 
 ```
-pipeline 'orders' no longer matches its fixture (tests/fixtures/orders_eu.json):
+pipeline 'orders' no longer matches its fixture (tests/fixtures/orders/eu.json):
   job 0, record 3: tax: 2.0 → 2.2
 ```
 
@@ -184,15 +192,15 @@ If the change is intended, recompute the expected output from the saved input
 (no real system involved) and review the file's diff:
 
 ```bash
-reflowfy test orders --fixture tests/fixtures/orders_eu.json --update-fixture
+reflowfy test orders --fixture eu --update-fixture
 ```
 
 ### Flags
 
 | | |
 |---|---|
-| `--save-fixture FILE` | record this run. Uses `--limit`, `-p` and the other `reflowfy test` options |
-| `--fixture FILE` | replay offline and compare; exits 1 on a difference |
+| `--save-fixture NAME` | record this run. Uses `--limit`, `-p` and the other `reflowfy test` options |
+| `--fixture NAME` | replay offline and compare; exits 1 on a difference |
 | `--update-fixture` | with `--fixture`: rewrite the expected output |
 | `--redact a,b.c` | mask fields in the file (see below) |
 | `--ignore a,b` | leave fields out of the comparison |
@@ -222,14 +230,14 @@ on replay; the step's own logic is then not exercised, the rest of the pipeline 
 from reflowfy.testing import load_fixture, run_fixture, run_pipeline
 
 def test_orders_eu():
-    run_fixture("tests/fixtures/orders_eu.json")             # replay + compare
+    run_fixture("tests/fixtures/orders/eu.json")             # replay + compare
 
 def test_something_else_on_the_same_data():
-    result = run_fixture("tests/fixtures/orders_eu.json", check=False)
+    result = run_fixture("tests/fixtures/orders/eu.json", check=False)
     assert all(r["tax"] > 0 for r in result.sent)
 ```
 
-Fixture files in other directories:
+Fixture files in other directories (names always go to `tests/fixtures`, so keep it in the list):
 
 ```toml
 [tool.pytest.ini_options]

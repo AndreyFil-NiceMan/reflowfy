@@ -1829,3 +1829,66 @@ class TestErrorsQuoteNoPassword:
         # Unlike in a log: the line that failed is what the author is looking for.
         said = 'syntax error at or near "FORM"\nLINE 1: SELECT * FORM orders'
         assert report_mod.describe_error(ValueError(said))["message"] == said
+
+
+class TestFixtureNames:
+    """``--save-fixture eu`` / ``--fixture eu``: a name, kept where the pipeline is."""
+
+    @pytest.fixture(autouse=True)
+    def project(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("PIPELINE_MODULE", "pipelines")
+        root = tmp_path / "proj"
+        (root / "src" / "pipelines" / "sales").mkdir(parents=True)
+        monkeypatch.chdir(root)
+        return root
+
+    def _nested(self, name: str, module: str = "pipelines.sales.some_file") -> None:
+        type(_pipeline(name, destination=console_destination())).__module__ = module
+
+    def test_a_name_goes_where_the_pipeline_is(self, project, monkeypatch):
+        self._nested("cli_named")
+        monkeypatch.chdir(project / "src")
+
+        saved = invoke("cli_named", "--no-input", "--save-fixture", "eu.v2")
+
+        assert saved.exit_code == 0, saved.output
+        assert (project / "tests/fixtures/sales/cli_named/eu.v2.json").is_file()
+        monkeypatch.chdir(project)
+        assert "Matches" in invoke("cli_named", "--fixture", "eu.v2").output
+
+    def test_a_pipeline_at_the_top_has_no_folder(self, project):
+        self._nested("cli_top", module="pipelines.some_file")
+        saved = invoke("cli_top", "--no-input", "--save-fixture", "eu")
+        assert saved.exit_code == 0, saved.output
+        assert (project / "tests/fixtures/cli_top/eu.json").is_file()
+
+    @pytest.mark.parametrize("path", ["./eu", "eu.json", "own/eu"])
+    def test_a_path_is_used_as_it_is(self, project, path):
+        self._nested("cli_pathed")
+        assert invoke("cli_pathed", "--no-input", "--save-fixture", path).exit_code == 0
+        assert (project / path).is_file()
+
+    @pytest.mark.parametrize("name", ["", "..", "a b", "-x"])
+    def test_what_is_no_name_is_refused(self, project, name):
+        self._nested("cli_misnamed")
+        result = invoke("cli_misnamed", "--no-input", f"--save-fixture={name}")
+        assert result.exit_code == 2 and "is not a fixture name" in result.output
+        assert not (project / "tests").exists()
+
+    @pytest.mark.parametrize(
+        ("name", "module"), [("build", "pipelines.x"), ("cli_unseen", "pipelines.a.dist.x")]
+    )
+    def test_a_name_pytest_would_not_find_is_refused(self, project, name, module):
+        """pytest looks in no folder called build or dist: saved there, nothing would run it."""
+        self._nested(name, module=module)
+        result = invoke(name, "--no-input", "--save-fixture", "eu")
+        assert result.exit_code == 2 and "pytest does not look in folders" in result.output
+        assert not (project / "tests").exists()
+
+    def test_a_name_needs_the_project(self, project, monkeypatch):
+        """In src/pipelines the pipeline's folder is not known: no second tests/ is made."""
+        self._nested("cli_lost")
+        monkeypatch.chdir(project / "src" / "pipelines")
+        result = invoke("cli_lost", "--no-input", "--save-fixture", "eu")
+        assert result.exit_code == 1 and "not the root" in result.output
+        assert not list(project.rglob("*.json"))

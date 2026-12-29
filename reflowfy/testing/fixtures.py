@@ -1,6 +1,6 @@
 """Fixtures: one real run of a pipeline, saved to a file a test replays offline.
 
-``reflowfy test <pipeline> --save-fixture tests/fixtures/x.json`` runs the pipeline
+``reflowfy test <pipeline> --save-fixture x`` runs the pipeline
 against its real source and writes down three things:
 
 - **the input**: the params, and the records each job fetched;

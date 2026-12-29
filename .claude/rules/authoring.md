@@ -91,7 +91,7 @@ call this on startup. In E2E, `PIPELINE_MODULE` is overridden to `tests.e2e.test
 
 **Subfolders show in Swagger.** A pipeline in `pipelines/bob1_pipeline/pipeline1.py` gets its run
 route at `/pipelines/bob1_pipeline/<name>/run`, grouped under a `bob1_pipeline` Swagger tag (the
-folder alone, no `pipelines/` prefix) (`api/routes.py` `pipeline_folder`, from the class's
+folder alone, no `pipelines/` prefix) (`core/pipeline_discovery.py` `pipeline_folder`, from the class's
 `__module__` relative to `PIPELINE_MODULE`). There is no flat alias: a pipeline answers only on its
 folder path. Pipeline names stay globally unique; the folder is only for display and URLs. `GET
 /pipelines` reports `folder` and `run_path`. There is no per-pipeline `GET …/status` route
