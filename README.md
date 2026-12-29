@@ -747,7 +747,7 @@ Services are configured with environment variables. The ones you are most likely
 |---|---|---|---|
 | `DATABASE_URL` | manager, worker | — | PostgreSQL connection |
 | `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_TOPIC` | manager, worker | `reflow.jobs` topic | Kafka (plus `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_*`) |
-| `KAFKA_GROUP_ID` | worker | `reflowfy-workers` | consumer group |
+| `KAFKA_GROUP_ID` | manager, worker | `reflowfy-workers` | the workers' consumer group; the manager reports its lag |
 | `EXECUTION_MODE` | manager | `distributed` | `local` runs jobs in-process, without Kafka |
 | `PIPELINE_MODULE` | all | `pipelines` | where pipelines are discovered |
 | `REFLOWFY_API_TOKEN` | API, manager | unset | bearer token required on every route but `/health`, `/metrics` |

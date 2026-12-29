@@ -6,10 +6,11 @@ what = """The chart gives the manager and the workers the same Kafka variables, 
 the manager's health report asked about the default group, which a Kafka with ACLs refuses"""
 crosses = "nothing"
 source = [
+    "reflowfy/helm/reflowfy/values.yaml",
     "reflowfy/helm/reflowfy/templates/_helpers.tpl",
     "reflowfy/helm/reflowfy/templates/reflow-manager.yaml",
     "reflowfy/helm/reflowfy/templates/worker.yaml",
 ]
 unit = ["tests/unit/test_packaging.py::test_helm_lint_and_template"]
 [cover.observability]
-none = "chart templates only: the health report already names the group it asks about"
+none = "chart templates only: no service code changes"

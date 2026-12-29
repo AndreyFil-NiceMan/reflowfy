@@ -94,7 +94,7 @@ postgresql:
 kafka:
   # Topic that the ReflowManager produces jobs to and workers consume from.
   topic: 'reflow.jobs'
-  # Consumer group ID shared by all workers (and watched by the KEDA scaler).
+  # Consumer group of all workers. KEDA watches its lag, and the manager reports it.
   groupId: 'reflowfy-workers'
 
   # External Kafka configuration (MANDATORY)
