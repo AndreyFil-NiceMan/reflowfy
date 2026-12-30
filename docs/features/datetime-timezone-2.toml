@@ -1,0 +1,87 @@
+feature = "The hooks get a moment written the author's way: Param(text_format=)"
+plan = "docs/plans/datetime-timezone.md"
+step = 2
+
+[[cover]]
+what = """With text_format= every hook gets the moment written that way, as plain text, on every way
+in and also when it is applied twice. The same text sent by a caller, or handed on by a hook to
+another pipeline, is refused, and so is a moment that cannot be written."""
+crosses = "nothing"
+source = [
+    "reflowfy/core/moments.py",
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/core/runtime_params.py",
+    "reflowfy/cli/commands/preview_inputs.py",
+    "reflowfy/testing/runner.py",
+    "reflowfy/testing/fixtures.py",
+]
+unit = [
+    "tests/unit/test_text_format_params.py::TestTheText::test_the_hooks_get_it_written_that_way",
+    "tests/unit/test_text_format_params.py::TestTheText::test_utc_can_end_in_a_z",
+    "tests/unit/test_text_format_params.py::TestTheText::test_a_callers_own_text_in_that_way_is_refused",
+    "tests/unit/test_text_format_params.py::TestTheText::test_one_that_cannot_be_written_there_is_refused",
+    "tests/unit/test_text_format_params.py::TestEveryWayIn::test_every_hook_gets_plain_text",
+    "tests/unit/test_text_format_params.py::TestEveryWayIn::test_text_that_looks_like_a_template_is_none",
+    "tests/unit/test_text_format_params.py::TestEveryWayIn::test_what_a_hook_got_is_not_taken_by_another_pipeline",
+    "tests/unit/test_text_format_params.py::TestEveryWayIn::test_a_params_type_declares_it",
+]
+e2e = [
+    "tests/e2e/test_date_params.py::test_text_already_written_the_pipelines_way_starts_no_run",
+]
+
+[cover.observability]
+none = "the run's row keeps what was sent and the declaration says how it is written; a refused run is the 422 and the log line there are"
+
+[[cover]]
+what = """In a real run the query of the source, the destination and the end-of-run hook get the text
+the author's way, and the run's row keeps what was sent."""
+crosses = "services"
+source = [
+    "reflowfy/core/moments.py",
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/reflow_manager/lifecycle.py",
+]
+e2e = [
+    "tests/e2e/test_date_params.py::test_every_hook_gets_a_moment_written_the_pipelines_way",
+]
+
+[cover.observability]
+none = "no new outcome: the parameter's text differs, not what happens to a job"
+
+[[cover]]
+what = """A text_format= with other codes, without timezone=, or ending in a fixed zone says what to
+write, and format= given a way to write it points to text_format=."""
+crosses = "nothing"
+source = [
+    "reflowfy/core/moments.py",
+    "reflowfy/core/abstract_pipeline.py",
+]
+unit = [
+    "tests/unit/test_text_format_params.py::TestADeclaration::test_a_wrong_one_says_what_to_write",
+    "tests/unit/test_text_format_params.py::TestADeclaration::test_it_is_for_a_moment_a_caller_gives",
+    "tests/unit/test_text_format_params.py::TestADeclaration::test_a_way_to_write_it_given_as_format_is_sent_to_text_format",
+]
+e2e = [
+    "tests/e2e/cli/test_date_params.py::test_validate_lists_every_wrong_declaration",
+]
+
+[cover.observability]
+none = "a declaration is checked while the project loads; its failure is the registration log line there is"
+
+[[cover]]
+what = "GET /pipelines says how it is written, and a saved fixture keeps what was sent"
+crosses = "nothing"
+source = [
+    "reflowfy/core/abstract_pipeline.py",
+    "reflowfy/contracts/pipelines.py",
+    "reflowfy/testing/fixtures.py",
+]
+unit = [
+    "tests/unit/test_text_format_params.py::TestEveryWayIn::test_a_default_is_written_that_way_too",
+]
+e2e = [
+    "tests/e2e/test_date_params.py::test_the_api_says_how_the_pipeline_gets_a_moment",
+]
+
+[cover.observability]
+none = "a description for the caller to read; it decides nothing about a run"

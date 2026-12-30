@@ -14,6 +14,7 @@ from rich.markup import escape
 if TYPE_CHECKING:  # Runtime imports stay lazy — these are only for annotations.
     from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.literal import literal_params
+from reflowfy.core.moments import plain_moments
 from reflowfy.cli.select import UNSET, interactive, label, select
 from reflowfy.cli.project import components_dir, not_in_project, project_root
 from reflowfy.cli.utils import console, error_text, masked_value
@@ -44,7 +45,8 @@ def _article(word: str) -> str:
 def build_flat_params(pipeline: "AbstractPipeline[Any]", params: Dict[str, Any]) -> Dict[str, Any]:
     """The flat runtime_params a run starts from (mirrors the local executor)."""
     given: Dict[str, Any] = pipeline.apply_defaults(params)
-    return preview_runtime_params(pipeline.name, literal_params(pipeline, given))
+    given = plain_moments(literal_params(pipeline, given))
+    return preview_runtime_params(pipeline.name, given)
 
 
 #: The module name of a pipeline file loaded on its own.

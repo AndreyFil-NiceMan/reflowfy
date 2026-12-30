@@ -26,6 +26,7 @@ from typing import (
 
 from reflowfy.core.authoring_checks import refuse_unplannable
 from reflowfy.core.literal import literal_params
+from reflowfy.core.moments import plain_moments
 from reflowfy.core.abstract_pipeline import AbstractPipeline
 from reflowfy.core.async_utils import run_coroutine_sync
 from reflowfy.core.push_pipeline import PushPipeline
@@ -121,7 +122,7 @@ def make_params(pipeline: PipelineRef, **overrides: Any) -> Dict[str, Any]:
 def starting_params(pipeline: "AbstractPipeline[Any]", params: Dict[str, Any]) -> Dict[str, Any]:
     """The runtime_params a run given ``params`` starts from. Does not validate them."""
     given = dict(pipeline.apply_defaults(dict(params)))
-    return preview_runtime_params(pipeline.name, literal_params(pipeline, given))
+    return preview_runtime_params(pipeline.name, plain_moments(literal_params(pipeline, given)))
 
 
 # ---------------------------------------------------------------------------
@@ -565,7 +566,7 @@ def run_pipeline(
         errors = fork.validate_parameters(user_params)
     if errors:
         raise ValueError(f"Invalid parameters: {'; '.join(errors)}")
-    flat = preview_runtime_params(fork.name, literal_params(fork, user_params))
+    flat = preview_runtime_params(fork.name, plain_moments(literal_params(fork, user_params)))
 
     def one_job(items: Any) -> Any:
         # A source, or a `reflowfy.job(...)`, is used as it is.

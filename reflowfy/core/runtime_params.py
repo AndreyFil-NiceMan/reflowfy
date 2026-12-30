@@ -134,6 +134,8 @@ class Param:
 
     ``timezone`` gives the hooks a moment on that zone's clock, whatever zone it was sent in:
     ``2026-12-27T17:30:00+02:00`` with ``timezone="Asia/Jerusalem"``.
+    ``text_format`` writes it another way, in ``strftime`` codes: ``2026-12-27 17:30:00`` with
+    ``text_format="%Y-%m-%d %H:%M:%S"``.
     """
 
     description: str = ""
@@ -141,3 +143,4 @@ class Param:
     internal: bool = False
     format: Optional[Literal["date", "datetime"]] = None
     timezone: Optional[str] = None
+    text_format: Optional[str] = None

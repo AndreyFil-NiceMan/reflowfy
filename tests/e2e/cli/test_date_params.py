@@ -52,6 +52,9 @@ class ByHand(Hooks):
             PipelineParameter("d", format="date", default=5),
             PipelineParameter("e", format="datetime", timezone="Israel Time"),
             PipelineParameter("f", format="date", timezone="UTC"),
+            PipelineParameter("g", format="datetime", text_format="%H:%M"),
+            PipelineParameter("h", format="datetime", timezone="UTC", text_format="HH:mm"),
+            PipelineParameter("i", format="datetime", timezone="Asia/Tokyo", text_format="%HZ"),
         ]
 
 
@@ -94,7 +97,10 @@ def test_validate_lists_every_wrong_declaration(project: Project) -> None:
         f"{by_hand} 'c' has a default that fails: Parameter 'c' {must} a date object",
         f"{by_hand} 'd' has a default that fails: Parameter 'd' {must} int",
         f'{by_hand} \'e\': timezone= is a zone\'s name, as "Asia/Jerusalem" or "UTC", got',
-        f"{by_hand} 'f': timezone= is for format=\"datetime\"",
+        f"{by_hand} 'f': timezone= and text_format= are for format=\"datetime\"",
+        f"{by_hand} 'g': text_format= needs timezone=, the zone it is written in",
+        f"{by_hand} 'h': text_format= is written with %Y %m %d %H %M %S %f %z, as",
+        f"{by_hand} 'i': text_format= ends in a fixed 'Z', which is wrong for Asia/Tokyo;",
         'TypeParams.day: format= is "datetime", "date" or left out, got \'day\'',
         "InternalParams.day: format= is for a parameter a caller gives, not for an internal key",
     ):

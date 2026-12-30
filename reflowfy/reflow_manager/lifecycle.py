@@ -41,6 +41,7 @@ from sqlalchemy.orm import Session
 
 from reflowfy.core.abstract_pipeline import END_HOOKS, overrides
 from reflowfy.core.literal import literal_params
+from reflowfy.core.moments import plain_moments
 from reflowfy.core.execution_summary import ExecutionSummary
 from reflowfy.core.pipeline_starts import PipelineStartError, check_rate_limit, max_depth
 from reflowfy.core.runtime_params import RECORDS_PARAM
@@ -269,7 +270,7 @@ def fire_execution_hooks(bind: Any, execution_id: str) -> bool:
         apply_defaults: Any = getattr(pipeline, "apply_defaults", None)
         if callable(apply_defaults):
             params = cast(Dict[str, Any], apply_defaults(params))
-        params = literal_params(pipeline, params)  # data, as in the run's own hooks
+        params = plain_moments(literal_params(pipeline, params))  # data, as in the run's own hooks
         error = _run_hook(getattr(pipeline, hook_name), hook_name, summary, params, bind)
         manager.finish_hooks(execution_id, _short(error, HOOK_ERROR_CHARS) if error else None)
         return True

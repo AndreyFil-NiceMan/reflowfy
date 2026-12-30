@@ -121,6 +121,9 @@ as the pipeline's problem and goes on. Read the format through `date_format`, wh
 `timezone=` is done in `apply_defaults`, which every way in calls before it validates, and some
 twice: `PipelineParameter.for_hooks` must give the same text the second time. Rows, the DLQ and
 schedules keep what was sent; a job carries the converted text.
+With `text_format=` the text no longer says its zone, so `apply_defaults` marks it (`WrittenMoment`,
+`core/moments.py`); only the mark passes the check. After the check, before any hook, call
+`plain_moments`. A new way to run a pipeline needs both.
 
 **Declaring one is the recommended style, not a requirement.** A pipeline with no parameters of its
 own uses `AbstractPipeline[RuntimeParams]`, so nobody needs an empty TypedDict. Every pipeline under
