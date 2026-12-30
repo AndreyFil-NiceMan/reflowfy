@@ -74,10 +74,11 @@ describe('Pipelines on the mock', () => {
     await onSource('mock')
     expect(row('customer_sync')).toBeInTheDocument()
     expect(screen.queryByText('orders_to_kafka')).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Close all folders' }))
-    expect(screen.queryByText('customer_sync')).not.toBeInTheDocument()
+    // With one still closed, the button opens the rest.
     await user.click(screen.getByRole('button', { name: 'Open all folders' }))
     expect(row('orders_to_kafka')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Close all folders' }))
+    expect(screen.queryByText('customer_sync')).not.toBeInTheDocument()
   })
 
   it('leaves the description of a pipeline to its panel', async () => {

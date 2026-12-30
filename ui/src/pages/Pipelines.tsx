@@ -203,7 +203,7 @@ export function Pipelines({ run = false }: { run?: boolean }) {
     setDestination('')
   }
   const names = groups.map(([f]) => f).filter(Boolean)
-  const allClosed = names.length > 0 && names.every(folders.isClosed)
+  const someClosed = names.some(folders.isClosed)
   const open = useCallback((of: string) => void navigate(`/pipelines/${of}`), [navigate])
   const noRuns = lastRuns.known ? lastRuns.none : lastRuns.error ? 'Not read' : '…'
 
@@ -249,9 +249,9 @@ export function Pipelines({ run = false }: { run?: boolean }) {
               <X /> Clear filters
             </Button>
           )}
-          <Tip text={allClosed ? 'Open all folders' : 'Close all folders'}>
-            <Button variant="ghost" size="icon" className="ml-auto" disabled={filtered || names.length === 0} aria-label={allClosed ? 'Open all folders' : 'Close all folders'} onClick={() => folders.setAll(names, !allClosed)}>
-              {allClosed ? <ChevronsUpDown /> : <ChevronsDownUp />}
+          <Tip text={someClosed ? 'Open all folders' : 'Close all folders'}>
+            <Button variant="ghost" size="icon" className="ml-auto" disabled={filtered || names.length === 0} aria-label={someClosed ? 'Open all folders' : 'Close all folders'} onClick={() => folders.setAll(names, !someClosed)}>
+              {someClosed ? <ChevronsUpDown /> : <ChevronsDownUp />}
             </Button>
           </Tip>
         </div>
@@ -271,7 +271,7 @@ export function Pipelines({ run = false }: { run?: boolean }) {
             {problems.length > 0 && 'One that did not load is not listed: see the errors above.'}
           </Empty>
         ) : (
-          <Table className={cn('pipelines-table table-fixed', history ? 'min-w-211' : 'min-w-176')}>
+          <Table data-guide="pipelines" className={cn('pipelines-table table-fixed', history ? 'min-w-211' : 'min-w-176')}>
             {/* What these hold does not get narrower with the window: only the name does. Under 1280 the
                 last run stands below its state; a table narrower than its least width scrolls. */}
             <colgroup>
