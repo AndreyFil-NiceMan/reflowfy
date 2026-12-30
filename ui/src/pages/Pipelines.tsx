@@ -15,7 +15,7 @@ import { Crumbs } from '../components/Crumbs'
 import { Empty, Spark, StateBadge, TimeText } from '../components/bits'
 import { Pick, Segmented } from '../components/controls'
 import { Tip } from '../components/Tip'
-import { FolderToggle, useClosedFolders } from '../components/folders'
+import { FolderToggle, useFolders } from '../components/folders'
 import { LoadProblems } from '../components/LoadProblems'
 import { useLevel } from '../components/levels'
 import { PipelinePanel } from '../components/PipelinePanel'
@@ -104,9 +104,6 @@ const NameAndRoute = memo(function NameAndRoute({ p }: { p: Pipeline }) {
           <Link className="primary-cell" to={`/pipelines/${p.name}`} onClick={(e) => e.stopPropagation()}>
             {p.name}
           </Link>
-          <span className="sub" title={p.description}>
-            {p.description}
-          </span>
         </div>
       </TableCell>
       <TableCell>
@@ -173,7 +170,7 @@ export function Pipelines({ run = false }: { run?: boolean }) {
   const [standing, setStanding] = useState<Standing>('all')
   const [source, setSource] = useState('')
   const [destination, setDestination] = useState('')
-  const folders = useClosedFolders('pipelines')
+  const folders = useFolders('pipelines', 'closed')
   const { history } = useLevel()
   const maxDays = useMaxRangeDays()
   const range: RangeKey = rangeAllowed('7d', history, maxDays) ? '7d' : '24h'
@@ -206,7 +203,7 @@ export function Pipelines({ run = false }: { run?: boolean }) {
     setDestination('')
   }
   const names = groups.map(([f]) => f).filter(Boolean)
-  const allClosed = names.length > 0 && names.every((f) => folders.closed.has(f))
+  const allClosed = names.length > 0 && names.every(folders.isClosed)
   const open = useCallback((of: string) => void navigate(`/pipelines/${of}`), [navigate])
   const noRuns = lastRuns.known ? lastRuns.none : lastRuns.error ? 'Not read' : '…'
 
@@ -299,7 +296,7 @@ export function Pipelines({ run = false }: { run?: boolean }) {
             </TableHeader>
             {groups.map(([folder, list]) => {
               // A filter looks into closed folders too.
-              const closed = !filtered && folders.closed.has(folder)
+              const closed = !filtered && folder !== '' && folders.isClosed(folder)
               const failed = list.filter((p) => stands(p, lastRuns.of.get(p.name), 'failed')).length
               const running = list.filter((p) => stands(p, lastRuns.of.get(p.name), 'running')).length
               return (
