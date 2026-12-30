@@ -1,9 +1,13 @@
 """``Param(format="datetime", timezone=, text_format=)``: the hooks get a moment written the way
 the author's database or API writes it, and nobody else's text is taken for one."""
 
+from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Dict, List
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 from typer.testing import CliRunner
 from typing_extensions import Annotated, Required, TypedDict
 
@@ -23,7 +27,9 @@ from reflowfy.core import pipeline_discovery
 from reflowfy.core.abstract_pipeline import params_from_typeddict
 from reflowfy.core.literal import LiteralStr
 from reflowfy.core.pipeline_starts import PipelineStartError, check_target
+from reflowfy.reflow_manager import lifecycle
 from reflowfy.reflow_manager.start import InvalidParametersError, check_runnable
+from reflowfy.store.models import Base, Execution
 from reflowfy.testing import make_params, record_fixture, run_pipeline
 from reflowfy.testing.fixtures import replay
 
@@ -82,6 +88,9 @@ class TestTheText:
         assert moment("%Y-%m-%dT%H:%MZ", "UTC").for_hooks(SENT) == "2026-12-27T15:30Z"
         assert moment("%H:%M+00:00", "UTC").for_hooks(SENT) == "15:30+00:00"
 
+    def test_a_number_at_the_end_is_no_zone(self) -> None:
+        assert moment("%d-%m-2026").for_hooks(SENT) == "27-12-2026"
+
     @pytest.mark.parametrize("text", [THERE, "27/12/2026", "2026-12-27T17:30:00"])
     def test_a_callers_own_text_in_that_way_is_refused(self, text: str) -> None:
         assert moment().for_hooks(text) == text
@@ -113,6 +122,7 @@ class TestADeclaration:
             ({"text_format": "%H:%MZ"}, FIXED.format("Z", ISRAEL)),
             ({"text_format": "%H:%M+02:00"}, FIXED.format("+02:00", ISRAEL)),
             ({"text_format": "%H:%M+0200", "zone": "UTC"}, FIXED.format("+0200", "UTC")),
+            ({"text_format": "%H:%M:%S+02"}, FIXED.format("+02", ISRAEL)),
             ({"zone": None}, "text_format= needs timezone=, the zone it is written in"),
         ],
     )
@@ -218,6 +228,7 @@ class TestEveryWayIn:
     def test_a_default_is_written_that_way_too(self) -> None:
         pipeline = by_hand("text_default", moment(default=SENT))
         assert make_params("text_default")["since"] == THERE
+        assert type(pipeline.describe_params()["since"]) is str
         assert record_fixture("text_default").params == {"since": SENT}
         shown = pipeline.to_dict()["parameters"][0]
         assert (shown["default"], shown["timezone"], shown["text_format"]) == (SENT, ISRAEL, SHOP)
@@ -236,14 +247,37 @@ class TestEveryWayIn:
             PipelineParameter("since", format="datetime"),
         ],
     )
-    def test_what_a_hook_got_is_not_taken_by_another_pipeline(self, child: Any) -> None:
+    def test_what_a_step_got_is_not_taken_by_another_pipeline(self, child: Any) -> None:
         got = by_hand("text_parent", moment()).resolve({"since": SENT}).params
         by_hand("text_child", child)
-        # From a step (start_pipeline), and from an end-of-run hook (run_pipeline).
         with pytest.raises(PipelineStartError, match="must be a date and time with a zone"):
             check_target("text_child", records=None, params=got)
-        with pytest.raises(InvalidParametersError, match="must be a date and time with a zone"):
-            check_runnable("text_child", got)
+
+    def test_nor_is_what_an_end_of_run_hook_got(self, tmp_path: Path) -> None:
+        class Ends(Hooks):
+            name = "text_ends"
+
+            def define_parameters(self) -> List[PipelineParameter]:
+                return [moment()]
+
+            def on_execution_complete(self, summary: Any, runtime_params: Any) -> None:
+                SEEN["end"] = runtime_params["since"]
+                lifecycle.run_pipeline("text_child", {"since": runtime_params["since"]})
+
+        by_hand("text_child", moment(zone="America/New_York"))
+        engine = create_engine(f"sqlite:///{tmp_path}/runs.db")
+        Base.metadata.create_all(engine)
+        now = datetime(2026, 12, 27)
+        with Session(engine) as db:
+            row = Execution(execution_id="e", pipeline_name="text_ends", created_at=now)
+            row.state, row.completed_at, row.runtime_params = "completed", now, {"since": SENT}
+            db.add(row)
+            db.commit()
+            assert lifecycle.fire_execution_hooks(engine, "e") is True
+            db.refresh(row)
+            assert (type(SEEN["end"]), SEEN["end"]) == (str, THERE)
+            assert "must be a date and time with a zone" in str(row.hook_error)
+        engine.dispose()
 
     def test_a_params_type_declares_it(self) -> None:
         class SinceParams(RuntimeParams, total=False):

@@ -1510,7 +1510,7 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
         """The params a description without a run hands the hooks: the parameters'
         defaults. The one place they are made, so the steps, the source and the destination
         are described from the same params (a PushPipeline adds an empty ``pushed_records``)."""
-        return self.apply_defaults(cast(P, {}))
+        return cast(P, plain_moments(cast(Any, self.apply_defaults(cast(P, {})))))
 
     def describe_steps(self) -> List[Dict[str, str]]:
         """Each step ``define_transformations`` lists with no records and

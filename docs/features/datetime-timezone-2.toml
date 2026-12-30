@@ -18,11 +18,13 @@ source = [
 unit = [
     "tests/unit/test_text_format_params.py::TestTheText::test_the_hooks_get_it_written_that_way",
     "tests/unit/test_text_format_params.py::TestTheText::test_utc_can_end_in_a_z",
+    "tests/unit/test_text_format_params.py::TestTheText::test_a_number_at_the_end_is_no_zone",
     "tests/unit/test_text_format_params.py::TestTheText::test_a_callers_own_text_in_that_way_is_refused",
     "tests/unit/test_text_format_params.py::TestTheText::test_one_that_cannot_be_written_there_is_refused",
     "tests/unit/test_text_format_params.py::TestEveryWayIn::test_every_hook_gets_plain_text",
     "tests/unit/test_text_format_params.py::TestEveryWayIn::test_text_that_looks_like_a_template_is_none",
-    "tests/unit/test_text_format_params.py::TestEveryWayIn::test_what_a_hook_got_is_not_taken_by_another_pipeline",
+    "tests/unit/test_text_format_params.py::TestEveryWayIn::test_what_a_step_got_is_not_taken_by_another_pipeline",
+    "tests/unit/test_text_format_params.py::TestEveryWayIn::test_nor_is_what_an_end_of_run_hook_got",
     "tests/unit/test_text_format_params.py::TestEveryWayIn::test_a_params_type_declares_it",
 ]
 e2e = [

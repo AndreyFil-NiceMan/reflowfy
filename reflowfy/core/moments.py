@@ -22,6 +22,8 @@ def zone_named(name: Any) -> Optional[ZoneInfo]:
 #: A ``text_format=``'s codes, a wrong one too: "%%z" is a percent sign and a z.
 _CODES = re.compile(r"%(.?)", re.DOTALL)
 _KNOWN_CODES = frozenset("YmdHMSfz%")
+#: A Z, or after a time an offset: +02:00, +0200, +02. "%d-%m-2026" ends in a year.
+_FIXED_ZONE = re.compile(r"(Z|(?<=%[HMSf])[+-][0-9]{1,2}(:?[0-9]{2})?)$")
 
 
 def text_format_problem(text_format: Any, zone: ZoneInfo) -> Optional[str]:
@@ -32,8 +34,8 @@ def text_format_problem(text_format: Any, zone: ZoneInfo) -> Optional[str]:
             "text_format= is written with %Y %m %d %H %M %S %f %z, as "
             f'"%Y-%m-%d %H:%M:%S", got {text_format!r}'
         )
-    fixed = re.search(r"(Z|[+-][0-9]{2}:?[0-9]{2})$", text_format)
-    if fixed is None or (zone.key == "UTC" and fixed[0] in ("Z", "+00:00", "+0000")):
+    fixed = _FIXED_ZONE.search(text_format)
+    if fixed is None or (zone.key == "UTC" and set(fixed[0]) <= set("Z+0:")):
         return None
     return (
         f"text_format= ends in a fixed {fixed[0]!r}, which is wrong for {zone.key}; "
