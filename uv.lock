@@ -3644,6 +3644,7 @@ dependencies = [
     { name = "sqlalchemy" },
     { name = "typer" },
     { name = "typing-extensions" },
+    { name = "tzdata" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
@@ -3738,6 +3739,7 @@ requires-dist = [
     { name = "types-croniter", marker = "extra == 'dev'", specifier = ">=1.4.0" },
     { name = "types-pyyaml", marker = "extra == 'dev'", specifier = ">=6.0" },
     { name = "typing-extensions", specifier = ">=4.13" },
+    { name = "tzdata", specifier = ">=2024.1" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.25.0" },
 ]
 provides-extras = ["clickhouse", "ibmmq", "rabbitmq", "test", "dev"]

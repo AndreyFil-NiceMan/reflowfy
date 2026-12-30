@@ -61,6 +61,7 @@ from typing import (
 
 import typing_extensions
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 from croniter import croniter
 
@@ -394,6 +395,33 @@ def _is_day(text: str) -> bool:
     return True
 
 
+def _zone(name: Any) -> Optional[ZoneInfo]:
+    """The time zone of that name; None for anything else. ``localtime`` is a file among the
+    zones, and another zone on each machine."""
+    if not isinstance(name, str) or name == "localtime":
+        return None
+    try:
+        return ZoneInfo(name)
+    except (KeyError, ValueError, OSError):  # unknown; no name at all; a folder of zones
+        return None
+
+
+def _moment_in(zone: ZoneInfo, moment: str) -> Optional[str]:
+    """A moment, as its format takes it, on that zone's clock. None when it cannot be written:
+    past year 1 or 9999 there, or from before the zone had an offset in whole minutes."""
+    sent_zone = "Z" if moment.endswith("Z") else moment[-6:]
+    seconds, fraction = moment[:19], moment[19 : -len(sent_zone)]
+    sent = datetime.fromisoformat(seconds + sent_zone.replace("Z", "+00:00"))
+    try:
+        there = sent.astimezone(zone).isoformat()
+    except OverflowError:
+        return None
+    offset = "Z" if zone.key == "UTC" else there[19:]
+    if len(offset) > len("+02:00"):
+        return None
+    return there[:19] + fraction + offset
+
+
 @dataclass
 class PipelineParameter:
     """
@@ -407,6 +435,7 @@ class PipelineParameter:
         default: Default value if not provided
         choices: Optional list of valid values
         format: "date" (2026-12-27) or "datetime" (2026-12-27T15:30:00Z), for a str
+        timezone: The zone the hooks get a "datetime" in, as "Asia/Jerusalem"
 
     Example:
         >>> PipelineParameter(name="count", param_type=int, required=True)
@@ -423,6 +452,7 @@ class PipelineParameter:
     also_accepts: Tuple[type, ...] = ()
     """Other types a value may have, beside text: ``int | str`` is a ``str`` that takes 5."""
     format: Optional[Literal["date", "datetime"]] = None
+    timezone: Optional[str] = None
 
     # Type name mapping for serialization
     _TYPE_NAMES = {
@@ -453,12 +483,19 @@ class PipelineParameter:
         """What is wrong with this declaration's ``format``, or None. ``where`` names the
         parameter. It never raises: a hand-written ``define_parameters()`` is first read after
         registration, where raising would stop the other pipelines too."""
+        if self.timezone is not None and self.format != "datetime":
+            return f'{where}: timezone= is for format="datetime"'
         if self.format is None:
             return None
         if self.date_format is None:
             if self.format not in list(_DATE_FORMATS):
                 return f'{where}: format= is "datetime", "date" or left out, got {self.format!r}'
             return f'{where}: format="{self.format}" is for a str parameter'
+        if self.timezone is not None and _zone(self.timezone) is None:
+            return (
+                f'{where}: timezone= is a zone\'s name, as "Asia/Jerusalem" or "UTC", '
+                f"got {self.timezone!r}"
+            )
         wrong = None if self.default is None else self.validate(self.default)
         return f"{where} has a default that fails: {wrong}" if wrong else None
 
@@ -501,9 +538,21 @@ class PipelineParameter:
             return f"{must}, got a {type(value).__name__} object: use .isoformat()"
         if not isinstance(value, str):
             return f"{must}, got {type(value).__name__}"
-        if expected.pattern.fullmatch(value) and _is_day(value[:10]):
-            return None
-        return f"{must}, got {REDACTED if is_sensitive_key(self.name) else value!r}"
+        shown = REDACTED if is_sensitive_key(self.name) else value
+        if not (expected.pattern.fullmatch(value) and _is_day(value[:10])):
+            return f"{must}, got {shown!r}"
+        zone = _zone(self.timezone)
+        if zone is not None and _moment_in(zone, value) is None:
+            return f"Parameter '{self.name}' cannot be written in {zone.key} time, got {shown!r}"
+        return None
+
+    def for_hooks(self, value: Any) -> Any:
+        """``value`` as the hooks get it: a moment in the parameter's ``timezone``. Doing it
+        again changes nothing. What :meth:`validate` refuses is left as it is."""
+        zone = _zone(self.timezone)
+        if zone is None or self.date_format is None or self.validate(value) is not None:
+            return value
+        return value if value is None else _moment_in(zone, value)
 
     def _check_type(self, value: Any) -> bool:
         """Check if value matches the expected type."""
@@ -612,6 +661,8 @@ class PipelineParameter:
             result["choices"] = self.choices
         if self.date_format is not None:
             result["format"] = self.date_format.json_name
+            if _zone(self.timezone) is not None:
+                result["timezone"] = self.timezone
         return result
 
 
@@ -690,9 +741,10 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
 
         # Enrichment keys type the dict but are not caller-supplied parameters.
         if marker.internal:
-            if marker.format is not None:
+            if marker.format is not None or marker.timezone is not None:
+                option = "timezone" if marker.format is None else "format"
                 raise ValueError(
-                    f"{params_type.__name__}.{key}: format= is for a parameter a caller gives, "
+                    f"{params_type.__name__}.{key}: {option}= is for a parameter a caller gives, "
                     "not for an internal key"
                 )
             continue
@@ -737,6 +789,7 @@ def params_from_typeddict(params_type: type) -> List[PipelineParameter]:
             choices=choices,
             also_accepts=also_accepts,
             format=marker.format,
+            timezone=marker.timezone,
         )
         wrong_format = param.problem(f"{params_type.__name__}.{key}")
         if wrong_format:
@@ -1407,13 +1460,15 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
 
     def apply_defaults(self, runtime_params: P) -> P:
         """
-        Apply default values to runtime parameters.
+        Apply default values to runtime parameters, and give each moment in its
+        parameter's ``timezone``. Every way to run a pipeline comes through here before
+        it validates, some twice.
 
         Args:
             runtime_params: User-provided parameters
 
         Returns:
-            Parameters with defaults applied
+            The parameters as the hooks get them
         """
         result: Dict[str, Any] = dict(runtime_params)
 
@@ -1422,6 +1477,8 @@ class AbstractPipeline(QueryLoaderMixin, Generic[P], metaclass=PipelineMeta):
                 # A copy: a hook that changed its list in place changed the declared
                 # default, and with it every later run of the process.
                 result[param.name] = copy.deepcopy(param.default)
+            if param.timezone is not None and param.name in result:
+                result[param.name] = param.for_hooks(result[param.name])
 
         return cast(P, result)
 

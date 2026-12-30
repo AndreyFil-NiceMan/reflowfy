@@ -50,6 +50,8 @@ class ByHand(Hooks):
             PipelineParameter("b", param_type=int, format="date"),
             PipelineParameter("c", format="date", default=date(2026, 12, 27)),
             PipelineParameter("d", format="date", default=5),
+            PipelineParameter("e", format="datetime", timezone="Israel Time"),
+            PipelineParameter("f", format="date", timezone="UTC"),
         ]
 
 
@@ -91,6 +93,8 @@ def test_validate_lists_every_wrong_declaration(project: Project) -> None:
         f"{by_hand} 'b': format=\"date\" is for a str parameter",
         f"{by_hand} 'c' has a default that fails: Parameter 'c' {must} a date object",
         f"{by_hand} 'd' has a default that fails: Parameter 'd' {must} int",
+        f'{by_hand} \'e\': timezone= is a zone\'s name, as "Asia/Jerusalem" or "UTC", got',
+        f"{by_hand} 'f': timezone= is for format=\"datetime\"",
         'TypeParams.day: format= is "datetime", "date" or left out, got \'day\'',
         "InternalParams.day: format= is for a parameter a caller gives, not for an internal key",
     ):

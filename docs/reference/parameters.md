@@ -1,0 +1,20 @@
+# Parameters
+
+Parameters are declared once, as a type, and validation, defaults, CLI prompts and OpenAPI routes all follow from it:
+
+```python
+class MyParams(RuntimeParams, total=False):
+    env: Required[Literal["dev", "prod"]]          # required, fixed choices
+    limit: Annotated[NotRequired[int], Param("max rows", default=100)]
+
+class MyPipeline(AbstractPipeline[MyParams]):
+    name = "mine"
+```
+
+- Supported parameter types: `str`, `int`, `float`, `bool`, `list`, `dict`. A `Literal[...]` becomes `choices`. Lists and objects can be given as JSON or loose text.
+- `Param(format="date")` on a `str` is a day (`2026-12-27`), `format="datetime"` a moment with its time zone (`2026-12-27T15:30:00Z`). Any other text is refused before the run starts (422; `reflowfy test` asks again), and the hooks get the text as it was sent. With `timezone="Asia/Jerusalem"` they get a moment on that zone's clock, `2026-12-27T17:30:00+02:00`, summer time included, whatever zone it was sent in; `GET /pipelines` then has `timezone`, and the run's row keeps what was sent. A moment that zone cannot write (the year 10000, or an offset with seconds in it) is refused. `GET /pipelines` and the OpenAPI document say `date` or `date-time`.
+- `PipelineParameter(name, description, required, param_type, default, choices, format=, timezone=)` is the hand-written form, with `validate`, `coerce` and `to_dict`.
+- A pipeline with no params of its own uses `AbstractPipeline[RuntimeParams]`. An unsubscripted `AbstractPipeline` still works and hooks get `Any`.
+- TypedDicts are closed: declare any extra key your own code writes into `runtime_params`.
+- Reserved keys always available through `.get()`: `execution_id`, `batch_id`, `pipeline_name`, `created_at`, `batch_number`, `total_batches`, `retry_count`, `is_retry`, `pushed_records`, `skip_reason`, `skip_extra`. `records` exists only during planning of a `PushPipeline`.
+- `define_source` and `define_jobs` run before the execution context exists, so reserved keys are absent there.
