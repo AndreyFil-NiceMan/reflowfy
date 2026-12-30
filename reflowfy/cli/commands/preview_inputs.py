@@ -43,7 +43,8 @@ def _article(word: str) -> str:
 
 def build_flat_params(pipeline: "AbstractPipeline[Any]", params: Dict[str, Any]) -> Dict[str, Any]:
     """The flat runtime_params a run starts from (mirrors the local executor)."""
-    return preview_runtime_params(pipeline.name, literal_params(pipeline, params))
+    given: Dict[str, Any] = pipeline.apply_defaults(params)
+    return preview_runtime_params(pipeline.name, literal_params(pipeline, given))
 
 
 #: The module name of a pipeline file loaded on its own.

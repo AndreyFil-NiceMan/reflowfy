@@ -112,12 +112,15 @@ keys. Every hook then receives `MyParams` instead of `Dict[str, Any]`, and `defi
 defaults, CLI prompts and the generated OpenAPI routes all follow from the same declaration. A
 hand-written `define_parameters()` override still wins.
 
-`format="date" | "datetime"` (last field of `Param` and `PipelineParameter`) is checked in
+`format="date" | "datetime"` (fields of `Param` and `PipelineParameter`) is checked in
 `PipelineParameter.validate`, so every way in has it. A wrong declaration raises only in a params
 type. A hand-written one is first read after registration, where raising would stop the pipeline
 list for all: `problem()` returns the text, `project_problems()` lists it, `validate_parameters`
 refuses the runs. Both methods are the author's code and can raise: `project_problems()` reports that
 as the pipeline's problem and goes on. Read the format through `date_format`, which is None for a wrong one.
+`timezone=` is done in `apply_defaults`, which every way in calls before it validates, and some
+twice: `PipelineParameter.for_hooks` must give the same text the second time. Rows, the DLQ and
+schedules keep what was sent; a job carries the converted text.
 
 **Declaring one is the recommended style, not a requirement.** A pipeline with no parameters of its
 own uses `AbstractPipeline[RuntimeParams]`, so nobody needs an empty TypedDict. Every pipeline under

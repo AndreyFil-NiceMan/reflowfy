@@ -131,9 +131,13 @@ class Param:
     refused before the run starts, and the hooks get the text as it was sent::
 
         from_day: Required[Annotated[str, Param("First day to send", format="date")]]
+
+    ``timezone`` gives the hooks a moment on that zone's clock, whatever zone it was sent in:
+    ``2026-12-27T17:30:00+02:00`` with ``timezone="Asia/Jerusalem"``.
     """
 
     description: str = ""
     default: Any = None
     internal: bool = False
     format: Optional[Literal["date", "datetime"]] = None
+    timezone: Optional[str] = None

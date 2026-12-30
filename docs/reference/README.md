@@ -7,7 +7,8 @@ page, then only the files of the features you need.
 
 | Feature | Read | What is in it | How the code works (`.claude/rules/`) |
 |---|---|---|---|
-| Defining a pipeline | [pipelines.md](pipelines.md) | settings, hooks, parameters, helpers | `authoring.md` |
+| Defining a pipeline | [pipelines.md](pipelines.md) | settings, hooks, helpers | `authoring.md` |
+| Parameters | [parameters.md](parameters.md) | types, defaults, dates and time zones, reserved keys | `authoring.md` |
 | Sources and cutting into jobs | [sources.md](sources.md) | built-in and own sources, windows, `define_jobs` | `sources.md` |
 | Transformations | [transformations.md](transformations.md) | steps, options, dropping records, checks | `transformations.md` |
 | Destinations and fan-out | [destinations.md](destinations.md) | what a pipeline can return, each connector, per record | `destinations.md`, `connectors.md` |

@@ -1,6 +1,6 @@
 # Plan: a datetime parameter in the pipeline's own time zone and format
 
-Status: draft
+Status: approved by the user on 2026-12-30
 
 ## The request
 
@@ -160,13 +160,15 @@ Nothing until they write `timezone=`. A parameter without it still arrives as it
 
 ## The steps
 
-1. `timezone=` in the framework: the conversion, its mistakes, the API, `reflowfy test`, the fixture, `docs/reference/` (promises 1 to 6 for it), with a small pull request in reflowfy-docs.
-2. `text_format=` on top of it (promises 1, 2, 4 and 6 for it), with its lines in reflowfy-docs.
+1. `timezone=` in the framework: the conversion, its mistakes, the API, `reflowfy test`, `docs/reference/` (promises 1 to 6 for it), with a small pull request in reflowfy-docs.
+2. `text_format=` on top of it, with the mark and the fixture that saves what was sent, which only it needs (promises 1, 2, 4 and 6 for it), with its lines in reflowfy-docs.
 3. The console's line under the field (promise 7), with a sentence in reflowfy-docs.
 
 Each is fit to release without the next.
 
 ## Questions for the user
+
+None open. Answered on 2026-12-30: 1 (a) and 2 (a), the zone and the text format, set by the author.
 
 1. **Who controls it?** (a) The pipeline's author, in the code: recommended, and what this plan builds. (b) Whoever starts the run, with a zone list in the form: two runs of one pipeline could then get different zones, and the picker changes.
 2. **How much?** (a) The zone and the text format: recommended, for APIs and databases that refuse `+02:00`; it departs from the ruling of 2026-12-27 that the text is in Elasticsearch's format. (b) The zone alone, `2026-12-27T17:30:00+02:00`: step 2 is not built; PostgreSQL's `::timestamp` takes that text already. (c) Neither, only a recipe in the docs with the conversion as it is done today.
