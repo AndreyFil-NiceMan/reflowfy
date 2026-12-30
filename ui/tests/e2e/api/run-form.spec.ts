@@ -256,6 +256,24 @@ test.describe('Parameters', () => {
     await expect(refusal).toBeInViewport({ ratio: 1 })
   })
 
+  for (const [where, address] of [['run panel', '/pipelines/enrich_users/run'], ['queue form', '/dlq']])
+    test(`records pasted as one long line wrap in the ${where}, and what is under them stays in the panel`, async ({ page, server }) => {
+      await open(page, address, server)
+      if (where === 'queue form') {
+        await press(page, 'Queue a run')
+        await pick(page, page.getByLabel('Pipeline', { exact: true }), /enrich_users/)
+      }
+      await records(page).fill(JSON.stringify(Array.from({ length: 150 }, (_, i) => String(29282 + i * 37))))
+      const edge = (await page.getByRole('dialog').boundingBox())!
+      const strings = page.getByRole('button', { name: 'Insert example strings' })
+      for (const at of [records(page), strings, field(page, 'ratio')]) {
+        const box = (await at.boundingBox())!
+        expect(box.x + box.width).toBeLessThanOrEqual(edge.x + edge.width)
+      }
+      await expect(page.getByRole('dialog')).toContainText('Pushes 150 strings.')
+      await expect(strings).toBeInViewport({ ratio: 1 })
+    })
+
   test('choices that read alike stay apart, and each is sent as it was declared', async ({ page, api, server }) => {
     plain(api, [
       param('level', 'string', { choices: ['auto', 1, '1', ''], default: 'auto' }),
