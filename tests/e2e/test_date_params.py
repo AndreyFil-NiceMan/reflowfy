@@ -70,8 +70,14 @@ def test_every_hook_gets_a_moment_in_the_pipelines_zone(api: httpx.Client) -> No
     assert api.get(f"/executions/{execution_id}/stats").json()["runtime_params"]["since"] == sent
 
 
-def test_a_moment_that_cannot_be_written_in_the_zone_starts_no_run(api: httpx.Client) -> None:
-    answer = api.post(f"/pipelines/{ZONED}/run", params={"since": "9999-12-31T23:59:59Z"})
+@pytest.mark.parametrize(
+    "sent",
+    ["9999-12-31T23:59:59Z", "1900-01-01T00:00:00Z"],  # the year 10000 there; +02:20:40
+)
+def test_a_moment_that_cannot_be_written_in_the_zone_starts_no_run(
+    api: httpx.Client, sent: str
+) -> None:
+    answer = api.post(f"/pipelines/{ZONED}/run", params={"since": sent})
     assert answer.status_code == 422, answer.text
     assert "Parameter 'since' cannot be written in Asia/Jerusalem time" in answer.text
 
