@@ -67,7 +67,7 @@ def test_every_hook_gets_a_moment_in_the_pipelines_zone(api: httpx.Client) -> No
         at_the_end = httpx.get(url, timeout=10.0).json()["requests"]
         time.sleep(POLL_INTERVAL)
     assert [request["body"] for request in at_the_end] == [{"since": there}]
-    assert api.get(f"/executions/{execution_id}").json()["runtime_params"]["since"] == sent
+    assert api.get(f"/executions/{execution_id}/stats").json()["runtime_params"]["since"] == sent
 
 
 def test_a_moment_that_cannot_be_written_in_the_zone_starts_no_run(api: httpx.Client) -> None:
