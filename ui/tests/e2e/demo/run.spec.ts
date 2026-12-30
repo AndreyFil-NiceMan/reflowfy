@@ -1,10 +1,10 @@
 import type { Page } from '@playwright/test'
-import { expect, open, pick, test, titled, toast } from '../fixtures'
+import { expect, open, openPipelines, pick, test, titled, toast } from '../fixtures'
 
 const press = (page: Page, name: string | RegExp) => page.getByRole('button', { name }).click()
 
 test('runs a pull pipeline from the list once its required params are set', async ({ page }) => {
-  await open(page, '/pipelines')
+  await openPipelines(page)
   await page.getByRole('link', { name: 'Run orders_to_kafka' }).click()
   await titled(page, 'Run orders_to_kafka')
   await press(page, 'Next: when and how')
@@ -80,7 +80,7 @@ test('an unknown pipeline is not found', async ({ page }) => {
 })
 
 test('the pipeline list leads to a pipeline and its run form', async ({ page }) => {
-  await open(page, '/pipelines')
+  await openPipelines(page)
   await titled(page, 'Pipelines')
   await page.getByRole('link', { name: 'customer_sync' }).first().click()
   await titled(page, 'customer_sync')

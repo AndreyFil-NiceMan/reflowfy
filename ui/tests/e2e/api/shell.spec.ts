@@ -320,6 +320,7 @@ test('a message with a link stays until it is closed, or its link is followed', 
   await toast(page).getByLabel('Dismiss').click()
   await expect(toast(page)).not.toContainText('orders_sync started.')
 
+  await page.getByRole('button', { name: 'Open all folders' }).click()
   await page.getByRole('link', { name: 'Run orders_sync' }).click()
   await start()
   await toast(page).getByRole('link', { name: 'Open the run' }).click()

@@ -1,7 +1,7 @@
 // The console against a real API: the e2e stack (`./scripts/e2e_dev.sh up`, API on :8003) with
 // the pipelines of tests/e2e/test_pipelines. Each test starts its own runs, so it reads only them.
 import type { Page } from '@playwright/test'
-import { expect, open, test, titled, toast } from '../fixtures'
+import { expect, open, openPipelines, test, titled, toast } from '../fixtures'
 
 const API = process.env.REFLOWFY_API_URL ?? 'http://localhost:8003'
 const TOKEN = process.env.REFLOWFY_API_TOKEN ?? ''
@@ -86,7 +86,7 @@ test('the API itself serves a console that runs under its strict policy', async 
 })
 
 test('the pipelines page lists the deployment’s pipelines', async ({ page }) => {
-  await open(page, '/pipelines')
+  await openPipelines(page)
   await titled(page, 'Pipelines')
   await expect(page.getByRole('link', { name: 'e2e_ui_gateway' }).first()).toBeVisible()
   await page.getByRole('link', { name: 'e2e_ui_gateway' }).first().click()
@@ -312,8 +312,8 @@ test('the overview and the pipelines list read their trends from the history', a
   test.skip(!status.ok(), 'this deployment keeps no history (ANALYTICS_ENABLED is off)')
   await startRun(page, 'e2e_ui_gateway')
   await expect(header(page)).toContainText('Completed', { timeout: 30_000 })
+  await openPipelines(page)
   await expect(async () => {
-    await open(page, '/pipelines')
     await page.reload()
     const row = page.getByRole('row').filter({ has: page.getByRole('link', { name: 'e2e_ui_gateway', exact: true }) })
     await expect(row).toContainText(/\d+(\.\d)?%/, { timeout: 3_000 })

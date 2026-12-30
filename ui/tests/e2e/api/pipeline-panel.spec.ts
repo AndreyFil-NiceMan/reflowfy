@@ -28,7 +28,7 @@ test.describe('The overview', () => {
     await expect(flow.nth(2)).toHaveText('stampper record')
     await expect(flow.nth(3)).toHaveText('look_upasync batch')
     await expect(flow.last()).toContainText('KafkaDestination')
-    await expect(header(page)).toHaveText('Runningsales/·Pulls from its source')
+    await expect(header(page)).toHaveText('Runningsales·Pulls from its source')
     await expect(page.getByText('Orders from the shop database to Kafka').last()).toBeVisible()
   })
 
@@ -40,7 +40,7 @@ test.describe('The overview', () => {
     await open(page, '/pipelines/enrich_users', server)
     const flow = section(page, 'What a job does').getByRole('listitem')
     await expect(flow).toHaveText(['Sourceset when the run plans', 'Destinationchosen per job'])
-    await expect(header(page)).toContainText('pipelines/·Records are pushed to it')
+    await expect(header(page)).toContainText('pipelines·Records are pushed to it')
     await open(page, '/pipelines/older', server)
     await expect(flow.nth(1)).toHaveText('cleanbatch')
     await open(page, '/pipelines/newer', server)

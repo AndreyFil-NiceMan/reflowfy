@@ -88,6 +88,14 @@ export async function open(page: Page, route: string, server?: Served) {
   await page.goto(`${server?.url ?? '/'}#${route}`)
 }
 
+/** The Pipelines page with every folder open: they start closed. */
+export async function openPipelines(page: Page, server?: Served) {
+  await open(page, '/pipelines', server)
+  await page.getByRole('button', { name: 'Open all folders' }).click()
+  // Off the button, whose tip shows meanwhile.
+  await page.mouse.move(0, 0)
+}
+
 /** The page's title as the breadcrumbs set it. */
 export async function titled(page: Page, title: string | RegExp) {
   await expect(page).toHaveTitle(typeof title === 'string' ? `${title} · Reflowfy` : title)

@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { expect, open, test, titled, toast } from '../fixtures'
+import { expect, open, openPipelines, test, titled, toast } from '../fixtures'
 
 const section = (page: Page, name: string | RegExp) => page.getByRole('region', { name, exact: true })
 const row = (page: Page, name: string) => page.getByRole('row').filter({ has: page.getByRole('link', { name, exact: true }) })
@@ -14,7 +14,7 @@ async function level(page: Page, name: RegExp) {
 }
 
 test('lists the demo project by folder, each pipeline with how its runs went', async ({ page }) => {
-  await open(page, '/pipelines')
+  await openPipelines(page)
   await titled(page, 'Pipelines')
   await expect(page.getByText('9 in 5 folders')).toBeVisible()
   await expect(names(page)).toHaveCount(9)
@@ -60,6 +60,7 @@ test('one without parameters, and one that takes records, say so', async ({ page
 test('without the history, the list and a pipeline have no trends', async ({ page }) => {
   await level(page, /^Live only/)
   await page.getByRole('link', { name: 'Pipelines', exact: true }).first().click()
+  await page.getByRole('button', { name: 'Open all folders' }).click()
   await expect(names(page)).toHaveCount(9)
   await expect(page.getByRole('columnheader', { name: /^Success/ })).toHaveCount(0)
   await page.getByRole('link', { name: 'customer_sync', exact: true }).click()
@@ -92,6 +93,7 @@ test('a run in local mode, unlimited, starts and heads the runs of its pipeline'
   await press(page, /^Next: check and start/)
   await press(page, 'Start fx_rates_ingest')
   await expect(toast(page)).toContainText('fx_rates_ingest started.')
+  await page.getByRole('button', { name: 'finance, 2 pipelines' }).click()
   await page.getByRole('link', { name: 'fx_rates_ingest', exact: true }).click()
   await expect(section(page, 'Recent runs').getByRole('row').nth(1)).toContainText(/Pending|Running/)
   await expect(page.locator('.pipeline-facts')).toContainText(/Last run(just now|\d+s ago)Manual/)
