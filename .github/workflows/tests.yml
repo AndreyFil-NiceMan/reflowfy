@@ -124,7 +124,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
@@ -147,7 +147,7 @@ jobs:
       # Build, then this part of the tests that need no backend, in a real browser. The `live`
       # tests need the Docker stack.
       - name: Browser tests
-        run: npm run test:e2e:part -- --shard=${{ matrix.part }}/10
+        run: npm run test:e2e:part -- --shard=${{ matrix.part }}/12
 
       - name: Upload what they ran of the console
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
@@ -197,7 +197,7 @@ jobs:
           path: ui/parts
 
       - name: Coverage of all the browser tests
-        run: npm run test:e2e:merge -- 10 parts/*
+        run: npm run test:e2e:merge -- 12 parts/*
 
   # The part of the feature gates that needs no stamps (docs/feature-workflow.md): every changed
   # source file is in a coverage map, and the diff adds no skip/ignore marker and changes no check

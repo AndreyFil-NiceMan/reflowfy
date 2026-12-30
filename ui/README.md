@@ -87,8 +87,8 @@ npm test               # unit tests: Vitest + Testing Library in jsdom (tests/un
 npm run test:cov       # the same with coverage; fails under 90% lines/statements/functions, 80% branches
 npm run test:e2e       # build, then the browser tests: Playwright (tests/e2e)
 npm run test:e2e:cov   # the `api` and `demo` ones with coverage of src/; fails under 98% lines, 97% branches (~6 min on 4 cores)
-npm run test:e2e:part -- --shard=1/10     # one part of them, without the type check; coverage in coverage-e2e/raw
-npm run test:e2e:merge -- 10 <folder>... # copies of the 10 parts' coverage-e2e added up into coverage-e2e, same limits
+npm run test:e2e:part -- --shard=1/12     # one part of them, without the type check; coverage in coverage-e2e/raw
+npm run test:e2e:merge -- 12 <folder>... # copies of the 12 parts' coverage-e2e added up into coverage-e2e, same limits
 ```
 
 - **Unit** (`tests/unit`). Every page and component renders on a memory router (`render.tsx`
