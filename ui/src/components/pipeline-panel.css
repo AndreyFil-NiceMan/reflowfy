@@ -1,17 +1,43 @@
 /* ---------- The list of pipelines ---------- */
 
-.pipelines-table .folder-row {
+/* A folder is a row like the ones in it, so a page of closed folders reads as a list. */
+.pipeline-row,
+.folder-row {
+  height: 58px;
+}
+
+.folder-row[data-expanded] {
+  height: 44px;
   background: var(--surface-2);
-  font-size: var(--t-13);
 }
 
-.pipelines-table .folder-toggle {
-  height: 36px;
-  padding-left: 20px;
+.folder-toggle.is-roomy {
+  gap: 10px;
+  height: 44px;
+  padding-left: var(--s-4);
+  font-size: var(--t-14);
 }
 
-.pipelines-table .folder-toggle small {
-  margin-left: var(--s-1);
+/* The whole row lights up. */
+.folder-toggle.is-roomy:hover:enabled {
+  background: none;
+}
+
+.folder-toggle.is-roomy svg:not(.folder-arrow) {
+  width: 18px;
+  height: 18px;
+  color: var(--main-text);
+}
+
+.folder-toggle.is-roomy small {
+  margin-left: 0;
+  padding: 0;
+  background: none;
+  color: var(--ink-3);
+  font-size: var(--t-12);
+  font-weight: 400;
+  line-height: inherit;
+  white-space: nowrap;
 }
 
 .pipeline-row[data-open],
@@ -19,10 +45,14 @@
   background: var(--main-soft);
 }
 
-/* Under the folder's name, past its arrow. */
+/* Under the folder's name, past its arrow and icon. */
 .pipeline-id {
-  padding-left: 24px;
+  padding-left: 52px;
   overflow-wrap: anywhere;
+}
+
+.pipeline-id .primary-cell {
+  font-weight: 500;
 }
 
 .pipeline-route {
