@@ -90,6 +90,7 @@ class TestTheText:
 
     def test_a_number_at_the_end_is_no_zone(self) -> None:
         assert moment("%d-%m-2026").for_hooks(SENT) == "27-12-2026"
+        assert moment("%Y-%m-%d-%H-%M-00").for_hooks(SENT) == "2026-12-27-17-30-00"
 
     @pytest.mark.parametrize("text", [THERE, "27/12/2026", "2026-12-27T17:30:00"])
     def test_a_callers_own_text_in_that_way_is_refused(self, text: str) -> None:
@@ -120,9 +121,12 @@ class TestADeclaration:
                 for wrong in ("yyyy-MM-dd", "%B", "", "%Y %", "100%%", "%-d", 5)
             ),
             ({"text_format": "%H:%MZ"}, FIXED.format("Z", ISRAEL)),
-            ({"text_format": "%H:%M+02:00"}, FIXED.format("+02:00", ISRAEL)),
+            *(
+                ({"text_format": f"%H:%M{before}{offset}"}, FIXED.format(offset, ISRAEL))
+                for before in ("", ":%S", " ", ":00.000")
+                for offset in ("+02:00", "-05:00", "+0200", "-0500", "+02")
+            ),
             ({"text_format": "%H:%M+0200", "zone": "UTC"}, FIXED.format("+0200", "UTC")),
-            ({"text_format": "%H:%M:%S+02"}, FIXED.format("+02", ISRAEL)),
             ({"zone": None}, "text_format= needs timezone=, the zone it is written in"),
         ],
     )
