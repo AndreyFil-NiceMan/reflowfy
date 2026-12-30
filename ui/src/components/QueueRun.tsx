@@ -15,7 +15,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Button } from '@/components/ui/button'
 import { SheetClose } from '@/components/ui/sheet'
-import { SearchPick } from './controls'
+import { Refusal, SearchPick } from './controls'
 
 export type QueueFrom = { kind: 'new' } | { kind: 'execution'; execution: Execution } | { kind: 'queued'; job: ArchivedDlqJob }
 
@@ -225,13 +225,13 @@ function QueueRunForm({ from, onClose }: { from: QueueFrom; onClose: () => void 
       <WhenField form={form} />
       <ReasonField form={form} />
 
+      {/* A field that is wrong has the focus and says so itself: only a refusal is brought into sight. */}
       {problem && (
-        <Alert variant="destructive" role="alert">
-          <CircleAlert size={16} />
-          <AlertDescription>{problem}</AlertDescription>
-        </Alert>
+        <Refusal key={refused} inSight={Boolean(refused)}>
+          {problem}
+        </Refusal>
       )}
-      <div className="queue-run-foot">
+      <div className="form-go queue-run-foot">
         <SheetClose render={<Button type="button" variant="outline" />}>Cancel</SheetClose>
         <Button type="submit" disabled={busy || waiting}>
           <CalendarClock /> {busy ? 'Sending…' : 'Queue run'}

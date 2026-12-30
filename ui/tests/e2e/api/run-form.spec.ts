@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import type { ParameterInfo } from '../../../src/api/schema'
 import { parseTyped, TypedNumber } from '../../../src/lib/exactJson'
 import { ago, archivedRow, execution, listedPipeline, stats, systemHealth, type FakeApi } from '../../fake/api'
@@ -51,7 +51,7 @@ test.describe('Parameters', () => {
     await expect(field(page, 'count')).toHaveAccessibleDescription('How many (int)')
     await expect(field(page, 'share')).toHaveAttribute('inputmode', 'decimal')
     await expect(field(page, 'share')).toHaveAccessibleDescription('How much (float)')
-    await expect(field(page, 'tags')).toHaveAccessibleDescription(/Commas between the items/)
+    await expect(field(page, 'tags')).toHaveAccessibleDescription(/Commas or new lines between the items/)
     // Neither was chosen, and "not set" is not false.
     await expect(chosen(page, 'strict')).toHaveText('Not set')
     await expect(chosen(page, 'level')).toHaveText('Not set')
@@ -183,6 +183,96 @@ test.describe('Parameters', () => {
     await next(page)
     await expect(field(page, 'tags')).toHaveAccessibleDescription('Not a valid JSON list, e.g. ["a", "b"].')
   })
+
+  test('a long list wraps, is counted, and hides neither the other parameters nor the button', async ({ page, api, server }) => {
+    await page.setViewportSize({ width: 1366, height: 640 })
+    const ids = Array.from({ length: 150 }, (_, i) => 29282 + i * 37)
+    plain(api, [param('order_ids', 'array', { required: true }), param('filters', 'object'), param('region', 'string'), param('note', 'string'), param('source', 'string'), param('target', 'string')])
+    await open(page, '/pipelines/plain/run', server)
+    const list = field(page, 'order_ids')
+    await list.fill(ids.join(','))
+    await expect(list).toHaveAccessibleDescription(/150 items/)
+    // Nothing of it is off to the side, and what is below is a scroll away.
+    expect(await list.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true)
+    const go = page.getByRole('button', { name: 'Next: when and how' })
+    await expect(go).toBeInViewport({ ratio: 1 })
+    // Going through the fields with Tab, none ends up under the button.
+    for (const name of ['filters', 'region', 'note', 'source', 'target']) {
+      await page.keyboard.press('Tab')
+      const at = field(page, name)
+      await expect(at).toBeFocused()
+      const [box, button] = [(await at.boundingBox())!, (await go.boundingBox())!]
+      expect(box.y + box.height).toBeLessThanOrEqual(button.y)
+    }
+    await field(page, 'region').fill('eu')
+    const filters = { status: ['failed', 'cancelled', 'pending'], tenant: 'north' }
+    await field(page, 'filters').fill(JSON.stringify(filters))
+    await next(page)
+    await expect(said(page, 'Parameters')).toHaveText('order_ids=150 items · filters=2 fields · region=eu')
+    await check(page)
+    await press(page, 'Show request')
+    await expect(page.getByRole('button', { name: 'Start plain' })).toBeInViewport({ ratio: 1 })
+    // Refused, it says so by the button, not under the long request.
+    const undo = api.fail('POST', /\/run$/, 503, { detail: 'The manager is unavailable' })
+    await press(page, 'Start plain')
+    const refusal = page.getByRole('dialog').getByRole('alert')
+    await expect(refusal).toContainText('The manager is unavailable')
+    await expect(refusal).toBeInViewport({ ratio: 1 })
+    undo()
+    await press(page, 'Start plain')
+    await expect(toast(page)).toContainText('plain started.')
+    expect(runs(api).at(-1)!.body).toEqual({ order_ids: ids, filters })
+  })
+
+  test('a queued run that is refused says so by the button, from anywhere in a long form', async ({ page, api, server }) => {
+    await page.setViewportSize({ width: 1366, height: 640 })
+    plain(api, ['a', 'b', 'c', 'd'].map((name) => param(name, 'array')))
+    await open(page, '/dlq', server)
+    await press(page, 'Queue a run')
+    await pick(page, page.getByLabel('Pipeline', { exact: true }), /plain/)
+    await field(page, 'a').fill('1, 2')
+    const queue = page.getByRole('button', { name: 'Queue run' })
+    /** The field that has the focus is not under the button. */
+    const clear = async (at: Locator) => {
+      await expect(at).toBeFocused()
+      const [box, button] = [(await at.boundingBox())!, (await queue.boundingBox())!]
+      expect(box.y + box.height).toBeLessThanOrEqual(button.y)
+    }
+    // Something is wrong at the end of the form: it goes there, and the message is not in the way.
+    await page.locator('#rate').fill('x')
+    await field(page, 'a').focus()
+    await queue.click()
+    await clear(page.locator('#rate'))
+    await page.locator('#rate').fill('')
+    for (const id of ['record-rate', 'when']) {
+      await page.locator(`#${id}`).focus()
+      await clear(page.locator(`#${id}`))
+    }
+    await field(page, 'a').focus()
+    api.fail('POST', /^\/dlq\/schedule$/, 503, { detail: 'The manager is unavailable' })
+    await press(page, 'Queue run')
+    const refusal = page.getByRole('dialog').getByRole('alert')
+    await expect(refusal).toContainText('The manager is unavailable')
+    await expect(refusal).toBeInViewport({ ratio: 1 })
+  })
+
+  for (const [where, address] of [['run panel', '/pipelines/enrich_users/run'], ['queue form', '/dlq']])
+    test(`records pasted as one long line wrap in the ${where}, and what is under them stays in the panel`, async ({ page, server }) => {
+      await open(page, address, server)
+      if (where === 'queue form') {
+        await press(page, 'Queue a run')
+        await pick(page, page.getByLabel('Pipeline', { exact: true }), /enrich_users/)
+      }
+      await records(page).fill(JSON.stringify(Array.from({ length: 150 }, (_, i) => String(29282 + i * 37))))
+      const edge = (await page.getByRole('dialog').boundingBox())!
+      const strings = page.getByRole('button', { name: 'Insert example strings' })
+      for (const at of [records(page), strings, field(page, 'ratio')]) {
+        const box = (await at.boundingBox())!
+        expect(box.x + box.width).toBeLessThanOrEqual(edge.x + edge.width)
+      }
+      await expect(page.getByRole('dialog')).toContainText('Pushes 150 strings.')
+      await expect(strings).toBeInViewport({ ratio: 1 })
+    })
 
   test('choices that read alike stay apart, and each is sent as it was declared', async ({ page, api, server }) => {
     plain(api, [

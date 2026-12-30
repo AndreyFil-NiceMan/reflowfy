@@ -57,6 +57,10 @@ describe('useRunForm', () => {
     expect(read('a[0], it"s')).toEqual(['a[0]', 'it"s'])
     expect(read('true, 007')).toEqual(['true', '007'])
     expect(read('true, null')).toEqual(['true', 'null'])
+    // A column pasted from a sheet, and JSON over several lines.
+    expect(read('29282\n29319\r\n29356\n')).toEqual([29282, 29319, 29356])
+    expect(read('eu,\nus\n"a, b"\nil')).toEqual(['eu', 'us', 'a, b', 'il'])
+    expect(read('{"a":\n1},\n{"b":2}')).toEqual([{ a: 1 }, { b: 2 }])
   })
 
   it('reads each item of a list on its own: quoted text without its quotes, a number as one', () => {
