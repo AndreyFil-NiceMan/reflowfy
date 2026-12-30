@@ -129,7 +129,7 @@ test.describe('Folders', () => {
   test('start closed, say what is wrong in them, and stay open after a reload once opened', async ({ page, api, server }) => {
     catalog(api)
     await open(page, '/pipelines', server)
-    await expect(page.locator('.folder-toggle')).toHaveText(['crm2', 'ops1', 'sales2'])
+    await expect(page.locator('.folder-toggle')).toHaveText(['crm2 pipelines', 'ops1 pipeline', 'sales2 pipelines'])
     await expect(names(page)).toHaveCount(0)
     const sales = page.getByRole('row').filter({ has: folder(page, 'sales') })
     await expect(sales).toContainText('1 failing1 running')
@@ -150,6 +150,43 @@ test.describe('Folders', () => {
     await expect(names(page)).toHaveText(['halted', 'fine'])
     await folder(page, 'sales').press('Enter')
     await expect(names(page)).toHaveText(['halted', 'fine', 'broken', 'busy'])
+  })
+
+  test('sum up their pipelines while closed, and open with a click anywhere on the row', async ({ page, api, server }) => {
+    catalog(api)
+    api.db.pipelines.push(listedPipeline({ name: 'held', folder: 'late' }))
+    api.db.schedules.push({ ...api.db.schedules[0], pipeline_name: 'held', schedule_name: 'only', paused: true })
+    const went = (name: string, runs: number, completed: number, jobs: number[]) =>
+      pipelineHistory(name, { runs, runs_by_state: { completed }, success_rate: completed / runs, daily_jobs: jobs.map((n, d) => ({ day: ago(60 * 24 * (jobs.length - d)).slice(0, 10), jobs: n, failures: 0 })) })
+    api.db.history = history({ pipelines: [went('halted', 1, 0, [1]), went('fine', 9, 9, [2, 3])] })
+    await open(page, '/pipelines', server)
+    const cells = (name: string) => page.getByRole('row').filter({ has: folder(page, name) }).getByRole('cell')
+    // Rated by all its runs, not by the mean of its pipelines.
+    await expect(cells('crm').nth(2)).toHaveText('90%')
+    await expect(cells('crm').nth(2).locator('svg')).toHaveCount(1)
+    await expect(cells('crm').nth(1)).toHaveText(/^Completed\s*\d+ min ago$/)
+    await expect(cells('crm').nth(3)).toHaveText(/^in .*halted$/)
+    await expect(cells('sales').nth(1)).toHaveText('1 failing1 running')
+    await expect(cells('sales').nth(2)).toHaveText('No finished run')
+    await expect(cells('ops').nth(3)).toHaveText('On demand')
+    await expect(cells('late').nth(3)).toHaveText('Paused')
+
+    await cells('crm').nth(3).click()
+    await expect(names(page)).toHaveText(['halted', 'fine'])
+    await expect(cells('crm')).toHaveCount(1)
+    await cells('crm').first().click()
+    await expect(names(page)).toHaveCount(0)
+  })
+
+  test('say when the success of their pipelines could not be read', async ({ page, api, server }) => {
+    api.db.history = history()
+    api.fail('GET', /^\/analytics\/pipelines$/, 503, { detail: 'ClickHouse did not answer' })
+    const answer = server.hold('GET', /^\/analytics\/pipelines$/)
+    await open(page, '/pipelines', server)
+    const success = page.getByRole('row').filter({ has: folder(page, 'sales') }).getByRole('cell').nth(2)
+    await expect(success).toHaveText('…')
+    answer()
+    await expect(success).toHaveText('Not read')
   })
 
   test('all of them open and close at once', async ({ page, api, server }) => {

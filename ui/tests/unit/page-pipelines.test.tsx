@@ -58,14 +58,14 @@ describe('Pipelines on the mock', () => {
     expect(folders()).toHaveLength(5)
     expect(document.querySelectorAll('.pipeline-row')).toHaveLength(0)
     const crm = () => screen.getByRole('button', { name: 'crm, 2 pipelines' })
-    expect(crm()).toHaveTextContent(/^crm2$/)
+    expect(crm()).toHaveTextContent(/^crm2 pipelines$/)
     expect(crm().closest('tr')).toHaveTextContent('1 failing1 running')
 
     // A filter finds what is in a closed folder too.
     await user.type(screen.getByRole('textbox', { name: 'Filter pipelines' }), 'customer')
     expect(row('customer_sync')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Clear filters' }))
-    expect(screen.queryByText('customer_sync')).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'customer_sync' })).not.toBeInTheDocument()
 
     await user.click(crm())
     expect(row('customer_sync')).toBeInTheDocument()
@@ -73,12 +73,12 @@ describe('Pipelines on the mock', () => {
     await renderAt('/pipelines')
     await onSource('mock')
     expect(row('customer_sync')).toBeInTheDocument()
-    expect(screen.queryByText('orders_to_kafka')).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'orders_to_kafka' })).not.toBeInTheDocument()
     // With one still closed, the button opens the rest.
     await user.click(screen.getByRole('button', { name: 'Open all folders' }))
     expect(row('orders_to_kafka')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Close all folders' }))
-    expect(screen.queryByText('customer_sync')).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'customer_sync' })).not.toBeInTheDocument()
   })
 
   it('leaves the description of a pipeline to its panel', async () => {
