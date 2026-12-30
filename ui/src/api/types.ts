@@ -28,6 +28,9 @@ export interface PipelineParameter {
   default?: unknown
   /** As declared: text, numbers and booleans may be mixed. */
   choices?: unknown[]
+  /** The zone the pipeline gets a datetime in, and how it is written there. */
+  timezone?: string
+  text_format?: string
 }
 
 export interface JobRetryConfig {

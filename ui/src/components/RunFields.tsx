@@ -5,6 +5,7 @@ import { Pickaxe } from 'lucide-react'
 import type { SearchableSource } from '../api/schema'
 import { failure, searchableSources, useStore } from '../api/store'
 import type { Pipeline, PipelineParameter } from '../api/types'
+import { writtenIn } from '../lib/day'
 import { num, plural } from '../lib/format'
 import { choiceKey, choiceLabel, choiceValue, describeRecords, isFlag, masked, REASON_MAX, shownText, unsetBool, type RunForm } from '../lib/runForm'
 import { Archaeologist } from './Archaeologist'
@@ -237,6 +238,7 @@ function ParamField({
       </Field>
     )
   }
+  const got = x.type === 'datetime' && x.timezone && sent ? writtenIn(String(sent), x.timezone, x.text_format) : null
   // A list or an object can be long: it wraps, over the whole width of the form.
   const wide = !x.choices && (x.type === 'list' || x.type === 'dict')
   const placeholder = empty ?? (hasDefault ? `Default: ${shownText(x, x.default)}` : undefined)
@@ -295,6 +297,11 @@ function ParamField({
             )}
             {x.description} {!x.choices && (x.type === 'int' || x.type === 'float') ? `(${x.type})` : ''}
             {x.type === 'datetime' && Boolean(sent) && <span className="num block">Sent as {String(sent)}</span>}
+            {got && (
+              <span className="num block whitespace-pre-wrap wrap-anywhere">
+                The pipeline gets <span className="inline-block">{got}</span> ({x.timezone})
+              </span>
+            )}
             {x.type === 'list' && 'Commas or new lines between the items; quote a number to send it as text.'}
             {x.type === 'list' && Array.isArray(sent) && sent.length > 0 && <strong className="num block">{plural(sent.length, 'item')}</strong>}
           </>

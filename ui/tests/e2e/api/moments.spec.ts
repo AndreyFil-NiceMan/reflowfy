@@ -214,3 +214,72 @@ for (const [timezoneId, zone, sent] of [
     })
   })
 }
+
+test.describe('of a pipeline with its own clock', () => {
+  test.use({ timezoneId: 'America/New_York' })
+
+  const says = (text: string) => `The pipeline gets ${text} (Asia/Jerusalem)`
+  // The texts are those of the framework: tests/unit/test_text_format_params.py, test_timezone_params.py.
+  for (const [text_format, written] of [
+    [
+      '%Y-%m-%d %H:%M:%S',
+      [
+        ['2026-12-27T15:30:00Z', '2026-12-27 17:30:00'],
+        // Israel goes to summer time, and back an hour later that night.
+        ['2026-03-26T23:59:59Z', '2026-03-27 01:59:59'],
+        ['2026-03-27T00:00:00Z', '2026-03-27 03:00:00'],
+        ['2026-10-24T22:30:00Z', '2026-10-25 01:30:00'],
+        ['2026-10-24T23:30:00Z', '2026-10-25 01:30:00'],
+      ],
+    ],
+    ['100%% at %H:%M:%S.%f%z', [['2026-12-27T15:30:00.1Z', '100% at 17:30:00.100000+0200']]],
+    [null, [['2026-10-24T22:30:00.25Z', '2026-10-25T01:30:00.25+03:00']]],
+  ] as const)
+    test(`the text its hooks get is under the field: ${text_format ?? 'no format'}`, async ({ page, api, server }) => {
+      backfill(api, { timezone: 'Asia/Jerusalem', text_format })
+      await open(page, '/pipelines/backfill/run', server)
+      await expect(page.getByText('The pipeline gets')).toBeHidden()
+      for (const [sent, got] of written) {
+        await field(page).fill(sent)
+        await expect(field(page)).toHaveAccessibleDescription(`Updated from here. Sent as ${sent} ${says(got)}`)
+      }
+      expect(await start(page, api)).toEqual({ since: written.at(-1)![0] })
+    })
+
+  test('it is picked on the reader’s clock, and UTC is written with a Z', async ({ page, api, server }) => {
+    backfill(api, { timezone: 'UTC' })
+    await open(page, '/pipelines/backfill/run', server)
+    await field(page).fill('2026-12-27 10:30:00')
+    await expect(field(page)).toHaveAccessibleDescription(/Sent as 2026-12-27T15:30:00Z The pipeline gets 2026-12-27T15:30:00Z \(UTC\)/)
+  })
+
+  test('a long text wraps in half of the form', async ({ page, api, server }) => {
+    const zoned = (name: string): ParameterInfo => ({ name, type: 'string', format: 'date-time', required: false, timezone: 'America/Argentina/ComodRivadavia' })
+    api.db.pipelines.push(listedPipeline({ name: 'backfill', parameters: [zoned('since'), zoned('until')] }))
+    await open(page, '/pipelines/backfill/run', server)
+    await field(page).fill('2026-12-27T15:30:00.123456789Z')
+    const line = page.getByText('The pipeline gets')
+    await expect(line).toHaveText('The pipeline gets 2026-12-27T12:30:00.123456789-03:00 (America/Argentina/ComodRivadavia)')
+    const [text, box] = [(await line.boundingBox())!, (await page.locator('#p-until').boundingBox())!]
+    expect(text.x + text.width).toBeLessThanOrEqual(box.x)
+    expect(await line.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  })
+
+  test('nothing is said of a moment the pipeline refuses, or a zone the browser does not know', async ({ page, api, server }) => {
+    backfill(api, { timezone: 'Asia/Jerusalem' })
+    api.db.pipelines.push(
+      listedPipeline({ name: 'offsets', parameters: [{ name: 'since', type: 'string', format: 'date-time', required: false, timezone: 'Asia/Jerusalem', text_format: '%H:%M%z' }] }),
+      listedPipeline({ name: 'elsewhere', parameters: [{ name: 'since', type: 'string', format: 'date-time', required: false, timezone: 'Mars/Olympus' }] }),
+    )
+    for (const [pipeline, sent] of [
+      ['backfill', '9999-12-31T23:59:59Z'],
+      ['backfill', '1900-01-01T00:00:00Z'],
+      ['offsets', '1900-01-01T00:00:00Z'],
+      ['elsewhere', '2026-12-27T15:30:00Z'],
+    ]) {
+      await open(page, `/pipelines/${pipeline}/run`, server)
+      await field(page).fill(sent)
+      await expect(field(page)).toHaveAccessibleDescription(new RegExp(`Sent as ${sent}$`))
+    }
+  })
+})
