@@ -18,3 +18,4 @@ means are over. Bugs are the GitHub issues labelled `bug` opened since the last 
 | 1.3.1 | 29 (15) | 3 | 2.3 | 49.7 | 3 of 25 |
 | 1.3.2 | 46 (46) | 9 | 2.5 | 48.2 | 0 of 46 |
 | 1.3.3 | 3 (3) | 1 | 2.3 | 30.0 | 0 of 3 |
+| 1.3.4 | 2 (2) | 0 | 2.0 | 35.5 | 0 of 2 |
