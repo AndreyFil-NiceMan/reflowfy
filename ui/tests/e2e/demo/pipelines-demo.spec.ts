@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { expect, open, openPipelines, test, titled, toast } from '../fixtures'
+import { expect, open, openFolders, openPipelines, test, titled, toast } from '../fixtures'
 
 const section = (page: Page, name: string | RegExp) => page.getByRole('region', { name, exact: true })
 const row = (page: Page, name: string) => page.getByRole('row').filter({ has: page.getByRole('link', { name, exact: true }) })
@@ -60,7 +60,7 @@ test('one without parameters, and one that takes records, say so', async ({ page
 test('without the history, the list and a pipeline have no trends', async ({ page }) => {
   await level(page, /^Live only/)
   await page.getByRole('link', { name: 'Pipelines', exact: true }).first().click()
-  await page.getByRole('button', { name: 'Open all folders' }).click()
+  await openFolders(page)
   await expect(names(page)).toHaveCount(9)
   await expect(page.getByRole('columnheader', { name: /^Success/ })).toHaveCount(0)
   await page.getByRole('link', { name: 'customer_sync', exact: true }).click()

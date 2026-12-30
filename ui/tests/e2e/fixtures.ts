@@ -88,9 +88,14 @@ export async function open(page: Page, route: string, server?: Served) {
   await page.goto(`${server?.url ?? '/'}#${route}`)
 }
 
-/** The Pipelines page with every folder open: they start closed. */
+/** The Pipelines page with every folder open. */
 export async function openPipelines(page: Page, server?: Served) {
   await open(page, '/pipelines', server)
+  await openFolders(page)
+}
+
+/** Every folder of the Pipelines page the reader is on: they start closed. */
+export async function openFolders(page: Page) {
   await page.getByRole('button', { name: 'Open all folders' }).click()
   // Off the button, whose tip shows meanwhile.
   await page.mouse.move(0, 0)
