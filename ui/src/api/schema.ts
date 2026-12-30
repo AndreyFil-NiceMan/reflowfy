@@ -818,6 +818,7 @@ export interface ParameterInfo {
   choices?: unknown[] | null
   format?: string | null
   timezone?: string | null
+  text_format?: string | null
   [key: string]: unknown
 }
 

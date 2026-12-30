@@ -17,6 +17,7 @@ class ParameterInfo(Answer):
     choices: Optional[List[Any]] = None
     format: Optional[str] = None  # OpenAPI's names: "date", "date-time"
     timezone: Optional[str] = None  # the zone the hooks get a "date-time" in
+    text_format: Optional[str] = None  # how it is written there, in strftime codes
 
 
 class StepInfo(Answer):

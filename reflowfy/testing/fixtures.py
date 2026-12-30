@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union, cast
 import reflowfy
 from reflowfy.core.authoring_checks import refuse_unplannable
 from reflowfy.core.exceptions import failure_type
+from reflowfy.core.moments import sent_moments
 from reflowfy.core.record_steps import MAX_SKIP_REASON_LENGTH
 from reflowfy.core.runtime_params import FRAMEWORK_KEYS
 from reflowfy.core.serialization import to_json_safe
@@ -486,8 +487,8 @@ def record_fixture(
     """
     fork, flat = _prepare(pipeline, params or {})
     refuse_undeclared(fork, params or {})
-    user_params = {k: v for k, v in flat.items() if k not in FRAMEWORK_KEYS}
-    errors = fork.validate_parameters(user_params)
+    user_params = fork.apply_defaults(dict(params or {}))
+    errors = fork.validate_parameters(dict(user_params))
     if errors:
         raise ValueError(f"Invalid parameters: {'; '.join(errors)}")
     # A credential-named parameter (api_token, password…) is masked in the file as
@@ -541,7 +542,7 @@ def record_fixture(
     fixture = PipelineFixture(
         pipeline=fork.name,
         # A PushPipeline's input is params["records"]: it was saved unmasked.
-        params=redact(to_json_safe(dict(fork.apply_defaults(dict(params or {})))), redact_fields),
+        params=redact(to_json_safe(sent_moments(user_params)), redact_fields),
         context={key: flat[key] for key in _CONTEXT_KEYS},
         jobs=[redact(recorded.fetched, redact_fields) for recorded in kept],
         job_params=[

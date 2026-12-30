@@ -12,6 +12,7 @@ API_URL = os.getenv("E2E_API_URL", "http://localhost:8003")
 MOCK_HTTP_URL = os.getenv("MOCK_HTTP_URL", "http://localhost:8091")
 NAME = "e2e_date_params"
 ZONED = "e2e_zoned_params"
+WRITTEN = "e2e_written_params"
 MAX_WAIT = 90
 
 
@@ -35,16 +36,32 @@ def _started(api: httpx.Client, name: str, sent: Dict[str, str]) -> str:
 
 
 def _destination_got(execution_id: str) -> Dict[str, Any]:
-    """The params the run's destination was built from."""
+    """The params the run's destination was built from, and what else it sent."""
     seen: List[Dict[str, Any]] = []
     deadline = time.monotonic() + MAX_WAIT
     while not seen and time.monotonic() < deadline:
         batches = httpx.get(f"{MOCK_HTTP_URL}/stats", timeout=10.0).json().get("batches", [])
-        params = [b.get("extra_body_fields", {}).get("runtime_params", {}) for b in batches]
-        seen = [p for p in params if p.get("execution_id") == execution_id]
+        sent: List[Dict[str, Any]] = [b.get("extra_body_fields", {}) for b in batches]
+        seen = [
+            {**fields, **fields["runtime_params"]}
+            for fields in sent
+            if fields.get("runtime_params", {}).get("execution_id") == execution_id
+        ]
         time.sleep(POLL_INTERVAL)
     assert seen, "nothing of this run arrived"
     return seen[0]
+
+
+def _end_hook_got(execution_id: str) -> Any:
+    """What the run's ``on_execution_complete`` posted."""
+    posted: List[Dict[str, Any]] = []
+    deadline = time.monotonic() + MAX_WAIT
+    while not posted and time.monotonic() < deadline:
+        url = f"{MOCK_HTTP_URL}/gaps/{execution_id}/zoned"
+        posted = httpx.get(url, timeout=10.0).json()["requests"]
+        time.sleep(POLL_INTERVAL)
+    assert len(posted) == 1
+    return posted[0]["body"]
 
 
 def test_a_right_day_and_moment_reach_the_hooks_as_they_were_sent(api: httpx.Client) -> None:
@@ -60,14 +77,28 @@ def test_every_hook_gets_a_moment_in_the_pipelines_zone(api: httpx.Client) -> No
     got = _destination_got(execution_id)
     assert (got["at_source"], got["since"]) == (there, there)
     # The hook at the run's end reads the stored params, which hold what was sent.
-    at_the_end: List[Dict[str, Any]] = []
-    deadline = time.monotonic() + MAX_WAIT
-    while not at_the_end and time.monotonic() < deadline:
-        url = f"{MOCK_HTTP_URL}/gaps/{execution_id}/zoned"
-        at_the_end = httpx.get(url, timeout=10.0).json()["requests"]
-        time.sleep(POLL_INTERVAL)
-    assert [request["body"] for request in at_the_end] == [{"since": there}]
+    assert _end_hook_got(execution_id) == {"since": there}
     assert api.get(f"/executions/{execution_id}/stats").json()["runtime_params"]["since"] == sent
+
+
+def test_every_hook_gets_a_moment_written_the_pipelines_way(api: httpx.Client) -> None:
+    sent = {"since": "2026-12-27T15:30:00Z", "until": "2026-12-28T15:30:00+05:30"}
+    execution_id = _started(api, WRITTEN, sent)
+
+    got = _destination_got(execution_id)
+    assert (got["since"], got["until"]) == ("2026-12-27 17:30:00", "28/12/2026 12:00+0200")
+    assert [row["data"]["clock"] for row in got["rows"]] == [
+        "17:30"
+    ]  # the query read it as local time
+    assert _end_hook_got(execution_id) == {"since": "2026-12-27 17:30:00"}
+    row = api.get(f"/executions/{execution_id}/stats").json()["runtime_params"]
+    assert {key: row[key] for key in sent} == sent
+
+
+def test_text_already_written_the_pipelines_way_starts_no_run(api: httpx.Client) -> None:
+    answer = api.post(f"/pipelines/{WRITTEN}/run", params={"since": "2026-12-27 17:30:00"})
+    assert answer.status_code == 422, answer.text
+    assert "Parameter 'since' must be a date and time with a zone" in answer.text
 
 
 @pytest.mark.parametrize(
@@ -113,3 +144,9 @@ def test_the_api_says_which_parameters_are_dates(api: httpx.Client) -> None:
 def test_the_api_says_in_which_zone_the_pipeline_gets_a_moment(api: httpx.Client) -> None:
     (listed,) = [p for p in api.get("/pipelines").json()["pipelines"] if p["name"] == ZONED]
     assert [p["timezone"] for p in listed["parameters"]] == ["Asia/Jerusalem"]
+
+
+def test_the_api_says_how_the_pipeline_gets_a_moment(api: httpx.Client) -> None:
+    (listed,) = [p for p in api.get("/pipelines").json()["pipelines"] if p["name"] == WRITTEN]
+    ways = [p["text_format"] for p in listed["parameters"]]
+    assert ways == ["%Y-%m-%d %H:%M:%S", "%d/%m/%Y %H:%M%z"]
