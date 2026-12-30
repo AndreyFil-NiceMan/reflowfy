@@ -303,7 +303,7 @@ Pipelines and Executions are one full-width table. A click on a row opens the it
 One list in the job panel: a row per step with its records in and out, a time bar and how long it took. The bar starts where the step began. The step that failed is red and open; a declined one is muted. Select a row for its details.
 
 ### Running a pipeline
-Run opens a side panel in steps (`RunDrawer`), never a page or a dialog, from the list, the pipeline's panel, search and "run again" on an execution. The address `/pipelines/<name>/run` opens it over the list.
+Create run opens a side panel in steps (`RunDrawer`), never a page or a dialog, from the list, the pipeline's panel, search and "run again" on an execution. The address `/pipelines/<name>/run` opens it over the list.
 
 - **Steps** (`arch-steps`, as in Archaeologist): only the open one shows its fields. A step that is done shows one line of what it holds and Change. A pipeline without parameters opens at the last step.
 - **Starting** is only in the last step. A field that is wrong opens the step it is in.
