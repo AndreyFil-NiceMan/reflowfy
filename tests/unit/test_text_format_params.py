@@ -157,9 +157,8 @@ class TestADeclaration:
     def test_a_way_to_write_it_given_as_format_is_sent_to_text_format(self) -> None:
         for wrong, end in ((SHOP, "; for the way it is written: text_format="), ("day", "")):
             for zone in (None, ISRAEL):
-                parameter = PipelineParameter(
-                    "since", format=wrong, timezone=zone
-                )  # pyright: ignore
+                options: Dict[str, Any] = {"format": wrong, "timezone": zone}
+                parameter = PipelineParameter("since", **options)
                 told = f'since: format= is "datetime", "date" or left out, got {wrong!r}{end}'
                 assert parameter.problem("since") == told
 
