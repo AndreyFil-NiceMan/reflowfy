@@ -153,7 +153,8 @@ test('the question is over a run that was opened over the form', async ({ page, 
   await expect(ask(page)).toBeHidden()
   await expect(run).toBeVisible()
   await search(page, 'Errors')
-  await expect(ask(page).getByRole('button', { name: 'Keep editing' })).toBeVisible()
+  // It is drawn before it has the focus; until then Escape is the run's.
+  await expect(ask(page).getByRole('button', { name: 'Keep editing' })).toBeFocused()
   // Escape answers the question only.
   await page.keyboard.press('Escape')
   await expect(ask(page)).toBeHidden()

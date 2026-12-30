@@ -12,7 +12,9 @@
     "test:watch": "vitest",
     "test:cov": "vitest run --coverage",
     "test:e2e": "npm run build && playwright test",
-    "test:e2e:cov": "tsc -b && E2E_COVERAGE=1 vite build && E2E_COVERAGE=1 playwright test --project=api --project=demo"
+    "test:e2e:cov": "tsc -b && E2E_COVERAGE=1 vite build && E2E_COVERAGE=1 playwright test --project=api --project=demo",
+    "test:e2e:part": "E2E_COVERAGE=part vite build && E2E_COVERAGE=part playwright test --project=api --project=demo",
+    "test:e2e:merge": "node tests/e2e/coverage-merge.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.10.0",

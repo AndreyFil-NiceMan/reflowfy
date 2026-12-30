@@ -335,6 +335,8 @@ test.describe('the side panel', () => {
 
   test('is resized with the keys, further with Shift, between its two ends', async ({ page, server }) => {
     await open(page, '/executions?run=e-run-0001', server)
+    // The panel takes the focus as it opens: before that, it would take it from the handle.
+    await expect(panel(page).getByRole('button', { name: 'Close', exact: true })).toBeFocused()
     await handle(page).focus()
     const least = (await handle(page).getAttribute('aria-valuemin'))!
     expect(Number(least)).toBeLessThan(720)

@@ -909,6 +909,8 @@ test.describe('A list that is searched', () => {
     // The one chosen is ticked.
     await list.click()
     await expect(page.getByRole('option', { name: 'pipelines/enrich_users' })).toHaveAttribute('aria-selected', 'true')
+    // The list is drawn before it has the focus; until then Escape is the panel's.
+    await expect(search).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(page.getByRole('listbox')).toBeHidden()
     await expect(page.getByRole('dialog')).toBeVisible()
