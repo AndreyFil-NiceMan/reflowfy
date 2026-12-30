@@ -72,8 +72,8 @@ test.describe('The overview', () => {
   test('says that one never ran, and that it has no schedule', async ({ page, api, server }) => {
     api.db.executions = []
     await open(page, '/pipelines/enrich_users', server)
-    await expect(section(page, 'Recent runs')).toContainText('Never run. Use Run to start one.')
-    await expect(fact(page, 'Last run')).toHaveText(['Never run', 'Use Run to start it'])
+    await expect(section(page, 'Recent runs')).toContainText('Never run. Use Create run to start one.')
+    await expect(fact(page, 'Last run')).toHaveText(['Never run', 'Use Create run to start it'])
     await expect(fact(page, 'A run takes')).toHaveText(['—', 'No finished run'])
     await expect(fact(page, 'Next run')).toHaveText(['On demand', 'No schedule'])
   })
@@ -158,7 +158,7 @@ test('a long name stays clear of the buttons, in the panel and in the form that 
   api.db.pipelines = [listedPipeline({ name })]
   await open(page, `/pipelines/${name}`, server)
   const panel = page.getByRole('dialog')
-  const run = panel.getByRole('link', { name: 'Run', exact: true })
+  const run = panel.getByRole('link', { name: 'Create run', exact: true })
   // Measured at one moment: the panel slides in.
   const titleOverRun = await panel.getByRole('heading', { name }).evaluate((title, button) => {
     const words = document.createRange()
@@ -300,7 +300,7 @@ test.describe('A pipeline that is not there', () => {
     const panel = page.getByRole('dialog', { name: 'nope' })
     await expect(panel).toContainText('No pipeline named nope')
     await expect(panel).toContainText('No file of the project registers it.')
-    await expect(panel.getByRole('link', { name: /^Run/ })).toHaveCount(0)
+    await expect(panel.getByRole('link', { name: /^Create run/ })).toHaveCount(0)
     await panel.getByRole('button', { name: 'Close' }).click()
     await expect(page).toHaveURL(/#\/pipelines$/)
   })
@@ -458,13 +458,13 @@ test.describe('Its configuration', () => {
     await expect(setting(page, 'Record rate limit')).toHaveText('Decided for each run (define_record_rate_limit)')
     await expect(setting(page, 'Content dedup')).toHaveText('On, by record content')
     await expect(setting(page, 'Run path')).toContainText('The API cannot run computed')
-    await expect(page.getByRole('dialog', { name: 'computed' }).getByRole('link', { name: /^Run/ })).toHaveCount(0)
+    await expect(page.getByRole('dialog', { name: 'computed' }).getByRole('link', { name: /^Create run/ })).toHaveCount(0)
   })
 })
 
 test('Run opens the form over the panel, and closing it returns to the tab it was on', async ({ page, server }) => {
   await open(page, '/pipelines/orders_sync?tab=configuration', server)
-  await page.getByRole('dialog', { name: 'orders_sync' }).getByRole('link', { name: /^Run/ }).click()
+  await page.getByRole('dialog', { name: 'orders_sync' }).getByRole('link', { name: /^Create run/ }).click()
   await expect(page.getByRole('dialog', { name: 'Run orders_sync' })).toBeVisible()
   await page.getByRole('dialog', { name: 'Run orders_sync' }).getByRole('button', { name: 'Close' }).click()
   await expect(page).toHaveURL(/orders_sync\?tab=configuration$/)

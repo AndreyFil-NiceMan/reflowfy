@@ -117,7 +117,7 @@ test('a pipeline opens in a panel over the list, and Back returns to the list as
   await panel.getByRole('button', { name: 'Close' }).click()
   await expect(page).toHaveURL(/#\/pipelines$/)
 
-  await page.getByRole('link', { name: 'Run broken' }).click()
+  await page.getByRole('link', { name: 'Create run of broken' }).click()
   await expect(page).toHaveURL(/#\/pipelines\/broken\/run$/)
   await titled(page, 'Run broken')
   await page.getByRole('dialog', { name: 'Run broken' }).getByRole('button', { name: 'Close' }).click()
@@ -287,8 +287,8 @@ test('a pipeline without a run route cannot be run from the list', async ({ page
   await open(page, '/pipelines', server)
   await expect(row(page, 'orders_sync')).toContainText('No run route')
   await expect(page.getByTitle(/^The API cannot run orders_sync: one of its parameters has a name/)).toBeVisible()
-  await expect(page.getByRole('link', { name: 'Run orders_sync' })).toHaveCount(0)
-  await expect(page.getByRole('link', { name: 'Run enrich_users' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Create run of orders_sync' })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Create run of enrich_users' })).toBeVisible()
 })
 
 test('says what of the project did not load', async ({ page, api, server }) => {

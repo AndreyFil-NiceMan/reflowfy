@@ -30,7 +30,7 @@ async function typeLimit(page: Page) {
 /** The pipelines, then the form: there is a page to go back to. */
 async function openForm(page: Page) {
   await page.getByRole('link', { name: 'Pipelines' }).first().click()
-  await page.getByRole('link', { name: 'Run orders_sync' }).click()
+  await page.getByRole('link', { name: 'Create run of orders_sync' }).click()
   await expect(limit(page)).toBeVisible()
 }
 
@@ -89,7 +89,7 @@ test('a link in a message asks first', async ({ page, server }) => {
   // Started: nothing is left to lose.
   await expect(form(page)).toBeHidden()
   await expect(ask(page)).toBeHidden()
-  await page.getByRole('link', { name: 'Run orders_sync' }).click()
+  await page.getByRole('link', { name: 'Create run of orders_sync' }).click()
   await typeLimit(page)
   await toast(page).getByRole('link', { name: 'Open the run' }).click()
   await discard(page)
@@ -212,7 +212,7 @@ test.describe('an API with a token', () => {
     await open(page, '/pipelines', server)
     await page.getByRole('textbox', { name: 'API token' }).fill('secret')
     await page.keyboard.press('Enter')
-    await page.getByRole('link', { name: 'Run orders_sync' }).click()
+    await page.getByRole('link', { name: 'Create run of orders_sync' }).click()
     await typeLimit(page)
     await page.goBack()
     await keep(page)

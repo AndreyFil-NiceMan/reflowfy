@@ -5,7 +5,7 @@ const press = (page: Page, name: string | RegExp) => page.getByRole('button', { 
 
 test('runs a pull pipeline from the list once its required params are set', async ({ page }) => {
   await open(page, '/pipelines')
-  await page.getByRole('link', { name: 'Run orders_to_kafka' }).click()
+  await page.getByRole('link', { name: 'Create run of orders_to_kafka' }).click()
   await titled(page, 'Run orders_to_kafka')
   await press(page, 'Next: when and how')
   await expect(page.getByText('since is required.')).toBeVisible()
@@ -87,7 +87,7 @@ test('the pipeline list leads to a pipeline and its run form', async ({ page }) 
   const panel = page.getByRole('dialog', { name: 'customer_sync' })
   await panel.getByRole('tab', { name: /Schedules/ }).click()
   await expect(panel.getByRole('tabpanel', { name: /Schedules/ })).toContainText('Paused')
-  await panel.getByRole('link', { name: 'Run', exact: true }).click()
+  await panel.getByRole('link', { name: 'Create run', exact: true }).click()
   await expect(page).toHaveURL(/#\/pipelines\/customer_sync\/run/)
   const run = page.getByRole('dialog', { name: 'Run customer_sync' })
   await run.getByRole('button', { name: 'Close' }).click()

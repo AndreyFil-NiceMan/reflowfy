@@ -163,7 +163,7 @@ describe('A pipeline on the API', () => {
     expect(within(section('Runs')).getByRole('link', { name: /Open in Executions/ })).toHaveAttribute('href', '/executions?pipeline=orders_sync')
 
     await act(async () => router.navigate('/pipelines/enrich_users'))
-    await waitFor(() => expect(section('Recent runs')).toHaveTextContent('Never run. Use Run to start one.'))
+    await waitFor(() => expect(section('Recent runs')).toHaveTextContent('Never run. Use Create run to start one.'))
     api.fail('GET', /^\/executions\/page$/, 500, { detail: 'Internal Server Error' })
     await act(async () => router.navigate('/pipelines/orders_sync'))
     await waitFor(() => expect(section('Recent runs')).toHaveTextContent('The runs could not be read: Internal Server Error'))
@@ -175,7 +175,7 @@ describe('A pipeline on the API', () => {
     await renderAt('/pipelines/enrich_users')
     await onSource('live')
     await titled('enrich_users')
-    expect(section('Recent runs')).toHaveTextContent('Never run. Use Run to start one.')
+    expect(section('Recent runs')).toHaveTextContent('Never run. Use Create run to start one.')
     expect(screen.getByRole('dialog')).toHaveTextContent('Last runNever run')
   })
 
@@ -230,7 +230,7 @@ describe('The last run of a pipeline in its panel', () => {
     api.fail('GET', /^\/executions\/page$/, 502, { detail: 'The manager is unavailable' })
     await act(async () => router.navigate('/pipelines/enrich_users'))
     await waitFor(() => expect(section('Recent runs')).toHaveTextContent('The runs could not be read'))
-    expect(screen.getByRole('dialog')).not.toHaveTextContent('Last run—Use Run')
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('Last run—Use Create run')
     expect(screen.getByRole('dialog')).not.toHaveTextContent('Never run')
   })
 })

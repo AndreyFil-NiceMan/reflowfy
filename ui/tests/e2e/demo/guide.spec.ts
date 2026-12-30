@@ -34,7 +34,7 @@ test('the reader does the steps on the real page', async ({ page }) => {
   const card = page.locator('.guide-card')
   await expect(card).toContainText('Choose a pipeline')
   await page.getByRole('link', { name: 'Pipelines', exact: true }).click()
-  await page.getByRole('link', { name: 'Run orders_to_kafka' }).click()
+  await page.getByRole('link', { name: 'Create run of orders_to_kafka' }).click()
   await expect(card).toContainText('Fill in its parameters')
 })
 

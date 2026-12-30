@@ -155,7 +155,7 @@ describe('Running a pull pipeline on the mock', () => {
     noApi()
     const { user, router } = await renderAt('/pipelines/customer_sync?tab=runs')
     await onSource('mock')
-    await user.click(within(screen.getByRole('dialog', { name: 'customer_sync' })).getByRole('link', { name: 'Run' }))
+    await user.click(within(screen.getByRole('dialog', { name: 'customer_sync' })).getByRole('link', { name: 'Create run' }))
     expect(router.state.location.pathname).toBe('/pipelines/customer_sync/run')
     await user.click(within(await screen.findByRole('dialog', { name: 'Run customer_sync' })).getByRole('button', { name: 'Close' }))
     expect(router.state.location.pathname + router.state.location.search).toBe('/pipelines/customer_sync?tab=runs')

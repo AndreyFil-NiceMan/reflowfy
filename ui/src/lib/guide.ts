@@ -163,7 +163,7 @@ export const LESSONS: Lesson[] = [
         target: 'nav-pipelines',
         on: (at) => !isRunForm(at),
         go: () => '/pipelines',
-        task: { text: 'Select Pipelines, then Run beside the one you want.', done: isRunForm },
+        task: { text: 'Select Pipelines, then Create run beside the one you want.', done: isRunForm },
         missing: NO_PIPELINE,
       },
       {

@@ -93,7 +93,7 @@ describe('Pipelines on the mock', () => {
     await user.click(within(row('orders_to_kafka')).getAllByRole('cell')[1])
     expect(router.state.location.pathname).toBe('/pipelines/orders_to_kafka')
     await act(async () => router.navigate('/pipelines'))
-    await user.click(await screen.findByRole('link', { name: 'Run orders_to_kafka' }))
+    await user.click(await screen.findByRole('link', { name: 'Create run of orders_to_kafka' }))
     expect(router.state.location.pathname).toBe('/pipelines/orders_to_kafka/run')
     // The list stays as it was under the panel that runs it.
     await user.click(within(await screen.findByRole('dialog', { name: 'Run orders_to_kafka' })).getByRole('button', { name: 'Close' }))
@@ -252,7 +252,7 @@ describe('Pipelines with history', () => {
     expect(state(/^Failing/)).toHaveTextContent('Failing1')
     expect(state(/^No runs/)).toHaveAttribute('title', 'No run in 30 days')
     await user.click(state(/^No runs/))
-    expect(screen.getAllByRole('link', { name: /^Run / })).toHaveLength(1)
+    expect(screen.getAllByRole('link', { name: /^Create run / })).toHaveLength(1)
     expect(row('plain')).toBeInTheDocument()
   })
 
@@ -314,8 +314,8 @@ describe('A pipeline without a run route', () => {
     const { user } = await renderAt('/pipelines')
     await onSource('live')
     await waitFor(() => expect(row('orders_sync')).toHaveTextContent('No run route'))
-    expect(within(row('orders_sync')).queryByRole('link', { name: 'Run orders_sync' })).toBeNull()
-    expect(screen.getByRole('link', { name: 'Run enrich_users' })).toBeInTheDocument()
+    expect(within(row('orders_sync')).queryByRole('link', { name: 'Create run of orders_sync' })).toBeNull()
+    expect(screen.getByRole('link', { name: 'Create run of enrich_users' })).toBeInTheDocument()
 
     await user.keyboard('{Control>}k{/Control}')
     await user.type(await screen.findByRole('combobox', { name: /Search/ }), 'orders_sync')

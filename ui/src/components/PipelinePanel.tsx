@@ -93,7 +93,7 @@ function Body({ p, lastRuns }: { p: Pipeline; lastRuns: LastRuns }) {
   const last = lastRuns.of.get(p.name)?.last
   const none = lastRuns.known ? lastRuns.none : 'Not known'
   // When the last run was is known for longer than the run is kept.
-  const noRuns = !last ? `${none}. Use Run to start one.` : last.kept ? 'Reading the runs' : `No run is kept any more: the last was ${ago(last.at, serverNow())}.`
+  const noRuns = !last ? `${none}. Use Create run to start one.` : last.kept ? 'Reading the runs' : `No run is kept any more: the last was ${ago(last.at, serverNow())}.`
   return (
     <Tabs value={tab} onValueChange={(v) => show(String(v))} className="gap-5">
       <TabsList variant="line" aria-label="Pipeline details" className="pipeline-tabs w-full justify-start px-0">
@@ -184,7 +184,7 @@ function Overview({ p, page, last, noRuns, none, showRuns }: { p: Pipeline; page
         <Fact
           name="Last run"
           value={newest ? ago(startedAt(newest), now) : last ? ago(last.at, now) : page.loading || page.error ? '—' : none}
-          note={newest ? triggerLabel(newest.triggered_by) : last ? (last.kept ? 'Reading' : 'No longer kept') : page.error ? 'Could not be read' : page.loading ? 'Reading' : 'Use Run to start it'}
+          note={newest ? triggerLabel(newest.triggered_by) : last ? (last.kept ? 'Reading' : 'No longer kept') : page.error ? 'Could not be read' : page.loading ? 'Reading' : 'Use Create run to start it'}
         />
         {history && (
           <Fact

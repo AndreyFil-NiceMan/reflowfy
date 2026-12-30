@@ -121,7 +121,7 @@ const NameAndRoute = memo(function NameAndRoute({ p }: { p: Pipeline }) {
 const RunCell = memo(function RunCell({ p }: { p: Pipeline }) {
   return (
     <TableCell className="text-right">
-      <RunPipelineLink p={p} className={buttonVariants({ variant: 'outline', size: 'sm' })} aria-label={`Run ${p.name}`} onClick={(e) => e.stopPropagation()} />
+      <RunPipelineLink p={p} className={buttonVariants({ variant: 'outline', size: 'sm' })} aria-label={`Create run of ${p.name}`} onClick={(e) => e.stopPropagation()} />
     </TableCell>
   )
 })
@@ -274,7 +274,7 @@ export function Pipelines({ run = false }: { run?: boolean }) {
             {problems.length > 0 && 'One that did not load is not listed: see the errors above.'}
           </Empty>
         ) : (
-          <Table className={cn('pipelines-table table-fixed', history ? 'min-w-211' : 'min-w-176')}>
+          <Table className={cn('pipelines-table table-fixed', history ? 'min-w-222' : 'min-w-187')}>
             {/* What these hold does not get narrower with the window: only the name does. Under 1280 the
                 last run stands below its state; a table narrower than its least width scrolls. */}
             <colgroup>
@@ -283,7 +283,7 @@ export function Pipelines({ run = false }: { run?: boolean }) {
               <col className="w-34 xl:w-54 2xl:w-[18%]" />
               {history && <col className="w-35 2xl:w-[14%]" />}
               <col className="w-45 2xl:w-[19%]" />
-              <col style={{ width: 92 }} />
+              <col style={{ width: 136 }} />
             </colgroup>
             <TableHeader>
               <TableRow>

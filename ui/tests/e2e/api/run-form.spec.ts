@@ -719,7 +719,7 @@ test.describe('The panel', () => {
   test('starts the run on the page it was opened over, with a link to it', async ({ page, api, server }) => {
     plain(api, [])
     await open(page, '/pipelines', server)
-    await page.getByRole('link', { name: 'Run plain' }).click()
+    await page.getByRole('link', { name: 'Create run of plain' }).click()
     await press(page, 'Start plain')
     await expect(toast(page)).toContainText('plain started.')
     await expect(page.getByRole('dialog', { name: 'Run plain' })).toBeHidden()
