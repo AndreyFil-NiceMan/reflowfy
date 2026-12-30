@@ -113,6 +113,8 @@ export function toPipeline(r: A.ListedPipeline, schedules: Schedule[]): Pipeline
         description: p.description ?? '',
         default: p.default ?? undefined,
         choices: p.choices ?? undefined,
+        timezone: p.timezone ?? undefined,
+        text_format: p.text_format ?? undefined,
       })),
     rate_limit: r.rate_limit ?? null,
     record_rate_limit: r.record_rate_limit ?? null,

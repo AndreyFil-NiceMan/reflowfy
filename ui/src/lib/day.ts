@@ -69,3 +69,48 @@ export function zoneText(d: Date): string {
   const [h, m] = [Math.floor(Math.abs(min) / 60), Math.abs(min) % 60]
   return min === 0 ? 'UTC' : `UTC${min < 0 ? '-' : '+'}${h}${m ? `:${two(m)}` : ''}`
 }
+
+/** What a pipeline's hooks get for a sent moment: on its own clock, written as its text_format says
+ * (reflowfy/core/moments.py writes it so). Null for one it refuses, and for a zone that this browser
+ * does not know. */
+export function writtenIn(sent: string, zone: string, format?: string): string | null {
+  let parts: Record<string, string>
+  try {
+    const clock = new Intl.DateTimeFormat('en-US', {
+      timeZone: zone,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      timeZoneName: 'longOffset',
+    })
+    parts = Object.fromEntries(clock.formatToParts(new Date(sent)).map((p) => [p.type, p.value]))
+  } catch {
+    return null
+  }
+  const offset = parts.timeZoneName.slice('GMT'.length) || '+00:00'
+  const inSeconds = offset.length > '+02:00'.length
+  const year = parts.year.padStart(4, '0')
+  if (year.length > 4) return null
+  const fraction = /\.\d+/.exec(sent)?.[0] ?? ''
+  if (!format) {
+    if (inSeconds) return null
+    return `${year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}${fraction}${zone === 'UTC' ? 'Z' : offset}`
+  }
+  const codes: Record<string, string> = {
+    '%Y': year,
+    '%m': parts.month,
+    '%d': parts.day,
+    '%H': parts.hour,
+    '%M': parts.minute,
+    '%S': parts.second,
+    '%f': fraction.slice(1, 7).padEnd(6, '0'),
+    '%z': offset.replace(':', ''),
+    '%%': '%',
+  }
+  if (inSeconds && format.match(/%./g)!.includes('%z')) return null
+  return format.replace(/%./g, (code) => codes[code])
+}
