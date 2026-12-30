@@ -1,6 +1,8 @@
 """``Param(format=)`` in a scaffolded project: `reflowfy validate` lists wrong declarations,
 and `reflowfy test` refuses a wrong day."""
 
+import json
+
 from tests.cli.conftest import Project
 from tests.e2e.cli.conftest import live_env
 
@@ -129,3 +131,71 @@ def test_a_wrong_day_stops_the_test_run(project: Project) -> None:
     assert asked.code == 0, str(asked)
     assert "date YYYY-MM-DD, required" in asked.text
     assert "got '2026-02-30'" in " ".join(asked.text.split())
+
+
+WRITTEN = HOOKS + """
+from reflowfy import start_pipeline, transformation
+
+SHOP = {"timezone": "Asia/Jerusalem", "text_format": "%Y-%m-%d %H:%M"}
+
+
+@transformation(per_record=True)
+def add_clock(record, runtime_params):
+    return {"got": runtime_params["since"], "kind": type(runtime_params["since"]).__name__}
+
+
+@transformation(per_record=True)
+def start_child(record, runtime_params):
+    start_pipeline("cli_dates_child", params={"since": "2026-12-27T15:30:00Z"})
+    return record
+
+
+class Child(Hooks):
+    name = "cli_dates_child"
+
+    def define_parameters(self):
+        return [PipelineParameter("since", required=True, format="datetime", **SHOP)]
+
+    def define_transformations(self, records, runtime_params):
+        return [add_clock]
+
+
+class Parent(Child):
+    name = "cli_dates_parent"
+
+    def define_transformations(self, records, runtime_params):
+        return [start_child, add_clock]
+"""
+
+OWN_TEST = """
+from reflowfy.testing import make_params, run_pipeline
+
+SINCE = {"since": "2026-12-27T15:30:00Z"}
+
+
+def test_the_hooks_get_shop_time():
+    (job,) = run_pipeline("cli_dates_child", params=SINCE, send=False).jobs
+    assert job.records == [{"got": "2026-12-27 17:30", "kind": "str"}]
+    assert make_params("cli_dates_child", **SINCE)["since"] == "2026-12-27 17:30"
+"""
+
+
+def test_a_moment_is_written_the_authors_way_in_every_kind_of_test(project: Project) -> None:
+    project.write_pipeline("cli_dates_written", WRITTEN)
+    given = ("test", "--no-input", "-p", "since=2026-12-27T15:30:00Z")
+
+    # The child's run is one too.
+    ran = project.cli(*given, "cli_dates_parent", env=live_env())
+    assert ran.code == 0, str(ran)
+    assert " ".join(ran.text.split()).count("2026-12-27 17:30") >= 2, str(ran)
+
+    saved = project.cli(*given, "cli_dates_child", "--save-fixture", "f.json", env=live_env())
+    assert saved.code == 0, str(saved)
+    fixture = json.loads((project.path / "f.json").read_text())
+    assert fixture["params"] == {"since": "2026-12-27T15:30:00Z"}
+    replayed = project.cli("test", "cli_dates_child", "--fixture", "f.json", env=live_env())
+    assert replayed.code == 0, str(replayed)
+
+    project.write("tests/test_shop_time.py", OWN_TEST)
+    own = project.pytest("tests/test_shop_time.py")
+    assert own.code == 0, str(own)

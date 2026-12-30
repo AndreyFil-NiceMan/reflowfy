@@ -121,7 +121,10 @@ class TestADeclaration:
             params_from_typeddict(
                 zone_params(Annotated[str, Param(format=format, timezone=ISRAEL)])
             )
-        assert str(refused.value) == 'ZoneParams.since: timezone= and text_format= are for format="datetime"'
+        assert (
+            str(refused.value)
+            == 'ZoneParams.since: timezone= and text_format= are for format="datetime"'
+        )
 
     def test_it_is_not_for_an_internal_key(self) -> None:
         with pytest.raises(ValueError) as refused:

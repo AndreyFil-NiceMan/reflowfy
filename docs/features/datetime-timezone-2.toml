@@ -28,6 +28,7 @@ unit = [
     "tests/unit/test_text_format_params.py::TestEveryWayIn::test_a_params_type_declares_it",
 ]
 e2e = [
+    "tests/e2e/cli/test_date_params.py::test_a_moment_is_written_the_authors_way_in_every_kind_of_test",
     "tests/e2e/test_date_params.py::test_text_already_written_the_pipelines_way_starts_no_run",
 ]
 
