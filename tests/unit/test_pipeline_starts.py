@@ -353,4 +353,16 @@ def test_each_call_logs_a_debug_line_without_the_records() -> None:
     [line] = [r for r in seen if getattr(r, "event", None) == "pipeline_start_requested"]
     assert line.getMessage() == f"Start of {PUSH} requested (1 records)"
     assert getattr(line, "target_pipeline") == PUSH and getattr(line, "start_origin") == "call"
-    assert "secret" not in str(line.__dict__) and "eu" not in str(line.__dict__)
+    # Standard fields include checkout paths, which can themselves contain "eu".
+    standard = logging.LogRecord("", logging.DEBUG, "", 0, "", (), None)
+    extra = {
+        key: value
+        for key, value in vars(line).items()
+        if key not in vars(standard) and key != "message"
+    }
+    assert extra == {
+        "event": "pipeline_start_requested",
+        "target_pipeline": PUSH,
+        "records_count": 1,
+        "start_origin": "call",
+    }
