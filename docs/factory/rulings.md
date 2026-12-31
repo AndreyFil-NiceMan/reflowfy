@@ -34,4 +34,5 @@ deleting data, editing the gates.
 | 2026-12-24 | Archaeologist is a side panel of three steps, not fields on the page and not a modal. |
 | 2026-12-24 | A push pipeline's hook is `define_source(self, records, runtime_params)`; no setting names the key of a pushed record (`record_key`, of 2026-12-26, names one in errors). |
 | 2026-12-23 | In `reflowfy deploy` a values file wins over `.env`. |
+| 2026-12-30 | On the console's Pipelines page the list has no descriptions (they are in the pipeline's panel), every folder starts closed, and a folder's name has no `/` after it. |
 | always | The web console is for a PC only: no phone sizes. |

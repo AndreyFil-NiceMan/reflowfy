@@ -2,7 +2,7 @@ import type { Locator, Page } from '@playwright/test'
 import type { ParameterInfo } from '../../../src/api/schema'
 import { parseTyped, TypedNumber } from '../../../src/lib/exactJson'
 import { ago, archivedRow, execution, listedPipeline, stats, systemHealth, type FakeApi } from '../../fake/api'
-import { expect, open, pick, test, titled, toast } from '../fixtures'
+import { expect, open, openPipelines, pick, test, titled, toast } from '../fixtures'
 
 const press = (page: Page, name: string | RegExp) => page.getByRole('button', { name }).click()
 const next = (page: Page) => press(page, 'Next: when and how')
@@ -718,7 +718,7 @@ test.describe('A run that is refused', () => {
 test.describe('The panel', () => {
   test('starts the run on the page it was opened over, with a link to it', async ({ page, api, server }) => {
     plain(api, [])
-    await open(page, '/pipelines', server)
+    await openPipelines(page, server)
     await page.getByRole('link', { name: 'Run plain' }).click()
     await press(page, 'Start plain')
     await expect(toast(page)).toContainText('plain started.')

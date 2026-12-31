@@ -2,7 +2,7 @@
 // following its live updates (GET /events).
 import type { Page } from '@playwright/test'
 import { ago, dlqRow, execution, listedPipeline, stats, type FakeApi } from '../../fake/api'
-import { expect, open, test, titled, toast } from '../fixtures'
+import { expect, open, openPipelines, test, titled, toast } from '../fixtures'
 
 const rail = (page: Page) => page.getByRole('complementary', { name: 'Main' })
 /** How many runs are open, as the sidebar counts them on every page. */
@@ -81,7 +81,7 @@ test.describe('finding the API', () => {
     await rail(page).getByRole('link', { name: /^Pipelines/ }).click()
     await expect(page.getByRole('alert')).toHaveText('HTTP 500')
     heal()
-    await expect(page.getByRole('main')).toContainText('enrich_users')
+    await expect(page.getByRole('main')).toContainText('2 in 2 folders')
   })
 })
 
@@ -291,7 +291,7 @@ test.describe('live updates', () => {
   })
 
   test('closed with a hidden tab open again on what was deployed meanwhile', async ({ page, api, server }) => {
-    await open(page, '/pipelines', server)
+    await openPipelines(page, server)
     await expect.poll(() => api.streams!.length).toBe(1)
     api.streams![0].send('executions', [row({})])
     await expect(page.getByRole('link', { name: 'orders_sync', exact: true }).first()).toBeVisible()

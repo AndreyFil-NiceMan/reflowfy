@@ -33,7 +33,9 @@ test('the reader does the steps on the real page', async ({ page }) => {
   await page.getByRole('button', { name: /^Run a pipeline/ }).click()
   const card = page.locator('.guide-card')
   await expect(card).toContainText('Choose a pipeline')
-  await page.getByRole('link', { name: 'Pipelines', exact: true }).click()
+  // The card covers no folder: a click on a covered one would wait for good.
+  await expect(card).toContainText('Open a folder')
+  for (const folder of await page.locator('.folder-toggle').all()) await folder.click()
   await page.getByRole('link', { name: 'Run orders_to_kafka' }).click()
   await expect(card).toContainText('Fill in its parameters')
 })

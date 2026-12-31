@@ -15,7 +15,7 @@ import { Crumbs } from '../components/Crumbs'
 import { Empty, Spark, StateBadge, TimeText } from '../components/bits'
 import { Pick, Segmented } from '../components/controls'
 import { Tip } from '../components/Tip'
-import { FolderToggle, useClosedFolders } from '../components/folders'
+import { FolderToggle, useFolders } from '../components/folders'
 import { LoadProblems } from '../components/LoadProblems'
 import { useLevel } from '../components/levels'
 import { PipelinePanel } from '../components/PipelinePanel'
@@ -31,8 +31,18 @@ import { Card } from '@/components/ui/card'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
-/** How the runs of one pipeline went over the range (`GET /analytics/pipelines`). */
-function Success({ of: h, loading }: { of: PipelineHistory | undefined; loading: boolean }) {
+type Went = { [K in 'runs' | 'runs_by_state' | 'success_rate' | 'daily_jobs']: PipelineHistory[K] }
+
+/** How the runs of several pipelines went, as if they were one. */
+function together(all: PipelineHistory[]): Went {
+  const [runs, completed, failed] = [0, 0, 0].map((_, i) => all.reduce((n, h) => n + ([h.runs, h.runs_by_state.completed, h.runs_by_state.failed][i] ?? 0), 0))
+  const days = new Map<string, PipelineHistory['daily_jobs'][number]>()
+  for (const d of all.flatMap((h) => h.daily_jobs)) days.set(d.day, { ...d, jobs: d.jobs + (days.get(d.day)?.jobs ?? 0) })
+  return { runs, runs_by_state: { completed, failed }, success_rate: runs ? completed / runs : null, daily_jobs: [...days.values()].sort((a, b) => a.day.localeCompare(b.day)) }
+}
+
+/** How the runs of one pipeline, or of a folder, went over the range (`GET /analytics/pipelines`). */
+function Success({ of: h, loading }: { of: Went | undefined; loading: boolean }) {
   if (loading) return <span className="dim">…</span>
   if (!h || h.runs === 0) return <span className="dim">No finished run</span>
   return (
@@ -54,12 +64,15 @@ function NextRun({ p }: { p: Pipeline }) {
       {next && (
         <span>
           in <TimeText of={next.next_run_at} as={countdown} />
-          <span className="sub">{cronText(next.cron)}</span>
+          <span className="sub">
+            {cronText(next.cron)}
+            {paused > 0 && <span className="text-warn"> · {paused} of {p.schedules.length} paused</span>}
+          </span>
         </span>
       )}
-      {paused > 0 && (
+      {!next && (
         <Badge variant="outline" className="border-warn/30 bg-warn-soft text-warn">
-          <Pause aria-hidden="true" /> {p.schedules.length > 1 ? `${paused} of ${p.schedules.length} paused` : 'Paused'}
+          <Pause aria-hidden="true" /> Paused
         </Badge>
       )}
     </span>
@@ -104,9 +117,6 @@ const NameAndRoute = memo(function NameAndRoute({ p }: { p: Pipeline }) {
           <Link className="primary-cell" to={`/pipelines/${p.name}`} onClick={(e) => e.stopPropagation()}>
             {p.name}
           </Link>
-          <span className="sub" title={p.description}>
-            {p.description}
-          </span>
         </div>
       </TableCell>
       <TableCell>
@@ -156,6 +166,52 @@ const Row = memo(function Row({ p, runs, noRuns, history, past, rates, selected,
   )
 }, sameValues)
 
+interface SummaryProps {
+  list: Pipeline[]
+  runs: ReadonlyMap<string, PipelineRuns>
+  noRuns: string
+  history: boolean
+  past: ReadonlyMap<string, PipelineHistory> | undefined
+  rates: RowProps['rates']
+}
+
+/** What a closed folder says of the pipelines in it, column by column. */
+function FolderSummary({ list, runs, noRuns, history, past, rates }: SummaryProps) {
+  const count = (as: Standing) => list.filter((p) => stands(p, runs.get(p.name), as)).length
+  const failing = count('failed')
+  const running = count('running')
+  const newest = list.flatMap((p) => runs.get(p.name)?.last ?? []).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0]
+  const next = list.flatMap((p) => nextSchedule(p) ?? []).sort((a, b) => Date.parse(a.next_run_at) - Date.parse(b.next_run_at))[0]
+  return (
+    <>
+      <TableCell>
+        {failing + running > 0 ? (
+          <span className="flex flex-wrap gap-1.5">
+            {failing > 0 && <Badge variant="outline" className="border-fail/30 bg-fail-soft text-fail">{num(failing)} failing</Badge>}
+            {running > 0 && <Badge variant="outline" className="border-run/30 bg-run-soft text-run">{num(running)} running</Badge>}
+          </span>
+        ) : (
+          <LastRunCell of={newest && { last: newest, open: 0 }} none={noRuns} />
+        )}
+      </TableCell>
+      {history && <TableCell>{rates === 'failed' ? <span className="dim">Not read</span> : <Success of={together(list.flatMap((p) => past?.get(p.name) ?? []))} loading={rates === 'loading'} />}</TableCell>}
+      <TableCell>
+        {next ? (
+          <span>
+            in <TimeText of={next.next_run_at} as={countdown} />
+            <span className="sub truncate" title={next.pipeline_name}>
+              {next.pipeline_name}
+            </span>
+          </span>
+        ) : (
+          <span className="dim">{list.some((p) => p.schedules.length > 0) ? 'Paused' : 'On demand'}</span>
+        )}
+      </TableCell>
+      <TableCell />
+    </>
+  )
+}
+
 const typesOf = (pipelines: Pipeline[], end: 'source' | 'destination') =>
   [...new Set(pipelines.flatMap((p) => connectorTypes(p[end])))].sort((a, b) => a.localeCompare(b))
 
@@ -173,7 +229,7 @@ export function Pipelines({ run = false }: { run?: boolean }) {
   const [standing, setStanding] = useState<Standing>('all')
   const [source, setSource] = useState('')
   const [destination, setDestination] = useState('')
-  const folders = useClosedFolders('pipelines')
+  const folders = useFolders('pipelines', 'closed')
   const { history } = useLevel()
   const maxDays = useMaxRangeDays()
   const range: RangeKey = rangeAllowed('7d', history, maxDays) ? '7d' : '24h'
@@ -206,8 +262,9 @@ export function Pipelines({ run = false }: { run?: boolean }) {
     setDestination('')
   }
   const names = groups.map(([f]) => f).filter(Boolean)
-  const allClosed = names.length > 0 && names.every((f) => folders.closed.has(f))
+  const someClosed = names.some(folders.isClosed)
   const open = useCallback((of: string) => void navigate(`/pipelines/${of}`), [navigate])
+  const rates = past.error && !past.data ? 'failed' : past.loading ? 'loading' : 'read'
   const noRuns = lastRuns.known ? lastRuns.none : lastRuns.error ? 'Not read' : '…'
 
   return (
@@ -252,9 +309,9 @@ export function Pipelines({ run = false }: { run?: boolean }) {
               <X /> Clear filters
             </Button>
           )}
-          <Tip text={allClosed ? 'Open all folders' : 'Close all folders'}>
-            <Button variant="ghost" size="icon" className="ml-auto" disabled={filtered || names.length === 0} aria-label={allClosed ? 'Open all folders' : 'Close all folders'} onClick={() => folders.setAll(names, !allClosed)}>
-              {allClosed ? <ChevronsUpDown /> : <ChevronsDownUp />}
+          <Tip text={someClosed ? 'Open all folders' : 'Close all folders'}>
+            <Button variant="ghost" size="icon" className="ml-auto" disabled={filtered || names.length === 0} aria-label={someClosed ? 'Open all folders' : 'Close all folders'} onClick={() => folders.setAll(names, !someClosed)}>
+              {someClosed ? <ChevronsUpDown /> : <ChevronsDownUp />}
             </Button>
           </Tip>
         </div>
@@ -274,7 +331,7 @@ export function Pipelines({ run = false }: { run?: boolean }) {
             {problems.length > 0 && 'One that did not load is not listed: see the errors above.'}
           </Empty>
         ) : (
-          <Table className={cn('pipelines-table table-fixed', history ? 'min-w-211' : 'min-w-176')}>
+          <Table data-guide="pipelines" className={cn('pipelines-table table-fixed', history ? 'min-w-211' : 'min-w-176')}>
             {/* What these hold does not get narrower with the window: only the name does. Under 1280 the
                 last run stands below its state; a table narrower than its least width scrolls. */}
             <colgroup>
@@ -299,25 +356,16 @@ export function Pipelines({ run = false }: { run?: boolean }) {
             </TableHeader>
             {groups.map(([folder, list]) => {
               // A filter looks into closed folders too.
-              const closed = !filtered && folders.closed.has(folder)
-              const failed = list.filter((p) => stands(p, lastRuns.of.get(p.name), 'failed')).length
-              const running = list.filter((p) => stands(p, lastRuns.of.get(p.name), 'running')).length
+              const closed = !filtered && folder !== '' && folders.isClosed(folder)
               return (
                 <TableBody key={folder}>
                   {folder && (
-                    <TableRow className="folder-row border-y!">
-                      <TableCell className="h-9 p-0!">
-                        <FolderToggle folder={folder} count={list.length} closed={closed} disabled={filtered} onToggle={() => folders.toggle(folder)} />
+                    <TableRow className={cn('folder-row border-y!', !filtered && 'cursor-pointer')} data-expanded={closed ? undefined : ''} onClick={filtered ? undefined : () => folders.toggle(folder)}>
+                      <TableCell className="p-0!" colSpan={closed ? 2 : history ? 6 : 5}>
+                        {/* A click on it is one on its row. */}
+                        <FolderToggle roomy folder={folder} count={list.length} closed={closed} disabled={filtered} />
                       </TableCell>
-                      <TableCell className="h-9 py-0" />
-                      <TableCell className="h-9 py-0" colSpan={history ? 4 : 3}>
-                        {closed && (
-                          <span className="flex gap-3">
-                            {failed > 0 && <span className="fail-text">{failed} failing</span>}
-                            {running > 0 && <span className="text-run">{running} running</span>}
-                          </span>
-                        )}
-                      </TableCell>
+                      {closed && <FolderSummary list={list} runs={lastRuns.of} noRuns={noRuns} history={history} past={past.data ?? undefined} rates={rates} />}
                     </TableRow>
                   )}
                   {!closed &&
@@ -329,7 +377,7 @@ export function Pipelines({ run = false }: { run?: boolean }) {
                         noRuns={noRuns}
                         history={history}
                         past={past.data?.get(p.name)}
-                        rates={past.error && !past.data ? 'failed' : past.loading ? 'loading' : 'read'}
+                        rates={rates}
                         selected={p.name === name}
                         onOpen={open}
                       />

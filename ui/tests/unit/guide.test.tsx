@@ -121,7 +121,7 @@ describe('the guide', () => {
     const files = import.meta.glob<string>('../../src/**/*.tsx', { eager: true, query: '?raw', import: 'default' })
     const source = Object.values(files).join('\n')
     // Built from the tab's key, the link's label, the run panel's steps, a column's filter, and a list that has runs.
-    const built = ['tab-errors', 'run-states', 'runs', 'nav-pipelines', 'parameters', 'run-options', 'request']
+    const built = ['tab-errors', 'run-states', 'runs', 'parameters', 'run-options', 'request']
     for (const name of LESSONS.flatMap((l) => l.steps.map((s) => s.target))) {
       if (!built.includes(name)) expect(source, name).toContain(`data-guide="${name}"`)
     }

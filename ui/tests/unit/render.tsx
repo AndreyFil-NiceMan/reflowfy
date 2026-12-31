@@ -40,6 +40,17 @@ export async function onSource(source: 'live' | 'mock') {
   await waitFor(() => expect(screen.getByRole('complementary', { name: 'Main', hidden: true })).toHaveTextContent(word))
 }
 
+/** The Pipelines page with every folder open: they start closed. */
+export async function renderPipelines(source: 'live' | 'mock') {
+  const page = await renderAt('/pipelines')
+  await onSource(source)
+  const all = await screen.findByRole('button', { name: 'Open all folders' })
+  await waitFor(() => expect(all).toBeEnabled())
+  await page.user.click(all)
+  await page.user.unhover(all)
+  return page
+}
+
 /** The first toast's text. */
 export async function toastSays(text: RegExp | string) {
   await waitFor(() => expect(screen.getByRole('region', { name: 'Notifications' })).toHaveTextContent(text))

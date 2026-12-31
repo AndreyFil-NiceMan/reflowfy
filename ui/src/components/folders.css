@@ -50,6 +50,6 @@
   transition: transform 0.15s;
 }
 
-.folder-toggle[aria-expanded='true'] svg {
+.folder-toggle[aria-expanded='true'] .folder-arrow {
   transform: rotate(90deg);
 }

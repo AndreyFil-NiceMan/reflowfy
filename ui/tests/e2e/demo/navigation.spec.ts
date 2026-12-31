@@ -1,4 +1,4 @@
-import { expect, filterBy, open, test, titled } from '../fixtures'
+import { expect, filterBy, open, openFolders, test, titled } from '../fixtures'
 
 const PAGES: [string, string][] = [
   ['Overview', 'Overview'],
@@ -92,6 +92,7 @@ test('a page opens at its top, Back returns to where it was, and a panel moves n
   await nav.getByRole('link', { name: /^Pipelines/ }).click()
   await titled(page, 'Pipelines')
   await expect.poll(at).toBe(0)
+  await openFolders(page)
   await page.mouse.move(700, 300)
   await page.mouse.wheel(0, 200)
   await expect.poll(at).toBe(200)

@@ -1,10 +1,10 @@
 // A deployment has many pipelines, and each row holds links, icons and tooltips: what does not
 // change a row must not draw it again.
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { sameValues } from '../../src/lib/sameValues'
 import { ago, execution, fakeApi, listedPipeline } from './fakeApi'
-import { onSource, renderAt } from './render'
+import { renderPipelines } from './render'
 
 /** The pipelines whose row was drawn, and those whose links in it were. */
 const drawn = vi.hoisted(() => [] as string[])
@@ -39,8 +39,7 @@ async function pipelines() {
   api.db.pipelines = NAMES.map((name) => listedPipeline({ name, description: `The ${name}` }))
   api.db.schedules = [{ ...api.db.schedules[0], pipeline_name: 'mailer', paused: false, next_run_at: ago(-10) }]
   api.db.executions = NAMES.map((pipeline_name, i) => execution({ execution_id: `e-${pipeline_name}`, pipeline_name, state: 'completed', created_at: ago(5 + i), completed_at: ago(4 + i) }))
-  const { user } = await renderAt('/pipelines')
-  await onSource('live')
+  const { user } = await renderPipelines('live')
   await waitFor(() => expect(row('orders')).toHaveTextContent('Completed7 min ago'))
   await waitFor(() => expect(api.streams).toHaveLength(1))
   await act(() => vi.advanceTimersByTimeAsync(400))
@@ -72,10 +71,10 @@ it('draws only the row of the pipeline an event is about', async () => {
 it('draws only the row that a new read of the list changed', async () => {
   const { api } = await pipelines()
   const asked = api.sent('GET', /^\/pipelines$/).length
-  api.db.pipelines = api.db.pipelines.map((p) => (p.name === 'billing' ? { ...p, description: 'Bills, by month' } : p))
+  api.db.pipelines = api.db.pipelines.map((p) => (p.name === 'billing' ? { ...p, destination: { type: 'S3Destination' } } : p))
   await act(() => vi.advanceTimersByTimeAsync(16_000))
   expect(api.sent('GET', /^\/pipelines$/).length).toBeGreaterThan(asked)
-  await waitFor(() => expect(row('billing')).toHaveTextContent('Bills, by month'))
+  await waitFor(() => expect(within(row('billing')).getByRole('img', { name: 'S3' })).toBeInTheDocument())
   expect(new Set(drawn)).toEqual(new Set(['billing']))
 })
 
