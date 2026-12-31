@@ -1,6 +1,6 @@
 # Plan: a date parameter as a real `datetime`
 
-Status: draft
+Status: approved by the user on 2026-12-31
 
 ## The request
 
@@ -9,6 +9,8 @@ Status: draft
 date parameter be written in a pipeline?" They chose **"Real datetime, zone on the pipeline"**: "You write `since: Required[datetime]` and
 `timezone` once on the class; hooks get a real datetime. I write the plan for your OK first." The card also said: "Pipelines written the current
 way keep working." Not chosen: "Keep text, make it shorter".
+
+On the plan the user then said: "Please set it per pipeline , but the default is Israel time", "The cron get Israel time too", and "After that you can implement".
 
 Earlier words that still hold: "The new datetime parm is a allways with z , utc , I want to be able to control it" (2026-12-30).
 
@@ -69,10 +71,8 @@ class ChangedOrders(AbstractPipeline[ChangedOrdersParams]):
 
 `Optional[datetime]` and `datetime | None` are optional ones, as for the other types.
 
-`timezone` on the pipeline is a zone's name. **Its default is `"Asia/Jerusalem"`** (the user, 2026-12-31: "set it per pipeline, but the default is Israel time"); a team elsewhere writes its own zone, or
-`timezone = "UTC"`. It is for its `datetime` parameters and nothing else: cron schedules stay in UTC, and
-a `str` parameter with `format="datetime"` stays as it is today. A pipeline with schedules and a `datetime` parameter says so in one log line when it registers, with the zone, and
-`reflowfy validate` says when a `timezone` the class itself sets has no `datetime` parameter to work on (question 1).
+`timezone` on the pipeline is a zone's name. **Its default is `"Asia/Jerusalem"`** (the user's choice); a team elsewhere writes its own zone, or `timezone = "UTC"`.
+It is the clock of the pipeline's `datetime` parameters and of its cron schedules. A `str` parameter with `format="datetime"` stays as it is today.
 
 **Counting with it.** The value is a small subclass of `datetime`, so `isinstance`, pyright and every method work. It differs where Python's own class
 goes wrong with a time zone, on the two nights the clock changes: every sum, difference and comparison goes by real time. Tried with a prototype in
@@ -122,6 +122,19 @@ For "until now" write `until = runtime_params.get("until") or datetime.now(...)`
 | `9999-12-31T23:59:59Z` in Jerusalem | today's: `Parameter 'since' cannot be written in Asia/Jerusalem time, got ...` (422) |
 | `param_type=datetime` in `define_parameters()` | `Parameter 'since': a datetime is declared in the params type, since: datetime; here use str with format="datetime"` |
 
+**Cron on the pipeline's clock.** `ScheduledRun(cron="0 6 * * *")` starts at 06:00 in the pipeline's zone, all year. Tried with croniter 6.2.2 in Asia/Jerusalem:
+
+| Schedule | The night the clock goes forward | The night it goes back |
+|---|---|---|
+| `0 6 * * *` | 06:00 | 06:00 |
+| `30 2 * * *`, a time that does not exist that night | 03:00, once | 02:30, once |
+| `30 1 * * *`, a time that comes twice | 01:30 | once, at the first 01:30 (croniter alone gives both) |
+| `0 * * * *`, `*/30 * * * *` | goes on, no hour that does not exist | goes on in real time, both hours |
+
+So a schedule whose hour is a number or a list starts once, and one whose hour begins with `*` runs through both hours, as cron on Linux does.
+The row of a schedule holds its zone (a new column; empty is UTC, how it was counted). At the first start of the new version the zone of each existing schedule changes, which is
+logged (`schedule_updated`, with the zone). The next run is then the earlier of the one stored and the one on the new clock, so no day is left without its run by the upgrade.
+
 ## How it fits what is there
 
 | Feature | Answer | What happens |
@@ -134,15 +147,15 @@ For "until now" write `until = runtime_params.get("until") or datetime.now(...)`
 | Duplicate protection | works | The hash code does not change, and `to_json_safe` is not touched, so what is stored stays valid. An author who moves a deployed pipeline from `str` to `datetime` and has the value in the record, in `job(...)` or in a `dedup_key` function changes the hash where the text changes. The docs say so. |
 | Stopping and retrying a run | works | The run's row keeps the text that was sent; end-of-run hooks and a resumed run convert it again. |
 | DLQ | works | The entry keeps what was sent. |
-| Schedules | works | `ScheduledRun(params=)` takes text, as today: a `datetime` there is refused with "write a date as text". Cron stays in UTC. |
+| Schedules | works | `ScheduledRun(params=)` takes text, as today: a `datetime` there is refused with "write a date as text". The cron is read in the pipeline's zone, as the table above says; pause, resume, `upcoming` and the console's list use the same zone. |
 | Pipelines that start pipelines | works | A `datetime` in `params` is written as text with its offset before the request is saved; the child reads it by its own declaration. A text in no zone is refused, never guessed. |
 | Secrets | not affected | A refusal hides the value of a parameter with a credential's name, as today. |
 | `reflowfy test` and the testing toolkit | works | `-p`, the prompt, `run_pipeline` and `make_params` give objects. A fixture saves text with its offset and is replayed from it. |
 | Local and distributed mode | works | Both go through the job's JSON. |
 | HTTP API | works | Such a parameter is a string with format `date-time` or `date`, as the `str` form is; `GET /pipelines` gives the pipeline's zone as the parameter's `timezone`. |
-| Web console | works | No change: the picker, and the line under the field, "The pipeline gets 2026-12-27T17:30:00+02:00 (Asia/Jerusalem)". |
+| Web console | works | Schedules: the zone's name stands beside the cron where `UTC` stands now, and the expected runs on the timeline are counted in it. Else no change: the picker, and the line under the field, "The pipeline gets 2026-12-27T17:30:00+02:00 (Asia/Jerusalem)". |
 | Logs, metrics and history | not affected | No new outcome. |
-| Deploy and upgrade | works | No database change. Upgrade API, manager and workers before a pipeline uses it: an older one refuses the annotation when it loads the pipeline. |
+| Deploy and upgrade | works | One new column, `pipeline_schedules.timezone`, added at start as the others are; an older manager beside a new one does not read it, and counts its next run in UTC until it is gone. Upgrade API, manager and workers before a pipeline uses it: an older one refuses the annotation when it loads the pipeline. |
 | The docs site | works | "Dates and times" of `pipeline-parameters.md` is written anew around `datetime`; the `str` form becomes a short part at its end. `recipes.md` and `sources/sql.md` follow. |
 
 In the code: a `datetime` annotation becomes today's `PipelineParameter` (`str`, `format="datetime"`) with one more mark, that hooks get an object. So
@@ -154,7 +167,7 @@ the row of `run_pipeline`, the params of `start_pipeline`. Read: on the worker, 
 
 ## What is left out
 
-- Cron in the pipeline's zone: another feature (question 1).
+- A zone for one schedule: two pipelines, or the hour written for it.
 - `list[datetime]`, choices of dates, `time`, and a zone of its own for one parameter: `since.astimezone(ZoneInfo("UTC"))` does it.
 - Keys marked `internal=True`: what `define_source` writes there still reaches the steps as JSON gives it back, so a `datetime` arrives as text, as today. The docs say to declare them `str`.
 - More than microseconds: Python has six digits. A longer fraction is cut in the object; `str` with `format="datetime"` keeps it.
@@ -162,8 +175,11 @@ the row of `run_pipeline`, the params of `start_pipeline`. Read: on the worker, 
 
 ## What changes for existing users
 
-Nothing at run time for a pipeline without a `datetime` or `date` parameter: they were refused until now (only `internal=True` keys could be annotated so,
-and they stay as they are). An attribute `timezone` of the author's own is not looked at unless there is a `datetime` parameter; pyright may say that its type differs
+**Every cron schedule moves**: it was UTC and is now Israel time, so `0 6 * * *` starts at 06:00 in Israel and not at 08:00 or 09:00. Who had converted by hand writes the local hour, or
+`timezone = "UTC"` on the pipeline. It is a behaviour change the user chose; it goes first in the release notes and in the docs.
+
+Nothing else at run time for a pipeline without a `datetime` or `date` parameter: they were refused until now (only `internal=True` keys could be annotated so,
+and they stay as they are). An attribute `timezone` of the author's own is not looked at unless there is a `datetime` parameter or a schedule; pyright may say that its type differs
 from the framework's `str`. The check for misspelt settings does not compare names with `timezone` on such a pipeline.
 
 ## How we know it is done
@@ -177,19 +193,23 @@ from the framework's `str`. The check for misspelt settings does not compare nam
 7. A parked job goes on with objects, and is still sliced before its transformations; with a moment a step wrote into another key it is sent whole, and logged. (e2e distributed; the second in unit)
 8. A job that holds text without a zone for a `datetime` parameter fails and names it. (unit)
 9. Each mistake of the table gives its message. (unit)
-10. A pipeline with an own `timezone`, or `time_zone`, and no `datetime` parameter registers and runs as before; the `str` forms give what they gave. (unit)
+10. A pipeline with an own `timezone`, or `time_zone`, and no `datetime` parameter and no schedule registers and runs as before; the `str` forms give what they gave. (unit)
 11. `GET /pipelines` and the OpenAPI document say the same for `datetime` as for the `str` form, with the pipeline's zone. (unit)
-12. pyright accepts the example and refuses `runtime_params["since"].upper()`. (unit, on the typing test)
+12. The table "Cron on the pipeline's clock", for the next run, resume and `upcoming`; an existing row in UTC gets the zone and the earlier next run, and a pipeline with `timezone = "UTC"` keeps its times. (unit; the new column on an old database in e2e)
+13. The console shows a schedule's zone, and its expected runs on the timeline are the manager's, over both clock changes. (vitest)
+14. pyright accepts the example and refuses `runtime_params["since"].upper()`. (unit, on the typing test)
 
 ## The steps
 
 1. `date` parameters, end to end: the annotation and its subclass, the one function that writes and the one that reads, sources, the worker, the parked plan, fixtures, `start_pipeline`, their mistakes, `docs/reference/` (promises 1, 3, 5, 6, 7 and 9 for a day).
 2. `datetime` parameters on top of it: the subclass, `timezone` on the pipeline, the binding, the messages, `docs/reference/`, and the two rows of `rulings.md` this replaces (the rest).
-3. reflowfy-docs: "Dates and times" written anew, after the release that has step 2.
+3. Cron in the pipeline's zone: the column, the next run, the sync, the answers of the API (promise 12). In the same release as step 2: `timezone` must not change its meaning later.
+4. The console: the zone beside the cron, the expected runs (promise 13).
+5. reflowfy-docs: also `operations/scheduling.md`; "Dates and times" written anew, after the release that has step 2.
 
 ## Questions for the user
 
-1. **Does `timezone` on the pipeline also move its cron schedules?** (a) No, only its parameters, and the docs say so: recommended, a smaller change; someone may still expect `0 6 * * *` to mean 06:00 in Israel. (b) Yes, both: what the name suggests, but it needs its own work in the scheduler, with the hour that is skipped or comes twice, and must be in the same release, since adding it later would move schedules. (c) A name that says what it covers, `params_timezone`: nobody can misread it, and `timezone` stays free for the schedules.
+1. **Does `timezone` on the pipeline also move its cron schedules?** (a) No, only its parameters, and the docs say so: recommended, a smaller change; someone may still expect `0 6 * * *` to mean 06:00 in Israel. (b) Yes, both: what the name suggests, but it needs its own work in the scheduler, with the hour that is skipped or comes twice, and must be in the same release, since adding it later would move schedules. (c) A name that says what it covers, `params_timezone`: nobody can misread it, and `timezone` stays free for the schedules. **The user chose (b), 2026-12-31, with Israel time as the default.**
 
 2. **What is `since + timedelta(days=1)` on the two nights the clock changes?** (a) 24 real hours, so 13:00 becomes 12:00 or 14:00 on those nights: recommended, because no records are lost or sent twice when a run is cut into windows. (b) The same time on the clock, as Python does: then `a + (b - a)` is not always `b`, and an hour can be read twice or never on those nights. It cannot be changed after the release. **The user chose (a), 2026-12-31.**
 3. **Is the 1.3.5 form still shown in the docs?** (a) In a short part at the end: recommended. (b) Not at all, though it keeps working.
@@ -212,3 +232,5 @@ source is used. A key a step wrote came back from a parked job as text; now such
 - user: open: its two blockers are solved as it proposed, and not read again
 - expert: open: its three blockers are solved as it proposed, and not read again
 - skeptic: open: its two blockers are solved as it proposed, and not read again; the rule for days became question 2
+
+The part about cron and the default zone was written after the readers, from the user's answers; its table was tried with croniter, and no reader has read it.
