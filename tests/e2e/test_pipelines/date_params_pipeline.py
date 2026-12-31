@@ -1,8 +1,11 @@
 """``e2e_date_params``: a day and a moment, echoed to the mock webhook as the hooks got them.
 ``e2e_zoned_params``: a moment in the pipeline's own zone; every hook reports what it got.
 ``e2e_written_params``: moments written the author's way, one of them put into a SQL query.
-``e2e_date_objects``: a day as a ``date`` in every hook and as text in the SQL query."""
+``e2e_date_objects``: a day as a ``date`` in every hook and as text in the SQL query.
+``e2e_parked_date``: a job its record rate limit parks, with a day in its params; it starts
+``e2e_date_objects`` for that day as it ends."""
 
+import os
 from datetime import date, timedelta
 from typing import Any, List
 
@@ -14,12 +17,16 @@ from reflowfy import (
     ExecutionSummary,
     Param,
     RuntimeParams,
+    api_destination,
+    run_pipeline,
     sql_source,
     transformation,
 )
 from tests.e2e.test_pipelines.destinations import e2e_http_runtime_params
 from tests.e2e.test_pipelines.framework_gaps_pipelines import SQL_URL, gap_url
 from tests.e2e.test_pipelines.sources import e2e_mock
+
+MOCK_HTTP_URL = os.getenv("MOCK_HTTP_URL", "http://localhost:8091/webhook")
 
 
 class DateParams(RuntimeParams, total=False):
@@ -150,3 +157,49 @@ class E2EDateObjects(AbstractPipeline[DayObjectParams]):
         url = gap_url(summary.execution_id, "zoned")
         after = runtime_params["day"] + timedelta(days=1)
         httpx.post(url, json={"after": str(after)}, timeout=10).raise_for_status()
+
+
+class ParkedDateParams(RuntimeParams, total=False):
+    day: Required[date]
+    run: Required[str]
+    whole: bool
+
+
+@transformation("e2e_days_before")
+def days_before(records: List[Any], runtime_params: ParkedDateParams) -> List[Any]:
+    """The same for all records at once: the job is parked transformed."""
+    runtime_params["day"] -= timedelta(days=1)
+    return [{"id": record["data"]["id"]} for record in records]
+
+
+@transformation("e2e_each_day_before", per_record=True)
+def each_day_before(record: Any, runtime_params: ParkedDateParams) -> Any:
+    return {"id": record["data"]["id"], "before": str(runtime_params["day"] - timedelta(days=1))}
+
+
+class E2EParkedDate(AbstractPipeline[ParkedDateParams]):
+    name = "e2e_parked_date"
+    record_rate_limit = 60
+
+    def define_source(self, runtime_params: ParkedDateParams) -> Any:
+        return e2e_mock(count=15, batch_size=15)
+
+    def define_transformations(
+        self, records: List[Any], runtime_params: ParkedDateParams
+    ) -> List[Any]:
+        return [days_before if runtime_params.get("whole") else each_day_before]
+
+    def define_destination(self, records: List[Any], runtime_params: ParkedDateParams) -> Any:
+        base, run = MOCK_HTTP_URL.removesuffix("/webhook"), runtime_params["run"]
+        return api_destination(
+            url=f"{base}/items/{run}-{runtime_params['day']:%d%m%Y}/{{id}}",
+            method="PUT",
+            auth_type="bearer",
+            auth_token="test-webhook-token",
+            per_record=True,
+        )
+
+    def on_execution_complete(
+        self, summary: ExecutionSummary, runtime_params: ParkedDateParams
+    ) -> None:
+        run_pipeline(E2EDateObjects.name, {"day": runtime_params["day"]})

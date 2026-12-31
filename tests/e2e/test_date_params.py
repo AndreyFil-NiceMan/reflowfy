@@ -1,11 +1,16 @@
 """E2E: ``Param(format=)``. A wrong day starts nothing; a right one reaches the hooks as text."""
 
+import json
 import os
 import time
+import uuid
 from typing import Any, Dict, Iterator, List
 
 import httpx
 import pytest
+from typer.testing import CliRunner
+
+from reflowfy.cli.main import app
 from tests.e2e.polling import POLL_INTERVAL
 
 API_URL = os.getenv("E2E_API_URL", "http://localhost:8003")
@@ -14,6 +19,7 @@ NAME = "e2e_date_params"
 ZONED = "e2e_zoned_params"
 WRITTEN = "e2e_written_params"
 OBJECTS = "e2e_date_objects"
+PARKED = "e2e_parked_date"
 MAX_WAIT = 90
 
 
@@ -106,6 +112,41 @@ def test_every_hook_gets_a_declared_date_as_a_date(api: httpx.Client) -> None:
     assert _end_hook_got(execution_id) == {"after": "2026-12-28"}
     stored = api.get(f"/executions/{execution_id}/stats").json()["runtime_params"]
     assert stored["day"] == "2026-12-27"
+
+
+@pytest.mark.parametrize(("whole", "sent_for"), [(False, "27122026"), (True, "26122026")])
+def test_a_job_parked_with_a_date_goes_on_with_it(
+    api: httpx.Client, whole: bool, sent_for: str
+) -> None:
+    run = uuid.uuid4().hex[:8]
+    sent = {"day": "2026-12-27", "run": run, "whole": str(whole).lower()}
+    execution_id = _started(api, PARKED, sent)
+
+    deadline = time.monotonic() + MAX_WAIT
+    stats: Dict[str, Any] = {}
+    while stats.get("state") not in ("completed", "failed") and time.monotonic() < deadline:
+        stats = api.get(f"/executions/{execution_id}/stats").json()
+        time.sleep(POLL_INTERVAL)
+    assert stats["state"] == "completed", stats
+    # Each delivery built its address from the date; the second read it back from the job's row.
+    items = httpx.get(f"{MOCK_HTTP_URL}/items/{run}-{sent_for}", timeout=10.0).json()["received"]
+    assert sorted(int(item["item_id"]) for item in items) == list(range(1, 16))
+    (job,) = api.get(f"/executions/{execution_id}/jobs").json()
+    assert job["stats"]["record_rate_parks"] == 1, job["stats"]
+    assert bool(job["stats"].get("transformed_per_slice")) is not whole
+    # The run its end hook started with the date itself.
+    children = api.get("/executions", params={"pipeline": OBJECTS, "limit": 200}).json()
+    assert execution_id in [child.get("parent_execution_id") for child in children]
+
+
+def test_reflowfy_test_gives_the_hooks_the_date(check_postgres: Any) -> None:
+    args = ["test", OBJECTS, "--dry-run", "--no-input", "--json", "-p", "day=2026-12-27"]
+    env = {"PIPELINE_MODULE": "tests.e2e.test_pipelines"}
+    result = CliRunner().invoke(app, args, env=env)
+    assert result.exit_code == 0, result.output
+    # Its step counts with the day: text there would have failed it.
+    (batch,) = json.loads(result.stdout)["batches"]
+    assert (batch["records_fetched"], batch["records_out"]) == (1, 1)
 
 
 def test_a_wrong_declared_date_starts_no_run(api: httpx.Client) -> None:
